@@ -1,0 +1,391 @@
+// Markup, time, shared components, dialog and toast. No server access here.
+(() => {
+  'use strict';
+  const V = (window.Vernimp = window.Vernimp || {});
+  const $ = (selector, root = document) => root.querySelector(selector);
+
+  // ---- markup ---------------------------------------------------------------------------------
+  // Every interpolated value is escaped unless it is itself markup. Text read from devices, CAs
+  // and logs therefore can never become part of the page structure.
+  class Markup {
+    constructor(text) {
+      this.text = text;
+    }
+  }
+  const escape = (value) =>
+    String(value).replace(
+      /[&<>"']/g,
+      (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+    );
+  const toText = (value) =>
+    value instanceof Markup
+      ? value.text
+      : Array.isArray(value)
+        ? value.map(toText).join('')
+        : value === null || value === undefined || value === false
+          ? ''
+          : escape(value);
+  const html = (strings, ...values) =>
+    new Markup(strings.reduce((out, part, i) => out + part + toText(values[i]), ''));
+  const put = (element, markup) => {
+    element.innerHTML = toText(markup);
+  };
+  let uid = 0;
+  const nextId = (prefix = 'x') => `${prefix}-${++uid}`;
+
+  // ---- one clock ------------------------------------------------------------------------------
+  // Expiry and ages are measured against the server's clock, not the operator's workstation.
+  let clockOffset = 0;
+  const clock = {
+    now: () => Date.now() + clockOffset,
+    sync(serverTime) {
+      const time = Date.parse(serverTime);
+      if (Number.isFinite(time)) clockOffset = time - Date.now();
+    },
+  };
+  const day = 24 * 3600e3;
+
+  // Times are shown in the viewer's own zone, with the zone named, and the exact UTC time is one
+  // hover (or, where it is evidence, in plain sight) away.
+  const dateFormat = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const timeFormat = new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  });
+  const date = (iso) => (iso ? dateFormat.format(new Date(iso)) : 'Never');
+  const dateTime = (iso) => (iso ? timeFormat.format(new Date(iso)) : 'Never');
+  const utcText = (iso) =>
+    new Date(iso).toISOString().replace('T', ' ').replace(/\.\d+Z$/, 'Z').replace('Z', ' UTC');
+  /** A local time with the UTC time as its title. `utc: true` writes the UTC time out as well. */
+  const when = (iso, { utc = false, none = 'Never' } = {}) =>
+    iso
+      ? html`<time datetime="${iso}" title="${utcText(iso)}">${dateTime(iso)}</time>${utc &&
+        html`<small class="utc">${utcText(iso)}</small>`}`
+      : none;
+  function span(milliseconds) {
+    const minutes = Math.floor(Math.abs(milliseconds) / 60e3);
+    if (minutes < 1) return 'less than a minute';
+    if (minutes < 60) return `${minutes} min`;
+    if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+    return `${Math.floor(minutes / (24 * 60))} days`;
+  }
+  const agoText = (iso) => `${span(clock.now() - Date.parse(iso))} ago`;
+  const ago = (iso) => (iso ? html`<span data-ago="${iso}">${agoText(iso)}</span>` : 'never');
+
+  // ---- shared parts ---------------------------------------------------------------------------
+  const chip = (tone, text) => html`<span class="status-chip ${tone}">${text}</span>`;
+  const ENVIRONMENTS = { lab: 'Lab', staging: 'Staging', production: 'Production' };
+  const environment = (value) =>
+    chip(value === 'production' ? 'warning' : value === 'staging' ? 'info' : 'neutral', ENVIRONMENTS[value] || value);
+
+  const CERTIFICATE_STATES = {
+    valid: ['success', 'Valid'],
+    renewal_due: ['warning', 'Renewal due'],
+    expired: ['error', 'Expired'],
+    not_issued: ['neutral', 'Not issued'],
+    paused: ['neutral', 'Paused'],
+    client_renewed: ['info', 'Renewed by its client'],
+    revoked: ['error', 'Revoked'],
+  };
+  function certificateStatus(c) {
+    const [tone, label] = CERTIFICATE_STATES[c.state] || ['neutral', 'Status unavailable'];
+    if (c.state === 'renewal_due' && c.manual && !c.manual.pending)
+      return chip(tone, c.manual.renewalCSRCancelled ? 'CSR cancelled' : 'CSR due');
+    return chip(tone, c.state === 'renewal_due' && c.renewalSource === 'manual' ? 'Upload due' : label);
+  }
+  const pausedNearExpiry = (c, now) => c.state === 'paused' && Date.parse(c.notAfter) - now <= 30 * day;
+  const certificateSchedule = (c) => !c.source && c.paused ? 'Paused'
+    : c.renewalSource === 'held' ? 'On hold' : when(c.renewalStartsAt, { none: 'Not scheduled' });
+
+  // Translate Go duration strings embedded in server prose without touching words, hashes or dates.
+  const durationWords = (text) => String(text || '').replace(/(?<![\w.:-])((?:\d+(?:\.\d+)?(?:ns|µs|ms|s|m|h))+)(?![\w:-])/g, (_, duration) => {
+    const units = { h: 'hour', m: 'minute', s: 'second', ms: 'millisecond', 'µs': 'microsecond', ns: 'nanosecond' };
+    const parts = [...duration.matchAll(/(\d+(?:\.\d+)?)(ns|µs|ms|s|m|h)/g)].filter(([, n]) => Number(n) !== 0);
+    return parts.map(([, n, unit]) => `${Number(n)} ${units[unit]}${Number(n) === 1 ? '' : 's'}`).join(' ') || '0 seconds';
+  });
+
+  function expiryState(notAfter, renewalStartsAt) {
+    if (!notAfter) return { tone: 'neutral', label: 'Not issued', text: 'no version yet' };
+    const left = Date.parse(notAfter) - clock.now();
+    if (left <= 0) return { tone: 'error', label: 'Expired', text: `${span(left)} ago` };
+    const due = renewalStartsAt && Date.parse(renewalStartsAt) <= clock.now();
+    return { tone: due ? 'warning' : 'success', label: due ? 'Renewal due' : 'Valid', text: `in ${span(left)}` };
+  }
+  const expiryInner = (notAfter, renewalStartsAt) => {
+    const state = expiryState(notAfter, renewalStartsAt);
+    return html`${chip(state.tone, state.label)} <span class="nowrap">${state.text}</span>`;
+  };
+  /** Counts down while the page is open. */
+  const expiry = (notAfter, renewalStartsAt) =>
+    html`<span class="expiry" data-expiry="${notAfter || ''}" data-renew="${renewalStartsAt || ''}"
+      >${expiryInner(notAfter, renewalStartsAt)}</span
+    >`;
+
+  /** A SHA-256 fingerprint in blocks of eight. Copying it gives the unbroken value. */
+  const fingerprint = (value, none = 'Not observed') =>
+    value
+      ? html`<code class="fingerprint" title="${value}"
+          >${String(value)
+            .match(/.{1,8}/g)
+            .map((block) => html`<span>${block}</span>`)}</code
+        >`
+      : html`<span class="muted">${none}</span>`;
+  const shortFp = (value) => (value ? String(value).slice(0, 16) : '');
+
+  const title = (heading, description, actions) =>
+    html`<div class="page-title">
+      <div>
+        <h1>${heading}</h1>
+        ${description && html`<p>${description}</p>`}
+      </div>
+      ${actions && html`<div class="actions page-title-actions">${actions}</div>`}
+    </div>`;
+  const empty = (heading, text, action) =>
+    html`<div class="empty"><strong>${heading}</strong>${text}${action && html`<div class="empty-action">${action}</div>`}</div>`;
+  const facts = (items) =>
+    html`<dl class="facts">
+      ${items.map(
+        ([label, value, note]) =>
+          html`<div>
+            <dt>${label}</dt>
+            <dd>${value}${note && html`<small>${note}</small>`}</dd>
+          </div>`,
+      )}
+    </dl>`;
+  const slug = (text) => String(text).toLowerCase().replace(/\W+/g, '-').replace(/^-|-$/g, '');
+  const panel = (heading, body, { count, actions, id, flush, tone } = {}) => {
+    const headingId = id || 'panel-' + slug(heading);
+    return html`<section class="panel ${flush ? 'panel-flush' : ''} ${tone ? 'panel-' + tone : ''}" aria-labelledby="${headingId}">
+      <div class="panel-title">
+        <h2 id="${headingId}">
+          ${heading}${count !== undefined && html` <span class="panel-count">${count}</span>`}
+        </h2>
+        ${actions && html`<div class="actions">${actions}</div>`}
+      </div>
+      ${body}
+    </section>`;
+  };
+  /**
+   * A column that is only as wide as its content and keeps its first line on one line: dates, states,
+   * environments, counts. The remaining width goes to the columns that carry names and text.
+   */
+  const fit = (label) => ({ label, fit: true });
+  /**
+   * A table whose rows become labelled blocks on narrow screens. A column is a label, or fit(label).
+   * An unlabelled column holds row actions and always fits.
+   */
+  const table = (columns, rows, caption) => {
+    const cols = columns.map((c) => (typeof c === 'object' && c ? c : { label: c, fit: c === '' }));
+    return html`<div class="table-wrap">
+      <table class="stack" role="table">
+        <caption class="visually-hidden">
+          ${caption}
+        </caption>
+        <thead role="rowgroup">
+          <tr role="row">
+            ${cols.map((c) => html`<th scope="col" role="columnheader" class="${c.fit ? 'fit' : ''}">${c.label}</th>`)}
+          </tr>
+        </thead>
+        <tbody role="rowgroup">
+          ${rows.map(
+            (cells) =>
+              html`<tr role="row">
+                ${cells.map((cell, i) => html`<td role="cell" class="${cols[i]?.fit ? 'fit' : ''}" data-label="${cols[i]?.label ?? ''}">${cell}</td>`)}
+              </tr>`,
+          )}
+        </tbody>
+      </table>
+    </div>`;
+  };
+
+  // ---- roles and actions ----------------------------------------------------------------------
+  const RANK = { viewer: 1, operator: 2, admin: 3 };
+  const NEEDS = { read: 'viewer', deploy: 'operator', manage: 'admin', sign_csr: 'admin' };
+  const role = () => V.app?.session?.user?.role || 'viewer';
+  /** Whether the signed-in role may take an action level: read, deploy (operator) or manage (admin). */
+  const may = (level) => RANK[role()] >= RANK[NEEDS[level]];
+  const ROLE_NAMES = { admin: 'Administrator', operator: 'Operator', viewer: 'Viewer', scoped: 'Team access only', requester: 'Requester' };
+  const SIGN_IN_SOURCES = { entra: 'Microsoft Entra', ldap: 'LDAP', local: 'Local account' };
+  // Older servers can omit the source. Never infer the sign-in protocol from a role.
+  const accessWords = (user) => {
+    const roleName = ROLE_NAMES[user?.role] || (user?.role ? String(user.role) : 'Unknown role');
+    const source = user?.source ? SIGN_IN_SOURCES[user.source] || String(user.source) : '';
+    return { roleName, source };
+  };
+  const roleReason = (level) =>
+    `Only ${NEEDS[level] === 'admin' ? 'an administrator' : 'an operator or an administrator'} can do this. You are signed in as a ${role()}.`;
+
+  /**
+   * One button. A button the role may not press, or that does not apply now, stays visible and
+   * disabled, with the reason written next to it and tied to it for screen readers.
+   */
+  function button(label, { action, data = {}, tone = '', allowed = true, reason = '', type = 'button' } = {}) {
+    const attrs = Object.entries(data).map(([k, v]) => html` data-${k}="${v}"`);
+    if (allowed)
+      return html`<button type="${type}" class="${tone}" ${action && html`data-action="${action}"`}${attrs}>${label}</button>`;
+    const id = nextId('reason');
+    return html`<span class="action-slot"
+      ><button type="${type}" class="${tone}" disabled aria-describedby="${id}" ${action && html`data-action="${action}"`}${attrs}>${label}</button
+      ><span class="reason" id="${id}">${reason}</span></span
+    >`;
+  }
+  const linkButton = (label, href, tone = '') => html`<a class="button ${tone}" href="${href}">${label}</a>`;
+
+  // ---- dialog and toast -----------------------------------------------------------------------
+  const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+  let modalReady = false;
+  let editor;
+  let parkedEditor;
+  const activeEditor = () => editor?.root.isConnected && $('#modal').open ? editor : null;
+  const clearEditorDraft = () => { parkedEditor = null; };
+  const clearModalSecrets = (modal) => modal.querySelectorAll('input[type=password], textarea.secret-text').forEach((e) => (e.value = ''));
+  /** Once: Tab and Shift+Tab stay inside the dialog, and a password typed into it never outlives it. */
+  function prepareModal(modal) {
+    if (modalReady) return;
+    modalReady = true;
+    modal.addEventListener('keydown', (event) => {
+      if (event.key !== 'Tab') return;
+      const items = [...modal.querySelectorAll(FOCUSABLE)].filter((e) => !e.disabled && e.type !== 'hidden' && e.getClientRects().length > 0);
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const inside = modal.contains(document.activeElement) && document.activeElement !== modal;
+      if (event.shiftKey && (!inside || document.activeElement === first)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (!inside || document.activeElement === last)) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+    modal.addEventListener('cancel', (event) => {
+      if (!activeEditor()) return;
+      event.preventDefault();
+      requestModalClose();
+    });
+    modal.addEventListener('close', () => {
+      if (modal.open) return;
+      clearModalSecrets(modal);
+      const state = editor;
+      if (!state?.root.isConnected || V.app?.expired) return;
+      if (state.owner && state.dirty) {
+        $('.editor-discard', state.root).hidden = true;
+        $('#form-host', state.root).inert = false;
+        parkedEditor = state;
+      }
+      finishEditorClose(state);
+    });
+  }
+  function openModal(markup, { wide = false } = {}) {
+    const modal = $('#modal');
+    prepareModal(modal);
+    modal.classList.toggle('wide-dialog', wide);
+    modal.classList.remove('editor-dialog');
+    $('#close-modal').disabled = false;
+    put($('#modal-body'), markup);
+    if (!modal.open) modal.showModal();
+    return $('#modal-body');
+  }
+  function closeModal() {
+    const modal = $('#modal');
+    editor = null;
+    clearModalSecrets(modal);
+    if (modal.open) modal.close();
+    put($('#modal-body'), '');
+    modal.classList.remove('editor-dialog');
+    $('#close-modal').disabled = false;
+  }
+
+  /** Editors share the native dialog and keep the form in place while asking whether to discard. */
+  function openEditor(heading, { description, wide, hash = location.hash, onClose, invoker = document.activeElement, owner = V.app?.session?.user?.id } = {}) {
+    if (owner && parkedEditor?.owner === owner && parkedEditor.hash === hash && parkedEditor.heading === heading) {
+      const body = openModal('', { wide });
+      editor = parkedEditor;
+      clearEditorDraft();
+      Object.assign(editor, { onClose, invoker });
+      body.append(editor.root);
+      $('#modal').classList.add('editor-dialog');
+      $('#close-modal').disabled = editor.busy;
+      return editor.root;
+    }
+    const body = openModal(html`<section class="editor">
+      <div class="editor-heading">
+        <h2 id="modal-title" tabindex="-1">${heading}</h2>
+        ${description && html`<p class="muted editor-description">${description}</p>`}
+      </div>
+      <div class="notice editor-discard" hidden>
+        <p>Discard your unsaved changes? <span data-discard-note></span></p>
+        <div class="actions"><button type="button" data-keep-editing>Keep editing</button><button type="button" data-discard-edits>Discard changes</button></div>
+      </div>
+      <div id="form-host"></div>
+    </section>`, { wide });
+    $('#modal').classList.add('editor-dialog');
+    const root = body.firstElementChild;
+    editor = { root, heading, hash, onClose, invoker, owner, dirty: false, busy: false };
+    const state = editor;
+    root.addEventListener('input', () => { state.dirty = true; });
+    root.addEventListener('change', () => { state.dirty = true; });
+    root.addEventListener('vernimp:form-busy', (event) => {
+      state.busy = event.detail;
+      if (editor === state) $('#close-modal').disabled = state.busy;
+    });
+    return root;
+  }
+
+  function finishEditorClose(state, destination) {
+    closeModal();
+    if (state.invoker?.isConnected) state.invoker.focus({ preventScroll: true });
+    if (state.onClose) state.onClose(destination);
+    else if (destination) location.hash = destination;
+  }
+
+  function requestModalClose(destination) {
+    const state = activeEditor();
+    if (!state) return closeModal();
+    if (state.busy) return;
+    const finish = () => finishEditorClose(state, destination);
+    if (!state.dirty) return finish();
+    const prompt = $('.editor-discard', state.root);
+    if (!prompt.hidden && !destination) {
+      $('[data-keep-editing]', prompt).click();
+      return;
+    }
+    const previous = document.activeElement;
+    const host = $('#form-host', state.root);
+    host.inert = true;
+    prompt.hidden = false;
+    const keep = $('[data-keep-editing]', prompt);
+    keep.onclick = () => {
+      prompt.hidden = true;
+      host.inert = false;
+      if (previous?.isConnected && !prompt.contains(previous)) previous.focus();
+      else focusEditor(state.root);
+    };
+    $('[data-discard-edits]', prompt).onclick = finish;
+    keep.focus();
+  }
+
+  function focusEditor(root) {
+    const first = [...root.querySelectorAll('input, select, textarea')].find((item) => !item.disabled && item.getClientRects().length);
+    (first || $('#modal-title', root)).focus();
+  }
+  let toastTimer;
+  function toast(message) {
+    const node = $('#toast');
+    node.textContent = message;
+    node.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (node.hidden = true), 7000);
+  }
+
+  V.ui = {
+    $, html, put, escape, Markup, nextId, clock, day, span, durationWords, date, dateTime, utcText, when, ago, agoText, chip, environment,
+    ENVIRONMENTS, CERTIFICATE_STATES, certificateStatus, pausedNearExpiry, certificateSchedule,
+    expiryState, expiryInner, expiry, fingerprint, shortFp, title, empty, facts, panel, table, fit, slug,
+    may, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast,
+  };
+})();

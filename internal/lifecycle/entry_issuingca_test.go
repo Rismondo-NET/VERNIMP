@@ -1,0 +1,19 @@
+package lifecycle
+
+import "github.com/Rismondo-NET/VERNIMP/internal/authz"
+
+func init() {
+	registerActionRoles(map[string]authz.Action{
+		"CreateIssuingRoot":            authz.Manage,
+		"ActivateIssuingRoot":          authz.Manage,
+		"GetIssuingCA":                 authz.Read,
+		"PrepareIssuingRootActivation": authz.Manage,
+		"RetryIssuingCRL":              authz.Manage,
+		"CreateIssuingSubordinate":     authz.Manage,
+		"IssuingCACSR":                 authz.Read,
+		"PutIssuingCACertificate":      authz.Manage,
+		"RenewIssuingCA":               authz.Manage,
+		"ListIssuingRevocations":       authz.Read,
+		"RevokeIssuingVersion":         authz.Manage,
+	})
+}

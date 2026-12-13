@@ -1,0 +1,75 @@
+# Operating VERNIMP
+
+[Overview](../../README.md) · [Installation](../installation/README.md) · [Issuers](../issuers/README.md) · [Consumers](../consumers/README.md) · [Agents](../agents/README.md)
+
+Use one low-risk service to prove the entire path before you add more destinations. For example, issue a staging certificate for a test site, deliver it to an isolated web server, then renew it with the operator away. Verify the served certificate after **both** deliveries.
+
+## Plan the boundaries
+
+The server configuration on a managed installation is `/etc/vernimp/vernimpd.json`. Read the [installation guide](../installation/README.md) before changing network access. Use the installer for the settings it manages. Keep a working session and an independent way back into the host while changing addresses.
+
+| Setting | What to decide |
+| --- | --- |
+| `lab_networks`, `staging_device_networks`, `device_allow_cidrs` | Separate lab, staging and production devices into disjoint address ranges. An empty list grants no access. Verify which source address the server sees for agents. |
+| `scan_allow_cidrs` | Set a separate boundary for read-only inventory. A discovery result does not authorize delivery. |
+| `staging_zones` | Reserve DNS zones solely for tests. With no staging zones, treat DNS profiles as production. |
+| `dns_resolvers` | Configure trusted resolvers as `host:port` that see public DNS. Public endpoint checks require them and reject disallowed answers. Verify split DNS before your first order. |
+| `issuing_ca_trust_anchors` | Identify the issuing roots that qualify for lab or staging. Check the actual issuer chain before trusting an internal CA. |
+| `worker_listen` | Enable a separate HTTPS listener if you use agents. Include the listener name in the server certificate. |
+| `disable_worker_adoption` | Set to `true` if every new host must present an enrollment code. |
+
+Keep production outside the test ranges. An operation involving a production object needs a production approval, even when other objects belong to a test environment.
+
+## From order to verified delivery
+
+1. **Check the request.** Review the DNS names, issuer and validation method on the certificate. Confirm that you can answer the challenge and that the certificate covers each client-facing name.
+2. **Check the destination.** A connection identifies a system. A consumer uses that connection. Each binding selects a specific listener, site or application. Preview the changes, including any service restart, and identify how to recover access.
+3. **Order once.** Open **Jobs** to follow the order. The issued version has a leaf fingerprint and an expiry. Record the version you expect each destination to serve.
+4. **Deliver that version.** In **Deliveries**, check each consumer separately. A device can accept a new certificate while its listener continues to serve the old one.
+5. **Observe the listener.** Verify the destination host, port and server name. Compare the expected and observed fingerprints. Check the name and chain independently. A staging certificate can match perfectly while clients still reject its issuer.
+6. **Test renewal.** Review the next order time, give the necessary approvals and observe the next scheduled cycle. After renewal, check the new version and each endpoint again. Keep the previous certificate until recovery has been tested.
+
+## Approvals and recurring work
+
+Use a single-use approval for a particular production action. A standing renewal approval covers one certificate and the selected actions and bindings. Review every destination receiving the private key, especially when several published applications share a connection. Confirm the application identity as well as the displayed address.
+
+A new binding or changed scope can require a replacement approval. Check **Approvals** for expiry and **Overview** for gaps before the next order. The start of the renewal window is a scheduling event. Expiry and missed approval deadlines require separate attention. A paused consumer can still have a failed or unverified binding.
+
+For a new host, compare the full public-key fingerprint through a separate trusted channel before confirming it. A pending host receives no work. Confirmed hosts start in **Inspect** mode. See [agent enrollment](../agents/README.md) for bulk codes, expiration and revocation.
+
+## Triage a failure
+
+| Symptom | First check | Safe next step |
+| --- | --- | --- |
+| Order waiting | Job, validation records, CA response and approval coverage | Correct the cause and let scheduled retries run. Check whether an order already exists before requesting another. |
+| Delivery failed on one system | Consumer, binding and the failed delivery's version | Retry that delivery after fixing access. Other consumers can finish independently. |
+| Device selected the right certificate but the endpoint serves another | Server name, load balancer, listener and restart or propagation state | Use **Check live** on the binding. Redeploy the existing version only if required. |
+| The outcome is unknown | History, remote configuration and a fresh observation | Reconcile the result before repeating a change. A started request may lack a recorded outcome. |
+| No one received an alert | Notification configuration, recent messages and delivery attempts | Test the channel and check monitoring independently of the console. |
+| Service restored from backup | Restore quarantine, snapshot time and current device state | Follow the [recovery runbook](../RUNBOOK.md) before resuming work. |
+
+Automatic retries are bounded. After a job stops for attention, resolve the cause and choose the retry action. Retry and redeploy keep the existing version. Force renewal creates a separate order.
+
+**Clear all** in Alerts hides the currently displayed occurrences for your account. Other operators, monitoring and notifications still see the condition. Open **Cleared by you** to review them. A changed or reopened alert comes back.
+
+## Platform updates
+
+Fresh installations use the public [VERNIMP releases](https://github.com/Rismondo-NET/VERNIMP/releases). An explicit empty `update_repository` disables discovery. Upgrades keep the recorded selection. Use `vernimp-installer reconfigure` to change it.
+
+1. Open **Settings → Platform updates**. Under **Technical details**, check the exact repository and installed version. For `Rismondo-NET/VERNIMP` the server and download helper use anonymous requests. If a credential remains from an earlier setup, choose **Edit update policy** and remove it. Older binaries and restored backups can still have the old behavior.
+2. Choose **Check for updates**. Daily checks discover versions. An administrator starts installation. On a rate limit, wait until the displayed retry time.
+3. Choose **Download & verify**. Compare the target version, tag commit and archive SHA-256 with the release you selected. Stop if any value differs. Review release notes and backup compatibility.
+4. Preserve a verified backup and its separate key. Arrange a maintenance window, confirm the update and expect the console to disconnect briefly.
+5. Confirm the running version, health, scheduled backups and pending work. If the attempt rolled back, inspect the cause before trying again. For **Recovery required**, keep the hold in place and use the [recovery runbook](../RUNBOOK.md).
+
+### Agent update signing
+
+The archive digest and tag commit identify the published build. Publisher authentication additionally requires independently trusted signing keys. This source snapshot ships with no production publisher pins. Do not infer a publisher signature from a matching digest or from the presence of a signature file.
+
+For a signed deployment, configure matching publisher and recovery keys on the server and on the agents, then install a newer signed release. Reinstalling the same version does not backfill missing evidence. A pinned agent requires a valid signature over a manifest that names its exact version and platform digest before download. Review the [agent protocol](../WORKER-PROTOCOL.md) and [agent guide](../agents/README.md) before rollout. Windows Authenticode is a separate check.
+
+## Prepare for recovery
+
+Keep an off-host backup, the matching key and key version in separate custody, the original configuration, and the verified release needed to recover. Protect the backup as sensitive material. Record the last successful restore rehearsal and repeat it after a change to storage or key custody.
+
+Rehearse with an isolated destination. Prove that the archive opens, that the instance identity matches and that work stays quarantined. Inventory external changes since the snapshot. A database restore cannot undo certificates already issued or changes already applied to devices.

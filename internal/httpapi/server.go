@@ -1,0 +1,476 @@
+// Package httpapi serves the JSON API under /api/v1 and the static console.
+// api/openapi.yaml describes it; a test keeps the two together.
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+	"github.com/Rismondo-NET/VERNIMP/web"
+)
+
+// Server holds what the handlers need.
+type Server struct {
+	UpdateDrained func(context.Context) bool
+	Auth          *authn.Service
+	// SignIn is the sign-in with a directory.
+	SignIn  *authn.Federation
+	Service *lifecycle.Service
+	Audit   *audit.Writer
+	Log     *slog.Logger
+	// AllowedHosts are the host names the server answers to (without port).
+	AllowedHosts []string
+	Version      string
+	// MetricsScrape authenticates the console's separate bearer-token endpoint.
+	MetricsScrape http.Handler
+	// Static is the console, Brand its assets; either may be nil.
+	Static, Brand fs.FS
+	// Clock times the per-source limits. Limits override the defaults.
+	Clock      clock.Clock
+	Limits     Limits
+	Enrollment http.Handler // RFC 8555 listener on the console TLS port
+	// InternalCA is the installation's own CA, when it has one: its certificate
+	// is public (GET /api/v1/internal-ca) and its fingerprint is in the health
+	// answer. Nothing of its key is reachable through this interface.
+	InternalCA InternalCA
+	// RequestDigest is a keyed digest of a request, under a key that is not in
+	// the database (the vault's). The answers kept for Idempotency-Key repeats
+	// are recognised by it. Without it no answer is kept: a plain hash of a body
+	// that carries a token would let a stolen database test guesses of it.
+	RequestDigest func(data []byte) (string, error)
+	// PublicURL is the console's HTTPS origin as people open it (public_url),
+	// offered as a link on the page of a refused host name. Empty: no link.
+	PublicURL              string
+	WorkerPort             string
+	WorkerNames            func() []string
+	WorkerAdoptionDisabled bool
+	// ConsoleNames reports, for every name the console serves, which certificate
+	// answers for it. Nil when the server does not serve TLS itself.
+	ConsoleNames func(ctx context.Context) []ConsoleName
+
+	refusalOnce sync.Once
+	refusalPage []byte
+
+	limitOnce                       sync.Once
+	signIns                         *ratelimit.Limiter // console sign-in and bootstrap attempts, before any password work
+	workerBootstrap, workerRequests *ratelimit.Limiter
+	anonymous                       *ratelimit.Limiter // requests without a valid session, before the session lookup
+	dnsPlans                        *ratelimit.Limiter // saved and draft DNS plans can do resolver I/O
+	auditExports                    atomic.Int32
+}
+
+// Limits are the per-source limits applied before authentication. A zero field
+// takes its default.
+type Limits struct {
+	SignInBurst    int           // failed or pending sign-ins a source may have at once (default 10)
+	SignInEvery    time.Duration // time to regain one (default 6 seconds)
+	AnonymousBurst int           // requests without a valid session (default 120)
+	AnonymousEvery time.Duration // (default 500 milliseconds)
+	Sources        int           // sources tracked per limiter (default 4096)
+}
+
+// DefaultLimits are the limits of a server whose Limits are zero.
+var DefaultLimits = Limits{SignInBurst: 10, SignInEvery: 6 * time.Second, AnonymousBurst: 120, AnonymousEvery: 500 * time.Millisecond, Sources: 4096}
+
+func (s *Server) limiters() (signIns, anonymous *ratelimit.Limiter) {
+	s.limitOnce.Do(func() {
+		l := s.Limits
+		d := DefaultLimits
+		pick := func(v, def int) int {
+			if v > 0 {
+				return v
+			}
+			return def
+		}
+		pickD := func(v, def time.Duration) time.Duration {
+			if v > 0 {
+				return v
+			}
+			return def
+		}
+		clk := s.Clock
+		if clk == nil {
+			clk = clock.Real()
+		}
+		s.signIns = &ratelimit.Limiter{Clock: clk, Burst: pick(l.SignInBurst, d.SignInBurst), Every: pickD(l.SignInEvery, d.SignInEvery), MaxKeys: pick(l.Sources, d.Sources)}
+		s.anonymous = &ratelimit.Limiter{Clock: clk, Burst: pick(l.AnonymousBurst, d.AnonymousBurst), Every: pickD(l.AnonymousEvery, d.AnonymousEvery), MaxKeys: pick(l.Sources, d.Sources)}
+		s.workerBootstrap = &ratelimit.Limiter{Clock: clk, Burst: workerBootstrapBurst, Every: workerBootstrapEvery, MaxKeys: d.Sources}
+		s.workerRequests = &ratelimit.Limiter{Clock: clk, Burst: workerRequestsBurst, Every: workerRequestsEvery, MaxKeys: d.Sources}
+		s.dnsPlans = &ratelimit.Limiter{Clock: clk, Burst: pick(l.AnonymousBurst, d.AnonymousBurst), Every: pickD(l.AnonymousEvery, d.AnonymousEvery), MaxKeys: pick(l.Sources, d.Sources)}
+	})
+	return s.signIns, s.anonymous
+}
+
+// InternalCA is what the API shows of the internal CA.
+type InternalCA interface {
+	CertificatePEM() []byte
+	Fingerprint() string
+}
+
+var errBadRequest = errors.New("invalid request body")
+
+// errForbidden refuses an action the role of the caller does not include.
+var errForbidden = errors.New("your role does not allow this")
+
+type call struct {
+	w     http.ResponseWriter
+	r     *http.Request
+	user  store.User
+	token string
+	// refund gives back the sign-in token of this request when it succeeded.
+	refund func()
+}
+
+type route struct {
+	method, path string
+	public       bool
+	action       authz.Action // empty: any signed-in user
+	handle       func(*call) (int, any, error)
+}
+
+// Route is a method and path template.
+type Route struct{ Method, Path string }
+
+// Routes lists every API endpoint.
+func Routes() []Route {
+	var s Server
+	out := []Route{{http.MethodGet, "/mcp"}, {http.MethodPost, "/mcp"}, {http.MethodGet, "/metrics"}}
+	for _, r := range s.routes() {
+		out = append(out, Route{r.method, r.path})
+	}
+	for _, r := range workerRoutes {
+		out = append(out, Route{http.MethodPost, workerPrefix + r.action})
+	}
+	const acme = "/acme/{profile}/"
+	out = append(out, Route{http.MethodGet, acme + "directory"}, Route{http.MethodGet, acme + "new-nonce"}, Route{http.MethodHead, acme + "new-nonce"})
+	for _, path := range []string{"new-account", "account/{id}", "orders/{id}", "new-order", "order/{id}", "authz/{id}", "challenge/{id}", "finalize/{id}", "certificate/{id}", "revoke-cert", "key-change"} {
+		out = append(out, Route{http.MethodPost, acme + path})
+	}
+	out = append(out, Route{http.MethodGet, workerPrefix + workerAgentPath + "{version}"},
+		Route{http.MethodGet, workerPrefix + workerAgentProofPath + "{version}"})
+	return out
+}
+
+func (s *Server) routes() []route {
+	get, post, put, del := http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete
+	return append([]route{
+		{get, "/api/v1/health", true, "", s.health},
+		{get, "/api/v1/internal-ca", true, "", s.internalCA},
+		{get, "/api/v1/console/names", false, authz.Read, s.consoleNames},
+		{get, "/api/v1/settings/console-address", false, authz.Manage, s.getConsoleAddress},
+		{put, "/api/v1/settings/console-address", false, authz.Manage, s.setConsoleAddress},
+		{post, "/api/v1/bootstrap", true, "", s.bootstrap},
+		{post, "/api/v1/session", true, "", s.signIn},
+		{get, "/api/v1/session", false, "", s.session},
+		{del, "/api/v1/session", false, "", s.signOut},
+		{get, "/api/v1/setup-guide", false, authz.Manage, s.readSetupGuide},
+		{put, "/api/v1/setup-guide", false, authz.Manage, s.saveSetupGuide},
+		{post, "/api/v1/setup-guide/finish", false, authz.Manage, s.finishSetupGuide},
+
+		{get, "/api/v1/users", false, authz.Manage, s.listUsers},
+		{post, "/api/v1/users", false, authz.Manage, s.createUser},
+		{get, "/api/v1/teams", false, authz.Manage, s.listTeams},
+		{get, "/api/v1/team-access", false, "", s.teamAccess},
+		{post, "/api/v1/teams", false, authz.Manage, s.saveTeam},
+		{put, "/api/v1/teams/{id}", false, authz.Manage, s.saveTeam},
+		{get, "/api/v1/requests/options", false, authz.Requests, s.requestPortalOptions},
+		{get, "/api/v1/requests", false, authz.Requests, s.listPortalRequests},
+		{post, "/api/v1/requests", false, authz.Requests, s.submitPortalRequest},
+		{get, "/api/v1/requests/{id}", false, authz.Requests, s.getPortalRequest},
+		{post, "/api/v1/requests/{id}/approve", false, authz.Requests, s.approvePortalRequest},
+		{post, "/api/v1/requests/{id}/reject", false, authz.Requests, s.rejectPortalRequest},
+		{get, "/api/v1/requests/{id}/certificate-chain", false, authz.Requests, s.downloadPortalCertificate},
+
+		{get, "/api/v1/ca-profiles", false, authz.Read, s.listCAProfiles},
+		{post, "/api/v1/ca-profiles", false, authz.Manage, s.createCAProfile},
+		{post, "/api/v1/ca-profiles/adcs", false, authz.Manage, s.createADCSProfile},
+		{put, "/api/v1/ca-profiles/{id}/adcs", false, authz.Manage, s.updateADCSProfile},
+		{post, "/api/v1/ca-profiles/{id}/reset", false, authz.Manage, s.resetCAProfile},
+		{put, "/api/v1/ca-profiles/{id}/eab", false, authz.Manage, s.setCAProfileEAB},
+		{get, "/api/v1/ca-profiles/{id}/templates", false, authz.Read, s.listCertificateTemplates},
+		{post, "/api/v1/ca-profiles/{id}/templates", false, authz.Manage, s.saveCertificateTemplate},
+		{get, "/api/v1/ca-profiles/{id}/templates/{templateId}", false, authz.Read, s.getCertificateTemplate},
+		{put, "/api/v1/ca-profiles/{id}/templates/{templateId}", false, authz.Manage, s.saveCertificateTemplate},
+		{del, "/api/v1/ca-profiles/{id}/templates/{templateId}", false, authz.Manage, s.deleteCertificateTemplate},
+		{post, "/api/v1/ca-profiles/{id}/template-assignments", false, authz.Manage, s.assignCertificateTemplates},
+		{post, "/api/v1/issuing-cas/{id}/template-logon", false, authz.Manage, s.enableCATemplateLogon},
+		{get, "/api/v1/ca-catalogue", false, authz.Read, s.listCACatalogue},
+		{post, "/api/v1/issuing-cas", false, authz.Manage, s.createIssuingRoot},
+		{post, "/api/v1/issuing-cas/subordinate", false, authz.Manage, s.createIssuingSubordinate},
+		{get, "/api/v1/issuing-cas/{id}", false, authz.Read, s.issuingCA},
+		{get, "/api/v1/issuing-cas/{id}/csr", false, authz.Read, s.issuingCACSR},
+		{get, "/api/v1/issuing-cas/{id}/publications/{file}", false, authz.Read, s.downloadIssuingPublication},
+		{put, "/api/v1/issuing-cas/{id}/signed-certificate", false, authz.Manage, s.putIssuingCACertificate},
+		{post, "/api/v1/issuing-cas/{id}/activate", false, authz.Manage, s.activateIssuingRoot},
+		{post, "/api/v1/issuing-cas/{id}/prepare-activation", false, authz.Manage, s.prepareIssuingRootActivation},
+		{post, "/api/v1/issuing-cas/{id}/retry-crl", false, authz.Manage, s.retryIssuingCRL},
+		{post, "/api/v1/issuing-cas/{id}/renewal", false, authz.Manage, s.renewIssuingCA},
+		{get, "/api/v1/issuing-cas/{id}/revocations", false, authz.Read, s.listIssuingRevocations},
+		{post, "/api/v1/issuing-cas/{id}/revocations", false, authz.Manage, s.revokeIssuingVersion},
+		{get, "/api/v1/dns-profiles", false, authz.Read, s.listDNSProfiles},
+		{post, "/api/v1/dns-profiles", false, authz.Manage, s.createDNSProfile},
+		{put, "/api/v1/dns-profiles/{id}/credential", false, authz.Manage, s.setDNSCredential},
+		{post, "/api/v1/dns-profiles/{id}/test", false, authz.Manage, s.testDNSProfile},
+		{get, "/api/v1/dns-providers", false, authz.Read, s.listDNSProviders},
+		{get, "/api/v1/connection-profiles", false, authz.Read, s.listConnectionProfiles},
+		{post, "/api/v1/connection-profiles", false, authz.Manage, s.createConnectionProfile},
+		{post, "/api/v1/connection-profiles/inspect-certificate", false, authz.Manage, s.inspectConnectionCertificate},
+		{put, "/api/v1/connection-profiles/{id}/available-teams", false, authz.Manage, s.setConnectionTeams},
+		{http.MethodPatch, "/api/v1/connection-profiles/{id}", false, authz.Manage, s.updateConnectionProfile},
+		{del, "/api/v1/connection-profiles/{id}", false, authz.Manage, s.deleteConnectionProfile},
+		{put, "/api/v1/connection-profiles/{id}/credential", false, authz.Manage, s.setConnectionCredential},
+		{get, "/api/v1/connection-profiles/{id}/credential-certificate", false, authz.Manage, s.connectionCertificate},
+		{post, "/api/v1/connection-profiles/{id}/credential-certificate/prepare", false, authz.Manage, s.prepareConnectionCertificate},
+		{get, "/api/v1/connection-profiles/{id}/credential-certificate/prepared", false, authz.Manage, s.preparedConnectionCertificate},
+		{del, "/api/v1/connection-profiles/{id}/credential-certificate/prepared", false, authz.Manage, s.discardConnectionCertificate},
+		{post, "/api/v1/connection-profiles/{id}/credential-certificate/activate", false, authz.Manage, s.activateConnectionCertificate},
+		{post, "/api/v1/connection-profiles/{id}/test-connection", false, authz.Manage, s.testConnectionCertificate},
+		{post, "/api/v1/connection-profiles/{id}/inventory", false, authz.Manage, s.connectionInventory},
+		{get, "/api/v1/connection-profiles/{id}/pins", false, authz.Read, s.getConnectionPins},
+		{put, "/api/v1/connection-profiles/{id}/pins", false, authz.Manage, s.putConnectionPins},
+		{get, "/api/v1/adapters", false, authz.Read, s.listAdapters},
+
+		{get, "/api/v1/certificates", false, authz.Read, s.listCertificates},
+		{post, "/api/v1/certificates", false, authz.Manage, s.createCertificate},
+		{get, "/api/v1/certificates/{id}", false, authz.Read, s.getCertificate},
+		{put, "/api/v1/certificates/{id}/owner-team", false, authz.Manage, s.setCertificateOwnerTeam},
+		{get, "/api/v1/certificates/{id}/dns-plan", false, authz.Read, s.getDNSPlan},
+		{post, "/api/v1/certificates/{id}/dns-plan/caa", false, authz.Deploy, s.refreshCAA},
+		{post, "/api/v1/dns-plan", false, authz.Deploy, s.previewDNSPlan},
+		{post, "/api/v1/certificates/{id}/issue", false, authz.Issue, s.issue},
+		{post, "/api/v1/certificates/{id}/force-renew", false, authz.ForceRenew, s.forceRenew},
+		{put, "/api/v1/certificates/{id}/paused", false, authz.Manage, s.pauseCertificate},
+		{put, "/api/v1/certificates/{id}/archived", false, authz.Manage, s.archiveCertificate},
+
+		{put, "/api/v1/discovery/networks", false, authz.Manage, s.setDiscoveryNetworks},
+		{get, "/api/v1/discovery/sources", false, authz.Read, s.discoverySources},
+		{get, "/api/v1/discovery/scan-jobs", false, authz.Read, s.discoveryScanJobs},
+		{post, "/api/v1/discovery/scan-jobs", false, authz.Manage, s.createDiscoveryScan},
+		{put, "/api/v1/discovery/scan-jobs/{id}", false, authz.Manage, s.updateDiscoveryScan},
+		{del, "/api/v1/discovery/scan-jobs/{id}", false, authz.Manage, s.deleteDiscoveryScan},
+		{post, "/api/v1/discovery/scan-jobs/{id}/run", false, authz.Deploy, s.runDiscoveryScan},
+		{get, "/api/v1/discovery/scan-runs/{id}", false, authz.Read, s.discoveryScanRun},
+		{get, "/api/v1/discovery/summary", false, authz.Read, s.discoverySummary},
+		{get, "/api/v1/discovery/sightings", false, authz.Read, s.discoverySightings},
+		{get, "/api/v1/discovery/sightings/{id}", false, authz.Read, s.discoverySighting},
+		{post, "/api/v1/discovery/sightings/{id}/claim", false, authz.Manage, s.claimDiscovery},
+		{post, "/api/v1/discovery/sightings/{id}/import-key", false, authz.Manage, s.importDiscoveryKey},
+		{get, "/api/v1/discovery/managed", false, authz.Read, s.discoveryManaged},
+		{get, "/api/v1/discovery/policy", false, authz.Read, s.discoveryPolicy},
+		{put, "/api/v1/discovery/policy", false, authz.Manage, s.setDiscoveryPolicy},
+		{post, "/api/v1/discovery/ct-sources", false, authz.Manage, s.createCTSource},
+		{put, "/api/v1/discovery/ct-sources/{id}", false, authz.Manage, s.updateCTSource},
+		{get, "/api/v1/discovery/ct-watches", false, authz.Read, s.listCTWatches},
+		{post, "/api/v1/discovery/ct-watches", false, authz.Manage, s.createCTWatch},
+		{put, "/api/v1/discovery/ct-watches/{id}", false, authz.Manage, s.updateCTWatch},
+		{del, "/api/v1/discovery/ct-watches/{id}", false, authz.Manage, s.deleteCTWatch},
+		{post, "/api/v1/discovery/ct-watches/{id}/poll", false, authz.Deploy, s.pollCTWatch},
+		{get, "/api/v1/discovery/ct-watches/{id}/issuances", false, authz.Read, s.getCTFindings},
+		{put, "/api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement", false, authz.Manage, s.putCTAcknowledgement},
+		{del, "/api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement", false, authz.Manage, s.deleteCTAcknowledgement},
+
+		{get, "/api/v1/consumers", false, authz.Read, s.listConsumers},
+		{post, "/api/v1/consumers", false, authz.Manage, s.createConsumer},
+		{get, "/api/v1/consumers/{id}", false, authz.Read, s.getConsumer},
+		{put, "/api/v1/consumers/{id}/owner-team", false, authz.Manage, s.setConsumerOwnerTeam},
+		{post, "/api/v1/consumers/{id}/bindings", false, authz.Manage, s.createBinding},
+		{put, "/api/v1/consumers/{id}/bindings/{bindingId}/endpoints", false, authz.Manage, s.setBindingEndpoints},
+		{del, "/api/v1/consumers/{id}/bindings/{bindingId}", false, authz.Manage, s.removeBinding},
+		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/probe", false, authz.Deploy, s.probeBinding},
+		{post, "/api/v1/consumers/{id}/preview", false, authz.Deploy, s.preview},
+		{post, "/api/v1/consumers/{id}/import", false, authz.Manage, s.importOnly},
+		{post, "/api/v1/consumers/{id}/rollback", false, authz.Rollback, s.rollback},
+		{post, "/api/v1/consumers/{id}/deploy", false, authz.Deploy, s.deployLatest},
+		{post, "/api/v1/consumers/{id}/redeploy", false, authz.Deploy, s.redeploy},
+		{put, "/api/v1/consumers/{id}/paused", false, authz.Manage, s.pauseConsumer},
+
+		{get, "/api/v1/deployments", false, authz.Read, s.listDeployments},
+		{get, "/api/v1/deployments/{id}", false, authz.Read, s.getDeployment},
+		{post, "/api/v1/deployments/{id}/retry", false, authz.Deploy, s.retryDeployment},
+		{post, "/api/v1/deployments/{id}/rollback", false, authz.Rollback, s.rollbackDeployment},
+		{post, "/api/v1/deployments/{id}/upload-resolution", false, authz.Manage, s.resolveUpload},
+		{get, "/api/v1/jobs", false, authz.Read, s.listJobs},
+		{get, "/api/v1/jobs/{id}", false, authz.Read, s.getJob},
+		{post, "/api/v1/jobs/{id}/retry", false, authz.Deploy, s.retryJob},
+		{post, "/api/v1/jobs/{id}/adcs-recovery", false, authz.ForceRenew, s.recoverADCSRequest},
+
+		{get, "/api/v1/policy", false, authz.Read, s.getPolicy},
+		{put, "/api/v1/policy", false, authz.Manage, s.setPolicy},
+		{get, "/api/v1/retention", false, authz.Manage, s.retentionReport},
+		{put, "/api/v1/retention", false, authz.Manage, s.setRetention},
+
+		{get, "/api/v1/approvals", false, authz.Read, s.listApprovals},
+		{post, "/api/v1/approvals", false, authz.Manage, s.createApproval},
+		{post, "/api/v1/approvals/preview", false, authz.Read, s.previewApproval},
+		{post, "/api/v1/approvals/{id}/revoke", false, authz.Manage, s.revokeApproval},
+		{post, "/api/v1/approvals/{id}/confirm", false, authz.Manage, s.confirmStandingApproval},
+		{post, "/api/v1/approvals/{id}/confirm/reauth", false, authz.Manage, s.reauthStandingApproval},
+
+		{get, "/api/v1/notification-channel-kinds", false, authz.Read, s.notificationKinds},
+		{get, "/api/v1/notification-channels", false, authz.Read, s.notificationChannels},
+		{post, "/api/v1/notification-channels", false, authz.Manage, s.createNotificationChannel},
+		{get, "/api/v1/notification-channels/{id}", false, authz.Read, s.notificationChannel},
+		{put, "/api/v1/notification-channels/{id}", false, authz.Manage, s.updateNotificationChannel},
+		{del, "/api/v1/notification-channels/{id}", false, authz.Manage, s.deleteNotificationChannel},
+		{post, "/api/v1/notification-channels/{id}/test", false, authz.Manage, s.testNotificationChannel},
+		{get, "/api/v1/notification-rules", false, authz.Read, s.notificationRules},
+		{post, "/api/v1/notification-rules", false, authz.Manage, s.createNotificationRule},
+		{get, "/api/v1/notification-rules/{id}", false, authz.Read, s.notificationRule},
+		{put, "/api/v1/notification-rules/{id}", false, authz.Manage, s.updateNotificationRule},
+		{del, "/api/v1/notification-rules/{id}", false, authz.Manage, s.deleteNotificationRule},
+		{get, "/api/v1/notification-outbox", false, authz.Read, s.notificationOutbox},
+
+		{get, "/api/v1/alerts", false, authz.Read, s.listAlerts},
+		{post, "/api/v1/alerts/clear", false, authz.Read, s.clearAlerts},
+		{get, "/api/v1/audit", false, authz.Read, s.listAudit},
+		{get, "/api/v1/audit/verify", false, authz.Manage, s.verifyAudit},
+		{get, "/api/v1/reports/certificates", false, authz.Read, s.reportCertificates},
+		{get, "/api/v1/reports/expiry.ics", false, authz.Read, s.reportExpiry},
+		{get, "/api/v1/reports/audit", false, authz.Read, s.reportAudit},
+		{get, "/api/v1/backup-status", false, authz.Read, s.backupStatus},
+		{get, "/api/v1/settings/monitoring", false, authz.Read, s.monitoringStatus},
+		{put, "/api/v1/settings/heartbeat", false, authz.Manage, s.setHeartbeat},
+		{put, "/api/v1/settings/metrics", false, authz.Manage, s.setMetricsSettings},
+		{post, "/api/v1/settings/metrics-token", false, authz.Manage, s.rotateMetricsToken},
+		{del, "/api/v1/settings/metrics-token", false, authz.Manage, s.revokeMetricsToken},
+		{get, "/api/v1/updates", false, authz.Read, s.updateStatus},
+		{put, "/api/v1/updates/policy", false, authz.Manage, s.updatePolicy},
+		{post, "/api/v1/updates/check", false, authz.Manage, s.updateCheck},
+		{post, "/api/v1/updates/prepare", false, authz.Manage, s.updateRequest("prepare")},
+		{post, "/api/v1/updates/install", false, authz.Manage, s.updateRequest("install")},
+		{post, "/api/v1/updates/cancel", false, authz.Manage, s.updateRequest("cancel")},
+		{post, "/api/v1/restore/acknowledge", false, authz.Manage, s.acknowledgeRestore},
+	}, slices.Concat(s.workerAdminRoutes(), s.signInRoutes(), s.mcpAdminRoutes(), s.monitorRoutes(), s.enrollmentRoutes())...)
+}
+
+var causeBundle, causeBundleModified = web.MustCauseBundle()
+
+// Handler builds the HTTP handler. The API and the console files have separate
+// muxes, so no console path can shadow an API path.
+func (s *Server) Handler() http.Handler {
+	api := http.NewServeMux()
+	routes := s.routes()
+	for _, rt := range routes {
+		api.Handle(rt.method+" "+rt.path, s.endpoint(rt))
+	}
+	mcp := s.mcpHandler(routes)
+	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not found")
+	})
+	console := http.NewServeMux()
+	if s.Brand != nil {
+		console.Handle("GET /brand/", http.StripPrefix("/brand/", files(s.Brand)))
+	}
+	if s.Static != nil {
+		const name = "cause-labels.js"
+		console.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
+			http.ServeContent(w, r, name, causeBundleModified, bytes.NewReader(causeBundle))
+		})
+		console.Handle("GET /", files(s.Static))
+	}
+	return s.secure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil && len(r.TLS.PeerCertificates) != 0 {
+			writeError(w, http.StatusUnauthorized, "client certificates are not accepted on the console")
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			api.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/acme/") && s.Enrollment != nil {
+			s.Enrollment.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/mcp" {
+			mcp.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/metrics" {
+			s.serveMetrics(w, r)
+			return
+		}
+		console.ServeHTTP(w, r)
+	}))
+}
+
+// files serves a directory without listings or paths that start with an
+// underscore or a dot (working material that is not part of the console).
+func files(root fs.FS) http.Handler {
+	server := http.FileServerFS(root)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/")
+		for _, part := range strings.Split(path, "/") {
+			if strings.HasPrefix(part, "_") || strings.HasPrefix(part, ".") {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		if path == "" {
+			path = "."
+		}
+		info, err := fs.Stat(root, strings.TrimSuffix(path, "/"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if info.IsDir() {
+			if _, err := fs.Stat(root, strings.TrimPrefix(strings.TrimSuffix(path, "/")+"/index.html", "./")); err != nil {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		server.ServeHTTP(w, r)
+	})
+}
+
+// decode reads one JSON object and refuses unknown fields.
+func decode(c *call, into any) error {
+	d := json.NewDecoder(c.r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(into); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return err
+		}
+		// The decoder's message can quote the body, which may hold a secret.
+		return fmt.Errorf("%w: not the expected JSON object", errBadRequest)
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%w: trailing data", errBadRequest)
+	}
+	return nil
+}
+
+// secretField reads a JSON string into a Secret without keeping it as a field
+// of a type that could be logged or serialised.
+type secretField struct{ value vault.Secret }
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (f *secretField) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return errBadRequest
+	}
+	f.value = vault.SecretString(s)
+	return nil
+}

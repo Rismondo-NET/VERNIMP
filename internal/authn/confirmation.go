@@ -1,0 +1,131 @@
+package authn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+const RecentConfirmationLifetime = 10 * time.Minute
+
+type Confirmation struct {
+	Method string
+	At     time.Time
+	Reused bool
+}
+
+// OrderInstallConfirmation checks only the choice for orders and updates.
+func (s *Service) OrderInstallConfirmation(ctx context.Context, q store.Querier, token string, user store.User) (Confirmation, error) {
+	orderInstall, _, err := s.LoginConfirmations(ctx, q, token, user)
+	return orderInstall, err
+}
+
+// RenewalConfirmation checks only the choice for standing renewal grants.
+func (s *Service) RenewalConfirmation(ctx context.Context, q store.Querier, token string, user store.User) (Confirmation, error) {
+	_, renewal, err := s.LoginConfirmations(ctx, q, token, user)
+	return renewal, err
+}
+
+// LoginConfirmations reads both independent administrator choices without
+// opening the recent approval window. Callers must recheck the selected
+// action in the transaction that admits it.
+func (s *Service) LoginConfirmations(ctx context.Context, q store.Querier, token string, user store.User) (orderInstall, renewal Confirmation, err error) {
+	if token == "" || len(token) > 128 || user.Disabled || user.Role != string(authz.Admin) {
+		return orderInstall, renewal, nil
+	}
+	source := UserSource(user)
+	if source != SourceLocal && source != SourceLDAP {
+		return orderInstall, renewal, nil
+	}
+	now := s.Clock.Now()
+	var created int64
+	var orders, renewals bool
+	// Both the sign-in and the last observed activity must predate this
+	// check, even when the clock has moved backwards.
+	err = q.QueryRowContext(ctx, `SELECT s.created_ms,s.order_install_confirm,s.renewal_confirm FROM sessions s JOIN users u ON u.id=s.user_id
+		WHERE s.id_hash=? AND (s.order_install_confirm=1 OR s.renewal_confirm=1)
+		AND u.id=? AND u.role=? AND u.disabled=0 AND u.team_only=0 AND u.request_only=0
+		AND u.idp_tenant=? AND u.idp_subject=?
+		AND s.expires_ms>? AND s.created_ms<=s.last_seen_ms AND s.last_seen_ms BETWEEN ? AND ?`,
+		digest(token), user.ID, user.Role, user.IDPTenant, user.IDPSubject,
+		store.Ms(now), store.Ms(now.Add(-SessionIdle)), store.Ms(now)).Scan(&created, &orders, &renewals)
+	if errors.Is(err, sql.ErrNoRows) {
+		return orderInstall, renewal, nil
+	}
+	if err != nil {
+		return orderInstall, renewal, err
+	}
+	at := store.T(created)
+	if source == SourceLDAP {
+		active, minutes, err := store.GetLDAPSessionPolicy(ctx, q)
+		if err != nil || !active || now.Sub(at) >= directorySession(minutes) {
+			return orderInstall, renewal, err
+		}
+	}
+	proof := Confirmation{Method: "session_login", At: at, Reused: true}
+	if orders {
+		orderInstall = proof
+	}
+	if renewals {
+		renewal = proof
+	}
+	return orderInstall, renewal, nil
+}
+
+// RememberConfirmation opens the approval window after a fresh confirmation
+// for an approval. Other confirmation purposes do not use it.
+func (s *Service) RememberConfirmation(ctx context.Context, token string, user store.User, method string) (Confirmation, error) {
+	if token == "" {
+		return Confirmation{}, ErrSession
+	}
+	now := store.T(store.Ms(s.Clock.Now()))
+	res, err := s.DB.SQL().ExecContext(ctx, `UPDATE sessions SET confirmed_ms=?,confirmed_role=?,confirmed_method=?
+		WHERE id_hash=? AND user_id=? AND expires_ms>? AND last_seen_ms>=?
+		AND EXISTS (SELECT 1 FROM users WHERE id=? AND role=? AND disabled=0)`,
+		store.Ms(now), user.Role, method, digest(token), user.ID, store.Ms(now), store.Ms(now.Add(-SessionIdle)), user.ID, user.Role)
+	if err != nil {
+		return Confirmation{}, err
+	}
+	if count, err := res.RowsAffected(); err != nil || count != 1 {
+		return Confirmation{}, errors.Join(ErrSession, err)
+	}
+	return Confirmation{Method: method, At: now}, nil
+}
+
+// ConfirmationSessionValid checks a fresh action's session again in the
+// transaction that performs it, without opening the approval window.
+func (s *Service) ConfirmationSessionValid(ctx context.Context, q store.Querier, token string, user store.User) (bool, error) {
+	var valid bool
+	now := s.Clock.Now()
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id
+		WHERE s.id_hash=? AND u.id=? AND u.role=? AND u.disabled=0 AND s.expires_ms>? AND s.last_seen_ms>=?)`,
+		digest(token), user.ID, user.Role, store.Ms(now), store.Ms(now.Add(-SessionIdle))).Scan(&valid)
+	return valid, err
+}
+
+// RecentConfirmation reads an unexpired proof of this session and role. A
+// backward clock adjustment cannot make a confirmation from the future valid.
+func (s *Service) RecentConfirmation(ctx context.Context, q store.Querier, token string, user store.User) (Confirmation, error) {
+	var proof Confirmation
+	if token == "" {
+		return proof, nil
+	}
+	now := s.Clock.Now()
+	var at int64
+	err := q.QueryRowContext(ctx, `SELECT s.confirmed_ms,s.confirmed_method FROM sessions s JOIN users u ON u.id=s.user_id
+		WHERE s.id_hash=? AND u.id=? AND u.role=? AND u.disabled=0 AND s.confirmed_role=u.role
+		AND s.expires_ms>? AND s.last_seen_ms>=? AND s.confirmed_ms<=? AND s.confirmed_ms>?`,
+		digest(token), user.ID, user.Role, store.Ms(now), store.Ms(now.Add(-SessionIdle)), store.Ms(now), store.Ms(now.Add(-RecentConfirmationLifetime))).Scan(&at, &proof.Method)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Confirmation{}, nil
+	}
+	if err != nil {
+		return Confirmation{}, err
+	}
+	proof.At, proof.Reused = store.T(at), true
+	return proof, nil
+}

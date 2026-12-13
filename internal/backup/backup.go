@@ -1,0 +1,334 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+)
+
+const createdAction = "backup.created"
+
+// Step reports one completed step and contains no filesystem paths or secrets.
+type Step func(string)
+
+func (s Step) say(msg string) {
+	if s != nil {
+		s(msg)
+	}
+}
+
+// CreateOptions describes an online backup. Zero Keep disables pruning.
+type CreateOptions struct {
+	Database, Out, ServerVersion string
+	KEKFile                      string
+	KEKVersion                   uint32
+	Keep                         int
+	Clock                        clock.Clock
+	Progress                     Step
+}
+
+// Record is the immutable history of one verified backup created by this instance.
+type Record struct {
+	CreatedAt     time.Time  `json:"createdAt"`
+	Name          string     `json:"name"`
+	SizeBytes     int64      `json:"sizeBytes"`
+	ChainHead     audit.Head `json:"chainHead"`
+	Authenticated bool       `json:"authenticated"`
+}
+
+// Create snapshots the source without taking the server's instance lock. The
+// source handle is opened without migrations; only the success audit mutates it.
+func Create(ctx context.Context, opt CreateOptions) (Record, error) {
+	var out Record
+	if opt.Clock == nil || opt.Database == "" || opt.Out == "" || opt.ServerVersion == "" || opt.KEKFile == "" || opt.Keep < 0 {
+		return out, errors.New("backup requires a database, output directory, server version, clock, key-encryption key file and non-negative retention")
+	}
+	v, err := loadKey(opt.KEKFile, opt.KEKVersion)
+	if err != nil {
+		return out, wrap("backup_key_unavailable", "the configured key-encryption key file could not be loaded", err)
+	}
+	live, err := store.OpenExisting(ctx, opt.Database)
+	if err != nil {
+		return out, wrap("backup_source_unavailable", "the existing database could not be opened", err)
+	}
+	defer live.Close()
+	if ok, err := (&keystore.Keystore{Vault: v}).ProveKEK(ctx, live.SQL()); err != nil || !ok {
+		return out, wrap("backup_key_unverified", "the configured key-encryption key could not be proved against the source database", err)
+	}
+	// Read the anchor first: a concurrent anchor append cannot then name a
+	// commit from after the SQLite snapshot. Ignore a partial final line.
+	anchor, err := readAnchor(opt.Database + ".audit-anchor")
+	if err != nil {
+		return out, wrap("backup_anchor_invalid", "the source audit anchor is missing or unreadable", err)
+	}
+	if err := os.MkdirAll(opt.Out, 0o700); err != nil {
+		return out, fileError(err)
+	}
+	stage, err := os.MkdirTemp(opt.Out, ".vernimp-backup-")
+	if err != nil {
+		return out, fileError(err)
+	}
+	defer os.RemoveAll(stage)
+	snapshot := filepath.Join(stage, databaseName)
+	file, err := os.OpenFile(snapshot, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return out, fileError(err)
+	}
+	if err := file.Close(); err != nil {
+		return out, fileError(err)
+	}
+	createdAt := opt.Clock.Now().UTC()
+	if _, err := live.SQL().ExecContext(ctx, `VACUUM INTO ?`, snapshot); err != nil {
+		return out, wrap("backup_snapshot_failed", "SQLite could not take the backup snapshot", err)
+	}
+	opt.Progress.say("SQLite snapshot taken.")
+	m, err := describe(ctx, opt.Clock, snapshot, anchor, Manifest{FormatVersion: formatVersion, ServerVersion: opt.ServerVersion, CreatedAt: createdAt})
+	if err != nil {
+		return out, err
+	}
+	sha, err := fileDigest(ctx, snapshot)
+	if err != nil {
+		return out, fileError(err)
+	}
+	m.SHA256 = map[string]string{databaseName: sha, anchorName: digest(anchor)}
+	name := namePrefix(m) + strings.TrimPrefix(store.NewID("archive"), "archive_") + ".vbackup"
+	archive := filepath.Join(stage, name)
+	f, err := os.OpenFile(archive, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return out, fileError(err)
+	}
+	err = writeArchive(ctx, f, m, snapshot, anchor, v)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
+		return out, fileError(err)
+	}
+	opt.Progress.say("Authenticated archive written; it does not contain the key-encryption key.")
+	if err := os.Remove(snapshot); err != nil {
+		return out, fileError(err)
+	}
+	if _, _, err := verify(ctx, opt.Clock, archive, snapshot, v, false); err != nil {
+		return out, err
+	}
+	if err := proveKey(ctx, snapshot, v); err != nil {
+		return out, err
+	}
+	opt.Progress.say("Archive authentication, checksums, snapshot and audit chain verified.")
+	st, err := os.Stat(archive)
+	if err != nil {
+		return out, fileError(err)
+	}
+	// Use a hard link, not a rename that can overwrite an existing file.
+	// Publish only after the entire archive has been verified and flushed.
+	if err := os.Link(archive, filepath.Join(opt.Out, name)); err != nil {
+		return out, fileError(err)
+	}
+	out = Record{CreatedAt: m.CreatedAt, Name: name, SizeBytes: st.Size(), ChainHead: m.ChainHead, Authenticated: true}
+	if err := syncDir(opt.Out); err != nil {
+		return out, fileError(err)
+	}
+	opt.Progress.say("Verified archive published: " + name)
+	err = audit.New(live, opt.Clock).Append(ctx, audit.Event{Actor: "cli", Action: createdAction, ObjectType: "instance", ObjectID: m.InstanceID,
+		Detail: map[string]any{"name": name, "size_bytes": st.Size(), "created_at": m.CreatedAt, "head_seq": m.ChainHead.Seq, "head_hash": m.ChainHead.Hash, "head_rows": m.ChainHead.Rows, "authenticated": true}})
+	if err != nil {
+		return out, wrap("backup_audit_failed", "the verified archive exists, but its success could not be recorded in the live audit log", err)
+	}
+	opt.Progress.say("Backup recorded in the live audit log.")
+	if opt.Keep > 0 {
+		n, err := prune(opt.Out, m.InstanceID, opt.Keep)
+		if err != nil {
+			return out, wrap("backup_retention_failed", "the backup succeeded, but the retention pass did not finish", err)
+		}
+		opt.Progress.say(fmt.Sprintf("Retention removed %d older archive(s).", n))
+	}
+	return out, nil
+}
+
+func readAnchor(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxAnchor+1))
+	if err != nil {
+		return nil, err
+	}
+	i := bytes.LastIndexByte(b, '\n')
+	if i < 0 || len(b) > maxAnchor {
+		return nil, errors.New("no complete audit anchor or anchor too large")
+	}
+	return b[:i+1], nil
+}
+
+func validateAnchor(ctx context.Context, db *store.DB, b []byte) error {
+	if len(b) == 0 || b[len(b)-1] != '\n' {
+		return errors.New("no complete anchor")
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	// Same last/next-to-last recovery semantics as app.checkAnchor. Old lines
+	// can legitimately disagree after an explicitly accepted chain repair.
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-2; i-- {
+		f := strings.Fields(lines[i])
+		if len(f) < 2 {
+			continue
+		}
+		seq, err := strconv.ParseInt(f[0], 10, 64)
+		if err != nil || seq < 0 {
+			continue
+		}
+		var got string
+		if err := db.SQL().QueryRowContext(ctx, `SELECT hash FROM audit_log WHERE seq=?`, seq).Scan(&got); err != nil {
+			return err
+		}
+		if got != f[1] {
+			return audit.ErrChainBroken
+		}
+		return nil
+	}
+	return errors.New("no readable audit anchor")
+}
+
+func describe(ctx context.Context, clk clock.Clock, path string, anchor []byte, m Manifest) (Manifest, error) {
+	db, err := store.OpenSnapshot(ctx, path)
+	if err != nil {
+		return m, wrap("backup_snapshot_invalid", "the archived SQLite database could not be opened read-only", err)
+	}
+	defer db.Close()
+	m.SchemaVersion, err = store.SchemaVersion(ctx, db.SQL())
+	if err != nil {
+		return m, wrap("backup_schema_invalid", "the backup database has no readable schema version", err)
+	}
+	latest, err := store.LatestSchemaVersion()
+	if err != nil {
+		return m, err
+	}
+	if m.SchemaVersion < 1 || m.SchemaVersion > latest {
+		return m, schemaError(m.SchemaVersion, latest)
+	}
+	if err := verifySchema(ctx, db.SQL(), m.SchemaVersion, m.FormatVersion == formatVersion); err != nil {
+		return m, err
+	}
+	var check string
+	if err := db.SQL().QueryRowContext(ctx, `PRAGMA integrity_check(1)`).Scan(&check); err != nil || check != "ok" {
+		return m, wrap("backup_snapshot_invalid", "the archived SQLite database did not pass its integrity check", err)
+	}
+	m.InstanceID, _, err = store.GetInstance(ctx, db.SQL())
+	if err != nil || !instancePattern.MatchString(m.InstanceID) {
+		return m, wrap("backup_instance_invalid", "the snapshot does not have a valid instance id; initialize the source first", err)
+	}
+	m.ChainHead, err = audit.New(db, clk).Head(ctx)
+	if err != nil {
+		return m, wrap("backup_audit_invalid", "the audit chain in the snapshot does not verify", err)
+	}
+	if err := validateAnchor(ctx, db, anchor); err != nil {
+		return m, wrap("backup_anchor_invalid", "the source audit anchor does not match the snapshot's audit chain", err)
+	}
+	return m, nil
+}
+
+func verify(ctx context.Context, clk clock.Clock, from, dst string, v *vault.Vault, allowLegacy bool) (Manifest, []byte, error) {
+	m, anchor, err := unpack(ctx, from, dst, v, allowLegacy)
+	if err != nil {
+		var coded cause.Causer
+		if errors.As(err, &coded) {
+			return m, nil, err
+		}
+		return m, nil, wrap("backup_archive_invalid", errArchive.Error(), err)
+	}
+	latest, err := store.LatestSchemaVersion()
+	if err != nil {
+		return m, nil, err
+	}
+	if m.SchemaVersion > latest {
+		return m, nil, schemaError(m.SchemaVersion, latest)
+	}
+	observed, err := describe(ctx, clk, dst, anchor, m)
+	if err != nil {
+		return m, nil, err
+	}
+	if observed.ChainHead != m.ChainHead {
+		return m, nil, wrap("backup_audit_invalid", "the audit chain does not end at the manifest's recorded head", audit.ErrChainBroken)
+	}
+	if observed.SchemaVersion != m.SchemaVersion || observed.InstanceID != m.InstanceID {
+		return m, nil, wrap("backup_archive_invalid", "the backup manifest does not identify the enclosed SQLite database", errArchive)
+	}
+	return m, anchor, nil
+}
+
+func schemaError(version, latest int) error {
+	return wrap("backup_schema_unsupported", fmt.Sprintf("database schema %d is not supported by this binary (supports through %d)", version, latest), nil)
+}
+
+func prune(dir, instance string, keep int) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	type archive struct {
+		path string
+		m    Manifest
+		info os.FileInfo
+	}
+	var all []archive
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		if m, st, ok := candidate(path, instance); ok {
+			all = append(all, archive{path, m, st})
+		}
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if cmp := all[i].m.CreatedAt.Compare(all[j].m.CreatedAt); cmp != 0 {
+			return cmp > 0
+		}
+		// A common tie break means simultaneous retention passes cannot each
+		// decide to delete the other backup at the same clock reading.
+		return all[i].path > all[j].path
+	})
+	var n int
+	var errs []error
+	for _, a := range all[min(keep, len(all)):] {
+		if st, err := os.Lstat(a.path); err != nil || !os.SameFile(a.info, st) {
+			continue
+		}
+		if err := os.Remove(a.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		} else if err == nil {
+			n++
+		}
+	}
+	if n > 0 {
+		errs = append(errs, syncDir(dir))
+	}
+	return n, errors.Join(errs...)
+}
+
+func syncDir(path string) error {
+	// Windows FlushFileBuffers does not support directory handles. Payloads
+	// have already been flushed, and no unquarantined database is published.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}

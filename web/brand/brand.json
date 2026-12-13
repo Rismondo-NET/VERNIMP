@@ -1,0 +1,39 @@
+{
+  "_comment": "The one place the VERNIMP identity is defined. See docs/BRAND.md for the build that generates the SVGs, PNGs, sign-in artwork, console brand.css and inline brand markup in index.html.",
+  "name": "VERNIMP",
+  "tagline": "Certificates In. Trust Out.",
+  "colours": {
+    "accent": "#b9474f",
+    "accentName": "Hagebuttenrot (rosehip red)",
+    "accentInk": "#ffffff",
+    "graphite": "#080f14",
+    "white": "#f5f7fa",
+    "sidebarDark": "#060c11",
+    "sidebarMid": "#11161d",
+    "sidebarTint": "#271f29"
+  },
+  "mark": {
+    "horn": [18, 2],
+    "browInner": [38, 32],
+    "browNotch": 58,
+    "temple": [6, 36],
+    "browPoint": 84,
+    "jawTop": [4, 46],
+    "jawInner": [16, 56],
+    "jawNotch": 104,
+    "chin": 126,
+    "eye": [[27, 58], [57, 83], [61, 96], [38, 73]]
+  },
+  "markSmall": {
+    "horn": [18, 2],
+    "browInner": [38, 32],
+    "browNotch": 58,
+    "temple": [6, 36],
+    "browPoint": 82,
+    "jawTop": [3, 45],
+    "jawInner": [15, 55],
+    "jawNotch": 103,
+    "chin": 127,
+    "eye": [[23, 56], [58, 80], [62, 98], [36, 76]]
+  }
+}

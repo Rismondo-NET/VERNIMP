@@ -1,0 +1,3456 @@
+//go:build linux
+
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/deploy"
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters/hostagent"
+	"github.com/Rismondo-NET/VERNIMP/internal/app"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/updates"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
+	"golang.org/x/sys/unix"
+)
+
+func TestLinuxFreshInstallRejectsRetainedState(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(t.TempDir(), "10-local-scope.conf")
+	files := []string{path}
+	if err := linuxCheckFreshInstall(dir, files); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"identity.json", "identity.pem", "update-ready", "files-pending.json", "vernimp-agent"} {
+		state := t.TempDir()
+		file := filepath.Join(state, name)
+		if err := os.WriteFile(file, []byte("previous"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := linuxCheckFreshInstall(state, files); err == nil {
+			t.Errorf("fresh install accepted retained %s", name)
+		}
+		if data, err := os.ReadFile(file); err != nil || string(data) != "previous" {
+			t.Errorf("changed retained %s: %v", name, err)
+		}
+	}
+	if err := os.Symlink("missing", path); err != nil {
+		t.Fatal(err)
+	}
+	if err := linuxCheckFreshInstall(dir, files); err == nil {
+		t.Fatal("fresh install accepted an existing scope symlink")
+	}
+}
+
+func TestLinuxConfigMustFitOnRestart(t *testing.T) {
+	config := linuxConfig{Server: "https://worker.lab.test", Hostname: "host.lab.test",
+		InstalledDigest: linuxDigest([]byte("old")), InstalledVersion: "1.2.3",
+		Units: map[string]linuxUnit{"web.service": {Profile: linuxbinding.Generic, Action: "reload", Test: []string{"/usr/bin/check", "ok"}}}}
+	if err := config.validate(); err != nil {
+		t.Fatal(err)
+	}
+	config.Units["web.service"].Test[1] = strings.Repeat("x", 64<<10)
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := linuxWriteJSON(path, config); err != nil {
+		t.Fatal(err)
+	}
+	var reloaded linuxConfig
+	if err := linuxLoadJSON(path, &reloaded); err == nil {
+		t.Fatal("oversized fixture unexpectedly loaded")
+	}
+	if err := config.validate(); err == nil {
+		t.Fatal("allow accepted a configuration which prevents the service from restarting")
+	}
+}
+
+func TestLinuxUpdateRefusesUntrustedDigestBeforeDownloading(t *testing.T) {
+	u, target := linuxStageFixture(t, "1.2.3", "1.2.4", true)
+	target.SHA256 = linuxDigest([]byte("untrusted"))
+	if err := u.stage(target, u.clock.Now().Add(time.Minute)); err == nil {
+		t.Fatal("untrusted digest admitted")
+	}
+}
+
+func TestLinuxStageRequiresCommittedRunningVersion(t *testing.T) {
+	testLinuxStageWithTrust(t, "1.2.2", "1.2.4", true)
+}
+
+func TestLinuxStageProductionTrustRefusesUnapprovedDigest(t *testing.T) {
+	testLinuxStageWithTrust(t, "1.2.3", "1.2.4", false)
+}
+
+func TestLinuxStageRefusesVersionOutsideLocalTrust(t *testing.T) {
+	testLinuxStageWithTrust(t, "1.2.3", "1.2.5", true)
+}
+
+func testLinuxStageWithTrust(t *testing.T, installed, approvedVersion string, approve bool) {
+	t.Helper()
+	u, target := linuxStageFixture(t, installed, approvedVersion, approve)
+	if err := u.stage(target, u.clock.Now().Add(time.Minute)); err == nil {
+		t.Fatal("stage accepted an unauthorized update")
+	}
+}
+
+func linuxStageFixture(t *testing.T, installed, approvedVersion string, approve bool) (linuxUpdater, updateTarget) {
+	t.Helper()
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	state := t.TempDir()
+	target := updateTarget{ID: "wau_test", Version: "1.2.4", SHA256: linuxDigest([]byte("next"))}
+	config := linuxConfig{InstalledVersion: installed, InstalledDigest: linuxDigest([]byte("old")), UpdateVersions: map[string]string{target.SHA256: approvedVersion}}
+	if approve {
+		config.UpdateDigests = []string{target.SHA256}
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := linuxWriteJSON(path, config); err != nil {
+		t.Fatal(err)
+	}
+	u := linuxUpdater{clock: c, ctx: t.Context(), state: state, trustPath: path, version: "1.2.3", pinsPath: filepath.Join(filepath.Dir(path), publisherPinsFile), download: func(context.Context, updateTarget) ([]byte, error) {
+		t.Fatal("download started without committed local trust")
+		return nil, nil
+	}}
+	u.activePath = filepath.Join(filepath.Dir(path), "service")
+	if err := linuxAtomic(u.activePath, []byte("old"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return u, target
+}
+
+func TestLinuxStageRequiresTrustedRollbackImage(t *testing.T) {
+	for _, when := range []string{"before", "during"} {
+		t.Run(when, func(t *testing.T) {
+			u, target := linuxStageFixture(t, "1.2.3", "1.2.4", true)
+			replace := func() {
+				t.Helper()
+				if err := linuxAtomic(u.activePath, []byte("different build"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if when == "before" {
+				replace()
+			}
+			downloaded := false
+			u.download = func(context.Context, updateTarget) ([]byte, error) {
+				downloaded = true
+				replace()
+				return []byte("next"), nil
+			}
+			if err := u.stage(target, u.clock.Now().Add(time.Minute)); err == nil || downloaded != (when == "during") {
+				t.Fatalf("rollback image changed %s download: downloaded=%t, err=%v", when, downloaded, err)
+			}
+			if poll, err := u.poll(); err != nil || poll != (updatePoll{}) {
+				t.Fatalf("failed staging blocked ordinary polls: %+v, %v", poll, err)
+			}
+			if files, err := os.ReadDir(u.state); err != nil || len(files) != 0 {
+				t.Fatalf("failed staging left files: %v, %v", files, err)
+			}
+		})
+	}
+}
+
+func TestLinuxCopyRejectsSubstitutedImage(t *testing.T) {
+	u := linuxUpdater{state: t.TempDir()}
+	p := updatePlan{ID: "wau_test", NewSHA256: linuxDigest([]byte("approved"))}
+	if err := linuxAtomic(u.image(p, updateNext), []byte("substituted"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.copyVerified(p, updateNext, updateActive); !errors.Is(err, errLinuxUpdateDigest) {
+		t.Fatalf("copied substituted image: %v", err)
+	}
+}
+
+func TestLinuxPublishRejectsSubstitutedImage(t *testing.T) {
+	p := updatePlan{NewSHA256: linuxDigest([]byte("approved")), NextVersion: "1.2.4"}
+	dir := t.TempDir()
+	paths := linuxInstalledImages{config: filepath.Join(dir, "config.json"), cli: filepath.Join(dir, "cli"), watchdog: filepath.Join(dir, "watchdog")}
+	active := filepath.Join(dir, "service")
+	if err := linuxAtomic(active, []byte("substituted"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := paths.publish(active, p, linuxConfig{UpdateVersions: map[string]string{p.NewSHA256: p.NextVersion}}); !errors.Is(err, errLinuxUpdateDigest) {
+		t.Fatalf("published substituted image: %v", err)
+	}
+}
+
+func testLinuxWatchPlan(t *testing.T, phase string, approved bool) (linuxUpdater, updatePlan, linuxConfig) {
+	t.Helper()
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	dir := t.TempDir()
+	p := updatePlan{ID: "wau_test", PreviousVersion: "1.2.3", NextVersion: "1.2.4", OldSHA256: linuxDigest([]byte("old")), NewSHA256: linuxDigest([]byte("new")),
+		Phase: phase, PreparedUntil: c.Now().Add(time.Minute), Deadline: c.Now().Add(time.Minute)}
+	trust := linuxConfig{InstalledVersion: p.PreviousVersion, InstalledDigest: p.OldSHA256, UpdateVersions: map[string]string{p.NewSHA256: p.NextVersion}}
+	if approved {
+		trust.UpdateDigests = []string{p.NewSHA256}
+	}
+	u := linuxUpdater{ctx: t.Context(), clock: c, state: dir, protected: &linuxInstalledImages{
+		config: filepath.Join(dir, "config.json"), cli: filepath.Join(dir, "cli"), watchdog: filepath.Join(dir, "watchdog"),
+	}, run: func(context.Context, []string) error { return nil }}
+	if err := linuxWriteJSON(u.protected.config, trust); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.save(p); err != nil {
+		t.Fatal(err)
+	}
+	for slot, data := range map[updateSlot]string{updatePrevious: "old", updateNext: "new", updateActive: "new"} {
+		if err := linuxAtomic(u.image(p, slot), []byte(data), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return u, p, trust
+}
+
+func TestLinuxTrialAcknowledgementDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		beforeDeadline time.Duration
+		want           string
+	}{
+		{"on-time", time.Second, updateCommitted},
+		{"at deadline", 0, updateRollback},
+		{"one minute before trial", updateTrialTime + time.Minute, updateCommitted},
+		{"clock stepped back too far", updateTrialTime + time.Minute + time.Nanosecond, updateRollback},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, p, _ := testLinuxWatchPlan(t, updateTrial, true)
+			u.version = p.NextVersion
+			poll, err := u.poll()
+			if err != nil || poll.ID != p.ID {
+				t.Fatalf("trial poll: %+v, %v", poll, err)
+			}
+			c := u.clock.(*clock.Fake)
+			c.Set(p.Deadline)
+			c.StepBack(tc.beforeDeadline)
+			if err := u.acknowledge(poll); err != nil {
+				t.Fatal(err)
+			}
+			// A restarted watchdog can read a timely acknowledgement after
+			// the deadline. An out-of-window reply must never create one.
+			c.Set(p.Deadline.Add(time.Minute))
+			if _, err := u.watchStep(); err != nil {
+				t.Fatal(err)
+			}
+			if plan, err := u.load(); err != nil || plan.Phase != tc.want {
+				t.Fatalf("watchdog selected %q, want %q: %v", plan.Phase, tc.want, err)
+			}
+		})
+	}
+}
+
+func TestLinuxWatchChecksRestoredImageAfterRestart(t *testing.T) {
+	u, p, _ := testLinuxWatchPlan(t, updateRolledBack, true)
+	if err := linuxAtomic(u.path("update-ready"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := u.watchStep(); err == nil || done {
+		t.Error("watchdog finalized rollback while the trial image was still installed")
+	}
+	if _, err := os.Lstat(u.path("update-ready")); err != nil {
+		t.Errorf("lost watchdog trigger: %v", err)
+	}
+	if _, err := os.Lstat(u.path("update-refused")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("recorded refusal without a verified rollback: %v", err)
+	}
+	if err := u.copyVerified(p, updatePrevious, updateActive); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := u.watchStep(); err != nil || !done {
+		t.Fatalf("did not finish verified rollback: %v", err)
+	}
+}
+
+func TestLinuxWatchRejectsDifferentInstalledRelease(t *testing.T) {
+	u, p, _ := testLinuxWatchPlan(t, updateCommitted, true)
+	p.OldSHA256 = linuxDigest([]byte("unexpected"))
+	if err := u.save(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.watchStep(); err == nil || !strings.Contains(err.Error(), "installed trusted release") {
+		t.Fatalf("watchdog accepted different installed release: %v", err)
+	}
+}
+
+func TestLinuxWatchRejectsUnapprovedCommit(t *testing.T) {
+	u, _, _ := testLinuxWatchPlan(t, updateCommitted, false)
+	if _, err := u.watchStep(); err == nil || !strings.Contains(err.Error(), "outside local trust") {
+		t.Fatalf("watchdog accepted an unapproved commit: %v", err)
+	}
+}
+
+func TestLinuxWatchRollsBackUnapprovedTrial(t *testing.T) {
+	u, p, _ := testLinuxWatchPlan(t, updateTrial, false)
+	if _, err := u.watchStep(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := u.load()
+	if err != nil || got.Phase != updateRolledBack {
+		t.Fatalf("unapproved trial was not rolled back: %s, %v", got.Phase, err)
+	}
+	if sha, err := linuxImageDigest(u.image(p, updateActive)); err != nil || sha != p.OldSHA256 {
+		t.Fatalf("original executable not selected: %v", err)
+	}
+}
+
+func TestLinuxWatchRejectsForgedVersion(t *testing.T) {
+	u, p, _ := testLinuxWatchPlan(t, updateCommitted, true)
+	p.NextVersion = "999999999.0.0"
+	if err := u.save(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.watchStep(); err == nil {
+		t.Fatal("watchdog accepted forged version")
+	}
+	var trust linuxConfig
+	if err := linuxLoadJSON(u.protected.config, &trust); err != nil || trust.InstalledVersion != p.PreviousVersion {
+		t.Fatalf("installed version changed: %q, %v", trust.InstalledVersion, err)
+	}
+}
+
+func TestLinuxConfigRejectsRuleOutsideScope(t *testing.T) {
+	config := linuxConfig{Server: "https://worker.lab.test", Hostname: "host.lab.test", Paths: []string{"/etc/web-tls"},
+		PathRules: map[string]linuxPathRule{"/etc/other-tls": {Recursive: true}}}
+	if err := config.validate(); !errors.Is(err, errLinuxPath) {
+		t.Fatalf("orphan directory rule accepted: %v", err)
+	}
+}
+
+func TestLinuxConfigTransfersRulesToScope(t *testing.T) {
+	config := linuxConfig{Server: "https://worker.lab.test", Hostname: "host.lab.test", Paths: []string{"/etc/web-tls"},
+		PathRules: map[string]linuxPathRule{"/etc/web-tls": {Recursive: true, UIDs: []int{123}, GIDs: []int{456}}}}
+	if err := config.validate(); err != nil {
+		t.Fatal(err)
+	}
+	scope := config.scope()
+	path := "/etc/web-tls/nested/leaf.pem"
+	if err := scope.allowOwner(path, 123, 456, linuxUnit{}); err != nil {
+		t.Fatalf("local recursive ownership policy was lost: %v", err)
+	}
+	if err := scope.allowOwner(path, 0, 0, linuxUnit{}); !errors.Is(err, errLinuxOwnership) {
+		t.Fatalf("explicit owners did not replace defaults: %v", err)
+	}
+}
+
+func TestLinuxApplyRejectsPendingAndUnapprovedOwner(t *testing.T) {
+	s := newLinuxFileTest(t)
+	tx := linuxTransaction{Binding: "test", Changes: []linuxChange{{Path: "/certs/leaf.pem", After: linuxTestSnapshot("leaf")}}}
+	if err := os.WriteFile(s.pending(), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.apply(t.Context(), tx, "", linuxUnit{}); !errors.Is(err, errLinuxUnknown) {
+		t.Fatalf("overwrote a pending transaction: %v", err)
+	}
+	if err := os.Remove(s.pending()); err != nil {
+		t.Fatal(err)
+	}
+	tx.Changes[0].After.UID = os.Getuid() + 1
+	if err := s.apply(t.Context(), tx, "", linuxUnit{}); !errors.Is(err, errLinuxOwnership) {
+		t.Fatalf("apply admitted an unauthorized owner: %v", err)
+	}
+}
+
+func TestLinuxApplyRefusesUnapprovedExistingOwner(t *testing.T) {
+	s := newLinuxFileTest(t)
+	before := linuxTestSnapshot("previous")
+	after := linuxTestSnapshot("replacement")
+	after.UID++
+	s.scope.rules["/certs"] = linuxPathRule{UIDs: []int{after.UID}, GIDs: []int{after.GID}}
+	path := filepath.Join(s.state, "certs", "leaf.pem")
+	if err := os.WriteFile(path, before.Data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	tx := linuxTransaction{Binding: "fixture", Changes: []linuxChange{{Path: "/certs/leaf.pem", Before: before, After: after}}}
+	if err := s.apply(t.Context(), tx, "", linuxUnit{}); !errors.Is(err, errLinuxOwnership) {
+		t.Fatalf("want refusal of the existing file's owner, got %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, before.Data) {
+		t.Fatalf("refusal changed the file: %v", err)
+	}
+}
+
+func TestLinuxRestoreRefusesUnapprovedPriorOwner(t *testing.T) {
+	s := newLinuxFileTest(t)
+	previous := linuxTestSnapshot("previous")
+	current := linuxTestSnapshot("current")
+	path := filepath.Join(s.state, "certs", "leaf.pem")
+	if err := os.WriteFile(path, current.Data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	tx := linuxTransaction{Binding: "fixture", Phase: "writing", Changes: []linuxChange{{Path: "/certs/leaf.pem", Before: previous, After: current}}}
+	if err := linuxWriteJSON(s.pending(), tx); err != nil {
+		t.Fatal(err)
+	}
+	// Scope can change while a transaction is held. The original owner is
+	// still writable by this process, but local policy no longer permits it.
+	s.scope.rules["/certs"] = linuxPathRule{UIDs: []int{previous.UID + 1}, GIDs: []int{previous.GID}}
+	if err := s.restore(tx); !errors.Is(err, errLinuxUnknown) {
+		t.Fatalf("want a hold for the unapproved prior owner, got %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, current.Data) {
+		t.Fatalf("refusal changed the file: %v", err)
+	}
+	if _, err := os.Stat(s.pending()); err != nil {
+		t.Fatalf("refusal lost the journal: %v", err)
+	}
+}
+
+func TestLinuxUnrelatedReceiptQuarantineDoesNotHoldDelivery(t *testing.T) {
+	s := newLinuxFileTest(t)
+	bad := s.receipt("unrelated")
+	if err := os.WriteFile(bad, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tx := linuxTransaction{Binding: "test", Changes: []linuxChange{{Path: "/certs/leaf.pem", After: linuxTestSnapshot("leaf")}}}
+	if err := s.apply(t.Context(), tx, "", linuxUnit{}); err != nil {
+		t.Fatalf("invalid unrelated receipt held delivery: %v", err)
+	}
+	if err := s.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(bad + ".quarantined"); err != nil || !s.receiptQuarantined() {
+		t.Fatalf("receipt quarantine did not report its cause: %v", err)
+	}
+}
+
+func testLinuxLeaf(t *testing.T, c clock.Clock, ca bool, signer crypto.Signer, issuer *x509.Certificate) (crypto.Signer, *x509.Certificate) {
+	t.Helper()
+	key, err := pki.GenerateKey(pki.ECDSAP256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "fixture.lab"},
+		NotBefore: c.Now().Add(-time.Hour), NotAfter: c.Now().Add(time.Hour), BasicConstraintsValid: true, IsCA: ca}
+	if ca {
+		template.Subject.CommonName = "fixture issuer"
+		template.KeyUsage = x509.KeyUsageCertSign
+	}
+	if signer == nil {
+		signer, issuer = key, template
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, issuer, key.Public(), signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, cert
+}
+
+func testLinuxDelivery(t *testing.T) linuxDelivery {
+	t.Helper()
+	var kek [vault.KeySize]byte
+	if _, err := rand.Read(kek[:]); err != nil {
+		t.Fatal(err)
+	}
+	defer clear(kek[:])
+	v, err := vault.New(1, kek[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return linuxDelivery{clock: clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), files: newLinuxFileTest(t), vault: v}
+}
+
+func testLinuxImport(t *testing.T, d linuxDelivery, key crypto.Signer, bundle pki.Bundle) (linuxLease, linuxDelivery) {
+	t.Helper()
+	const password = "test-fixture-password"
+	value := vault.SecretString(password)
+	defer value.Zero()
+	data, err := pki.EncodePFX(key, bundle, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { clear(data) })
+	d.fetch = func(context.Context, linuxLease) ([]byte, error) { return bytes.Clone(data), nil }
+	var lease linuxLease
+	lease.Operation.Operation = workerchan.Operation{Kind: workerchan.ImportPFX, Fingerprint: pki.Fingerprint(bundle.Leaf)}
+	lease.Operation.Password = password
+	return lease, d
+}
+
+func TestLinuxBindRefusesUnrelatedExistingCompanion(t *testing.T) {
+	d := testLinuxDelivery(t)
+	_, prev := testLinuxLeaf(t, d.clock, false, nil, nil)
+	key, next := testLinuxLeaf(t, d.clock, false, nil, nil)
+	lease, d := testLinuxImport(t, d, key, pki.Bundle{Leaf: next})
+	if err := d.importPFX(t.Context(), lease); err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := pki.MarshalPKCS8(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer foreign.Zero()
+	if err := os.WriteFile(filepath.Join(d.files.state, "certs", "leaf.pem"), pki.EncodeCertificatesPEM(prev), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.files.state, "certs", "leaf.key"), foreign.Reveal(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b := workerchan.Binding{Kind: linuxbinding.PEM, Params: map[string]string{
+		"certificate_path": "/certs/leaf.pem", "key_path": "/certs/leaf.key", "certificate_uid": strconv.Itoa(os.Getuid()),
+		"key_uid": strconv.Itoa(os.Getuid()), "certificate_gid": strconv.Itoa(os.Getgid()), "key_gid": strconv.Itoa(os.Getgid()),
+	}}
+	from := pki.Fingerprint(prev)
+	o := workerchan.Operation{Kind: workerchan.Bind, Binding: &b, Fingerprint: pki.Fingerprint(next), Previous: &from}
+	if err := d.bind(t.Context(), o, nil); !errors.Is(err, errLinuxDrift) {
+		t.Fatalf("unrelated existing key accepted: %v", err)
+	}
+}
+
+func TestLinuxBindRejectsUnapprovedOwnerBeforeImportLookup(t *testing.T) {
+	d := testLinuxDelivery(t)
+	b := workerchan.Binding{Kind: linuxbinding.PEM, Params: map[string]string{
+		"certificate_path": "/certs/leaf.pem", "certificate_uid": strconv.Itoa(os.Getuid() + 1),
+	}}
+	from := ""
+	o := workerchan.Operation{Kind: workerchan.Bind, Binding: &b, Fingerprint: linuxDigest([]byte("absent certificate")), Previous: &from}
+	if err := d.bind(t.Context(), o, nil); !errors.Is(err, errLinuxOwnership) {
+		t.Fatalf("bind did not refuse unauthorized owner: %v", err)
+	}
+}
+
+func TestLinuxBindingRequiresLocallyConfiguredUnitProfile(t *testing.T) {
+	const service = "web.service"
+	binding := workerchan.Binding{Kind: linuxbinding.Nginx, Params: map[string]string{
+		"unit": service, "certificate_path": "/certs/leaf.pem", "key_path": "/certs/leaf.key",
+	}}
+	d := linuxDelivery{units: map[string]linuxUnit{service: {Profile: linuxbinding.Nginx, Action: "reload"}}}
+	if _, _, err := d.selector(binding); err != nil {
+		t.Fatalf("refused the locally configured profile: %v", err)
+	}
+	d.units[service] = linuxUnit{Profile: linuxbinding.Apache, Action: "reload"}
+	if _, _, err := d.selector(binding); !errors.Is(err, errLinuxUnit) {
+		t.Errorf("allowed a different profile for the unit: %v", err)
+	}
+	delete(d.units, service)
+	if _, _, err := d.selector(binding); !errors.Is(err, errLinuxUnit) {
+		t.Errorf("allowed a unit missing from local scope: %v", err)
+	}
+}
+
+func TestLinuxImportRejectsRootInArtifact(t *testing.T) {
+	d := testLinuxDelivery(t)
+	rootKey, root := testLinuxLeaf(t, d.clock, true, nil, nil)
+	key, leaf := testLinuxLeaf(t, d.clock, false, rootKey, root)
+	lease, d := testLinuxImport(t, d, key, pki.Bundle{Leaf: leaf, Chain: []*x509.Certificate{root}})
+	if err := d.importPFX(t.Context(), lease); !errors.Is(err, errLinuxChain) {
+		t.Fatalf("root accepted in artifact: %v", err)
+	}
+}
+
+func TestLinuxImportedRejectsRootInCachedArtifact(t *testing.T) {
+	d := testLinuxDelivery(t)
+	rootKey, root := testLinuxLeaf(t, d.clock, true, nil, nil)
+	key, leaf := testLinuxLeaf(t, d.clock, false, rootKey, root)
+	keyBytes, err := pki.MarshalPKCS8(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keyBytes.Zero()
+	payload, err := json.Marshal(linuxImported{PEM: pki.EncodeCertificatesPEM(leaf, root), Key: keyBytes.Reveal()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(payload)
+	value := vault.NewSecret(payload)
+	defer value.Zero()
+	fp := pki.Fingerprint(leaf)
+	sealed, err := d.vault.Seal(fp, linuxCachePurpose, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := linuxWriteJSON(d.cachePath(fp), sealed); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.imported(fp); !errors.Is(err, errLinuxChain) {
+		t.Fatalf("root accepted from cached artifact: %v", err)
+	}
+}
+
+func TestLinuxReadRejectsCAAsPreviousLeaf(t *testing.T) {
+	d := testLinuxDelivery(t)
+	_, root := testLinuxLeaf(t, d.clock, true, nil, nil)
+	if err := os.WriteFile(filepath.Join(d.files.state, "certs", "leaf.pem"), pki.EncodeCertificatesPEM(root), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b := workerchan.Binding{Kind: linuxbinding.PEM, Params: map[string]string{"certificate_path": "/certs/leaf.pem"}}
+	if _, err := d.read(b, nil); !errors.Is(err, errLinuxDrift) {
+		t.Fatalf("CA was accepted as an existing leaf: %v", err)
+	}
+}
+
+func TestLinuxPrunePreservesCurrentlyDeployedReceipt(t *testing.T) {
+	d := testLinuxDelivery(t)
+	_, leaf := testLinuxLeaf(t, d.clock, false, nil, nil)
+	b := workerchan.Binding{Kind: linuxbinding.PEM, Params: map[string]string{"certificate_path": "/certs/leaf.pem"}}
+	binding, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(d.files.state, "certs", "leaf.pem")
+	pem := pki.EncodeCertificatesPEM(leaf)
+	if err := os.WriteFile(path, pem, 0600); err != nil {
+		t.Fatal(err)
+	}
+	receipt := d.files.receipt(string(binding))
+	tx := linuxTransaction{Binding: string(binding), Phase: "applied", To: pki.Fingerprint(leaf),
+		Changes: []linuxChange{{Path: b.Params["certificate_path"], After: linuxTestSnapshot(string(pem))}}}
+	if err := linuxWriteJSON(receipt, tx); err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{linuxDigest(binding)}
+	if err := d.files.pruneReceipts(keys); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(receipt); err != nil {
+		t.Fatalf("server instruction removed a deployed certificate receipt: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.files.pruneReceipts(keys); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(receipt); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("inactive receipt was not pruned: %v", err)
+	}
+}
+
+func TestLinuxCLISelfCheckRequiresProtectedTrustedImage(t *testing.T) {
+	image := []byte("installed executable")
+	path := filepath.Join(t.TempDir(), "cli")
+	if err := os.WriteFile(path, image, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := linuxConfig{InstalledDigest: linuxDigest(image)}
+	if err := linuxVerifyImage(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := linuxVerifyImage(path, linuxConfig{}); err == nil {
+		t.Fatal("unapproved CLI digest accepted")
+	}
+	if err := os.Chmod(path, 0775); err != nil {
+		t.Fatal(err)
+	}
+	if err := linuxVerifyImage(path, cfg); err == nil {
+		t.Fatal("group-writable CLI image accepted")
+	}
+}
+
+func TestLinuxUnitAccountsAndNumericOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name, unit string
+		show       []string
+		override   bool
+		uid, gid   int
+		want       error
+	}{
+		{name: "root defaults", unit: "nginx.service", show: []string{"LoadState=loaded"}},
+		{name: "missing unit", unit: "missing.service", show: []string{"LoadState=not-found"}, want: errLinuxUnit},
+		{name: "unresolved", unit: "nginx.service", show: []string{"LoadState=loaded", "User=vernimp-no-such-fixture-account"}, want: errLinuxUnitAccount},
+		{name: "override", unit: "nginx.service", show: []string{"LoadState=loaded", "User=vernimp-no-such-fixture-account"}, override: true, uid: 123, gid: 456},
+		{name: "dynamic", unit: "nginx.service", show: []string{"LoadState=loaded", "DynamicUser=yes"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			show := func(_ context.Context, args []string) ([]byte, error) {
+				if args[len(args)-1] != tc.unit || args[2] != "show" {
+					t.Fatalf("unexpected systemctl command: %q", args)
+				}
+				return []byte(strings.Join(tc.show, "\n")), nil
+			}
+			var uid, gid []int
+			if tc.override {
+				uid, gid = []int{tc.uid}, []int{tc.gid}
+			}
+			gotUID, gotGID, err := linuxUnitAccounts(t.Context(), tc.unit, linuxbinding.Generic, uid, gid, show)
+			if !errors.Is(err, tc.want) || gotUID != tc.uid || gotGID != tc.gid {
+				t.Fatalf("accounts = %d:%d, %v", gotUID, gotGID, err)
+			}
+		})
+	}
+}
+
+func TestLinuxParseIDsCanonicalAndBounded(t *testing.T) {
+	if got, err := linuxParseIDs("8,0,8,2147483647"); err != nil || !slices.Equal(got, []int{0, 8, 2147483647}) {
+		t.Fatalf("parsed IDs: %v, %v", got, err)
+	}
+	for _, bad := range []string{"0,", "-1", "+0", "01", " 1", "2147483648", strings.Repeat("1,", 16) + "1"} {
+		if _, err := linuxParseIDs(bad); err == nil {
+			t.Errorf("invalid ID list accepted: %q", bad)
+		}
+	}
+}
+
+func TestLinuxRecoverAppliedRestartsForReconciliation(t *testing.T) {
+	s := newLinuxFileTest(t)
+	change := linuxChange{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}
+	if err := linuxWriteJSON(s.pending(), linuxTransaction{Binding: "test", Phase: "applied", Changes: []linuxChange{change}}); err != nil {
+		t.Fatal(err)
+	}
+	var actions []string
+	failed := errors.New("start failed")
+	manage := func(_ context.Context, args ...string) error {
+		actions = append(actions, args[0])
+		if args[0] == "start" {
+			return failed
+		}
+		return nil
+	}
+	if err := s.recover(t.Context(), io.Discard, manage); !errors.Is(err, failed) || !slices.Equal(actions, []string{"stop", "start"}) {
+		t.Fatalf("applied transaction left agent stopped without reporting restart failure: %v, %v", actions, err)
+	}
+	if tx, err := linuxReadTransaction(s.pending()); err != nil || tx.Phase != "applied" {
+		t.Fatalf("lost applied transaction: %s, %v", tx.Phase, err)
+	}
+}
+
+func TestLinuxRecoverFilesRestoresHoldWithoutActivation(t *testing.T) {
+	s := newLinuxFileTest(t)
+	target := filepath.Join(s.state, "certs", "leaf.pem")
+	change := linuxChange{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}
+	if err := os.WriteFile(target, change.After.Data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := linuxWriteJSON(s.pending(), linuxTransaction{Binding: "test", Phase: "activating", Changes: []linuxChange{change}}); err != nil {
+		t.Fatal(err)
+	}
+	var actions []string
+	manage := func(_ context.Context, args ...string) error { actions = append(actions, args[0]); return nil }
+	if err := s.recover(t.Context(), io.Discard, manage); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "old" || !slices.Equal(actions, []string{"stop"}) {
+		t.Fatalf("unexpected recovery: %s %v %v", got, actions, err)
+	}
+	if err := s.recover(t.Context(), io.Discard, manage); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(actions, []string{"stop", "stop", "start"}) {
+		t.Fatalf("empty recovery did not restart agent: %v", actions)
+	}
+}
+
+func TestLinuxStateTempCleanup(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	temp := filepath.Join(dir, ".vernimp-00000000000000000000000000000000")
+	permanent := filepath.Join(dir, "identity.json")
+	for _, path := range []string{temp, permanent} {
+		if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := linuxCleanStateTemps(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(temp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("startup left stale agent-state temporary file: %v", err)
+	}
+	if _, err := os.Stat(permanent); err != nil {
+		t.Fatalf("startup removed permanent state: %v", err)
+	}
+	info, err := os.Lstat(filepath.Join(dir, "temp.lock"))
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		t.Fatalf("startup needs a private regular state lock file: %v", err)
+	}
+}
+
+func TestLinuxFileOperationsIgnoreDirectoryLocks(t *testing.T) {
+	s := newLinuxFileTest(t)
+	dir := filepath.Join(s.state, "certs")
+	handle, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if err := unix.Flock(int(handle.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	next := linuxTestSnapshot("certificate fixture")
+	tx := linuxTransaction{Binding: "fixture", Changes: []linuxChange{{Path: "/certs/leaf.pem", After: next}}}
+	for _, step := range []struct {
+		name string
+		run  func() error
+	}{
+		{"apply", func() error { return s.apply(t.Context(), tx, "", linuxUnit{}) }},
+		{"cleanup", s.scope.cleanTemporaryFiles},
+		{"atomic", func() error { return linuxAtomic(filepath.Join(dir, "metadata"), []byte("fixture"), 0600) }},
+	} {
+		done := make(chan error, 1)
+		go func() { done <- step.run() }()
+		deadline, cancel := clock.WithTimeout(t.Context(), 5*time.Second)
+		select {
+		case err := <-done:
+			cancel()
+			if err != nil {
+				t.Fatalf("%s failed: %v", step.name, err)
+			}
+		case <-deadline.Done():
+			cancel()
+			_ = handle.Close()
+			<-done
+			t.Fatalf("%s did not proceed with an unrelated shared directory lock", step.name)
+		}
+	}
+}
+
+type linuxLockTestClock struct{ *clock.Fake }
+
+func (c linuxLockTestClock) Sleep(ctx context.Context, delay time.Duration) error {
+	c.Advance(delay)
+	return ctx.Err()
+}
+
+func TestLinuxAdminWaitsForUpdateLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "admin.lock")
+	unlock, err := linuxTryLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	c := linuxLockTestClock{clock.NewFake(start)}
+	if _, err := linuxAdminLock(t.Context(), c, path); err == nil || !strings.Contains(err.Error(), "Retry after 2026-01-01T00:01:00Z") {
+		t.Fatalf("admin lock did not give retry time: %v", err)
+	}
+	if c.Now().Sub(start) != 30*time.Second {
+		t.Fatalf("waited %v", c.Now().Sub(start))
+	}
+}
+
+func TestLinuxConfigTestTemplateUsesHostDNS(t *testing.T) {
+	data, err := deploy.AgentUnits.ReadFile(linuxConfigTestPrefix + ".service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := false
+	setting := make(map[string]string)
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			service = line == "[Service]"
+		}
+		if !service || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if key, value, ok := strings.Cut(line, "="); ok {
+			setting[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		}
+	}
+	if _, isolated := setting["PrivateNetwork"]; isolated {
+		t.Fatal("the config-test unit needs the host network for DNS resolution")
+	}
+	if !slices.Equal(strings.Fields(setting["RestrictAddressFamilies"]), []string{"AF_UNIX", "AF_INET", "AF_INET6"}) {
+		t.Errorf("unexpected config-test address families: %q", setting["RestrictAddressFamilies"])
+	}
+	for key, want := range map[string]string{
+		"NoNewPrivileges": "yes", "PrivateTmp": "yes", "UMask": "0077", "ProtectHome": "read-only",
+		"ProtectKernelTunables": "yes", "ProtectKernelModules": "yes", "ProtectKernelLogs": "yes",
+		"ProtectClock": "yes", "ProtectHostname": "yes", "RestrictNamespaces": "yes", "LockPersonality": "yes",
+		"SystemCallArchitectures": "native", "ProtectControlGroups": "yes",
+	} {
+		if got := setting[key]; got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestLinuxConfigTestOnlyRunsLocalProfile(t *testing.T) {
+	const service = "nginx.service"
+	c := linuxConfig{Units: map[string]linuxUnit{service: {Profile: linuxbinding.Nginx}}}
+	instance := linuxConfigTestInstance(service)
+	wantUnit := "vernimp-config-test@" + instance + ".service"
+	if got, err := linuxConfigTestCommand(service); err != nil || !slices.Equal(got, []string{linuxSystemctl, "--no-ask-password", "start", "--", wantUnit}) {
+		t.Fatalf("unexpected config test command: %v, %v", got, err)
+	}
+	if got, err := c.configTestArgs(instance); err != nil || !slices.Equal(got, []string{"/usr/sbin/nginx", "-t"}) {
+		t.Fatalf("unexpected local profile: %v, %v", got, err)
+	}
+	for _, invalid := range []string{"../../nginx", "nginx.service", linuxConfigTestInstance("outside.service")} {
+		if _, err := c.configTestArgs(invalid); !errors.Is(err, errLinuxUnit) {
+			t.Errorf("instance %q accepted: %v", invalid, err)
+		}
+	}
+	if _, err := linuxConfigTestCommand(wantUnit); !errors.Is(err, errLinuxUnit) {
+		t.Fatalf("nested config-test start accepted: %v", err)
+	}
+	s := linuxFiles{
+		run: func(_ context.Context, args []string) error { return errors.New("fixture command failed") },
+		show: func(_ context.Context, args []string) ([]byte, error) {
+			id := strings.Repeat("a", 32)
+			switch {
+			case args[0] == linuxSystemctl && args[len(args)-1] == wantUnit:
+				return []byte("ExecMainStatus=1\nInvocationID=" + id + "\n"), nil
+			case args[0] == linuxJournalctl && args[len(args)-1] == "_SYSTEMD_INVOCATION_ID="+id:
+				return []byte("Unclassified content\nConfiguration test failed (exit 4).\n"), nil
+			default:
+				t.Fatalf("unexpected status or journal query %q", args)
+				return nil, nil
+			}
+		},
+	}
+	var outcome linuxConfigFailure
+	if err := s.testConfig(t.Context(), service); !errors.As(err, &outcome) || outcome.detail != "exit status 4" {
+		t.Fatalf("configuration test failure not reported: %v", err)
+	}
+}
+
+func TestLinuxPathGuardRefusesHardLinks(t *testing.T) {
+	s := newLinuxFileTest(t)
+	file := filepath.Join(s.state, "certs", "leaf.pem")
+	if err := os.WriteFile(file, []byte("previous"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(file, filepath.Join(s.state, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := s.scope.open("/certs/leaf.pem"); !errors.Is(err, errLinuxPath) {
+		if target != nil {
+			target.close()
+		}
+		t.Fatalf("allowed a hard-linked target: %v", err)
+	}
+}
+
+func TestLinuxPathGuardRefusesForeignOwnedDirectory(t *testing.T) {
+	s := newLinuxFileTest(t)
+	s.scope.uid++
+	target, err := s.scope.open("/certs/leaf.pem")
+	if target != nil {
+		target.close()
+	}
+	if !errors.Is(err, errLinuxPath) {
+		t.Fatalf("allowed a directory owned by a different account: %v", err)
+	}
+}
+
+func TestLinuxPathGuardRefusesNonRegularDestination(t *testing.T) {
+	s := newLinuxFileTest(t)
+	if err := unix.Mkfifo(filepath.Join(s.state, "certs", "leaf.pem"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	target, err := s.scope.open("/certs/leaf.pem")
+	if target != nil {
+		target.close()
+	}
+	if !errors.Is(err, errLinuxPath) {
+		t.Fatalf("allowed a FIFO as a certificate destination: %v", err)
+	}
+}
+
+func linuxNamedReadACL() []byte {
+	// Linux POSIX ACL xattr version 2 with an additional named reader.
+	acl := binary.LittleEndian.AppendUint32(nil, 2)
+	for _, entry := range [][3]uint32{{1, 7, ^uint32(0)}, {2, 4, 12345}, {4, 0, ^uint32(0)}, {16, 4, ^uint32(0)}, {32, 0, ^uint32(0)}} {
+		acl = binary.LittleEndian.AppendUint16(acl, uint16(entry[0]))
+		acl = binary.LittleEndian.AppendUint16(acl, uint16(entry[1]))
+		acl = binary.LittleEndian.AppendUint32(acl, entry[2])
+	}
+	return acl
+}
+
+func TestLinuxFileReadRefusesNamedACL(t *testing.T) {
+	s := newLinuxFileTest(t)
+	name := filepath.Join(s.state, "certs", "leaf.pem")
+	if err := os.WriteFile(name, []byte("previous"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Setxattr(name, "system.posix_acl_access", linuxNamedReadACL(), 0); err != nil {
+		t.Fatalf("the Linux test filesystem must support POSIX ACLs: %v", err)
+	}
+	if _, err := s.snapshot("/certs/leaf.pem"); !errors.Is(err, errLinuxPath) {
+		t.Fatalf("named ACL admitted: %v", err)
+	}
+}
+
+func TestLinuxReplacementStripsInheritedACL(t *testing.T) {
+	s := newLinuxFileTest(t)
+	dir := filepath.Join(s.state, "certs")
+	if err := unix.Setxattr(dir, "system.posix_acl_default", linuxNamedReadACL(), 0); err != nil {
+		t.Fatalf("the Linux test filesystem must support default POSIX ACLs: %v", err)
+	}
+	probe := filepath.Join(dir, "probe")
+	if err := os.WriteFile(probe, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := unix.Getxattr(probe, "system.posix_acl_access", nil); err != nil || n <= 0 {
+		t.Fatalf("fixture file did not inherit the directory's default ACL: %v", err)
+	}
+	next := linuxTestSnapshot("key fixture")
+	next.Mode = 0640
+	f, err := s.scope.open("/certs/leaf.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.close()
+	if err := f.replace(next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unix.Getxattr(filepath.Join(dir, "leaf.key"), "system.posix_acl_access", nil); !errors.Is(err, unix.ENODATA) {
+		t.Fatalf("replacement retained the inherited ACL: %v", err)
+	}
+	got, err := f.read()
+	if err != nil || !got.matches(next) {
+		t.Fatalf("stripping the ACL changed the requested file or metadata: %v", err)
+	}
+}
+
+func newLinuxFileTest(t *testing.T) linuxFiles {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "certs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return linuxFiles{scope: linuxScope{root: root, uid: uint32(os.Getuid()), paths: []string{"/certs"},
+		rules: map[string]linuxPathRule{"/certs": {UIDs: []int{os.Getuid()}, GIDs: []int{os.Getgid()}}}}, state: root}
+}
+
+func linuxTestSnapshot(text string) linuxSnapshot {
+	return linuxSnapshot{Digest: linuxDigest([]byte(text)), Mode: 0600, UID: os.Getuid(), GID: os.Getgid(), Data: []byte(text)}
+}
+
+func TestLinuxWriteRefusesChangedPreviousBytes(t *testing.T) {
+	s := newLinuxFileTest(t)
+	p := filepath.Join(s.state, "certs", "leaf.pem")
+	if err := os.WriteFile(p, []byte("edited"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := linuxChange{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}
+	if err := s.change(c, false); !errors.Is(err, errLinuxDrift) {
+		t.Fatalf("drift was accepted: %v", err)
+	}
+	if got, err := os.ReadFile(p); err != nil || string(got) != "edited" {
+		t.Fatalf("drift changed: %q, %v", got, err)
+	}
+}
+
+func TestLinuxReconciliationAfterCrash(t *testing.T) {
+	for _, phase := range []string{"writing", "activating", "applied"} {
+		t.Run(phase, func(t *testing.T) {
+			s := newLinuxFileTest(t)
+			p := filepath.Join(s.state, "certs", "leaf.pem")
+			c := linuxChange{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}
+			if err := os.WriteFile(p, c.After.Data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			tx := linuxTransaction{Binding: "test", Phase: phase, Changes: []linuxChange{c}}
+			if err := linuxWriteJSON(s.pending(), tx); err != nil {
+				t.Fatal(err)
+			}
+			err := s.reconcile()
+			want := "new"
+			if phase == "writing" {
+				want = "old"
+			}
+			if got, readErr := os.ReadFile(p); readErr != nil || string(got) != want {
+				t.Fatalf("file = %q, %v", got, readErr)
+			}
+			_, pendingErr := os.Stat(s.pending())
+			_, receiptErr := os.Stat(s.receipt(tx.Binding))
+			if phase == "activating" {
+				if !errors.Is(err, errLinuxUnknown) || pendingErr != nil || !errors.Is(receiptErr, os.ErrNotExist) {
+					t.Fatalf("activation hold: %v, %v, %v", err, pendingErr, receiptErr)
+				}
+				return
+			}
+			if err != nil || !errors.Is(pendingErr, os.ErrNotExist) || (phase == "applied") != (receiptErr == nil) {
+				t.Fatalf("settlement: %v, %v, %v", err, pendingErr, receiptErr)
+			}
+		})
+	}
+}
+
+func TestLinuxActivationFailureKeepsHold(t *testing.T) {
+	s := newLinuxFileTest(t)
+	p := filepath.Join(s.state, "certs", "leaf.pem")
+	if err := os.WriteFile(p, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	s.run = func(_ context.Context, args []string) error {
+		calls = append(calls, args)
+		if args[2] == "reload" {
+			return errors.New("failed reload")
+		}
+		return nil
+	}
+	tx := linuxTransaction{Binding: "test", Changes: []linuxChange{{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}}}
+	err := s.apply(t.Context(), tx, "nginx.service", linuxUnit{Profile: linuxbinding.Nginx, Action: "reload"})
+	if !errors.Is(err, errLinuxUnknown) || !errors.Is(s.reconcile(), errLinuxUnknown) {
+		t.Fatalf("failed reload did not hold: %v", err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("reconciler replayed a command: %v", calls)
+	}
+}
+
+func TestLinuxRestoreChecksEveryFileBeforeWriting(t *testing.T) {
+	s := newLinuxFileTest(t)
+	var changes []linuxChange
+	for _, name := range []string{"a.pem", "b.pem"} {
+		p := filepath.Join(s.state, "certs", name)
+		live := "new"
+		if name == "b.pem" {
+			live = "edited"
+		}
+		if err := os.WriteFile(p, []byte(live), 0600); err != nil {
+			t.Fatal(err)
+		}
+		changes = append(changes, linuxChange{Path: "/certs/" + name, Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")})
+	}
+	if err := s.restore(linuxTransaction{Changes: changes}); !errors.Is(err, errLinuxUnknown) {
+		t.Fatalf("drift not detected: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(s.state, "certs", "a.pem")); err != nil || string(got) != "new" {
+		t.Fatalf("restored the first file before detecting drift: %q, %v", got, err)
+	}
+}
+
+func TestLinuxScopeRefusesUnsafePaths(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"certs", "certs-evil", "certs/open"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(filepath.Join(root, "certs/open"), 0777); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"certs/link": "../certs-evil", "certs/file.pem": "missing", "certs/in-scope": "."} {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scope := linuxScope{root: root, uid: uint32(os.Getuid()), paths: []string{"/certs"}, rules: map[string]linuxPathRule{"/certs": {Recursive: true}}}
+	for _, path := range []string{"/certs-evil/a.pem", "/certs/../certs/a.pem", "/certs/link/a.pem", "/certs/open/a.pem", "/certs/file.pem", "/certs/in-scope/a.pem"} {
+		t.Run(path, func(t *testing.T) {
+			file, err := scope.open(path)
+			if !errors.Is(err, errLinuxPath) {
+				if file != nil {
+					file.close()
+				}
+				t.Fatalf("unsafe path admitted: %v", err)
+			}
+		})
+	}
+	file, err := scope.open("/certs/new.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.close()
+}
+
+func TestLinuxInspectRefusesWritesBeforeArtifactRequest(t *testing.T) {
+	for _, mode := range []string{"inspect", "", "unexpected"} {
+		d := linuxDelivery{fetch: func(context.Context, linuxLease) ([]byte, error) {
+			t.Fatal("inspect requested artifact")
+			return nil, nil
+		}}
+		var lease linuxLease
+		lease.Operation.Operation = workerchan.Operation{Kind: workerchan.ImportPFX, Fingerprint: linuxDigest([]byte("leaf"))}
+		r := d.execute(t.Context(), mode, lease)
+		if r.Status != "failed" || string(r.Result) != `{"reason":"worker_read_only"}` {
+			t.Fatalf("mode %q: %#v", mode, r)
+		}
+	}
+}
+
+func TestLinuxUpdateDigestMismatchDoesNotStage(t *testing.T) {
+	u, target := linuxStageFixture(t, "1.2.3", "1.2.4", true)
+	u.download = func(context.Context, updateTarget) ([]byte, error) { return []byte("wrong executable"), nil }
+	err := u.stage(target, u.clock.Now().Add(time.Minute))
+	if !errors.Is(err, errLinuxUpdateDigest) {
+		t.Fatalf("unexpected result: %v", err)
+	}
+	entries, err := os.ReadDir(u.state)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("unverified update left files: %v, %v", entries, err)
+	}
+}
+
+func TestLinuxProfilesUseFixedArguments(t *testing.T) {
+	for profile, want := range map[string][]string{
+		linuxbinding.Nginx:   {"/usr/sbin/nginx", "-t"},
+		linuxbinding.Apache:  {"/usr/sbin/apachectl", "configtest"},
+		linuxbinding.HAProxy: {"/usr/sbin/haproxy", "-c", "-f", "/etc/haproxy/haproxy.cfg"},
+		linuxbinding.Generic: {"/usr/sbin/postfix", "check"},
+	} {
+		t.Run(profile, func(t *testing.T) {
+			local := linuxUnit{Profile: profile, Action: "reload", HAProxyConfig: "/etc/haproxy/haproxy.cfg", Test: []string{"/usr/sbin/postfix", "check"}}
+			got := local.testArgs()
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestLinuxFileRollbackRestoresBytesAndMetadata(t *testing.T) {
+	for _, failTest := range []bool{false, true} {
+		root := t.TempDir()
+		if err := os.Mkdir(filepath.Join(root, "certs"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(root, "certs", "server.pem")
+		if err := os.WriteFile(path, []byte("previous certificate and key"), 0640); err != nil {
+			t.Fatal(err)
+		}
+		scope := linuxScope{root: root, uid: uint32(os.Getuid()), paths: []string{"/certs"},
+			rules: map[string]linuxPathRule{"/certs": {UIDs: []int{os.Getuid()}, GIDs: []int{os.Getgid()}}}}
+		file, err := scope.open("/certs/server.pem")
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, err := file.read()
+		file.close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := linuxSnapshot{Digest: linuxDigest([]byte("new certificate and key")), Data: []byte("new certificate and key"), Mode: 0600, UID: os.Getuid(), GID: os.Getgid()}
+		tx := linuxTransaction{Binding: "binding", Changes: []linuxChange{{Path: "/certs/server.pem", Before: before, After: after}}}
+		var calls []string
+		files := linuxFiles{scope: scope, state: root, run: func(_ context.Context, args []string) error {
+			calls = append(calls, args[2])
+			if failTest && args[2] == "start" {
+				return errors.New("test failed")
+			}
+			return nil
+		}}
+		unit := linuxUnit{Profile: linuxbinding.Nginx, Action: "reload"}
+		err = files.apply(t.Context(), tx, "nginx.service", unit)
+		if failTest {
+			if !errors.Is(err, errLinuxConfigTest) || !reflect.DeepEqual(calls, []string{"start"}) {
+				t.Fatalf("config test failure: %v, %q", err, calls)
+			}
+		} else {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != "new certificate and key" {
+				t.Fatalf("new file: %q, %v", got, err)
+			}
+			if err := files.apply(t.Context(), tx.reverse(), "nginx.service", unit); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := os.ReadFile(path)
+		info, statErr := os.Stat(path)
+		if err != nil || statErr != nil || string(got) != "previous certificate and key" || info.Mode().Perm() != 0640 {
+			t.Fatalf("restored file: %q, %v, %v", got, err, statErr)
+		}
+	}
+}
+
+func TestLinuxPKCS12DeliveryReadsLeafAndRestoresExactPreviousFile(t *testing.T) {
+	for _, scenario := range []string{"file", "service", "failed test", "uncertain restart"} {
+		t.Run(scenario, func(t *testing.T) { testLinuxPKCS12Delivery(t, scenario) })
+	}
+}
+
+func testLinuxPKCS12Delivery(t *testing.T, scenario string) {
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	state := t.TempDir()
+	if err := os.Mkdir(filepath.Join(state, "certs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(state, "certs", "server.p12")
+	password := vault.SecretString("lab-fixture-pfx")
+	defer password.Zero()
+	makeArtifact := func(serial int64) ([]byte, string) {
+		t.Helper()
+		key, err := pki.GenerateKey(pki.ECDSAP256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		template := &x509.Certificate{SerialNumber: big.NewInt(serial), NotBefore: c.Now().Add(-time.Hour), NotAfter: c.Now().Add(time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+		der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pfx, err := pki.EncodePFX(key, pki.Bundle{Leaf: leaf}, password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pfx, pki.Fingerprint(leaf)
+	}
+	before, from := makeArtifact(1)
+	after, to := makeArtifact(2)
+	if err := os.WriteFile(path, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var key [vault.KeySize]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(1, key[:])
+	clear(key[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := linuxDelivery{clock: c, vault: v, files: linuxFiles{scope: linuxScope{root: state, uid: uint32(os.Getuid()), paths: []string{"/certs"},
+		rules: map[string]linuxPathRule{"/certs": {UIDs: []int{os.Getuid()}, GIDs: []int{os.Getgid()}}}}, state: state},
+		fetch: func(context.Context, linuxLease) ([]byte, error) { return bytes.Clone(after), nil }}
+	var lease linuxLease
+	lease.Operation.Operation = workerchan.Operation{Kind: workerchan.ImportPFX, Fingerprint: to}
+	lease.Operation.Password = string(password.Reveal())
+	if r := d.execute(t.Context(), "deliver", lease); r.Status != "ok" {
+		t.Fatalf("import: %s", r.Result)
+	}
+	binding := workerchan.Binding{Kind: linuxbinding.PFX, Params: map[string]string{"pkcs12_path": "/certs/server.p12", "password_secret_id": "sec_local",
+		"pkcs12_uid": strconv.Itoa(os.Getuid()), "pkcs12_gid": strconv.Itoa(os.Getgid())}}
+	lease = linuxLease{}
+	lease.Operation.BindingPasswords = map[string]string{"sec_local": string(password.Reveal())}
+	lease.Operation.Operation = workerchan.Operation{Kind: workerchan.Bind, Binding: &binding, Fingerprint: to, Previous: &from}
+	var calls int
+	if scenario != "file" {
+		const name = "app.service"
+		binding.Kind = linuxbinding.PFXUnit
+		binding.Params["unit"] = name
+		check, err := linuxConfigTestCommand(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.files.run = func(_ context.Context, args []string) error {
+			calls++
+			want := check
+			if calls%2 == 0 {
+				want = []string{linuxSystemctl, "--no-ask-password", "restart", "--", name}
+			}
+			if !slices.Equal(args, want) {
+				t.Fatal("unexpected service command")
+			}
+			if scenario == "failed test" || scenario == "uncertain restart" && calls == 2 {
+				return errors.New("simulated failure")
+			}
+			return nil
+		}
+		d.units = map[string]linuxUnit{name: {Profile: linuxbinding.Generic, Action: "restart", Test: []string{"/usr/bin/app-check"}}}
+		if err := d.bind(t.Context(), lease.Operation.Operation, lease.Operation.BindingPasswords); !errors.Is(err, errLinuxUnit) {
+			t.Fatalf("generic grant allowed service delivery: %v", err)
+		}
+		d.units[name] = linuxUnit{Profile: linuxbinding.PFXUnit, Action: "restart", Test: []string{"/usr/bin/app-check"}}
+		if r := d.execute(t.Context(), "inspect", lease); r.Status != "failed" {
+			t.Fatal("inspect-only delivery was allowed")
+		}
+		if err := d.bind(t.Context(), lease.Operation.Operation, nil); !errors.Is(err, errLinuxPassword) {
+			t.Fatalf("missing password: %v", err)
+		}
+		if calls != 0 {
+			t.Fatal("refused operation reached systemd")
+		}
+		switch scenario {
+		case "failed test":
+			r := d.execute(t.Context(), "deliver", lease)
+			got, err := os.ReadFile(path)
+			if r.Status != "failed" || !bytes.Contains(r.Result, []byte(errLinuxConfigTest.Error())) || calls != 1 || err != nil || !bytes.Equal(got, before) {
+				t.Fatal("a failed check must restore the old keystore without activating")
+			}
+			return
+		case "uncertain restart":
+			for range 2 {
+				r := d.execute(t.Context(), "deliver", lease)
+				if calls != 2 || r.Status != "failed" || !bytes.Contains(r.Result, []byte(errLinuxUnknown.Error())) {
+					t.Fatal("an uncertain restart must hold writes without repeating activation")
+				}
+			}
+			return
+		}
+	}
+	if r := d.execute(t.Context(), "deliver", lease); r.Status != "ok" {
+		t.Fatalf("delivery: %s", r.Result)
+	}
+	if r := d.execute(t.Context(), "deliver", lease); r.Status != "ok" || scenario == "service" && calls != 2 {
+		t.Fatal("replaying a delivery must verify its receipt without a second activation")
+	}
+	leaf, err := d.read(binding, lease.Operation.BindingPasswords)
+	if err != nil || linuxFingerprint(leaf) != to {
+		t.Fatalf("delivery fingerprint %q, err %v", linuxFingerprint(leaf), err)
+	}
+	lease.Operation.Fingerprint, lease.Operation.Previous = from, &to
+	if r := d.execute(t.Context(), "deliver", lease); r.Status != "ok" {
+		t.Fatalf("rollback: %s", r.Result)
+	}
+	if scenario == "service" && calls != 4 {
+		t.Fatal("expected a fresh test and restart for rollback")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, before) {
+		t.Fatalf("rollback changed the original PKCS#12 bytes: %v", err)
+	}
+	if delay, err := d.pruneExpiredObjects(); err != nil || delay != time.Hour {
+		t.Fatalf("cache expiry schedule: %v, %v", delay, err)
+	}
+	c.Advance(time.Hour)
+	if _, err := d.pruneExpiredObjects(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(d.cachePath(to)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("object cache retained an expired key: %v", err)
+	}
+}
+
+func testLinuxWorkerListener(t *testing.T) (*app.App, *clock.Fake, string, []byte) {
+	t.Helper()
+	ctx := t.Context()
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	root := t.TempDir()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	keyPath := filepath.Join(root, "test-kek")
+	var key [vault.KeySize]byte
+	_, err := rand.Read(key[:])
+	check(err)
+	check(os.WriteFile(keyPath, key[:], 0600))
+	clear(key[:])
+	a, err := app.New(ctx, app.Config{Database: filepath.Join(root, "test.sqlite"), KEKFile: keyPath, WorkerListen: "127.0.0.1:0",
+		AllowedHosts: []string{"127.0.0.1"}, LabNetworks: []string{"127.0.0.0/8"}}, app.Options{Clock: c,
+		Adapters: adapters.NewRegistry(hostagent.New()), WorkerAdapter: hostagent.Type, DNS: dnsprovider.NewRegistry(), Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	check(err)
+	t.Cleanup(func() { _ = a.Close() })
+	check(a.EnsureInternalCA(ctx))
+	serverLeaf, err := a.CA.IssueServer([]string{"127.0.0.1"}, c.Now(), 48*time.Hour)
+	check(err)
+	cert, err := tls.X509KeyPair(serverLeaf.CertPEM, serverLeaf.Key.Reveal())
+	serverLeaf.Key.Zero()
+	check(err)
+	listener := httptest.NewUnstartedServer(a.API.WorkerHandler())
+	ca := x509.NewCertPool()
+	ca.AddCert(a.CA.Certificate())
+	listener.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequestClientCert, ClientCAs: ca, Time: c.Now, MinVersion: tls.VersionTLS12}
+	listener.StartTLS()
+	t.Cleanup(listener.Close)
+	return a, c, listener.URL, serverLeaf.CertPEM
+}
+
+func TestLinuxRefusedClaimStatus(t *testing.T) {
+	ctx := t.Context()
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	responses := make(chan int, 6)
+	for _, status := range []int{403, 403, 403, 403, 429, 503} {
+		responses <- status
+	}
+	close(responses)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		code := <-responses
+		if code == 0 || r.URL.Path != "/worker/v1/claim" {
+			t.Error("unexpected request after claim refusal")
+			code = http.StatusBadRequest
+		}
+		w.WriteHeader(code)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "status.json")
+	status := Status{Condition: "connecting"}
+	var messages []string
+	wire := linuxTransport{ctx: ctx, clock: c, config: linuxConfig{Server: server.URL}, client: server.Client(),
+		identity: linuxIdentity{Receipt: "test-receipt"}, afterClaim: func(reply Reply) error {
+			return linuxPublishClaim(path, &status, reply, func(s string) { messages = append(messages, s) })
+		}}
+	loop := NewLoop(c, wire.exchange, "1.2.3", Reply{})
+	for range 4 {
+		delay, err := loop.cycle(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Advance(delay)
+	}
+	var saved Status
+	if err := linuxLoadJSON(path, &saved); err != nil || saved.Condition != "authentication_refused" || !saved.LastContact.IsZero() ||
+		len(messages) != 1 || !strings.Contains(messages[0], "vernimp-agent enroll") || strings.Contains(messages[0], wire.identity.Receipt) {
+		t.Fatal("parked claimant did not report the refusal and safe recovery command")
+	}
+	for _, code := range []int{403, 429, 503} {
+		if err := wire.checkReceipt(ctx, true); err == nil {
+			t.Fatalf("allowed replacement after HTTP %d", code)
+		}
+	}
+}
+
+func TestLinuxRecoverEnrolmentReceipt(t *testing.T) {
+	for _, scenario := range []string{"before transmission", "expired pending", "expired but active", "claim during stop"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, c, server, _ := testLinuxWorkerListener(t)
+			admin := a.Service.As(lifecycle.Actor{ID: "admin", Role: authz.Admin})
+			cfg := linuxConfig{Hostname: "linux.lab.test", Server: server}
+			codeInput := func() *os.File {
+				t.Helper()
+				code, _, err := admin.CreateWorkerEnrolment(ctx, lifecycle.WorkerEnrolmentInput{Hostname: cfg.Hostname, Address: "127.0.0.1", Environment: "lab"})
+				check(err)
+				defer code.Zero()
+				in, w, err := os.Pipe()
+				check(err)
+				t.Cleanup(func() { _ = in.Close() })
+				_, err = w.Write(code.Reveal())
+				check(err)
+				check(w.Close())
+				return in
+			}
+			state := t.TempDir()
+			key, err := pki.GenerateKey(pki.ECDSAP256)
+			check(err)
+			der, err := x509.MarshalPKIXPublicKey(key.Public())
+			check(err)
+			fp := linuxDigest(der)
+			secret, err := pki.MarshalPKCS8(key)
+			check(err)
+			defer secret.Zero()
+			keyPath := filepath.Join(state, "identity.pem")
+			check(linuxAtomic(keyPath, secret.Reveal(), 0600))
+			identity := filepath.Join(state, "identity.json")
+			var commands []string
+			e := linuxEnrolment{state: state, rootPath: filepath.Join(t.TempDir(), "root.pem"), manage: func(_ context.Context, args ...string) error {
+				if len(args) != 2 || args[1] != linuxServiceName {
+					t.Fatalf("unexpected service command %v", args)
+				}
+				commands = append(commands, args[0])
+				if scenario == "claim during stop" && args[0] == "stop" {
+					return linuxWriteJSON(identity, linuxIdentity{ID: "claimed", Certificate: []byte("claimed"), Expiry: c.Now().Add(time.Hour)})
+				}
+				return nil
+			}}
+			check(linuxAtomic(e.rootPath, a.CA.CertificatePEM(), 0600))
+			switch scenario {
+			case "expired pending", "expired but active":
+				// Resuming after just the key was persisted must also keep it.
+				check(e.run(ctx, c, cfg, codeInput(), io.Discard))
+				hosts, err := admin.ListWorkerHosts(ctx)
+				check(err)
+				if len(hosts) != 1 || hosts[0].Fingerprint != fp {
+					t.Fatal("enrolment replaced the saved key")
+				}
+				if scenario == "expired but active" {
+					_, err = admin.ConfirmWorkerHost(ctx, hosts[0].ID, fp)
+					check(err)
+				}
+				c.Advance(workerchan.ClaimValidity)
+				commands = nil
+			default:
+				var raw [32]byte
+				_, err := rand.Read(raw[:])
+				check(err)
+				check(linuxWriteJSON(identity, linuxIdentity{Receipt: base64.RawURLEncoding.EncodeToString(raw[:])}))
+			}
+			_, original, err := linuxLoadIdentity(state)
+			check(err)
+			in := codeInput()
+			var out bytes.Buffer
+			err = e.run(ctx, c, cfg, in, &out)
+			if err == nil || !strings.Contains(err.Error(), "enroll --new-code") || !strings.Contains(out.String(), fp) ||
+				strings.Contains(err.Error()+out.String(), original.Receipt) || len(commands) != 0 {
+				t.Fatal("ordinary enrol did not report the refused receipt safely")
+			}
+			_, unchanged, err := linuxLoadIdentity(state)
+			check(err)
+			if !reflect.DeepEqual(original, unchanged) {
+				t.Fatal("ordinary enrol changed the refused receipt")
+			}
+			// The same pipe still holds the fresh code. Only explicit recovery
+			// may consume it, after checking the old receipt again.
+			err = e.run(ctx, c, cfg, in, &out, "--new-code")
+			if !slices.Equal(commands, []string{"stop", "start"}) {
+				t.Fatalf("unexpected recovery commands %v", commands)
+			}
+			savedKey, keyErr := linuxReadPrivate(keyPath, 4096)
+			check(keyErr)
+			defer clear(savedKey)
+			if !bytes.Equal(savedKey, secret.Reveal()) {
+				t.Fatal("recovery changed the machine key")
+			}
+			_, current, readErr := linuxLoadIdentity(state)
+			check(readErr)
+			hosts, listErr := admin.ListWorkerHosts(ctx)
+			check(listErr)
+			switch scenario {
+			case "claim during stop":
+				if err == nil || current.ID != "claimed" || len(hosts) != 0 {
+					t.Fatal("recovery overwrote a concurrent claim or submitted another enrolment")
+				}
+			case "expired but active":
+				if err == nil || !reflect.DeepEqual(original, current) || len(hosts) != 1 || hosts[0].State != "active" {
+					t.Fatal("refused replacement lost the old receipt or changed the active host")
+				}
+			default:
+				check(err)
+				if !current.pending() || current.Receipt == original.Receipt || strings.Contains(out.String(), current.Receipt) {
+					t.Fatal("recovery did not save a new protected receipt")
+				}
+				pending := 0
+				for _, host := range hosts {
+					if host.State == "pending" && host.Fingerprint == fp {
+						pending++
+						_, err = admin.ConfirmWorkerHost(ctx, host.ID, fp)
+						check(err)
+					}
+				}
+				if pending != 1 {
+					t.Fatalf("found %d matching pending hosts", pending)
+				}
+				wire, err := openLinuxTransport(ctx, c, cfg, state, a.CA.CertificatePEM(), key, current)
+				check(err)
+				defer func() { wire.client.CloseIdleConnections() }()
+				r, err := wire.receiveIdentity(ctx, "claim")
+				check(err)
+				if r.Status != http.StatusOK || wire.identity.Receipt != "" {
+					t.Fatalf("could not claim the recovered host: %d", r.Status)
+				}
+			}
+		})
+	}
+}
+
+func TestLinuxAgentClaimsAndInspectsThroughRealWorkerListener(t *testing.T) {
+	ctx := t.Context()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, c, server, leaf := testLinuxWorkerListener(t)
+	admin := a.Service.As(lifecycle.Actor{ID: "admin", Role: authz.Admin})
+	const hostname = "linux.lab.test"
+	code, _, err := admin.CreateWorkerEnrolment(ctx, lifecycle.WorkerEnrolmentInput{Hostname: hostname, Address: "127.0.0.1", Environment: "lab"})
+	check(err)
+	defer code.Zero()
+	state := t.TempDir()
+	check(os.Mkdir(filepath.Join(state, "certs"), 0700))
+	check(os.WriteFile(filepath.Join(state, "certs", "leaf.pem"), leaf, 0600))
+	cfg := linuxConfig{Hostname: hostname, Server: server, Paths: []string{"/certs"}}
+	starts := 0
+	enrol := linuxEnrolment{state: state, rootPath: filepath.Join(t.TempDir(), "installation-root.pem"), manage: func(_ context.Context, args ...string) error {
+		action := "start"
+		if starts > 0 {
+			action = "restart"
+		}
+		if !slices.Equal(args, []string{action, linuxServiceName}) {
+			t.Fatalf("unexpected service command %v", args)
+		}
+		starts++
+		if starts == 1 {
+			return errors.New("service unavailable")
+		}
+		return nil
+	}}
+	check(os.WriteFile(enrol.rootPath, a.CA.CertificatePEM(), 0600))
+	input, writer, err := os.Pipe()
+	check(err)
+	defer input.Close()
+	_, err = writer.Write(code.Reveal())
+	check(err)
+	check(writer.Close())
+	var out bytes.Buffer
+	if err := enrol.run(ctx, c, cfg, input, &out); err == nil || starts != 1 {
+		t.Fatal("enrolment did not report failure to start the service")
+	}
+	hosts, err := admin.ListWorkerHosts(ctx)
+	check(err)
+	if len(hosts) != 1 || hosts[0].State != "pending" || len(hosts[0].Fingerprint) != 64 {
+		t.Fatal("expected one pending host after interrupted enrolment")
+	}
+	issued := hosts[0]
+	_, pending, err := linuxLoadIdentity(state)
+	check(err)
+	checkOutput := func() {
+		t.Helper()
+		if !bytes.Contains(out.Bytes(), []byte(issued.Fingerprint)) || bytes.Contains(out.Bytes(), code.Reveal()) ||
+			bytes.Contains(out.Bytes(), []byte(pending.Receipt)) || bytes.Contains(out.Bytes(), []byte("PRIVATE KEY")) {
+			t.Fatal("missing public fingerprint or exposed protected enrolment data")
+		}
+	}
+	checkOutput()
+	out.Reset()
+	// Input is exhausted. A retry must use the existing receipt and key.
+	check(enrol.run(ctx, c, cfg, input, &out))
+	checkOutput()
+	refuseReplacement := func() {
+		t.Helper()
+		err := enrol.run(ctx, c, cfg, input, io.Discard, "--new-code")
+		if err == nil || !strings.Contains(err.Error(), "still valid") || starts != 2 {
+			t.Fatalf("allowed replacement of a claimable receipt: %v", err)
+		}
+	}
+	refuseReplacement()
+	restart := func() *linuxTransport {
+		t.Helper()
+		key, id, err := linuxLoadIdentity(state)
+		check(err)
+		wire, err := openLinuxTransport(ctx, c, cfg, state, a.CA.CertificatePEM(), key, id)
+		check(err)
+		t.Cleanup(func() { wire.client.CloseIdleConnections() })
+		return wire
+	}
+	wire := restart()
+	if starts != 2 || wire.identity.Receipt != pending.Receipt {
+		t.Fatal("retry did not resume the saved claim")
+	}
+	if r, err := wire.receiveIdentity(ctx, "claim"); err != nil || r.Status != http.StatusAccepted {
+		t.Fatalf("pending claim: %d %v", r.Status, err)
+	}
+	_, err = admin.ConfirmWorkerHost(ctx, issued.ID, issued.Fingerprint)
+	check(err)
+	refuseReplacement()
+	claimed, err := wire.receiveIdentity(ctx, "claim")
+	check(err)
+	if claimed.Status != http.StatusOK || claimed.Expiry.IsZero() || wire.identity.Receipt != "" {
+		t.Fatalf("invalid active claim: %d", claimed.Status)
+	}
+	if err := enrol.run(ctx, c, cfg, input, io.Discard); err == nil || starts != 2 {
+		t.Fatal("resumed an already enrolled identity")
+	}
+	if err := enrol.run(ctx, c, cfg, input, io.Discard, "--new-code"); err == nil || starts != 2 {
+		t.Fatal("replaced an already enrolled identity")
+	}
+	wire = restart()
+	if wire.identity.ID != issued.ID || wire.identity.Receipt != "" || !wire.identity.Expiry.Equal(claimed.Expiry) {
+		t.Fatal("restart did not load the claimed identity")
+	}
+	wire.delivery = linuxDelivery{clock: c, files: linuxFiles{scope: linuxScope{root: state, uid: uint32(os.Getuid()), paths: cfg.Paths}, state: state}, fetch: func(context.Context, linuxLease) ([]byte, error) {
+		t.Fatal("inspect requested artifact")
+		return nil, nil
+	}}
+	loop := NewLoop(c, wire.exchange, "1.2.3", Reply{Expiry: wire.identity.Expiry, Hostname: hostname, Server: cfg.Server})
+	_, err = loop.cycle(ctx)
+	check(err)
+	if loop.Status().Mode != "inspect" {
+		t.Fatalf("default mode %q", loop.Status().Mode)
+	}
+	// Older agents send no per-profile unit fields. The next poll advertises
+	// both grants alongside a full batch of receipts to prune.
+	wire.config.Units = map[string]linuxUnit{
+		"app.service":       {Profile: linuxbinding.PFXUnit, Action: "restart", Test: []string{"/usr/bin/app-check"}},
+		"web.service":       {Profile: linuxbinding.Nginx, Action: "reload"},
+		openClawFixtureUnit: {Profile: linuxbinding.OpenClaw, Action: "watch"},
+	}
+	check(wire.config.validate())
+	for i := range workerchan.LinuxReceiptBatch {
+		path := "/certs/removed-" + strconv.Itoa(i) + ".pem"
+		binding, err := json.Marshal(workerchan.Binding{Kind: linuxbinding.PEM, Params: map[string]string{"certificate_path": path}})
+		check(err)
+		orphan := wire.delivery.files.receipt(string(binding))
+		check(linuxWriteJSON(orphan, linuxTransaction{Binding: string(binding), Phase: "applied",
+			Changes: []linuxChange{{Path: path, After: linuxTestSnapshot("old")}}}))
+	}
+	_, err = loop.cycle(ctx)
+	check(err)
+	if keys, err := wire.delivery.files.receiptKeys(); err != nil || len(keys) != 0 {
+		t.Fatalf("console did not confirm removal of the orphaned receipts: %v", err)
+	}
+	hosts, err = admin.ListWorkerHosts(ctx)
+	check(err)
+	if len(hosts) != 1 || hosts[0].Linux == nil || !slices.Equal(hosts[0].Linux.PKCS12Units, []string{"app.service"}) {
+		t.Fatal("poll did not preserve the local PKCS#12 unit grant")
+	}
+	if !slices.Equal(hosts[0].Linux.OpenClawUnits, []string{openClawFixtureUnit}) {
+		t.Fatal("poll did not preserve the local OpenClaw unit grant")
+	}
+	delete(wire.config.Units, openClawFixtureUnit)
+	_, err = loop.cycle(ctx)
+	check(err)
+	hosts, err = admin.ListWorkerHosts(ctx)
+	check(err)
+	if len(hosts) != 1 || hosts[0].Linux == nil || len(hosts[0].Linux.OpenClawUnits) != 0 ||
+		!slices.Equal(hosts[0].Linux.PKCS12Units, []string{"app.service"}) {
+		t.Fatal("withdrawing the gateway grant must leave only the approved PKCS#12 unit")
+	}
+	bad := wire.delivery.files.receipt("invalid receipt")
+	check(os.WriteFile(bad, []byte("{}"), 0600))
+	wire.delivery.files.quarantineReceipt(bad)
+	for range 2 {
+		_, err = loop.cycle(ctx)
+		check(err)
+	}
+	var quarantines int
+	check(a.DB.SQL().QueryRowContext(ctx, `SELECT occurrences FROM alerts WHERE object_type='worker_host' AND object_id=? AND condition=?`,
+		issued.ID, workerchan.LinuxReceiptQuarantined).Scan(&quarantines))
+	if quarantines != 1 {
+		t.Fatalf("quarantine reported %d times", quarantines)
+	}
+	job, _, err := admin.InspectWorkerHost(ctx, issued.ID, "linux-test")
+	check(err)
+	for range 30 {
+		_, err = a.Engine.Tick(ctx)
+		check(err)
+		_, err = loop.cycle(ctx)
+		check(err)
+		record, err := a.Engine.Job(ctx, job.ID)
+		check(err)
+		if record.State == "succeeded" {
+			obs, err := admin.WorkerInventory(ctx, issued.ID)
+			check(err)
+			if obs.Inventory == nil || !bytes.Contains(obs.Inventory.Result, []byte(`"/certs/leaf.pem"`)) {
+				t.Fatal("worker report did not contain the observed file")
+			}
+			return
+		}
+		c.Advance(2 * time.Second)
+	}
+	t.Fatal("live worker inspection did not complete")
+}
+
+func TestLinuxConfigRefusesReservedScope(t *testing.T) {
+	config := linuxConfig{Server: "https://worker.lab.test", Hostname: "host.lab.test"}
+	paths := []string{"/", "/etc", "/etc/ssl", "/etc/ssl/certs", "/etc/pki/tls", "/etc/ca-certificates",
+		"/etc/ca-trust", "/usr", "/usr/local", "/usr/local/share", "/usr/local/share/ca-certificates", "/usr/share/ca-certificates",
+		"/var/lib/ca-certificates", "/etc/systemd/system", "/usr/local/lib", "/var/lib/vernimp-agent"}
+	paths = append(paths, "/etc/docker", "/etc/docker/certs.d", "/etc/containerd/certs.d", "/etc/containers/certs.d", "/etc/pki/ca-trust", "/usr/local/share/ca-certificates")
+	for _, path := range paths {
+		config.Paths = []string{path}
+		if err := config.validate(); err == nil {
+			t.Errorf("allowed reserved path %s", path)
+		}
+	}
+	config.Paths = []string{"/etc/web-tls"}
+	if err := config.validate(); err != nil {
+		t.Fatalf("refused dedicated certificate directory: %v", err)
+	}
+}
+
+func TestLinuxConfigRefusesReservedUnits(t *testing.T) {
+	unit := linuxUnit{Profile: linuxbinding.Nginx, Action: "reload"}
+	cfg := linuxConfig{Server: "https://worker.lab.test", Hostname: "host.lab.test", Units: map[string]linuxUnit{"web.service": unit}}
+	if err := cfg.validate(); err != nil {
+		t.Fatalf("refused a regular service: %v", err)
+	}
+	for _, name := range []string{
+		linuxServiceName, linuxWatchdogName, linuxConfigTestPrefix + linuxConfigTestInstance("web.service") + ".service",
+	} {
+		cfg.Units = map[string]linuxUnit{name: unit}
+		if err := cfg.validate(); !errors.Is(err, errLinuxUnit) {
+			t.Errorf("allowed reserved unit %q: %v", name, err)
+		}
+	}
+}
+
+func TestLinuxScopesAndOwners(t *testing.T) {
+	files := newLinuxFileTest(t)
+	scope := files.scope
+	unit := linuxUnit{UID: 777, GID: 778}
+	if err := os.Mkdir(filepath.Join(files.state, "certs", "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := scope.open("/certs/nested/leaf.pem"); !errors.Is(err, errLinuxPath) {
+		if file != nil {
+			file.close()
+		}
+		t.Fatalf("direct scope admitted a subdirectory: %v", err)
+	}
+	scope.rules["/certs"] = linuxPathRule{Recursive: true, UIDs: []int{0, 222, 777}, GIDs: []int{0, 333, 778}}
+	if file, err := scope.open("/certs/nested/leaf.pem"); err != nil {
+		t.Fatal(err)
+	} else {
+		file.close()
+	}
+	type ownerCase struct {
+		uid, gid int
+		allowed  bool
+	}
+	for _, tc := range []ownerCase{{0, 0, true}, {777, 778, true}, {222, 333, true}, {999, 333, false}, {222, 999, false}} {
+		err := scope.allowOwner("/certs/nested/leaf.pem", tc.uid, tc.gid, unit)
+		if tc.allowed && err != nil || !tc.allowed && !errors.Is(err, errLinuxOwnership) {
+			t.Errorf("owner %d:%d allowed=%t, got %v", tc.uid, tc.gid, tc.allowed, err)
+		}
+	}
+	scope.rules["/certs"] = linuxPathRule{}
+	if err := scope.allowOwner("/certs/leaf.pem", 777, 778, unit); err != nil {
+		t.Fatalf("default scope refused the unit's own account: %v", err)
+	}
+	scope.rules["/certs"] = linuxPathRule{UIDs: []int{222}, GIDs: []int{333}}
+	if err := scope.allowOwner("/certs/leaf.pem", 777, 778, unit); !errors.Is(err, errLinuxOwnership) {
+		t.Fatalf("explicit scope exceeded the configured IDs: %v", err)
+	}
+}
+
+func TestLinuxProvesCompanionFilesAndRejectsRoots(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	type issued struct {
+		cert *x509.Certificate
+		key  crypto.Signer
+	}
+	issue := func(serial int64, ca bool, parent issued) issued {
+		t.Helper()
+		key, err := pki.GenerateKey(pki.ECDSAP256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: strconv.FormatInt(serial, 10)},
+			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), BasicConstraintsValid: true, IsCA: ca}
+		if ca {
+			tpl.KeyUsage = x509.KeyUsageCertSign
+		}
+		if parent.cert == nil {
+			parent = issued{cert: tpl, key: key}
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tpl, parent.cert, key.Public(), parent.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return issued{cert: cert, key: key}
+	}
+	root := issue(1, true, issued{})
+	intermediate := issue(2, true, root)
+	leaf := issue(3, false, intermediate)
+	unrelated := issue(4, true, root)
+	stored := []*x509.Certificate{intermediate.cert, root.cert}
+	service, err := workerchan.LinuxServiceChain(leaf.cert, stored)
+	if err != nil || !slices.Equal(service, stored[:1]) || len(stored) != 2 || stored[1] != root.cert {
+		t.Fatal("expected only the self-signed trust anchor to be omitted from delivery")
+	}
+	password := vault.SecretString("lab-generated-chain")
+	defer password.Zero()
+	data, err := pki.EncodePFX(leaf.key, pki.Bundle{Leaf: leaf.cert, Chain: service}, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(data)
+	_, roundTrip, err := pki.DecodePFX(data, password)
+	if err != nil || len(roundTrip.Chain) != 1 || !roundTrip.Chain[0].Equal(intermediate.cert) || !linuxValidChain(roundTrip.Leaf, roundTrip.Chain) {
+		t.Fatal("the service PFX lost its intermediate or failed Linux validation")
+	}
+	for _, invalid := range [][]*x509.Certificate{{intermediate.cert, issue(5, true, issued{}).cert}, {intermediate.cert, root.cert, root.cert}} {
+		if _, err := workerchan.LinuxServiceChain(leaf.cert, invalid); err == nil {
+			t.Fatal("an unrelated or misplaced root must not be silently removed")
+		}
+	}
+	// An issuer may have the same subject and issuer but be signed with a
+	// different key. Name equality alone cannot identify a trust anchor.
+	cross := issue(1, true, root)
+	crossLeaf := issue(6, false, cross)
+	if !linuxValidChain(crossLeaf.cert, []*x509.Certificate{cross.cert}) {
+		t.Fatal("discarded a non-self-signed issuer")
+	}
+	if linuxValidChain(leaf.cert, []*x509.Certificate{unrelated.cert}) {
+		t.Fatal("admitted a CA that did not sign the previous leaf")
+	}
+	if linuxValidChain(leaf.cert, []*x509.Certificate{intermediate.cert, root.cert}) {
+		t.Fatal("self-signed root admitted")
+	}
+	if linuxValidChain(leaf.cert, []*x509.Certificate{leaf.cert}) {
+		t.Fatal("non-CA admitted")
+	}
+	for _, tc := range []struct {
+		role  string
+		data  []byte
+		match bool
+	}{
+		{"chain", pki.EncodeCertificatesPEM(intermediate.cert), true},
+		{"chain", pki.EncodeCertificatesPEM(root.cert), false},
+		{"fullchain", pki.EncodeCertificatesPEM(leaf.cert, intermediate.cert), true},
+		{"fullchain", pki.EncodeCertificatesPEM(leaf.cert, root.cert), false},
+		{"certificate", pki.EncodeCertificatesPEM(intermediate.cert), false},
+	} {
+		if got := linuxMatchesPEM(tc.role, tc.data, leaf.cert); got != tc.match {
+			t.Errorf("%s matched=%t, want %t", tc.role, got, tc.match)
+		}
+	}
+	matching, err := pki.MarshalPKCS8(leaf.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer matching.Zero()
+	foreign, err := pki.MarshalPKCS8(root.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer foreign.Zero()
+	for _, tc := range []struct {
+		data  []byte
+		match bool
+	}{
+		{matching.Reveal(), true}, {foreign.Reveal(), false},
+	} {
+		key := linuxTestSnapshot(string(tc.data))
+		if got := linuxOwnsOutput("/certs/leaf.key", "key", key, linuxTransaction{}, leaf.cert, vault.Secret{}); got != tc.match {
+			t.Errorf("existing key matched=%t, want %t", got, tc.match)
+		}
+		clear(key.Data)
+	}
+}
+
+func TestLinuxReceiptRetainsOnePreviousSetPerPath(t *testing.T) {
+	s := newLinuxFileTest(t)
+	for binding, path := range map[string]string{"first": "/certs/leaf.pem", "unrelated": "/certs/other.pem"} {
+		if err := s.commit(linuxTransaction{Binding: binding, Phase: "applied", Changes: []linuxChange{
+			{Path: path, After: linuxTestSnapshot("old")},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx := linuxTransaction{Binding: "new", Phase: "applied", Changes: []linuxChange{
+		{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")},
+	}}
+	if err := s.commit(tx); err != nil {
+		t.Fatal(err)
+	}
+	for binding, retained := range map[string]bool{"first": false, "unrelated": true, "new": true} {
+		_, err := os.Stat(s.receipt(binding))
+		if retained && err != nil || !retained && !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("receipt %s retained=%t, got %v", binding, retained, err)
+		}
+	}
+}
+
+func TestLinuxRemovesOnlyStaleDeliveryTemps(t *testing.T) {
+	s := newLinuxFileTest(t)
+	tmp := filepath.Join(s.state, "certs", ".vernimp-00000000000000000000000000000000")
+	other := filepath.Join(s.state, "certs", ".vernimp-not-a-temp")
+	for _, path := range []string{tmp, other} {
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.scope.cleanTemporaryFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("startup left a temporary file: %v", err)
+	}
+	if err := os.WriteFile(tmp, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.apply(t.Context(), linuxTransaction{Binding: "test", Changes: []linuxChange{
+		{Path: "/certs/leaf.pem", After: linuxTestSnapshot("leaf")},
+	}}, "", linuxUnit{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("transaction left a temporary file: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("cleanup removed an unrelated file: %v", err)
+	}
+}
+
+func TestLinuxWatchdogPublishesOrRestoresProtectedImages(t *testing.T) {
+	for _, acknowledge := range []bool{false, true} {
+		t.Run(strconv.FormatBool(acknowledge), func(t *testing.T) {
+			c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+			protected := t.TempDir()
+			images := &linuxInstalledImages{config: filepath.Join(protected, "config.json"),
+				cli: filepath.Join(protected, "cli"), watchdog: filepath.Join(protected, "watchdog")}
+			active := filepath.Join(protected, "service")
+			prev, next := []byte("previous executable"), []byte("approved executable")
+			for path, mode := range map[string]os.FileMode{active: 0700, images.cli: 0755, images.watchdog: 0700} {
+				if err := linuxAtomic(path, prev, mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			target := updateTarget{ID: "wau_test", Version: "1.2.4", SHA256: linuxDigest(next)}
+			trust := linuxConfig{InstalledVersion: "1.2.3", InstalledDigest: linuxDigest(prev), UpdateDigests: []string{target.SHA256},
+				UpdateVersions: map[string]string{target.SHA256: target.Version}}
+			if err := linuxWriteJSON(images.config, trust); err != nil {
+				t.Fatal(err)
+			}
+			var commands []string
+			u := linuxUpdater{ctx: t.Context(), clock: c, state: t.TempDir(), version: trust.InstalledVersion,
+				activePath: active, trustPath: images.config, pinsPath: filepath.Join(t.TempDir(), publisherPinsFile), protected: images, download: func(context.Context, updateTarget) ([]byte, error) {
+					return next, nil
+				}, run: func(_ context.Context, args []string) error {
+					commands = append(commands, args[2])
+					if args[2] == "is-active" {
+						return errors.New("unit inactive")
+					}
+					return nil
+				}}
+			older := target
+			older.Version = "1.2.2"
+			if err := u.stage(older, c.Now().Add(time.Minute)); err == nil {
+				t.Fatal("staged a downgrade")
+			}
+			if err := u.stage(target, c.Now().Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			step := func() bool {
+				t.Helper()
+				done, err := u.watchStep()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return done
+			}
+			if step() || step() {
+				t.Fatal("watchdog settled before an authenticated poll")
+			}
+			if got, err := linuxImageDigest(active); err != nil || got != target.SHA256 {
+				t.Fatalf("trial image was not activated: %s, %v", got, err)
+			}
+			if acknowledge {
+				u.version = target.Version
+				poll, err := u.poll()
+				if err != nil || poll.ID != target.ID || poll.Committed {
+					t.Fatalf("trial poll: %+v, %v", poll, err)
+				}
+				if err := u.acknowledge(poll); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				c.Advance(updateTrialTime)
+			}
+			want := prev
+			if acknowledge {
+				want = next
+			}
+			if step() {
+				t.Fatal("watchdog settled before publishing the terminal state")
+			}
+			if acknowledge {
+				poll, err := u.poll()
+				if err != nil || !poll.Paused || poll.Committed {
+					t.Fatalf("reported commit before publishing protected images: %+v, %v", poll, err)
+				}
+			} else if step() {
+				t.Fatal("watchdog settled before recording the restored image")
+			}
+			if !step() {
+				t.Fatal("watchdog did not complete its terminal transition")
+			}
+			poll, err := u.poll()
+			if err != nil || poll.ID != target.ID || poll.Committed != acknowledge || poll.RolledBack == acknowledge {
+				t.Fatalf("terminal update poll: %+v, %v", poll, err)
+			}
+			if !slices.Contains(commands, "stop") || !slices.Contains(commands, "start") {
+				t.Fatalf("watchdog did not stop and start the agent: %v", commands)
+			}
+			for path, mode := range map[string]os.FileMode{active: 0700, images.cli: 0755, images.watchdog: 0700} {
+				got, err := linuxReadImage(path, mode)
+				if err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("protected executable %s was changed incorrectly: %v", path, err)
+				}
+			}
+			trust = linuxConfig{}
+			if err := linuxLoadJSON(images.config, &trust); err != nil {
+				t.Fatal(err)
+			}
+			if trust.InstalledDigest != linuxDigest(want) || acknowledge && len(trust.UpdateDigests) != 0 {
+				t.Fatal("installed trust did not match the settled executable")
+			}
+		})
+	}
+}
+
+func TestTomcatSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "tomcat-inventory.json")
+	now := time.Unix(1800000000, 0).UTC()
+	if tomcatSnapshot(dir, now).Coverage["tomcat"] != "unsupported" {
+		t.Fatal("missing snapshot")
+	}
+	good := `{"coverage":"read","uses":[{"place":"Tomcat port 8443 alias server","fingerprint":"` + strings.Repeat("a", 64) + `"}]}`
+	for _, tt := range []struct {
+		name, body string
+		age        time.Duration
+		valid      bool
+	}{
+		{"exact", good, time.Hour, true},
+		{"stale", good, 24 * time.Hour, false},
+		{"future", good, -time.Hour, false},
+		{"unknown field", strings.Replace(good, "place", "unexpected", 1), 0, false},
+		{"unsafe label", strings.Replace(good, "port", "/etc", 1), 0, false},
+		{"oversize", strings.Repeat(" ", 65537) + good, 0, false},
+		{"duplicate", strings.Replace(good, `"coverage"`, `"coverage":"partial","coverage"`, 1), 0, false},
+		{"case alias", strings.Replace(good, `"place"`, `"Place"`, 1), 0, false},
+		{"extra record", good + good, 0, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := os.WriteFile(file, []byte(tt.body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(file, now.Add(-tt.age), now.Add(-tt.age)); err != nil {
+				t.Fatal(err)
+			}
+			got := tomcatSnapshot(dir, now)
+			if tt.valid {
+				if got.Coverage["tomcat"] != "read" || len(got.Uses) != 1 || got.Uses[0].Provider != "tomcat" {
+					t.Fatal("missing observation")
+				}
+			} else if got.Coverage["tomcat"] != "unavailable" || len(got.Uses) != 0 {
+				t.Fatal("accepted unusable report")
+			}
+		})
+	}
+}
+
+const openClawFixtureUnit = "openclaw-gateway.service"
+
+func openClawConfig(unit linuxUnit) linuxConfig {
+	return linuxConfig{Server: "https://worker.lab.test", Hostname: "host.lab.test", Paths: []string{"/etc/openclaw/tls"},
+		Units: map[string]linuxUnit{openClawFixtureUnit: unit, "web.service": {Profile: linuxbinding.Nginx, Action: "reload"}}}
+}
+
+func TestLinuxOpenClawLocalActions(t *testing.T) {
+	show := func(context.Context, []string) ([]byte, error) {
+		return []byte("LoadState=loaded\nDynamicUser=yes"), nil
+	}
+	if _, _, err := linuxUnitAccounts(t.Context(), openClawFixtureUnit, linuxbinding.OpenClaw, nil, nil, show); err == nil {
+		t.Fatal("accepted a dynamic account for a persistent gateway key")
+	}
+	show = func(context.Context, []string) ([]byte, error) {
+		return []byte("LoadState=loaded\nDynamicUser=no\nUser=" + strconv.Itoa(os.Getuid()) + "\nGroup=" + strconv.Itoa(os.Getgid())), nil
+	}
+	uid, gid, err := linuxUnitAccounts(t.Context(), openClawFixtureUnit, linuxbinding.OpenClaw, nil, nil, show)
+	if err != nil || uid != os.Getuid() || gid != os.Getgid() {
+		t.Fatal("gateway key ownership must default to the static service account", err)
+	}
+	if _, _, err := linuxUnitAccounts(t.Context(), openClawFixtureUnit, linuxbinding.OpenClaw, []int{uid + 1}, []int{gid}, show); err == nil {
+		t.Fatal("an override hid the service account that needs to read the key")
+	}
+	for _, action := range []string{"watch", "restart"} {
+		c := openClawConfig(linuxUnit{Profile: linuxbinding.OpenClaw, Action: action})
+		if err := c.validate(); err != nil {
+			t.Fatal(err)
+		}
+		scope := c.advertise("amd64")
+		if !scope.Valid() || !slices.Equal(scope.OpenClawUnits, []string{openClawFixtureUnit}) || len(scope.PKCS12Units) != 0 {
+			t.Fatal("incorrect gateway scope")
+		}
+		if _, err := c.configTestArgs(linuxConfigTestInstance(openClawFixtureUnit)); err == nil {
+			t.Fatal("gateway exposes a root command")
+		}
+	}
+	for _, u := range []linuxUnit{
+		{Profile: linuxbinding.OpenClaw, Action: "reload"},
+		{Profile: linuxbinding.OpenClaw, Action: "watch", Test: []string{"/usr/bin/openclaw"}},
+		{Profile: linuxbinding.Nginx, Action: "watch"},
+	} {
+		if err := openClawConfig(u).validate(); !errors.Is(err, errLinuxUnit) {
+			t.Fatalf("accepted unsafe unit %+v", u)
+		}
+	}
+}
+
+func TestLinuxOpenClawRotatesAndRestoresPair(t *testing.T) {
+	for _, scenario := range []string{"watch", "restart", "restart unresolved", "mismatched key", "unreadable"} {
+		t.Run(scenario, func(t *testing.T) {
+			d := testLinuxDelivery(t)
+			before, prev := testLinuxLeaf(t, d.clock, false, nil, nil)
+			key, next := testLinuxLeaf(t, d.clock, false, nil, nil)
+			lease, d := testLinuxImport(t, d, key, pki.Bundle{Leaf: next})
+			if err := d.importPFX(t.Context(), lease); err != nil {
+				t.Fatal(err)
+			}
+			oldKey, err := pki.MarshalPKCS8(before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer oldKey.Zero()
+			chainPath := filepath.Join(d.files.state, "certs", "gateway.pem")
+			keyPath := filepath.Join(d.files.state, "certs", "gateway.key")
+			oldChain := pki.EncodeCertificatesPEM(prev)
+			if err := os.WriteFile(chainPath, oldChain, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(keyPath, oldKey.Reveal(), 0600); err != nil {
+				t.Fatal(err)
+			}
+			unit := linuxUnit{Profile: linuxbinding.OpenClaw, Action: "watch", UID: os.Getuid(), GID: os.Getgid()}
+			if strings.HasPrefix(scenario, "restart") {
+				unit.Action = "restart"
+			}
+			d.units = map[string]linuxUnit{openClawFixtureUnit: unit}
+			calls := 0
+			d.files.run = func(_ context.Context, args []string) error {
+				calls++
+				if !slices.Equal(args, []string{linuxSystemctl, "--no-ask-password", "restart", "--", openClawFixtureUnit}) {
+					t.Fatalf("unexpected command %v", args)
+				}
+				if scenario == "restart unresolved" {
+					return errors.New("lost response")
+				}
+				return nil
+			}
+			if scenario == "mismatched key" || scenario == "unreadable" {
+				tx := linuxTransaction{Binding: "fixture", To: pki.Fingerprint(next), Changes: []linuxChange{
+					{Path: "/certs/gateway.pem", After: linuxTestSnapshot(string(pki.EncodeCertificatesPEM(next)))},
+					{Path: "/certs/gateway.key", After: linuxTestSnapshot(string(oldKey.Reveal()))},
+				}}
+				want := errLinuxConfigTest
+				if scenario == "unreadable" {
+					unit.UID++
+					want = errLinuxOwnership
+				}
+				if err := d.files.apply(t.Context(), tx, openClawFixtureUnit, unit); !errors.Is(err, want) {
+					t.Fatalf("expected %v, got %v", want, err)
+				}
+				if _, err := os.Stat(d.files.pending()); !errors.Is(err, os.ErrNotExist) || calls != 0 {
+					t.Fatal("failed validation must precede all changes")
+				}
+				return
+			}
+			b := workerchan.Binding{Kind: linuxbinding.OpenClaw, Params: map[string]string{
+				"unit": openClawFixtureUnit, "fullchain_path": "/certs/gateway.pem", "key_path": "/certs/gateway.key",
+				"fullchain_uid": strconv.Itoa(os.Getuid()), "fullchain_gid": strconv.Itoa(os.Getgid()),
+			}}
+			from, to := pki.Fingerprint(prev), pki.Fingerprint(next)
+			bind := func(current, target string) error {
+				return d.bind(t.Context(), workerchan.Operation{Kind: workerchan.Bind, Binding: &b, Fingerprint: target, Previous: &current}, nil)
+			}
+			err = bind(from, to)
+			if scenario == "restart unresolved" {
+				if !errors.Is(err, errLinuxUnknown) || !errors.Is(d.files.reconcile(), errLinuxUnknown) || calls != 1 {
+					t.Fatalf("unresolved restart: %v, %d calls", err, calls)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pair, err := tls.LoadX509KeyPair(chainPath, keyPath); err != nil || !bytes.Equal(pair.Certificate[0], next.Raw) {
+				t.Fatalf("new key pair: %v", err)
+			}
+			if err := bind(to, from); err != nil {
+				t.Fatal(err)
+			}
+			gotChain, _ := os.ReadFile(chainPath)
+			gotKey, _ := os.ReadFile(keyPath)
+			if !bytes.Equal(gotChain, oldChain) || !bytes.Equal(gotKey, oldKey.Reveal()) {
+				t.Fatal("rollback did not restore the original files")
+			}
+			if scenario == "watch" && calls != 0 || scenario == "restart" && calls != 2 {
+				t.Fatalf("unexpected activation calls: %d", calls)
+			}
+		})
+	}
+}
+
+func TestLinuxOpenClawBindingRequiresLocalProfile(t *testing.T) {
+	binding := workerchan.Binding{Kind: linuxbinding.OpenClaw, Params: map[string]string{
+		"unit": openClawFixtureUnit, "fullchain_path": "/certs/gateway.pem", "key_path": "/certs/gateway.key",
+	}}
+	d := linuxDelivery{units: map[string]linuxUnit{openClawFixtureUnit: {Profile: linuxbinding.OpenClaw, Action: "restart", UID: 991, GID: 992}}}
+	if s, unit, err := d.selector(binding); err != nil || len(s.Files) != 2 || unit.Action != "restart" {
+		t.Fatalf("refused the local profile: %+v %v", s, err)
+	} else if key := s.Files[1]; key.Role != "key" || key.UID != 991 || key.GID != 992 || key.Mode != 0600 {
+		t.Fatalf("incorrect default service key permissions: %+v", key)
+	}
+	binding.Params["key_uid"] = "0"
+	if s, _, err := d.selector(binding); err != nil || s.Files[1].UID != 0 || s.Files[1].GID != 0 {
+		t.Fatalf("overrode explicit key ownership: %+v %v", s, err)
+	}
+	delete(binding.Params, "key_uid")
+	for _, other := range []string{linuxbinding.Generic, linuxbinding.Nginx, linuxbinding.PFXUnit} {
+		d.units[openClawFixtureUnit] = linuxUnit{Profile: other, Action: "restart"}
+		if _, _, err := d.selector(binding); !errors.Is(err, errLinuxUnit) {
+			t.Errorf("%s unit accepted an OpenClaw binding: %v", other, err)
+		}
+	}
+	d.units[openClawFixtureUnit] = linuxUnit{Profile: linuxbinding.OpenClaw, Action: "restart"}
+	generic := workerchan.Binding{Kind: linuxbinding.Generic, Params: binding.Params}
+	if _, _, err := d.selector(generic); !errors.Is(err, errLinuxUnit) {
+		t.Errorf("OpenClaw unit accepted a generic binding: %v", err)
+	}
+	delete(d.units, openClawFixtureUnit)
+	if _, _, err := d.selector(binding); !errors.Is(err, errLinuxUnit) {
+		t.Errorf("unit outside local scope accepted: %v", err)
+	}
+}
+
+func setupTestRoot(t *testing.T) (*x509.Certificate, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "setup test root"}, NotBefore: start, NotAfter: start.AddDate(5, 0, 0),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert, string(pki.EncodeCertificatesPEM(cert))
+}
+
+func writeSetup(t *testing.T, raw string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "vernimp-setup.json")
+	if err := os.WriteFile(path, []byte(raw), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func setupJSON(t *testing.T, fields map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestLinuxReadSetupAcceptsConsoleFile(t *testing.T) {
+	cert, rootPEM := setupTestRoot(t)
+	path := writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": "https://worker.example.test:8444", "rootPem": rootPEM, "rootSha256": pki.Fingerprint(cert)}))
+	setup, err := linuxReadSetup(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setup.server != "https://worker.example.test:8444" || setup.sha256 != pki.Fingerprint(cert) || string(setup.rootPEM) != rootPEM {
+		t.Fatalf("unexpected setup %+v", setup)
+	}
+}
+
+func TestLinuxReadSetupRejectsInvalidFiles(t *testing.T) {
+	cert, rootPEM := setupTestRoot(t)
+	other, otherPEM := setupTestRoot(t)
+	digest := pki.Fingerprint(cert)
+	valid := map[string]any{"version": 1, "serverUrl": "https://worker.example.test:8444", "rootPem": rootPEM, "rootSha256": digest}
+	with := func(key string, value any) string {
+		m := map[string]any{}
+		for k, v := range valid {
+			m[k] = v
+		}
+		if value == nil {
+			delete(m, key)
+		} else {
+			m[key] = value
+		}
+		return setupJSON(t, m)
+	}
+	cases := map[string]string{
+		"extra field":         with("code", "secret"),
+		"missing field":       with("rootSha256", nil),
+		"version 2":           with("version", 2),
+		"version string":      with("version", "1"),
+		"version float":       strings.Replace(setupJSON(t, valid), `"version":1`, `"version":1.0`, 1),
+		"repeated field":      strings.Replace(setupJSON(t, valid), `{`, `{"version":1,`, 1),
+		"case folded key":     strings.Replace(setupJSON(t, valid), `"serverUrl"`, `"ServerURL"`, 1),
+		"trailing data":       setupJSON(t, valid) + "{}",
+		"array":               "[" + setupJSON(t, valid) + "]",
+		"http server":         with("serverUrl", "http://worker.example.test:8444"),
+		"server path":         with("serverUrl", "https://worker.example.test:8444/x"),
+		"server slash":        with("serverUrl", "https://worker.example.test:8444/"),
+		"server credentials":  with("serverUrl", "https://u:p@worker.example.test:8444"),
+		"uppercase digest":    with("rootSha256", strings.ToUpper(digest)),
+		"short digest":        with("rootSha256", digest[:63]),
+		"other digest":        with("rootSha256", pki.Fingerprint(other)),
+		"two certificates":    with("rootPem", rootPEM+otherPEM),
+		"key block":           with("rootPem", rootPEM+"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"),
+		"trailing text":       with("rootPem", rootPEM+"junk"),
+		"not a certificate":   with("rootPem", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"),
+		"server number":       with("serverUrl", 5),
+		"oversized":           with("rootPem", rootPEM+strings.Repeat(" ", linuxSetupLimit)),
+		"not json":            "version=1",
+		"empty":               "",
+		"null":                "null",
+		"pem not string":      with("rootPem", []string{rootPEM}),
+		"empty object":        "{}",
+		"digest of other pem": setupJSON(t, map[string]any{"version": 1, "serverUrl": "https://worker.example.test:8444", "rootPem": otherPEM, "rootSha256": digest}),
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := linuxReadSetup(writeSetup(t, raw)); err == nil {
+				t.Fatal("accepted an invalid setup file")
+			}
+		})
+	}
+	nonSelfSigned := func() string {
+		key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		issuerKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		tpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "child"}, NotBefore: start, NotAfter: start.AddDate(1, 0, 0)}
+		der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, key.Public(), issuerKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _ := x509.ParseCertificate(der)
+		return setupJSON(t, map[string]any{"version": 1, "serverUrl": "https://worker.example.test:8444", "rootPem": string(pki.EncodeCertificatesPEM(c)), "rootSha256": pki.Fingerprint(c)})
+	}()
+	if _, err := linuxReadSetup(writeSetup(t, nonSelfSigned)); err == nil {
+		t.Fatal("accepted a root that is not self-signed")
+	}
+}
+
+func TestLinuxReadSetupRejectsSpecialFiles(t *testing.T) {
+	cert, rootPEM := setupTestRoot(t)
+	target := writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": "https://worker.example.test:8444", "rootPem": rootPEM, "rootSha256": pki.Fingerprint(cert)}))
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(dir, "fifo.json")
+	if err := syscall.Mkfifo(fifo, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{link, fifo, dir, filepath.Join(dir, "missing.json")} {
+		if _, err := linuxReadSetup(path); err == nil {
+			t.Fatalf("accepted %s", path)
+		}
+	}
+}
+
+func TestLinuxDefaultHostname(t *testing.T) {
+	for raw, want := range map[string]string{"web01.lab": "web01.lab", "Web01.Example.Test.": "web01.example.test"} {
+		got, err := linuxDefaultHostname(func() (string, error) { return raw, nil })
+		if err != nil || got != want {
+			t.Fatalf("%q: got %q, %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{"", "web01", "web01.", "localhost_1", "bad host", "-x"} {
+		if _, err := linuxDefaultHostname(func() (string, error) { return raw, nil }); err == nil || !strings.Contains(err.Error(), "--hostname") {
+			t.Fatalf("%q: accepted or unclear error %v", raw, err)
+		}
+	}
+	if _, err := linuxDefaultHostname(func() (string, error) { return "web01", errors.New("lookup failed") }); err == nil {
+		t.Fatal("used a hostname after a lookup error")
+	}
+}
+
+func TestLinuxConfirmSetupRequiresYes(t *testing.T) {
+	setup := linuxSetup{server: "https://worker.example.test:8444", sha256: strings.Repeat("ab", 32)}
+	for _, input := range []string{"yes\n", "yes", "  yes \r\n"} {
+		var out bytes.Buffer
+		if err := linuxConfirmSetup(strings.NewReader(input), &out, setup, "web01"); err != nil {
+			t.Fatalf("%q: %v", input, err)
+		}
+		for _, want := range []string{setup.server, setup.sha256, "web01", "Type yes"} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("prompt omits %q: %s", want, out.String())
+			}
+		}
+	}
+	for _, input := range []string{"", "\n", "y\n", "YES\n", "yes please\n", "no\n", strings.Repeat("y", 100) + "\n"} {
+		if err := linuxConfirmSetup(strings.NewReader(input), &bytes.Buffer{}, setup, "web01"); err == nil || !strings.Contains(err.Error(), "Nothing was written") {
+			t.Fatalf("%q: accepted or unclear error %v", input, err)
+		}
+	}
+}
+
+func TestLinuxInstallRejectsMixedArguments(t *testing.T) {
+	// Each case fails during argument parsing, before any file or input is read.
+	for _, args := range [][]string{
+		{},
+		{"--setup", "a.json", "--root", "r.pem"},
+		{"--setup", "a.json", "--server", "https://worker.example.test:8444"},
+		{"--setup", "a.json", "extra"},
+		{"--hostname", "web01"},
+		{"--yes", "--setup", "a.json"},
+	} {
+		if err := linuxInstall(t.Context(), clock.Real(), "0.0.0", args, strings.NewReader("yes\n"), &bytes.Buffer{}); !errors.Is(err, errLinuxInstallUsage) {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+}
+
+// systemdLog records simulated systemctl invocations. No test reaches systemd.
+type systemdLog struct {
+	mu    sync.Mutex
+	calls [][]string
+	hook  func(args []string) error
+}
+
+func (s *systemdLog) manage(_ context.Context, args ...string) error {
+	s.mu.Lock()
+	s.calls = append(s.calls, slices.Clone(args))
+	hook := s.hook
+	s.mu.Unlock()
+	if hook != nil {
+		return hook(args)
+	}
+	return nil
+}
+
+func (s *systemdLog) verbs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var verbs []string
+	for _, call := range s.calls {
+		verbs = append(verbs, call[0])
+	}
+	return verbs
+}
+
+// testLinuxHost lays out a complete installation below a temporary root.
+func testLinuxHost(t *testing.T, systemd *systemdLog) linuxHost {
+	t.Helper()
+	base := t.TempDir()
+	for _, dir := range []string{"var/lib", "etc/systemd/system", "usr/local/lib", "usr/local/bin"} {
+		if err := os.MkdirAll(filepath.Join(base, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(path string) string { return filepath.Join(base, path) }
+	units := at("etc/systemd/system")
+	p := linuxPaths{state: at("var/lib/vernimp-agent"), configDir: at("etc/vernimp-agent"), config: at("etc/vernimp-agent/config.json"),
+		root: at("etc/vernimp-agent/installation-root.pem"), unitDir: units, launcher: at("usr/local/lib/vernimp-agent/watchdog"),
+		adminImage: at("usr/local/lib/vernimp-agent/vernimp-agent"), serviceImage: at("usr/local/lib/vernimp-agent/service"),
+		cli: at("usr/local/bin/vernimp-agent"), scopeDropIn: filepath.Join(units, linuxServiceName+".d", "10-local-scope.conf")}
+	// The production check also requires root ownership of every parent.
+	directory := func(path string, private, create bool) error {
+		if create {
+			if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+				return err
+			}
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || !linuxOwned(info) || info.Mode().Perm()&0022 != 0 || private && info.Mode().Perm() != 0700 {
+			return errors.New("agent directory must be protected")
+		}
+		return nil
+	}
+	return linuxHost{paths: p, manage: systemd.manage, directory: directory,
+		image:    func() ([]byte, error) { return []byte("agent image"), nil },
+		hostname: func() (string, error) { return "linux.lab.test", nil }}
+}
+
+type refuseRead struct{ t *testing.T }
+
+func (r refuseRead) Read([]byte) (int, error) {
+	r.t.Error("silent command read standard input")
+	return 0, io.EOF
+}
+
+func testLinuxCode(t *testing.T) string {
+	t.Helper()
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatal(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw[:])
+}
+
+func writeCodeFile(t *testing.T, code string, mode os.FileMode) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "enrollment-code")
+	if err := os.WriteFile(path, []byte(code+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLinuxParseInstallOptions(t *testing.T) {
+	pin := strings.Repeat("ab", 32)
+	for _, args := range [][]string{
+		{"--setup", "a.json"},
+		{"--setup", "a.json", "--root-sha256", pin},
+		{"--setup", "a.json", "--silent", "--root-sha256", pin},
+		{"--setup", "a.json", "--silent", "--root-sha256", strings.ToUpper(pin), "--hostname", "web01.lab.test", "--code-file", "/root/code"},
+		{"--server", "https://worker.lab.test:9443", "--hostname", "web01.lab.test", "--root", "r.pem", "--silent", "--root-sha256", pin},
+	} {
+		o, err := linuxParseInstall(args)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if o.rootSHA256 != "" && o.rootSHA256 != pin {
+			t.Fatalf("%v: digest not normalized", args)
+		}
+	}
+	for _, args := range [][]string{
+		{"--setup", "a.json", "--silent"},
+		{"--setup", "a.json", "--code-file", "/root/code"},
+		{"--setup", "a.json", "--root-sha256", pin, "--code-file", "/root/code"},
+		{"--setup", "a.json", "--silent", "--root-sha256", pin[:63]},
+		{"--setup", "a.json", "--silent", "--root-sha256", "sha256:" + pin},
+		{"--setup", "a.json", "--silent", "--root-sha256", pin, "--code", "x"},
+		{"--setup", "a.json", "--silent", "--root-sha256", pin, "extra"},
+	} {
+		if _, err := linuxParseInstall(args); !errors.Is(err, errLinuxInstallUsage) {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+}
+
+func TestLinuxParseEnrolOptions(t *testing.T) {
+	for _, args := range [][]string{{}, {"--new-code"}, {"--adopt"}, {"--code-file", "/root/code"}, {"--new-code", "--adopt"}, {"--new-code", "--code-file", "/root/code"}} {
+		if _, err := linuxParseEnrol(args); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	for _, args := range [][]string{{"--adopt", "--code-file", "/root/code"}, {"extra"}, {"--code", "x"}, {"--new-code", "x"}} {
+		if _, err := linuxParseEnrol(args); !errors.Is(err, errLinuxEnrolUsage) {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+}
+
+func TestLinuxReadCodeFile(t *testing.T) {
+	code := testLinuxCode(t)
+	for _, mode := range []os.FileMode{0600, 0400} {
+		got, err := linuxReadCodeFile(writeCodeFile(t, code, mode))
+		if err != nil || string(got) != code {
+			t.Fatalf("mode %o: %v", mode, err)
+		}
+	}
+	valid := writeCodeFile(t, code, 0600)
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link")
+	hard := filepath.Join(dir, "hard")
+	fifo := filepath.Join(dir, "fifo")
+	for _, err := range []error{os.Symlink(valid, link), os.Link(writeCodeFile(t, code, 0600), hard), syscall.Mkfifo(fifo, 0600)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(content string) string {
+		path := filepath.Join(t.TempDir(), "code")
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	refused := map[string]string{
+		"group readable": writeCodeFile(t, code, 0640),
+		"world readable": writeCodeFile(t, code, 0644),
+		"write only":     writeCodeFile(t, code, 0200),
+		"symlink":        link,
+		"hard link":      hard,
+		"fifo":           fifo,
+		"directory":      dir,
+		"missing":        filepath.Join(dir, "missing"),
+		"two codes":      write(code + "\n" + code + "\n"),
+		"padded":         write(code + "=\n"),
+		"not base64url":  write(strings.Repeat("+", len(code))),
+		"oversized":      write(code + strings.Repeat(" ", linuxCodeFileLimit)),
+		"empty":          write(""),
+	}
+	for name, path := range refused {
+		got, err := linuxReadCodeFile(path)
+		if err == nil || got != nil {
+			t.Fatalf("%s: accepted", name)
+		}
+		if strings.Contains(err.Error(), code) {
+			t.Fatalf("%s: error exposed the code", name)
+		}
+	}
+}
+
+func TestLinuxSilentInstallRefusesMismatchedPinBeforeWriting(t *testing.T) {
+	cert, rootPEM := setupTestRoot(t)
+	setup := writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": "https://worker.lab.test:9443", "rootPem": rootPEM, "rootSha256": pki.Fingerprint(cert)}))
+	other, _ := setupTestRoot(t)
+	cases := map[string][]string{
+		"other root":        {"--setup", setup, "--silent", "--root-sha256", pki.Fingerprint(other)},
+		"unprotected code":  {"--setup", setup, "--silent", "--root-sha256", pki.Fingerprint(cert), "--code-file", writeCodeFile(t, testLinuxCode(t), 0644)},
+		"invalid code":      {"--setup", setup, "--silent", "--root-sha256", pki.Fingerprint(cert), "--code-file", writeCodeFile(t, "not-a-code", 0600)},
+		"interactive other": {"--setup", setup, "--root-sha256", pki.Fingerprint(other)},
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			var systemd systemdLog
+			h := testLinuxHost(t, &systemd)
+			o, err := linuxParseInstall(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			err = h.install(t.Context(), clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), "1.2.3", o, refuseRead{t}, &out)
+			if err == nil {
+				t.Fatal("installed despite a failed check")
+			}
+			if strings.Contains(name, "root") || strings.Contains(name, "other") {
+				if !strings.Contains(err.Error(), "--root-sha256") || !strings.Contains(err.Error(), "Nothing was written") {
+					t.Fatalf("unclear pin error: %v", err)
+				}
+			}
+			for _, path := range append(h.paths.installed(), h.paths.state, h.paths.configDir) {
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("wrote %s before the checks passed", path)
+				}
+			}
+			if len(systemd.calls) != 0 || out.Len() != 0 {
+				t.Fatalf("acted before the checks passed: %v %q", systemd.calls, out.String())
+			}
+		})
+	}
+}
+
+func TestLinuxSilentInstallEnrollsWithCodeFile(t *testing.T) {
+	testLinuxSilentEnrollment(t, false)
+}
+
+func TestLinuxSilentAdoptionWithWorkerListener(t *testing.T) {
+	testLinuxSilentEnrollment(t, true)
+}
+
+func testLinuxSilentEnrollment(t *testing.T, adopt bool) {
+	t.Helper()
+	ctx := t.Context()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, c, server, _ := testLinuxWorkerListener(t)
+	admin := a.Service.As(lifecycle.Actor{ID: "admin", Role: authz.Admin})
+	const hostname = "linux.lab.test"
+	enrollArgs := []string{"--adopt"}
+	var enrollmentCode string
+	if !adopt {
+		code, _, err := admin.CreateWorkerEnrolment(ctx, lifecycle.WorkerEnrolmentInput{Hostname: hostname, Address: "127.0.0.1", Environment: "lab"})
+		check(err)
+		defer code.Zero()
+		enrollmentCode = string(code.Reveal())
+		enrollArgs = []string{"--code-file", writeCodeFile(t, enrollmentCode, 0600)}
+	}
+	pin := pki.Fingerprint(a.CA.Certificate())
+	setup := writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": server, "rootPem": string(a.CA.CertificatePEM()), "rootSha256": pin}))
+	var systemd systemdLog
+	h := testLinuxHost(t, &systemd)
+	args := []string{"--setup", setup, "--silent", "--root-sha256", pin}
+	if !adopt {
+		args = append(args, enrollArgs...)
+	}
+	o, err := linuxParseInstall(args)
+	check(err)
+	var out bytes.Buffer
+	check(h.install(ctx, c, "1.2.3", o, refuseRead{t}, &out))
+	want := [][]string{{"daemon-reload"}, {"enable", linuxServiceName, linuxWatchdogPath}, {"start", linuxWatchdogPath}, {"start", linuxServiceName}}
+	if !reflect.DeepEqual(systemd.calls, want) {
+		t.Fatalf("systemd calls %v", systemd.calls)
+	}
+	hosts, err := admin.ListWorkerHosts(ctx)
+	check(err)
+	if len(hosts) != 1 || hosts[0].State != "pending" || hosts[0].Hostname != hostname {
+		t.Fatal("expected one pending host awaiting console confirmation")
+	}
+	key, pending, err := linuxLoadIdentity(h.paths.state)
+	check(err)
+	if !pending.pending() {
+		t.Fatal("no pending receipt saved")
+	}
+	for _, secret := range []string{enrollmentCode, pending.Receipt, "PRIVATE KEY"} {
+		if secret != "" && strings.Contains(out.String(), secret) {
+			t.Fatal("output exposed protected enrollment data")
+		}
+	}
+	if !strings.Contains(out.String(), hosts[0].Fingerprint) || !strings.Contains(out.String(), pin) {
+		t.Fatal("output omits the public root or key fingerprint")
+	}
+	var config linuxConfig
+	check(linuxLoadJSON(h.paths.config, &config))
+	if config.Hostname != hostname || config.Server != server || config.InstalledVersion != "1.2.3" || config.InstalledDigest != linuxDigest([]byte("agent image")) {
+		t.Fatalf("unexpected configuration %+v", config)
+	}
+	if target, err := os.Readlink(h.paths.cli); err != nil || target != h.paths.adminImage {
+		t.Fatal("command link missing")
+	}
+	// A repeated enrollment resumes the receipt and consumes no code.
+	systemd.calls = nil
+	e := linuxEnrolment{state: h.paths.state, rootPath: h.paths.root, manage: systemd.manage}
+	check(e.run(ctx, c, config, nil, io.Discard, enrollArgs...))
+	if !reflect.DeepEqual(systemd.calls, [][]string{{"restart", linuxServiceName}}) {
+		t.Fatalf("resume calls %v", systemd.calls)
+	}
+	if hosts, err = admin.ListWorkerHosts(ctx); err != nil || len(hosts) != 1 {
+		t.Fatal("resume submitted another enrollment")
+	}
+	if adopt {
+		_, err = admin.AdoptWorkerHost(ctx, hosts[0].ID, hosts[0].Fingerprint, "lab")
+	} else {
+		_, err = admin.ConfirmWorkerHost(ctx, hosts[0].ID, hosts[0].Fingerprint)
+	}
+	check(err)
+	wire, err := openLinuxTransport(ctx, c, config, h.paths.state, a.CA.CertificatePEM(), key, pending)
+	check(err)
+	defer wire.client.CloseIdleConnections()
+	if r, err := wire.receiveIdentity(ctx, "claim"); err != nil || r.Status != http.StatusOK {
+		t.Fatalf("claim after confirmation: %d %v", r.Status, err)
+	}
+	if err := h.install(ctx, c, "1.2.3", o, refuseRead{t}, io.Discard); err == nil {
+		t.Fatal("a second installation replaced the enrolled identity")
+	}
+}
+
+// adoptionDouble stands in for a worker listener that accepts adoption.
+type adoptionDouble struct {
+	mu     sync.Mutex
+	status int
+	enrols []map[string]any
+	claims int
+}
+
+func (d *adoptionDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var body map[string]any
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	switch r.URL.Path {
+	case "/worker/v1/enrol":
+		d.enrols = append(d.enrols, body)
+		w.WriteHeader(d.status)
+	case "/worker/v1/claim":
+		d.claims++
+		w.WriteHeader(http.StatusAccepted)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func TestLinuxSilentInstallRequestsAdoption(t *testing.T) {
+	for _, status := range []int{http.StatusAccepted, http.StatusBadRequest, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			ctx := t.Context()
+			c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+			double := &adoptionDouble{status: status}
+			server := httptest.NewTLSServer(double)
+			defer server.Close()
+			pin := pki.Fingerprint(server.Certificate())
+			setup := writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": server.URL,
+				"rootPem": string(pki.EncodeCertificatesPEM(server.Certificate())), "rootSha256": pin}))
+			var systemd systemdLog
+			h := testLinuxHost(t, &systemd)
+			o, err := linuxParseInstall([]string{"--setup", setup, "--silent", "--root-sha256", pin, "--hostname", "web01.lab.test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			installErr := h.install(ctx, c, "1.2.3", o, refuseRead{t}, &out)
+			if len(double.enrols) != 1 {
+				t.Fatalf("sent %d enrollment requests", len(double.enrols))
+			}
+			body := double.enrols[0]
+			keys := make([]string, 0, len(body))
+			for key := range body {
+				keys = append(keys, key)
+			}
+			slices.Sort(keys)
+			if !slices.Equal(keys, []string{"adoption", "csr", "hostname", "receipt"}) || body["adoption"] != true || body["hostname"] != "web01.lab.test" {
+				t.Fatalf("unexpected adoption request fields %v", keys)
+			}
+			csrDER, err := base64.StdEncoding.DecodeString(body["csr"].(string))
+			if err != nil {
+				t.Fatal(err)
+			}
+			csr, err := x509.ParseCertificateRequest(csrDER)
+			if err != nil || csr.CheckSignature() != nil || !slices.Equal(csr.DNSNames, []string{"web01.lab.test"}) {
+				t.Fatal("invalid adoption CSR")
+			}
+			for _, path := range h.paths.units() {
+				if _, statErr := os.Lstat(path); statErr != nil {
+					t.Fatal("enrollment outcome removed the installation")
+				}
+			}
+			if strings.Contains(out.String(), body["receipt"].(string)) {
+				t.Fatal("output exposed the receipt")
+			}
+			if status != http.StatusAccepted {
+				if installErr == nil || !strings.Contains(installErr.Error(), "installed") || !strings.Contains(installErr.Error(), "adoption was refused") {
+					t.Fatalf("unclear refusal: %v", installErr)
+				}
+				for _, name := range []string{"identity.json", "identity.pem"} {
+					if _, statErr := os.Lstat(filepath.Join(h.paths.state, name)); !errors.Is(statErr, os.ErrNotExist) {
+						t.Fatalf("refused adoption left %s", name)
+					}
+				}
+				if slices.Contains(systemd.verbs(), "restart") || slices.ContainsFunc(systemd.calls, func(c []string) bool { return slices.Equal(c, []string{"start", linuxServiceName}) }) {
+					t.Fatal("started the service without a pending identity")
+				}
+				return
+			}
+			if installErr != nil {
+				t.Fatal(installErr)
+			}
+			key, pending, err := linuxLoadIdentity(h.paths.state)
+			if err != nil || !pending.pending() || pending.Receipt != body["receipt"] {
+				t.Fatal("adoption receipt not saved")
+			}
+			pub, ok := key.Public().(interface{ Equal(crypto.PublicKey) bool })
+			if !ok || !pub.Equal(csr.PublicKey) {
+				t.Fatal("adoption CSR does not use the saved key")
+			}
+			der, err := x509.MarshalPKIXPublicKey(key.Public())
+			if err != nil || !strings.Contains(out.String(), linuxDigest(der)) || !strings.Contains(out.String(), "Adoption requested") {
+				t.Fatal("output omits the key fingerprint to compare")
+			}
+			if last := systemd.calls[len(systemd.calls)-1]; !slices.Equal(last, []string{"start", linuxServiceName}) {
+				t.Fatalf("service not started to claim: %v", systemd.calls)
+			}
+			// Resuming checks the receipt and never repeats the request.
+			var config linuxConfig
+			if err := linuxLoadJSON(h.paths.config, &config); err != nil {
+				t.Fatal(err)
+			}
+			systemd.calls = nil
+			e := linuxEnrolment{state: h.paths.state, rootPath: h.paths.root, manage: systemd.manage}
+			if err := e.run(ctx, c, config, nil, io.Discard, "--adopt"); err != nil {
+				t.Fatal(err)
+			}
+			if len(double.enrols) != 1 || double.claims != 1 || !reflect.DeepEqual(systemd.calls, [][]string{{"restart", linuxServiceName}}) {
+				t.Fatalf("resume repeated the request or skipped the claim: %d %d %v", len(double.enrols), double.claims, systemd.calls)
+			}
+			if err := e.run(ctx, c, config, nil, io.Discard, "--adopt", "--new-code"); err == nil || !strings.Contains(err.Error(), "still valid") {
+				t.Fatalf("replaced a claimable receipt: %v", err)
+			}
+			if _, unchanged, err := linuxLoadIdentity(h.paths.state); err != nil || unchanged.Receipt != pending.Receipt {
+				t.Fatal("refused replacement changed the receipt")
+			}
+		})
+	}
+}
+
+// installedHost returns a written installation with retained state and a
+// delivered certificate outside it.
+func installedHost(t *testing.T, systemd *systemdLog) (linuxHost, map[string][]byte) {
+	t.Helper()
+	h := testLinuxHost(t, systemd)
+	_, rootPEM := setupTestRoot(t)
+	config := linuxConfig{Server: "https://worker.lab.test:9443", Hostname: "web01.lab.test", Paths: []string{"/etc/web-tls"}, Units: map[string]linuxUnit{},
+		InstalledDigest: linuxDigest([]byte("agent image")), InstalledVersion: "1.2.3"}
+	if err := h.write(t.Context(), config, []byte(rootPEM), []byte("agent image")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(h.paths.scopeDropIn), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := linuxAtomic(h.paths.scopeDropIn, []byte("[Service]\nReadWritePaths=/var/lib/vernimp-agent /etc/web-tls\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	certDir := filepath.Join(filepath.Dir(h.paths.state), "..", "..", "etc", "web-tls")
+	if err := os.MkdirAll(certDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	kept := map[string][]byte{
+		filepath.Join(h.paths.state, "identity.json"):                                 []byte(`{"id":"w1"}`),
+		filepath.Join(h.paths.state, "identity.pem"):                                  []byte("identity key"),
+		filepath.Join(h.paths.state, "cache.key"):                                     []byte("cache key"),
+		filepath.Join(h.paths.state, "files-"+linuxDigest([]byte("binding"))+".json"): []byte(`{"phase":"applied"}`),
+		filepath.Join(h.paths.state, "object-"+linuxDigest([]byte("object"))+".json"): []byte(`{}`),
+		filepath.Join(certDir, "fullchain.pem"):                                       []byte("delivered certificate"),
+		filepath.Join(certDir, "privkey.pem"):                                         []byte("delivered key"),
+	}
+	for path, data := range kept {
+		if err := linuxAtomic(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{h.paths.config, h.paths.root} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept[path] = data
+	}
+	systemd.calls = nil
+	return h, kept
+}
+
+func checkKept(t *testing.T, kept map[string][]byte) {
+	t.Helper()
+	for path, want := range kept {
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("uninstall changed retained %s: %v", path, err)
+		}
+	}
+}
+
+func checkAttached(t *testing.T, h linuxHost) {
+	t.Helper()
+	for _, path := range h.paths.installed() {
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("refused uninstall removed %s", path)
+		}
+	}
+}
+
+func TestLinuxUninstallDetachesOnlyOwnedFiles(t *testing.T) {
+	var systemd systemdLog
+	h, kept := installedHost(t, &systemd)
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	var out bytes.Buffer
+	if err := h.uninstall(t.Context(), c, []string{"--silent"}, refuseRead{t}, &out); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"stop", linuxWatchdogPath, linuxWatchdogName, linuxServiceName}, {"disable", linuxServiceName, linuxWatchdogPath}, {"daemon-reload"}}
+	if !reflect.DeepEqual(systemd.calls, want) {
+		t.Fatalf("systemd calls %v", systemd.calls)
+	}
+	for _, path := range append(h.paths.installed()[2:], filepath.Dir(h.paths.scopeDropIn), filepath.Dir(h.paths.launcher)) {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("left installed %s", path)
+		}
+	}
+	checkKept(t, kept)
+	if log, err := os.ReadFile(filepath.Join(h.paths.state, "agent-install.log")); err != nil || !strings.Contains(string(log), "uninstall detached") {
+		t.Fatal("uninstall not recorded in the local journal")
+	}
+	if !strings.Contains(out.String(), "revoke its identity") {
+		t.Fatal("output omits the console follow-up")
+	}
+	// A repeated run finds nothing registered and changes nothing.
+	systemd.calls = nil
+	if err := h.uninstall(t.Context(), c, []string{"--silent"}, refuseRead{t}, io.Discard); err != nil || len(systemd.calls) != 0 {
+		t.Fatalf("repeat uninstall: %v %v", err, systemd.calls)
+	}
+	checkKept(t, kept)
+}
+
+func TestLinuxUninstallPreservesInFlightWork(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	for _, name := range linuxInFlight {
+		t.Run("before stop "+name, func(t *testing.T) {
+			var systemd systemdLog
+			h, kept := installedHost(t, &systemd)
+			marker := filepath.Join(h.paths.state, name)
+			if err := linuxAtomic(marker, []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			kept[marker] = []byte("{}")
+			err := h.uninstall(t.Context(), c, []string{"--silent"}, refuseRead{t}, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "Nothing was removed") || len(systemd.calls) != 0 {
+				t.Fatalf("uninstall did not refuse unfinished work: %v %v", err, systemd.calls)
+			}
+			checkAttached(t, h)
+			checkKept(t, kept)
+		})
+	}
+	t.Run("transaction left by stop", func(t *testing.T) {
+		var systemd systemdLog
+		h, kept := installedHost(t, &systemd)
+		marker := filepath.Join(h.paths.state, "files-pending.json")
+		systemd.hook = func(args []string) error {
+			if args[0] == "stop" {
+				return linuxAtomic(marker, []byte("{}"), 0600)
+			}
+			return nil
+		}
+		err := h.uninstall(t.Context(), c, []string{"--silent"}, refuseRead{t}, io.Discard)
+		if err == nil || !slices.Equal(systemd.verbs(), []string{"stop", "start"}) {
+			t.Fatalf("uninstall did not restart the agent to settle its transaction: %v %v", err, systemd.calls)
+		}
+		checkAttached(t, h)
+		checkKept(t, kept)
+	})
+	t.Run("service still running", func(t *testing.T) {
+		var systemd systemdLog
+		h, kept := installedHost(t, &systemd)
+		unlock, err := linuxTryLock(filepath.Join(h.paths.state, "service.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		err = h.uninstall(t.Context(), c, []string{"--silent"}, refuseRead{t}, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "still running") || !slices.Equal(systemd.verbs(), []string{"stop", "start"}) {
+			t.Fatalf("uninstall ignored a running service: %v %v", err, systemd.calls)
+		}
+		checkAttached(t, h)
+		checkKept(t, kept)
+	})
+	t.Run("systemd unavailable", func(t *testing.T) {
+		var systemd systemdLog
+		h, kept := installedHost(t, &systemd)
+		systemd.hook = func(args []string) error {
+			if args[0] == "disable" {
+				return errors.New("failed")
+			}
+			return nil
+		}
+		err := h.uninstall(t.Context(), c, []string{"--silent"}, refuseRead{t}, io.Discard)
+		if err == nil || !slices.Equal(systemd.verbs(), []string{"stop", "disable", "start"}) {
+			t.Fatalf("uninstall continued after a failed disable: %v %v", err, systemd.calls)
+		}
+		checkAttached(t, h)
+		checkKept(t, kept)
+	})
+	t.Run("confirmation", func(t *testing.T) {
+		var systemd systemdLog
+		h, kept := installedHost(t, &systemd)
+		for _, answer := range []string{"", "no\n", "y\n", "YES\n"} {
+			if err := h.uninstall(t.Context(), c, nil, strings.NewReader(answer), io.Discard); err == nil || len(systemd.calls) != 0 {
+				t.Fatalf("%q: uninstalled without confirmation", answer)
+			}
+		}
+		checkAttached(t, h)
+		if err := h.uninstall(t.Context(), c, nil, strings.NewReader("yes\n"), io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		checkKept(t, kept)
+	})
+	t.Run("foreign command", func(t *testing.T) {
+		var systemd systemdLog
+		h, kept := installedHost(t, &systemd)
+		if err := os.Remove(h.paths.cli); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/usr/bin/other-tool", h.paths.cli); err != nil {
+			t.Fatal(err)
+		}
+		err := h.uninstall(t.Context(), c, []string{"--silent"}, refuseRead{t}, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "does not point to the installed agent") {
+			t.Fatalf("removed or ignored a foreign command: %v", err)
+		}
+		if target, err := os.Readlink(h.paths.cli); err != nil || target != "/usr/bin/other-tool" {
+			t.Fatal("removed a command install did not create")
+		}
+		if _, err := os.Lstat(h.paths.serviceImage); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("did not detach the agent's own files")
+		}
+		checkKept(t, kept)
+	})
+	t.Run("usage", func(t *testing.T) {
+		var systemd systemdLog
+		h, _ := installedHost(t, &systemd)
+		for _, args := range [][]string{{"--purge"}, {"extra"}} {
+			if err := h.uninstall(t.Context(), c, args, refuseRead{t}, io.Discard); !errors.Is(err, errLinuxUninstallUsage) {
+				t.Fatalf("%v: %v", args, err)
+			}
+		}
+		h.paths.state = filepath.Join(t.TempDir(), "missing")
+		if err := h.uninstall(t.Context(), c, []string{"--silent"}, refuseRead{t}, io.Discard); err == nil || !strings.Contains(err.Error(), "no agent installation") {
+			t.Fatalf("missing installation: %v", err)
+		}
+	})
+}
+
+// linuxPublisherFixture is a stage fixture whose local trust allows the
+// target, with publisher pins written as the administrator would.
+func linuxPublisherFixture(t *testing.T, p testPublisher) (linuxUpdater, updateTarget, *[]string, *[]string) {
+	t.Helper()
+	u, target := linuxStageFixture(t, "1.2.3", "1.2.4", true)
+	if p.pins != nil {
+		if err := linuxAtomic(u.pinsPath, p.pins, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls, logs []string
+	u.log = func(code string) { logs = append(logs, code) }
+	u.download = func(context.Context, updateTarget) ([]byte, error) {
+		calls = append(calls, "download")
+		return []byte("next"), nil
+	}
+	return u, target, &calls, &logs
+}
+
+func linuxStaged(t *testing.T, u linuxUpdater) bool {
+	t.Helper()
+	p, err := u.load()
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.Phase == updatePrepared
+}
+
+func TestLinuxStageVerifiesPublisherProofBeforeDownloading(t *testing.T) {
+	p := newTestPublisher(t)
+	u, target, calls, logs := linuxPublisherFixture(t, p)
+	u.proof = func(_ context.Context, got updateTarget) ([]byte, error) {
+		if got != target {
+			t.Fatalf("proof requested for %+v", got)
+		}
+		*calls = append(*calls, "proof")
+		return p.proof(t, target.Version, target.SHA256, p.private, nil), nil
+	}
+	if err := u.stage(target, u.clock.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(*calls, []string{"proof", "download"}) || !slices.Contains(*logs, logPublisherVerified) || !linuxStaged(t, u) {
+		t.Fatalf("calls %v, logs %v", *calls, *logs)
+	}
+	if _, err := os.Lstat(u.path(publisherRotationFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("generation zero wrote a rotation record: %v", err)
+	}
+}
+
+func TestLinuxStageFailsClosedWithPublisherPins(t *testing.T) {
+	p := newTestPublisher(t)
+	other := newTestPublisher(t)
+	for name, c := range map[string]struct {
+		proof func(updateTarget) ([]byte, error)
+		code  string
+	}{
+		"no proof route":  {nil, logPublisherUnavailable},
+		"server has none": {func(updateTarget) ([]byte, error) { return nil, errors.New("409") }, logPublisherUnavailable},
+		"other publisher": {func(t2 updateTarget) ([]byte, error) {
+			return other.proof(t, t2.Version, t2.SHA256, other.private, nil), nil
+		}, logPublisherRefused},
+		"other digest": {func(t2 updateTarget) ([]byte, error) {
+			return p.proof(t, t2.Version, testSHA256("other"), p.private, nil), nil
+		}, logPublisherMismatch},
+		"garbage": {func(updateTarget) ([]byte, error) { return []byte("not json"), nil }, logPublisherInvalid},
+		"other release name": {func(updateTarget) ([]byte, error) {
+			return p.proof(t, "1.2.5", testSHA256("next"), p.private, nil), nil
+		}, logPublisherMismatch},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u, target, calls, logs := linuxPublisherFixture(t, p)
+			if c.proof != nil {
+				u.proof = func(_ context.Context, got updateTarget) ([]byte, error) { return c.proof(got) }
+			}
+			if err := u.stage(target, u.clock.Now().Add(time.Minute)); !errors.Is(err, errPublisherProof) {
+				t.Fatalf("staged without a valid proof: %v", err)
+			}
+			if len(*calls) != 0 || !slices.Contains(*logs, c.code) || slices.Contains(*logs, logPublisherUnpinned) {
+				t.Fatalf("calls %v, logs %v", *calls, *logs)
+			}
+			if entries, err := os.ReadDir(u.state); err != nil || len(entries) != 0 {
+				t.Fatalf("refused update left files: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestLinuxStageRefusesUnprotectedOrBrokenPins(t *testing.T) {
+	p := newTestPublisher(t)
+	for name, prepare := range map[string]func(u linuxUpdater) error{
+		"readable by others": func(u linuxUpdater) error { return os.Chmod(u.pinsPath, 0644) },
+		"broken record":      func(u linuxUpdater) error { return linuxAtomic(u.pinsPath, []byte(`{"schema":1}`), 0600) },
+		"broken rotation":    func(u linuxUpdater) error { return linuxAtomic(u.path(publisherRotationFile), []byte(`{}`), 0600) },
+		"symlinked pins": func(u linuxUpdater) error {
+			if err := os.Rename(u.pinsPath, u.pinsPath+".real"); err != nil {
+				return err
+			}
+			return os.Symlink(u.pinsPath+".real", u.pinsPath)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u, target, calls, logs := linuxPublisherFixture(t, p)
+			u.proof = func(context.Context, updateTarget) ([]byte, error) {
+				*calls = append(*calls, "proof")
+				return p.proof(t, target.Version, target.SHA256, p.private, nil), nil
+			}
+			if err := prepare(u); err != nil {
+				t.Fatal(err)
+			}
+			if err := u.stage(target, u.clock.Now().Add(time.Minute)); !errors.Is(err, errPublisherTrust) {
+				t.Fatalf("staged with unusable pins: %v", err)
+			}
+			if len(*calls) != 0 || !slices.Equal(*logs, []string{logPublisherTrustInvalid}) || linuxStaged(t, u) {
+				t.Fatalf("calls %v, logs %v", *calls, *logs)
+			}
+		})
+	}
+}
+
+func TestLinuxStageWithoutPinsKeepsTheUnpinnedMode(t *testing.T) {
+	u, target, calls, logs := linuxPublisherFixture(t, testPublisher{})
+	u.proof = func(context.Context, updateTarget) ([]byte, error) {
+		t.Fatal("unpinned agent requested a proof")
+		return nil, nil
+	}
+	if err := u.stage(target, u.clock.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(*calls, []string{"download"}) || !slices.Contains(*logs, logPublisherUnpinned) || !linuxStaged(t, u) {
+		t.Fatalf("calls %v, logs %v", *calls, *logs)
+	}
+}
+
+func TestLinuxStageRecordsRotationBeforeStaging(t *testing.T) {
+	p := newTestPublisher(t)
+	u, target, _, logs := linuxPublisherFixture(t, p)
+	replacementPublic, replacement, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statement, err := updates.SignRotation(1, replacementPublic, p.recovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.proof = func(context.Context, updateTarget) ([]byte, error) {
+		return p.proof(t, target.Version, target.SHA256, replacement, statement), nil
+	}
+	if err := u.stage(target, u.clock.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	record, err := linuxReadPrivate(u.path(publisherRotationFile), updates.SignatureLimit)
+	if err != nil || !slices.Contains(*logs, logPublisherRotationSaved) {
+		t.Fatalf("rotation record: %v, logs %v", err, *logs)
+	}
+	gate, err := newPublisherGate(p.pins, record)
+	if err != nil || gate.trust.Generation() != 1 {
+		t.Fatalf("recorded rotation does not load: %v", err)
+	}
+	// The replaced publisher can no longer authorize an update here.
+	next := updateTarget{ID: target.ID, Version: "1.2.5", SHA256: target.SHA256}
+	if _, code, err := gate.verify(p.proof(t, next.Version, next.SHA256, p.private, nil), next, target.Version); err == nil || code != logPublisherRefused {
+		t.Fatalf("revoked publisher accepted after the recorded rotation: %q, %v", code, err)
+	}
+}
+
+func TestLinuxTransportFetchesProofWithTheLease(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/worker/v1/agent-proof/1.2.4" || r.Header.Get("Vernimp-Agent-Lease") != "lease-secret" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"manifest":"e30=","signature":"e30="}`))
+	}))
+	defer server.Close()
+	wire := linuxTransport{ctx: t.Context(), clock: c, config: linuxConfig{Server: server.URL}, client: server.Client(),
+		lease: linuxLease{ID: "wau_test", Lease: "lease-secret"}}
+	target := updateTarget{ID: "wau_test", Version: "1.2.4", SHA256: testSHA256("next")}
+	raw, err := wire.proof(t.Context(), target)
+	if err != nil || string(raw) != `{"manifest":"e30=","signature":"e30="}` {
+		t.Fatalf("proof: %q, %v", raw, err)
+	}
+	if _, err := wire.proof(t.Context(), updateTarget{ID: "wau_other", Version: "1.2.4", SHA256: target.SHA256}); err == nil {
+		t.Fatal("fetched a proof for another lease")
+	}
+	if _, err := wire.proof(t.Context(), updateTarget{ID: "wau_test", Version: "1.2.5", SHA256: target.SHA256}); err == nil {
+		t.Fatal("accepted a refused proof request")
+	}
+}

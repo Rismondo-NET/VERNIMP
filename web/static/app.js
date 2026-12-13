@@ -1,0 +1,1123 @@
+// The shell: start-up (is the server there, is there an administrator, is anyone signed in), the
+// router, the navigation, polling and the one place where actions are handled.
+(() => {
+  'use strict';
+  const V = (window.Vernimp = window.Vernimp || {});
+  const { html, put, clock, dateTime, title, openModal, closeModal, toast, expiryInner, agoText, $ } = V.ui;
+  const { api } = V;
+  const views = (V.views = V.views || {});
+
+  const app = (V.app = { session: null, mode: 'live', expired: false, reload: () => refresh({ force: true }), redraw: () => navigate() });
+  const current = (V.current = { name: '', params: {}, data: null, json: '', token: 0, loadedAt: 0 });
+
+  const sampleRequested = () => new URLSearchParams(location.search).has('sample');
+
+  // ---- routes ---------------------------------------------------------------------------------
+  const TOP = ['overview', 'certificates', 'consumers', 'hosts', 'deployments', 'jobs', 'alerts', 'approvals', 'history', 'requests'];
+  const SETTINGS = ['ca', 'acme', 'dns', 'policy', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'address', 'updates', 'mcp'];
+
+  // A prerequisite editor may only return to one of the two certificate forms.
+  function resumeCertificate(selected) {
+    const target = selected.get('for');
+    if (!['console', 'certificate'].includes(target) || !V.ui.may('manage')) return {};
+    const consoleTLS = target === 'console';
+    const query = new URLSearchParams();
+    for (const key of consoleTLS ? ['name', 'consumer'] : ['consumer', 'host', 'kind', 'place']) {
+      if (selected.get(key)) query.set(key, selected.get(key));
+    }
+    const base = consoleTLS ? '#settings/address/certificate/new' : '#certificates/new';
+    const resume = query.toString() ? base + '?' + query : base;
+    query.set('for', target);
+    return { resume, continuation: '?' + query };
+  }
+
+  function parseRoute(hash) {
+    const [path, query] = hash.replace(/^#\/?/, '').split('?', 2);
+    const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
+    const selected = new URLSearchParams(query);
+    const pairing = () => Object.fromEntries(['connection', 'kind', 'place'].map((key) => [key, selected.get(key) || '']));
+    const [a, b, c, d] = parts;
+    const role = V.app.session?.user?.role;
+    if (role === 'requester' && (a !== 'requests' || b)) {
+      return { name: 'requests', params: {}, redirect: '#requests' };
+    }
+    if (role === 'scoped' && (!a || a === 'overview')) {
+      return { name: 'certificates', params: {}, redirect: '#certificates' };
+    }
+    if (role === 'scoped' && a === 'hosts' && !b) {
+      return { name: 'team-hosts', params: {} };
+    }
+    if (role === 'scoped' && a === 'settings') {
+      return { name: 'certificates', params: {}, redirect: '#certificates' };
+    }
+    if (!a) return { name: 'overview', params: {} };
+    const editor = (name, dialog, params = {}) => ({ name, dialog, params: {}, editorParams: params });
+    if (a === 'settings') {
+      if (!b) return { name: 'settings', params: {} };
+      if (b === 'address' && (!V.ui.may('manage') || api.isSample())) return { name: 'settings', params: {}, redirect: '#settings' };
+      if (b === 'address' && c === 'certificate') {
+        const params = { name: selected.get('name') || '', certificate: selected.get('certificate') || '', consumer: selected.get('consumer') || '' };
+        if (d === 'new' && parts.length === 4) return { ...editor('console-certificate', 'console-certificate-new', params), params };
+        if (!d) return { name: 'console-certificate', params };
+      }
+      if (b === 'setup' && !c) return { name: 'settings-setup', params: {} };
+      if (b === 'ca' && c === 'adcs' && d && parts.length === 4)
+        return { name: 'settings-ca-adcs', params: d === 'new' ? resumeCertificate(selected) : { id: d } };
+      if (b === 'ca' && c === 'vernimp' && d && parts.length === 4) {
+        const context = resumeCertificate(selected);
+        return d === 'new' ? { ...editor('settings-ca', 'issuing-ca-new', context), resume: context.resume }
+          : { name: 'issuing-ca', params: { id: d, ...context } };
+      }
+      if (b === 'ca' && c === 'vernimp' && d && parts.length === 5 && ['upload', 'renew'].includes(parts[4]))
+        return { name: 'issuing-ca-' + parts[4], params: { id: d, ...resumeCertificate(selected) } };
+      if (b === 'acme' && c && c !== 'new' && !d) return { name: 'settings-acme-profile', params: { id: c } };
+      if (b === 'notifications' && c && !d) return { name: 'settings-notifications', params: { id: c } };
+      if (c === 'new' && !d && ['ca', 'acme', 'dns', 'users'].includes(b)) {
+        const route = editor(`settings-${b}`, `settings-${b}-new`);
+        if (b === 'ca' || b === 'dns') route.resume = resumeCertificate(selected).resume;
+        return route;
+      }
+      if (SETTINGS.includes(b) && parts.length <= 3) return { name: `settings-${b}`, params: {} };
+      return { name: 'not-found', params: {} };
+    }
+    if (a === 'certificates' && b === 'new' && !c) return editor('certificates', 'certificate-new', { ...pairing(), consumer: selected.get('consumer') || '', host: selected.get('host') || '' });
+    if (a === 'certificates' && b === 'sign-csr' && !d) return c ? { name: 'csr-review', params: { id: c } } : { name: 'csr-new', params: {} };
+    const consoleName = selected.get('for') === 'console' && V.ui.may('manage') ? selected.get('name') || '' : '';
+    if (a === 'certificates' && b === 'manual' && c === 'new' && !d) return { name: 'manual-certificate-new', params: { endpointId: selected.get('endpoint') || '', ...pairing(), consumer: selected.get('consumer') || '', consoleName } };
+    const certificate = selected.get('certificate') || '';
+    if (a === 'consumers' && !b && certificate && V.ui.may('manage')) return { name: 'consumers', params: { certificate } };
+    if (a === 'consumers' && b === 'new' && !c) {
+      return V.ui.may('manage') ? editor('consumers', 'consumer-new', { ...pairing(), certificate }) : editor('consumers', 'team-consumer-new');
+    }
+    if (a === 'consumers' && b === 'connections') {
+      if (role === 'scoped') return { name: 'consumers', params: {}, redirect: '#consumers' };
+      if (!c) return { name: 'connections', params: {} };
+      if (c === 'new' && !d) return editor('connections', 'connection-new');
+      if (d === 'pins' && parts.length === 4) return { name: 'connection-pins', params: { id: c } };
+      if (d === 'edit' && parts.length === 4) return { ...editor('connection', 'connection-edit', { id: c }), params: { id: c } };
+      if (!d) return { name: 'connection', params: { id: c, ...(V.ui.may('manage') && selected.has('consumer')
+        ? { consumer: selected.get('consumer'), certificate } : {}) } };
+    }
+    if (a === 'consumers' && b === 'retention' && !c)
+      return { name: V.ui.may('manage') ? 'retention' : 'not-found', params: { consumer: selected.get('consumer') || '', state: selected.get('state') || '' } };
+    if (a === 'consumers' && b && !c && selected.has('binding'))
+      return { name: 'consumer', params: { id: b, binding: selected.get('binding') } };
+    if (a === 'requests' && !b && selected.has('host')) return { name: 'requests', params: { host: selected.get('host').slice(0, 253) } };
+    if (a === 'hosts' && !b && selected.get('show') === 'downloads' && V.ui.may('manage') && !api.isSample())
+      return { name: 'hosts', params: {}, redirect: '#hosts', showDownloads: true };
+    if (a === 'consumers' && b && c === 'bind') return { name: 'binding-new', params: { ...pairing(), id: b, certificate, sighting: selected.get('sighting') || '' } };
+    if (a === 'discovery') {
+      const filter = Object.fromEntries(['match', 'finding', 'expiry', 'offset'].map((key) => [key, selected.get(key) || '']));
+      if (!b) return { name: 'discovery', params: filter };
+      if (b === 'monitored-endpoints' && !d) return c
+        ? { name: 'monitored-endpoint', params: { id: c, before: selected.get('before') || '' } }
+        : { name: 'monitored-endpoints', params: {} };
+      if (!c && ['scan-jobs', 'ct-watches', 'sources'].includes(b)) return { name: `discovery-${b}`, params: {} };
+      if (c && !d && b === 'ct-watches') return { name: 'discovery-ct-watch', params: { id: c, class: selected.get('class') || '' } };
+      if (c && !d && b === 'sightings') return { name: 'discovery-sighting', params: { ...filter, id: c } };
+      if (c && !d && b === 'scan-runs') return { name: 'discovery-scan-run', params: { id: c } };
+    }
+    if (a === 'reports' && !b) return { name: 'reports', params: { month: selected.get('month') } };
+    if (a === 'certificates' && b && !c && selected.get('remove') === '1' && V.ui.may('manage') && !api.isSample())
+      return { name: 'certificate', params: { id: b, remove: true } };
+    if (a === 'certificates' && b && !c && (selected.has('consumer') || consoleName) && V.ui.may('manage'))
+      return { name: 'certificate', params: { id: b, ...pairing(), consumer: selected.get('consumer'), consoleName } };
+    if (TOP.includes(a) && !b) return { name: a, params: {} };
+    if (b && !c && ['certificates', 'consumers', 'deployments', 'jobs', 'hosts'].includes(a)) return { name: a.replace(/s$/, ''), params: { id: b } };
+    return { name: 'not-found', params: {} };
+  }
+
+  views['not-found'] = {
+    section: '',
+    title: 'Not found',
+    load: async () => ({}),
+    render: () => title('This page does not exist', 'The address does not lead anywhere in the console.', html`<a class="button primary" href="#overview">Go to the overview</a>`),
+  };
+
+  // ---- chrome ---------------------------------------------------------------------------------
+  const teamSections = new Set(['certificates', 'consumers', 'deployments', 'jobs', 'alerts', 'approvals', 'hosts', 'requests']);
+  const sectionVisible = (role, section) => role === 'requester' ? section === 'requests'
+    : role !== 'scoped' || teamSections.has(section);
+
+  function chrome(view, name) {
+    const role = V.ui.role();
+    const section = /^#consumers\/connections(?:[/?]|$)/.test(location.hash) ? 'connections' : view.section;
+    const home = role === 'requester' ? 'requests' : role === 'scoped' ? 'certificates' : 'overview';
+    const brand = $('.shell .brand');
+    brand.href = '#' + home;
+    brand.setAttribute('aria-label', 'VERNIMP, ' + home);
+    $('#find-task').hidden = role === 'requester';
+    document.querySelectorAll('#main-navigation a').forEach((link) => {
+      link.hidden = !sectionVisible(role, link.dataset.section);
+      const active = !link.hidden && link.dataset.section === section;
+      link.classList.toggle('active', active);
+      if (active) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
+    document.querySelectorAll('#main-navigation .nav-group').forEach((group) => {
+      group.hidden = !group.querySelector('a:not([hidden])');
+      $('.nav-heading', group).hidden = role === 'requester';
+    });
+    const parent = $('#breadcrumb-parent');
+    parent.hidden = !view.parent;
+    if (view.parent) put(parent, html`<a href="#${view.parent[0]}">${view.parent[1]}</a><span class="divider" aria-hidden="true">/</span>`);
+    $('#breadcrumb-page').textContent = name;
+    document.title = `${name} · VERNIMP`;
+  }
+
+  // The finder searches static routes only. Resource access, team grants and
+  // confirmations are still checked in the destination and by the server.
+  const sectionHints = {
+    overview: 'Work that needs attention and upcoming expiry',
+    certificates: 'Versions, renewal dates and bindings',
+    consumers: 'Where certificates are installed and served',
+    connections: 'FortiGate credentials, Entra tenants and permissions',
+    hosts: 'Server agents, inventory and certificate stores',
+    discovery: 'Find certificates outside the managed inventory',
+    deployments: 'Check deployment, live verification and rollback history',
+    jobs: 'Check progress and investigate failures',
+    alerts: 'Investigate expiry, mismatches and failed checks',
+    approvals: 'Check permissions for production changes',
+    requests: 'Certificate requests for your team',
+    history: 'Audit events and operator activity',
+    reports: 'Renewal calendar, expiry dates and exports',
+    settings: 'Certificate authorities and service configuration',
+  };
+  function taskRoutes() {
+    const tasks = [];
+    if (V.ui.may('manage')) {
+      tasks.push(
+        ['New certificate', 'Choose names and a certificate authority', '#certificates/new'],
+        ['Add connection', 'Set up FortiGate or Microsoft Entra Application Proxy', '#consumers/connections/new'],
+        ['Add consumer', 'Choose a system that will use a certificate', '#consumers/new'],
+        ['Create manual CSR', 'Prepare a certificate signing request for an external issuer', V.monitor.manualHref()],
+      );
+      if (!api.isSample()) tasks.push(
+        ['Remove a certificate', 'Choose Remove to archive it. This does not delete keys or revoke issued copies.', '#certificates'],
+        ['Console address', 'HTTPS certificate, MCP, Windows agent links, sign-in and public_url', '#settings/address'],
+        ['Network ranges', 'Review allowed addresses for Discovery', '#discovery/sources'],
+        ['Setup guide', 'Configure certificate issuance and delivery', '#settings/setup'],
+        ['Review old certificates', 'Import retention, cleanup and rollback protection', '#consumers/retention'],
+        ['Download agent', 'Windows and Linux installers and package verification', '#hosts?show=downloads'],
+        ['Microsoft Entra sign-in', 'Check the callback URL and console login settings', '#settings/signin'],
+        ['Teams', 'Manage team membership and permissions', '#settings/teams'],
+      );
+    }
+    if (V.ui.may('sign_csr')) tasks.push(['Sign a CSR', 'Review a certificate signing request', '#certificates/sign-csr']);
+    const role = V.ui.role();
+    for (const link of document.querySelectorAll('#main-navigation a')) {
+      const section = link.dataset.section;
+      if (!link.hidden && sectionVisible(role, section))
+        tasks.push([link.querySelector('span').textContent, sectionHints[section], link.hash]);
+    }
+    if (sectionVisible(role, 'alerts')) tasks.push(['Alerts', sectionHints.alerts, '#alerts']);
+    if (sectionVisible(role, 'discovery')) tasks.push(['Monitored endpoints', 'Check TLS without deploying a certificate', '#discovery/monitored-endpoints']);
+    if (V.ui.may('manage')) tasks.push(
+      ['DNS providers', 'Domain validation for ACME certificates', '#settings/dns'],
+      ['Renewal policy', 'Automatic renewal and delivery settings', '#settings/policy'],
+      ['Notifications', 'Microsoft Teams channels, email, webhooks and alert rules', '#settings/notifications'],
+      ['Backup', 'Backup status and restore quarantine', '#settings/backup'],
+      ['Platform updates', 'Console releases and agent versions', '#settings/updates'],
+    );
+    return tasks;
+  }
+
+  function findTask() {
+    if (!app.session || app.expired || $('#shell').hidden || $('#find-task').hidden || $('#modal').open) return;
+    const tasks = taskRoutes();
+    const root = openModal(html`<section class="task-finder">
+      <h2 id="modal-title">Find a task</h2>
+      <input id="task-query" type="search" aria-label="Search tasks and pages" autocomplete="off" maxlength="80"
+        placeholder="Search tasks and pages" aria-controls="task-results" />
+      <p class="muted" role="status"></p><ul id="task-results"></ul>
+    </section>`);
+    const query = $('#task-query', root);
+    const results = $('#task-results', root);
+    function filter() {
+      const words = query.value.toLowerCase().trim().split(/\s+/);
+      const visible = tasks.filter(([label, hint]) => words.every((word) => (label + ' ' + hint).toLowerCase().includes(word)));
+      $('[role=status]', root).textContent = visible.length
+        ? `${visible.length} ${visible.length === 1 ? 'result' : 'results'}` : 'No results. Try a different task or page name.';
+      put(results, visible.map(([label, hint, href]) => html`<li><a href="${href}"><strong>${label}</strong><span>${hint}</span></a></li>`));
+      results.scrollTop = 0;
+    }
+    query.addEventListener('input', filter);
+    results.addEventListener('click', (event) => {
+      const link = event.target.closest('a');
+      if (link && link.hash === location.hash) closeModal();
+    });
+    $('.task-finder', root).addEventListener('keydown', (event) => {
+      if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+      if (event.key === 'Enter' && event.target === query) {
+        event.preventDefault();
+        results.querySelector('a')?.click();
+      } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault();
+        const links = [...results.querySelectorAll('a')];
+        const next = links.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1);
+        (links[next] || query).focus();
+      }
+    });
+    filter();
+    query.focus();
+  }
+
+  function focusSelector(element) {
+    if (element.matches('details[data-detail] > summary')) {
+      return `details[data-detail="${CSS.escape(element.parentElement.dataset.detail)}"] > summary`;
+    }
+    for (const name of ['data-action', 'href', 'id'])
+      if (element.hasAttribute(name)) {
+        const extra = ['data-id', 'data-binding', 'data-consumer', 'data-job'].map((n) => (element.hasAttribute(n) ? `[${n}="${CSS.escape(element.getAttribute(n))}"]` : '')).join('');
+        return `[${name}="${CSS.escape(element.getAttribute(name))}"]${extra}`;
+      }
+    return '';
+  }
+
+  /** Redraws the current view and puts keyboard focus and open disclosures back. */
+  function draw() {
+    const view = views[current.name];
+    const main = $('#main');
+    const focused = main.contains(document.activeElement) ? document.activeElement : null;
+    const focusKey = focused && focusSelector(focused);
+    const open = [...main.querySelectorAll('details[data-detail]')].filter((d) => d.open).map((d) => d.dataset.detail);
+    put(main, view.render(current.data, current.params));
+    for (const key of open) {
+      const detail = main.querySelector(`details[data-detail="${CSS.escape(key)}"]`);
+      if (detail) detail.open = true;
+    }
+    if (focusKey) main.querySelector(focusKey)?.focus({ preventScroll: true });
+    view.bind?.(main, current.data, current.params);
+  }
+
+  async function navigate({ focus = false, restoreFocus = '' } = {}) {
+    const hash = V.model.canonicalHash(location.hash);
+    const active = V.ui.activeEditor();
+    if (active) {
+      if (hash === active.hash) return;
+      history.replaceState(null, '', active.hash || location.pathname + location.search);
+      V.ui.requestModalClose(hash || '#overview');
+      return;
+    }
+    const route = parseRoute(hash);
+    if (route.redirect || hash !== location.hash) history.replaceState(null, '', route.redirect || hash);
+    const view = views[route.name];
+    const editor = views[route.dialog];
+    const previous = current.hash;
+    const main = $('#main');
+    const invoked = editor && main.contains(document.activeElement) && document.activeElement.matches('a[href]');
+    const invoker = invoked && focusSelector(document.activeElement);
+    const token = ++current.token;
+    Object.assign(current, { name: route.name, params: route.params, hash: location.hash, data: null, json: '' });
+    if (!app.expired) closeModal();
+    if ($('#alerts-panel').open) $('#alerts-panel').close();
+    closeMenu();
+    chrome(view, typeof view.title === 'function' ? 'Loading' : view.title);
+    put(main, html`<p role="status" class="muted">Loading…</p>`);
+    try {
+      const data = await view.load(route.params);
+      if (token !== current.token) return;
+      Object.assign(current, { data, json: JSON.stringify(data), loadedAt: clock.now() });
+      chrome(view, typeof view.title === 'function' ? view.title(data) : view.title);
+      setStale(false);
+      draw();
+      if (route.showDownloads && V.ui.may('manage') && !api.isSample()) {
+        const downloads = main.querySelector('[data-action="agent-downloads"]');
+        if (downloads) {
+          downloads.focus();
+          downloads.click(); // Opens the existing package chooser. No download starts automatically.
+          return;
+        }
+      }
+      if (editor) {
+        const editorAllowed = editor.allowed ? editor.allowed(data) : V.ui.may('manage');
+        const base = typeof editor.base === 'function' ? editor.base(route.editorParams) : editor.base;
+        const opener = typeof editor.opener === 'function' ? editor.opener(route.editorParams) : editor.opener || `${base}/new`;
+        const returnTo = route.resume || (invoked && previous && !previous.includes('/new') ? previous : base);
+        const go = (to, selector) => {
+          history.replaceState(null, '', to);
+          return navigate({ focus: true, restoreFocus: selector });
+        };
+        const root = V.ui.openEditor(editor.title, {
+          description: !route.resume ? editor.description
+            : editor.destination ? `${editor.description} Activate this CA before continuing to the certificate.`
+            : `${editor.description} After saving, you’ll return to the new certificate.`, wide: editor.wide, hash: current.hash,
+          owner: editorAllowed ? app.session.user.id : null,
+          onClose: (destination) => go(destination || returnTo, destination ? '' : invoker || `[href="${opener}"]`),
+        });
+        const host = $('#form-host', root);
+        if (host.querySelector('form')) {
+          V.ui.focusEditor(root);
+          return;
+        }
+        const showMessage = (content) => {
+          put(host, html`${content}<div class="actions"><button type="button" data-action="cancel-editor">Close</button></div>`);
+        };
+        put(host, html`<p class="muted" role="status">Loading…</p>`);
+        try {
+          if (!editorAllowed) {
+            showMessage(html`<p>${editor.refusal || V.ui.roleReason('manage')}</p>`);
+          } else {
+            const formData = await editor.load(route.editorParams, data);
+            if (!root.isConnected || token !== current.token) return;
+            const content = editor.unavailable?.(formData, route.editorParams);
+            if (content) showMessage(content);
+            else editor.bind(root, formData, route.editorParams, {
+              host, labelledBy: 'modal-title', onCancel: () => V.ui.requestModalClose(),
+              onSaved: (result) => {
+                if (root.isConnected && V.ui.activeEditor()?.root === root) {
+                  closeModal();
+                  return go(editor.destination?.(result, route.editorParams) || route.resume || base, `[href="${opener}"]`);
+                }
+              },
+            });
+          }
+        } catch (error) {
+          if (!root.isConnected || token !== current.token || error.status === 401) return;
+          showMessage(html`<p class="error-text" role="alert">${V.forms.explain(error, { write: false })}</p>`);
+        }
+        V.ui.focusEditor(root);
+        return;
+      }
+    } catch (error) {
+      if (token !== current.token) return;
+      if (error.status === 401) return; // the shell shows the sign-in; nothing else to say
+      if (error.updateHold) {
+        // The whole console API is held while the updater works; only the update status still answers.
+        chrome(view, 'Update in progress');
+        put(main, title('A platform update is in progress', error.message, html`<button type="button" data-action="reload-view">Try again</button>`));
+        await updateBanner();
+        return;
+      }
+      chrome(view, error.status === 404 ? 'Not found' : 'Not available');
+      put(
+        main,
+        title(
+          error.status === 404 ? 'Not found' : error.unreachable ? 'The server did not answer' : 'This page could not be loaded',
+          error.status === 404 ? 'It may have been removed, or the address is wrong.' : error.message,
+          html`<button type="button" data-action="reload-view">Try again</button>`,
+        ),
+      );
+    }
+    window.scrollTo(0, 0);
+    if (focus) (restoreFocus && main.querySelector(restoreFocus) || main).focus({ preventScroll: true });
+  }
+
+  /** Live data is never replaced by anything else: a lost connection only marks it as old. */
+  function setStale(stale) {
+    const banner = $('#stale-banner');
+    if (!stale) return banner?.remove();
+    if (banner) return;
+    const node = document.createElement('div');
+    node.id = 'stale-banner';
+    node.className = 'banner';
+    node.setAttribute('role', 'alert');
+    put(
+      node,
+      html`<strong>No answer from the server.</strong> This is what it reported at ${dateTime(new Date(current.loadedAt).toISOString())}. It may have changed since.
+        <button type="button" data-action="reload-view">Try again</button>`,
+    );
+    $('#banners').append(node);
+  }
+
+  const typing = () => {
+    const el = document.activeElement;
+    return !!el && $('#main').contains(el) && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+  };
+
+  /** A page that waits for a sign-in at Microsoft is not drawn again by itself: that would drop the wait. */
+  const waitingForSignIn = () => !!$('#main .sign-in-wait');
+
+  async function refresh({ force = false } = {}) {
+    const view = views[current.name];
+    if (app.mode === 'sample' || !current.data || !view || app.expired) return;
+    if ($('#modal').open) {
+      // Check the session on a requested refresh without redrawing an editor and losing the draft.
+      if (force && V.ui.activeEditor()) {
+        try {
+          await api.call('session');
+        } catch (error) {
+          if (error.status === 401) expire();
+        }
+      }
+      return;
+    }
+    // A view can suspend automatic redraw while someone reads a moving result set.
+    const holding = () => !force && (view.form || typing() || waitingForSignIn() || view.holdRefresh?.(current.params));
+    if (holding()) return;
+    const token = current.token;
+    try {
+      const data = await view.load(current.params);
+      if (token !== current.token) return;
+      current.loadedAt = clock.now();
+      setStale(false);
+      const json = JSON.stringify(data);
+      // The reading pause, editing or a sign-in may have begun during the request.
+      if ((json !== current.json || force) && !holding()) {
+        Object.assign(current, { data, json });
+        if (!view.form) draw();
+      }
+      await alertCount();
+    } catch (error) {
+      if (token !== current.token) return;
+      if (error.status === 401) return;
+      // A held console is not a lost connection: say what is happening instead of "no answer".
+      if (error.updateHold) {
+        setStale(false);
+        await updateBanner();
+        return;
+      }
+      setStale(true);
+    }
+  }
+
+  /**
+   * While the root updater holds the platform, renewals, deliveries and worker requests are stopped and the
+   * console API answers 503 except for health and this read. The banner says since when and what stops, as
+   * the server reports it; it is removed as soon as the server says the hold is over.
+   */
+  async function updateBanner() {
+    let view = null;
+    try {
+      view = await api.call('updates');
+    } catch {
+      return; // an older server, a sign-in that ended, or no answer: the other banners say so
+    }
+    const node = $('#update-banner');
+    const hold = view?.hold;
+    if (!hold?.active) {
+      node?.remove();
+      app.updateHold = null;
+      return;
+    }
+    app.updateHold = hold;
+    const since = hold.since && Date.parse(hold.since) > Date.parse('2000-01-01') ? html` since ${dateTime(hold.since)}` : '';
+    const markup = html`<strong>A platform update is in progress.</strong> The update hold is in place${since}. Stopped meanwhile: ${hold.effects.length ? hold.effects.join(', ') : 'what the server did not list'}. <a href="#settings/updates">What is happening</a>`;
+    if (node) return put(node, markup);
+    const fresh = document.createElement('div');
+    fresh.id = 'update-banner';
+    fresh.className = 'banner';
+    fresh.setAttribute('role', 'alert');
+    put(fresh, markup);
+    $('#banners').prepend(fresh);
+  }
+  app.updateBanner = updateBanner;
+
+  // Panel requests are scoped to one session. Never carry a response across
+  // sign-in, or replace a row while someone is reading or following it.
+  let alertRequest = 0;
+  let alertPending = null;
+  // Clear all sends only the tokens of the alerts the drawer shows at that moment.
+  let shownClearTokens = [];
+  function showClearAll(tokens) {
+    shownClearTokens = tokens;
+    $('#clear-alerts').hidden = !tokens.length || !V.alertClear.canClear();
+  }
+  const reportClear = (message) => { $('#clear-alerts-error').textContent = message; };
+  function resetAlerts() {
+    alertRequest++;
+    alertPending = null;
+    showClearAll([]);
+    reportClear('');
+    const panel = $('#alerts-panel');
+    if (panel.open) panel.close();
+    $('#open-alerts').hidden = true;
+    $('#alert-count').hidden = true;
+    put($('#alerts-preview'), '');
+  }
+  function bindAlerts() {
+    const button = $('#open-alerts');
+    const panel = $('#alerts-panel');
+    button.addEventListener('click', () => {
+      if (!app.session || app.expired || !sectionVisible(V.ui.role(), 'alerts')) return;
+      closeMenu();
+      $('#alert-channels').hidden = !V.ui.may('manage');
+      button.focus({ preventScroll: true });
+      button.setAttribute('aria-expanded', 'true');
+      panel.showModal();
+      alertCount(true);
+    });
+    $('#close-alerts').addEventListener('click', () => panel.close());
+    $('#refresh-alerts').addEventListener('click', () => alertCount(true));
+    $('#clear-alerts').addEventListener('click', async () => {
+      await V.alertClear.run(shownClearTokens, reportClear);
+      // The button hides once nothing is left to clear: keep keyboard focus in the drawer.
+      if (panel.open && $('#clear-alerts').hidden && (document.activeElement === document.body || document.activeElement === $('#clear-alerts')))
+        $('#alerts-heading').focus({ preventScroll: true });
+    });
+    panel.addEventListener('close', () => {
+      if (panel.open) return;
+      button.setAttribute('aria-expanded', 'false');
+      showClearAll([]);
+      reportClear('');
+      put($('#alerts-preview'), '');
+    });
+    panel.addEventListener('click', (event) => {
+      if (event.target.closest('a')) panel.close();
+      else if (event.target === panel && event.clientX < panel.getBoundingClientRect().left) panel.close();
+    });
+  }
+
+  /** Supersede any count requested before a binding or inbox change. */
+  app.refreshAlerts = () => {
+    alertPending = null;
+    return alertCount($('#alerts-panel').open);
+  };
+  async function alertCount(preview = false) {
+    const session = app.session;
+    if (!session || app.expired || !sectionVisible(V.ui.role(), 'alerts')) return;
+    if (!preview && $('#alerts-panel').open) return;
+    if (!preview && alertPending?.session === session) return alertPending.read;
+    const request = ++alertRequest;
+    const read = readAlerts(session, request, preview);
+    alertPending = { session, read };
+    try {
+      await read;
+    } finally {
+      if (alertPending?.read === read) alertPending = null;
+    }
+  }
+
+  async function readAlerts(session, request, preview) {
+    const stale = () => request !== alertRequest || session !== app.session || app.expired;
+    const badge = $('#alert-count');
+    const host = $('#alerts-preview');
+    if (preview) {
+      showClearAll([]);
+      put(host, html`<p role="status">Checking for open alerts…</p>`);
+    }
+    else if (V.ui.role() !== 'scoped') await updateBanner();
+    if (stale()) return;
+    try {
+      const { alerts } = await api.call('alerts');
+      if (stale()) return;
+      // The badge and the drawer count what this account has not cleared; the restore banner reads every alert.
+      const open = alerts.filter(V.alertClear.isUnread);
+      const cleared = alerts.filter(V.alertClear.isClearedByMe).length;
+      if (preview && $('#alerts-panel').open) {
+        put(host, V.alertPreview(open, { cleared }));
+        showClearAll(V.alertClear.tokens(open));
+      }
+      const restoreBanner = $('#restore-banner');
+      if (!V.backup.restoreIsOpen(alerts)) restoreBanner?.remove();
+      else if (!restoreBanner) {
+        const node = document.createElement('div');
+        node.id = 'restore-banner';
+        node.className = 'banner';
+        node.setAttribute('role', 'alert');
+        put(node, html`<strong>This instance was restored from a backup.</strong> Nothing is issued or delivered until you have reviewed it. <a href="#settings/backup">Review the restore</a>`);
+        $('#banners').prepend(node);
+      }
+      badge.hidden = !open.length;
+      badge.classList.toggle('has-error', open.some((a) => a.severity === 'error'));
+      put(badge, html`${open.length}<span class="visually-hidden"> open</span>`);
+    } catch {
+      if (stale()) return;
+      badge.hidden = true;
+      if (preview && $('#alerts-panel').open)
+        put(host, html`<p role="alert">Couldn’t load alerts. Check the connection and use Refresh alerts to try again.</p>`);
+    }
+  }
+
+  // Busy pages are read every two seconds, all others every thirty.
+  let ticks = 0;
+  function poll() {
+    ticks++;
+    const view = views[current.name];
+    const busy = !!(view?.busy && current.data && view.busy(current.data));
+    if (busy || ticks % 15 === 0) refresh();
+    if (ticks % 15 === 0) tick();
+  }
+  function tick() {
+    document.querySelectorAll('[data-expiry]').forEach((el) => put(el, expiryInner(el.dataset.expiry, el.dataset.renew)));
+    document.querySelectorAll('[data-ago]').forEach((el) => (el.textContent = agoText(el.dataset.ago)));
+  }
+
+  // ---- actions --------------------------------------------------------------------------------
+  V.actions.register('reload-view', () => {
+    if (app.mode === 'live' && !$('#shell').hidden && current.name) {
+      setStale(false);
+      navigate();
+    } else start();
+  });
+  V.actions.register('cancel-editor', () => V.ui.requestModalClose());
+
+  function onClick(event) {
+    const el = event.target.closest('[data-action]');
+    if (!el || el.disabled || !V.actions.has(el.dataset.action)) return;
+    event.preventDefault();
+    V.actions.run(el.dataset.action, el);
+  }
+
+  // ---- the gate: unreachable, sign-in, first administrator ------------------------------------
+  const gate = () => $('#gate-body');
+  let gateShown = 0;
+  function showGate(markup, { signIn = false } = {}) {
+    resetAlerts();
+    gateShown++;
+    $('#shell').hidden = true;
+    $('#gate').classList.toggle('login-page', signIn);
+    $('#gate').hidden = false;
+    put(gate(), markup);
+    // Every gate carries the mark, copied from the one in the page so that it has a single source.
+    const panel = $('#gate :is(.gate-panel, .login-panel)');
+    const mark = $('#shell .brand-lockup');
+    if (panel && mark && !panel.querySelector('.brand-lockup')) {
+      const copy = mark.cloneNode(true);
+      copy.setAttribute('role', 'img');
+      copy.setAttribute('aria-label', 'VERNIMP');
+      panel.prepend(copy);
+    }
+    document.querySelector('#gate [autofocus]')?.focus();
+  }
+  const hideGate = () => {
+    gateShown++;
+    $('#gate').hidden = true;
+    put(gate(), '');
+  };
+
+  let retryTimer = 0;
+  function showUnreachable(error) {
+    clearTimeout(retryTimer);
+    showGate(html`<div class="gate-panel" role="alert">
+      <h1>The VERNIMP server did not answer</h1>
+      <p>${error.message} Nothing was changed. The console will try again by itself, or you can try now.</p>
+      <div class="actions"><button class="primary" type="button" data-action="reload-view" autofocus>Try again</button></div>
+    </div>`);
+    retryTimer = setTimeout(() => !$('#gate').hidden && $('#gate [data-action="reload-view"]') && start(), 10000);
+  }
+
+  /** Before sign-in nothing but the health check answers while the platform is held, so that is all there is to say. */
+  function showHeld(error) {
+    clearTimeout(retryTimer);
+    showGate(html`<div class="gate-panel" role="alert" id="update-held">
+      <h1>A platform update is in progress</h1>
+      <p>${error.message}</p>
+      <p>Sign-in and the rest of the console answer again when it ends. The console will try again by itself.</p>
+      <div class="actions"><button class="primary" type="button" data-action="reload-view" autofocus>Try again</button></div>
+    </div>`);
+    retryTimer = setTimeout(() => !$('#gate').hidden && $('#gate [data-action="reload-view"]') && start(), 10000);
+  }
+
+  let countdown = 0;
+  let signInWait = 0;
+  // `source` is how the person of an ended session signed in.
+  async function showSignIn({ message = '', username = '', expired = false, wait = 0, problem = '', source = '' } = {}) {
+    // The server says whether it still needs its first administrator. Only a server that does not say
+    // (an older one) gets the fallback link, because then the console cannot know.
+    const offerBootstrap = app.bootstrapRequired === undefined;
+    clearTimeout(retryTimer);
+    clearInterval(countdown);
+    clearInterval(signInWait);
+    // That a session ended is said at once; which ways in there are takes a question to the server.
+    const view = { message, username, expired, wait, source, offerBootstrap };
+    showGate(V.signInPage({ ...view, loading: true }), { signIn: true });
+    const mine = gateShown;
+    let options = null;
+    try {
+      options = await api.call('authOptions', { params: { problem } });
+    } catch {
+      /* the name and password form is still offered */
+    }
+    if (mine !== gateShown) return;
+    showGate(V.signInPage({ ...view, options }), { signIn: true });
+    if (options?.directory && expired) $('#sign-in-microsoft').onclick = () => signInInAWindow(options.startUrl);
+    wirePasswordSignIn(wait);
+  }
+
+  V.actions.register('show-local-sign-in', (el) => {
+    const form = $('#sign-in-form');
+    form.hidden = !form.hidden;
+    el.setAttribute('aria-expanded', String(!form.hidden));
+    if (!form.hidden) $('#signin-username').focus();
+  });
+
+  /**
+   * A Microsoft user whose session ended signs in again in a window of its own, so that what was typed on
+   * the page stays: this page waits until the server knows the session.
+   */
+  function signInInAWindow(url) {
+    const win = window.open('', '_blank', 'popup,width=520,height=720');
+    const sent = V.confirm.sendWindow(win, url);
+    const status = $('#sign-in-wait');
+    put(status, html`${sent ? 'A window has opened for the sign-in.' : 'Your browser did not open a window.'} This page waits and carries on by itself. <a href="${url}" target="_blank" rel="noopener">Open the sign-in page</a>`);
+    clearInterval(signInWait);
+    const mine = gateShown;
+    let asking = false;
+    signInWait = setInterval(async () => {
+      if (mine !== gateShown) return clearInterval(signInWait);
+      if (asking) return;
+      asking = true;
+      let session = null;
+      try {
+        session = await api.call('session');
+      } catch {
+        /* not signed in yet */
+      }
+      asking = false;
+      if (!session || mine !== gateShown) return;
+      clearInterval(signInWait);
+      V.confirm.closeWindow(win, { returning: true });
+      await enter(session);
+    }, 2000);
+  }
+
+  function wirePasswordSignIn(wait) {
+    const submit = $('#sign-in-submit');
+    const error = $('#sign-in-error');
+    const form = $('#sign-in-form');
+    const hold = (seconds) => {
+      const until = Date.now() + seconds * 1000;
+      submit.disabled = true;
+      const draw = () => {
+        const left = Math.ceil((until - Date.now()) / 1000);
+        if (left <= 0) {
+          clearInterval(countdown);
+          submit.disabled = false;
+          submit.textContent = 'Sign in';
+          error.textContent = 'You can try again now.';
+          return;
+        }
+        submit.textContent = `Try again in ${left} s`;
+        error.textContent = `Too many sign-in attempts from this computer. Wait ${left} seconds.`;
+      };
+      draw();
+      countdown = setInterval(draw, 500);
+    };
+    if (wait) hold(wait);
+    if (form.source) form.source.onchange = () => {
+      form.password.value = '';
+      form.orderInstallConfirm.checked = false;
+      form.renewalConfirm.checked = false;
+    };
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const body = { username: form.username.value.trim(), password: form.password.value };
+      if (form.source) body.source = form.source.value;
+      if (form.orderInstallConfirm?.checked) body.orderInstallConfirm = true;
+      if (form.renewalConfirm?.checked) body.renewalConfirm = true;
+      if (!body.username || !body.password) {
+        error.textContent = 'Enter your user name and your password.';
+        return;
+      }
+      submit.disabled = true;
+      error.textContent = '';
+      try {
+        const session = await api.call('signIn', { body });
+        form.password.value = '';
+        await enter(session);
+      } catch (failure) {
+        form.password.value = '';
+        submit.disabled = false;
+        if (failure.status === 429 && failure.retryAfter) return hold(failure.retryAfter);
+        error.textContent = failure.unreachable
+          ? 'No answer from the server. Nothing was changed. Try again in a moment.'
+          : failure.status === 401
+            ? 'The user name or the password is wrong.'
+            : failure.message;
+        form.password.focus();
+      }
+    };
+  }
+
+  V.actions.register('show-bootstrap', (el) => {
+    void el;
+    showBootstrap();
+  });
+
+  function showBootstrap() {
+    clearTimeout(retryTimer);
+    showGate(html`<div class="gate-panel">
+      <h1>Set up the first administrator</h1>
+      <p>The set-up token works once and expires after two hours. It is shown only in the terminal where <code>vernimpd init</code> or the installer ran. It is never logged.</p>
+      <details class="destination"><summary>Lost or expired token?</summary>
+        <p>Only before the first administrator exists, stop the service on the server. In a private root terminal, run the following command using your installation’s configuration file. This replaces the previous token.</p>
+        <p><code class="break">/opt/vernimp/current/vernimpd init -config /etc/vernimp/vernimpd.json -new-token</code></p>
+        <p>After initialization succeeds, start the service and reload this page. Enter the new token from the terminal.</p>
+      </details>
+      ${app.internalCaFingerprint && html`<div class="gate-ca" id="gate-ca">${V.trust.fingerprintLine(app.internalCaFingerprint)}
+        <p class="muted">Before your browser trusts this server, compare it with the one <code>vernimpd init</code> printed on the terminal, through another channel than this page. <a href="/api/v1/internal-ca" download="vernimp-internal-ca.pem">Download the CA certificate</a>.</p></div>`}
+      <div id="bootstrap-host"></div>
+    </div>`);
+    V.forms.mount($('#bootstrap-host'), {
+      id: 'bootstrap-form',
+      submit: 'Create the administrator',
+      cancel: undefined,
+      redrawOn: [],
+      fields: [
+        { name: 'token', label: 'Set-up token', type: 'secret', required: true, hint: 'Copy it from the terminal where set-up ran.' },
+        { name: 'username', label: 'User name', type: 'text', required: true, hint: 'Start with a lower-case letter or digit. Dots, hyphens and underscores are allowed after it. Maximum 64 characters.', validate: (v) => (/^[a-z0-9][a-z0-9._-]{0,63}$/.test(v) ? '' : 'Start with a–z or 0–9. Use only those characters, dots, hyphens and underscores, up to 64 characters.') },
+        { name: 'password', label: 'Password', type: 'secret', required: true, hint: 'At least 12 characters. It cannot be shown or recovered later.', validate: (v) => (v.length >= 12 ? '' : 'Use at least 12 characters.') },
+        { name: 'repeat', label: 'Password again', type: 'secret', required: true, validate: (v, all) => (v === all.password ? '' : 'The two passwords differ.') },
+      ],
+      async onSubmit(v) {
+        await api.call('bootstrap', { body: { token: v.token, username: v.username, password: v.password } });
+        return v.username;
+      },
+      onSuccess(username) {
+        showSignIn({ username, source: 'local', message: 'The administrator was created. Sign in with it now.' });
+      },
+    });
+    // A server that says it has no administrator has nobody to sign in: no way back to a sign-in form.
+    if (app.bootstrapRequired !== true) {
+      const back = document.createElement('a');
+      back.href = '#';
+      back.className = 'button';
+      back.textContent = 'Back to sign-in';
+      back.onclick = (event) => {
+        event.preventDefault();
+        start();
+      };
+      $('#bootstrap-form .form-actions').append(back);
+    }
+    $('#bootstrap-form input')?.focus();
+  }
+
+  // ---- start ----------------------------------------------------------------------------------
+  function setMenu(open) {
+    $('.shell > aside').classList.toggle('nav-open', open);
+    $('#nav-toggle').setAttribute('aria-expanded', String(open));
+    $('#nav-toggle-label').textContent = open ? 'Close menu' : 'Menu';
+  }
+  const closeMenu = () => setMenu(false);
+
+  // Below 700px the header is one short bar: the brand, Find a task, Alerts and Menu. The appearance
+  // switch and the signed-in account move into the menu. Each element exists once and is moved, so
+  // ids, radio groups and listeners stay as they are; DOM order follows the visual order for the keyboard.
+  const narrowQuery = window.matchMedia('(max-width: 700px)');
+  app.narrow = () => narrowQuery.matches;
+  function placeHeaderParts() {
+    const narrow = narrowQuery.matches;
+    const focused = document.activeElement;
+    const actions = $('.header-actions');
+    const account = $('#menu-account');
+    const parts = [$('#find-task'), $('#open-alerts')];
+    const accountParts = [$('#operator-identity'), $('.header-actions .appearance-control, #menu-account .appearance-control')];
+    if (narrow) {
+      $('#nav-toggle').before(...parts);
+      account.append(...accountParts);
+    } else {
+      actions.prepend(...parts);
+      actions.append(...accountParts.reverse());
+    }
+    account.hidden = !narrow;
+    // Keep an active keyboard control visible when it moves between the header and menu.
+    if (narrow && account.contains(focused)) setMenu(true);
+    if (!narrow) {
+      closeMenu();
+      if (focused === $('#nav-toggle')) {
+        $('.header-actions [data-theme-option]:checked')?.focus({ preventScroll: true });
+        return;
+      }
+    }
+    if (focused && focused !== document.activeElement && document.contains(focused)) focused.focus({ preventScroll: true });
+  }
+
+  /**
+   * Where Microsoft sends the window that a test or a confirmation was done in. The console in the other
+   * window waits for the outcome itself; this one says it and closes.
+   */
+  async function showReturned(id) {
+    let flow = null;
+    let why = '';
+    try {
+      await api.call('session');
+      flow = await api.call('signInFlow', { params: { id } });
+    } catch (error) {
+      why = error.status === 401 ? 'Your session in the console has ended. Sign in there again, then repeat the change.' : V.forms.explain(error, { write: false });
+    }
+    const ok = flow?.status === 'confirmed' || flow?.status === 'used';
+    const test = flow?.purpose === 'test';
+    showGate(html`<div class="gate-panel" id="flow-returned" role="status">
+      <h1>${ok ? (test ? 'The test sign-in worked' : 'Confirmed') : test ? 'The test sign-in failed' : 'Not confirmed'}</h1>
+      <p>${ok ? 'Go back to the console: it carries on by itself.' : flow?.problem?.message || why || 'The sign-in at Microsoft was not completed.'}</p>
+      <button class="primary" type="button" data-action="close-window" autofocus>Close this window</button>
+    </div>`);
+    if (ok) setTimeout(() => window.close(), 1200);
+  }
+  V.actions.register('close-window', () => window.close());
+
+  /** The shell for a signed-in session. */
+  async function enter(session) {
+    // Both local and directory sign-in can return with different permissions.
+    // Rebuild the entire page before revealing anything from the old session.
+    const before = app.session?.user;
+    if (app.expired && (!before || before.id !== session.user.id || before.role !== session.user.role)) {
+      V.ui.clearEditorDraft();
+      return location.reload();
+    }
+    app.session = session;
+    // The version whose console this page runs: fixed at the first sign-in, so that after an update
+    // (and a sign-in again) the page still knows it runs the old console and offers a reload.
+    if (!app.pageVersion && app.mode === 'live' && session.version) app.pageVersion = session.version;
+    const resumed = app.expired;
+    app.expired = false;
+    if (!resumed && await V.setupGuide.shouldOpen()) history.replaceState(null, '', '#settings/setup');
+    clock.sync(session.serverTime);
+    hideGate();
+    $('#shell').hidden = false;
+    $('#open-alerts').hidden = !sectionVisible(session.user.role, 'alerts');
+    const access = V.ui.accessWords(session.user);
+    $('#operator').textContent = session.user.name;
+    $('#operator').title = `Signed in as ${session.user.name}`; // a long name is cut with an ellipsis
+    put($('#operator-access'), html`<span class="visually-hidden">Role: </span>${access.roleName}${access.source &&
+      html`<span aria-hidden="true"> · </span><span class="visually-hidden">, signed in with </span>${access.source}`}`);
+    $('#operator-access').title = access.source ? `${access.roleName}, signed in with ${access.source}` : access.roleName;
+    $('#mode-chip').hidden = app.mode !== 'sample';
+    $('#sign-out').hidden = app.mode !== 'live';
+    // The role is said once, next to the name; the footer keeps the version.
+    const who = app.mode === 'sample' ? 'Sample data' : `Version ${session.version || 'unknown'}`;
+    $('#sidebar-status').textContent = who;
+    $('#sidebar-status').title = who; // a long version string is cut with an ellipsis; the whole string is here
+    $('.status-dot').classList.toggle('offline', app.mode === 'sample');
+    if (app.mode === 'sample')
+      put($('#banners'), html`<div class="banner" role="status"><strong>Sample data.</strong> Nothing shown here is real and nothing you press is sent. <a href="${location.pathname}">Leave sample mode</a></div>`);
+    else if (!resumed) put($('#banners'), '');
+    if (resumed) {
+      if ($('#modal-body').childElementCount) $('#modal').showModal();
+      if (!views[current.name]?.form) await refresh({ force: true });
+      return;
+    }
+    alertCount();
+    await navigate({ focus: false });
+  }
+
+  function expire() {
+    if (app.expired || $('#shell').hidden) return;
+    app.expired = true;
+    api.forgetSession();
+    // Keep editors, but rebuild confirmation and approval previews for the new login.
+    if ($('.task-finder, #confirm-host, #action-form')) closeModal();
+    if ($('#modal').open) $('#modal').close(); // the page and the dialog keep what was typed
+    const user = app.session?.user;
+    showSignIn({ expired: true, username: user?.source === 'entra' ? '' : user?.name || '', source: user?.source });
+  }
+  api.on('unauthorized', expire);
+
+  async function loadSample() {
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'sample.js';
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('The sample data could not be loaded.'));
+      document.head.append(script);
+    });
+    const data = V.sample(clock.now());
+    api.useSample(data.handler);
+    app.mode = 'sample';
+    return data.session;
+  }
+
+  async function start() {
+    clearTimeout(retryTimer);
+    clearInterval(countdown);
+    if (sampleRequested()) {
+      try {
+        return await enter(await loadSample());
+      } catch (error) {
+        return showUnreachable(error);
+      }
+    }
+    app.mode = 'live';
+    // Microsoft sends the browser back to the console's address with one of these, once.
+    const query = new URLSearchParams(location.search);
+    const flow = query.get('flow');
+    const problem = query.get('problem') || '';
+    if (flow || problem) history.replaceState(null, '', location.pathname + location.hash);
+    if (flow) return showReturned(flow);
+    let health;
+    try {
+      health = await api.call('health');
+      app.bootstrapRequired = typeof health?.bootstrapRequired === 'boolean' ? health.bootstrapRequired : undefined;
+      app.internalCaFingerprint = typeof health?.internalCaFingerprint === 'string' ? health.internalCaFingerprint : '';
+      app.build = { commit: typeof health?.commit === 'string' ? health.commit : '', installedBy: typeof health?.installedBy === 'string' ? health.installedBy : '' };
+    } catch (error) {
+      if (error.unreachable) return showUnreachable(error);
+      return showGate(html`<div class="gate-panel" role="alert"><h1>The console could not start</h1><p>${error.message}</p>
+        <button class="primary" type="button" data-action="reload-view" autofocus>Try again</button></div>`);
+    }
+    try {
+      await enter(await api.call('session'));
+      // A refusal that arrives in a window that is already signed in is said, not lost.
+      if (problem) {
+        const said = (await api.call('authOptions', { params: { problem } }).catch(() => null))?.problem?.message;
+        if (said) toast(said);
+      }
+      return;
+    } catch (error) {
+      if (error.updateHold) return showHeld(error);
+      if (error.status === 401) {
+        // A server that says it still needs its first administrator goes straight to that form.
+        if (health?.bootstrapRequired === true) return showBootstrap();
+        return showSignIn({ problem });
+      }
+      if (error.unreachable) return showUnreachable(error);
+      return showGate(html`<div class="gate-panel" role="alert"><h1>The console could not start</h1><p>${error.message}</p>
+        <button class="primary" type="button" data-action="reload-view" autofocus>Try again</button></div>`);
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    if (location.protocol !== 'file:') {
+      // A manifest cannot be fetched from disk, so it is only linked when served.
+      const link = document.createElement('link');
+      link.rel = 'manifest';
+      link.href = '../brand/site.webmanifest';
+      document.head.append(link);
+    }
+    $('.skip').addEventListener('click', (event) => {
+      event.preventDefault(); // "#main" must not be read as a page address
+      $('#main').focus();
+    });
+    document.addEventListener('click', onClick);
+    bindAlerts();
+    $('#find-task').addEventListener('click', findTask);
+    if (/Mac|iPhone|iPad/.test(navigator.platform)) $('#find-task kbd').textContent = '⌘ K';
+    document.addEventListener('keydown', (event) => {
+      if ($('#shell').hidden || $('#modal').open || $('#alerts-panel').open || event.isComposing || event.defaultPrevented) return;
+      if (event.key === 'Escape' && $('.shell > aside').classList.contains('nav-open')) {
+        closeMenu();
+        $('#nav-toggle').focus();
+      } else if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
+          event.key.toLowerCase() === 'k' && !$('#find-task').hidden &&
+          !event.target.closest('input, textarea, select, [contenteditable]')) {
+        event.preventDefault();
+        findTask();
+      }
+    });
+    $('#main-navigation').addEventListener('click', (event) => {
+      if (event.target.closest('a')?.hash === location.hash) {
+        closeMenu();
+        $('#main').focus();
+      }
+    });
+    $('#close-modal').addEventListener('click', () => V.ui.requestModalClose());
+    $('#nav-toggle').addEventListener('click', () => setMenu(!$('.shell > aside').classList.contains('nav-open')));
+    placeHeaderParts();
+    narrowQuery.addEventListener('change', () => {
+      placeHeaderParts();
+      // A view that lays out differently on a narrow screen is drawn again from the data it has.
+      const view = views[current.name];
+      if (view?.responsive && current.data && !view.form && app.session && !$('#shell').hidden) draw();
+    });
+    $('#sign-out').addEventListener('click', async () => {
+      try {
+        await api.call('signOut');
+        api.forgetSession();
+        V.ui.clearEditorDraft();
+        app.session = null;
+        put($('#main'), '');
+        current.data = null;
+        showSignIn();
+      } catch (error) {
+        toast(`Sign out failed. ${V.forms.explain(error, { write: false })} You are still signed in.`);
+      }
+    });
+    window.addEventListener('hashchange', () => {
+      if (app.session && !$('#shell').hidden) navigate({ focus: true });
+    });
+    setInterval(poll, 2000);
+    start();
+  });
+})();

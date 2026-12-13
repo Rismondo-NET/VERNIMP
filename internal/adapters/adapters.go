@@ -1,0 +1,592 @@
+// Package adapters defines the one interface every target type implements, the
+// manifest it registers, and the registry. Everything that differs between
+// targets is manifest data or sits behind the interface.
+package adapters
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+	"golang.org/x/net/publicsuffix"
+)
+
+// Capabilities are the differences between targets the core reacts to.
+type Capabilities struct {
+	// ApplyObserveOnly means apply only observes activation. The core reads the
+	// apply evidence as a JSON-encoded activation deadline.
+	ApplyObserveOnly             bool          `json:"apply_observe_only,omitempty"`
+	ApplyObserveNote             string        `json:"apply_observe_note,omitempty"`
+	ReceivesPrivateKey           bool          `json:"receives_private_key"`
+	AsyncExternalActor           bool          `json:"async_external_actor"`
+	BindingAffectsControlChannel bool          `json:"binding_affects_control_channel"`
+	RequiresMaintenanceWindow    bool          `json:"requires_maintenance_window"`
+	VerificationPropagationDelay time.Duration `json:"verification_propagation_delay_ns"`
+	BindingScopeShared           bool          `json:"binding_scope_shared"`
+	CanRollback                  bool          `json:"can_rollback"`
+	SupportsDryRun               bool          `json:"supports_dry_run"`
+	// InProcess: the target is this server. Its connection profile has no
+	// address, no credential and no pins; the delivery gives the adapter the
+	// server's own handle (Target.External) instead of a network client.
+	InProcess bool `json:"in_process"`
+	// CompensateOnProbeMismatch uses ordinary delivery failure and the rollback
+	// policy after the verification grace period. Otherwise an atomic binding
+	// remains bound and reports propagation failure.
+	CompensateOnProbeMismatch bool `json:"compensate_on_probe_mismatch,omitempty"`
+	// LossyRollbackNotice describes recovery when the selected certificate's
+	// private key is unavailable. The operator must acknowledge the live plan.
+	LossyRollbackNotice string `json:"lossy_rollback_notice,omitempty"`
+	// EventuallyConsistentReadBack means a negative read cannot rule out a
+	// committed atomic upload. Once the write is ambiguous, only read back.
+	EventuallyConsistentReadBack bool `json:"eventually_consistent_read_back,omitempty"`
+	// CanConfirmUploadNotApplied permits an administrator to settle an unknown
+	// upload after a fresh read still shows the recorded previous selection.
+	CanConfirmUploadNotApplied bool `json:"can_confirm_upload_not_applied,omitempty"`
+}
+
+// BindingKind is one selectable place for a certificate.
+type BindingKind struct {
+	AgentPlatform string `json:"agent_platform,omitempty"`
+	Kind          string `json:"kind"`
+	Description   string `json:"description"`
+	// AffectsControlChannel: changing this binding changes the certificate of
+	// the connection used to manage the target.
+	AffectsControlChannel bool `json:"affects_control_channel"`
+	// Params names the parameters that, with the kind, identify one place.
+	Params []string `json:"params"`
+	// OptionalParams lists selector fields that may be left blank in the form.
+	OptionalParams []string `json:"optional_params,omitempty"`
+	// Options are saved with the parameters and affect delivery without
+	// identifying a different place.
+	Options []BindingOption `json:"options,omitempty"`
+	// EndpointOptional: nothing is known to serve what is selected here. A
+	// binding may then name no endpoint; it ends at "bound", never "verified".
+	EndpointOptional   bool `json:"endpoint_optional"`
+	EndpointFromTarget bool `json:"endpoint_from_target,omitempty"`
+	PublicEndpoint     bool `json:"public_endpoint,omitempty"` // public DNS view and public addresses only
+	// ReadBackOnly places cannot be observed by a TLS probe.
+	ReadBackOnly bool `json:"read_back_only,omitempty"`
+}
+
+// BindingOption is a named choice stored in binding params. Its name must
+// begin with BindingOptionPrefix.
+type BindingOption struct {
+	Name    string   `json:"name"`
+	Label   string   `json:"label"`
+	Default string   `json:"default"`
+	Values  []string `json:"values"`
+}
+
+const BindingOptionPrefix = "option."
+
+// Field is one entry of a consumer's configuration schema.
+type Field struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Required    bool   `json:"required"`
+	Description string `json:"description"`
+}
+
+// Manifest describes an adapter.
+type Manifest struct {
+	Setup        []string      `json:"setup,omitempty"`
+	Type         string        `json:"type"`
+	DisplayName  string        `json:"display_name"`
+	BindingKinds []BindingKind `json:"binding_kinds"`
+	ConfigSchema []Field       `json:"config_schema"`
+	Capabilities Capabilities  `json:"capabilities"`
+	Connection   *Connection   `json:"connection,omitempty"`
+}
+
+// Connection describes a connection with manifest-controlled hosts. A nil
+// declaration preserves the pinned address used by existing device adapters.
+type Connection struct {
+	CredentialKind string   `json:"credential_kind"`
+	Environment    string   `json:"environment"`
+	OutboundHosts  []string `json:"outbound_hosts"`
+
+	AlternativeCredentialKinds []string       `json:"alternative_credential_kinds,omitempty"`
+	OutboundHostTemplates      []HostTemplate `json:"outbound_host_templates,omitempty"`
+	RejectedCredentialCause    string         `json:"rejected_credential_cause,omitempty"`
+}
+
+// CertificateAssertion credentials are locally generated RSA signing keys.
+const CertificateAssertion = "certificate_assertion"
+
+// SuppliedSecret credentials are sealed from the profile's write-only token.
+const SuppliedSecret = "supplied_secret"
+
+// Credential selects the scheme declared for a validated profile.
+func (c Connection) Credential(config map[string]string) (string, error) {
+	kind := config["credential_kind"]
+	if kind == "" {
+		kind = c.CredentialKind
+	}
+	if (kind != CertificateAssertion && kind != SuppliedSecret) ||
+		(kind != c.CredentialKind && !slices.Contains(c.AlternativeCredentialKinds, kind)) {
+		return "", fmt.Errorf("the profile credential kind is not supported by this adapter")
+	}
+	return kind, nil
+}
+
+// HostTemplate places one profile-supplied DNS label inside an adapter-owned
+// hostname pattern. Operators cannot supply a full hostname or URL.
+type HostTemplate struct {
+	Prefix    string `json:"prefix,omitempty"`
+	ConfigKey string `json:"config_key"`
+	Suffix    string `json:"suffix"`
+}
+
+var hostLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func (h HostTemplate) valid() bool {
+	suffix, dotted := strings.CutPrefix(h.Suffix, ".")
+	lastDot := strings.LastIndexByte(suffix, '.')
+	if !dotted || lastDot < 0 || lastDot+1 >= len(suffix) || h.ConfigKey == "" ||
+		(h.Prefix != "" && !strings.HasSuffix(h.Prefix, ".")) || len(h.Prefix)+63+len(h.Suffix) > 253 {
+		return false
+	}
+	if first := suffix[lastDot+1]; first < 'a' || first > 'z' {
+		return false
+	}
+	for _, label := range strings.Split(h.Prefix+"label"+h.Suffix, ".") {
+		if !hostLabel.MatchString(label) {
+			return false
+		}
+	}
+	// A public suffix alone would let the profile choose another registrant.
+	_, err := publicsuffix.EffectiveTLDPlusOne(suffix)
+	return err == nil
+}
+
+// Hosts returns the exact allowlist to use for this particular connection.
+func (c Connection) Hosts(config map[string]string) ([]string, error) {
+	hosts := slices.Clone(c.OutboundHosts)
+	for _, h := range c.OutboundHostTemplates {
+		label := config[h.ConfigKey]
+		if !hostLabel.MatchString(label) {
+			return nil, fmt.Errorf("connection field %s must be one DNS label", h.ConfigKey)
+		}
+		hosts = append(hosts, h.Prefix+label+h.Suffix)
+	}
+	if len(hosts) == 0 {
+		return nil, fmt.Errorf("the connection declares no outbound hosts")
+	}
+	return hosts, nil
+}
+
+// ConnectionSecretValidator checks the format of a write-only credential.
+// Errors must describe the expected format without echoing any credential.
+type ConnectionSecretValidator interface {
+	CheckConnectionSecret(config map[string]string, secret vault.Secret) error
+}
+
+// ConnectionValidator normalizes and validates non-secret connection options.
+type ConnectionValidator interface {
+	CheckConnection(map[string]string) (map[string]string, error)
+}
+
+// AtomicBindingAdapter delivers directly to a binding, with no independent
+// remote certificate object, import or chain steps. ReadBack returns native
+// selection names; a selection name need not be the system's SHA-256 identity.
+type AtomicBindingAdapter interface {
+	Adapter
+	Upload(context.Context, Target, Binding, Change, Request) error
+}
+
+// AtomicApplyAdapter separates selecting a certificate from loading it into
+// service. Applied observes the active state without writing. Both methods
+// must restrict their work to the named place and expected selection.
+type AtomicApplyAdapter interface {
+	AtomicBindingAdapter
+	BindingApplyAdapter
+}
+
+// BindingApplyAdapter loads an already selected certificate into service.
+// Apply returning nil confirms completion. After an interrupted Apply,
+// Applied may establish the result from a new read using Change.ApplyEvidence.
+type BindingApplyAdapter interface {
+	Adapter
+	Applied(context.Context, Target, Binding, Change) (bool, error)
+	Apply(context.Context, Target, Binding, Change) error
+}
+
+// BindingApplyMode supplies the apply capability for an adapter with multiple
+// binding profiles. It takes precedence over the adapter-wide default.
+type BindingApplyMode interface {
+	ApplyObserveOnly(Binding) bool
+}
+
+// RollbackEvidenceAdapter describes changes to public certificate properties
+// when an atomic rollback reinstalls its previous version.
+type RollbackEvidenceAdapter interface {
+	RollbackEvidence(current, previous pki.Bundle) map[string]any
+}
+
+// ApplyEvidenceAdapter captures public runtime evidence before a reload, for
+// example process IDs. The engine stores it privately with the apply intent.
+// For an observe-only binding, CaptureApply returns a JSON-encoded time.Time
+// giving the activation deadline.
+type ApplyEvidenceAdapter interface {
+	BindingApplyAdapter
+	CaptureApply(context.Context, Target, Binding, Change) (json.RawMessage, error)
+}
+
+// FactoryCertificate identifies a fallback by its native selection and public
+// certificate DER. The core derives the fingerprint, SPKI pin and expiry from
+// DER. Adapters may supply digest claims for the core to check against it.
+type FactoryCertificate struct {
+	Selection   string
+	Fingerprint string
+	SPKI        string
+	NotAfter    time.Time
+	DER         []byte `json:"-"`
+}
+
+// FactoryRollbackAdapter can restore a known built-in certificate after an
+// acknowledged lossy deployment. It must compare the expected current and
+// factory selections before making the change.
+type FactoryRollbackAdapter interface {
+	AtomicBindingAdapter
+	RestoreFactory(context.Context, Target, Binding, Change, FactoryCertificate) error
+}
+
+// Endpoint is the address and TLS identity of a binding, not of management.
+type Endpoint struct {
+	Host string
+	Port int
+	SNI  string
+}
+
+// BindingKind looks up one kind.
+func (m Manifest) BindingKind(kind string) (BindingKind, bool) {
+	for _, k := range m.BindingKinds {
+		if k.Kind == kind {
+			return k, true
+		}
+	}
+	return BindingKind{}, false
+}
+
+// Target is a connected management endpoint. HTTP is already guarded and
+// verifies the device against its pinned key or supplied chain.
+type Target struct {
+	BaseURL string // https://host:port
+	HTTP    *http.Client
+	Token   vault.Secret
+	Now     func() time.Time
+	// External is the transport for a pull adapter. It is never a network
+	// client; the delivery supplies it instead of constructing an HTTP target.
+	External             any
+	ConnectionID         string
+	Sleep                func(context.Context, time.Duration) error
+	ProfileID            string
+	Config               map[string]string
+	PublicCertificatePEM string
+	AssertionKey         vault.Secret
+	// FixedBaseURLs is populated only by loopback test wiring. Normal calls
+	// construct an HTTPS origin from the manifest's fixed host.
+	FixedBaseURLs map[string]string
+}
+
+// Request is the certificate being delivered. Key is empty except for Import.
+type Request struct {
+	Fingerprint string // lower-case hex SHA-256 of the leaf
+	Bundle      pki.Bundle
+	Key         vault.Secret // PKCS#8 PEM, for a write that needs the key
+	Endpoint    *Endpoint    // planned external endpoint for an atomic binding write
+	// Supersedes are the leaf fingerprints of earlier versions of the same
+	// certificate, which this one may take the place of.
+	Supersedes []string
+}
+
+// Binding selects one place on the target.
+type Binding struct {
+	Kind   string
+	Params map[string]string
+}
+
+// BindingOverlap describes a shared resource that two pairings on the same
+// connection cannot both manage. An empty result allows the pairings.
+type BindingOverlap interface {
+	BindingOverlap(Binding, Binding) string
+}
+
+// TargetBindingCheck validates whether the configured target supports a pairing.
+type TargetBindingCheck interface {
+	CheckTargetBinding(context.Context, Target, Binding) error
+}
+
+// PublishedApplicationBinding identifies a public HTTPS application by its
+// stable directory object. The display URL can change independently of the ID.
+type PublishedApplicationBinding interface {
+	PublishedApplicationID(Binding) string
+}
+
+// ConsoleBinding identifies a binding of this server's own HTTPS listener.
+// Only an in-process adapter can opt into the direct listener self-check.
+type ConsoleBinding interface {
+	ConsoleName(Binding) (string, error)
+}
+
+// Key identifies the place: the kind plus its selection parameters.
+func (b Binding) Key() string {
+	v := url.Values{}
+	for name, value := range b.Params {
+		if !strings.HasPrefix(name, BindingOptionPrefix) {
+			v.Set(name, value)
+		}
+	}
+	if len(v) == 0 {
+		return b.Kind
+	}
+	return b.Kind + "?" + v.Encode()
+}
+
+// Object is a certificate object found on a target.
+type Object struct {
+	Name        string   `json:"name"`
+	Fingerprint string   `json:"fingerprint"`
+	DNSNames    []string `json:"dns_names,omitempty"`
+	KeyStatus   string   `json:"key_status,omitempty"`
+	// Source describes the slot's origin when the vendor reports it.
+	Source string `json:"source,omitempty"`
+	// NotAfter is zero when the target did not say.
+	NotAfter time.Time `json:"not_after,omitzero"`
+}
+
+// Reference is a use of a certificate object that no binding kind covers. It is
+// reported, never changed.
+type Reference struct {
+	Object string `json:"object"`
+	Path   string `json:"path"`
+	Entry  string `json:"entry"`
+	Field  string `json:"field"`
+}
+
+// Inventory is what a target holds and where certificates are selected.
+type Inventory struct {
+	Objects []Object `json:"objects"`
+	// Bindings maps a binding key to the object names selected there.
+	Bindings  map[string][]string `json:"bindings"`
+	Unmanaged []Reference         `json:"unmanaged_references"`
+	Places    []InventoryPlace    `json:"places,omitempty"`
+}
+
+// InventoryPlace describes a discovered binding, even if it could not be read.
+type InventoryPlace struct {
+	Binding     string          `json:"binding"`
+	Name        string          `json:"name"`
+	ExternalURL string          `json:"external_url,omitempty"`
+	Thumbprint  string          `json:"thumbprint,omitempty"`
+	Subject     string          `json:"subject,omitempty"`
+	NotAfter    time.Time       `json:"not_after,omitzero"`
+	Managed     bool            `json:"managed"`
+	Cause       *InventoryIssue `json:"cause,omitempty"`
+}
+
+type InventoryIssue struct {
+	Code     string         `json:"code"`
+	Summary  string         `json:"summary"`
+	Severity string         `json:"severity"`
+	Evidence map[string]any `json:"evidence"`
+}
+
+// Change is one selection at a binding.
+type Change struct {
+	// From is the object the new one takes the place of, where a binding holds
+	// a list; other elements are left as they are.
+	From string
+	To   string
+	// ApplyEvidence is the adapter's pre-restart observation, if available.
+	ApplyEvidence json.RawMessage
+	// FromFingerprint, when supplied, must still match during the final
+	// pre-write read. A native selection name can outlive its certificate.
+	FromFingerprint string
+	// Restoring is set by the rollback handler for a retained version.
+	Restoring bool
+}
+
+// Place is what a plan says about one binding.
+type Place struct {
+	Key     string   `json:"binding"`
+	Current []string `json:"current"`
+	// Replaces is the object that would give way, "" when nothing changes.
+	Replaces            string    `json:"replaces"`
+	ReplacesFingerprint string    `json:"replaces_fingerprint"`
+	ReplacesNotAfter    time.Time `json:"replaces_not_after,omitzero"`
+	Endpoint            *Endpoint `json:"endpoint,omitempty"`
+	// Factory is a known fallback when the previous key cannot be recovered.
+	Factory *FactoryCertificate `json:"factory,omitempty"`
+	// LossyBaseline is set by the planner when recovery would lose the
+	// observed selection. A non-nil empty value represents an unknown hash.
+	LossyBaseline *string `json:"-"`
+}
+
+// Plan describes what a deployment would change, without changing anything.
+type Plan struct {
+	ObjectName   string   `json:"object_name"`
+	ObjectExists bool     `json:"object_exists"`
+	Changes      []string `json:"changes"`
+	Places       []Place  `json:"places"`
+}
+
+// ErrPreviewNeedsInspection means the preview requires a complete host inspection.
+var ErrPreviewNeedsInspection = errors.New("inspect the host on its Hosts page, then preview again")
+
+// InspectionPreviewer plans from recorded observations without contacting the target.
+type InspectionPreviewer interface {
+	PreviewFromInspection(context.Context, Target, Request, []Binding) (Plan, Inventory, time.Time, error)
+}
+
+// State is the result of reading back.
+type State struct {
+	ObjectExists      bool
+	ObjectFingerprint string
+	// Bindings maps a binding key to the object names selected there.
+	Bindings map[string][]string
+	// Fingerprints maps a binding key to the fingerprint of the certificate the
+	// target shows as selected there: the delivered one when it is among them,
+	// otherwise the only one. A place where the target cannot say has no entry.
+	Fingerprints map[string]string
+	// EmptySelections marks bindings the target confirmed have no selection.
+	// An absent or blank fingerprint alone is insufficient to confirm that.
+	EmptySelections map[string]bool
+	// SettledSelections marks observations that also rule out any pending
+	// change from the earlier write. Eventually consistent selection metadata
+	// alone cannot establish this, even if it still shows the previous value.
+	SettledSelections map[string]bool `json:"-"`
+	// ServedFingerprints records the leaf on the guarded HTTPS connection.
+	ServedFingerprints map[string]string
+	Endpoints          map[string]Endpoint
+	// KeyStatus reports what the adapter knows about the key at each binding.
+	KeyStatus map[string]string
+	// MatchSelection optionally compares opaque selection identifiers whose
+	// stored form carries metadata. Exact matches always work.
+	MatchSelection func(observed, expected string) bool `json:"-"`
+}
+
+// BindingEvidence observes other places after a confirmed atomic write. It is
+// informational: a failure to observe a sibling is never another write intent.
+type BindingEvidence interface {
+	CaptureBindingEvidence(context.Context, Target) BindingEvidenceSnapshot
+	ObserveRelatedBindings(context.Context, Target, Request, Binding, BindingEvidenceSnapshot) map[string]any
+}
+
+// BindingEvidenceSnapshot records a bounded pre-write sample once per delivery.
+type BindingEvidenceSnapshot struct {
+	Places []InventoryPlace
+	Cause  string
+}
+
+// Selects reports whether the binding selects the object.
+func (s State) Selects(key, object string) bool {
+	for _, observed := range s.Bindings[key] {
+		if observed == object || s.MatchSelection != nil && s.MatchSelection(observed, object) {
+			return true
+		}
+	}
+	return false
+}
+
+// Adapter is implemented by every target type. Errors are classified with
+// package remote. Every write is safe to repeat after reading back.
+type Adapter interface {
+	Manifest() Manifest
+	// CheckBinding refuses an unknown kind or parameters that do not fit it.
+	CheckBinding(b Binding) error
+	// Identity reads what the device says it is: a value that stays the same for
+	// one device across address, name and key changes (a serial number) and
+	// differs between devices. Read only. A device that does not say is an error:
+	// "cannot tell" must not be taken for "the same device".
+	Identity(ctx context.Context, t Target) (string, error)
+	// Inventory lists certificate objects and binding values. Read only.
+	Inventory(ctx context.Context, t Target) (Inventory, error)
+	// Plan says what delivering r to bindings would change. Read only.
+	Plan(ctx context.Context, t Target, r Request, bindings []Binding) (Plan, error)
+	// Stage prepares delivery and returns the object name. It must refuse a
+	// name that exists with a different certificate.
+	Stage(ctx context.Context, t Target, r Request) (string, error)
+	// Import creates the certificate object.
+	Import(ctx context.Context, t Target, r Request, objectName string) error
+	// ChainPresent reports whether the target holds the issuing intermediates
+	// it needs to serve the chain. Read only.
+	ChainPresent(ctx context.Context, t Target, r Request) (bool, error)
+	// ImportChain adds the missing intermediates; present ones are a success.
+	ImportChain(ctx context.Context, t Target, r Request) error
+	// Bind selects c.To at one binding.
+	Bind(ctx context.Context, t Target, b Binding, c Change) error
+	// ReadBack reports the object (if named) and the current binding values.
+	ReadBack(ctx context.Context, t Target, objectName string, bindings []Binding) (State, error)
+	// Rollback restores previously selected objects. previous is keyed by
+	// binding key: From is the object to take out, To the one to put back.
+	Rollback(ctx context.Context, t Target, bindings []Binding, previous map[string]Change) error
+}
+
+// Registry holds the adapters by type.
+type Registry struct{ byType map[string]Adapter }
+
+// NewRegistry builds a registry.
+func NewRegistry(list ...Adapter) *Registry {
+	r := &Registry{byType: map[string]Adapter{}}
+	for _, a := range list {
+		r.register(a)
+	}
+	return r
+}
+
+// With creates a registry with additional adapters without modifying the
+// caller's registry.
+func (r *Registry) With(list ...Adapter) *Registry {
+	out := NewRegistry()
+	if r != nil {
+		for kind, a := range r.byType {
+			out.byType[kind] = a
+		}
+	}
+	for _, a := range list {
+		out.register(a)
+	}
+	return out
+}
+
+func (r *Registry) register(a Adapter) {
+	m := a.Manifest()
+	if m.Connection != nil {
+		for _, h := range m.Connection.OutboundHostTemplates {
+			if !h.valid() {
+				panic(fmt.Sprintf("adapters: %s declares an invalid outbound host template for %s", m.Type, h.ConfigKey))
+			}
+		}
+	}
+	r.byType[m.Type] = a
+}
+
+// Get returns the adapter of a type.
+func (r *Registry) Get(t string) (Adapter, error) {
+	a, ok := r.byType[t]
+	if !ok {
+		return nil, fmt.Errorf("adapters: unknown adapter type %q", t)
+	}
+	return a, nil
+}
+
+// Manifests lists all manifests by type.
+func (r *Registry) Manifests() []Manifest {
+	out := make([]Manifest, 0, len(r.byType))
+	for _, a := range r.byType {
+		out = append(out, a.Manifest())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Type < out[j].Type })
+	return out
+}

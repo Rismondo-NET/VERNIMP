@@ -1,0 +1,391 @@
+package backup
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
+	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+)
+
+// RestoreOptions describes an offline restore into a configuration without a
+// database. Own, if non-nil, hands newly installed files to the service account.
+type RestoreOptions struct {
+	Database, From, KEKFile string
+	KEKVersion              uint32
+	AllowUnauthenticated    bool
+	Clock                   clock.Clock
+	Progress                Step
+	Own                     func(*os.File) error
+}
+
+// Restore verifies the archive and key before touching the destination. It
+// writes the quarantine and fork record into the staged DB, then publishes the
+// anchor first and the DB last, without replacing any existing file.
+func Restore(ctx context.Context, opt RestoreOptions) (Manifest, error) {
+	return restore(ctx, opt, "", "")
+}
+
+// RestoreUpdate reuses the archive, key, schema and publication checks. Only
+// the updater's offline service invokes it, with the installation identity
+// and exact previous release from the root journal. It is not a CLI option
+// of the ordinary restore command.
+func RestoreUpdate(ctx context.Context, opt RestoreOptions, instance, version string) (Manifest, error) {
+	if instance == "" || version == "" || opt.AllowUnauthenticated {
+		return Manifest{}, errors.New("update rollback requires the original instance, version and authenticated backup")
+	}
+	return restore(ctx, opt, instance, version)
+}
+
+func restore(ctx context.Context, opt RestoreOptions, instance, version string) (Manifest, error) {
+	var m Manifest
+	if opt.Database == "" || opt.From == "" || opt.KEKFile == "" || opt.Clock == nil {
+		return m, errors.New("restore requires a database, archive, key-encryption key file and clock")
+	}
+	if err := destinationEmpty(opt.Database); err != nil {
+		return m, err
+	}
+	work, err := os.MkdirTemp("", "vernimp-verify-")
+	if err != nil {
+		return m, fileError(err)
+	}
+	defer os.RemoveAll(work)
+	snapshot := filepath.Join(work, databaseName)
+	v, err := loadKey(opt.KEKFile, opt.KEKVersion)
+	if err != nil {
+		return m, wrap("restore_key_unavailable", "the configured key-encryption key file could not be loaded", err)
+	}
+	m, anchor, err := verify(ctx, opt.Clock, opt.From, snapshot, v, opt.AllowUnauthenticated)
+	if err != nil {
+		return m, err
+	}
+	if instance != "" && (m.InstanceID != instance || m.ServerVersion != version || m.FormatVersion != formatVersion) {
+		return m, errors.New("backup does not identify this update's original instance and version")
+	}
+	if m.FormatVersion == legacyFormat {
+		opt.Progress.say("Warning: this legacy archive's origin and contents are not authenticated. Checksums cannot rule out deliberate replacement or data changes.")
+	} else {
+		opt.Progress.say("Archive authentication verified with the separate key-encryption key.")
+	}
+	opt.Progress.say("Archive checksums, database schema and audit anchor verified.")
+	if err := proveKey(ctx, snapshot, v); err != nil {
+		return m, err
+	}
+	if err := proveIssuingCAKeys(ctx, snapshot, v); err != nil {
+		return m, err
+	}
+	opt.Progress.say("The separate key-encryption key opens a secret in the snapshot.")
+
+	dir := filepath.Dir(opt.Database)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return m, fileError(err)
+		}
+		if opt.Own != nil {
+			if err := ownDirectory(dir, opt.Own); err != nil {
+				return m, fileError(err)
+			}
+		}
+	} else if err != nil {
+		return m, fileError(err)
+	}
+	lockPath := opt.Database + ".lock"
+	lock, err := instancelock.AcquireOffline(lockPath, opt.Own)
+	if errors.Is(err, instancelock.ErrHeld) {
+		return m, wrap("restore_instance_running", "stop the VERNIMP service for this database before restoring", err)
+	}
+	if err != nil {
+		return m, fileError(err)
+	}
+	defer lock.Release()
+	// Recheck under the same lock that startup acquires before touching the DB.
+	if err := destinationEmpty(opt.Database); err != nil {
+		return m, err
+	}
+	stage, err := os.MkdirTemp(dir, ".vernimp-restore-")
+	if err != nil {
+		return m, fileError(err)
+	}
+	defer os.RemoveAll(stage)
+	stageDB, stageAnchor := filepath.Join(stage, databaseName), filepath.Join(stage, anchorName)
+	if err := copySnapshot(ctx, snapshot, stageDB, m.SHA256[databaseName]); err != nil {
+		return m, fileError(err)
+	}
+	if instance == "" {
+		if err := markRestore(ctx, opt.Clock, stageDB, m); err != nil {
+			return m, wrap("restore_quarantine_failed", "the staged database could not be put into restore quarantine", err)
+		}
+	} else if err := markUpdateRollback(ctx, opt.Clock, stageDB, m); err != nil {
+		return m, err
+	}
+	// A VACUUM INTO database is standalone, but confirm no SQLite sidecar is
+	// needed after committing the restore edits and closing the staged handle.
+	if err := noSidecars(stageDB); err != nil {
+		return m, err
+	}
+	if err := os.WriteFile(stageAnchor, anchor, 0o600); err != nil {
+		return m, fileError(err)
+	}
+	for _, p := range []string{stageDB, stageAnchor} {
+		if err := finishFile(p, opt.Own); err != nil {
+			return m, fileError(err)
+		}
+	}
+	anchorPath := opt.Database + ".audit-anchor"
+	anchorInfo, err := os.Stat(stageAnchor)
+	if err != nil {
+		return m, fileError(err)
+	}
+	if err := os.Link(stageAnchor, anchorPath); err != nil {
+		return m, fileError(err)
+	}
+	installed := false
+	defer func() {
+		if !installed {
+			if current, err := os.Lstat(anchorPath); err == nil && os.SameFile(anchorInfo, current) {
+				_ = os.Remove(anchorPath)
+				_ = syncDir(dir)
+			}
+		}
+	}()
+	if err := syncDir(dir); err != nil {
+		return m, fileError(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return m, err
+	}
+	if err := os.Link(stageDB, opt.Database); err != nil {
+		return m, fileError(err)
+	}
+	installed = true
+	if err := syncDir(dir); err != nil {
+		return m, wrap("restore_durability_uncertain", "the quarantined database was installed, but the directory could not be flushed; inspect the destination before retrying", err)
+	}
+	opt.Progress.say("The snapshot, audit anchor and original instance ID are in place.")
+	if instance == "" {
+		opt.Progress.say("Restore quarantine is active; review every target before an administrator acknowledges it.")
+		opt.Progress.say("Restored backup taken at " + m.CreatedAt.UTC().Format(time.RFC3339Nano) + ". Revocations and leaf issuance after that time are unknown.")
+	}
+	return m, nil
+}
+
+func destinationEmpty(db string) error {
+	if err := absent(db); err != nil {
+		return err
+	}
+	if err := absent(db + ".audit-anchor"); err != nil {
+		return err
+	}
+	return noSidecars(db)
+}
+
+func noSidecars(db string) error {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := absent(db + suffix); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func absent(path string) error {
+	_, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fileError(err)
+	}
+	return wrap("restore_destination_exists", "the destination database, audit anchor or a SQLite sidecar already exists; restore never overwrites", nil)
+}
+
+func loadKey(path string, version uint32) (*vault.Vault, error) {
+	if version == 0 {
+		version = 1
+	}
+	return vault.Load(path, version)
+}
+
+func proveKey(ctx context.Context, path string, v *vault.Vault) error {
+	db, err := store.OpenSnapshot(ctx, path)
+	if err != nil {
+		return fileError(err)
+	}
+	defer db.Close()
+	ok, err := (&keystore.Keystore{Vault: v}).ProveKEK(ctx, db.SQL())
+	if errors.Is(err, keystore.ErrWrongKEK) {
+		return wrap("restore_wrong_key", "the configured key-encryption key cannot open a secret in this snapshot; use the original key and key version", err)
+	}
+	if err != nil || !ok {
+		return wrap("restore_key_unverifiable", "there is no readable sealed secret in the snapshot with which to verify the key-encryption key", err)
+	}
+	return nil
+}
+
+func copySnapshot(ctx context.Context, from, to, hash string) error {
+	f, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return extractDB(contextReader{ctx, f}, to, hash)
+}
+
+func ownDirectory(path string, own func(*os.File) error) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(own(f), f.Close())
+}
+
+func finishFile(path string, own func(*os.File) error) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	if own != nil {
+		if err := own(f); err != nil {
+			return errors.Join(err, f.Close())
+		}
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
+func markRestore(ctx context.Context, clk clock.Clock, path string, m Manifest) error {
+	db, err := store.OpenExisting(ctx, path)
+	if err != nil {
+		return err
+	}
+	aud := audit.New(db, clk)
+	err = db.Tx(ctx, func(tx *sql.Tx) error {
+		const actor = "system:restore"
+		// Active permissions end; job references are also detached so that a
+		// historical, spent single-use approval cannot authorize a resumed job.
+		res, err := tx.ExecContext(ctx, `UPDATE approvals SET state='revoked',revoked_ms=?,revoked_by=? WHERE state='active'`, store.Ms(clk.Now()), actor)
+		if err != nil {
+			return err
+		}
+		ended, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET approval_id='' WHERE state NOT IN ('succeeded','cancelled') AND approval_id<>''`); err != nil {
+			return err
+		}
+		// Session cookies from the backup may have been revoked or signed out
+		// since it was made. Require a fresh sign-in before restoring authority.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
+			return err
+		}
+		mcpRevoked, err := store.ResetRestoredMCP(ctx, tx, clk.Now())
+		if err != nil {
+			return err
+		}
+		if err := resetRestoredMonitoring(ctx, tx, aud, actor, clk.Now(), true); err != nil {
+			return err
+		}
+		// Acknowledging the instance does not authorize reverting a target.
+		// Require separate, explicit resumption of each restored consumer.
+		if _, err := tx.ExecContext(ctx, `UPDATE consumers SET paused=1 WHERE paused=0`); err != nil {
+			return err
+		}
+		if err := cancelRestoredNotifications(ctx, tx, store.Ms(clk.Now())); err != nil {
+			return err
+		}
+		if err := store.MarkIssuingCRLRestoreMargin(ctx, tx); err != nil {
+			return err
+		}
+		if err := aud.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "backup.restored", ObjectType: "instance", ObjectID: m.InstanceID,
+			Detail: map[string]any{"fork_head_seq": m.ChainHead.Seq, "fork_head_hash": m.ChainHead.Hash, "approvals_ended": ended,
+				"authenticated": m.FormatVersion == formatVersion, "backup_created_at": m.CreatedAt.UTC().Format(time.RFC3339Nano),
+				"mcp_disabled": true, "mcp_tokens_revoked": mcpRevoked, "mcp_approval_modes_reset": true}}); err != nil {
+			return err
+		}
+		if err := aud.RaiseAlert(ctx, tx, "system", restoreID, ConditionRestored, cause.Sentence(cause.Cause{Code: ConditionRestored}, false)); err != nil {
+			return err
+		}
+		if err := suspendRestoredWorkers(ctx, tx, aud, store.Ms(clk.Now())); err != nil {
+			return err
+		}
+		if err := resetRestoredAgentUpdates(ctx, tx, aud, store.Ms(clk.Now())); err != nil {
+			return err
+		}
+		// The staged database has its original schema. Do not query columns
+		// that might have been added after that snapshot was created.
+		profiles, err := restoreProfileIDs(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, id := range profiles {
+			if err := aud.RaiseAlert(ctx, tx, "connection_profile", id, ConditionNotContacted, cause.Sentence(cause.Cause{Code: ConditionNotContacted}, false)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return errors.Join(err, db.Close())
+}
+
+func restoreProfileIDs(ctx context.Context, q store.Querier) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id FROM connection_profiles ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+type failure struct {
+	message string
+	inner   error
+}
+
+func (e failure) Error() string { return e.message }
+func (e failure) Unwrap() error { return e.inner }
+
+func wrap(code, message string, err error) error {
+	return cause.With(failure{message, err}, code, nil)
+}
+
+func fileError(err error) error {
+	// Directory and archive paths are not stored in audit or echoed; neither are
+	// arbitrary errors produced while opening an untrusted archive database.
+	return wrap("backup_file_failed", fmt.Sprintf("backup or restore file operation failed (%s)", fileFailureKind(err)), err)
+}
+
+func fileFailureKind(err error) string {
+	switch {
+	case errors.Is(err, os.ErrPermission):
+		return "permission denied"
+	case errors.Is(err, os.ErrExist):
+		return "file already exists"
+	case errors.Is(err, os.ErrNotExist):
+		return "file or directory not found"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "unexpected end of file"
+	default:
+		return "check directory permissions, hard link support and available space"
+	}
+}

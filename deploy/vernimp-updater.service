@@ -1,0 +1,24 @@
+[Unit]
+Description=Apply a requested VERNIMP platform update
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+ExecStart=/opt/vernimp/vernimp-updater
+Restart=on-failure
+RestartSec=10s
+# One run covers the drain, the backup, the start and, if it comes to it, the
+# restore and the old version's start, each with its own bound (docs/RUNBOOK.md).
+# A step that is still failing after the commit point is retried inside the run.
+TimeoutStartSec=3h
+UMask=0077
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

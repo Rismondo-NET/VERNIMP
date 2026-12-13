@@ -1,0 +1,235 @@
+package notify
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"mime"
+	"mime/quotedprintable"
+	"net"
+	"net/mail"
+	"net/smtp"
+	"net/textproto"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+)
+
+type smtpKind struct{}
+
+func (smtpKind) replaysUnknown() {}
+
+func (smtpKind) reboundSecret(old, next profile) string {
+	for _, name := range []string{"host", "username", "roots_pem"} {
+		if setting[string](old, name) != setting[string](next, name) {
+			return "password"
+		}
+	}
+	if setting[int](old, "port") != setting[int](next, "port") {
+		return "password"
+	}
+	return ""
+}
+
+func (smtpKind) Definition() Definition {
+	return Definition{ID: "smtp", Name: "SMTP mail", Fields: []Field{
+		{ID: "host", Label: "Server", Type: "string", Required: true},
+		{ID: "port", Label: "Port", Type: "integer", Required: true},
+		{ID: "tls_mode", Label: "TLS mode", Type: "select", Required: true, Choices: []string{"starttls", "implicit"}},
+		{ID: "username", Label: "User name", Type: "string"},
+		{ID: "password", Label: "Password", Type: "string", Secret: true},
+		{ID: "from", Label: "From", Type: "string", Required: true},
+		{ID: "to", Label: "Recipients", Type: "strings", Required: true},
+		{ID: "roots_pem", Label: "Trusted CA certificates (PEM)", Type: "pem"},
+	}}
+}
+
+// net/smtp inserts the envelope mailbox into angle brackets without quoting
+// the local part. Only plain ASCII dot-atom mailboxes are supported.
+var smtpLocal = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*$")
+
+func address(s string) (*mail.Address, error) {
+	if len(s) > 512 || strings.ContainsAny(s, "\r\n\x00") {
+		return nil, ErrInvalid
+	}
+	a, err := mail.ParseAddress(s)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	local, domain, ok := strings.Cut(a.Address, "@")
+	if !ok || len(local) > 64 || len(a.Address) > 254 || !smtpLocal.MatchString(local) || !validHost(domain) {
+		return nil, ErrInvalid
+	}
+	return a, nil
+}
+
+func (smtpKind) validate(p profile) error {
+	if !validHost(setting[string](p, "host")) {
+		return invalid("host", "must be a DNS name or IP address")
+	}
+	if port := setting[int](p, "port"); port < 1 || port > 65535 {
+		return invalid("port", "must be between 1 and 65535")
+	}
+	if mode := setting[string](p, "tls_mode"); mode != "implicit" && mode != "starttls" {
+		return invalid("tls_mode", "must be starttls or implicit")
+	}
+	if u := setting[string](p, "username"); len(u) > 512 || strings.ContainsAny(u, "\r\n\x00") || (u == "") != (p.secret("password") == "") || strings.ContainsRune(p.secret("password"), '\x00') {
+		return invalid("SMTP authentication", "needs both a valid user name and password, or neither")
+	}
+	if _, err := address(setting[string](p, "from")); err != nil {
+		return invalid("from", "must be one email address without line breaks")
+	}
+	to := setting[[]string](p, "to")
+	if len(to) < 1 || len(to) > 50 {
+		return invalid("to", "must contain 1 to 50 email addresses")
+	}
+	for _, a := range to {
+		if _, err := address(a); err != nil {
+			return invalid("to", "must contain email addresses without line breaks")
+		}
+	}
+	_, err := rootPool(setting[string](p, "roots_pem"))
+	return err
+}
+
+func mailBytes(m Message, from *mail.Address, to []*mail.Address, now time.Time) ([]byte, error) {
+	if strings.ContainsAny(m.Subject, "\r\n\x00") || !label.MatchString(m.ID) {
+		return nil, ErrInvalid
+	}
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "Date: %s\r\nMessage-ID: <%s@vernimp.invalid>\r\nFrom: %s\r\nTo: ", now.UTC().Format(time.RFC1123Z), m.ID, from)
+	for i, a := range to {
+		if i > 0 {
+			b.WriteString(",\r\n ")
+		}
+		b.WriteString(a.String())
+	}
+	fmt.Fprintf(&b, "\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", mime.BEncoding.Encode("UTF-8", m.Subject))
+	w := quotedprintable.NewWriter(&b)
+	_, err := w.Write([]byte(m.plainText()))
+	return b.Bytes(), errors.Join(err, w.Close())
+}
+
+func (smtpKind) send(ctx context.Context, t transport, p profile, m Message) Result {
+	var r Result
+	host := setting[string](p, "host")
+	from, err := address(setting[string](p, "from"))
+	if err != nil {
+		return r.failed(Parked, "message", "notification_message_invalid", "The email has invalid headers and was not sent.")
+	}
+	var to []*mail.Address
+	for _, s := range setting[[]string](p, "to") {
+		a, err := address(s)
+		if err != nil {
+			return r.failed(Parked, "message", "notification_message_invalid", "The email has invalid headers and was not sent.")
+		}
+		to = append(to, a)
+	}
+	body, err := mailBytes(m, from, to, t.clk.Now())
+	if err != nil {
+		return r.failed(Parked, "message", "notification_message_invalid", "The email has invalid headers and was not sent.")
+	}
+	d, err := t.destination(ctx, host, p)
+	if err != nil {
+		return resolutionFailure(r, err)
+	}
+	r.step("resolved", "ok")
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(setting[int](p, "port"))))
+	if err != nil {
+		return r.failed(Retrying, "connected", "notification_connect_failed", "The mail server could not be reached.")
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	r.step("connected", "ok")
+	wire := conn
+	implicit := setting[string](p, "tls_mode") == "implicit"
+	tlsConfig := t.tls(host, setting[string](p, "roots_pem"))
+	if implicit {
+		tlsConn := tls.Client(conn, tlsConfig)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			return tlsFailure(r)
+		}
+		r.step("tls", "ok")
+		wire = tlsConn
+	}
+	c, err := smtp.NewClient(wire, host)
+	if err != nil {
+		return smtpRefusal(r, "greeting", err)
+	}
+	defer c.Close()
+	if !implicit {
+		if ok, _ := c.Extension("STARTTLS"); !ok {
+			return r.failed(Parked, "tls", "notification_starttls_required", "The mail server did not offer STARTTLS; no message or credential was sent.")
+		}
+		if err := c.StartTLS(tlsConfig); err != nil {
+			return tlsFailure(r)
+		}
+		if state, ok := c.TLSConnectionState(); !ok || !state.HandshakeComplete || len(state.VerifiedChains) == 0 {
+			return tlsFailure(r)
+		}
+		r.step("tls", "ok")
+	}
+	if user := setting[string](p, "username"); user != "" {
+		if err := c.Auth(smtp.PlainAuth("", user, p.secret("password"), host)); err != nil {
+			var reply *textproto.Error
+			if errors.As(err, &reply) && reply.Code/100 == 4 {
+				return smtpRefusal(r, "authenticated", err)
+			}
+			return r.failed(Parked, "authenticated", "notification_auth_failed", "The mail server rejected authentication or did not support it.")
+		}
+		r.step("authenticated", "ok")
+	} else {
+		r.step("authenticated", "not_required")
+	}
+	if err := c.Mail(from.Address); err != nil {
+		return smtpRefusal(r, "envelope", err)
+	}
+	for _, a := range to {
+		if err := c.Rcpt(a.Address); err != nil {
+			return smtpRefusal(r, "envelope", err)
+		}
+	}
+	data, err := c.Data()
+	if err != nil {
+		return smtpRefusal(r, "accepted", err)
+	}
+	if _, err := data.Write(body); err != nil {
+		return smtpRefusal(r, "accepted", err)
+	}
+	if err := data.Close(); err != nil {
+		var reply *textproto.Error
+		if errors.As(err, &reply) && (reply.Code/100 == 4 || reply.Code/100 == 5) {
+			return smtpRefusal(r, "accepted", err)
+		}
+		return r.failed(Unknown, "accepted", "notification_outcome_unknown", "The email was submitted, but the mail server did not confirm whether it accepted it.")
+	}
+	return r.accepted()
+}
+
+func smtpRefusal(r Result, step string, err error) Result {
+	var reply *textproto.Error
+	if errors.As(err, &reply) && reply.Code/100 == 5 {
+		return r.failed(Parked, step, "notification_rejected", "The mail server permanently rejected this request.")
+	}
+	return r.failed(Retrying, step, "notification_smtp_failed", "The mail server did not complete this step.")
+}
+
+func tlsFailure(r Result) Result {
+	return r.failed(Retrying, "tls", "notification_tls_failed", "A verified TLS connection to the channel could not be established.")
+}
+
+func resolutionFailure(r Result, err error) Result {
+	if errors.Is(err, netguard.ErrBlockedAddress) {
+		return r.failed(Parked, "resolved", "notification_address_blocked", "The receiver uses a blocked address. The allowed private addresses list cannot allow it.")
+	}
+	if errors.Is(err, netguard.ErrRefused) {
+		return r.failed(Parked, "resolved", "notification_address_refused", "The receiver address was blocked. Check the destination and its allowed private addresses.")
+	}
+	return r.failed(Retrying, "resolved", "notification_resolution_failed", "The channel server name could not be resolved.")
+}

@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+
+function consoleViews() {
+  const V = {
+    api: { isSample: () => false }, views: {}, actions: { register() {} }, app: { session: { user: { role: 'admin' } } },
+    settingsTitle() {},
+  };
+  const ctx = vm.createContext({ window: { Vernimp: V } });
+  for (const script of ['ui', 'causes', 'causes/agent_update', 'causes/updates', 'views-overview', 'views-hosts', 'views-updates', 'views-backup']) {
+    vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
+  }
+  return V;
+}
+
+test('the overview alert for a halted agent release opens update settings', () => {
+  const V = consoleViews();
+  const link = V.alertList([{
+    state: 'open', condition: 'agent_update_release_halted', objectType: 'agent_release', objectId: 'fixture',
+  }]).text;
+  assert.match(link, /href="#settings\/updates">Open update settings/);
+});
+
+test('release verification alerts open platform updates', () => {
+  const V = consoleViews();
+  const markup = V.alertList([{
+    state: 'open', condition: 'update_signature_invalid', objectType: 'release', objectId: 'fixture',
+  }]).text;
+  assert.match(markup, /href="#settings\/updates">Open platform updates/);
+});
+
+test('technical details show how the offered platform release was verified', () => {
+  const V = consoleViews();
+  const fingerprint = 'a'.repeat(64);
+  const render = (releaseVerification, state = 'Update available') => V.views['settings-updates'].render({
+    status: {
+      state, actions: [],
+      candidate: { version: '2.0.0', releaseId: 7, size: 1024, digest: 'c'.repeat(64), commit: 'e'.repeat(40) },
+      releaseVerification,
+    },
+    alerts: [],
+  }).text;
+  // Before Download & verify nothing has been compared yet, so the page must not say it was checked.
+  assert.match(render({}), /Not signed: no signing keys are configured on this server\. Download & verify checks GitHub's digest and the tag commit\./);
+  assert.doesNotMatch(render({}), /Checked against GitHub/);
+  for (const state of ['Ready to install', 'Installing', 'Update complete']) {
+    assert.match(render({}, state), /Not signed: no signing keys are configured on this server\. Checked against GitHub's digest and the tag commit\./);
+  }
+  assert.match(render({ publisherFingerprint: fingerprint }), new RegExp(`Signed by publisher <code>${fingerprint}</code>`));
+  assert.doesNotMatch(render(undefined), /Not signed|Signed by publisher/);
+});
+
+test('update settings identify development trust', () => {
+  const V = consoleViews();
+  const render = (developmentTrust) => V.views['settings-updates'].render({
+    status: { state: 'Up to date', actions: [], developmentTrust }, alerts: [],
+  }).text;
+  assert.match(render(true), /This server trusts development builds\./);
+  assert.doesNotMatch(render(false), /trusts development builds/);
+});
+
+test('development trust explains the managed update block as information', () => {
+  const V = consoleViews();
+  const markup = V.views['settings-updates'].render({
+    status: { state: 'Ready to check', repository: 'example/repo', actions: ['check'], developmentTrust: true, checkCauseCode: 'update_development_trust' },
+    alerts: [],
+  }).text;
+  assert.match(markup, /Managed updates unavailable/);
+  assert.match(markup, /cause is-info[^>]*data-cause="update_development_trust"/);
+  assert.match(markup, /This server trusts development builds\. Install the release publisher pins/);
+  assert.doesNotMatch(markup, /Could not check for updates|possible compromise/i);
+});
+
+test('the backup page offers the hook only when the server has it', () => {
+  const V = consoleViews();
+  const render = (hookAvailable) => V.views['settings-backup'].render({ status: { hookAvailable } }).text;
+  assert.match(render(false), /The backup hook arrives with the next update\./);
+  assert.doesNotMatch(render(false), /\/bin\/sh.*backup-hook\.sh/);
+  assert.match(render(true), /\/bin\/sh.*backup-hook\.sh/);
+});
+
+test('the host panel gives the current wait reason without promising automatic updates', () => {
+  const V = consoleViews();
+  const data = {
+    host: {
+      id: 'wrk_host', hostname: 'host.test', state: 'active', mode: 'inspect', environment: 'production',
+      fingerprint: 'a'.repeat(64), agent_version: '1.2.2', agent_update_supported: true,
+      agent_update_policy: 'automatic', agent_update_policy_source: 'default',
+      agent_updates: {
+        available_version: '1.2.3', available_sha256: 'b'.repeat(64), waiting_for_slot: true,
+        policy_cause: { sentence: 'Waiting for a production update slot.' },
+      },
+    },
+    alerts: [], connectionProfiles: [], consumers: [],
+  };
+  assert.match(V.views.host.render(data).text, /Waiting for a production update slot/);
+  // A past attempt for the current release may suppress an offer without a
+  // separate policy cause. The default alone cannot promise an update.
+  delete data.host.agent_updates.policy_cause;
+  assert.doesNotMatch(V.views.host.render(data).text, /This host updates automatically/);
+  data.host.agent_update_policy = 'off';
+  data.host.agent_updates.update_available = true;
+  const off = V.views.host.render(data).text;
+  assert.match(off, /Updates are off on this host/);
+  assert.equal(off.match(/Updates are off on this host/g).length, 1);
+  assert.match(off, /A newer release is available/);
+  data.host.agent_update_policy = 'automatic';
+  data.host.agent_updates.policy_cause = {
+    code: 'agent_update_retries_exhausted', sentence: 'Automatic offers have ended.',
+  };
+  const exhausted = V.views.host.render(data).text;
+  assert.match(exhausted, /Set this host to Manual and approve the update/);
+  assert.match(exhausted, /Set to Manual…/);
+  assert.doesNotMatch(exhausted, />Update agent…</);
+});
+
+test('update settings show the occupied slots, lowered limit, and restore source', () => {
+  const V = consoleViews();
+  const since = '2026-01-01T10:00:00Z';
+  const content = V.views['settings-updates'].render({
+    status: { state: 'Up to date', actions: [] }, alerts: [],
+    agentRollout: {
+      default: 'manual', parallel_limit: 1, last_change: { source: 'restore', at: since },
+      halted: [{ host_id: 'wrk_old', version: '1.2.1', sha256: 'a'.repeat(64), halted_at: since, backfilled: true }],
+      slots: [
+        { host_id: 'wrk_first', hostname: 'first.test', update_id: 'wau_first', version: '1.2.2', state: 'unknown', since },
+        { host_id: 'wrk_second', hostname: 'second.test', update_id: 'wau_second', version: '1.2.3', state: 'leased', since },
+      ],
+    },
+  }).text;
+  for (const label of ['2 in flight, above the limit', 'Backup restore', 'first.test', '>1.2.2</code>', 'Outcome unknown', 'Release slot…', 'From an earlier rollback']) {
+    assert.ok(content.includes(label), `missing ${label}`);
+  }
+  assert.doesNotMatch(content, />wau_(first|second)</);
+  const stalled = V.causes.block({ code: 'agent_update_slot_stalled', summary: 'Agent trial is unresolved.', severity: 'warning' }).text;
+  assert.match(stalled, /Check the host, then release the slot with a reason/);
+});
+test('host inspection distinguishes service candidates, local results and server verification', () => {
+  const V = consoleViews();
+  const discovery = {
+    coverage: { ldaps: 'partial', exchange: 'partial', adfs: 'partial', tomcat: 'read' },
+    uses: [
+      { provider: 'ldaps', place: 'NTDS candidate', fingerprint: 'b'.repeat(64) },
+      { provider: 'ldaps', place: 'Local TLS dc.example.test:636', fingerprint: 'a'.repeat(64) },
+      { provider: 'tomcat', place: 'Tomcat port 8443 candidate test', fingerprint: '' },
+    ],
+  };
+  const page = V.views.host.render({
+    host: { id: 'wrk_host', hostname: 'dc.example.test', state: 'active', mode: 'inspect', fingerprint: 'f'.repeat(64),
+      observations: { inventory: { result: { certificates: [], discovery } }, bindings: [] } },
+    alerts: [], connectionProfiles: [], consumers: [],
+  }).text;
+  for (const phrase of ['NTDS candidate', 'Local TLS dc.example.test:636', 'Tomcat port 8443', 'No leaf identified',
+    'Incomplete inspection', 'SMTP connector matches are candidates', 'token signing and decryption', 'separate server probe']) {
+    assert.ok(page.includes(phrase), `missing ${phrase}`);
+  }
+});
+
+test('the hosts list renders the release without an individual host policy', () => {
+  const V = consoleViews();
+  const content = V.views.hosts.render({
+    hosts: [], updates: { available_version: '1.2.3', automatic_updates: false }, alerts: [], connectionProfiles: [],
+  }).text;
+  assert.match(content, /Version in this release<\/dt><dd>1\.2\.3/);
+});

@@ -1,0 +1,432 @@
+// Package agent manages an enrolled host's polling and lease lifecycle.
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math/rand/v2"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+)
+
+const (
+	requestBudget = 10 * time.Second
+	claimInterval = 15 * time.Second
+	authInterval  = 5 * time.Minute
+	renewBefore   = 20 * 24 * time.Hour
+	maxLease      = 120
+	maxAgentLease = 300
+)
+
+// Request and Reply are the control channel. The platform retains the TLS key,
+// current lease, artifact, and pending report, and exposes only control data.
+type Request struct {
+	Action          string `json:"action"`
+	Version         string `json:"version,omitempty"`
+	BudgetMS        int64  `json:"budget_ms,omitempty"`
+	Mode            string `json:"mode,omitempty"`
+	LegacyMode      string `json:"legacy_mode,omitempty"`
+	AgentUpdates    bool   `json:"agent_updates,omitempty"`
+	UpdateID        string `json:"update_id,omitempty"`
+	RolledBack      bool   `json:"rolled_back,omitempty"`
+	Committed       bool   `json:"committed,omitempty"`
+	RollbackRefused bool   `json:"rollback_refused,omitempty"`
+}
+
+type Reply struct {
+	Status       int           `json:"status"`
+	RetryAfter   int           `json:"retry_after"`
+	LeaseSeconds int           `json:"lease_seconds"`
+	Expiry       time.Time     `json:"expiry"`
+	Hostname     string        `json:"hostname"`
+	Server       string        `json:"server"`
+	Mode         string        `json:"mode"`
+	LegacyMode   string        `json:"legacy_mode"`
+	ConsoleURL   string        `json:"console_url"`
+	Held         bool          `json:"held"`
+	HasReport    bool          `json:"has_report"`
+	Failed       bool          `json:"failed"`
+	Failure      string        `json:"failure"`
+	UpdatePolicy string        `json:"update_policy"`
+	UpdateAck    string        `json:"update_ack"`
+	Update       *updateTarget `json:"update"`
+}
+
+// Exchange serially runs one command. Errors mean the local backend failed.
+// HTTP and transient transport failures use Reply so the loop can retry them.
+type Exchange func(Request, time.Duration) (Reply, error)
+
+type Status struct {
+	Hostname     string    `json:"hostname"`
+	Server       string    `json:"server"`
+	Mode         string    `json:"mode"`
+	UpdatePolicy string    `json:"update_policy"`
+	ConsoleURL   string    `json:"console_url,omitempty"`
+	Version      string    `json:"version"`
+	LastContact  time.Time `json:"last_contact,omitzero"`
+	Condition    string    `json:"condition"`
+}
+
+func (s Status) JSON() []byte {
+	raw, _ := json.Marshal(s)
+	return raw
+}
+
+type Loop struct {
+	clock         clock.Clock
+	exchange      Exchange
+	expiry        time.Time
+	renewAt       time.Time
+	failures      int
+	auth          int
+	refused       bool
+	held          bool
+	modeAnnounced bool
+	legacyMode    string
+	updater       agentUpdater
+	updateLog     func(string)
+
+	mu     sync.Mutex
+	status Status
+}
+
+func NewLoop(c clock.Clock, exchange Exchange, version string, initial Reply) *Loop {
+	return &Loop{
+		clock: c, exchange: exchange, expiry: initial.Expiry, held: initial.Held, legacyMode: consoleMode(initial.LegacyMode),
+		status: Status{
+			Hostname: initial.Hostname, Server: initial.Server,
+			Version: version, Condition: "connecting",
+		},
+	}
+}
+
+func (l *Loop) Status() Status {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := l.status
+	if s.Condition == "connected" && l.clock.Now().Sub(s.LastContact) > 15*time.Minute {
+		s.Condition = "disconnected"
+	}
+	return s
+}
+
+func (l *Loop) publish(update func(*Status)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	update(&l.status)
+}
+
+func (l *Loop) condition(condition string) {
+	l.publish(func(s *Status) { s.Condition = condition })
+}
+
+func (l *Loop) Run(ctx context.Context) error {
+	for ctx.Err() == nil {
+		delay, err := l.cycle(ctx)
+		if err != nil {
+			return err
+		}
+		if l.clock.Sleep(ctx, delay) != nil {
+			break
+		}
+	}
+	return nil
+}
+
+func idleDelay() time.Duration {
+	return (30 + time.Duration(rand.IntN(6))) * time.Second
+}
+
+func retryDelay(failures, retryAfter int) time.Duration {
+	high := min(30, 1<<min(5, failures+1))
+	return time.Duration(max(2+rand.IntN(high-1), retryAfter)) * time.Second
+}
+
+func unauthorized(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden
+}
+
+func (l *Loop) call(action string, budget time.Duration) (Reply, error) {
+	return l.command(Request{Action: action}, budget)
+}
+
+func (l *Loop) command(req Request, budget time.Duration) (Reply, error) {
+	req.BudgetMS = budget.Milliseconds()
+	answer, err := l.exchange(req, budget+5*time.Second)
+	if err != nil {
+		return Reply{}, err
+	}
+	switch answer.Failure {
+	case "", "transport", "local_maintenance":
+		return answer, nil
+	default:
+		return Reply{}, errors.New("agent operation state requires recovery")
+	}
+}
+
+func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
+	if l.expiry.IsZero() {
+		return l.claim()
+	}
+	sent := l.clock.Now()
+	if !sent.Before(l.expiry) {
+		l.condition("identity_expired")
+		return authInterval, nil
+	}
+	req := Request{Action: "poll", Version: l.status.Version}
+	var update updatePoll
+	if l.updater != nil {
+		var err error
+		update, err = l.updater.poll()
+		if err != nil {
+			l.logUpdate("update_reconciliation_failed")
+			return 0, err
+		}
+		if update.Paused {
+			l.condition("updating_agent")
+			return 2 * time.Second, nil
+		}
+		req.AgentUpdates, req.UpdateID, req.RolledBack, req.Committed = true, update.ID, update.RolledBack, update.Committed
+		req.RollbackRefused = update.RollbackRefused
+	}
+	if l.modeAnnounced {
+		req.LegacyMode = l.legacyMode
+	}
+	answer, err := l.command(req, requestBudget)
+	if err != nil {
+		return 0, err
+	}
+	switch answer.Status {
+	case http.StatusBadRequest:
+		// A server rollback after capability discovery can reject the
+		// optional field. Rediscover before sending it again.
+		l.modeAnnounced = false
+		return l.backoff(answer), nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		l.condition("authentication_refused")
+		return authInterval, nil
+	case http.StatusConflict:
+		l.condition("server_hold")
+		return idleDelay(), nil
+	case http.StatusTooManyRequests:
+		return time.Duration(max(2, answer.RetryAfter)) * time.Second, nil
+	case http.StatusOK, http.StatusNoContent:
+		l.failures = 0
+		l.held = answer.Held
+		mode := consoleMode(answer.Mode)
+		l.modeAnnounced = mode != ""
+		if l.modeAnnounced && req.LegacyMode != "" {
+			l.legacyMode = ""
+		}
+		l.publish(func(s *Status) {
+			s.Mode = mode
+			s.UpdatePolicy = updatePolicy(answer.UpdatePolicy)
+			s.ConsoleURL = consoleOrigin(answer.ConsoleURL)
+			s.LastContact = l.clock.Now().UTC()
+			s.Condition = l.connectedCondition()
+		})
+	default:
+		return l.backoff(answer), nil
+	}
+	if update.ID != "" {
+		if answer.Status == http.StatusOK {
+			// A trial or rollback reports only the running image. Discard
+			// any offer if the server failed to synchronize with that plan.
+			if _, err := l.call("finish", requestBudget); err != nil {
+				l.logUpdate("update_lease_finish_failed")
+				return 0, err
+			}
+		}
+		if update.RollbackRefused && answer.UpdateAck != update.ID {
+			// A server from before refusal reporting ignores the new header.
+			// Let ordinary polls continue after a successful exchange.
+			l.logUpdate("update_rollback_refusal_unconfirmed")
+		}
+		if answer.UpdateAck == update.ID || update.RollbackRefused {
+			if err := l.updater.acknowledge(update); err != nil {
+				l.logUpdate("update_acknowledgement_failed")
+				return 0, err
+			}
+		}
+		return 2 * time.Second, nil
+	}
+	if answer.Status == http.StatusOK {
+		limit := maxLease
+		if answer.Update != nil {
+			limit = maxAgentLease
+		}
+		if answer.LeaseSeconds < 1 || answer.LeaseSeconds > limit {
+			if answer.Update != nil {
+				l.logUpdate("update_lease_duration_invalid")
+			}
+			return 0, errors.New("agent received invalid lease duration")
+		}
+		deadline := sent.Add(time.Duration(answer.LeaseSeconds-2) * time.Second)
+		if answer.Update != nil {
+			return l.softwareLease(ctx, deadline, answer)
+		}
+		return 0, l.lease(ctx, deadline, consoleMode(answer.Mode))
+	}
+	if l.expiry.Sub(sent) < renewBefore && !sent.Before(l.renewAt) && ctx.Err() == nil {
+		return l.renew()
+	}
+	return idleDelay(), nil
+}
+
+func (l *Loop) softwareLease(ctx context.Context, deadline time.Time, answer Reply) (time.Duration, error) {
+	code := ""
+	policy := updatePolicy(answer.UpdatePolicy)
+	switch {
+	case l.updater == nil:
+		code = "update_updater_unavailable"
+	case ctx.Err() != nil:
+		code = "update_service_stopping"
+	case !l.clock.Now().Before(deadline):
+		code = "update_lease_expired"
+	case policy != "manual" && policy != "automatic":
+		code = "update_policy_refused"
+	default:
+		l.condition("updating_agent")
+		if l.updater.stage(*answer.Update, deadline) != nil {
+			code = "update_stage_refused"
+		}
+	}
+	if code != "" {
+		l.condition("update_failed")
+		l.logUpdate(code)
+	} else {
+		l.logUpdate("update_watchdog_requested")
+	}
+	if _, err := l.call("finish", requestBudget); err != nil {
+		l.logUpdate("update_lease_finish_failed")
+		return 0, err
+	}
+	return 2 * time.Second, nil
+}
+
+func (l *Loop) logUpdate(code string) {
+	if l.updateLog != nil {
+		l.updateLog(code)
+	}
+}
+
+func (l *Loop) connectedCondition() string {
+	switch {
+	case l.held:
+		return "local_hold"
+	case l.refused:
+		return "operation_refused"
+	case l.expiry.Sub(l.clock.Now()) < renewBefore:
+		return "identity_expiring"
+	default:
+		return "connected"
+	}
+}
+
+func (l *Loop) backoff(answer Reply) time.Duration {
+	l.condition("disconnected")
+	l.failures++
+	return retryDelay(l.failures, answer.RetryAfter)
+}
+
+func (l *Loop) claim() (time.Duration, error) {
+	if l.auth >= 3 {
+		return authInterval, nil
+	}
+	answer, err := l.call("claim", requestBudget)
+	if err != nil {
+		return 0, err
+	}
+	if unauthorized(answer.Status) {
+		l.auth++
+		l.condition("authentication_refused")
+		return claimInterval, nil
+	}
+	l.auth = 0
+	switch answer.Status {
+	case http.StatusOK:
+		if answer.Expiry.IsZero() {
+			return 0, errors.New("agent claim has no certificate expiry")
+		}
+		l.expiry = answer.Expiry
+		l.condition("connecting")
+		return 0, nil
+	case http.StatusAccepted, http.StatusTooManyRequests:
+		l.condition("pending_enrolment")
+		return max(claimInterval, time.Duration(answer.RetryAfter)*time.Second), nil
+	default:
+		return l.backoff(answer), nil
+	}
+}
+
+func (l *Loop) renew() (time.Duration, error) {
+	l.renewAt = l.clock.Now().Add(time.Hour)
+	answer, err := l.call("renew", requestBudget)
+	if err != nil {
+		return 0, err
+	}
+	switch {
+	case unauthorized(answer.Status):
+		l.condition("authentication_refused")
+		return authInterval, nil
+	case answer.Status == http.StatusOK:
+		if answer.Expiry.IsZero() {
+			return 0, errors.New("agent renewal has no certificate expiry")
+		}
+		l.expiry = answer.Expiry
+		l.condition(l.connectedCondition())
+	case answer.Status == http.StatusTooManyRequests:
+		retry := l.clock.Now().Add(time.Duration(answer.RetryAfter) * time.Second)
+		if retry.After(l.renewAt) {
+			l.renewAt = retry
+		}
+	case answer.Status >= 500, answer.Status == 0:
+		return l.backoff(answer), nil
+	}
+	return idleDelay(), nil
+}
+
+func (l *Loop) lease(ctx context.Context, deadline time.Time, mode string) (err error) {
+	defer func() {
+		_, finishErr := l.call("finish", requestBudget)
+		err = errors.Join(err, finishErr)
+	}()
+	left := deadline.Sub(l.clock.Now())
+	if ctx.Err() != nil || left < time.Millisecond {
+		return nil
+	}
+	if mode == "" {
+		mode = modeInspect
+	}
+	answer, err := l.command(Request{Action: "execute", Mode: mode}, left)
+	if err != nil || !answer.HasReport {
+		return err
+	}
+	l.refused, l.held = answer.Failed, answer.Held
+	l.condition(l.connectedCondition())
+	for failures := 1; ; failures++ {
+		left = deadline.Sub(l.clock.Now())
+		if left <= 100*time.Millisecond {
+			return nil
+		}
+		answer, err = l.call("report", min(left, requestBudget))
+		if err != nil || answer.Status == http.StatusNoContent {
+			return err
+		}
+		if unauthorized(answer.Status) {
+			l.condition("authentication_refused")
+			return nil
+		}
+		if answer.Status > 0 && answer.Status != http.StatusTooManyRequests && answer.Status < 500 {
+			return nil
+		}
+		delay := retryDelay(failures, answer.RetryAfter)
+		if delay >= deadline.Sub(l.clock.Now()) || l.clock.Sleep(ctx, delay) != nil {
+			return nil
+		}
+	}
+}

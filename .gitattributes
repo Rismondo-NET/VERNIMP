@@ -1,0 +1,11 @@
+# gofmt and migration checksums need LF line endings on every platform.
+*.go text eol=lf
+*.sql text eol=lf
+tools/prepare-nsis.sh text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf
+api/openapi.yaml text eol=lf
+LICENSE text eol=lf
+NOTICE text eol=lf
+THIRD-PARTY-NOTICES text eol=lf
+deploy/** text eol=lf

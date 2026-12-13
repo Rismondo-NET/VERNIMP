@@ -1,0 +1,187 @@
+package httpapi
+
+import (
+	"encoding/base64"
+	"net/http"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+)
+
+func (s *Server) enrollmentRoutes() []route {
+	const profiles = "/api/v1/acme-profiles"
+	const profile = profiles + "/{id}"
+	return []route{
+		{http.MethodGet, profiles, false, authz.Read, s.acmeProfiles},
+		{http.MethodPost, profiles, false, authz.ManageEnrollment, s.createACMEProfile},
+		{http.MethodPost, profile + "/activate", false, authz.ManageEnrollment, s.activateACMEProfile},
+		{http.MethodGet, profile + "/eab", false, authz.ManageEnrollment, s.acmeKeys},
+		{http.MethodPost, profile + "/eab", false, authz.ManageEnrollment, s.createACMEKey},
+		{http.MethodDelete, profile + "/eab/{key}", false, authz.ManageEnrollment, s.revokeACMEKey},
+		{http.MethodGet, profile + "/accounts", false, authz.Read, s.acmeAccounts},
+		{http.MethodPost, profile + "/accounts/{account}/deactivate", false, authz.ManageEnrollment, s.deactivateACMEAccount},
+		{http.MethodPost, profile + "/accounts/{account}/renew-grant", false, authz.ManageEnrollment, s.renewACMEGrant},
+		{http.MethodGet, profile + "/orders", false, authz.Read, s.acmeOrders},
+		{http.MethodPost, "/api/v1/csr-requests", false, authz.SignCSR, s.prepareCSR},
+		{http.MethodGet, "/api/v1/csr-requests/{id}", false, authz.Read, s.csrRequest},
+		{http.MethodPost, "/api/v1/csr-requests/{id}/sign", false, authz.SignCSR, s.signCSR},
+		{http.MethodGet, "/api/v1/csr-requests/{id}/certificate/{format}", false, authz.Read, s.downloadCSR},
+	}
+}
+
+func (s *Server) activateACMEProfile(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	p, err := s.as(c).ActivateACMEProfile(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(p)
+}
+
+func (s *Server) acmeProfiles(c *call) (int, any, error) {
+	items, err := s.as(c).ACMEProfiles(c.r.Context())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(map[string]any{"profiles": items})
+}
+
+func (s *Server) createACMEProfile(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	var in acmeserver.Profile
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	p, err := s.as(c).CreateACMEProfile(c.r.Context(), in)
+	if err != nil {
+		return failed(err)
+	}
+	return made(p)
+}
+
+func (s *Server) acmeKeys(c *call) (int, any, error) {
+	keys, err := s.as(c).ACMEKeys(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(map[string]any{"keys": keys})
+}
+
+func (s *Server) createACMEKey(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	var in struct {
+		Label     string `json:"label"`
+		GrantDays int    `json:"grantDays"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	key, secret, err := s.as(c).CreateACMEKey(c.r.Context(), c.id(), in.Label, in.GrantDays)
+	if err != nil {
+		return failed(err)
+	}
+	defer secret.Zero()
+	c.w.Header().Set("Cache-Control", "no-store")
+	return made(struct {
+		acmeserver.EABKey
+		HMAC string `json:"hmacKey"`
+	}{key, base64.RawURLEncoding.EncodeToString(secret.Reveal())})
+}
+
+func (s *Server) revokeACMEKey(c *call) (int, any, error) {
+	if err := s.as(c).RevokeACMEKey(c.r.Context(), c.id(), c.r.PathValue("key")); err != nil {
+		return failed(err)
+	}
+	return http.StatusNoContent, nil, nil
+}
+
+func (s *Server) acmeAccounts(c *call) (int, any, error) {
+	accounts, err := s.as(c).ACMEAccounts(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(map[string]any{"accounts": accounts})
+}
+
+func (s *Server) deactivateACMEAccount(c *call) (int, any, error) {
+	if err := s.as(c).DeactivateACMEAccount(c.r.Context(), c.id(), c.r.PathValue("account")); err != nil {
+		return failed(err)
+	}
+	return http.StatusNoContent, nil, nil
+}
+
+func (s *Server) renewACMEGrant(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	var in struct {
+		GrantDays int `json:"grantDays"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	account, err := s.as(c).RenewACMEGrant(c.r.Context(), c.id(), c.r.PathValue("account"), in.GrantDays)
+	if err != nil {
+		return failed(err)
+	}
+	return ok(account)
+}
+
+func (s *Server) acmeOrders(c *call) (int, any, error) {
+	orders, err := s.as(c).ACMEOrders(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(map[string]any{"orders": orders})
+}
+
+func (s *Server) prepareCSR(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	var in acmeserver.CSRInput
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	preview, err := s.as(c).PrepareCSR(c.r.Context(), in)
+	if err != nil {
+		return failed(err)
+	}
+	return made(preview)
+}
+
+func (s *Server) signCSR(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	out, err := s.as(c).SignCSR(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(out)
+}
+
+func (s *Server) csrRequest(c *call) (int, any, error) {
+	out, err := s.as(c).CSRRequest(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(out)
+}
+
+func (s *Server) downloadCSR(c *call) (int, any, error) {
+	format := c.r.PathValue("format")
+	data, mime, err := s.as(c).DownloadCSR(c.r.Context(), c.id(), format)
+	if err != nil {
+		return failed(err)
+	}
+	c.w.Header().Set("Cache-Control", "no-store")
+	c.w.Header().Set("Content-Disposition", "attachment; filename=certificate."+format)
+	return ok(rawBody{contentType: mime, data: data})
+}

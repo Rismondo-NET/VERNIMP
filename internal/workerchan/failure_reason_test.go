@@ -1,0 +1,132 @@
+package workerchan
+
+import (
+	"encoding/json"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/remote"
+)
+
+func failedReport(o Operation, result string) (string, error) {
+	return resultFor(o, Report{Status: "failed", Result: json.RawMessage(result)})
+}
+
+func bindOperation(kind string) Operation {
+	previous := strings.Repeat("a", 64)
+	return Operation{Kind: Bind, Binding: &Binding{Kind: kind, Params: map[string]string{}}, Fingerprint: previous, Previous: &previous}
+}
+
+// A failed report is the empty object or a bounded set of codes with the detail
+// the agent's log carries for them.
+func TestFailedReportAcceptsOnlyReasonCodes(t *testing.T) {
+	for _, ok := range []string{
+		`{}`,
+		`{"reason":"binding_failed"}`,
+		`{"reason":"binding_failed","detail":"System.UnauthorizedAccessException"}`,
+		`{"reason":"binding_previous_mismatch"}`,
+		`{"reason":"binding_http_sys_other_changed","detail":"0.0.0.0:443+[::]:443","also":["binding_iis_other_changed"],"held":true}`,
+		`{"reason":"binding_http_sys_foreign_owner","detail":"portal.example.net:443"}`,
+		`{"reason":"binding_iis_write_held","detail":"*:443"}`,
+		`{"reason":"binding_iis_write_held","detail":"[fe80::1]:8443"}`,
+		`{"reason":"binding_iis_write_held","detail":"10.0.0.5:443"}`,
+		`{"reason":"binding_iis_tls_flags_unsupported","detail":"disable_http2+disable_legacy_tls"}`,
+		`{"reason":"unknown"}`,
+	} {
+		got, err := failedReport(bindOperation("iis"), ok)
+		// "unknown" is not in the list itself, and stays what it is.
+		if err != nil || got != ok {
+			t.Errorf("%s: %q %v", ok, got, err)
+		}
+	}
+	for _, bad := range []string{
+		`{"also":["binding_failed"]}`,
+		`{"detail":"*:443"}`,
+		`{"held":true}`,
+		`{"reason":"binding_failed","also":["a","b","c","d"]}`,
+		`{"reason":7}`,
+		`{"reason":"binding_failed","detail":["x"]}`,
+		`{"reason":"binding_failed","message":"y"}`,
+	} {
+		if _, err := failedReport(bindOperation("iis"), bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	// Only an IIS bind can be held.
+	if _, err := failedReport(bindOperation("rdgw"), `{"reason":"binding_failed","held":true}`); err == nil {
+		t.Error("accepted a hold on a gateway bind")
+	}
+	if _, err := failedReport(Operation{Kind: Inventory}, `{"reason":"operation_failed","held":true}`); err == nil {
+		t.Error("accepted a hold on an inventory")
+	}
+}
+
+// What is not in the list is kept as "unknown", and a detail that is not what
+// its code allows is dropped. Neither is ever stored as sent.
+func TestFailedReportNeverKeepsWhatItDoesNotKnow(t *testing.T) {
+	long := strings.Repeat("a", 300)
+	for sent, stored := range map[string]string{
+		`{"reason":"Free text SECRET"}`:                                                  `{"reason":"unknown"}`,
+		`{"reason":"binding_new_code","detail":"SECRET:443"}`:                            `{"reason":"unknown"}`,
+		`{"reason":"` + long + `"}`:                                                      `{"reason":"unknown"}`,
+		`{"reason":"binding_failed","detail":"C:\\SECRET"}`:                              `{"reason":"binding_failed"}`,
+		`{"reason":"pfx_failed","detail":"System.IO.''Exception"}`:                       `{"reason":"pfx_failed"}`,
+		`{"reason":"operation_failed","detail":"System.` + long + `Exception"}`:          `{"reason":"operation_failed"}`,
+		`{"reason":"binding_previous_mismatch","detail":"System.Exception"}`:             `{"reason":"binding_previous_mismatch"}`,
+		`{"reason":"binding_iis_write_held","detail":"*:443 SECRET"}`:                    `{"reason":"binding_iis_write_held"}`,
+		`{"reason":"binding_iis_write_held","detail":"*:443\nSECRET"}`:                   `{"reason":"binding_iis_write_held"}`,
+		`{"reason":"binding_http_sys_absent_sni","detail":"HOST.example:443"}`:           `{"reason":"binding_http_sys_absent_sni"}`,
+		`{"reason":"binding_http_sys_other_changed","detail":"10.0.0.1:443"}`:            `{"reason":"binding_http_sys_other_changed"}`,
+		`{"reason":"binding_iis_tls_flags_unsupported","detail":"disable_` + long + `"}`: `{"reason":"binding_iis_tls_flags_unsupported"}`,
+		`{"reason":"binding_iis_other_changed","also":["SECRET","binding_failed"]}`:      `{"reason":"binding_iis_other_changed","also":["unknown","binding_failed"]}`,
+	} {
+		got, err := failedReport(bindOperation("iis"), sent)
+		if err != nil || got != stored {
+			t.Errorf("%.80s: stored %q %v", sent, got, err)
+		}
+	}
+}
+
+func TestReportedReadFailureRetainsItsCause(t *testing.T) {
+	for _, tc := range []struct{ report, code, words string }{
+		{`{"reason":"binding_site_missing"}`, "binding_site_missing", "IIS site"},
+		{`{"reason":"operation_failed","detail":"System.UnauthorizedAccessException"}`, "operation_failed", "System.UnauthorizedAccessException"},
+		{`{"reason":"binding_site_missing","detail":"C:\\SECRET"}`, "binding_site_missing", "IIS site"},
+	} {
+		err := reportedOperationFailure(ReadBinding, tc.report)
+		got := cause.Of(err)
+		sentence := cause.Sentence(got, false)
+		if got.Code != tc.code || !strings.Contains(sentence, tc.words) || strings.Contains(sentence, "SECRET") || remote.KindOf(err) != remote.Unknown {
+			t.Errorf("%s: got %+v (%s), %v", tc.report, got, sentence, err)
+		}
+	}
+}
+
+// The server's list is the agent's: every code the agent can send, and no other.
+func TestReasonListIsTheAgents(t *testing.T) {
+	script, err := os.ReadFile("../../worker/windows/State.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := regexp.MustCompile(`(?m)\$script:WorkerFailureCodes = @\(([\s\S]*?)^\)`).FindStringSubmatch(string(script))
+	if len(table) != 2 {
+		t.Fatal("worker failure code list is missing")
+	}
+	var agent []string
+	for _, m := range regexp.MustCompile(`'([a-z0-9_]+)'`).FindAllStringSubmatch(table[1], -1) {
+		agent = append(agent, m[1])
+	}
+	var server []string
+	for code := range reasonDetails {
+		server = append(server, code)
+	}
+	slices.Sort(agent)
+	slices.Sort(server)
+	if len(agent) < 20 || !slices.Equal(agent, server) {
+		t.Fatalf("agent: %v\nserver: %v", agent, server)
+	}
+}

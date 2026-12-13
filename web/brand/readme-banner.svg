@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="480" viewBox="0 0 1280 480" role="img" aria-labelledby="title desc">
+  <title id="title">VERNIMP: Certificates In. Trust Out.</title>
+  <desc id="desc">VERNIMP's angular imp mask of two V forms in white with rosehip-red eyes, beside the product name and certificate lifecycle tagline on a graphite background.</desc>
+  <rect width="1280" height="480" fill="#080f14"/>
+  <path d="M932 0h348v480H740Z" fill="#101c23"/>
+  <path d="m1045 0-192 480h38L1083 0Z" fill="#b9474f" opacity=".12"/>
+  <path d="m1220 0-192 480h2L1222 0Z" fill="#b9474f" opacity=".4"/>
+  <g transform="translate(897 92) scale(2.3)"><path fill="#f5f7fa" d="M18 2L38 32L64 58L90 32L110 2L122 36L64 84L6 36ZM4 46L16 56L64 104L112 56L124 46L64 126Z"/><path fill="#b9474f" d="M27 58L57 83L61 96L38 73ZM90 73L67 96L71 83L101 58Z"/></g>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="74" y="94" fill="#9caebe" font-size="17" letter-spacing="3">CERTIFICATE LIFECYCLE</text>
+    <text x="70" y="207" fill="#f5f7fa" font-size="100" font-weight="700" letter-spacing="-4">VERN<tspan fill="#b9474f">IMP</tspan></text>
+    <text x="74" y="287" fill="#f5f7fa" font-size="38" font-weight="700">Certificates In. Trust Out.</text>
+    <text x="76" y="386" fill="#9caebe" font-size="20">Issue. Deliver. Verify. Renew.</text>
+    <text x="76" y="421" fill="#9caebe" font-size="16">Self-hosted · ACME · FortiGate · Windows · Entra</text>
+  </g></svg>

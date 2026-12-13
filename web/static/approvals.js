@@ -1,0 +1,1329 @@
+// Approvals: the production gate as the console shows it.
+//
+// An action on a production object (or one that sends a private key somewhere) is refused by the
+// server unless an administrator has named it in an approval. This module is where a person takes
+// that responsibility, so it works in one way everywhere:
+//  - before an action is sent, the console asks the server what the action needs (approvals/preview);
+//  - if an approval is needed and none covers it, the confirmation dialog becomes an approval dialog:
+//    it names every object with its environment, says what kind of approval this is and for how long,
+//    and uses the server's confirmation rules and the session's recent authentication when allowed;
+//  - the approval is created, then the action is sent; if the action fails the dialog says whether
+//    the approval was used or is still valid.
+// Standing approvals (unattended renewal and delivery of one certificate) and the approvals screen
+// live here too. The password is only ever a request body field: never stored, never in a URL, and
+// cleared after every attempt.
+(() => {
+  'use strict';
+  const V = (window.Vernimp = window.Vernimp || {});
+  const { html, put, chip, when, ago, title, empty, panel, table, fit, environment, date, may, roleReason, button, linkButton, openModal, closeModal, toast, clock, day, $ } = V.ui;
+  const { api, model } = V;
+  const views = (V.views = V.views || {});
+
+  // ---- words ----------------------------------------------------------------------------------
+  /** What each action the gate knows is called in a sentence. The keys are the server's. */
+  const ACTION_WORDS = {
+    issue: 'Order the certificate from the CA',
+    force_renew: 'Force a new order of the certificate',
+    adcs_resubmit: 'Resubmit the saved AD CS request',
+    reissue_deliver: 'Reissue and deliver the new version',
+    renew: 'Renew the certificate by itself',
+    deliver: 'Deliver a certificate version to a system',
+    retry: 'Retry a job that stopped',
+    rollback: 'Roll back a delivery',
+    confirm_upload_not_applied: 'Confirm the upload was not applied',
+    rollback_compensating: 'Roll back by itself when a check fails',
+    import_only: 'Import a version without selecting it',
+    retire_import: 'Remove a superseded certificate import',
+    import_existing: 'Import an existing certificate and its private key',
+    pair: 'Pair a certificate with a system',
+    pin_change: 'Replace the pinned keys of a connection',
+    credential_replace: 'Replace the credential of a connection',
+    confirm_worker: 'Confirm or reinstate the identity of a host',
+    enable_worker_delivery: 'Allow certificate delivery to a host',
+    agent_update: 'Install the reviewed agent release on a host',
+    dns_test: 'Test a DNS provider',
+    ca_activate: 'Activate a VERNIMP CA certificate',
+    ca_revoke: 'Revoke an issued certificate version',
+    ca_template_logon: 'Allow Kerberos KDC authentication and smart card logon on a CA',
+    certificate_template_assign: 'Change the template version used by the selected certificates',
+    acme_profile_activate: 'Activate an ACME enrollment profile',
+    acme_eab_create: 'Create a production EAB credential',
+    acme_grant_renew: 'Renew an ACME enrollment grant',
+    acme_enroll: 'Enroll and renew through ACME',
+    export_key: 'Download the private key for this certificate version',
+  };
+  /** The unattended actions a standing approval can allow, in the words of the person who gives it. */
+  const STANDING_WORDS = {
+    renew: ['Renew the certificate when it is due', 'Orders a new certificate from the CA without anyone present.'],
+    deliver: ['Deliver each new version', 'Install the certificate on the selected destinations, including the private key where indicated.'],
+    retry: ['Retry such a job when it stops', 'Resumes the same work with the same certificate. Never orders a new one.'],
+    rollback_compensating: ['Roll back by itself if a delivery cannot be verified', 'Restores the previous selection and checks it again.'],
+  };
+  const TYPE_WORDS = {
+    agent_release: 'Agent release',
+    certificate: 'Certificate', consumer: 'System', binding: 'Binding', job: 'Job', connection_profile: 'Target connection',
+    dns_profile: 'DNS provider', ca_profile: 'Certificate authority', deployment: 'Delivery', binding_place: 'Place on the system', worker_host: 'Host', renewal_job: 'Scheduled renewal', job_attempt: 'Job attempt',
+    version: 'Certificate version',
+    certificate_template_version: 'Template version',
+    ca_certificate: 'CA certificate',
+    acme_profile: 'ACME profile',
+    acme_account: 'ACME account',
+  };
+  /** The server writes the place a pairing creates as the kind, a space and its parameters as JSON. */
+  const placeName = (id) => {
+    const at = String(id).indexOf(' ');
+    if (at < 0) return String(id);
+    const params = id.slice(at + 1);
+    return params === '{}' ? id.slice(0, at) : `${id.slice(0, at)} ${params}`;
+  };
+  /** How the server writes the production objects of a need ("certificate crt_x") mapped to a type. */
+  const PRODUCTION_LABELS = [['CA profile', 'ca_profile'], ['ACME profile', 'acme_profile'], ['connection profile', 'connection_profile'], ['DNS profile', 'dns_profile'], ['certificate', 'certificate'], ['consumer', 'consumer']];
+  const parseProduction = (text) => {
+    for (const [label, type] of PRODUCTION_LABELS) if (String(text).startsWith(label + ' ')) return { type, id: String(text).slice(label.length + 1) };
+    return null;
+  };
+  const lcFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1);
+  const minutesInWords = (minutes) => {
+    const unit = minutes % 1440 === 0 ? 'day' : minutes % 60 === 0 ? 'hour' : 'minute';
+    const value = minutes / ({ day: 1440, hour: 60, minute: 1 }[unit]);
+    return `${value === 1 ? 'one' : value} ${unit}${value === 1 ? '' : 's'}`;
+  };
+
+  /**
+   * How long an approval lives. The API does not report these (see the console's API gaps), so they
+   * are the server's own limits as written in internal/approval; the console always sends the length
+   * it shows, and the server refuses one that is too long in its own words.
+   */
+  const LIMITS = { singleUseMinutes: 60, singleUseMaxMinutes: 24 * 60, standingDays: 30, standingMaxDays: 90 };
+
+  // ---- names of objects -----------------------------------------------------------------------
+  /** Who is who: the approval records a user id. Only an administrator may read the user list, so this is best effort and falls back to the id. */
+  const people = new Map();
+  async function loadPeople() {
+    try {
+      const { users } = await api.call('users');
+      people.clear();
+      for (const u of users) people.set(u.id, u.name);
+    } catch (e) { /* not an administrator, or the list is unavailable: ids are shown as they are */ }
+  }
+  const person = (id) => people.get(id) || id;
+
+  /** id -> name and environment, for the objects an approval can name. */
+  async function lookup({ bindings = false } = {}) {
+    const map = new Map();
+    const add = (type, list) => list.forEach((x) => map.set(type + ':' + x.id, { name: x.name, environment: x.environment }));
+    const scoped = V.app.session?.user?.role === 'scoped';
+    const routes = scoped ? ['certificates', 'consumers'] : ['certificates', 'consumers', 'caProfiles', 'dnsProfiles', 'connectionProfiles'];
+    const [c, k, ca, dns, con] = await Promise.all(routes.map((n) => api.call(n)));
+    add('certificate', c.certificates);
+    add('consumer', k.consumers);
+    if (!scoped) {
+      add('ca_profile', ca.caProfiles);
+      add('dns_profile', dns.dnsProfiles);
+      add('connection_profile', con.connectionProfiles);
+      const [acme] = await Promise.all([api.isSample() ? { profiles: [] } : api.call('acmeProfiles'), loadPeople()]);
+      add('acme_profile', acme.profiles);
+    }
+    if (bindings) {
+      const details = await Promise.all(k.consumers.map((x) => api.call('consumer', { params: { id: x.id } })));
+      for (const d of details) for (const b of d.bindings) map.set('binding:' + b.id, { name: `${d.name}: ${b.label}`, environment: d.environment });
+    }
+    return map;
+  }
+
+  /** The objects of a need as the dialog lists them: what the approval names, then what else is production. */
+  function objectsOf(need, subjects, map) {
+    const production = new Set((need.productionObjects || []).map(parseProduction).filter(Boolean).map((o) => o.type + ':' + o.id));
+    const out = [];
+    const seen = new Set();
+    const push = (type, id, named) => {
+      const key = type + ':' + id;
+      if (seen.has(key)) return;
+      seen.add(key);
+      // A subject without an id stands for the one object of its type the server names (a delivery, a place).
+      const given = (subjects || []).find((s) => s.type === type && (s.id === id || s.id === undefined));
+      const known = map?.get(key);
+      const env = production.has(key) ? 'production' : given?.environment || known?.environment || '';
+      out.push({ type, id, name: given?.name || nameOf(map, type, id, need.templateVersionLabels), environment: env, production: production.has(key) || env === 'production', named });
+    };
+    for (const n of need.named || []) if (n.type !== 'reissue_scope') push(n.type, n.id, true);
+    for (const key of production) push(key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1), false);
+    return out;
+  }
+
+  function caCertificate(id) {
+    try {
+      const target = JSON.parse(id);
+      return html`<strong>Generation ${target.generation}</strong>
+        <small>SHA-256 fingerprint ${V.ui.fingerprint(target.fingerprint)}</small>
+        ${target.chainHash && html`<small>Parent chain SHA-256 ${V.ui.fingerprint(target.chainHash)}</small>`}
+        ${target.keyChoice && html`<small>${target.keyChoice === 'reuse' ? 'Reuse the current key' : 'Use a new key'}</small>
+          <small>CA certificate URL <code class="break">${target.issuerUrl}</code></small>
+          <small>CRL URL <code class="break">${target.crlUrl}</code></small>`}`;
+    } catch {
+      return html`<code class="break">${id}</code>`;
+    }
+  }
+
+  const agentRelease = (id) => {
+    const [version, digest] = id.split(' sha256:');
+    return html`<strong>Version ${version}</strong><small>SHA-256 <code class="break">${digest}</code></small>`;
+  };
+
+  const objectList = (objects) =>
+    html`<ul class="approval-objects">
+      ${objects.map(
+        (o) => html`<li>
+          <span class="approval-type">${TYPE_WORDS[o.type] || o.type}</span>
+          ${o.type === 'agent_release' ? agentRelease(o.id) : o.type === 'ca_certificate' ? caCertificate(o.id) : html`<strong>${o.name}</strong>`}
+          ${o.environment ? environment(o.environment) : ''}
+          ${!o.named && html`<small>also involved, so this is a production action</small>`}
+        </li>`,
+      )}
+    </ul>`;
+
+  /** For a rollback: every place the delivery changed and what each is put back to, as the server says it. */
+  const placesList = (places) =>
+    places?.length
+      ? html`<h4>What is put back</h4>
+          <ul class="approval-objects" id="approval-places">
+            ${places.map(
+              (p) => html`<li>
+                <span class="approval-type"><code>${placeName(p.kind + ' ' + JSON.stringify(p.params || {}))}</code></span>
+                <span>${p.restores ? html`<code>${p.restores}</code> is selected again` : 'Nothing of VERNIMP’s was selected there before'}${p.current && html`, in place of <code>${p.current}</code>`}.</span>
+                ${p.controlChannel && html`<small><strong>This is the certificate of the connection VERNIMP uses to manage the system.</strong> It is checked live afterwards like every other place.</small>`}
+              </li>`,
+            )}
+          </ul>`
+      : '';
+
+  // ---- the dialog -----------------------------------------------------------------------------
+  const isAdmin = () => V.ui.role() === 'admin';
+
+  /** The words for a refused or failed attempt to give an approval. */
+  function approvalFailure(error) {
+    if (error.unreachable) return 'No answer from the server. The outcome is unknown: the approval may have been given. Open the Approvals screen and look before trying again.';
+    if (error.status === 429)
+      return `Too many attempts from this computer.${error.retryAfter ? ` Wait ${error.retryAfter} seconds,` : ' Wait a little,'} then try again. Nothing was approved and nothing was done. The server said: ${error.message}`;
+    if (error.status === 403) return `The approval was refused: ${error.message}. Nothing was approved and nothing was done.`;
+    return `${error.message} Nothing was approved and nothing was done.`;
+  }
+
+  /**
+   * One action behind one dialog. Resolves with the action's result once it was sent and accepted, or
+   * with V.forms.CANCELLED when the person backed out. `question` is the /approvals/preview question;
+   * without it the dialog is a plain confirmation.
+   *
+   * @param {object} spec heading, body, confirm, tone, acknowledge, question, subjects, confirmObject,
+   *   details (async (map) => markup), request (root) => [endpoint, options], done, after, hasKey, showResult
+   */
+  const silentKey = api.keyed();
+  /**
+   * The server's own preview of the action. Only where it says the action is not one its preview knows
+   * does the spec's own statement of the need (fallbackNeed) stand in; any other refusal is the answer.
+   */
+  async function askServer(spec) {
+    try {
+      return await api.call('approvalPreview', { body: spec.question });
+    } catch (error) {
+      if (spec.fallbackNeed && error.status === 400 && /not one the gate knows/i.test(error.message)) return spec.fallbackNeed();
+      throw error;
+    }
+  }
+  function perform(spec) {
+    if (!spec.silentWhenFree || !spec.question || api.isSample()) return dialog(spec);
+    // Asked first: when the server says nothing is needed, the person's own form is the confirmation
+    // and no dialog is shown. Any doubt (the question failed) opens the dialog, which says so.
+    return (async () => {
+      let need;
+      try {
+        need = await api.call('approvalPreview', { body: spec.question });
+      } catch {
+        return dialog(spec);
+      }
+      if (need.required !== 'none' || spec.followUp) return dialog(spec);
+      if (spec.prepareOnly) return need;
+      const [name, options] = spec.request(document.body);
+      const result = await api.call(name, { ...options, idempotencyKey: spec.hasKey === false ? undefined : silentKey([options.params, options.body], name) });
+      silentKey.forget([options.params, options.body], name);
+      if (spec.after) await spec.after(result);
+      return result;
+    })();
+  }
+
+  function dialog(spec) {
+    const CANCELLED = V.forms.CANCELLED;
+    const primary = spec;
+    return new Promise((resolve) => {
+      const keyFor = api.keyed();
+      const state = { phase: 'checking', need: null, map: null, objects: [], details: null, typed: '', acknowledged: false, error: '', cause: null, aftermath: '', approved: null, busy: false, sequence: 0 };
+      let settled = false;
+      const modal = $('#modal');
+
+      const settle = (value) => {
+        if (settled) return;
+        settled = true;
+        spec.discard?.();
+        modal.removeEventListener('close', onClose);
+        resolve(value);
+      };
+      function onClose() {
+        if (settled) return;
+        if (V.app.expired) return settle(CANCELLED); // reopen to review with the next session
+        put($('#modal-body'), '');
+        settle(CANCELLED);
+      }
+      function stopSensitiveAttempt(message, approvalId) {
+        spec.discard();
+        if (settled) return;
+        if (V.app.expired || !modal.open) {
+          closeModal();
+          settle(CANCELLED);
+          return;
+        }
+        put($('#modal-body'), html`<h2 id="modal-title">${spec.heading}</h2>
+          <p class="error-text" role="alert">${message}</p>
+          <p>The new credential was cleared from this dialog. Check the connection and its approvals before starting again.${approvalId && html` Approval: <a href="#approvals">${approvalId}</a>.`}</p>
+          <div class="dialog-footer"><button type="button" id="action-cancel">Close</button></div>`);
+        $('#action-cancel').onclick = closeModal;
+        $('#action-cancel').focus();
+        settle(CANCELLED);
+      }
+
+      const needs = () => state.phase === 'needs' || state.phase === 'nonadmin';
+      const confirmLabel = () => spec.approvalOnly
+        ? (state.phase === 'needs' ? 'Grant approval' : 'Close')
+        : (state.phase === 'needs' ? `Approve and ${lcFirst(spec.confirm)}` : spec.confirm);
+
+      function confirmTarget() {
+        const wanted = spec.confirmObject && state.objects.find((o) => o.type === spec.confirmObject.type && o.id === spec.confirmObject.id);
+        return wanted || state.objects.find((o) => o.production && o.named) || state.objects.find((o) => o.production) || state.objects[0];
+      }
+
+      const actionRule = () => spec.confirmationAction || state.need?.action || spec.question?.action;
+      const typedName = () => !spec.prepareOnly && V.confirm.rule(state.session, actionRule()).typedName;
+      const expectedName = () => spec.typedTarget || confirmTarget()?.name;
+      const isOrder = () => ['issue', 'renew', 'force_renew', 'reissue_deliver'].includes(state.need?.action);
+      const sessionOrder = () => state.session?.orderInstallConfirm === true && !V.confirm.microsoft() && isOrder();
+      const proof = () => V.confirm.recent(state.session, actionRule());
+      const typedField = () => html`<div class="field approval-confirm">
+        <label for="approval-confirm">Type <strong class="approval-expected">${expectedName()}</strong> to confirm</label>
+        <input id="approval-confirm" autocomplete="off" value="${state.typed}" aria-describedby="approval-confirm-error" aria-required="true" />
+        <p class="field-error" id="approval-confirm-error" role="alert"></p></div>`;
+
+      function kindText() {
+        const standing = state.need.required === 'standing_or_single_use';
+        const lifetime = minutesInWords(state.need.limits?.singleUse?.defaultMinutes || LIMITS.singleUseMinutes);
+        if (state.need.reissue) return html`<p>This approval covers one reissue and expires after ${lifetime} if the reissue has not started.</p>`;
+        return html`<h4>What kind of approval this is</h4>
+          <p>
+            <strong>A single-use approval.</strong> It is for this one action on exactly the objects above and nothing else. It can be used once, and it
+            ends ${lifetime} after you give it, used or not.
+            ${standing && html`It is spent when VERNIMP starts the action; if that action is then retried or rolled back by itself, the retry runs under the same approval.`}
+          </p>
+          ${standing && spec.question?.certificateId && html`<p class="muted">For renewals and deliveries that happen when nobody is present, give a <a href="#certificates/${spec.question.certificateId}">standing approval on the certificate</a> instead.</p>`}`;
+      }
+
+      function section() {
+        const { phase, need } = state;
+        if (phase === 'checking') return html`<p class="muted" id="approval-status" role="status">Checking whether this needs an approval…</p>`;
+        if (phase === 'unknown')
+          return html`<section class="approval approval-problem" aria-labelledby="approval-heading">
+            <h3 id="approval-heading">The console could not find out whether this needs an approval</h3>
+            <p class="error-text" role="alert">${state.error}</p>
+            <button type="button" id="approval-recheck">Check again</button>
+          </section>`;
+        if (phase === 'free') {
+          if (spec.detailsRequired && state.details) return html`<div class="approval-details">${state.details}</div>`;
+          return spec.approvalOnly ? html`<p>This action no longer requires approval.</p>` : placesList(need?.places);
+        }
+        const details = state.details;
+        const head = html`<h3 id="approval-heading">${phase === 'covered' ? 'Approved' : 'Approval needed'} ${need.production ? chip('warning', 'Production') : chip('info', 'Named approval')}</h3>`;
+        if (phase === 'covered')
+          return html`<section class="approval approval-covered" aria-labelledby="approval-heading">
+            ${head}
+            <p>${need.coveredByKind === 'standing'
+                ? html`A <strong>standing approval</strong> (<a href="#approvals">${need.coveredBy}</a>) covers this action.`
+                : need.action === 'retire_import' && spec.question?.action === 'retry' && need.message
+                  ? html`${need.message} <a href="#approvals">View approvals</a>`
+                  : html`A <strong>single-use approval</strong> (<a href="#approvals">${need.coveredBy}</a>) covers this. Starting the action uses it up.`}</p>
+            ${objectList(state.objects)}
+            ${placesList(need.places)}
+            ${state.aftermath && html`<p class="approval-aftermath" role="status">${state.aftermath}</p>`}
+            ${details && html`<div class="approval-details">${details}</div>`}
+          </section>`;
+        const lead = need.production
+          ? html`<p class="approval-lead"><strong>This changes something in production.</strong> VERNIMP does nothing until an administrator has named exactly this in an approval.</p>`
+          : html`<p class="approval-lead"><strong>This needs a named approval,</strong> although nothing involved is production, because ${need.message ? 'the server says so:' : 'it decides where a private key may go.'} ${need.message && html`<em>${need.message}</em>`}</p>`;
+        const tail =
+          phase === 'nonadmin'
+            ? html`<p class="notice approval-nonadmin">An administrator has to give this approval. You are signed in as ${V.ui.role() === 'operator' ? 'an operator' : 'a viewer'}, so you cannot. Ask an administrator to open this page and do the same; the Approvals screen then shows what was given.</p>`
+            : html`<div class="field">
+                  <label for="approval-reason">Reason <span class="field-flag">optional</span></label>
+                  <input id="approval-reason" autocomplete="off" maxlength="500" aria-describedby="approval-reason-hint" />
+                  <p class="hint" id="approval-reason-hint">Recorded in Approvals and History.</p>
+                </div>
+                ${sessionOrder() ? V.confirm.orderNote() : proof() ? V.confirm.recentNote(proof()) : V.confirm.microsoft()
+                  ? V.confirm.note()
+                  : html`<div class="field">
+                      <label for="approval-password">${V.confirm.passwordName()}, to approve it <span class="field-flag">required</span></label>
+                      <input id="approval-password" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" aria-describedby="approval-password-hint approval-password-error" aria-required="true" />
+                      <p class="hint" id="approval-password-hint">${isOrder() ? 'This sign-in requires another confirmation. Next time, select “Certificate orders and platform updates” when signing in.' : 'Your password is sent once to confirm this action.'}</p>
+                      <p class="field-error" id="approval-password-error" role="alert"></p>
+                    </div>`}`;
+        return html`<section class="approval approval-needed" aria-labelledby="approval-heading">
+          ${head}
+          ${!need.reissue && html`${lead}
+            <h4>What you are approving</h4>
+            <p class="approval-action"><strong>${ACTION_WORDS[need.action] || need.action}.</strong></p>`}
+          ${objectList(state.objects)}
+          ${placesList(need.places)}
+          ${details && html`<div class="approval-details">${details}</div>`}
+          ${state.aftermath && html`<p class="approval-aftermath" role="status">${state.aftermath}</p>`}
+          ${kindText()}
+          ${tail}
+        </section>`;
+      }
+
+      function markup() {
+        const heading = needs() ? `Approve: ${spec.heading}` : spec.heading;
+        return html`<form id="action-form" class="approval-dialog" novalidate>
+          <h2 id="modal-title">${heading}</h2>
+          ${spec.body}
+          ${section()}
+          ${typedName() && ['needs', 'covered', 'free'].includes(state.phase) && typedField()}
+          ${spec.acknowledge && html`<label class="check"><input type="checkbox" id="acknowledge" ${state.acknowledged && html`checked`} /><span>${spec.acknowledge}</span></label>`}
+          ${api.isSample() && html`<p class="notice">Sample data: confirming sends nothing.</p>`}
+          <p class="error-text" id="action-error" role="alert" tabindex="-1">${state.error && state.phase !== 'unknown' ? state.error : ''}</p>
+          ${state.cause && state.phase !== 'unknown' && V.causes.block(state.cause, { step: false })}
+          <div class="dialog-footer">
+            <button type="button" id="action-cancel">${state.phase === 'nonadmin' ? 'Close' : 'Cancel'}</button>
+            ${primary.alternative && state.phase !== 'nonadmin' && html`<button type="button" id="action-alternative" ${state.busy && html`disabled`}>${spec === primary ? primary.alternative.label : primary.confirm}</button>`}
+            ${state.phase !== 'nonadmin' && html`<button type="submit" class="${spec.tone || 'primary'}" id="action-submit" ${submitDisabled() && html`disabled`}>${confirmLabel()}</button>`}
+          </div>
+        </form>`;
+      }
+      const submitDisabled = () => state.busy || ['checking', 'unknown'].includes(state.phase) ||
+        (spec.detailsRequired && !state.detailsLoaded) || (!!spec.acknowledge && !state.acknowledged);
+
+      /** Draws the dialog again, keeping what was typed or chosen in the page's own controls. */
+      function draw({ focus = '' } = {}) {
+        const body = $('#modal-body');
+        const kept = {};
+        body.querySelectorAll('select[id], input[id]:not([type=password]), textarea[id]').forEach((el) => {
+          if (el.id !== 'approval-confirm') kept[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+        });
+        const typed = $('#approval-confirm', body);
+        if (typed) state.typed = typed.value;
+        const acknowledge = $('#acknowledge', body);
+        if (acknowledge) state.acknowledged = acknowledge.checked;
+        const had = document.activeElement?.id;
+        // A wait for a sign-in at Microsoft outlives the redraw.
+        const waiting = $('.sign-in-wait', body);
+        put(body, markup());
+        if (waiting) $('.dialog-footer', body)?.before(waiting);
+        for (const [id, value] of Object.entries(kept)) {
+          const el = document.getElementById(id);
+          if (!el || id === 'acknowledge') continue;
+          if (el.type === 'checkbox') el.checked = value;
+          else el.value = value;
+        }
+        bind();
+        const target = focus || (had && document.getElementById(had) ? had : '');
+        if (target) document.getElementById(target)?.focus();
+      }
+
+      function bind() {
+        const root = $('#modal-body');
+        $('#action-cancel', root).onclick = () => {
+          closeModal();
+          settle(CANCELLED);
+        };
+        $('#acknowledge', root)?.addEventListener('change', (event) => {
+          state.acknowledged = event.target.checked;
+          $('#action-submit', root).disabled = submitDisabled();
+        });
+        $('#approval-recheck', root)?.addEventListener('click', () => check());
+        $('#action-alternative', root)?.addEventListener('click', () => {
+          spec = spec === primary ? { ...primary, ...primary.alternative } : primary;
+          state.approved = null;
+          check();
+        });
+        if (spec.detailsOn)
+          $(spec.detailsOn, root)?.addEventListener('change', () => {
+            state.details = null;
+            loadDetails();
+          });
+        $('#action-form', root).onsubmit = (event) => {
+          event.preventDefault();
+          if (submitDisabled()) return;
+          if (root.querySelector('[data-lossy-rollback]:not(:checked)')?.reportValidity() === false) return;
+          submit();
+        };
+        $('#approval-confirm', root)?.addEventListener('input', () => ($('#approval-confirm-error', root).textContent = ''));
+      }
+
+      async function check() {
+        const token = ++state.sequence;
+        state.phase = 'checking';
+        state.error = '';
+        state.detailsLoaded = false;
+        draw();
+        if ((!spec.question && !spec.declaredNeed) || api.isSample()) {
+          if (spec.confirmationAction && !api.isSample()) {
+            try { state.session = await api.call('session'); }
+            catch (error) {
+              state.phase = 'unknown';
+              state.error = V.forms.explain(error, { write: false });
+              return draw({ focus: 'approval-recheck' });
+            }
+          }
+          state.phase = 'free';
+          draw({ focus: 'action-submit' });
+          if (spec.detailsRequired) await loadDetails();
+          return;
+        }
+        try {
+          const [need, map, session] = await Promise.all([spec.declaredNeed || askServer(spec), lookup().catch(() => new Map()), api.call('session')]);
+          if (token !== state.sequence || settled) return;
+          if (spec.approvalOnly?.renewalJob) {
+            await checkRenewal(spec.question, need, spec.approvalOnly.renewalJob);
+            if (token !== state.sequence || settled) return;
+          } else if (spec.approvalOnly) {
+            const named = (need.named || []).map((ref) => `${ref.type}:${ref.id}`).sort();
+            if (need.action !== spec.question.action || JSON.stringify(named) !== JSON.stringify(spec.approvalOnly.objects)) {
+              throw new api.ApiError('The approval scope changed. Retry the tool to get a new approval link.');
+            }
+          }
+          state.need = need;
+          state.session = session;
+          state.map = map;
+          state.objects = objectsOf(need, spec.subjects, map);
+          if (state.approved && spec.question?.action === 'reissue_deliver') {
+            state.need = { ...need, coveredBy: state.approved.id, coveredByKind: 'single_use' };
+            state.phase = 'covered';
+          } else if (need.required === 'none') state.phase = 'free';
+          else if (need.covered) state.phase = 'covered';
+          else state.phase = isAdmin() ? 'needs' : 'nonadmin';
+        } catch (error) {
+          if (token !== state.sequence || settled) return;
+          if (spec.discard) return stopSensitiveAttempt(V.forms.explain(error, { write: false }));
+          if (error.status === 401) return;
+          state.phase = 'unknown';
+          state.error = V.forms.explain(error, { write: false });
+          return draw({ focus: 'approval-recheck' });
+        }
+        draw({ focus: typedName() ? 'approval-confirm' : state.phase === 'needs' && !sessionOrder() && !proof() && !V.confirm.microsoft() ? 'approval-password' : 'action-submit' });
+        if (state.phase !== 'free' || spec.detailsRequired) await loadDetails();
+      }
+
+      /** Reads what the action would change; again whenever the control named by detailsOn changes. */
+      async function loadDetails() {
+        if (!spec.details) return;
+        const detailToken = state.detailSequence = (state.detailSequence || 0) + 1;
+        const approvalToken = state.sequence;
+        state.detailsLoaded = false;
+        if (spec.detailsRequired) $('#action-submit', $('#modal-body'))?.setAttribute('disabled', '');
+        let details, loaded = false;
+        try {
+          details = await spec.details(state.map, state.need);
+          loaded = true;
+        } catch (error) {
+          details = html`<p class="error-text">The current state of the system could not be read: ${V.forms.explain(error, { write: false })}</p>`;
+        }
+        if (detailToken !== state.detailSequence || approvalToken !== state.sequence || settled) return;
+        state.details = details;
+        state.detailsLoaded = loaded;
+        draw();
+      }
+
+      /** Says whether the approval that was given is still usable after the action failed. */
+      async function aftermathOf(id) {
+        try {
+          const { approvals } = await api.call('approvals');
+          const a = approvals.find((x) => x.id === id);
+          if (!a) return `The approval ${id} was given but the server no longer lists it.`;
+          if (a.state === 'used') return state.need?.action === 'agent_update'
+            ? `The approval ${id} was used. Check the host page for the agent update.`
+            : `The approval ${id} was used up by this request. If the action did start, it is on the Jobs screen; if not, a new approval is needed.`;
+          if (a.state === 'active') return a.action === 'agent_update'
+            ? `The approval ${id} is valid only for the version and SHA-256 it names, until ${V.ui.dateTime(a.expiresAt)}.`
+            : `The approval ${id} was given and is still valid until ${V.ui.dateTime(a.expiresAt)}. Pressing the button again uses it; you will not be asked to approve it again.`;
+          return `The approval ${id} is now ${a.state}.`;
+        } catch {
+          return `The approval ${id} was given, but the console could not read back whether it was used. Look at the Approvals screen before approving again.`;
+        }
+      }
+
+      async function send() {
+        if (spec.prepareOnly) {
+          closeModal();
+          settle(state.need || {});
+          return;
+        }
+        const root = $('#modal-body');
+        const [name, options] = spec.request(root, state.approved);
+        if (typedName()) options.body = { ...options.body, typedName: state.typed };
+        const hasKey = spec.hasKey !== false;
+        let result;
+        try {
+          result = await api.call(name, { ...options, idempotencyKey: hasKey ? keyFor([options.params, options.body], name) : undefined });
+        } finally {
+          if (spec.discard) options.body = undefined;
+        }
+        if (settled || !modal.open) return;
+        if (spec.followUp) {
+          modal.removeEventListener('close', onClose);
+          const closed = new Promise((done) => modal.addEventListener('close', done, { once: true }));
+          try {
+            await spec.followUp(result);
+            if (modal.open) await closed;
+          } finally {
+            settle(result);
+          }
+          return;
+        }
+        if (spec.showResult) {
+          put($('#modal-body'), html`<div class="approval-result"><h2 id="modal-title">${spec.heading}</h2>${spec.showResult(result)}
+            <div class="dialog-footer"><button type="button" id="action-cancel" class="primary">Close</button></div></div>`);
+          $('#action-cancel').onclick = closeModal;
+          $('#action-cancel').focus();
+          settle(result);
+          if (spec.after) await spec.after(result);
+          return;
+        }
+        closeModal();
+        if (spec.done) toast(spec.done);
+        settle(result);
+        if (spec.after) await spec.after(result);
+      }
+
+      async function submit() {
+        const root = $('#modal-body');
+        state.error = '';
+        state.cause = null;
+        const message = (text) => {
+          $('#action-error', root).textContent = text;
+        };
+        state.typed = $('#approval-confirm', root)?.value.trim() || '';
+        if (typedName() && state.typed.toLowerCase() !== String(expectedName() || '').toLowerCase()) {
+          $('#approval-confirm-error', root).textContent = `Type the name exactly as shown: ${expectedName()}.`;
+          $('#approval-confirm', root).focus();
+          return;
+        }
+        if (state.phase === 'needs') {
+          const microsoft = V.confirm.microsoft();
+          const recent = sessionOrder() || proof();
+          const password = $('#approval-password', root)?.value || '';
+          const reason = ($('#approval-reason', root)?.value || '').trim();
+          if (!recent && !microsoft && !$('#approval-password', root)) {
+            draw({ focus: 'approval-password' });
+            return;
+          }
+          if (!recent && !microsoft && !password) {
+            $('#approval-password-error', root).textContent = 'Type your password to approve this.';
+            $('#approval-password', root).focus();
+            return;
+          }
+          state.busy = true;
+          $('#action-submit', root).disabled = true;
+          let approval;
+          try {
+            const request = { kind: 'single_use', action: state.need.action, objects: state.need.named, expiresInMinutes: state.need.limits?.singleUse?.defaultMinutes || LIMITS.singleUseMinutes };
+            // A reason is kept only when a person typed one: the heading of the dialog says nothing the approval does not.
+            if (reason) request.reason = reason.slice(0, 500);
+            if (spec.approvalOnly?.renewalJob) request.renewalJobId = spec.approvalOnly.renewalJob;
+            let auth = sessionOrder() ? { confirmWithSession: true } : recent ? {} : { password };
+            if (!recent && microsoft) {
+              const flow = await V.confirm.atMicrosoft(() => api.call('reauthApproval', { body: request }), $('#action-form', root), '');
+              if (flow === CANCELLED) {
+                state.busy = false;
+                const again = $('#action-submit', root);
+                if (again) again.disabled = submitDisabled();
+                return;
+              }
+              if (settled || !modal.open) return;
+              auth = { reauthId: flow.id };
+            }
+            const body = { ...request, ...auth };
+            const guard = event => event.preventDefault();
+            const cancel = $('#action-cancel', root);
+            if (spec.approvalOnly?.renewalJob) {
+              cancel.disabled = true;
+              modal.addEventListener('cancel', guard);
+            }
+            try {
+              approval = await api.call('createApproval', { body, idempotencyKey: keyFor(body, 'approval') });
+            } finally {
+              modal.removeEventListener('cancel', guard);
+              if (cancel) cancel.disabled = false;
+            }
+          } catch (error) {
+            state.busy = false;
+            const passwordInput = $('#approval-password', root);
+            if (passwordInput) passwordInput.value = '';
+            if (spec.discard) return stopSensitiveAttempt(approvalFailure(error));
+            if (settled || error.status === 401) return; // the shell asks for the sign-in
+            $('#action-submit', root).disabled = submitDisabled();
+            message(approvalFailure(error));
+            ($('#approval-password', root) || $('#action-submit', root))?.focus();
+            return;
+          }
+          if (settled || !modal.open) return; // cancel while the password check was in flight
+          const passwordInput = $('#approval-password', root);
+          if (passwordInput) passwordInput.value = '';
+          state.approved = approval;
+        } else {
+          state.busy = true;
+          $('#action-submit', root).disabled = true;
+        }
+        try {
+          if (spec.approvalOnly) {
+            closeModal();
+            if (state.approved) toast(spec.approvalOnly.renewalJob ? 'Renewal approved once. The scheduler checks for approval automatically.' : 'Approval granted. Retry the original MCP tool call.');
+            settle(state.approved || CANCELLED);
+            return;
+          }
+          await send();
+        } catch (error) {
+          state.busy = false;
+          if (spec.discard) return stopSensitiveAttempt(error.unreachable
+            ? 'No answer from the server. The credential may have changed.' : V.forms.explain(error), state.approved?.id || state.need?.coveredBy);
+          if (error.status === 401) {
+            $('#action-submit', $('#modal-body'))?.removeAttribute('disabled');
+            return;
+          }
+          const failure = V.forms.explain(error);
+          const approvedId = state.approved?.id;
+          state.error = failure;
+          state.cause = error.cause || null; // a failed sign-in at the target says why, in the same words as everywhere else
+          state.aftermath = '';
+          if (approvedId) state.aftermath = await aftermathOf(approvedId);
+          if (settled) return;
+          await check();
+          state.error = failure;
+          state.cause = error.cause || null;
+          draw({ focus: 'action-submit' });
+        }
+      }
+
+      modal.addEventListener('close', onClose);
+      openModal(markup(), { wide: !!spec.wide });
+      bind();
+      check();
+    });
+  }
+
+  // ---- standing approvals: what they are, and giving one ---------------------------------------
+  const standingOf = (approvals, certificateId) =>
+    approvals.filter((a) => a.kind === 'standing' && a.certificateId === certificateId && a.state === 'active' && !a.supersededBy);
+  const SOON_DAYS = 14;
+  const soon = (approval) => !!approval.expiresAt && Date.parse(approval.expiresAt) - clock.now() <= SOON_DAYS * day;
+
+  function endsBeforeRenewal(end, c) {
+    const renewal = c.renewalStartsAt || c.approvalNeededBy;
+    if (c.paused || !end || !renewal || Date.parse(end) > Date.parse(renewal)) return '';
+    const format = date(end) === date(renewal) ? V.ui.dateTime : date;
+    const whenItEnds = Date.parse(end) === Date.parse(renewal) ? 'when the renewal starts' : 'before the renewal';
+    return `This approval ends on ${format(end)}, ${whenItEnds} on ${format(renewal)}. This approval will not cover work at that time.`;
+  }
+
+  const standingChanges = (a) => html`
+    ${a.expiresAt && button('Remove end date…', { action: 'confirm-standing-approval', data: { id: a.id, 'remove-end-date': 'true' }, allowed: isAdmin(), reason: roleReason('manage') })}
+    ${a.approverDisabled && button('Re-confirm…', { action: 'confirm-standing-approval', data: { id: a.id }, allowed: isAdmin(), reason: roleReason('manage') })}`;
+
+  const actionList = (actions) => html`<ul class="plain">${actions.map((a) => html`<li>${(STANDING_WORDS[a] && STANDING_WORDS[a][0]) || ACTION_WORDS[a] || a}</li>`)}</ul>`;
+
+  // A parked scheduled order can use one renewal grant. It cannot authorize
+  // a retry, a force renewal, an installation or future unattended deliveries.
+  function pendingRenewal(c, j) {
+    return !!(isAdmin() && c && !c.source && !c.paused && c.renewalSource !== 'manual' &&
+      j?.id && j.kind === 'issue' && j.subjectType === 'certificate' && j.subjectId === c.id &&
+      !j.approvalId && j.state === 'needs_attention' && j.approvalQuestion?.action === 'standing' &&
+      j.approvalQuestion.certificateId === c.id && model.canRetryJob(j, null, c.adcsRequest));
+  }
+
+  function awaitingRenewal(c, j, approvals = []) {
+    return !!(j?.state === 'needs_attention' && j.subjectId === c.id && approvals.some(a =>
+      a.kind === 'single_use' && a.action === 'renew' && a.state === 'active' && !a.approverDisabled &&
+      a.objects?.some(ref => ref.type === 'renewal_job' && ref.id === j.id) &&
+      a.objects.some(ref => ref.type === 'certificate' && ref.id === c.id)));
+  }
+
+  function admittedRenewal(c, j, approvals) {
+    return !!(j?.approvalId && j.kind === 'issue' && j.subjectType === 'certificate' && j.subjectId === c.id &&
+      ['queued', 'running'].includes(j.state) && approvals.some(a =>
+        a.kind === 'single_use' && a.action === 'renew' && a.id === j.approvalId && a.state === 'used' && a.usedBy === j.id));
+  }
+
+  function renewalButton(c, j) {
+    if (!pendingRenewal(c, j)) return '';
+    return button('Approve this renewal once…', { action: 'renew-once', data: { id: c.id, job: j.id }, tone: 'primary' });
+  }
+
+  V.actions.register('renew-once', async el => {
+    const { id, job } = el.dataset;
+    if (!isAdmin() || !id || !job) return;
+    const result = await perform({
+      heading: 'Approve one scheduled renewal',
+      body: html`<p>On its next pass, the scheduler can use this approval for one renewal of the certificate below.
+        This does not start a second order, approve delivery or change unattended renewal.</p>`,
+      question: { action: 'renew', certificateId: id, jobId: job },
+      approvalOnly: { renewalJob: job },
+    });
+    if (result !== V.forms.CANCELLED) await V.app.reload();
+  });
+
+  async function checkRenewal(question, need, jobId) {
+    const { certificateId: id } = question;
+    const c = await api.call('certificateWithDestinations', { params: { id } });
+    if (c.id !== id || c.latestIssueJob?.id !== jobId || !pendingRenewal(c, c.latestIssueJob) ||
+        need.action !== 'renew' || !need.named?.some(ref => ref.type === 'certificate' && ref.id === id))
+      throw new api.ApiError('This renewal changed. Close the dialog and refresh the certificate before approving.');
+  }
+
+  /** The state of unattended renewal on one certificate page, in one panel. */
+  function certificatePanel(c, approvals, rows) {
+    const active = standingOf(approvals, c.id);
+    if (c.environment !== 'production' && !c.approvalNeededBy && !active.length) return '';
+    const current = active[0];
+    const expiryWarning = c.approvalGap !== 'deliver' && endsBeforeRenewal(current?.expiresAt, c);
+    const gap = !c.paused && c.renewalStartsAt && c.approvalNeededBy;
+    const awaiting = awaitingRenewal(c, c.issueJob, approvals);
+    const admitted = awaiting || admittedRenewal(c, c.issueJob, approvals);
+    const overdue = gap && Date.parse(gap) <= clock.now();
+    const noSchedule = c.paused || c.renewalSource === 'held' || !c.renewalStartsAt;
+    const coverage = admitted ? 'Approved once' : overdue ? 'Approval overdue'
+      : expiryWarning ? 'Ends too early' : gap ? (c.approvalGap === 'deliver' ? 'Delivery approval needed' : 'Approval needed')
+      : current && noSchedule ? 'Approval active' : '';
+    const admin = isAdmin();
+    const bindingName = (id) => {
+      const r = rows.find((x) => x.binding.id === id);
+      return r ? `${r.consumer.name}: ${r.binding.label}` : id;
+    };
+    const body = current
+      ? html`<p class="approval-state" id="standing-state"><strong>${gap || expiryWarning || noSchedule
+          ? current.expiresAt ? `A standing approval is active until ${V.ui.dateTime(current.expiresAt)}.` : 'A standing approval is active. No end date.'
+          : current.expiresAt ? `Unattended renewal is approved until ${V.ui.dateTime(current.expiresAt)}.` : 'Unattended renewal is approved. No end date.'}</strong>
+            ${soon(current) && chip('warning', `Ends in ${V.ui.span(Date.parse(current.expiresAt) - clock.now())}`)}</p>
+          <details class="destination"><summary>Scope and approval history</summary>
+          <dl class="definition">
+            <div><dt>Approval</dt><dd><a href="#approvals">${current.id}</a><small>Given by ${person(current.createdBy)} on ${V.ui.dateTime(current.createdAt)}</small>
+              ${current.confirmedBy && html`<small>Re-confirmed by ${person(current.confirmedBy)}</small>`}</dd></div>
+            <div><dt>Certificate authority</dt><dd>${c.caProfile}</dd></div>
+            <div><dt>May be delivered to</dt><dd>${current.bindingIds.length ? html`<ul class="plain">${current.bindingIds.map((id) => html`<li>${bindingName(id)}</li>`)}</ul>` : 'Nowhere: renewals are not delivered by themselves.'}</dd></div>
+            <div><dt>Allowed without anyone present</dt><dd>${actionList(current.actions)}</dd></div>
+            ${current.reason && html`<div><dt>Reason</dt><dd>${current.reason}</dd></div>`}
+          </dl></details>
+          ${expiryWarning && html`<p class="notice" id="standing-renewal-warning">${expiryWarning} Edit the approval to extend or remove its end date.</p>`}
+          ${current.approverDisabled && html`<p class="notice">The administrator responsible for this approval is disabled. An active administrator can re-confirm it.</p>`}
+          ${!expiryWarning && html`<p class="muted">Anything outside this scope still needs a single-use approval.</p>`}`
+      : html`<p class="approval-state" id="standing-state"><strong>${awaiting ? 'Approved once. Waiting for the scheduler to resume this renewal.' : admitted ? 'This order used a one-time approval. Future renewals still need approval.' : 'No standing approval. Unattended renewals and deliveries may wait for approval.'}</strong></p>
+          <p class="muted">A standing approval lets VERNIMP renew this certificate and deliver it to the bindings you choose without an administrator present.</p>`;
+    const compact = current && !gap && !expiryWarning && !soon(current) && !current.approverDisabled && !admitted;
+    const controls = panel(
+      'Unattended renewal',
+      html`${body}
+        ${admitted && c.totalBindings > 0 && html`<p class="notice">The one-time grant covers this renewal only. Check delivery approvals for the configured bindings.</p>`}
+        ${!admitted && !expiryWarning && c.renewalStartsAt && !c.paused && (gap || current) && html`<p id="next-renewal-coverage">${gap
+          ? html`${c.approvalGap === 'deliver' ? 'Renewal is covered. Automatic delivery still needs approval.' : 'The next renewal is not covered.'} ${overdue ? 'The approval deadline was' : 'Review standing approval before'} ${when(gap)}.`
+          : 'The next renewal is covered.'}</p>`}
+        <div class="admin-zone-row">
+          ${button(current ? 'Edit unattended renewal…' : 'Approve unattended renewal…', { action: 'standing-approval', data: { id: c.id }, tone: current ? '' : 'primary', allowed: admin, reason: roleReason('manage') })}
+          ${current && standingChanges(current)}
+          ${current && button('Revoke…', { action: 'revoke-approval', data: { id: current.id, name: current.revokeName, label: `the standing approval of ${c.name}` }, tone: 'danger', allowed: admin, reason: roleReason('manage') })}
+        </div>`,
+      { id: 'standing-heading', tone: current && !gap && !expiryWarning ? '' : 'warning', actions: coverage ? chip(admitted ? 'info' : overdue ? 'error' : 'warning', coverage)
+        : current ? chip(soon(current) ? 'warning' : 'success', soon(current) ? 'Ends soon' : 'Approved') : chip('warning', 'Not approved') },
+    );
+    return compact ? html`<details class="destination" data-detail="renewal-approval"><summary>Unattended renewal
+        ${chip('success', coverage || 'Approved')} · ${current.expiresAt ? `Until ${V.ui.dateTime(current.expiresAt)}` : 'No end date'}</summary>
+        ${controls}</details>` : controls;
+  }
+
+  // An approval always names binding IDs. URLs help identify the destinations
+  // but can change independently and never replace the IDs in the request.
+  function standingDestinations(rows, kindWords) {
+    const groups = new Map(), current = new Map(), attempted = new Set();
+    rows.forEach((row, i) => {
+      if (!groups.has(row.consumerId)) groups.set(row.consumerId, { name: row.consumerName, indices: [] });
+      groups.get(row.consumerId).indices.push(i);
+    });
+    const systems = [...groups.values()];
+    const name = (r) => systems.some((g) => g.name === r.consumerName && g !== groups.get(r.consumerId))
+      ? `${r.consumerName} (${r.consumerId})` : r.consumerName;
+    const address = (r) => {
+      const app = r.publishedApplication;
+      if (app) return current.get(r.id) || app.origin || `No URL recorded · App object ID ${app.objectId}`;
+      return (r.endpoints || []).map((e) => {
+        const h = e.sni || e.host;
+        return `${h.includes(':') ? `[${h}]` : h}:${e.port}`;
+      }).join(', ') || kindWords.get(r.kind) || r.kind;
+    };
+    const keyNote = (r) => r.receivesPrivateKey ? 'Receives the private key.' : 'Does not receive the private key.';
+    function groupChoices(choices) {
+      return systems.map(({ indices }, i) => {
+        const first = rows[indices[0]];
+        const mixed = indices.some((j) => rows[j].receivesPrivateKey !== first.receivesPrivateKey);
+        const published = indices.some((j) => rows[j].publishedApplication);
+        return html`<section class="standing-system" data-system="${i}" aria-labelledby="standing-system-${i}">
+          <div class="standing-system-head">
+            <div><strong id="standing-system-${i}">${name(first)}</strong> <span class="muted" data-selected></span>
+            ${!mixed && html`<small>${keyNote(first)}</small>`}</div>
+            ${published && html`<button type="button" data-read-urls>Read published URLs</button>`}
+          </div>
+          ${published && html`<p class="hint" role="status" data-url-status>${indices.some((j) => rows[j].publishedApplication?.origin)
+            ? 'Hosts from the last delivery plan. Read the connection inventory for current URLs.'
+            : 'Read the connection inventory to see current URLs.'} Approval covers the selected apps even if their URLs change.</p>`}
+          ${indices.map((j) => choices[j])}
+        </section>`;
+      });
+    }
+    const options = rows.map((r, i) => {
+      const { indices } = groups.get(r.consumerId);
+      const mixed = indices.some((j) => rows[j].receivesPrivateKey !== r.receivesPrivateKey);
+      return { value: r.id, label: html`<span class="visually-hidden">${name(r)} · </span><span data-address="${i}">${address(r)}</span>
+        <small data-binding-id hidden>${r.publishedApplication && `App object ID ${r.publishedApplication.objectId} · `}${r.id}</small>`,
+        hint: mixed ? keyNote(r) : '' };
+    });
+    let pending = 0;
+    function bind(host, estimate) {
+      const list = $('[data-choices=bindingIds]', host);
+      if (!rows.length) return;
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'standing-ids';
+      toggle.textContent = 'Show IDs';
+      toggle.setAttribute('aria-expanded', 'false');
+      list.before(toggle);
+      let show = false;
+      const update = () => {
+        for (const { indices } of systems) {
+          const seen = new Set(), duplicates = new Set();
+          for (const j of indices) {
+            const text = address(rows[j]);
+            if (seen.has(text)) duplicates.add(text);
+            seen.add(text);
+          }
+          for (const j of indices) {
+            const label = $(`[data-address="${j}"]`, list);
+            const r = rows[j];
+            const stale = attempted.has(r.id) && !current.has(r.id) && r.publishedApplication?.origin;
+            label.textContent = address(r) + (stale ? ' · Last plan only' : '');
+            label.nextElementSibling.hidden = !show && !duplicates.has(address(r));
+          }
+        }
+      };
+      toggle.onclick = () => {
+        show = !show;
+        toggle.textContent = show ? 'Hide IDs' : 'Show IDs';
+        toggle.setAttribute('aria-expanded', String(show));
+        update();
+      };
+      update();
+      // One explicit inventory read per consumer, never a request per app.
+      for (const button of list.querySelectorAll('[data-read-urls]')) {
+        const group = button.closest('[data-system]');
+        const apps = systems[group.dataset.system].indices.map((j) => rows[j]).filter((r) => r.publishedApplication);
+        const id = apps[0].publishedApplication.connectionProfileId;
+        const status = $('[data-url-status]', group);
+        button.onclick = async () => {
+          if (button.disabled) return;
+          button.disabled = true;
+          pending++;
+          for (const r of apps) attempted.add(r.id);
+          status.textContent = 'Reading published URLs…';
+          try {
+            const result = await api.call('connectionInventory', { params: { id } });
+            if (!host.isConnected || !host.closest('dialog')?.open) return;
+            const places = new Map();
+            for (const place of result.inventory?.places || []) {
+              // Never pick one of two conflicting entries for the same selector.
+              places.set(place.binding, places.has(place.binding) ? null : place);
+            }
+            let found = 0;
+            for (const r of apps) {
+              const app = r.publishedApplication;
+              const place = places.get(app.inventoryKey);
+              current.delete(r.id);
+              if (!place?.external_url || place.cause || app.connectionProfileId !== id) continue;
+              try {
+                const u = new URL(place.external_url);
+                if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search || u.hash) continue;
+                current.set(r.id, u.href);
+                found++;
+              } catch { /* Leave this row explicitly unmatched. */ }
+            }
+            status.textContent = `${found} of ${apps.length} URLs read from the connection. Approval follows the selected apps if their URLs change.`;
+          } catch {
+            if (!host.isConnected || !host.closest('dialog')?.open) return;
+            for (const r of apps) current.delete(r.id);
+            status.textContent = 'Could not read published URLs. Check the connection and try again.';
+          } finally {
+            pending--;
+            button.disabled = false;
+          }
+          update();
+          estimate();
+        };
+      }
+    }
+    function counts(host, checked) {
+      const selected = new Set(checked);
+      systems.forEach(({ indices }, i) => {
+        $(`[data-system="${i}"] [data-selected]`, host).textContent =
+          `${indices.filter((j) => selected.has(rows[j].id)).length} of ${indices.length} selected`;
+      });
+    }
+    return { options, groupChoices, name, address, bind, counts, reading: () => pending > 0 };
+  }
+
+  function standingDialog(certificateId, replacement, review) {
+    return (async () => {
+      const heading = replacement ? 'Confirm renewal approval' : 'Approve unattended renewal';
+      const root = openModal(html`<h2 id="modal-title">${heading}</h2><p class="muted" role="status">Reading what the approval would cover…</p>`);
+      const opening = root.firstElementChild;
+      const isOpen = () => root.closest('dialog').open && root.firstElementChild === opening;
+      let c, preview, session, kindWords = new Map();
+      try {
+        [c, preview, session] = await Promise.all([api.call('certificate', { params: { id: certificateId } }), V.approvals.need({ action: 'standing', certificateId }), api.call('session')]);
+        // The kind of binding in the words the adapter gives it; the raw place name stands in when they cannot be read.
+        try { for (const a of (await api.call('adapters')).adapters) for (const k of a.binding_kinds || []) kindWords.set(k.kind, k.description); } catch { /* the place name is shown as it is */ }
+      } catch (error) {
+        if (!isOpen()) return;
+        put(root, html`<h2 id="modal-title">${heading}</h2><p class="error-text" role="alert">${V.forms.explain(error, { write: false })}</p>
+          <p>Nothing was approved or changed. Close this dialog and try again.</p>
+          <div class="dialog-footer"><button type="button" id="action-cancel">Close</button></div>`);
+        $('#action-cancel', root).onclick = closeModal;
+        $('#action-cancel', root).focus();
+        return;
+      }
+      if (!isOpen()) return;
+      const rows = preview.bindings;
+      const previous = preview.previous;
+      const useLogin = session.renewalConfirm === true && !V.confirm.microsoft() && !previous?.approverDisabled;
+      const recent = !previous?.approverDisabled && V.confirm.recent(session, 'standing');
+      const fresh = v => previous?.approverDisabled || (previous?.expiresAt && !v.endDate);
+      const needsPassword = v => !V.confirm.microsoft() && (fresh(v) || (!useLogin && !recent));
+      const destinations = standingDestinations(rows, kindWords);
+      const end = previous?.expiresAt ? new Date(previous.expiresAt) : null;
+      const endDate = end ? new Date(end.getTime() - end.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
+      const selected = rows.filter((row) => review ? review.bindingIds.includes(row.id) :
+        previous?.bindingIds.includes(row.id) || row.id === replacement?.bindingId).map((row) => row.id);
+      put(root, html`<h2 id="modal-title" tabindex="-1">${replacement ? heading : `Approve renewal of ${preview.certificateName}`}</h2>
+        ${review && html`<p class="notice" role="status">The approval scope changed. Review the current certificate and bindings before confirming again.</p>`}
+        ${replacement ? html`<p>Binding created. Review the bindings and actions this approval will cover.</p>`
+          : html`<p class="approval-lead">Choose which actions can run automatically. Other actions still need a single-use approval.</p>`}
+        <dl class="definition">
+          <div><dt>Certificate</dt><dd><strong>${preview.certificateName}</strong> ${environment(preview.environment)}<small>${preview.certificateNames.join(', ')}</small></dd></div>
+          <div><dt>Certificate authority</dt><dd>${preview.caProfileName}<small>The approval is for orders at this CA only.</small></dd></div>
+          ${preview.templateVersion && html`<div><dt>Template</dt><dd>${preview.templateName}, version ${preview.templateVersion}</dd></div>`}
+        </dl>
+        ${previous && html`<section class="notice">
+          <strong>This replaces the previous approval.</strong>
+          ${previous.scopeChanged && html`<p>The certificate or its destinations changed. Check each selection before restoring coverage.</p>`}
+          <div id="standing-difference" role="status"></div>
+        </section>`}
+        <div id="standing-host"></div>`);
+      const host = $('#standing-host', root);
+      const form = V.forms.mount(host, {
+        id: 'standing-form',
+        intro: html`<div id="standing-proof" role="status"></div>`,
+        submit: replacement ? 'Confirm renewal approval' : 'Approve unattended renewal',
+        clearAfterAttempt: ['password'],
+        redrawOn: [],
+        fields: [
+          { name: 'bindingIds', label: 'Delivery destinations', type: 'choices', required: false, emptyText: 'This certificate has no destinations yet. You can approve renewal only.',
+            value: selected,
+            options: destinations.options, groupChoices: destinations.groupChoices },
+          { name: 'actions', label: 'Automatic actions', type: 'choices', required: true, value: review?.actions ?? previous?.actions ?? preview.actions,
+            options: preview.actions.map((value) => ({ value, label: STANDING_WORDS[value]?.[0] || ACTION_WORDS[value] || value, hint: STANDING_WORDS[value]?.[1] })), requiredText: 'Choose at least one action.' },
+          { name: 'endDate', label: 'End date and time', inputType: 'datetime-local', value: review?.endDate ?? endDate,
+            hint: 'Leave blank for no end date. An end date uses your local time.',
+            validate: (v) => Date.parse(v) > clock.now() && new Date(v).getFullYear() <= 9999 ? '' : 'Choose a future end date and time.' },
+          { name: 'reason', label: 'Reason', type: 'text', value: review?.reason, hint: 'Optional. Shown on the Approvals screen and kept in the history.' },
+          ...(!V.confirm.microsoft() && (previous?.expiresAt || needsPassword({})) ? [{ name: 'password', label: `${V.confirm.passwordName()}, to approve it`, type: 'secret', required: true, showWhen: needsPassword,
+            hint: previous?.approverDisabled ? 'Replacing an approval from a disabled account requires a fresh confirmation.' : previous?.expiresAt
+              ? 'Removing the end date requires a fresh confirmation.' : 'Next time, select “Unattended renewal and delivery approvals” when signing in to confirm with that session.' }] : []),
+        ],
+        async onSubmit(v, { keyFor }) {
+          if (destinations.reading()) throw new api.ApiError('Wait for the published URLs and review them before approving.');
+          if (!acknowledgement.hidden && !acknowledgement.querySelector('input').checked) {
+            acknowledgement.querySelector('input').focus();
+            throw new api.ApiError('Confirm the reduction in unattended coverage before approving.');
+          }
+          try {
+            const request = { kind: 'standing', certificateId, scopeHash: preview.scopeHash, bindingIds: v.bindingIds, actions: v.actions, reason: v.reason };
+            if (v.endDate) request.expiresAt = v.endDate === endDate && end ? end.toISOString() : new Date(v.endDate).toISOString();
+            if (!fresh(v) && !useLogin && recent && !V.confirm.recent(session, 'standing')) throw new api.ApiError('Your recent confirmation expired. Reopen this dialog to confirm again.');
+            let proof = needsPassword(v) ? { password: v.password } : useLogin ? { confirmWithSession: true } : {};
+            if ((!recent || fresh(v)) && V.confirm.microsoft()) {
+              const flow = await V.confirm.atMicrosoft(() => api.call('reauthApproval', { body: request }), $('#standing-form', root), '');
+              if (flow === V.forms.CANCELLED) return flow;
+              proof = { reauthId: flow.id };
+            }
+            const body = { ...request, ...proof };
+            return await api.call('createApproval', { body, idempotencyKey: keyFor(body) });
+          } catch (error) {
+            if (error.status === 409 && host.isConnected && root.closest('dialog').open) {
+              const password = $('#standing-form-password', host);
+              if (password) password.value = '';
+              await standingDialog(certificateId, replacement, { bindingIds: v.bindingIds, actions: v.actions, endDate: v.endDate, reason: v.reason });
+              return V.forms.CANCELLED;
+            }
+            if (error instanceof api.ApiError && !error.unreachable && error.status !== 401) throw new api.ApiError(approvalFailure(error), { status: error.status, retryAfter: 0 });
+            throw error;
+          }
+        },
+        onSuccess(approval) {
+          closeModal();
+          const end = endsBeforeRenewal(approval.expiresAt, c)
+            ? 'This approval ends too early to cover the next renewal.'
+            : approval.expiresAt ? `Ends on ${date(approval.expiresAt)}.` : 'No end date.';
+          toast(`Approval saved for ${c.name}. ${end}`);
+          if (!replacement) V.app.reload();
+        },
+      });
+      const endField = $('[data-field=endDate]', root);
+      const acknowledgement = document.createElement('label');
+      acknowledgement.className = 'check';
+      acknowledgement.hidden = true;
+      put(acknowledgement, html`<input type="checkbox" id="standing-reduction"><span>I understand which unattended permissions will be removed.</span>`);
+      endField.after(acknowledgement);
+      let lastRemoval = '';
+      const scopeNote = document.createElement('p');
+      scopeNote.className = 'hint';
+      scopeNote.setAttribute('role', 'status');
+      $('[data-field=actions]', root).append(scopeNote);
+      const warning = document.createElement('p');
+      warning.id = 'standing-uncovered';
+      warning.className = 'notice';
+      warning.setAttribute('role', 'status');
+      endField.append(warning);
+      const dateInput = $('#standing-form-endDate', root);
+      const priorEnd = endDate;
+      dateInput.setAttribute('aria-describedby', `${dateInput.getAttribute('aria-describedby')} ${warning.id}`);
+      const estimate = () => {
+        const { endDate, bindingIds = [], actions = [] } = form.values();
+        destinations.counts(host, bindingIds);
+        const force = fresh({ endDate });
+        const proofNote = $('#standing-proof', host);
+        if (proofNote) put(proofNote, force ? V.confirm.note() : useLogin ? V.confirm.orderNote() : recent ? V.confirm.recentNote(recent) : V.confirm.note());
+        const password = $('#standing-form-password', host);
+        if (password && !needsPassword({ endDate })) password.value = '';
+        if (previous) {
+          const removed = previous.bindingIds.filter((id) => !bindingIds.includes(id));
+          const added = bindingIds.filter((id) => !previous.bindingIds.includes(id));
+          const lost = previous.actions.filter((a) => !actions.includes(a));
+          const shortens = endDate && (!end || Date.parse(endDate) < Date.parse(priorEnd));
+          const describe = (id) => {
+            const row = rows.find((r) => r.id === id);
+            return row ? `${destinations.name(row)} · ${destinations.address(row)}`
+              : html`<details><summary>Binding no longer available</summary><code class="break">${id}</code></details>`;
+          };
+          const removal = JSON.stringify([removed, lost, shortens && endDate, bindingIds, actions]);
+          if (lastRemoval !== removal) acknowledgement.querySelector('input').checked = false;
+          lastRemoval = removal;
+          acknowledgement.hidden = !(removed.length || lost.length || shortens);
+          put($('#standing-difference', root), html`<p>${previous.bindingIds.length - removed.length} kept · ${added.length} added · ${removed.length} removed</p>
+            ${added.map((id) => html`<div>Add · ${describe(id)}</div>`)}
+            ${removed.map((id) => html`<div>${rows.some((r) => r.id === id) && 'Remove · '}${describe(id)}</div>`)}
+            ${lost.map((a) => html`<p>Stop · ${STANDING_WORDS[a]?.[0] || a}</p>`)}
+            ${shortens && html`<p>The new approval ends sooner.</p>`}`);
+        }
+        // What the current choice leaves out, so a person is not surprised that the request on the overview stays.
+        const blocked = new Map(rows.filter((r) => !actions.includes('deliver') || !bindingIds.includes(r.id))
+          .map((r) => [r.consumerId, destinations.name(r)]));
+        const left = [
+          ...blocked.values(),
+          ...preview.actions.filter((a) => !actions.includes(a)).map((a) => STANDING_WORDS[a]?.[0] || ACTION_WORDS[a] || a),
+        ];
+        const short = Date.parse(endDate) > clock.now() && endsBeforeRenewal(endDate, c);
+        const scope = [left.length ? `Still needs approval: ${left.join(', ')}.` : '',
+          blocked.size ? 'Automatic delivery requires permission to deliver and all destinations on that system selected.' : ''].filter(Boolean).join(' ');
+        scopeNote.className = blocked.size ? 'notice' : 'hint';
+        if (previous && blocked.size && previous.actions.includes('deliver') &&
+          rows.some((r) => blocked.has(r.consumerId) && previous.bindingIds.includes(r.id))) acknowledgement.hidden = false;
+        if (scopeNote.textContent !== scope) scopeNote.textContent = scope;
+        scopeNote.hidden = !scope;
+        if (warning.textContent !== (short || '')) warning.textContent = short || '';
+        warning.hidden = !short;
+      };
+      $('#standing-host', root).addEventListener('input', estimate);
+      destinations.bind(host, estimate);
+      estimate();
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.textContent = replacement ? 'Finish without confirming' : 'Cancel';
+      cancel.onclick = closeModal;
+      $('#standing-form .form-actions', root).append(cancel);
+      $('#modal-title', root).focus({ preventScroll: true });
+    })();
+  }
+
+  V.actions.register('standing-approval', (el) => standingDialog(el.dataset.id));
+
+  V.actions.register('confirm-standing-approval', (el) => {
+    const params = { id: el.dataset.id };
+    const removeEndDate = el.dataset.removeEndDate === 'true';
+    const heading = removeEndDate ? 'Remove end date' : 'Re-confirm standing approval';
+    return V.confirm.dialog({
+      heading,
+      confirm: removeEndDate ? 'Remove end date' : 'Re-confirm approval',
+      route: 'reauthStandingApproval',
+      params,
+      policyAction: removeEndDate ? 'remove_end_date' : 'reconfirm_standing',
+      change: { removeEndDate },
+      body: (async () => {
+        const [{ approvals }, map] = await Promise.all([api.call('approvals'), lookup({ bindings: true })]);
+        const a = approvals.find((item) => item.id === params.id && item.state === 'active');
+        if (!a) throw new Error('This approval is no longer active.');
+        const c = await api.call('certificate', { params: { id: a.certificateId } });
+        return html`<p>${removeEndDate ? `This approval currently ends on ${V.ui.dateTime(a.expiresAt)}. Removing the date keeps it in force while its scope matches, until revoked or replaced.` : 'Re-confirm this approval as the administrator responsible for it.'}</p>
+          <dl class="definition">
+            <div><dt>Certificate</dt><dd><strong>${c.name}</strong> ${environment(c.environment)}<small>${c.names.join(', ')}</small></dd></div>
+            <div><dt>Certificate authority</dt><dd>${nameOf(map, 'ca_profile', a.caProfileId)}</dd></div>
+            <div><dt>May be delivered to</dt><dd>${a.bindingIds.length ? html`<ul class="plain">${a.bindingIds.map((id) => html`<li>${nameOf(map, 'binding', id)}</li>`)}</ul>` : 'No bindings'}</dd></div>
+            <div><dt>Allowed actions</dt><dd>${actionList(a.actions)}</dd></div>
+          </dl>`;
+      })(),
+      send: ({ ownPassword, reauthId }) => api.call('confirmStandingApproval', { params, body: { removeEndDate, password: ownPassword, reauthId } }),
+      done: () => { toast(removeEndDate ? 'End date removed.' : 'Standing approval re-confirmed.'); V.app.reload(); },
+    });
+  });
+
+  V.actions.register('revoke-approval', (el) =>
+    perform({
+      heading: `Revoke ${el.dataset.label || 'this approval'}`,
+      body: html`<p>The approval ends now. A call that already started may finish. Later steps may wait for a new approval. Automatic rollback remains available if a delivery fails. An approval that was already used cannot be revoked.</p>
+        ${el.dataset.warn && html`<p class="notice">${el.dataset.warn}</p>`}`,
+      confirm: 'Revoke',
+      confirmationAction: 'revoke',
+      typedTarget: el.dataset.name,
+      tone: 'danger',
+      done: 'Approval revoked.',
+      request: () => ['revokeApproval', { params: { id: el.dataset.id } }],
+      after: () => V.app.reload(),
+      hasKey: false,
+    }),
+  );
+
+  // ---- the approvals screen -------------------------------------------------------------------
+  const STATE_CHIP = { active: ['success', 'Active'], used: ['neutral', 'Used'], revoked: ['neutral', 'Revoked'], expired: ['warning', 'Expired'], scope_changed: ['warning', 'Scope changed'] };
+  const USED_BY = [
+    [/^job_/, (id) => html`Job <a href="#jobs/${id}">${id}</a>`],
+    [/^binding:/, (id, map) => html`The pairing ${map.get('binding:' + id.slice(8))?.name || id.slice(8)}`],
+    [/^dns_profile:/, (id, map) => html`The test of ${map.get('dns_profile:' + id.slice(12))?.name || id.slice(12)}`],
+    [/^connection_profile:/, (id, map) => html`The new pins of ${map.get('connection_profile:' + id.slice(19))?.name || id.slice(19)}`],
+  ];
+  const usedBy = (approval, map) => {
+    if (!approval.usedBy) return '';
+    const rule = USED_BY.find(([pattern]) => pattern.test(approval.usedBy));
+    return rule ? rule[1](approval.usedBy, map) : approval.usedBy;
+  };
+
+  /**
+   * The reason of an approval, when a person wrote one. Single-use approvals given before the dialog had a
+   * reason field of its own carry the dialog's heading, which "What it names" already says in full.
+   */
+  const HEADING_REASON = /^(Pair .+ with .+|Deliver version \d+ to .+|Redeploy an existing version to .+|Import only to .+|Roll back .+|Retry this job|Retry the delivery to .+|Issue this certificate|Force renewal of .+|Test .+|Replace the pinned keys of .+)$/;
+  const typedReason = (a) => !!a.reason && !(a.kind !== 'standing' && HEADING_REASON.test(a.reason));
+
+  function nameOf(map, type, id, templateVersionLabels) {
+    if (type === 'certificate_template_version') return templateVersionLabels?.[id] || 'Unavailable template version';
+    return map?.get(type + ':' + id)?.name || (type === 'binding_place' ? placeName(id) : id);
+  }
+
+  function whatItNames(a, map) {
+    if (a.action === 'reissue_deliver') return html`<strong>Reissue and deliver ${nameOf(map, 'certificate', a.certificateId)}</strong>
+      <small>${a.bindingIds.map((id) => nameOf(map, 'binding', id)).join(', ')}</small>`;
+    if (a.action === 'acme_enroll') {
+      const profile = a.objects.find((o) => o.type === 'acme_profile');
+      return html`<strong>ACME enrollment grant</strong>
+        ${profile && html`<small><a href="#settings/acme/${encodeURIComponent(profile.id)}">${nameOf(map, profile.type, profile.id)}</a></small>`}`;
+    }
+    if (a.kind === 'standing' && a.action === 'agent_update')
+      return html`<strong>Automatic agent updates</strong><small>${a.objects.map((o) => nameOf(map, o.type, o.id)).join(', ')}</small>`;
+    if (a.kind === 'standing')
+      return html`<strong>Unattended renewal of ${nameOf(map, 'certificate', a.certificateId)}</strong>
+        <small>CA: ${nameOf(map, 'ca_profile', a.caProfileId)}</small>
+        <small>${a.bindingIds.length ? 'May deliver to: ' + a.bindingIds.map((id) => nameOf(map, 'binding', id)).join('; ') : 'Delivers nowhere by itself'}</small>
+        <small>Allows: ${a.actions.map((x) => lcFirst((STANDING_WORDS[x] && STANDING_WORDS[x][0]) || ACTION_WORDS[x] || x)).join('; ')}</small>`;
+    const release = a.objects.find((o) => o.type === 'agent_release');
+    const host = a.objects.find((o) => o.type === 'worker_host');
+    if (release && host) {
+      return html`<strong>${ACTION_WORDS[a.action]}</strong><small>Host ${nameOf(map, host.type, host.id)}</small>${agentRelease(release.id)}`;
+    }
+    return html`<strong>${ACTION_WORDS[a.action] || a.action}</strong>
+      <small>${a.objects.map((o) => `${TYPE_WORDS[o.type] || o.type}: ${nameOf(map, o.type, o.id, a.templateVersionLabels)}`).join('; ')}</small>`;
+  }
+
+  views.approvals = {
+    section: 'approvals',
+    title: 'Approvals',
+    async load() {
+      const [{ approvals }, { jobs }, map] = await Promise.all([api.call('approvals'), api.call('jobs'), lookup({ bindings: true })]);
+      return { approvals, jobs, map };
+    },
+    render({ approvals, jobs, map }) {
+      const filter = V.approvalFilter || '';
+      const kind = V.approvalKindFilter || '';
+      const shown = approvals.filter((a) => (!filter || a.state === filter) && (!kind || a.kind === kind));
+      const running = (a) => jobs.filter((j) => j.approvalId === a.id);
+      const admin = isAdmin();
+      return html`${title('Approvals', 'What an administrator approved, who gave it, when, and how it was used. Newest first.')}
+        ${panel('All approvals', approvals.length
+          ? html`<div class="filter-row">
+                <span class="filter-field">
+                  <label for="approval-filter">Show</label>
+                  <select id="approval-filter" data-approval-filter>${[['', 'Every approval'], ['active', 'Active'], ['used', 'Used'], ['revoked', 'Revoked'], ['expired', 'Expired'], ['scope_changed', 'Scope changed']].map(([v, l]) => html`<option value="${v}" ${v === filter && html`selected`}>${l}</option>`)}</select>
+                </span>
+                <span class="filter-field">
+                  <label for="approval-kind-filter">Kind</label>
+                  <select id="approval-kind-filter" data-approval-kind-filter>${[['', 'Single-use and standing'], ['single_use', 'Single-use'], ['standing', 'Standing']].map(([v, l]) => html`<option value="${v}" ${v === kind && html`selected`}>${l}</option>`)}</select>
+                </span>
+              </div>
+              ${shown.length
+                ? table(['State', 'What it names', 'Given', fit('Ends'), 'Used for', ''],
+                    shown.map((a) => {
+                      const [tone, text] = a.supersededBy ? ['neutral', 'Replaced'] : STATE_CHIP[a.state] || ['neutral', a.state];
+                      const under = a.kind === 'standing' ? running(a) : [];
+                      return [
+                        html`${chip(tone, text)}${a.supersededBy && html`<small>Replaced by <code class="break">${a.supersededBy}</code></small>`}<small>${a.kind === 'standing' ? 'Standing' : 'Single-use'}</small><small><code title="${a.id}">${a.id.slice(0, 12)}…</code></small>`,
+                        whatItNames(a, map),
+                        html`${person(a.createdBy)}<small>${when(a.createdAt)}</small>${a.confirmedBy && html`<small>Re-confirmed by ${person(a.confirmedBy)}</small>`}${a.auto && a.via === 'mcp' && html`<small>Automatic MCP grant</small>`}${typedReason(a) && html`<small class="approval-reason">${a.reason}</small>`}`,
+                        a.state === 'revoked' ? html`Revoked ${when(a.revokedAt)}<small>by ${person(a.revokedBy)}</small>` : a.expiresAt ? when(a.expiresAt) : 'No end date',
+                        a.kind === 'standing' && a.action === 'agent_update' ? html`<a href="#hosts">See host updates</a>` : a.kind === 'standing'
+                          ? a.action === 'acme_enroll' ? 'Enrollment and renewal'
+                          : under.length ? html`${under.length} job${under.length === 1 ? '' : 's'}<small>${under.slice(0, 4).map((j) => html`<a href="#jobs/${j.id}">${j.id.slice(0, 12)}…</a> `)}</small>` : 'No job yet'
+                          : a.usedAt ? html`${usedBy(a, map)}<small>${when(a.usedAt)}</small>` : a.state === 'active' ? 'Not used yet' : '',
+                        (a.state === 'active' || a.state === 'scope_changed') && !a.usedAt
+                          ? html`<div class="actions">${a.kind === 'standing' && a.state === 'active' && !a.action && standingChanges(a)}
+                            ${button('Revoke…', { action: 'revoke-approval', data: { id: a.id, name: a.revokeName, label: a.action === 'acme_enroll' ? 'the ACME enrollment grant' : a.kind === 'standing' && !a.action ? `the standing approval of ${nameOf(map, 'certificate', a.certificateId)}` : lcFirst(ACTION_WORDS[a.action] || a.action) }, tone: 'danger', allowed: admin, reason: roleReason('manage') })}</div>`
+                          : '',
+                      ];
+                    }), 'Approvals, newest first')
+                : empty('Nothing in this state', 'Choose another state above to see the rest.')}`
+          : empty('No approval has been given', 'Give an approval from the action that needs it, or from a production certificate for unattended renewal.'),
+          { count: approvals.length })}`;
+    },
+    bind(root) {
+      const select = $('#approval-filter', root);
+      if (select)
+        select.onchange = () => {
+          V.approvalFilter = select.value;
+          V.app.reload();
+        };
+      const kind = $('#approval-kind-filter', root);
+      if (kind)
+        kind.onchange = () => {
+          V.approvalKindFilter = kind.value;
+          V.app.reload();
+        };
+    },
+  };
+
+  V.approvals = {
+    pendingRenewal, admittedRenewal, awaitingRenewal, renewalButton, loadPeople, perform, lookup, need: (question) => api.call('approvalPreview', { body: question }), certificatePanel, standingDialog, standingOf, soon, ACTION_WORDS, LIMITS, objectsOf, objectList, approvalFailure };
+  void ago; void linkButton; void may; void model;
+})();

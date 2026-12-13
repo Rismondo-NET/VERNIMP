@@ -1,0 +1,56 @@
+package approval
+
+import (
+	"context"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+type confirmationKey struct{}
+
+type ConfirmationRule struct {
+	TypedName bool `json:"typedName"`
+	Fresh     bool `json:"fresh"`
+}
+
+// Revoking an MCP or metrics token needs no typed name. Those credentials can
+// be replaced by creating a new token.
+var confirmationRules = map[string]ConfirmationRule{
+	Standing:             {Fresh: true},
+	"revoke":             {TypedName: true},
+	ActionCARevoke:       {TypedName: true},
+	ActionExportKey:      {TypedName: true, Fresh: true},
+	"remove_end_date":    {Fresh: true},
+	"reconfirm_standing": {Fresh: true},
+}
+
+func RuleFor(action string) ConfirmationRule { return confirmationRules[action] }
+
+func ConfirmationRules() map[string]ConfirmationRule { return confirmationRules }
+
+type confirmation struct {
+	proof authn.Confirmation
+	check func(context.Context, store.Querier) error
+}
+
+func WithConfirmation(ctx context.Context, proof authn.Confirmation, check func(context.Context, store.Querier) error) context.Context {
+	return context.WithValue(ctx, confirmationKey{}, confirmation{proof, check})
+}
+
+func CheckConfirmation(ctx context.Context, q store.Querier) error {
+	if value, ok := ctx.Value(confirmationKey{}).(confirmation); ok {
+		return value.check(ctx, q)
+	}
+	return nil
+}
+
+func ConfirmationDetail(ctx context.Context, detail map[string]any) {
+	if value, ok := ctx.Value(confirmationKey{}).(confirmation); ok {
+		detail["authentication"] = value.proof.Method
+		detail["authenticated_ms"] = store.Ms(value.proof.At)
+		detail["authentication_reused"] = value.proof.Reused
+	} else if IsMCP(ctx) {
+		detail["authentication"] = "mcp_token"
+	}
+}

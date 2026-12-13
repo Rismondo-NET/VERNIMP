@@ -1,0 +1,11 @@
+/* Generated from web/brand/brand.json by web/brand/_review/build-brand.mjs. Do not edit. */
+:root {
+  --brand-accent: #b9474f;
+  --brand-accent-hover: color-mix(in srgb, #b9474f 94%, #ffffff);
+  --brand-accent-ink: #ffffff;
+  --brand-accent-soft: #b9474f14;
+  --brand-graphite: #080f14;
+  --brand-white: #f5f7fa;
+  --brand-sidebar-gradient: linear-gradient(165deg, #060c11 0%, #11161d 50%, #271f29 100%);
+  --brand-sidebar-gradient-reverse: linear-gradient(165deg, #271f29 0%, #11161d 50%, #060c11 100%);
+}

@@ -1,0 +1,854 @@
+function Open-WorkerLock([string] $Directory) {
+    return [IO.File]::Open((Join-Path $Directory 'instance.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+}
+function Write-WorkerAtomic([string] $Path, [byte[]] $Bytes) {
+    # The caller owns the instance lock. Write, flush to disk, and replace on
+    # the same volume. Never delete the destination to make a rename succeed.
+    # The body is bytes, never a string, because it can hold the receipt.
+    # The caller clears its own copy.
+    $temp = $Path + '.new'
+    $stream = [IO.FileStream]::new($temp, 'Create', 'Write', 'None', 4096, 'WriteThrough')
+    try { $stream.Write($Bytes, 0, $Bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    if ([IO.File]::Exists($Path)) {
+        $backup = $Path + '.old'
+        # Framework's PowerShell binder turns a null string into an empty
+        # path. Always use an explicit protected backup on both editions.
+        [IO.File]::Replace($temp, $Path, $backup)
+        [IO.File]::Delete($backup)
+    } else { [IO.File]::Move($temp, $Path) }
+}
+function Write-WorkerText([string] $Path, [string] $Text) {
+    # Only for content that never holds a secret: the mode and the log.
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($Text)
+    try { Write-WorkerAtomic $Path $bytes } finally { [Array]::Clear($bytes, 0, $bytes.Length) }
+}
+function Save-WorkerIdentityState($Context, $State) {
+    # The state holds the receipt as a Secret; the C# writer puts it straight into bytes.
+    $bytes = [Vernimp.Windows.WireJson]::Encode($State)
+    try { Write-WorkerAtomic (Join-Path $Context.Directory 'identity.json') $bytes } finally { [Array]::Clear($bytes, 0, $bytes.Length) }
+}
+function Read-WorkerIdentityState([string] $Directory) {
+    $file = [IO.FileInfo]::new((Join-Path $Directory 'identity.json'))
+    if (!$file.Exists -or $file.Length -gt 4096) { throw 'identity_missing_or_invalid' }
+    $raw = [IO.File]::ReadAllBytes($file.FullName)
+    try { $state = ConvertFrom-WorkerJson $raw } finally { [Array]::Clear($raw, 0, $raw.Length) }
+    Assert-WorkerShape $state @('origin','hostname','root','key','public_key','receipt','id','client')
+    $null = ConvertTo-WorkerOrigin $state.origin
+    Assert-WorkerDNS $state.hostname
+    Assert-WorkerFingerprint $state.root
+    Assert-WorkerPattern $state.key '\AVernimpWorker-[a-f0-9]{32}\z'
+    Assert-WorkerFingerprint $state.public_key -Optional
+    Assert-WorkerFingerprint $state.client -Optional
+    if ($state.id -isnot [string] -or $state.receipt -isnot [Vernimp.Windows.Secret]) { throw 'identity_missing_or_invalid' }
+    if ($state.id -cne '') { Assert-WorkerId $state.id }
+    return ,$state
+}
+function Open-WorkerOperationLock([string] $Directory) {
+    return [IO.File]::Open((Join-Path $Directory 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+}
+function Enter-WorkerUninstall([string] $Directory, $Clock, [scriptblock] $Stop, [scriptblock] $Unregister, $Operation = $null) {
+    # Stop the task, take the instance lock and the operation lock (the stopped process may need a
+    # moment to release them; the retry is bounded), and only then unregister the task. If a lock
+    # never frees, nothing is unregistered. A lock passed in stays the caller's to dispose.
+    & $Stop
+    $instance = $null; $opened = $null
+    try {
+        for ($attempt = 0; ; $attempt++) {
+            try {
+                if ($null -eq $instance) { $instance = Open-WorkerLock $Directory }
+                if ($null -eq $Operation) { $opened = Open-WorkerOperationLock $Directory; $Operation = $opened }
+                break
+            } catch {
+                if ($attempt -ge 10) { throw 'The worker is still running and holds its locks. The task was left registered; retry once it has stopped.' }
+                & $Clock.Wait 1
+            }
+        }
+        & $Unregister
+        return @{ Instance = $instance; Operation = $Operation }
+    } catch {
+        if ($null -ne $instance) { $instance.Dispose() }
+        if ($null -ne $opened) { $opened.Dispose() }
+        throw
+    }
+}
+# The installed code, in the order it is hashed and replaced. Bootstrap comes first: it is what
+# undoes a half-done upgrade, so it has to be in place before anything else changes.
+$script:WorkerCodeFiles = @('Bootstrap-Worker.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Clock.ps1','Wire.ps1','State.ps1','Agent.ps1','TlsValidation.cs','Secrets.cs','HttpSys.cs','WindowsTargets.cs','Start-Worker.ps1','Status-Worker.ps1','Clear-WorkerHold.ps1','Uninstall-Worker.ps1','Dns.ps1','Adcs.ps1')
+# Record the first release containing each file added to the installed set.
+# A downgrade can remove only names owned by the installed release.
+$script:WorkerCodeIntroduced = @{
+    'Dns.ps1' = [version]'1.1.15'
+    'RolesDirectory.ps1' = [version]'1.1.18'
+    'RolesRemote.ps1' = [version]'1.1.18'
+    'WindowsTargets.cs' = [version]'1.1.18'
+    'Adcs.ps1' = [version]'1.1.22'
+}
+# Parallel releases carry different files even when their version numbers overlap in these ranges.
+$script:WorkerCodeOmitted = @{
+    '1.1.18' = @('Dns.ps1')
+    '1.1.19' = @('Dns.ps1')
+    '1.1.20' = @('Dns.ps1')
+    '1.1.22' = @('RolesDirectory.ps1','RolesRemote.ps1','WindowsTargets.cs')
+}
+function Get-WorkerSha256([byte[]] $Bytes) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-', '').ToLowerInvariant() } finally { $sha.Dispose() }
+}
+function Get-WorkerFileHash([string] $Path) {
+    if (![IO.File]::Exists($Path)) { return '-' }
+    return Get-WorkerSha256 ([IO.File]::ReadAllBytes($Path))
+}
+function Get-WorkerCodeHash([string] $Path) {
+    # A code file's identity: CRLF counts as LF, so a checkout, an archive and a copy of one release
+    # agree. Latin-1 maps every byte to one character and back, so nothing else changes.
+    if (![IO.File]::Exists($Path)) { return '-' }
+    $latin = [Text.Encoding]::GetEncoding(28591)
+    return Get-WorkerSha256 ($latin.GetBytes($latin.GetString([IO.File]::ReadAllBytes($Path)).Replace("`r`n", "`n")))
+}
+function Get-WorkerCodeDigest([string] $Directory) {
+    $lines = @(foreach ($name in (Get-WorkerReleaseFiles $Directory)) {
+        $name + ':' + (Get-WorkerCodeHash (Join-Path $Directory $name))
+    })
+    return Get-WorkerSha256 ([Text.Encoding]::ASCII.GetBytes($lines -join "`n"))
+}
+function Get-WorkerCodeRelease([string] $Directory) {
+    # The release number in that directory's Wire.ps1, read as text; empty when there is none.
+    $path = Join-Path $Directory 'Wire.ps1'
+    if (![IO.File]::Exists($path)) { return '' }
+    $found = [regex]::Match([IO.File]::ReadAllText($path), "\bAgent = '([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})'")
+    if ($found.Success) { return $found.Groups[1].Value }
+    return ''
+}
+function Get-WorkerReleaseFiles([string] $Directory) {
+    $release = Get-WorkerCodeRelease $Directory
+    foreach ($name in $script:WorkerCodeFiles) {
+        if ($name -cin $script:WorkerCodeOmitted[$release]) { continue }
+        if (!$script:WorkerCodeIntroduced.ContainsKey($name) -or
+            ($release -cne '' -and [version]$release -ge $script:WorkerCodeIntroduced[$name])) { $name }
+    }
+}
+function Get-WorkerAgentVersion([string] $Directory) {
+    # <release>+<8 hex of the code digest>: which release, and which bytes.
+    $release = Get-WorkerCodeRelease $Directory
+    if ($release -ceq '') { $release = '0.0.0' }
+    return $release + '+' + (Get-WorkerCodeDigest $Directory).Substring(0, 8)
+}
+function Get-WorkerCodeChanges([string] $Source, [string] $Directory) {
+    if ((Get-WorkerCodeRelease $Source) -ceq '') { throw 'worker_release_incomplete' }
+    $offered = @(Get-WorkerReleaseFiles $Source)
+    foreach ($name in $offered) {
+        $new = Get-WorkerCodeHash (Join-Path $Source $name)
+        if ($new -ceq '-') { throw 'worker_release_incomplete' }
+        if ($new -cne (Get-WorkerCodeHash (Join-Path $Directory $name))) { $name }
+    }
+    foreach ($name in (Get-WorkerReleaseFiles $Directory)) {
+        if ($name -cnotin $offered -and [IO.File]::Exists((Join-Path $Directory $name))) { $name }
+    }
+}
+function Test-WorkerDowngrade([string] $Source, [string] $Directory) {
+    # Hashes do not order releases; the release number does. An installed number that cannot be
+    # read is not shown to be older. Two builds with one number cannot be told apart.
+    $installed = Get-WorkerCodeRelease $Directory
+    $offered = Get-WorkerCodeRelease $Source
+    if ($installed -ceq '' -or $offered -ceq '') { return $true }
+    return ([version]$installed -gt [version]$offered)
+}
+function Move-WorkerCodeFile([string] $New, [string] $Target, [string] $Old) {
+    if ([IO.File]::Exists($Target)) { [IO.File]::Replace($New, $Target, $Old) } else { [IO.File]::Move($New, $Target) }
+}
+function Install-WorkerCode([string] $Source, [string] $Directory, [string[]] $Names) {
+    # The caller holds both locks. Every new file is staged and checked first; then the marker is
+    # written, the files are swapped, and removing the marker commits. Any failure puts the previous
+    # set back, here or, if this process dies, at the next start (Restore-WorkerCode).
+    $offered = @(Get-WorkerReleaseFiles $Source)
+    $installed = @(Get-WorkerReleaseFiles $Directory)
+    foreach ($name in $Names) {
+        if ($name -cnotin $offered -and $name -cnotin $installed) { throw 'worker_upgrade_failed' }
+    }
+    $marker = Join-Path $Directory 'upgrade.pending'
+    try {
+        $lines = @()
+        foreach ($name in $Names) {
+            $path = Join-Path $Directory $name
+            [IO.File]::Delete($path + '.old'); [IO.File]::Delete($path + '.new')
+            if ($name -cnotin $offered) {
+                if (![IO.File]::Exists($path)) { throw 'worker_upgrade_failed' }
+                # The older bootstrap also understands a replacement with
+                # only a backup. It will restore the file after interruption.
+                $lines += 'replace ' + $name
+                continue
+            }
+            [IO.File]::Copy((Join-Path $Source $name), $path + '.new', $false)
+            Unblock-File -LiteralPath ($path + '.new')
+            if ((Get-WorkerFileHash ($path + '.new')) -cne (Get-WorkerFileHash (Join-Path $Source $name))) { throw 'worker_upgrade_failed' }
+            $lines += $(if ([IO.File]::Exists($path)) { 'replace ' + $name } else { 'add ' + $name })
+        }
+        Write-WorkerText $marker (($lines -join "`r`n") + "`r`n")
+        foreach ($name in $Names) {
+            $path = Join-Path $Directory $name
+            if ($name -cin $offered) { Move-WorkerCodeFile ($path + '.new') $path ($path + '.old') }
+            else { [IO.File]::Move($path, $path + '.old') }
+        }
+        [IO.File]::Delete($marker)
+    } catch {
+        try {
+            $null = Restore-WorkerCode $Directory
+            foreach ($name in $Names) { [IO.File]::Delete((Join-Path $Directory $name) + '.new') }
+        } catch { throw 'worker_upgrade_restore_failed' }
+        throw 'worker_upgrade_failed'
+    }
+    foreach ($name in $Names) { try { [IO.File]::Delete((Join-Path $Directory $name) + '.old') } catch { } }
+}
+function Test-WorkerReportMayBePending([string] $Directory, $Journal, $Clock) {
+    # Releases before 1.1.0 free the operation lock before they send the report, and keep trying
+    # until the lease deadline. No lease is longer than 120 seconds, so after that nothing is sent.
+    $installed = Get-WorkerCodeRelease $Directory
+    if ($installed -cne '' -and [version]$installed -ge [version]'1.1.0') { return $false }
+    if ($null -ne $Journal.Pending -or ![IO.File]::Exists($Journal.Path)) { return $false }
+    $age = ((& $Clock.Utc) - [IO.File]::GetLastWriteTimeUtc($Journal.Path)).TotalSeconds
+    return ([Math]::Abs($age) -lt $script:WorkerV1.Lease)
+}
+function Get-WorkerModeName([string] $Directory) {
+    try { if (Read-WorkerMode $Directory) { return 'read-only' } else { return 'delivery' } }
+    catch { return 'unreadable' }
+}
+function Format-WorkerModeStatement([string] $Before, [bool] $ReadOnly) {
+    $after = if ($ReadOnly) { 'read-only' } else { 'delivery' }
+    $change = if ($Before -ceq $after) { 'The mode did not change.' }
+    elseif ($ReadOnly) { 'THE MODE CHANGED: delivery is off, imports and bindings are refused.' }
+    else { 'THE MODE CHANGED: delivery is on.' }
+    return 'Local mode before this run: ' + $Before + '. Local mode now: ' + $after + '. ' + $change
+}
+function Update-WorkerInstallation([string] $Source, [string] $Directory, $Clock, [ValidateSet('keep','read-only','delivery')][string] $Mode, [bool] $AllowDowngrade, [scriptblock] $Stop, [scriptblock] $Start) {
+    # An existing installation: replace the code if any of it differs, then set the mode, which stays
+    # as it is unless one was asked for. A refusal changes nothing. Identity, holds, journal, keys
+    # and the task's registration are never replaced.
+    try { $operation = Open-WorkerOperationLock $Directory } catch { throw 'worker_operation_running' }
+    $instance = $null; $stopped = $false; $done = $false; $restartFailed = $false
+    try {
+        $before = Get-WorkerModeName $Directory
+        # What cannot be read cannot be kept: that becomes read-only, the same as a missing file.
+        $readOnly = if ($Mode -ceq 'keep') { $before -cne 'delivery' } else { $Mode -ceq 'read-only' }
+        $unfinished = [IO.File]::Exists((Join-Path $Directory 'upgrade.pending'))
+        $names = @(Get-WorkerCodeChanges $Source $Directory)
+        if ($unfinished -or $names.Count -gt 0) {
+            # Wire.ps1 in an interrupted swap may belong to either release.
+            if (!$unfinished -and !$AllowDowngrade -and (Test-WorkerDowngrade $Source $Directory)) { throw 'worker_downgrade_refused' }
+            # With the operation lock held no operation runs. An interrupted import still has to be
+            # undone, by the code that started it. Any other intent without a result is dead: its
+            # process is gone, nothing replays it, and it stays in the journal for the server to
+            # settle by reading the host.
+            $journal = Open-WorkerJournal $Directory
+            if ($null -ne $journal.Import) { throw 'worker_operation_unresolved' }
+            if (Test-WorkerReportMayBePending $Directory $journal $Clock) { throw 'worker_report_may_be_pending' }
+            $stopped = $true
+            $locks = Enter-WorkerUninstall $Directory $Clock $Stop {} $operation
+            $instance = $locks.Instance
+            # Before comparing: staging over an unfinished swap would delete the only previous copy.
+            $null = Restore-WorkerCode $Directory
+            if (!$AllowDowngrade -and (Test-WorkerDowngrade $Source $Directory)) { throw 'worker_downgrade_refused' }
+            if ($null -ne $journal.Pending) {
+                Write-WorkerLog @{ Directory = $Directory; Clock = $Clock } 'upgrade_dead_intent' $journal.Pending
+                Write-Host (Get-WorkerEventText ('upgrade_dead_intent:' + $journal.Pending))
+            }
+            $old = Get-WorkerCodeDigest $Directory
+            $names = @(Get-WorkerCodeChanges $Source $Directory)
+            if ($names.Count -gt 0) { Install-WorkerCode $Source $Directory $names }
+            Write-Host ('Installed code replaced. Old digest: ' + $old)
+            Write-Host ('                         New digest: ' + (Get-WorkerCodeDigest $Directory))
+        } else { Write-Host ('Installed code is unchanged. Digest: ' + (Get-WorkerCodeDigest $Directory)) }
+        Set-WorkerMode $Directory $readOnly
+        if ($Mode -ceq 'delivery') { Save-WorkerRoleConsent $Directory }
+        if ($Mode -ceq 'read-only') { [IO.File]::Delete((Join-Path $Directory 'delivery-consent.json')) }
+        Write-Host (Format-WorkerModeStatement $before $readOnly)
+        $done = $true
+    } finally {
+        if ($null -ne $instance) { $instance.Dispose() }
+        $operation.Dispose()
+        # Whatever happened, a task that was suspended is resumed; and a finished run leaves the
+        # worker running, which also repairs a task an interrupted run left disabled. A failure here
+        # does not take the place of an earlier one.
+        if ($stopped -or $done) {
+            try { & $Start }
+            catch { $restartFailed = $true; Write-Host (Get-WorkerEventText 'worker_task_restart_failed') }
+        }
+    }
+    if ($restartFailed) { throw 'worker_task_restart_failed' }
+}
+function Get-WorkerUpgradeAdvice([string] $Message, [string] $Directory) {
+    # What to say when a run on an existing installation did not finish.
+    $text = Get-WorkerEventText $Message
+    if ($text -ceq '') { $text = $Message }
+    if ($Message -ceq 'worker_task_restart_failed') { $text } else { 'The upgrade did not finish. ' + $text }
+    'This host already has a worker: do not uninstall it and do not delete anything in its state directory. Status-Worker.ps1 shows the installed version and mode. Correct the cause and run the installer again.'
+    if ([IO.File]::Exists((Join-Path $Directory 'upgrade.pending'))) {
+        'upgrade.pending is present: a swap was neither completed nor undone. The worker does not load a half-replaced set; running the installer again restores the previous one first.'
+    }
+}
+function Read-WorkerMode([string] $Directory) {
+    $path = Join-Path $Directory 'mode.json'
+    if (![IO.File]::Exists($path)) { return $true }
+    if (([IO.FileInfo]::new($path)).Length -gt 128) { throw 'worker_mode_invalid' }
+    $bytes = [IO.File]::ReadAllBytes($path)
+    # Whatever is wrong with the content, the cause is the mode file, not the network or the protocol.
+    try {
+        $mode = ConvertFrom-WorkerJson $bytes
+        Assert-WorkerShape $mode @('read_only')
+        if ($mode.read_only -isnot [bool]) { throw 'worker_mode_invalid' }
+    } catch { throw 'worker_mode_invalid' }
+    return $mode.read_only
+}
+function Set-WorkerMode([string] $Directory, [bool] $ReadOnly) {
+    Write-WorkerText (Join-Path $Directory 'mode.json') (ConvertTo-Json -Compress @{ read_only = $ReadOnly })
+}
+function Save-WorkerRoleConsent([string] $Directory) {
+    $consent = @{ version = $script:WorkerV1.Agent; kinds = @('iis','rdgw','rdp_listener','ldaps','winrm_https','sstp','rds_role') }
+    Write-WorkerText (Join-Path $Directory 'delivery-consent.json') (ConvertTo-Json -Compress $consent)
+}
+function Assert-WorkerRoleConsent([string] $Directory, [string] $Kind) {
+    try {
+        $path = Join-Path $Directory 'delivery-consent.json'
+        if (([IO.FileInfo]::new($path)).Length -gt 1024) { throw 'worker_role_consent_required' }
+        $consent = ConvertFrom-WorkerJson ([IO.File]::ReadAllBytes($path))
+        Assert-WorkerShape $consent @('version','kinds')
+        Assert-WorkerAgentVersion $consent.version
+        if ($consent.kinds -isnot [array] -or $Kind -cnotin $consent.kinds) { throw 'worker_role_consent_required' }
+    } catch { throw 'worker_role_consent_required' }
+}
+function Get-WorkerDeliveryWarning {
+    return @(
+        'Enabling delivery lets VERNIMP, over the private worker channel, do all of the following on this host:'
+        '  - import a private key and certificate into LocalMachine\My and its intermediate certificates into LocalMachine\CA;'
+        '  - change which certificate an EXISTING IIS HTTPS binding, the RD Gateway, or the RDP listener uses;'
+        '  - rotate the local NTDS LDAPS certificate, a named WinRM HTTPS listener, an RRAS SSTP certificate or one role in a local RDS deployment;'
+        '  - update a shared SSTP and IIS wildcard only when the pairing explicitly chooses it;'
+        '  - for the RDP listener, grant NETWORK SERVICE read access to the key it imported.'
+        'An LDAPS rotation removes the previous certificate entry from NTDS\My. Its key and its LocalMachine\My copy are retained.'
+        'SSTP and RDS certificate updates may restart the affected service.'
+        'Confirm only after the host, the roles and the paired bindings have been verified.'
+    ) -join [Environment]::NewLine
+}
+function Test-WorkerInputRedirected { return [Console]::IsInputRedirected }
+function Resolve-WorkerInstallMode([bool] $EnableDelivery, [scriptblock] $Confirm, $Logging, [bool] $ReadOnly = $false, [bool] $Existing = $false) {
+    # Returns 'read-only', 'delivery' or, for an existing installation with neither switch, 'keep'.
+    # A new installation is read-only without a question, and so is -ReadOnly. Turning delivery on
+    # needs the local administrator to type ENABLE, every time the switch is given, and is refused
+    # while PowerShell logging could record the worker's secrets.
+    if ($EnableDelivery -and $ReadOnly) { throw 'worker_mode_switches_conflict' }
+    if (!$EnableDelivery) {
+        if ($Existing -and !$ReadOnly) { return 'keep' }
+        return 'read-only'
+    }
+    $refusal = Get-WorkerLoggingRefusal $Logging
+    if ($refusal -cne '') { throw $refusal }
+    # Read-Host takes its answer from piped or redirected input, so that is refused before the
+    # question; with -NonInteractive it throws.
+    if (Test-WorkerInputRedirected) { throw 'worker_mode_no_console' }
+    try { $answer = & $Confirm } catch { throw 'worker_mode_no_console' }
+    if ($answer -cne 'ENABLE') { throw 'worker_mode_change_cancelled' }
+    return 'delivery'
+}
+# A hold stops IIS writes to an address and port after a write there that did not pass its checks.
+# It outlasts the operation and the process, and only a host administrator releases it, with
+# Clear-WorkerHold.ps1. No lease can: the server has no operation for it.
+$script:WorkerHoldReasons = @('check_not_completed','binding_http_sys_other_changed','binding_http_sys_other_unverified','binding_iis_other_changed','binding_iis_other_unverified','binding_iis_commit_failed')
+function Format-WorkerEndpoint([string] $Ip, [string] $Port) {
+    if ($Ip.Contains(':')) { return '[' + $Ip + ']:' + $Port }
+    return $Ip + ':' + $Port
+}
+function Read-WorkerIisHolds([string] $Directory) {
+    # No file is no hold. A file that is there but cannot be read or understood throws: it is not
+    # shown to hold nothing.
+    $path = Join-Path $Directory 'holds.json'
+    try {
+        try { $null = [IO.File]::GetAttributes($path) }
+        catch { if (Test-WorkerNotThere $_) { return }; throw }
+        if (([IO.FileInfo]::new($path)).Length -gt 65536) { throw 'hold_state_unreadable' }
+        $state = ConvertFrom-WorkerJson ([IO.File]::ReadAllBytes($path))
+        Assert-WorkerShape $state @('holds')
+        if ($state.holds -isnot [array]) { throw 'hold_state_unreadable' }
+        foreach ($hold in $state.holds) {
+            Assert-WorkerShape $hold @('ip','port','since','reason','operation')
+            Assert-WorkerPattern $hold.ip '\A(?:\*|[0-9a-f:.]{2,45})\z'
+            Assert-WorkerPattern $hold.port '\A[0-9]{1,5}\z'
+            $null = ConvertFrom-WorkerUtc $hold.since
+            if ($script:WorkerHoldReasons -cnotcontains $hold.reason) { throw 'hold_state_unreadable' }
+            Assert-WorkerId $hold.operation
+        }
+    } catch { throw 'hold_state_unreadable' }
+    return $state.holds
+}
+function Save-WorkerIisHolds([string] $Directory, $Holds) {
+    # Under the operation lock: the agent writes while it runs a lease, the clear script takes it.
+    Write-WorkerText (Join-Path $Directory 'holds.json') (ConvertTo-Json -Compress -Depth 4 -InputObject @{ holds = @($Holds) })
+}
+function Find-WorkerIisHold([string] $Directory, $Params) {
+    # The hold that covers a write to this binding, or nothing. "*" and the wildcard addresses
+    # cover every address of their port, both ways: their HTTP.sys entries serve it too.
+    try { $holds = @(Read-WorkerIisHolds $Directory) }
+    catch { return @{ ip = [string]$Params.ip; port = [string]$Params.port; reason = 'hold_state_unreadable' } }
+    $any = @('*','0.0.0.0','::')
+    foreach ($hold in $holds) {
+        if ($hold.port -ceq $Params.port -and ($hold.ip -ceq $Params.ip -or $any -ccontains $hold.ip -or $any -ccontains $Params.ip)) { return $hold }
+    }
+}
+function Set-WorkerIisHold([string] $Directory, $Params, [string] $Reason, [string] $Operation, [datetime] $Utc) {
+    $others = @(Read-WorkerIisHolds $Directory | Where-Object { !($_.ip -ceq $Params.ip -and $_.port -ceq $Params.port -and $_.operation -ceq $Operation) })
+    $hold = [ordered]@{ ip = [string]$Params.ip; port = [string]$Params.port; since = ConvertTo-WorkerUtc $Utc; reason = $Reason; operation = $Operation }
+    Save-WorkerIisHolds $Directory (@($others) + @($hold))
+}
+function Remove-WorkerIisHold([string] $Directory, $Params, [string] $Operation) {
+    # Only the operation that set a hold releases it, once its own checks have passed.
+    $others = @(Read-WorkerIisHolds $Directory | Where-Object { !($_.ip -ceq $Params.ip -and $_.port -ceq $Params.port -and $_.operation -ceq $Operation) })
+    Save-WorkerIisHolds $Directory $others
+}
+function Clear-WorkerIisHolds($Context, [scriptblock] $Confirm) {
+    # The administrator's release, at the console, as ENABLE is asked. Returns the endpoints
+    # released. Only what was shown is released: a hold set while the question stood stays.
+    $unreadable = $false; $shown = @()
+    try { $shown = @(Read-WorkerIisHolds $Context.Directory) } catch { $unreadable = $true }
+    if (!$unreadable -and $shown.Count -eq 0) { Write-Host 'No IIS write is held on this host.'; return }
+    if ($unreadable) { Write-Host 'The hold file (holds.json) cannot be read, so every IIS write is refused. Releasing it forgets whatever it held.' }
+    foreach ($hold in $shown) { Write-Host ('  ' + (Format-WorkerEndpoint $hold.ip $hold.port) + '  since ' + $hold.since + '  ' + $hold.reason) }
+    if (Test-WorkerInputRedirected) { throw 'worker_hold_no_console' }
+    try { $answer = & $Confirm } catch { throw 'worker_hold_no_console' }
+    if ($answer -cne 'CLEAR') { throw 'worker_hold_clear_cancelled' }
+    try { $lock = Open-WorkerOperationLock $Context.Directory } catch { throw 'worker_hold_busy' }
+    try {
+        if ($unreadable) {
+            Save-WorkerIisHolds $Context.Directory @()
+            Write-WorkerLog $Context 'iis_hold_cleared'
+            return
+        }
+        $keys = @(foreach ($hold in $shown) { $hold.ip + '|' + $hold.port + '|' + $hold.operation })
+        $now = @(Read-WorkerIisHolds $Context.Directory)
+        Save-WorkerIisHolds $Context.Directory @($now | Where-Object { $keys -cnotcontains ($_.ip + '|' + $_.port + '|' + $_.operation) })
+        foreach ($hold in $shown) {
+            $endpoint = Format-WorkerEndpoint $hold.ip $hold.port
+            Write-WorkerLog $Context 'iis_hold_cleared' $endpoint
+            $endpoint
+        }
+    } finally { $lock.Dispose() }
+}
+function Get-WorkerBindingKey($Binding) {
+    $p = $Binding.params
+    # Delimiters cannot occur in the site or host. The endpoint uses canonical IP text.
+    switch -CaseSensitive ($Binding.kind) {
+        'iis' { return ('iis|' + $p.site + '|' + $p.ip + '|' + $p.port + '|' + $p.hostname) }
+        'winrm_https' { return ('winrm_https|' + $p.address) }
+        'rds_role' { return ('rds_role|' + $p.role) }
+        default { return $Binding.kind }
+    }
+}
+function Test-WorkerRoleBindIntent($Binding) { return ($Binding.kind -cin @('ldaps','winrm_https','sstp','rds_role')) }
+function Test-WorkerRoleLeafRecorded($Journal, [string] $Fingerprint) {
+    foreach ($intent in $Journal.RoleBindIntents.Values) {
+        if ($intent.previous -ceq $Fingerprint -or $intent.written -ceq $Fingerprint) { return $true }
+    }
+    foreach ($table in @($Journal.Previous, $Journal.Written)) {
+        foreach ($key in $table.Keys) {
+            if ($key -cmatch '\A(?:ldaps\z|sstp\z|winrm_https\||rds_role\|)' -and $table[$key] -ceq $Fingerprint) { return $true }
+        }
+    }
+    return $false
+}
+function Set-WorkerRoleBindIntent($Journal, $Row) {
+    Assert-WorkerShape $Row @('phase','id','binding','previous','written','scope') @('rollback')
+    Assert-WorkerBinding $Row.binding
+    Assert-WorkerFingerprint $Row.previous -Optional
+    Assert-WorkerFingerprint $Row.written
+    Assert-WorkerFingerprint $Row.scope -Optional
+    $httpsScope = $Row.binding.kind -ceq 'sstp' -or ($Row.binding.kind -ceq 'rds_role' -and $Row.binding.params.role -ceq 'RDWebAccess')
+    if (!(Test-WorkerRoleBindIntent $Row.binding) -or $Row.previous -ceq $Row.written -or $httpsScope -ne ($Row.scope -cne '')) { throw 'journal_invalid' }
+    if ($Row.Contains('rollback') -and ($Row.binding.kind -cne 'ldaps' -or $Row.rollback -isnot [bool])) { throw 'journal_invalid' }
+    $Journal.RoleBindIntents[(Get-WorkerBindingKey $Row.binding)] = $Row
+}
+function Set-WorkerRoleEvent($Journal, $Row) {
+    Assert-WorkerId $Row.id
+    if (!$Journal.Seen.Contains($Row.id)) { throw 'journal_invalid' }
+    if ($Row.phase -ceq 'bind_intent') { Set-WorkerRoleBindIntent $Journal $Row; return }
+    if ($Row.phase -ceq 'bind_observed') {
+        Assert-WorkerShape $Row @('phase','id','binding','observed','reason')
+        Assert-WorkerFingerprint $Row.observed
+        if ($Row.reason -cne 'store_and_ldaps_agree') { throw 'journal_invalid' }
+    } else { Assert-WorkerShape $Row @('phase','id','binding') }
+    Assert-WorkerBinding $Row.binding
+    $key = Get-WorkerBindingKey $Row.binding
+    if (!$Journal.RoleBindIntents.ContainsKey($key)) { throw 'journal_invalid' }
+    $intent = $Journal.RoleBindIntents[$key]
+    if ($intent.id -cne $Row.id -or $intent.binding.kind -cne $Row.binding.kind) { throw 'journal_invalid' }
+    $ldaps = $intent.binding.kind -ceq 'ldaps'
+    $restoring = $intent.Contains('restoring')
+    switch -CaseSensitive ($Row.phase) {
+        'bind_effect' {
+            if ($restoring) { throw 'journal_invalid' }
+            Set-WorkerJournalEffect $Journal $Row.id @{ kind = 'bind'; binding = $intent.binding; previous = $intent.previous; written = $intent.written }
+            if ($ldaps) { $Journal.LdapsWasRollback = $intent['rollback'] -eq $true }
+        }
+        'bind_observed' {
+            if (!$ldaps) { throw 'journal_invalid' }
+            if (!$restoring -and $Row.observed -ceq $intent.written) {
+                Set-WorkerJournalEffect $Journal $Row.id @{ kind = 'bind'; binding = $intent.binding; previous = $intent.previous; written = $intent.written }
+                $Journal.LdapsWasRollback = $intent['rollback'] -eq $true
+            }
+            [void]$Journal.RoleBindIntents.Remove($key)
+        }
+        'bind_restore' {
+            if (!$ldaps -or $restoring) { throw 'journal_invalid' }
+            $intent['restoring'] = $true
+        }
+        'bind_restored' {
+            if (!$ldaps -or !$restoring) { throw 'journal_invalid' }
+            [void]$Journal.RoleBindIntents.Remove($key)
+        }
+        default { throw 'journal_invalid' }
+    }
+}
+function Add-WorkerRoleEvent($Journal, $Row) {
+    try {
+        Set-WorkerRoleEvent $Journal $Row
+        Write-WorkerJournalRow @{ Path = $Journal.RolePath } $Row
+    } catch { throw 'journal_fault' }
+}
+function Get-WorkerIisCreationPath($Journal, [string] $BindingKey) {
+    $digest = Get-WorkerSha256 ($script:WorkerUtf8.GetBytes($BindingKey))
+    return Join-Path $Journal.Directory ('iis-created-' + $digest + '.json')
+}
+function Save-WorkerIisCreation($Journal, [string] $BindingKey, [string] $Id, [string] $Policy) {
+    # Keep this proof beside the journal so an older binary can read the journal
+    # during software rollback. The operation ID links it to the last bind effect.
+    Assert-WorkerFingerprint $Policy
+    $proof = @{ operation = $Id; policy = $Policy }
+    Write-WorkerText (Get-WorkerIisCreationPath $Journal $BindingKey) (ConvertTo-Json -Compress -InputObject $proof)
+}
+function Read-WorkerIisCreationPolicy($Journal, [string] $BindingKey) {
+    if (!$Journal.IisEffects.ContainsKey($BindingKey)) { return '' }
+    try {
+        $path = Get-WorkerIisCreationPath $Journal $BindingKey
+        $file = [IO.FileInfo]::new($path)
+        if (!$file.Exists -or $file.Length -gt 1024) { return '' }
+        $proof = ConvertFrom-WorkerJson ([IO.File]::ReadAllBytes($path))
+        Assert-WorkerShape $proof @('operation','policy')
+        Assert-WorkerFingerprint $proof.policy
+        if ($proof.operation -is [string] -and $proof.operation -ceq $Journal.IisEffects[$BindingKey]) { return $proof.policy }
+    } catch { } # Missing, stale or unreadable proof cannot authorize a deletion.
+    return ''
+}
+function Set-WorkerJournalEffect($Journal, [string] $Id, $Effect) {
+    switch -CaseSensitive ($Effect.kind) {
+        'import_pfx' {
+            Assert-WorkerShape $Effect @('kind','fingerprint','at')
+            Assert-WorkerFingerprint $Effect.fingerprint
+            $null = ConvertFrom-WorkerUtc $Effect.at
+            if ($null -eq $Journal.Import -or $Effect.fingerprint -cne $Journal.Import.fingerprint) { throw 'journal_invalid' }
+            $Journal.Imported[$Effect.fingerprint] = @{ Id = $Id; At = $Effect.at; Key = $Journal.Import.key }
+        }
+        'bind' {
+            # written: the fingerprint this agent wrote (absent in rows from before it was recorded).
+            # http_sys: the HTTP.sys entry the write targets (the gateway's endpoint for rdgw) before
+            # and after. http_sys_others: entries an iis write should have left alone, but changed or
+            # could not be read back. commit_failed: the iis write threw; this row changes what
+            # can be rolled back only if its readings do not show the target as it was.
+            Assert-WorkerShape $Effect @('kind','binding','previous') @('written','http_sys','http_sys_others','commit_failed')
+            Assert-WorkerBinding $Effect.binding
+            Assert-WorkerFingerprint $Effect.previous -Optional
+            $key = Get-WorkerBindingKey $Effect.binding
+            if ($Effect.Contains('written')) { Assert-WorkerFingerprint $Effect.written }
+            if ($Effect.Contains('http_sys')) {
+                Assert-WorkerShape $Effect.http_sys @('before','after')
+                foreach ($side in @($Effect.http_sys.before, $Effect.http_sys.after)) { Assert-WorkerPattern $side '\A(?:none|unreadable|[a-f0-9]{40})\z' }
+            }
+            if ($Effect.Contains('http_sys_others')) {
+                if ($Effect.http_sys_others -isnot [array] -or $Effect.http_sys_others.Count -lt 1 -or $Effect.http_sys_others.Count -gt 2) { throw 'journal_invalid' }
+                foreach ($other in $Effect.http_sys_others) {
+                    Assert-WorkerShape $other @('entry','before','after')
+                    Assert-WorkerPattern $other.entry '\A(?:0\.0\.0\.0|\[::\]):[0-9]{1,5}\z'
+                    foreach ($side in @($other.before, $other.after)) { Assert-WorkerPattern $side '\A(?:none|unreadable|[a-f0-9]{40})\z' }
+                }
+            }
+            if ($Effect.Contains('commit_failed')) {
+                Assert-WorkerShape $Effect.commit_failed @('type','hresult') @('iis')
+                Assert-WorkerPattern $Effect.commit_failed.type '\A[A-Za-z_][A-Za-z0-9_.+`]{0,199}\z'
+                Assert-WorkerPattern $Effect.commit_failed.hresult '\A0x[0-9a-f]{8}\z'
+                if ($Effect.commit_failed.Contains('iis')) { Assert-WorkerPattern $Effect.commit_failed.iis '\A(?:same|changed|unverified)\z' }
+                if (!$Effect.Contains('http_sys') -or ($Effect.http_sys.after -cne 'unreadable' -and $Effect.http_sys.after -ceq $Effect.http_sys.before)) { return }
+            }
+            if ($Effect.binding.kind -ceq 'iis') { $Journal.IisEffects[$key] = $Id }
+            if ($Effect.Contains('written')) { $Journal.Written[$key] = $Effect.written }
+            else { [void]$Journal.Written.Remove($key) }
+            $Journal.Previous[$key] = $Effect.previous
+            if ($Journal.RoleBindIntents.ContainsKey($key) -and $Journal.RoleBindIntents[$key].id -ceq $Id) {
+                [void]$Journal.RoleBindIntents.Remove($key)
+            }
+        }
+        default { throw 'journal_invalid' }
+    }
+}
+function Open-WorkerJournalReader([string] $Path) {
+    $file = [IO.File]::OpenRead($Path)
+    try {
+        if ($file.Length -gt 0) {
+            [void]$file.Seek(-1, 'End')
+            if ($file.ReadByte() -ne 10) { throw 'journal_incomplete' }
+            [void]$file.Seek(0, 'Begin')
+        }
+        return [IO.StreamReader]::new($file)
+    } catch { $file.Dispose(); throw }
+}
+function Open-WorkerJournal([string] $Directory) {
+    $journal = @{
+        Path = Join-Path $Directory 'journal.jsonl'; Directory = $Directory
+        RolePath = Join-Path $Directory 'role-bindings.jsonl'
+        Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        Imported = @{}; Previous = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+        Written = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+        IisEffects = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+        RoleBindIntents = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+        Import = $null; Pending = $null; LdapsWasRollback = $false
+    }
+    $pending = $null
+    if ([IO.File]::Exists($journal.Path)) {
+        $reader = Open-WorkerJournalReader $journal.Path
+        try {
+            while ($null -ne ($line = $reader.ReadLine())) {
+                if ($line.Length -gt 131072) { throw 'journal_invalid' }
+                $row = ConvertFrom-WorkerJson ($script:WorkerUtf8.GetBytes($line)) # journal rows never hold a secret
+                Assert-WorkerId $row.id
+                switch -CaseSensitive ($row.phase) {
+                    'intent' {
+                        Assert-WorkerShape $row @('id','phase')
+                        if ($null -ne $journal.Import -or !$journal.Seen.Add($row.id)) { throw 'journal_invalid' }
+                        $pending = $row.id
+                    }
+                    'import_intent' {
+                        Assert-WorkerShape $row @('id','phase','fingerprint','key','had_leaf','prior_key','intermediates')
+                        if ($pending -cne $row.id -or $null -ne $journal.Import) { throw 'journal_invalid' }
+                        Assert-WorkerFingerprint $row.fingerprint
+                        Assert-WorkerPattern $row.key '\AVernimpDelivery-[a-f0-9]{32}\z'
+                        if ($row.had_leaf -isnot [bool] -or (!$row.had_leaf -and $null -ne $row.prior_key)) { throw 'journal_invalid' }
+                        if ($null -ne $row.prior_key) { Assert-WorkerProviderLink $row.prior_key }
+                        if ($row.intermediates -isnot [array] -or $row.intermediates.Count -gt 32) { throw 'journal_invalid' }
+                        foreach ($fp in $row.intermediates) { Assert-WorkerFingerprint $fp }
+                        $journal.Import = $row
+                    }
+                    'bind_intent' {
+                        if ($pending -cne $row.id -or $null -ne $journal.Import) { throw 'journal_invalid' }
+                        Set-WorkerRoleBindIntent $journal $row
+                    }
+                    'effect' {
+                        # A bind writes its effect as soon as the platform write returns, before the read-back.
+                        Assert-WorkerShape $row @('id','phase','effect')
+                        if ($pending -cne $row.id -or $row.effect.kind -cne 'bind') { throw 'journal_invalid' }
+                        Set-WorkerJournalEffect $journal $row.id $row.effect
+                    }
+                    'import_recovered' {
+                        Assert-WorkerShape $row @('id','phase')
+                        if ($pending -cne $row.id -or $null -eq $journal.Import) { throw 'journal_invalid' }
+                        $journal.Import = $null; $pending = $null
+                    }
+                    'result' {
+                        Assert-WorkerShape $row @('id','phase','report') @('effect')
+                        if ($pending -cne $row.id -or $row.report.id -cne $row.id) { throw 'journal_invalid' }
+                        if ($row.Contains('effect')) {
+                            if ($row.report.status -cne 'ok') { throw 'journal_invalid' }
+                            Set-WorkerJournalEffect $journal $row.id $row.effect
+                        }
+                        $journal.Import = $null; $pending = $null
+                    }
+                    default { throw 'journal_invalid' }
+                }
+            }
+        } finally { $reader.Dispose() }
+    }
+    if ([IO.File]::Exists($journal.RolePath)) {
+        $reader = Open-WorkerJournalReader $journal.RolePath
+        try {
+            while ($null -ne ($line = $reader.ReadLine())) {
+                if ($line.Length -gt 4096) { throw 'journal_invalid' }
+                Set-WorkerRoleEvent $journal (ConvertFrom-WorkerJson ($script:WorkerUtf8.GetBytes($line)))
+            }
+        } finally { $reader.Dispose() }
+    }
+    # Even a valid intent without a result consumes its operation id forever.
+    # A persisted lease has no meaning in a new process, so never replay it.
+    $journal.Pending = $pending
+    return $journal
+}
+function Repair-WorkerJournal($Journal, [bool] $Machine = $true, [string] $Personal = 'My', [string] $Intermediate = 'CA') {
+    if ($null -eq $Journal.Import) { return }
+    Undo-WorkerPfx $Journal.Import $Machine $Personal $Intermediate
+    Add-WorkerJournal $Journal @{ phase = 'import_recovered'; id = $Journal.Import.id }
+    $Journal.Import = $null
+}
+function Add-WorkerJournal($Journal, $Row) {
+    try { Write-WorkerJournalRow $Journal $Row } catch { throw 'journal_fault' }
+}
+function Write-WorkerJournalRow($Journal, $Row) {
+    $json = ConvertTo-Json -InputObject $Row -Compress -Depth 12
+    $encoding = [Text.UTF8Encoding]::new($false)
+    $bytes = $encoding.GetBytes($json + "`n")
+    $stream = [IO.FileStream]::new($Journal.Path, 'OpenOrCreate', 'ReadWrite', 'Read', 4096, 'WriteThrough')
+    try {
+        if ($stream.Length -gt 0) {
+            [void]$stream.Seek(-1, 'End')
+            if ($stream.ReadByte() -ne 10) { throw 'journal_incomplete' }
+        }
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush($true)
+    } finally { $stream.Dispose() }
+}
+# The fixed operation codes are shared by the report classifier and log writer.
+$script:WorkerFailureCodes = @(
+    'binding_ldaps_intent_unsettled',
+    'binding_ldaps_restored',
+    'binding_ldaps_restore_not_serving',
+    'worker_role_consent_required',
+    'binding_ldaps_dc_unavailable',
+    'binding_ldaps_probe_unavailable',
+    'binding_ldaps_store_unavailable',
+    'binding_ldaps_store_empty',
+    'binding_ldaps_store_ambiguous',
+    'binding_ldaps_selection_uncertain',
+    'binding_ldaps_certificate_name',
+    'binding_ldaps_previous_key_missing',
+    'binding_ldaps_store_write_failed',
+    'binding_ldaps_refresh_failed',
+    'binding_winrm_unavailable',
+    'binding_winrm_listener_missing',
+    'binding_winrm_set_failed',
+    'binding_winrm_shared_port',
+    'binding_iis_ssl_mode_mismatch',
+    'binding_sstp_unavailable',
+    'binding_sstp_selection_uncertain',
+    'binding_sstp_shared_port',
+    'binding_sstp_set_failed',
+    'binding_sstp_http_sys_changed',
+    'binding_rds_module_missing',
+    'binding_rds_role_missing',
+    'binding_rds_deployment_not_local',
+    'binding_rds_web_shared_port',
+    'binding_rds_set_failed',
+    'binding_https_role_scope_changed',
+    'artifact_unavailable','binding_certificate_missing_or_ambiguous','binding_certificate_not_delivered',
+    'binding_certificate_usage','binding_certificate_validity','binding_clear_requires_operator',
+    'binding_desired_key_missing','binding_failed','binding_http_sys_absent_sni',
+    'binding_http_sys_absent_specific_ip','binding_http_sys_foreign_owner','binding_http_sys_other_changed',
+    'binding_http_sys_other_unverified','binding_http_sys_rdgw','binding_http_sys_rdgw_unconfigured',
+    'binding_http_sys_sni_shadows','binding_http_sys_unreadable','binding_iis_commit_failed',
+    'binding_iis_endpoint_invalid','binding_iis_not_applied','binding_iis_other_changed','binding_iis_other_unverified',
+    'binding_iis_tls_flags_unsupported','binding_iis_write_held','binding_invalid_hash',
+    'binding_other_store','binding_place_missing_or_ambiguous','binding_previous_mismatch',
+    'binding_rdgw_not_configured','binding_rdgw_set','binding_rdp_custom_account',
+    'binding_rdp_key_access_denied','binding_rdp_key_acl_read_not_found','binding_rdp_key_acl_write_not_found',
+    'binding_rdp_key_file','binding_rdp_key_provider','binding_rdp_listener_not_found',
+    'binding_rdp_policy_or_invalid','binding_readback_mismatch','binding_role_missing',
+    'binding_role_missing_or_ambiguous','binding_role_state_unknown','binding_shared_iis_endpoint',
+    'binding_site_missing','binding_ssl_flags','binding_unknown',
+    'dns_worker_module_missing','dns_worker_read_failed','dns_worker_write_unknown','dns_worker_zone_refused',
+    'hold_state_unreadable',
+    'identity_required','import_leaf_foreign_key','import_leaf_selected',
+    'import_selection_unreadable','inventory_certificate_expiry','inventory_limit',
+    'lease_expired','operation_failed','operation_refused',
+    'pfx_chain_limit','pfx_concurrent_leaf','pfx_failed',
+    'pfx_key_mismatch','pfx_missing_leaf','pfx_provider_link',
+    'pfx_store_readback','pfx_type','pfx_unexpected_key',
+    'pfx_unexpected_leaf','powershell_logging_active','protocol_content_type',
+    'protocol_field','protocol_ip','protocol_missing',
+    'protocol_object','protocol_port','protocol_request_size',
+    'protocol_retry_after','protocol_route','protocol_size',
+    'protocol_value','protocol_version','tls_certificate_missing',
+    'tls_certificate_name','tls_certificate_root','tls_certificate_usage',
+    'tls_certificate_validity','transport_not_connected','transport_redirect',
+    'transport_timeout','worker_read_only'
+)
+$script:WorkerExceptionType = '(?:System|Microsoft)\.[A-Za-z0-9_.+]{0,170}Exception'
+$script:WorkerLocalEvents = @(
+    'ready','pending','auth_stopped','identity_expired_reenrol',
+    'auth_suspended_reinstate_in_console','auth_resumed','poll_on_hold','poll_resumed',
+    'worker_mode_invalid','worker_mode_no_console','worker_system_path_unavailable','iis_hold_set','iis_hold_cleared',
+    'worker_hold_no_console','worker_hold_clear_cancelled','worker_hold_busy','transport_failed',
+    'report_unknown','fatal','upgrade_dead_intent','pfx_rollback_uncertain','adcs_receipt_cleanup_failed'
+)
+function Write-WorkerLog($Context, $Code, [string] $Detail = '') {
+    if ($Code -isnot [string] -or ($Code -cnotin $script:WorkerFailureCodes -and $Code -cnotin $script:WorkerLocalEvents)) {
+        throw [ArgumentException]::new('Invalid worker log event.')
+    }
+    # Details are typed as endpoint names, TLS flags, an operation ID, a local
+    # refusal code, or a CLR exception type.
+    $safe = '\A(?:|(?:disable_[a-z0-9_]+)(?:\+disable_[a-z0-9_]+){0,4}|[a-z0-9.-]{1,253}:[0-9]{1,5}|(?:\*|\[[0-9a-f:.]+\]):[0-9]{1,5}|(?:0\.0\.0\.0|\[::\]):[0-9]{1,5}(?:\+(?:0\.0\.0\.0|\[::\]):[0-9]{1,5})?|[a-z0-9_]{1,80}|' + $script:WorkerExceptionType + ')\z'
+    if ($Detail -cnotmatch $safe) { throw [ArgumentException]::new('Invalid worker log detail.') }
+    $path = Join-Path $Context.Directory 'worker.log'
+    $word = if ($Detail -cne '') { $Code + ':' + $Detail } else { $Code }
+    $line = (& $Context.Clock.Utc).ToString('o') + ' ' + $word + "`r`n"
+    $file = [IO.FileInfo]::new($path)
+    if ($file.Exists -and $file.Length -gt 65536 - 400) { Write-WorkerText $path $line }
+    else { [IO.File]::AppendAllText($path, $line, [Text.UTF8Encoding]::new($false)) }
+}
+
+$script:WorkerEventText = @{
+    worker_mode_change_cancelled = 'ENABLE was not typed. Delivery was not enabled and nothing was changed.'
+    worker_read_only = 'Delivery is off on this host (local read-only mode). A host administrator must reinstall with -EnableDelivery after review.'
+    powershell_logging_active = 'Delivery is refused: Module Logging or Transcription is on by policy, or whether it is cannot be read, and it could record worker activity.'
+    worker_mode_no_console = 'ENABLE could not be asked because there is no console to answer on (a non-interactive session, or piped or redirected input). Delivery was not enabled and nothing was changed. Run the installer in an interactive elevated PowerShell console.'
+    worker_operation_running = 'The worker is running an operation or still sending its report. Nothing was changed; run the installer again in two minutes.'
+    worker_report_may_be_pending = 'The last operation was recorded less than two minutes ago, and the installed release can still be sending its report. Nothing was changed; run the installer again in two minutes.'
+    worker_mode_switches_conflict = '-EnableDelivery and -ReadOnly exclude each other. Nothing was changed.'
+    upgrade_dead_intent = 'An operation without a result was found. It is not replayed and stays in the journal; the server settles it by reading the host.'
+    worker_operation_unresolved = 'The journal holds an interrupted import. Nothing was changed. Start the worker task and let it recover, then run the installer again.'
+    worker_downgrade_refused = 'The installed code is from a newer release than this installer, or its release number cannot be read. The requested release was not installed. Use the newer release, or add -AllowDowngrade after reading the downgrade notes.'
+    worker_release_incomplete = 'This copy of the release is missing worker files. Nothing was changed.'
+    worker_upgrade_failed = 'The code could not be replaced. The previous set is back in place.'
+    worker_upgrade_restore_failed = 'The code could not be replaced and the previous set could not be put back. The worker will not load a half-replaced set; rerun the installer.'
+    worker_upgrade_marker = 'The unfinished upgrade recorded in upgrade.pending cannot be understood, so it was not undone and the worker will not start.'
+    worker_task_restart_failed = 'The VERNIMP Worker task could not be enabled or started again. Enable and start it in Task Scheduler.'
+    worker_task_still_running = 'The worker task did not stop. No file was replaced.'
+    worker_exists_different_identity = 'This host is enrolled with another server URL, host name or root. Nothing was changed.'
+    worker_installation_needs_recovery = 'The existing installation is incomplete: its task or entry script is missing. Nothing was changed.'
+    journal_incomplete = 'The journal ends in a partly written row. Nothing was changed.'
+    journal_invalid = 'The journal cannot be read by this release. Nothing was changed.'
+    worker_mode_invalid = 'The local mode file (mode.json) is unreadable, so the worker does nothing. Rerun the installer to rewrite it; it will be read-only.'
+    import_leaf_foreign_key = 'This certificate is already installed with a key VERNIMP did not deliver. Remove it or let VERNIMP deliver a new certificate.'
+    pfx_rollback_uncertain = 'The worker could not finish undoing the import. Keep its journal so the next start can recover the import before taking new work.'
+    import_leaf_selected = 'Import refused: the worker would replace the key of a certificate that RDP-Tcp or RD Gateway uses. Move it deliberately.'
+    import_selection_unreadable = 'Import refused: the RDP-Tcp or RD Gateway selection could not be read, so use of the installed certificate is unknown.'
+    binding_http_sys_rdgw = 'IIS write refused: RD Gateway uses this HTTPS port on this host. Use the rdgw role.'
+    binding_http_sys_foreign_owner = 'IIS write refused: the HTTP.sys entry for this endpoint belongs to another application than IIS, so the change would alter its certificate.'
+    binding_http_sys_absent_specific_ip = 'IIS write refused: this address has no HTTP.sys entry yet, and creating one would take precedence over other users of this port. Assign the first certificate by hand.'
+    binding_http_sys_absent_sni = 'IIS write refused: IIS has a binding for this host name and port, but HTTP.sys has no entry for it. Assign the first certificate by hand, after checking what else uses the port.'
+    binding_http_sys_sni_shadows = 'IIS write refused: another application than IIS owns the 0.0.0.0 or [::] HTTP.sys entry of this port, and clients that send this host name would get the IIS certificate instead.'
+    binding_http_sys_unreadable = 'Write refused: the HTTP.sys entry for this endpoint or the RD Gateway configuration could not be read.'
+    binding_http_sys_rdgw_unconfigured = 'IIS write refused: RD Gateway is installed but does not report itself configured, so this port is kept for it. Configure the gateway or remove the role.'
+    binding_http_sys_other_changed = 'IIS wrote the certificate, and another HTTP.sys entry of this port changed too. Nothing was undone. Check netsh http show sslcert now.'
+    binding_http_sys_other_unverified = 'IIS wrote the certificate, but another HTTP.sys entry of this port could not be read back, so whether it changed is unknown. Check netsh http show sslcert now.'
+    binding_iis_tls_flags_unsupported = 'IIS binding refused: delivery to a binding with these IIS TLS settings is not supported yet.'
+    binding_certificate_not_delivered = 'Bind refused: the certificate was not delivered by this worker or its key link is not the delivered key.'
+    binding_shared_iis_endpoint = 'IIS write refused: another binding shares this HTTP.sys entry, so the change would also change it.'
+    binding_iis_other_changed = 'IIS write changed another binding. Inspect IIS now.'
+    binding_iis_other_unverified = 'IIS wrote the certificate, but the IIS configuration could not be read back, so whether something else changed is unknown. Inspect IIS now.'
+    binding_iis_commit_failed = 'The IIS certificate write failed, and part of the change may have been written. Inspect HTTP.sys and IIS now.'
+    binding_iis_not_applied = 'IIS and HTTP.sys did not confirm the requested certificate selection. Inspect both before releasing the write hold.'
+    hold_state_unreadable = 'The worker could not read holds.json. Check the file and inspect the affected IIS registrations before releasing a hold.'
+    worker_system_path_unavailable = 'The worker could not resolve a safe Windows system folder. Check the configured Windows directory locations.'
+    binding_iis_write_held = 'IIS write refused: an earlier write to this address and port did not pass its checks. A host administrator releases the hold with Clear-WorkerHold.ps1 after checking.'
+    iis_hold_set = 'IIS writes to this address and port are now held. Check netsh http show sslcert and the IIS bindings, then release the hold with Clear-WorkerHold.ps1.'
+    iis_hold_cleared = 'A host administrator released an IIS write hold.'
+    worker_hold_no_console = 'CLEAR could not be asked because there is no console to answer on (a non-interactive session, or piped or redirected input). No hold was released. Run the script in an interactive elevated PowerShell console.'
+    worker_hold_clear_cancelled = 'CLEAR was not typed. No hold was released.'
+    worker_hold_busy = 'The worker is running an operation. No hold was released; run the script again.'
+}
+$script:WorkerFlagText = @{
+    disable_http2 = 'Disable HTTP/2'; disable_ocsp_stapling = 'Disable OCSP Stapling'; disable_quic = 'Disable QUIC'
+    disable_tls13_over_tcp = 'Disable TLS 1.3 over TCP'; disable_legacy_tls = 'Disable Legacy TLS'
+}
+function Get-WorkerEventText([string] $Code) {
+    # $Code is a log word: a code, or code:detail with the detail's names joined by '+'.
+    $name, $detail = $Code -split ':', 2
+    if (!$script:WorkerEventText.ContainsKey([string]$name)) { return '' }
+    $text = $script:WorkerEventText[$name]
+    if ($name -like 'binding_http_sys_other_*') { if ($detail) { $text += ' Entries: ' + $detail.Replace('+', ', ') + '.' } }
+    elseif ($name -like 'iis_hold_*' -or $name -ceq 'binding_iis_write_held') { if ($detail) { $text += ' Address and port: ' + $detail + '.' } }
+    elseif ($name -ceq 'upgrade_dead_intent') { if ($detail) { $text += ' Operation: ' + $detail + '.' } }
+    elseif ($detail -cmatch ':') { $text += ' Host name and port: ' + $detail + '.' }
+    elseif ($detail) { $text += ' Set on this binding: ' + (@(foreach ($flag in $detail.Split('+')) { $script:WorkerFlagText[$flag] }) -join ', ') + '.' }
+    return $text
+}

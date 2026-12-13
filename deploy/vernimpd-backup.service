@@ -1,0 +1,33 @@
+[Unit]
+Description=Create and verify a VERNIMP backup
+ConditionPathExists=!/etc/vernimp/update/hold
+
+[Service]
+Type=oneshot
+User=vernimp
+Group=vernimp
+ExecStart=/opt/vernimp/current/vernimpd backup -config /etc/vernimp/vernimpd.json -out /var/lib/vernimp/backups -keep 14
+WorkingDirectory=/var/lib/vernimp
+SyslogIdentifier=vernimpd-backup
+UMask=0077
+LimitNOFILE=8192
+
+LoadCredential=kek:/etc/vernimp/kek
+StateDirectory=vernimp
+StateDirectoryMode=0750
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM

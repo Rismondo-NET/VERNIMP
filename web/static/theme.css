@@ -1,0 +1,215 @@
+/* VERNIMP foundations. Tokens copied from the released FLYTIMP console (v0.54.2, public/theme.css)
+   so both products stay one family. What differs is the identity colour: FLYTIMP's is lime,
+   VERNIMP's comes from
+   brand.css, which is generated from web/brand/brand.json (docs/BRAND.md). It marks the brand, the primary action and the current place.
+   Success, warning, error and information keep their own colours, and focus is blue so that a
+   focused field is never read as a failed one. */
+:root {
+  color-scheme: dark;
+  --brand-violet: #7c3aed;
+  --ink: #eceff2;
+  --muted: #98a2ad;
+  --faint: #6d7782;
+  /* Paper recedes behind working surfaces; menus and dialogs use raised. */
+  --paper: #0b0e12;
+  --side: #060c11;
+  --sidebar-gradient: var(--brand-sidebar-gradient);
+  --header: var(--paper);
+  --surface: #12161b;
+  --activity-surface: var(--surface);
+  --white: var(--surface);
+  --raised: #181d23;
+  --line: #20262e;
+  --line-soft: var(--line);
+  --line-strong: #2c343e;
+  --hover: #171c22;
+  --control-line: #626e7c;
+  --control: var(--raised);
+  --button-surface: transparent;
+  --disabled-opacity: 0.84;
+  --nav-selected: var(--selected-surface);
+  --nav-selected-ink: var(--selected-ink);
+  --link: #a9c4ec;
+  --automation: #c4abff;
+  --automation-surface: #211c32;
+  --automation-line: #574675;
+  --accent: var(--brand-accent);
+  --accent-hover: var(--brand-accent-hover);
+  --accent-ink: var(--brand-accent-ink);
+  --accent-indicator: var(--ink);
+  --accent-indicator-ink: var(--paper);
+  --accent-soft: var(--selected-surface);
+  --green: var(--success);
+    --success: #51e286;
+  --positive-dot: var(--success);
+  --orange: #ffc32c;
+  --red: #ff8f8f;
+  --error-surface: #2a1517;
+  --info: #93c0ff;
+  --info-surface: #142b48;
+  --info-line: #3866a3;
+  --tinted-control-line: #75879b;
+  --info-control-line: var(--tinted-control-line);
+  --selected-surface: #1a2027;
+  --selected-ink: var(--ink);
+  --focus: #93c0ff;
+  --logo-ink: var(--brand-white);
+  --logo-accent: var(--brand-accent);
+  --font-ui: 'Segoe UI Variable', 'Segoe UI', Arial, sans-serif;
+  --font-mono: Consolas, monospace;
+  --type-body: 1rem;
+  --type-supporting: 0.928571rem;
+  --type-metadata: 0.857143rem;
+  --type-section: 1.142857rem;
+  --type-overlay: 1.428571rem;
+  --type-page: 1.857143rem;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --leading-body: 1.5;
+  --leading-control: 1.4;
+  --leading-title: 1.3;
+  --measure: 75ch;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  /* Geometry is declared once, here. The light block below changes colour and shadow only. */
+  --radius: 6px;
+  --card-radius: var(--radius);
+  --card-shadow: inset 0 1px 0 #ffffff06, 0 1px 2px #0006;
+  --overlay-inset: var(--space-6);
+  --dialog-form-width: 780px;
+  --dialog-wide-width: 1180px;
+  --control-height: 40px;
+  --icon-size: 18px;
+  --overlay-shadow: 0 24px 80px #0007;
+  --jobs-shadow: 0 24px 60px #000a;
+  --jobs-panel-surface: var(--grouped-panel);
+  --jobs-launcher-selected: var(--selected-surface);
+  --menu-shadow: 0 12px 36px #0008;
+  --shadow-ink: #000;
+  --overlay-backdrop: #0b0e1266;
+  --sign-in-art-background: #05080b;
+  --sign-in-provider-hover: #e4eaf0;
+  --grouped-panel: #1d232b;
+  --preview-dark-surface: var(--raised);
+  --preview-dark-ink: var(--ink);
+  --preview-dark-line: var(--control-line);
+  --sidebar-dark-control: #0c141c99;
+  --sidebar-dark-raised: #18242f;
+  --sidebar-dark-control-line: #60768a;
+  --sidebar-dark-line: #1c2833;
+  --sidebar-dark-muted: #a9b9c7;
+  --sidebar-dark-quiet: #8a9bab;
+  --sidebar-dark-hover: #ffffff0d;
+  --sidebar-dark-selected: #ffffff14;
+  --sidebar-dark-selected-ink: #fff;
+  --sidebar-dark-link: #a5c6f4;
+  --sidebar-dark-success: #4ade80;
+  --sidebar-dark-red: #ff8c96;
+  --sidebar-dark-orange: #fbbf24;
+  --sidebar-dark-info: #8dbbff;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+  --ink: #293540;
+  --muted: #596875;
+  --faint: var(--muted);
+  --paper: #e7ecf0;
+  --side: #ffffff;
+  /* The sidebar uses its own dark appearance when the workspace is light. */
+  --sidebar-gradient: var(--brand-sidebar-gradient-reverse);
+  --sidebar-dark-control: #0c141c99;
+  --sidebar-dark-control-line: #718599;
+  --sidebar-dark-line: #202d39;
+  --sidebar-dark-muted: #a9b9c7;
+  --sidebar-dark-hover: #ffffff0d;
+  --sidebar-dark-selected: #ffffff14;
+  --header: #ffffff;
+  --surface: #ffffff;
+  --activity-surface: var(--raised);
+  --raised: #f7f9fb;
+  --line: #bdc9d5;
+  --line-soft: #e8edf2;
+  --line-strong: var(--control-line);
+  --hover: #e9eef3;
+  --control-line: #7b8793;
+  --control: #ffffff;
+  --disabled-opacity: 0.62;
+  --nav-selected: #dee6ee;
+  --nav-selected-ink: var(--ink);
+  --link: #285691;
+  --automation: #6740b8;
+  --automation-surface: #f3efff;
+  --automation-line: #d3c4ec;
+  --success: #16713e;
+  --positive-dot: var(--success);
+  --orange: #8a5900;
+  --red: #b42336;
+  --error-surface: color-mix(in srgb, var(--red) 9%, var(--surface));
+  --info: #235cba;
+  --info-surface: #eaf1ff;
+  --info-line: #9ebbea;
+  --selected-surface: #ffffff;
+  --selected-ink: var(--ink);
+  --focus: #235cba;
+  --accent-indicator: var(--logo-accent);
+  --accent-indicator-ink: var(--surface);
+  --accent-soft: var(--brand-accent-soft);
+  --logo-ink: var(--brand-graphite);
+  --logo-accent: var(--brand-accent);
+  --card-shadow: none;
+  --overlay-shadow: 0 24px 80px #18232f33;
+  --jobs-shadow: 0 24px 60px #18232f33;
+  --jobs-panel-surface: var(--surface);
+  --jobs-launcher-selected: var(--info-surface);
+  --menu-shadow: 0 8px 28px #18232f26;
+  --shadow-ink: #18232f;
+  --overlay-backdrop: #25282e66;
+  --preview-dark-surface: #20252e;
+  --preview-dark-ink: #e4e7ed;
+  --preview-dark-line: #626c79;
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  :root[data-theme='light'] {
+    --sidebar-dark-control: #0c141c;
+    --overlay-backdrop: color-mix(in srgb, var(--paper) 86%, transparent);
+  }
+}
+@media (prefers-contrast: more) {
+  :root:not([data-theme='light']) {
+    --muted: #c5ced8;
+    --faint: #aab5c2;
+    --paper: #080b10;
+    --raised: #202731;
+    --hover: #252e38;
+    --selected-surface: #2b3642;
+    --line: #657280;
+    --line-soft: #495866;
+    --line-strong: #8998a8;
+    --control-line: var(--line-strong);
+    --tinted-control-line: var(--control-line);
+    --grouped-panel: #27303c;
+    --sidebar-dark-line: #596877;
+    --sidebar-dark-control-line: #a1aeb9;
+    --sidebar-dark-muted: #c9d4df;
+    --sidebar-dark-quiet: #c9d4df;
+  }
+  :root[data-theme='light'] {
+    --muted: #40505e;
+    --paper: #d7dfe6;
+    --raised: #eff3f7;
+    --hover: #dbe4ec;
+    --line: #8593a1;
+    --line-soft: #bac6d0;
+    --control-line: #566472;
+    --sidebar-dark-line: #596877;
+    --sidebar-dark-control-line: #a1aeb9;
+    --sidebar-dark-muted: #c9d4df;
+  }
+}

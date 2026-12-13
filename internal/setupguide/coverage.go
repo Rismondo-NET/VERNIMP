@@ -1,0 +1,654 @@
+package setupguide
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+type coverageGroup struct {
+	step, mode, evidence, reason string
+	items                        string
+}
+
+// Offered settings name the editor ID, action or direct link in the indicated
+// step. Exclusions explain where the setting belongs outside setup.
+var coverage = []coverageGroup{
+	{step: "administrator", mode: "linked", evidence: "['Open Users', '#settings/users']", items: `
+api:GET /api/v1/users
+`},
+	{step: "excluded", reason: "First-administrator bootstrap finishes before the guide is available.", items: `
+api:POST /api/v1/bootstrap
+`},
+	{step: "excluded", reason: "The guide displays readiness and backup observations. Console trust material, external backup jobs and the server health checks have no setup editor.", items: `
+api:GET /api/v1/backup-status
+api:GET /api/v1/console/names
+api:GET /api/v1/health
+api:GET /api/v1/internal-ca
+`},
+	{step: "platform", mode: "linked", evidence: "['Configure monitoring', '#settings/monitoring']", items: `
+api:GET /api/v1/settings/monitoring
+api:PUT /api/v1/settings/heartbeat
+setting:PUT /api/v1/settings/heartbeat#enabled
+setting:PUT /api/v1/settings/heartbeat#intervalMinutes
+setting:PUT /api/v1/settings/heartbeat#failureSuffix
+setting:PUT /api/v1/settings/heartbeat#privateAddresses
+setting:PUT /api/v1/settings/heartbeat#url
+api:PUT /api/v1/settings/metrics
+setting:PUT /api/v1/settings/metrics#includeCertificateNames
+api:POST /api/v1/settings/metrics-token
+api:DELETE /api/v1/settings/metrics-token
+`},
+	{step: "signin", mode: "embedded", evidence: "id=\"signin-form-host\"", items: `
+api:GET /api/v1/auth/entra/config
+api:PUT /api/v1/auth/entra/config
+setting:PUT /api/v1/auth/entra/config#clientId
+setting:PUT /api/v1/auth/entra/config#directorySessionMinutes
+setting:PUT /api/v1/auth/entra/config#loginLabel
+setting:PUT /api/v1/auth/entra/config#localSignIn
+setting:PUT /api/v1/auth/entra/config#protocol
+setting:PUT /api/v1/auth/entra/config#roleSources
+setting:PUT /api/v1/auth/entra/config#samlEntityId
+setting:PUT /api/v1/auth/entra/config#samlSigningCertificate
+setting:PUT /api/v1/auth/entra/config#tenantId
+`},
+	{step: "signin", mode: "linked", evidence: "['Console address', '#settings/address']", items: `
+api:GET /api/v1/settings/console-address
+api:PUT /api/v1/settings/console-address
+setting:PUT /api/v1/settings/console-address#revision
+setting:PUT /api/v1/settings/console-address#selectedUrl
+setting:PUT /api/v1/settings/console-address#serverUrl
+`},
+	{step: "signin", mode: "embedded", evidence: "'signin-prepare'", items: `
+api:GET /api/v1/auth/entra/credential
+api:POST /api/v1/auth/entra/credential/prepare
+`},
+	{step: "signin", mode: "embedded", evidence: "'signin-discard'", items: `
+api:DELETE /api/v1/auth/entra/credential/prepared
+api:GET /api/v1/auth/entra/credential/prepared
+`},
+	{step: "signin", mode: "embedded", evidence: "'signin-test'", items: `
+api:POST /api/v1/auth/entra/credential/test
+`},
+	{step: "signin", mode: "embedded", evidence: "'signin-activate'", items: `
+api:POST /api/v1/auth/entra/credential/activate
+`},
+	{step: "signin", mode: "embedded", evidence: "'signin-deactivate'", items: `
+api:POST /api/v1/auth/entra/deactivate
+`},
+	{step: "signin", mode: "embedded", evidence: "id=\"ldap-form-host\"", items: `
+api:GET /api/v1/auth/ldap/config
+api:PUT /api/v1/auth/ldap/config
+setting:PUT /api/v1/auth/ldap/config#directory
+setting:PUT /api/v1/auth/ldap/config#directorySessionMinutes
+setting:PUT /api/v1/auth/ldap/config#serviceBindDn
+setting:PUT /api/v1/auth/ldap/config#serviceBindPassword
+`},
+	{step: "signin", mode: "embedded", evidence: "id=\"ldap-test-host\"", items: `
+api:POST /api/v1/auth/ldap/test
+`},
+	{step: "signin", mode: "embedded", evidence: "'ldap-activate'", items: `
+api:POST /api/v1/auth/ldap/activate
+`},
+	{step: "signin", mode: "embedded", evidence: "'ldap-deactivate'", items: `
+api:POST /api/v1/auth/ldap/deactivate
+`},
+	{step: "signin", mode: "linked", evidence: "['Open Teams', '#settings/teams']", items: `
+api:GET /api/v1/teams
+api:POST /api/v1/teams
+api:PUT /api/v1/teams/{id}
+api:PUT /api/v1/certificates/{id}/owner-team
+api:PUT /api/v1/consumers/{id}/owner-team
+api:PUT /api/v1/connection-profiles/{id}/available-teams
+setting:POST /api/v1/teams#name
+setting:POST /api/v1/teams#allowedNamePatterns
+setting:POST /api/v1/teams#memberSources
+setting:POST /api/v1/teams#caProfileIds
+setting:POST /api/v1/teams#dnsProfileIds
+setting:POST /api/v1/teams#connectionProfileIds
+setting:PUT /api/v1/teams/{id}#name
+setting:PUT /api/v1/teams/{id}#allowedNamePatterns
+setting:PUT /api/v1/teams/{id}#memberSources
+setting:PUT /api/v1/teams/{id}#caProfileIds
+setting:PUT /api/v1/teams/{id}#dnsProfileIds
+setting:PUT /api/v1/teams/{id}#connectionProfileIds
+setting:PUT /api/v1/certificates/{id}/owner-team#teamId
+setting:PUT /api/v1/consumers/{id}/owner-team#teamId
+setting:PUT /api/v1/connection-profiles/{id}/available-teams#teamIds
+`},
+	{step: "sources", mode: "embedded", evidence: "editor('ca', 'Add an ACME CA')", items: `
+api:GET /api/v1/ca-catalogue
+api:GET /api/v1/ca-profiles
+api:POST /api/v1/ca-profiles
+ca-source:acme
+ca:appviewx
+ca:aws-acm
+ca:caddy
+ca:certum
+ca:cyberark
+ca:digicert
+ca:digicert-tlm
+ca:ejbca
+ca:globalsign-atlas-emea
+ca:harica-flexible
+ca:keyfactor-acme
+ca:openbao-pki
+ca:redhat-idm
+ca:securitls
+ca:step-ca
+ca:swisssign-horizon
+ca:vault-pki
+ca:google
+ca:google-staging
+ca:letsencrypt
+ca:letsencrypt-staging
+ca:other
+ca:sectigo
+ca:sslcom-ecc
+ca:sslcom-rsa
+ca:zerossl
+`},
+	{step: "sources", mode: "embedded", evidence: "editor('issuing-ca', 'Create a VERNIMP CA')", items: `
+api:POST /api/v1/issuing-cas
+api:POST /api/v1/issuing-cas/subordinate
+ca-source:vernimp
+`},
+	{step: "sources", mode: "embedded", evidence: "editor('adcs', 'Add Microsoft AD CS')", items: `
+api:POST /api/v1/ca-profiles/adcs
+ca-source:adcs-agent
+setting:POST /api/v1/ca-profiles/adcs#allowClientAuth
+setting:POST /api/v1/ca-profiles/adcs#allowedNames
+setting:POST /api/v1/ca-profiles/adcs#allowedSuffixes
+setting:POST /api/v1/ca-profiles/adcs#caConfig
+setting:POST /api/v1/ca-profiles/adcs#environment
+setting:POST /api/v1/ca-profiles/adcs#hostId
+setting:POST /api/v1/ca-profiles/adcs#issuerRootsPem
+setting:POST /api/v1/ca-profiles/adcs#name
+setting:POST /api/v1/ca-profiles/adcs#renewalDays
+setting:POST /api/v1/ca-profiles/adcs#template
+`},
+	{step: "excluded", reason: "Edit AD CS profiles from Certificate authorities after initial setup.", items: `
+api:PUT /api/v1/ca-profiles/{id}/adcs
+setting:PUT /api/v1/ca-profiles/{id}/adcs#allowClientAuth
+setting:PUT /api/v1/ca-profiles/{id}/adcs#allowedNames
+setting:PUT /api/v1/ca-profiles/{id}/adcs#allowedSuffixes
+setting:PUT /api/v1/ca-profiles/{id}/adcs#caConfig
+setting:PUT /api/v1/ca-profiles/{id}/adcs#environment
+setting:PUT /api/v1/ca-profiles/{id}/adcs#hostId
+setting:PUT /api/v1/ca-profiles/{id}/adcs#issuerRootsPem
+setting:PUT /api/v1/ca-profiles/{id}/adcs#name
+setting:PUT /api/v1/ca-profiles/{id}/adcs#renewalDays
+setting:PUT /api/v1/ca-profiles/{id}/adcs#template
+`},
+	{step: "sources", mode: "embedded", evidence: "action: 'setup-issuing-ca'", items: `
+api:GET /api/v1/issuing-cas/{id}
+api:GET /api/v1/issuing-cas/{id}/csr
+api:POST /api/v1/issuing-cas/{id}/activate
+api:POST /api/v1/issuing-cas/{id}/prepare-activation
+api:PUT /api/v1/issuing-cas/{id}/signed-certificate
+`},
+	{step: "sources", mode: "linked", evidence: "['Manage External Account Binding credentials', '#settings/ca']", items: `
+api:PUT /api/v1/ca-profiles/{id}/eab
+`},
+	{step: "excluded", reason: "Inbound ACME enrollment uses a configured VERNIMP issuing CA. Set its validation policy and manage enrollment grants in Settings → ACME enrollment after setup.", items: `
+api:GET /api/v1/acme-profiles
+api:POST /api/v1/acme-profiles
+api:POST /api/v1/acme-profiles/{id}/activate
+api:GET /api/v1/acme-profiles/{id}/eab
+api:POST /api/v1/acme-profiles/{id}/eab
+api:DELETE /api/v1/acme-profiles/{id}/eab/{key}
+api:GET /api/v1/acme-profiles/{id}/accounts
+api:POST /api/v1/acme-profiles/{id}/accounts/{account}/deactivate
+api:POST /api/v1/acme-profiles/{id}/accounts/{account}/renew-grant
+api:GET /api/v1/acme-profiles/{id}/orders
+`},
+	{step: "excluded", reason: "Manual CSR signing and downloads are operations on individual certificates. Use Sign a CSR in Certificates after configuring the issuing CA.", items: `
+api:POST /api/v1/csr-requests
+api:POST /api/v1/csr-requests/{id}/sign
+api:GET /api/v1/csr-requests/{id}
+api:GET /api/v1/csr-requests/{id}/certificate/{format}
+`},
+	{step: "dns", mode: "embedded", evidence: "editor('dns', 'Add a DNS provider')", items: `
+api:GET /api/v1/dns-profiles
+api:GET /api/v1/dns-providers
+api:POST /api/v1/dns-profiles
+dns:acme-dns
+dns:azure-dns
+dns:challtestsrv
+dns:cloudflare
+dns:digitalocean
+dns:dnsimple
+dns:rfc2136
+dns:vultr
+dns:windows-dns
+`},
+	{step: "dns", mode: "embedded", evidence: "action: 'test-dns'", items: `
+api:POST /api/v1/dns-profiles/{id}/test
+`},
+	{step: "dns", mode: "linked", evidence: "['Replace DNS provider credentials', '#settings/dns']", items: `
+api:PUT /api/v1/dns-profiles/{id}/credential
+`},
+	{step: "targets", mode: "embedded", evidence: "action: 'add-host'", items: `
+adapter:hostagent
+api:GET /api/v1/agent-packages/{platform}
+api:GET /api/v1/hosts
+api:POST /api/v1/hosts/enrolments
+`},
+	{step: "excluded", reason: "The guide connects one prepared host. Hosts handles adoption requests and reusable fleet codes. The server administrator can disable adoption in the listener configuration.", items: `
+api:GET /api/v1/hosts/enrollment-codes
+api:POST /api/v1/hosts/enrollment-codes
+api:DELETE /api/v1/hosts/enrollment-codes/{id}
+`},
+	{step: "targets", mode: "linked", evidence: "linkButton('Add a binding'", items: `
+worker-binding:iis
+worker-binding:rdgw
+worker-binding:rdp_listener
+worker-binding:ldaps
+worker-binding:winrm_https
+worker-binding:sstp
+worker-binding:rds_role
+worker-binding:pem_files
+worker-binding:pkcs12_file
+worker-binding:pkcs12_unit
+worker-binding:nginx
+worker-binding:apache
+worker-binding:haproxy
+worker-binding:generic_unit
+worker-binding:openclaw_gateway
+`},
+	{step: "targets", mode: "embedded", evidence: "editor('connection', 'Add a target connection')", items: `
+adapter:aws-acm
+adapter:azure-key-vault
+adapter:entra-appproxy
+adapter:f5_bigip
+adapter:fortios
+adapter:netscaler
+adapter:opnsense
+adapter:packetfence
+adapter:panos
+adapter:proxmox-backup
+adapter:proxmox-mail
+adapter:proxmox-ve
+adapter:redfish
+adapter:truenas
+adapter:truenas-core
+adapter:vcenter
+adapter:vernimp_console
+api:GET /api/v1/adapters
+api:GET /api/v1/connection-profiles
+api:POST /api/v1/connection-profiles
+api:POST /api/v1/connection-profiles/inspect-certificate
+`},
+	{step: "targets", mode: "linked", evidence: "links(['Manage connections', '#consumers/connections'])", items: `
+api:PATCH /api/v1/connection-profiles/{id}
+api:DELETE /api/v1/connection-profiles/{id}
+api:PUT /api/v1/connection-profiles/{id}/credential
+`},
+	{step: "targets", mode: "embedded", evidence: "editor('consumer', 'Add a consumer')", items: `
+api:GET /api/v1/consumers
+api:POST /api/v1/consumers
+`},
+	{step: "targets", mode: "embedded", evidence: "action: 'discovery-edit-scan'", items: `
+api:GET /api/v1/discovery/scan-jobs
+api:POST /api/v1/discovery/scan-jobs
+api:PUT /api/v1/discovery/scan-jobs/{id}
+`},
+	{step: "targets", mode: "embedded", evidence: "action: 'discovery-run-scan'", items: `
+api:GET /api/v1/discovery/scan-runs/{id}
+api:POST /api/v1/discovery/scan-jobs/{id}/run
+`},
+	{step: "targets", mode: "embedded", evidence: "Download public credential", items: `
+api:GET /api/v1/connection-profiles/{id}/credential-certificate
+`},
+	{step: "targets", mode: "embedded", evidence: "action: 'test-connection'", items: `
+api:POST /api/v1/connection-profiles/{id}/test-connection
+`},
+	{step: "targets", mode: "linked", evidence: "linkButton('Inventory and signing certificate', `#consumers/connections/${encodeURIComponent(p.id)}`)", items: `
+api:DELETE /api/v1/connection-profiles/{id}/credential-certificate/prepared
+api:GET /api/v1/connection-profiles/{id}/credential-certificate/prepared
+api:POST /api/v1/connection-profiles/{id}/credential-certificate/activate
+api:POST /api/v1/connection-profiles/{id}/credential-certificate/prepare
+api:POST /api/v1/connection-profiles/{id}/inventory
+`},
+	{step: "targets", mode: "linked", evidence: "linkButton('Manage pinned keys', `#consumers/connections/${encodeURIComponent(p.id)}/pins`)", items: `
+api:GET /api/v1/connection-profiles/{id}/pins
+api:PUT /api/v1/connection-profiles/{id}/pins
+`},
+	{step: "targets", mode: "linked", evidence: "`#hosts/${encodeURIComponent(host.id)}`", items: `
+api:GET /api/v1/hosts/{id}
+api:POST /api/v1/hosts/{id}/confirm
+api:POST /api/v1/hosts/{id}/mode
+api:POST /api/v1/hosts/{id}/pkcs12-passwords
+setting:POST /api/v1/hosts/{id}/pkcs12-passwords#password
+`},
+	{step: "targets", mode: "linked", evidence: "linkButton('Add a binding', `#consumers/${encodeURIComponent(item.id)}/bind`)", items: `
+api:GET /api/v1/consumers/{id}
+api:POST /api/v1/consumers/{id}/bindings
+`},
+	{step: "notifications", mode: "embedded", evidence: "editor('channel', 'Add a notification channel')", items: `
+api:GET /api/v1/notification-channel-kinds
+api:GET /api/v1/notification-channels
+api:POST /api/v1/notification-channels
+`},
+	{step: "notifications", mode: "embedded", evidence: "editor('channel', 'Add a notification channel')", items: `
+notification-kind:gotify
+notification-kind:ntfy
+notification-kind:slack
+notification-kind:smtp
+notification-kind:syslog
+notification-kind:teams
+notification-kind:webhook
+`},
+	{step: "notifications", mode: "embedded", evidence: "'test-notification'", items: `
+api:GET /api/v1/notification-outbox
+api:POST /api/v1/notification-channels/{id}/test
+`},
+	{step: "notifications", mode: "embedded", evidence: "'edit-notification'", items: `
+api:PUT /api/v1/notification-channels/{id}
+`},
+	{step: "notifications", mode: "embedded", evidence: "'delete-notification'", items: `
+api:DELETE /api/v1/notification-channels/{id}
+`},
+	{step: "notifications", mode: "embedded", evidence: "'edit-notification-rule'", items: `
+api:GET /api/v1/notification-rules
+api:POST /api/v1/notification-rules
+api:PUT /api/v1/notification-rules/{id}
+`},
+	{step: "notifications", mode: "embedded", evidence: "'delete-notification-rule'", items: `
+api:DELETE /api/v1/notification-rules/{id}
+`},
+	{step: "excluded", reason: "The editors consume the channel and rule collections. Individual reads are available to API clients.", items: `
+api:GET /api/v1/notification-channels/{id}
+api:GET /api/v1/notification-rules/{id}
+`},
+	{step: "excluded", reason: "Request policy is restricted to server configuration. An administrator must name the requester, reviewer, template and destination outside the setup session.", items: `
+host-config:request_policy
+`},
+	{step: "policies", mode: "linked", evidence: "['Certificate retention', '#consumers/retention']", items: `
+api:GET /api/v1/retention
+api:PUT /api/v1/retention
+setting:PUT /api/v1/retention#graceDays
+setting:PUT /api/v1/retention#automatic
+`},
+	{step: "policies", mode: "embedded", evidence: "editor('policy', 'Edit renewal policy')", items: `
+api:GET /api/v1/policy
+api:PUT /api/v1/policy
+setting:PUT /api/v1/policy#approvalNoticeDays
+setting:PUT /api/v1/policy#autoRollback
+setting:PUT /api/v1/policy#backupMaxAgeDays
+setting:PUT /api/v1/policy#dnsFixedDelaySeconds
+setting:PUT /api/v1/policy#renewalAttempts
+setting:PUT /api/v1/policy#renewalSpacingMinutes
+`},
+	{step: "policies", mode: "linked", evidence: "['MCP access and approval settings', '#settings/mcp']", items: `
+api:GET /api/v1/settings/mcp
+api:PUT /api/v1/settings/mcp
+setting:PUT /api/v1/settings/mcp#directoryVerificationDays
+setting:PUT /api/v1/settings/mcp#enabled
+setting:PUT /api/v1/settings/mcp#labApprovalRequired
+setting:PUT /api/v1/settings/mcp#productionApprovalRequired
+`},
+	{step: "policies", mode: "linked", evidence: "['Discovery networks and expiry warning', '#discovery/sources']", items: `
+api:GET /api/v1/discovery/policy
+api:PUT /api/v1/discovery/policy
+api:PUT /api/v1/discovery/networks
+setting:PUT /api/v1/discovery/networks#networkRevision
+setting:PUT /api/v1/discovery/networks#scanAllowlist
+setting:PUT /api/v1/discovery/networks#useDefault
+setting:PUT /api/v1/discovery/policy#expiringDays
+`},
+	{step: "policies", mode: "linked", evidence: "['Platform update schedule and repository access', '#settings/updates']", items: `
+api:GET /api/v1/settings/production-agent-updates
+api:GET /api/v1/updates
+api:POST /api/v1/settings/production-agent-updates
+api:PUT /api/v1/updates/policy
+setting:POST /api/v1/settings/production-agent-updates#default
+setting:POST /api/v1/settings/production-agent-updates#parallel_limit
+setting:PUT /api/v1/updates/policy#daily
+setting:PUT /api/v1/updates/policy#token
+`},
+	{step: "excluded", reason: "The update editor sends the current policy revision automatically to detect concurrent edits.", items: `
+setting:PUT /api/v1/updates/policy#policyRevision
+`},
+	{step: "policies", mode: "linked", evidence: "['Hosts', '#hosts']", items: `
+api:POST /api/v1/hosts/automatic-agent-updates
+`},
+	{step: "policies", mode: "linked", evidence: "['Review standing approvals', '#approvals']", items: `
+api:GET /api/v1/approvals
+api:POST /api/v1/approvals/{id}/revoke
+api:POST /api/v1/approvals/{id}/confirm
+api:POST /api/v1/approvals/{id}/confirm/reauth
+`},
+	{step: "excluded", reason: "Approvals and their confirmations belong to individual actions, including a scheduled renewal waiting for approval. The guide links to review and revoke existing grants.", items: `
+api:POST /api/v1/approvals
+api:POST /api/v1/approvals/preview
+api:POST /api/v1/approvals/reauth
+`},
+	{step: "excluded", reason: "MCP confirmation is part of editing the setting in its existing editor.", items: `
+api:POST /api/v1/settings/mcp/reauth
+`},
+	{step: "excluded", reason: "Account lifecycle is a separate task after first-administrator bootstrap.", items: `
+api:GET /api/v1/users/{id}/approvals
+api:POST /api/v1/users
+api:POST /api/v1/users/{id}/disable
+api:POST /api/v1/users/{id}/enable
+`},
+	{step: "excluded", reason: "Sign-in and confirmation protocol endpoints are driven by the existing sign-in flow.", items: `
+api:GET /api/v1/auth/entra/start
+api:GET /api/v1/auth/flows/{id}
+api:GET /api/v1/auth/options
+api:POST /api/v1/auth/entra/callback
+api:POST /api/v1/auth/reauth
+`},
+	{step: "excluded", reason: "Maintenance of existing certificates, bindings, hosts and CA state follows its own review or recovery procedure.", items: `
+api:DELETE /api/v1/consumers/{id}/bindings/{bindingId}
+api:GET /api/v1/hosts/{id}/inventory
+api:GET /api/v1/issuing-cas/{id}/publications/{file}
+api:GET /api/v1/issuing-cas/{id}/revocations
+api:POST /api/v1/ca-profiles/{id}/reset
+api:POST /api/v1/consumers/{id}/bindings/{bindingId}/probe
+api:POST /api/v1/consumers/{id}/deploy
+api:POST /api/v1/consumers/{id}/import
+api:POST /api/v1/consumers/{id}/preview
+api:POST /api/v1/consumers/{id}/redeploy
+api:POST /api/v1/consumers/{id}/rollback
+api:POST /api/v1/hosts/{id}/agent-update
+api:POST /api/v1/hosts/{id}/agent-update-policy
+api:POST /api/v1/hosts/{id}/inspect
+api:POST /api/v1/hosts/{id}/reinstate
+api:POST /api/v1/hosts/{id}/reject
+api:POST /api/v1/hosts/{id}/revoke
+api:POST /api/v1/issuing-cas/{id}/renewal
+api:POST /api/v1/issuing-cas/{id}/retry-crl
+api:POST /api/v1/issuing-cas/{id}/revocations
+api:PUT /api/v1/consumers/{id}/bindings/{bindingId}/endpoints
+api:POST /api/v1/settings/production-agent-updates/clear-halt
+api:POST /api/v1/settings/production-agent-updates/release-slot
+api:PUT /api/v1/consumers/{id}/paused
+setting:POST /api/v1/settings/production-agent-updates/clear-halt#sha256
+setting:POST /api/v1/settings/production-agent-updates/clear-halt#version
+setting:POST /api/v1/settings/production-agent-updates/release-slot#reason
+setting:POST /api/v1/settings/production-agent-updates/release-slot#update_id
+`},
+	{step: "excluded", reason: "Deleting saved schedules, CT monitoring and adopting discovered certificates are administrative tasks after initial setup.", items: `
+api:DELETE /api/v1/discovery/ct-watches/{id}
+api:DELETE /api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement
+api:DELETE /api/v1/discovery/scan-jobs/{id}
+api:GET /api/v1/discovery/ct-watches
+api:GET /api/v1/discovery/ct-watches/{id}/issuances
+api:GET /api/v1/discovery/managed
+api:GET /api/v1/discovery/sightings
+api:GET /api/v1/discovery/sightings/{id}
+api:GET /api/v1/discovery/sources
+api:GET /api/v1/discovery/summary
+api:POST /api/v1/discovery/ct-sources
+api:POST /api/v1/discovery/ct-watches
+api:POST /api/v1/discovery/ct-watches/{id}/poll
+api:POST /api/v1/discovery/sightings/{id}/claim
+api:POST /api/v1/discovery/sightings/{id}/import-key
+api:PUT /api/v1/discovery/ct-sources/{id}
+api:PUT /api/v1/discovery/ct-watches/{id}
+api:PUT /api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement
+ct-kind:ct_log
+ct-provider:cert_spotter
+ct-provider:crtsh
+setting:POST /api/v1/discovery/ct-sources#baseUrl
+setting:POST /api/v1/discovery/ct-sources#clearToken
+setting:POST /api/v1/discovery/ct-sources#name
+setting:POST /api/v1/discovery/ct-sources#provider
+setting:POST /api/v1/discovery/ct-sources#tlsRootsPem
+setting:POST /api/v1/discovery/ct-sources#token
+setting:PUT /api/v1/discovery/ct-sources/{id}#baseUrl
+setting:PUT /api/v1/discovery/ct-sources/{id}#clearToken
+setting:PUT /api/v1/discovery/ct-sources/{id}#name
+setting:PUT /api/v1/discovery/ct-sources/{id}#provider
+setting:PUT /api/v1/discovery/ct-sources/{id}#tlsRootsPem
+setting:PUT /api/v1/discovery/ct-sources/{id}#token
+`},
+	{step: "excluded", reason: "Operators choose the monitored locations, expiry policy, or individual manual signing workflow after setup. Bundle export needs an existing version and re-authentication.", items: `
+api:GET /api/v1/discovery/monitor-policy
+api:GET /api/v1/discovery/monitored-endpoints
+api:GET /api/v1/discovery/monitored-endpoints/{id}
+api:POST /api/v1/discovery/monitored-endpoints
+api:POST /api/v1/discovery/monitored-endpoints/{id}/probe
+api:POST /api/v1/discovery/sightings/{id}/monitor
+api:PUT /api/v1/discovery/monitor-policy
+api:PUT /api/v1/discovery/monitored-endpoints/{id}
+ca-source:manual
+setting:PUT /api/v1/discovery/monitor-policy#expiryDays
+`},
+	{step: "excluded", reason: "CA defaults and built-in templates cover initial setup. Administrators define additional leaf issuance policies from the CA profile after setup.", items: `
+api:GET /api/v1/ca-profiles/{id}/templates
+api:POST /api/v1/ca-profiles/{id}/templates
+api:GET /api/v1/ca-profiles/{id}/templates/{templateId}
+api:PUT /api/v1/ca-profiles/{id}/templates/{templateId}
+api:DELETE /api/v1/ca-profiles/{id}/templates/{templateId}
+api:POST /api/v1/ca-profiles/{id}/template-assignments
+api:POST /api/v1/issuing-cas/{id}/template-logon
+setting:POST /api/v1/ca-profiles/{id}/templates#name
+setting:POST /api/v1/ca-profiles/{id}/templates#disabled
+setting:POST /api/v1/ca-profiles/{id}/templates#allowWildcard
+setting:POST /api/v1/ca-profiles/{id}/templates#extendedKeyUsages
+setting:POST /api/v1/ca-profiles/{id}/templates#keyUsages
+setting:POST /api/v1/ca-profiles/{id}/templates#keyPolicies
+setting:POST /api/v1/ca-profiles/{id}/templates#validityDays
+setting:POST /api/v1/ca-profiles/{id}/templates#allowedNamePatterns
+setting:POST /api/v1/ca-profiles/{id}/templates#subjectFields
+setting:POST /api/v1/ca-profiles/{id}/templates#sanTypes
+setting:POST /api/v1/ca-profiles/{id}/templates#acmeProfile
+setting:POST /api/v1/ca-profiles/{id}/templates#adcsTemplate
+setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#name
+setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#disabled
+setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#allowWildcard
+setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#extendedKeyUsages
+setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#keyUsages
+setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#keyPolicies
+setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#validityDays
+setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#allowedNamePatterns
+setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#subjectFields
+setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#sanTypes
+setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#acmeProfile
+setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#adcsTemplate
+`},
+	{step: "excluded", reason: "The editor supplies the version it opened to detect concurrent template saves after setup.", items: `
+setting:POST /api/v1/ca-profiles/{id}/templates#expectedVersionId
+setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#expectedVersionId
+`},
+	{step: "excluded", reason: "MCP client identity and credentials are configured separately when onboarding each client.", items: `
+api:DELETE /api/v1/mcp/tokens/{id}
+api:GET /api/v1/mcp/tokens
+api:POST /api/v1/mcp/tokens
+api:POST /api/v1/mcp/tokens/reauth
+`},
+	{step: "excluded", reason: "Starting, cancelling or recovering maintenance requires the checks in the platform update or restore runbook.", items: `
+api:POST /api/v1/restore/acknowledge
+api:POST /api/v1/updates/cancel
+api:POST /api/v1/updates/check
+api:POST /api/v1/updates/install
+api:POST /api/v1/updates/install/reauth
+api:POST /api/v1/updates/prepare
+`},
+	{step: "excluded", reason: "These endpoints store guide progress, with no underlying settings to configure.", items: `
+api:GET /api/v1/setup-guide
+api:POST /api/v1/setup-guide/finish
+api:PUT /api/v1/setup-guide
+`},
+	{step: "excluded", reason: "These options define the installed service, listener or application assets. Manage them with host installation and maintenance.", items: `
+host-config:allow_public_listen
+host-config:allowed_hosts
+host-config:brand_dir
+host-config:database
+host-config:disable_worker_adoption
+host-config:listen
+host-config:service_user
+host-config:static_dir
+host-config:tick_seconds
+host-config:worker_listen
+`},
+	{step: "excluded", reason: "These are deployment trust and credential paths or key versions. Handle them through host provisioning and rotation.", items: `
+host-config:bootstrap_token_file
+host-config:issuing_ca_trust_anchors
+host-config:kek_file
+host-config:kek_source_file
+host-config:kek_version
+host-config:tls_cert
+host-config:tls_key
+`},
+	{step: "excluded", reason: "These settings control host network boundaries and CA or DNS classification. Follow host configuration and change control.", items: `
+host-config:acme_validation_resolvers
+host-config:device_allow_cidrs
+host-config:dns_resolvers
+host-config:dns_zone_servers
+host-config:lab_networks
+host-config:scan_allow_cidrs
+host-config:staging_device_networks
+host-config:staging_directories
+host-config:private_acme_directories
+host-config:staging_zones
+`},
+	{step: "excluded", reason: "The production grant-expiry warning is a host setting for optional inbound enrollment. Set it in the server configuration when enabling enrollment.", items: `
+host-config:acme_grant_warning_days
+`},
+	{step: "excluded", reason: "The guide displays the console origin. Change public_url with the host installer reconfigure command.", items: `
+host-config:public_url
+`},
+	{step: "excluded", reason: "The managed release repository is set with the host installer reconfigure command.", items: `
+host-config:update_repository
+`},
+}
+
+// CoverageProblems compares the actual public settings surface to the guide's
+// decisions. Every entry must refer to a real setting and have one disposition.
+func CoverageProblems(actual map[string]bool, views map[string]string) []string {
+	listed := make(map[string]bool)
+	var problems []string
+	for _, group := range coverage {
+		switch {
+		case group.step == "excluded" && strings.TrimSpace(group.reason) != "" && group.mode == "":
+		case slices.Contains(order[:], group.step) && (group.mode == "embedded" || group.mode == "linked"):
+			if group.evidence == "" || !strings.Contains(views[group.step], group.evidence) {
+				problems = append(problems, fmt.Sprintf("setup guide %s does not render %s evidence %q for %s",
+					group.step, group.mode, group.evidence, strings.TrimSpace(group.items)))
+			}
+		default:
+			problems = append(problems, fmt.Sprintf("invalid setup guide disposition %q for %s", group.step, strings.TrimSpace(group.items)))
+		}
+		for _, item := range strings.Split(strings.TrimSpace(group.items), "\n") {
+			item = strings.TrimSpace(item)
+			if listed[item] {
+				problems = append(problems, "duplicate setup guide mapping: "+item)
+			}
+			listed[item] = true
+			if !actual[item] {
+				problems = append(problems, "obsolete setup guide mapping: "+item)
+			}
+		}
+	}
+	for item := range actual {
+		if !listed[item] {
+			problems = append(problems, "missing setup guide mapping: "+item)
+		}
+	}
+	slices.Sort(problems)
+	return problems
+}

@@ -1,0 +1,82 @@
+package audit
+
+import (
+	"context"
+	"database/sql"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+// Alerts change state together with the audit row that says so: an alert that
+// opens or closes is an event somebody may need to find later.
+
+func (w *Writer) inTx(ctx context.Context, q store.Querier, run func(tx *sql.Tx) error) error {
+	if tx, ok := q.(*sql.Tx); ok {
+		return run(tx)
+	}
+	return w.db.Tx(ctx, run)
+}
+
+// RaiseAlert opens the alert, or updates it in place, and records an opening.
+// q is the caller's transaction, or the database.
+func (w *Writer) RaiseAlert(ctx context.Context, q store.Querier, objectType, objectID, condition, message string) error {
+	return w.RaiseAlertWithEvidence(ctx, q, objectType, objectID, condition, message, nil)
+}
+
+// RaiseAlertWithEvidence also passes structured, non-secret facts to observers.
+// Only the condition is stored in the audit row; alert text is not forwarded.
+func (w *Writer) RaiseAlertWithEvidence(ctx context.Context, q store.Querier, objectType, objectID, condition, message string, evidence map[string]any) error {
+	return w.raiseAlert(ctx, q, objectType, objectID, condition, message, evidence, store.RaiseAlert)
+}
+
+// RaiseAlertEpisode records the opening and subsequent changes of an alert
+// whose occurrences count episodes, with the usual audit and notification events.
+func (w *Writer) RaiseAlertEpisode(ctx context.Context, q store.Querier, objectType, objectID, condition, message string, evidence map[string]any) error {
+	return w.raiseAlert(ctx, q, objectType, objectID, condition, message, evidence, store.RaiseAlertEpisode)
+}
+
+func (w *Writer) raiseAlert(ctx context.Context, q store.Querier, objectType, objectID, condition, message string, evidence map[string]any,
+	raise func(context.Context, store.Querier, string, string, string, string, time.Time) (bool, error)) error {
+	return w.inTx(ctx, q, func(tx *sql.Tx) error {
+		now := w.clk.Now()
+		opened, err := raise(ctx, tx, objectType, objectID, condition, message, now)
+		if err != nil {
+			return err
+		}
+		e := Event{Actor: "system", Action: "alert.opened", ObjectType: objectType, ObjectID: objectID, Detail: map[string]any{"condition": condition}}
+		if opened {
+			if err := w.appendTx(ctx, tx, e, now); err != nil {
+				return err
+			}
+		} else {
+			e.Action = "alert.updated"
+		}
+		for key, value := range evidence {
+			if key != "condition" {
+				e.Detail[key] = value
+			}
+		}
+		return w.observe(ctx, tx, e, now)
+	})
+}
+
+// CloseAlert closes the alert if it is open, and records the closing.
+func (w *Writer) CloseAlert(ctx context.Context, q store.Querier, objectType, objectID, condition string) error {
+	return w.CloseAlertWithReason(ctx, q, objectType, objectID, condition, "")
+}
+
+// CloseAlertWithReason includes the reason in the alert.closed audit event.
+func (w *Writer) CloseAlertWithReason(ctx context.Context, q store.Querier, objectType, objectID, condition, reason string) error {
+	return w.inTx(ctx, q, func(tx *sql.Tx) error {
+		closed, err := store.CloseAlert(ctx, tx, objectType, objectID, condition, w.clk.Now())
+		if err != nil || !closed {
+			return err
+		}
+		detail := map[string]any{"condition": condition}
+		if reason != "" {
+			detail["reason"] = reason
+		}
+		return w.AppendTx(ctx, tx, Event{Actor: "system", Action: "alert.closed", ObjectType: objectType, ObjectID: objectID, Detail: detail})
+	})
+}

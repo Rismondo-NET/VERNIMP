@@ -1,0 +1,860 @@
+//go:build windows
+
+package agent
+
+import (
+	"context"
+	"errors"
+	"os"
+	"runtime"
+	"sync"
+	"time"
+	"unsafe"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"golang.org/x/sys/windows"
+)
+
+const (
+	wmClose         = 0x0010
+	wmSettingChange = 0x001A
+	wmContextMenu   = 0x007B
+	trayCallback    = 0x8001
+	trayRefresh     = 0x8002
+	trayIconID      = 1
+	trayOpen        = 101
+	trayDetails     = 102
+	trayExit        = 103
+	trayRequest     = 104
+	traySetup       = 105
+)
+
+var (
+	user32               = windows.NewLazySystemDLL("user32.dll")
+	shell32              = windows.NewLazySystemDLL("shell32.dll")
+	kernel32             = windows.NewLazySystemDLL("kernel32.dll")
+	registerTrayClass    = user32.NewProc("RegisterClassExW")
+	unregisterTrayClass  = user32.NewProc("UnregisterClassW")
+	createTrayWindow     = user32.NewProc("CreateWindowExW")
+	destroyTrayWindow    = user32.NewProc("DestroyWindow")
+	defTrayWindowProc    = user32.NewProc("DefWindowProcW")
+	getTrayMessage       = user32.NewProc("GetMessageW")
+	dispatchTrayMessage  = user32.NewProc("DispatchMessageW")
+	postTrayMessage      = user32.NewProc("PostMessageW")
+	postTrayQuit         = user32.NewProc("PostQuitMessage")
+	registerTrayMessage  = user32.NewProc("RegisterWindowMessageW")
+	createTrayMenu       = user32.NewProc("CreatePopupMenu")
+	appendTrayMenu       = user32.NewProc("AppendMenuW")
+	destroyTrayMenu      = user32.NewProc("DestroyMenu")
+	trackTrayMenu        = user32.NewProc("TrackPopupMenu")
+	foregroundTrayWindow = user32.NewProc("SetForegroundWindow")
+	getTrayCursor        = user32.NewProc("GetCursorPos")
+	trayMessageBox       = user32.NewProc("MessageBoxW")
+	notifyIcon           = shell32.NewProc("Shell_NotifyIconW")
+	getNotifyIconRect    = shell32.NewProc("Shell_NotifyIconGetRect")
+	openConsoleURL       = shell32.NewProc("ShellExecuteW")
+	getTrayModule        = kernel32.NewProc("GetModuleHandleW")
+	freeTrayConsole      = kernel32.NewProc("FreeConsole")
+)
+
+type trayPoint struct{ x, y int32 }
+type trayRect struct{ left, top, right, bottom int32 }
+
+type trayMessage struct {
+	hwnd           windows.Handle
+	message        uint32
+	wParam, lParam uintptr
+	time           uint32
+	point          trayPoint
+	private        uint32
+}
+
+type trayClass struct {
+	size, style                      uint32
+	proc                             uintptr
+	classExtra, windowExtra          int32
+	module, icon, cursor, background windows.Handle
+	menuName, className              *uint16
+	smallIcon                        windows.Handle
+}
+
+type notifyIconData struct {
+	size                uint32
+	hwnd                windows.Handle
+	id, flags, callback uint32
+	icon                windows.Handle
+	tip                 [128]uint16
+	state, stateMask    uint32
+	info                [256]uint16
+	version             uint32
+	infoTitle           [64]uint16
+	infoFlags           uint32
+	guid                windows.GUID
+	balloonIcon         windows.Handle
+}
+
+type notifyIconID struct {
+	size uint32
+	hwnd windows.Handle
+	id   uint32
+	guid windows.GUID
+}
+
+type trayWindow struct {
+	panel          statusWindow
+	trayVersion    string
+	clock          clock.Clock
+	hwnd           windows.Handle
+	taskbarCreated uint32
+	stateMu        sync.Mutex
+	status         Status
+	registered     bool
+	icon           windows.Handle
+	glyph          trayGlyph
+	highContrast   bool
+	lastTip        string
+}
+
+// RunTray runs once per interactive Windows session, on its own message-loop
+// thread. Polling the local status pipe never blocks the Windows UI thread.
+func RunTray(c clock.Clock, version string) error {
+	var session uint32
+	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &session); err != nil {
+		return err
+	}
+	if session == 0 {
+		return errors.New("the VERNIMP tray requires an interactive Windows session")
+	}
+	// The same executable also serves console commands. Release its console
+	// immediately when the shell starts it at logon.
+	freeTrayConsole.Call()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	reload := installedTray()
+	host, _ := os.Hostname()
+	w := trayWindow{clock: c, trayVersion: version, status: Status{Hostname: host, Condition: "status_unavailable"}}
+	callback := windows.NewCallback(w.windowProc)
+	module, _, _ := getTrayModule.Call(0)
+	className := windows.StringToUTF16Ptr("VERNIMPAgentTrayWindow")
+	cursor, _, _ := user32.NewProc("LoadCursorW").Call(0, 32512)
+	class := trayClass{proc: callback, module: windows.Handle(module), className: className, cursor: windows.Handle(cursor), background: 16}
+	class.size = uint32(unsafe.Sizeof(class))
+	if result, _, err := registerTrayClass.Call(uintptr(unsafe.Pointer(&class))); result == 0 {
+		return err
+	}
+	defer func() { unregisterTrayClass.Call(uintptr(unsafe.Pointer(className)), module) }()
+
+	// A hidden top-level window receives Explorer's TaskbarCreated broadcast.
+	hwnd, _, err := createTrayWindow.Call(0x80, uintptr(unsafe.Pointer(className)), 0, 0,
+		0, 0, 0, 0, 0, 0, module, 0)
+	if hwnd == 0 {
+		return err
+	}
+	w.hwnd = windows.Handle(hwnd)
+	defer destroyTrayWindow.Call(hwnd)
+	defer w.closeStatus()
+	message, _, _ := registerTrayMessage.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("TaskbarCreated"))))
+	w.taskbarCreated = uint32(message)
+	// Claim the session only once the hidden window is ready. The outgoing
+	// process keeps its icon until a successor has reached this point.
+	instance := trayInstance{name: `Local\VERNIMPAgentTray`}
+	if err := instance.claim(); errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	defer instance.release()
+	defer func() {
+		w.notify(2, "") // NIM_DELETE
+		destroyTrayIcon(w.icon)
+	}()
+	w.refresh(false)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.poll(ctx, &instance, reload)
+	}()
+	defer func() { cancel(); <-done }()
+	for {
+		var m trayMessage
+		result, _, err := getTrayMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		switch int32(result) {
+		case -1:
+			return err
+		case 0:
+			return nil
+		default:
+			if w.panel.hwnd != 0 {
+				if used, _, _ := trayDialogMessage.Call(w.panel.hwnd, uintptr(unsafe.Pointer(&m))); used != 0 {
+					continue
+				}
+			}
+			dispatchTrayMessage.Call(uintptr(unsafe.Pointer(&m)))
+		}
+	}
+}
+
+func (w *trayWindow) snapshot() Status {
+	w.stateMu.Lock()
+	defer w.stateMu.Unlock()
+	return w.status
+}
+
+func (w *trayWindow) poll(ctx context.Context, instance *trayInstance, reload trayReload) {
+	status := w.snapshot()
+	for ctx.Err() == nil {
+		previous := status
+		got, err := ReadStatus(ctx, w.clock)
+		if err == nil {
+			status = got
+			if reload.ready(w.clock.Now(), w.trayVersion, got.Version) &&
+				instance.handoff(ctx, w.clock, reload.start) {
+				postTrayMessage.Call(uintptr(w.hwnd), wmClose, 0, 0)
+				return
+			}
+		} else {
+			status.Condition = "status_unavailable"
+			if reload.removed(agentServiceRemoved) {
+				// Uninstall moved this tray's image aside for deletion at
+				// restart. Leave instead of reporting a missing service.
+				postTrayMessage.Call(uintptr(w.hwnd), wmClose, 0, 0)
+				return
+			}
+		}
+		if status != previous {
+			w.stateMu.Lock()
+			w.status = status
+			w.stateMu.Unlock()
+		}
+		// Also retries adding the icon if Explorer was still starting and
+		// refreshes the tooltip when the last-contact time becomes stale.
+		postTrayMessage.Call(uintptr(w.hwnd), trayRefresh, 0, 0)
+		if w.clock.Sleep(ctx, 5*time.Second) != nil {
+			return
+		}
+	}
+}
+
+func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+	if hwnd == w.panel.hwnd && hwnd != 0 {
+		switch message {
+		case wmClose:
+			w.closeStatus()
+			return 0
+		case 0x84: // WM_NCHITTEST: drag the header, leaving the close button clickable.
+			pt := trayPoint{int32(int16(lParam)), int32(int16(lParam >> 16))}
+			user32.NewProc("ScreenToClient").Call(hwnd, uintptr(unsafe.Pointer(&pt)))
+			if pt.y >= 0 && pt.y < 64 && pt.x >= 124 && pt.x < w.panel.width-44 {
+				return 2
+			}
+		case 0x14: // WM_ERASEBKGND
+			w.panel.paintBackground(wParam)
+			return 1
+		case 0x138: // WM_CTLCOLORSTATIC
+			return w.panel.staticColors(wParam, lParam)
+		case 0x2b: // WM_DRAWITEM
+			if lParam != 0 {
+				w.panel.drawButton(*(**statusDrawItem)(unsafe.Pointer(&lParam)))
+				return 1
+			}
+		case 0x111: // WM_COMMAND
+			if wParam>>16 != 0 {
+				return 0
+			} // Ignore double-click and focus notifications.
+			id := uint16(wParam)
+			if id == 1 { // IsDialogMessage sends IDOK on Enter.
+				focus, _, _ := user32.NewProc("GetFocus").Call()
+				parent, _, _ := user32.NewProc("GetParent").Call(focus)
+				if parent == hwnd {
+					traySend.Call(focus, 0xf5, 0, 0)
+				} // BM_CLICK
+				return 0
+			}
+			if id >= statusNav && int(id)-statusNav < len(statusPages) {
+				w.panel.selectPage(int(id) - statusNav)
+				return 0
+			}
+			switch id {
+			case 2:
+				w.closeStatus()
+			case trayOpen, trayRequest:
+				w.launch(uintptr(uint16(wParam)))
+			case traySetup:
+				w.panel.selectPage(statusConnection)
+			}
+			return 0
+		}
+		result, _, _ := defTrayWindowProc.Call(hwnd, uintptr(message), wParam, lParam)
+		return result
+	}
+	switch message {
+	case wmClose:
+		postTrayQuit.Call(0)
+		return 0
+	case trayRefresh, wmSettingChange:
+		if message == wmSettingChange && w.panel.hwnd != 0 {
+			w.panel.background = nil // A high-contrast palette can change without toggling the mode.
+		}
+		w.refresh(false)
+		w.updateStatus()
+		return 0
+	case trayCallback:
+		switch uint16(lParam) {
+		case wmContextMenu:
+			w.menu(int32(int16(wParam)), int32(int16(wParam>>16)))
+		case 0x400, 0x401: // NIN_SELECT and NIN_KEYSELECT
+			w.showStatus()
+		}
+		return 0
+	}
+	if w.taskbarCreated != 0 && message == w.taskbarCreated {
+		w.refresh(true)
+		return 0
+	}
+	result, _, _ := defTrayWindowProc.Call(hwnd, uintptr(message), wParam, lParam)
+	return result
+}
+
+func (w *trayWindow) notify(command uintptr, tip string) bool {
+	data := notifyIconData{
+		hwnd: w.hwnd, id: trayIconID, flags: 1 | 2 | 4 | 0x80, // message, icon, tip and shell tooltip
+		callback: trayCallback, icon: w.icon, version: 4,
+	}
+	data.size = uint32(unsafe.Sizeof(data))
+	copy(data.tip[:], windows.StringToUTF16(clipTray(tip, len(data.tip)-1)))
+	result, _, _ := notifyIcon.Call(command, uintptr(unsafe.Pointer(&data)))
+	return result != 0
+}
+
+func (w *trayWindow) refresh(readd bool) {
+	view := describeTray(w.snapshot(), w.clock.Now())
+	highContrast := trayHighContrast()
+	next := w.icon
+	if next == 0 || w.glyph != view.glyph || w.highContrast != highContrast {
+		next = makeTrayIcon(view.glyph, highContrast)
+		if next == 0 {
+			return
+		}
+	}
+	previous := w.icon
+	if !readd && w.registered && previous == next && w.lastTip == view.tooltip {
+		return
+	}
+	w.icon = next
+	if readd || !w.registered {
+		w.registered = w.notify(0, view.tooltip) // NIM_ADD
+		if w.registered && !w.notify(4, "") {    // NIM_SETVERSION
+			w.notify(2, "")
+			w.registered = false
+		}
+	} else {
+		w.registered = w.notify(1, view.tooltip) // NIM_MODIFY
+	}
+	w.glyph, w.highContrast = view.glyph, highContrast
+	w.lastTip = view.tooltip
+	if previous != next {
+		destroyTrayIcon(previous)
+	}
+}
+
+func (w *trayWindow) menu(x, y int32) {
+	menu, _, _ := createTrayMenu.Call()
+	if menu == 0 {
+		return
+	}
+	defer destroyTrayMenu.Call(menu)
+	status := w.snapshot()
+	if consoleOrigin(status.ConsoleURL) == "" {
+		appendTrayMenu.Call(menu, 0, traySetup, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(statusSetup+"…"))))
+	} else {
+		appendTrayMenu.Call(menu, 0, trayOpen, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Open VERNIMP console"))))
+		if _, err := RequestURL(status); err == nil {
+			appendTrayMenu.Call(menu, 0, trayRequest, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(statusRequest))))
+		}
+	}
+	appendTrayMenu.Call(menu, 0, trayDetails, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Status…"))))
+	appendTrayMenu.Call(menu, 0x800, 0, 0) // MF_SEPARATOR
+	appendTrayMenu.Call(menu, 0, trayExit, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Exit tray"))))
+	if x == -1 && y == -1 {
+		x, y = w.menuAnchor()
+	}
+	foregroundTrayWindow.Call(uintptr(w.hwnd))
+	action, _, _ := trackTrayMenu.Call(menu, 0x100|0x2, uintptr(x), uintptr(y), 0, uintptr(w.hwnd), 0)
+	postTrayMessage.Call(uintptr(w.hwnd), 0, 0, 0)
+	switch action {
+	case trayOpen, trayRequest:
+		w.launch(action)
+	case trayDetails:
+		w.showStatus()
+	case traySetup:
+		w.showStatus()
+		if w.panel.hwnd != 0 {
+			w.panel.selectPage(statusConnection)
+			user32.NewProc("SetFocus").Call(w.panel.nav[statusConnection])
+		}
+	case trayExit:
+		postTrayQuit.Call(0)
+	}
+}
+
+func (w *trayWindow) menuAnchor() (int32, int32) {
+	id := notifyIconID{hwnd: w.hwnd, id: trayIconID}
+	id.size = uint32(unsafe.Sizeof(id))
+	var rect trayRect
+	result, _, _ := getNotifyIconRect.Call(uintptr(unsafe.Pointer(&id)), uintptr(unsafe.Pointer(&rect)))
+	if int32(result) >= 0 {
+		return rect.left, rect.top
+	}
+	var p trayPoint
+	getTrayCursor.Call(uintptr(unsafe.Pointer(&p)))
+	return p.x, p.y
+}
+
+func (w *trayWindow) launch(action uintptr) {
+	s := w.snapshot()
+	url := consoleOrigin(s.ConsoleURL)
+	if action == trayRequest {
+		var err error
+		url, err = RequestURL(s)
+		if err != nil {
+			return
+		}
+	}
+	if url == "" {
+		return
+	}
+	result, _, _ := openConsoleURL.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("open"))),
+		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(url))), 0, 0, 1)
+	if result <= 32 {
+		w.dialog("The default browser could not open the VERNIMP console.")
+	}
+}
+
+var (
+	traySend          = user32.NewProc("SendMessageW")
+	trayDialogMessage = user32.NewProc("IsDialogMessageW")
+	traySetText       = user32.NewProc("SetWindowTextW")
+	trayEnable        = user32.NewProc("EnableWindow")
+)
+
+const (
+	statusWidth   = 656
+	statusHeight  = 364
+	statusNav     = 201
+	statusOpen    = "Open console"
+	statusRequest = "Request certificate…"
+	statusSetup   = "Console setup"
+)
+
+type statusWindow struct {
+	width, height                                int32
+	compact                                      bool
+	hwnd, heading, summary, setup, open, request uintptr
+	font, headline, label, brand                 uintptr
+	labels, values, nav                          [4]uintptr
+	icon                                         windows.Handle
+	page                                         int
+	contrast                                     bool
+	last                                         trayView
+	origin                                       string
+	canRequest                                   bool
+	background                                   []uint32
+}
+
+func (w *trayWindow) closeStatus() {
+	p := w.panel
+	if p.hwnd == 0 {
+		return
+	}
+	destroyTrayWindow.Call(p.hwnd)
+	w.panel = statusWindow{}
+	destroyTrayIcon(p.icon)
+	for _, f := range []uintptr{p.font, p.headline, p.label, p.brand} {
+		if f != 0 {
+			deleteTrayBitmap.Call(f)
+		}
+	}
+}
+
+func statusFont(height int32, weight uintptr) uintptr {
+	f, _, _ := gdi32.NewProc("CreateFontW").Call(uintptr(height), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0,
+		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Segoe UI"))))
+	return f
+}
+
+// Window and buttons stay on the tray thread. Only the polling goroutine
+// reads the service pipe. No network lookups are needed to change pages.
+func (w *trayWindow) showStatus() {
+	p := &w.panel
+	if p.hwnd != 0 {
+		foregroundTrayWindow.Call(p.hwnd)
+		user32.NewProc("SetFocus").Call(p.nav[p.page])
+		return
+	}
+	if w.buildStatus() == 0 {
+		w.dialog(describeTray(w.snapshot(), w.clock.Now()).detail)
+		return
+	}
+	user32.NewProc("ShowWindow").Call(p.hwnd, 5)
+	foregroundTrayWindow.Call(p.hwnd)
+	user32.NewProc("SetFocus").Call(p.nav[0])
+}
+
+func (p *statusWindow) navBounds(i int) (uintptr, uintptr) {
+	height := uintptr(p.height-24) / uintptr(len(statusPages))
+	return 12 + uintptr(i)*height, height
+}
+
+func (w *trayWindow) buildStatus() uintptr {
+	var area trayRect
+	traySystemParams.Call(0x30, 0, uintptr(unsafe.Pointer(&area)), 0) // SPI_GETWORKAREA
+	return w.buildStatusForArea(area)
+}
+
+func (w *trayWindow) buildStatusForArea(area trayRect) uintptr {
+	p := &w.panel
+	module, _, _ := getTrayModule.Call(0)
+	create := func(class, text string, style, x, y, width, height, parent, id uintptr) uintptr {
+		h, _, _ := createTrayWindow.Call(0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(class))),
+			uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(text))), style, x, y, width, height, parent, id, module, 0)
+		return h
+	}
+	p.width, p.height = statusWidth, statusHeight
+	if area.right > area.left && (area.right-area.left < statusWidth || area.bottom-area.top < statusHeight) {
+		p.compact = true
+		p.width, p.height = 588, 340
+	}
+	x, y := area.left+max(0, (area.right-area.left-p.width)/2), area.top+max(0, (area.bottom-area.top-p.height)/2)
+	p.hwnd = create("VERNIMPAgentTrayWindow", "VERNIMP Agent", 0x82000000, uintptr(x), uintptr(y), uintptr(p.width), uintptr(p.height), uintptr(w.hwnd), 0)
+	if p.hwnd == 0 {
+		return 0
+	}
+	p.font = statusFont(-16, 400)
+	p.headline = statusFont(-30, 600)
+	p.label = statusFont(-15, 600)
+	p.brand = statusFont(-19, 700)
+	complete := p.font != 0 && p.headline != 0 && p.label != 0 && p.brand != 0
+	control := func(text string, x, y, width, height, font, id uintptr) uintptr {
+		class, style := "STATIC", uintptr(0x50000080) // WS_CHILD | WS_VISIBLE | SS_NOPREFIX
+		if id != 0 {
+			class, style = "BUTTON", 0x5001000b // WS_TABSTOP | BS_OWNERDRAW
+		} else if height == 26 {
+			style |= 0x4000 // SS_ENDELLIPSIS for long hostnames
+		}
+		h := create(class, text, style, x, y, width, height, p.hwnd, id)
+		if h == 0 {
+			complete = false
+			return 0
+		}
+		traySend.Call(h, 0x30, font, 0)
+		return h
+	}
+	for i, title := range statusPages {
+		y, h := p.navBounds(i)
+		p.nav[i] = control(title, 0, y, 124, h, p.label, statusNav+uintptr(i))
+	}
+	var shift, gap uintptr
+	if p.compact {
+		shift, gap = 10, 4
+	}
+	control("VERNIMP", 196, 19-shift, 93, 26, p.brand, 0)
+	control("Windows agent", 296, 22-shift, 190, 26, p.font, 0)
+	p.heading = control("", 154, 58-shift, uintptr(p.width)-184, 40, p.headline, 0)
+	p.summary = control("", 154, 101-shift, uintptr(p.width)-184, 48, p.font, 0)
+	for i := range p.values {
+		y := uintptr(169+i*30) - shift - uintptr(i)*gap
+		p.labels[i] = control("", 154, y, 135, 26, p.font, 0)
+		p.values[i] = control("", 298, y, uintptr(p.width)-328, 26, p.font, 0)
+	}
+	actionY := uintptr(p.height) - 61
+	p.setup = control(statusSetup, 154, actionY, 151, 42, p.label, traySetup)
+	p.open = control(statusOpen, 154, actionY, 151, 42, p.label, trayOpen)
+	p.request = control(statusRequest, 318, actionY, 194, 42, p.label, trayRequest)
+	closeButton := control("Close", uintptr(p.width)-44, 4, 40, 40, p.font, 2)
+	if !complete {
+		w.closeStatus()
+		return 0
+	}
+	w.updateStatus()
+	return closeButton
+}
+
+func (w *trayWindow) updateStatus() {
+	p := &w.panel
+	if p.hwnd == 0 {
+		return
+	}
+	s := w.snapshot()
+	v := describeTray(s, w.clock.Now())
+	v.trayVersion = w.trayVersion
+	contrast := trayHighContrast()
+	origin := consoleOrigin(s.ConsoleURL)
+	_, err := RequestURL(s)
+	if p.background != nil && p.last == v && p.contrast == contrast && p.origin == origin && p.canRequest == (err == nil) {
+		return
+	}
+	if p.background == nil || p.icon == 0 || p.last.glyph != v.glyph || p.contrast != contrast {
+		if next := makeTrayIcon(v.glyph, contrast); next != 0 {
+			traySend.Call(p.hwnd, 0x80, 0, uintptr(next))
+			traySend.Call(p.hwnd, 0x80, 1, uintptr(next))
+			destroyTrayIcon(p.icon)
+			p.icon = next
+		}
+		p.background = statusArtwork(v.glyph, contrast)
+	}
+	p.last, p.contrast, p.origin, p.canRequest = v, contrast, origin, err == nil
+	p.selectPage(p.page)
+}
+
+func (p *statusWindow) selectPage(page int) {
+	p.page = page
+	c := p.last.content(page, p.origin, p.canRequest)
+	set := func(h uintptr, text string) {
+		traySetText.Call(h, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(text))))
+	}
+	for i, h := range p.nav {
+		name := statusPages[i]
+		if i == page {
+			name += ", selected"
+		}
+		set(h, name)
+	}
+	set(p.heading, c.title)
+	set(p.summary, c.summary)
+	for i, row := range c.rows {
+		set(p.labels[i], row[0])
+		set(p.values[i], row[1])
+	}
+	focus, _, _ := user32.NewProc("GetFocus").Call()
+	show := func(h uintptr, visible bool) {
+		if visible {
+			trayEnable.Call(h, 1)
+			user32.NewProc("ShowWindow").Call(h, 8) // SW_SHOWNA
+			return
+		}
+		if focus == h {
+			user32.NewProc("SetFocus").Call(p.nav[page])
+		}
+		trayEnable.Call(h, 0)
+		user32.NewProc("ShowWindow").Call(h, 0)
+	}
+	show(p.setup, p.origin == "" && (page == statusOverview || page == statusRequests))
+	show(p.open, p.origin != "")
+	show(p.request, p.canRequest)
+	user32.NewProc("RedrawWindow").Call(p.hwnd, 0, 0, 0x85) // invalidate, erase and include children
+}
+
+// All theme values are RGB, like brand.json. Win32 uses COLORREF (BGR)
+// for text and brushes, while a 32-bit top-down DIB uses RGB.
+type statusPalette struct {
+	canvas, rail, ink, muted, accent, onAccent, secondary, disabled uint32
+}
+
+func statusColors(contrast bool) statusPalette {
+	if contrast {
+		system := func(n uintptr) uint32 { v, _, _ := traySystemColor.Call(n); return trayRGB(v) & 0xffffff }
+		return statusPalette{system(5), system(5), system(8), system(8), system(13), system(14), system(5), system(17)}
+	}
+	return statusPalette{0x11161d, 0x1e252e, 0xf5f7fa, 0xb0bccb, 0xb9474f, 0xffffff, 0x303b49, 0x97a4b5}
+}
+
+func statusBGR(rgb uint32) uintptr {
+	return uintptr(trayRGB(uintptr(rgb)) & 0xffffff)
+}
+
+var (
+	statusStock      = gdi32.NewProc("GetStockObject")
+	statusBrushColor = gdi32.NewProc("SetDCBrushColor")
+	statusTextColor  = gdi32.NewProc("SetTextColor")
+	statusBackColor  = gdi32.NewProc("SetBkColor")
+	statusText       = user32.NewProc("DrawTextW")
+	statusFill       = user32.NewProc("FillRect")
+	statusPixels     = gdi32.NewProc("SetDIBitsToDevice")
+	statusSelect     = gdi32.NewProc("SelectObject")
+)
+
+func statusBrush(dc uintptr, rgb uint32) uintptr {
+	brush, _, _ := statusStock.Call(18) // DC_BRUSH, owned by Windows
+	statusBrushColor.Call(dc, statusBGR(rgb))
+	return brush
+}
+
+func statusRect(dc uintptr, area trayRect, color uint32) {
+	statusFill.Call(dc, uintptr(unsafe.Pointer(&area)), statusBrush(dc, color))
+}
+
+func statusBitmap(dc, x, y, width, height uintptr, pixels []uint32) {
+	if len(pixels) == 0 {
+		return
+	}
+	header := trayBitmapHeader{width: int32(width), height: -int32(height), planes: 1, bitCount: 32}
+	header.size = uint32(unsafe.Sizeof(header))
+	statusPixels.Call(dc, x, y, width, height, 0, 0, 0, height, uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(&header)), 0)
+}
+
+func (p *statusWindow) paintBackground(dc uintptr) {
+	t := statusColors(p.contrast)
+	statusRect(dc, trayRect{0, 0, p.width, p.height}, t.canvas)
+	statusRect(dc, trayRect{0, 0, 124, p.height}, t.rail)
+	var shift int32
+	if p.compact {
+		shift = 10
+	}
+	statusRect(dc, trayRect{154, 154 - shift, p.width - 30, 155 - shift}, t.secondary)
+	statusBitmap(dc, 154, uintptr(16-shift), statusArtSize, statusArtSize, p.background)
+}
+
+func (p *statusWindow) staticColors(dc, h uintptr) uintptr {
+	t := statusColors(p.contrast)
+	color := t.ink
+	switch h {
+	case p.labels[0], p.labels[1], p.labels[2], p.labels[3]:
+		color = t.muted
+	}
+	statusTextColor.Call(dc, statusBGR(color))
+	statusBackColor.Call(dc, statusBGR(t.canvas))
+	return statusBrush(dc, t.canvas)
+}
+
+// Mirrors DRAWITEMSTRUCT. Native BUTTON controls retain their real names,
+// focus order and disabled states even when the tray supplies the artwork.
+type statusDrawItem struct {
+	kind, id, item, action, state uint32
+	window, dc                    uintptr
+	rect                          trayRect
+	data                          uintptr
+}
+
+func statusAction(dc uintptr, r trayRect, bg, fill uint32) {
+	// Keep the corner radius in the same logical pixels as the buttons.
+	const radius = 6
+	statusRect(dc, trayRect{r.left + radius, r.top, r.right - radius, r.bottom}, fill)
+	statusRect(dc, trayRect{r.left, r.top + radius, r.right, r.bottom - radius}, fill)
+	var corners [4][radius * radius]uint32
+	for y := range radius {
+		for x := range radius {
+			var n int
+			for i := range 4 {
+				for j := range 4 {
+					dx, dy := x*8+i*2+1, y*8+j*2+1
+					if dx*dx+dy*dy <= 64*radius*radius {
+						n++
+					}
+				}
+			}
+			c := statusBlend(bg, fill, float64(n)/16)
+			for k := range corners {
+				xx, yy := x, y
+				if k&1 == 0 {
+					xx = radius - x - 1
+				}
+				if k&2 == 0 {
+					yy = radius - y - 1
+				}
+				corners[k][yy*radius+xx] = c
+			}
+		}
+	}
+	for i, corner := range corners {
+		x, y := r.left, r.top
+		if i&1 != 0 {
+			x = r.right - radius
+		}
+		if i&2 != 0 {
+			y = r.bottom - radius
+		}
+		statusBitmap(dc, uintptr(x), uintptr(y), radius, radius, corner[:])
+	}
+}
+
+func (p *statusWindow) drawButton(d *statusDrawItem) {
+	t := statusColors(p.contrast)
+	dc, r := d.dc, d.rect
+	pressed, disabled := d.state&1 != 0, d.state&4 != 0
+	bg, ink := t.canvas, t.ink
+	text := ""
+	label := r
+	switch d.id {
+	case trayOpen, trayRequest, traySetup:
+		text = statusOpen
+		if d.id == trayRequest {
+			text = statusRequest
+		} else if d.id == traySetup {
+			text = statusSetup
+		}
+		primary := (d.id == trayRequest) == (p.page == statusRequests && p.canRequest)
+		fill := t.secondary
+		if primary {
+			fill, ink = t.accent, t.onAccent
+		}
+		if disabled {
+			fill, ink = t.rail, t.disabled
+		} else if pressed {
+			fill, ink = t.muted, t.canvas
+		}
+		statusRect(dc, r, bg)
+		if p.contrast {
+			statusRect(dc, r, ink)
+			r.left++
+			r.top++
+			r.right--
+			r.bottom--
+		}
+		statusAction(dc, r, bg, fill)
+	case 2:
+		if pressed {
+			bg = t.secondary
+		}
+		statusRect(dc, r, bg)
+		statusBitmap(dc, 8, 8, 24, 24, statusGlyph(-1, 24, bg, ink))
+	default:
+		i := int(d.id) - statusNav
+		if i < 0 || i >= len(statusPages) {
+			return
+		}
+		text = statusPages[i]
+		active := i == p.page
+		bg, ink = t.rail, t.muted
+		if active || pressed {
+			bg, ink = t.secondary, t.ink
+			if p.contrast || pressed {
+				bg, ink = t.accent, t.onAccent
+			}
+		}
+		statusRect(dc, r, bg)
+		if active {
+			stripe := t.accent
+			if p.contrast {
+				stripe = t.onAccent
+			}
+			statusRect(dc, trayRect{0, 0, 4, r.bottom}, stripe)
+		}
+		statusBitmap(dc, 49, uintptr(r.bottom/2-26), 26, 26, statusGlyph(i, 26, bg, ink))
+		label.top, label.bottom = r.bottom/2+2, r.bottom/2+26
+	}
+	if text != "" {
+		old, _, _ := statusSelect.Call(dc, p.label)
+		mode, _, _ := gdi32.NewProc("SetBkMode").Call(dc, 1)
+		color, _, _ := statusTextColor.Call(dc, statusBGR(ink))
+		statusText.Call(dc, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(text))), 0xffffffff, uintptr(unsafe.Pointer(&label)), 0x825) // center, vcenter, single line, no prefix
+		statusTextColor.Call(dc, color)
+		gdi32.NewProc("SetBkMode").Call(dc, mode)
+		statusSelect.Call(dc, old)
+	}
+	if d.state&0x10 != 0 && d.state&0x200 == 0 { // ODS_FOCUS without ODS_NOFOCUSRECT
+		r.left += 5
+		r.top += 4
+		r.right -= 5
+		r.bottom -= 4
+		user32.NewProc("DrawFocusRect").Call(dc, uintptr(unsafe.Pointer(&r)))
+	}
+}
+
+func (w *trayWindow) dialog(text string) {
+	foregroundTrayWindow.Call(uintptr(w.hwnd))
+	trayMessageBox.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(text))),
+		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("VERNIMP Agent status"))), 0x10000) // MB_SETFOREGROUND
+}

@@ -1,0 +1,444 @@
+// The only module that talks to the server. Paths and shapes are those of api/openapi.yaml.
+//
+// Rules kept here so no view can break them:
+//  - a secret is only ever a request body field; it is never put in a URL, a header, a log line,
+//    an error message or browser storage;
+//  - an answer that never came is "unreachable", an answer that is not JSON is a server fault,
+//    and the server's own refusal text is passed on as given;
+//  - HTTP 401 on a signed-in call tells the shell that the session ended, HTTP 429 carries the wait.
+(() => {
+  'use strict';
+  const V = (window.Vernimp = window.Vernimp || {});
+
+  const ENDPOINTS = Object.freeze({
+    health: ['GET', '/api/v1/health'],
+    bootstrap: ['POST', '/api/v1/bootstrap'],
+    session: ['GET', '/api/v1/session'],
+    signIn: ['POST', '/api/v1/session'],
+    signOut: ['DELETE', '/api/v1/session'],
+    setupGuide: ['GET', '/api/v1/setup-guide'],
+    saveSetupGuide: ['PUT', '/api/v1/setup-guide'],
+    finishSetupGuide: ['POST', '/api/v1/setup-guide/finish'],
+    users: ['GET', '/api/v1/users'],
+    teams: ['GET', '/api/v1/teams'],
+    teamAccess: ['GET', '/api/v1/team-access'],
+    portalOptions: ['GET', '/api/v1/requests/options'],
+    portalRequests: ['GET', '/api/v1/requests'],
+    portalRequest: ['GET', '/api/v1/requests/{id}'],
+    submitPortalRequest: ['POST', '/api/v1/requests'],
+    approvePortalRequest: ['POST', '/api/v1/requests/{id}/approve'],
+    rejectPortalRequest: ['POST', '/api/v1/requests/{id}/reject'],
+    createTeam: ['POST', '/api/v1/teams'],
+    saveTeam: ['PUT', '/api/v1/teams/{id}'],
+    setCertificateOwnerTeam: ['PUT', '/api/v1/certificates/{id}/owner-team'],
+    setConsumerOwnerTeam: ['PUT', '/api/v1/consumers/{id}/owner-team'],
+    setConnectionTeams: ['PUT', '/api/v1/connection-profiles/{id}/available-teams'],
+    createUser: ['POST', '/api/v1/users'],
+    userApprovals: ['GET', '/api/v1/users/{id}/approvals'],
+    disableUser: ['POST', '/api/v1/users/{id}/disable'],
+    enableUser: ['POST', '/api/v1/users/{id}/enable'],
+    authOptions: ['GET', '/api/v1/auth/options?problem={problem}'],
+    reauthAdministration: ['POST', '/api/v1/auth/reauth'],
+    consoleAddress: ['GET', '/api/v1/settings/console-address'],
+    consoleNames: ['GET', '/api/v1/console/names'],
+    setConsoleAddress: ['PUT', '/api/v1/settings/console-address'],
+    mcpSettings: ['GET', '/api/v1/settings/mcp'],
+    setMCPSettings: ['PUT', '/api/v1/settings/mcp'],
+    reauthMCPSettings: ['POST', '/api/v1/settings/mcp/reauth'],
+    mcpTokens: ['GET', '/api/v1/mcp/tokens'],
+    createMCPToken: ['POST', '/api/v1/mcp/tokens'],
+    reauthMCPToken: ['POST', '/api/v1/mcp/tokens/reauth'],
+    revokeMCPToken: ['DELETE', '/api/v1/mcp/tokens/{id}'],
+    reauthApproval: ['POST', '/api/v1/approvals/reauth'],
+    signInFlow: ['GET', '/api/v1/auth/flows/{id}'],
+    signInConfig: ['GET', '/api/v1/auth/entra/config'],
+    ldapConfig: ['GET', '/api/v1/auth/ldap/config'],
+    saveLDAPConfig: ['PUT', '/api/v1/auth/ldap/config'],
+    testLDAPSignIn: ['POST', '/api/v1/auth/ldap/test'],
+    activateLDAPSignIn: ['POST', '/api/v1/auth/ldap/activate'],
+    deactivateLDAPSignIn: ['POST', '/api/v1/auth/ldap/deactivate'],
+    saveSignInConfig: ['PUT', '/api/v1/auth/entra/config'],
+    prepareSignInCertificate: ['POST', '/api/v1/auth/entra/credential/prepare'],
+    discardSignInCertificate: ['DELETE', '/api/v1/auth/entra/credential/prepared'],
+    testSignIn: ['POST', '/api/v1/auth/entra/credential/test'],
+    activateSignIn: ['POST', '/api/v1/auth/entra/credential/activate'],
+    deactivateSignIn: ['POST', '/api/v1/auth/entra/deactivate'],
+    caProfiles: ['GET', '/api/v1/ca-profiles'],
+    certificateTemplates: ['GET', '/api/v1/ca-profiles/{id}/templates'],
+    createCertificateTemplate: ['POST', '/api/v1/ca-profiles/{id}/templates'],
+    updateCertificateTemplate: ['PUT', '/api/v1/ca-profiles/{id}/templates/{templateId}'],
+    assignCertificateTemplates: ['POST', '/api/v1/ca-profiles/{id}/template-assignments'],
+    createAdcsProfile: ['POST', '/api/v1/ca-profiles/adcs'],
+    updateAdcsProfile: ['PUT', '/api/v1/ca-profiles/{id}/adcs'],
+    recoverAdcsRequest: ['POST', '/api/v1/jobs/{id}/adcs-recovery'],
+    createCaProfile: ['POST', '/api/v1/ca-profiles'],
+    caCatalogue: ['GET', '/api/v1/ca-catalogue'],
+    setCaEab: ['PUT', '/api/v1/ca-profiles/{id}/eab'],
+    resetCaProfile: ['POST', '/api/v1/ca-profiles/{id}/reset'],
+    createIssuingRoot: ['POST', '/api/v1/issuing-cas'],
+    createIssuingSubordinate: ['POST', '/api/v1/issuing-cas/subordinate'],
+    issuingCa: ['GET', '/api/v1/issuing-cas/{id}'],
+    enableCATemplateLogon: ['POST', '/api/v1/issuing-cas/{id}/template-logon'],
+    activateIssuingRoot: ['POST', '/api/v1/issuing-cas/{id}/activate'],
+    prepareIssuingRoot: ['POST', '/api/v1/issuing-cas/{id}/prepare-activation'],
+    retryIssuingCrl: ['POST', '/api/v1/issuing-cas/{id}/retry-crl'],
+    uploadIssuingCertificate: ['PUT', '/api/v1/issuing-cas/{id}/signed-certificate'],
+    renewIssuingCa: ['POST', '/api/v1/issuing-cas/{id}/renewal'],
+    issuingRevocations: ['GET', '/api/v1/issuing-cas/{id}/revocations'],
+    revokeIssuingVersion: ['POST', '/api/v1/issuing-cas/{id}/revocations'],
+    acmeProfiles: ['GET', '/api/v1/acme-profiles'],
+    createACMEProfile: ['POST', '/api/v1/acme-profiles'],
+    activateACMEProfile: ['POST', '/api/v1/acme-profiles/{id}/activate'],
+    acmeKeys: ['GET', '/api/v1/acme-profiles/{id}/eab'],
+    createACMEKey: ['POST', '/api/v1/acme-profiles/{id}/eab'],
+    revokeACMEKey: ['DELETE', '/api/v1/acme-profiles/{id}/eab/{key}'],
+    acmeAccounts: ['GET', '/api/v1/acme-profiles/{id}/accounts'],
+    renewACMEGrant: ['POST', '/api/v1/acme-profiles/{id}/accounts/{account}/renew-grant'],
+    deactivateACMEAccount: ['POST', '/api/v1/acme-profiles/{id}/accounts/{account}/deactivate'],
+    acmeOrders: ['GET', '/api/v1/acme-profiles/{id}/orders'],
+    prepareCSR: ['POST', '/api/v1/csr-requests'],
+    csrRequest: ['GET', '/api/v1/csr-requests/{id}'],
+    signCSR: ['POST', '/api/v1/csr-requests/{id}/sign'],
+    dnsProfiles: ['GET', '/api/v1/dns-profiles'],
+    dnsProviders: ['GET', '/api/v1/dns-providers'],
+    testDnsProfile: ['POST', '/api/v1/dns-profiles/{id}/test'],
+    createDnsProfile: ['POST', '/api/v1/dns-profiles'],
+    setDnsCredential: ['PUT', '/api/v1/dns-profiles/{id}/credential'],
+    connectionProfiles: ['GET', '/api/v1/connection-profiles'],
+    connectionPins: ['GET', '/api/v1/connection-profiles/{id}/pins'],
+    setConnectionPins: ['PUT', '/api/v1/connection-profiles/{id}/pins'],
+    createConnectionProfile: ['POST', '/api/v1/connection-profiles'],
+    inspectConnectionCertificate: ['POST', '/api/v1/connection-profiles/inspect-certificate'],
+    updateConnectionProfile: ['PATCH', '/api/v1/connection-profiles/{id}'],
+    deleteConnectionProfile: ['DELETE', '/api/v1/connection-profiles/{id}'],
+    setConnectionCredential: ['PUT', '/api/v1/connection-profiles/{id}/credential'],
+    adapters: ['GET', '/api/v1/adapters'],
+    certificates: ['GET', '/api/v1/certificates'],
+    certificateInventory: ['GET', '/api/v1/certificates?include=archived'],
+    archiveCertificate: ['PUT', '/api/v1/certificates/{id}/archived'],
+    reportCertificates: ['GET', '/api/v1/certificates?include=binding_ids'],
+    createCertificate: ['POST', '/api/v1/certificates'],
+    certificate: ['GET', '/api/v1/certificates/{id}'],
+    certificateWithDestinations: ['GET', '/api/v1/certificates/{id}?include=destinations'],
+    createManualCertificate: ['POST', '/api/v1/certificates/manual'],
+    manualCertificate: ['GET', '/api/v1/certificates/{id}/manual'],
+    generateManualCSR: ['POST', '/api/v1/certificates/{id}/manual/requests'],
+    downloadManualCSR: ['GET', '/api/v1/certificates/{id}/manual/requests/{requestId}'],
+    uploadManualCertificate: ['POST', '/api/v1/certificates/{id}/manual/requests/{requestId}'],
+    cancelManualCSR: ['DELETE', '/api/v1/certificates/{id}/manual/requests/{requestId}'],
+    reauthBundle: ['POST', '/api/v1/certificates/{id}/versions/{versionId}/bundle/reauth'],
+    downloadBundle: ['POST', '/api/v1/certificates/{id}/versions/{versionId}/bundle'],
+    dnsPlan: ['GET', '/api/v1/certificates/{id}/dns-plan'],
+    refreshCAA: ['POST', '/api/v1/certificates/{id}/dns-plan/caa'],
+    previewDnsPlan: ['POST', '/api/v1/dns-plan'],
+    backupStatus: ['GET', '/api/v1/backup-status'],
+    monitoringStatus: ['GET', '/api/v1/settings/monitoring'],
+    setHeartbeat: ['PUT', '/api/v1/settings/heartbeat'],
+    setMetricsSettings: ['PUT', '/api/v1/settings/metrics'],
+    rotateMetricsToken: ['POST', '/api/v1/settings/metrics-token'],
+    revokeMetricsToken: ['DELETE', '/api/v1/settings/metrics-token'],
+    acknowledgeRestore: ['POST', '/api/v1/restore/acknowledge'],
+    hosts: ['GET', '/api/v1/hosts'],
+    discoverySources: ['GET', '/api/v1/discovery/sources'],
+    setDiscoveryNetworks: ['PUT', '/api/v1/discovery/networks'],
+    discoverySummary: ['GET', '/api/v1/discovery/summary'],
+    discoverySightings: ['GET', '/api/v1/discovery/sightings?match={match}&finding={finding}&expiresBy={expiresBy}&offset={offset}&limit={limit}'],
+    discoverySighting: ['GET', '/api/v1/discovery/sightings/{id}'],
+    monitorEndpoints: ['GET', '/api/v1/discovery/monitored-endpoints'],
+    monitorEndpoint: ['GET', '/api/v1/discovery/monitored-endpoints/{id}?before={before}'],
+    createMonitorEndpoint: ['POST', '/api/v1/discovery/monitored-endpoints'],
+    updateMonitorEndpoint: ['PUT', '/api/v1/discovery/monitored-endpoints/{id}'],
+    probeMonitorEndpoint: ['POST', '/api/v1/discovery/monitored-endpoints/{id}/probe'],
+    claimMonitorEndpoint: ['POST', '/api/v1/discovery/sightings/{id}/monitor'],
+    monitorPolicy: ['GET', '/api/v1/discovery/monitor-policy'],
+    saveMonitorPolicy: ['PUT', '/api/v1/discovery/monitor-policy'],
+    discoveryScanJobs: ['GET', '/api/v1/discovery/scan-jobs'],
+    createDiscoveryScan: ['POST', '/api/v1/discovery/scan-jobs'],
+    updateDiscoveryScan: ['PUT', '/api/v1/discovery/scan-jobs/{id}'],
+    deleteDiscoveryScan: ['DELETE', '/api/v1/discovery/scan-jobs/{id}'],
+    runDiscoveryScan: ['POST', '/api/v1/discovery/scan-jobs/{id}/run'],
+    discoveryScanRun: ['GET', '/api/v1/discovery/scan-runs/{id}'],
+    discoveryCTWatches: ['GET', '/api/v1/discovery/ct-watches'],
+    createDiscoveryCTWatch: ['POST', '/api/v1/discovery/ct-watches'],
+    updateDiscoveryCTWatch: ['PUT', '/api/v1/discovery/ct-watches/{id}'],
+    deleteDiscoveryCTWatch: ['DELETE', '/api/v1/discovery/ct-watches/{id}'],
+    pollDiscoveryCT: ['POST', '/api/v1/discovery/ct-watches/{id}/poll'],
+    ctIssuances: ['GET', '/api/v1/discovery/ct-watches/{id}/issuances'],
+    acknowledgeCT: ['PUT', '/api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement'],
+    undoCTAcknowledgement: ['DELETE', '/api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement'],
+    createDiscoveryCTSource: ['POST', '/api/v1/discovery/ct-sources'],
+    updateDiscoveryCTSource: ['PUT', '/api/v1/discovery/ct-sources/{id}'],
+    discoveryPolicy: ['GET', '/api/v1/discovery/policy'],
+    setDiscoveryPolicy: ['PUT', '/api/v1/discovery/policy'],
+    claimDiscovery: ['POST', '/api/v1/discovery/sightings/{id}/claim'],
+    importDiscoveryKey: ['POST', '/api/v1/discovery/sightings/{id}/import-key'],
+    host: ['GET', '/api/v1/hosts/{id}'],
+    hostInventory: ['GET', '/api/v1/hosts/{id}/inventory'],
+    inspectHost: ['POST', '/api/v1/hosts/{id}/inspect'],
+    setHostMode: ['POST', '/api/v1/hosts/{id}/mode'],
+    setHostAgentUpdatePolicy: ['POST', '/api/v1/hosts/{id}/agent-update-policy'],
+    updateHostAgent: ['POST', '/api/v1/hosts/{id}/agent-update'],
+    createLinuxPFXPassword: ['POST', '/api/v1/hosts/{id}/pkcs12-passwords'],
+    setAutomaticAgentUpdates: ['POST', '/api/v1/hosts/automatic-agent-updates'],
+    productionAgentUpdates: ['GET', '/api/v1/settings/production-agent-updates'],
+    releaseProductionAgentSlot: ['POST', '/api/v1/settings/production-agent-updates/release-slot'],
+    setProductionAgentUpdates: ['POST', '/api/v1/settings/production-agent-updates'],
+    clearProductionAgentUpdateHalt: ['POST', '/api/v1/settings/production-agent-updates/clear-halt'],
+    reinstateHost: ['POST', '/api/v1/hosts/{id}/reinstate'],
+    updates: ['GET', '/api/v1/updates'],
+    setUpdatePolicy: ['PUT', '/api/v1/updates/policy'],
+    updatesCheck: ['POST', '/api/v1/updates/check'],
+    updatesPrepare: ['POST', '/api/v1/updates/prepare'],
+    updatesCancel: ['POST', '/api/v1/updates/cancel'],
+    updatesInstall: ['POST', '/api/v1/updates/install'],
+    reauthInstall: ['POST', '/api/v1/updates/install/reauth'],
+    createEnrolment: ['POST', '/api/v1/hosts/enrolments'],
+    hostEnrollmentCodes: ['GET', '/api/v1/hosts/enrollment-codes'],
+    createHostEnrollmentCode: ['POST', '/api/v1/hosts/enrollment-codes'],
+    revokeHostEnrollmentCode: ['DELETE', '/api/v1/hosts/enrollment-codes/{id}'],
+    confirmHost: ['POST', '/api/v1/hosts/{id}/confirm'],
+    rejectHost: ['POST', '/api/v1/hosts/{id}/reject'],
+    revokeHost: ['POST', '/api/v1/hosts/{id}/revoke'],
+    connectionInventory: ['POST', '/api/v1/connection-profiles/{id}/inventory'],
+    connectionCertificate: ['GET', '/api/v1/connection-profiles/{id}/credential-certificate'],
+    prepareConnectionCertificate: ['POST', '/api/v1/connection-profiles/{id}/credential-certificate/prepare'],
+    preparedConnectionCertificate: ['GET', '/api/v1/connection-profiles/{id}/credential-certificate/prepared'],
+    discardConnectionCertificate: ['DELETE', '/api/v1/connection-profiles/{id}/credential-certificate/prepared'],
+    activateConnectionCertificate: ['POST', '/api/v1/connection-profiles/{id}/credential-certificate/activate'],
+    testConnection: ['POST', '/api/v1/connection-profiles/{id}/test-connection'],
+    notificationKinds: ['GET', '/api/v1/notification-channel-kinds'],
+    notificationChannels: ['GET', '/api/v1/notification-channels'],
+    createNotificationChannel: ['POST', '/api/v1/notification-channels'],
+    updateNotificationChannel: ['PUT', '/api/v1/notification-channels/{id}'],
+    deleteNotificationChannel: ['DELETE', '/api/v1/notification-channels/{id}'],
+    testNotificationChannel: ['POST', '/api/v1/notification-channels/{id}/test'],
+    notificationRules: ['GET', '/api/v1/notification-rules'],
+    createNotificationRule: ['POST', '/api/v1/notification-rules'],
+    updateNotificationRule: ['PUT', '/api/v1/notification-rules/{id}'],
+    deleteNotificationRule: ['DELETE', '/api/v1/notification-rules/{id}'],
+    notificationOutbox: ['GET', '/api/v1/notification-outbox'],
+    issue: ['POST', '/api/v1/certificates/{id}/issue'],
+    forceRenew: ['POST', '/api/v1/certificates/{id}/force-renew'],
+    pauseCertificate: ['PUT', '/api/v1/certificates/{id}/paused'],
+    consumers: ['GET', '/api/v1/consumers'],
+    createConsumer: ['POST', '/api/v1/consumers'],
+    consumer: ['GET', '/api/v1/consumers/{id}'],
+    probeBinding: ['POST', '/api/v1/consumers/{id}/bindings/{bindingId}/probe'],
+    removeBinding: ['DELETE', '/api/v1/consumers/{id}/bindings/{bindingId}'],
+    createBinding: ['POST', '/api/v1/consumers/{id}/bindings'],
+    preview: ['POST', '/api/v1/consumers/{id}/preview'],
+    importOnly: ['POST', '/api/v1/consumers/{id}/import'],
+    rollback: ['POST', '/api/v1/consumers/{id}/rollback'],
+    deploy: ['POST', '/api/v1/consumers/{id}/deploy'],
+    redeploy: ['POST', '/api/v1/consumers/{id}/redeploy'],
+    pauseConsumer: ['PUT', '/api/v1/consumers/{id}/paused'],
+    approvals: ['GET', '/api/v1/approvals'],
+    createApproval: ['POST', '/api/v1/approvals'],
+    approvalPreview: ['POST', '/api/v1/approvals/preview'],
+    revokeApproval: ['POST', '/api/v1/approvals/{id}/revoke'],
+    confirmStandingApproval: ['POST', '/api/v1/approvals/{id}/confirm'],
+    reauthStandingApproval: ['POST', '/api/v1/approvals/{id}/confirm/reauth'],
+    retention: ['GET', '/api/v1/retention'],
+    setRetention: ['PUT', '/api/v1/retention'],
+    policy: ['GET', '/api/v1/policy'],
+    setPolicy: ['PUT', '/api/v1/policy'],
+    deployments: ['GET', '/api/v1/deployments'],
+    deployment: ['GET', '/api/v1/deployments/{id}'],
+    retryDeployment: ['POST', '/api/v1/deployments/{id}/retry'],
+    rollbackDeployment: ['POST', '/api/v1/deployments/{id}/rollback'],
+    resolveUpload: ['POST', '/api/v1/deployments/{id}/upload-resolution'],
+    jobs: ['GET', '/api/v1/jobs'],
+    job: ['GET', '/api/v1/jobs/{id}'],
+    retryJob: ['POST', '/api/v1/jobs/{id}/retry'],
+    alerts: ['GET', '/api/v1/alerts'],
+    clearAlerts: ['POST', '/api/v1/alerts/clear'],
+    audit: ['GET', '/api/v1/audit'],
+    auditVerify: ['GET', '/api/v1/audit/verify'],
+  });
+  // Calls that are allowed to answer 401 without meaning "your session ended".
+  const ANONYMOUS = new Set(['health', 'bootstrap', 'signIn', 'session', 'authOptions']);
+  // Calls whose success answer is a DER certificate, not JSON.
+  const BINARY = new Set(['connectionCertificate', 'preparedConnectionCertificate']);
+  // While the root updater holds the platform, the server answers every call except health and the update
+  // status with this plain-text 503 (internal/app/updates.go).
+  const HOLD_TEXT = /platform update in progress/i;
+  const HOLD_WORDS = 'A platform update is in progress. VERNIMP has paused renewals, deliveries and worker requests, and this console answers again when the update ends. Nothing you did was lost.';
+  const CSRF_HEADER = 'X-CSRF-Token';
+  const TIMEOUT_MS = 15000;
+
+  let csrfToken = '';
+  let sample = null; // a function (name, params, body) -> data, set only by explicit sample mode
+  const listeners = { unauthorized: [] };
+
+  class ApiError extends Error {
+    /**
+     * @param {string} message The server's own text, or the console's when no answer came.
+     * @param {{status?: number, unreachable?: boolean, retryAfter?: number, sample?: boolean, cause?: object, updateHold?: boolean}} [detail]
+     *   cause: the structured cause of a refused fixed-host call (FixedConnectionFailure).
+     *   updateHold: the server answered 503 "platform update in progress": the whole console API is held.
+     */
+    constructor(message, { status = 0, unreachable = false, retryAfter = 0, sample: isSample = false, cause = null, updateHold = false } = {}) {
+      super(message);
+      this.status = status;
+      this.unreachable = unreachable;
+      this.retryAfter = retryAfter;
+      this.sample = isSample;
+      this.cause = cause;
+      this.updateHold = updateHold;
+    }
+  }
+
+  /** An idempotency key (1 to 128 of A-Z a-z 0-9 . - _). crypto.randomUUID is missing outside secure contexts. */
+  const newKey = () =>
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+
+  // One key for each distinct request body of one form or dialog, kept across a retry and replaced when
+  // the values change. The body is never kept: only a salted hash of it, so a password or a token typed
+  // into the request stays out of the page's state.
+  const salt = newKey();
+  function digest(text) {
+    // Two independent 53-bit hashes: a collision between two bodies of one form is not a practical risk.
+    const run = (seed) => {
+      let h1 = 0xdeadbeef ^ seed;
+      let h2 = 0x41c6ce57 ^ seed;
+      for (let i = 0; i < text.length; i++) {
+        const ch = text.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 2654435761);
+        h2 = Math.imul(h2 ^ ch, 1597334677);
+      }
+      h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+      h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+      return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0');
+    };
+    return run(0) + run(1);
+  }
+  /** keyFor(body) gives the same Idempotency-Key for the same body and a new one for another body. */
+  function keyed() {
+    const keys = new Map();
+    const hashOf = (body, scope) => digest(`${salt}
+${scope}
+${JSON.stringify(body)}`);
+    const keyFor = (body, scope = '') => {
+      const hash = hashOf(body, scope);
+      if (!keys.has(hash)) keys.set(hash, newKey());
+      return keys.get(hash);
+    };
+    /** Once a request is answered for good, the same values sent again are a new request. */
+    keyFor.forget = (body, scope = '') => keys.delete(hashOf(body, scope));
+    return keyFor;
+  }
+
+  function retryAfterSeconds(header) {
+    const n = Number.parseInt(header || '', 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
+  /**
+   * @param {keyof typeof ENDPOINTS} name
+   * @param {{params?: Record<string, string>, body?: unknown, idempotencyKey?: string}} [options]
+   */
+  async function call(name, { params = {}, body, idempotencyKey } = {}) {
+    const [method, template] = ENDPOINTS[name];
+    if (sample) {
+      if (method !== 'GET')
+        throw new ApiError('Sample data: nothing was sent and nothing changed.', { sample: true });
+      return sample(name, params);
+    }
+    const url = template.replace(/\{(\w+)\}/g, (_, key) => encodeURIComponent(params[key]));
+    if (location.protocol === 'file:')
+      throw new ApiError('The console was opened from disk, so there is no server to ask.', { unreachable: true });
+
+    const download = name === 'downloadBundle' || name === 'downloadManualCSR';
+    const headers = { Accept: download ? '*/*' : 'application/json' };
+    if (csrfToken) headers[CSRF_HEADER] = csrfToken;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+
+    let response;
+    let text = '';
+    try {
+      response = await fetch(url, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (BINARY.has(name) && response.ok && response.headers.get('Content-Type')?.split(';')[0] === 'application/pkix-cert')
+        return await response.arrayBuffer();
+      if (download && response.ok) {
+        const contentType = response.headers.get('Content-Type')?.split(';')[0];
+        if (contentType === 'multipart/form-data' && name === 'downloadBundle') {
+          const parts = await response.formData();
+          const bundle = parts.get('bundle');
+          const password = parts.get('password');
+          if (bundle instanceof File && typeof password === 'string') return { bundle, filename: bundle.name, password };
+        } else if (['application/x-pem-file', 'application/x-pkcs12', 'application/pkix-cert'].includes(contentType)) {
+          const filename = /filename="([a-z0-9._-]+)"/i.exec(response.headers.get('Content-Disposition') || '')?.[1];
+          if (filename) return { bundle: await response.blob(), filename };
+        }
+      }
+      text = await response.text();
+    } catch {
+      // No complete answer. For a write this means the outcome is unknown.
+      throw new ApiError('The VERNIMP server did not answer.', { unreachable: true });
+    }
+    let data = null;
+    if (response.status === 503 && HOLD_TEXT.test(text))
+      throw new ApiError(HOLD_WORDS, { status: 503, updateHold: true, retryAfter: retryAfterSeconds(response.headers.get('Retry-After')) });
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        // An answer that is not JSON still came from a server (a proxy, an error page).
+        throw new ApiError(`The server answered ${response.status} with something other than JSON.`, {
+          status: response.status,
+        });
+      }
+    }
+    if (!response.ok) {
+      const error = new ApiError(
+        (typeof data?.error === 'string' && data.error) || `The server answered ${response.status}.`,
+        { status: response.status, retryAfter: retryAfterSeconds(response.headers.get('Retry-After')), cause: data?.cause && typeof data.cause === 'object' ? data.cause : null },
+      );
+      if (response.status === 409 && (name === 'saveSetupGuide' || name === 'finishSetupGuide'))
+        error.setupGuideCurrent = data?.current;
+      if (response.status === 401 && !ANONYMOUS.has(name)) listeners.unauthorized.forEach((f) => f(error));
+      throw error;
+    }
+    // A login in another tab replaces the browser cookie. Never bring its
+    // confirmation choice or CSRF token into a shell for the previous login.
+    const shown = V.app?.session;
+    if (name === 'session' && shown && !V.app.expired &&
+        (shown.csrfToken !== data?.csrfToken || shown.user?.id !== data?.user?.id ||
+          shown.user?.role !== data?.user?.role || shown.user?.source !== data?.user?.source))
+      throw new ApiError('Your sign-in changed. Reload this tab and review the action again.', { status: 409 });
+    if (typeof data?.csrfToken === 'string') csrfToken = data.csrfToken;
+    // The server answered a repeat of a create with what it answered the first time. It is a success,
+    // and callers that would say "added" a second time can tell: result.replayed.
+    if (data && typeof data === 'object' && response.headers.get('Idempotent-Replay') === 'true')
+      Object.defineProperty(data, 'replayed', { value: true });
+    return data;
+  }
+
+  V.api = {
+    call,
+    newKey,
+    keyed,
+    ApiError,
+    ENDPOINTS,
+    /** Sample mode only ever answers reads, from the console's sample set. */
+    useSample(handler) {
+      sample = handler;
+    },
+    isSample: () => sample !== null,
+    on(event, fn) {
+      listeners[event].push(fn);
+    },
+    forgetSession() {
+      csrfToken = '';
+    },
+  };
+})();

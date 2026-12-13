@@ -1,0 +1,502 @@
+// Package workerdouble is a loopback TLS client and in-memory certificate store.
+package workerdouble
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
+)
+
+type Faults struct {
+	NeverPoll      bool
+	DropLease      string
+	DropReport     string
+	Lie            string
+	StaleTLS       bool
+	RepeatReport   bool
+	ReplayArtifact bool
+	Refuse         string
+	LoseArtifact   bool
+	// FailAfterWrite names an operation kind whose write happens and is then
+	// reported as failed, as the agent does when a check after the write fails.
+	// Reason and Also are the codes it sends with that report.
+	FailAfterWrite, Reason, Also string
+	// Hold makes such a failed bind hold the binding: later binds of it are
+	// refused until ReleaseHolds, as the agent does.
+	Hold bool
+	// RefuseReason and RefuseDetail go with the report of a Refuse.
+	RefuseReason, RefuseDetail string
+}
+
+type Double struct {
+	URL, Name      string
+	Source         string
+	Clock          func() time.Time
+	Roots          *x509.CertPool
+	Key            *ecdsa.PrivateKey
+	Receipt        string
+	ID             string
+	Peer           tls.Certificate
+	Faults         Faults
+	DNSChallenge   bool
+	PayloadVersion string
+	Linux          *linuxbinding.HostScope
+	Trace          []string
+	Writes         map[string]int
+	Last           Lease
+	ReplayStatus   int
+	mu             sync.RWMutex
+	installed      map[string]tls.Certificate
+	owned          map[string]bool
+	previous       map[string]string
+	bound          map[string]string
+	served         string
+	held           map[string]bool
+	wrote          map[string]string
+}
+
+type Lease struct {
+	ID        string `json:"id"`
+	Lease     string `json:"lease"`
+	Seconds   int    `json:"lease_seconds"`
+	Operation struct {
+		workerchan.Operation
+		Password         string            `json:"password"`
+		Token            string            `json:"artifact_token"`
+		BindingPasswords map[string]string `json:"binding_passwords"`
+	} `json:"operation"`
+}
+
+func New(url, name string, root *x509.Certificate, now func() time.Time) (*Double, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(root)
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return nil, err
+	}
+	return &Double{URL: url, Name: name, Clock: now, Roots: pool, Key: key, Receipt: base64.RawURLEncoding.EncodeToString(b[:]),
+		Writes: map[string]int{}, installed: map[string]tls.Certificate{}, owned: map[string]bool{}, previous: map[string]string{}, bound: map[string]string{}}, nil
+}
+
+func (d *Double) Fingerprint() string {
+	return pki.SPKIFingerprint(&x509.Certificate{RawSubjectPublicKeyInfo: mustSPKI(d.Key)})
+}
+
+func mustSPKI(k *ecdsa.PrivateKey) []byte {
+	b, err := x509.MarshalPKIXPublicKey(&k.PublicKey)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (d *Double) Request(ctx context.Context, path string, body any, peer *tls.Certificate) (int, []byte, error) {
+	var raw []byte
+	if b, ok := body.([]byte); ok {
+		raw = b
+	} else {
+		var err error
+		raw, err = json.Marshal(body)
+		if err != nil {
+			return 0, nil, err
+		}
+	}
+	t := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: d.Roots, Time: d.Clock}, DisableKeepAlives: true}
+	defer t.CloseIdleConnections()
+	if d.Source != "" {
+		t.DialContext = (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(d.Source)}}).DialContext
+	}
+	if peer != nil {
+		t.TLSClientConfig.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return peer, nil }
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, d.URL+path, bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, err
+	}
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Vernimp-Worker-Version", workerchan.Version)
+	if path == prefix+"poll" && d.DNSChallenge {
+		r.Header.Set("Vernimp-Worker-DNS", "1")
+	}
+	if path == prefix+"poll" && d.PayloadVersion != "" {
+		r.Header.Set("Vernimp-Worker-Payload", d.PayloadVersion)
+	}
+	c := &http.Client{Transport: t, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := c.Do(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(res.Body, workerchan.MaxArtifact+1))
+	if len(b) > workerchan.MaxArtifact {
+		return res.StatusCode, nil, errors.New("worker response is too large")
+	}
+	return res.StatusCode, b, err
+}
+
+const prefix = "/worker/v1/"
+
+func (d *Double) Enrol(ctx context.Context, code string) (int, error) {
+	// Deliberately ask for a SAN outside the CA's permitted namespace. A
+	// correct signer ignores it and does not certify a server name at all.
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: []string{"outside.example"}}, d.Key)
+	if err != nil {
+		return 0, err
+	}
+	status, raw, err := d.Request(ctx, prefix+"enrol", map[string]any{"hostname": d.Name, "code": code, "receipt": d.Receipt, "csr": csr}, nil)
+	if err != nil || status != 202 {
+		return status, err
+	}
+	var ans workerchan.Certificate
+	if err = json.Unmarshal(raw, &ans); err != nil {
+		return status, err
+	}
+	d.ID = ans.ID
+	return status, nil
+}
+
+func (d *Double) Claim(ctx context.Context) (int, error) {
+	status, raw, err := d.Request(ctx, prefix+"claim", map[string]string{"receipt": d.Receipt}, nil)
+	if err != nil || status != 200 {
+		return status, err
+	}
+	return status, d.accept(raw)
+}
+
+func (d *Double) Renew(ctx context.Context) (int, error) {
+	status, raw, err := d.Request(ctx, prefix+"renew", struct{}{}, &d.Peer)
+	if err != nil || status != 200 {
+		return status, err
+	}
+	return status, d.accept(raw)
+}
+
+func (d *Double) accept(raw []byte) error {
+	var ans workerchan.Certificate
+	if err := json.Unmarshal(raw, &ans); err != nil {
+		return err
+	}
+	leaf, err := x509.ParseCertificate(ans.DER)
+	if err != nil {
+		return err
+	}
+	if leaf.Subject.CommonName != d.ID || ans.ID != d.ID || ans.State != "active" || pki.KeyMatchesCertificate(d.Key, leaf) != nil {
+		return errors.New("unexpected worker identity")
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: d.Roots, CurrentTime: d.Clock(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		return err
+	}
+	d.Peer = tls.Certificate{Certificate: [][]byte{leaf.Raw}, Leaf: leaf, PrivateKey: d.Key}
+	return nil
+}
+
+func (d *Double) Poll(ctx context.Context) (Lease, int, error) {
+	if d.Faults.NeverPoll {
+		return Lease{}, 204, nil
+	}
+	body := map[string]any{"agent_version": "1.0.0-test"}
+	if d.Linux != nil {
+		body["linux"] = d.Linux
+	}
+	status, raw, err := d.Request(ctx, prefix+"poll", body, &d.Peer)
+	var l Lease
+	if err == nil && status == 200 {
+		err = json.Unmarshal(raw, &l)
+		if err == nil {
+			err = l.Operation.Validate()
+		}
+		if err == nil {
+			d.Trace = append(d.Trace, l.Operation.Kind)
+			d.Last = l
+		}
+	}
+	return l, status, err
+}
+
+func (d *Double) Fetch(ctx context.Context, l Lease) (int, []byte, error) {
+	return d.Request(ctx, prefix+"artifact", map[string]string{"id": l.ID, "lease": l.Lease, "token": l.Operation.Token}, &d.Peer)
+}
+
+func (d *Double) Report(ctx context.Context, l Lease, result any, state string) (int, error) {
+	status, _, err := d.Request(ctx, prefix+"report", map[string]any{"id": l.ID, "lease": l.Lease, "status": state, "result": result}, &d.Peer)
+	return status, err
+}
+
+func (d *Double) Once(ctx context.Context) error {
+	l, status, err := d.Poll(ctx)
+	if err != nil {
+		return err
+	}
+	if status == 204 {
+		return nil
+	}
+	if status != 200 {
+		return fmt.Errorf("poll status %d", status)
+	}
+	if d.Faults.DropLease == l.Operation.Kind {
+		return nil
+	}
+	result, err := d.Apply(ctx, l)
+	reportStatus := "ok"
+	if err != nil {
+		if !errors.Is(err, errRefused) && !errors.Is(err, errArtifactLost) && !errors.Is(err, errHeld) {
+			return err
+		}
+		reason := map[string]any{}
+		if errors.Is(err, errHeld) {
+			reason["reason"], reason["held"] = "binding_iis_write_held", true
+		}
+		if errors.Is(err, errRefused) && d.Faults.RefuseReason != "" {
+			reason["reason"] = d.Faults.RefuseReason
+			if d.Faults.RefuseDetail != "" {
+				reason["detail"] = d.Faults.RefuseDetail
+			}
+		}
+		result, reportStatus = reason, "failed"
+	} else if d.Faults.FailAfterWrite == l.Operation.Kind {
+		reason := map[string]any{}
+		if d.Faults.Reason != "" {
+			reason["reason"] = d.Faults.Reason
+		}
+		if d.Faults.Also != "" {
+			reason["also"] = []string{d.Faults.Also}
+		}
+		if d.Faults.Hold && l.Operation.Binding != nil {
+			reason["held"] = true
+			d.Hold(adapters.Binding{Kind: l.Operation.Binding.Kind, Params: l.Operation.Binding.Params})
+		}
+		result, reportStatus = reason, "failed"
+	}
+	if d.Faults.DropReport == l.Operation.Kind {
+		return nil
+	}
+	status, err = d.Report(ctx, l, result, reportStatus)
+	if err != nil {
+		return err
+	}
+	if status != 204 {
+		return fmt.Errorf("report status %d", status)
+	}
+	if d.Faults.RepeatReport {
+		status, err = d.Report(ctx, l, result, reportStatus)
+		if err != nil {
+			return err
+		}
+		if status != 204 {
+			return fmt.Errorf("repeated report status %d", status)
+		}
+	}
+	return nil
+}
+
+var (
+	errRefused      = errors.New("worker operation refused")
+	errArtifactLost = errors.New("artifact answer lost")
+	errHeld         = errors.New("worker holds this binding")
+)
+
+// Hold makes the host refuse binds of the binding, as after an earlier write on
+// it that failed its check.
+func (d *Double) Hold(b adapters.Binding) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.held == nil {
+		d.held = map[string]bool{}
+	}
+	d.held[b.Key()] = true
+}
+
+// ReleaseHolds is the host administrator clearing the holds on the host.
+func (d *Double) ReleaseHolds() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.held = nil
+}
+
+func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
+	o := l.Operation.Operation
+	if d.Faults.Refuse == o.Kind {
+		return nil, errRefused
+	}
+	var imported tls.Certificate
+	if o.Kind == workerchan.ImportPFX {
+		d.mu.Lock()
+		present := d.owned[o.Fingerprint] && d.installed[o.Fingerprint].PrivateKey != nil
+		d.mu.Unlock()
+		if present {
+			return struct{}{}, nil
+		}
+		status, data, err := d.Fetch(ctx, l)
+		if err != nil {
+			return nil, err
+		}
+		if status != 200 {
+			return nil, fmt.Errorf("artifact status %d", status)
+		}
+		if d.Faults.LoseArtifact {
+			d.Faults.LoseArtifact = false
+			clear(data)
+			return nil, errArtifactLost
+		}
+		password := vault.SecretString(l.Operation.Password)
+		key, b, err := pki.DecodePFX(data, password)
+		password.Zero()
+		clear(data)
+		if err != nil || pki.Fingerprint(b.Leaf) != o.Fingerprint || pki.KeyMatchesCertificate(key, b.Leaf) != nil {
+			return nil, errors.New("artifact cannot be imported for this fingerprint")
+		}
+		imported = tls.Certificate{Certificate: [][]byte{b.Leaf.Raw}, PrivateKey: key, Leaf: b.Leaf}
+		for _, x := range b.Chain {
+			imported.Certificate = append(imported.Certificate, x.Raw)
+		}
+		if d.Faults.ReplayArtifact {
+			d.ReplayStatus, _, err = d.Fetch(ctx, l)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	key := func(b workerchan.Binding) string { return adapters.Binding{Kind: b.Kind, Params: b.Params}.Key() }
+	switch o.Kind {
+	case workerchan.Inventory:
+		result := workerchan.InventoryResult{Certificates: []workerchan.Installed{}, Bindings: []workerchan.Selection{}}
+		want := map[string]bool{o.Fingerprint: true}
+		for _, b := range o.Bindings {
+			fp := d.bound[key(b)]
+			want[fp] = true
+			result.Bindings = append(result.Bindings, workerchan.Selection{Binding: b, Fingerprint: fp})
+		}
+		for fp, x := range d.installed {
+			if o.Fingerprint == "" || want[fp] {
+				result.Certificates = append(result.Certificates, workerchan.Installed{Fingerprint: fp, NotAfter: x.Leaf.NotAfter})
+			}
+		}
+		sort.Slice(result.Certificates, func(i, j int) bool { return result.Certificates[i].Fingerprint < result.Certificates[j].Fingerprint })
+		return result, nil
+	case workerchan.ReadBinding:
+		fp := d.bound[key(*o.Binding)]
+		return workerchan.ReadResult{Fingerprint: &fp}, nil
+	case workerchan.ImportPFX:
+		if d.Faults.Lie != o.Kind {
+			d.installed[o.Fingerprint] = imported
+			d.owned[o.Fingerprint] = true
+			d.Writes[o.Kind]++
+		}
+	case workerchan.Bind:
+		k := key(*o.Binding)
+		if d.held[k] {
+			return nil, errHeld
+		}
+		old, recorded := d.previous[k]
+		// As the agent: what it last wrote and is still selected is answered ok.
+		repeated := d.bound[k] == o.Fingerprint && d.wrote[k] == o.Fingerprint
+		if !d.owned[o.Fingerprint] && !repeated && (!recorded || old != o.Fingerprint) {
+			return nil, errors.New("certificate is not owned or recorded as the previous selection")
+		}
+		if d.bound[k] == o.Fingerprint {
+			break
+		}
+		if d.bound[k] != *o.Previous {
+			return nil, errors.New("previous selection mismatch")
+		}
+		if _, exists := d.bound[k]; !exists {
+			return nil, errors.New("binding missing")
+		}
+		if o.Fingerprint != "" && d.installed[o.Fingerprint].PrivateKey == nil {
+			return nil, errors.New("certificate missing")
+		}
+		if d.Faults.Lie != o.Kind {
+			d.previous[k] = d.bound[k]
+			d.bound[k] = o.Fingerprint
+			if d.wrote == nil {
+				d.wrote = map[string]string{}
+			}
+			d.wrote[k] = o.Fingerprint
+			d.Writes[o.Kind]++
+			if !d.Faults.StaleTLS {
+				d.served = o.Fingerprint
+			}
+		}
+	default:
+		return nil, errors.New("operation is not supported")
+	}
+	return struct{}{}, nil
+}
+
+func (d *Double) Seed(b adapters.Binding, c tls.Certificate) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	fp := pki.Fingerprint(c.Leaf)
+	d.installed[fp] = c
+	d.bound[b.Key()] = fp
+	d.served = fp
+}
+
+// ClearSelection models an existing binding with no certificate selected.
+func (d *Double) ClearSelection(b adapters.Binding) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.bound[b.Key()] = ""
+	d.served = ""
+}
+
+func (d *Double) TLSListener() (*httptest.Server, error) {
+	s := httptest.NewUnstartedServer(http.NotFoundHandler())
+	if d.Source != "" {
+		_ = s.Listener.Close()
+		l, err := net.Listen("tcp", net.JoinHostPort(d.Source, "0"))
+		if err != nil {
+			return nil, err
+		}
+		s.Listener = l
+	}
+	s.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Time: d.Clock, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		d.mu.RLock()
+		defer d.mu.RUnlock()
+		crt, ok := d.installed[d.served]
+		if !ok {
+			return nil, errors.New("no certificate is bound")
+		}
+		return &crt, nil
+	}}
+	// A non-empty slice keeps httptest from installing its default cert. Go
+	// consults GetCertificate on every handshake when Certificates is nil.
+	d.mu.RLock()
+	seed, ok := d.installed[d.served]
+	d.mu.RUnlock()
+	if !ok {
+		_ = s.Listener.Close()
+		return nil, errors.New("seed a TLS certificate before starting the listener")
+	}
+	s.TLS.Certificates = []tls.Certificate{seed}
+	// The probe sets a DNS SNI, so GetCertificate chooses the live binding.
+	s.StartTLS()
+	return s, nil
+}

@@ -1,0 +1,390 @@
+# Delivering certificates to your systems
+
+This guide is for administrators who connect VERNIMP to firewalls, appliances, cloud services and servers so that renewed certificates reach them without manual work. It explains how VERNIMP models a destination and how it decides that a delivery worked. It also lists what each supported kind of system can do, gives step-by-step connection recipes and says where VERNIMP cannot undo a change.
+
+Related guides:
+
+- [Product overview](../../README.md)
+- [Certificate authorities and issuance](../issuers/README.md)
+- [Windows and Linux host agents](../agents/README.md)
+- [Installation, server configuration and operations](../operations/README.md)
+
+All names, addresses and identifiers in this guide are examples.
+
+## Contents
+
+1. [Connections, consumers and bindings](#connections-consumers-and-bindings)
+2. [Trusting the management interface](#trusting-the-management-interface)
+3. [Environments and approvals](#environments-and-approvals)
+4. [Scopes: what each object can reach](#scopes-what-each-object-can-reach)
+5. [Endpoints and live verification](#endpoints-and-live-verification)
+6. [Supported systems](#supported-systems)
+7. [Connection recipes](#connection-recipes)
+8. [Testing safely](#testing-safely)
+9. [Rollback and its limits](#rollback-and-its-limits)
+10. [Troubleshooting](#troubleshooting)
+
+## Connections, consumers and bindings
+
+VERNIMP describes every destination with three objects. Each one answers a different question.
+
+| Object | Question it answers | Where you manage it | Holds |
+| --- | --- | --- | --- |
+| **Connection** | How does VERNIMP reach and authenticate to this management interface? | **Consumers → Connections** | Kind of system, environment, management address and port, the trusted key or CA, the credential and the device identity recorded at first contact |
+| **Consumer** | Which system receives certificates? | **Consumers** | A name, the connection it uses and its environment, which it takes from the connection |
+| **Binding** | Where on that system is a certificate selected, and how do we prove it is served? | The consumer page, **Add a binding** | One certificate, one place on the system (for example the admin listener, a site binding or a profile), and the endpoints to check |
+
+The three objects relate like this:
+
+```text
+Connection  "fw01 management"   https://fw01.example.net:8443, pinned key, API token
+  └─ Consumer  "fw01"
+       ├─ Binding  admin HTTPS listener       ← certificate "fw01.example.net"
+       │            check fw01.example.net:8443
+       └─ Binding  SSL inspection profile      ← certificate "www.example.com"
+                    (no endpoint: ends at "bound")
+```
+
+Things worth knowing:
+
+- **A connection can be shared by several consumers.** The connection carries the credential and the trust. If you replace the API token or the pinned keys once, every consumer that uses that connection picks up the change.
+- **Windows and Linux hosts get their connection by enrolling.** You do not add a connection for them by hand. Enroll the host under **Hosts**. Once it is active, choose **Host agent** as the kind of system and pick it under **Enrolled host**. See [Windows and Linux host agents](../agents/README.md).
+- **Pairing a certificate with a binding authorizes its private key to go to that system.** Every kind of system that VERNIMP currently delivers to receives the private key. The pairing dialog says so, and pairing needs an approval where your policy asks for one (see [Environments and approvals](#environments-and-approvals)).
+- **Removing a binding stops management. The system is left unchanged.** **Remove binding…** stops delivery and live checks for that place. It does not remove the certificate from the system, does not revoke it and does not change any selection there. Removing one binding can prevent rollback of an earlier delivery that included other bindings.
+- **One certificate can serve many bindings, and one consumer can hold bindings for different certificates.** A delivery of a new version covers the bindings of that certificate on one consumer together.
+
+## Trusting the management interface
+
+Before VERNIMP sends a credential to an appliance, it has to know that it is talking to the right device. Every connection with a management address must have at least one of the following:
+
+- **Public key pins.** Each pin is the SHA-256 of a public key (SPKI), 64 hexadecimal characters. A connection accepts at most 8. A new certificate that keeps the same key still matches.
+- **Trusted CA certificates.** These are PEM certificates of a CA that signs the management certificate.
+
+With both, either one is enough.
+
+### First connection
+
+1. In **Consumers → Connections → Add connection**, choose the **Kind of system**, the **Environment**, the **Management host** and the **Port**.
+2. Under **First connection**, choose **Read current certificate**. VERNIMP opens a TLS connection to that address and shows the name, issuer, expiry, chain result and **Certificate SHA-256**. It sends no API token and saves nothing.
+3. Compare that fingerprint with the one the device shows over a separate connection you already trust, such as its local console or a known-good browser session. Stop if they differ.
+4. If they match, select **I checked the fingerprint. Trust this public key for host:port.** VERNIMP pins the public key of that certificate.
+5. Enter the **API token** and save. VERNIMP stores credentials encrypted and never shows them again.
+
+You can choose **Enter pins or CA manually** instead if you already hold the pins or the issuing CA. Changing the address, port, kind or environment after reading clears the confirmation, so read again.
+
+### Device identity
+
+At first contact VERNIMP records what the device reports about itself, for example a serial number, a host ID or a node name, depending on the product. Every later call is checked against it before anything is written. If the address answers as a different device, or as a device that another connection already reaches, nothing is written and an alert opens. A device identity is evidence inside a trusted connection. For some products (for example Proxmox node names) it is not a hardware-unique value.
+
+### When the management certificate itself changes
+
+Some bindings change the certificate that VERNIMP uses to manage the system: a FortiGate admin listener, the Proxmox or TrueNAS web interface, a BMC, vCenter. For these, VERNIMP adds the new key as an accepted pin before the change and removes the replaced key once it sees the new certificate served. Pins that you added for other keys stay.
+
+If the certificate changes outside VERNIMP, verify the new fingerprint out of band and replace the pins under **Pinned keys → Edit pinned keys…**. A production connection needs a single-use approval for this. Observing a new key never grants trust by itself.
+
+### Cloud connections
+
+Microsoft Entra Application Proxy, Azure Key Vault and AWS Certificate Manager use fixed service addresses and the operating system's trust. You do not enter a host, port or pin for them. Their environment is fixed to **Production**.
+
+## Environments and approvals
+
+Every connection has an environment: **Lab**, **Staging** or **Production**. A consumer takes the environment of its connection. Certificates and certificate authorities have environments too.
+
+| Environment | Intended for | What it means in practice |
+| --- | --- | --- |
+| Lab | Throw-away systems | Writes need no production approval. The address must be in the server's lab network list. |
+| Staging | Test systems you care about | The default. The address must be in the staging network list. |
+| Production | Real certificates or real systems | Nothing is ordered, delivered or changed until an administrator has named it in an approval. |
+
+**An action is a production action if any object it involves is production.** That includes the certificate, its CA, a DNS provider, the consumer and the connection. Only administrators approve, and they confirm with their password or a fresh sign-in.
+
+| Action | Approval needed |
+| --- | --- |
+| Pair a certificate with a binding (the key may go there) | Single-use, in every environment including lab, because every supported target receives the private key |
+| Deliver, redeploy, retry or roll back on production | Single-use for that action, or a standing approval |
+| Unattended renewal and delivery | A **standing approval** for one certificate and the named bindings: on the certificate page choose **Approve unattended renewal…** |
+| Replace pinned keys or the credential of a connection that production uses | Single-use |
+| Import only, on production | Single-use |
+
+Things worth knowing about standing approvals:
+
+- A standing approval covers renewal, delivery and retry for one certificate to the bindings named in it. Undoing a delivery is covered by the approval that allowed it.
+- **Adding a binding does not extend it.** After pairing, review the new destination under **Approve unattended renewal…**. A delivery that groups several bindings on one consumer waits until all of them are covered.
+- When the next renewal or delivery will not be covered, VERNIMP raises an alert ahead of time. An unapproved production renewal stops before it orders anything.
+
+Single-use approvals expire after one hour by default and after 24 hours at most.
+
+## Scopes: what each object can reach
+
+Least privilege applies at five levels. Set each one as narrowly as the job allows.
+
+1. **Credential scope on the system.** Give each connection a dedicated account or API key limited to certificate management on that system. The recipes below name the access each product needs. Do not grant broader rights to work around a refusal. Ask why the narrower right failed.
+2. **Network scope on the server.** The server configuration holds one address list per environment: lab networks, staging device networks and production device networks. A connection's management address, and every endpoint checked for it, must fall inside the list of its environment. Empty lists allow nothing, and there are no defaults. Some ranges are always refused, among them shared address space (100.64.0.0/10), link-local and cloud metadata addresses, and loopback outside lab. These lists live in the server configuration, so changing them needs a restart. See [Installation, server configuration and operations](../operations/README.md).
+3. **Object scope on the system.** Some bindings select an object that other things on the system also use, such as a FortiGate certificate object, a NetScaler certkey with all its virtual servers, an F5 client SSL profile, a PAN-OS TLS profile or an Entra external host shared by several applications. Changing such a binding changes everything that uses the object.
+4. **Team scope in VERNIMP.** A new connection is available to no team. Under **Settings → Teams → Target connection access → Edit access**, list the teams that may build consumers on a connection. Only global administrators manage connections.
+5. **Approval scope.** A standing approval names one certificate and specific bindings, and nothing else.
+
+## Endpoints and live verification
+
+VERNIMP keeps four facts about a delivery apart:
+
+| Fact | Source | Shown as |
+| --- | --- | --- |
+| The system accepted and selected the certificate | Read back through the system's own API after the write | **bound** |
+| The expected certificate is served | A TLS connection **opened by the VERNIMP server** to the binding's endpoint, comparing the SHA-256 of the served leaf | **verified** |
+| The chain is trusted | The same connection | A separate chain result |
+| The name matches | The same connection, using the server name (SNI) | A separate name result |
+
+**Only the server's own live check sets *verified*.** A saved selection, a successful import, a read-back or a matching fingerprint seen by someone else does not. A fingerprint match with a broken chain or a wrong name is reported as such and is not hidden behind the verified state.
+
+### Where endpoints come from
+
+How a binding gets its endpoint depends on the kind of system:
+
+| Binding gets its endpoint… | Examples | What you enter |
+| --- | --- | --- |
+| **From you** | FortiGate admin listener, IIS site bindings, Linux nginx, F5, NetScaler, PAN-OS, OPNsense services | **Endpoints to check**: **Host**, **Port** and an optional **Server name** (empty means *same as host*). Up to 8. |
+| **From the connection** | Proxmox, TrueNAS, vCenter, Redfish BMC | Nothing. VERNIMP checks the management address of the connection. |
+| **From the system** | Entra Application Proxy (the external URL of the application), Windows LDAPS (the domain controller name, port 636) | Nothing, or only the identifying parameter |
+| **Not checkable** | FortiGate SAML and inspection certificates, OPNsense OpenVPN, PacketFence RADIUS, RDS deployment roles, Linux files without a service, cloud stores without an endpoint | Optional or nothing. The binding ends at **bound, not probed (no endpoint)** and is never shown as verified. |
+
+### Choosing a good endpoint
+
+- **Name the address clients use, as the VERNIMP server can reach it.** An endpoint the server cannot reach fails like a wrong certificate. With automatic rollback on, it can cause a rollback.
+- **Set the server name when one listener serves several names.** IIS with SNI, reverse proxies and gateways choose the certificate by name. Check `portal.example.com` on 443 with server name `portal.example.com`, not the bare IP.
+- **Distinguish the management address from the served address.** A FortiGate can serve its admin interface on `fw01.example.net:8443` and its IKE SAML port on another address and port. Each binding checks its own place.
+- **Do not check through a proxy or load balancer by accident.** If preview or the check reports a different certificate than the system has selected, look for a proxy, a load balancer or a pending service restart in front of the listener.
+- **Public endpoints are checked against public DNS only.** Entra Application Proxy, Azure Key Vault and AWS Certificate Manager bindings are probed through the resolvers configured for public endpoints on the server. Answers that are private, loopback or otherwise disallowed are refused. VERNIMP does not fall back to local DNS. **If no public resolvers are configured, these checks cannot pass.** A record that exists only on your internal DNS does not change the result.
+
+You can change a binding's endpoints after pairing. The change writes nothing to the system and needs no approval. **Check live** on a binding repeats only the TLS check. It never writes, issues or rolls back.
+
+## Supported systems
+
+The table lists every kind of system in the current release, as the console names it under **Kind of system**. "Where on the system" is the choice offered under **Where on the system** when you add a binding.
+
+The last column says how far each kind has been exercised against the real product. **Simulated** means VERNIMP's own test suite exercises the adapter against a local model of the vendor API. That proves VERNIMP behaves correctly against that model. It does not prove the vendor behaves the same way on your version, edition or permission set. No kind of system has been tested across all versions or hardware models. Treat your first delivery to any system as an acceptance test (see [Testing safely](#testing-safely)).
+
+| Kind of system | Where on the system | Endpoint check | Undo notes | Exercised against the real product |
+| --- | --- | --- | --- | --- |
+| FortiGate (FortiOS REST API) | Administrative HTTPS listener · authentication portal and IKE SAML port · SAML service-provider certificate of one SAML entry · server certificate of one SSL/SSH inspection profile | Endpoints you name. SAML and inspection usually have none. | Re-selects the previous certificate object, which stays on the device | Import and re-binding on one real device and one firmware release. Rollback on a real device: not yet. |
+| Microsoft Entra Application Proxy | Custom-domain certificate of one published application | The application's external URL, via public DNS. Up to 15 minutes for propagation. | Only if VERNIMP still holds the previous version and its key | Upload and live verification observed with one tenant. Rollback tested with a simulator. |
+| Host agent: Windows | RD Gateway listener · IIS HTTPS site binding · RDP-TCP listener · Active Directory LDAPS · WinRM HTTPS listener · RRAS SSTP VPN · Remote Desktop deployment role | Endpoints you name. LDAPS uses the domain controller name. RDS roles may have none. | The agent restores the previous binding | RD Gateway, IIS and RDP listener observed on real systems. LDAPS, WinRM, SSTP and RDS roles tested with simulators. |
+| Host agent: Linux | PEM files · PKCS#12 file · PKCS#12 service · nginx · Apache · HAProxy · systemd service · OpenClaw Gateway | Endpoints you name. File-only kinds may have none. | The agent restores the previous file set. It keeps only the latest previous set for each path. | nginx in an isolated lab. Other profiles: simulated only. |
+| TrueNAS Community Edition / SCALE 25.04+ (JSON-RPC) | Web UI and API over HTTPS | From the connection | Re-selects the previous certificate, which must still exist on the appliance | Simulated only |
+| TrueNAS CORE (REST v2) | Web UI and API over HTTPS | From the connection | As above | Simulated only |
+| Proxmox VE | Node HTTPS certificate | From the connection | Re-uploads a retained version, or restores the node's factory certificate when it is known | Simulated only |
+| Proxmox Backup Server | Node HTTPS certificate | From the connection | Without the previous key: restore your own backup of the certificate and key | Simulated only |
+| Proxmox Mail Gateway | Node HTTPS (API) certificate | From the connection | As Backup Server | Simulated only |
+| OPNsense | Captive Portal zone · OpenVPN server instance (read-back only) · HAProxy frontend default certificate · Caddy reverse proxy custom certificate | Endpoints you name. OpenVPN has none. | Re-selects the previous certificate | Simulated only |
+| PacketFence | Shared portal, admin and API HTTPS certificate · RADIUS EAP certificate (read-back only) | Endpoints you name. RADIUS has none. | The first replacement can only be undone from your PacketFence backup | Simulated only |
+| Palo Alto PAN-OS | Management SSL/TLS profile · SSL/TLS service profile (GlobalProtect) · SSL Inbound Inspection rule | Endpoints you name. Inbound inspection is checked through the firewall. | Re-selects the previous certificate and commits | Simulated only |
+| F5 BIG-IP | Existing client SSL profile | Endpoints you name | Re-selects the previous certificate and key | Simulated only |
+| Citrix NetScaler ADC | Existing SSL certkey, including all its virtual servers and services | Endpoints you name | Re-selects the previous certificate | Simulated only |
+| VMware vCenter | Machine SSL certificate | From the connection | No automatic rollback when VERNIMP does not hold the current certificate and key | Simulated only |
+| Redfish BMC | BMC management HTTPS | From the connection | No automatic rollback when VERNIMP does not hold the current certificate and key. Some controllers activate only after a manual BMC reset. Lenovo XCC3 is refused, because it accepts only a certificate signed from a CSR it generated itself. | Simulated only |
+| Azure Key Vault | Latest version of a named vault certificate | Optional, public DNS | Imports the retained version again as the latest version. A first import has nothing to restore. | Simulated only |
+| AWS Certificate Manager | Existing imported certificate ARN, or a named slot for a first import | Optional, public DNS | A first import cannot be undone | Simulated only |
+| VERNIMP console | A host name of this console | The console itself | Restores the previous console certificate | Simulated only. Managed from **Settings → Console address**. |
+
+When you add a binding, the form says when the chosen place changes the certificate of the connection VERNIMP uses to manage the system, and when VERNIMP can only read back the selection.
+
+## Connection recipes
+
+Each recipe starts from a staging or lab certificate on a non-critical system. Before you begin:
+
+- Make sure the system's management address is in the server's network list for the environment you will choose. See [Scopes](#scopes-what-each-object-can-reach).
+- Have a certificate ready that covers the names clients use. See [Certificate authorities and issuance](../issuers/README.md).
+- Keep a second way to administer the system, such as a local console or a second admin session, for the first change of a management certificate.
+
+### FortiGate (FortiOS)
+
+**What you need on the FortiGate**
+
+- A dedicated REST API administrator for VERNIMP, restricted to the VERNIMP server's address as a trusted host.
+- Permission to read certificates and their references, to import local and CA certificates, and to change the certificate settings you plan to bind. Check the exact admin profile rights on your firmware.
+- The current certificate kept on the device, so that rollback can re-select it.
+
+**Connect**
+
+1. **Consumers → Connections → Add connection**. Choose **Kind of system: FortiGate (FortiOS REST API)**.
+2. Enter the management host (for example `fw01.example.net`) and the admin HTTPS port. The form defaults to 443. Change it if your admin GUI listens elsewhere, for example 8443.
+3. **Read current certificate**, compare the fingerprint with the FortiGate GUI (**System → Certificates**), confirm, and enter the API token.
+4. **Consumers → Add consumer**, choose the same kind and **Existing connection**.
+
+**Bind**
+
+On the consumer, **Add a binding**. Under **Where on the system**, choose one of:
+
+| Choice | Parameter | Endpoint to check |
+| --- | --- | --- |
+| Certificate of the administrative HTTPS listener | none | Required: the management address and port, for example `fw01.example.net:8443` |
+| Certificate of the authentication portal and the IKE SAML port | none | Optional: the IKE SAML address and port if you use dial-up IPsec with SAML. Without it, the binding ends at *bound*. |
+| SAML service-provider certificate of one SAML server entry | **entry**: the SAML server entry name | None. It signs SAML messages and is not served on a TLS listener. |
+| Server certificate of one SSL/SSH inspection profile | **entry**: the profile name | Optional. Name a protected server only if it really presents this certificate. |
+
+**Deliver**
+
+- **Start with Import only…** on one binding. It uploads the certificate and key as a new object named after the certificate's fingerprint, imports any missing intermediate CA certificates, reads the result back and selects nothing. Nothing that the FortiGate serves changes.
+- Then **Preview** and **Deliver**. Deliver the admin listener last, because it changes the connection VERNIMP uses. VERNIMP never overwrites an existing object of the same name that holds a different certificate. It stops instead.
+- A served SAML port certificate proves only what is served. Whether a FortiClient SAML sign-in still works is a test a person has to make.
+- Superseded certificate objects stay on the device. Automatic removal of unused imports is off by default (**Consumers → Retention**). Leave it off until you have validated it on your firmware.
+
+### Microsoft Entra Application Proxy
+
+VERNIMP uploads the custom-domain certificate of applications published through Entra Application Proxy and reads back what Entra has configured. It signs in with a certificate whose private key never leaves VERNIMP. No client secret is used.
+
+**What you need in Entra**
+
+1. An app registration for VERNIMP, single tenant, with no redirect URIs.
+2. The Microsoft Graph **application** permission `Application.ReadWrite.OwnedBy`, with admin consent. Grant nothing broader. `Application.ReadWrite.All` in particular can allow credential changes across the tenant.
+3. The VERNIMP service principal added as an **owner** of each published application it may update. Ownership is the per-application permission. Start with one test application.
+
+**Connect**
+
+1. **Consumers → Connections → Add connection**. Choose **Kind of system: Microsoft Entra Application Proxy**.
+2. Enter the **Directory (tenant) ID** and **Application (client) ID** of the registration, for example `11111111-2222-3333-4444-555555555555`. The environment is fixed to **Production**.
+3. Save. On the connection page, choose **Download certificate** and upload that public certificate to the app registration under **Certificates & secrets**.
+4. Choose **Test connection**. It signs in with the current key and checks the identity reached.
+5. Choose **Read what is published…**. It lists the published applications with their configured certificates. This is a read and changes nothing. Inventory never adds or removes bindings.
+
+**Bind and deliver**
+
+1. **Consumers → Add consumer**, choose **Microsoft Entra Application Proxy** and the connection.
+2. **Add a binding**, choose **Custom-domain certificate of one published application**, and enter the **application object id**. VERNIMP takes the external host, port 443 and the server name from Entra. Compare object IDs as well as host names, because applications can share an external host.
+3. Pairing and every delivery need an administrator's approval, because this connection is production.
+4. After the upload, VERNIMP probes the external host through public DNS until the new certificate is served or 15 minutes pass. If the window ends first, the binding stays **bound, not yet verified**, an alert opens and nothing is rolled back. Use **Check live** to look again.
+
+**Things to know**
+
+- Applications on the same external host change together. Treat every application on a shared host as affected and check each one.
+- The sign-in certificate lasts one year. A warning opens 30 days before it expires. Use **Prepare a replacement…**, register the new public certificate next to the old one, then **Activate the replacement…** under approval. Remove the old certificate from the registration afterwards.
+- The publishing settings come from a Microsoft Graph **beta** API. Microsoft may change it.
+- Rollback works only while VERNIMP still holds the previous version and its key. A certificate uploaded by someone else cannot be restored by VERNIMP.
+
+### Proxmox VE, Backup Server and Mail Gateway
+
+Each connection talks directly to **one node** and manages that node's HTTPS certificate. Cluster aliases, load balancers and forwarding a write from one node to another are not supported. Make one connection per node.
+
+**Credentials**
+
+| Product | Default port | Value in the **API token** field | Access |
+| --- | --- | --- | --- |
+| Proxmox VE | 8006 | `vernimp@pve!certs=<token secret>` | Read the cluster status and node configuration (`Sys.Audit` on `/`), and replace the node certificate (`Sys.Modify` on the node's certificate path). With privilege separation, grant both the token and its user. |
+| Proxmox Backup Server | 8007 | `vernimp@pbs!certs:<token secret>` | `Sys.Modify` on `/system/certificates` |
+| Proxmox Mail Gateway | 8006 | `vernimp@pmg:<password>` | An account with the Administrator role that can sign in without a second factor |
+
+Check the privilege paths in the API viewer of your release. They can differ between versions.
+
+**Connect**
+
+1. **Add connection**, choose **Proxmox VE**, **Proxmox Backup Server** or **Proxmox Mail Gateway**.
+2. Enter the node's management DNS name, for example `pve01.example.net`, and **change the port from 443 to 8006 or 8007**.
+3. **Read current certificate**, compare the fingerprint with the node's certificate view in the Proxmox web interface or its local console, confirm, and enter the credential.
+
+**Bind and deliver**
+
+1. Add a consumer for the connection, then **Add a binding**. Enter **node** exactly as Proxmox reports it, for example `pve01`. The endpoint is the connection's address.
+2. **Preview** shows the current selection and what can be recovered. If VERNIMP does not hold the current certificate's key, the delivery dialog asks you to acknowledge each affected binding. A changed selection needs a new preview.
+3. Upload and the proxy reload are one step. A brief reload can leave the outcome unknown. VERNIMP then reads the configuration back before it considers another upload.
+
+**Things to know**
+
+- **Proxmox VE refuses delivery when the node has ACME domains configured.** Either remove them or let the node manage its own certificate. Otherwise the node's own renewal could replace VERNIMP's certificate and its key, and VERNIMP would lose its pinned connection.
+- On Backup Server and Mail Gateway, deleting the certificate on the node generates a new self-signed key. Verify the new fingerprint out of band before updating the connection's pinned keys.
+- On Mail Gateway, VERNIMP manages the API (web) certificate only. The SMTP certificate is separate.
+
+### TrueNAS Community Edition and CORE
+
+The binding changes the certificate of the TrueNAS Web UI and API together. It does not configure apps, ingress, sharing protocols or a reverse proxy in front of TrueNAS.
+
+**Choose the right kind**
+
+| Your system | Kind of system | API |
+| --- | --- | --- |
+| TrueNAS Community Edition, or SCALE 25.04 and later | **TrueNAS Community Edition / SCALE 25.04+ (JSON-RPC)** | WebSocket JSON-RPC at `/api/current` |
+| TrueNAS CORE 13, or SCALE before 25.04 | **TrueNAS CORE (REST v2)** | REST at `/api/v2.0` |
+
+VERNIMP never switches between the two on error. If you pick the wrong one, the connection fails, and you need to create a connection of the other kind.
+
+**What you need on TrueNAS**
+
+- A dedicated API key that can read the host ID, certificates, general settings and import jobs, import certificates, change the UI certificate and restart the Web UI. On some versions these permissions also expose certificate data or job arguments. Treat the key as access to private keys.
+- No pending Web UI setting changes. A UI restart applies them.
+- The current UI certificate kept on the appliance, so that rollback can re-select it.
+
+**Connect, bind and deliver**
+
+1. **Add connection** with the matching kind. Use the **direct** management address and HTTPS port, for example `nas01.example.net:443`, not a proxy.
+2. **Read current certificate**, compare the fingerprint with the certificate list in the TrueNAS web interface, confirm, and enter the API key.
+3. Add a consumer, then **Add a binding** and choose **TrueNAS Web UI and API over HTTPS**. There are no parameters, and the endpoint comes from the connection.
+4. **Preview**, then **Deliver**. Each certificate version is imported under a name derived from its fingerprint, and a matching import is reused. VERNIMP saves the UI certificate selection and restarts the Web UI only if the old certificate is still served. The restart can disconnect open Web UI sessions.
+
+**Things to know**
+
+- If an import job is still pending, check **Jobs** on TrueNAS and let it finish before you retry.
+- If the restart result is unknown, VERNIMP reads the selection and the listener first. A read can confirm activation without another restart.
+- VERNIMP never deletes certificate objects on TrueNAS. Rollback needs the previous certificate to still exist there and to be valid.
+
+### Windows (IIS, RD Gateway and other roles) and Linux services
+
+Windows and Linux hosts are reached through the VERNIMP agent. The agent polls the server over mutually authenticated TLS, so the server holds no host credential and needs no inbound access to the host. In outline:
+
+1. Enroll the host under **Hosts** and confirm its identity. A new host starts in **Inspect only**, with delivery off. Allowing delivery is a separate, approved step.
+2. **Add consumer**, choose **Host agent** and the enrolled host.
+3. **Add a binding**. The list shows Windows or Linux services according to the host's operating system. Examples:
+   - IIS: **site**, **ip**, **port**, **hostname**, and **IIS HTTPS binding mode** (`Auto`, `IP:port` or `SNI`). Check the site on its real host name, for example `portal.example.com:443` with server name `portal.example.com`.
+   - Linux nginx, Apache, HAProxy or a systemd service: absolute file paths in directories the host allows, and a systemd unit from the host's local allowlist. The agent runs the service's configuration test before it reloads, and keeps the previous files if the test fails.
+
+The agent guide covers installation, the local allowlists, PKCS#12 passwords, role prerequisites and updates: [Windows and Linux host agents](../agents/README.md).
+
+### Other kinds
+
+OPNsense uses an API key and secret entered as `key:secret`. Its bindings take the **uuid** of the captive portal zone, OpenVPN instance, HAProxy frontend or Caddy reverse proxy entry. Read the uuid from the OPNsense API. F5, NetScaler, PAN-OS, PacketFence, vCenter and Redfish follow the same pattern as FortiGate: a dedicated least-privilege account, a pinned first connection, one binding per profile or object, **Preview** before **Deliver**. Azure Key Vault and AWS Certificate Manager are cloud connections, like Entra. Their connection forms ask for the identifiers they need, and the credential is entered once and stored encrypted.
+
+## Testing safely
+
+A first delivery to any system is an acceptance test of that product version in your environment. Use this sequence:
+
+1. **Use a staging certificate first.** Issue from a staging or test CA (see [Certificate authorities and issuance](../issuers/README.md)) on a lab or staging connection. Lab and staging writes need no production approval, but the address must be in the matching network list.
+2. **Start with one binding on a non-critical place.** On a firewall, that means a certificate that is not the management listener.
+3. **Use Import only where it is offered.** On appliances that keep certificate objects separate from their selection, such as FortiGate, it proves that the system accepts VERNIMP's certificate, key format and chain, and serves nothing new.
+4. **Preview.** It reads the live selection and shows the plan: what will change, what can be recovered, and any acknowledgement needed. Previewing writes nothing.
+5. **Deliver and read the evidence.** Open the delivery and compare the intended, configured and served fingerprints, the chain result and the name result. Only *verified* means the server saw the certificate served.
+6. **Test the application.** VERNIMP checks TLS. It does not test VPN sign-in, SAML, RADIUS authentication or application behavior.
+7. **Practice a rollback** while the system is still a test system, and confirm the previous certificate is served again.
+8. **Move to production by approval.** Create the production connection, pair, and give a standing approval for unattended renewal only after the steps above worked.
+
+Keep the **Roll back by itself when a delivery cannot be verified live** setting on (**Settings → Renewal policy**, on by default). It restores and re-checks the previous selection after a failed check, once the outcome of every write is known.
+
+## Rollback and its limits
+
+**Roll back…** on a binding restores what the newest delivery replaced and checks it live again. With automatic rollback on, this happens by itself after a failed check. A completed rollback shows as *rolled back*. If the rollback itself fails, the delivery is parked as *needs attention* with both causes. Check the system first, because it may be serving either certificate.
+
+Rollback is not always possible:
+
+| Situation | What happens |
+| --- | --- |
+| VERNIMP did not hold the previous certificate's key (it was installed by hand or by another tool) | Systems that need the key to restore, such as Entra, Proxmox, vCenter and Redfish, cannot be restored automatically. Preview says so, and some kinds ask you to acknowledge it before delivery. Keep your own backup of the certificate and key. |
+| The previous certificate was removed from the system, replaced or has expired | Systems that re-select a retained object, such as FortiGate, TrueNAS and OPNsense, cannot restore it. VERNIMP never deletes those objects itself unless you enable retention cleanup. |
+| First import into AWS Certificate Manager, first replacement on PacketFence | Cannot be undone by VERNIMP. Restore from your own backup. |
+| Proxmox Backup Server or Mail Gateway without the previous key | Restore your saved certificate and key on the node. |
+| Proxmox VE without the previous key | VERNIMP can restore the node's known factory certificate after you acknowledge it. Clients may need to trust that certificate separately. |
+| The outcome of a write is unknown (lost reply, timeout) | Automatic rollback is held back. VERNIMP reads the system before any further write. **Retry delivery** reads first. An administrator can **Roll back** after reviewing the current selection. |
+| Entra did not verify within 15 minutes | No rollback. The binding stays bound and an alert opens. |
+| The binding has no endpoint | Nothing triggers a rollback, because nothing is checked. |
+| A shared object or shared host | Rolling back restores the object for everything that uses it. |
+
+Retry and redeploy never order a new certificate. **Redeploy a version…** sends an existing valid version again. Ordering a new certificate is a separate action on the certificate page. Expired versions are never delivered.
+
+## Troubleshooting
+
+| Symptom | Likely cause | What to do |
+| --- | --- | --- |
+| A connection or endpoint is refused as not allowed | The address is outside the network list for the connection's environment | Ask the server administrator to add it to the right list. See [Operations](../operations/README.md). Never put a production address in a lab or staging list. |
+| *Read current certificate* shows a fingerprint you do not recognize | A proxy or load balancer in front of the device, the wrong port, or an unexpected device | Stop. Connect to the direct management listener and compare again. |
+| An alert says the device identity differs | The address now answers as another device, or as one another connection already reaches | Find out why before doing anything else. Nothing is written until the identity is resolved. |
+| HTTP 401 or 403 from the system | A missing or rejected credential, or missing rights | A rejected credential stops further attempts at once, so the account is not locked by retries. Fix the rights, then use **Replace credential…** if needed. |
+| Bound, but not verified | The endpoint is not reachable from the server, the certificate is served by something in front of the system, the service has not reloaded yet, or public DNS is not configured for a public endpoint | Check the endpoint, the server name and the path from the VERNIMP server, then **Check live**. |
+| A delivery stops waiting for a service restart decision | The restart reply was lost | Check the service on the system, then choose **Confirm the service was restarted** or **Restart again…** on the job. |
+| Automatic delivery after renewal does not happen | The standing approval does not cover a new or changed binding | On the certificate page, review **Approve unattended renewal…**. |
+| A Proxmox VE delivery is refused | ACME domains are configured on the node | Remove them, or leave that node to its own ACME client. |

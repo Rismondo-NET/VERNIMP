@@ -1,0 +1,289 @@
+package lifecycle
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
+)
+
+// ApprovalQuestion asks what approval an action would need. The IDs say which
+// objects it is about; which of them a given action needs follows from the
+// action.
+type ApprovalQuestion struct {
+	Action                                                    string
+	CertificateID, ConsumerID, BindingID, ConnectionID, DNSID string
+	JobID, WorkerHostID, DeploymentID                         string
+	AgentVersion, AgentSHA256                                 string
+	MCPPreview                                                bool
+	CAProfileID                                               string
+	ACMEProfileID                                             string
+	ACMEAccountID                                             string
+	VersionID                                                 string
+	CAFingerprint                                             string
+	TemplateAssignment                                        TemplateAssignment
+	SignedCA                                                  *issuingca.SignedCertificate
+	// BindingKind and BindingParams are the place a pairing would create.
+	BindingKind   string
+	BindingParams map[string]string
+}
+
+// ScopeOf builds the scope of an action from the objects it is about, reading
+// what the objects themselves say: the caller never states an environment.
+func (s *Service) ScopeOf(ctx context.Context, q ApprovalQuestion) (approval.Scope, error) {
+	sc, _, err := s.scopeAndRetryJob(ctx, q)
+	return sc, err
+}
+
+// Keep the job used to resolve the scope for the retry window check.
+func (s *Service) scopeAndRetryJob(ctx context.Context, q ApprovalQuestion) (approval.Scope, engine.Job, error) {
+	if q.Action != approval.ActionRetry {
+		sc, err := s.actionScope(ctx, q)
+		return sc, engine.Job{}, err
+	}
+	j, err := s.Engine.Job(ctx, q.JobID)
+	if errors.Is(err, store.ErrNotFound) {
+		return approval.Scope{}, j, invalid("unknown job")
+	}
+	if err != nil {
+		return approval.Scope{}, j, err
+	}
+	sc, err := s.jobScope(ctx, j)
+	// A delayed removal still requires the exact receipt and version.
+	if j.Kind != deploy.KindRetire {
+		sc.Action, sc.Job, sc.JobAction = approval.ActionRetry, j.ID, j.Params["action"]
+	}
+	return sc, j, err
+}
+
+func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval.Scope, error) {
+	if q.Action == approval.ActionRetireImport {
+		return deploy.RetirementScope(ctx, s.DB.SQL(), q.DeploymentID)
+	}
+	if q.Action == approval.ActionConfirmUploadNotApplied {
+		if q.BindingID == "" || q.MCPPreview || approval.IsMCP(ctx) {
+			return approval.Scope{}, invalid("name a binding and confirm the upload from the console")
+		}
+		_, scope, err := s.Deployer.UploadResolutionScope(ctx, s.DB.SQL(), q.DeploymentID, q.BindingID)
+		return scope, uploadResolutionConflict(err)
+	}
+	if q.Action == approval.ActionExportKey {
+		return s.Monitor.ExportScope(ctx, s.DB.SQL(), q.CertificateID, q.VersionID)
+	}
+	var sc approval.Scope
+	if q.Action == approval.ActionTemplateAssign {
+		sc, _, err := templateAssignmentScope(ctx, s.DB.SQL(), q.CAProfileID, q.TemplateAssignment)
+		return sc, err
+	}
+	if q.Action == approval.ActionCATemplateLogon {
+		return templateLogonScope(ctx, s.DB.SQL(), q.CAProfileID)
+	}
+	if q.Action == approval.ActionACMERenewGrant {
+		if s.Enrollment == nil {
+			return sc, store.ErrNotFound
+		}
+		if q.MCPPreview || approval.IsMCP(ctx) {
+			return sc, invalid("renew enrollment grants from a console session")
+		}
+		return s.Enrollment.GrantRenewalScope(ctx, q.ACMEProfileID, q.ACMEAccountID)
+	}
+	if q.Action == approval.ActionACMEActivate || q.Action == approval.ActionACMEEAB {
+		if s.Enrollment == nil {
+			return sc, store.ErrNotFound
+		}
+		return s.Enrollment.ProfileApprovalScope(ctx, s.DB.SQL(), q.Action, q.ACMEProfileID)
+	}
+	if q.Action == approval.ActionImportExisting {
+		c, err := store.GetCertificate(ctx, s.DB.SQL(), q.CertificateID)
+		if errors.Is(err, store.ErrNotFound) {
+			return sc, invalid("unknown certificate")
+		}
+		return importExistingScope(c), err
+	}
+	if !slices.Contains([]string{approval.ActionIssue, approval.ActionForceRenew, approval.ActionRenew, approval.ActionDeliver,
+		approval.ActionRollback, approval.ActionRollbackCompensating, approval.ActionImportOnly, approval.ActionPair, approval.ActionPinChange,
+		approval.ActionDNSTest, approval.ActionCredentialReplace, approval.ActionConfirmWorker, approval.ActionEnableWorkerDelivery,
+		approval.ActionAgentUpdate, approval.ActionCAActivate, approval.ActionCARevoke, approval.ActionADCSResubmit}, q.Action) {
+		return sc, invalid("action is not one the gate knows")
+	}
+	db := s.DB.SQL()
+	certificate := func(id string) (store.Certificate, error) {
+		c, err := store.GetCertificate(ctx, db, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return c, invalid("unknown certificate")
+		}
+		return c, err
+	}
+	consumer := func(id string) (store.Consumer, error) {
+		c, err := store.GetConsumer(ctx, db, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return c, invalid("unknown consumer")
+		}
+		return c, err
+	}
+	switch q.Action {
+	case approval.ActionADCSResubmit:
+		return s.adcsRecoveryScope(ctx, q.JobID)
+	case approval.ActionCARevoke:
+		scope, _, err := s.issuingRevocationScope(ctx, db, q.CAProfileID, q.VersionID)
+		return scope, err
+	case approval.ActionCAActivate:
+		return s.activationPreview(ctx, db, q)
+	case approval.ActionAgentUpdate:
+		return s.workerAgentUpdateApproval(ctx, q)
+	case approval.ActionConfirmWorker:
+		h, err := workerchan.GetHost(ctx, db, q.WorkerHostID)
+		if err != nil {
+			return sc, err
+		}
+		// The same scope the confirmation itself is admitted under.
+		return approval.Scope{Action: q.Action, WorkerHost: h.ID}, nil
+	case approval.ActionEnableWorkerDelivery:
+		h, err := workerchan.GetHost(ctx, db, q.WorkerHostID)
+		if err != nil {
+			return sc, err
+		}
+		return enableWorkerScope(ctx, db, h)
+	case approval.ActionIssue, approval.ActionForceRenew, approval.ActionRenew:
+		c, err := certificate(q.CertificateID)
+		if err != nil {
+			return sc, err
+		}
+		sc = issueScope(q.Action, c)
+		if q.Action == approval.ActionRenew {
+			sc.Job = q.JobID
+		}
+		return sc, nil
+	case approval.ActionDeliver, approval.ActionImportOnly, approval.ActionPair:
+		c, err := certificate(q.CertificateID)
+		if err != nil {
+			return sc, err
+		}
+		if q.Action == approval.ActionPair {
+			if err := s.allowEnrollmentPairing(ctx, c.ID); err != nil {
+				return sc, err
+			}
+		}
+		cn, err := consumer(q.ConsumerID)
+		if err != nil {
+			return sc, err
+		}
+		sc, err = s.deliveryScope(ctx, db, q.Action, c, cn)
+		if err == nil && q.Action != approval.ActionPair {
+			return s.Approvals.ManualDeliveryScope(ctx, db, sc, q.VersionID)
+		}
+		if q.Action == approval.ActionPair {
+			if q.BindingKind == "" {
+				return sc, invalid("name the kind of the binding (and its parameters): an approval to pair pays for that place only")
+			}
+			sc.PairKind, sc.PairParams = q.BindingKind, q.BindingParams
+			sc.Bindings = nil
+			if a, aerr := s.Adapters.Get(cn.Adapter); aerr == nil {
+				sc.ForcePair = a.Manifest().Capabilities.ReceivesPrivateKey
+			}
+			if err == nil {
+				err = s.workerPairScope(ctx, &sc)
+			}
+		}
+		return sc, err
+	case approval.ActionRollback, approval.ActionRollbackCompensating:
+		if q.DeploymentID != "" {
+			sc, _, _, err := s.exactRollbackScope(ctx, q.Action, q.DeploymentID)
+			return sc, err
+		}
+		cn, err := consumer(q.ConsumerID)
+		if err != nil {
+			return sc, err
+		}
+		sc, _, err = s.rollbackScope(ctx, db, q.Action, cn, q.BindingID)
+		if errors.Is(err, store.ErrNotFound) {
+			return sc, invalid("unknown binding of this consumer")
+		}
+		return sc, err
+	case approval.ActionPinChange, approval.ActionCredentialReplace:
+		p, err := store.GetConnectionProfile(ctx, db, q.ConnectionID)
+		if errors.Is(err, store.ErrNotFound) {
+			return sc, invalid("unknown connection profile")
+		}
+		if err != nil {
+			return sc, err
+		}
+		return s.connectionChangeScope(ctx, db, q.Action, p)
+	case approval.ActionDNSTest:
+		p, err := store.GetDNSProfile(ctx, db, q.DNSID)
+		if errors.Is(err, store.ErrNotFound) {
+			return sc, invalid("unknown DNS profile")
+		}
+		return approval.Scope{Action: q.Action, DNSProfiles: []string{p.ID}}, err
+	}
+	return sc, invalid("action is not one the gate knows")
+}
+
+// WhatApproval says what approval the action would need and whether one covers
+// it now. It changes nothing.
+func (s *Service) WhatApproval(ctx context.Context, q ApprovalQuestion) (approval.Scope, approval.Need, error) {
+	sc, job, err := s.scopeAndRetryJob(ctx, q)
+	if err != nil {
+		return sc, approval.Need{}, err
+	}
+	sc.MCPPreview = q.MCPPreview
+	db := s.DB.SQL()
+	n, err := s.Approvals.Need(ctx, db, sc)
+	if err != nil || job.Kind != deploy.KindRetire || sc.MCPPreview || approval.IsMCP(ctx) || n.Required == "none" {
+		return sc, n, err
+	}
+	// As in admitRetry, the job's spent grant takes precedence. If it no
+	// longer covers the retry, Need has already checked for a new grant.
+	id, err := s.Approvals.CheckRetry(ctx, db, job, sc)
+	var parked *engine.Parked
+	if errors.As(err, &parked) {
+		return sc, n, nil
+	}
+	if err != nil || id == "" {
+		return sc, n, err
+	}
+	a, err := s.Approvals.Get(ctx, db, id)
+	if err != nil {
+		return sc, n, err
+	}
+	n.Covering = &a
+	n.Message = "Single-use approval " + a.ID + " covers retries of this removal until " + a.Used.Add(approval.RetryWindow).UTC().Format(time.RFC3339) + "."
+	return sc, n, nil
+}
+
+// doCreateApproval gives an approval after the caller confirmed the action.
+func (s *Service) doCreateApproval(ctx context.Context, actor string, in approval.CreateInput) (approval.Approval, error) {
+	in.Reason = strings.TrimSpace(in.Reason)
+	return s.Approvals.Create(ctx, actor, in)
+}
+
+// doRevokeApproval ends an approval.
+func (s *Service) doRevokeApproval(ctx context.Context, actor, id string) error {
+	return s.Approvals.Revoke(ctx, actor, id)
+}
+
+// ApprovalTTL turns minutes into a lifetime.
+func ApprovalTTL(minutes int) time.Duration { return time.Duration(minutes) * time.Minute }
+
+// connectionChangeScope covers the profile and every consumer that uses it.
+func (s *Service) connectionChangeScope(ctx context.Context, q store.Querier, action string, p store.ConnectionProfile) (approval.Scope, error) {
+	sc := approval.Scope{Action: action, Connection: p.ID}
+	all, err := store.ListConsumers(ctx, q)
+	if err != nil {
+		return sc, err
+	}
+	for _, c := range all {
+		if c.ConnectionProfileID == p.ID {
+			sc.Consumers = append(sc.Consumers, c.ID)
+		}
+	}
+	return sc, nil
+}

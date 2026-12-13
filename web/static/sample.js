@@ -1,0 +1,325 @@
+// Sample data. Loaded only when the console is opened with "?sample", and every page then says so.
+// Names are reserved example names and fingerprints are made up; nothing here describes a real
+// system. The structures are exactly the ones api/openapi.yaml and internal/httpapi/views.go define,
+// and tools check (web/brand/_review/check.mjs) compares them with what the real server returns.
+(() => {
+  'use strict';
+  const V = (window.Vernimp = window.Vernimp || {});
+
+  /** @param {number} now */
+  V.sample = (now) => {
+    const hour = 3600e3;
+    const day = 24 * hour;
+    const at = (offset) => new Date(now + offset).toISOString();
+    const fp = (label) => {
+      let seed = 2166136261;
+      let out = '';
+      for (let i = 0; i < 64; i++) {
+        seed = Math.imul(seed ^ label.charCodeAt(i % label.length) ^ i, 16777619) >>> 0;
+        out += '0123456789abcdef'[seed % 16];
+      }
+      return out;
+    };
+
+    const session = { user: { id: 'usr_sample', name: 'sample-admin', role: 'admin', disabled: false, source: 'local' }, csrfToken: 'sample', version: 'sample', serverTime: at(0) };
+
+    // ---- profiles ---------------------------------------------------------------------------
+    const caProfiles = [
+      { id: 'ca_s1', name: 'Staging CA (sample)', source: 'acme', directoryUrl: 'https://acme.staging.example.test/directory', environment: 'staging', contactEmail: 'pki@example.test', allowLoopback: false, status: 'ok', abandonedOrders: 0, eabConfigured: false, eabRejected: false, accountRegistered: true },
+    ];
+    const dnsProfiles = [
+      { id: 'dns_s1', name: 'Example DNS (sample)', provider: 'example-dns', environment: 'staging', zones: ['example.test'], allowLoopback: false, status: 'ok' },
+    ];
+    const connectionProfiles = [
+      { id: 'con_s1', name: 'Edge firewall (sample)', adapter: 'fortios', host: 'fw.example.test', port: 443, environment: 'staging', pins: [fp('fw-pin')], allowLoopback: false, status: 'ok', deviceIdentity: 'SAMPLE-DEVICE-0001', inUse: true },
+      { id: 'con_s2', name: 'Branch firewall (sample)', adapter: 'fortios', host: 'branch.example.test', port: 443, environment: 'staging', pins: [fp('branch-pin')], allowLoopback: false, deviceIdentity: 'SAMPLE-DEVICE-0002', status: 'credential_rejected', statusDetail: 'The device answered 401: the API token was rejected.' },
+      { id: 'con_vpn', name: 'VPN gateway (sample)', adapter: 'fortios', host: 'vpn.example.test', port: 443, environment: 'staging', pins: [fp('vpn-pin')], allowLoopback: false, status: 'ok', deviceIdentity: 'SAMPLE-DEVICE-0003', inUse: true },
+      { id: 'con_s3', name: 'Application Proxy (sample)', adapter: 'entra-appproxy', host: '', port: 0, environment: 'production', pins: [], allowLoopback: false, status: 'ok', config: { tenant_id: '00000000-0000-4000-8000-000000000001', client_id: '00000000-0000-4000-8000-000000000002' }, credentialCertificateNotAfter: at(25 * 86400000) },
+    ];
+    const cloudCapabilities = { receives_private_key: true, async_external_actor: false, binding_affects_control_channel: false, requires_maintenance_window: false, binding_scope_shared: true, can_rollback: true, supports_dry_run: true, in_process: false, eventually_consistent_read_back: true };
+    const cloudBinding = (description, params) => ({ kind: 'certificate', description, params, affects_control_channel: false, endpoint_optional: true, public_endpoint: true });
+    const cloudField = (name, description, required = false) => ({ name, description, required, type: 'string' });
+    const adapters = [
+      {
+        type: 'aws-acm',
+        setup: ['Choose the region and the imported certificate to update.'],
+        display_name: 'AWS Certificate Manager',
+        binding_kinds: [cloudBinding('Existing imported ACM ARN or a named first-import slot', ['certificate_arn', 'slot'])],
+        config_schema: [
+          cloudField('region', 'Commercial AWS region', true), cloudField('account_id', 'AWS account ID', true),
+          cloudField('consumer_service', 'Regional or CloudFront'), cloudField('role_arn', 'Optional STS role'),
+        ],
+        capabilities: { ...cloudCapabilities, verification_propagation_delay_ns: 3600000000000, lossy_rollback_notice: 'VERNIMP cannot undo a first import or restore a certificate whose private key it does not hold.' },
+        connection: {
+          credential_kind: 'supplied_secret', environment: 'production', outbound_hosts: [], rejected_credential_cause: 'acm_authentication_failed',
+          outbound_host_templates: [{ prefix: 'acm.', config_key: 'region', suffix: '.amazonaws.com' }, { prefix: 'sts.', config_key: 'region', suffix: '.amazonaws.com' }],
+        },
+      },
+      {
+        type: 'azure-key-vault',
+        setup: ['Use a dedicated application with access to the selected vault.'],
+        display_name: 'Azure Key Vault',
+        binding_kinds: [{
+          ...cloudBinding('Latest version of a named vault certificate', ['certificate_name']),
+          options: [{ name: 'option.pfx_encryption', label: 'PFX encryption', default: 'modern', values: ['modern', 'compatible'] }],
+        }],
+        config_schema: [
+          cloudField('vault_name', 'Key Vault name', true), cloudField('tenant_id', 'Microsoft Entra tenant UUID', true),
+          cloudField('client_id', 'Microsoft Entra application UUID', true), cloudField('credential_kind', 'Certificate assertion or supplied secret'),
+        ],
+        capabilities: { ...cloudCapabilities, verification_propagation_delay_ns: 86400000000000 },
+        connection: {
+          credential_kind: 'certificate_assertion', environment: 'production', outbound_hosts: ['login.microsoftonline.com'],
+          alternative_credential_kinds: ['supplied_secret'], rejected_credential_cause: 'keyvault_authentication_failed',
+          outbound_host_templates: [{ config_key: 'vault_name', suffix: '.vault.azure.net' }],
+        },
+      },
+      {
+        type: 'fortios',
+        setup: ['Use a dedicated API identity and verify the management certificate.'],
+        display_name: 'FortiGate (FortiOS REST API)',
+        binding_kinds: [
+          { kind: 'system.global/admin-server-cert', description: 'Certificate of the administrative HTTPS listener (system global, admin-server-cert)', affects_control_channel: true, params: [], endpoint_optional: false },
+          { kind: 'user.setting/auth-cert', description: 'Certificate of the authentication portal and the IKE SAML port (user setting, auth-cert)', affects_control_channel: false, params: [], endpoint_optional: true },
+          { kind: 'user.saml/cert', description: 'SAML service-provider certificate of one SAML server entry (user saml, cert)', affects_control_channel: false, params: ['entry'], endpoint_optional: true },
+          { kind: 'firewall.ssl-ssh-profile/server-cert', description: 'Server certificate of one SSL/SSH inspection profile (firewall ssl-ssh-profile, server-cert)', affects_control_channel: false, params: ['entry'], endpoint_optional: true },
+        ],
+        config_schema: [],
+        capabilities: { receives_private_key: true, async_external_actor: false, binding_affects_control_channel: true, requires_maintenance_window: false, verification_propagation_delay_ns: 0, binding_scope_shared: true, can_rollback: true, supports_dry_run: true, in_process: false },
+      },
+      {
+        type: 'entra-appproxy',
+        setup: ['Use a separate application registration for each tenant. Review access before granting consent.'],
+        display_name: 'Microsoft Entra Application Proxy',
+        binding_kinds: [
+          { kind: 'app_proxy_custom_domain', description: 'Custom-domain certificate of one published application', affects_control_channel: false, params: ['application_object_id'], endpoint_optional: false, endpoint_from_target: true, public_endpoint: true },
+        ],
+        config_schema: [
+          { name: 'tenant_id', type: 'uuid', required: true, description: 'Directory (tenant) ID' },
+          { name: 'client_id', type: 'uuid', required: true, description: 'Application (client) ID' },
+        ],
+        capabilities: { receives_private_key: true, async_external_actor: false, binding_affects_control_channel: false, requires_maintenance_window: false, verification_propagation_delay_ns: 900000000000, binding_scope_shared: false, can_rollback: true, supports_dry_run: true, in_process: false, eventually_consistent_read_back: true, can_confirm_upload_not_applied: true },
+        connection: { credential_kind: 'certificate_assertion', environment: 'production', outbound_hosts: ['login.microsoftonline.com', 'graph.microsoft.com'] },
+      },
+    ];
+
+    // ---- certificates and versions ----------------------------------------------------------
+    const version = (certificate, number, issuedOffset, validDays) => ({
+      id: `ver_${certificate}_${number}`,
+      number,
+      issuedAt: at(issuedOffset),
+      notBefore: at(issuedOffset),
+      notAfter: at(issuedOffset + validDays * day),
+      fingerprint: fp(`${certificate}-${number}`),
+      serial: fp(`serial-${certificate}-${number}`).slice(0, 32),
+    });
+    const versions = {
+      crt_fw: [version('fw', 3, -20 * day, 90), version('fw', 2, -50 * day, 90), version('fw', 1, -80 * day, 90)],
+      crt_vpn: [version('vpn', 2, -62 * day, 90), version('vpn', 1, -150 * day, 90)],
+      crt_new: [],
+      crt_prod: [version('prod', 1, -30 * day, 90)],
+    };
+    const baseCertificate = (id, name, names, extra = {}) => {
+      const vs = versions[id];
+      const starts = vs.length ? new Date(Date.parse(vs[0].notAfter) - 30 * day).toISOString() : null;
+      return {
+        id, name, names, templateId: 'default', environment: 'staging', caProfile: caProfiles[0].name, caProfileId: caProfiles[0].id, dnsProfile: dnsProfiles[0].name, dnsProfiles: [{ id: dnsProfiles[0].id, name: dnsProfiles[0].name }], keyPolicy: 'ecdsa-p256',
+        renewBeforeDays: 0, paused: false,
+        state: !vs.length ? 'not_issued' : Date.parse(vs[0].notAfter) <= now ? 'expired' : Date.parse(starts) <= now ? 'renewal_due' : 'valid',
+        notAfter: vs.length ? vs[0].notAfter : null,
+        // The API still emits a deprecated alias; no view reads it.
+        renewAfter: starts, renewalStartsAt: starts, renewalSource: starts ? 'fraction' : '', renewalWindow: null,
+        renewalOverrideDoesNotFit: false, renewalProblem: '', approvalNeededBy: null,
+        currentVersion: vs.length, verifiedBindings: 0, unprobedBindings: 0, failedBindings: 0, inProgressBindings: 0, notVerifiedBindings: 0, totalBindings: 0, pausedBindings: 0, ...extra,
+      };
+    };
+
+    // ---- deliveries -------------------------------------------------------------------------
+    const endpoint = (bindingId, host, expected, served, extra = {}) => ({
+      bindingId, host, port: 443, sni: host,
+      configuredFingerprint: expected, configuredReadAt: at(-2 * hour),
+      servedFingerprint: served, servedNotAfter: served ? Object.values(versions).flat().find((v) => v.fingerprint === served)?.notAfter || null : null, checkedAt: served ? at(-2 * hour + 60e3) : null,
+      fingerprintMatch: served ? served === expected : null,
+      chainResult: served ? 'trusted' : null,
+      nameMatch: served ? true : null,
+      ...extra,
+    });
+    const place = (bindingId, binding, kind, state, extra = {}) => ({
+      bindingId, binding, kind, params: {}, controlChannel: kind.startsWith('system.global'), state, verifiable: true, previous: [], replaces: '', restoredUnverified: false, ...extra,
+    });
+    const delivery = (id, certificate, consumer, versionNumber, extra) => {
+      const v = versions[certificate].find((x) => x.number === versionNumber);
+      return {
+        id, certificateId: certificate, certificateName: certificate === 'crt_fw' ? 'fw.example.test' : 'vpn.example.test',
+        consumerId: consumer, consumerName: consumer === 'cns_fw' ? 'Edge firewall' : 'VPN gateway',
+        versionId: v.id, versionNumber, versionFingerprint: v.fingerprint, jobId: 'job_' + id, stage: 'verified', state: 'succeeded',
+        objectName: `vernimp-${certificate.slice(4)}-v${versionNumber}`, mode: 'deploy', previousBinding: {}, bindings: [], issuedAt: v.issuedAt,
+        stagedAt: at(-2 * hour - 50e3), importedAt: at(-2 * hour - 30e3), boundAt: at(-2 * hour), verifiedAt: at(-2 * hour + 60e3), updatedAt: at(-2 * hour + 60e3),
+        endpoints: [], rollbackEndpoints: [], failure: null, ...extra,
+      };
+    };
+    const fwPlace = place('bnd_fw_admin', 'system.global/admin-server-cert', 'system.global/admin-server-cert', 'verified', { previous: ['vernimp-fw-v2'], replaces: 'vernimp-fw-v2' });
+    const fwDelivery = delivery('dep_fw3', 'crt_fw', 'cns_fw', 3, {
+      bindings: [fwPlace], previousBinding: { 'system.global/admin-server-cert': 'vernimp-fw-v2' },
+      endpoints: [endpoint('bnd_fw_admin', 'fw.example.test', versions.crt_fw[0].fingerprint, versions.crt_fw[0].fingerprint)],
+    });
+    const vpnPlace = place('bnd_vpn_auth', 'user.setting/auth-cert', 'user.setting/auth-cert', 'bound', { previous: ['vernimp-vpn-v1'], replaces: 'vernimp-vpn-v1' });
+    const vpnDelivery = delivery('dep_vpn2', 'crt_vpn', 'cns_vpn', 2, {
+      stage: 'bound', state: 'needs_attention', verifiedAt: null, bindings: [vpnPlace],
+      error: 'The endpoint vpn.example.test:10428 served another certificate after the change.',
+      failure: { code: 'served_other_certificate', summary: 'After the change the system still served a different certificate than the one that was delivered (vpn.example.test:10428).', severity: 'error', evidence: { endpoint: 'vpn.example.test:10428', expectedFingerprint: versions.crt_vpn[1].fingerprint, servedFingerprint: versions.crt_vpn[0].fingerprint, endpoints: [{ endpoint: 'vpn.example.test:10428', expectedFingerprint: versions.crt_vpn[1].fingerprint, servedFingerprint: versions.crt_vpn[0].fingerprint }] } },
+      previousBinding: { 'user.setting/auth-cert': 'vernimp-vpn-v1' },
+      endpoints: [endpoint('bnd_vpn_auth', 'vpn.example.test', versions.crt_vpn[0].fingerprint, versions.crt_vpn[1].fingerprint, { port: 10428, fingerprintMatch: false })],
+    });
+    const deployments = [fwDelivery, vpnDelivery];
+
+    const bindingView = (id, label, kind, certificate, deliveryView, vs) => ({
+      id, label, kind, params: {}, certificateId: certificate, certificateName: certificate === 'crt_fw' ? 'fw.example.test' : 'vpn.example.test',
+      endpoints: deliveryView ? deliveryView.endpoints : [endpoint(id, 'host.example.test', '', null)], verification: 'probe',
+      deployment: deliveryView || null, forceRenew: { allowed: true }, rollback: { allowed: true }, versions: vs,
+    });
+    const consumerBase = (id, name, connection, extra = {}) => ({
+      id, name, connectionProfileId: id === 'cns_fw' ? 'con_s1' : 'con_vpn', adapter: 'FortiGate (FortiOS REST API)', adapterType: 'fortios', environment: 'staging', connection,
+      paused: false, attention: null, attentionCause: null, capabilities: ['Receives the private key.', 'Some bindings change the certificate of the connection VERNIMP uses to manage it.'],
+      verificationNote: 'Only the check made by this server sets Verified. It proves which certificate the listener serves, not that a sign-in over it works.', ...extra,
+    });
+    const validVersions = (id) => versions[id].filter((v) => Date.parse(v.notAfter) > now);
+    const consumers = [consumerBase('cns_fw', 'Edge firewall', 'fw.example.test:443'), consumerBase('cns_vpn', 'VPN gateway', 'vpn.example.test:443', { attention: 'A delivery stopped and needs a person.', attentionCause: { code: 'served_other_certificate', summary: 'After the change the system still served a different certificate than the one that was delivered (vpn.example.test:10428).', severity: 'error', evidence: { endpoint: 'vpn.example.test:10428', expectedFingerprint: versions.crt_vpn[1].fingerprint, servedFingerprint: versions.crt_vpn[0].fingerprint } } })];
+    const consumerDetail = (id) => {
+      const base = consumers.find((c) => c.id === id);
+      const bindings =
+        id === 'cns_fw'
+          ? [bindingView('bnd_fw_admin', 'Certificate of the administrative HTTPS listener (system global, admin-server-cert)', 'system.global/admin-server-cert', 'crt_fw', fwDelivery, validVersions('crt_fw'))]
+          : [bindingView('bnd_vpn_auth', 'Certificate of the authentication portal and the IKE SAML port (user setting, auth-cert)', 'user.setting/auth-cert', 'crt_vpn', vpnDelivery, validVersions('crt_vpn'))];
+      return {
+        ...base, bindings,
+        actions: {
+          preview: { allowed: true }, deploy: { allowed: true }, redeploy: { allowed: true },
+          retry: id === 'cns_vpn' ? { allowed: true } : { allowed: false, reason: 'No step has failed.' },
+          rollback: { allowed: true },
+        },
+      };
+    };
+
+    const certificates = [
+      baseCertificate('crt_fw', 'fw.example.test', ['fw.example.test'], { verifiedBindings: 1, totalBindings: 1 }),
+      baseCertificate('crt_vpn', 'vpn.example.test', ['vpn.example.test'], { totalBindings: 1, failedBindings: 1 }),
+      baseCertificate('crt_new', 'portal.example.test', ['portal.example.test', '*.portal.example.test']),
+      baseCertificate('crt_prod', 'shop.example.test', ['shop.example.test'], { environment: 'production' }),
+    ];
+    const certificateDetail = (id) => {
+      const c = certificates.find((x) => x.id === id);
+      return {
+        ...c, approval: null, versions: versions[id], deployments: deployments.filter((d) => d.certificateId === id),
+        actions: { forceRenew: { allowed: true }, issue: { allowed: versions[id].length === 0 || !validVersions(id).length, reason: 'Only an administrator can issue, and only while no valid version exists.' } },
+      };
+    };
+
+    // ---- jobs, alerts, audit ----------------------------------------------------------------
+    const jobs = [
+      { id: 'job_dep_vpn2', kind: 'deploy', subjectType: 'deployment', subjectId: 'dep_vpn2', state: 'needs_attention', error: vpnDelivery.error, cause: vpnDelivery.failure, createdAt: at(-2 * hour - 60e3), updatedAt: at(-2 * hour + 70e3), nextRunAt: null, approvalId: '' },
+      { id: 'job_dep_fw3', kind: 'deploy', subjectType: 'deployment', subjectId: 'dep_fw3', state: 'succeeded', createdAt: at(-2 * hour - 90e3), updatedAt: at(-2 * hour + 60e3), nextRunAt: null, approvalId: '' },
+      { id: 'job_iss_fw3', kind: 'issue', subjectType: 'certificate', subjectId: 'crt_fw', state: 'succeeded', createdAt: at(-20 * day), updatedAt: at(-20 * day + 40e3), nextRunAt: null, approvalId: '' },
+    ].map((job) => ({ ...job, approvalQuestion: null }));
+    const steps = (state) => [
+      { name: 'stage', state: 'succeeded', outcome: 'succeeded', attempts: 1, intentAt: at(-2 * hour - 50e3), finishedAt: at(-2 * hour - 45e3) },
+      { name: 'import', state: 'succeeded', outcome: 'succeeded', attempts: 1, intentAt: at(-2 * hour - 40e3), finishedAt: at(-2 * hour - 30e3) },
+      { name: 'bind', state: 'succeeded', outcome: 'succeeded', attempts: 1, intentAt: at(-2 * hour - 10e3), finishedAt: at(-2 * hour) },
+      state === 'failed'
+        ? { name: 'verify', state: 'failed_terminal', outcome: 'failed_terminal', error: vpnDelivery.error, attempts: 3, intentAt: at(-2 * hour + 10e3), finishedAt: at(-2 * hour + 70e3) }
+        : { name: 'verify', state: 'succeeded', outcome: 'succeeded', attempts: 1, intentAt: at(-2 * hour + 10e3), finishedAt: at(-2 * hour + 60e3) },
+    ];
+    const alerts = [
+      { id: 'alt_1', severity: 'error', objectType: 'consumer', objectId: 'cns_vpn', objectName: 'VPN gateway', title: 'Delivery failed', condition: 'deploy_failed:crt_vpn', state: 'open', message: vpnDelivery.error, cause: { code: 'deploy_failed', summary: vpnDelivery.error, severity: 'error', evidence: { detail: vpnDelivery.error } }, occurrences: 3, openedAt: at(-2 * hour + 70e3), updatedAt: at(-1 * hour), closedAt: null },
+    ];
+    const expired = { id: 'alt_2', severity: 'warning', objectType: 'certificate', objectId: 'crt_vpn', objectName: 'vpn.example.test', certificateId: 'crt_vpn', certificateName: 'vpn.example.test', title: 'Renewal needs approval', condition: 'approval_due', state: 'closed', message: 'The next renewal needs approval.', cause: { code: 'approval_due', summary: 'The next renewal needs approval.', severity: 'warning', evidence: { detail: 'The next renewal needs approval.', certificateId: 'crt_vpn', certificateName: 'vpn.example.test' } }, occurrences: 1, openedAt: at(-4 * day), updatedAt: at(-3 * day), closedAt: at(-3 * day) };
+    alerts.unshift(expired);
+    const entry = (seq, offset, action, objectType, objectId, objectName, outcome = 'ok', detail = {}) => ({ seq, at: at(offset), actor: 'sample-admin', action, objectType, objectId, objectName, outcome, detail });
+    const entries = [
+      entry(6, -2 * hour + 70e3, 'deployment.needs_attention', 'deployment', 'dep_vpn2', 'dep_vpn2', 'failed', { reason: 'fingerprint mismatch' }),
+      entry(5, -2 * hour - 90e3, 'deployment.requested', 'deployment', 'dep_fw3', 'dep_fw3'),
+      entry(4, -20 * day, 'certificate.issued', 'certificate', 'crt_fw', 'fw.example.test'),
+      entry(3, -21 * day, 'certificate.created', 'certificate', 'crt_fw', 'fw.example.test'),
+      entry(2, -22 * day, 'ca_profile.created', 'ca_profile', 'ca_s1', 'Staging CA (sample)'),
+      entry(1, -23 * day, 'user.created', 'user', 'usr_sample', 'sample-admin'),
+    ];
+
+    const approvals = [
+      { id: 'apr_s1', kind: 'standing', state: 'active', action: '', objects: [], certificateId: 'crt_prod', caProfileId: 'ca_s1', bindingIds: [], actions: ['renew', 'retry'], reason: 'Sample: unattended renewal', createdBy: 'sample-admin', createdAt: at(-21 * day), expiresAt: at(9 * day), usedAt: null, usedBy: '', revokedAt: null, revokedBy: '' },
+      { id: 'apr_s2', kind: 'single_use', state: 'used', action: 'issue', objects: [{ type: 'certificate', id: 'crt_prod' }], certificateId: '', caProfileId: '', bindingIds: [], actions: [], reason: 'Sample: first order', createdBy: 'sample-admin', createdAt: at(-30 * day), expiresAt: at(-30 * day + hour), usedAt: at(-30 * day + 60e3), usedBy: 'job_iss_prod', revokedAt: null, revokedBy: '' },
+    ].map((a) => ({ ...a, revokeName: 'shop.example.test', createdByName: 'sample-admin', revokedByName: '', supersededBy: '' }));
+    const limits = { singleUse: { defaultMinutes: 60, maximumMinutes: 1440 }, standing: { defaultMinutes: null, maximumMinutes: null } };
+    const noNeed = (action) => ({ action, production: false, productionObjects: [], required: 'none', covered: false, coveredBy: '', coveredByKind: '', named: [], places: [], message: '', limits });
+    const lists = {
+      mcpSettings: { enabled: false, endpoint: 'https://console.example.test/mcp', labApprovalRequired: true, productionApprovalRequired: true, directoryVerificationDays: 7 },
+      mcpTokens: { tokens: [
+        { id: 'mcpt_sample', name: 'Certificate inventory', userId: session.user.id, userName: session.user.name, role: session.user.role,
+          createdBy: session.user.id, createdByName: session.user.name, createdAt: at(-3 * day), lastUsedAt: at(-hour), expiresAt: null, revokedAt: null, directory: false, directoryVerifiedUntil: null },
+        { id: 'mcpt_revoked', name: 'Old automation', userId: session.user.id, userName: session.user.name, role: session.user.role,
+          createdBy: session.user.id, createdByName: session.user.name, createdAt: at(-13 * day), lastUsedAt: at(-3 * day), expiresAt: at(day), revokedAt: at(-2 * day), directory: false, directoryVerifiedUntil: null },
+      ] },
+      approvals: { approvals, limits },
+      hosts: { hosts: [] },
+      updates: { state: 'Up to date', installedVersion: 'sample', changedAt: '0001-01-01T00:00:00Z', lastCheck: '0001-01-01T00:00:00Z', nextCheck: '0001-01-01T00:00:00Z', daily: false, tokenConfigured: false, repository: '', hold: { active: false, since: '0001-01-01T00:00:00Z', effects: [] } },
+      notificationKinds: { kinds: [] }, notificationChannels: { channels: [] }, notificationRules: { rules: [] }, notificationOutbox: { messages: [] },
+      backupStatus: { lastBackup: null, ageSeconds: null },
+      monitoringStatus: {
+        heartbeat: { enabled: false, urlConfigured: false, intervalMinutes: 5, failureSuffix: '/fail', result: '' },
+        metrics: { enabled: false, includeCertificateNames: false },
+      },
+      dnsProviders: { providers: [{ id: 'example-dns', displayName: 'Example DNS (sample)', labOnly: false, fields: [{ name: 'api_token', description: 'API token that may edit the zone', hint: 'The token needs permission to add and remove TXT records.', secret: true, required: true }] }] },
+      caCatalogue: { publicationOrigin: 'http://vernimp.example.test', entries: [{ id: 'example-ca', name: 'Example CA (sample)', directoryUrl: 'https://acme.staging.example.test/directory', eab: 'optional', environment: 'staging', docsUrl: 'https://example.test/acme', eabHelp: 'Your account at the CA shows both.', notes: '' }] },
+      caProfiles: { caProfiles }, dnsProfiles: { dnsProfiles }, connectionProfiles: { connectionProfiles }, adapters: { adapters },
+      certificates: { certificates }, consumers: { consumers }, deployments: { deployments }, jobs: { jobs }, alerts: { alerts },
+      users: { users: [session.user, { id: 'usr_op', name: 'sample-operator', role: 'operator', disabled: false, source: 'local' }] },
+      ldapConfig: { directory: { mode: 'ad_upn', transport: 'ldaps', servers: [], groups: [] }, version: 0, active: false, directorySessionMinutes: 60, bindCredentialSet: false, testedAt: null, canActivate: false },
+      signInConfig: { protocol: 'oidc', loginLabel: '', roleSources: { appRoles: true, groupMapping: false, groups: [] }, tenantId: '', clientId: '', localSignIn: 'break_glass_only', directorySessionMinutes: 60, active: false, redirectUri: 'https://console.example.test/api/v1/auth/entra/callback', redirectUriIsIpAddress: false, redirectUriHostAllowed: true, certificate: null, prepared: null, testedAt: null, canActivate: false },
+      audit: { entries, chainHead: fp('head') },
+      policy: { autoRollback: true, renewalAttempts: 8, renewalSpacingMinutes: 60, dnsFixedDelaySeconds: 60, backupMaxAgeDays: 7, approvalNoticeDays: 7 },
+      health: { status: 'ok', version: 'sample', serverTime: at(0), bootstrapRequired: false, internalCaFingerprint: fp('internal-ca'), instanceId: 'inst_sample0000000000000000', consoleNamesWithoutCertificate: [],
+        clockOffset: { seconds: 0, uncertaintySeconds: 1, observedAt: at(-hour) } },
+    };
+
+    const handler = (name, params) => {
+      switch (name) {
+        case 'session': return session;
+        case 'reportCertificates': {
+          const bindings = consumers.flatMap((c) => consumerDetail(c.id).bindings);
+          return { certificates: certificates.map((c) => ({ ...c,
+            bindingIds: bindings.filter((b) => b.certificateId === c.id).map((b) => b.id) })) };
+        }
+        case 'certificate': return certificateDetail(params.id);
+        case 'certificateWithDestinations': {
+          const destinations = consumers.map((c) => consumerDetail(c.id)).filter((d) => {
+            d.bindings = d.bindings.filter((b) => b.certificateId === params.id);
+            return d.bindings.length;
+          });
+          return { ...certificateDetail(params.id), destinations };
+        }
+        case 'consumer': return consumerDetail(params.id);
+        case 'deployment': {
+          const d = deployments.find((d) => d.id === params.id);
+          return { ...d, observations: [], actions: { rollback: { allowed: d?.state === 'needs_attention' }, checkUpload: { allowed: false } } };
+        }
+        case 'job': {
+          const job = jobs.find((j) => j.id === params.id);
+          return { ...job, steps: job.kind === 'deploy' ? steps(job.state === 'succeeded' ? 'ok' : 'failed') : [] };
+        }
+        case 'approvalPreview': return noNeed(params?.action || '');
+        case 'connectionPins': {
+          const p = connectionProfiles.find((x) => x.id === params.id);
+          return { pins: p ? p.pins : [], trustedRoots: false, approval: noNeed('pin_change') };
+        }
+        case 'dnsPlan': {
+          const c = certificates.find((x) => x.id === params.id);
+          return { cnamesChecked: false, problem: '', caaCheckedAt: at(-hour), caa: (c?.names || []).map((name) => ({ name, status: 'cannot_check', message: 'CAA requires a live DNS lookup.' })), domains: (c ? c.names : []).map((n) => ({ domain: n, names: [n], challenge: '_acme-challenge.' + n.replace('*.', ''), record: '_acme-challenge.' + n.replace('*.', ''), viaCname: false, wildcardCname: '', profileId: dnsProfiles[0].id, profile: dnsProfiles[0].name, profileStatus: dnsProfiles[0].status, zone: dnsProfiles[0].zones[0], check: 'delay', delaySeconds: 60 })) };
+        }
+        case 'auditVerify': return { ok: true, rows: entries.length, brokenAt: 0, head: fp('head'), headSeq: entries.length };
+        default:
+          if (lists[name]) return lists[name];
+          throw new V.api.ApiError('Sample data has no answer for this.', { sample: true });
+      }
+    };
+    return { session, handler };
+  };
+})();

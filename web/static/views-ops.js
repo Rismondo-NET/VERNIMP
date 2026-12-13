@@ -1,0 +1,466 @@
+// Deliveries, jobs and history: what happened, step by step, with the evidence.
+(() => {
+  'use strict';
+  const V = (window.Vernimp = window.Vernimp || {});
+  const { html, put, chip, when, ago, title, empty, panel, table, fit, facts, environment, date, may, roleReason, button, linkButton, utcText, $ } = V.ui;
+  const { model, api, pieces } = V;
+  const views = (V.views = V.views || {});
+  const load = (name, params) => api.call(name, { params });
+
+  // ---- deliveries -----------------------------------------------------------------------------
+  const MODE_WORDS = { deploy: 'Deliver and select', import: 'Import only' };
+
+  views.deployments = {
+    section: 'deployments',
+    title: 'Deliveries',
+    load: () => load('deployments'),
+    busy: ({ deployments }) => deployments.some((d) => model.isActive(d)),
+    render({ deployments }) {
+      return html`${title('Deliveries', 'Every delivery of a certificate version to a consumer, newest first. Open one for the evidence behind each stage.')}
+        ${panel('All deliveries', deployments.length
+          ? table(['Certificate', 'Consumer', fit('Version'), fit('Mode'), 'State', fit('Last change')],
+              deployments.map((d) => [
+                html`<a href="#deployments/${d.id}"><strong>${d.certificateName}</strong></a>`,
+                html`<a href="#consumers/${d.consumerId}">${d.consumerName}</a>`,
+                `Version ${d.versionNumber}`,
+                MODE_WORDS[d.mode] || d.mode,
+                html`${pieces.deliveryChip(d, d.bindings.length === 1 ? d.bindings[0] : null)}${(model.isParked(d) || d.state === 'rolled_back') && html`<small>${V.causes.sentence(d.failure, d.error || d.cause)}</small>`}`,
+                when(d.updatedAt),
+              ]), 'Deliveries, newest first')
+          : empty('Nothing has been delivered yet', 'A delivery starts from a consumer, once a certificate is issued and bound.', linkButton('Open consumers', '#consumers')), { count: deployments.length })}`;
+    },
+  };
+
+  views.deployment = {
+    section: 'deployments',
+    parent: ['deployments', 'Deliveries'],
+    title: (d) => `${d.certificateName} on ${d.consumerName}`,
+    async load({ id }) {
+      const d = await load('deployment', { id });
+      const [certificate, consumer, { adapters }, { teams }] = await Promise.all([
+        load('certificate', { id: d.certificateId }), load('consumer', { id: d.consumerId }), load('adapters'), V.teamAccess(),
+      ]);
+      const manifest = adapters.find((a) => a.type === consumer.adapterType);
+      const propagation = manifest?.capabilities.verification_propagation_delay_ns;
+      const hasWorker = manifest?.capabilities.async_external_actor;
+      const showWorker = hasWorker && V.ui.role() !== 'scoped';
+      const successorIds = [...new Set([d.supersededBy, ...d.bindings.map((p) => p.supersededBy)].filter(Boolean))];
+      const [job, profiles, workers, successorNames] = await Promise.all([
+        (propagation || hasWorker) && d.jobId ? load('job', { id: d.jobId }) : null,
+        showWorker ? load('connectionProfiles') : null, showWorker ? load('hosts') : null,
+        Promise.all(successorIds.map(async (id) => {
+          const successor = await load('deployment', { id }).catch(() => null);
+          return [id, successor && `${successor.certificateName}, version ${successor.versionNumber}`];
+        })),
+      ]);
+      const profile = profiles && model.connectionFor(consumer, manifest, profiles.connectionProfiles);
+      const worker = profile && workers.hosts.find((h) => h.connection_profile_id === profile.id);
+      const teamManaged = certificate.ownerTeamId === consumer.ownerTeamId && V.teamCanManageConsumer(teams, consumer);
+      return { ...d, versions: certificate.versions, propagation, job, teamManaged, successorNames: Object.fromEntries(successorNames), worker };
+    },
+    busy: (d) => model.isActive(d),
+    render(d) {
+      const retry = model.isParked(d) && d.mode && !model.retryRestriction(d);
+      const retryButton = retry ? button('Retry delivery', { action: 'retry-delivery', data: { consumer: d.consumerId, deployment: d.id }, tone: 'primary', ...pieces.deliveryAccess(d.mode, d.teamManaged) }) : '';
+      const rollbackButton = may('manage') && d.actions?.rollback?.allowed && !d.actions?.checkUpload?.allowed
+        ? button('Roll back delivery', { action: 'rollback-delivery' }) : '';
+      const withCause = V.causes.wants(d.failure) === 'retry';
+      const primary = withCause ? '' : retryButton;
+      const places = d.bindings.length ? d.bindings : [null];
+      const successorLink = (id) => html`<a href="#deployments/${id}">${d.successorNames?.[id] || 'Open superseding delivery'}</a>`;
+      return html`${title(`${d.certificateName} on ${d.consumerName}`, `Version ${d.versionNumber}, ${MODE_WORDS[d.mode] || d.mode}`,
+        (primary || rollbackButton) && html`${primary}${rollbackButton}`)}
+        ${facts([
+          ['State', pieces.deliveryChip(d, d.bindings.length === 1 ? d.bindings[0] : null)],
+          ...(d.supersededBy ? [['Superseded by', successorLink(d.supersededBy)]] : []),
+          ['Certificate object on the system', html`<code>${d.objectName}</code>`],
+          ['Certificate', html`<a href="#certificates/${d.certificateId}">${d.certificateName}</a>`, `Version ${d.versionNumber}`],
+          ['Consumer', html`<a href="#consumers/${d.consumerId}">${d.consumerName}</a>`],
+          ...(d.worker ? [['Host', html`<a href="#hosts/${d.worker.id}">${d.worker.hostname}</a>`]] : []),
+          ['Job', html`<a href="#jobs/${d.jobId}">Open the job and its steps</a>`, d.rollbackJobId ? html`Rollback job: <a href="#jobs/${d.rollbackJobId}">open</a>` : ''],
+          ['Last change', when(d.updatedAt, { utc: true })],
+        ])}
+        ${model.isActive(d) && html`<p class="next-step" role="status"><strong>In progress.</strong> This page updates by itself.</p>`}
+        ${model.isParked(d) && html`<p class="next-step" role="status">${d.failure?.code === 'service_apply_unknown'
+          ? html`<a href="#jobs/${d.jobId}">Review activation in the job</a> before starting another delivery.`
+          : retry ? html`Retry resumes this job with version ${d.versionNumber}. It never orders a certificate. ${d.bindings.length > 1 && `This job covers ${d.bindings.length} bindings.`}`
+            : 'Review the job and the affected bindings before starting another delivery.'}
+          ${!may('manage') && ' An administrator must grant any missing production approval.'}</p>`}
+        ${places.map((p, i) =>
+          panel(p ? p.binding : 'Delivery', html`${p?.supersededBy && p.supersededBy !== d.supersededBy && html`<p>Superseded by ${successorLink(p.supersededBy)}.</p>`}
+            ${pieces.deliveryBody(d, { retry: withCause ? retryButton : '', cause: i === 0, place: p, versions: d.versions, worker: d.worker, propagation: d.propagation, job: d.job, endpoints: p ? d.endpoints.filter((e) => e.bindingId === p.bindingId) : d.endpoints })}
+            ${d.actions?.checkUpload?.allowed && p?.state === 'binding' && !p.supersededBy &&
+              button('Check upload', { action: 'check-parked-upload', data: { binding: p.bindingId } })}`,
+            { id: 'place-' + (p ? p.bindingId : 'none'), actions: p && linkButton('Open binding', `#consumers/${d.consumerId}?binding=${encodeURIComponent(p.bindingId)}`) }),
+        )}
+        ${panel('Every check made', d.observations.length
+          ? table([fit('Time'), 'Endpoint', 'Served on the wire', fit('Fingerprint'), fit('Chain'), fit('Name')],
+              d.observations.map((o) => [
+                when(o.checkedAt, { utc: true }),
+                html`<code>${o.host}:${o.port}</code>`,
+                html`${V.ui.fingerprint(o.servedFingerprint, 'Not observed')}${pieces.servedExpiry(o)}`,
+                pieces.leafCheck(o, o.fingerprintMatch, 'Matches', 'Differs'),
+                pieces.CHAIN[o.chainResult] ? chip(...pieces.CHAIN[o.chainResult]) : chip('neutral', o.chainResult || 'Not checked'),
+                pieces.nameCheck(o),
+              ]), 'All endpoint checks of this delivery')
+          : empty('No check yet', 'Endpoints are checked live after the certificate is selected.'), { count: d.observations.length })}`;
+    },
+  };
+
+  // ---- jobs -----------------------------------------------------------------------------------
+  const KIND_WORDS = { discovery_ct_poll: 'Check public certificate logs', discovery_scan: 'Scan for certificates', retire_import: 'Remove a superseded certificate import', issue: 'Order a certificate', deploy: 'Deliver a certificate', rollback: 'Roll back a delivery', read_back_delivery: 'Read the selected certificate', inspect_host: 'Inspect a host', windows_dns_cleanup: 'Remove a Windows DNS challenge' };
+  const JOB_STATE = {
+    queued: ['neutral', 'Queued'],
+    running: ['info', 'Running'],
+    succeeded: ['success', 'Succeeded'],
+    failed: ['error', 'Failed'],
+    needs_attention: ['error', 'Needs attention'],
+    cancelled: ['neutral', 'Cancelled'],
+  };
+  const jobChip = (state) => chip(...(JOB_STATE[state] || ['neutral', state]));
+  const STEP_STATE = {
+    pending: ['neutral', 'Not started'],
+    intended: ['info', 'Started, outcome not recorded yet'],
+    unknown: ['warning', 'Outcome unknown. It is read back before anything is repeated'],
+    retry: ['warning', 'Failed, will be retried'],
+    waiting: ['info', 'Waiting for the other side'],
+    succeeded: ['success', 'Done'],
+    failed_terminal: ['error', 'Failed'],
+  };
+
+  async function jobSubjects() {
+    const [c, k, d, w] = await Promise.all([load('certificates'), load('consumers'), load('deployments'),
+      V.ui.role() === 'scoped' ? { hosts: [] } : load('hosts')]);
+    const names = new Map();
+    for (const x of c.certificates) names.set('certificate' + x.id, { name: x.name, href: `#certificates/${x.id}`, team: x.ownerTeamId });
+    for (const x of k.consumers) names.set('consumer' + x.id, { name: x.name, href: `#consumers/${x.id}`, consumer: x });
+    for (const x of d.deployments) {
+      const team = names.get('certificate' + x.certificateId)?.team;
+      names.set('deployment' + x.id, { name: `${x.certificateName} on ${x.consumerName}`, href: `#deployments/${x.id}`,
+        mode: x.mode, team, consumer: names.get('consumer' + x.consumerId)?.consumer,
+        deployment: x });
+    }
+    for (const x of w.hosts) names.set('worker_host' + x.id, { name: x.hostname, href: `#hosts/${x.id}` });
+    return names;
+  }
+  const ctWaiting = (job) => job.kind === 'discovery_ct_poll' && job.state === 'queued' && job.nextRunAt &&
+    job.cause?.code === 'discovery_ct_poll_failed';
+  const ctScheduled = (job) => job.kind === 'discovery_ct_poll' && job.state === 'queued' && !job.cause;
+  const discoveryRun = (job) => ['discovery_scan', 'discovery_ct_poll'].includes(job.kind);
+
+  // Reuse labels for this visit, never across navigation or a change of session.
+  const discoveryLabels = new WeakMap();
+  async function discoverySubjects(names, jobs, route) {
+    if (V.ui.role() === 'scoped') return;
+    let labels = discoveryLabels.get(route);
+    const now = V.ui.clock.now();
+    if (!labels || labels.session !== V.app.session || now < labels.at || now - labels.at >= 30000) {
+      labels = { session: V.app.session, at: now };
+      discoveryLabels.set(route, labels);
+    }
+    await Promise.all([
+      ['discovery_ct_poll', 'discovery_ct_watch', 'discoveryCTWatches'],
+      ['discovery_scan', 'discovery_scan_job', 'discoveryScanJobs'],
+    ].map(async ([kind, type, endpoint]) => {
+      if (!jobs.some((j) => j.kind === kind)) return;
+      // A deleted schedule or an unavailable name must not hide job history.
+      labels[endpoint] ??= load(endpoint).then((list) => list.items || [], () => []);
+      for (const x of await labels[endpoint]) names.set(type + x.id, {
+        name: x.domain || x.name, href: x.domain ? `#discovery/ct-watches/${encodeURIComponent(x.id)}` : '#discovery/scan-jobs',
+      });
+    }));
+  }
+
+  function discoveryJobLinks(job) {
+    const ct = job.kind === 'discovery_ct_poll';
+    if (!ct && job.kind !== 'discovery_scan') return '';
+    return html`<div class="actions">
+      ${!ct && linkButton('Scan results', `#discovery/scan-runs/${encodeURIComponent(job.id)}`)}
+      ${linkButton(ct ? 'Manage watches' : 'Scan jobs', ct ? '#discovery/ct-watches' : '#discovery/scan-jobs')}
+    </div>`;
+  }
+
+  const subject = (names, job) => {
+    const s = names.get(job.subjectType + job.subjectId);
+    return s ? html`<a href="${s.href}">${s.name}</a>` : html`<code>${job.subjectId}</code>`;
+  };
+
+  V.jobWords = { KIND_WORDS, jobSubjects, subject };
+
+  views.jobs = {
+    section: 'jobs',
+    title: 'Jobs',
+    async load(route = {}) {
+      const [{ jobs }, names] = await Promise.all([load('jobs'), jobSubjects()]);
+      await discoverySubjects(names, jobs, route);
+      return { jobs, names };
+    },
+    busy: ({ jobs }) => jobs.some((j) => ['queued', 'running'].includes(j.state)),
+    render({ jobs, names }) {
+      const sorted = [...jobs].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      return html`${title('Jobs', 'The work VERNIMP does in the background: ordering, delivering, rolling back. A job that fails retries with growing waits and then stops here with its cause.')}
+        ${panel('All jobs', sorted.length
+          ? table(['Job', 'Subject', 'State', fit('Started'), fit('Next attempt')],
+              sorted.map((j) => [
+                html`<a href="#jobs/${j.id}"><strong>${KIND_WORDS[j.kind] || j.kind}</strong></a>`,
+                subject(names, j),
+                html`${jobChip(j.state)}${ctWaiting(j) ? html`<small>Waiting for the next attempt</small>` : !ctScheduled(j) && (j.cause || j.error) && !(discoveryRun(j) && j.state === 'cancelled') && html`<small>${V.causes.sentence(j.cause, j.error)}</small>`}
+                  ${j.issueRecovery && html`<small>${model.issueGuidance[model.issueRecovery(j)]}</small>`}`,
+                when(j.createdAt),
+                j.state === 'queued' && j.nextRunAt ? when(j.nextRunAt) : '',
+              ]), 'Jobs, newest first')
+          : empty('No jobs yet', 'Jobs appear when a certificate is ordered or delivered.'), { count: sorted.length })}`;
+    },
+  };
+
+  views.job = {
+    section: 'jobs',
+    parent: ['jobs', 'Jobs'],
+    title: (j) => KIND_WORDS[j.kind] || j.kind,
+    async load(route) {
+      const { id } = route;
+      const [job, names, { teams }] = await Promise.all([load('job', { id }), jobSubjects(), V.teamAccess()]);
+      await discoverySubjects(names, [job], route);
+      const delivery = ['deploy', 'rollback'].includes(job.kind) && job.subjectType === 'deployment' && names.get('deployment' + job.subjectId);
+      // The order check includes every destination and connection. Team membership alone cannot prove it.
+      const certificate = job.kind === 'issue' && job.subjectType === 'certificate' && model.isParked(job)
+        ? await load(job.approvalQuestion?.action === 'standing' ? 'certificateWithDestinations' : 'certificate', { id: job.subjectId }) : null;
+      return { ...job, names, delivery, renewalCertificate: certificate?.latestIssueJob?.id === job.id ? certificate : null, orderPermission: certificate?.actions?.forceRenew, adcsRequest: certificate?.adcsRequest,
+        teamManaged: !!delivery?.team && delivery.team === delivery.consumer?.ownerTeamId && V.teamCanManageConsumer(teams, delivery.consumer) };
+    },
+    busy: (j) => ['queued', 'running'].includes(j.state),
+    render(j) {
+      const adminAction = ['issue', 'retire_import'].includes(j.kind);
+      const recovery = model.issueRecovery(j, j.adcsRequest);
+      const { allowed: retryAllowed, reason: retryReason } = j.orderPermission && !j.approvalQuestion ? j.orderPermission : adminAction
+        ? { allowed: may('manage'), reason: roleReason('manage') }
+        : pieces.deliveryAccess(j.kind === 'rollback' ? 'rollback' : j.delivery?.mode, j.teamManaged);
+      const applyIntent = j.cause?.code === 'service_apply_unknown' && j.cause.evidence?.applyIntent;
+      const resolve = applyIntent && V.model.PARKED.includes(j.state) && !model.superseded(j.delivery?.deployment);
+      const observeOnly = applyIntent && j.cause.evidence.observeOnly;
+      const canStopWaiting = observeOnly && (resolve || j.state === 'queued');
+      const waiting = V.model.PARKED.includes(j.state) && (!!j.approvalQuestion || /^needs approval/i.test(j.error || ''));
+      const showRetry = model.canRetryJob(j, j.delivery?.deployment, j.adcsRequest);
+      const retryLabel = j.approvalQuestion?.action === 'standing' ? 'Approve unattended renewal…'
+        : waiting && may('manage') ? 'Approve and retry…' : recovery === 'collect' ? 'Retry original order' : j.delivery?.mode === 'import' ? 'Retry import' : 'Retry job';
+      const retryButton = showRetry ? button(retryLabel, { action: 'retry-job', data: { job: j.id, kind: j.kind, mode: j.delivery?.mode || '', label: `${KIND_WORDS[j.kind] || j.kind}: ${(j.names.get(j.subjectType + j.subjectId) || {}).name || j.subjectId}` }, tone: 'primary', allowed: retryAllowed, reason: retryReason }) : '';
+      const once = showRetry && j.renewalCertificate && V.approvals.renewalButton(j.renewalCertificate, j);
+      const act = once ? html`${once}${retryButton}` : retryButton;
+      // With a cause from the server, the cause, the next step and its button are one block; without, the old three lines.
+      const pendingPoll = ctWaiting(j);
+      const stopped = discoveryRun(j) && j.state === 'cancelled';
+      const joined = !!j.cause && !pendingPoll && !stopped;
+      const inBlock = !recovery && joined && ['retry', 'approve'].includes(V.causes.wants(j.cause, { approve: act }));
+      return html`${title(KIND_WORDS[j.kind] || j.kind,
+          j.kind === 'discovery_ct_poll' ? 'Check public logs for certificates issued for this domain and its subdomains. A log entry can’t tell you which certificate a server is using.' : '',
+          discoveryRun(j) ? html`${discoveryJobLinks(j)}${inBlock ? '' : act}` : inBlock ? '' : act)}
+        ${facts([
+          ['State', jobChip(j.state)],
+          ['Subject', subject(j.names, j)],
+          ['Started', when(j.createdAt, { utc: true })],
+          ['Last change', when(j.updatedAt, { utc: true })],
+          j.state === 'queued' && j.nextRunAt ? ['Next attempt', when(j.nextRunAt, { utc: true })] : null,
+          j.approvalId ? ['Runs under approval', html`<a href="#approvals" title="${j.approvalId}">${j.approvalId.slice(0, 12)}…</a>`, 'Production work runs only under an approval that names it.'] : null,
+        ].filter(Boolean))}
+        ${pendingPoll && html`<p class="notice" role="status">${j.cause?.evidence?.host || 'The log provider'} didn’t complete the last check.
+          VERNIMP will try again automatically at ${when(j.nextRunAt)}. Earlier results remain available.</p>`}
+        ${stopped && html`<p>${j.error || 'The check was cancelled.'}</p>`}
+        ${recovery && html`<p class="notice" role="status">${model.issueGuidance[recovery]} <a href="#certificates/${j.subjectId}">Open certificate</a></p>`}
+        ${joined && V.causes.block(j.cause, { text: j.error, step: !recovery, queued: j.state === 'queued', tone: waiting ? 'warning' : 'error', retry: act, approve: act, key: j.id, certificateHref: j.subjectType === 'certificate' ? `#certificates/${j.subjectId}` : '', consumerHref: j.subjectType === 'consumer' ? `#consumers/${j.subjectId}` : '' })}
+        ${canStopWaiting && html`<div class="actions" role="group" aria-label="Certificate activation">
+          ${resolve && button('Check again', { action: 'resolve-service-apply', data: { job: j.id, intent: applyIntent, decision: 'check_again', note: j.cause.evidence.observeNote || '' }, allowed: retryAllowed, reason: retryReason })}
+          ${button('Stop waiting for activation…', { action: 'resolve-service-apply', data: { job: j.id, intent: applyIntent, decision: 'stop_waiting' }, allowed: may('manage'), reason: roleReason('manage') })}
+        </div>`}
+        ${resolve && !observeOnly && html`<div class="actions" role="group" aria-label="Resolve service restart">
+          ${button('Confirm the service was restarted', { action: 'resolve-service-apply', data: { job: j.id, intent: applyIntent, decision: 'confirm_restarted' }, allowed: retryAllowed, reason: retryReason })}
+          ${button('Restart again…', { action: 'resolve-service-apply', data: { job: j.id, intent: applyIntent, decision: 'restart_again' }, allowed: retryAllowed, reason: retryReason })}
+        </div>`}
+        ${!joined && waiting && showRetry && html`<p class="notice" id="job-waiting-approval" role="status"><strong>Waiting for an approval.</strong> An administrator must approve the named production action. Review the recorded steps before continuing.</p>`}
+        ${!joined && !pendingPoll && !ctScheduled(j) && !stopped && j.error && html`<p class="delivery-error"><strong>Cause.</strong> ${j.error}</p>`}
+        ${model.superseded(j.delivery?.deployment) && html`<p class="notice">Another delivery has replaced one or more bindings. Review the replacement on the delivery page.</p>`}
+        ${!joined && !recovery && showRetry && html`<p class="next-step" role="status"><strong>Next step.</strong> ${waiting
+          ? may('manage') ? 'Approve it, then it runs.' : 'Ask an administrator to review this job and its approval.'
+          : retryAllowed ? 'Fix the cause, then retry.' : 'Share this job with someone who can resolve the cause and retry.'}
+          ${j.kind === 'deploy' && 'Retrying resumes the same delivery without ordering a new certificate.'}</p>`}
+        ${panel('Steps', j.steps.length
+          ? table(['Step', 'State', fit('Attempts'), fit('Started'), fit('Finished')],
+              j.steps.map((s) => {
+                const [tone, text] = discoveryRun(j) && stopped && ['unknown', 'retry', 'waiting', 'pending'].includes(s.state)
+                  ? ['neutral', 'Cancelled'] : j.kind === 'discovery_ct_poll' && ['unknown', 'retry'].includes(s.state)
+                  ? ['warning', j.state === 'queued' ? 'Check incomplete · retry scheduled' : 'Check incomplete']
+                  : s.outcome === 'observed' && ['waiting', 'failed_terminal'].includes(s.state)
+                  ? ['info', 'Selection read back']
+                  : STEP_STATE[s.state] || ['neutral', s.state];
+                return [j.kind === 'discovery_ct_poll' && s.name === 'poll' ? 'Check log provider' : html`<code>${s.name}</code>`, html`${chip(tone, text)}${s.error && !stopped && !pendingPoll && !ctScheduled(j) && html`<small>${s.error}</small>`}`, s.attempts, when(s.intentAt, { none: 'Not yet' }), when(s.finishedAt, { none: 'Not yet' })];
+              }), 'Steps of this job')
+          : empty('No step has started', 'The job has not run yet.'), { count: j.steps.length })}`;
+    },
+  };
+
+  V.actions.register('resolve-service-apply', (element) => {
+    const { job, intent, decision, note } = element.dataset;
+    if (decision === 'stop_waiting') {
+      return pieces.confirmAction({
+        heading: 'Stop waiting for activation',
+        body: html`<p>VERNIMP will check the configured certificate and the TLS endpoint before releasing the binding. If the expected certificate is already served, the job can continue to verification.</p>
+          <div class="field"><label for="activation-stop-reason">Reason <span class="field-flag">required</span></label>
+            <textarea id="activation-stop-reason" maxlength="500" rows="3" required aria-required="true"></textarea></div>`,
+        confirm: 'Stop waiting for activation',
+        done: 'Stopped waiting for activation.',
+        request: (root) => ['retryJob', { params: { id: job },
+          body: { applyIntent: intent, applyResolution: decision, reason: $('#activation-stop-reason', root).value.trim() } }],
+        after: () => V.app.reload(),
+        hasKey: false,
+      });
+    }
+    if (decision === 'check_again') {
+      return pieces.confirmAction({
+        heading: 'Check certificate activation again',
+        body: html`<p>VERNIMP will read the configured certificate and check what the endpoint serves.</p>${note && html`<p>${note}</p>`}`,
+        confirm: 'Check again',
+        done: 'Activation check queued.',
+        question: { action: 'retry', jobId: job },
+        subjects: [{ type: 'job', id: job, name: 'Certificate activation' }],
+        request: () => ['retryJob', { params: { id: job }, body: { applyIntent: intent, applyResolution: decision } }],
+        after: () => V.app.reload(),
+        hasKey: false,
+      });
+    }
+    const repeat = decision === 'restart_again';
+    return pieces.confirmAction({
+      heading: repeat ? 'Restart the affected service again' : 'Confirm the service was restarted',
+      body: repeat
+        ? html`<p>VERNIMP will send one more restart for this binding. The affected service may be briefly unavailable.</p>`
+        : html`<p>Use this after checking the restart on the target. VERNIMP will continue with the normal verification for this binding.</p>`,
+      confirm: repeat ? 'Restart again' : 'Confirm restart',
+      done: repeat ? 'Restart queued.' : 'Restart confirmation recorded.',
+      question: { action: 'retry', jobId: job },
+      subjects: [{ type: 'job', id: job, name: 'Service restart' }],
+      request: () => ['retryJob', { params: { id: job }, body: { applyIntent: intent, applyResolution: decision } }],
+      after: () => V.app.reload(),
+      hasKey: false,
+    });
+  });
+
+  // ---- history --------------------------------------------------------------------------------
+  // The audit log records an intent as `ok` before the side effect happens (for example
+  // notification.send.intended). That entry says the action started, not that it succeeded; the
+  // outcome follows in a later entry. The recorded value stays visible under Details.
+  const RESULTS = [
+    ['started', 'info', 'Started'],
+    ['succeeded', 'success', 'Succeeded'],
+    ['failed', 'error', 'Failed'],
+    ['denied', 'warning', 'Denied'],
+    ['unknown', 'warning', 'Outcome unknown'],
+  ];
+  const RESULT_OF = Object.fromEntries(RESULTS.map(([key, tone, label]) => [key, [tone, label]]));
+  const intended = (e) => /\.intended$/.test(e.action || '') || e.detail?.state === 'intended';
+  function resultKey(e) {
+    const o = String(e.outcome || '');
+    if (!o) return '';
+    if (o === 'ok' || o === 'success' || o === 'succeeded') return intended(e) ? 'started' : 'succeeded';
+    if (o === 'failed' || o === 'error' || o.startsWith('failed_')) return 'failed';
+    if (o === 'denied') return 'denied';
+    if (o === 'unknown' || o.endsWith('_unknown')) return 'unknown';
+    return 'raw:' + o;
+  }
+  const resultLabel = (key) => (RESULT_OF[key] ? RESULT_OF[key][1] : key.startsWith('raw:') ? key.slice(4) : 'Not recorded');
+  const resultChip = (key) => chip(...(RESULT_OF[key] || ['neutral', resultLabel(key)]));
+  const detailText = (v) => (v !== null && typeof v === 'object' ? JSON.stringify(v) : String(v));
+  // Everything an entry holds, in one lowercase string, so the search finds raw values too.
+  const haystack = (e) => [e.actor || 'System', e.action, e.objectName, e.objectType, e.objectId, e.outcome, resultLabel(resultKey(e)),
+    ...Object.entries(e.detail || {}).flatMap(([k, v]) => [k, detailText(v)])].map((x) => String(x ?? '').toLowerCase()).join('\n');
+
+  function auditDetail(e) {
+    const entries = Object.entries(e.detail || {});
+    return html`<details class="history-detail"><summary>Details</summary>
+      <dl>
+        <div><dt>Recorded result</dt><dd><code>${e.outcome || 'none'}</code></dd></div>
+        ${e.objectId && html`<div><dt>Object ID</dt><dd><code class="break">${e.objectId}</code></dd></div>`}
+        ${entries.map(([k, v]) => html`<div><dt>${k}</dt><dd><code class="break">${detailText(v)}</code></dd></div>`)}
+      </dl></details>`;
+  }
+
+  function auditRows(entries) {
+    return entries.length
+      ? table([fit('Time'), fit('Who'), 'Action', 'Object', fit('Result')],
+          entries.map((e) => {
+            const key = resultKey(e);
+            return [
+              when(e.at, { utc: true }),
+              e.actor || 'System',
+              html`<code>${e.action}</code>${auditDetail(e)}`,
+              html`${e.objectType && html`<small>${e.objectType}</small>`}${e.objectName}`,
+              html`${resultChip(key)}${key === 'started' && html`<small>Check later entries for the outcome.</small>`}`,
+            ];
+          }), 'History entries, newest first')
+      : empty('Nothing matches', 'Clear the search or choose Any result to see every entry.');
+  }
+
+  views.history = {
+    section: 'history',
+    title: 'History',
+    load: () => load('audit'),
+    render({ entries, chainHead }) {
+      const present = new Set(entries.map(resultKey).filter(Boolean));
+      const options = [...RESULTS.map(([key]) => key).filter((key) => present.has(key)),
+        ...[...present].filter((key) => key.startsWith('raw:')).sort()];
+      return html`${title('History', 'Changes, who made them and what happened. An administrator can verify the chain to locate altered or missing entries.')}
+        <section class="panel" aria-labelledby="verify-heading">
+          <div class="panel-title"><h2 id="verify-heading">Is the history intact?</h2>${button('Verify the chain', { action: 'verify-audit', tone: 'primary', allowed: may('manage'), reason: roleReason('manage') })}</div>
+          <p class="muted">Chain head: <code>${chainHead ? String(chainHead).slice(0, 16) + '…' : 'none yet'}</code></p>
+          <div id="verify-result" role="status" aria-live="polite"></div>
+        </section>
+        <section class="panel" aria-labelledby="entries-heading">
+          <div class="panel-title"><h2 id="entries-heading">Entries <span class="panel-count" id="entries-count">${entries.length}</span></h2></div>
+          <div class="filter-row">
+            <span class="filter-field">
+              <label for="audit-filter">Search</label>
+              <input id="audit-filter" type="search" autocomplete="off" spellcheck="false" aria-describedby="audit-filter-hint" />
+            </span>
+            <span class="filter-field">
+              <label for="audit-outcome">Result</label>
+              <select id="audit-outcome"><option value="">Any result</option>${options.map((key) => html`<option value="${key}">${resultLabel(key)}</option>`)}</select>
+            </span>
+            <p class="muted filter-hint" id="audit-filter-hint">Searches who, action, object and every detail value.</p>
+          </div>
+          <div id="audit-rows">${auditRows(entries)}</div>
+        </section>`;
+    },
+    bind(root, { entries }) {
+      const text = $('#audit-filter', root);
+      const outcome = $('#audit-outcome', root);
+      const indexed = entries.map((e) => [e, haystack(e), resultKey(e)]);
+      const draw = () => {
+        const needles = text.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const shown = indexed
+          .filter(([, hay, key]) => (!outcome.value || key === outcome.value) && needles.every((n) => hay.includes(n)))
+          .map(([e]) => e);
+        put($('#audit-rows', root), auditRows(shown));
+        $('#entries-count', root).textContent = shown.length;
+      };
+      text.oninput = draw;
+      outcome.onchange = draw;
+    },
+  };
+  V.history = { resultKey, resultLabel };
+
+  V.actions.register('verify-audit', async (el) => {
+    const target = $('#verify-result');
+    if (!target) return;
+    put(target, html`<p class="muted">Checking every entry…</p>`);
+    el.disabled = true;
+    try {
+      const r = await api.call('auditVerify');
+      put(target, r.ok
+        ? html`<p class="verify-ok">${chip('success', 'Intact')} All ${r.rows} entries chain correctly up to entry ${r.headSeq}. Head <code>${String(r.head).slice(0, 16)}…</code></p>`
+        : html`<p class="verify-bad">${chip('error', 'Broken')} The chain breaks at entry ${r.brokenAt}. Entries after it cannot be trusted. Do not edit anything: keep a copy of the database and tell the owner.</p>`);
+    } catch (error) {
+      put(target, html`<p class="error-text">${V.forms.explain(error, { write: false })}</p>`);
+    } finally {
+      el.disabled = false;
+    }
+  });
+
+  void ago; void environment; void date; void utcText;
+})();

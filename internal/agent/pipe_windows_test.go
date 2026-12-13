@@ -1,0 +1,1238 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"image/png"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+)
+
+func TestStatusPipeDescriptorAllowsInteractiveReadOnly(t *testing.T) {
+	sd, err := windows.SecurityDescriptorFromString(statusPipeSDDL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner.String() != "S-1-5-18" {
+		t.Fatalf("status pipe owner = %v, %v", owner, err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil || dacl.AceCount != 2 {
+		t.Fatalf("status pipe DACL = %v, %v", dacl, err)
+	}
+	want := map[string]windows.ACCESS_MASK{
+		"S-1-5-18": windows.GENERIC_ALL,
+		"S-1-5-4":  windows.GENERIC_READ,
+	}
+	for i := uint16(0); i < dacl.AceCount; i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, uint32(i), &ace); err != nil {
+			t.Fatal(err)
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || ace.Mask != want[sid] {
+			t.Errorf("unexpected access for %s: %#x", sid, ace.Mask)
+		}
+		delete(want, sid)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing access rules: %v", want)
+	}
+}
+
+func TestStatusPipeTransmitsOneSnapshotAndRefusesWrites(t *testing.T) {
+	token := windows.GetCurrentProcessToken()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := `\\.\pipe\vernimp-status-` + filepath.Base(filepath.Dir(t.TempDir()))
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := user.User.Sid.String()
+	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;GR;;;" + sid + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := newStatusPipe(name, sd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(p)
+	h, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, 0, 0)
+	if err == nil {
+		windows.CloseHandle(h)
+		t.Fatal("pipe accepted an interactive write")
+	}
+	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		t.Fatal(err)
+	}
+	ctx, cancel := clock.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	want := Status{Hostname: "labhost", Version: "0.1.6", Condition: "connected"}
+	sent := make(chan error, 1)
+	go func() {
+		if err := connectStatus(ctx, p); err != nil {
+			sent <- err
+			return
+		}
+		sent <- serveStatus(ctx, p, want.JSON())
+	}()
+	got, err := readStatus(ctx, name, sid)
+	if err != nil || got != want {
+		t.Fatalf("read status = %+v, %v, want %+v", got, err, want)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSquattedStatusPipeDoesNotBlockServiceWork(t *testing.T) {
+	name, err := windows.UTF16PtrFromString(`\\.\pipe\vernimp-status-busy-` + filepath.Base(filepath.Dir(t.TempDir())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GRGW;;;OW)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	squatter, err := newStatusPipe(name, sd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(squatter)
+	ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	attempted := make(chan error, 1)
+	work := false
+	err = withStatusPublisher(ctx, clock.Real(), func() (windows.Handle, error) {
+		h, err := newStatusPipe(name, sd)
+		select {
+		case attempted <- err:
+		default:
+		}
+		return h, err
+	}, func() Status { return Status{} }, func(ctx context.Context) error {
+		select {
+		case err := <-attempted:
+			if err == nil {
+				t.Fatal("squatter did not reserve the pipe name")
+			}
+			work = true
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	if err != nil || !work {
+		t.Fatalf("pipe collision blocked service work: %v", err)
+	}
+}
+
+func TestStatusReaderRejectsSnapshotFromWrongOwner(t *testing.T) {
+	token, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(`\\.\pipe\vernimp-status-owner-` + filepath.Base(filepath.Dir(t.TempDir())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := token.User.Sid.String()
+	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;GR;;;" + sid + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := newStatusPipe(name, sd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if connectStatus(ctx, h) == nil {
+			_ = serveStatus(ctx, h, Status{Hostname: "wrong-owner"}.JSON())
+		}
+	}()
+	defer func() { cancel(); <-done }()
+	if _, err := readStatus(ctx, name, "S-1-0-0"); err == nil || err.Error() != "VERNIMP agent status pipe has an unexpected owner" {
+		t.Fatalf("read from mismatched owner: %v", err)
+	}
+}
+
+func TestBridgeEnvironmentIsLimitedToSystemPaths(t *testing.T) {
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	winDir, err := windows.GetSystemWindowsDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	psHome := filepath.Join(system, `WindowsPowerShell\v1.0`)
+	state := t.TempDir()
+	want := []string{
+		"SystemRoot=" + winDir,
+		"windir=" + winDir,
+		"COMSPEC=" + filepath.Join(system, "cmd.exe"),
+		"PATH=" + system + ";" + psHome,
+		"PSModulePath=" + filepath.Join(psHome, "Modules"),
+		"OS=Windows_NT",
+		"TEMP=" + state,
+		"TMP=" + state,
+		"SystemDrive=" + filepath.VolumeName(winDir),
+	}
+	programs, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion`, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer programs.Close()
+	var locationKeys []string
+	for _, folder := range []struct {
+		id            *windows.KNOWNFOLDERID
+		keys          []string
+		optionalValue string
+	}{
+		{id: windows.FOLDERID_ProgramData, keys: []string{"ProgramData", "ALLUSERSPROFILE"}},
+		{id: windows.FOLDERID_ProgramFiles, keys: []string{"ProgramFiles"}},
+		{id: windows.FOLDERID_ProgramFilesX86, keys: []string{"ProgramFiles(x86)"}, optionalValue: "ProgramFilesDir (x86)"},
+		{id: windows.FOLDERID_ProgramFilesCommon, keys: []string{"CommonProgramFiles"}, optionalValue: "CommonFilesDir"},
+	} {
+		locationKeys = append(locationKeys, folder.keys...)
+		if folder.optionalValue != "" {
+			if _, _, err := programs.GetStringValue(folder.optionalValue); errors.Is(err, registry.ErrNotExist) {
+				continue
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		}
+		path, err := windows.KnownFolderPath(folder.id, windows.KF_FLAG_DONT_VERIFY)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if folder.id == windows.FOLDERID_ProgramFilesX86 {
+			if info, err := os.Stat(path); errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir()) {
+				continue
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, key := range folder.keys {
+			want = append(want, key+"="+path)
+		}
+	}
+	for _, key := range locationKeys {
+		t.Setenv(key, "untrusted-location")
+	}
+	t.Setenv("SystemDrive", "relative-drive")
+	t.Setenv("PATH", "untrusted-search-path")
+	t.Setenv("VERNIMP_BRIDGE_TEST_PRIVATE", "must-not-be-inherited")
+
+	cmd, err := newBridgeCommand(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cmd.Environ()
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("bridge environment = %v, want %v", got, want)
+	}
+}
+
+func TestBridgeStartupLogUsesFixedMessages(t *testing.T) {
+	dir := t.TempDir()
+	at := clock.NewFake(time.Unix(0, 0)).Now()
+	for _, err := range []error{errUnsafeBridgeFolder, errors.New("untrusted error detail")} {
+		if err := appendTaskOutcome(dir, at, "service_start", bridgeStartFailure(err)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "agent-install.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "1970-01-01T00:00:00Z service_start worker_bridge_start_failed: unsafe system directory in Windows registry\n" +
+		"1970-01-01T00:00:00Z service_start worker_bridge_start_failed\n"
+	if string(got) != want {
+		t.Fatalf("bridge startup log = %q, want %q", got, want)
+	}
+}
+
+func TestBridgeRegistryDirectories(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	readValues := func(values map[string]string) func(string) (string, uint32, error) {
+		return func(name string) (string, uint32, error) {
+			value, ok := values[name]
+			if !ok {
+				return "", 0, registry.ErrNotExist
+			}
+			return value, registry.SZ, nil
+		}
+	}
+	profile := readValues(map[string]string{"ProgramData": `%SystemDrive%\ProgramData`})
+	for _, tt := range []struct{ name, x86, common string }{
+		{name: "missing CommonFilesDir", x86: t.TempDir()},
+		{name: "x86 is a file", x86: file, common: `C:\Program Files\Common Files`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := map[string]string{"ProgramFilesDir": `C:\Program Files`, "ProgramFilesDir (x86)": tt.x86}
+			want := []string{`SystemDrive=C:`, `ProgramData=C:\ProgramData`, `ALLUSERSPROFILE=C:\ProgramData`, `ProgramFiles=C:\Program Files`}
+			if tt.x86 != file {
+				want = append(want, "ProgramFiles(x86)="+tt.x86)
+			}
+			if tt.common != "" {
+				values["CommonFilesDir"] = tt.common
+				want = append(want, "CommonProgramFiles="+tt.common)
+			}
+			got, err := bridgeLocationValues(`C:\Windows`, profile, readValues(values))
+			if err != nil || !slices.Equal(got, want) {
+				t.Fatalf("bridge environment = %v, %v, want %v", got, err, want)
+			}
+		})
+	}
+	program := readValues(map[string]string{"ProgramFilesDir": `%windir%\Programs`, "CommonFilesDir": `C:\Common`})
+	for _, path := range []string{`\\host\share\Data`, `\\?\C:\Data`, `\\.\C:\Data`, `C:Data`, `3:\Data`, `C:\%OTHER%\Data`} {
+		t.Run(path, func(t *testing.T) {
+			got, err := bridgeLocationValues(`C:\Windows`, readValues(map[string]string{"ProgramData": path}), program)
+			if err == nil || err.Error() != "unsafe system directory in Windows registry" {
+				t.Fatalf("bridge accepted or misclassified %q: %v, %v", path, got, err)
+			}
+		})
+	}
+}
+
+func TestVerifyEmbeddedWorkerRejectsModifiedCode(t *testing.T) {
+	dir := t.TempDir()
+	if err := extractWorkerFiles(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyWorkerFiles(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Windows.ps1"), []byte("modified"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyWorkerFiles(dir); err == nil {
+		t.Fatal("modified script was accepted")
+	}
+}
+
+func TestEmbeddedBridgeRefusesUnknownCommand(t *testing.T) {
+	dir := t.TempDir()
+	if err := extractWorkerFiles(dir); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := startBridge(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.close()
+	reply, err := worker.exchange(Request{Action: "unknown"}, 15*time.Second)
+	if err != nil || reply.Failure != "control_action" {
+		t.Fatalf("unknown command = %+v, %v", reply, err)
+	}
+}
+
+func TestEmbeddedBridgeChecksCodeAgainBeforeDispatch(t *testing.T) {
+	dir := t.TempDir()
+	if err := extractWorkerFiles(dir); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := startBridge(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.close()
+	if err := os.WriteFile(filepath.Join(dir, "Windows.ps1"), []byte("modified"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = worker.exchange(Request{Action: "unknown"}, 15*time.Second)
+	if err == nil || err.Error() != "embedded worker code failed integrity check" {
+		t.Fatalf("changed code was accepted for dispatch: %v", err)
+	}
+}
+
+func TestTrayStatusWindowLifecycle(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	w := &trayWindow{clock: clock.NewFake(now), status: Status{Hostname: "win.lab.example", Condition: "connected", Mode: "inspect", LastContact: now}}
+	module, _, _ := getTrayModule.Call(0)
+	name := windows.StringToUTF16Ptr("VERNIMPAgentTrayWindow")
+	class := trayClass{proc: windows.NewCallback(w.windowProc), module: windows.Handle(module), className: name}
+	class.size = uint32(unsafe.Sizeof(class))
+	if ok, _, err := registerTrayClass.Call(uintptr(unsafe.Pointer(&class))); ok == 0 {
+		t.Fatal(err)
+	}
+	defer func() { unregisterTrayClass.Call(uintptr(unsafe.Pointer(name)), module) }()
+	defer w.closeStatus()
+	for _, width := range []int32{statusWidth, statusWidth - 1} {
+		if w.buildStatusForArea(trayRect{right: width, bottom: statusHeight}) == 0 || w.panel.icon == 0 || w.panel.font == 0 || w.panel.headline == 0 {
+			t.Fatal("could not create native status controls")
+		}
+		if w.panel.compact != (width < statusWidth) {
+			t.Fatal("status layout did not adapt to the work area")
+		}
+		read := func(h uintptr) string {
+			var b [512]uint16
+			user32.NewProc("GetWindowTextW").Call(h, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+			return windows.UTF16ToString(b[:])
+		}
+		enabled := func(h uintptr) bool {
+			t.Helper()
+			ok, _, _ := user32.NewProc("IsWindowEnabled").Call(h)
+			// The parent stays hidden during this test. Check WS_VISIBLE on the child.
+			style, _, _ := user32.NewProc("GetWindowLongW").Call(h, ^uintptr(15)) // GWL_STYLE
+			if (style&0x10000000 != 0) != (ok != 0) {
+				t.Fatalf("action %q should be visible only when usable", read(h))
+			}
+			return ok != 0
+		}
+		if read(w.panel.values[0]) != "win.lab.example" || enabled(w.panel.open) || enabled(w.panel.request) || !enabled(w.panel.setup) {
+			t.Fatal("unexpected initial status")
+		}
+		user32.NewProc("SetFocus").Call(w.panel.setup)
+		traySend.Call(w.panel.hwnd, 0x111, 1, 0) // Enter on Console setup
+		focus, _, _ := user32.NewProc("GetFocus").Call()
+		if w.panel.page != statusConnection || focus != w.panel.nav[statusConnection] || enabled(w.panel.setup) || !strings.Contains(read(w.panel.summary), "Settings → Console address") {
+			t.Fatal("setup should lead to the connection instructions and move keyboard focus")
+		}
+		testTrayPainting(t, &w.panel)
+		traySend.Call(w.panel.nav[statusOverview], 0xf5, 0, 0)
+		w.status.ConsoleURL = "https://console.lab.example"
+		w.status.Mode = "deliver"
+		w.updateStatus()
+		if read(w.panel.summary) != "Delivery allowed" || !enabled(w.panel.open) || !enabled(w.panel.request) || enabled(w.panel.setup) {
+			t.Fatal("native controls did not refresh")
+		}
+		h := w.panel.hwnd
+		for i, title := range []string{"Connected", "Connection", "Certificate requests", "Agent software"} {
+			traySend.Call(w.panel.nav[i], 0xf5, 0, 0) // BM_CLICK
+			if w.panel.page != i || read(w.panel.heading) != title || read(w.panel.nav[i]) != statusPages[i]+", selected" {
+				t.Fatalf("page %d: heading %q", i, read(w.panel.heading))
+			}
+		}
+		traySend.Call(h, 0x111, 5<<16|statusNav, 0) // BN_DOUBLECLICKED is not a second click.
+		if w.panel.page != statusSystem {
+			t.Fatal("double click repeated the action")
+		}
+		user32.NewProc("SetFocus").Call(w.panel.nav[statusRequests])
+		traySend.Call(h, 0x111, 1, 0) // Enter
+		if w.panel.page != statusRequests {
+			t.Fatal("Enter did not activate focused page")
+		}
+		testTrayPainting(t, &w.panel)
+		traySend.Call(w.panel.nav[statusConnection], 0xf5, 0, 0)
+		w.status.ConsoleURL = "https://other.lab.example"
+		w.updateStatus()
+		if read(w.panel.values[3]) != "https://other.lab.example" {
+			t.Fatal("console address did not refresh on the current page")
+		}
+		w.status.LastContact = now.Add(-16 * time.Minute)
+		w.updateStatus()
+		if read(w.panel.values[0]) != "Disconnected" || w.panel.page != statusConnection {
+			t.Fatal("stale connection was not reflected in place")
+		}
+		w.status.LastContact = now
+		user32.NewProc("SetFocus").Call(w.panel.request)
+		w.status.ConsoleURL = ""
+		w.updateStatus()
+		focus, _, _ = user32.NewProc("GetFocus").Call()
+		if focus != w.panel.nav[statusConnection] || enabled(w.panel.request) || enabled(w.panel.open) || read(w.panel.values[3]) != "Not configured" {
+			t.Fatal("removing the origin left a stale console action")
+		}
+		if w.windowProc(h, 0x111, 2, 0) != 0 {
+			t.Fatal("Escape did not dismiss the panel")
+		}
+		if live, _, _ := user32.NewProc("IsWindow").Call(h); live != 0 || w.panel.hwnd != 0 {
+			t.Fatal("status window did not close")
+		}
+		w.status.ConsoleURL = ""
+		w.status.Mode = "inspect"
+	}
+}
+
+// WM_PRINT renders the actual hidden Win32 controls, including owner-drawn
+// buttons. It does not need a visible desktop or an installed service.
+func testTrayPainting(t *testing.T, p *statusWindow) {
+	t.Helper()
+	dc, _, _ := gdi32.NewProc("CreateCompatibleDC").Call(0)
+	if dc == 0 {
+		t.Fatal("no memory DC")
+	}
+	defer gdi32.NewProc("DeleteDC").Call(dc)
+	header := trayBitmapHeader{width: statusWidth, height: -statusHeight, planes: 1, bitCount: 32}
+	header.size = uint32(unsafe.Sizeof(header))
+	var pixels unsafe.Pointer
+	bitmap, _, _ := createTrayDIB.Call(0, uintptr(unsafe.Pointer(&header)), 0, uintptr(unsafe.Pointer(&pixels)), 0, 0)
+	if bitmap == 0 || pixels == nil {
+		t.Fatal("no status bitmap")
+	}
+	defer deleteTrayBitmap.Call(bitmap)
+	old, _, _ := statusSelect.Call(dc, bitmap)
+	defer statusSelect.Call(dc, old)
+	original := p.contrast
+	for _, contrast := range []bool{false, true} {
+		p.contrast = contrast
+		p.background = statusArtwork(p.last.glyph, contrast)
+		theme := statusColors(contrast)
+		for page := range statusPages {
+			p.selectPage(page)
+			traySend.Call(p.hwnd, 0x317, dc, 0x1e) // WM_PRINT with children, client and background
+			gdi32.NewProc("GdiFlush").Call()
+			raw := unsafe.Slice((*uint32)(pixels), statusWidth*statusHeight)
+			for i := range statusPages {
+				want := theme.rail
+				if i == page {
+					want = theme.accent
+					if contrast {
+						want = theme.onAccent
+					}
+				}
+				y, _ := p.navBounds(i)
+				if got := raw[(int(y)+36)*statusWidth+2] & 0xffffff; got != want {
+					t.Fatalf("page %d, contrast %t: navigation %d = %06x, want %06x", page, contrast, i, got, want)
+				}
+			}
+			if raw[245*statusWidth+148]&0xffffff != theme.canvas {
+				t.Fatal("missing status background")
+			}
+		}
+	}
+	p.contrast = original
+	p.background = statusArtwork(p.last.glyph, original)
+}
+
+func TestTrayIconsCanBeCreatedInBothContrastModes(t *testing.T) {
+	for _, contrast := range []bool{false, true} {
+		for glyph := trayOffline; glyph <= trayAttention; glyph++ {
+			h := makeTrayIcon(glyph, contrast)
+			if h == 0 {
+				t.Fatalf("creating tray icon %v (high contrast %t) failed", glyph, contrast)
+			}
+			destroyTrayIcon(h)
+		}
+	}
+}
+
+func TestTrayRunCommandQuotesTheInstalledPath(t *testing.T) {
+	path := agentPaths{program: `C:\Program Files\VERNIMP Agent`}
+	if got, want := trayRunCommand(path), `"C:\Program Files\VERNIMP Agent\tray\vernimp-agent.exe" tray`; got != want {
+		t.Fatalf("Run command = %q, want %q", got, want)
+	}
+}
+
+func TestTrayIconPreservesSmallMark(t *testing.T) {
+	art, ok := trayArtwork(trayDelivery, false)
+	if !ok || art.tile == art.mark || art.tile == art.eyes || art.mark == art.eyes {
+		t.Fatal("missing or indistinguishable brand colours")
+	}
+	for _, s := range []struct {
+		part string
+		x, y float64
+		want uint32
+	}{
+		{"corner", 0, 0, 0},
+		{"left horn", 2.8, 3.8, art.mark},
+		{"right horn", 12.2, 3.8, art.mark},
+		{"notch", 7.5, 2, art.tile},
+		{"left eye", 6, 9.3, art.eyes},
+		{"right eye", 9, 9.3, art.eyes},
+		{"chin", 7.5, 12.5, art.mark},
+		{"badge", 12.5, 10, art.badge},
+	} {
+		if got := art.sample(s.x, s.y); got != s.want {
+			t.Errorf("%s = %08x, want %08x", s.part, got, s.want)
+		}
+	}
+}
+
+func TestTrayIconSymbolsSurviveMonochromeAtShellSizes(t *testing.T) {
+	for _, size := range []int{16, 20, 24, 32, 48, 64, 128} {
+		var rendered [][]uint32
+		for glyph := trayOffline; glyph <= trayAttention; glyph++ {
+			art, ok := trayArtwork(glyph, true)
+			if !ok || art.badge != art.mark || art.eyes != art.tile {
+				t.Fatal("high contrast must use only system foreground and background")
+			}
+			// Use a deterministic monochrome theme independent of the test user.
+			art.tile, art.eyes = 0xff000000, 0xff000000
+			art.mark, art.badge = 0xffffffff, 0xffffffff
+			pixels := make([]uint32, size*size)
+			partial := false
+			for y := range size {
+				for x := range size {
+					c := art.pixel(x, y, size)
+					a := c >> 24
+					if c&255 > a || (c>>8)&255 > a || (c>>16)&255 > a {
+						t.Fatalf("%d px, glyph %d, (%d,%d) is not premultiplied: %08x", size, glyph, x, y, c)
+					}
+					partial = partial || (a > 0 && a < 255)
+					pixels[y*size+x] = c
+				}
+			}
+			if !partial || pixels[0] != 0 {
+				t.Fatalf("%d px, glyph %d lost antialiasing or transparency", size, glyph)
+			}
+			for other, previous := range rendered {
+				if slices.Equal(previous, pixels) {
+					t.Fatalf("%d px, glyphs %d and %d are indistinguishable", size, other, glyph)
+				}
+			}
+			rendered = append(rendered, pixels)
+		}
+	}
+}
+
+// Installed apps registration, uninstall cleanup and the tray exit. These
+// run with the Win32 probes in this file; registry and file changes are faked.
+
+var testEntryTime = time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+
+var testProgramPaths = agentPaths{state: `C:\ProgramData\VERNIMP-Worker`, program: `C:\Program Files\VERNIMP Agent`}
+
+type fakeProgramKey struct {
+	values  map[string]string
+	kinds   map[string]uint32
+	dwords  map[string]uint32
+	written []string
+	failOn  string
+	closed  int
+}
+
+func newFakeProgramKey() *fakeProgramKey {
+	return &fakeProgramKey{values: map[string]string{}, kinds: map[string]uint32{}, dwords: map[string]uint32{}}
+}
+
+func (k *fakeProgramKey) GetStringValue(name string) (string, uint32, error) {
+	v, ok := k.values[name]
+	if !ok {
+		return "", 0, registry.ErrNotExist
+	}
+	return v, k.kinds[name], nil
+}
+
+func (k *fakeProgramKey) SetStringValue(name, value string) error {
+	if name == k.failOn {
+		return errors.New("write refused")
+	}
+	k.values[name], k.kinds[name] = value, registry.SZ
+	k.written = append(k.written, name)
+	return nil
+}
+
+func (k *fakeProgramKey) SetDWordValue(name string, value uint32) error {
+	if name == k.failOn {
+		return errors.New("write refused")
+	}
+	k.dwords[name] = value
+	k.written = append(k.written, name)
+	return nil
+}
+
+func (k *fakeProgramKey) Close() error { k.closed++; return nil }
+
+type fakePrograms struct {
+	key     *fakeProgramKey
+	removed int
+}
+
+func (f *fakePrograms) registry() programRegistry {
+	return programRegistry{
+		create: func() (programKey, error) {
+			if f.key == nil {
+				f.key = newFakeProgramKey()
+			}
+			return f.key, nil
+		},
+		open: func() (programKey, error) {
+			if f.key == nil {
+				return nil, registry.ErrNotExist
+			}
+			return f.key, nil
+		},
+		remove: func() error {
+			f.removed++
+			f.key = nil
+			return nil
+		},
+	}
+}
+
+func TestProgramEntryDescribesInstalledAgent(t *testing.T) {
+	values, dwords, err := programEntry(testProgramPaths, "0.1.21", 25*1024*1024+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, v := range values {
+		got[v.name] = v.value
+	}
+	want := map[string]string{
+		"DisplayName":          "VERNIMP Agent",
+		"DisplayVersion":       "0.1.21",
+		"Publisher":            "Rismondo NET",
+		"DisplayIcon":          `C:\Program Files\VERNIMP Agent\vernimp-agent.ico`,
+		"InstallLocation":      `C:\Program Files\VERNIMP Agent`,
+		"UninstallString":      `"C:\Program Files\VERNIMP Agent\tray\vernimp-agent.exe" uninstall-interactive`,
+		"QuietUninstallString": `"C:\Program Files\VERNIMP Agent\tray\vernimp-agent.exe" uninstall`,
+		"Comments":             "VERNIMP certificate operations for this Windows host",
+	}
+	for name, value := range want {
+		if got[name] != value {
+			t.Errorf("%s = %q, want %q", name, got[name], value)
+		}
+	}
+	if values[len(values)-1].name != "DisplayName" {
+		t.Fatal("DisplayName must be written last so a partial key stays hidden")
+	}
+	gotDWords := map[string]uint32{}
+	for _, v := range dwords {
+		gotDWords[v.name] = v.value
+	}
+	for name, value := range map[string]uint32{"NoModify": 1, "NoRepair": 1, "EstimatedSize": 25*1024 + 1, "VersionMajor": 0, "VersionMinor": 1} {
+		if v, ok := gotDWords[name]; !ok || v != value {
+			t.Errorf("%s = %d (%v), want %d", name, v, ok, value)
+		}
+	}
+}
+
+func TestProgramEntryVersionHandling(t *testing.T) {
+	for version, parsed := range map[string]bool{"0.0.0-dev.dfd1487afeda": true, "12.3": true, "dev": false, "1.x.2": false} {
+		_, dwords, err := programEntry(testProgramPaths, version, 0)
+		if err != nil {
+			t.Fatalf("%q: %v", version, err)
+		}
+		has := slices.ContainsFunc(dwords, func(d programDWords) bool { return d.name == "VersionMajor" })
+		if has != parsed {
+			t.Errorf("%q: version parts present %v, want %v", version, has, parsed)
+		}
+		if slices.ContainsFunc(dwords, func(d programDWords) bool { return d.name == "EstimatedSize" }) {
+			t.Errorf("%q: an unknown size must not be reported", version)
+		}
+	}
+	for _, version := range []string{"", "1.0\r\nDisplayName", strings.Repeat("9", 65)} {
+		if _, _, err := programEntry(testProgramPaths, version, 1); err == nil {
+			t.Errorf("%q was accepted as a display version", version)
+		}
+	}
+}
+
+func TestRegisterProgramCreatesThenRefreshesKeepingInstallDate(t *testing.T) {
+	f := &fakePrograms{}
+	first := time.Date(2026, 12, 13, 12, 0, 0, 0, time.Local)
+	if err := registerProgram(f.registry(), testProgramPaths, "0.1.20", 2048, first); err != nil {
+		t.Fatal(err)
+	}
+	k := f.key
+	if k.values["InstallDate"] != "20261213" || k.values["DisplayVersion"] != "0.1.20" || k.dwords["EstimatedSize"] != 2 {
+		t.Fatalf("unexpected entry %v %v", k.values, k.dwords)
+	}
+	if k.written[len(k.written)-1] != "DisplayName" || k.closed != 1 {
+		t.Fatalf("write order %v, closed %d", k.written, k.closed)
+	}
+	if err := registerProgram(f.registry(), testProgramPaths, "0.1.21", 4096, first.AddDate(0, 1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if k.values["InstallDate"] != "20261213" || k.values["DisplayVersion"] != "0.1.21" || k.dwords["EstimatedSize"] != 4 {
+		t.Fatalf("refresh did not keep the date or update the version: %v %v", k.values, k.dwords)
+	}
+}
+
+func TestRegisterProgramRefusesAnotherProgramsEntry(t *testing.T) {
+	for name, set := range map[string]func(*fakeProgramKey){
+		"service image": func(k *fakeProgramKey) {
+			k.values["UninstallString"], k.kinds["UninstallString"] = `"`+testProgramPaths.executable()+`" uninstall-interactive`, registry.SZ
+		},
+		"other command": func(k *fakeProgramKey) {
+			k.values["UninstallString"], k.kinds["UninstallString"] = `"C:\Other\remove.exe"`, registry.SZ
+		},
+		"expandable": func(k *fakeProgramKey) {
+			k.values["UninstallString"] = programUninstallCommand(testProgramPaths)
+			k.kinds["UninstallString"] = registry.EXPAND_SZ
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newFakeProgramKey()
+			set(k)
+			f := &fakePrograms{key: k}
+			if err := registerProgram(f.registry(), testProgramPaths, "0.1.21", 1, testEntryTime); err == nil {
+				t.Fatal("a foreign entry was overwritten")
+			}
+			if len(k.written) != 0 {
+				t.Fatalf("wrote %v into a foreign entry", k.written)
+			}
+			if err := unregisterProgram(f.registry(), testProgramPaths); err == nil || f.removed != 0 {
+				t.Fatalf("a foreign entry was removed (err %v)", err)
+			}
+		})
+	}
+}
+
+func TestRegisterProgramReportsWriteFailure(t *testing.T) {
+	k := newFakeProgramKey()
+	k.failOn = "DisplayVersion"
+	f := &fakePrograms{key: k}
+	if err := registerProgram(f.registry(), testProgramPaths, "0.1.21", 1, testEntryTime); err == nil {
+		t.Fatal("a failed write was not reported")
+	}
+	if _, ok := k.values["DisplayName"]; ok {
+		t.Fatal("a partly written entry became visible")
+	}
+}
+
+func TestUnregisterProgramRemovesOnlyOwnEntry(t *testing.T) {
+	f := &fakePrograms{}
+	if err := unregisterProgram(f.registry(), testProgramPaths); err != nil || f.removed != 0 {
+		t.Fatalf("missing entry: err %v, removed %d", err, f.removed)
+	}
+	if err := registerProgram(f.registry(), testProgramPaths, "0.1.21", 1, testEntryTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := unregisterProgram(f.registry(), testProgramPaths); err != nil || f.removed != 1 {
+		t.Fatalf("own entry: err %v, removed %d", err, f.removed)
+	}
+	// A half-written key without an UninstallString is still ours to remove.
+	f.key = newFakeProgramKey()
+	f.key.values["DisplayVersion"] = "0.1.21"
+	if err := unregisterProgram(f.registry(), testProgramPaths); err != nil || f.removed != 2 {
+		t.Fatalf("partial entry: err %v, removed %d", err, f.removed)
+	}
+}
+
+func TestProgramIconIsAValidMultiSizeIcon(t *testing.T) {
+	raw, err := programIconImage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := programIconImage()
+	if err != nil || !bytes.Equal(raw, again) {
+		t.Fatal("the icon is not deterministic, so install would rewrite it every time")
+	}
+	if len(raw) > programIconLimit {
+		t.Fatalf("icon of %d bytes exceeds its read limit", len(raw))
+	}
+	var header [3]uint16
+	if err := binary.Read(bytes.NewReader(raw), binary.LittleEndian, &header); err != nil || header != [3]uint16{0, 1, 6} {
+		t.Fatalf("header %v, %v", header, err)
+	}
+	for i, size := range []int{16, 24, 32, 48, 64, 256} {
+		entry := raw[6+16*i : 6+16*(i+1)]
+		if int(entry[0]) != size%256 || int(entry[1]) != size%256 {
+			t.Fatalf("entry %d is %dx%d", i, entry[0], entry[1])
+		}
+		length := binary.LittleEndian.Uint32(entry[8:])
+		offset := binary.LittleEndian.Uint32(entry[12:])
+		img, err := png.Decode(bytes.NewReader(raw[offset : offset+length]))
+		if err != nil {
+			t.Fatalf("entry %d: %v", i, err)
+		}
+		if img.Bounds().Dx() != size {
+			t.Fatalf("entry %d is %d wide", i, img.Bounds().Dx())
+		}
+		if _, _, _, a := img.At(0, 0).RGBA(); a >= 0x8000 {
+			t.Fatalf("%d: rounded corner is not transparent", size)
+		}
+		// The top centre lies above the mark. Without the badge the lower
+		// right, where the tray draws its status, is the same tile colour.
+		tile := img.At(size/2, 0)
+		if _, _, _, a := tile.RGBA(); a != 0xffff {
+			t.Fatalf("%d: tile is not opaque", size)
+		}
+		if size >= 32 && img.At(size*13/16, size*13/16) != tile {
+			t.Fatalf("%d: a status badge is drawn in the app icon", size)
+		}
+		// Like the installer icon, the tile fills the canvas on every side.
+		for _, edge := range [][2]int{{0, size / 2}, {size - 1, size / 2}, {size / 2, size - 1}} {
+			if _, _, _, a := img.At(edge[0], edge[1]).RGBA(); a != 0xffff {
+				t.Fatalf("%d: tile does not reach the edge at %v", size, edge)
+			}
+		}
+	}
+}
+
+type disposalLog struct {
+	d     *fileDisposal
+	calls []string
+	inUse map[string]bool
+	full  map[string]bool
+	gone  map[string]bool
+	n     int
+}
+
+func newDisposalLog() *disposalLog {
+	l := &disposalLog{inUse: map[string]bool{}, full: map[string]bool{}, gone: map[string]bool{}}
+	l.d = &fileDisposal{
+		ancestors: func(path string) error { l.calls = append(l.calls, "ancestors "+path); return nil },
+		check: func(path string, directory, interactive bool) error {
+			if l.gone[path] {
+				return windows.ERROR_FILE_NOT_FOUND
+			}
+			return nil
+		},
+		remove: func(path string) error {
+			l.calls = append(l.calls, "remove "+path)
+			switch {
+			case l.inUse[path]:
+				return &os.PathError{Op: "remove", Path: path, Err: windows.ERROR_ACCESS_DENIED}
+			case l.full[path]:
+				return &os.PathError{Op: "remove", Path: path, Err: windows.ERROR_DIR_NOT_EMPTY}
+			}
+			return nil
+		},
+		reserve: func(dir string) (string, error) {
+			l.n++
+			return filepath.Join(dir, ".vernimp-removed-"+string(rune('0'+l.n))+".tmp"), nil
+		},
+		rename: func(from, to string) error { l.calls = append(l.calls, "rename "+from+" -> "+to); return nil },
+		removeAtReboot: func(path string) error {
+			l.calls = append(l.calls, "at restart "+path)
+			return nil
+		},
+	}
+	return l
+}
+
+func TestRemoveProgramFilesInOrder(t *testing.T) {
+	l := newDisposalLog()
+	p := testProgramPaths
+	state := false
+	if err := removeProgramFiles(p, l.d, func() error { state = true; l.calls = append(l.calls, "state"); return nil }, func() error { l.calls = append(l.calls, "unregister"); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"state", "ancestors " + p.program,
+		"remove " + p.programIcon(), "remove " + p.executable(), "unregister", "remove " + p.trayExecutable(),
+		"remove " + p.trayDir(), "remove " + p.updateDir(), "remove " + p.program,
+	}
+	if !state || !slices.Equal(l.calls, want) || len(l.d.pending) != 0 {
+		t.Fatalf("calls %q pending %q", l.calls, l.d.pending)
+	}
+}
+
+func TestRemoveProgramFilesMovesRunningImagesAside(t *testing.T) {
+	l := newDisposalLog()
+	p := testProgramPaths
+	// Installed apps runs the installed image; a user's tray holds its copy.
+	l.inUse[p.executable()], l.inUse[p.trayExecutable()] = true, true
+	l.full[p.trayDir()], l.full[p.program] = true, true
+	if err := removeProgramFiles(p, l.d, func() error { return nil }, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	trayAside := filepath.Join(p.trayDir(), ".vernimp-removed-2.tmp")
+	exeAside := filepath.Join(p.program, ".vernimp-removed-1.tmp")
+	want := []string{exeAside, trayAside, p.trayDir(), p.program}
+	if !slices.Equal(l.d.pending, want) {
+		t.Fatalf("pending %q, want %q (calls %q)", l.d.pending, want, l.calls)
+	}
+	if !slices.Contains(l.calls, "rename "+p.executable()+" -> "+exeAside) {
+		t.Fatalf("running image was not moved aside: %q", l.calls)
+	}
+	for i, call := range l.calls {
+		if call == "at restart "+p.program && !slices.Contains(l.calls[:i], "at restart "+exeAside) {
+			t.Fatal("the folder was queued before its file")
+		}
+	}
+}
+
+func TestRemoveProgramFilesLeavesUnknownContent(t *testing.T) {
+	l := newDisposalLog()
+	p := testProgramPaths
+	l.full[p.updateDir()], l.full[p.program] = true, true
+	if err := removeProgramFiles(p, l.d, func() error { return nil }, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(l.d.pending) != 0 || slices.ContainsFunc(l.calls, func(c string) bool { return strings.HasPrefix(c, "at restart") }) {
+		t.Fatalf("a folder with other content was queued for deletion: %q", l.calls)
+	}
+}
+
+func TestRemoveProgramFilesStopsOnFailures(t *testing.T) {
+	p := testProgramPaths
+	t.Run("missing program folder still lets the entry go", func(t *testing.T) {
+		l := newDisposalLog()
+		l.gone[p.program], l.gone[p.trayDir()] = true, true
+		if err := removeProgramFiles(p, l.d, func() error { return nil }, func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(l.calls, "remove "+p.executable()) {
+			t.Fatal("removed a file in a missing folder")
+		}
+	})
+	t.Run("unsafe folder", func(t *testing.T) {
+		l := newDisposalLog()
+		l.d.check = func(path string, directory, interactive bool) error {
+			if path == p.program {
+				return errors.New("agent path grants access to an unexpected account")
+			}
+			return nil
+		}
+		if err := removeProgramFiles(p, l.d, func() error { return nil }, func() error { return nil }); err == nil || slices.Contains(l.calls, "remove "+p.executable()) {
+			t.Fatalf("err %v calls %q", err, l.calls)
+		}
+	})
+	t.Run("registry unavailable", func(t *testing.T) {
+		l := newDisposalLog()
+		err := removeProgramFiles(p, l.d, func() error { return nil }, func() error { return errors.New("busy") })
+		if err == nil || slices.Contains(l.calls, "remove "+p.trayExecutable()) {
+			t.Fatalf("lost the registered uninstall command after registry failure: %v %q", err, l.calls)
+		}
+	})
+	t.Run("state removal failure", func(t *testing.T) {
+		l := newDisposalLog()
+		if err := removeProgramFiles(p, l.d, func() error { return errors.New("locked") }, func() error { return nil }); err == nil || slices.Contains(l.calls, "remove "+p.executable()) {
+			t.Fatalf("err %v calls %q", err, l.calls)
+		}
+	})
+	t.Run("rename refused", func(t *testing.T) {
+		l := newDisposalLog()
+		l.inUse[p.executable()] = true
+		l.d.rename = func(from, to string) error { return windows.ERROR_ACCESS_DENIED }
+		err := removeProgramFiles(p, l.d, func() error { return nil }, func() error { return nil })
+		if err == nil || !strings.Contains(err.Error(), "separate administrator process") {
+			t.Fatalf("err %v", err)
+		}
+		if slices.Contains(l.calls, "remove "+p.program) {
+			t.Fatal("continued after the image stayed")
+		}
+	})
+	t.Run("other remove error", func(t *testing.T) {
+		l := newDisposalLog()
+		l.d.remove = func(path string) error { return windows.ERROR_WRITE_PROTECT }
+		if err := removeProgramFiles(p, l.d, func() error { return nil }, func() error { return nil }); err == nil || l.n != 0 {
+			t.Fatalf("err %v, moved aside %d", err, l.n)
+		}
+	})
+}
+
+func TestFileDisposalOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	d := newFileDisposal()
+	d.check = func(path string, directory, interactive bool) error {
+		_, err := os.Lstat(path)
+		return err
+	}
+	d.removeAtReboot = func(path string) error { return nil }
+	file := filepath.Join(dir, "vernimp-agent.ico")
+	if err := os.WriteFile(file, []byte("icon"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.file(file, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(file); !os.IsNotExist(err) {
+		t.Fatal("file was not removed")
+	}
+	if err := d.file(file, true); err != nil {
+		t.Fatal("a missing file must not fail uninstall")
+	}
+	// An open file cannot be deleted while another handle lacks delete
+	// sharing. It is renamed beside itself instead.
+	held := filepath.Join(dir, "held.exe")
+	if err := os.WriteFile(held, []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name, _ := windows.UTF16PtrFromString(held)
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	removeCalls := 0
+	d.remove = func(path string) error {
+		removeCalls++
+		return &os.PathError{Op: "remove", Path: path, Err: windows.ERROR_ACCESS_DENIED}
+	}
+	if err := d.file(held, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.pending) != 1 || filepath.Dir(d.pending[0]) != dir || !strings.HasPrefix(filepath.Base(d.pending[0]), ".vernimp-removed-") {
+		t.Fatalf("pending %q", d.pending)
+	}
+	if _, err := os.Lstat(held); !os.IsNotExist(err) {
+		t.Fatal("the original name is still taken, so a reinstall would see the old image")
+	}
+	if raw, err := os.ReadFile(d.pending[0]); err != nil || string(raw) != "image" {
+		t.Fatalf("moved file: %q %v", raw, err)
+	}
+}
+
+func TestKeepProgramEntryOnlyForInstalledImage(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC))
+	p := agentPaths{state: t.TempDir(), program: testProgramPaths.program}
+	calls := 0
+	refresh := func(agentPaths, string, time.Time) error { calls++; return nil }
+	keepProgramEntry(context.Background(), c, p, "0.1.21", func() (string, error) { return `C:\VERNIMP Setup {x}\vernimp-agent.exe`, nil }, refresh)
+	if calls != 0 {
+		t.Fatal("a setup copy refreshed the entry")
+	}
+	keepProgramEntry(context.Background(), c, p, "0.1.21", func() (string, error) { return "", errors.New("unknown") }, refresh)
+	if calls != 0 {
+		t.Fatal("an unknown image refreshed the entry")
+	}
+	keepProgramEntry(context.Background(), c, p, "0.1.21", func() (string, error) { return strings.ToUpper(p.executable()), nil }, refresh)
+	if calls != 1 {
+		t.Fatalf("installed image refreshed %d times", calls)
+	}
+}
+
+// waitRecorder is a clock whose Sleep advances the fake time at once and
+// records the wait, so retry schedules are checked without goroutines.
+type waitRecorder struct {
+	*clock.Fake
+	waits []time.Duration
+}
+
+func (w *waitRecorder) Sleep(ctx context.Context, d time.Duration) error {
+	w.waits = append(w.waits, d)
+	w.Advance(d)
+	return ctx.Err()
+}
+
+func TestKeepProgramEntryRetriesThenRecordsDeferral(t *testing.T) {
+	c := &waitRecorder{Fake: clock.NewFake(time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC))}
+	p := agentPaths{state: t.TempDir(), program: testProgramPaths.program}
+	var versions []string
+	keepProgramEntry(context.Background(), c, p, "0.1.21", func() (string, error) { return p.executable(), nil },
+		func(_ agentPaths, version string, _ time.Time) error {
+			versions = append(versions, version)
+			return errors.New("lock busy")
+		})
+	if !slices.Equal(versions, []string{"0.1.21", "0.1.21", "0.1.21", "0.1.21"}) {
+		t.Fatalf("tried %q", versions)
+	}
+	if !slices.Equal(c.waits, []time.Duration{0, time.Minute, 5 * time.Minute, 15 * time.Minute}) {
+		t.Fatalf("waits %v", c.waits)
+	}
+	raw, err := os.ReadFile(filepath.Join(p.state, "agent-install.log"))
+	if err != nil || !strings.Contains(string(raw), "program_entry program_entry_deferred") {
+		t.Fatalf("log %q %v", raw, err)
+	}
+}
+
+func TestKeepProgramEntryStopsWithService(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC))
+	p := agentPaths{state: t.TempDir(), program: testProgramPaths.program}
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	keepProgramEntry(ctx, c, p, "0.1.21", func() (string, error) { return p.executable(), nil },
+		func(agentPaths, string, time.Time) error { calls++; cancel(); return errors.New("busy") })
+	if calls != 1 {
+		t.Fatalf("refreshed %d times after stop", calls)
+	}
+	if _, err := os.Stat(filepath.Join(p.state, "agent-install.log")); !os.IsNotExist(err) {
+		t.Fatal("a stopped service recorded a deferral")
+	}
+}
+
+func TestTrayLeavesOnlyAfterUninstall(t *testing.T) {
+	dir := t.TempDir()
+	p := agentPaths{program: dir}
+	if err := os.MkdirAll(p.trayDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := trayReload{paths: p}
+	asked := 0
+	gone := func() bool { asked++; return true }
+	if err := os.WriteFile(p.trayExecutable(), []byte("tray"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r.removed(gone) || asked != 0 {
+		t.Fatal("left while the tray image is installed")
+	}
+	if err := os.Remove(p.trayExecutable()); err != nil {
+		t.Fatal(err)
+	}
+	if r.removed(func() bool { return false }) {
+		t.Fatal("left while the service exists, as during an update")
+	}
+	if !r.removed(gone) {
+		t.Fatal("stayed after uninstall")
+	}
+	if (&trayReload{}).removed(gone) {
+		t.Fatal("a tray not started from the installed copy left")
+	}
+}
+
+func TestUninstallPromptFlow(t *testing.T) {
+	type outcome struct {
+		code      int
+		asked     bool
+		uninstall bool
+		message   string
+		failed    bool
+	}
+	run := func(elevated bool, relaunch func() (uint32, error), yes bool, result UninstallResult, err error) outcome {
+		var o outcome
+		o.code = uninstallPrompt{
+			elevated: func() bool { return elevated },
+			relaunch: relaunch,
+			confirm: func(text string) bool {
+				o.asked = true
+				if !strings.Contains(text, "host identity") || !strings.Contains(text, "revoke") {
+					t.Errorf("confirmation does not say what is kept: %q", text)
+				}
+				return yes
+			},
+			inform:    func(text string, failed bool) { o.message, o.failed = text, failed },
+			uninstall: func() (UninstallResult, error) { o.uninstall = true; return result, err },
+		}.run()
+		return o
+	}
+	noRelaunch := func() (uint32, error) { t.Fatal("relaunched while elevated"); return 0, nil }
+
+	if o := run(true, noRelaunch, false, UninstallResult{}, nil); o.code != 1602 || !o.asked || o.uninstall || o.message != "" {
+		t.Fatalf("declined: %+v", o)
+	}
+	if o := run(true, noRelaunch, true, UninstallResult{}, nil); o.code != 0 || !o.uninstall || o.failed || strings.Contains(o.message, "restart") {
+		t.Fatalf("success: %+v", o)
+	}
+	if o := run(true, noRelaunch, true, UninstallResult{RestartPending: true}, nil); o.code != 0 || !strings.Contains(o.message, "next restart") {
+		t.Fatalf("restart pending: %+v", o)
+	}
+	if o := run(true, noRelaunch, true, UninstallResult{}, errors.New("an agent software update is still being reconciled")); o.code != 1 || !o.failed ||
+		!strings.Contains(o.message, "still being reconciled") || !strings.Contains(o.message, "uninstall again") {
+		t.Fatalf("failure: %+v", o)
+	}
+	if o := run(false, func() (uint32, error) { return 1602, nil }, true, UninstallResult{}, nil); o.code != 1602 || o.asked || o.uninstall {
+		t.Fatalf("relaunched child's code was not passed through: %+v", o)
+	}
+	if o := run(false, func() (uint32, error) { return 0, windows.ERROR_CANCELLED }, true, UninstallResult{}, nil); o.code != 1602 || o.message != "" {
+		t.Fatalf("UAC cancelled: %+v", o)
+	}
+	if o := run(false, func() (uint32, error) { return 0, windows.ERROR_FILE_NOT_FOUND }, true, UninstallResult{}, nil); o.code != 1 || !o.failed || o.uninstall {
+		t.Fatalf("relaunch failed: %+v", o)
+	}
+}
+
+func TestShellExecuteInfoLayout(t *testing.T) {
+	// SHELLEXECUTEINFOW is 112 bytes on x64, with hProcess last.
+	if runtime.GOARCH == "amd64" {
+		var info shellExecuteInfo
+		if size := unsafe.Sizeof(info); size != 112 {
+			t.Fatalf("SHELLEXECUTEINFOW size %d", size)
+		}
+	}
+}

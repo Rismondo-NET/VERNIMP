@@ -1,0 +1,59 @@
+#Requires -Version 7.0
+# Exercise the real Go filters and exit propagation in an isolated tiny module.
+$ErrorActionPreference = 'Stop'
+$root = [IO.Directory]::CreateTempSubdirectory('vernimp-shards-').FullName
+try {
+    $pkg = (New-Item -ItemType Directory -Path "$root/internal/e2e" -Force).FullName
+    $tools = (New-Item -ItemType Directory -Path "$root/tools").FullName
+    $script = Join-Path $tools 'e2e-shards.ps1'
+    Copy-Item -LiteralPath "$PSScriptRoot/e2e-shards.ps1" -Destination $script
+    Set-Content -LiteralPath "$root/go.mod" -Value "module example.test/shards`ngo 1.24"
+    $tests = 1..13 | ForEach-Object { "func TestCase$_(t *testing.T) { mark(t) }" }
+    $source = @'
+package e2e
+import ("os"; "testing")
+func mark(t *testing.T) {
+    if err := os.Mkdir(t.Name(), 0700); err != nil { t.Fatal(err) }
+}
+'@
+    Set-Content -LiteralPath "$pkg/shards_test.go" -Value (@($source) + $tests)
+    $log = Join-Path $root 'timings.log'
+    $lines = 1..13 | ForEach-Object { "--- PASS: TestCase$_ (1.00s)" }
+    $lines[0] = '--- PASS: TestCase1 (100.00s)'
+    $lines[1] = '--- PASS: TestCase2 (4.00s)'
+    Set-Content -LiteralPath $log -Value $lines
+    $weights = & $script -TimingLog $log | ConvertFrom-Json -AsHashtable
+    if ($weights.Count -ne 2 -or $weights.TestCase1 -ne 100 -or $weights.TestCase2 -ne 4) {
+        throw 'Unexpected timing weights.'
+    }
+    $weights.TestRemoved = 200
+    $weights | ConvertTo-Json | Set-Content -LiteralPath "$tools/e2e-weights.json"
+    $argsForPlan = @{ ShardCount = 3; WorkersPerShard = 2 }
+    $plan = & $script -Plan @argsForPlan | ConvertFrom-Json
+    if (($plan.shard -join ',') -ne '1,2,3' -or ($plan.count -join ',') -ne '3' -or
+        ($plan.workers -join ',') -ne '2') { throw 'Unexpected e2e matrix.' }
+    foreach ($index in $plan.shard) {
+        & $script -ShardIndex $index @argsForPlan
+        if ($index -eq 1 -and !(Test-Path -LiteralPath "$pkg/TestCase1")) {
+            throw 'The longest test was not assigned first.'
+        }
+    }
+    foreach ($i in 1..13) {
+        if (!(Test-Path -LiteralPath "$pkg/TestCase$i" -PathType Container)) {
+            throw "TestCase$i was not run."
+        }
+    }
+    # Leave only one marker. Exactly one process will encounter a duplicate.
+    # Keep the expected failure out of the parent job's test annotations.
+    foreach ($i in 2..13) { [IO.Directory]::Delete("$pkg/TestCase$i") }
+    $failed = $false
+    try { & $script -ShardCount 1 -ShardIndex 1 -WorkersPerShard 2 6>$null }
+    catch {
+        if ($_.Exception.Message -ne 'One or more e2e shards failed.') { throw }
+        $failed = $true
+    }
+    if (!$failed) { throw 'An e2e worker failure was ignored.' }
+}
+finally {
+    [IO.Directory]::Delete($root, $true)
+}

@@ -1,0 +1,162 @@
+/* The console sign-in shares FLYTIMP's split and content measure. */
+#gate:not(.login-page) > :is(.login-art, .login-theme),
+body:has(#gate.login-page:not([hidden])) > .skip {
+  display: none;
+}
+.sign-in.login-page {
+  position: relative;
+  grid-template-columns: minmax(420px, 44%) minmax(0, 1fr);
+  place-items: stretch;
+  min-height: 100dvh;
+  padding: 0;
+  background: var(--paper);
+}
+.login-page #gate-body {
+  display: grid;
+  align-items: center;
+  min-width: 0;
+}
+.login-panel {
+  width: min(400px, calc(100% - 64px));
+  margin-inline: auto;
+  padding-block: 80px;
+}
+.login-panel .brand-lockup {
+  margin-bottom: 48px;
+}
+.login-panel .brand-symbol {
+  width: 40px;
+  height: 40px;
+}
+.login-panel .brand-wordmark {
+  font-size: 27px;
+}
+.login-panel h1 {
+  margin: 0 0 36px;
+  font-size: var(--type-page);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.8px;
+  line-height: 1.25;
+}
+.login-panel .login-support {
+  max-width: 36ch;
+  margin: 36px 0 0;
+  color: var(--muted);
+  line-height: 1.7;
+}
+.login-art {
+  position: relative;
+  overflow: hidden;
+  border-inline-start: 1px solid var(--line);
+  background: var(--brand-graphite);
+  container-type: size;
+}
+.login-art img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 70%;
+}
+/* Keep both the old and renewed lifetimes visible on tall or wide panels. */
+@container (aspect-ratio < 4/5) or (aspect-ratio > 3/2) {
+  .login-art img {
+    object-fit: contain;
+    object-position: center;
+    mask-image: radial-gradient(ellipse closest-side, black 86%, transparent 150%);
+  }
+}
+fieldset.login-theme {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: var(--space-5);
+  inset-inline-end: var(--space-6);
+}
+.login-panel :is(.microsoft-login, #sign-in-submit) {
+  width: 100%;
+  min-height: 46px;
+}
+.login-panel .microsoft-login {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
+  background: var(--brand-white);
+  color: var(--brand-graphite);
+  font-size: var(--type-body);
+  font-weight: var(--weight-semibold);
+  text-decoration: none;
+}
+.login-panel .microsoft-login:hover {
+  background: var(--brand-white);
+  color: var(--brand-graphite);
+  border-color: var(--focus);
+  text-decoration: underline;
+}
+.login-panel :is(.microsoft-login, #sign-in-submit:enabled):active {
+  box-shadow: inset 0 0 0 1px var(--control-line);
+}
+.microsoft-mark {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+.login-panel :is(#sign-in-wait, #sign-in-error):empty {
+  display: block;
+  margin: 0;
+}
+.login-panel .login-recovery {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+.login-panel .login-recovery[aria-expanded='true'] {
+  margin-bottom: var(--space-3);
+}
+.login-panel .login-recovery:active {
+  text-decoration-thickness: 2px;
+}
+.login-panel .notice {
+  margin-bottom: var(--space-4);
+}
+.login-panel .hint {
+  margin-bottom: var(--space-4);
+}
+.login-panel .login-provider-form {
+  margin-top: var(--space-4);
+}
+.login-panel .field {
+  margin-bottom: var(--space-4);
+}
+.login-panel .field :is(input, select) {
+  min-height: 44px;
+}
+@media (max-width: 800px) {
+  .sign-in.login-page {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .login-art {
+    display: none;
+  }
+  .login-panel {
+    width: min(400px, calc(100% - 48px));
+    padding-block: 88px 40px;
+  }
+  .login-panel .brand-lockup {
+    margin-bottom: 40px;
+  }
+  .login-theme .appearance-icon {
+    width: 44px;
+    height: 44px;
+  }
+}

@@ -1,0 +1,191 @@
+//go:build windows
+
+package agent
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+)
+
+const ServiceName = "VERNIMPAgent"
+const updateStopBudget = 90 * time.Second
+
+type windowsService struct {
+	version string
+	clock   clock.Clock
+}
+
+func RunService(version string, c clock.Clock) error {
+	service, err := svc.IsWindowsService()
+	if err != nil {
+		return err
+	}
+	if !service {
+		return errors.New("start VERNIMPAgent through the Service Control Manager")
+	}
+	return svc.Run(ServiceName, windowsService{version: version, clock: c})
+}
+
+func (s windowsService) Execute(_ []string, controls <-chan svc.ChangeRequest, updates chan<- svc.Status) (bool, uint32) {
+	return serviceControl(s.clock, s.run, controls, updates)
+}
+
+func serviceControl(c clock.Clock, run func(context.Context, chan<- struct{}) error, controls <-chan svc.ChangeRequest, updates chan<- svc.Status) (bool, uint32) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, ready) }()
+	status := svc.Status{State: svc.StartPending, WaitHint: 10000, CheckPoint: 1}
+	var stopDeadline time.Time
+	updates <- status
+	for {
+		var check <-chan time.Time
+		if status.State == svc.StartPending || (status.State == svc.StopPending && c.Now().Before(stopDeadline)) {
+			check = c.After(2 * time.Second)
+		}
+		select {
+		case <-check:
+			if status.State != svc.StopPending || c.Now().Before(stopDeadline) {
+				status.CheckPoint++
+				updates <- status
+			}
+		case <-ready:
+			ready = nil
+			if status.State == svc.StartPending {
+				status = svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+				updates <- status
+			}
+		case err := <-done:
+			if err != nil && ctx.Err() == nil {
+				return true, 1
+			}
+			return false, 0
+		case change := <-controls:
+			switch change.Cmd {
+			case svc.Interrogate:
+				updates <- status
+			case svc.Stop, svc.Shutdown:
+				if status.State == svc.StopPending {
+					continue
+				}
+				stopDeadline = c.Now().Add(updateStopBudget)
+				status = svc.Status{State: svc.StopPending, WaitHint: 10000, CheckPoint: 1}
+				updates <- status
+				stop()
+			}
+		}
+	}
+}
+
+func requireSystem() error {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil || user.User.Sid.String() != systemSID {
+		return errors.New("VERNIMPAgent requires LocalSystem")
+	}
+	return nil
+}
+
+func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
+	if err := requireSystem(); err != nil {
+		return err
+	}
+	paths, err := windowsPaths()
+	if err != nil {
+		return err
+	}
+	if err := checkState(paths); err != nil {
+		return err
+	}
+	if err := prepareCode(paths); err != nil {
+		return err
+	}
+	worker, err := startBridge(paths.code())
+	if err != nil {
+		_ = appendTaskOutcome(paths.state, s.clock.Now(), "service_start", bridgeStartFailure(err))
+		return err
+	}
+	defer worker.close()
+	initial, err := worker.exchange(Request{Action: "init"}, 30*time.Second)
+	if err != nil || initial.Failure != "" || initial.Hostname == "" || initial.Server == "" {
+		return errors.New("VERNIMP could not open worker identity or journal")
+	}
+	loop := NewLoop(s.clock, worker.exchange, s.version, initial)
+	updater := windowsUpdater{paths: paths, clock: s.clock, version: s.version, exchange: worker.exchange}
+	loop.updater, loop.updateLog = &updater, updater.record
+	loop.condition("installing")
+	close(ready)
+	return withStatusPublisher(ctx, s.clock, startStatusPipe, loop.Status, func(runCtx context.Context) error {
+		if err := waitForActivation(runCtx, s.clock, paths.active()); err != nil {
+			return err
+		}
+		entryCtx, stopEntry := context.WithCancel(runCtx)
+		entryDone := make(chan struct{})
+		go func() {
+			defer close(entryDone)
+			keepProgramEntry(entryCtx, s.clock, paths, s.version, os.Executable, refreshProgramEntry)
+		}()
+		defer func() { stopEntry(); <-entryDone }()
+		loop.condition("connecting")
+		return loop.Run(runCtx)
+	})
+}
+
+func waitForActivation(ctx context.Context, c clock.Clock, path string) error {
+	for ctx.Err() == nil {
+		if _, err := os.Stat(path); err == nil {
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		_ = c.Sleep(ctx, 250*time.Millisecond)
+	}
+	return nil
+}
+
+// After an update the new image starts as the service. Bring the Installed
+// apps entry to the running version; an earlier install gains one here.
+// Install, uninstall and updates hold the install lock, so a busy lock is
+// retried a few times rather than waited on.
+func keepProgramEntry(ctx context.Context, c clock.Clock, p agentPaths, version string,
+	executable func() (string, error), refresh func(agentPaths, string, time.Time) error) {
+	exe, err := executable()
+	if err != nil || !strings.EqualFold(filepath.Clean(exe), p.executable()) {
+		return
+	}
+	for _, wait := range []time.Duration{0, time.Minute, 5 * time.Minute, 15 * time.Minute} {
+		if c.Sleep(ctx, wait) != nil {
+			return
+		}
+		if refresh(p, version, c.Now()) == nil {
+			return
+		}
+	}
+	_ = appendTaskOutcome(p.state, c.Now(), "program_entry", "program_entry_deferred")
+}
+
+func refreshProgramEntry(p agentPaths, version string, now time.Time) error {
+	release, err := openMigrationLock(filepath.Join(p.state, "agent-install.lock"))
+	if err != nil {
+		return err
+	}
+	defer release()
+	if _, err := os.Stat(p.active()); err != nil {
+		return err
+	}
+	if err := checkAncestors(p.program); err != nil {
+		return err
+	}
+	if err := checkPath(p.program, true, true, true, false); err != nil {
+		return err
+	}
+	return publishProgram(p, version, now)
+}

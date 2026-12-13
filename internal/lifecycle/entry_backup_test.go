@@ -1,0 +1,11 @@
+package lifecycle
+
+import "github.com/Rismondo-NET/VERNIMP/internal/authz"
+
+func init() {
+	registerActionRoles(map[string]authz.Action{
+		"BackUp":             authz.Manage,
+		"Restore":            authz.Manage,
+		"AcknowledgeRestore": authz.Manage,
+	})
+}

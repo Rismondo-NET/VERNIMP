@@ -1,0 +1,398 @@
+// Enrollment profiles, external account binding and keyless CSR signing.
+(() => {
+  'use strict';
+  const V = window.Vernimp;
+  const { api, views } = V;
+  const { $, html, title, panel, table, fit, empty, chip, environment, dateTime, linkButton, button, openModal, closeModal, put, toast, may, roleReason } = V.ui;
+  const profileHome = '#settings/acme';
+  const csrHome = '#certificates/sign-csr';
+  const profileHref = (id) => profileHome + '/' + encodeURIComponent(id);
+  // Exactly 96 KiB is accepted; the server applies its own limit as well.
+  const csrFileLimit = 96 * 1024;
+  const csrHref = (id) => csrHome + '/' + encodeURIComponent(id);
+  const load = (name, id) => api.call(name, id ? { params: { id } } : {});
+  const profileNav = { section: 'settings', parent: ['settings/acme', 'ACME enrollment'] };
+  const certNav = { section: 'certificates', parent: ['certificates', 'Certificates'] };
+  const adminOnly = (heading, action = 'manage') => html`${title(heading)}${panel('Administrator access required', html`<p>${roleReason(action)}</p>`)}`;
+  const choices = (values) => values.map(([value, label]) => ({ value, label }));
+  const challengeChoices = choices([['dns-01', 'DNS-01'], ['http-01', 'HTTP-01'], ['tls-alpn-01', 'TLS-ALPN-01']]);
+  const keyChoices = choices([['ecdsa-p256', 'ECDSA P-256'], ['ecdsa-p384', 'ECDSA P-384'], ['rsa-3072', 'RSA 3072'], ['rsa-4096', 'RSA 4096']]);
+  const issuingChoices = (profiles) => profiles
+    .filter((p) => p.source === 'vernimp')
+    .map((p) => ({ value: p.id, label: p.name + ' (' + p.environment + ')' }));
+  const status = (value) => {
+    const labels = { valid: ['success', 'Valid'], pending: ['neutral', 'Pending'], ready: ['info', 'Ready'],
+      invalid: ['error', 'Invalid'], deactivated: ['warning', 'Deactivated'], revoked: ['warning', 'Revoked'],
+      active: ['success', 'Active'], expired: ['warning', 'Expired'], superseded: ['neutral', 'Replaced'],
+      unused: ['neutral', 'Unused'], bound: ['success', 'Bound'] };
+    return chip(...(labels[value] || ['neutral', value]));
+  };
+  const grantDetails = ({ grantState, grantExpiresAt }) => grantState && html`
+    <small>Enrollment grant: ${status(grantState)} · ${dateTime(grantExpiresAt)}</small>`;
+
+  views['settings-acme'] = {
+    section: 'settings',
+    title: 'ACME enrollment',
+    load: () => api.isSample() ? { profiles: [] } : load('acmeProfiles'),
+    render({ profiles }) {
+      const add = may('manage') ? linkButton('New ACME profile', profileHome + '/new', 'primary') : '';
+      return html`${V.settingsTitle('acme', 'Set policy for clients that enroll and renew through ACME.', add)}
+        ${panel('Profiles', profiles.length ? table(['Profile', 'Identifiers', fit('Challenges'), fit('Environment')],
+          profiles.map((p) => [
+            html`<a href="${profileHref(p.id)}"><strong>${p.name}</strong></a>`,
+            p.identifiers.join(', '), p.challenges.join(', '), environment(p.environment),
+          ]), 'ACME enrollment profiles') : may('manage')
+            ? empty('No ACME profiles', 'Create a profile for an active VERNIMP issuing CA. Clients enroll through its directory URL.')
+            : empty('No ACME profiles', 'A VERNIMP administrator creates ACME profiles. Ask one for the directory URL your client should use.'), { count: profiles.length })}`;
+    },
+  };
+
+  views['settings-acme-new'] = {
+    base: profileHome,
+    title: 'New ACME profile',
+    description: 'Set the names, keys, and validation methods clients can use. Production profiles require approval to activate.',
+    wide: true,
+    load: () => load('caProfiles'),
+    destination: (profile) => profileHref(profile.id),
+    unavailable: ({ caProfiles }) => !issuingChoices(caProfiles).length && html`<p>Create and activate a VERNIMP issuing CA first.</p>
+      <p>${linkButton('Certificate authorities', '#settings/ca')}</p>`,
+    bind(_root, { caProfiles }, _route, { host, labelledBy, onSaved, onCancel }) {
+      const number = (name, label, value, extra = {}) => ({ name, label, type: 'number', required: true, min: 1, max: 10000, value, ...extra });
+      const rate = (name, label, value, section) => number(name, label, value, { column: 'right', half: true, section });
+      V.forms.mount(host, {
+        id: 'acme-profile',
+        labelledBy,
+        submit: 'Create ACME profile',
+        onCancel,
+        columns: true,
+        fields: [
+          { name: 'name', label: 'Profile name', section: 'Issuance policy', required: true },
+          { name: 'caId', label: 'Issuing CA', type: 'select', required: true, options: issuingChoices(caProfiles) },
+          { name: 'identifiers', label: 'Allowed identifiers', type: 'list', rows: 2, required: true, hint: 'Enter one exact name, wildcard pattern, or enabled IP address per line. A wildcard covers one label.' },
+          { name: 'allowIp', label: 'Allow IP address identifiers', type: 'checkbox' },
+          number('validityDays', 'Maximum certificate validity (days)', 30, { max: 10950 }),
+          { name: 'keyTypes', label: 'Certificate keys', type: 'choices', options: keyChoices, value: ['ecdsa-p256', 'rsa-3072'], required: true },
+          { name: 'challenges', label: 'Validation methods', section: 'Proof of control', column: 'right', type: 'choices', options: challengeChoices, value: ['dns-01'], required: true },
+          { name: 'validationNetworks', label: 'Validation networks', column: 'right', type: 'list', rows: 2, hint: 'For HTTP-01 and TLS-ALPN-01, enter the allowed private IP addresses or CIDRs, one per line.' },
+          rate('accountOrdersPerHour', 'Orders per account', 20, 'Hourly limits'),
+          rate('profileOrdersPerHour', 'Orders per profile', 100),
+          rate('accountFailuresPerHour', 'Failed validations per account', 5),
+          rate('profileFailuresPerHour', 'Failed validations per profile', 30),
+        ],
+        onSubmit: (body, { keyFor }) => api.call('createACMEProfile', { body, idempotencyKey: keyFor(body) }),
+        onSuccess: onSaved,
+      });
+    },
+  };
+
+  views['settings-acme-profile'] = {
+    ...profileNav,
+    title: (d) => d.profile.name,
+    async load({ id }) {
+      const [{ profiles }, { caProfiles }, { accounts }, { orders }, { keys }] = await Promise.all([
+        load('acmeProfiles'), load('caProfiles'), load('acmeAccounts', id), load('acmeOrders', id),
+        may('manage') ? load('acmeKeys', id) : { keys: [] },
+      ]);
+      const profile = profiles.find((p) => p.id === id);
+      return { profile, ca: caProfiles.find((p) => p.id === profile?.caId), accounts, orders, keys };
+    },
+    render({ profile: p, ca, accounts, orders, keys }) {
+      const admin = may('manage');
+      return html`${title(p.name, null, environment(p.environment))}
+        ${panel('Directory', p.directory ? html`<p><code class="break" id="acme-directory">${p.directory}</code></p>
+          ${button('Copy directory URL', { action: 'copy-acme-directory' })}` : p.activationPending
+          ? html`<p>This profile needs a single-use approval before clients can enroll.</p>
+            ${admin && button('Activate profile…', { action: 'activate-acme-profile', tone: 'primary' })}`
+          : html`<p>Set the ${may('manage') && !api.isSample() ? html`<a href="#settings/address">server address</a>` : 'server address'} (<code>public_url</code>) to publish this directory.</p>`)}
+        ${panel('Policy', html`<dl class="facts">
+          <div><dt>Issuing CA</dt><dd><a href="#settings/ca/vernimp/${p.caId}">${ca?.name || p.caId}</a></dd></div>
+          <div><dt>Allowed identifiers</dt><dd>${p.identifiers.join(', ')}</dd></div>
+          <div><dt>IP identifiers</dt><dd>${p.allowIp ? 'Enabled' : 'Disabled'}</dd></div>
+          <div><dt>Maximum validity</dt><dd>${p.validityDays} days</dd></div>
+          <div><dt>Certificate keys</dt><dd>${p.keyTypes.join(', ')}</dd></div>
+          <div><dt>Validation methods</dt><dd>${p.challenges.join(', ')}</dd></div>
+          <div><dt>Validation networks</dt><dd>${p.validationNetworks?.join(', ') || 'None specified'}</dd></div>
+          <div><dt>Hourly orders</dt><dd>${p.accountOrdersPerHour} per account, ${p.profileOrdersPerHour} per profile</dd></div>
+          <div><dt>Hourly failed validations</dt><dd>${p.accountFailuresPerHour} per account, ${p.profileFailuresPerHour} per profile</dd></div>
+        </dl>`)}
+        ${admin && !p.activationPending && panel('External Account Binding', html`
+          <p>${button('Create EAB credential', { action: 'new-acme-eab' })}</p>
+          ${keys.length ? table(['Credential', fit('Status'), 'Account', fit('Created'), ''],
+            keys.map((k) => [
+              html`<strong>${k.label}</strong><small>${k.id}</small>
+                ${k.grantId && html`${grantDetails(k)}<small><a href="#approvals">Standing enrollment grant</a></small>`}`,
+              status(k.revoked ? 'revoked' : k.grantState && k.grantState !== 'active' ? k.grantState : k.accountId ? 'bound' : 'unused'),
+              k.accountId || '–', dateTime(k.createdAt),
+              !k.revoked && button('Revoke…', { action: 'revoke-acme-eab', data: { id: k.id } }),
+            ]), 'EAB credentials') : empty('No EAB credentials', 'Create an EAB credential to enroll the first client.')}`, { count: keys.length })}
+        ${panel('Accounts', accounts.length ? table(['Account', 'Contact', fit('Status'), fit('Created'), ''],
+          accounts.map((a) => [
+            html`<strong class="break">${a.id}</strong><small class="break">${a.thumbprint}</small>`,
+            a.contacts?.join(', ') || '–', html`${status(a.status)}${grantDetails(a)}`, dateTime(a.createdAt),
+            admin && a.status === 'valid' && html`
+              ${p.environment === 'production' && button('Renew enrollment grant…', { action: 'renew-acme-grant', data: { id: a.id } })}
+              ${button('Deactivate…', { action: 'deactivate-acme-account', data: { id: a.id } })}`,
+          ]), 'Accounts for this profile') : empty('No accounts', 'Accounts appear after clients register with an EAB credential.'), { count: accounts.length })}
+        ${panel('Orders', orders.length ? table(['Identifiers', 'Account', fit('Status'), 'Failure', fit('Created')],
+          orders.map((o) => [html`<strong>${o.identifiers.map((i) => i.value).join(', ')}</strong><small>${o.id}</small>`,
+            o.accountId, status(o.status), o.error?.detail || '–', dateTime(o.createdAt)]), 'Recent orders for this profile') :
+          empty('No orders', 'Orders appear when a registered client requests a certificate.'), { count: orders.length })}`;
+    },
+  };
+
+  async function copy(value, label) {
+    try { await navigator.clipboard.writeText(value); toast(label + ' copied.'); }
+    catch { toast('Select and copy the ' + label.toLowerCase() + '.'); }
+  }
+
+  V.actions.register('copy-acme-directory', () => copy($('#acme-directory').textContent, 'Directory URL'));
+
+  function profileApproval(profile, ca, action) {
+    const ref = { type: 'acme_profile', id: profile.id };
+    return {
+      question: { action, acmeProfileId: profile.id },
+      subjects: [{ ...ref, name: profile.name, environment: profile.environment },
+        { type: 'ca_profile', id: profile.caId, name: ca?.name || profile.caId, environment: profile.environment }],
+      confirmObject: ref,
+      hasKey: false,
+    };
+  }
+
+  V.actions.register('activate-acme-profile', () => {
+    const { profile, ca } = V.current.data;
+    return V.approvals.perform({
+      ...profileApproval(profile, ca, 'acme_profile_activate'),
+      heading: 'Activate ' + profile.name,
+      body: html`<p>Activation publishes the ACME directory for this policy.</p>`,
+      confirm: 'Activate profile',
+      request: () => ['activateACMEProfile', { params: { id: profile.id } }],
+      after: () => V.app.reload(),
+    });
+  });
+
+  function showEAB(result) {
+    const root = openModal(html`<h2 id="modal-title">EAB credential created</h2>
+      <p>Copy these values into the ACME client. The HMAC key is shown once.</p>
+      <dl class="facts">
+        <div><dt>Key ID</dt><dd><code class="break" id="acme-eab-id">${result.id}</code></dd></div>
+        <div><dt>HMAC key</dt><dd><code class="break" id="acme-eab-value"></code></dd></div>
+      </dl>
+      <div class="dialog-footer">
+        <button type="button" id="copy-acme-key-id">Copy key ID</button>
+        <button type="button" class="primary" id="copy-acme-hmac">Copy HMAC key</button>
+        <button type="button" id="close-acme-eab">Done</button>
+      </div>`);
+    const value = $('#acme-eab-value', root);
+    value.textContent = result.hmacKey;
+    result.hmacKey = '';
+    root.closest('dialog').addEventListener('close', () => { value.textContent = ''; }, { once: true });
+    $('#copy-acme-key-id', root).onclick = () => copy($('#acme-eab-id', root).textContent, 'Key ID');
+    const copyKey = $('#copy-acme-hmac', root);
+    copyKey.onclick = () => copy(value.textContent, 'HMAC key');
+    $('#close-acme-eab', root).onclick = closeModal;
+    copyKey.focus();
+  }
+
+  V.actions.register('new-acme-eab', () => {
+    const { profile, ca } = V.current.data;
+    const production = profile.environment === 'production';
+    const root = openModal(html`<h2 id="modal-title">Create EAB credential</h2>
+      <p>One account can register with this credential and request certificates within ${profile.name}’s policy.</p>
+      <div id="acme-eab-form"></div>`);
+    const field = $('#acme-eab-form', root);
+    V.forms.mount(field, {
+      id: 'acme-eab',
+      labelledBy: 'modal-title',
+      onCancel: closeModal,
+      submit: 'Create credential',
+      fields: [{ name: 'label', label: 'Client label', required: true, maxLength: 120 },
+        ...(production ? [{ name: 'grantDays', label: 'Enrollment grant (days)', type: 'number', required: true, min: 1, max: 90, value: 90 }] : [])],
+      onSubmit(body) {
+        const options = { params: { id: profile.id }, body };
+        if (!production) return api.call('createACMEKey', options);
+        closeModal();
+        return V.approvals.perform({
+          ...profileApproval(profile, ca, 'acme_eab_create'),
+          heading: 'Approve an enrollment grant for ' + profile.name,
+          body: html`<p>The credential for ${body.label} allows one account to enroll and renew for ${body.grantDays} days. You can revoke this grant from Approvals.</p>`,
+          confirm: 'Create credential',
+          request: () => ['createACMEKey', options],
+          after(result) { showEAB(result); void V.app.reload(); },
+        });
+      },
+      onSuccess(result) {
+        if (production) return;
+        if (field.isConnected) showEAB(result);
+        else result.hmacKey = '';
+        void V.app.reload();
+      },
+    });
+    field.querySelector('input').focus();
+  });
+
+  function stopEnrollment(heading, detail, action, send) {
+    const root = openModal(html`<h2 id="modal-title">${heading}</h2><p>${detail}</p>
+      <p role="alert" class="error-text" id="acme-stop-error"></p>
+      <div class="dialog-footer"><button type="button" id="acme-stop-cancel">Cancel</button>
+        <button type="button" class="danger" id="acme-stop-confirm">${action}</button></div>`);
+    const confirm = $('#acme-stop-confirm', root);
+    const cancel = $('#acme-stop-cancel', root);
+    cancel.onclick = closeModal;
+    cancel.focus();
+    confirm.onclick = async () => {
+      confirm.disabled = true;
+      try {
+        await send();
+        if (confirm.isConnected) closeModal();
+        await V.app.reload();
+      } catch (error) {
+        if (confirm.isConnected) $('#acme-stop-error', root).textContent = V.forms.explain(error);
+      } finally { confirm.disabled = false; }
+    };
+  }
+
+  V.actions.register('renew-acme-grant', (el) => {
+    const { profile, ca, accounts } = V.current.data;
+    const account = accounts.find((value) => value.id === el.dataset.id);
+    if (!account) return;
+    const subject = { type: 'acme_account', id: account.id, name: account.id, environment: profile.environment };
+    const root = openModal(html`<h2 id="modal-title">Renew enrollment grant</h2>
+      <p>Choose how long account <code class="break">${account.id}</code> can enroll through <strong>${profile.name}</strong>. The account keeps its current key.</p>
+      <div id="acme-grant-form"></div>`);
+    const field = $('#acme-grant-form', root);
+    V.forms.mount(field, {
+      id: 'acme-grant-renewal',
+      labelledBy: 'modal-title',
+      onCancel: closeModal,
+      submit: 'Continue to approval',
+      fields: [{ name: 'grantDays', label: 'Enrollment grant (days)', type: 'number', required: true, min: 1, max: 90, value: 90 }],
+      onSubmit(body) {
+        closeModal();
+        const approval = profileApproval(profile, ca, 'acme_grant_renew');
+        return V.approvals.perform({
+          ...approval,
+          question: { ...approval.question, acmeAccountId: account.id },
+          subjects: [...approval.subjects, subject],
+          heading: 'Renew enrollment for ' + profile.name,
+          body: html`<p>Authorize <strong class="break">${account.id}</strong> to enroll and renew for ${body.grantDays} days.</p>`,
+          confirm: 'Renew enrollment grant',
+          request: () => ['renewACMEGrant', { params: { id: profile.id, account: account.id }, body }],
+          after() { toast('Enrollment grant renewed.'); void V.app.reload(); },
+        });
+      },
+    });
+    field.querySelector('input').focus();
+  });
+
+  V.actions.register('revoke-acme-eab', (el) => {
+    const { profile, keys } = V.current.data;
+    const key = keys.find((k) => k.id === el.dataset.id);
+    stopEnrollment('Revoke ' + key.label, 'The credential cannot enroll clients again. Revocation also deactivates the bound account.', 'Revoke credential',
+      () => api.call('revokeACMEKey', { params: { id: profile.id, key: key.id } }));
+  });
+
+  V.actions.register('deactivate-acme-account', (el) => {
+    const { profile } = V.current.data;
+    stopEnrollment('Deactivate ACME account', 'The account can no longer order or renew certificates. Certificates it already issued keep their current status.', 'Deactivate account',
+      () => api.call('deactivateACMEAccount', { params: { id: profile.id, account: el.dataset.id }, body: {} }));
+  });
+
+  views['csr-new'] = {
+    ...certNav,
+    title: 'Sign a CSR',
+    form: true,
+    load: () => load('caProfiles'),
+    render({ caProfiles }) {
+      if (!may('sign_csr')) return adminOnly('Sign a CSR', 'sign_csr');
+      return html`${title('Sign a CSR')}
+        ${panel('Certificate request', issuingChoices(caProfiles).length ?
+          html`<div class="field"><label for="csr-upload">Upload a PEM request</label>
+          <input type="file" id="csr-upload" accept=".csr,.pem"><p class="error-text" role="alert" id="csr-file-error"></p></div>
+          <div id="csr-prepare-form"></div>` :
+          empty('No issuing CA', 'Create and activate a VERNIMP issuing CA first.', linkButton('Certificate authorities', '#settings/ca')), { id: 'csr-prepare-title' })}`;
+    },
+    bind(root, { caProfiles }) {
+      const host = $('#csr-prepare-form', root);
+      if (!host) return;
+      V.forms.mount(host, {
+        id: 'csr-prepare',
+        labelledBy: 'csr-prepare-title',
+        submit: 'Review request',
+        cancel: { href: '#certificates' },
+        fields: [
+          { name: 'caId', label: 'Issuing CA', type: 'select', required: true, options: issuingChoices(caProfiles) },
+          { name: 'validityDays', label: 'Validity (days)', type: 'number', min: 1, max: 10950, value: 30, required: true },
+          { name: 'pem', label: 'PEM certificate signing request', type: 'textarea', rows: 9, mono: true, required: true,
+            hint: 'Paste the CSR or upload a file. The private key stays with the requester.' },
+        ],
+        onSubmit: (body) => api.call('prepareCSR', { body }),
+        onSuccess: (result) => { location.hash = csrHref(result.certificateId); },
+      });
+      const upload = $('#csr-upload', root);
+      upload.onchange = async () => {
+        const [file] = upload.files;
+        if (!file) return;
+        const error = $('#csr-file-error', root);
+        error.textContent = '';
+        upload.value = '';
+        if (file.size > csrFileLimit) {
+          error.textContent = 'This file is larger than 96 KiB. Choose a PEM CSR file of 96 KiB or less.';
+          return;
+        }
+        let pem;
+        try {
+          pem = await file.text();
+        } catch {
+          if (host.isConnected) error.textContent = 'This file could not be read. Choose it again, or paste the CSR into the field below.';
+          return;
+        }
+        if (!host.isConnected) return;
+        const field = host.querySelector('textarea[name="pem"]');
+        field.value = pem;
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.focus();
+      };
+    },
+  };
+
+  views['csr-review'] = {
+    ...certNav,
+    title: 'Review CSR',
+    async load({ id }) {
+      const [{ caProfiles }, request] = await Promise.all([load('caProfiles'), load('csrRequest', id)]);
+      return { request, requestId: id, ca: caProfiles.find((profile) => profile.id === request.caId) };
+    },
+    render({ request: r, requestId, ca }) {
+      const id = encodeURIComponent(r.certificateId);
+      const file = (format) => '/api/v1/csr-requests/' + encodeURIComponent(requestId) + '/certificate/' + format;
+      return html`${title(r.versionId ? 'Certificate signed' : 'Review CSR', null, environment(r.environment))}
+        ${panel('Certificate details', html`<dl class="facts">
+          <div><dt>DNS names</dt><dd>${r.names.join(', ')}</dd></div>
+          <div><dt>Issuing CA</dt><dd>${ca?.name || r.caId}</dd></div>
+          <div><dt>Requested validity</dt><dd>${r.validityDays} days</dd></div>
+          <div><dt>Public key type</dt><dd>${r.keyType}</dd></div>
+        </dl>
+        <div class="form-actions">
+          ${r.versionId ? html`${linkButton('Download PEM chain', file('pem'), 'primary')}
+            ${linkButton('Download DER certificate', file('der'))}${linkButton('View certificate', '#certificates/' + id)}` :
+            button('Sign certificate…', { action: 'sign-reviewed-csr', tone: 'primary', allowed: may('sign_csr'), reason: roleReason('sign_csr') })}
+        </div>`)}`;
+    },
+  };
+
+  V.actions.register('sign-reviewed-csr', () => {
+    const { request: r, ca } = V.current.data;
+    const certificate = { type: 'certificate', id: r.certificateId, name: r.names.join(', '), environment: r.environment };
+    return V.approvals.perform({
+      heading: 'Sign a certificate for ' + r.names[0],
+      body: html`<p>${r.names.join(', ')} · ${r.validityDays} days · ${r.keyType}</p>`,
+      question: { action: 'issue', certificateId: r.certificateId },
+      subjects: [certificate, { type: 'ca_profile', id: r.caId, name: ca?.name || r.caId, environment: r.environment }],
+      confirmObject: { type: 'certificate', id: r.certificateId },
+      confirm: 'Sign certificate',
+      hasKey: false,
+      request: () => ['signCSR', { params: { id: r.certificateId }, body: {} }],
+      after: () => V.app.reload(),
+    });
+  });
+})();

@@ -1,0 +1,611 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/agentproof"
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
+)
+
+func (s *Server) workerAdminRoutes() []route {
+	return []route{
+		{http.MethodGet, "/api/v1/agent-packages/{platform}", false, authz.Manage, s.agentPackage},
+		{http.MethodGet, "/api/v1/hosts", false, authz.Read, s.workerHosts},
+		{http.MethodGet, "/api/v1/hosts/{id}", false, authz.Read, s.workerHost},
+		{http.MethodGet, "/api/v1/hosts/{id}/inventory", false, authz.Read, s.workerInventory},
+		{http.MethodPost, "/api/v1/hosts/{id}/inspect", false, authz.Deploy, s.workerInspect},
+		{http.MethodPost, "/api/v1/hosts/{id}/mode", false, authz.Deploy, s.workerMode},
+		{http.MethodPost, "/api/v1/hosts/{id}/agent-update-policy", false, authz.Manage, s.workerAgentUpdatePolicy},
+		{http.MethodPost, "/api/v1/hosts/{id}/agent-update", false, authz.Manage, s.workerAgentUpdate},
+		{http.MethodPost, "/api/v1/hosts/{id}/pkcs12-passwords", false, authz.Manage, s.workerLinuxPassword},
+		{http.MethodPost, "/api/v1/hosts/automatic-agent-updates", false, authz.Manage, s.workerAutomaticAgentUpdates},
+		{http.MethodGet, "/api/v1/settings/production-agent-updates", false, authz.Read, s.productionAgentUpdateSettings},
+		{http.MethodPost, "/api/v1/settings/production-agent-updates", false, authz.Manage, s.setProductionAgentUpdatePolicy},
+		{http.MethodPost, "/api/v1/settings/production-agent-updates/clear-halt", false, authz.Manage, s.clearProductionAgentReleaseHalt},
+		{http.MethodPost, "/api/v1/settings/production-agent-updates/release-slot", false, authz.Manage, s.releaseProductionAgentSlot},
+		{http.MethodPost, "/api/v1/hosts/enrolments", false, authz.Manage, s.workerEnrolment},
+		{http.MethodGet, "/api/v1/hosts/enrollment-codes", false, authz.Manage, s.workerBulkCodes},
+		{http.MethodPost, "/api/v1/hosts/enrollment-codes", false, authz.Manage, s.workerCreateBulkCode},
+		{http.MethodDelete, "/api/v1/hosts/enrollment-codes/{id}", false, authz.Manage, s.workerRevokeBulkCode},
+		{http.MethodPost, "/api/v1/hosts/{id}/confirm", false, authz.Manage, s.workerConfirm},
+		{http.MethodPost, "/api/v1/hosts/{id}/reject", false, authz.Manage, s.workerReject},
+		{http.MethodPost, "/api/v1/hosts/{id}/revoke", false, authz.Manage, s.workerRevoke},
+		{http.MethodPost, "/api/v1/hosts/{id}/reinstate", false, authz.Manage, s.workerReinstate},
+	}
+}
+
+func (s *Server) workerLinuxPassword(c *call) (int, any, error) {
+	var in struct {
+		Password secretField `json:"password"`
+	}
+	defer in.Password.value.Zero()
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	id, err := s.as(c).StoreWorkerLinuxPassword(c.r.Context(), c.id(), in.Password.value)
+	if err != nil {
+		return workerAdminStatus(err)
+	}
+	return http.StatusCreated, map[string]string{"password_secret_id": id}, nil
+}
+
+func workerAdminStatus(err error) (int, any, error) {
+	if errors.Is(err, workerchan.ErrUnavailable) {
+		return http.StatusServiceUnavailable, map[string]string{"error": "the worker channel is unavailable"}, nil
+	}
+	return 0, nil, err
+}
+
+func (s *Server) workerHosts(c *call) (int, any, error) {
+	if !authz.VisibleOwner(c.r.Context(), "") {
+		return s.teamHosts(c)
+	}
+	h, err := s.Service.As(lifecycle.Actor{ID: c.user.ID, Role: authz.Role(c.user.Role)}).ListWorkerHosts(c.r.Context())
+	if err != nil {
+		return failed(err)
+	}
+	update, err := s.as(c).WorkerAgentUpdates(c.r.Context(), "")
+	if err != nil {
+		return workerAdminStatus(err)
+	}
+	var names []string
+	if s.WorkerNames != nil && authz.Allow(authz.Role(c.user.Role), authz.Manage) {
+		names = s.WorkerNames()
+	}
+	return http.StatusOK, struct {
+		Hosts            []workerchan.Host            `json:"hosts"`
+		Update           workerchan.AgentUpdateStatus `json:"agent_updates"`
+		Packages         []agentPackageInfo           `json:"agent_packages,omitempty"`
+		WorkerPort       string                       `json:"worker_port,omitempty"`
+		WorkerNames      []string                     `json:"worker_names,omitempty"`
+		AdoptionDisabled bool                         `json:"adoptionDisabled,omitempty"`
+	}{h, update, s.availablePackages(c), s.WorkerPort, names, s.WorkerAdoptionDisabled}, nil
+}
+
+func (s *Server) workerHost(c *call) (int, any, error) {
+	h, err := s.as(c).GetWorkerHost(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	v, err := s.as(c).WorkerInventory(c.r.Context(), h.ID)
+	if err != nil {
+		return failed(err)
+	}
+	update, err := s.as(c).WorkerAgentUpdates(c.r.Context(), h.ID)
+	if err != nil {
+		return workerAdminStatus(err)
+	}
+	return ok(struct {
+		workerchan.Host
+		Observations     workerchan.InspectionView    `json:"observations"`
+		Update           workerchan.AgentUpdateStatus `json:"agent_updates"`
+		AdoptionDisabled bool                         `json:"adoptionDisabled,omitempty"`
+	}{h, v, update, s.WorkerAdoptionDisabled})
+}
+
+func (s *Server) workerInventory(c *call) (int, any, error) {
+	v, err := s.as(c).WorkerInventory(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(v)
+}
+
+func (s *Server) workerInspect(c *call) (int, any, error) {
+	if c.r.ContentLength != 0 {
+		if err := decode(c, &struct{}{}); err != nil {
+			return failed(err)
+		}
+	}
+	key, err := c.key()
+	if err != nil {
+		return failed(err)
+	}
+	j, created, err := s.as(c).InspectWorkerHost(c.r.Context(), c.id(), key)
+	if err != nil {
+		return workerAdminStatus(err)
+	}
+	return accepted(j, "", created)
+}
+
+func (s *Server) workerMode(c *call) (int, any, error) {
+	var in struct {
+		Mode string `json:"mode"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	h, err := s.as(c).SetWorkerHostMode(c.r.Context(), c.id(), in.Mode)
+	if err != nil {
+		return workerAdminStatus(err)
+	}
+	return ok(h)
+}
+
+type workerEnrolmentView struct {
+	Code      string    `json:"code"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (s *Server) workerEnrolment(c *call) (int, any, error) {
+	var in lifecycle.WorkerEnrolmentInput
+	if err := decode(c, &in); err != nil {
+		return 0, nil, err
+	}
+	code, until, err := s.Service.As(lifecycle.Actor{ID: c.user.ID, Role: authz.Role(c.user.Role)}).CreateWorkerEnrolment(c.r.Context(), in)
+	if err != nil {
+		return workerAdminStatus(err)
+	}
+	defer code.Zero()
+	// One deliberate secret response. This endpoint is not in idempotentCreates.
+	return http.StatusCreated, workerEnrolmentView{string(code.Reveal()), until}, nil
+}
+
+func (s *Server) workerBulkCodes(c *call) (int, any, error) {
+	items, err := s.as(c).WorkerBulkCodes(c.r.Context())
+	if err != nil {
+		return workerAdminStatus(err)
+	}
+	return ok(struct {
+		Items []workerchan.BulkCode `json:"items"`
+	}{items})
+}
+
+func (s *Server) workerCreateBulkCode(c *call) (int, any, error) {
+	var body struct {
+		Name        string          `json:"name"`
+		Environment string          `json:"environment"`
+		Expires     json.RawMessage `json:"expiresAt"`
+	}
+	if err := decode(c, &body); err != nil {
+		return failed(err)
+	}
+	in := lifecycle.WorkerBulkCodeInput{Name: body.Name, Environment: body.Environment}
+	// Only omission selects an unlimited lifetime. Reject a supplied null
+	// just like any other invalid deadline.
+	if body.Expires != nil && (json.Unmarshal(body.Expires, &in.Expires) != nil || in.Expires == nil) {
+		return failed(errBadRequest)
+	}
+	b, code, err := s.as(c).CreateWorkerBulkCode(c.r.Context(), in)
+	if err != nil {
+		return workerAdminStatus(err)
+	}
+	defer code.Zero()
+	c.w.Header().Set("Cache-Control", "no-store")
+	return http.StatusCreated, struct {
+		workerchan.BulkCode
+		Code string `json:"code"`
+	}{b, string(code.Reveal())}, nil
+}
+
+func (s *Server) workerRevokeBulkCode(c *call) (int, any, error) {
+	if c.r.ContentLength != 0 {
+		if err := decode(c, &struct{}{}); err != nil {
+			return failed(err)
+		}
+	}
+	return http.StatusNoContent, nil, s.as(c).RevokeWorkerBulkCode(c.r.Context(), c.id())
+}
+
+func (s *Server) workerConfirm(c *call) (int, any, error) {
+	var in struct {
+		Fingerprint string  `json:"fingerprint"`
+		Environment *string `json:"environment"`
+	}
+	if err := decode(c, &in); err != nil {
+		return 0, nil, err
+	}
+	var h workerchan.Host
+	var err error
+	if in.Environment != nil {
+		h, err = s.as(c).AdoptWorkerHost(c.r.Context(), c.id(), in.Fingerprint, *in.Environment)
+	} else {
+		h, err = s.as(c).ConfirmWorkerHost(c.r.Context(), c.id(), in.Fingerprint)
+	}
+	if err != nil {
+		return workerAdminStatus(err)
+	}
+	return http.StatusOK, h, nil
+}
+
+func (s *Server) workerReject(c *call) (int, any, error) {
+	if c.r.ContentLength != 0 {
+		if err := decode(c, &struct{}{}); err != nil {
+			return 0, nil, err
+		}
+	}
+	return http.StatusNoContent, nil, s.Service.As(lifecycle.Actor{ID: c.user.ID, Role: authz.Role(c.user.Role)}).RejectWorkerHost(c.r.Context(), c.r.PathValue("id"))
+}
+
+func (s *Server) workerRevoke(c *call) (int, any, error) {
+	var in typedConfirmation
+	if c.r.ContentLength != 0 {
+		if err := decode(c, &in); err != nil {
+			return 0, nil, err
+		}
+	}
+	h, err := s.as(c).GetWorkerHost(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	if err := requireTypedName("revoke", in.TypedName, h.Hostname); err != nil {
+		return failed(err)
+	}
+	return http.StatusNoContent, nil, s.as(c).RevokeWorkerHost(c.r.Context(), c.id())
+}
+
+func (s *Server) workerReinstate(c *call) (int, any, error) {
+	var in struct {
+		Fingerprint string `json:"fingerprint"`
+	}
+	if err := decode(c, &in); err != nil {
+		return 0, nil, err
+	}
+	h, err := s.Service.As(lifecycle.Actor{ID: c.user.ID, Role: authz.Role(c.user.Role)}).ReinstateWorkerHost(c.r.Context(), c.r.PathValue("id"), in.Fingerprint)
+	if err != nil {
+		return workerAdminStatus(err)
+	}
+	return http.StatusOK, h, nil
+}
+
+const (
+	workerPrefix         = "/worker/v1/"
+	workerBootstrapBurst = 6
+	workerBootstrapEvery = 10 * time.Second
+	workerRequestsBurst  = 120
+	workerRequestsEvery  = 500 * time.Millisecond
+	workerJSONDepth      = workerchan.ReportJSONDepth
+	maxWorkerLease       = 32 << 10
+	maxEnrollmentLease   = 48 << 10
+)
+
+type workerRoute struct {
+	action string
+	max    int64
+}
+
+var workerRoutes = []workerRoute{{"enrol", 16 << 10}, {"claim", 1024}, {"poll", 4 << 10}, {"artifact", 1024}, {"report", workerchan.MaxReport}, {"renew", 1024}}
+
+// WorkerHandler runs only on the separate TLS listener. Do not serve a console
+// route or allow URL rewriting here, even for a worker with a valid certificate.
+func (s *Server) WorkerHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Vernimp-Worker-Versions", workerchan.Version)
+		w.Header().Set("Vernimp-Worker-Features", "shared-binding, failure-reason, failure-detail, binding-discovery, extended-discovery")
+		if r.TLS == nil {
+			writeError(w, http.StatusUnauthorized, "worker HTTPS is required")
+			return
+		}
+		var route workerRoute
+		method := http.MethodPost
+		agentVersion, agentPath := strings.CutPrefix(r.URL.EscapedPath(), workerPrefix+workerAgentPath)
+		if agentPath && agentVersion != "" && !strings.ContainsAny(agentVersion, "/%") {
+			route = workerRoute{action: "agent"}
+			method = http.MethodGet
+		}
+		if proofVersion, proofPath := strings.CutPrefix(r.URL.EscapedPath(), workerPrefix+workerAgentProofPath); proofPath && proofVersion != "" && !strings.ContainsAny(proofVersion, "/%") {
+			route, agentVersion = workerRoute{action: "agent_proof"}, proofVersion
+			method = http.MethodGet
+		}
+		for _, test := range workerRoutes {
+			if r.URL.EscapedPath() == workerPrefix+test.action {
+				route = test
+				break
+			}
+		}
+		if route.action == "" {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		if r.Method != method {
+			w.Header().Set("Allow", method)
+			writeError(w, http.StatusMethodNotAllowed, method+" required")
+			return
+		}
+		if !s.hostAllowed(r.Host) {
+			writeError(w, http.StatusMisdirectedRequest, "this host name is not served here")
+			return
+		}
+		if r.Header.Get("Vernimp-Worker-Version") != workerchan.Version {
+			writeError(w, http.StatusUpgradeRequired, "unsupported worker protocol version")
+			return
+		}
+		src := source(r)
+		if ip, err := netip.ParseAddr(src); err == nil {
+			src = ip.WithZone("").Unmap().String()
+		}
+		bootstrap := route.action == "enrol" || route.action == "claim"
+		s.limiters()
+		limiter, key := s.workerRequests, ratelimit.SourceKey(src)
+		if bootstrap {
+			limiter, key = s.workerBootstrap, src
+		}
+		if ok, wait := limiter.Allow(key); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+			s.workerRefused(w, r, src, route.action, http.StatusTooManyRequests, "too many worker requests")
+			return
+		}
+		// Consume bounded bytes before checking media type or identity, but do
+		// not decode attacker-controlled fields before identity and quarantine.
+		if r.ContentLength > route.max {
+			writeError(w, http.StatusRequestEntityTooLarge, "the worker request is too large")
+			return
+		}
+		raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, route.max))
+		defer clear(raw)
+		var size *http.MaxBytesError
+		if errors.As(readErr, &size) {
+			writeError(w, http.StatusRequestEntityTooLarge, "the worker request is too large")
+			return
+		}
+		if method == http.MethodPost {
+			mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil || mt != "application/json" {
+				writeError(w, http.StatusUnsupportedMediaType, "the request body must be application/json")
+				return
+			}
+		}
+		var leaf *x509.Certificate
+		if len(r.TLS.PeerCertificates) != 0 {
+			leaf = r.TLS.PeerCertificates[0]
+		}
+		result, err := s.Service.As(lifecycle.WorkerActor()).WorkerRequest(r.Context(), route.action, src, leaf, func() (lifecycle.WorkerInput, error) {
+			if readErr != nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
+				return lifecycle.WorkerInput{}, workerchan.ErrInvalid
+			}
+			if route.action == "agent" || route.action == "agent_proof" {
+				ids := r.Header.Values("Vernimp-Agent-Lease")
+				if len(ids) != 1 {
+					return lifecycle.WorkerInput{}, workerchan.ErrInvalid
+				}
+				return lifecycle.WorkerInput{Version: agentVersion, Lease: ids[0]}, nil
+			}
+			if !workerchan.ValidReportJSON(raw) {
+				return lifecycle.WorkerInput{}, workerchan.ErrInvalid
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			return decodeWorker(&call{w: w, r: r}, route.action)
+		})
+		if err != nil {
+			status, msg := http.StatusServiceUnavailable, "worker channel is unavailable"
+			switch {
+			case errors.Is(err, workerchan.ErrSuspended) && route.action == "poll":
+				status, msg = http.StatusConflict, "worker request does not match the required state"
+				limiter.Refund(key)
+			case errors.Is(err, workerchan.ErrAuth), errors.Is(err, workerchan.ErrSuspended):
+				status, msg = http.StatusUnauthorized, "worker authentication required"
+			case errors.Is(err, workerchan.ErrSource):
+				status, msg = http.StatusForbidden, "worker source address is not approved"
+			case errors.Is(err, workerchan.ErrLease), errors.Is(err, workerchan.ErrConflict), errors.Is(err, lifecycle.ErrConflict),
+				errors.Is(err, workerchan.ErrAgentProofMissing):
+				status, msg = http.StatusConflict, "worker request does not match the required state"
+			case errors.Is(err, workerchan.ErrInvalid):
+				status, msg = http.StatusBadRequest, "invalid worker request"
+			}
+			s.workerRefused(w, r, src, route.action, status, msg)
+			return
+		}
+		if !bootstrap && route.action != "agent" && route.action != "agent_proof" {
+			limiter.Refund(key)
+		}
+		switch v := result.(type) {
+		case workerchan.Certificate:
+			status := http.StatusOK
+			if v.State == "pending" {
+				status = http.StatusAccepted
+			}
+			writeJSON(w, status, v)
+		case workerchan.Lease:
+			defer v.Password.Zero()
+			defer v.ArtifactToken.Zero()
+			for _, password := range v.BindingPasswords {
+				defer password.Zero()
+			}
+			w.Header().Set("Vernimp-Agent-Update-Policy", v.AgentPolicy)
+			if len(v.LinuxRemovedReceipts) > 0 {
+				w.Header().Set(workerchan.LinuxRemovedReceiptsHeader, strings.Join(v.LinuxRemovedReceipts, ","))
+			} else if v.LinuxReceiptRetention {
+				w.Header().Set(workerchan.LinuxRemovedReceiptsHeader, "-")
+			}
+			if v.AgentAck != "" {
+				w.Header().Set("Vernimp-Agent-Update-Ack", v.AgentAck)
+			}
+			if v.AgentRollbackOverride != "" {
+				w.Header().Set("Vernimp-Agent-Rollback-Override", v.AgentRollbackOverride)
+			}
+			if v.ID == "" {
+				s.setWorkerPollHeaders(r.Context(), w, v.Mode)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			answer := leaseAnswer(v)
+			defer clear(answer.Operation)
+			payload, err := json.Marshal(answer)
+			defer clear(payload)
+			limit := maxWorkerLease
+			if v.Operation.Enrollment != nil {
+				limit = maxEnrollmentLease
+			}
+			if err != nil || len(payload) > limit {
+				writeError(w, http.StatusServiceUnavailable, "worker channel is unavailable")
+				return
+			}
+			if v.Operation.Enrollment != nil {
+				w.Header().Set("Vernimp-Agent-Enrollment", "1")
+			}
+			s.setWorkerPollHeaders(r.Context(), w, v.Mode)
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = w.Write(payload)
+		case agentproof.Proof:
+			writeJSON(w, http.StatusOK, v)
+		case lifecycle.WorkerAgentBinary:
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", strconv.Itoa(len(v.Data)))
+			w.Header().Set("Vernimp-Agent-SHA256", v.SHA256)
+			_, _ = w.Write(v.Data)
+		case []byte:
+			defer clear(v)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", strconv.Itoa(len(v)))
+			_, _ = w.Write(v)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+}
+
+func (s *Server) setWorkerPollHeaders(ctx context.Context, w http.ResponseWriter, mode string) {
+	w.Header().Set("Vernimp-Worker-Mode", mode)
+	if origin := s.Service.AgentConsoleURL(ctx); origin != "" {
+		w.Header().Set("Vernimp-Console-URL", origin)
+	}
+}
+
+func (s *Server) workerRefused(w http.ResponseWriter, r *http.Request, src, action string, status int, msg string) {
+	_ = s.Audit.Aggregate(r.Context(), audit.Event{Actor: "worker_channel", Action: "worker.request_refused", Outcome: audit.OutcomeDenied,
+		Detail: map[string]any{"source": src, "operation": action, "status": status}})
+	writeError(w, status, msg)
+}
+
+func decodeWorker(c *call, action string) (lifecycle.WorkerInput, error) {
+	var out lifecycle.WorkerInput
+	var err error
+	switch action {
+	case "enrol":
+		var b struct {
+			Hostname string          `json:"hostname"`
+			Code     json.RawMessage `json:"code"`
+			Adoption json.RawMessage `json:"adoption"`
+			Receipt  secretField     `json:"receipt"`
+			CSR      string          `json:"csr"`
+		}
+		err = decode(c, &b)
+		out.Hostname, out.Receipt = b.Hostname, b.Receipt.value
+		defer clear(b.Code)
+		if err == nil && b.Adoption != nil {
+			if b.Code != nil || !bytes.Equal(b.Adoption, []byte("true")) {
+				return out, workerchan.ErrInvalid
+			}
+			out.Adoption = true
+		} else if err == nil && b.Code != nil {
+			var code secretField
+			err = code.UnmarshalJSON(b.Code)
+			out.Code = code.value
+		}
+		if err == nil {
+			out.CSR, err = base64.StdEncoding.Strict().DecodeString(b.CSR)
+			if err == nil && base64.StdEncoding.EncodeToString(out.CSR) != b.CSR {
+				err = workerchan.ErrInvalid
+			}
+		}
+	case "claim":
+		var b struct {
+			Receipt secretField `json:"receipt"`
+		}
+		err = decode(c, &b)
+		out.Receipt = b.Receipt.value
+	case "poll":
+		var b struct {
+			Version                 string                  `json:"agent_version"`
+			LegacyMode              string                  `json:"legacy_mode"`
+			Linux                   *linuxbinding.HostScope `json:"linux"`
+			LinuxReceiptKeys        []string                `json:"linux_receipt_keys"`
+			LinuxReceiptQuarantined bool                    `json:"linux_receipt_quarantined"`
+		}
+		err = decode(c, &b)
+		out.Version = b.Version
+		out.LegacyMode = b.LegacyMode
+		if err == nil {
+			out.AgentPoll, err = workerAgentPoll(c.r)
+			out.AgentPoll.Linux = b.Linux
+			out.AgentPoll.LinuxReceiptKeys = b.LinuxReceiptKeys
+			out.AgentPoll.LinuxReceiptQuarantined = b.LinuxReceiptQuarantined
+		}
+	case "artifact":
+		var b struct {
+			ID    string      `json:"id"`
+			Lease string      `json:"lease"`
+			Token secretField `json:"token"`
+		}
+		err = decode(c, &b)
+		out.ID, out.Lease, out.ArtifactToken = b.ID, b.Lease, b.Token.value
+	case "report":
+		err = decode(c, &out.Report)
+	case "renew":
+		err = decode(c, &struct{}{})
+	}
+	return out, err
+}
+
+type workerLeaseAnswer struct {
+	ID        string          `json:"id"`
+	Lease     string          `json:"lease"`
+	Seconds   int             `json:"lease_seconds"`
+	Operation json.RawMessage `json:"operation"`
+}
+
+func leaseAnswer(v workerchan.Lease) workerLeaseAnswer {
+	// Secret fields exist only in the worker wire response, never in the
+	// generic operation/result types or the kept API answer store.
+	type op struct {
+		workerchan.Operation
+		Password         string            `json:"password,omitempty"`
+		Token            string            `json:"artifact_token,omitempty"`
+		Unbind           *string           `json:"fingerprint,omitempty"`
+		BindingPasswords map[string]string `json:"binding_passwords,omitempty"`
+	}
+	body := workerLeaseAnswer{ID: v.ID, Lease: v.Lease, Seconds: v.Seconds}
+	o := op{Operation: v.Operation, Password: string(v.Password.Reveal()), Token: string(v.ArtifactToken.Reveal())}
+	if len(v.BindingPasswords) != 0 {
+		o.BindingPasswords = make(map[string]string, len(v.BindingPasswords))
+		for id, password := range v.BindingPasswords {
+			o.BindingPasswords[id] = string(password.Reveal())
+		}
+	}
+	// An embedded and explicit field of the same name does not fall through
+	// when empty; always set it when the operation specifies the fingerprint.
+	if v.Operation.Fingerprint != "" || v.Operation.Kind == workerchan.Bind {
+		o.Unbind = &v.Operation.Fingerprint
+	}
+	body.Operation, _ = json.Marshal(o)
+	return body
+}

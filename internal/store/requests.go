@@ -1,0 +1,162 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+)
+
+const (
+	RequestNew    = "new_certificate"
+	RequestRenew  = "renew"
+	RequestRevoke = "revoke"
+
+	RequestSubmitted = "submitted"
+	RequestApproved  = "approved"
+	RequestRejected  = "rejected"
+	RequestRunning   = "running"
+	RequestDone      = "done"
+	RequestFailed    = "failed"
+)
+
+type RequestInput struct {
+	CertificateID     string   `json:"certificateId"`
+	CertificateName   string   `json:"certificateName"`
+	VersionID         string   `json:"versionId"`
+	Names             []string `json:"names"`
+	CAProfileID       string   `json:"caProfileId"`
+	DNSProfileIDs     []string `json:"dnsProfileIds"`
+	ConsumerID        string   `json:"consumerId"`
+	ConsumerName      string   `json:"consumerName,omitempty"`
+	ConnectionID      string   `json:"connectionId,omitempty"`
+	TemplateID        string   `json:"templateId,omitempty"`
+	TemplateVersionID string   `json:"templateVersionId,omitempty"`
+	KeyPolicy         string   `json:"keyPolicy,omitempty"`
+	Preauthorized     bool     `json:"preauthorized,omitempty"`
+}
+
+type CertificateRequest struct {
+	ID, RequesterID, TeamID, Kind, State, Environment string
+	Production                                        bool
+	Input                                             RequestInput
+	CSR                                               []byte
+	ReviewerID, ActingTeamID, ApprovalID              string
+	JobID, ResultVersionID, Reason                    string
+	Created, Updated                                  time.Time
+	RequesterName                                     string
+	RequesterHasTeamGrant                             bool
+}
+
+const requestCols = `id,requester_id,team_id,kind,state,environment,production,input,
+	COALESCE(reviewer_id,''),COALESCE(acting_team_id,''),approval_id,job_id,result_version_id,reason,created_ms,updated_ms,
+	(SELECT COALESCE(NULLIF(u.display_name,''),u.username) FROM users u WHERE u.id=certificate_requests.requester_id),
+	EXISTS (SELECT 1 FROM users u JOIN team_member_sources m ON m.team_id=certificate_requests.team_id
+		WHERE u.id=certificate_requests.requester_id AND u.disabled=0 AND ` + teamMemberSQL + `)`
+
+func scanRequest(row interface{ Scan(...any) error }) (CertificateRequest, error) {
+	var req CertificateRequest
+	var input string
+	var created, updated int64
+	err := row.Scan(&req.ID, &req.RequesterID, &req.TeamID, &req.Kind, &req.State, &req.Environment, &req.Production, &input,
+		&req.ReviewerID, &req.ActingTeamID, &req.ApprovalID, &req.JobID, &req.ResultVersionID, &req.Reason, &created, &updated,
+		&req.RequesterName, &req.RequesterHasTeamGrant)
+	if err != nil {
+		return req, notFound(err)
+	}
+	req.Created, req.Updated = T(created), T(updated)
+	return req, json.Unmarshal([]byte(input), &req.Input)
+}
+
+func GetCertificateRequest(ctx context.Context, q Querier, id string) (CertificateRequest, error) {
+	return scanRequest(q.QueryRowContext(ctx, `SELECT `+requestCols+` FROM certificate_requests WHERE id=?`, id))
+}
+
+func RequestCSR(ctx context.Context, q Querier, id string) ([]byte, error) {
+	var der []byte
+	err := q.QueryRowContext(ctx, `SELECT csr_der FROM certificate_requests WHERE id=?`, id).Scan(&der)
+	return der, notFound(err)
+}
+
+func SetCertificatePublicCSR(ctx context.Context, q Querier, certID string, der []byte) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO certificate_public_csrs(certificate_id,der) VALUES(?,?)`, certID, der)
+	return err
+}
+
+// HasCertificatePublicCSR checks custody before first issuance without reading the CSR.
+func HasCertificatePublicCSR(ctx context.Context, q Querier, certID string) (bool, error) {
+	var exists bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM certificate_public_csrs WHERE certificate_id=?)`, certID).Scan(&exists)
+	return exists, err
+}
+
+func CertificatePublicCSR(ctx context.Context, q Querier, certID string) ([]byte, error) {
+	var der []byte
+	err := q.QueryRowContext(ctx, `SELECT der FROM certificate_public_csrs WHERE certificate_id=?`, certID).Scan(&der)
+	return der, notFound(err)
+}
+
+func PortalVersionByJob(ctx context.Context, q Querier, jobID string) (Version, error) {
+	v, err := GetVersionByOrder(ctx, q, jobID)
+	if err != ErrNotFound {
+		return v, err
+	}
+	var orderID string
+	if err := q.QueryRowContext(ctx, `SELECT o.id FROM acme_orders o JOIN versions v ON v.order_id=o.id WHERE o.job_id=?`, jobID).Scan(&orderID); err != nil {
+		return v, notFound(err)
+	}
+	return GetVersionByOrder(ctx, q, orderID)
+}
+
+func CountOpenRequests(ctx context.Context, q Querier, requester string) (int, error) {
+	var count int
+	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM certificate_requests WHERE requester_id=? AND state IN ('submitted','approved','running')`, requester).Scan(&count)
+	return count, err
+}
+
+func InsertCertificateRequest(ctx context.Context, q Querier, req CertificateRequest) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO certificate_requests(id,requester_id,team_id,kind,state,environment,production,input,csr_der,created_ms,updated_ms)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, req.ID, req.RequesterID, req.TeamID, req.Kind, req.State, req.Environment,
+		req.Production, jsonString(req.Input), req.CSR, Ms(req.Created), Ms(req.Updated))
+	return mapUnique(err)
+}
+
+func UpdateCertificateRequest(ctx context.Context, q Querier, req CertificateRequest, previous string) error {
+	res, err := q.ExecContext(ctx, `UPDATE certificate_requests SET state=?,reviewer_id=NULLIF(?,''),acting_team_id=NULLIF(?,''),approval_id=?,
+		job_id=?,result_version_id=?,reason=?,updated_ms=? WHERE id=? AND state=?`, req.State, req.ReviewerID, req.ActingTeamID, req.ApprovalID,
+		req.JobID, req.ResultVersionID, req.Reason, Ms(req.Updated), req.ID, previous)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrConflict
+	}
+	return err
+}
+
+// ListCertificateRequests limits visible rows in the query, before ordering.
+func ListCertificateRequests(ctx context.Context, q Querier, requester string, reviewTeams []string, globalAdmin bool) ([]CertificateRequest, error) {
+	return listCertificateRequests(ctx, q, `? OR requester_id=? OR (production=0 AND team_id IN (SELECT value FROM json_each(?)))
+		ORDER BY created_ms DESC,id DESC`, globalAdmin, requester, jsonString(reviewTeams))
+}
+
+func RunningCertificateRequests(ctx context.Context, q Querier) ([]CertificateRequest, error) {
+	return listCertificateRequests(ctx, q, `state IN ('approved','running') ORDER BY updated_ms,id LIMIT 50`)
+}
+
+func listCertificateRequests(ctx context.Context, q Querier, where string, args ...any) ([]CertificateRequest, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+requestCols+` FROM certificate_requests WHERE `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CertificateRequest{}
+	for rows.Next() {
+		req, err := scanRequest(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, req)
+	}
+	return out, rows.Err()
+}

@@ -1,0 +1,21 @@
+[Unit]
+Description=Take the pre-update VERNIMP database backup as the service user
+ConditionPathExists=/etc/vernimp/update/hold
+
+[Service]
+Type=oneshot
+User=vernimp
+Group=vernimp
+ExecStart=/opt/vernimp/vernimp-updater backup
+WorkingDirectory=/var/lib/vernimp
+UMask=0077
+LoadCredential=kek:/etc/vernimp/kek
+StateDirectory=vernimp
+StateDirectoryMode=0750
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX

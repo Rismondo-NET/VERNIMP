@@ -1,0 +1,347 @@
+// What the API's objects mean for the person using the console: which stage a delivery is at, what the
+// next sensible step is, how far set-up has come. Pure functions of the server's data, no markup.
+(() => {
+  'use strict';
+  const V = (window.Vernimp = window.Vernimp || {});
+
+  const STAGES = [
+    ['issued', 'Issued'],
+    ['staged', 'Staged'],
+    ['imported', 'Imported'],
+    ['bound', 'Bound'],
+    ['verified', 'Verified'],
+  ];
+  const ACTIVE = ['pending', 'running', 'rolling_back'];
+  const PARKED = ['failed', 'needs_attention'];
+
+  // A shared adapter can serve several operating systems. With no poll
+  // yet, leave the choices visible and let the operator know why.
+  function bindingKinds(consumer, adapter) {
+    return (adapter?.binding_kinds || []).filter(k =>
+      !k.agent_platform || !consumer?.agentPlatform || k.agent_platform === consumer.agentPlatform);
+  }
+
+  /** The place (binding) of a delivery that belongs to one binding. */
+  const placeOf = (deployment, bindingId) => deployment?.bindings?.find((p) => p.bindingId === bindingId) || null;
+  // The consumer API returns the latest delivery for the certificate. It can predate a
+  // binding. Pending work may have no plan yet and imports don't select any binding.
+  function bindingDelivery(binding) {
+    const d = binding?.deployment;
+    if (!d || d.mode === 'import') return d;
+    if (d.bindings?.length || d.state === 'succeeded') return placeOf(d, binding.id) ? d : null;
+    return d;
+  }
+  const isActive = (d) => !!d && ACTIVE.includes(d.state);
+  const isParked = (d) => !!d && PARKED.includes(d.state);
+  // The delivery retains its original endpoints. A binding can now name a
+  // different service, even with the same number of endpoints.
+  const afterReadBack = (e) => Number.isFinite(Date.parse(e.checkedAt)) &&
+    (!e.configuredReadAt || Date.parse(e.checkedAt) >= Date.parse(e.configuredReadAt));
+  function leafProblem(d, place, endpoints) {
+    if (d?.state !== 'succeeded' || d.mode === 'import') return '';
+    const current = endpoints.filter(afterReadBack);
+    if (current.some((e) => e.servedFingerprint && (e.fingerprintMatch === false ||
+        (d.versionFingerprint && e.servedFingerprint !== d.versionFingerprint)))) return 'Serves a different certificate';
+    if (current.some((e) => e.error || !e.servedFingerprint)) return 'Live check failed';
+    if (current.length !== endpoints.length || current.some((e) => e.fingerprintMatch !== true) ||
+        (!current.length && (place?.verifiable || d.stage === 'verified')) ||
+        d.rollbackEndpoints?.some((e) => !place || e.bindingId === place.bindingId)) return 'Awaiting live check';
+    return '';
+  }
+  function liveProblem(d, place, endpoints) {
+    const observed = endpoints ?? (d.endpoints || []).filter((e) => !place || e.bindingId === place.bindingId);
+    const problem = leafProblem(d, place, observed);
+    if (problem) return problem;
+    if (observed.some((e) => e.nameMatch === false)) return 'Name mismatch';
+    if (observed.some((e) => e.chainResult !== 'trusted')) return 'Check the chain';
+    if (observed.some((e) => e.nameMatch !== true)) return 'Name not checked';
+    return '';
+  }
+  function bindingVerified(b) {
+    const d = bindingDelivery(b);
+    const place = placeOf(d, b.id);
+    return d?.state === 'succeeded' && d.mode === 'deploy' && !d.supersededBy && !place?.supersededBy &&
+      place?.state === 'verified' && place.verifiable && b.endpoints?.length > 0 && !leafProblem(d, place, b.endpoints);
+  }
+  const drifted = (d) => d.stage === 'verified' && d.endpoints?.some((e) => e.fingerprintMatch === false);
+  const hasNoEndpoint = (place) => !!place && place.verifiable === false;
+  /** A rollback wrote the place back but nothing could be probed: neither a success nor a failure. */
+  const restoredUnverified = (d, place) => (place ? !!place.restoredUnverified : !!d?.bindings?.some((p) => p.restoredUnverified));
+
+  /**
+   * The five stages of one delivery to one binding, each with what it is and the evidence the
+   * server holds. state: done | current | failed | pending | skipped | noendpoint
+   */
+  function stages(d, place) {
+    const reached = STAGES.findIndex(([key]) => key === d.stage);
+    const importOnly = d.mode === 'import';
+    const trouble = isParked(d) || d.state === 'rolling_back' || d.state === 'rolled_back';
+    return STAGES.map(([key, label], index) => {
+      let state;
+      if (importOnly && (key === 'bound' || key === 'verified')) state = 'skipped';
+      else if (index <= reached) state = 'done';
+      else if (index === reached + 1) state = d.state === 'rolled_back' || d.state === 'rolling_back' ? 'undone' : trouble ? 'failed' : d.state === 'succeeded' || d.state === 'superseded' ? 'pending' : 'current';
+      else state = 'pending';
+      if (key === 'verified' && hasNoEndpoint(place) && d.stage === 'bound' && d.state === 'succeeded') state = 'noendpoint';
+      const at = { issued: d.issuedAt, staged: d.stagedAt, imported: d.importedAt, bound: d.boundAt, verified: d.verifiedAt }[key];
+      return { key, label, state, at: state === 'done' ? at : null };
+    });
+  }
+
+  /** Why a delivery went wrong in one sentence: the server's cause when it sent one, else its old text. */
+  const whyText = (d) => V.causes.sentence(d?.failure, '') || d?.error || d?.cause || '';
+
+  /** How a delivery to one binding is described in one chip: [tone, text]. */
+  function deliveryLabel(d, place, endpoints) {
+    if (!d) return ['neutral', 'Never delivered'];
+    if (d.state === 'superseded' || d.supersededBy || place?.supersededBy) return ['neutral', 'Superseded'];
+    if (d.state === 'rolling_back') return ['info', 'Rolling back'];
+    // The tone of a rolled-back delivery is the server's own judgement of its cause: a restore that was checked
+    // is a warning, one an administrator asked for is information, one nobody proved is an error.
+    if (d.state === 'rolled_back') {
+      const severity = d.failure?.severity;
+      if (restoredUnverified(d, place)) return [severity === 'error' ? 'error' : 'info', 'Restored, not verified'];
+      return [severity === 'info' ? 'info' : severity === 'error' ? 'error' : 'warning', 'Rolled back'];
+    }
+    if (d.state === 'needs_attention') return ['error', 'Needs attention'];
+    if (d.state === 'failed') return ['error', 'Failed'];
+    if (isActive(d)) return ['info', 'In progress'];
+    if (d.mode === 'import') return ['neutral', 'Imported, not selected'];
+    if (place?.readBackOnly && place.state === 'bound') return ['neutral', 'Bound, API read-back only'];
+    if (hasNoEndpoint(place) && d.stage === 'bound') return ['neutral', 'Bound, not probed (no endpoint)'];
+    const problem = liveProblem(d, place, endpoints);
+    if (problem) return ['warning', problem];
+    if (place?.state === 'verified' || (!place?.state && d.stage === 'verified')) return ['success', 'Verified'];
+    return ['neutral', 'Done'];
+  }
+
+  function bindingLabel(b) {
+    const d = bindingDelivery(b);
+    if (!d && b.deployment) return ['neutral', 'Not in latest delivery'];
+    return deliveryLabel(d, placeOf(d, b.id), b.endpoints || []);
+  }
+
+  const superseded = (d) => d?.state === 'superseded' || !!d?.supersededBy || !!d?.bindings?.some((p) => p.supersededBy);
+
+  function retryRestriction(d) {
+    if (superseded(d) || d.failure?.code === 'service_apply_unknown') return 'review';
+    return V.causes.retryRestriction(d.failure);
+  }
+
+  // The latest AD CS request can predate the current issue job.
+  function issueRecovery(job, request) {
+    if (job?.kind !== 'issue' || !isParked(job)) return '';
+    if (job.cause?.code === 'clock_offset') return 'clock';
+    if (request && request.jobId === job.id) {
+      if (['denied', 'refused', 'failed'].includes(request.state)) return 'adcs_closed';
+      if (request.canRecover) return 'adcs_recover';
+    }
+    return job.issueRecovery || '';
+  }
+  const issueGuidance = {
+    clock: 'Check the server clock and the CA alert. Only the scheduler can retry this order.',
+    adcs_closed: 'This AD CS request cannot be retried. Review its disposition before requesting a new certificate.',
+    adcs_recover: 'Review the existing AD CS request on the certificate page.',
+    closed: 'This order is closed and cannot be retried. Review the current certificate and its latest order.',
+    collect: 'Resolve the problem first. Retry the original job to check the submitted order. VERNIMP can collect the certificate if issued or resubmit the request if the order is ready.',
+  };
+  function canRetryJob(job, delivery, request) {
+    if (job?.cause?.code === 'clock_offset' || !['', 'collect'].includes(issueRecovery(job, request))) return false;
+    if (!isParked(job) || job.kind === 'read_back_delivery' || job.cause?.code === 'service_apply_unknown' ||
+        !V.causes.retryable(job.cause)) return false;
+    if (job.kind !== 'deploy' && job.kind !== 'rollback') return true;
+    if (job.subjectType !== 'deployment') return job.kind === 'deploy' && job.subjectType === 'consumer';
+    return !!delivery && !retryRestriction(delivery);
+  }
+
+  /**
+   * The next sensible step for one binding, from its newest delivery and its valid versions.
+   * kind: deliver | retry | recover | wait | review | none. `primary` says whether it deserves the page's primary button.
+   */
+  function nextStep(binding) {
+    const newest = binding.versions?.[0];
+    const d = bindingDelivery(binding);
+    const place = placeOf(d, binding.id);
+    if (!d && isActive(binding.deployment))
+      return { kind: 'wait', note: 'A delivery to other bindings is in progress. This page updates by itself.' };
+    if (isActive(d)) return { kind: 'wait', note: d.state === 'rolling_back' ? 'Rolling back the selection and checking it. This page updates by itself.' : `Delivering version ${d.versionNumber}. This page updates by itself.` };
+    if (isParked(d)) {
+      const restriction = retryRestriction(d);
+      if (restriction === 'review') return { kind: 'review', note: `Open the job for version ${d.versionNumber} to review what stopped and how to continue.` };
+      if (restriction === 'recover') return { kind: 'recover', note: 'Review the delivery before choosing rollback or previewing a new delivery.' };
+      return {
+        kind: 'retry',
+        label: 'Retry delivery',
+        primary: true,
+        note: `Delivery of version ${d.versionNumber} stopped. ${whyText(d) || 'No cause was recorded.'} Retry resumes this job with the same version.`,
+      };
+    }
+    if (!newest) return { kind: 'none', note: 'No valid version exists. Issue or renew the certificate first.' };
+    if (!d && binding.deployment)
+      return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number,
+        note: 'The latest delivery did not include this binding. Preview all affected bindings before confirming delivery.' };
+    if (!d) return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number, note: `Version ${newest.number} has not been delivered to this binding.` };
+    if (d.state === 'rolled_back')
+      return { kind: 'deliver', label: 'Deliver again', primary: false, version: newest.number, note: d.failure ? 'The last delivery was rolled back.' : `The last delivery was rolled back: ${d.error || d.cause}` };
+    if (d.mode === 'import')
+      return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number, note: `Version ${d.versionNumber} was imported. Import alone leaves the service selection unchanged.` };
+    if (d.state === 'superseded' || d.supersededBy || place?.supersededBy)
+      return { kind: 'review', note: 'Open the delivery to review its replacement.' };
+    if (d.versionNumber < newest.number)
+      return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number, note: `Version ${newest.number} is available. The latest delivery used version ${d.versionNumber}.` };
+    if (hasNoEndpoint(place)) return { kind: 'none', note: 'The service has no live endpoint to check. Review the selection on the system.' };
+    const problem = liveProblem(d, place, binding.endpoints || []);
+    if (problem) return { kind: 'review', note: `${binding.label} · ${problem}. Review the endpoint and check live again.` };
+    return { kind: 'none', note: 'The newest version is delivered.' };
+  }
+
+  /** The latest delivery per consumer and certificate; the list arrives newest first. */
+  function latestDeliveries(deployments, certificates = []) {
+    // Delivery history outlives a binding. Only discard an attempt when
+    // the inventory identifies every current binding for the certificate.
+    const current = new Map(certificates.filter(c => Array.isArray(c.bindingIds) && c.bindingIds.length === c.totalBindings)
+      .map(c => [c.id, new Set(c.bindingIds)]));
+    const seen = new Set();
+    const out = [];
+    for (const d of deployments) {
+      const ids = current.get(d.certificateId);
+      if (ids && d.bindings?.length && !d.bindings.some(b => ids.has(b.bindingId))) continue;
+      const key = d.consumerId + '|' + d.certificateId;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(d);
+    }
+    return out;
+  }
+
+  const canonicalHash = (hash) => hash.replace(/^#\/?settings\/connections(?=\/|\?|$)/, '#consumers/connections');
+
+  const addressOf = ({ host, port }) => `${host.includes(':') ? `[${host}]` : host}:${port}`;
+
+  /** The API identifies a consumer's connection by adapter and stored address. The pair is unique. */
+  function connectionFor(consumer, manifest, profiles) {
+    if (consumer.connectionProfileId) return profiles.find((p) => p.id === consumer.connectionProfileId && p.adapter === consumer.adapterType);
+    return profiles.find((p) => p.adapter === consumer.adapterType && (
+      manifest?.capabilities?.in_process ? consumer.connection === 'this server' :
+        (manifest?.connection ? `${p.id}:0` : addressOf(p)) === consumer.connection
+    ));
+  }
+
+  // Setup is a read-only summary. A successful job or import alone says
+  // nothing about the live listener. Keep the leaf and its trust distinct.
+  function setupDelivery(certificate, delivery, binding) {
+    const waiting = (note) => ({ ready: false, matched: false, note });
+    if (certificate?.renewalSource === 'manual' && (!certificate.currentVersion || ['expired', 'revoked'].includes(certificate.state)))
+      return waiting('Open the certificate to review the CSR. Have your CA sign it, then upload the signed certificate and issuer chain.');
+    if (!certificate?.currentVersion) return waiting('Open the certificate to review issuance.');
+    if (['revoked', 'expired'].includes(certificate.state))
+      return waiting('The current certificate is ' + certificate.state + '. Review its replacement before delivery.');
+    if (binding?.unresolvedImport) return waiting('Resolve the uncertain import on this consumer before continuing.');
+    if (!delivery) return waiting('Preview delivery on the consumer and review the exact service and endpoint.');
+    const d = delivery;
+    if (d.supersededBy || d.certificateId !== certificate.id || d.versionNumber !== certificate.currentVersion)
+      return waiting('Review delivery of the current certificate version.');
+    if (isActive(d)) return waiting('Delivery is in progress. Refresh the check when it finishes.');
+    if (d.state === 'rolled_back') return waiting('The delivery was rolled back. Check the restored service before another delivery.');
+    if (d.state !== 'succeeded') return waiting('Review the stopped delivery. Retry only after resolving the reported problem.');
+    if (d.mode !== 'deploy') return waiting('Import alone leaves the service unchanged. Review the binding and delivery.');
+    if (binding) {
+      const current = binding.versions?.[0];
+      if (!current || current.id !== d.versionId || current.number !== certificate.currentVersion ||
+          current.fingerprint !== d.versionFingerprint || binding.certificateId !== certificate.id)
+        return waiting('The current version for this binding could not be confirmed. Refresh the delivery status.');
+    }
+    const places = binding ? [placeOf(d, binding.id)] : d.bindings;
+    if (!places?.length || places.some((p) => !p || p.supersededBy))
+      return waiting('Open the consumer to review the latest delivery for this binding.');
+    if (places.some((p) => !p.verifiable) || binding?.verification === 'none')
+      return waiting('This binding has no live check. Choose a service with a TLS endpoint for the test.');
+    if (d.stage !== 'verified' || !d.verifiedAt || places.some((p) => p.state !== 'verified'))
+      return waiting('The server has not verified this delivery. Open the consumer to check its endpoints.');
+    const endpoints = binding ? binding.endpoints : d.endpoints;
+    if (!d.versionFingerprint || !endpoints?.length || places.some((p) => !endpoints.some((e) => e.bindingId === p.bindingId)))
+      return waiting('No complete set of endpoint observations is available.');
+    if (endpoints.some((e) => e.error || !e.host || !e.port || !e.sni || !Number.isFinite(Date.parse(e.checkedAt)) ||
+        (e.configuredReadAt && !(Date.parse(e.checkedAt) >= Date.parse(e.configuredReadAt)))))
+      return waiting('One or more checks failed or predate the configuration. Check live again.');
+    const now = V.ui.clock.now();
+    if (endpoints.some((e) => Date.parse(e.checkedAt) > now || now - Date.parse(e.checkedAt) >= V.ui.day))
+      return waiting('Setup needs a live check from the last 24 hours. Run another check on the consumer, then refresh.');
+    if (endpoints.some((e) => e.fingerprintMatch !== true || e.servedFingerprint !== d.versionFingerprint))
+      return waiting('The live leaf does not match the delivery. Review the host, port and TLS name.');
+    if (endpoints.some((e) => e.configuredFingerprint != null && e.configuredFingerprint !== d.versionFingerprint))
+      return waiting('The configured selection differs from the intended certificate. Review the binding.');
+    if (!(certificate.verifiedBindings >= places.length) ||
+        d.rollbackEndpoints?.some((e) => places.some((p) => e.bindingId === p.bindingId)))
+      return waiting('Current verification is incomplete. Check live again on the consumer.');
+    const trusted = endpoints.every((e) => e.chainResult === 'trusted' && e.nameMatch === true);
+    return { ready: trusted, matched: true, note: trusted
+      ? 'The live leaf matches. The server also confirmed the chain and TLS name.'
+      : 'The live leaf matches. Review chain trust and the TLS name before continuing.' };
+  }
+
+  /**
+   * Set-up steps, each done or not from what the server holds. `lists` holds the answers of the list
+   * endpoints. The first step that is not done is the next one.
+   */
+  function setupSteps({ caProfiles, dnsProfiles, connectionProfiles, certificates, consumers, deployments },
+    latest = latestDeliveries(deployments, certificates)) {
+    const bindings = certificates.reduce((n, c) => n + c.totalBindings, 0);
+    const issued = certificates.filter((c) => c.currentVersion > 0 && !['expired', 'revoked'].includes(c.state));
+    const byId = new Map(certificates.map((c) => [c.id, c]));
+    const attempts = latest.filter((d) => byId.get(d.certificateId)?.totalBindings > 0);
+    const passed = attempts.find((d) => setupDelivery(byId.get(d.certificateId), d).ready);
+    const attempt = passed || attempts[0];
+    const firstCert = issued.find((c) => c.totalBindings) || certificates.find((c) => c.totalBindings) || certificates[0];
+    const manual = firstCert?.renewalSource === 'manual';
+    const sources = new Map(caProfiles.filter(p => p.id).map(p => [p.id, p.source || 'acme']));
+    const offersACME = caProfiles.some(p => (p.source || 'acme') === 'acme');
+    const needsDNS = !certificates.length ? offersACME : certificates.some(c => {
+      if (c.source || c.acmePreauthorizedOnly || c.renewalSource === 'manual') return false;
+      return sources.has(c.caProfileId) ? sources.get(c.caProfileId) === 'acme' : offersACME;
+    });
+    const hasSource = caProfiles.some(p => (p.source || 'acme') !== 'acme') || (offersACME && dnsProfiles.length > 0);
+    const steps = [
+      {
+        key: 'ca', label: 'Add a certificate authority', href: '#settings/ca', done: caProfiles.length > 0,
+        note: caProfiles.length ? caProfiles.map((c) => c.name).join(', ') : 'Choose the service that signs your certificates.',
+      },
+      {
+        key: 'dns', label: 'Add a DNS provider', href: '#settings/dns/new', done: dnsProfiles.length > 0,
+        note: dnsProfiles.length ? dnsProfiles.map((c) => c.name).join(', ') : 'ACME uses a DNS provider to validate names.',
+      },
+      {
+        key: 'connection', label: 'Connect a target', href: '#consumers/connections/new', done: connectionProfiles.length > 0,
+        note: connectionProfiles.length ? connectionProfiles.map((c) => c.name).join(', ') : 'How VERNIMP reaches the firewall, gateway or server that will serve the certificate.',
+      },
+      {
+        key: 'certificate', label: 'Define a certificate', href: '#certificates/new', done: certificates.length > 0,
+        needs: hasSource ? '' : 'Needs a CA first. ACME also needs a DNS provider.',
+        note: certificates.length ? certificates.map((c) => c.name).join(', ') : 'Choose the names it covers and which CA signs it.',
+      },
+      {
+        key: 'consumer', label: 'Add a consumer and bind the certificate', done: consumers.length > 0 && bindings > 0,
+        href: !consumers.length ? '#consumers/new' : consumers.length === 1 && certificates.length === 1
+          ? `#consumers/${consumers[0].id}/bind?certificate=${encodeURIComponent(firstCert.id)}` : '#consumers',
+        needs: consumers.length && !certificates.length ? 'Define a certificate before adding a binding.' : '',
+        note: consumers.length ? `${consumers.length} consumer${consumers.length === 1 ? '' : 's'}, ${bindings} binding${bindings === 1 ? '' : 's'}` : 'Choose or create a connection when you add a consumer.',
+      },
+      {
+        key: 'issue', label: manual ? 'Upload the signed certificate' : 'Issue the certificate', href: firstCert ? `#certificates/${firstCert.id}` : '#certificates', done: bindings ? issued.some((c) => c.totalBindings > 0) : issued.length > 0,
+        needs: certificates.length ? '' : 'Needs a certificate first.',
+        note: manual ? 'Have your CA sign the CSR and return the certificate and issuer chain.' : 'Open the certificate to review issuance and the selected bindings.',
+      },
+      {
+        key: 'deliver', label: 'See it delivered and verified', done: !!passed,
+        href: attempt ? `#consumers/${encodeURIComponent(attempt.consumerId)}` : firstCert?.totalBindings ? `#certificates/${encodeURIComponent(firstCert.id)}` : '#consumers',
+        needs: issued.some((c) => c.totalBindings > 0) ? '' : 'Needs a current certificate with a binding first.',
+        note: setupDelivery(attempt ? byId.get(attempt.certificateId) : firstCert, attempt).note,
+      },
+    ].filter(s => s.key !== 'dns' || !caProfiles.length || needsDNS);
+    const next = steps.findIndex((s) => !s.done);
+    steps.forEach((s, i) => (s.state = s.done ? 'done' : i === next ? 'next' : 'todo'));
+    return { steps, done: next === -1, doneCount: steps.filter((s) => s.done).length, next: next === -1 ? null : steps[next] };
+  }
+
+  V.model = { bindingKinds, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
+})();

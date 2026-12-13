@@ -1,0 +1,175 @@
+#Requires -Version 7.0
+<#
+.SYNOPSIS
+  Discover and verify the e2e test shards, then run all or one of them.
+.DESCRIPTION
+  -Plan writes the shard matrix for GitHub Actions without running tests.
+  -ShardIndex runs one shard (one-based). -Parallel runs the shards in
+  separate Go processes. -WorkersPerShard splits each CI job into independent
+  Go processes. Linux runs with the race detector.
+  -TimingLog reads verbose Go logs from a full run and prints new weights.
+#>
+[CmdletBinding(DefaultParameterSetName = 'All')]
+param(
+    [ValidateRange(1, 256)]
+    [int] $ShardCount = 4,
+    [ValidateRange(1, 2)]
+    [int] $WorkersPerShard = 1,
+    [Parameter(Mandatory, ParameterSetName = 'Plan')]
+    [switch] $Plan,
+    [Parameter(Mandatory, ParameterSetName = 'Timings')]
+    [string[]] $TimingLog,
+    [Parameter(Mandatory, ParameterSetName = 'One')]
+    [ValidateRange(1, 256)]
+    [int] $ShardIndex,
+    [Parameter(ParameterSetName = 'All')]
+    [switch] $Parallel
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$root = Split-Path -Parent $PSScriptRoot
+$package = './internal/e2e'
+$goFlags = @()
+# Budgets per shard. The suite grows with every package; at 517 tests one race
+# shard of three needed just over 20 minutes on the shared runner host, and at
+# about 670 tests (2026-12-11) two of three race shards ran past 35 minutes.
+$timeout = '20m'
+if ($IsLinux) {
+    $env:CGO_ENABLED = '1'
+    $goFlags += '-race'
+    $timeout = '60m'
+}
+
+if ($ShardIndex -gt $ShardCount) {
+    throw "Shard $ShardIndex is outside the configured range 1..$ShardCount."
+}
+
+Push-Location -LiteralPath $root
+try {
+    $listing = @(go test @goFlags -list '.*' $package)
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not list e2e tests (go test exit $LASTEXITCODE)."
+    }
+}
+finally {
+    Pop-Location
+}
+
+# Include examples with output and fuzz seed tests, which also run in go test.
+# Benchmarks require -bench and are outside the regular test suite.
+$tests = @($listing | Where-Object { $_ -cmatch '^(Test|Example|Fuzz)\S*$' })
+$workerCount = $ShardCount * $WorkersPerShard
+if ($tests.Count -lt $workerCount) {
+    throw "Discovered $($tests.Count) e2e tests for $workerCount workers. Each worker needs at least one test."
+}
+$unique = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($test in $tests) {
+    if (!$unique.Add($test)) { throw "Go listed e2e test '$test' more than once." }
+}
+
+if ($TimingLog) {
+    # Never use log text to select tests. Accept one top-level pass per name
+    # in the current inventory, including the time spent in its subtests.
+    $elapsed = [Collections.Generic.Dictionary[string,double]]::new([StringComparer]::Ordinal)
+    foreach ($line in (Get-Content -LiteralPath $TimingLog)) {
+        if ($line -cmatch '^--- PASS: (\w+) \(([0-9.]+)s\)$') {
+            $name = $Matches[1]
+            if (!$unique.Contains($name)) { throw "Unexpected timing for $name." }
+            $elapsed.Add($name, [double]$Matches[2])
+        }
+    }
+    if ($elapsed.Count -ne $tests.Count) { throw 'Incomplete e2e timings.' }
+    $long = [Math]::Ceiling($tests.Count / 10)
+    $ranked = @($elapsed.GetEnumerator() | Sort-Object -Descending -Property Value,Key)
+    $typical = ($ranked[$long..($ranked.Count - 1)] | Measure-Object Value -Average).Average
+    if (!$typical) { throw 'Cannot estimate the typical test duration.' }
+    $updated = [ordered]@{}
+    foreach ($entry in ($ranked[0..($long - 1)] | Sort-Object Key)) {
+        $updated[$entry.Key] = [Math]::Clamp([int]($entry.Value / $typical), 2, 1000)
+    }
+    $updated | ConvertTo-Json
+    return
+}
+
+# Schedule the long cases first. Timings are hints only: stale entries cannot
+# add a test, and every new test has weight one. Hash order breaks ties so
+# related cases still spread across processes.
+$weights = Get-Content -Raw -LiteralPath "$PSScriptRoot/e2e-weights.json" | ConvertFrom-Json -AsHashtable
+foreach ($weight in $weights.Values) {
+    if ($weight -isnot [long] -or $weight -lt 1 -or $weight -gt 1000) {
+        throw 'E2E weights must be integers between 1 and 1000.'
+    }
+}
+$sha = [Security.Cryptography.SHA256]::Create()
+$ordered = [string[]] $tests.Clone()
+try {
+    $hashes = [string[]] @($ordered | ForEach-Object {
+        [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($_)))
+    })
+}
+finally {
+    $sha.Dispose()
+}
+[Array]::Sort($hashes, $ordered, [StringComparer]::Ordinal)
+$ordered = @($ordered | Sort-Object -Stable -Descending -Property { $weights[$_] ?? 1L })
+$workers = @(1..$workerCount | ForEach-Object {
+    [pscustomobject]@{
+        Index = (($_ - 1) % $ShardCount) + 1
+        Worker = $_
+        Cost = 0
+        Names = [Collections.Generic.List[string]]::new()
+    }
+})
+foreach ($test in $ordered) {
+    $next = $workers[0]
+    foreach ($worker in $workers) {
+        if ($worker.Cost -lt $next.Cost) { $next = $worker }
+    }
+    $next.Names.Add($test)
+    $next.Cost += $weights[$test] ?? 1L
+}
+# Check the assignments against the original listing before making the Go
+# filters. This also catches repeats within one shard and extraneous tests.
+$assigned = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($shard in $workers) {
+    foreach ($test in $shard.Names) {
+        if (!$unique.Contains($test)) { throw "E2E shard coverage: unexpected test '$test'." }
+        if (!$assigned.Add($test)) { throw "E2E shard coverage: '$test' is assigned more than once." }
+    }
+}
+$missing = @($tests | Where-Object { !$assigned.Contains($_) })
+if ($missing.Count -gt 0) {
+    throw "E2E shard coverage: unassigned tests: $($missing -join ', ')."
+}
+Write-Host "E2E shard coverage: all $($tests.Count) tests assigned exactly once across $ShardCount shards ($workerCount workers)."
+if ($Plan) {
+    @{ shard = @(1..$ShardCount); count = @($ShardCount); workers = @($WorkersPerShard) } | ConvertTo-Json -Compress
+    return
+}
+
+$selected = @($workers | Where-Object { !$ShardIndex -or $_.Index -eq $ShardIndex })
+$expected = if ($ShardIndex) { $WorkersPerShard } else { $workerCount }
+if ($selected.Count -ne $expected) { throw "Expected $expected workers, selected $($selected.Count)." }
+$throttle = if ($Parallel) { $workerCount } else { $WorkersPerShard }
+$results = @($selected | ForEach-Object -ThrottleLimit $throttle -Parallel {
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $false
+    Set-Location -LiteralPath $using:root
+    $shard = $_
+    $totalShards = $using:ShardCount
+    $flags = $using:goFlags
+    $label = "E2E shard $($shard.Index)/$totalShards, worker $($shard.Worker) ($($shard.Names.Count) tests)"
+    $names = $shard.Names | ForEach-Object { [regex]::Escape($_) }
+    $pattern = '^(' + ($names -join '|') + ')$'
+    Write-Host "== $label"
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    go test @flags -count=1 -timeout $using:timeout -run $pattern $using:package 2>&1 |
+        ForEach-Object { Write-Host $_ }
+    $code = $LASTEXITCODE
+    Write-Host ('   {0} finished in {1:n1} s (exit {2})' -f $label, $watch.Elapsed.TotalSeconds, $code)
+    $code
+})
+if ($results.Count -ne @($selected).Count -or @($results | Where-Object { $_ -ne 0 }).Count -gt 0) {
+    throw 'One or more e2e shards failed.'
+}

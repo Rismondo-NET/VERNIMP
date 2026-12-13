@@ -1,0 +1,183 @@
+package workerchan
+
+import (
+	"regexp"
+	"slices"
+)
+
+// UnknownReason stands for a reason this server has no name for. What the host
+// sent instead is not kept.
+const UnknownReason = "unknown"
+
+// The reason codes an agent reports: WorkerFailureCodes in worker/windows/State.ps1.
+// A test keeps the two lists together. The pattern,
+// where there is one, is what the detail of that reason has to match, as the
+// agent's own log requires.
+var reasonDetails = map[string]*regexp.Regexp{
+	"binding_ldaps_restored":                   nil,
+	"binding_ldaps_restore_not_serving":        nil,
+	"worker_role_consent_required":             nil,
+	"binding_ldaps_dc_unavailable":             nil,
+	"binding_ldaps_probe_unavailable":          nil,
+	"binding_ldaps_store_unavailable":          nil,
+	"binding_ldaps_store_empty":                nil,
+	"binding_ldaps_store_ambiguous":            nil,
+	"binding_ldaps_selection_uncertain":        nil,
+	"binding_ldaps_intent_unsettled":           nil,
+	"binding_ldaps_certificate_name":           nil,
+	"binding_ldaps_previous_key_missing":       nil,
+	"binding_ldaps_store_write_failed":         nil,
+	"binding_ldaps_refresh_failed":             nil,
+	"binding_winrm_unavailable":                nil,
+	"binding_winrm_listener_missing":           nil,
+	"binding_winrm_set_failed":                 nil,
+	"binding_winrm_shared_port":                nil,
+	"binding_iis_ssl_mode_mismatch":            nil,
+	"binding_sstp_unavailable":                 nil,
+	"binding_sstp_selection_uncertain":         nil,
+	"binding_sstp_shared_port":                 nil,
+	"binding_sstp_set_failed":                  nil,
+	"binding_sstp_http_sys_changed":            nil,
+	"binding_rds_module_missing":               nil,
+	"binding_rds_role_missing":                 nil,
+	"binding_rds_deployment_not_local":         nil,
+	"binding_rds_web_shared_port":              nil,
+	"binding_rds_set_failed":                   nil,
+	"binding_https_role_scope_changed":         nil,
+	"dns_worker_module_missing":                nil,
+	"dns_worker_read_failed":                   nil,
+	"dns_worker_write_unknown":                 nil,
+	"dns_worker_zone_refused":                  nil,
+	"worker_read_only":                         nil,
+	"powershell_logging_active":                nil,
+	"import_leaf_selected":                     nil,
+	"import_selection_unreadable":              nil,
+	"import_leaf_foreign_key":                  nil,
+	"binding_http_sys_rdgw":                    nil,
+	"binding_http_sys_foreign_owner":           hostAndPort,
+	"binding_http_sys_absent_specific_ip":      nil,
+	"binding_http_sys_absent_sni":              hostAndPort,
+	"binding_http_sys_sni_shadows":             hostAndPort,
+	"binding_http_sys_unreadable":              nil,
+	"binding_http_sys_rdgw_unconfigured":       nil,
+	"binding_http_sys_other_changed":           wildcardEntries,
+	"binding_http_sys_other_unverified":        wildcardEntries,
+	"binding_iis_write_held":                   addressAndPort,
+	"binding_iis_other_changed":                nil,
+	"binding_iis_other_unverified":             nil,
+	"binding_iis_commit_failed":                nil,
+	"binding_iis_tls_flags_unsupported":        regexp.MustCompile(`^disable_[a-z0-9_]{1,32}(\+disable_[a-z0-9_]{1,32}){0,4}$`),
+	"binding_certificate_not_delivered":        nil,
+	"binding_certificate_validity":             nil,
+	"binding_certificate_usage":                nil,
+	"binding_shared_iis_endpoint":              nil,
+	"binding_failed":                           exceptionType,
+	"pfx_failed":                               exceptionType,
+	"operation_failed":                         exceptionType,
+	"artifact_unavailable":                     nil,
+	"binding_certificate_missing_or_ambiguous": nil,
+	"binding_clear_requires_operator":          nil,
+	"binding_desired_key_missing":              nil,
+	"binding_iis_endpoint_invalid":             nil,
+	"binding_iis_not_applied":                  nil,
+	"binding_invalid_hash":                     nil,
+	"binding_other_store":                      nil,
+	"binding_place_missing_or_ambiguous":       nil,
+	"binding_previous_mismatch":                nil,
+	"binding_rdgw_not_configured":              nil,
+	"binding_rdgw_set":                         nil,
+	"binding_rdp_custom_account":               nil,
+	"binding_rdp_key_access_denied":            nil,
+	"binding_rdp_key_acl_read_not_found":       nil,
+	"binding_rdp_key_acl_write_not_found":      nil,
+	"binding_rdp_key_file":                     nil,
+	"binding_rdp_key_provider":                 nil,
+	"binding_rdp_listener_not_found":           nil,
+	"binding_rdp_policy_or_invalid":            nil,
+	"binding_readback_mismatch":                nil,
+	"binding_role_missing":                     nil,
+	"binding_role_missing_or_ambiguous":        nil,
+	"binding_role_state_unknown":               nil,
+	"binding_site_missing":                     nil,
+	"binding_ssl_flags":                        nil,
+	"binding_unknown":                          nil,
+	"identity_required":                        nil,
+	"hold_state_unreadable":                    nil,
+	"inventory_certificate_expiry":             nil,
+	"inventory_limit":                          nil,
+	"lease_expired":                            nil,
+	"operation_refused":                        nil,
+	"pfx_chain_limit":                          nil,
+	"pfx_concurrent_leaf":                      nil,
+	"pfx_key_mismatch":                         nil,
+	"pfx_missing_leaf":                         nil,
+	"pfx_provider_link":                        nil,
+	"pfx_store_readback":                       nil,
+	"pfx_type":                                 nil,
+	"pfx_unexpected_key":                       nil,
+	"pfx_unexpected_leaf":                      nil,
+	"protocol_content_type":                    nil,
+	"protocol_field":                           nil,
+	"protocol_ip":                              nil,
+	"protocol_missing":                         nil,
+	"protocol_object":                          nil,
+	"protocol_port":                            nil,
+	"protocol_request_size":                    nil,
+	"protocol_retry_after":                     nil,
+	"protocol_route":                           nil,
+	"protocol_size":                            nil,
+	"protocol_value":                           nil,
+	"protocol_version":                         nil,
+	"tls_certificate_missing":                  nil,
+	"tls_certificate_name":                     nil,
+	"tls_certificate_root":                     nil,
+	"tls_certificate_usage":                    nil,
+	"tls_certificate_validity":                 nil,
+	"transport_not_connected":                  nil,
+	"transport_redirect":                       nil,
+	"transport_timeout":                        nil,
+}
+
+var (
+	linuxConfigTestDetail = regexp.MustCompile(`^exit status [1-9][0-9]{0,2}$`)
+	hostAndPort           = regexp.MustCompile(`^[a-z0-9.-]{1,253}:[0-9]{1,5}$`)
+	wildcardEntries       = regexp.MustCompile(`^(0\.0\.0\.0|\[::\]):[0-9]{1,5}(\+(0\.0\.0\.0|\[::\]):[0-9]{1,5})?$`)
+	addressAndPort        = regexp.MustCompile(`^(\*|\[[0-9a-f:.]{2,45}\]|([0-9]{1,3}\.){3}[0-9]{1,3}):[0-9]{1,5}$`)
+	exceptionType         = regexp.MustCompile(`^(System|Microsoft)\.[A-Za-z0-9_.+]{0,170}Exception$`)
+)
+
+// KnownReason reports whether the server has a name for the code.
+func KnownReason(code string) bool {
+	switch code {
+	case "path_not_allowed", "unit_not_allowed", "linux_config_test_failed", "linux_activation_unknown", "linux_file_set_changed", "linux_password_unavailable",
+		"linux_file_owner_not_allowed", "linux_chain_not_allowed":
+		return true
+	}
+	_, ok := reasonDetails[code]
+	return ok
+}
+
+// normalized is what is stored of a failed report: codes from the list, any
+// other as "unknown", and a detail only if it is what that code allows.
+func (f FailureReason) normalized() FailureReason {
+	if f.Reason == "" {
+		return f
+	}
+	if !KnownReason(f.Reason) {
+		f.Reason = UnknownReason
+	}
+	pattern := reasonDetails[f.Reason]
+	if f.Reason == "linux_config_test_failed" {
+		pattern = linuxConfigTestDetail
+	}
+	if pattern == nil || !pattern.MatchString(f.Detail) {
+		f.Detail = ""
+	}
+	f.Also = slices.Clone(f.Also)
+	for i, code := range f.Also {
+		if !KnownReason(code) {
+			f.Also[i] = UnknownReason
+		}
+	}
+	return f
+}

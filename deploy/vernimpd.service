@@ -1,0 +1,90 @@
+# VERNIMP server unit. Debian 12 and 13, also in an unprivileged LXC container
+# without nesting.
+#
+# Installed as /etc/systemd/system/vernimpd.service. Before the first start, as
+# root (docs/RUNBOOK.md has the whole sequence):
+#
+#   useradd --system --home-dir /var/lib/vernimp --no-create-home \
+#           --shell /usr/sbin/nologin vernimp
+#   vernimpd init -config /etc/vernimp/vernimpd.json
+#
+# FIXED SYSTEM USER, NOT DynamicUser. `vernimpd init` runs as root before the
+# service has ever started and creates the database; it can hand the files to
+# an account that exists, and cannot to a DynamicUser's id, which exists only
+# while the service runs. A fixed account also keeps one stable owner for the
+# data across restarts, restores and backups.
+#
+# The key-encryption key is a file that only root can read, /etc/vernimp/kek.
+# LoadCredential hands the service a copy that only it can read, at
+# /run/credentials/vernimpd.service/kek, where "kek_file" of the configuration
+# points. The key is in no environment variable and on no command line.
+#
+# Verified in the lab container (unprivileged, no nesting, Debian 13) before
+# this unit existed: LoadCredential, DynamicUser, StateDirectory,
+# NoNewPrivileges, ProtectSystem=strict, ProtectHome, PrivateTmp. The system-call
+# and capability lines below are not in that list; they are checked on the lab
+# container with this unit (docs/RUNBOOK.md). What needs a mount of /proc or
+# /sys, or a device cgroup, is in vernimpd.hardening.conf instead, because
+# containers differ in whether they allow it.
+
+[Unit]
+Description=VERNIMP certificate lifecycle manager
+Documentation=https://github.com/Rismondo-NET/VERNIMP
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vernimp
+Group=vernimp
+ExecCondition=/usr/bin/test ! -e /etc/vernimp/update/stopped
+ExecStart=/opt/vernimp/current/vernimpd -config /etc/vernimp/vernimpd.json -managed-updates
+ReadWritePaths=/etc/vernimp/update/inbox
+WorkingDirectory=/var/lib/vernimp
+Restart=on-failure
+RestartSec=5s
+# The server stops accepting, lets running jobs reach a step boundary, and
+# stores the audit head; it needs a few seconds.
+TimeoutStopSec=30s
+SyslogIdentifier=vernimpd
+UMask=0077
+LimitNOFILE=8192
+
+# The key-encryption key, as a credential of this service.
+LoadCredential=kek:/etc/vernimp/kek
+
+# Files. Everything is read-only except the state directory
+# (/var/lib/vernimp: the database, its lock file and the audit anchor).
+StateDirectory=vernimp
+StateDirectoryMode=0750
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+# No capability: the console listens on a port above 1023 and the service does
+# nothing else that needs one.
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# Network: outbound is needed (the CA, the DNS provider, the devices); inbound
+# is only the listen port of the configuration, which a firewall in front of the
+# container enforces. Only IP and the local socket of the journal.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+# Kernel interfaces that a certificate manager does not use. All of these are
+# implemented with seccomp, which an unprivileged container without nesting
+# provides.
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# A call that is not allowed fails with EPERM instead of killing the process.
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

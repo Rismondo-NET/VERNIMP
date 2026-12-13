@@ -1,0 +1,324 @@
+# Unattended setup, the protected code file and adoption requests. No real enrolment, task,
+# registry, service, network or elevated process: every machine step is a local fake.
+Describe 'Unattended Windows setup' {
+    BeforeAll {
+        $worker = [IO.Path]::GetFullPath("$PSScriptRoot/..")
+        $setup = Join-Path $worker 'setup'
+        . "$worker/Windows.ps1"
+        . "$worker/Wire.ps1"
+        Initialize-WorkerTls
+        $tokens = $null; $errors = $null
+        $unattended = [Management.Automation.Language.Parser]::ParseFile("$setup/Unattended.ps1", [ref]$tokens, [ref]$errors)
+        if ($errors) { throw 'Malformed unattended setup' }
+        $installer = [Management.Automation.Language.Parser]::ParseFile("$worker/Install-Worker.ps1", [ref]$tokens, [ref]$errors)
+        if ($errors) { throw 'Malformed installer' }
+        # The functions and the exit table, without the entry point at the end of the script.
+        $definitions = [Text.StringBuilder]::new()
+        $exitTable = $unattended.Find({param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -ceq '$script:SetupExit'}, $false)
+        [void]$definitions.AppendLine($exitTable.Extent.Text)
+        foreach ($fn in $unattended.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]}, $false)) {
+            [void]$definitions.AppendLine($fn.Extent.Text)
+        }
+        $script:UnattendedText = $definitions.ToString()
+        $reader = $installer.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Read-WorkerCodeFile'}, $false)
+        . ([scriptblock]::Create($reader.Extent.Text))
+        $check = $installer.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-WorkerCodeFileRules'}, $false)
+        . ([scriptblock]::Create($check.Extent.Text))
+        . ([scriptblock]::Create($script:UnattendedText))
+
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        try { $script:Self = $identity.User.Value } finally { $identity.Dispose() }
+        $script:Code = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8' # 32 bytes, canonical Base64URL
+        function Set-TestAcl([string] $Path, [string[]] $Allow, [string[]] $Deny = @()) {
+            $acl = [Security.AccessControl.FileSecurity]::new()
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($sid in $Allow) { $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid), 'FullControl', 'Allow')) }
+            foreach ($sid in $Deny) { $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid), 'Write', 'Deny')) }
+            if ($PSVersionTable.PSEdition -eq 'Desktop') { [IO.File]::SetAccessControl($Path, $acl) }
+            else { [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($Path), $acl) }
+        }
+        $script:Case = 0
+        function New-CodeFile($Bytes, [string[]] $Allow = @('S-1-5-18', 'S-1-5-32-544', $script:Self), [string[]] $Deny = @()) {
+            $script:Case++
+            $path = Join-Path $TestDrive "code$script:Case.txt"
+            [IO.File]::WriteAllBytes($path, [byte[]]$Bytes)
+            Set-TestAcl $path $Allow $Deny
+            return $path
+        }
+        function Get-SecretText($Secret) {
+            try { return [Text.Encoding]::UTF8.GetString([Vernimp.Windows.WireJson]::Encode(@{ c = $Secret })) }
+            finally { $Secret.Dispose() }
+        }
+    }
+
+    It 'refuses a code file without a positive access rule' {
+        { Assert-WorkerCodeFileRules -Rules $null -Allowed @($script:Self) } | Should -Throw -ExpectedMessage 'worker_code_file'
+        { Assert-WorkerCodeFileRules -Rules @() -Allowed @($script:Self) } | Should -Throw -ExpectedMessage 'worker_code_file'
+        { Assert-WorkerCodeFileRules -Rules @(@{AccessControlType='Deny'}) -Allowed @($script:Self) } | Should -Throw -ExpectedMessage 'worker_code_file'
+    }
+
+    Context 'Command line' {
+        It 'accepts only the fixed switches, each once, and requires /S' {
+            $root = 'AB' * 32
+            $parsed = ConvertFrom-SetupArguments "/S /ROOTSHA256=$root /CODEFILE=`"C:\Program Data\VERNIMP\code.txt`" /HOSTNAME=Web01.Example.test"
+            $parsed.Silent | Should -BeTrue
+            $parsed.RootSha256 | Should -BeExactly $root.ToLowerInvariant()
+            $parsed.CodeFile | Should -BeExactly 'C:\Program Data\VERNIMP\code.txt'
+            $parsed.HostName | Should -BeExactly 'web01.example.test'
+            $minimal = ConvertFrom-SetupArguments "  /ROOTSHA256=$root   /S "
+            $minimal.CodeFile | Should -BeExactly ''
+            $minimal.HostName | Should -BeExactly ''
+            (ConvertFrom-SetupArguments '/S').RootSha256 | Should -BeExactly ''
+            foreach ($bad in @('', ' ', '/s', "/ROOTSHA256=$root", '/S /S', "/S /ROOTSHA256=$root /ROOTSHA256=$root",
+                '/S /ROOTSHA256=abc', "/S /ROOTSHA256=$($root)00", "/S /rootsha256=$root", '/S /D=C:\Other', '/S /NCRC', '/S /CODE=x',
+                '/S /CODEFILE=code.txt', '/S /CODEFILE=\\server\share\code.txt', '/S /CODEFILE=\\?\C:\code.txt', '/S /CODEFILE=C:\a\b:stream',
+                '/S /CODEFILE="C:\unterminated', '/S /HOSTNAME=bad_name.test', '/S /HOSTNAME=-bad.test', '/S /HOSTNAME=bad..test',
+                "/S /HOSTNAME=a`nb", "/S`t/ROOTSHA256=$root", ('/S /HOSTNAME=' + ('a' * 2100)), '/S /HOSTNAME=', '/S /CODEFILE=', '/SOMETHING')) {
+                { ConvertFrom-SetupArguments $bad } | Should -Throw -Because $bad
+            }
+        }
+
+        It 'reads the parameters NSIS wrote as UTF-16LE, with or without a byte order mark' {
+            $text = '/S /CODEFILE="C:\Ünïcode\code.txt"'
+            $plain = Join-Path $TestDrive 'plain.txt'
+            [IO.File]::WriteAllBytes($plain, [Text.Encoding]::Unicode.GetBytes($text))
+            Read-SetupArgumentFile $plain | Should -BeExactly $text
+            $marked = Join-Path $TestDrive 'marked.txt'
+            [IO.File]::WriteAllBytes($marked, [byte[]](0xFF, 0xFE) + [Text.Encoding]::Unicode.GetBytes($text))
+            Read-SetupArgumentFile $marked | Should -BeExactly $text
+            $odd = Join-Path $TestDrive 'odd.txt'
+            [IO.File]::WriteAllBytes($odd, [byte[]](0x2F, 0x00, 0x53))
+            { Read-SetupArgumentFile $odd } | Should -Throw
+            $surrogate = Join-Path $TestDrive 'surrogate.txt'
+            [IO.File]::WriteAllBytes($surrogate, [byte[]](0x00, 0xD8, 0x2F, 0x00))
+            { Read-SetupArgumentFile $surrogate } | Should -Throw
+            $large = Join-Path $TestDrive 'large.txt'
+            [IO.File]::WriteAllBytes($large, [byte[]]::new(8194))
+            { Read-SetupArgumentFile $large } | Should -Throw
+            { Read-SetupArgumentFile (Join-Path $TestDrive 'absent.txt') } | Should -Throw
+        }
+
+        It 'maps installer results to the documented exit codes and nothing else' {
+            Get-SetupInstallExit 0 | Should -Be 0
+            Get-SetupInstallExit 10 | Should -Be 10
+            Get-SetupInstallExit 14 | Should -Be 14
+            Get-SetupInstallExit 20 | Should -Be 20
+            Get-SetupInstallExit 21 | Should -Be 21
+            foreach ($other in @(1, 2, 3, 11, 12, 13, 15, 16, 22, 23, 1602, -1)) { Get-SetupInstallExit $other | Should -Be 1 }
+        }
+    }
+
+    Context 'Protected code file' {
+        It 'reads one code from an ASCII, UTF-8 or UTF-16LE file that only administrators and SYSTEM can open' {
+            $ascii = [Text.Encoding]::ASCII.GetBytes($script:Code)
+            foreach ($bytes in @(
+                $ascii,
+                ($ascii + [byte[]](13, 10)),
+                ($ascii + [byte[]](10)),
+                ([byte[]](0xEF, 0xBB, 0xBF) + $ascii),
+                ([byte[]](0xFF, 0xFE) + [Text.Encoding]::Unicode.GetBytes($script:Code + "`r`n")))) {
+                $path = New-CodeFile $bytes
+                Get-SecretText (Read-WorkerCodeFile $path) | Should -BeExactly ('{"c":"' + $script:Code + '"}')
+                # The file is left as it was: a bulk code may serve the next host.
+                [IO.File]::ReadAllBytes($path) | Should -Be $bytes
+            }
+            # A deny entry only narrows access.
+            $path = New-CodeFile $ascii -Deny @('S-1-1-0')
+            Get-SecretText (Read-WorkerCodeFile $path) | Should -BeExactly ('{"c":"' + $script:Code + '"}')
+        }
+
+        It 'refuses a file other accounts can open' {
+            $ascii = [Text.Encoding]::ASCII.GetBytes($script:Code)
+            foreach ($other in @('S-1-5-32-545', 'S-1-1-0', 'S-1-5-11', 'S-1-3-4')) {
+                $path = New-CodeFile $ascii -Allow @('S-1-5-18', 'S-1-5-32-544', $script:Self, $other)
+                { Read-WorkerCodeFile $path } | Should -Throw -ExpectedMessage 'worker_code_file' -Because $other
+            }
+        }
+
+        It 'refuses anything but one complete code' {
+            foreach ($content in @('', "`r`n", ($script:Code.Substring(1)), ($script:Code + 'A'), ($script:Code + ' '), (' ' + $script:Code),
+                ($script:Code + "`r`n`r`n"), ($script:Code + "`n" + $script:Code), ($script:Code.Substring(0, 42) + 'B'), ($script:Code.Replace('A', '+')))) {
+                $path = New-CodeFile ([Text.Encoding]::ASCII.GetBytes($content))
+                { Read-WorkerCodeFile $path } | Should -Throw -ExpectedMessage 'worker_code_file' -Because "content [$content]"
+            }
+            $path = New-CodeFile ([Text.Encoding]::UTF8.GetBytes($script:Code.Substring(0, 42) + 'É'))
+            { Read-WorkerCodeFile $path } | Should -Throw -ExpectedMessage 'worker_code_file'
+            $path = New-CodeFile ([byte[]](0xFF, 0xFE) + [Text.Encoding]::Unicode.GetBytes($script:Code) + [byte[]](0x41))
+            { Read-WorkerCodeFile $path } | Should -Throw -ExpectedMessage 'worker_code_file'
+            $path = New-CodeFile ([Text.Encoding]::ASCII.GetBytes($script:Code + (' ' * 300)))
+            { Read-WorkerCodeFile $path } | Should -Throw -ExpectedMessage 'worker_code_file'
+        }
+
+        It 'refuses paths other than an existing file on a drive' {
+            $path = New-CodeFile ([Text.Encoding]::ASCII.GetBytes($script:Code))
+            $folder = Split-Path $path
+            $name = Split-Path $path -Leaf
+            foreach ($bad in @($name, ".\$name", "$folder\..\$(Split-Path $folder -Leaf)\$name", "$path ", "$path.", "${path}:stream",
+                ('\\localhost\' + $path.Substring(0, 1) + '$' + $path.Substring(2)), ('\\?\' + $path), $folder, (Join-Path $folder 'absent.txt'))) {
+                { Read-WorkerCodeFile $bad } | Should -Throw -ExpectedMessage 'worker_code_file' -Because $bad
+            }
+        }
+
+        It 'reads the code before the installer creates anything and never takes it as an argument' {
+            $names = @($installer.ParamBlock.Parameters.Name.VariablePath.UserPath)
+            $names | Should -Contain 'CodeFile'
+            $names | Should -Contain 'RequestAdoption'
+            $names | Should -Not -Contain 'Code'
+            $commands = @($installer.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true))
+            $first = { param($name) @($commands | Where-Object { $_.GetCommandName() -eq $name } | ForEach-Object { $_.Extent.StartOffset } | Sort-Object)[0] }
+            $read = & $first 'Read-WorkerCodeFile'
+            $read | Should -Not -BeNullOrEmpty
+            $read | Should -BeLessThan (& $first 'Initialize-WorkerDirectory')
+            $read | Should -BeLessThan (& $first 'Save-WorkerIdentityState')
+            $text = $installer.Extent.Text
+            # Unattended switches only for a fresh read-only install, one at a time; a refused file exits 14.
+            $text | Should -Match ([regex]::Escape("if ((`$CodeFile -or `$RequestAdoption) -and (!`$FreshInstallOnly -or (`$CodeFile -and `$RequestAdoption)))"))
+            $text | Should -Match '(?s)worker_code_file''\) \{.*?exit 14'
+            $text | Should -Match 'if \(\$enrolmentFailure -ne ''''\) \{ exit 20 \}'
+            $text | Should -Match 'if \(\$refused\) \{ exit 21 \}'
+        }
+
+        It 'sends an adoption request with the receipt and without any code' {
+            $text = $installer.Extent.Text
+            $text | Should -Match ([regex]::Escape('$body = @{ hostname = $HostName; receipt = $state.receipt; csr = [Convert]::ToBase64String($csr.Der) }'))
+            $text | Should -Match ([regex]::Escape('if ($adoption) { $body.adoption = $true } else { $body.code = $code }'))
+            $text | Should -Match ([regex]::Escape("Invoke-WorkerRequest `$context 'enrol' `$body"))
+            # The prompt is skipped for a code file and for an explicit adoption request.
+            $text | Should -Match ([regex]::Escape("elseif (!`$adoption) {"))
+            # The wire encoding of that body: a JSON true, no code member, the receipt as a secret.
+            $receipt = [Vernimp.Windows.Secret]::Parse($script:Code)
+            try {
+                $json = [Text.Encoding]::UTF8.GetString([Vernimp.Windows.WireJson]::Encode([ordered]@{ hostname = 'web01.example.test'; receipt = $receipt; csr = 'AA=='; adoption = $true }))
+                $json | Should -BeExactly ('{"hostname":"web01.example.test","receipt":"' + $script:Code + '","csr":"AA==","adoption":true}')
+            } finally { $receipt.Dispose() }
+        }
+    }
+
+    Context 'Unattended flow' {
+        BeforeAll {
+            $script:Flow = Join-Path $TestDrive 'flow'
+            [void](New-Item -ItemType Directory $script:Flow)
+            [IO.File]::WriteAllText((Join-Path $script:Flow 'Functions.ps1'), $script:UnattendedText)
+            # The installer stand-in records the switches it received and exits as told.
+            [IO.File]::WriteAllText((Join-Path $script:Flow 'Install-Worker.ps1'), @'
+param([string] $ServerUrl, [string] $HostName, [string] $RootFile, [string] $RootFingerprint, [switch] $ReadOnly, [switch] $FreshInstallOnly, [string] $CodeFile, [switch] $RequestAdoption)
+if ($args.Count) { throw 'unexpected_arguments' }
+$seen = @($PSBoundParameters.Keys | Sort-Object) -join ','
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'installer.txt'), "$seen|$ServerUrl|$HostName|$RootFile|$RootFingerprint|$CodeFile")
+exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')))
+'@)
+            . (Join-Path $script:Flow 'Functions.ps1')
+            $script:Root = 'c' * 64
+            function Assert-WorkerAdmin { if ($script:Fake.NotAdmin) { throw 'admin' } }
+            function Assert-WorkerRuntime { }
+            function Assert-WorkerInstallationPolicy { }
+            function Get-WorkerDirectory { return (Join-Path $script:Flow 'state') }
+            function Get-WorkerLocalService([string] $Name) { return $script:Fake.Service }
+            function Get-OwnedWorkerTask([string] $Path) { return $null }
+            function Read-SetupConfiguration([string] $Path, [string] $Folder) {
+                $script:Fake.Calls.Add('configuration')
+                if ($script:Fake.BadPackage) { throw 'setup_schema' }
+                return @{ ServerUrl = 'https://worker.example.test:8444/'; Fingerprint = $script:Root }
+            }
+            function Get-WorkerLocalFqdn { return $script:Fake.Fqdn }
+            function Initialize-WorkerTls { }
+            function Get-SetupIdentity([string] $Directory) { return @{ Key = ('d' * 64); Sent = $script:Fake.Sent; Ready = $false } }
+            function Set-SetupMarker([string] $Key, [bool] $Adoption) { $script:Fake.Calls.Add("marker:${Key}:$Adoption") }
+            function Install-SetupService { $script:Fake.Calls.Add('service'); if ($script:Fake.ServiceFails) { throw 'service_setup_failed' } }
+            function Clear-SetupMarker { $script:Fake.Calls.Add('clear') }
+            function Invoke-Case([string] $Arguments, [hashtable] $Change = @{}, [int] $InstallerExit = 0, [switch] $NoPackage) {
+                $script:Fake = @{ Service = $null; Fqdn = 'web01.example.test'; Sent = $true; ServiceFails = $false; BadPackage = $false; NotAdmin = $false
+                    Calls = [Collections.Generic.List[string]]::new() }
+                foreach ($k in $Change.Keys) { $script:Fake[$k] = $Change[$k] }
+                [IO.File]::WriteAllText((Join-Path $script:Flow 'installer-exit.txt'), [string]$InstallerExit)
+                [IO.File]::Delete((Join-Path $script:Flow 'installer.txt'))
+                $file = Join-Path $script:Flow 'arguments.txt'
+                [IO.File]::WriteAllBytes($file, [Text.Encoding]::Unicode.GetBytes($Arguments))
+                $script:ArgumentFile = $file
+                $script:SetupFile = if ($NoPackage) { '' } else { 'C:\Setup\vernimp-setup.json' }
+                $ArgumentFile = $script:ArgumentFile; $SetupFile = $script:SetupFile
+                return (Invoke-SetupUnattended)
+            }
+            function Get-InstallerCall {
+                $path = Join-Path $script:Flow 'installer.txt'
+                if (![IO.File]::Exists($path)) { return '' }
+                return [IO.File]::ReadAllText($path)
+            }
+        }
+
+        It 'sends an adoption request without a code file and installs the service' {
+            Invoke-Case "/S /ROOTSHA256=$script:Root" | Should -Be 0
+            $rootFile = Join-Path $script:Flow 'vernimp-root.pem'
+            Get-InstallerCall | Should -BeExactly "FreshInstallOnly,HostName,ReadOnly,RequestAdoption,RootFile,RootFingerprint,ServerUrl|https://worker.example.test:8444/|web01.example.test|$rootFile|$script:Root|"
+            ($script:Fake.Calls -join ';') | Should -BeExactly "configuration;marker:$('d' * 64):True;service;clear"
+        }
+
+        It 'passes only the code file path to the installer and uses an explicit host name' {
+            Invoke-Case "/S /ROOTSHA256=$($script:Root.ToUpperInvariant()) /CODEFILE=`"C:\Secure Codes\code.txt`" /HOSTNAME=App01.Example.test" | Should -Be 0
+            Get-InstallerCall | Should -BeLike 'CodeFile,FreshInstallOnly,HostName,ReadOnly,RootFile,RootFingerprint,ServerUrl|*|app01.example.test|*|C:\Secure Codes\code.txt'
+            ($script:Fake.Calls -join ';') | Should -BeExactly "configuration;marker:$('d' * 64):False;service;clear"
+        }
+
+        It 'stops before any change with a distinct code for each refusal' {
+            Invoke-Case '/S /UNKNOWN' | Should -Be 10
+            Invoke-Case "/ROOTSHA256=$script:Root" | Should -Be 10
+            Invoke-Case "/S /ROOTSHA256=$script:Root" @{ NotAdmin = $true } | Should -Be 11
+            Invoke-Case "/S /ROOTSHA256=$script:Root" -NoPackage | Should -Be 12
+            Invoke-Case "/S /ROOTSHA256=$script:Root" @{ BadPackage = $true } | Should -Be 12
+            Invoke-Case '/S' | Should -Be 13
+            Invoke-Case "/S /ROOTSHA256=$('e' * 64)" | Should -Be 13
+            Invoke-Case "/S /ROOTSHA256=$script:Root" @{ Fqdn = '' } | Should -Be 15
+            Invoke-Case "/S /ROOTSHA256=$script:Root" @{ Service = 'VERNIMPAgent' } | Should -Be 16
+            Get-InstallerCall | Should -BeExactly ''
+            $script:Fake.Calls | Should -Not -Contain 'service'
+        }
+
+        It 'reports installer refusals and leaves the service alone' {
+            foreach ($case in @(@(14, 14), @(20, 20), @(21, 21), @(10, 10), @(1, 1), @(2, 1))) {
+                Invoke-Case "/S /ROOTSHA256=$script:Root /CODEFILE=C:\c.txt" -InstallerExit $case[0] | Should -Be $case[1]
+                $script:Fake.Calls | Should -Not -Contain 'service'
+            }
+        }
+
+        It 'keeps the receipt and the marker when the service cannot be installed, and flags an unknown outcome' {
+            Invoke-Case "/S /ROOTSHA256=$script:Root" @{ ServiceFails = $true } | Should -Be 22
+            ($script:Fake.Calls -join ';') | Should -BeExactly "configuration;marker:$('d' * 64):True;service"
+            Invoke-Case "/S /ROOTSHA256=$script:Root" @{ Sent = $false } | Should -Be 23
+            $script:Fake.Calls | Should -Contain 'service'
+        }
+    }
+
+    Context 'Direct PowerShell setup' {
+        It 'forwards only its named unattended switches to the installer' {
+            $tree = [Management.Automation.Language.Parser]::ParseFile("$worker/Setup-Agent.ps1", [ref]$null, [ref]$null)
+            $names = @($tree.ParamBlock.Parameters.Name.VariablePath.UserPath)
+            $names | Should -Contain 'CodeFile'
+            $names | Should -Contain 'RequestAdoption'
+            $names | Should -Not -Contain 'Code'
+            $text = $tree.Extent.Text
+            $text | Should -Match '-ReadOnly -FreshInstallOnly @enrolment'
+            $text | Should -Not -Match '@args|\$args|@PSBoundParameters'
+            $text | Should -Match ([regex]::Escape('if ($CodeFile) { $enrolment.CodeFile = $CodeFile }'))
+            $text | Should -Match ([regex]::Escape('if ($RequestAdoption) { $enrolment.RequestAdoption = $true }'))
+        }
+    }
+
+    Context 'NSIS bootstrap' {
+        It 'detects /S through the shared include and starts the unattended script hidden' {
+            $nsi = [IO.File]::ReadAllText("$setup/setup.nsi")
+            $include = [IO.File]::ReadAllText("$setup/Arguments.nsh")
+            $harness = [IO.File]::ReadAllText("$setup/arguments_test.nsi")
+            foreach ($text in @($nsi, $harness)) {
+                $text.Contains('!include "Arguments.nsh"') | Should -BeTrue
+                $text.Contains('!insertmacro VernimpDetectUnattended $Arguments $Unattended') | Should -BeTrue
+            }
+            $include.Contains('${GetOptionsS} ${ARGUMENTS} "/S" $R0') | Should -BeTrue
+            $include.Contains('FileWriteUTF16LE $R0 ${ARGUMENTS}') | Should -BeTrue
+            $nsi | Should -Match 'nsExec::Exec ''"\$WINDIR\\Sysnative\\WindowsPowerShell\\v1\.0\\powershell\.exe" -NoLogo -NoProfile -NonInteractive -File "\$INSTDIR\\Unattended\.ps1"'
+            $nsi.Contains('File "Unattended.ps1"') | Should -BeTrue
+            $nsi | Should -Not -Match '(?i)-executionpolicy'
+            # Unattended exit codes reach the caller unchanged.
+            $nsi | Should -Match '(?s)nsExec::Exec.*?Pop \$0.*?cleanup:.*?SetErrorLevel \$0'
+        }
+    }
+}

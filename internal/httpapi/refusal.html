@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>This console isn't available at this address</title>
+<style>
+:root {
+  color-scheme: dark light;
+  --paper: #0b0e12;
+  --surface: #12161b;
+  --line: #20262e;
+  --ink: #eceff2;
+  --muted: #98a2ad;
+  --link: #a9c4ec;
+  --focus: #93c0ff;
+  --accent: #b9474f;
+  --mark: #f5f7fa;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --paper: #e7ecf0;
+    --surface: #ffffff;
+    --line: #bdc9d5;
+    --ink: #293540;
+    --muted: #596875;
+    --link: #285691;
+    --focus: #235cba;
+    --mark: #080f14;
+  }
+}
+* { box-sizing: border-box; }
+html { font-size: 87.5%; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: 'Segoe UI Variable', 'Segoe UI', Arial, sans-serif;
+  line-height: 1.5;
+}
+main {
+  width: 100%;
+  max-width: 34rem;
+  padding: 32px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.mark { display: block; width: 44px; height: 44px; margin-bottom: 12px; }
+.mark .ink { fill: var(--mark); }
+.mark .accent { fill: var(--accent); }
+.brand {
+  margin: 0 0 20px;
+  font-size: 0.857143rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+h1 { margin: 0 0 12px; font-size: 1.428571rem; font-weight: 600; line-height: 1.3; }
+p { margin: 0 0 16px; }
+a.open {
+  display: inline-block;
+  padding: 8px 16px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+a.open:hover { text-decoration: underline; }
+a.open:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.small { margin: 24px 0 0; font-size: 0.857143rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+<svg class="mark" viewBox="0 0 128 128" role="img" aria-label="VERNIMP" focusable="false"><path class="ink" d="M18 2L38 32L64 58L90 32L110 2L122 36L64 84L6 36ZM4 46L16 56L64 104L112 56L124 46L64 126Z"/><path class="accent" d="M27 58L57 83L61 96L38 73ZM90 73L67 96L71 83L101 58Z"/></svg>
+<p class="brand">VERNIMP</p>
+<h1>This console isn't available at this address</h1>
+<p>This VERNIMP console only answers to the names its administrator configured, and the address you used is not one of them.</p>
+{{if .Link}}<p><a class="open" href="{{.Link}}">Open the console at {{.Link}}</a></p>{{end}}
+<p class="small">Certificates In. Trust Out.</p>
+</main>
+</body>
+</html>

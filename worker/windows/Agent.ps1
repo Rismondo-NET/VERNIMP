@@ -1,0 +1,550 @@
+. "$PSScriptRoot/Adcs.ps1"
+
+function New-WorkerContext([string] $Directory, $Origin, $Root, $Clock) {
+    return @{ Directory = $Directory; Origin = $Origin; Root = $Root; Clock = $Clock; Client = $null; OwnKey = ''; NextRenew = 0; OnHold = $false; Authenticated = $false; ReadOnly = $true; ModeFromDisk = $false; SharedBinding = $false; FailureReason = $false; FailureDetail = $false; AgentVersion = $script:WorkerV1.Agent }
+}
+function Get-WorkerIdleDelay {
+    return ($script:WorkerV1.Idle + (Get-Random -Minimum 0 -Maximum ($script:WorkerV1.IdleJitter + 1)))
+}
+function Get-WorkerRetryDelay([int] $Failures, [int] $RetryAfter) {
+    $high = [int][Math]::Min(30, [Math]::Pow(2, [Math]::Min(5, $Failures + 1)))
+    return [Math]::Max($RetryAfter, (Get-Random -Minimum 2 -Maximum ($high + 1)))
+}
+function Assert-WorkerLeaseTime($Clock, [double] $Deadline, [double] $Reserve = 0) {
+    if ((& $Clock.Elapsed) + $Reserve -ge $Deadline) { throw 'lease_expired' }
+}
+function Test-WorkerManagedLeaf($Journal, $Certificate, [string] $Fingerprint) {
+    if (!$Journal.Imported.ContainsKey($Fingerprint)) { return $false }
+    if (!(Test-WorkerDeliveryKey $Certificate $Journal.Imported[$Fingerprint].Key $true)) { return $false }
+    try { Assert-WorkerKeyMatch $Certificate; return $true } catch { return $false }
+}
+function Read-WorkerSelection($Binding, $Certificates, [ref] $Shared, $Journal = $null) {
+    $intent = $null; $written = ''
+    if ($null -ne $Journal -and (Test-WorkerRoleBindIntent $Binding)) {
+        $key = Get-WorkerBindingKey $Binding
+        $intent = $Journal.RoleBindIntents[$key]
+        $written = $Journal.Written[$key]
+    }
+    $certificate = Find-WorkerThumbprint $Certificates (Get-WorkerBindingHash $Binding $Shared $Certificates $intent $written)
+    if ($null -ne $intent) { Assert-WorkerRoleBindScope $Binding $certificate $intent }
+    if ($null -eq $certificate) { return '' }
+    return Get-WorkerSha256 $certificate.RawData
+}
+function Read-WorkerBindingResult($Context, $Binding, $Certificates, $Journal) {
+    $shared = $false
+    $result = if ($Context.SharedBinding -and $Binding.kind -ceq 'iis') {
+        @{ fingerprint = Read-WorkerSelection $Binding $Certificates ([ref]$shared) }
+    } else { @{ fingerprint = Read-WorkerSelection $Binding $Certificates -Journal $Journal } }
+    if ($shared) { $result.shared = $true }
+    return $result
+}
+function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, $Effect) {
+    $op = $Lease.operation
+    $clock = $Context.Clock
+    $mayWrite = { if ((& $clock.Elapsed) + 10 -ge $Deadline) { throw 'lease_expired' } }.GetNewClosure()
+    Assert-WorkerLeaseTime $clock $Deadline
+    if ($op.kind -cin @('submit_csr','retrieve_request')) { return Invoke-WorkerEnrollment $Context $op $mayWrite }
+    if ($op.kind -ceq 'dns_challenge') {
+        if ($Context.ReadOnly) { throw 'worker_read_only' }
+        $mayRead = { if ((& $clock.Elapsed) -ge $Deadline) { throw 'lease_expired' } }.GetNewClosure()
+        return (Invoke-WorkerDnsChallenge $op.dns $mayRead $mayWrite)
+    }
+    if ($op.kind -in @('import_pfx','bind')) {
+        if ($Context.ReadOnly) { throw 'worker_read_only' }
+        # Re-read at each write: a policy can arrive after the worker started.
+        $loggingRefusal = Get-WorkerLoggingRefusal (Get-WorkerLoggingPolicy)
+        if ($loggingRefusal -cne '') { throw $loggingRefusal }
+    }
+    if ($op.kind -eq 'import_pfx') {
+        $installed = Get-WorkerCertificates
+        try {
+            $existing = Find-WorkerCertificate $installed $op.fingerprint
+            $delivered = $null -ne $existing -and $Journal.Imported.ContainsKey($op.fingerprint) -and
+                (Test-WorkerDeliveryKey $existing $Journal.Imported[$op.fingerprint].Key $true)
+            if ($delivered) {
+                try { Assert-WorkerKeyMatch $existing; return @{} }
+                catch { } # a stale provider link does not prove the private key still exists
+            }
+            # A leaf that is present with a key VERNIMP did not deliver stays as it is, for every
+            # consumer: the fetch would link a new key under it, and the service using the old key
+            # would lose it. The operator removes it or lets VERNIMP deliver a new certificate.
+            if ($null -ne $existing -and !$delivered -and $existing.HasPrivateKey) { throw 'import_leaf_foreign_key' }
+            # What remains is the refetch of the agent's own leaf whose key went missing or no longer
+            # signs. The agent may have granted NETWORK SERVICE read on the old key (rdp_listener),
+            # which a new key lacks, so do not replace the key of a leaf RDP-Tcp or RD Gateway uses.
+            if ($null -ne $existing) {
+                # The four newer roles can retain the original link in a
+                # separate store or role configuration after a key fails.
+                if (Test-WorkerRoleLeafRecorded $Journal $op.fingerprint) { throw 'import_leaf_selected' }
+                Assert-WorkerLeafNotSelected $existing
+            }
+        } finally { foreach ($cert in $installed) { $cert.Dispose() } }
+        & $mayWrite
+        $budget = [int][Math]::Min(10000, 1000 * ($Deadline - (& $clock.Elapsed) - 10))
+        if ($budget -le 0) { throw 'lease_expired' }
+        $response = Invoke-WorkerRequest $Context 'artifact' @{ id = $Lease.id; lease = $Lease.lease; token = $op.artifact_token } -BudgetMs $budget
+        if ($response.Status -ne 200) { throw 'artifact_unavailable' }
+        try {
+            & $mayWrite
+            Install-WorkerPfx $response.Value $op.password $op.fingerprint $mayWrite $Journal $Lease.id
+            $Effect.Value = @{ kind = 'import_pfx'; fingerprint = $op.fingerprint; at = ConvertTo-WorkerUtc (& $clock.Utc) }
+        } finally { [Array]::Clear($response.Value, 0, $response.Value.Length) }
+        return @{}
+    }
+    $certs = Get-WorkerCertificates
+    try {
+        switch ($op.kind) {
+            'inventory' {
+                $selected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                $bindings = @(foreach ($binding in $op['bindings']) {
+                    Assert-WorkerLeaseTime $clock $Deadline
+                    $selection = Read-WorkerBindingResult $Context $binding $certs $Journal
+                    [void]$selected.Add($selection.fingerprint)
+                    $selection.binding = $binding
+                    $selection
+                })
+                $distinct = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                $found = @(foreach ($cert in $certs) {
+                    $fingerprint = Get-WorkerSha256 $cert.RawData
+                    if ($Context.OwnKey -ne '' -and (Test-WorkerKeyOwner $cert $Context.OwnKey $true)) { continue }
+                    $report = $selected.Contains($fingerprint)
+                    if (!$report -and $cert.HasPrivateKey) {
+                        if (!$op.Contains('fingerprint')) { $report = $true }
+                        # Asked for one leaf: it counts as installed only when it is managed and its key matches.
+                        elseif ($fingerprint -ceq $op.fingerprint) { $report = Test-WorkerManagedLeaf $Journal $cert $fingerprint }
+                    }
+                    if ($report) {
+                        if (!$distinct.Add($fingerprint)) { continue }
+                        if ($cert.NotAfter.ToUniversalTime().Year -lt 1900) { throw 'inventory_certificate_expiry' }
+                        @{ fingerprint = $fingerprint; not_after = ConvertTo-WorkerUtc $cert.NotAfter }
+                    }
+                })
+                $result = @{ certificates = $found; bindings = $bindings }
+                if ($Context['BindingDiscovery'] -and !$op.Contains('fingerprint') -and !$bindings.Count) {
+                    $result.discovery = Read-WorkerBindingDiscovery $certs $clock $Deadline $Context
+                    if ($found.Count -gt 256) {
+                        $result.discovery.coverage.personal_store = 'truncated'
+                        $result.certificates = $found[0..255]
+                    }
+                } elseif ($found.Count -gt 256) { throw 'inventory_limit' }
+                return $result
+            }
+            'read_binding' { return (Read-WorkerBindingResult $Context $op.binding $certs $Journal) }
+            'bind' {
+                # A hold outlasts the operation that set it: no write, and no "already selected" answer.
+                if ($op.binding.kind -ceq 'iis') {
+                    $held = Find-WorkerIisHold $Context.Directory $op.binding.params
+                    if ($null -ne $held) { throw ('binding_iis_write_held:' + (Format-WorkerEndpoint $held.ip $held.port)) }
+                }
+                $bindingKey = Get-WorkerBindingKey $op.binding
+                $roleIntent = Test-WorkerRoleBindIntent $op.binding
+                if ($roleIntent) { Assert-WorkerRoleConsent $Context.Directory $op.binding.kind }
+                $priorOnHost = $Journal.Previous[$bindingKey]
+                $writtenOnHost = $Journal.Written[$bindingKey]
+                $current = $null
+                $pendingBind = $null
+                $ldaps = $op.binding.kind -ceq 'ldaps'
+                $resumeLdaps = $false
+                $resumeLdapsRollback = $false
+                if ($roleIntent) {
+                    $pendingBind = $Journal.RoleBindIntents[$bindingKey]
+                    try { $current = Read-WorkerSelection $op.binding $certs -Journal $Journal }
+                    catch {
+                        if (!$ldaps -or $null -eq $pendingBind) { throw }
+                    }
+                    if ($null -ne $pendingBind) {
+                        if ($ldaps) {
+                            $wasRollback = $pendingBind['rollback'] -eq $true
+                            $forward = $op.fingerprint -ceq $pendingBind.written -and $op.previous -ceq $pendingBind.previous
+                            $reverse = !$wasRollback -and $op.fingerprint -ceq $pendingBind.previous -and $op.previous -ceq $pendingBind.written
+                            if ((!$forward -and !$reverse) -or $current -cnotin @($pendingBind.previous, $pendingBind.written)) {
+                                try { $current = Read-WorkerStrictLdapsFingerprint $op.binding.params.dc_fqdn $certs }
+                                catch { throw 'binding_ldaps_intent_unsettled' }
+                                Add-WorkerRoleEvent $Journal @{
+                                    phase = 'bind_observed'; id = $pendingBind.id; binding = $pendingBind.binding
+                                    observed = $current; reason = 'store_and_ldaps_agree'
+                                }
+                                $pendingBind = $null
+                                $priorOnHost = $null
+                                $writtenOnHost = $null
+                                # Keep only an exact reversal of the completed
+                                # forward effect that the strict read proved.
+                                if (!$Journal.LdapsWasRollback -and $current -ceq $Journal.Written[$bindingKey] -and
+                                    $op.previous -ceq $current -and $op.fingerprint -ceq $Journal.Previous[$bindingKey]) {
+                                    $priorOnHost = $Journal.Previous[$bindingKey]
+                                    $writtenOnHost = $current
+                                }
+                            } else {
+                                $resumeLdaps = $true
+                                $resumeLdapsRollback = $reverse -or ($forward -and $wasRollback)
+                            }
+                        }
+                        if ($resumeLdapsRollback) {
+                            # The pending intent already authorized this pair. Its
+                            # configured hash can be ahead of the live listener.
+                            $priorOnHost = $op.fingerprint
+                            $writtenOnHost = $op.previous
+                        } elseif ($null -ne $pendingBind -and $current -ceq $pendingBind.written) {
+                            $priorOnHost = $pendingBind.previous
+                            $writtenOnHost = $pendingBind.written
+                        }
+                    }
+                }
+                if (!$resumeLdaps -and $null -ne $pendingBind -and
+                    $current -ceq $op.fingerprint -and $current -ceq $pendingBind.written) {
+                    Add-WorkerRoleEvent $Journal @{ phase = 'bind_effect'; id = $pendingBind.id; binding = $pendingBind.binding }
+                    return @{}
+                }
+                $managed = $Journal.Imported.ContainsKey($op.fingerprint)
+                $candidate = $op.fingerprint -cne '' -and $priorOnHost -ceq $op.fingerprint
+                if ($ldaps -and !$resumeLdapsRollback -and ($resumeLdaps -or $Journal.LdapsWasRollback)) { $candidate = $false }
+                if ($op.fingerprint -cne '' -and !$managed -and !$candidate) {
+                    # A repeated rollback: the target is what the agent last wrote and is already
+                    # selected, so there is nothing to do and nothing to refuse.
+                    if ($writtenOnHost -ceq $op.fingerprint -and
+                        (Read-WorkerSelection $op.binding $certs -Journal $Journal) -ceq $op.fingerprint) {
+                        if ($op.binding.kind -ceq 'iis') { Assert-WorkerIisSelection $op.binding $certs $op.fingerprint }
+                        if ($ldaps -and (Read-WorkerStrictLdapsFingerprint $op.binding.params.dc_fqdn $certs) -cne $op.fingerprint) {
+                            throw 'binding_ldaps_selection_uncertain'
+                        }
+                        return @{}
+                    }
+                    throw 'binding_certificate_not_delivered'
+                }
+                if (!$roleIntent) { $current = Read-WorkerSelection $op.binding $certs }
+                # Rollback to the certificate this binding held before the agent's last change. It holds
+                # only while the binding still has exactly what the agent wrote.
+                $roleRollback = $roleIntent -and $candidate -and $op.previous -ceq $writtenOnHost
+                $rollback = $candidate -and (!$managed -or ($roleRollback -and $op.binding.kind -ceq 'ldaps'))
+                if ($rollback -and ($null -eq $writtenOnHost -or ($current -cne $writtenOnHost -and !$resumeLdaps))) { throw 'binding_certificate_not_delivered' }
+                $desired = $null
+                if ($op.fingerprint -cne '') {
+                    $desired = Find-WorkerCertificate $certs $op.fingerprint
+                    if ($null -eq $desired -or !$desired.HasPrivateKey) { throw 'binding_desired_key_missing' }
+                    if ($rollback) { Assert-WorkerCertificateValidity $desired (& $clock.Utc) }
+                    else {
+                        if (!(Test-WorkerDeliveryKey $desired $Journal.Imported[$op.fingerprint].Key $true)) { throw 'binding_certificate_not_delivered' }
+                        Assert-WorkerServingCertificate $desired (& $clock.Utc)
+                        Assert-WorkerKeyMatch $desired
+                    }
+                }
+                if ($current -ceq $op.fingerprint -and !$resumeLdaps) {
+                    # Already selected. The RDP listener still needs its key readable by NETWORK SERVICE.
+                    if ($op.binding.kind -ceq 'iis') { Assert-WorkerIisSelection $op.binding $certs $op.fingerprint }
+                    if ($op.binding.kind -ceq 'rdp_listener' -and $op.fingerprint -cne '' -and !$rollback) { Grant-WorkerRdpKeyRead $desired $mayWrite }
+                    if ($ldaps -and $null -ne $desired -and !$roleRollback) {
+                        Assert-WorkerLdapsName $desired $op.binding.params.dc_fqdn
+                        if ((Read-WorkerStrictLdapsFingerprint $op.binding.params.dc_fqdn $certs) -cne $op.fingerprint) { throw 'binding_ldaps_selection_uncertain' }
+                    }
+                    return @{}
+                }
+                if ($current -cne $op.previous -and !$resumeLdaps) { throw 'binding_previous_mismatch' }
+                $createdIisPolicy = ''
+                if ($op.fingerprint -ceq '') {
+                    if ($op.binding.kind -cne 'iis' -or !$Journal.Written.ContainsKey($bindingKey) -or
+                        $Journal.Written[$bindingKey] -cne $current -or $Journal.Previous[$bindingKey] -cne '') { throw 'binding_clear_requires_operator' }
+                    $createdIisPolicy = Read-WorkerIisCreationPolicy $Journal $bindingKey
+                    if ($createdIisPolicy -ceq '') { throw 'binding_clear_requires_operator' }
+                }
+                & $mayWrite
+                # The callback reads this state by its own unique name: it runs two calls deeper, where
+                # a closure could not resolve the worker functions and common names are shadowed.
+                $effectState = @{ Done = $false; Journal = $Journal; Id = $Lease.id; Binding = $op.binding; Previous = $current; Written = $op.fingerprint }
+                # Journal the effect as soon as the platform write has returned, before the read-back.
+                $onWritten = {
+                    param($Extra)
+                    $row = @{ kind = 'bind'; binding = $effectState.Binding; previous = $effectState.Previous }
+                    if ($row.binding.kind -ceq 'iis' -and $row.binding.params.Contains('option.iis_ssl_mode')) {
+                        # The mode checks the live binding. Keep the existing journal selector readable on downgrade.
+                        $p = $row.binding.params
+                        $row.binding = @{ kind = 'iis'; params = @{ site = $p.site; ip = $p.ip; port = $p.port; hostname = $p.hostname } }
+                    }
+                    if ($effectState.Written -cne '') { $row.written = $effectState.Written }
+                    foreach ($name in @('http_sys','http_sys_others','commit_failed')) { if ($Extra.ContainsKey($name)) { $row[$name] = $Extra[$name] } }
+                    try {
+                        Add-WorkerJournal $effectState.Journal @{ phase = 'effect'; id = $effectState.Id; effect = $row }
+                        Set-WorkerJournalEffect $effectState.Journal $effectState.Id $row
+                        if ($Extra.ContainsKey('iis_created')) {
+                            Save-WorkerIisCreation $effectState.Journal (Get-WorkerBindingKey $effectState.Binding) $effectState.Id $Extra.iis_created
+                        }
+                    } catch { throw 'journal_fault' }
+                    $effectState.Done = $true
+                }
+                $holdState = @{ Context = $Context; Params = $op.binding.params; Id = $Lease.id }
+                $onHold = {
+                    param([string] $Step, [string] $Reason)
+                    $context = $holdState.Context
+                    if ($Step -ceq 'release') { Remove-WorkerIisHold $context.Directory $holdState.Params $holdState.Id; return }
+                    if ($Step -ceq 'arm') { $Reason = 'check_not_completed' }
+                    # Preserve the hold format across a software rollback. The failed
+                    # operation report still carries binding_iis_not_applied.
+                    if ($Reason -ceq 'binding_iis_not_applied') { $Reason = 'check_not_completed' }
+                    Set-WorkerIisHold $context.Directory $holdState.Params $Reason $holdState.Id (& $context.Clock.Utc)
+                    if ($Step -ceq 'failed') { Write-WorkerLog $context 'iis_hold_set' (Format-WorkerEndpoint $holdState.Params.ip $holdState.Params.port) }
+                }
+                if ($roleIntent) {
+                    if ($resumeLdaps) { $effectState.Previous = $op.previous }
+                    $prepareRole = {
+                        param([string] $Scope = '')
+                        & $mayWrite
+                        $row = @{ phase = 'bind_intent'; id = $effectState.Id; binding = $effectState.Binding
+                            previous = $effectState.Previous; written = $effectState.Written; scope = $Scope }
+                        if ($roleRollback -and $effectState.Binding.kind -ceq 'ldaps') { $row.rollback = $true }
+                        Add-WorkerRoleEvent $effectState.Journal $row
+                        & $mayWrite
+                    }
+                    $recordRestore = {
+                        param([string] $Phase)
+                        $intent = $effectState.Journal.RoleBindIntents[(Get-WorkerBindingKey $effectState.Binding)]
+                        Add-WorkerRoleEvent $effectState.Journal @{ phase = $Phase; id = $intent.id; binding = $intent.binding }
+                    }
+                    Set-WorkerBindingHash $op.binding $desired $mayWrite $certs $effectState.Previous (!$rollback) -Prepare $prepareRole `
+                        -Intent $pendingBind -RoleRollback $roleRollback -RecordRestore $recordRestore
+                    if ((Read-WorkerSelection $op.binding $certs -Journal $Journal) -cne $op.fingerprint) { throw 'binding_readback_mismatch' }
+                    $completed = $Journal.RoleBindIntents[$bindingKey]
+                    if ($null -ne $completed) { Add-WorkerRoleEvent $Journal @{ phase = 'bind_effect'; id = $completed.id; binding = $completed.binding } }
+                    return @{}
+                }
+                Set-WorkerBindingHash $op.binding $desired $mayWrite $certs $current (!$rollback) $onWritten $onHold $createdIisPolicy
+                if (!$effectState.Done) { & $onWritten @{} }
+                if ($op.binding.kind -cne 'iis' -and (Read-WorkerSelection $op.binding $certs) -cne $op.fingerprint) { throw 'binding_readback_mismatch' }
+                return @{}
+            }
+            default { throw 'operation_refused' }
+        }
+    } finally { foreach ($cert in $certs) { $cert.Dispose() } }
+}
+function ConvertTo-WorkerFailure([string] $Cause, [string] $Kind, [Exception] $Exception = $null) {
+    # The log word of a failure: a code this agent knows, with its detail, else the operation's own.
+    $detail = ''
+    if ($Cause -cmatch '\Abinding_iis_tls_flags_unsupported:([a-z0-9_+]+)\z') { $detail = $Matches[1]; $Cause = 'binding_iis_tls_flags_unsupported' }
+    elseif ($Cause -cmatch '\A(binding_http_sys_(?:foreign_owner|sni_shadows|absent_sni)):([a-z0-9.-]{1,253}:[0-9]{1,5})\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
+    elseif ($Cause -cmatch '\A(binding_http_sys_other_(?:changed|unverified)):((?:0\.0\.0\.0|\[::\]):[0-9]{1,5}(?:\+(?:0\.0\.0\.0|\[::\]):[0-9]{1,5})?)\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
+    elseif ($Cause -cmatch '\A(binding_iis_write_held):((?:\*|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|\[[0-9a-f:.]+\]):[0-9]{1,5})\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
+    if ($Cause -cin $script:WorkerFailureCodes) {
+        return @{ Code = $Cause; Detail = $detail; LogDetail = $detail }
+    }
+    $code = switch ($Kind) { 'bind' { 'binding_failed' }; 'import_pfx' { 'pfx_failed' }; default { 'operation_failed' } }
+    # Inspect only the CLR type of the underlying exception.
+    if ($null -ne $Exception) {
+        $type = $Exception.GetBaseException().GetType().FullName
+        if ($type -cmatch ('\A' + $script:WorkerExceptionType + '\z')) { $detail = $type }
+    }
+    # A bounded, code-shaped string is useful to the host administrator. Keep
+    # it out of the report and journal. Other text is discarded altogether.
+    $logDetail = $detail
+    if ($null -eq $Exception -and $Cause -cmatch '\A[a-z0-9_]{1,80}\z') { $logDetail = $Cause }
+    return @{ Code = $code; Detail = $detail; LogDetail = $logDetail }
+}
+function Send-WorkerReport($Context, [string] $Body, [double] $Deadline) {
+    $failures = 0
+    while (($left = $Deadline - (& $Context.Clock.Elapsed)) -gt 0.1) {
+        $response = $null
+        try { $response = Invoke-WorkerRequest $Context 'report' -ReportBody $Body -BudgetMs ([int][Math]::Min(10000, $left * 1000)) } catch { }
+        if ($null -ne $response) {
+            if ($response.Status -eq 204) { return $true }
+            if ($response.Status -in @(401,403)) { throw 'worker_auth' }
+            if ($response.Status -ne 429 -and $response.Status -lt 500) { break }
+        }
+        $retry = if ($null -ne $response) { $response.RetryAfter } else { 0 }
+        $delay = Get-WorkerRetryDelay (++$failures) $retry
+        if ((& $Context.Clock.Elapsed) + $delay -ge $Deadline) { break }
+        & $Context.Clock.Wait $delay
+    }
+    Write-WorkerLog $Context 'report_unknown'
+    return $false
+}
+function Clear-WorkerSecrets($Value, [int] $Depth = 0) {
+    # Disposes every secret holder in a decoded lease, wherever the decoder put it, so that a lease
+    # refused, already seen or expired does not leave its password or token behind.
+    if ($Depth -gt 12) { return }
+    if ($Value -is [Vernimp.Windows.Secret]) { $Value.Dispose() }
+    elseif ($Value -is [Collections.IDictionary]) { foreach ($item in @($Value.Values)) { Clear-WorkerSecrets $item ($Depth + 1) } }
+    elseif ($Value -is [object[]]) { foreach ($item in $Value) { Clear-WorkerSecrets $item ($Depth + 1) } }
+}
+function Invoke-WorkerLease($Context, $Journal, $Lease, [double] $Sent) {
+    try { Invoke-WorkerLeaseUnguarded $Context $Journal $Lease $Sent }
+    finally { Clear-WorkerSecrets $Lease }
+}
+function Invoke-WorkerLeaseUnguarded($Context, $Journal, $Lease, [double] $Sent) {
+    Assert-WorkerLease $Lease
+    $deadline = $Sent + $Lease.lease_seconds - 2
+    if ($Journal.Seen.Contains($Lease.id)) { return }
+    if ((& $Context.Clock.Elapsed) -ge $deadline) { Write-WorkerLog $Context 'lease_expired'; return }
+    try { $operationLock = Open-WorkerOperationLock $Context.Directory } catch { throw 'worker_local_maintenance' }
+    try {
+        if ($Context.ModeFromDisk) { $Context.ReadOnly = Read-WorkerMode $Context.Directory }
+        $report = New-WorkerLeaseReport $Context $Journal $Lease $deadline
+        # The lock is held until the server has the report or the lease is over: an installer takes
+        # it before it stops the task, and a stopped worker does not send the report again.
+        $body = ConvertTo-Json -InputObject $report -Compress -Depth 12
+        if (Send-WorkerReport $Context $body $deadline) { Remove-WorkerEnrollmentReceipt $Context $Lease $report }
+    } finally { $operationLock.Dispose() }
+}
+function New-WorkerLeaseReport($Context, $Journal, $Lease, [double] $Deadline) {
+    # Both entry points hold operation.lock from before intent through the last report attempt.
+    Add-WorkerJournal $Journal @{ phase = 'intent'; id = $Lease.id }
+    [void]$Journal.Seen.Add($Lease.id)
+    $report = [ordered]@{ id = $Lease.id; lease = $Lease.lease; status = 'failed'; result = @{} }
+    $effect = @{ Value = $null }
+    try {
+        $report.result = Invoke-WorkerOperation $Context $Lease $deadline $Journal $effect
+        $report.status = 'ok'
+    } catch {
+        $exception = $_.Exception
+        $cause = ''
+        # A PowerShell string throw puts that string in the error record's target. A platform
+        # exception can have a message that looks like one of our codes, so do not read it here.
+        if ($exception.GetType() -eq [Management.Automation.RuntimeException] -and $_.TargetObject -is [string]) {
+            $cause = $_.TargetObject
+            $exception = $null
+        }
+        if ($cause -ceq 'pfx_rollback_uncertain') {
+            # Keep the import intent pending. A terminal result row would discard the
+            # recovery information on restart, so this lease must expire for read-back.
+            try { Write-WorkerLog $Context $cause } catch { }
+            throw 'journal_fault'
+        }
+        if ($cause -ceq 'journal_fault') { throw 'journal_fault' }
+        # A write that failed more than one check names them all, the worst first. Only those
+        # codes are joined: the text of a platform error is one cause, whatever it contains.
+        $parts = @($cause)
+        if ($cause -cmatch '\Abinding_(?:(?:http_sys|iis)_other_|iis_commit_failed|iis_not_applied)') { $parts = @($cause.Split(';')) }
+        $words = @(foreach ($part in $parts) {
+            $word = ConvertTo-WorkerFailure $part $Lease.operation.kind $exception
+            Write-WorkerLog $Context $word.Code $word.LogDetail
+            $word
+        })
+        $codes = @(foreach ($word in $words) { $word.Code })
+        # Only a server that says it reads them is sent the codes; it refuses unknown fields.
+        if ($Context.FailureReason) {
+            $why = @{ reason = $codes[0] }
+            # The detail is what the log line carries for it, and passed the log's own pattern.
+            if ($Context.FailureDetail -and $words[0].Detail -cne '') { $why.detail = $words[0].Detail }
+            if ($codes.Count -gt 1) { $why.also = @($codes[1..($codes.Count - 1)]) }
+            if ($Lease.operation.kind -ceq 'bind' -and $Lease.operation.binding.kind -ceq 'iis' -and
+                $null -ne (Find-WorkerIisHold $Context.Directory $Lease.operation.binding.params)) { $why.held = $true }
+            $report.result = $why
+        }
+    } finally {
+        if ($Lease.operation.kind -eq 'import_pfx') {
+            foreach ($name in @('password','artifact_token')) {
+                if ($Lease.operation.Contains($name)) { $Lease.operation[$name].Dispose(); $Lease.operation.Remove($name) }
+            }
+        }
+    }
+    # Persist the successful effect in the same row and flush as its report.
+    $row = @{ phase = 'result'; id = $Lease.id; report = $report }
+    if ($null -ne $effect.Value) { $row.effect = $effect.Value }
+    Add-WorkerJournal $Journal $row
+    if ($row.ContainsKey('effect')) {
+        try { Set-WorkerJournalEffect $Journal $Lease.id $row.effect } catch { throw 'journal_fault' }
+    }
+    $Journal.Import = $null
+    return $report
+}
+function Get-WorkerClientState($Context, $State, $Answer, [bool] $Machine = $true, [string] $Store = 'My') {
+    Assert-WorkerShape $Answer @('id','state','certificate','not_after')
+    Assert-WorkerId $Answer.id
+    if ($Answer.state -cne 'active' -or ($State.id -cne '' -and $State.id -cne $Answer.id)) { throw 'identity_answer' }
+    Assert-WorkerPattern $Answer.certificate '\A[A-Za-z0-9+/]{1,10924}={0,2}\z'
+    $raw = [Convert]::FromBase64String($Answer.certificate)
+    if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($raw) -ne 'Cert') { throw 'identity_certificate' }
+    $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::new($raw)
+    $key = $null
+    try {
+        $fp = Get-WorkerSha256 $leaf.RawData
+        $ku = $leaf.Extensions['2.5.29.15']
+        if ([Convert]::ToBase64String($raw) -cne $Answer.certificate -or $raw.Length -ne $leaf.RawData.Length -or $leaf.Subject -cne ('CN=' + $Answer.id) -or
+            $null -eq $ku -or ([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new($ku, $ku.Critical)).KeyUsages -ne 'DigitalSignature' -or
+            $null -ne $leaf.Extensions['2.5.29.17'] -or ($leaf.NotAfter.ToUniversalTime() -ne (ConvertFrom-WorkerUtc $Answer.not_after)) -or
+            ![Vernimp.Windows.TlsValidation]::ValidateLeaf($leaf, $Context.Root, (& $Context.Clock.Utc), '1.3.6.1.5.5.7.3.2', $true)) { throw 'identity_certificate' }
+        if ($Context.Client -and (Get-WorkerSha256 $Context.Client.RawData) -ceq $fp) { return }
+        $key = Open-WorkerKey $State.key $Machine
+        $attached = Save-WorkerClientCertificate $leaf $key $Machine $Store
+        $prior = $Context.Client
+        $State.client = $fp; $State.id = $Answer.id
+        $State.receipt.Dispose(); $State.receipt = [Vernimp.Windows.Secret]::None()
+        Save-WorkerIdentityState $Context $State
+        $Context.Client = $attached
+        if ($null -ne $prior) {
+            try { if ($Machine) { Remove-WorkerPriorClient $prior $State.key } }
+            finally { $prior.Dispose() }
+        }
+    } finally { $leaf.Dispose(); if ($null -ne $key) { $key.Dispose() } }
+}
+function Save-WorkerPending($Context, $State, $Answer) {
+    Assert-WorkerShape $Answer @('id','state')
+    Assert-WorkerId $Answer.id
+    if ($Answer.state -cne 'pending' -or ($State.id -cne '' -and $State.id -cne $Answer.id)) { throw 'identity_pending' }
+    if ($State.id -eq '') { $State.id = $Answer.id; Save-WorkerIdentityState $Context $State }
+}
+function Get-WorkerFailureDelay($Context, $Loop, [string] $Cause) {
+    if ($Cause -ceq 'journal_fault') { throw $Cause }
+    if ($Cause -ceq 'worker_identity_expired') { Write-WorkerLog $Context 'identity_expired_reenrol'; return -1 }
+    if ($Cause -ceq 'worker_mode_invalid') {
+        # The local mode file is unreadable: say so, once, instead of blaming the network. The worker
+        # does nothing until an administrator reruns the installer, and keeps checking meanwhile.
+        if (!$Loop.ModeInvalid) { Write-WorkerLog $Context 'worker_mode_invalid'; $Loop.ModeInvalid = $true }
+        $Loop.Failures++
+        return (Get-WorkerRetryDelay $Loop.Failures 0)
+    }
+    if ($Cause -ceq 'worker_auth') {
+        $Loop.Auth++
+        if ($null -ne $Context.Client) {
+            if (!$Loop.Suspended) { Write-WorkerLog $Context 'auth_suspended_reinstate_in_console'; $Loop.Suspended = $true }
+            return $script:WorkerV1.Suspended
+        }
+        if ($Loop.Auth -ge $script:WorkerV1.AuthFailures) { Write-WorkerLog $Context 'auth_stopped'; return -1 }
+        return $script:WorkerV1.Claim
+    } else {
+        $Loop.Auth = 0
+        if (!$Loop.Suspended) { Write-WorkerLog $Context 'transport_failed' }
+    }
+    $Loop.Failures++
+    $wait = Get-WorkerRetryDelay $Loop.Failures 0
+    return $wait
+}
+function Invoke-WorkerCycle($Context, $Identity, $Journal) {
+    if ($null -eq $Context.Client) {
+        if ($Identity.receipt.IsEmpty) { throw 'worker_auth' }
+        $claim = Invoke-WorkerRequest $Context 'claim' @{ receipt = $Identity.receipt }
+        # Identity answers carry no secret. One that does is refused by its shape check, and its
+        # holders are disposed all the same.
+        if ($claim.Status -eq 200) { try { Get-WorkerClientState $Context $Identity $claim.Value } finally { Clear-WorkerSecrets $claim.Value }; Write-WorkerLog $Context 'ready'; return 0 }
+        if ($claim.Status -eq 202) { try { Save-WorkerPending $Context $Identity $claim.Value } finally { Clear-WorkerSecrets $claim.Value }; return $script:WorkerV1.Claim }
+        if ($claim.Status -in @(401,403)) { throw 'worker_auth' }
+        if ($claim.Status -ge 500) { throw 'worker_claim_failed' }
+        return [Math]::Max($script:WorkerV1.Claim, $claim.RetryAfter)
+    }
+    $Context.Authenticated = $false
+    $utc = & $Context.Clock.Utc
+    if ($Context.Client.NotAfter.ToUniversalTime() -le $utc) { throw 'worker_identity_expired' }
+    $sent = & $Context.Clock.Elapsed
+    $lease = Invoke-WorkerRequest $Context 'poll' @{ agent_version = $Context.AgentVersion }
+    $Context.SharedBinding = $lease['SharedBinding'] -eq $true
+    $Context.BindingDiscovery = $lease['BindingDiscovery'] -eq $true
+    $Context.ExtendedDiscovery = $lease['ExtendedDiscovery'] -eq $true
+    $Context.FailureReason = $lease['FailureReason'] -eq $true
+    $Context.FailureDetail = $lease['FailureDetail'] -eq $true
+    if ($lease.Status -in @(401,403)) { throw 'worker_auth' }
+    if ($lease.Status -eq 429) { return [Math]::Max(2, $lease.RetryAfter) }
+    if ($lease.Status -eq 409) {
+        if (!$Context.OnHold) { Write-WorkerLog $Context 'poll_on_hold'; $Context.OnHold = $true }
+        return (Get-WorkerIdleDelay)
+    }
+    if ($lease.Status -notin @(200,204)) { throw 'worker_poll_failed' }
+    $Context.Authenticated = $true
+    if ($Context.OnHold) { Write-WorkerLog $Context 'poll_resumed'; $Context.OnHold = $false }
+    if ($lease.Status -eq 200) { Invoke-WorkerLease $Context $Journal $lease.Value $sent; return 0 }
+    # Renew on an idle cycle so it cannot steal time from an active lease.
+    if ($Context.Client.NotAfter.ToUniversalTime().AddDays(-$script:WorkerV1.RenewDays) -lt $utc -and $Context.NextRenew -le (& $Context.Clock.Elapsed)) {
+        $Context.NextRenew = (& $Context.Clock.Elapsed) + $script:WorkerV1.RenewSpacing
+        $renew = Invoke-WorkerRequest $Context 'renew' @{}
+        if ($renew.Status -in @(401,403)) { throw 'worker_auth' }
+        if ($renew.Status -eq 200) { try { Get-WorkerClientState $Context $Identity $renew.Value } finally { Clear-WorkerSecrets $renew.Value } }
+        if ($renew.Status -ge 500) { throw 'worker_renew_failed' }
+        if ($renew.Status -eq 429) { $Context.NextRenew = [Math]::Max($Context.NextRenew, ((& $Context.Clock.Elapsed) + $renew.RetryAfter)) }
+    }
+    return (Get-WorkerIdleDelay)
+}

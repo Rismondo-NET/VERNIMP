@@ -1,0 +1,247 @@
+// Package dnsprovider is the registry that maps a sealed credential to a DNS
+// provider implementation. Credentials are handed to the implementation as a
+// value; they are never read from or written to the environment.
+//
+// Adding a provider (for example a cloud DNS service) is a new Definition whose
+// New function parses the credential and builds its API client through
+// Env.Client, so the outbound guard applies to it as well.
+package dnsprovider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/dnscheck"
+	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
+	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
+	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+)
+
+// Provider writes challenge TXT records. Every method is safe to repeat.
+type Provider interface {
+	// Present makes sure fqdn has a TXT record with exactly value.
+	Present(ctx context.Context, fqdn, value string) error
+	// CleanUp removes the TXT record (fqdn, value). Absent records are not an error.
+	CleanUp(ctx context.Context, fqdn, value string) error
+	// PropagationDelay is how long to wait after Present before validation.
+	PropagationDelay() time.Duration
+	// Hosts lists the host:port pairs the provider calls, for rate-limit pauses.
+	Hosts() []string
+}
+
+// AgentBacked identifies the agent and platform needed by the provider.
+// Both the profile editor and the worker channel validate the selection.
+type AgentBacked interface {
+	RequiredAgent() (hostID, platform string)
+}
+
+// Authoritative is implemented by a provider that knows which servers serve
+// the zones it writes, so that the record can be looked for there.
+type Authoritative interface {
+	Nameservers() []dnscheck.Server
+}
+
+// Delegating is implemented by a provider that answers a challenge only when
+// the challenge name is a CNAME to a name of the provider's own (acme-dns). The
+// plan and the profile test use it to say which CNAME record has to exist.
+type Delegating interface {
+	// DelegationTarget is the name the CNAME at challenge (an _acme-challenge
+	// name) has to point to for this provider to answer it; false when the
+	// provider has nothing for that name.
+	DelegationTarget(challenge string) (target string, ok bool)
+	// TestChallenge is the challenge name inside zone that a profile test uses.
+	TestChallenge(zone string) (challenge string, ok bool)
+}
+
+// Retaining is implemented by a provider that cannot take back a value it
+// wrote. Retains says in one sentence what happens to it instead, so that the
+// service does not claim a removal that did not happen.
+type Retaining interface {
+	Retains() string
+}
+
+// Env is what a provider may use to reach the network.
+type Env struct {
+	Guard  *netguard.Guard
+	Policy netguard.Policy // restrictions of the DNS profile
+	Now    func() time.Time
+	// Zones are the zones of the DNS profile; a provider writes nothing outside.
+	Zones []string
+	// OutstandingChallenges finds other values written by VERNIMP for this
+	// owner and profile, using the value being cleaned up to locate its journal.
+	OutstandingChallenges func(ctx context.Context, owner, removing string) ([]string, error)
+}
+
+// With returns the policy extended by the exact hosts the provider declares.
+func (e Env) With(hosts ...string) netguard.Policy {
+	p := e.Policy
+	p.Hosts = append(append([]string(nil), p.Hosts...), hosts...)
+	return p
+}
+
+// Client returns a guarded HTTP client for the given host names.
+func (e Env) Client(hosts ...string) *http.Client {
+	return e.Guard.Client(e.With(hosts...), netguard.Options{DisableKeepAlives: true})
+}
+
+// Field is one member of a provider's credential, so that a console can draw
+// the form from data.
+type Field struct {
+	Name        string
+	Description string
+	// Secret fields are never shown again once stored.
+	Secret    bool
+	Required  bool
+	Multiline bool
+	Choices   func(context.Context) ([]Choice, error)
+	Default   string
+	Hint      string
+	EmptyHint string
+	Number    *NumberRange
+	ShowWhen  *FieldCondition
+}
+
+type NumberRange struct {
+	Min int `json:"min"`
+	Max int `json:"max"`
+}
+
+type FieldCondition struct {
+	Field string `json:"field"`
+	Value string `json:"value"`
+}
+
+// Choice is one selectable credential field value advertised to the console.
+type Choice struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+func FixedChoices(choices ...Choice) func(context.Context) ([]Choice, error) {
+	return func(context.Context) ([]Choice, error) { return slices.Clone(choices), nil }
+}
+
+// EqualDNSName compares ASCII DNS names without folding unrelated Unicode
+// characters onto an owner. Callers handle relative or absolute names.
+func EqualDNSName(a, b string) bool {
+	return namepolicy.ASCII(a) && namepolicy.ASCII(b) && strings.EqualFold(a, b)
+}
+
+// ChallengeRelative returns the owner relative to zone for a DNS-01 challenge
+// name. Providers with permissions to modify a zone use this to limit their
+// writes to a first label of exactly _acme-challenge.
+func ChallengeRelative(fqdn, zone string) (string, bool) {
+	if !namepolicy.ASCII(fqdn) || !namepolicy.ASCII(zone) {
+		return "", false
+	}
+	fqdn = strings.ToLower(strings.TrimSuffix(fqdn, "."))
+	zone = strings.ToLower(strings.TrimSuffix(zone, "."))
+	domain, prefixed := strings.CutPrefix(fqdn, "_acme-challenge.")
+	name, inZone := strings.CutSuffix(fqdn, "."+zone)
+	return name, prefixed && inZone && internalca.ValidDNSName(domain) && internalca.ValidDNSName(zone) && len(fqdn) <= 253
+}
+
+// Definition describes one provider.
+type Definition struct {
+	ID            string
+	DisplayName   string
+	LabOnly       bool // may only be used by profiles in the lab environment
+	JournaledOnly bool // writes need an issuance job and cannot run in an inline test
+	Delegated     bool // previous releases may have journaled the alias of a limited account
+	// Fields are the members of the credential object. Empty means the
+	// credential is not a field list and is only handed to New.
+	Fields []Field
+	New    func(credential vault.Secret, env Env) (Provider, error)
+}
+
+// CheckFields reports a credential object that names a field the provider does
+// not have or lacks a required one. It reads the credential only to look at
+// the names of its members, never their values.
+func (d Definition) CheckFields(credential vault.Secret) error {
+	if len(d.Fields) == 0 {
+		return nil
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(credential.Reveal(), &members); err != nil {
+		return fmt.Errorf("the credential for %s is a JSON object with the fields %s", d.ID, d.fieldNames())
+	}
+	for name := range members {
+		if !slices.ContainsFunc(d.Fields, func(f Field) bool { return f.Name == name }) {
+			return fmt.Errorf("%s has no credential field %q (fields: %s)", d.ID, name, d.fieldNames())
+		}
+	}
+	for _, f := range d.Fields {
+		if raw, has := members[f.Name]; f.Required && (!has || string(raw) == `""` || string(raw) == "null") {
+			return fmt.Errorf("the credential field %q of %s is required", f.Name, d.ID)
+		}
+	}
+	return nil
+}
+
+func (d Definition) fieldNames() string {
+	var out []string
+	for _, f := range d.Fields {
+		name := f.Name
+		if f.Required {
+			name += " (required)"
+		}
+		out = append(out, name)
+	}
+	return strings.Join(out, ", ")
+}
+
+// Registry holds the known providers.
+type Registry struct{ defs map[string]Definition }
+
+// NewRegistry builds a registry.
+func NewRegistry(defs ...Definition) *Registry {
+	r := &Registry{defs: map[string]Definition{}}
+	for _, d := range defs {
+		r.defs[d.ID] = d
+	}
+	return r
+}
+
+// Lookup returns the definition of a provider id.
+func (r *Registry) Lookup(id string) (Definition, error) {
+	d, ok := r.defs[id]
+	if !ok {
+		return Definition{}, fmt.Errorf("dnsprovider: unknown provider %q", id)
+	}
+	return d, nil
+}
+
+// Definitions lists the registered providers by id.
+func (r *Registry) Definitions() []Definition {
+	out := make([]Definition, 0, len(r.defs))
+	for _, id := range r.IDs() {
+		out = append(out, r.defs[id])
+	}
+	return out
+}
+
+// IDs lists the registered providers.
+func (r *Registry) IDs() []string {
+	out := make([]string, 0, len(r.defs))
+	for id := range r.defs {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// DelegationOf returns the delegation function of a provider that answers
+// challenges only through a CNAME of its own, nil for any other provider.
+func DelegationOf(p Provider) func(challenge string) (string, bool) {
+	if d, ok := p.(Delegating); ok {
+		return d.DelegationTarget
+	}
+	return nil
+}

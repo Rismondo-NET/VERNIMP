@@ -1,0 +1,381 @@
+# Worker v1 is deliberately decoded before dispatch by the strict reader in
+# Secrets.cs (WireJson): ConvertFrom-Json is not a validator, and secret members
+# must never become PowerShell strings.
+$script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
+$script:WorkerV1 = @{
+    Version = '1'; Agent = '1.1.30'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
+}
+
+function ConvertFrom-WorkerJson([byte[]] $Utf8) {
+    # Decoding happens in C#. Secret members come back as Vernimp.Windows.Secret.
+    try { return ,[Vernimp.Windows.WireJson]::Parse($Utf8) }
+    catch {
+        $inner = $_.Exception
+        while ($null -ne $inner.InnerException) { $inner = $inner.InnerException }
+        throw $inner.Message
+    }
+}
+function Assert-WorkerShape($Value, [string[]] $Required, [string[]] $Optional = @()) {
+    if ($Value -isnot [Collections.IDictionary]) { throw 'protocol_object' }
+    foreach ($key in $Required) { if (!$Value.Contains($key)) { throw 'protocol_missing' } }
+    foreach ($key in $Value.Keys) { if ($key -cnotin $Required -and $key -cnotin $Optional) { throw 'protocol_field' } }
+}
+function Assert-WorkerPattern($Value, [string] $Pattern) {
+    if ($Value -isnot [string] -or $Value -cnotmatch $Pattern) { throw 'protocol_value' }
+}
+function Assert-WorkerFingerprint($Value, [switch] $Optional) {
+    if ($Optional -and $Value -is [string] -and $Value.Length -eq 0) { return }
+    Assert-WorkerPattern $Value '\A[a-f0-9]{64}\z'
+}
+function Assert-WorkerDNS($Value) {
+    Assert-WorkerPattern $Value '\A(?=.{1,253}\z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\z'
+}
+function Assert-WorkerId($Value) { Assert-WorkerPattern $Value '\A[a-z0-9_]{1,80}\z' }
+function Assert-WorkerAgentVersion($Value) {
+    Assert-WorkerPattern $Value '\A(?:(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})|0\.0\.0-dev\.[a-f0-9]{12})\z'
+}
+function Assert-WorkerSecret($Value) {
+    # The reader already checked the canonical unpadded Base64URL form of 32 bytes.
+    # A secret is never a string: this takes the holder object only.
+    if ($Value -isnot [Vernimp.Windows.Secret] -or $Value.IsEmpty) { throw 'protocol_value' }
+}
+function ConvertTo-WorkerCanonicalIp([string] $Value) {
+    $address = $null
+    if ($Value.Contains('%') -or ![Net.IPAddress]::TryParse($Value, [ref]$address) -or $address.IsIPv4MappedToIPv6) { throw 'protocol_ip' }
+    if ($address.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetwork) { return $address.ToString() }
+    # Windows' IPAddress formatting sometimes uses dotted tails for non-mapped
+    # IPv6. Format the eight words as RFC 5952 (same spelling as Go netip).
+    $bytes = $address.GetAddressBytes()
+    $words = @(for ($i = 0; $i -lt 16; $i += 2) { (([int]$bytes[$i] -shl 8) -bor $bytes[$i + 1]).ToString('x') })
+    $pos = -1; $length = 1
+    for ($i = 0; $i -lt 8; $i++) {
+        if ($words[$i] -ne '0') { continue }
+        $j = $i
+        while ($j -lt 8 -and $words[$j] -eq '0') { $j++ }
+        if ($j - $i -gt $length) { $pos = $i; $length = $j - $i }
+        $i = $j - 1
+    }
+    if ($pos -lt 0) { return ($words -join ':') }
+    $left = ''; $right = ''
+    if ($pos -gt 0) { $left = $words[0..($pos - 1)] -join ':' }
+    if ($pos + $length -lt 8) { $right = $words[($pos + $length)..7] -join ':' }
+    return $left + '::' + $right
+}
+function Assert-WorkerBinding($Binding) {
+    Assert-WorkerShape $Binding @('kind','params')
+    Assert-WorkerPattern $Binding.kind '\A(?:rdgw|rdp_listener|iis|ldaps|winrm_https|sstp|rds_role)\z'
+    $p = $Binding.params
+    switch -CaseSensitive ($Binding.kind) {
+        'ldaps' {
+            Assert-WorkerShape $p @('dc_fqdn')
+            Assert-WorkerDNS $p.dc_fqdn
+            if (!$p.dc_fqdn.Contains('.')) { throw 'protocol_value' }
+            return
+        }
+        'winrm_https' {
+            Assert-WorkerShape $p @('address')
+            Assert-WorkerPattern $p.address '\A(?:\*|IP:[a-f0-9:.]{2,45})\z'
+            if ($p.address -cne '*') {
+                $ip = $p.address.Substring(3)
+                if ((ConvertTo-WorkerCanonicalIp $ip) -cne $ip) { throw 'protocol_ip' }
+            }
+            return
+        }
+        'sstp' {
+            Assert-WorkerShape $p @() @('option.sstp_owner')
+            if ($p.Contains('option.sstp_owner')) { Assert-WorkerPattern $p['option.sstp_owner'] '\A(?:SSTP only|IIS wildcard)\z' }
+            return
+        }
+        'rds_role' {
+            Assert-WorkerShape $p @('role')
+            Assert-WorkerPattern $p.role '\A(?:RDWebAccess|RDRedirector|RDPublishing)\z'
+            return
+        }
+        'iis' { break }
+        default { Assert-WorkerShape $p @(); return }
+    }
+    Assert-WorkerShape $p @('site','ip','port','hostname') @('option.iis_ssl_mode')
+    Assert-WorkerPattern $p.site '\A[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}\z'
+    Assert-WorkerPattern $p.port '\A[1-9][0-9]{0,4}\z'
+    if ([int]$p.port -gt 65535) { throw 'protocol_port' }
+    Assert-WorkerPattern $p.ip '\A(?:\*|[a-f0-9:.]{2,45})\z'
+    if ($p.ip -cne '*' -and (ConvertTo-WorkerCanonicalIp $p.ip) -cne $p.ip) { throw 'protocol_ip' }
+    if ($p.hostname -isnot [string] -or $p.hostname -cne '') { Assert-WorkerDNS $p.hostname }
+    if ($p.Contains('option.iis_ssl_mode')) {
+        Assert-WorkerPattern $p['option.iis_ssl_mode'] '\A(?:Auto|IP:port|SNI)\z'
+        if ($p['option.iis_ssl_mode'] -ceq 'SNI' -and $p.hostname -ceq '') { throw 'protocol_value' }
+    }
+}
+function Assert-WorkerLease($Lease) {
+    Assert-WorkerShape $Lease @('id','lease','lease_seconds','operation')
+    Assert-WorkerId $Lease.id
+    Assert-WorkerId $Lease.lease
+    if ($Lease.lease_seconds -isnot [long] -or $Lease.lease_seconds -lt 1 -or $Lease.lease_seconds -gt $script:WorkerV1.Lease) { throw 'protocol_lease_time' }
+    $op = $Lease.operation
+    Assert-WorkerShape $op @('kind') @('fingerprint','bindings','binding','previous','password','artifact_token','dns','enrollment')
+    Assert-WorkerPattern $op.kind '\A(?:inventory|import_pfx|bind|read_binding|dns_challenge|submit_csr|retrieve_request)\z'
+    switch ($op.kind) {
+        'inventory' {
+            Assert-WorkerShape $op @('kind') @('fingerprint','bindings')
+            if ($op.Contains('fingerprint')) { Assert-WorkerFingerprint $op.fingerprint }
+            if ($op.Contains('bindings')) {
+                if ($op.bindings -isnot [object[]] -or $op.bindings.Length -gt 32) { throw 'protocol_bindings' }
+                $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                foreach ($b in $op.bindings) {
+                    Assert-WorkerBinding $b
+                    $key = Get-WorkerBindingKey $b
+                    if (!$seen.Add($key)) { throw 'protocol_duplicate_binding' }
+                }
+            }
+        }
+        'import_pfx' {
+            Assert-WorkerShape $op @('kind','fingerprint','password','artifact_token')
+            Assert-WorkerFingerprint $op.fingerprint
+            Assert-WorkerSecret $op.password
+            Assert-WorkerSecret $op.artifact_token
+        }
+        'bind' {
+            Assert-WorkerShape $op @('kind','binding','fingerprint','previous')
+            Assert-WorkerBinding $op.binding
+            Assert-WorkerFingerprint $op.fingerprint -Optional
+            Assert-WorkerFingerprint $op.previous -Optional
+            if ($op.fingerprint -eq '' -and $op.previous -eq '') { throw 'protocol_no_selection' }
+        }
+        'submit_csr' { Assert-WorkerEnrollmentOperation $op }
+        'retrieve_request' { Assert-WorkerEnrollmentOperation $op }
+        'read_binding' {
+            Assert-WorkerShape $op @('kind','binding')
+            Assert-WorkerBinding $op.binding
+        }
+        'dns_challenge' {
+            Assert-WorkerShape $op @('kind','dns')
+            Assert-WorkerDnsChallenge $op.dns
+        }
+    }
+}
+function ConvertFrom-WorkerUtc($Value) {
+    Assert-WorkerPattern $Value '\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z\z'
+    return [DateTimeOffset]::Parse($Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal).UtcDateTime
+}
+function ConvertTo-WorkerUtc([datetime] $Value) { $Value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffffff'Z'", [Globalization.CultureInfo]::InvariantCulture) }
+function ConvertTo-WorkerOrigin([string] $Value) {
+    $origin = $null
+    Assert-WorkerPattern $Value '\Ahttps://(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[0-9]{1,5})?/?\z'
+    if (![Uri]::TryCreate($Value, [UriKind]::Absolute, [ref]$origin) -or $origin.Port -lt 1 -or $origin.UserInfo.Length -ne 0) { throw 'protocol_origin' }
+    return $origin
+}
+function Get-WorkerSha256([byte[]] $Bytes) {
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($hash.ComputeHash($Bytes)).Replace('-', '').ToLowerInvariant() }
+    finally { $hash.Dispose() }
+}
+function New-WorkerSecret { return [Vernimp.Windows.Secret]::Generate() }
+function Initialize-WorkerTls {
+    if ('Vernimp.Windows.TlsValidation' -as [type]) { return }
+    Add-Type -AssemblyName System.Net.Http
+    $sources = @('TlsValidation.cs','Secrets.cs','HttpSys.cs','WindowsTargets.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { Add-Type -Path $sources -ReferencedAssemblies 'System.dll','System.Core.dll','System.Net.Http.dll' }
+    else { Add-Type -Path $sources }
+}
+function Read-WorkerRoot([string] $Path, [string] $Fingerprint) {
+    Assert-WorkerFingerprint $Fingerprint
+    $file = [IO.FileInfo]::new($Path)
+    if (!$file.Exists -or $file.Length -gt 32768) { throw 'root_file' }
+    $raw = [IO.File]::ReadAllBytes($file.FullName)
+    $text = [Text.Encoding]::ASCII.GetString($raw)
+    if ($text -cmatch '\A\s*-----BEGIN CERTIFICATE-----\s+([A-Za-z0-9+/=\r\n]+)\s+-----END CERTIFICATE-----\s*\z') { $raw = [Convert]::FromBase64String($Matches[1]) }
+    # Reject PFX, alternate formats and trailing bytes before constructing a trusted object.
+    if ((Get-WorkerSha256 $raw) -cne $Fingerprint -or [Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($raw) -ne 'Cert') { throw 'root_fingerprint' }
+    $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($raw)
+    if ((Get-WorkerSha256 $cert.RawData) -cne $Fingerprint -or $cert.Subject -cne $cert.Issuer) { $cert.Dispose(); throw 'root_certificate' }
+    return $cert
+}
+function Test-WorkerVersionHeader([string[]] $Values) {
+    # The server lists the versions it speaks: "1" or "2, 1". Each header line may
+    # hold several, separated by commas, with optional spaces. Continue only when
+    # 1 is among them. Any malformed entry refuses the response.
+    $found = $false
+    foreach ($line in $Values) {
+        foreach ($entry in $line.Split(',')) {
+            $version = $entry.Trim(' ', "`t")
+            if ($version -cnotmatch '\A[0-9]{1,9}\z') { return $false }
+            if ($version -ceq $script:WorkerV1.Version) { $found = $true }
+        }
+    }
+    return $found
+}
+function Wait-WorkerHttp($Task, $Watch, [int] $BudgetMs) {
+    $left = $BudgetMs - $Watch.ElapsedMilliseconds
+    if ($left -le 0 -or !$Task.Wait([int]$left)) { throw 'transport_timeout' }
+    return ,($Task.GetAwaiter().GetResult())
+}
+function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $ReportBody, [int] $BudgetMs = 10000,
+        [switch] $BinaryAgent, [string] $UpdateId, [switch] $RolledBack, [switch] $Committed, [switch] $RollbackRefused) {
+    $limit = 16384
+    $success = switch -CaseSensitive ($Route) {
+        'enrol'    { 202 }
+        'claim'    { 200; 202 }
+        'renew'    { 200 }
+        'poll'     { $limit = 32768; 200; 204 }
+        'artifact' { $limit = 2097152; 200 }
+        'agent'    { $limit = 33554432; 200 }
+        'agent_proof' { $limit = 2097152; 200 }
+        'report'   { 204 }
+        default    { throw 'protocol_route' }
+    }
+    # A request body with secrets is encoded in C#, straight to bytes. The report carries no secret.
+    $bytes = if ($Route -cin @('agent','agent_proof')) { ,([byte[]]::new(0)) } elseif ($Route -eq 'report') { $script:WorkerUtf8.GetBytes($ReportBody) } else { [Vernimp.Windows.WireJson]::Encode($Body) }
+    $handler = $null; $client = $null; $request = $null; $response = $null; $buffer = $null; $status = 0
+    try {
+        $requestLimit = switch ($Route) { 'enrol' { 16384 }; 'report' { 131072 }; default { 1024 } }
+        if ($bytes.Length -gt $requestLimit) { throw 'protocol_request_size' }
+        $handler = [Net.Http.HttpClientHandler]::new()
+        $handler.AllowAutoRedirect = $false
+        $handler.UseProxy = $false
+        $handler.UseCookies = $false
+        $handler.UseDefaultCredentials = $false
+        $handler.ClientCertificateOptions = [Net.Http.ClientCertificateOption]::Manual
+        $handler.SslProtocols = [Security.Authentication.SslProtocols]::Tls12
+        $handler.MaxResponseHeadersLength = 16
+        $pin = [Vernimp.Windows.TlsValidation]::new($Context.Root, (& $Context.Clock.Utc))
+        $handler.ServerCertificateCustomValidationCallback = $pin.Callback
+        if ($Route -cnotin @('enrol','claim')) {
+            if ($null -eq $Context.Client) { throw 'identity_required' }
+            [void]$handler.ClientCertificates.Add($Context.Client)
+        }
+        $client = [Net.Http.HttpClient]::new($handler)
+        if ($Route -cin @('agent','agent_proof')) {
+            Assert-WorkerAgentVersion $Body.version
+            Assert-WorkerId $Body.lease
+            # The publisher proof is relayed as received; the agent verifies it with its own pins.
+            $agentPath = if ($Route -ceq 'agent') { '/worker/v1/agent/' } else { '/worker/v1/agent-proof/' }
+            $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, [Uri]::new($Context.Origin, $agentPath + $Body.version))
+            $request.Headers.Add('Vernimp-Agent-Lease', $Body.lease)
+        } else {
+            $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Post, [Uri]::new($Context.Origin, '/worker/v1/' + $Route))
+            $request.Content = [Net.Http.ByteArrayContent]::new($bytes)
+            $request.Content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('application/json')
+        }
+        $request.Headers.Add('Vernimp-Worker-Version', $script:WorkerV1.Version)
+        if ($Route -ceq 'poll') {
+            $request.Headers.Add('Vernimp-Worker-Payload', $script:WorkerV1.Agent)
+            $request.Headers.Add('Vernimp-Agent-Enrollment', '1')
+            $request.Headers.Add('Vernimp-Agent-Enrollment-Recovery', '1')
+            if (Get-Command Invoke-WorkerDnsChallenge -CommandType Function -ErrorAction SilentlyContinue) {
+                $request.Headers.Add('Vernimp-Worker-DNS', '1')
+            }
+        }
+        if ($Route -ceq 'poll' -and $BinaryAgent) {
+            $request.Headers.Add('Vernimp-Agent-Update', '1')
+            if ($UpdateId) {
+                Assert-WorkerPattern $UpdateId '\Awau_[a-z0-9]{1,60}\z'
+                $header = if ($RollbackRefused) { 'Vernimp-Agent-Rollback-Refused' } else { 'Vernimp-Agent-Update-ID' }
+                $request.Headers.Add($header, $UpdateId)
+            }
+            if ($RolledBack) { $request.Headers.Add('Vernimp-Agent-Update-Result', 'rolled_back') }
+            if ($Committed) { $request.Headers.Add('Vernimp-Agent-Update-Committed', '1') }
+        }
+        $watch = [Diagnostics.Stopwatch]::StartNew() # I/O timeout, not the operation lease clock
+        try { $response = Wait-WorkerHttp ($client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)) $watch $BudgetMs }
+        catch {
+            if ($pin.Refusal) { throw $pin.Refusal }
+            $failure = $_.Exception
+            while ($null -ne $failure) {
+                if ($failure -is [Net.Sockets.SocketException] -and $failure.SocketErrorCode -in @('ConnectionRefused','HostNotFound','NoData','NetworkUnreachable','HostUnreachable')) {
+                    throw 'transport_not_connected'
+                }
+                $failure = $failure.InnerException
+            }
+            throw
+        }
+        $status = [int]$response.StatusCode
+        if ($Route -ceq 'poll' -and $status -eq 200 -and $response.Headers.Contains('Vernimp-Agent-Enrollment')) {
+            $enrollment = @($response.Headers.GetValues('Vernimp-Agent-Enrollment'))
+            if ($enrollment.Count -eq 1 -and $enrollment[0] -ceq '1') { $limit = 49152 }
+        }
+        if ($status -ge 300 -and $status -lt 400) { throw 'transport_redirect' }
+        if (!$response.Headers.Contains('Vernimp-Worker-Versions') -or !(Test-WorkerVersionHeader @($response.Headers.GetValues('Vernimp-Worker-Versions')))) { throw 'protocol_version' }
+        $retry = 0
+        if ($response.Headers.Contains('Retry-After')) {
+            $delay = @($response.Headers.GetValues('Retry-After')) -join ','
+            if ($delay -notmatch '\A[0-9]{1,9}\z') { throw 'protocol_retry_after' }
+            $retry = [int]$delay
+        }
+        $sharedBinding = $false; $failureReason = $false; $failureDetail = $false; $bindingDiscovery = $false; $extendedDiscovery = $false
+        if ($Route -ceq 'poll' -and $response.Headers.Contains('Vernimp-Worker-Features')) {
+            foreach ($features in $response.Headers.GetValues('Vernimp-Worker-Features')) {
+                $names = @($features.Split(',') | ForEach-Object { $_.Trim() })
+                if ('shared-binding' -cin $names) { $sharedBinding = $true }
+                if ('binding-discovery' -cin $names) { $bindingDiscovery = $true }
+                if ('extended-discovery' -cin $names) { $extendedDiscovery = $true }
+                if ('failure-reason' -cin $names) { $failureReason = $true }
+                if ('failure-detail' -cin $names) { $failureDetail = $true }
+            }
+        }
+        $answer = @{ Status = $status; RetryAfter = $retry; Value = $null; SharedBinding = $sharedBinding; FailureReason = $failureReason; FailureDetail = $failureDetail
+            BindingDiscovery = $bindingDiscovery; ExtendedDiscovery = $extendedDiscovery; Mode = ''; ConsoleUrl = ''; UpdatePolicy = ''; UpdateAck = ''; AgentSha256 = ''; RollbackOverrideSha256 = '' }
+        if ($Route -ceq 'poll' -and $status -in @(200,204)) {
+            if ($response.Headers.Contains('Vernimp-Worker-Mode')) {
+                $modes = @($response.Headers.GetValues('Vernimp-Worker-Mode'))
+                if ($modes.Count -eq 1 -and $modes[0] -cin @('inspect','deliver')) { $answer.Mode = $modes[0] }
+            }
+            if ($response.Headers.Contains('Vernimp-Console-URL')) {
+                $urls = @($response.Headers.GetValues('Vernimp-Console-URL'))
+                if ($urls.Count -eq 1 -and $urls[0].Length -le 512) { $answer.ConsoleUrl = $urls[0] }
+            }
+            if ($BinaryAgent -and $response.Headers.Contains('Vernimp-Agent-Update-Policy')) {
+                $policies = @($response.Headers.GetValues('Vernimp-Agent-Update-Policy'))
+                if ($policies.Count -eq 1 -and $policies[0] -cin @('off','manual','automatic')) { $answer.UpdatePolicy = $policies[0] }
+            }
+            if ($BinaryAgent -and $status -eq 200 -and $response.Headers.Contains('Vernimp-Agent-Rollback-Override')) {
+                $overrides = @($response.Headers.GetValues('Vernimp-Agent-Rollback-Override'))
+                if ($overrides.Count -eq 1 -and $overrides[0] -cmatch '\A[0-9a-f]{64}\z') { $answer.RollbackOverrideSha256 = $overrides[0] }
+            }
+            if ($BinaryAgent -and $UpdateId -and $response.Headers.Contains('Vernimp-Agent-Update-Ack')) {
+                $acks = @($response.Headers.GetValues('Vernimp-Agent-Update-Ack'))
+                if ($acks.Count -eq 1 -and $acks[0] -ceq $UpdateId) { $answer.UpdateAck = $acks[0] }
+            }
+        }
+        if ($status -ne 204 -and $status -in $success) {
+            $type = $response.Content.Headers.ContentType
+            $expected = if ($Route -cin @('artifact','agent')) { 'application/octet-stream' } else { 'application/json' }
+            if ($null -eq $type -or $type.MediaType -ine $expected -or ($type.CharSet -and $type.CharSet -ine 'utf-8') -or $response.Content.Headers.ContentEncoding.Count -ne 0) { throw 'protocol_content_type' }
+            if ($response.Content.Headers.ContentLength -gt $limit) { throw 'protocol_size' }
+            $stream = Wait-WorkerHttp ($response.Content.ReadAsStreamAsync()) $watch $BudgetMs
+            $buffer = [byte[]]::new($limit + 1)
+            $used = 0
+            do {
+                $n = Wait-WorkerHttp ($stream.ReadAsync($buffer, $used, $buffer.Length - $used)) $watch $BudgetMs
+                $used += $n
+                if ($used -gt $limit) { throw 'protocol_size' }
+            } while ($n -ne 0)
+            if ($Route -ceq 'agent') {
+                if (!$response.Headers.Contains('Vernimp-Agent-SHA256')) { throw 'protocol_agent_hash' }
+                $hashes = @($response.Headers.GetValues('Vernimp-Agent-SHA256'))
+                if ($hashes.Count -ne 1) { throw 'protocol_agent_hash' }
+                Assert-WorkerFingerprint $hashes[0]
+                $answer.AgentSha256 = $hashes[0]
+            }
+            if ($Route -cin @('artifact','agent','agent_proof')) {
+                if ($used -eq 0) { throw 'protocol_size' }
+                $answer.Value = [byte[]]::new($used)
+                [Array]::Copy($buffer, $answer.Value, $used)
+            } else {
+                $json = [byte[]]::new($used)
+                try { [Array]::Copy($buffer, $json, $used); $answer.Value = ConvertFrom-WorkerJson $json }
+                finally { [Array]::Clear($json, 0, $json.Length) }
+            }
+        }
+        return $answer
+    } catch {
+        if ($BinaryAgent -and $Route -ceq 'poll' -and $status -eq 200) { throw 'binary_poll_payload_invalid' }
+        throw
+    } finally {
+        if ($null -ne $response) { $response.Dispose() }
+        if ($null -ne $request) { $request.Dispose() }
+        if ($null -ne $client) { $client.Dispose() } elseif ($null -ne $handler) { $handler.Dispose() }
+        if ($null -ne $buffer) { [Array]::Clear($buffer, 0, $buffer.Length) }
+        [Array]::Clear($bytes, 0, $bytes.Length)
+    }
+}

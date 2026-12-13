@@ -1,0 +1,77 @@
+//go:build windows
+
+// Command vernimp-agent runs and manages the VERNIMP Windows service.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/agent"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+)
+
+var version = "0.0.0-dev"
+
+const usage = "usage: vernimp-agent.exe service|tray|install|uninstall|uninstall-interactive|status|request"
+
+func main() {
+	// Installed apps runs this. It reports in dialogs and by exit code only.
+	if len(os.Args) == 2 && os.Args[1] == "uninstall-interactive" {
+		os.Exit(agent.UninstallInteractive(clock.Real()))
+	}
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) != 1 {
+		return errors.New(usage)
+	}
+	c := clock.Real()
+	switch args[0] {
+	case "service":
+		return agent.RunService(version, c)
+	case "watchdog":
+		return agent.RunWatchdog(c)
+	case "tray":
+		return agent.RunTray(c, version)
+	case "install":
+		if err := agent.Install(c, version); err != nil {
+			return err
+		}
+		fmt.Println("VERNIMPAgent installed and running. The existing worker identity and journal were kept.")
+		return nil
+	case "uninstall":
+		result, err := agent.Uninstall(c)
+		if err != nil {
+			return err
+		}
+		fmt.Println("VERNIMPAgent removed. The worker identity and journal were kept.")
+		if result.RestartPending {
+			fmt.Println("Windows removes the remaining agent files at the next restart.")
+		}
+		return nil
+	case "status", "request":
+		status, err := agent.ReadStatus(context.Background(), c)
+		if err != nil {
+			return err
+		}
+		if args[0] == "request" {
+			link, err := agent.RequestURL(status)
+			if err != nil {
+				return err
+			}
+			fmt.Println(link)
+			return nil
+		}
+		fmt.Println(string(status.JSON()))
+		return nil
+	default:
+		return errors.New(usage)
+	}
+}

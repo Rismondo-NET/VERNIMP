@@ -1,0 +1,234 @@
+// Parts that several pages share: the proof chain of a delivery, endpoint evidence, confirmation
+// dialogs and the registry of actions that buttons name with data-action.
+(() => {
+  'use strict';
+  const V = (window.Vernimp = window.Vernimp || {});
+  const { html, put, chip, when, ago, fingerprint, shortFp } = V.ui;
+  const { model, api } = V;
+
+  // ---- actions --------------------------------------------------------------------------------
+  const handlers = new Map();
+  const actionContexts = new WeakMap();
+  V.actions = {
+    register(name, fn) {
+      handlers.set(name, fn);
+    },
+    run(name, button) {
+      return handlers.get(name)?.(button);
+    },
+    scope(root, context) {
+      actionContexts.set(root, context);
+    },
+    context(button) {
+      for (let root = button; root; root = root.parentElement) {
+        if (actionContexts.has(root)) return actionContexts.get(root);
+      }
+      return null;
+    },
+    has: (name) => handlers.has(name),
+  };
+
+  // ---- delivery -------------------------------------------------------------------------------
+  const STEP_WORDS = {
+    done: ['✓', 'Done', 'is-complete'],
+    current: ['…', 'In progress', 'is-current'],
+    failed: ['×', 'Failed', 'is-failed'],
+    pending: ['–', 'Not started', 'is-pending'],
+    undone: ['↺', 'Taken back by the rollback', 'is-pending'],
+    skipped: ['–', 'Not part of an import-only run', 'is-pending'],
+    noendpoint: ['○', 'Bound, not probed (no endpoint)', 'is-noendpoint'],
+  };
+
+  const CHAIN = {
+    trusted: ['success', 'Trusted'],
+    incomplete: ['warning', 'Incomplete: the intermediate is missing'],
+    untrusted: ['warning', 'Not trusted'],
+    expired: ['error', 'Expired'],
+    not_yet_valid: ['error', 'Not yet valid'],
+    unreachable: ['error', 'Unreachable'],
+  };
+
+  const deliveryChip = (d, place) => {
+    const [tone, text] = model.deliveryLabel(d, place);
+    return chip(tone, text);
+  };
+
+  // Retrying an import or rollback requires the original management permission.
+  function deliveryAccess(mode, teamManaged) {
+    const level = mode === 'import' || mode === 'rollback' ? 'manage' : 'deploy';
+    const allowed = V.ui.may(level) || !!teamManaged;
+    const reason = V.ui.role() === 'scoped'
+      ? 'Requires Manage access to the same team for the certificate and consumer, with the connection available to that team.'
+      : V.ui.roleReason(level);
+    return { allowed, reason };
+  }
+
+  function stageEvidence(key, d, place) {
+    switch (key) {
+      case 'issued':
+        return html`Version ${d.versionNumber}, SHA-256 <code title="${d.versionFingerprint}">${shortFp(d.versionFingerprint)}…</code>`;
+      case 'staged':
+        return 'Certificate, chain and key prepared for this system.';
+      case 'imported':
+        return html`Certificate object <code>${d.objectName}</code> is on the system.`;
+      case 'bound':
+        return place
+          ? html`Selected in <code>${place.binding}</code>.
+              ${place.configuredFingerprint && html`API read-back SHA-256 <code title="${place.configuredFingerprint}">${shortFp(place.configuredFingerprint)}…</code>.`}
+              ${place.replaces ? html`Replaced <code>${place.replaces}</code>.` : 'Replaced nothing.'}
+              ${place.previous?.length ? html`Previous selection: <code>${place.previous.join(', ')}</code>.` : ''}`
+          : '';
+      case 'verified': {
+        const endpoints = d.endpoints?.filter((e) => !place || e.bindingId === place.bindingId) || [];
+        if (place?.readBackOnly) return 'VERNIMP confirms the selection through the target API. Wire verification is unavailable for this binding.';
+        if (!endpoints.length) return place && place.verifiable === false ? 'This binding names no endpoint, so there is nothing to check on the wire.' : '';
+        const checked = endpoints.filter((e) => e.checkedAt);
+        return checked.length
+          ? `${checked.length} of ${endpoints.length} endpoint${endpoints.length === 1 ? '' : 's'} checked live by this server for this delivery.`
+          : 'Not checked yet.';
+      }
+      default:
+        return '';
+    }
+  }
+
+  /** The five stages of one delivery to one binding, each with its time and the evidence behind it. */
+  function proofChain(d, place, { worker, propagation, job } = {}) {
+    const rows = model.stages(d, place);
+    const rolled = d.state === 'rolled_back' || d.state === 'rolling_back';
+    return html`<ol class="track proof" aria-label="Delivery stages of version ${d.versionNumber}">
+      ${rows.map((row) => {
+        const [symbol, normal, css] = row.state === 'noendpoint' && place?.readBackOnly
+          ? ['○', 'API read-back only', 'is-noendpoint']
+          : STEP_WORDS[row.state];
+        const isWaiting = row.state === 'current' && job?.state === 'queued';
+        const text = isWaiting && worker && row.key !== 'issued' && row.key !== 'verified'
+          ? 'Waiting for the host to ask'
+          : isWaiting && propagation && row.key === 'verified' && d.boundAt
+            ? html`Waiting for the service to serve it${job.nextRunAt && html`, checking again at ${when(job.nextRunAt)}`}` : normal;
+        return html`<li class="${css}" ${row.state === 'current' && html`aria-current="step"`}>
+          <span class="track-icon" aria-hidden="true">${symbol}</span>
+          <span class="track-copy"
+            ><strong>${row.key === 'verified' && row.state === 'done' ? 'Verification recorded' : row.label}</strong><small>${text}</small>
+            ${row.at && html`<span class="stage-time">${when(row.at, { utc: true })}</span>`}
+            ${(row.state === 'done' || row.state === 'noendpoint' || (row.state === 'current' && row.key === 'verified')) &&
+            html`<span class="evidence">${stageEvidence(row.key, d, place)}</span>`}
+            ${row.state === 'failed' && model.whyText(d) && html`<span class="evidence evidence-error">${model.whyText(d)}</span>`}</span
+          >
+        </li>`;
+      })}
+      ${rolled &&
+      html`<li class="is-rollback">
+        <span class="track-icon" aria-hidden="true">↺</span>
+        <span class="track-copy"
+          ><strong>${d.state === 'rolling_back' ? 'Rolling back' : model.restoredUnverified(d, place) ? 'Restored, not verified' : 'Rolled back'}</strong
+          ><small>${d.state === 'rolling_back' ? 'Restoring the previous selection' : model.restoredUnverified(d, place) ? 'Written back, but not proven' : 'The previous selection was restored'}</small>
+          ${place?.previous?.length ? html`<span class="evidence">Restores <code>${place.previous.join(', ')}</code> where <code>${d.objectName}</code> was selected.</span>` : ''}
+          ${model.restoredUnverified(d, place) && html`<span class="evidence evidence-unverified">The previous selection was written back, but this place has no endpoint that could be probed, so nothing proves what it serves now. This is not a success and not a failure: check the system yourself.</span>`}</span
+        >
+      </li>`}
+    </ol>`;
+  }
+
+  const emptySelectionLabel = (kind) => kind === 'rdp_listener'
+    ? 'No certificate selected. The service uses its default'
+    : 'Nothing selected';
+
+  // Historical checks use false for both booleans when the probe saw no
+  // certificate. Only a presented leaf can establish a match or mismatch.
+  function leafCheck(observation, result, matches, differs) {
+    if (!observation.servedFingerprint || typeof result !== 'boolean') return chip('neutral', 'Not checked');
+    return result ? chip('success', matches) : chip('error', differs);
+  }
+  const nameCheck = (o) => leafCheck(o, o.nameMatch, 'Covers the name', 'Does not cover the name');
+
+  const servedExpiry = (o) => o.servedFingerprint && o.servedNotAfter
+    ? html`<small>Leaf expires ${when(o.servedNotAfter, { utc: true })}</small>` : '';
+
+  function endpointBlock(endpoint, d, versions) {
+    const number = (fp) => versions?.find((v) => v.fingerprint === fp)?.number;
+    const label = (fp) => (number(fp) ? `Version ${number(fp)}. ` : '');
+    const emptySelection = endpoint.configuredFingerprint === '';
+    const binding = d.bindings?.find((p) => p.bindingId === endpoint.bindingId);
+    const outdated = endpoint.checkedAt && endpoint.configuredReadAt && !model.afterReadBack(endpoint);
+    const match = outdated ? chip('neutral', 'Prior check only')
+      : leafCheck(endpoint, endpoint.fingerprintMatch, `Serves version ${d.versionNumber}`, `Does not serve version ${d.versionNumber}`);
+    const [chainTone, chainText] = CHAIN[endpoint.chainResult] || ['neutral', 'Not checked'];
+    const name = nameCheck(endpoint);
+    return html`<div class="endpoint">
+      <h4>
+        ${endpoint.host}:${endpoint.port}
+        <span class="muted">server name ${endpoint.sni}</span>
+      </h4>
+      <dl class="endpoint-facts">
+        <div>
+          <dt>Intended</dt>
+          <dd>${fingerprint(d.versionFingerprint)}<small>Version ${d.versionNumber}, the certificate this delivery is meant to serve.</small></dd>
+        </div>
+        <div>
+          <dt>Configured on the system</dt>
+          <dd>
+            ${fingerprint(endpoint.configuredFingerprint, emptySelection ? emptySelectionLabel(binding?.kind) : 'Not reported')}
+            ${emptySelection
+              ? html`<small>Read back ${when(endpoint.configuredReadAt)}.</small>`
+              : html`<small>${label(endpoint.configuredFingerprint)}${endpoint.configuredReadAt ? html`Read back ${ago(endpoint.configuredReadAt)}. The fingerprint may be inferred from the selected certificate identifier.` : 'The server does not report what it read back from the system.'}</small>`}
+          </dd>
+        </div>
+        <div>
+          <dt>Served on the wire</dt>
+          <dd>
+            ${fingerprint(endpoint.servedFingerprint, 'Not observed')}${servedExpiry(endpoint)}
+            <small>${label(endpoint.servedFingerprint)}${endpoint.checkedAt ? html`${endpoint.servedFingerprint ? 'Seen by this server' : 'Check attempted'} ${when(endpoint.checkedAt, { utc: true })}` : 'No live check has run yet.'}</small>
+          </dd>
+        </div>
+      </dl>
+      ${outdated && html`<p class="notice">This check predates the configuration read. Check live again to confirm what the endpoint serves.</p>`}
+      <dl class="endpoint-results">
+        <div><dt>Fingerprint</dt><dd>${match}</dd></div>
+        <div><dt>Chain</dt><dd>${chip(chainTone, chainText)}</dd></div>
+        <div><dt>Name</dt><dd>${name}</dd></div>
+      </dl>
+      ${endpoint.error && html`<p class="error-text">${endpoint.error}</p>`}
+    </div>`;
+  }
+
+  /** Everything the server knows about one delivery to one binding. */
+  function deliveryBody(d, { place = null, versions = [], endpoints, retry = '', cause = true, worker, propagation, job } = {}) {
+    const list = (place ? endpoints : endpoints ?? d.endpoints) || [];
+    const after = (d.rollbackEndpoints || []).filter((e) => !place || e.bindingId === place.bindingId);
+    return html`${proofChain(d, place, { worker, propagation, job })}
+    ${worker && html`<p class="muted">Last host contact: ${when(worker.last_seen, { none: 'Not reported' })}.</p>`}
+    ${cause && (d.failure || d.error || d.cause) && d.state !== 'succeeded' && V.causes.block(d.failure, { wide: true, text: d.error || d.cause, queued: job?.state === 'queued', tone: d.state === 'rolled_back' ? 'warning' : 'error', retry, key: `${d.id}-${place?.bindingId || 'all'}`, certificateHref: `#certificates/${d.certificateId}`, consumerHref: `#consumers/${d.consumerId}` })}
+    ${list.map((e) => endpointBlock(e, d, versions))}
+    ${!list.length && place?.configuredFingerprint === '' && html`<p class="muted">${emptySelectionLabel(place.kind)}. Read back ${when(place.configuredReadAt)}.</p>`}
+    ${after.length
+      ? html`<h3 class="subheading">After the rollback</h3>
+          ${after.map(
+            (e) =>
+              html`<div class="endpoint">
+                <h4>${e.host}:${e.port} <span class="muted">server name ${e.sni}</span></h4>
+                <dl class="endpoint-facts">
+                  <div><dt>Served on the wire</dt><dd>${fingerprint(e.servedFingerprint)}${servedExpiry(e)}<small>${e.checkedAt ? when(e.checkedAt, { utc: true }) : ''}</small></dd></div>
+                </dl>
+                <dl class="endpoint-results">
+                  <div><dt>Chain</dt><dd>${chip(...(CHAIN[e.chainResult] || ['neutral', 'Not checked']))}</dd></div>
+                  <div><dt>Name</dt><dd>${nameCheck(e)}</dd></div>
+                </dl>
+                ${e.error && html`<p class="error-text">${e.error}</p>`}
+              </div>`,
+          )}`
+      : ''}`;
+  }
+
+  // ---- confirmation dialogs -------------------------------------------------------------------
+  /**
+   * A confirmation dialog around one request, which becomes an approval dialog when the server says the
+   * action needs an approval nobody has given (approvals.js). The idempotency key belongs to the request
+   * body: pressing the button again after an unclear answer sends the same key, so the work cannot start
+   * twice, while a changed choice sends a new one.
+   */
+  const confirmAction = (spec) => V.approvals.perform(spec);
+
+  V.pieces = { STEP_WORDS, CHAIN, leafCheck, nameCheck, deliveryChip, deliveryAccess, proofChain, endpointBlock, servedExpiry, deliveryBody, confirmAction, stageEvidence };
+  void put;
+})();

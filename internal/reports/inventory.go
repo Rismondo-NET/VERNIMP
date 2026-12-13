@@ -1,0 +1,204 @@
+// Package reports builds exports from the server's stored, operator-visible facts.
+package reports
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"io"
+	"strconv"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+type Certificate struct {
+	acmeserver.InventorySource
+	ID                  string     `json:"id"`
+	Name                string     `json:"name"`
+	Names               []string   `json:"names"`
+	Environment         string     `json:"environment"`
+	CAProfile           string     `json:"ca_profile"`
+	KeyType             string     `json:"key_type"`
+	NotAfter            *time.Time `json:"not_after"`
+	RenewalStart        *time.Time `json:"renewal_start"`
+	RenewalSource       string     `json:"renewal_source"`
+	State               string     `json:"state"`
+	VerifiedBindings    int        `json:"bindings_verified"`
+	TotalBindings       int        `json:"bindings_total"`
+	UnprobedBindings    int        `json:"bindings_unprobed"`
+	FailedBindings      int        `json:"bindings_failed"`
+	InProgressBindings  int        `json:"bindings_in_progress"`
+	NotVerifiedBindings int        `json:"bindings_not_verified"`
+}
+
+type RenewalPlanner func(context.Context, store.Certificate, store.Version, time.Time) (time.Time, string, error)
+
+// Revocation follows the leaf, including a re-import of the same leaf.
+const revokedLeaves = `SELECT leaf.fingerprint FROM issuing_ca_revocations r
+	JOIN versions leaf ON leaf.id=r.version_id`
+
+// RevokedFingerprints lets the console check a snapshot without scanning
+// all stored versions separately for each certificate.
+func RevokedFingerprints(ctx context.Context, q store.Querier) (map[string]bool, error) {
+	rows, err := q.QueryContext(ctx, revokedLeaves)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	set := make(map[string]bool)
+	for rows.Next() {
+		var fingerprint string
+		if err := rows.Scan(&fingerprint); err != nil {
+			return nil, err
+		}
+		set[fingerprint] = true
+	}
+	return set, rows.Err()
+}
+
+// Inventory associates the latest certificate version and latest attempt per
+// still-paired place. Only stored live verification of that version counts.
+// Metrics passes a nil planner to group by operational state.
+func Inventory(ctx context.Context, q store.Querier, now time.Time, renewal RenewalPlanner) ([]Certificate, error) {
+	teams, limited := authz.ReadableTeams(ctx)
+	ids, err := json.Marshal(teams)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.QueryContext(ctx, `SELECT c.id,c.name,c.names,c.environment,ca.name,c.key_policy,
+		c.ca_profile_id,ca.source,c.renew_before_days,c.paused,
+		COALESCE(e.source,''),COALESCE(e.profile_id,''),COALESCE(e.account_id,''),
+		v.id,v.order_id,v.not_before_ms,v.not_after_ms,v.created_ms,v.received_ms,v.clock_disagreement_ms,v.clock_setback_ms,
+		COALESCE(v.fingerprint IN (`+revokedLeaves+`), 0),
+		EXISTS(SELECT 1 FROM alerts a WHERE a.object_type='certificate' AND a.object_id=c.id AND a.state='open')
+	FROM certificates c JOIN ca_profiles ca ON ca.id=c.ca_profile_id
+	LEFT JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=c.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)
+	LEFT JOIN csr_enrollments e ON e.certificate_id=c.id
+	WHERE c.archived=0 AND (NOT ? OR c.owner_team_id IN (SELECT value FROM json_each(?)))
+	ORDER BY c.name,c.id`, limited, string(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type entry struct {
+		data    Certificate
+		cert    store.Certificate
+		version store.Version
+		revoked bool
+	}
+	var entries []entry
+	for rows.Next() {
+		var e entry
+		var names string
+		var source string
+		var versionID, orderID sql.NullString
+		var notBefore, notAfter, created, received, disagree, setback sql.NullInt64
+		var attention bool
+		d := &e.data
+		if err := rows.Scan(&d.ID, &d.Name, &names, &d.Environment, &d.CAProfile, &d.KeyType, &e.cert.CAProfileID, &source,
+			&e.cert.RenewBeforeDays, &e.cert.Paused, &d.Source, &d.ACMEProfileID, &d.ACMEAccountID, &versionID, &orderID, &notBefore, &notAfter, &created, &received,
+			&disagree, &setback, &e.revoked, &attention); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(names), &d.Names); err != nil {
+			return nil, err
+		}
+		e.cert.ID = d.ID
+		e.cert.Names = d.Names
+		if source == store.CASourceManual && d.Source == "" {
+			d.RenewalSource = source
+		}
+		e.version = store.Version{
+			ID: versionID.String, OrderID: orderID.String, CertificateID: d.ID,
+			NotBefore: store.FromNullMs(notBefore), NotAfter: store.FromNullMs(notAfter), Created: store.FromNullMs(created),
+			Received: store.FromNullMs(received), ClockDisagreement: store.FromNullMs(disagree), ClockSetback: store.FromNullMs(setback),
+		}
+		if renewal == nil {
+			switch {
+			case e.revoked:
+				d.State = StateRevoked
+			case notAfter.Valid && !now.Before(e.version.NotAfter):
+				d.State = "expired"
+			case e.cert.Paused:
+				d.State = "paused"
+			case attention:
+				d.State = "needs_attention"
+			case !versionID.Valid:
+				d.State = "not_issued"
+			default:
+				d.State = "active"
+			}
+		}
+		entries = append(entries, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// The planning callback makes independent read queries. Release the
+	// inventory cursor first so concurrent exports cannot exhaust the pool.
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	out := make([]Certificate, 0, len(entries))
+	for _, e := range entries {
+		if e.version.ID != "" {
+			e.data.NotAfter = &e.version.NotAfter
+		}
+		if renewal != nil {
+			if e.version.ID != "" && e.data.Source == "" {
+				start, source, err := renewal(ctx, e.cert, e.version, now)
+				if err != nil {
+					return nil, err
+				}
+				e.data.RenewalSource = source
+				if !start.IsZero() {
+					e.data.RenewalStart = &start
+				}
+			}
+			e.data.State = CertificateState(now, e.data.NotAfter, e.data.RenewalStart, e.cert.Paused, e.data.Source != "", e.revoked)
+			counts, err := CountBindings(ctx, q, e.data.ID, e.version.ID, nil)
+			if err != nil {
+				return nil, err
+			}
+			e.data.TotalBindings, e.data.VerifiedBindings = counts.Total, counts.Verified
+			e.data.UnprobedBindings, e.data.FailedBindings = counts.Unprobed, counts.Failed
+			e.data.InProgressBindings, e.data.NotVerifiedBindings = counts.InProgress, counts.NotVerified
+		}
+		out = append(out, e.data)
+	}
+	return out, nil
+}
+
+func WriteInventoryCSV(w io.Writer, certs []Certificate) error {
+	rows := newCSV(w)
+	if err := rows.write([]string{"id", "name", "names", "environment", "ca_profile", "key_type", "not_after", "renewal_start",
+		"state", "bindings_verified", "bindings_total", "renewal_source", "bindings_unprobed", "bindings_failed", "bindings_in_progress", "bindings_not_verified"}); err != nil {
+		return err
+	}
+	for _, c := range certs {
+		names, err := json.Marshal(c.Names)
+		if err != nil {
+			return err
+		}
+		row := []string{c.ID, c.Name, string(names), c.Environment, c.CAProfile, c.KeyType, csvDate(c.NotAfter), csvDate(c.RenewalStart),
+			c.State, strconv.Itoa(c.VerifiedBindings), strconv.Itoa(c.TotalBindings), c.RenewalSource,
+			strconv.Itoa(c.UnprobedBindings), strconv.Itoa(c.FailedBindings), strconv.Itoa(c.InProgressBindings), strconv.Itoa(c.NotVerifiedBindings)}
+		for i, cell := range row {
+			row[i], _ = spreadsheetCell(cell)
+		}
+		if err := rows.write(row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func csvDate(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}

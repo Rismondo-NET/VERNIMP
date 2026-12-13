@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+
+// Renders the settings, connection and console-address views in a VM, without a browser.
+function consoleFor(role, scripts, document = undefined) {
+  const handlers = new Map();
+  const V = {
+    views: {}, current: { data: {} }, api: { isSample: () => false, keyed: () => ({}) },
+    actions: { register: (key, fn) => handlers.set(key, fn) },
+    app: { session: { user: { role } } }, settingsTitle: () => '', consumerTabs: () => '',
+    confirm: { note: () => '' }, consoleTLS: { panel: () => '' }, handlers,
+  };
+  const ctx = vm.createContext({ window: { Vernimp: V }, document, location: { origin: 'https://console.example.test' }, URL, URLSearchParams, Intl });
+  for (const script of ['ui', ...scripts]) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
+  return V;
+}
+
+const rowOf = (text, name) => text.split('<tr').find((row) => row.includes(name)) || '';
+const visiblePart = (row) => row.split('popover>')[0];
+
+test('DNS rows keep Test visible and put the credential change behind a keyboard-operable More', () => {
+  const V = consoleFor('admin', ['model', 'views-settings']);
+  const providers = [{ id: 'rfc2136', displayName: 'RFC 2136' }, { id: 'journal', displayName: 'Journal', journaledOnly: true }];
+  const dnsProfiles = [
+    { id: 'a', name: 'Lab DNS with a long descriptive name', provider: 'rfc2136', zones: ['example.test'], status: 'ok', environment: 'lab' },
+    { id: 'b', name: 'Refused DNS', provider: 'rfc2136', zones: ['example.test'], status: 'credential_rejected', environment: 'lab' },
+    { id: 'c', name: 'Journal DNS', provider: 'journal', zones: ['example.test'], status: 'ok', environment: 'lab' },
+  ];
+  const text = V.views['settings-dns'].render({ dnsProfiles, providers }).text;
+  const readonly = consoleFor('viewer', ['model', 'views-settings']).views['settings-dns'].render({ dnsProfiles, providers }).text;
+  assert.match(readonly, /Lab DNS with/);
+  assert.doesNotMatch(readonly, /popovertarget="dns-actions-|data-action="(?:replace|test)-dns"/);
+  const ok = rowOf(text, 'Lab DNS with');
+  assert.match(visiblePart(ok), /data-action="test-dns"/);
+  assert.doesNotMatch(visiblePart(ok), /data-action="replace-dns"/);
+  assert.match(ok, /<button type="button" popovertarget="dns-actions-a" aria-label="More actions for Lab DNS with a long descriptive name">More<\/button>/);
+  assert.match(ok, /id="dns-actions-a" class="connection-more" popover>[^]*data-action="replace-dns"/);
+  const refused = rowOf(text, 'Refused DNS');
+  assert.match(visiblePart(refused), /data-action="replace-dns"/, 'a refused credential shows its fix first');
+  assert.match(refused, /popover>[^]*data-action="test-dns"/);
+  const journal = rowOf(text, 'Journal DNS');
+  assert.doesNotMatch(journal, /popovertarget/);
+  assert.match(journal, /Test this DNS profile by issuing[^]*<div class="row-actions">\s*<button[^>]*data-action="replace-dns"/,
+    'the help sits with the provider, not in the action column');
+});
+
+test('connection rows put every credential change behind More unless it was refused, and the empty list leads to Hosts', () => {
+  const V = consoleFor('admin', ['model', 'views-settings']);
+  const adapters = [{ type: 'pinned', display_name: 'Gateway', capabilities: {} },
+    { type: 'json', display_name: 'Cloud', capabilities: {}, connection: { outbound_hosts: ['api.example.test'] } }];
+  const base = { environment: 'lab', status: 'ok', pins: [], config: {}, host: 'gw.example.test', port: 443 };
+  const text = V.views.connections.render({ adapters, connectionProfiles: [
+    { ...base, id: 'p', name: 'Pinned gateway', adapter: 'pinned' },
+    { ...base, id: 'j', name: 'Cloud API', adapter: 'json' },
+    { ...base, id: 'r', name: 'Refused API', adapter: 'json', status: 'credential_rejected' },
+  ] }).text;
+  const pinned = rowOf(text, 'Pinned gateway');
+  const readonly = consoleFor('viewer', ['model', 'views-settings']).views.connections.render({ adapters, connectionProfiles: [
+    { ...base, id: 'p', name: 'Pinned gateway', adapter: 'pinned' },
+    { ...base, id: 'j', name: 'Cloud API', adapter: 'json' },
+  ] }).text;
+  assert.match(rowOf(readonly, 'Pinned gateway'), /Pinned keys/);
+  assert.match(readonly, /Cloud API/);
+  assert.doesNotMatch(readonly, /popovertarget="connection-actions-|data-action="replace-connection"/);
+  assert.match(visiblePart(pinned), /Pinned keys/);
+  assert.match(pinned, /popover>[^]*data-action="replace-connection"/);
+  const json = rowOf(text, 'Cloud API');
+  assert.doesNotMatch(visiblePart(json), /data-action="replace-connection"/);
+  assert.match(json, /popovertarget="connection-actions-j"[^]*popover>[^]*data-action="replace-connection"/);
+  const refused = rowOf(text, 'Refused API');
+  assert.doesNotMatch(refused, /popovertarget/);
+  assert.match(refused, /data-action="replace-connection"/);
+  const empty = V.views.connections.render({ adapters, connectionProfiles: [] }).text;
+  assert.match(empty, /No connections yet[^]*href="#consumers\/connections\/new"[^]*href="#hosts"/);
+});
+
+test('disabling a user starts from a secondary button and still confirms in red', () => {
+  const V = consoleFor('admin', ['model', 'views-settings']);
+  const text = V.views['settings-users'].render({ users: [{ id: 'u', name: 'Ada', role: 'admin', source: 'local' }] }).text;
+  const disable = text.match(/<button[^>]*data-action="disable-user"[^>]*>/)?.[0] || '';
+  assert.ok(disable, 'Disable button rendered');
+  assert.doesNotMatch(disable, /danger/);
+  const source = readFileSync(new URL('../../static/views-settings.js', import.meta.url), 'utf8');
+  assert.match(source, /confirm: 'Disable this user',\s*danger: true/, 'the confirmation keeps its destructive tone');
+});
+
+test('the DNS wait names its condition and its unit', () => {
+  const V = consoleFor('admin', ['model', 'views-settings']);
+  let fields;
+  V.forms = { mount: (_, form) => { fields = form.fields; } };
+  V.views['settings-policy'].bind(null, { autoRollback: true, renewalSpacingMinutes: 60, dnsFixedDelaySeconds: 60 }, {}, { host: {} });
+  const field = fields.find((f) => f.name === 'dnsFixedDelaySeconds');
+  assert.equal(field.label, 'Wait time when DNS checks are unavailable (seconds)');
+  assert.match(field.hint, /^10 to 3600 seconds\./);
+});
+
+test('the console address explains a missing eligible address once and leads to the certificate panel', () => {
+  const V = consoleFor('admin', ['views-address']);
+  const render = (data) => V.views['settings-address'].render({ options: [], selectedUrl: '', agentUrl: '', serverUrl: '', defaultUrl: '', publicUrl: '', ...data }).text;
+  const count = (text) => (text.match(/No address can be chosen yet/g) || []).length;
+  const none = render({});
+  assert.equal(count(none), 1);
+  assert.doesNotMatch(none, /No eligible addresses/);
+  assert.match(none, /data-action="show-console-certificate"/);
+  assert.match(none, /No installation default\./);
+  assert.doesNotMatch(none, /Installation default Not set/);
+  const withDefault = render({ publicUrl: 'https://vernimp.example.test', defaultUrl: 'https://vernimp.example.test', agentUrl: 'https://vernimp.example.test' });
+  assert.equal(count(withDefault), 1, 'shown in the server panel when agents follow the server address');
+  assert.match(withDefault, /Installation default <code class="break">https:\/\/vernimp.example.test<\/code>\./);
+  assert.equal(count(render({ options: ['https://a.example.test'] })), 0);
+
+  let focused = 0;
+  const heading = { tabIndex: 0, scrollIntoView() {}, focus() { focused++; } };
+  const V2 = consoleFor('admin', ['views-address'], { querySelector: (selector) => (selector === '#panel-console-certificate' ? heading : null) });
+  V2.handlers.get('show-console-certificate')();
+  assert.equal(focused, 1);
+  assert.equal(heading.tabIndex, -1, 'the heading takes focus so keyboard and screen reader users land on it');
+});

@@ -1,0 +1,325 @@
+// Package netguard is the only way product code opens an outbound connection.
+// A Guard enforces which addresses may be reached, refuses loopback, link-local
+// and metadata ranges, resolves a name once and pins the address, and does not
+// follow redirects to other hosts.
+package netguard
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ErrRefused is wrapped by every refusal of the guard.
+var ErrRefused = errors.New("netguard: refused")
+
+// ErrBlockedAddress marks a refusal that a destination address list cannot override.
+var ErrBlockedAddress = fmt.Errorf("%w: blocked address", ErrRefused)
+
+// Resolver resolves a host name. *net.Resolver satisfies it.
+type Resolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+// Policy says what one client may reach. An address is allowed when it is not
+// in a forbidden range and meets the address constraints. Within also binds
+// loopback, and when combined with Hosts it requires a listed host.
+type Policy struct {
+	// ExactIP additionally requires the actual destination, before address
+	// translation. A translated address is not a substitute for an IP pin.
+	ExactIP       netip.Addr
+	CIDRs         []netip.Prefix
+	Hosts         []string // exact host names or address literals
+	AllowLoopback bool
+	PrivateOnly   bool // additionally refuse every public address (lab objects)
+	// PublicOnly refuses private, loopback and shared (CGNAT) answers even
+	// when the name is on the allowlist. Private CAs have a separate exact policy.
+	PublicOnly bool
+	// PrivateWithin, when set, limits private answers to these addresses.
+	// Public answers still need to match the rest of the policy.
+	PrivateWithin *AddressList
+	// Within, when set, is the configured address list of the environment the
+	// object belongs to. Nothing outside it is reached, loopback included.
+	Within *AddressList
+}
+
+// Always forbidden, whatever the policy: cloud metadata and platform
+// addresses.
+var metadata = []netip.Addr{
+	netip.MustParseAddr("100.100.100.200"),
+	netip.MustParseAddr("fd00:ec2::254"),
+	netip.MustParseAddr("168.63.129.16"), // Azure platform address
+}
+
+var (
+	cgnat     = netip.MustParsePrefix("100.64.0.0/10")
+	thisNet   = netip.MustParsePrefix("0.0.0.0/8")
+	nat64     = netip.MustParsePrefix("64:ff9b::/96")
+	siit      = netip.MustParsePrefix("::ffff:0:0:0/96")
+	sixToFour = netip.MustParsePrefix("2002::/16")
+	v4Compat  = netip.MustParsePrefix("::/96")
+	// localNAT64 is the local-use translation prefix of RFC 8215. Where the
+	// IPv4 address sits depends on the prefix length the operator chose, so the
+	// address cannot be read out of it reliably and the whole range is refused.
+	localNAT64 = netip.MustParsePrefix("64:ff9b:1::/48")
+	teredo     = netip.MustParsePrefix("2001::/32")
+)
+
+// unwrap returns the IPv4 address an IPv6 address embeds, so that the checks
+// look at where the traffic would end up: IPv4-mapped, NAT64, 6to4, Teredo and
+// SIIT and the deprecated IPv4-compatible forms.
+func unwrap(addr netip.Addr) netip.Addr {
+	a := addr.Unmap()
+	if !a.Is6() {
+		return a
+	}
+	b := a.As16()
+	switch {
+	case nat64.Contains(a), siit.Contains(a), v4Compat.Contains(a) && a != netip.IPv6Unspecified() && a != netip.IPv6Loopback():
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+	case sixToFour.Contains(a):
+		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]})
+	case teredo.Contains(a):
+		// The client's IPv4 address is stored inverted in the last 32 bits.
+		return netip.AddrFrom4([4]byte{^b[12], ^b[13], ^b[14], ^b[15]})
+	}
+	return a
+}
+
+// Check decides whether addr, reached through host, is allowed.
+func (p Policy) Check(host string, addr netip.Addr) error {
+	a := unwrap(addr)
+	refuse := func(why string) error { return fmt.Errorf("%w: %s (%s) %s", ErrRefused, host, addr, why) }
+	block := func(why string) error { return fmt.Errorf("%w: %s (%s) %s", ErrBlockedAddress, host, addr, why) }
+	if !a.IsValid() || addr.Zone() != "" || a.IsUnspecified() || thisNet.Contains(a) {
+		return block("is not a usable address")
+	}
+	if localNAT64.Contains(a) {
+		return block("is in the local-use NAT64 range 64:ff9b:1::/48, which does not say which IPv4 address it reaches")
+	}
+	if a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsInterfaceLocalMulticast() {
+		return block("is link-local or multicast")
+	}
+	if a == netip.MustParseAddr("255.255.255.255") {
+		return block("is broadcast")
+	}
+	for _, m := range metadata {
+		if a == m {
+			return block("is a metadata or platform address")
+		}
+	}
+	if cgnat.Contains(a) {
+		return block("is in the shared address space 100.64.0.0/10")
+	}
+	if p.PrivateWithin != nil && destinationSpecialPurpose(a) {
+		return block("is in a special-purpose range")
+	}
+	if p.ExactIP.IsValid() && addr.Unmap() != p.ExactIP {
+		return refuse("is not the configured destination address")
+	}
+	if p.Within != nil {
+		if !p.Within.Allows(host, a) {
+			return refuse("is outside the address list of its environment")
+		}
+		if len(p.Hosts) != 0 && !p.allowsHost(host) {
+			return refuse("is outside the host allowlist")
+		}
+	}
+	if p.PublicOnly && (a.IsPrivate() || a.IsLoopback()) {
+		return refuse("is private or loopback and this service must be public")
+	}
+	if a.IsLoopback() {
+		if p.AllowLoopback {
+			return nil
+		}
+		return block("is loopback and the profile does not allow it")
+	}
+	if p.PrivateOnly && !a.IsPrivate() {
+		return refuse("is public and the object is restricted to private addresses")
+	}
+	if a.IsPrivate() && p.PrivateWithin != nil && !p.PrivateWithin.Allows(host, a) {
+		return refuse("is outside the destination's private address list")
+	}
+	if p.Within != nil {
+		return nil
+	}
+	for _, c := range p.CIDRs {
+		if c.Contains(a) {
+			return nil
+		}
+	}
+	if p.allowsHost(host) {
+		return nil
+	}
+	return refuse("is outside the allowlist")
+}
+
+func (p Policy) allowsHost(host string) bool {
+	for _, h := range p.Hosts {
+		if strings.EqualFold(strings.TrimSuffix(h, "."), strings.TrimSuffix(host, ".")) {
+			return true
+		}
+	}
+	return false
+}
+
+// Resolve returns every address host stands for: the literal itself, or the
+// answers of the resolver. It does not apply a policy.
+func (g *Guard) Resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+	if a, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{a}, nil
+	}
+	r := g.Resolver
+	if r == nil {
+		r = net.DefaultResolver
+	}
+	addrs, err := r.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, fmt.Errorf("netguard: resolve %s: %w", host, err)
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("netguard: %s has no address", host)
+	}
+	return addrs, nil
+}
+
+// Guard creates guarded dialers and clients.
+type Guard struct {
+	Resolver Resolver // nil: system resolver
+	// LoopbackForTests lets every dialer reach loopback addresses whatever the
+	// policy says, so that tests can use doubles with objects whose environment
+	// is production. Only the application's test options set it; the repository
+	// rules forbid it anywhere else.
+	LoopbackForTests bool
+}
+
+// Dialer is a guarded dialer for one policy. It resolves each host once and
+// keeps using that address for its whole life.
+type Dialer struct {
+	policy   Policy
+	resolver Resolver
+	mu       sync.Mutex
+	pinned   map[string]netip.Addr
+	// dial is replaced by tests to observe the address actually dialled.
+	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+// Dialer returns a dialer bound to p.
+func (g *Guard) Dialer(p Policy) *Dialer {
+	if g.LoopbackForTests {
+		p.AllowLoopback, p.PublicOnly = true, false
+	}
+	r := g.Resolver
+	if r == nil {
+		r = net.DefaultResolver
+	}
+	d := &net.Dialer{Timeout: 10 * time.Second}
+	return &Dialer{policy: p, resolver: r, pinned: map[string]netip.Addr{}, dial: d.DialContext}
+}
+
+func (d *Dialer) resolve(ctx context.Context, host string) (netip.Addr, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if a, ok := d.pinned[host]; ok {
+		return a, nil
+	}
+	var addrs []netip.Addr
+	if a, err := netip.ParseAddr(host); err == nil {
+		addrs = []netip.Addr{a}
+	} else {
+		addrs, err = d.resolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return netip.Addr{}, fmt.Errorf("netguard: resolve %s: %w", host, err)
+		}
+	}
+	if len(addrs) == 0 {
+		return netip.Addr{}, fmt.Errorf("netguard: %s has no address", host)
+	}
+	// Every returned address must be acceptable: a name that also points at a
+	// forbidden address is refused rather than partly used.
+	for _, a := range addrs {
+		if err := d.policy.Check(host, a); err != nil {
+			return netip.Addr{}, err
+		}
+	}
+	pick := addrs[0]
+	for _, a := range addrs {
+		if a.Unmap().Is4() {
+			pick = a
+			break
+		}
+	}
+	d.pinned[host] = pick.Unmap()
+	return d.pinned[host], nil
+}
+
+// Pin resolves and checks the address before a caller reports that resolution succeeded.
+func (d *Dialer) Pin(ctx context.Context, host string) error {
+	_, err := d.resolve(ctx, host)
+	return err
+}
+
+// DialContext dials host:port after the policy check, using the pinned address.
+func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("netguard: bad address %q: %w", address, err)
+	}
+	a, err := d.resolve(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	return d.dial(ctx, network, net.JoinHostPort(a.String(), port))
+}
+
+// Options configure a guarded HTTP client.
+type Options struct {
+	TLS               *tls.Config
+	Timeout           time.Duration
+	DisableKeepAlives bool
+}
+
+// Client returns an HTTP client that only reaches what p allows. It never uses
+// a proxy from the environment.
+func (g *Guard) Client(p Policy, o Options) *http.Client {
+	return g.Dialer(p).Client(o)
+}
+
+// Client uses this dialer's policy and any addresses already pinned on it.
+func (d *Dialer) Client(o Options) *http.Client {
+	if o.Timeout == 0 {
+		o.Timeout = 30 * time.Second
+	}
+	tr := &http.Transport{
+		Proxy:                 nil,
+		DialContext:           d.DialContext,
+		TLSClientConfig:       o.TLS,
+		DisableKeepAlives:     o.DisableKeepAlives,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: o.Timeout,
+		ForceAttemptHTTP2:     false,
+		MaxIdleConns:          4,
+		IdleConnTimeout:       30 * time.Second,
+	}
+	return &http.Client{
+		Transport: tr,
+		Timeout:   o.Timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			first := via[0].URL
+			if req.URL.Host != first.Host || req.URL.Scheme != first.Scheme {
+				return fmt.Errorf("%w: redirect from %s to another host or scheme", ErrRefused, first.Host)
+			}
+			if len(via) >= 5 {
+				return fmt.Errorf("%w: too many redirects", ErrRefused)
+			}
+			return nil
+		},
+	}
+}

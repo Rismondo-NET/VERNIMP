@@ -1,0 +1,916 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn/ldap"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/updates"
+)
+
+// The sign-in with the directory. The two routes a browser navigates to, and
+// is sent back to by the provider, are not same-origin JSON requests: the
+// binding cookie and the single-use state take that check's place.
+var browserRoutes = map[string]bool{
+	http.MethodGet + " " + authn.SignInStartPath:     true,
+	http.MethodPost + " " + authn.SignInCallbackPath: true,
+}
+
+// maxCallback bounds the form the provider has the browser post.
+const maxCallback = 256 << 10 // signed SAML forms can include group claims
+const maxOIDCCallback = 64 << 10
+
+// flowPage is where the console picks a finished test or confirmation up.
+const flowPage = "/?flow="
+
+func (s *Server) signInRoutes() []route {
+	get, post, put, del := http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete
+	return []route{
+		{get, "/api/v1/auth/options", true, "", s.signInOptions},
+		{get, ldapSignInRoot + "/config", false, authz.Manage, s.ldapConfig},
+		{put, ldapSignInRoot + "/config", false, authz.Manage, s.putLDAPConfig},
+		{post, ldapSignInRoot + "/test", false, authz.Manage, s.testLDAPSignIn},
+		{post, ldapSignInRoot + "/activate", false, authz.Manage, s.setLDAPActive(true)},
+		{post, ldapSignInRoot + "/deactivate", false, authz.Manage, s.setLDAPActive(false)},
+		{get, authn.SignInStartPath, true, "", s.startSignIn},
+		{post, authn.SignInCallbackPath, true, "", s.signInCallback},
+		{get, "/api/v1/auth/flows/{id}", false, "", s.signInFlow},
+		{get, authn.SignInRoot + "/config", false, authz.Manage, s.signInConfig},
+		{put, authn.SignInRoot + "/config", false, authz.Manage, s.putSignInConfig},
+		{get, authn.SignInRoot + "/credential", false, authz.Manage, s.signInCertificate},
+		{post, authn.SignInRoot + "/credential/prepare", false, authz.Manage, s.prepareSignInCertificate},
+		{get, authn.SignInRoot + "/credential/prepared", false, authz.Manage, s.preparedSignInCertificate},
+		{del, authn.SignInRoot + "/credential/prepared", false, authz.Manage, s.discardSignInCertificate},
+		{post, authn.SignInRoot + "/credential/test", false, authz.Manage, s.testSignIn},
+		{post, authn.SignInRoot + "/credential/activate", false, authz.Manage, s.activateSignIn},
+		{post, authn.SignInRoot + "/deactivate", false, authz.Manage, s.deactivateSignIn},
+		{post, "/api/v1/auth/reauth", false, authz.Manage, s.reauthAdministration},
+		{get, "/api/v1/users/{id}/approvals", false, authz.Manage, s.userApprovals},
+		{post, "/api/v1/users/{id}/disable", false, authz.Manage, s.setUserDisabled(true)},
+		{post, "/api/v1/users/{id}/enable", false, authz.Manage, s.setUserDisabled(false)},
+		{post, "/api/v1/approvals/reauth", false, authz.Manage, s.reauthApproval},
+		{post, "/api/v1/updates/install/reauth", false, authz.Manage, s.reauthInstall},
+	}
+}
+
+// federation refuses the configuration routes of a server built without the
+// sign-in with a directory.
+func (s *Server) federation() (*authn.Federation, error) {
+	if s.SignIn == nil {
+		return nil, store.ErrNotFound
+	}
+	return s.SignIn, nil
+}
+
+func redirect(c *call, to string) (int, any, error) {
+	c.w.Header().Set("Location", to)
+	return http.StatusSeeOther, nil, nil
+}
+
+// problemPage sends the browser to the sign-in page, which asks for the
+// sentence of the code.
+func problemPage(c *call, code string) (int, any, error) {
+	return redirect(c, "/?problem="+url.QueryEscape(code))
+}
+
+// redirectProblem turns any failure of a browser route into the sign-in page.
+func (s *Server) redirectProblem(c *call, err error) (int, any, error) {
+	code, refused := authn.ProblemCode(err)
+	if !refused {
+		code = authn.ProblemInternal
+		s.Log.Error("sign-in failed", "path", c.r.URL.Path, "error", err.Error())
+	}
+	return problemPage(c, code)
+}
+
+// authority normalises a Host header or URL host for comparison.
+func authority(hostport string) string {
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host, port = strings.Trim(hostport, "[]"), "443"
+	}
+	return net.JoinHostPort(strings.ToLower(strings.TrimSuffix(host, ".")), port)
+}
+
+// registeredAddress is the origin the provider sends browsers back to.
+func (s *Server) registeredAddress() (*url.URL, bool) {
+	if s.SignIn == nil {
+		return nil, false
+	}
+	u, err := url.Parse(s.SignIn.RedirectURI)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return nil, false
+	}
+	return &url.URL{Scheme: u.Scheme, Host: u.Host}, true
+}
+
+// atRegisteredAddress refuses to start, from a request body, a flow whose
+// cookie the provider's answer would not carry.
+func (s *Server) atRegisteredAddress(c *call) error {
+	u, ok := s.registeredAddress()
+	if ok && authority(c.r.Host) == authority(u.Host) {
+		return nil
+	}
+	address := ""
+	if ok {
+		address = " (" + u.String() + ")"
+	}
+	return fmt.Errorf("%w: %s%s", authn.ErrSignInConflict, authn.ProblemMessage(authn.ProblemWrongAddress), address)
+}
+
+func (s *Server) setBindingCookie(c *call, value string) {
+	http.SetCookie(c.w, &http.Cookie{Name: authn.SignInCookie, Value: value, Path: "/", Secure: true, HttpOnly: true,
+		SameSite: http.SameSiteNoneMode, MaxAge: int(authn.SignInFlowLifetime.Seconds())})
+}
+
+type problemView struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func viewProblem(code string) *problemView {
+	if message := authn.ProblemMessage(code); message != "" {
+		return &problemView{code, message}
+	}
+	return nil
+}
+
+// signInOptions is what the sign-in page needs before anyone has signed in.
+func (s *Server) signInOptions(c *call) (int, any, error) {
+	out := struct {
+		Protocol        string       `json:"protocol,omitempty"`
+		LoginLabel      string       `json:"loginLabel,omitempty"`
+		Directory       bool         `json:"directory"`
+		LDAP            bool         `json:"ldap"`
+		StartURL        string       `json:"startUrl"`
+		LocalSignIn     string       `json:"localSignIn"`
+		CanonicalOrigin string       `json:"canonicalOrigin"`
+		Unreachable     bool         `json:"unreachable"`
+		Problem         *problemView `json:"problem"`
+	}{LocalSignIn: store.LocalSignInAll, Problem: viewProblem(c.r.URL.Query().Get("problem"))}
+	if s.SignIn == nil {
+		return ok(out)
+	}
+	settings, err := s.SignIn.Settings(c.r.Context())
+	if err != nil {
+		return failed(err)
+	}
+	out.LDAP, _, err = store.GetLDAPSessionPolicy(c.r.Context(), s.db())
+	if err != nil {
+		return failed(err)
+	}
+	if settings.Active {
+		out.Directory, out.StartURL, out.LocalSignIn = true, authn.SignInStartPath, settings.LocalSignIn
+		out.Protocol, out.LoginLabel = settings.Protocol, settings.LoginLabel
+		out.Unreachable = settings.Protocol != store.SignInProtocolSAML && s.SignIn.Unreached()
+		if u, found := s.registeredAddress(); found {
+			out.CanonicalOrigin = u.String()
+		}
+	}
+	return ok(out)
+}
+
+func (s *Server) startSignIn(c *call) (int, any, error) {
+	address, found := s.registeredAddress()
+	if !found {
+		return problemPage(c, authn.ProblemNotConfigured)
+	}
+	if authority(c.r.Host) != authority(address.Host) {
+		// The cookie of this sign-in has to be one the provider's answer
+		// carries: move to the registered address first, once.
+		if !s.hostAllowed(address.Host) {
+			return problemPage(c, authn.ProblemAddressNotServed)
+		}
+		if c.r.URL.Query().Get("canonical") != "" {
+			return problemPage(c, authn.ProblemWrongAddress)
+		}
+		return redirect(c, address.String()+authn.SignInStartPath+"?canonical=1")
+	}
+	departure, err := s.SignIn.StartSignIn(c.r.Context())
+	if err != nil {
+		return s.redirectProblem(c, err)
+	}
+	s.setBindingCookie(c, departure.Cookie)
+	return redirect(c, departure.URL)
+}
+
+func (s *Server) signInCallback(c *call) (int, any, error) {
+	if s.SignIn == nil {
+		return problemPage(c, authn.ProblemNotConfigured)
+	}
+	media, _, err := mime.ParseMediaType(c.r.Header.Get("Content-Type"))
+	if err != nil || media != "application/x-www-form-urlencoded" {
+		return problemPage(c, authn.ProblemExpired)
+	}
+	body, err := io.ReadAll(c.r.Body) // bounded by maxCallback in endpoint
+	if err != nil {
+		return problemPage(c, authn.ProblemExpired)
+	}
+	form, err := url.ParseQuery(string(body))
+	if err != nil {
+		return problemPage(c, authn.ProblemExpired)
+	}
+	in := authn.Callback{Source: source(c.r)}
+	if form.Has("SAMLResponse") || form.Has("RelayState") {
+		if len(form["RelayState"]) != 1 || len(form["SAMLResponse"]) != 1 || form.Get("SAMLResponse") == "" || form.Has("code") || form.Has("state") || form.Has("error") {
+			return problemPage(c, authn.ProblemExpired)
+		}
+		in.State, in.SAMLResponse = form.Get("RelayState"), form.Get("SAMLResponse")
+	} else {
+		if len(body) > maxOIDCCallback || len(form["state"]) != 1 || len(form["code"]) > 1 || len(form["error"]) > 1 {
+			return problemPage(c, authn.ProblemExpired)
+		}
+		in.State, in.Code, in.Error, in.Description = form.Get("state"), form.Get("code"), form.Get("error"), form.Get("error_description")
+	}
+	// Two cookies of this name mean that something besides this server wrote
+	// one, so neither is believed.
+	if cookies := c.r.CookiesNamed(authn.SignInCookie); len(cookies) == 1 {
+		in.Cookie = cookies[0].Value
+	}
+	arrival, err := s.SignIn.Complete(c.r.Context(), in)
+	if err != nil {
+		s.Log.Error("sign-in failed", "path", c.r.URL.Path, "error", err.Error())
+		if arrival.Problem == "" {
+			arrival.Problem = authn.ProblemInternal
+		}
+	}
+	// A post from elsewhere that matches no flow leaves a sign-in under way as
+	// it is.
+	if arrival.FlowID != "" {
+		http.SetCookie(c.w, &http.Cookie{Name: authn.SignInCookie, Value: "", Path: "/", Secure: true, HttpOnly: true,
+			SameSite: http.SameSiteNoneMode, MaxAge: -1})
+	}
+	if arrival.Problem == "" && c.refund != nil {
+		c.refund()
+		// Leaving for the provider took a token too, and the person has come
+		// back: a sign-in that succeeds costs the source nothing.
+		if arrival.Session != nil {
+			c.refund()
+		}
+	}
+	switch {
+	case arrival.Session != nil && arrival.Problem == "":
+		setSessionCookie(c, arrival.Session.Token)
+		return redirect(c, "/")
+	case arrival.FlowID != "" && arrival.Purpose != authn.PurposeSignIn:
+		return redirect(c, flowPage+url.QueryEscape(arrival.FlowID))
+	}
+	return problemPage(c, arrival.Problem)
+}
+
+type flowView struct {
+	ID             string          `json:"id"`
+	Purpose        string          `json:"purpose"`
+	Status         string          `json:"status"`
+	Problem        *problemView    `json:"problem"`
+	Request        json.RawMessage `json:"request"`
+	Result         json.RawMessage `json:"result,omitempty"`
+	ConfirmedUntil *string         `json:"confirmedUntil"`
+}
+
+func (s *Server) signInFlow(c *call) (int, any, error) {
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	flow, err := f.Flow(c.r.Context(), c.id(), c.user, c.token)
+	if err != nil {
+		return failed(err)
+	}
+	out := flowView{ID: flow.ID, Purpose: flow.Purpose, Status: flow.Status, Problem: viewProblem(flow.Problem), ConfirmedUntil: stamp(flow.ConfirmedUntil)}
+	if flow.Result != "" {
+		out.Result = json.RawMessage(flow.Result)
+	}
+	if flow.Request != "" {
+		out.Request = json.RawMessage(flow.Request)
+	}
+	return ok(out)
+}
+
+// ---- configuration ----
+
+type signInCertificateView struct {
+	// Thumbprint is the SHA-1 thumbprint as the app registration lists it.
+	Thumbprint string  `json:"thumbprint"`
+	SHA256     string  `json:"sha256"`
+	NotAfter   *string `json:"notAfter"`
+}
+
+func viewCertificate(pem string) *signInCertificateView {
+	certs, err := pki.ParseCertificatesPEM([]byte(pem))
+	if pem == "" || err != nil || len(certs) != 1 {
+		return nil
+	}
+	short, long := sha1.Sum(certs[0].Raw), sha256.Sum256(certs[0].Raw)
+	return &signInCertificateView{Thumbprint: strings.ToUpper(hex.EncodeToString(short[:])), SHA256: hex.EncodeToString(long[:]), NotAfter: stamp(certs[0].NotAfter)}
+}
+
+type signInConfigView struct {
+	authn.EntraOptions
+	TenantID               string                 `json:"tenantId"`
+	ClientID               string                 `json:"clientId"`
+	LocalSignIn            string                 `json:"localSignIn"`
+	Active                 bool                   `json:"active"`
+	RedirectURI            string                 `json:"redirectUri"`
+	RedirectURIIsIPAddress bool                   `json:"redirectUriIsIpAddress"`
+	RedirectURIHostAllowed bool                   `json:"redirectUriHostAllowed"`
+	SessionMinutes         int                    `json:"directorySessionMinutes"`
+	Certificate            *signInCertificateView `json:"certificate"`
+	Prepared               *signInCertificateView `json:"prepared"`
+	TestedAt               *string                `json:"testedAt"`
+	RoleSources            store.EntraRoles       `json:"roleSources"`
+	CanActivate            bool                   `json:"canActivate"`
+}
+
+func (s *Server) signInConfig(c *call) (int, any, error) {
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	settings, err := f.Settings(c.r.Context())
+	if err != nil {
+		return failed(err)
+	}
+	out := signInConfigView{TenantID: settings.TenantID, ClientID: settings.ClientID, LocalSignIn: settings.LocalSignIn, Active: settings.Active,
+		SessionMinutes: settings.SessionMinutes, RoleSources: authn.EntraRolePolicy(settings),
+		RedirectURI: f.RedirectURI, Certificate: viewCertificate(settings.CertificatePEM), Prepared: viewCertificate(settings.PendingCertificatePEM),
+		CanActivate: f.Tested(settings) && (!settings.Active || settings.PendingSecretID != "")}
+	if u, found := s.registeredAddress(); found {
+		out.RedirectURIIsIPAddress = net.ParseIP(u.Hostname()) != nil
+		out.RedirectURIHostAllowed = s.hostAllowed(u.Host)
+	}
+	out.EntraOptions = authn.EntraOptions{Protocol: settings.Protocol, LoginLabel: &settings.LoginLabel, SAMLEntityID: settings.SAMLEntityID, SAMLSigningCertificate: settings.SAMLSigningCertificate}
+	if settings.Protocol == store.SignInProtocolSAML {
+		out.CanActivate = f.Tested(settings) && !settings.Active
+		out.Certificate, out.Prepared = nil, nil
+		if settings.Active {
+			out.Certificate = viewCertificate(settings.SAMLSigningCertificate)
+		} else {
+			out.Prepared = viewCertificate(settings.SAMLSigningCertificate)
+		}
+	}
+	out.TestedAt = stamp(f.LastTest(settings))
+	return ok(out)
+}
+
+func (s *Server) putSignInConfig(c *call) (int, any, error) {
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	var in struct {
+		confirmation
+		authn.EntraOptions
+		TenantID       string            `json:"tenantId"`
+		ClientID       string            `json:"clientId"`
+		LocalSignIn    string            `json:"localSignIn"`
+		SessionMinutes int               `json:"directorySessionMinutes"`
+		RoleSources    *store.EntraRoles `json:"roleSources"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	change := administration{Action: configureSignIn, EntraOptions: in.EntraOptions, TenantID: in.TenantID, ClientID: in.ClientID, LocalSignIn: in.LocalSignIn, SessionMinutes: in.SessionMinutes, RoleSources: in.RoleSources}
+	if err := s.confirmChange(c, in.confirmation, change); err != nil {
+		return failed(err)
+	}
+	if err := f.Configure(c.r.Context(), c.user.ID, in.TenantID, in.ClientID, in.LocalSignIn, in.SessionMinutes, in.RoleSources, in.EntraOptions); err != nil {
+		return failed(err)
+	}
+	return s.signInConfig(c)
+}
+
+// signInChange runs a confirmed change of the sign-in configuration and answers
+// with the result.
+func (s *Server) signInChange(c *call, action string, change func(*authn.Federation) error) (int, any, error) {
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	var in confirmation
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if err := s.confirmChange(c, in, administration{Action: action}); err != nil {
+		return failed(err)
+	}
+	if err := change(f); err != nil {
+		return failed(err)
+	}
+	return s.signInConfig(c)
+}
+
+func (s *Server) prepareSignInCertificate(c *call) (int, any, error) {
+	return s.signInChange(c, prepareCredential, func(f *authn.Federation) error { return f.Prepare(c.r.Context(), c.user.ID) })
+}
+
+func (s *Server) discardSignInCertificate(c *call) (int, any, error) {
+	// Dropping a certificate that is not in use changes nobody's way in.
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	if err := f.Discard(c.r.Context(), c.user.ID); err != nil {
+		return failed(err)
+	}
+	return s.signInConfig(c)
+}
+
+func (s *Server) activateSignIn(c *call) (int, any, error) {
+	return s.signInChange(c, activateCredential, func(f *authn.Federation) error { return f.Activate(c.r.Context(), c.user.ID) })
+}
+
+func (s *Server) deactivateSignIn(c *call) (int, any, error) {
+	return s.signInChange(c, deactivateSignIn, func(f *authn.Federation) error { return f.Deactivate(c.r.Context(), c.user.ID) })
+}
+
+func (s *Server) signInCertificate(c *call) (int, any, error) {
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	settings, err := f.Settings(c.r.Context())
+	if err != nil {
+		return failed(err)
+	}
+	return certificateDownload(c, settings.CertificatePEM, "vernimp-sign-in.cer")
+}
+
+func (s *Server) preparedSignInCertificate(c *call) (int, any, error) {
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	settings, err := f.Settings(c.r.Context())
+	if err != nil {
+		return failed(err)
+	}
+	return certificateDownload(c, settings.PendingCertificatePEM, "vernimp-sign-in-next.cer")
+}
+
+type departureView struct {
+	FlowID string `json:"flowId"`
+	URL    string `json:"url"`
+}
+
+type reauthView struct {
+	ReauthID string `json:"reauthId"`
+	URL      string `json:"url"`
+}
+
+// leave hands the browser's next address to the console and binds the flow to
+// this browser.
+func (s *Server) leave(c *call, departure authn.Departure, err error) (int, any, error) {
+	if err != nil {
+		return failed(err)
+	}
+	s.setBindingCookie(c, departure.Cookie)
+	return ok(departureView{FlowID: departure.FlowID, URL: departure.URL})
+}
+
+// leaveToConfirm is leave for a confirmation, whose flow is the reauthId the
+// action is posted with.
+func (s *Server) leaveToConfirm(c *call, departure authn.Departure, err error) (int, any, error) {
+	if err != nil {
+		return failed(err)
+	}
+	s.setBindingCookie(c, departure.Cookie)
+	return ok(reauthView{ReauthID: departure.FlowID, URL: departure.URL})
+}
+
+func (s *Server) testSignIn(c *call) (int, any, error) {
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	if err := s.atRegisteredAddress(c); err != nil {
+		return failed(err)
+	}
+	departure, err := f.StartTest(c.r.Context(), c.user, c.token)
+	return s.leave(c, departure, err)
+}
+
+// ---- changes of who can sign in ----
+
+// The changes of accounts and of the sign-in. Each is confirmed like an
+// approval: a stolen session alone makes none of them.
+const (
+	createAccount      = "user.create"
+	disableAccount     = "user.disable"
+	enableAccount      = "user.enable"
+	configureSignIn    = "sign_in.configure"
+	prepareCredential  = "sign_in.prepare"
+	activateCredential = "sign_in.activate"
+	deactivateSignIn   = "sign_in.deactivate"
+)
+
+// confirmation is how a person shows that they are at the session: the own
+// password of a local user, or a fresh sign-in of a user of the directory.
+type confirmation struct {
+	OwnPassword secretField `json:"ownPassword"`
+	ReauthID    string      `json:"reauthId"`
+}
+
+// administration is one such change. A user of the directory signs in again for
+// exactly this.
+type administration struct {
+	authn.EntraOptions
+	Action                string            `json:"action"`
+	RequestID             string            `json:"requestId,omitempty"`
+	UserID                string            `json:"userId"`
+	Username              string            `json:"username"`
+	Role                  string            `json:"role"`
+	TenantID              string            `json:"tenantId"`
+	ClientID              string            `json:"clientId"`
+	LocalSignIn           string            `json:"localSignIn"`
+	SessionMinutes        int               `json:"directorySessionMinutes"`
+	RoleSources           *store.EntraRoles `json:"roleSources,omitempty"`
+	LDAPDirectory         *ldap.Config      `json:"ldapDirectory,omitempty"`
+	LDAPVersion           int64             `json:"ldapVersion,omitempty"`
+	ReplaceBindCredential bool              `json:"replaceBindCredential,omitempty"`
+}
+
+// canonical keeps what the action is about, in one form.
+func (a administration) canonical() (administration, bool) {
+	out := administration{Action: a.Action}
+	switch a.Action {
+	case approveCertificateRequest:
+		out.RequestID = a.RequestID
+		if out.RequestID == "" {
+			return out, false
+		}
+	case createAccount:
+		out.Username, out.Role = a.Username, a.Role
+	case disableAccount, enableAccount:
+		out.UserID = a.UserID
+	case configureSignIn:
+		out.EntraOptions = a.EntraOptions
+		out.TenantID, out.ClientID = strings.ToLower(strings.TrimSpace(a.TenantID)), strings.ToLower(strings.TrimSpace(a.ClientID))
+		out.LocalSignIn, out.SessionMinutes, out.RoleSources = a.LocalSignIn, a.SessionMinutes, a.RoleSources
+	case configureLDAP:
+		out.LDAPDirectory, out.SessionMinutes, out.ReplaceBindCredential = a.LDAPDirectory, a.SessionMinutes, a.ReplaceBindCredential
+	case activateLDAP, deactivateLDAP:
+		out.LDAPVersion = a.LDAPVersion
+	case prepareCredential, activateCredential, deactivateSignIn:
+	default:
+		return out, false
+	}
+	return out, true
+}
+
+// refused says why a change could not be made. It is asked before the person
+// confirms it, here and before the person is sent to the directory, so that a
+// mistake costs neither the password nor a sign-in there. The change itself
+// checks again when it is made.
+func (s *Server) refused(ctx context.Context, change administration) error {
+	switch change.Action {
+	case approveCertificateRequest:
+		req, err := store.GetCertificateRequest(ctx, s.db(), change.RequestID)
+		if err != nil {
+			return err
+		}
+		if !req.Production || req.State != store.RequestSubmitted {
+			return errBadRequest
+		}
+		return nil
+	case createAccount:
+		return s.Auth.CheckNewUser(ctx, change.Username, authz.Role(change.Role))
+	case disableAccount, enableAccount:
+		return s.Auth.CheckSetDisabled(ctx, change.UserID, change.Action == disableAccount)
+	}
+	f, err := s.federation()
+	if err != nil {
+		return err
+	}
+	switch change.Action {
+	case configureSignIn:
+		return f.CheckConfigure(ctx, change.TenantID, change.ClientID, change.LocalSignIn, change.SessionMinutes, change.RoleSources, change.EntraOptions)
+	case configureLDAP:
+		if change.LDAPDirectory == nil {
+			return fmt.Errorf("%w: LDAP directory settings are required", errBadRequest)
+		}
+		return f.CheckConfigureLDAP(ctx, *change.LDAPDirectory, change.SessionMinutes, change.ReplaceBindCredential)
+	case activateLDAP, deactivateLDAP:
+		return f.CheckLDAPActive(ctx, change.LDAPVersion, change.Action == activateLDAP)
+	case prepareCredential:
+		return f.CheckPrepare(ctx)
+	case activateCredential:
+		return f.CheckActivate(ctx)
+	}
+	return f.CheckDeactivate(ctx)
+}
+
+func (s *Server) confirmChange(c *call, by confirmation, change administration) error {
+	request, known := change.canonical()
+	if !known {
+		by.OwnPassword.value.Zero()
+		return fmt.Errorf("%w: unknown action", errBadRequest)
+	}
+	if err := s.refused(c.r.Context(), request); err != nil {
+		by.OwnPassword.value.Zero()
+		return err
+	}
+	return s.confirmPerson(c, by.OwnPassword, by.ReauthID, authn.PurposeAdministration, request)
+}
+
+func (s *Server) reauthAdministration(c *call) (int, any, error) {
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	var in administration
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	request, known := in.canonical()
+	if !known {
+		return failed(fmt.Errorf("%w: unknown action", errBadRequest))
+	}
+	if err := s.atRegisteredAddress(c); err != nil {
+		return failed(err)
+	}
+	if err := s.refused(c.r.Context(), request); err != nil {
+		return failed(err)
+	}
+	departure, err := f.StartConfirmation(c.r.Context(), authn.PurposeAdministration, c.user, c.token, request)
+	return s.leaveToConfirm(c, departure, err)
+}
+
+func (s *Server) setUserDisabled(disabled bool) func(*call) (int, any, error) {
+	action := enableAccount
+	if disabled {
+		action = disableAccount
+	}
+	return func(c *call) (int, any, error) {
+		var in confirmation
+		if err := decode(c, &in); err != nil {
+			return failed(err)
+		}
+		if err := s.confirmChange(c, in, administration{Action: action, UserID: c.id()}); err != nil {
+			return failed(err)
+		}
+		var given approval.Given
+		u, err := s.Auth.SetDisabled(c.r.Context(), c.user.ID, c.id(), disabled, func(tx *sql.Tx, u store.User) error {
+			var err error
+			given, err = s.as(c).ApproverChanged(c.r.Context(), tx, u.ID, disabled)
+			return err
+		})
+		if err != nil {
+			return failed(err)
+		}
+		if !disabled {
+			return ok(viewUser(u))
+		}
+		names, err := s.approvalNames(c, append(given.SingleUse, given.Standing...)...)
+		if err != nil {
+			return failed(err)
+		}
+		return ok(disabledUser{userView: viewUser(u), Revoked: s.viewApprovals(given.SingleUse, names), Standing: s.viewApprovals(given.Standing, names)})
+	}
+}
+
+// disabledUser is the answer of disabling: the user, and what became of the
+// approvals the user gave.
+type disabledUser struct {
+	userView
+	Revoked  []approvalView `json:"revokedApprovals"`
+	Standing []approvalView `json:"standingApprovals"`
+}
+
+func (s *Server) viewApprovals(all []approval.Approval, names map[string]string) []approvalView {
+	out := make([]approvalView, 0, len(all))
+	for _, a := range all {
+		out = append(out, s.viewApproval(a, names))
+	}
+	return out
+}
+
+// userApprovals says what is in force of what a user gave, so that a person sees
+// what disabling the user does before doing it.
+func (s *Server) userApprovals(c *call) (int, any, error) {
+	if _, err := store.GetUser(c.r.Context(), s.db(), c.id()); err != nil {
+		return failed(err)
+	}
+	given, err := s.as(c).ApprovalsGivenBy(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	names, err := s.approvalNames(c, append(given.SingleUse, given.Standing...)...)
+	if err != nil {
+		return failed(err)
+	}
+	return ok(map[string]any{"singleUse": s.viewApprovals(given.SingleUse, names), "standing": s.viewApprovals(given.Standing, names)})
+}
+
+// ---- confirming with the directory ----
+
+// An explicit null or empty ID must not widen a job grant to any renewal.
+type renewalJobID string
+
+func (id *renewalJobID) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil || value == "" || *id != "" {
+		return errBadRequest
+	}
+	*id = renewalJobID(value)
+	return nil
+}
+
+// approvalRequest is what a person confirms when they give an approval. Its
+// canonical form is what a confirmation is bound to.
+type approvalRequest struct {
+	Kind             string         `json:"kind"`
+	Action           string         `json:"action"`
+	RenewalJobID     renewalJobID   `json:"renewalJobId,omitempty"`
+	Objects          []approval.Ref `json:"objects"`
+	CertificateID    string         `json:"certificateId"`
+	ScopeHash        string         `json:"scopeHash,omitempty"`
+	BindingIDs       []string       `json:"bindingIds"`
+	Actions          []string       `json:"actions"`
+	ExpiresInMinutes int            `json:"expiresInMinutes"`
+	ExpiresAt        *time.Time     `json:"expiresAt,omitempty"`
+	Reason           string         `json:"reason"`
+}
+
+func (r approvalRequest) canonical() approvalRequest {
+	r.Objects, r.BindingIDs, r.Actions = list(r.Objects), list(r.BindingIDs), list(r.Actions)
+	return r
+}
+
+func (r approvalRequest) input() approval.CreateInput {
+	in := approval.CreateInput{Kind: r.Kind, Reason: r.Reason, TTL: lifecycle.ApprovalTTL(r.ExpiresInMinutes),
+		Action: r.Action, Objects: r.Objects, CertificateID: r.CertificateID, ScopeHash: r.ScopeHash, BindingIDs: r.BindingIDs, Actions: r.Actions}
+	in.RenewalJobID = string(r.RenewalJobID)
+	if r.ExpiresAt != nil {
+		in.End = *r.ExpiresAt
+	}
+	return in
+}
+
+func (r approvalRequest) check() error {
+	if r.Kind == approval.Standing && r.ScopeHash == "" {
+		return fmt.Errorf("%w: preview the standing approval and include its scope hash", errBadRequest)
+	}
+	// Absolute end dates are available beyond the representable time.Duration.
+	const maxDurationMinutes = int64(1<<63-1) / int64(time.Minute)
+	if r.ExpiresInMinutes < 0 || int64(r.ExpiresInMinutes) > maxDurationMinutes ||
+		(r.Kind == approval.SingleUse && r.ExpiresInMinutes > int(approval.MaxSingleUseTTL.Minutes())) {
+		return fmt.Errorf("%w: expiresInMinutes is outside the allowed lifetime", errBadRequest)
+	}
+	if r.ExpiresAt != nil && (r.Kind != approval.Standing || r.ExpiresInMinutes != 0 || r.ExpiresAt.IsZero()) {
+		return fmt.Errorf("%w: expiresAt is an alternative to expiresInMinutes for a standing approval", errBadRequest)
+	}
+	return nil
+}
+
+type installRequest struct {
+	Version   string `json:"version"`
+	ReleaseID int64  `json:"releaseId"`
+}
+
+// confirmPerson makes sure the person at this session is there: a local user
+// types the password, a user of the directory has just signed in again for
+// exactly this request.
+func (s *Server) confirmPerson(c *call, password secretField, reauthID, purpose string, request any) error {
+	return s.verifyConfirmation(c, password, reauthID, purpose, request)
+}
+
+func (s *Server) confirmNow(c *call, password secretField, reauthID, purpose string, request any) (authn.Confirmation, error) {
+	if err := s.verifyConfirmation(c, password, reauthID, purpose, request); err != nil {
+		return authn.Confirmation{}, err
+	}
+	method := "password"
+	switch authn.UserSource(c.user) {
+	case authn.SourceLDAP:
+		method = "ldap"
+	case authn.SourceDirectory:
+		method = "directory"
+	}
+	if purpose == authn.PurposeApproval {
+		return s.Auth.RememberConfirmation(c.r.Context(), c.token, c.user, method)
+	}
+	return authn.Confirmation{Method: method, At: s.Auth.Clock.Now()}, nil
+}
+
+func (s *Server) actionConfirmation(c *call, password secretField, reauthID, purpose, action string, request any) (context.Context, error) {
+	ctx := c.r.Context()
+	defer password.value.Zero()
+	if c.token == "" || approval.IsMCP(ctx) {
+		return ctx, errForbidden
+	}
+	var proof authn.Confirmation
+	var err error
+	if purpose == authn.PurposeApproval && !approval.RuleFor(action).Fresh && reauthID == "" && password.value.IsZero() {
+		proof, err = s.Auth.RecentConfirmation(ctx, s.db(), c.token, c.user)
+		if err != nil {
+			return ctx, err
+		}
+	}
+	if proof.At.IsZero() {
+		proof, err = s.confirmNow(c, password, reauthID, purpose, request)
+		if err != nil {
+			return ctx, err
+		}
+	}
+	return approval.WithConfirmation(ctx, proof, func(ctx context.Context, q store.Querier) error {
+		if purpose != authn.PurposeApproval {
+			valid, err := s.Auth.ConfirmationSessionValid(ctx, q, c.token, c.user)
+			if err == nil && !valid {
+				return errForbidden
+			}
+			return err
+		}
+		current, err := s.Auth.RecentConfirmation(ctx, q, c.token, c.user)
+		if err == nil && (!current.At.Equal(proof.At) || current.Method != proof.Method) {
+			return errForbidden
+		}
+		return err
+	}), nil
+}
+
+func (s *Server) verifyConfirmation(c *call, password secretField, reauthID, purpose string, request any) error {
+	if authn.UserSource(c.user) == authn.SourceLDAP {
+		return s.confirmLDAPPassword(c, password, reauthID, purpose)
+	}
+	if !c.user.External() {
+		if reauthID != "" {
+			password.value.Zero()
+			return fmt.Errorf("%w: a local user confirms with the password, not with reauthId", errBadRequest)
+		}
+		return s.reauthenticate(c, password)
+	}
+	defer password.value.Zero()
+	if !password.value.IsZero() {
+		return fmt.Errorf("%w: you sign in with Microsoft: confirm with Microsoft, not with a password", errBadRequest)
+	}
+	if reauthID == "" {
+		return fmt.Errorf("%w: reauthId is required: confirm with Microsoft first", errBadRequest)
+	}
+	f, err := s.federation()
+	if err != nil || c.token == "" {
+		return errForbidden
+	}
+	return f.Confirm(c.r.Context(), purpose, reauthID, c.user, c.token, request, source(c.r))
+}
+
+func (s *Server) reauthApproval(c *call) (int, any, error) {
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	var in approvalRequest
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if err := in.check(); err != nil {
+		return failed(err)
+	}
+	if err := s.atRegisteredAddress(c); err != nil {
+		return failed(err)
+	}
+	if err := s.Service.Approvals.CheckCreate(c.r.Context(), s.db(), c.user.ID, in.input()); err != nil {
+		return failed(err)
+	}
+	departure, err := f.StartConfirmation(c.r.Context(), authn.PurposeApproval, c.user, c.token, in.canonical())
+	return s.leaveToConfirm(c, departure, err)
+}
+
+func (s *Server) reauthInstall(c *call) (int, any, error) {
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	var in installRequest
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if !updates.ValidVersion(in.Version) || in.ReleaseID <= 0 {
+		return failed(fmt.Errorf("%w: select a valid release", errBadRequest))
+	}
+	if err := s.atRegisteredAddress(c); err != nil {
+		return failed(err)
+	}
+	if err := s.Service.CheckUpdateRequest(c.r.Context(), "install", in.Version, in.ReleaseID); err != nil {
+		return failed(err)
+	}
+	departure, err := f.StartConfirmation(c.r.Context(), authn.PurposeUpdateInstall, c.user, c.token, in)
+	return s.leaveToConfirm(c, departure, err)
+}

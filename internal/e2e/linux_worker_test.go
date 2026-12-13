@@ -1,0 +1,126 @@
+package e2e_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/workerdouble"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
+)
+
+func TestWorkerBindingPlatform(t *testing.T) {
+	windows := adapters.Binding{Kind: "rdgw", Params: map[string]string{}}
+	linux := adapters.Binding{Kind: linuxbinding.Nginx, Params: map[string]string{"unit": "nginx.service", "combined_path": "/etc/web-tls/server.pem"}}
+	for _, tc := range []struct {
+		os                    string
+		binding, incompatible adapters.Binding
+	}{{"windows", windows, linux}, {"linux", linux, windows}} {
+		t.Run(tc.os, func(t *testing.T) {
+			w := workerInspectSetup(t, false, tc.binding)
+			c := w.admin()
+			path := "/api/v1/consumers/" + w.consumer
+			w.expect(c.must(200, "GET", path, nil), "agentPlatform", tc.os)
+			c.must(409, "POST", path+"/bindings", map[string]any{
+				"certificateId": w.certID, "kind": tc.incompatible.Kind, "params": tc.incompatible.Params,
+				"endpoints": []map[string]any{{"host": w.worker.Source, "port": 443}},
+			})
+		})
+	}
+}
+
+func TestLinuxWorkerBindingFailureAndRecovery(t *testing.T) {
+	binding := adapters.Binding{Kind: linuxbinding.Nginx, Params: map[string]string{"unit": "nginx.service", "combined_path": "/etc/web-tls/server.pem"}}
+	w := workerSetupBinding(t, false, binding)
+	w.worker.Faults = workerdouble.Faults{Refuse: workerchan.Bind, RefuseReason: "linux_config_test_failed"}
+	w.issue()
+	w.run(w.ended)
+	if d := w.dep(); d.State != "needs_attention" || d.FailureEvidence["hostReason"] != "linux_config_test_failed" || w.worker.Writes[workerchan.Bind] != 0 {
+		t.Fatalf("failed Linux bind: %s %v", d.State, d.FailureEvidence)
+	}
+	w.worker.Faults = workerdouble.Faults{}
+	w.retry()
+	w.run(w.ended)
+	if d := w.dep(); d.State != "succeeded" || d.Stage != "verified" || w.worker.Writes[workerchan.Bind] != 1 {
+		t.Fatalf("Linux retry: %s %s, writes=%d", d.State, d.Stage, w.worker.Writes[workerchan.Bind])
+	}
+}
+
+func TestLinuxWorkerReadsModeAndPlatformSpecificRelease(t *testing.T) {
+	w := newWorld(t)
+	enableWorkers(w)
+	d := pendingWorker(t, w, workerServer(t, w), "release-linux.lab.test", "lab")
+	activateWorker(t, w, d)
+	d.Linux = &linuxbinding.HostScope{Arch: "arm64", Paths: []string{"/etc/web-tls"}, Units: []string{"nginx.service"}}
+	_, status, err := d.Poll(w.ctx)
+	wantWorkerStatus(t, 204, status, err)
+	dir := t.TempDir()
+	release := filepath.Join(dir, "1.2.3")
+	backupOK(t, os.Mkdir(release, 0755))
+	arm := []byte("arm64 agent test artifact")
+	digest := fmt.Sprintf("%x", sha256.Sum256(arm))
+	backupOK(t, os.WriteFile(filepath.Join(release, agentrelease.LinuxARM64), arm, 0644))
+	m, err := json.Marshal(map[string]any{"version": "1.2.3", "agent_version": "1.2.3", "files": map[string]string{
+		agentrelease.Binary: fmt.Sprintf("%x", sha256.Sum256([]byte("Windows test artifact"))), agentrelease.LinuxARM64: digest}})
+	backupOK(t, err)
+	backupOK(t, os.WriteFile(filepath.Join(release, "release-manifest.json"), m, 0644))
+	w.app.API.Service.Workers.AgentReleases = agentrelease.Catalog{Directory: dir, Current: "1.2.3"}
+	h := w.admin().must(200, "GET", "/api/v1/hosts/"+d.ID, nil)
+	w.expect(h, "mode", "inspect")
+	w.expect(h["linux"].(map[string]any), "arch", "arm64")
+	w.expect(h["agent_updates"].(map[string]any), "available_sha256", digest)
+	status, _, err = d.Request(w.ctx, workerPrefix+"poll", map[string]string{"agent_version": "1.0.0-test"}, &d.Peer)
+	wantWorkerStatus(t, 409, status, err)
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: d.Roots, Certificates: []tls.Certificate{d.Peer}, Time: w.clk.Now, MinVersion: tls.VersionTLS12}}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := &http.Client{Transport: transport}
+	request := func(method, path string, body []byte, lease string, status int) []byte {
+		t.Helper()
+		r, err := http.NewRequestWithContext(w.ctx, method, d.URL+workerPrefix+path, bytes.NewReader(body))
+		backupOK(t, err)
+		r.Header.Set("Vernimp-Worker-Version", "1")
+		if method == http.MethodPost {
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Vernimp-Agent-Update", "1")
+		}
+		if lease != "" {
+			r.Header.Set("Vernimp-Agent-Lease", lease)
+		}
+		resp, err := client.Do(r)
+		backupOK(t, err)
+		defer resp.Body.Close()
+		wantWorkerStatus(t, status, resp.StatusCode, nil)
+		if path == "poll" && resp.Header.Get("Vernimp-Worker-Mode") != "inspect" {
+			t.Fatal("software update changed certificate mode")
+		}
+		raw, err := io.ReadAll(resp.Body)
+		backupOK(t, err)
+		return raw
+	}
+	advertise, err := json.Marshal(map[string]any{"agent_version": "1.2.2", "linux": d.Linux})
+	backupOK(t, err)
+	request(http.MethodPost, "poll", advertise, "", 204)
+	admin := w.admin()
+	w.singleUse(admin, approval.ActionAgentUpdate, [2]string{"worker_host", d.ID}, [2]string{"agent_release", "1.2.3 sha256:" + digest})
+	admin.must(202, "POST", "/api/v1/hosts/"+d.ID+"/agent-update", map[string]string{"version": "1.2.3", "sha256": digest})
+	var l workerdouble.Lease
+	backupOK(t, json.Unmarshal(request(http.MethodPost, "poll", advertise, "", 200), &l))
+	if l.Operation.AgentUpdate == nil || l.Operation.AgentUpdate.SHA256 != digest {
+		t.Fatal("update did not use the requested Linux image")
+	}
+	backupOK(t, os.WriteFile(filepath.Join(release, agentrelease.LinuxARM64), []byte("changed fixture bytes"), 0644))
+	request(http.MethodGet, "agent/1.2.3", nil, l.Lease, 503)
+	h = admin.must(200, "GET", "/api/v1/hosts/"+d.ID, nil)
+	w.expect(h["agent_updates"].(map[string]any)["latest"].(map[string]any), "state", "cancelled")
+}

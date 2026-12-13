@@ -1,0 +1,91 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="VERNIMP Windows agent" WindowStartupLocation="CenterScreen"
+        Width="640" Height="740" MinWidth="420" MinHeight="360"
+        FontFamily="Segoe UI" FontSize="15" UseLayoutRounding="True"
+        Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"
+        Foreground="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Window.Resources>
+    <Style TargetType="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="Padding" Value="6,4"/>
+    </Style>
+    <Style TargetType="Button">
+      <Setter Property="Padding" Value="15,6"/>
+      <Setter Property="MinWidth" Value="86"/>
+      <Setter Property="Margin" Value="8,0,0,0"/>
+    </Style>
+    <Style TargetType="Label">
+      <Setter Property="Margin" Value="0,10,0,4"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"/>
+    </Style>
+  </Window.Resources>
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Background="#11161D" BorderThickness="0,0,0,3" BorderBrush="#B9474F" Padding="24,15">
+      <StackPanel Orientation="Horizontal">
+        <Image Name="Mark" Width="36" Height="36" Margin="0,0,12,0"/>
+        <TextBlock VerticalAlignment="Center" FontSize="19" Foreground="#F5F7FA"><Bold>VERNIMP</Bold> Windows agent</TextBlock>
+      </StackPanel>
+    </Border>
+    <StackPanel DockPanel.Dock="Bottom" Margin="24,8,24,20">
+      <TextBlock Name="Status" Margin="0,0,0,12" AutomationProperties.LiveSetting="Polite"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button Name="CloseSetup" Content="Cancel" IsCancel="True"/>
+        <Button Name="Action" Content="Enroll host" IsDefault="True" IsEnabled="False"/>
+      </StackPanel>
+    </StackPanel>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Margin="24,15,24,8">
+        <TextBlock Name="Heading" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,8">Checking this computer</TextBlock>
+        <TextBlock Name="Intro">Checking Windows requirements and any existing installation.</TextBlock>
+        <StackPanel Name="Connect" Visibility="Collapsed">
+          <StackPanel Name="Configured" Visibility="Collapsed">
+            <Label Target="{Binding ElementName=ConfiguredUrl}">Worker HTTPS address from this package</Label>
+            <TextBox Name="ConfiguredUrl" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Worker HTTPS address from this package"/>
+            <Label Target="{Binding ElementName=ConfiguredRoot}">Internal root certificate SHA-256</Label>
+            <TextBox Name="ConfiguredRoot" FontFamily="Consolas" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Internal root certificate SHA-256 from this package"/>
+            <CheckBox Name="RootConfirmed" Margin="0,12,0,0">
+              <TextBlock TextWrapping="Wrap">I compared this fingerprint with one from a separate trusted source, such as Hosts or an administrator.</TextBlock>
+            </CheckBox>
+          </StackPanel>
+          <StackPanel Name="Manual">
+            <Label Target="{Binding ElementName=Address}">_Worker HTTPS address from Hosts</Label>
+            <TextBox Name="Address" MaxLength="512" AutomationProperties.Name="Worker HTTPS address"/>
+          </StackPanel>
+          <Label Target="{Binding ElementName=ServerName}">_DNS name of this computer</Label>
+          <TextBox Name="ServerName" MaxLength="253" AutomationProperties.Name="DNS name of this computer"/>
+          <StackPanel Name="ManualRoot">
+            <Label Target="{Binding ElementName=RootFile}">Internal _root certificate from Hosts</Label>
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Name="Browse" Content="_Browse..."/>
+              <TextBox Name="RootFile" IsReadOnly="True" AutomationProperties.Name="Internal root certificate file"/>
+            </DockPanel>
+            <Label Target="{Binding ElementName=Fingerprint}">Root _SHA-256 fingerprint</Label>
+            <TextBox Name="Fingerprint" MaxLength="128" AutomationProperties.Name="Trusted root SHA-256 fingerprint"/>
+            <TextBlock Margin="0,4,0,0" FontSize="14">Obtain the fingerprint separately from a trusted administrator. Setup compares it with the certificate.</TextBlock>
+          </StackPanel>
+          <Label Target="{Binding ElementName=Code}">Enrollment _code (optional)</Label>
+          <PasswordBox Name="Code" Padding="6,4" AutomationProperties.Name="Enrollment code, optional" AutomationProperties.HelpText="Leave blank to request adoption"/>
+          <TextBlock Name="CodeHint" Margin="0,4,0,0" FontSize="14">Enter a one-use or bulk code from Hosts. Leave it blank to send an adoption request instead. An administrator then adopts this computer in Hosts.</TextBlock>
+        </StackPanel>
+        <StackPanel Name="Review" Visibility="Collapsed">
+          <Label Target="{Binding ElementName=HostDetails}">Computer and worker address</Label>
+          <TextBox Name="HostDetails" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Computer and worker address"/>
+          <Label Target="{Binding ElementName=Key}">This computer's public key SHA-256</Label>
+          <TextBox Name="Key" FontFamily="Consolas" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Public key SHA-256"/>
+          <Label Target="{Binding ElementName=Mode}">Mode</Label>
+          <TextBox Name="Mode" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Mode" Text="Inspect only. Delivery stays off until an administrator allows it in Hosts."/>
+          <StackPanel Name="ServiceStep">
+            <CheckBox Name="Checked" Margin="0,22,0,8">
+              <TextBlock Name="CheckedText" TextWrapping="Wrap">I checked this fingerprint and confirmed this host in VERNIMP.</TextBlock>
+            </CheckBox>
+            <TextBlock>Setup will replace the temporary enrollment task with the Windows service. To finish later, reopen this installer.</TextBlock>
+          </StackPanel>
+        </StackPanel>
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

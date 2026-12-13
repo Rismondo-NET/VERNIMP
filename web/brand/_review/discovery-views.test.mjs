@@ -1,0 +1,315 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+
+function discoveryViews(role, call) {
+  const V = {
+    views: {}, api: { keyed() {}, isSample: () => false, call }, actions: { register() {} }, app: { session: { user: { role } } },
+    pieces: { CHAIN: {} },
+  };
+  const ctx = vm.createContext({ window: { Vernimp: V }, URLSearchParams });
+  for (const script of ['ui', 'model', 'views-discovery', 'views-monitor']) {
+    vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
+  }
+  return V.views;
+}
+
+const service = { host: 'service.example.test', port: 443, protocol: 'tls' };
+const sighting = {
+  ...service, id: 's1', sourceId: 'network_scan', presentedCerts: 1, names: [service.host],
+  match: { status: 'unmanaged' }, findings: [], fingerprint: 'a'.repeat(64), spkiFingerprint: 'b'.repeat(64),
+};
+const detail = (views, monitors = [], x = sighting) =>
+  views['discovery-sighting'].render({ sighting: x, certificates: [], monitors }, {}).text;
+const time = '2021-01-02T01:00:00Z';
+const source = { kind: 'ct_log', id: 'ct1', name: 'Local <CT>', settings: { provider: 'cert_spotter' } };
+const watch = { id: 'w1', domain: 'example.test', sourceId: source.id, intervalSeconds: 3600 };
+const scan = { id: 'job', name: 'Scan', targets: [service.host], ports: [service] };
+
+for (const role of ['viewer', 'operator', 'admin']) {
+  test(`${role} sees role-specific discovery, scan and monitor options`, () => {
+    const views = discoveryViews(role);
+    const admin = role === 'admin';
+    const operator = role !== 'viewer';
+    const first = views.discovery.render({ items: [], filter: {} }).text;
+    assert.match(first, admin ? /As an administrator/ : operator ? /As an operator/ : /read-only access/);
+    assert.equal(first.includes('data-action="monitor-add"'), admin);
+    const found = detail(views);
+    assert.equal(found.includes('data-action="monitor-claim"'), admin);
+    assert.equal(found.includes('data-action="discovery-claim"'), admin);
+    const scans = views['discovery-scan-jobs'].render({
+      items: [scan], allowlist: ['127.0.0.1/32'],
+    }).text;
+    assert.equal(scans.includes('data-action="discovery-edit-scan"'), admin);
+    assert.equal(scans.includes('data-action="discovery-delete-scan"'), admin);
+    assert.equal(scans.includes('data-action="discovery-run-scan"'), operator);
+    const sources = views['discovery-sources'].render({ items: [source], scanAllowlist: [], policy: { expiringDays: 14 } }).text;
+    assert.equal(sources.includes('data-action="discovery-edit-source"'), admin);
+    assert.equal(sources.includes('data-action="discovery-edit-policy"'), admin);
+    assert.match(sources, /#discovery\/ct-watches/);
+    const watches = views['discovery-ct-watches'].render({ items: [watch], sources: [source] }).text;
+    assert.equal(watches.includes('data-action="discovery-edit-watch"'), admin);
+    assert.equal(watches.includes('data-action="discovery-delete-watch"'), admin);
+    assert.match(watches, /Certificate Transparency \(CT\).*sends the domain.*Private certificates.*Monitored endpoints/s);
+    assert.equal(watches.includes('data-action="discovery-poll-ct"'), operator);
+    const watchDetail = views['discovery-ct-watch'].render({ watch, source, items: [
+      { class: 'unknown', problem: 'unparseable', issuanceId: 'entry', sighting: 'ct-entry' },
+    ] }, {}).text;
+    assert.equal(watchDetail.includes('data-action="discovery-ack-ct"'), admin);
+    assert.doesNotMatch(watchDetail, /#discovery\/sightings\/ct-entry/);
+    const endpoint = { ...service, name: 'Example', intervalSeconds: 21600 };
+    const monitor = (paused) => views['monitored-endpoint'].render({ endpoint: { ...endpoint, paused }, history: [], findings: [] }).text;
+    assert.equal(monitor(false).includes('data-action="monitor-probe"'), operator);
+    assert.equal(monitor(false).includes('data-action="monitor-edit"'), admin);
+    assert.doesNotMatch(monitor(true), /data-action="monitor-probe"/);
+  });
+}
+
+test('no approved ranges replaces the next run with a readable status and preserves evidence and editing', () => {
+  const scheduled = { ...scan, intervalSeconds: 3600, nextRun: time, lastRunId: 'old', lastRunState: 'succeeded' };
+  for (const role of ['viewer', 'operator', 'admin']) {
+    const view = discoveryViews(role)['discovery-scan-jobs'];
+    const blocked = view.render({ items: [scheduled, { ...scan, id: 'manual' }, { ...scan, id: 'paused', paused: true }], allowlist: [] }).text;
+    assert.match(blocked, /role="status"[^>]*>.*Scans are blocked/s);
+    assert.match(blocked, role === 'admin' ? /Add approved network ranges/ : /console administrator/);
+    assert.match(blocked, /record attempts.*can’t connect.*#discovery\/sources/s);
+    assert.match(blocked, /data-label="Schedule"[^>]*>.*Blocked.*Scheduled.*Manual only.*Paused/s);
+    assert.match(blocked, /#discovery\/scan-runs\/old/);
+    assert.doesNotMatch(blocked, /Next run|<time |Run now|discovery-run-scan|scan_allow_cidrs|New scan job|class="reason"/);
+    assert.equal(blocked.includes('data-action="discovery-edit-scan" data-id="job"'), role === 'admin');
+    assert.equal(blocked.includes('Prepare scan job'), role === 'admin');
+    const ready = view.render({ items: [scheduled], allowlist: ['127.0.0.1/32'] }).text;
+    assert.match(ready, /Next run/);
+    assert.ok(ready.includes(`datetime="${time}"`));
+    assert.equal(ready.includes('Run now'), role !== 'viewer');
+    assert.equal(ready.includes('New scan job'), role === 'admin');
+  }
+});
+
+test('the empty job list and Sources explain approval before preparation without configuration jargon', () => {
+  const views = discoveryViews('admin');
+  const jobs = views['discovery-scan-jobs'].render({ items: [], allowlist: [] }).text;
+  assert.match(jobs, /Add approved network ranges.*Prepare scan job/s);
+  assert.doesNotMatch(jobs, /Run now|scan_allow_cidrs|class="primary"/);
+  const sources = views['discovery-sources'].render({ items: [], scanAllowlist: [], policy: { expiringDays: 14 } }).text;
+  assert.match(sources, /No approved network ranges/);
+  assert.doesNotMatch(sources, /scan_allow_cidrs|data-action="edit-network-ranges"/);
+  for (const role of ['viewer', 'operator', 'admin']) {
+    const view = discoveryViews(role)['discovery-sources'];
+    const current = view.render({ items: [], scanAllowlist: [], networkRevision: '1'.repeat(64), policy: { expiringDays: 14 } }).text;
+    assert.equal(current.includes('data-action="edit-network-ranges"'), role === 'admin');
+  }
+  const unavailable = views['discovery-sources'].render({ items: [], scanAllowlist: null, policy: { expiringDays: 14 } }).text;
+  assert.match(unavailable, /Could not check the approved network ranges/);
+  assert.doesNotMatch(unavailable, /No approved network ranges/);
+});
+
+test('a failed range lookup leaves saved jobs visible without assuming approval or a known block', async () => {
+  const view = discoveryViews('admin', async (name) => {
+    if (name === 'discoveryScanJobs') return { items: [{ ...scan, intervalSeconds: 60, nextRun: time }] };
+    throw new Error('Unavailable');
+  })['discovery-scan-jobs'];
+  const jobs = view.render(await view.load()).text;
+  assert.match(jobs, /Could not check the approved network ranges/);
+  assert.match(jobs, /data-action="discovery-edit-scan" data-id="job"/);
+  assert.doesNotMatch(jobs, /Scans are blocked|Run now|Next run|<time /);
+});
+
+test('a blank inventory separates missing observations from filtered results and explains the other sources', () => {
+  const { discovery } = discoveryViews('viewer');
+  const blank = discovery.render({ items: [], filter: {} }).text;
+  assert.match(blank, /in use/);
+  assert.match(blank, /last run/i);
+  assert.match(blank, /inspection coverage/i);
+  assert.match(blank, /monitored endpoints/i);
+  const filtered = discovery.render({ items: [], filter: { match: 'unmanaged' } }).text;
+  assert.doesNotMatch(filtered, /No sightings yet/);
+  assert.match(filtered, /Clear filters/);
+});
+
+test('CT inventory shows the source name and preserves the sighting if source names are unavailable', async () => {
+  const log = { ...sighting, place: 'ct:ct1', host: undefined, sourceId: source.id, presentedCerts: 0 };
+  for (const available of [true, false]) {
+    const { discovery } = discoveryViews('viewer', async (name) => {
+      if (name === 'discoverySightings') return { items: [log] };
+      if (name === 'discoverySources' && available) return { items: [source] };
+      throw new Error('Unavailable');
+    });
+    const content = discovery.render(await discovery.load({})).text;
+    assert.match(content, available ? /Local &lt;CT&gt;/ : /ct1/);
+    assert.match(content, /#discovery\/sightings\/s1/);
+  }
+});
+
+test('queued and running jobs keep refreshing and cannot be submitted a second time', () => {
+  const views = discoveryViews('operator');
+  for (const state of ['queued', 'running']) {
+    const progress = { lastRunState: state, lastRunId: 'j1' };
+    for (const [view, data] of [
+      [views['discovery-scan-jobs'], { items: [{ ...scan, ...progress }], allowlist: ['127.0.0.1/32'] }],
+      [views['discovery-ct-watches'], { items: [{ ...watch, ...progress }], sources: [source] }],
+    ]) {
+      assert.equal(view.busy(data), true);
+      assert.match(view.render(data).text, /disabled[^>]*data-action="discovery-(run-scan|poll-ct)"/);
+    }
+    const run = views['discovery-scan-run'];
+    const data = { job: { state }, items: [], counts: {} };
+    assert.equal(run.busy(data), true);
+    assert.match(run.render(data).text, /as endpoints are checked/);
+    assert.equal(views['discovery-ct-watch'].busy({ watch: progress }), true);
+  }
+});
+
+test('scan results separate observations, gaps and attempts with no final outcome', () => {
+  const run = discoveryViews('viewer')['discovery-scan-run'];
+  const data = {
+    job: { id: 'j1', state: 'succeeded', updatedAt: time },
+    items: ['observed', 'no_answer', 'refused', 'unknown'].map((outcome) => ({
+      ...service, outcome, attempts: 1, outcomeAt: time, sightingId: outcome === 'observed' ? 's1' : '',
+    })),
+    counts: { observed: 1, no_answer: 1, refused: 1, unknown: 1 },
+  };
+  const mixed = run.render(data).text;
+  assert.match(mixed, /Gaps \(3\)/);
+  assert.match(mixed, /#discovery\/sightings\/s1/);
+  assert.match(mixed, /Last seen/);
+  assert.match(mixed, /Job updated/);
+  assert.match(mixed, /#discovery\/sources/);
+  const interrupted = run.render({ job: { state: 'cancelled' },
+    items: [{ ...service, outcome: 'intended', attempts: 1, intentAt: time }], counts: { intended: 1 } }).text;
+  assert.doesNotMatch(interrupted, /In progress/);
+  assert.match(interrupted, /No final outcome/);
+  assert.doesNotMatch(run.render({ job: { state: 'failed' }, items: [], counts: {} }).text, /results yet/i);
+});
+
+test('running scans prioritise leaf expiry, keep pending checks separate and bound large tables', () => {
+  const view = discoveryViews('admin')['discovery-scan-run'];
+  const item = (host, outcome, certificate) => ({ ...service, host, attempts: 1, outcome, certificate,
+    sightingId: certificate && 's1', intentAt: time, outcomeAt: outcome === 'intended' ? null : time });
+  const leaf = { names: ['site.example.test', 'other.example.test'], fingerprint: 'abbccd',
+    issuer: 'CN=<Lab>', notAfter: time };
+  const data = {
+    job: { state: 'running', id: 'r1' }, counts: { intended: 3, observed: 7, no_answer: 12, unavailable: 193 },
+    items: [
+      ...Array.from({ length: 193 }, (_, i) => item(`192.0.2.${193 - i}`, 'unavailable')),
+      ...Array.from({ length: 12 }, (_, i) => item(`timeout${i}.test`, 'no_answer')),
+      ...Array.from({ length: 3 }, (_, i) => item(`started${i}.test`, 'intended')),
+      ...Array.from({ length: 6 }, (_, i) => item(`site${i}.test`, 'observed', { ...leaf, notAfter: '2034-01-01T00:00:00Z' })),
+      item('2001:db8::1', 'observed', leaf),
+    ],
+  };
+  const result = (params) => view.render(data, params).text;
+  const rows = (params) => result(params).split('<tbody')[1].split('</tbody>')[0];
+  const count = (params) => rows(params).match(/<tr /g).length;
+  assert.equal(count(), 7);
+  const waiting = view.render({ ...data, counts: { intended: 1 }, items: [item('waiting.test', 'intended')] }).text;
+  assert.match(waiting, /value="observed" selected.*No certificate recorded yet/s);
+  assert.match(result(), /value="observed" selected/);
+  assert.ok(view.holdRefresh({ paused: true }));
+  assert.ok(!view.holdRefresh({ paused: false }));
+  assert.match(result(), /Gaps \(205\)/);
+  assert.doesNotMatch(rows(), /192\.0\.2|timeout|started/);
+  assert.match(rows(), /\[2001:db8::1\]:443.*CN=&lt;Lab&gt;.*Expired.*site0\.test/s);
+  assert.equal(count({ outcome: 'gap' }), 50);
+  assert.equal(count({ outcome: 'gap', offset: 200 }), 5);
+  assert.equal(count({ outcome: 'no_answer' }), 12);
+  assert.equal(count({ outcome: '', query: 'other.EXAMPLE' }), 7);
+  assert.equal(count({ outcome: 'gap', query: '192.0.2.10:443' }), 1);
+  assert.match(rows({ outcome: 'unavailable' }), /192\.0\.2\.2:443.*192\.0\.2\.10:443/s);
+  assert.match(result({ outcome: 'intended', query: '"<script>' }), /&quot;&lt;script&gt;.*No results match/s);
+});
+
+test('queued CT retries and a running check have different actions and guidance', () => {
+  const views = discoveryViews('admin');
+  const current = { ...watch, lastRunId: 'j1', lastRunState: 'queued' };
+  const data = { watch: current, items: [], source, job: { nextRunAt: time, cause: { code: 'discovery_ct_poll_failed' } } };
+  const view = views['discovery-ct-watch'];
+  assert.match(view.render(data, {}).text, /try again.*earlier check.*#jobs\/j1/s);
+  for (const job of [null, { nextRunAt: time, error: 'waiting' }]) {
+    const queued = view.render({ ...data, job }, {}).text;
+    assert.match(queued, /Check queued/);
+    assert.doesNotMatch(queued, /Poll in progress|try again/);
+  }
+  assert.match(view.render({ ...data, watch: { ...current, lastRunState: 'running' } }, {}).text,
+    /disabled[^>]*data-action="discovery-delete-watch"/);
+  const buttons = (state) => views['discovery-ct-watches'].render({
+    items: [{ ...current, lastRunState: state }], sources: [source],
+  }).text;
+  assert.match(buttons('running'), /disabled[^>]*data-action="discovery-delete-watch"/);
+  assert.doesNotMatch(buttons('queued'), /disabled[^>]*data-action="discovery-delete-watch"/);
+});
+
+test('CT details distinguish a partial poll, failed or pending checks, a paused watch and a class filter', () => {
+  const view = discoveryViews('viewer')['discovery-ct-watch'];
+  const render = (values, filter = '') => view.render({ watch: { ...watch, ...values }, items: [], source }, { class: filter }).text;
+  const success = { lastRunId: 'j1', lastRunState: 'succeeded' };
+  assert.match(render({}), /No poll yet/);
+  assert.match(render({ paused: true }), /administrator.*resume/);
+  assert.match(render({ ...success, lastRunState: 'running' }), /in progress/i);
+  assert.match(render({ ...success, lastRunState: 'failed' }), /#jobs\/j1/);
+  assert.match(render(success), /No current issuances/);
+  const partial = render({ ...success, lastPollPartial: true }, 'unknown');
+  assert.match(partial, /Partial results/);
+  assert.match(partial, /All classes/);
+  assert.doesNotMatch(partial, /No current issuances/);
+});
+
+test('a failed source or timing lookup cannot erase CT entries or make a failed poll look current', async () => {
+  const view = discoveryViews('operator', async (name) => {
+    if (name === 'discoveryCTWatches') return { items: [{ ...watch, lastRunId: 'j1', lastRunState: 'failed' }] };
+    if (name === 'ctIssuances') return { items: [{ sighting: 's1', names: [service.host], class: 'unknown' }] };
+    throw new Error('Unavailable');
+  })['discovery-ct-watch'];
+  const content = view.render(await view.load({ id: watch.id }), { class: 'invalid' }).text;
+  assert.match(content, /out of date/);
+  assert.match(content, /#jobs\/j1/);
+  assert.match(content, /#discovery\/sightings\/s1/);
+  assert.doesNotMatch(content, /Job updated|No issuances/);
+});
+
+test('a precertificate and an incomplete network record don’t imply a live certificate', () => {
+  const views = discoveryViews('admin');
+  const incomplete = { ...sighting, presentedCerts: 0 };
+  const logged = detail(views, [], { ...incomplete, sourceId: source.id, precertificate: true,
+    chainPem: 'fixture', match: { status: 'candidate', rule: 'names' } });
+  assert.match(logged, /Logged precertificate/);
+  assert.match(logged, /Confirm the final certificate/);
+  assert.doesNotMatch(logged, /Certificates presented|monitor-claim/);
+  const gap = detail(views, [], incomplete);
+  assert.match(gap, /#discovery\/scan-jobs/);
+  assert.doesNotMatch(gap, /Public logs show issuance|monitor-claim/);
+});
+
+test('existing monitor detection distinguishes TLS names and survives a changed leaf', () => {
+  const views = discoveryViews('admin');
+  const monitor = { ...service, id: 'm1', name: '<existing>', sightingId: 'old-leaf' };
+  const prior = detail(views, [monitor]);
+  assert.match(prior, /#discovery\/monitored-endpoints\/m1/);
+  assert.match(prior, /&lt;existing&gt;/);
+  assert.match(detail(views, [{ ...monitor, lastStatus: 'unreachable' }]), /Unreachable/);
+  assert.doesNotMatch(prior, /data-action="monitor-claim"/);
+  assert.match(detail(views, [{ ...monitor, sni: 'other.example.test' }]), /data-action="monitor-claim"/);
+  assert.match(detail(views, null), /could not check for existing monitors/);
+  assert.doesNotMatch(detail(views, null), /data-action="monitor-claim"/);
+});
+
+test('a saved consumer draft leads an administrator to review a specific binding', () => {
+  const x = { ...sighting, match: { status: 'candidate' }, claim: {
+    certificateId: 'crt1', draft: { ...service, consumerId: 'target1', kind: 'service' },
+  } };
+  const admin = detail(discoveryViews('admin'), [], x);
+  assert.match(admin, /href="#consumers\/target1\/bind\?certificate=crt1&amp;sighting=s1"/);
+  assert.match(admin, /does not activate a binding/);
+  assert.doesNotMatch(detail(discoveryViews('operator'), [], x), /\/bind\?certificate=/);
+});
+
+test('a monitor draft still needs a scheduled check and a candidate is not a verified match', () => {
+  const views = discoveryViews('admin');
+  const candidate = { ...sighting, match: { status: 'candidate', certificates: [{ certificateId: 'crt1', name: 'Site' }] } };
+  assert.match(detail(views, [], candidate), /Compare fingerprints/);
+  const x = { ...candidate, claim: { certificateId: 'crt1', draft: { ...service, mode: 'monitor_only' } } };
+  assert.match(detail(views, [], x), /draft does not schedule checks/);
+  assert.match(detail(views, [{ ...service, id: 'm', name: 'Site', paused: true }], x), /Paused/);
+  assert.doesNotMatch(detail(views, [], x), /\/bind\?/);
+});

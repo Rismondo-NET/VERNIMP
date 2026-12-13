@@ -1,0 +1,232 @@
+package vault
+
+import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+)
+
+// KeySize is the size of the key-encryption key and of every data key.
+const KeySize = 32
+
+// ErrOpen is returned when a sealed value cannot be opened (wrong key, wrong
+// associated data, or tampering). It deliberately says nothing more.
+var ErrOpen = errors.New("vault: cannot open sealed value")
+
+// Sealed is the stored form of a secret: the data key wrapped by the KEK and
+// the secret encrypted by the data key. Neither part is useful alone.
+type Sealed struct {
+	KeyVersion uint32
+	WrappedDEK []byte // nonce || AES-256-GCM(KEK, dek)
+	Ciphertext []byte // nonce || AES-256-GCM(dek, plaintext)
+}
+
+// Vault seals and opens secrets. Create it with New or Load.
+type Vault struct {
+	keys    map[uint32][]byte
+	current uint32
+}
+
+// New builds a vault from an explicit key (used by tests and by Load).
+func New(version uint32, kek []byte) (*Vault, error) {
+	if len(kek) != KeySize {
+		return nil, fmt.Errorf("vault: key-encryption key must be %d bytes, got %d", KeySize, len(kek))
+	}
+	k := make([]byte, KeySize)
+	copy(k, kek)
+	return &Vault{keys: map[uint32][]byte{version: k}, current: version}, nil
+}
+
+// Load reads the key-encryption key from path. The file holds exactly 32 raw
+// bytes or 64 hex characters (with optional trailing newline). In production
+// systemd LoadCredential provides the file.
+func Load(path string, version uint32) (*Vault, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("vault: read key file: %w", err)
+	}
+	if len(raw) != KeySize {
+		txt := strings.TrimSpace(string(raw))
+		dec, derr := hex.DecodeString(txt)
+		if derr != nil || len(dec) != KeySize {
+			return nil, fmt.Errorf("vault: key file must hold %d raw bytes or %d hex characters", KeySize, KeySize*2)
+		}
+		raw = dec
+	}
+	return New(version, raw)
+}
+
+// AddKey registers an older key version so existing ciphertext stays readable
+// until it has been re-wrapped.
+func (v *Vault) AddKey(version uint32, kek []byte) error {
+	if len(kek) != KeySize {
+		return errors.New("vault: bad key size")
+	}
+	k := make([]byte, KeySize)
+	copy(k, kek)
+	v.keys[version] = k
+	return nil
+}
+
+// MAC returns a keyed digest (HMAC-SHA-256) of data, under a key derived from
+// the current key-encryption key for this one purpose. It is for recognising a
+// value the server has seen before without storing anything a holder of the
+// database alone could test guesses against: a plain hash of a request that
+// contains a password is a fast oracle for that password, this is not.
+//
+// The key-encryption key itself is never used as the MAC key, and a digest for
+// one purpose says nothing about another.
+func (v *Vault) MAC(purpose string, data []byte) ([]byte, error) {
+	kek, ok := v.keys[v.current]
+	if !ok || purpose == "" {
+		return nil, errors.New("vault: no key or no purpose for a keyed digest")
+	}
+	key, err := hkdf.Key(sha256.New, kek, nil, "vernimp keyed digest: "+purpose, KeySize)
+	if err != nil {
+		return nil, fmt.Errorf("vault: derive digest key: %w", err)
+	}
+	defer zero(key)
+	m := hmac.New(sha256.New, key)
+	m.Write(data)
+	return m.Sum(nil), nil
+}
+
+// CurrentVersion returns the version new secrets are sealed with.
+func (v *Vault) CurrentVersion() uint32 { return v.current }
+
+func aad(objectID, purpose string, version uint32) []byte {
+	var b bytes.Buffer
+	b.WriteString(objectID)
+	b.WriteByte(0)
+	b.WriteString(purpose)
+	b.WriteByte(0)
+	var vb [4]byte
+	binary.BigEndian.PutUint32(vb[:], version)
+	b.Write(vb[:])
+	return b.Bytes()
+}
+
+func gcmSeal(key, plaintext, ad []byte) ([]byte, error) {
+	blk, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	g, err := cipher.NewGCM(blk)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, g.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	return g.Seal(nonce, nonce, plaintext, ad), nil
+}
+
+func gcmOpen(key, boxed, ad []byte) ([]byte, error) {
+	blk, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	g, err := cipher.NewGCM(blk)
+	if err != nil {
+		return nil, err
+	}
+	if len(boxed) < g.NonceSize() {
+		return nil, ErrOpen
+	}
+	pt, err := g.Open(nil, boxed[:g.NonceSize()], boxed[g.NonceSize():], ad)
+	if err != nil {
+		return nil, ErrOpen
+	}
+	return pt, nil
+}
+
+// Seal encrypts s under a fresh data key. objectID and purpose are bound into
+// the associated data, so a ciphertext cannot be replayed for another object
+// or purpose.
+func (v *Vault) Seal(objectID, purpose string, s Secret) (Sealed, error) {
+	ad := aad(objectID, purpose, v.current)
+	dek := make([]byte, KeySize)
+	if _, err := rand.Read(dek); err != nil {
+		return Sealed{}, err
+	}
+	defer zero(dek)
+	wrapped, err := gcmSeal(v.keys[v.current], dek, ad)
+	if err != nil {
+		return Sealed{}, err
+	}
+	ct, err := gcmSeal(dek, s.Reveal(), ad)
+	if err != nil {
+		return Sealed{}, err
+	}
+	return Sealed{KeyVersion: v.current, WrappedDEK: wrapped, Ciphertext: ct}, nil
+}
+
+// Open decrypts a sealed value. objectID and purpose must match those used by Seal.
+func (v *Vault) Open(objectID, purpose string, sl Sealed) (Secret, error) {
+	kek, ok := v.keys[sl.KeyVersion]
+	if !ok {
+		return Secret{}, ErrOpen
+	}
+	ad := aad(objectID, purpose, sl.KeyVersion)
+	dek, err := gcmOpen(kek, sl.WrappedDEK, ad)
+	if err != nil {
+		return Secret{}, ErrOpen
+	}
+	defer zero(dek)
+	pt, err := gcmOpen(dek, sl.Ciphertext, ad)
+	if err != nil {
+		return Secret{}, ErrOpen
+	}
+	s := NewSecret(pt)
+	zero(pt)
+	return s, nil
+}
+
+// Rewrap re-seals only the data key under the current key version. The secret
+// itself is not decrypted into the caller's memory beyond the data key.
+func (v *Vault) Rewrap(objectID, purpose string, sl Sealed) (Sealed, error) {
+	kek, ok := v.keys[sl.KeyVersion]
+	if !ok {
+		return Sealed{}, ErrOpen
+	}
+	oldAD := aad(objectID, purpose, sl.KeyVersion)
+	dek, err := gcmOpen(kek, sl.WrappedDEK, oldAD)
+	if err != nil {
+		return Sealed{}, ErrOpen
+	}
+	defer zero(dek)
+	// The ciphertext is bound to the old key version in its associated data, so
+	// it is re-encrypted too (still under the same data key, fresh nonce).
+	pt, err := gcmOpen(dek, sl.Ciphertext, oldAD)
+	if err != nil {
+		return Sealed{}, ErrOpen
+	}
+	defer zero(pt)
+	newAD := aad(objectID, purpose, v.current)
+	wrapped, err := gcmSeal(v.keys[v.current], dek, newAD)
+	if err != nil {
+		return Sealed{}, err
+	}
+	ct, err := gcmSeal(dek, pt, newAD)
+	if err != nil {
+		return Sealed{}, err
+	}
+	return Sealed{KeyVersion: v.current, WrappedDEK: wrapped, Ciphertext: ct}, nil
+}
+
+func zero(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}

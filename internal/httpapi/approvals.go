@@ -1,0 +1,452 @@
+package httpapi
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
+)
+
+type approvalView struct {
+	ID               string         `json:"id"`
+	RevokeName       string         `json:"revokeName"`
+	Kind             string         `json:"kind"`
+	State            string         `json:"state"`
+	Action           string         `json:"action"`
+	Objects          []approval.Ref `json:"objects"`
+	CertificateID    string         `json:"certificateId"`
+	CAProfileID      string         `json:"caProfileId"`
+	BindingIDs       []string       `json:"bindingIds"`
+	Actions          []string       `json:"actions"`
+	Reason           string         `json:"reason"`
+	CreatedBy        string         `json:"createdBy"`
+	CreatedAt        *string        `json:"createdAt"`
+	ExpiresAt        *string        `json:"expiresAt"`
+	UsedAt           *string        `json:"usedAt"`
+	UsedBy           string         `json:"usedBy"`
+	RevokedAt        *string        `json:"revokedAt"`
+	RevokedBy        string         `json:"revokedBy"`
+	CreatedByName    string         `json:"createdByName"`
+	RevokedByName    string         `json:"revokedByName"`
+	SupersededBy     string         `json:"supersededBy"`
+	ConfirmedBy      string         `json:"confirmedBy,omitempty"`
+	ConfirmedByName  string         `json:"confirmedByName,omitempty"`
+	ApproverDisabled bool           `json:"approverDisabled,omitempty"`
+	Auto             bool           `json:"auto,omitempty"`
+	Via              string         `json:"via,omitempty"`
+
+	TemplateVersionLabels map[string]string `json:"templateVersionLabels,omitempty"`
+}
+
+func revokeApprovalName(a approval.Approval, names map[string]string) string {
+	if name := names[a.CertificateID]; name != "" {
+		return name
+	}
+	for _, kind := range []string{"certificate", "version", "acme_profile", "deployment", "job"} {
+		for _, ref := range a.Objects {
+			if ref.Type == kind && names[ref.ID] != "" {
+				return names[ref.ID]
+			}
+		}
+	}
+	for _, ref := range a.Objects {
+		if name := names[ref.ID]; name != "" {
+			return name
+		}
+	}
+	if a.Action != "" {
+		return a.Action
+	}
+	return "Unattended renewal"
+}
+
+func (s *Server) viewApproval(a approval.Approval, names map[string]string) approvalView {
+	return approvalView{ID: a.ID, RevokeName: revokeApprovalName(a, names), Kind: a.Kind, State: a.Status(s.Service.Clock.Now()), Action: a.Action, Objects: list(a.Objects),
+		TemplateVersionLabels: templateVersionLabels(a.Objects, names),
+		CertificateID:         a.CertificateID, CAProfileID: a.CAProfileID, BindingIDs: list(a.BindingIDs), Actions: list(a.Actions), Reason: a.Reason,
+		CreatedBy: a.CreatedBy, CreatedAt: stamp(a.Created), ExpiresAt: stamp(a.Expires), UsedAt: stamp(a.Used), UsedBy: a.UsedBy,
+		RevokedAt: stamp(a.Revoked), RevokedBy: a.RevokedBy, CreatedByName: names[a.CreatedBy], RevokedByName: names[a.RevokedBy],
+		SupersededBy: a.SupersededBy, Auto: a.Auto, Via: a.Via, ConfirmedBy: a.ConfirmedBy(), ConfirmedByName: names[a.ConfirmedBy()],
+		ApproverDisabled: a.ApproverDisabled}
+}
+
+func templateVersionLabels(refs []approval.Ref, names map[string]string) map[string]string {
+	labels := make(map[string]string)
+	for _, ref := range refs {
+		if label := names[ref.ID]; ref.Type == approval.TemplateVersionType && label != "" {
+			labels[ref.ID] = label
+		}
+	}
+	return labels
+}
+
+func (s *Server) approvalNames(c *call, approvals ...approval.Approval) (map[string]string, error) {
+	ids := []string{c.user.ID}
+	for _, a := range approvals {
+		ids = append(ids, a.CertificateID, a.CreatedBy, a.RevokedBy, a.ConfirmedBy())
+		for _, ref := range a.Objects {
+			ids = append(ids, ref.ID)
+		}
+	}
+	return s.objectNames(c, ids)
+}
+
+func (s *Server) listApprovals(c *call) (int, any, error) {
+	all, err := s.Service.Approvals.List(c.r.Context())
+	if err != nil {
+		return failed(err)
+	}
+	names, err := s.approvalNames(c, all...)
+	if err != nil {
+		return failed(err)
+	}
+	out := make([]approvalView, 0, len(all))
+	for _, a := range all {
+		if !authz.VisibleOwner(c.r.Context(), "") {
+			view, visible, err := s.teamApprovalView(c, a)
+			if err != nil {
+				return failed(err)
+			}
+			if visible {
+				out = append(out, view)
+			}
+			continue
+		}
+		out = append(out, s.viewApproval(a, names))
+	}
+	return ok(map[string]any{"approvals": out, "limits": lifetimeLimits()})
+}
+
+// createApproval gives an approval. It is the one place where a production
+// action is allowed: so it takes a person at the console (a session, never a
+// token of any other kind) with a current confirmation.
+func (s *Server) createApproval(c *call) (int, any, error) {
+	var in struct {
+		Password           secretField `json:"password"`
+		ReauthID           string      `json:"reauthId"`
+		ConfirmWithSession bool        `json:"confirmWithSession"`
+		approvalRequest
+	}
+	defer in.Password.value.Zero()
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if err := in.check(); err != nil {
+		return failed(err)
+	}
+	// An approval that cannot be given is refused before the person is asked.
+	if err := s.Service.Approvals.CheckCreate(c.r.Context(), s.db(), c.user.ID, in.input()); err != nil {
+		return failed(err)
+	}
+	action := in.Action
+	if in.Kind == approval.Standing {
+		action = approval.Standing
+	}
+	ctx := c.r.Context()
+	var err error
+	if in.ConfirmWithSession {
+		switch {
+		case in.Kind == approval.SingleUse && orderAction(in.Action):
+			ctx, err = s.orderInstallContext(c, in.Password, in.ReauthID)
+		case in.Kind == approval.Standing && in.Action == "" && in.CertificateID != "":
+			ctx, err = s.loginConfirmationContext(c, in.Password, in.ReauthID, s.Auth.RenewalConfirmation)
+		default:
+			return failed(errForbidden)
+		}
+	} else {
+		ctx, err = s.actionConfirmation(c, in.Password, in.ReauthID, authn.PurposeApproval, action, in.canonical())
+	}
+	if err != nil {
+		return failed(err)
+	}
+	names, err := s.approvalNames(c, approval.Approval{CertificateID: in.CertificateID, Objects: in.Objects})
+	if err != nil {
+		return failed(err)
+	}
+	a, err := s.as(c).CreateApproval(ctx, in.input())
+	if err != nil {
+		return failed(err)
+	}
+	return made(s.viewApproval(a, names))
+}
+
+func (s *Server) revokeApproval(c *call) (int, any, error) {
+	var in typedConfirmation
+	if c.r.ContentLength != 0 {
+		if err := decode(c, &in); err != nil {
+			return failed(err)
+		}
+	}
+	a, err := s.Service.Approvals.Get(c.r.Context(), s.db(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	names, err := s.approvalNames(c, a)
+	if err != nil {
+		return failed(err)
+	}
+	if err := requireTypedName("revoke", in.TypedName, revokeApprovalName(a, names)); err != nil {
+		return failed(err)
+	}
+	if err := s.as(c).RevokeApproval(c.r.Context(), c.id()); err != nil {
+		return failed(err)
+	}
+	a, err = s.Service.Approvals.Get(c.r.Context(), s.db(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(s.viewApproval(a, names))
+}
+
+type typedConfirmation struct {
+	TypedName string `json:"typedName"`
+}
+
+func requireTypedName(action, typed, expected string) error {
+	if approval.RuleFor(action).TypedName && (expected == "" || !strings.EqualFold(strings.TrimSpace(typed), expected)) {
+		return fmt.Errorf("%w: type the name of the object to confirm this action", errBadRequest)
+	}
+	return nil
+}
+
+type standingConfirmationRequest struct {
+	RemoveEndDate bool `json:"removeEndDate"`
+}
+
+func (s *Server) confirmStandingApproval(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	var in struct {
+		Password secretField `json:"password"`
+		ReauthID string      `json:"reauthId"`
+		standingConfirmationRequest
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	defer in.Password.value.Zero()
+	ctx := c.r.Context()
+	expected, err := s.Service.Approvals.CheckStandingConfirmation(ctx, s.db(), c.id(), in.RemoveEndDate)
+	if err != nil {
+		return failed(err)
+	}
+	action := "reconfirm_standing"
+	if in.RemoveEndDate {
+		action = "remove_end_date"
+	}
+	ctx, err = s.actionConfirmation(c, in.Password, in.ReauthID, authn.PurposeApproval, action, expected)
+	if err != nil {
+		return failed(err)
+	}
+	current, err := s.Service.Approvals.Get(ctx, s.db(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	names, err := s.approvalNames(c, current)
+	if err != nil {
+		return failed(err)
+	}
+	a, err := s.as(c).ConfirmStandingApproval(ctx, expected)
+	if err != nil {
+		return failed(err)
+	}
+	return ok(s.viewApproval(a, names))
+}
+
+func (s *Server) reauthStandingApproval(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	var in standingConfirmationRequest
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if err := s.atRegisteredAddress(c); err != nil {
+		return failed(err)
+	}
+	ctx := c.r.Context()
+	expected, err := s.Service.Approvals.CheckStandingConfirmation(ctx, s.db(), c.id(), in.RemoveEndDate)
+	if err != nil {
+		return failed(err)
+	}
+	departure, err := f.StartConfirmation(ctx, authn.PurposeApproval, c.user, c.token, expected)
+	return s.leaveToConfirm(c, departure, err)
+}
+
+type approvalLifetime struct {
+	DefaultMinutes *int `json:"defaultMinutes"`
+	MaximumMinutes *int `json:"maximumMinutes"`
+}
+
+type approvalLimits struct {
+	SingleUse approvalLifetime `json:"singleUse"`
+	Standing  approvalLifetime `json:"standing"`
+}
+
+func lifetimeLimits() approvalLimits {
+	def, max := int(approval.DefaultSingleUseTTL.Minutes()), int(approval.MaxSingleUseTTL.Minutes())
+	return approvalLimits{
+		SingleUse: approvalLifetime{&def, &max},
+	}
+}
+
+type needView struct {
+	Action            string         `json:"action"`
+	Production        bool           `json:"production"`
+	ProductionObjects []string       `json:"productionObjects"`
+	Required          string         `json:"required"`
+	Covered           bool           `json:"covered"`
+	CoveredBy         string         `json:"coveredBy"`
+	CoveredByKind     string         `json:"coveredByKind"`
+	Named             []approval.Ref `json:"named"`
+	// Places are what a rollback restores: every place the delivery changed.
+	Places  []approval.Place      `json:"places"`
+	Message string                `json:"message"`
+	Limits  approvalLimits        `json:"limits"`
+	Reissue *approval.ReissuePlan `json:"reissue,omitempty"`
+
+	TemplateVersionLabels map[string]string `json:"templateVersionLabels,omitempty"`
+}
+
+func viewNeed(sc approval.Scope, n approval.Need) needView {
+	v := needView{Action: sc.Action, Production: n.Production, ProductionObjects: list(n.ProductionObjects), Required: n.Required,
+		Covered: n.Covered(), Named: list(n.Named), Places: list(n.Places), Message: n.Message, Limits: lifetimeLimits()}
+	if n.Covering != nil {
+		v.CoveredBy, v.CoveredByKind = n.Covering.ID, n.Covering.Kind
+	}
+	return v
+}
+
+// previewApproval answers "what approval would this action need".
+func (s *Server) previewApproval(c *call) (int, any, error) {
+	var in struct {
+		Action             string                       `json:"action"`
+		CAProfileID        string                       `json:"caProfileId"`
+		ACMEProfileID      string                       `json:"acmeProfileId"`
+		ACMEAccountID      string                       `json:"acmeAccountId"`
+		CAFingerprint      string                       `json:"caFingerprint"`
+		SignedCA           *issuingca.SignedCertificate `json:"signedCa"`
+		VersionID          string                       `json:"versionId"`
+		CertificateID      string                       `json:"certificateId"`
+		ConsumerID         string                       `json:"consumerId"`
+		BindingID          string                       `json:"bindingId"`
+		DeploymentID       string                       `json:"deploymentId"`
+		ConnectionID       string                       `json:"connectionProfileId"`
+		DNSProfileID       string                       `json:"dnsProfileId"`
+		JobID              string                       `json:"jobId"`
+		WorkerHostID       string                       `json:"workerHostId"`
+		AgentVersion       string                       `json:"agentVersion"`
+		AgentSHA256        string                       `json:"agentSha256"`
+		MCPPreview         bool                         `json:"mcpPreview"`
+		TemplateAssignment lifecycle.TemplateAssignment `json:"templateAssignment"`
+		// BindingKind and BindingParams are the place a pairing would create.
+		BindingKind   string            `json:"bindingKind"`
+		BindingParams map[string]string `json:"bindingParams"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	question := lifecycle.ApprovalQuestion{Action: in.Action, CertificateID: in.CertificateID, ConsumerID: in.ConsumerID,
+		BindingID: in.BindingID, DeploymentID: in.DeploymentID, ConnectionID: in.ConnectionID, DNSID: in.DNSProfileID, JobID: in.JobID, WorkerHostID: in.WorkerHostID,
+		AgentVersion: in.AgentVersion, AgentSHA256: in.AgentSHA256,
+		CAProfileID: in.CAProfileID, ACMEProfileID: in.ACMEProfileID, ACMEAccountID: in.ACMEAccountID, CAFingerprint: in.CAFingerprint, SignedCA: in.SignedCA,
+		VersionID: in.VersionID, BindingKind: in.BindingKind, BindingParams: in.BindingParams, MCPPreview: in.MCPPreview,
+		TemplateAssignment: in.TemplateAssignment}
+	if err := s.checkTeamApprovalQuestion(c, question); err != nil {
+		return failed(err)
+	}
+	if in.Action == approval.Standing {
+		p, err := s.Service.PreviewStanding(c.r.Context(), in.CertificateID)
+		if err != nil {
+			return failed(err)
+		}
+		return ok(struct {
+			Action string `json:"action"`
+			lifecycle.StandingPreview
+			Limits approvalLimits `json:"limits"`
+		}{approval.Standing, p, lifetimeLimits()})
+	}
+	if in.Action == approval.ActionReissueDeliver {
+		plan, err := s.Service.Approvals.PlanReissue(c.r.Context(), s.db(), in.CertificateID)
+		if err != nil {
+			return failed(err)
+		}
+		required := "none"
+		if plan.Production && len(plan.Targets) > 0 {
+			required = "single_use"
+		}
+		v := viewNeed(approval.Scope{Action: in.Action}, approval.Need{Production: plan.Production, Named: plan.Objects, Required: required})
+		v.Reissue = &plan
+		return ok(v)
+	}
+	sc, n, err := s.Service.WhatApproval(c.r.Context(), question)
+	if err != nil {
+		return failed(err)
+	}
+	v := viewNeed(sc, n)
+	if !authz.VisibleOwner(c.r.Context(), "") {
+		v.ProductionObjects = []string{}
+		v.Named = []approval.Ref{}
+		v.Message = "No approval is required."
+		if !v.Covered {
+			v.Message = "A global administrator must approve this action."
+		} else if n.Covering != nil {
+			v.Message = "An approval covers this action."
+		}
+		return ok(v)
+	}
+	var templateVersions []string
+	for _, ref := range n.Named {
+		if ref.Type == approval.TemplateVersionType {
+			templateVersions = append(templateVersions, ref.ID)
+		}
+	}
+	if len(templateVersions) != 0 {
+		names, err := s.objectNames(c, templateVersions)
+		if err != nil {
+			return failed(err)
+		}
+		v.TemplateVersionLabels = templateVersionLabels(n.Named, names)
+	}
+	return ok(v)
+}
+
+func (s *Server) reauthenticate(c *call, password secretField) error {
+	defer password.value.Zero()
+	if c.token == "" {
+		return errForbidden
+	}
+	if password.value.IsZero() {
+		return fmt.Errorf("%w: password is required: type your own password again", errBadRequest)
+	}
+	signIns, _ := s.limiters()
+	key := ratelimit.SourceKey(source(c.r))
+	if ok, wait := signIns.Allow(key); !ok {
+		c.w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
+		return errTooManyRequests
+	}
+	if err := s.Auth.Reauthenticate(c.r.Context(), c.user, password.value, source(c.r)); err != nil {
+		if errors.Is(err, authn.ErrCredentials) {
+			return errReauth
+		}
+		return err
+	}
+	signIns.Refund(key)
+	return nil
+}
+
+var (
+	errTooManyRequests = errors.New("too many attempts from this address; wait and try again")
+	errReauth          = errors.New("the password is wrong")
+)

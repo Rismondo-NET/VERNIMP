@@ -1,0 +1,1090 @@
+// Certificate inventory, discovery jobs, and adoption of observed certificates.
+(() => {
+  'use strict';
+  const V = window.Vernimp;
+  const { api, ui } = V;
+  const { $, html, put, title, panel, table, fit, empty, button, linkButton, may, roleReason,
+    chip, clock, day, date, when, facts, fingerprint, openModal, closeModal, toast } = ui;
+  const views = (V.views = V.views || {});
+  const discovery = '#discovery';
+  const load = (name, params) => api.call(name, { params });
+  const list = (name, params, sample = { items: [] }) => api.isSample() ? Promise.resolve(sample) : load(name, params);
+  const idPath = (base, id) => `${base}/${encodeURIComponent(id)}`;
+  const certPath = (id) => idPath('#certificates', id);
+  const jobPath = (id) => idPath('#jobs', id);
+  const runPath = (id) => idPath('#discovery/scan-runs', id);
+  const sourceList = () => list('discoverySources', {}, { items: [], scanAllowlist: [] });
+  const ctSources = (sources) => sources.filter((s) => s.kind === 'ct_log');
+  // An unavailable label must not hide a recorded observation.
+  const optionalSources = () => sourceList().then(({ items }) => items, () => []);
+  const sourceNames = async () => Object.fromEntries((await optionalSources()).map((s) => [s.id, s.name]));
+  const network = (x) => x.sourceId === 'network_scan';
+  const observedAt = (x, names) => network(x) ? x.place : names[x.sourceId] || x.sourceId;
+  const pageSize = 50;
+
+  const MATCH = {
+    outside: 'Unmanaged or candidate',
+    unmanaged: 'Unmanaged',
+    candidate: 'Candidate',
+    matched: 'Matched',
+  };
+  const MATCH_RULE = {
+    fingerprint: 'Leaf fingerprint',
+    precertificate_tbs: 'Matching precertificate fields',
+    names: 'Complete DNS name set',
+  };
+  const FINDINGS = {
+    discovery_expired: 'Expired',
+    discovery_expiring: 'Expiring soon',
+    discovery_weak_key: 'Weak or unsupported key',
+    discovery_weak_signature: 'Weak signature',
+    discovery_name_mismatch: 'Host name mismatch',
+    discovery_chain_incomplete: 'Incomplete chain',
+    discovery_chain_untrusted: 'Untrusted chain',
+    discovery_self_signed: 'Self-signed leaf',
+    discovery_delivered_mismatch: 'Delivered fingerprint mismatch',
+    discovery_unexpected_issuer: 'Unexpected issuer',
+    discovery_key_reused: 'Public key reused',
+  };
+  const ROOTS = {
+    configured_issuer_roots: 'Configured issuer roots',
+    installation_ca: 'Installation CA',
+    linux_system_roots: 'Linux system roots',
+  };
+  const EXPIRY = [['', 'Any expiry'], ['0', 'Already expired'], ['7', 'Within 7 days'],
+    ['30', 'Within 30 days'], ['90', 'Within 90 days']];
+  const TABS = [
+    ['', 'Inventory'], ['monitored-endpoints', 'Monitored endpoints'], ['scan-jobs', 'Scan jobs'], ['ct-watches', 'Certificate Transparency'], ['sources', 'Sources'],
+  ];
+
+  function heading(active, description, actions) {
+    return html`<nav class="section-tabs" aria-label="Discovery sections">
+      ${TABS.map(([key, label]) => html`<a href="${key ? `${discovery}/${key}` : discovery}"
+        ${key === active && html`aria-current="page"`}>${label}</a>`)}
+    </nav>
+    ${title(TABS.find(([key]) => key === active)[1], description, actions)}`;
+  }
+
+  function inventoryHref({ match, finding, expiry, offset } = {}) {
+    const query = new URLSearchParams();
+    if (match) query.set('match', match);
+    if (finding) query.set('finding', finding);
+    if (expiry) query.set('expiry', expiry);
+    if (offset) query.set('offset', offset);
+    return query.size ? `${discovery}?${query}` : discovery;
+  }
+
+  const filterOptions = (options, value) => options.map(([key, label]) =>
+    html`<option value="${key}" ${key === value && html`selected`}>${label}</option>`);
+  const matchChip = (status) => chip(status === 'matched' ? 'success' : status === 'candidate' ? 'info' : 'neutral',
+    MATCH[status] || 'Unknown');
+  const findingName = (code) => FINDINGS[code] || 'Certificate finding';
+  const itemName = (x) => x.names?.[0] || x.host || x.place;
+  const causeBlock = (cause) => V.causes.block(cause, { wide: true, step: false });
+  const sightingPath = (id, filter) => idPath('#discovery/sightings', id) + inventoryHref(filter).slice(discovery.length);
+  const action = (label, name, { id = '', level = 'manage', tone = '', reason = '' } = {}) =>
+    button(label, { action: name, data: { id }, tone, allowed: may(level) && !reason, reason: reason || roleReason(level) });
+
+  const access = () => may('manage')
+    ? 'As an administrator, you can configure discovery, run checks and set up certificate management.'
+    : may('deploy')
+      ? 'As an operator, you can run existing scans, polls and endpoint checks. Ask an administrator to add or change them.'
+      : 'You have read-only access. Operators can run existing checks. Administrators can set up checks and manage certificates.';
+
+  function discoveryTasks() {
+    return html`<p>${access()}</p>
+      <dl class="definition">
+        <div><dt>${linkButton('Open scan jobs', '#discovery/scan-jobs')}</dt>
+          <dd><strong>Find certificates on approved endpoints</strong><small>Scans record what each service presents. Open the last run to see which checks failed or went unanswered.</small></dd></div>
+        <div><dt>${may('manage') ? action('Add endpoint…', 'monitor-add') : linkButton('View endpoints', '#discovery/monitored-endpoints')}</dt>
+          <dd><strong>Track a known service</strong><small><a href="#discovery/monitored-endpoints">Monitored endpoints</a> keep their own probe history and expiry alerts. The service owner handles renewal and installation.</small></dd></div>
+        <div><dt>${linkButton('Domain watches', '#discovery/ct-watches')}</dt>
+          <dd><strong>Check public issuances</strong><small>A watch sends the domain to a Certificate Transparency provider. Public logs can’t tell you which certificate is live.</small></dd></div>
+        <div><dt>${linkButton('Open hosts', '#hosts')}</dt>
+          <dd><strong>Find local bindings</strong><small>Open an enrolled host. Inspection coverage shows which services the agent could read. A live probe checks what they serve.</small></dd></div>
+      </dl>`;
+  }
+
+  V.discovery = {
+    heading,
+    scanRestriction,
+    summary: () => api.isSample() ? Promise.resolve({ total: 0, byFinding: {} }) : load('discoverySummary'),
+    tile: (summary) => panel('Found outside VERNIMP',
+      summary ? html`<p><strong>${summary.total}</strong> ${summary.total === 1 ? 'sighting' : 'sightings'} without a held certificate version.</p>
+        ${Object.keys(summary.byFinding).length > 0 && html`<ul class="plain">
+          ${Object.entries(summary.byFinding).map(([finding, count]) => html`<li>
+            <a href="${inventoryHref({ match: 'outside', finding })}">${findingName(finding)}</a> · ${count}
+          </li>`)}
+        </ul>`}` : html`<p>Discovery counts could not be loaded.</p>`,
+      { actions: linkButton('Open inventory', inventoryHref({ match: 'outside' })) }),
+  };
+
+  views.discovery = {
+    section: 'discovery',
+    title: 'Inventory',
+    async load(params) {
+      const filter = {
+        match: Object.hasOwn(MATCH, params.match) ? params.match : '',
+        finding: Object.hasOwn(FINDINGS, params.finding) ? params.finding : '',
+        expiry: EXPIRY.some(([value]) => value === params.expiry) ? params.expiry : '',
+        offset: /^\d+$/.test(params.offset) ? Math.min(Number(params.offset), 1000000) : 0,
+      };
+      const expiresBy = filter.expiry ? new Date(clock.now() + Number(filter.expiry) * day).toISOString() : '';
+      const { items, more } = await list('discoverySightings', { ...filter, expiresBy, limit: pageSize });
+      const names = items.some((x) => !network(x)) ? await sourceNames() : {};
+      return { items, more, filter, names };
+    },
+    render({ items, more, filter, names = {} }) {
+      const { match, finding, expiry, offset } = filter;
+      const filtered = match || finding || expiry;
+      const firstVisit = !items.length && !filtered && !offset;
+      const intro = heading('', firstVisit
+        ? 'Scans and public log watches add sightings here. Certificates may still be in use when this list is empty.'
+        : 'A sighting records one certificate at one endpoint or public log source. A failed check leaves Last seen unchanged.',
+        !firstVisit && !filtered && !offset && linkButton('Review unmanaged', inventoryHref({ match: 'unmanaged' })));
+      if (firstVisit) return html`${intro}${panel('No sightings yet', discoveryTasks())}`;
+      return html`${intro}
+        <details class="form-advanced" data-detail="discovery-tasks"><summary>What does each source check?</summary>${discoveryTasks()}</details>
+        ${panel('Sightings', html`<div class="filter-row">
+          <label for="discovery-match">Match</label>
+          <select id="discovery-match">${filterOptions([['', 'Any match'], ...Object.entries(MATCH)], match)}</select>
+          <label for="discovery-finding">Finding</label>
+          <select id="discovery-finding">${filterOptions([['', 'Any finding'], ...Object.entries(FINDINGS)], finding)}</select>
+          <label for="discovery-expiry">Expiry</label>
+          <select id="discovery-expiry">${filterOptions(EXPIRY, expiry)}</select>
+          ${filtered && linkButton('Clear filters', discovery)}
+        </div>
+        ${items.length ? table(['Certificate', 'Observed at', fit('Expires'), fit('Match'), 'Findings', ''],
+          items.map((x) => [
+            html`<a class="break" href="${sightingPath(x.id, filter)}"><strong>${itemName(x)}</strong></a>
+              <small>${network(x) ? 'Network scan' : 'Certificate Transparency'}</small>`,
+            html`<span class="break">${observedAt(x, names)}</span><small>Last seen ${when(x.lastSeen)}</small>`,
+            date(x.notAfter),
+            matchChip(x.match.status),
+            x.findings.length ? html`<span class="break">${findingName((x.findings.find((f) => f.code === 'discovery_expired') || x.findings[0]).code)}</span>
+              ${x.findings.length > 1 && html`<small>${x.findings.length - 1} more</small>`}` : 'None',
+            linkButton('Review', sightingPath(x.id, filter)),
+          ]), 'Certificate sightings, most recently seen first')
+          : empty('No sightings in this view', 'Change the filters or return to the first page.', linkButton('Show all sightings', discovery))}
+        ${(offset > 0 || more) && html`<div class="actions">
+          ${offset > 0 && linkButton('Previous page', inventoryHref({ ...filter, offset: Math.max(0, offset - pageSize) }))}
+          <span role="status">${items.length ? `Sightings ${offset + 1}–${offset + items.length}` : 'No sightings on this page'}</span>
+          ${more && linkButton('Next page', inventoryHref({ ...filter, offset: offset + pageSize }))}
+        </div>`}`)}
+      `;
+    },
+    bind(root) {
+      if (!$('#discovery-match', root)) return;
+      const controls = ['match', 'finding', 'expiry'];
+      for (const field of controls) $('#discovery-' + field, root).onchange = () => {
+        location.hash = inventoryHref(Object.fromEntries(controls.map((name) => [name, $('#discovery-' + name, root).value])));
+      };
+    },
+  };
+
+  const canMonitor = (x) => network(x) && x.presentedCerts > 0;
+  const matchHelp = {
+    unmanaged: 'No certificate in VERNIMP matches this sighting.',
+    candidate: 'The full set of names matches a certificate definition. The certificate itself is unconfirmed.',
+    matched: 'VERNIMP holds a matching version. Review its bindings for live verification. Chain trust is a separate check.',
+  };
+
+  function monitorStatus(e) {
+    if (e.paused) return 'Paused';
+    const status = e.latest?.status || e.lastStatus;
+    if (!status) return 'Awaiting first probe';
+    return { observed: 'Certificate observed', unreachable: 'Unreachable', needs_attention: 'Needs attention' }[status] || 'Check probe history';
+  }
+
+  function nextSteps(x, monitors) {
+    const manage = may('manage');
+    const draft = x.claim?.draft;
+    const matches = x.match.certificates || [];
+    const cert = x.claim?.certificateId || (matches.length === 1 && matches[0].certificateId);
+    const bind = draft?.consumerId && x.claim.certificateId
+      ? idPath('#consumers', draft.consumerId) + '/bind?' + new URLSearchParams({ certificate: x.claim.certificateId, sighting: x.id }) : '';
+    // Certificate rotation can create a new sighting for the same service.
+    // A monitor of a different virtual host on that port is a separate check.
+    const saved = monitors?.filter((e) => e.host === x.host && e.port === x.port && e.protocol === x.protocol &&
+      (!e.sni || e.sni === x.host || e.sightingId === x.id));
+    const choices = [];
+    if (canMonitor(x)) {
+      if (saved?.length) {
+        choices.push(['Review monitoring', 'Check the last probe, alerts and fingerprint history.',
+          html`<div class="actions">${saved.map((e) => html`<a class="break" href="${idPath('#discovery/monitored-endpoints', e.id)}">
+            ${e.name}<small>${monitorStatus(e)}</small>${e.sni && e.sni !== x.host && html`<small>TLS name ${e.sni}</small>`}</a>`)}</div>`]);
+      } else {
+        choices.push(['Monitor only', html`${draft?.mode === 'monitor_only' && 'A monitor-only draft does not schedule checks. '}Schedule read-only checks and expiry alerts. The service keeps its key and renewal process.`,
+          manage && monitors ? action('Monitor endpoint…', 'monitor-claim', { id: x.id, tone: 'primary' })
+            : linkButton('View endpoints', '#discovery/monitored-endpoints')]);
+      }
+    } else {
+      choices.push(['Check a live service', network(x)
+        ? 'This record has no served certificate. Check the latest endpoint outcome in Scan jobs.'
+        : 'Public logs show issuance. Check a known host and port to see what the service actually presents.',
+        network(x) ? linkButton('Open scan jobs', '#discovery/scan-jobs') : linkButton('View endpoints', '#discovery/monitored-endpoints')]);
+    }
+    if (x.match.status === 'unmanaged' && !x.claim) {
+      choices.push(['Manage renewal', 'Create a certificate definition using these names. An administrator chooses the CA and DNS providers. Issuance and delivery are separate steps.',
+        manage ? action('Claim certificate…', 'discovery-claim', { id: x.id, reason: x.names?.length ? '' : 'No DNS names were recorded.' })
+          : 'Administrator required']);
+    } else if (x.match.status === 'candidate' && !x.claim) {
+      choices.push([x.precertificate ? 'Confirm the final certificate' : 'Compare fingerprints',
+        x.precertificate ? 'A precertificate and the final certificate have different fingerprints. Confirm the final certificate with the issuer or service owner.'
+          : 'Compare the observed leaf fingerprint with the versions on each candidate before choosing a service.',
+        cert ? linkButton('Open candidate', certPath(cert)) : 'Review the candidates above']);
+    } else {
+      choices.push([bind ? 'Review delivery plan' : 'Review delivery',
+        bind ? 'A saved draft does not activate a binding or schedule checks. An administrator can review the proposed service and endpoint before pairing.'
+          : 'Open the certificate to see its destinations and check what each service presented. A new binding requires permission to pair the certificate.',
+        bind && manage ? linkButton('Review binding', bind)
+          : cert ? linkButton('Open certificate', certPath(cert)) : 'Review the matching certificates above']);
+    }
+    return panel('Next steps', html`
+      ${!manage && html`<p>${access()}</p>`}
+      ${canMonitor(x) && !monitors && html`<p class="notice">We could not check for existing monitors. Review monitored endpoints before adding one.</p>`}
+      ${table(['Goal', 'What happens', ''], choices, 'Choose how to handle this certificate')}
+      <p>To check a server’s local bindings, open <a href="#hosts">Hosts</a> and select an enrolled agent.
+        For a device or cloud service, review its <a href="#consumers/connections">connection</a>.</p>`);
+  }
+
+  views['discovery-sighting'] = {
+    section: 'discovery', parent: ['discovery', 'Discovery'],
+    title: ({ sighting }) => itemName(sighting),
+    async load({ id }) {
+      const [sighting, names] = await Promise.all([load('discoverySighting', { id }), sourceNames()]);
+      const [{ certificates }, monitors] = await Promise.all([
+        sighting.match.status === 'candidate' && may('manage') ? load('certificates') : { certificates: [] },
+        canMonitor(sighting) ? load('monitorEndpoints').then((r) => r.endpoints, () => null) : [],
+      ]);
+      return { sighting, names, certificates, monitors };
+    },
+    render({ sighting: x, names = {}, certificates, monitors }, route) {
+      const chain = V.pieces.CHAIN[x.chainResult] || ['neutral', 'No served chain observed'];
+      const matches = x.match.certificates || [];
+      const claim = x.claim;
+      const pemLabel = network(x) ? 'Public certificate chain (PEM)' : x.precertificate ? 'Logged precertificate (PEM)' : 'Logged certificate (PEM)';
+      const place = html`<span class="break">${observedAt(x, names)}</span> · ${network(x)
+        ? html`<a href="#discovery/scan-jobs">Review scan runs</a>`
+        : html`<a href="#discovery/ct-watches">Review CT watches</a>`}`;
+      return html`${title(itemName(x), place, linkButton('Back to inventory', inventoryHref(route)))}
+        ${facts([['Inventory match', matchChip(x.match.status), MATCH_RULE[x.match.rule]],
+          ['Last seen', when(x.lastSeen), network(x) ? 'At this endpoint' : 'In public logs'], ['Expires', when(x.notAfter)],
+          ['Chain result', chip(...chain)]])}
+        ${x.findings.length ? panel('Findings', html`${x.findings.map(causeBlock)}`, { count: x.findings.length })
+          : html`<p class="muted">No findings in the recorded evidence.</p>`}
+        ${panel('Certificate management', html`<p>${matchHelp[x.match.status]}</p>
+          ${matches.length > 0 && html`<ul class="plain spaced">
+            ${matches.map((m) => {
+              const cert = certificates.find((c) => c.id === m.certificateId);
+              return html`<li><a href="${certPath(m.certificateId)}">${m.name}</a>
+                ${cert?.currentVersion === 0 && html`<div class="actions">
+                  ${action('Import with key…', 'discovery-import', { id: cert.id })}
+                </div>`}
+              </li>`;
+            })}
+          </ul>`}
+          ${claim && html`<p>Claimed ${when(claim.claimedAt)}. <a href="${certPath(claim.certificateId)}">Open certificate definition</a></p>
+            ${claim.draft && html`<p>${claim.draft.mode === 'monitor_only' ? 'Monitor-only draft' : 'Adapter binding draft'}
+              · ${claim.draft.host}:${claim.draft.port} (${claim.draft.protocol})
+              ${claim.draft.consumerId && html` · <a href="${idPath('#consumers', claim.draft.consumerId)}">${claim.draft.kind}</a>`}
+            </p>`}`}`)}
+        ${nextSteps(x, monitors)}
+        ${panel('Certificate evidence', facts([
+          ['Names', x.names?.length ? html`<span class="break">${x.names.join(', ')}</span>` : 'None recorded'],
+          ['Issuer', html`<span class="break">${x.issuer}</span>`], ['Serial number', html`<code class="break">${x.serial || 'Unknown'}</code>`],
+          ['Valid from', when(x.notBefore)], ['Expires', when(x.notAfter)],
+          ['Key', `${x.keyType}${x.keyBits ? ` · ${x.keyBits} bits` : ''}${x.curve ? ` · ${x.curve}` : ''}`],
+          ['Signature', x.signatureAlgorithm], ['Leaf fingerprint', fingerprint(x.fingerprint)],
+          ['Public key fingerprint', fingerprint(x.spkiFingerprint)],
+          ['Source', names[x.sourceId] || x.sourceId], ['First seen', when(x.firstSeen)], ['Last seen', when(x.lastSeen)],
+          ...(x.tlsVersion ? [['Negotiated TLS', html`${x.tlsVersion} ${x.tlsWeak && chip('warning', 'Weak transport')}`],
+            ['Cipher suite', html`<code class="break">${x.tlsCipherSuite}</code>`]] : []),
+          ...(x.precertificate ? [['CT record', 'Precertificate']] : []),
+          ...(x.ctIssueMatch ? [['VERNIMP issuance matched by', MATCH_RULE[x.ctIssueMatch] || x.ctIssueMatch]] : []),
+        ]))}
+        ${panel('Chain and trust', html`${network(x) ? facts([
+          ['Chain result', chip(...chain)],
+          ['Root sets used', x.trustRoots?.map((key) => ROOTS[key] || key).join(', ') || 'None recorded'],
+          ['Certificates presented', x.presentedCerts],
+          ['Covers the observed host name', x.nameMatches == null ? 'Not checked' : x.nameMatches ? 'Yes' : 'No'],
+        ]) : html`<p>A public log can’t show the served chain or check the service’s name and trust.
+          Review the latest probe under <a href="#discovery/monitored-endpoints">Monitored endpoints</a>.</p>`}
+        ${x.chainPem && html`<details data-detail="discovery-public-chain"><summary>${pemLabel}</summary>
+          <textarea aria-label="${pemLabel}" readonly rows="6" spellcheck="false">${x.chainPem}</textarea>
+        </details>`}`)}
+      `;
+    },
+  };
+
+  const PROTOCOLS = {
+    tls: 'TLS', ldaps: 'LDAPS', smtp_starttls: 'SMTP STARTTLS', imap_starttls: 'IMAP STARTTLS',
+    pop3_starttls: 'POP3 STARTTLS', ftp_starttls: 'FTP STARTTLS', ldap_starttls: 'LDAP StartTLS', rdp: 'RDP TLS',
+  };
+  const JOB_STATES = {
+    queued: 'Queued', running: 'Running', retry_wait: 'Waiting to retry',
+    succeeded: 'Completed', failed: 'Failed', needs_attention: 'Needs attention', cancelled: 'Cancelled',
+  };
+  const ENDPOINT_OUTCOMES = {
+    observed: 'Certificate observed', refused: 'Refused by policy', unreachable: 'Unreachable',
+    unavailable: 'Unavailable', no_answer: 'No answer', unknown: 'Outcome unknown', intended: 'In progress',
+  };
+  const statusText = (state) => JOB_STATES[state] || state?.replaceAll('_', ' ') || 'No run yet';
+  // Discovery runs are jobs. A queued job may be waiting for its retry time.
+  const activeRun = (state) => ['queued', 'running', 'retry_wait'].includes(state);
+  const shortList = (items) => html`<span class="break">${items.slice(0, 3).join(', ')}</span>
+    ${items.length > 3 && html`<small>${items.length - 3} more</small>`}`;
+  const lastRun = (job, path, none = 'No run yet') => job.lastRunId
+    ? html`<a href="${path(job.lastRunId)}">${statusText(job.lastRunState)}</a>` : none;
+  const schedule = (job) => job.paused ? chip('neutral', 'Paused')
+    : job.intervalSeconds ? when(job.nextRun, { none: 'Waiting' }) : 'Manual only';
+  const runReason = (job) => job.paused ? (may('manage') ? 'Resume the schedule first.' : 'Ask an administrator to resume the schedule.')
+    : activeRun(job.lastRunState) ? 'A run is already in progress.' : '';
+
+  function deleteSchedule(item, watch = false) {
+    if (!may('manage')) return '';
+    return action('Delete…', watch ? 'discovery-delete-watch' : 'discovery-delete-scan', { id: item.id,
+      reason: item.lastRunState === 'running' ? (item.paused ? 'Wait for the current check to stop.' : 'Wait for this check to finish or pause it in Edit.') : '' });
+  }
+
+  for (const watch of [false, true]) {
+    const kind = watch ? 'CT watch' : 'scan job';
+    const collection = watch ? '#discovery/ct-watches' : '#discovery/scan-jobs';
+    V.actions.register(watch ? 'discovery-delete-watch' : 'discovery-delete-scan', (el) => {
+      if (!may('manage')) return;
+      const { id } = el.dataset;
+      const { data } = V.current;
+      const item = data.watch || data.items.find((row) => row.id === id);
+      if (!item || item.id !== id) return;
+      return V.pieces.confirmAction({
+        heading: `Delete ${kind}?`,
+        body: html`<p>Remove <strong class="break">${watch ? item.domain : item.name}</strong> from Discovery and stop future checks.
+          Any queued checks and retries will be cancelled. Related alerts will close.</p>
+          <p>Past jobs, certificate sightings and audit history stay available.
+          ${watch && 'If you watch this domain again, you’ll review its certificates from the beginning.'}</p>`,
+        confirm: watch ? 'Delete watch' : 'Delete scan job', tone: 'danger', hasKey: false,
+        request: () => [watch ? 'deleteDiscoveryCTWatch' : 'deleteDiscoveryScan', { params: { id } }],
+        done: watch ? 'CT watch deleted.' : 'Scan job deleted.',
+        after: () => {
+          if (data.watch) location.hash = collection;
+          else return V.app.reload();
+        },
+      });
+    });
+  }
+
+  function scanRestriction(allowlist) {
+    if (!Array.isArray(allowlist)) return {
+      label: 'Unknown',
+      notice: html`<p class="notice" role="status"><strong>Could not check the approved network ranges.</strong>
+        Refresh the page to check again. Saved schedules may still run.</p>`,
+    };
+    if (!allowlist.length) return {
+      label: 'Blocked',
+      notice: html`<p class="notice" role="status"><strong>Scans are blocked.</strong>
+        No network ranges are approved. Saved schedules can still record attempts, but they can’t connect.
+        <a href="#discovery/sources">${may('manage') ? 'Add approved network ranges' : 'Review ranges with a console administrator'}</a></p>`,
+    };
+    return null;
+  }
+
+  views['discovery-scan-jobs'] = {
+    section: 'discovery', parent: ['discovery', 'Discovery'], title: 'Scan jobs',
+    async load() {
+      const [{ items }, sources] = await Promise.all([list('discoveryScanJobs'), sourceList().catch(() => null)]);
+      return { items, allowlist: sources?.scanAllowlist };
+    },
+    busy: ({ items }) => items.some((job) => activeRun(job.lastRunState)),
+    render({ items, allowlist }) {
+      const restriction = scanRestriction(allowlist);
+      const manage = may('manage');
+      const run = may('deploy') && !restriction;
+      const description = restriction ? 'Review saved jobs and past results.'
+        : 'Scans read certificates from approved endpoints without changing the service. Open the last run to review results and gaps.';
+      return html`${heading('scan-jobs', description,
+        manage && !restriction && action('New scan job…', 'discovery-edit-scan', { tone: 'primary' }))}
+        ${!manage && !restriction && html`<p>${access()}</p>`}
+        ${restriction?.notice || html`<p><a href="#discovery/sources">Review allowed ranges</a></p>`}
+        ${panel('Saved jobs', items.length ? table(['Job', 'Targets and ports', fit(restriction ? 'Schedule' : 'Next run'), fit('Last run'), ...(manage || run ? [''] : [])],
+          items.map((job) => [
+            html`<strong class="break">${job.name}</strong>`,
+            html`${shortList(job.targets)}<small>${shortList(job.ports.map(({ port, protocol }) => `${port} ${PROTOCOLS[protocol] || protocol}`))}</small>`,
+            restriction && !job.paused ? html`${chip('warning', restriction.label)}<small>${job.intervalSeconds ? 'Scheduled' : 'Manual only'}</small>` : schedule(job),
+            lastRun(job, runPath),
+            ...(manage || run ? [html`<div class="actions row-actions">
+              ${manage && action('Edit…', 'discovery-edit-scan', { id: job.id })}
+              ${deleteSchedule(job)}
+              ${run && action('Run now', 'discovery-run-scan', { id: job.id, level: 'deploy', reason: runReason(job) })}
+            </div>`] : []),
+          ]), 'Network scan jobs')
+          : empty('No scan jobs', restriction ? 'Administrators can save job settings for later.'
+            : manage ? 'Start with one host and service. Save a manual job, then choose Run now when the range is allowed.'
+              : 'Ask an administrator to set up a job for the hosts and services you need to check.'),
+        { actions: manage && restriction && action('Prepare scan job…', 'discovery-edit-scan') })}`;
+    },
+  };
+
+  // Keep the filters on this route while a running job refreshes. Start with
+  // certificates as soon as the first one arrives unless the operator chose a view.
+  const scanFilter = ({ counts, job }, route) => route.outcome ?? (activeRun(job.state) || counts.observed ? 'observed' : '');
+  const scanOutcome = (outcome, active) => outcome === 'intended' && !active ? 'No final outcome' : ENDPOINT_OUTCOMES[outcome] || outcome;
+  const scanOrder = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+  const scanAddress = (x) => `${x.host.includes(':') ? '[' + x.host + ']' : x.host}:${x.port}`;
+
+  function scanRows(data, route) {
+    const { job, items } = data;
+    const active = activeRun(job.state);
+    const filter = scanFilter(data, route);
+    const query = (route.query || '').trim().toLowerCase();
+    const matches = items.filter((x) => {
+      if (filter === 'gap' ? x.outcome === 'observed' || (active && x.outcome === 'intended')
+        : filter && filter !== x.outcome) return false;
+      const cert = x.certificate;
+      return !query || [scanAddress(x), x.protocol, cert?.issuer, cert?.fingerprint, ...(cert?.names || [])]
+        .some((value) => value?.toLowerCase().includes(query));
+    }).sort((a, b) => Number(b.outcome === 'observed') - Number(a.outcome === 'observed')
+      || (Date.parse(a.certificate?.notAfter) || Infinity) - (Date.parse(b.certificate?.notAfter) || Infinity)
+      || scanOrder.compare(a.host, b.host) || a.port - b.port || scanOrder.compare(a.protocol, b.protocol));
+    if (!matches.length && !query && filter === 'observed' && active)
+      return html`<p role="status">No certificate recorded yet. Choose All endpoints to see checks in progress and gaps.</p>`;
+    if (!matches.length) return html`<p role="status">No results match. Change the outcome or clear the search.</p>`;
+    const start = Math.min(route.offset || 0, Math.floor((matches.length - 1) / pageSize) * pageSize);
+    const end = Math.min(start + pageSize, matches.length);
+    const allCerts = filter === 'observed';
+    return html`${table(['Endpoint', allCerts ? 'Certificate' : 'Result', allCerts ? 'Issuer' : 'Details',
+      ...(allCerts ? [fit('Expires')] : []), fit('Checked')],
+      matches.slice(start, end).map((x) => {
+        const observed = x.outcome === 'observed';
+        const cert = observed && x.certificate;
+        const names = cert?.names || [];
+        const name = names.includes(x.host) && !/^[\d.]+$|:/.test(x.host) ? x.host
+          : names.find((n) => !/^[\d.]+$|:/.test(n)) || names[0] || 'Open sighting';
+        const issuer = cert?.issuer || '';
+        const expires = cert?.notAfter && html`${date(cert.notAfter)}${Date.parse(cert.notAfter) <= clock.now() && html`<small>${chip('error', 'Expired')}</small>`}`;
+        const evidence = x.cause && V.causes.sentence(x.cause);
+        return [
+          html`<strong class="break">${scanAddress(x)}</strong> <small class="scan-protocol">${PROTOCOLS[x.protocol] || x.protocol}</small>`,
+          observed && x.sightingId ? html`<a class="break" href="${sightingPath(x.sightingId)}">${name}</a>
+            ${names.length > 1 && html`<small>+${names.length - 1} more</small>`}` : scanOutcome(x.outcome, active),
+          observed ? html`<span class="break">${issuer || '—'}</span>${!allCerts && expires && html`<small>Expires ${expires}</small>`}`
+            : html`<span class="break">${evidence || '—'}</span>`,
+          ...(allCerts ? [expires || '—'] : []),
+          html`${!x.outcomeAt && 'Started '}${when(x.outcomeAt || x.intentAt)}
+            ${x.attempts > 1 && html`<small>${x.attempts} attempts</small>`}`,
+        ];
+      }), 'Scan endpoint outcomes')}
+      ${(matches.length > pageSize || query) && html`<div class="actions">
+        ${start > 0 && html`<button type="button" id="scan-prev" data-offset="${start - pageSize}">Previous page</button>`}
+        <span role="status">${start + 1}–${end} of ${matches.length}</span>
+        ${end < matches.length && html`<button type="button" id="scan-next" data-offset="${end}">Next page</button>`}
+      </div>`}`;
+  }
+
+  views['discovery-scan-run'] = {
+    section: 'discovery', parent: ['discovery/scan-jobs', 'Scan jobs'], title: 'Scan results',
+    load(route) {
+      // Keep local searches out of shared URLs. Only restore this entry for the same operator and run.
+      const saved = window.history?.state?.scan;
+      if (saved && saved.id === route.id && saved.user === V.app.session.user.id && route.outcome === undefined)
+        Object.assign(route, { outcome: saved.outcome, query: saved.query, offset: saved.offset });
+      return load('discoveryScanRun', { id: route.id });
+    },
+    holdRefresh: (route) => route.paused,
+    busy: ({ job }) => activeRun(job.state),
+    render(data, route = {}) {
+      const { job, items, counts } = data;
+      const active = activeRun(job.state);
+      const found = counts.observed || 0;
+      const pending = active ? counts.intended || 0 : 0;
+      const gaps = items.length - found - pending;
+      const outcomes = Object.keys(ENDPOINT_OUTCOMES).filter((k) => counts[k]);
+      const state = html`${statusText(job.state)}${job.updatedAt && html` · Job updated ${when(job.updatedAt)}`}`;
+      const filters = [['', `All endpoints (${items.length})`], ['observed', `With a certificate (${found})`],
+        ['gap', `Gaps (${gaps})`], ...outcomes.filter((k) => k !== 'observed').map((k) => [k, `${scanOutcome(k, active)} (${counts[k]})`])];
+      // A filter for a transient outcome may outlive that outcome during a refresh.
+      if (route.outcome && !filters.some(([k]) => k === route.outcome)) filters.push([route.outcome, `${scanOutcome(route.outcome, active)} (0)`]);
+      const live = active && items.length > 0;
+      const status = html`${state}${live && html` · <span id="scan-live-status" role="status">${route.paused
+        ? 'Updates paused. The scan continues.' : 'Counts cover checks so far.'}</span>`}`;
+      return html`${title('Scan results', status, html`${live && html`<button type="button" id="scan-live">${route.paused ? 'Resume live updates' : 'Pause live updates'}</button>`}
+        ${linkButton('Open job', jobPath(job.id))}`)}
+        ${job.cause && causeBlock(job.cause)}
+        ${items.length > 0 && html`${facts(outcomes.map((k) => [scanOutcome(k, active), counts[k]]))}
+          ${!active && !found && html`<p><strong>No certificate was recorded.</strong> Review the reasons below.</p>`}
+          ${gaps > 0 && html`<p>Choose <strong>Gaps</strong> to review missed checks. They leave Last seen unchanged in <a href="#discovery">Inventory</a>.
+            ${counts.refused > 0 && html`Review <a href="#discovery/sources">allowed ranges</a> for policy refusals.`}</p>`}`}
+        ${panel('Endpoints', items.length ? html`
+          <div class="filter-row scan-filters">
+            <label>Show <select id="scan-outcome">${filterOptions(filters, scanFilter(data, route))}</select></label>
+            <label>Search <input id="scan-search" type="search" placeholder="Name, issuer or host" value="${route.query || ''}"></label>
+          </div>
+          <div id="scan-rows">${scanRows(data, route)}</div>`
+          : active ? empty('No endpoint results yet', 'Results appear here as endpoints are checked.')
+            : empty('No endpoint results recorded', 'Open the job to review why the run ended.', linkButton('Scan jobs', '#discovery/scan-jobs')))}`;
+    },
+    bind(root, data, route) {
+      const live = $('#scan-live', root);
+      const setPaused = (paused) => {
+        route.paused = paused;
+        live.textContent = paused ? 'Resume live updates' : 'Pause live updates';
+        $('#scan-live-status', root).textContent = paused ? 'Updates paused. The scan continues.' : 'Updating results…';
+      };
+      if (live) live.onclick = () => {
+        setPaused(!route.paused);
+        if (!route.paused) V.app.reload();
+      };
+      const filter = $('#scan-outcome', root);
+      if (!filter) return;
+      const search = $('#scan-search', root);
+      const rows = $('#scan-rows', root);
+      const update = (offset = 0) => {
+        Object.assign(route, { outcome: filter.value, query: search.value, offset });
+        window.history.replaceState({ ...window.history.state, scan: {
+          id: route.id, user: V.app.session.user.id, outcome: route.outcome, query: route.query, offset,
+        } }, '');
+        put(rows, scanRows(data, route));
+      };
+      filter.onchange = search.oninput = () => update();
+      rows.onclick = (event) => {
+        const page = event.target.closest('button[data-offset]');
+        if (!page) return;
+        if (live) setPaused(true);
+        update(Number(page.dataset.offset));
+        filter.focus();
+      };
+    },
+  };
+
+  const missingRoots = (source) => source?.tlsRootStatus === 'missing';
+  const watchSource = (source, id) => html`<a class="break" href="#discovery/sources">${source?.name || id}</a>
+    ${missingRoots(source) && html`<small>${chip('warning', 'TLS roots missing')}</small>`}`;
+  const pollReason = (watch, source) => runReason(watch) || (missingRoots(source)
+    ? may('manage') ? 'Add TLS roots in Sources.' : 'Ask an administrator to add TLS roots.'
+    : '');
+
+  views['discovery-ct-watches'] = {
+    section: 'discovery', parent: ['discovery', 'Discovery'], title: 'CT watches',
+    async load() {
+      const [{ items }, { items: sources }] = await Promise.all([list('discoveryCTWatches'), sourceList()]);
+      return { items, sources: ctSources(sources) };
+    },
+    busy: ({ items }) => items.some((watch) => activeRun(watch.lastRunState)),
+    render({ items, sources }) {
+      return html`${heading('ct-watches', 'Find certificates publicly logged for your domain and its subdomains, including certificates issued outside VERNIMP.',
+        may('manage') && (sources.length ? action('New CT watch…', 'discovery-edit-watch', { tone: 'primary' })
+          : linkButton('Set up a CT source', '#discovery/sources', 'primary')))}
+        ${!may('manage') && html`<p>${access()}</p>`}
+        ${panel('CT watches', html`<p>Certificate Transparency (CT) is a public record of certificate issuance.
+          A watch sends the domain to the selected provider at regular intervals. Open <strong>View issuances</strong> to review unfamiliar certificates.</p>
+          <p class="hint">Private certificates may be absent and logs can lag. For the certificate a service actually presents, use
+            <a href="#discovery/monitored-endpoints">Monitored endpoints</a>.</p>${items.length ? table(['Domain', 'Source', fit('Next poll'), 'Last poll', ''],
+          items.map((watch) => {
+            const source = sources.find((s) => s.id === watch.sourceId);
+            return [
+              html`<strong class="break">${watch.domain}</strong><small><a href="${ctWatchHref(watch.id)}">View issuances</a></small>`,
+              watchSource(source, watch.sourceId),
+              schedule(watch), html`${lastRun(watch, jobPath, 'No poll yet')}
+                ${watch.lastPollPartial && html`<small>${chip('warning', 'Partial results')}</small>`}`,
+              html`<div class="actions row-actions">
+                ${may('manage') && action('Edit…', 'discovery-edit-watch', { id: watch.id })}
+                ${deleteSchedule(watch, true)}
+                ${may('deploy') && action('Poll now', 'discovery-poll-ct', { id: watch.id, level: 'deploy', reason: pollReason(watch, source) })}
+              </div>`,
+            ];
+          }), 'Certificate Transparency watches') : empty('No CT watches', !may('manage')
+            ? 'Ask an administrator to add the domain and choose a public log source.'
+            : sources.length ? 'Add a domain without a wildcard. Its subdomains are included.' : 'Add a CT source in Sources, then return here to choose a domain.')}`)}`;
+    },
+  };
+
+  const ctClasses = {
+    ours: ['success', 'Held by VERNIMP'],
+    acknowledged: ['neutral', 'Acknowledged'],
+    unknown: ['warning', 'Unknown'],
+  };
+  const ctOrigins = { issued: 'Issued by VERNIMP', discovery_import: 'Imported (claimed in Discovery)' };
+  const ctProblems = { unparseable: 'Could not be parsed', fingerprint_mismatch: 'Fingerprint mismatch' };
+  const ctProviders = { crtsh: 'crt.sh', cert_spotter: 'Cert Spotter' };
+  const ctWatchHref = (id, filter = '') => `${discovery}/ct-watches/${encodeURIComponent(id)}${filter ? '?class=' + encodeURIComponent(filter) : ''}`;
+
+  function pollFeedback(watch, job) {
+    const state = watch.lastRunState;
+    return html`
+      ${watch.lastPollPartial && html`<p class="notice">${chip('warning', 'Partial results')} The last poll reached its limit. More issuances may exist.</p>`}
+      ${state === 'queued' && job?.nextRunAt && job.cause?.code === 'discovery_ct_poll_failed' ? html`<p class="notice" role="status">The last check didn’t finish.
+        VERNIMP will try again at ${when(job.nextRunAt)}. Any results below are from an earlier check.
+        <a href="${jobPath(watch.lastRunId)}">View attempt</a></p>`
+        : state === 'queued' ? html`<p role="status">Check queued${job?.nextRunAt && html` for ${when(job.nextRunAt)}`}. Results may be from an earlier check.
+          <a href="${jobPath(watch.lastRunId)}">View job</a></p>`
+        : activeRun(state) ? html`<p role="status">Poll in progress. Results may still be from an earlier poll.</p>`
+        : watch.lastRunId && state !== 'succeeded' && html`<p class="notice">The last poll didn’t finish successfully. Results may be out of date.
+          <a href="${jobPath(watch.lastRunId)}">Review the poll job</a></p>`}`;
+  }
+
+  function noIssuances(watch, filter) {
+    if (filter) return empty('No issuances in this class', 'Choose All classes to review the full list.', linkButton('Show all classes', ctWatchHref(watch.id)));
+    if (watch.lastRunState === 'succeeded' && !watch.lastPollPartial)
+      return empty('No current issuances', 'Public log indexes can lag. Check a known service separately.', linkButton('View endpoints', '#discovery/monitored-endpoints'));
+    if (activeRun(watch.lastRunState)) return empty('Waiting for results', 'This list updates when the poll finishes.');
+    return empty('No issuances recorded', watch.lastRunId ? 'Review the last poll and the source for gaps.'
+      : 'Review the watch schedule. The first poll can run once the source is ready.', linkButton('Review watches', '#discovery/ct-watches'));
+  }
+
+  views['discovery-ct-watch'] = {
+    section: 'discovery', parent: ['discovery/ct-watches', 'CT watches'],
+    title: ({ watch }) => watch.domain,
+    async load({ id }) {
+      const [{ items: watches }, { items }, sources] = await Promise.all([
+        list('discoveryCTWatches'), list('ctIssuances', { id }), optionalSources(),
+      ]);
+      const watch = watches.find((row) => row.id === id);
+      if (!watch) throw new api.ApiError('This watch could not be found.', { status: 404 });
+      const job = watch.lastRunId ? await load('job', { id: watch.lastRunId }).catch(() => null) : null;
+      return { watch, items, updatedAt: job?.updatedAt, job, source: sources.find((s) => s.id === watch.sourceId) };
+    },
+    busy: ({ watch }) => activeRun(watch.lastRunState),
+    render({ watch, items, updatedAt, job, source }, route) {
+      const filter = Object.hasOwn(ctClasses, route.class) ? route.class : '';
+      const rows = items.filter((item) => !filter || item.class === filter);
+      const actions = html`<div class="filter-row">
+          <label for="ct-issuance-class">Class</label>
+          <select id="ct-issuance-class"><option value="">All classes</option>
+            ${Object.entries(ctClasses).map(([key, [, label]]) => html`<option value="${key}" ${key === filter ? 'selected' : ''}>${label}</option>`)}
+          </select>
+        </div>`;
+      return html`${heading('ct-watches', html`<strong class="break">${watch.domain}</strong> and its subdomains · Public logs don’t confirm live use.`, deleteSchedule(watch, true))}
+        ${facts([
+          ['Source', watchSource(source, watch.sourceId), missingRoots(source) && !watch.paused && !activeRun(watch.lastRunState) && pollReason(watch, source)],
+          ['Last poll', lastRun(watch, jobPath, 'No poll yet'), updatedAt && html`Job updated ${when(updatedAt)}`],
+          ['Next poll', schedule(watch), watch.paused && runReason(watch)],
+        ])}
+        ${pollFeedback(watch, job)}
+        ${rows.some((row) => row.class === 'unknown') && html`<p>Check unknown issuances with the domain owner.
+          An administrator can acknowledge an expected entry without importing it or changing trust.</p>`}
+        ${panel('Found issuances', rows.length ? table(['Names', 'Issuer', fit('Not before'), fit('Not after'), fit('Class'), 'Actions'],
+          rows.map((row) => [
+            row.problem ? html`<span>${ctProblems[row.problem]}</span><small class="break">Issuance ${row.issuanceId}</small>
+              ${row.fingerprint && html`<small><code class="break">${row.fingerprint}</code></small>`}`
+              : html`<a class="break" href="${discovery}/sightings/${encodeURIComponent(row.sighting)}">${row.names.join(', ')}</a>`,
+            html`<span class="break">${row.issuer || '—'}</span>`,
+            row.problem ? '—' : V.ui.date(row.notBefore), row.problem ? '—' : V.ui.date(row.notAfter),
+            html`${chip(ctClasses[row.class][0], ctOrigins[row.origin] || ctClasses[row.class][1])}
+              ${row.acknowledgement && html`<small class="break">${row.acknowledgement}</small>`}`,
+            row.class === 'ours' || !may('manage') ? '' : row.class === 'acknowledged'
+              ? action('Undo', 'discovery-undo-ct', { id: row.sighting })
+              : action('Acknowledge…', 'discovery-ack-ct', { id: row.sighting }),
+          ]), 'Certificates found by this watch') : noIssuances(watch, filter), { actions, count: rows.length })}`;
+    },
+    bind(root, { watch }) {
+      $('#ct-issuance-class', root).addEventListener('change', (event) => {
+        location.hash = ctWatchHref(watch.id, event.target.value);
+      });
+    },
+  };
+
+  views['discovery-sources'] = {
+    section: 'discovery', parent: ['discovery', 'Discovery'], title: 'Sources',
+    async load() {
+      const [sources, policy] = await Promise.all([sourceList(), list('discoveryPolicy', {}, { expiringDays: 14 })]);
+      return { ...sources, policy };
+    },
+    render({ items, scanAllowlist, networkRevision, networkOverride, networkPolicyChanged, policy }) {
+      const sources = ctSources(items);
+      const manage = may('manage');
+      return html`${heading('sources', 'Manage network ranges, public log sources and expiry warnings.')}
+        ${panel('Scan allowlist', html`<p>These ranges apply to <a href="#discovery/scan-jobs">scan jobs</a> and
+          <a href="#discovery/monitored-endpoints">monitored endpoints</a>.</p>
+          ${networkPolicyChanged ? html`<p class="notice">Installation limits changed. Review the allowed networks or restore defaults to resume checks.</p>`
+            : networkOverride && html`<p class="hint">Using the ranges selected in this console.</p>`}
+          ${!Array.isArray(scanAllowlist) ? scanRestriction(scanAllowlist).notice : scanAllowlist.length ? html`<ul class="plain">
+          ${scanAllowlist.map((prefix) => html`<li><code class="break">${prefix}</code></li>`)}
+        </ul>` : empty('No approved network ranges', 'Scans and endpoint checks are blocked. A console administrator can add approved networks here.')}`,
+          { actions: manage && !api.isSample() && networkRevision && Array.isArray(scanAllowlist) && action(scanAllowlist.length ? 'Edit network ranges…' : 'Add network ranges…', 'edit-network-ranges') })}
+        ${panel('CT sources', html`<p>Choose a provider in <a href="#discovery/ct-watches">Certificate Transparency</a>.
+          Each watch sends its domain to that provider.</p>
+          ${sources.length ? table(['Source', 'Provider', 'HTTPS endpoint', ...(manage ? [''] : [])],
+          sources.map((source) => [
+            html`<span class="break">${source.name}</span>`,
+            html`${ctProviders[source.settings.provider || 'crtsh']}
+              ${source.settings.provider === 'cert_spotter' && html`<small>${source.tokenConfigured ? 'Token stored' : 'No token stored'}</small>`}`,
+            html`<code class="break">${source.settings.baseUrl}</code>
+              ${missingRoots(source) && html`<small>${chip('warning', 'TLS roots missing')}
+                ${manage ? 'Add public TLS roots before polling.' : 'Ask an administrator to add TLS roots.'}</small>`}`,
+            ...(manage ? [action('Edit…', 'discovery-edit-source', { id: source.id })] : []),
+          ]), 'Configured CT sources') : empty('No CT sources', manage ? 'Add a crt.sh or Cert Spotter source to create a CT watch.'
+            : 'Ask an administrator to add a public log source.')}`,
+          { actions: manage && action('New CT source…', 'discovery-edit-source', { tone: 'primary' }) })}
+        ${panel('Expiry warning', html`<p>Discovery flags certificates that expire within ${policy.expiringDays} days.</p>`,
+          { actions: manage && action('Edit warning window…', 'discovery-edit-policy') })}`;
+    },
+  };
+
+  function editor(heading, submit, fields, onSubmit, done, { intro = '', redrawOn = [], clearAfterAttempt = [], reload = () => V.app.reload() } = {}) {
+    const root = openModal(html`<h2 id="modal-title">${heading}</h2><div id="discovery-editor"></div>`);
+    const host = $('#discovery-editor', root);
+    V.forms.mount(host, {
+      id: 'discovery-edit', labelledBy: 'modal-title', onCancel: closeModal, submit, fields, redrawOn, intro, clearAfterAttempt,
+      async onSubmit(values, context) {
+        try {
+          return await onSubmit(values, context);
+        } catch (error) {
+          if (error.unreachable) throw new api.ApiError('The server did not answer. Check whether the change was saved before submitting again.');
+          throw error;
+        }
+      },
+      onSuccess() {
+        if (!host.isConnected || !root.closest('dialog').open) return;
+        closeModal();
+        toast(done);
+        reload();
+      },
+    });
+    $('input, select, textarea', host)?.focus();
+  }
+
+  const required = (name, label, value, type = 'text') => ({ name, label, type, value, required: true });
+  const numbers = (name, label, value, min, max) => ({ ...required(name, label, value, 'number'), min, max });
+  const save = (create, update, id) => (body) => api.call(id ? update : create, { params: { id }, body });
+  const paramsOf = (lines) => lines.map((line) => {
+    const [port, protocol] = line.split('/');
+    return { port: Number(port), protocol };
+  });
+  const secondsMax = 30 * 24 * 60 * 60;
+  const nameInput = (value) => ({ ...required('name', 'Name', value), validate: (v) => v.length <= 80 ? '' : 'Use at most 80 characters.' });
+
+  V.actions.register('discovery-edit-scan', (el) => {
+    const { id } = el.dataset;
+    const context = V.actions.context(el);
+    const data = context?.data || V.current.data;
+    const job = (data.scans || data.items).find((row) => row.id === id);
+    const restriction = scanRestriction(data.allowlist);
+    const fields = [
+      nameInput(job?.name),
+      { ...required('targets', 'Targets', job?.targets, 'list'), rows: 3, hint: 'Enter one DNS name, IP address or CIDR range per line.',
+        validate: (v) => v.length <= 128 ? '' : 'Enter at most 128 targets.' },
+      { ...required('ports', 'Ports and protocols', job?.ports.map((p) => `${p.port}/${p.protocol}`) || ['443/tls'], 'list'), rows: 3,
+        hint: `Enter one port/protocol per line. Protocols are ${Object.keys(PROTOCOLS).join(', ')}.`,
+        validate: (v) => v.length <= 32 && v.every((line) => /^\d+\/[a-z0-9_]+$/.test(line)) &&
+          paramsOf(v).every((p) => p.port > 0 && p.port <= 65535 && Object.hasOwn(PROTOCOLS, p.protocol))
+          ? '' : 'Enter up to 32 pairs with a port from 1 to 65535 and a supported protocol.' },
+      { ...numbers('intervalSeconds', 'Run every (seconds)', job?.intervalSeconds ?? 0, 0, secondsMax),
+        hint: 'Use 0 for manual runs or at least 60 seconds for a schedule.',
+        validate: (v) => v === 0 || v >= 60 ? '' : 'Use 0 or an interval of at least 60 seconds.' },
+      numbers('concurrency', 'Concurrent connections', job?.concurrency ?? 4, 1, 16),
+      numbers('ratePerSecond', 'Endpoints per second', job?.ratePerSecond ?? 5, 1, 50),
+      { name: 'paused', label: 'Paused', type: 'checkbox', value: !!job?.paused },
+    ];
+    const send = save('createDiscoveryScan', 'updateDiscoveryScan', id);
+    editor(job ? 'Edit scan job' : restriction ? 'Prepare scan job' : 'New scan job', job || restriction ? 'Save scan job' : 'Create scan job', fields,
+      (v) => send({ ...v, ports: paramsOf(v.ports) }), 'Scan job saved.', {
+        reload: context?.reload,
+        intro: restriction ? html`${restriction.notice}<p>Saving a job does not approve its targets.
+          An unpaused schedule can run automatically when its targets are approved.</p>`
+          : html`<p>The default job runs only when you choose Run now. A scheduled job repeats automatically within the server’s allowed ranges.</p>`,
+      });
+  });
+
+  V.actions.register('discovery-edit-watch', ({ dataset: { id } }) => {
+    const { items, sources } = V.current.data;
+    const watch = items.find((row) => row.id === id);
+    editor(watch ? 'Edit CT watch' : 'New CT watch', watch ? 'Save CT watch' : 'Create CT watch', [
+      { ...required('domain', 'Domain', watch?.domain), hint: 'For example, enter example.org to include example.org and its subdomains.' },
+      { ...required('sourceId', 'CT source', watch?.sourceId || (sources.length === 1 ? sources[0].id : ''), 'select'),
+        options: sources.map((s) => ({ value: s.id, label: s.name })) },
+      numbers('intervalSeconds', 'Poll every (seconds)', watch?.intervalSeconds || 3600, 60, secondsMax),
+      { name: 'expectedIssuers', label: 'Expected issuers', type: 'list', value: watch?.expectedIssuers || [], rows: 3,
+        hint: 'Optional. Enter one full issuer distinguished name per line. Leave empty if you are unsure.' },
+      { name: 'paused', label: 'Paused', type: 'checkbox', value: !!watch?.paused },
+    ], save('createDiscoveryCTWatch', 'updateDiscoveryCTWatch', id), 'CT watch saved.', {
+      intro: html`<p>Each poll sends the domain to the selected source. Use a domain you are authorized to share with that provider.</p>`,
+    });
+  });
+
+  V.actions.register('discovery-edit-source', ({ dataset: { id } }) => {
+    const source = ctSources(V.current.data.items).find((row) => row.id === id);
+    const provider = source?.settings.provider || 'crtsh';
+    const send = save('createDiscoveryCTSource', 'updateDiscoveryCTSource', id);
+    editor(source ? 'Edit CT source' : 'New CT source', source ? 'Save CT source' : 'Create CT source', [
+      nameInput(source?.name),
+      { ...required('provider', 'Provider', provider, 'select'), noPlaceholder: true,
+        options: [{ value: 'crtsh', label: 'crt.sh' }, { value: 'cert_spotter', label: 'Cert Spotter' }] },
+      { name: 'baseUrl', label: 'HTTPS endpoint', type: 'text', value: source?.settings.baseUrl,
+        hint: 'Leave blank to use the provider’s public endpoint.',
+        validate: (v) => !v || /^https:\/\//i.test(v) ? '' : 'Use an HTTPS URL.' },
+      { name: 'tlsRootsPem', label: 'Public TLS roots', type: 'textarea', rows: 4, mono: true, value: source?.settings.tlsRootsPem,
+        hint: 'Paste public root certificates in PEM format for a source with a private CA.' },
+      { name: 'token', label: 'Cert Spotter API token', type: 'secret', showWhen: (v) => v.provider === 'cert_spotter' && !v.clearToken,
+        hint: source?.tokenConfigured ? 'Leave blank to retain the token for this endpoint.' : 'Optional. Cert Spotter limits anonymous requests.' },
+      ...(source?.tokenConfigured ? [{ name: 'clearToken', label: 'Remove stored API token', type: 'checkbox' }] : []),
+    ], (v) => send({
+      name: v.name, provider: v.provider,
+      baseUrl: v.provider !== provider && v.baseUrl === source?.settings.baseUrl ? '' : v.baseUrl,
+      tlsRootsPem: v.tlsRootsPem,
+      ...(v.clearToken ? { clearToken: true } : v.provider === 'cert_spotter' && v.token ? { token: v.token } : {}),
+    }), 'CT source saved.', { redrawOn: ['provider', 'clearToken'], clearAfterAttempt: ['token'] });
+  });
+
+  V.actions.register('discovery-ack-ct', ({ dataset: { id: sightingId } }) => {
+    const { watch } = V.current.data;
+    editor('Acknowledge issuance', 'Acknowledge', [
+      { ...required('note', 'Why do you expect this certificate?', ''), maxLength: 500,
+        validate: (v) => new TextEncoder().encode(v.trim()).length > 500 ? 'Use at most 500 bytes.' : '' },
+    ], (body) => api.call('acknowledgeCT', { params: { id: watch.id, sightingId }, body }), 'Issuance acknowledged.');
+  });
+
+  V.actions.register('discovery-undo-ct', async ({ dataset: { id: sightingId } }) => {
+    try {
+      await api.call('undoCTAcknowledgement', { params: { id: V.current.data.watch.id, sightingId } });
+      toast('Acknowledgement removed.');
+      await V.app.reload();
+    } catch (error) {
+      toast(V.forms.explain(error));
+    }
+  });
+
+  V.actions.register('discovery-edit-policy', () => editor('Edit expiry warning', 'Save warning window',
+    [numbers('expiringDays', 'Warn before expiry (days)', V.current.data.policy.expiringDays, 1, 365)],
+    (body) => api.call('setDiscoveryPolicy', { body }), 'Expiry warning updated.'));
+
+  const keyForRun = api.keyed();
+  for (const [actionName, endpoint, path] of [
+    ['discovery-run-scan', 'runDiscoveryScan', runPath], ['discovery-poll-ct', 'pollDiscoveryCT', (_, id) => ctWatchHref(id)],
+  ]) {
+    V.actions.register(actionName, async (el) => {
+      const params = { id: el.dataset.id };
+      const context = V.actions.context(el);
+      el.disabled = true;
+      try {
+        const job = await api.call(endpoint, { params, idempotencyKey: keyForRun(params, endpoint) });
+        keyForRun.forget(params, endpoint);
+        const destination = path(job.id, params.id);
+        if (context?.scanned) await context.scanned(params.id, destination);
+        else location.hash = destination;
+      } catch (error) {
+        toast(V.forms.explain(error));
+        el.disabled = false;
+      }
+    });
+  }
+
+  const profileOption = (p) => ({
+    value: p.id, label: `${p.name} (${ui.ENVIRONMENTS[p.environment] || p.environment})`,
+  });
+  const fieldChoice = (name, label, value, options) => ({
+    ...required(name, label, value, 'select'), options, noPlaceholder: true,
+  });
+
+  V.actions.register('discovery-claim', async () => {
+    const { sighting: x } = V.current.data;
+    const heading = 'Claim certificate';
+    const loading = openModal(html`<h2 id="modal-title">${heading}</h2><p role="status">Loading certificate settings…</p>
+      <div class="dialog-footer"><button type="button" id="discovery-close">Cancel</button></div>`);
+    const cancel = $('#discovery-close', loading);
+    cancel.onclick = closeModal;
+    cancel.focus();
+    const currentDialog = () => cancel.isConnected && loading.closest('dialog').open;
+    let data;
+    try {
+      data = await Promise.all(['caProfiles', 'dnsProfiles', 'consumers', 'adapters'].map((name) => load(name)));
+    } catch (error) {
+      if (currentDialog()) put($('[role=status]', loading), V.forms.explain(error, { write: false }));
+      return;
+    }
+    if (!currentDialog()) return;
+    const [{ caProfiles }, { dnsProfiles }, { consumers }, { adapters }] = data;
+    if (!caProfiles.length || !dnsProfiles.length) {
+      put($('[role=status]', loading), html`Set up a <a href="#settings/ca">CA profile</a> and a <a href="#settings/dns">DNS profile</a> before claiming a certificate.`);
+      return;
+    }
+    const kindsFor = consumer => V.model.bindingKinds(consumer, adapters.find(a => a.type === consumer?.adapterType));
+    const eligible = consumers.filter((consumer) => kindsFor(consumer).length);
+    const fields = (values) => {
+      const adapterDraft = x.host && x.port && values.draftMode === 'adapter';
+      const consumer = eligible.find((row) => row.id === values.consumerId) || (eligible.length === 1 ? eligible[0] : null);
+      const kinds = kindsFor(consumer);
+      const kind = kinds.find((k) => k.kind === values.kind) || (kinds.length === 1 ? kinds[0] : null);
+      const prefix = `param.${consumer?.id}.${kind?.kind}.`;
+      return [
+        { ...required('name', 'Certificate name', itemName(x).replace(/^\*\./, '').slice(0, 64)),
+          validate: (v) => /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(v) ? '' : 'Use 1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.' },
+        { ...required('caProfileId', 'Certificate authority', caProfiles.length === 1 ? caProfiles[0].id : '', 'select'),
+          options: caProfiles.map(profileOption) },
+        { ...required('dnsProfileIds', 'DNS providers', dnsProfiles.length === 1 ? [dnsProfiles[0].id] : [], 'choices'),
+          options: dnsProfiles.map((p) => ({ ...profileOption(p), hint: p.zones.join(', ') })),
+          hint: 'Choose providers that can answer all observed names.' },
+        V.settingsFields.environment(),
+        fieldChoice('keyPolicy', 'Key for the next renewal', 'rsa-3072',
+          [{ value: 'rsa-3072', label: 'RSA 3072' }, { value: 'ecdsa-p256', label: 'ECDSA P-256' }]),
+        ...(x.host && x.port ? [fieldChoice('draftMode', 'Draft for this endpoint', 'none', [
+          { value: 'none', label: 'No draft' }, { value: 'monitor_only', label: 'Monitor-only draft' },
+          ...(eligible.length ? [{ value: 'adapter', label: 'Adapter binding draft' }] : []),
+        ])] : []),
+        ...(adapterDraft ? [
+          { ...required('consumerId', 'System', consumer?.id || '', 'select'), options: eligible.map(profileOption),
+            hint: 'Choose a system with a configured connection or binding at the observed endpoint.' },
+          { ...required('kind', 'Place on the system', kind?.kind || '', 'select'),
+            options: kinds.map((k) => ({ value: k.kind, label: k.description })) },
+          ...(kind?.params || []).map((p) => required(prefix + p, p, values[prefix + p])),
+        ] : []),
+      ];
+    };
+    editor(heading, 'Claim certificate', fields, (v) => {
+      const { name, caProfileId, dnsProfileIds, environment, keyPolicy, draftMode, consumerId, kind } = v;
+      const body = { name, caProfileId, dnsProfileIds, environment, keyPolicy };
+      if (draftMode === 'monitor_only') body.draft = {};
+      if (draftMode === 'adapter') {
+        const prefix = `param.${consumerId}.${kind}.`;
+        const params = Object.fromEntries(Object.entries(v).filter(([key]) => key.startsWith(prefix))
+          .map(([key, value]) => [key.slice(prefix.length), value]));
+        body.draft = { consumerId, kind, params };
+      }
+      return api.call('claimDiscovery', { params: { id: x.id }, body });
+    }, 'Certificate definition created. Open it to review issuance and delivery.', {
+      redrawOn: ['draftMode', 'consumerId', 'kind'],
+      intro: html`<p>Names to claim <strong class="break">${x.names?.join(', ') || 'None recorded'}</strong></p>
+        <p>Claiming creates a certificate definition. It does not import a private key, issue a certificate or change the service.
+          A draft only records your plan. Set up monitoring or an active binding separately.</p>`,
+    });
+  });
+
+  const importLimit = 512 * 1024;
+  async function encodePfx(file) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    try {
+      for (let at = 0; at < bytes.length; at += 8192) binary += String.fromCharCode(...bytes.subarray(at, at + 8192));
+      return btoa(binary);
+    } finally {
+      bytes.fill(0);
+    }
+  }
+
+  function uploadDialog(x, certificate) {
+    const root = openModal(html`<form class="form" id="discovery-upload" aria-labelledby="modal-title">
+      <h2 id="modal-title">Import with key</h2>
+      <p>Store the observed certificate and private key as version 1 of <strong>${certificate.name}</strong>.</p>
+      <div class="field"><label for="discovery-format">File format</label>
+        <select id="discovery-format" autofocus><option value="pfx">PFX / PKCS#12</option><option value="pem">PEM key and chain</option></select>
+      </div>
+      <div id="discovery-pfx-fields">
+        <div class="field"><label for="discovery-pfx">PFX file</label>
+          <input type="file" id="discovery-pfx" accept=".pfx,.p12,application/x-pkcs12" aria-describedby="discovery-size" required />
+        </div>
+        <div class="field"><label for="discovery-password">PFX password</label>
+          <input type="password" id="discovery-password" autocomplete="new-password" spellcheck="false" aria-describedby="discovery-password-hint" />
+          <p id="discovery-password-hint" class="hint">Leave blank if the file has an empty password.</p>
+        </div>
+      </div>
+      <div id="discovery-pem-fields" hidden>
+        <div class="field"><label for="discovery-key">Private key file (PEM)</label>
+          <input type="file" id="discovery-key" accept=".pem,.key" aria-describedby="discovery-size" disabled required />
+        </div>
+        <div class="field"><label for="discovery-chain">Certificate chain file (PEM)</label>
+          <input type="file" id="discovery-chain" accept=".pem,.crt,.cer" aria-describedby="discovery-size" disabled required />
+        </div>
+      </div>
+      <p id="discovery-size" class="hint">Maximum total file size 512 KiB. Put the leaf first in a PEM chain.</p>
+      <div id="discovery-import-error" class="form-error" role="alert" tabindex="-1"></div>
+      <div class="dialog-footer">
+        <button type="button" id="discovery-import-cancel">Cancel</button>
+        <button type="submit" class="primary" id="discovery-import-submit">Import version 1</button>
+      </div>
+    </form>`);
+    const form = $('#discovery-upload', root);
+    const dialog = root.closest('dialog');
+    const format = $('#discovery-format', form);
+    const pfx = $('#discovery-pfx', form);
+    const password = $('#discovery-password', form);
+    const key = $('#discovery-key', form);
+    const chain = $('#discovery-chain', form);
+    const errorBox = $('#discovery-import-error', form);
+    const submit = $('#discovery-import-submit', form);
+    const clearFiles = () => {
+      for (const control of [pfx, password, key, chain]) control.value = '';
+    };
+    let stopped = false;
+    dialog.addEventListener('close', clearFiles, { once: true });
+    $('#discovery-import-cancel', form).onclick = closeModal;
+    format.onchange = () => {
+      const pem = format.value === 'pem';
+      clearFiles();
+      pfx.disabled = password.disabled = pem;
+      key.disabled = chain.disabled = !pem;
+      $('#discovery-pfx-fields', form).hidden = pem;
+      $('#discovery-pem-fields', form).hidden = !pem;
+      put(errorBox, '');
+    };
+    const stillOpen = () => form.isConnected && dialog.open;
+    const showError = (text, cause) => {
+      put(errorBox, cause ? causeBlock(cause) : html`<p>${text}</p>`);
+      errorBox.focus();
+    };
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (stopped || submit.disabled) return;
+      const pem = format.value === 'pem';
+      const first = (pem ? key : pfx).files[0];
+      const second = pem ? chain.files[0] : null;
+      if (!first || (pem && !second)) {
+        showError('Choose the required files to import.');
+        return;
+      }
+      if (first.size + (second?.size || 0) > importLimit) {
+        showError('The upload exceeds 512 KiB. Choose smaller files.');
+        return;
+      }
+      put(errorBox, '');
+      submit.disabled = true;
+      submit.textContent = 'Importing…';
+      format.disabled = true;
+      let body;
+      try {
+        const pass = password.value;
+        clearFiles();
+        body = pem ? { keyPem: await first.text(), chainPem: await second.text() } : { pfx: await encodePfx(first), password: pass };
+        if (!stillOpen()) return;
+        await api.call('importDiscoveryKey', { params: { id: x.id }, body: { ...body, certificateId: certificate.id } });
+        if (!stillOpen()) return;
+        closeModal();
+        toast('Imported version 1.');
+        V.app.reload();
+      } catch (error) {
+        clearFiles();
+        if (!stillOpen()) return;
+        stopped = !!(error.unreachable || error.status === 401);
+        const message = error.unreachable ? 'The import outcome is unknown. Close this dialog and check the certificate’s versions before trying again.'
+          : error.status === 401 ? 'Your session ended. Sign in again and check the certificate’s versions.'
+          : error instanceof api.ApiError ? V.forms.explain(error) : 'The selected files could not be read.';
+        showError(message, error.cause);
+      } finally {
+        body = null;
+        submit.textContent = 'Import version 1';
+        submit.disabled = stopped;
+        format.disabled = stopped;
+      }
+    };
+  }
+
+  V.actions.register('discovery-import', async (el) => {
+    const { sighting, certificates } = V.current.data;
+    const certificate = certificates.find((c) => c.id === el.dataset.id);
+    if (!certificate || certificate.currentVersion !== 0) return;
+    const token = V.current.token;
+    el.disabled = true;
+    try {
+      const result = await V.approvals.perform({
+        heading: 'Import with key', confirm: 'Choose files', prepareOnly: true, silentWhenFree: true,
+        body: html`<p>Review the import of version 1 for <strong>${certificate.name}</strong>. You choose the certificate and key files after this step.</p>`,
+        question: { action: 'import_existing', certificateId: certificate.id },
+        subjects: [{ type: 'certificate', id: certificate.id, name: certificate.name, environment: certificate.environment }],
+        confirmObject: { type: 'certificate', id: certificate.id },
+      });
+      if (result === V.forms.CANCELLED || V.current.token !== token || V.app.expired) return;
+      uploadDialog(sighting, certificate);
+    } catch (error) {
+      toast(V.forms.explain(error, { write: false }));
+    } finally {
+      el.disabled = false;
+    }
+  });
+})();

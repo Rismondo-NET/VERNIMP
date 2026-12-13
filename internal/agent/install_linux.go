@@ -1,0 +1,755 @@
+//go:build linux
+
+package agent
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/deploy"
+	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
+	"golang.org/x/sys/unix"
+)
+
+const linuxCLI = "/usr/local/bin/vernimp-agent"
+const linuxScopeDropIn = linuxUnitDir + "/" + linuxServiceName + ".d/10-local-scope.conf"
+
+var linuxUnitNames = []string{linuxServiceName, linuxWatchdogName, linuxWatchdogPath, linuxConfigTestPrefix + ".service"}
+
+// linuxPaths names every file and directory installation writes. Tests use a
+// temporary layout. The service and administration commands use linuxSystemPaths.
+type linuxPaths struct {
+	state, configDir, config, root, unitDir, launcher, adminImage, serviceImage, cli, scopeDropIn string
+}
+
+var linuxSystemPaths = linuxPaths{state: linuxState, configDir: linuxConfigDir, config: linuxConfigPath, root: linuxRootPath, unitDir: linuxUnitDir,
+	launcher: linuxLauncher, adminImage: linuxAdminImage, serviceImage: linuxServiceImage, cli: linuxCLI, scopeDropIn: linuxScopeDropIn}
+
+func (p linuxPaths) units() []string {
+	units := make([]string, 0, len(linuxUnitNames))
+	for _, name := range linuxUnitNames {
+		units = append(units, filepath.Join(p.unitDir, name))
+	}
+	return units
+}
+
+// installed lists the files outside protected state that installation creates.
+func (p linuxPaths) installed() []string {
+	return append([]string{p.root, p.config, p.launcher, p.adminImage, p.cli, p.serviceImage, p.scopeDropIn}, p.units()...)
+}
+
+// linuxHost holds the host operations of install and uninstall, so tests can
+// run the same code against a temporary layout and a simulated systemd.
+type linuxHost struct {
+	paths     linuxPaths
+	manage    func(context.Context, ...string) error
+	directory func(path string, private, create bool) error
+	image     func() ([]byte, error)
+	hostname  func() (string, error)
+}
+
+var linuxSystemHost = linuxHost{paths: linuxSystemPaths, manage: linuxSystemd, directory: linuxDirectory, hostname: os.Hostname,
+	image: func() ([]byte, error) { return linuxReadLimited("/proc/self/exe", agentrelease.MaxBinary) }}
+
+func linuxReadLimited(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, errors.New("agent installation input is too large")
+	}
+	return data, nil
+}
+
+type linuxInstallOptions struct {
+	setup, server, hostname, root, rootSHA256, codeFile string
+	silent                                              bool
+}
+
+// linuxParseInstall checks the argument combination before any file is read.
+func linuxParseInstall(args []string) (linuxInstallOptions, error) {
+	var o linuxInstallOptions
+	flags := linuxFlags("install")
+	flags.StringVar(&o.setup, "setup", "", "setup file downloaded from the console")
+	flags.StringVar(&o.server, "server", "", "worker HTTPS origin")
+	flags.StringVar(&o.hostname, "hostname", "", "enrolled hostname")
+	flags.StringVar(&o.root, "root", "", "pinned installation root PEM")
+	flags.StringVar(&o.rootSHA256, "root-sha256", "", "independently obtained SHA-256 of the installation root")
+	flags.StringVar(&o.codeFile, "code-file", "", "protected file holding a one-use enrollment code")
+	flags.BoolVar(&o.silent, "silent", false, "install and request enrollment without prompts")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || (o.setup == "") == (o.root == "") || o.setup != "" && o.server != "" {
+		return o, errLinuxInstallUsage
+	}
+	o.rootSHA256 = strings.ToLower(o.rootSHA256)
+	// Silent installation replaces the typed confirmation with the pin, and
+	// only a silent installation enrolls in the same command.
+	if o.silent && o.rootSHA256 == "" || o.codeFile != "" && !o.silent || o.rootSHA256 != "" && !agentrelease.ValidSHA256(o.rootSHA256) {
+		return o, errLinuxInstallUsage
+	}
+	return o, nil
+}
+
+func linuxInstall(ctx context.Context, c clock.Clock, version string, args []string, input io.Reader, out io.Writer) error {
+	o, err := linuxParseInstall(args)
+	if err != nil {
+		return err
+	}
+	return linuxSystemHost.install(ctx, c, version, o, input, out)
+}
+
+// prepare reads and checks every input. It writes nothing.
+func (h linuxHost) prepare(o linuxInstallOptions) (linuxConfig, linuxSetup, error) {
+	var setup linuxSetup
+	if o.setup != "" {
+		var err error
+		if setup, err = linuxReadSetup(o.setup); err != nil {
+			return linuxConfig{}, setup, err
+		}
+		if o.hostname == "" {
+			if o.hostname, err = linuxDefaultHostname(h.hostname); err != nil {
+				return linuxConfig{}, setup, err
+			}
+		}
+	} else {
+		setup.server = o.server
+	}
+	config := linuxConfig{Server: setup.server, Hostname: o.hostname, Paths: []string{}, Units: map[string]linuxUnit{}}
+	if err := config.validate(); err != nil {
+		return config, setup, err
+	}
+	if o.setup == "" {
+		rootPEM, err := linuxReadLimited(o.root, 16<<10)
+		if err != nil {
+			return config, setup, errors.New("could not read pinned installation root")
+		}
+		certs, err := pki.ParseCertificatesPEM(rootPEM)
+		if err != nil || len(certs) != 1 || certs[0].CheckSignatureFrom(certs[0]) != nil {
+			return config, setup, errors.New("invalid pinned installation root")
+		}
+		setup.rootPEM, setup.sha256 = rootPEM, pki.Fingerprint(certs[0])
+	}
+	// The setup file vouches only for itself. The administrator's separately
+	// obtained digest is the pin.
+	if o.rootSHA256 != "" && o.rootSHA256 != setup.sha256 {
+		return config, setup, errors.New("the installation root does not match --root-sha256. Compare it with Hosts > Download agent in the trusted console. Nothing was written")
+	}
+	if o.codeFile != "" {
+		code, err := linuxReadCodeFile(o.codeFile)
+		clear(code)
+		if err != nil {
+			return config, setup, err
+		}
+	}
+	return config, setup, nil
+}
+
+func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o linuxInstallOptions, input io.Reader, out io.Writer) error {
+	config, setup, err := h.prepare(o)
+	if err != nil {
+		return err
+	}
+	image, err := h.image()
+	if err != nil {
+		return errors.New("could not read agent executable")
+	}
+	config.InstalledDigest, config.InstalledVersion = linuxDigest(image), version
+	switch {
+	case o.silent:
+		_, _ = fmt.Fprintf(out, "Worker address:   %s\nHostname:         %s\nRoot SHA-256:     %s (matches --root-sha256)\n", config.Server, config.Hostname, setup.sha256)
+	case o.setup != "":
+		// Nothing is written before the administrator confirms the pins.
+		if err := linuxConfirmSetup(input, out, setup, config.Hostname); err != nil {
+			return err
+		}
+	}
+	if err := h.write(ctx, config, setup.rootPEM, image); err != nil {
+		return err
+	}
+	if !o.silent {
+		_, err = fmt.Fprintln(out, "Installed the agent, systemd service and update watchdog. Configuration is in", h.paths.config, "and protected state is in", h.paths.state+". Next, set the scope with vernimp-agent allow and submit an enrollment code with vernimp-agent enroll.")
+		return err
+	}
+	_, _ = fmt.Fprintln(out, "Installed the agent, systemd service and update watchdog. Configuration is in", h.paths.config, "and protected state is in", h.paths.state+".")
+	enrol := []string{"--adopt"}
+	if o.codeFile != "" {
+		enrol = []string{"--code-file", o.codeFile}
+	}
+	e := linuxEnrolment{state: h.paths.state, rootPath: h.paths.root, manage: h.manage}
+	if err := e.run(ctx, c, config, nil, out, enrol...); err != nil {
+		hint := "vernimp-agent enroll --adopt"
+		if o.codeFile != "" {
+			hint = "vernimp-agent enroll --code-file PATH"
+		}
+		return fmt.Errorf("the agent is installed, but enrollment did not complete: %w. Check Hosts and resume with %s", err, hint)
+	}
+	what := "Adoption requested"
+	if o.codeFile != "" {
+		what = "Enrollment submitted"
+	}
+	_, err = fmt.Fprintln(out, what+". The host stays pending until an administrator confirms this fingerprint in Hosts. Set the local scope with vernimp-agent allow.")
+	return err
+}
+
+// write creates the installation. Every file it writes was absent before.
+func (h linuxHost) write(ctx context.Context, config linuxConfig, rootPEM, image []byte) error {
+	p := h.paths
+	for _, dir := range []string{p.state, p.configDir} {
+		if err := h.directory(dir, true, true); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(filepath.Dir(p.launcher), 0755); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if err := h.directory(filepath.Dir(p.launcher), false, false); err != nil {
+		return err
+	}
+	unlock, err := linuxTryLock(filepath.Join(p.configDir, "admin.lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := linuxCheckFreshInstall(p.state, p.installed()); err != nil {
+		return err
+	}
+	for _, dir := range []string{p.unitDir, filepath.Dir(p.cli)} {
+		if err := h.directory(dir, false, false); err != nil {
+			return err
+		}
+	}
+	var created []string
+	var installed bool
+	defer func() {
+		if !installed {
+			// These files were all absent before installation. State directory
+			// cleanup is left to the administrator if installation is interrupted.
+			for _, path := range created {
+				_ = linuxRemove(path)
+			}
+		}
+	}()
+	write := func(path string, data []byte, mode os.FileMode) error {
+		created = append(created, path)
+		return linuxAtomic(path, data, mode)
+	}
+	if err := write(p.serviceImage, image, 0700); err != nil {
+		return err
+	}
+	if err := write(p.launcher, image, 0700); err != nil {
+		return err
+	}
+	if err := write(p.adminImage, image, 0755); err != nil {
+		return err
+	}
+	if err := write(p.root, rootPEM, 0600); err != nil {
+		return err
+	}
+	configJSON, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	if err := write(p.config, configJSON, 0600); err != nil {
+		return err
+	}
+	for _, name := range linuxUnitNames {
+		data, err := deploy.AgentUnits.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		if err := write(filepath.Join(p.unitDir, name), data, 0644); err != nil {
+			return err
+		}
+	}
+	if err := os.Symlink(p.adminImage, p.cli); err != nil {
+		return err
+	}
+	created = append(created, p.cli)
+	installed = true // keep the intact local installation if systemd is unavailable
+	if err := h.manage(ctx, "daemon-reload"); err != nil {
+		return err
+	}
+	if err := h.manage(ctx, "enable", linuxServiceName, linuxWatchdogPath); err != nil {
+		return err
+	}
+	return h.manage(ctx, "start", linuxWatchdogPath)
+}
+
+// An old identity enables the service on boot. A leftover update-ready can
+// trigger the watchdog as soon as the path unit starts. Neither belongs to
+// a fresh installation, even when the previous binaries are gone.
+func linuxCheckFreshInstall(state string, files []string) error {
+	entries, err := os.ReadDir(state)
+	if err != nil {
+		return err
+	}
+	if len(entries) != 0 {
+		return errors.New("agent state directory is not empty. Preserve the previous installation before installing again")
+	}
+	for _, file := range files {
+		if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("agent installation already exists or is incomplete")
+		}
+	}
+	return nil
+}
+
+func linuxSystemd(ctx context.Context, args ...string) error {
+	if linuxCommand(ctx, append([]string{linuxSystemctl, "--no-ask-password"}, args...)) != nil {
+		return errors.New("systemd agent management failed")
+	}
+	return nil
+}
+
+func linuxPrintJSON(out io.Writer, value any) error {
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(value)
+}
+
+func linuxAllow(ctx context.Context, c clock.Clock, args []string, out io.Writer) error {
+	flags := linuxFlags("allow")
+	path := flags.String("path", "", "certificate directory")
+	name := flags.String("unit", "", "systemd unit")
+	profile := flags.String("profile", "", "service profile")
+	action := flags.String("action", "reload", "reload or restart, or watch for OpenClaw Gateway")
+	haproxy := flags.String("haproxy-config", "", "local HAProxy configuration")
+	digest := flags.String("update-sha256", "", "trusted update digest")
+	updateVersion := flags.String("update-version", "", "numbered release for the trusted update digest")
+	remove := flags.Bool("remove", false, "remove the scope entry")
+	recursive := flags.Bool("recursive", false, "also allow subdirectories")
+	uids := flags.String("uids", "", "additional numeric file owners, comma-separated")
+	gids := flags.String("gids", "", "additional numeric file groups, comma-separated")
+	if flags.Parse(args) != nil {
+		return errors.New("invalid allowlist arguments")
+	}
+	actionSet := false
+	flags.Visit(func(f *flag.Flag) { actionSet = actionSet || f.Name == "action" })
+	if *profile == linuxbinding.OpenClaw && !actionSet {
+		// New gateways watch the TLS files. Restart is a local opt-in.
+		*action = "watch"
+	}
+	entries := 0
+	for _, v := range []string{*path, *name, *digest} {
+		if v != "" {
+			entries++
+		}
+	}
+	if entries != 1 || flags.NArg() != 0 && *name == "" {
+		return errors.New("specify one of --path, --unit or --update-sha256")
+	}
+	if *path == "" && *name == "" && (*recursive || *uids != "" || *gids != "") || *path == "" && *recursive {
+		return errors.New("directory recursion requires --path and UID/GID options require --path or --unit")
+	}
+	if *digest == "" && *updateVersion != "" || *digest != "" && !*remove && *updateVersion == "" {
+		return errors.New("authorizing an update digest requires --update-version")
+	}
+	if *path != "" && !linuxbinding.Path(*path) || *name != "" && !linuxbinding.Unit(*name) || *digest != "" && !agentrelease.ValidSHA256(*digest) {
+		return errors.New("invalid allowlist entry")
+	}
+	unlock, err := linuxAdminLock(ctx, c, filepath.Join(linuxConfigDir, "admin.lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	config, err := linuxConfigLoad()
+	if err != nil {
+		return err
+	}
+	var entry string
+	if *path != "" {
+		entry = *path
+		config.Paths = linuxScopeEntry(config.Paths, *path, *remove)
+		if config.PathRules == nil {
+			config.PathRules = make(map[string]linuxPathRule)
+		}
+		delete(config.PathRules, *path)
+		if !*remove {
+			owners, err := linuxParseIDs(*uids)
+			if err != nil {
+				return err
+			}
+			groups, err := linuxParseIDs(*gids)
+			if err != nil {
+				return err
+			}
+			config.PathRules[*path] = linuxPathRule{Recursive: *recursive, UIDs: owners, GIDs: groups}
+			scope := linuxScope{root: "/"}
+			probe, err := scope.openLocal(*path + "/.vernimp-scope-check")
+			if err != nil {
+				return err
+			}
+			probe.close()
+		}
+	} else if *name != "" {
+		entry = *name
+		if config.Units == nil {
+			config.Units = make(map[string]linuxUnit)
+		}
+		if *remove {
+			delete(config.Units, *name)
+		} else {
+			owners, err := linuxParseIDs(*uids)
+			if err != nil || len(owners) > 1 {
+				return errors.New("a unit requires a single numeric --uids value")
+			}
+			groups, err := linuxParseIDs(*gids)
+			if err != nil || len(groups) > 1 {
+				return errors.New("a unit requires a single numeric --gids value")
+			}
+			if (len(owners) == 0) != (len(groups) == 0) {
+				return errors.New("unit ownership overrides require both --uids and --gids")
+			}
+			uid, gid, err := linuxUnitAccounts(ctx, *name, *profile, owners, groups, linuxUnitShow)
+			if err != nil {
+				return err
+			}
+			config.Units[*name] = linuxUnit{Profile: *profile, Action: *action, HAProxyConfig: *haproxy, Test: flags.Args(), UID: uid, GID: gid}
+		}
+	} else {
+		entry = *digest
+		config.UpdateDigests = linuxScopeEntry(config.UpdateDigests, *digest, *remove)
+		if config.UpdateVersions == nil {
+			config.UpdateVersions = make(map[string]string)
+		}
+		delete(config.UpdateVersions, *digest)
+		if !*remove {
+			config.UpdateVersions[*digest] = *updateVersion
+		}
+	}
+	if err := config.validate(); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(filepath.Join(linuxState, "update-ready")); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("update in progress. Retry after %s", c.Now().Add(30*time.Second).UTC().Format(time.RFC3339))
+	}
+	if err := linuxDirectory(filepath.Dir(linuxScopeDropIn), false, true); err != nil {
+		return err
+	}
+	if err := linuxSystemd(ctx, "stop", linuxWatchdogPath, linuxServiceName); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(filepath.Join(linuxState, "update-ready")); !errors.Is(err, os.ErrNotExist) {
+		startErr := linuxSystemd(ctx, "start", linuxWatchdogPath, linuxServiceName)
+		return errors.Join(fmt.Errorf("update in progress. Retry after %s", c.Now().Add(30*time.Second).UTC().Format(time.RFC3339)), startErr)
+	}
+	var rw strings.Builder
+	rw.WriteString("[Service]\nReadWritePaths=/var/lib/vernimp-agent")
+	for _, path := range config.Paths {
+		rw.WriteString(" " + path)
+	}
+	rw.WriteByte('\n')
+	if err := linuxAtomic(linuxScopeDropIn, []byte(rw.String()), 0644); err != nil {
+		return err
+	}
+	if err := linuxWriteJSON(linuxConfigPath, config); err != nil {
+		return err
+	}
+	if err := appendTaskOutcome(linuxState, c.Now(), "allowlist", map[bool]string{true: "removed", false: "added"}[*remove]+" "+entry); err != nil {
+		return err
+	}
+	if err := linuxSystemd(ctx, "daemon-reload"); err != nil {
+		return err
+	}
+	if err := linuxSystemd(ctx, "start", linuxWatchdogPath, linuxServiceName); err != nil {
+		return err
+	}
+	return linuxPrintJSON(out, config.advertise(runtime.GOARCH))
+}
+
+func linuxParseIDs(list string) ([]int, error) {
+	if list == "" {
+		return nil, nil
+	}
+	values := strings.Split(list, ",")
+	if len(values) > 16 {
+		return nil, errors.New("at most 16 numeric IDs are allowed")
+	}
+	ids := make([]int, 0, len(values))
+	for _, value := range values {
+		id, err := strconv.Atoi(value)
+		if err != nil || !linuxValidID(id) || strconv.Itoa(id) != value {
+			return nil, errors.New("invalid numeric file ownership ID")
+		}
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
+}
+
+var errLinuxUnitAccount = errors.New("unit_account_unresolved: use --uids and --gids with the service's numeric IDs")
+
+func linuxUnitShow(ctx context.Context, args []string) ([]byte, error) {
+	return linuxExec(ctx, args).Output()
+}
+
+func linuxUnitAccounts(ctx context.Context, name, profile string, owners, groups []int, show func(context.Context, []string) ([]byte, error)) (int, int, error) {
+	ctx, cancel := clock.WithTimeout(ctx, requestBudget)
+	defer cancel()
+	args := []string{linuxSystemctl, "--no-ask-password", "show", "--property=LoadState,User,Group,DynamicUser", "--", name}
+	raw, err := show(ctx, args)
+	if err != nil {
+		return 0, 0, errLinuxUnit
+	}
+	values := make(map[string]string)
+	for _, line := range strings.Split(string(raw), "\n") {
+		if field, value, ok := strings.Cut(line, "="); ok {
+			values[field] = value
+		}
+	}
+	if values["LoadState"] != "loaded" {
+		return 0, 0, errLinuxUnit
+	}
+	if profile == linuxbinding.OpenClaw && values["DynamicUser"] == "yes" {
+		return 0, 0, errors.New("OpenClaw TLS requires a static service account so the key stays readable after a restart")
+	}
+	override := len(owners) == 1 && len(groups) == 1
+	if override && profile != linuxbinding.OpenClaw {
+		return owners[0], groups[0], nil
+	}
+	if values["DynamicUser"] == "yes" {
+		return 0, 0, nil
+	}
+	username := values["User"]
+	if username == "" {
+		username = "root"
+	}
+	var account *user.User
+	if _, err := strconv.Atoi(username); err == nil {
+		account, err = user.LookupId(username)
+		if err != nil {
+			return 0, 0, errLinuxUnitAccount
+		}
+	} else {
+		account, err = user.Lookup(username)
+		if err != nil {
+			return 0, 0, errLinuxUnitAccount
+		}
+	}
+	group := account.Gid
+	if explicit := values["Group"]; explicit != "" {
+		if _, err := strconv.Atoi(explicit); err == nil {
+			group = explicit
+		} else {
+			named, err := user.LookupGroup(explicit)
+			if err != nil {
+				return 0, 0, errLinuxUnitAccount
+			}
+			group = named.Gid
+		}
+	}
+	uid, uErr := strconv.Atoi(account.Uid)
+	gid, gErr := strconv.Atoi(group)
+	if uErr != nil || gErr != nil || !linuxValidID(uid) || !linuxValidID(gid) {
+		return 0, 0, errLinuxUnitAccount
+	}
+	// The gateway reads the key itself. Its file access check must use the
+	// service identity, even when the administrator supplied explicit IDs.
+	if override && (owners[0] != uid || groups[0] != gid) {
+		return 0, 0, errors.New("OpenClaw TLS requires the unit's systemd user and group. Omit --uids and --gids to use them")
+	}
+	return uid, gid, nil
+}
+
+func linuxScopeEntry(entries []string, entry string, remove bool) []string {
+	entries = slices.DeleteFunc(entries, func(s string) bool { return s == entry })
+	if !remove {
+		entries = append(entries, entry)
+	}
+	slices.Sort(entries)
+	return entries
+}
+
+func linuxRecoverFiles(ctx context.Context, c clock.Clock, out io.Writer) error {
+	unlock, err := linuxAdminLock(ctx, c, filepath.Join(linuxConfigDir, "admin.lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	config, err := linuxConfigLoad()
+	if err != nil {
+		return err
+	}
+	files := linuxFiles{scope: config.scope(), state: linuxState, units: config.Units}
+	return files.recover(ctx, out, linuxSystemd)
+}
+
+func (files linuxFiles) recover(ctx context.Context, out io.Writer, manage func(context.Context, ...string) error) error {
+	if err := manage(ctx, "stop", linuxServiceName); err != nil {
+		return err
+	}
+	tx, err := linuxReadTransaction(files.pending())
+	defer tx.zero()
+	if errors.Is(err, os.ErrNotExist) {
+		return manage(ctx, "start", linuxServiceName)
+	}
+	if err != nil {
+		return err
+	}
+	if tx.Phase == "applied" {
+		return errors.Join(errors.New("transaction is already applied and will be settled on the next delivery poll"),
+			manage(ctx, "start", linuxServiceName))
+	}
+	if err := files.restore(tx); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, "Restored the previous files. The agent remains stopped while you check and reload the affected service.")
+	return err
+}
+
+// linuxSetupLimit bounds the console's setup file. It carries only the worker
+// origin and the public installation root: no code, key or other secret.
+const linuxSetupLimit = 32 << 10
+
+var errLinuxInstallUsage = errors.New("usage: vernimp-agent install --setup FILE [--hostname NAME] [--root-sha256 HEX], " +
+	"vernimp-agent install --setup FILE --silent --root-sha256 HEX [--hostname NAME] [--code-file FILE], " +
+	"or vernimp-agent install --server URL --hostname NAME --root FILE [--silent --root-sha256 HEX [--code-file FILE]]")
+
+type linuxSetup struct {
+	server  string
+	rootPEM []byte
+	sha256  string
+}
+
+// linuxReadSetup reads a setup file without following links or blocking on
+// special files, and accepts exactly the four documented fields.
+func linuxReadSetup(path string) (linuxSetup, error) {
+	invalid := errors.New("invalid setup file. Download a new vernimp-setup.json from the console")
+	info, err := os.Lstat(path)
+	if err != nil {
+		return linuxSetup{}, errors.New("could not read the setup file")
+	}
+	if !info.Mode().IsRegular() || info.Size() > linuxSetupLimit {
+		return linuxSetup{}, errors.New("the setup file must be a regular file of at most 32 KiB")
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return linuxSetup{}, errors.New("could not read the setup file")
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(info, st) {
+		return linuxSetup{}, errors.New("the setup file changed while it was read")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, linuxSetupLimit+1))
+	if err != nil || len(raw) > linuxSetupLimit {
+		return linuxSetup{}, errors.New("the setup file must be a regular file of at most 32 KiB")
+	}
+	fields, err := linuxSetupFields(raw)
+	if err != nil {
+		return linuxSetup{}, invalid
+	}
+	if string(fields["version"]) != "1" {
+		return linuxSetup{}, errors.New("unsupported setup file version. Download a new vernimp-setup.json from the console")
+	}
+	var server, rootPEM, digest string
+	for name, dst := range map[string]*string{"serverUrl": &server, "rootPem": &rootPEM, "rootSha256": &digest} {
+		if json.Unmarshal(fields[name], dst) != nil {
+			return linuxSetup{}, invalid
+		}
+	}
+	if consoleOrigin(server) != server || server == "" || strings.HasSuffix(server, "/") {
+		return linuxSetup{}, errors.New("invalid worker address in the setup file")
+	}
+	if !agentrelease.ValidSHA256(digest) {
+		return linuxSetup{}, errors.New("invalid root SHA-256 in the setup file")
+	}
+	block, rest := pem.Decode([]byte(rootPEM))
+	if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 || len(bytes.TrimSpace(rest)) != 0 {
+		return linuxSetup{}, errors.New("invalid pinned installation root")
+	}
+	certs, err := pki.ParseCertificatesPEM([]byte(rootPEM))
+	if err != nil || len(certs) != 1 || certs[0].CheckSignatureFrom(certs[0]) != nil {
+		return linuxSetup{}, errors.New("invalid pinned installation root")
+	}
+	if pki.Fingerprint(certs[0]) != digest {
+		return linuxSetup{}, errors.New("the root SHA-256 in the setup file does not match its certificate. Download a new vernimp-setup.json from the console")
+	}
+	return linuxSetup{server: server, rootPEM: pki.EncodeCertificatesPEM(certs[0]), sha256: digest}, nil
+}
+
+// linuxSetupFields decodes one JSON object with exactly the expected keys.
+// Keys match case-sensitively and may not repeat.
+func linuxSetupFields(raw []byte) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, errors.New("not an object")
+	}
+	fields := make(map[string]json.RawMessage, 4)
+	for dec.More() {
+		tok, err := dec.Token()
+		key, ok := tok.(string)
+		if err != nil || !ok {
+			return nil, errors.New("invalid key")
+		}
+		switch key {
+		case "version", "serverUrl", "rootPem", "rootSha256":
+		default:
+			return nil, errors.New("unknown field")
+		}
+		if _, seen := fields[key]; seen {
+			return nil, errors.New("repeated field")
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		fields[key] = value
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return nil, errors.New("unterminated object")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data")
+	}
+	if len(fields) != 4 {
+		return nil, errors.New("missing field")
+	}
+	return fields, nil
+}
+
+// linuxDefaultHostname never guesses a domain. A short name is usable only
+// when the administrator selects it explicitly with --hostname.
+func linuxDefaultHostname(lookup func() (string, error)) (string, error) {
+	name, err := lookup()
+	name = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
+	if err != nil || !strings.Contains(name, ".") || !internalca.ValidDNSName(name) {
+		return "", errors.New("the system does not report a full DNS name. Run the command again with --hostname NAME using the name entered in Hosts")
+	}
+	return name, nil
+}
+
+// linuxConfirmSetup shows the proposed settings and reads a confirmation
+// from standard input before installation writes any files.
+func linuxConfirmSetup(in io.Reader, out io.Writer, setup linuxSetup, hostname string) error {
+	_, _ = fmt.Fprintf(out, "Worker address:   %s\nHostname:         %s\nRoot SHA-256:     %s\n", setup.server, hostname, setup.sha256)
+	_, _ = fmt.Fprint(out, "Compare the address and root SHA-256 with Hosts > Download agent in the trusted console. Type yes to install: ")
+	line, err := bufio.NewReaderSize(in, 64).ReadSlice('\n')
+	_, _ = fmt.Fprintln(out)
+	if err != nil && !errors.Is(err, io.EOF) || string(bytes.TrimSpace(line)) != "yes" {
+		return errors.New("installation cancelled. Nothing was written")
+	}
+	return nil
+}

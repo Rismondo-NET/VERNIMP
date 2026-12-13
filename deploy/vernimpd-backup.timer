@@ -1,0 +1,10 @@
+[Unit]
+Description=Take a verified VERNIMP backup daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+Unit=vernimpd-backup.service
+
+[Install]
+WantedBy=timers.target

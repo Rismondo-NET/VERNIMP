@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for VERNIMP platform update requests
+
+[Path]
+PathExists=/etc/vernimp/update/inbox/request.json
+Unit=vernimp-updater.service
+
+[Install]
+WantedBy=multi-user.target

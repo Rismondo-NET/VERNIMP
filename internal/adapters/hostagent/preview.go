@@ -1,0 +1,71 @@
+package hostagent
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/remote"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
+)
+
+type inspectionTransport interface {
+	OutboundHost(context.Context, string) (workerchan.Host, error)
+	Observations(context.Context, string) (workerchan.InspectionView, error)
+}
+
+func (*Adapter) PreviewFromInspection(ctx context.Context, t adapters.Target, req adapters.Request, bindings []adapters.Binding) (adapters.Plan, adapters.Inventory, time.Time, error) {
+	var plan adapters.Plan
+	var inv adapters.Inventory
+	var at time.Time
+	c, ok := t.External.(inspectionTransport)
+	if !ok || t.ConnectionID == "" {
+		return plan, inv, at, remote.Errorf(remote.Terminal, "the worker inspection transport is not configured")
+	}
+	h, err := c.OutboundHost(ctx, t.ConnectionID)
+	if err != nil {
+		return plan, inv, at, err
+	}
+	view, err := c.Observations(ctx, h.ID)
+	if err != nil {
+		return plan, inv, at, err
+	}
+	if view.Inventory == nil {
+		return plan, inv, at, adapters.ErrPreviewNeedsInspection
+	}
+	var result workerchan.InventoryResult
+	if json.Unmarshal(view.Inventory.Result, &result) != nil || result.Certificates == nil {
+		return plan, inv, at, remote.Errorf(remote.Terminal, "the stored worker inventory is invalid")
+	}
+	// Inventory and every binding reading must come from the same inspection.
+	// A newer inspection can stop before it reads some of its bindings.
+	observed := make(map[string]workerchan.Observation, len(view.Bindings))
+	for _, o := range view.Bindings {
+		if o.Binding != nil && o.JobID == view.Inventory.JobID {
+			key := adapters.Binding{Kind: o.Binding.Kind, Params: o.Binding.Params}.Key()
+			observed[key] = o
+		}
+	}
+	result.Bindings = nil
+	for _, b := range bindings {
+		if err := checkServiceScope(h, b); err != nil {
+			return plan, inv, at, err
+		}
+		o, ok := observed[b.Key()]
+		if !ok {
+			return plan, inv, at, adapters.ErrPreviewNeedsInspection
+		}
+		var read workerchan.ReadResult
+		if json.Unmarshal(o.Result, &read) != nil || read.Fingerprint == nil {
+			return plan, inv, at, remote.Errorf(remote.Terminal, "the stored worker binding reading is invalid")
+		}
+		result.Bindings = append(result.Bindings, workerchan.Selection{Binding: selection(b), Fingerprint: *read.Fingerprint, Shared: read.Shared})
+	}
+	inv, err = inventory(result)
+	if err != nil {
+		return plan, inv, at, err
+	}
+	plan, err = planSelections(req, bindings, inv)
+	return plan, inv, view.Inventory.ObservedAt, err
+}

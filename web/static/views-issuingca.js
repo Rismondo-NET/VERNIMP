@@ -1,0 +1,473 @@
+// VERNIMP CA setup, activation and the publications of each signing generation.
+(() => {
+  'use strict';
+  const V = window.Vernimp;
+  const { api, views } = V;
+  const { html, title, panel, facts, table, fit, empty, chip, environment, may, roleReason, linkButton, button, dateTime, clock, $, toast } = V.ui;
+
+  const href = (id) => '#settings/ca/vernimp/' + encodeURIComponent(id);
+  const apiPath = (id) => '/api/v1/issuing-cas/' + encodeURIComponent(id);
+  const parent = ['settings/ca', 'Certificate authorities'];
+  const settingsView = { section: 'settings', parent };
+  const load = (id) => api.call('issuingCa', { params: { id } });
+  const denied = (heading) => html`${title(heading)}${panel('Administrator access required', html`<p>${roleReason('manage')}</p>`)}`;
+  const option = (value, label) => ({ value, label });
+  const rootCA = (ca) => ca.kind === 'root';
+  const caSubject = (ca) => ({ type: 'ca_profile', id: ca.id, name: ca.name, environment: ca.environment });
+  const ekus = [
+    option('tls_server', 'TLS server'),
+    option('tls_client', 'TLS client'),
+    option('tls_both', 'TLS server and client'),
+  ];
+  const statuses = {
+    active: ['success', 'Active'],
+    pending_activation: ['warning', 'Awaiting activation'],
+    waiting_for_signed_certificate: ['warning', 'Waiting for signed certificate'],
+  };
+  const reasons = {
+    0: 'Unspecified',
+    1: 'Key compromise',
+    2: 'CA compromise',
+    3: 'Affiliation changed',
+    4: 'Superseded',
+    5: 'Cessation of operation',
+    9: 'Privilege withdrawn',
+    10: 'Attribute authority compromise',
+  };
+
+  function publicationFields() {
+    return [
+      { name: 'issuerUrl', label: 'CA certificate URL (AIA)', inputType: 'url', hint: 'Use an HTTP address, or leave empty for VERNIMP’s URL for this generation.' },
+      { name: 'crlUrl', label: 'Revocation list URL (CDP)', inputType: 'url', hint: 'Use an HTTP address, or leave empty for VERNIMP’s URL for this generation.' },
+    ];
+  }
+
+  views['issuing-ca-new'] = {
+    base: '#settings/ca',
+    opener: '#settings/ca/vernimp/new',
+    title: 'Create VERNIMP CA',
+    description: 'VERNIMP generates the CA signing key and stores it encrypted.',
+    wide: true,
+    load: (_route, { publicationOrigin }) => ({ publicationOrigin }),
+    destination: (result, route) => href(result.id) + (route?.continuation || ''),
+    bind(_root, { publicationOrigin } = {}, _route, { host, labelledBy, onSaved, onCancel, defaultEnvironment = 'production' } = {}) {
+      if (!host) return;
+      const base = `${publicationOrigin}/pki/<generation>`;
+      const urls = { issuerUrl: `${base}.crt`, crlUrl: `${base}.crl` };
+      const publication = (v) => {
+        const useDefaults = !!publicationOrigin && !v.useCustomUrls;
+        return [
+          ...(publicationOrigin ? [{ name: 'useCustomUrls', column: 'right', section: 'Publication URLs', label: 'Use custom URLs', type: 'checkbox' }] : []),
+          ...publicationFields().map((field) => ({
+            ...field,
+            column: 'right',
+            section: !publicationOrigin && field.name === 'issuerUrl' ? 'Publication URLs' : '',
+            type: useDefaults ? 'display' : 'text',
+            mono: useDefaults,
+            flag: !useDefaults,
+            required: !publicationOrigin,
+            derivedValue: true,
+            value: useDefaults ? urls[field.name] : v[field.name] ?? (publicationOrigin ? urls[field.name] : ''),
+            hint: useDefaults ? (field.name === 'crlUrl' ? 'VERNIMP assigns the generation ID when it creates the signing generation.' : '')
+              : publicationOrigin ? 'Keep the suggestion for a generated URL, or enter a fixed HTTP URL.' : 'Enter an HTTP address.',
+            validate: (url) => url.includes('<generation>') && url !== urls[field.name] ? 'Enter a fixed URL, or use the suggested URL.' : '',
+          })),
+        ];
+      };
+      V.forms.mount(host, {
+        id: 'issuing-ca-form',
+        labelledBy,
+        submit: 'Create VERNIMP CA',
+        onCancel,
+        columns: !!onCancel,
+        intro: !publicationOrigin && html`<p class="notice" data-publication-notice>No publication origin is available. Set the ${may('manage') && !api.isSample() ? html`<a href="#settings/address">server address</a>` : 'server address'} (<code>public_url</code>) or enter both publication URLs here.</p>`,
+        redrawOn: ['kind', 'useCustomUrls'],
+        fields: (v) => [
+          { name: 'kind', section: 'CA identity', label: 'CA type', type: 'select', required: true, half: v.kind !== 'subordinate', noPlaceholder: true, value: 'root',
+            options: [option('root', 'Self-signed root'), option('subordinate', 'Subordinate CA')] },
+          { ...V.settingsFields.environment(defaultEnvironment), half: true, showWhen: (v) => v.kind === 'root',
+            hint: 'Production activation requires approval.' },
+          { name: 'name', label: 'Profile name', required: true, half: true, hint: '1 to 64 letters, digits, spaces, dots, hyphens or underscores.' },
+          { name: 'subject', label: 'Subject common name', half: true, hint: 'Defaults to the profile name.' },
+          { name: 'keyPolicy', label: 'CA signing key', type: 'select', required: true, half: true, noPlaceholder: true, value: 'ecdsa-p256',
+            options: [option('ecdsa-p256', 'ECDSA P-256'), option('ecdsa-p384', 'ECDSA P-384'), option('rsa-3072', 'RSA 3072'), option('rsa-4096', 'RSA 4096')] },
+          { name: 'pathLength', label: 'Maximum subordinate CA depth', type: 'number', required: true, half: true,
+            min: 0, max: 255, value: 0, hint: 'Use 0 for a CA that signs only end certificates.' },
+          { name: 'leafValidityDays', section: 'Validity and revocation', label: 'Issued certificate validity in days', type: 'number', required: true, half: true, min: 1, max: 10950, value: 90 },
+          { name: 'caValidityDays', label: 'Root validity in days', type: 'number', required: true, half: true, min: 2, max: 10950,
+            value: 3650, showWhen: (v) => v.kind === 'root',
+            validate: (days, v) => days > v.leafValidityDays ? '' : 'Root validity must be longer than the certificates it issues.' },
+          { name: 'expiryNoticeDays', label: 'Days to warn before CA expiry', type: 'number', required: true, half: true, min: 1, max: 10950, value: 30,
+            hint: 'May warn earlier for the renewal window.' },
+          { name: 'crlValidityDays', label: 'CRL validity in days', type: 'number', required: true, half: true, min: 1, max: 30, value: 7,
+            hint: 'Refreshes halfway and after revocation.' },
+          { name: 'ekuTemplate', column: 'right', section: 'Issuance policy', label: 'Issued certificate use', type: 'select', required: true, noPlaceholder: true, value: 'tls_server', options: ekus },
+          { name: 'encipherment', column: 'right', label: 'Also allow key encipherment', type: 'checkbox', hint: 'Applies to issued certificates with RSA keys.' },
+          { name: 'allowedNamePatterns', column: 'right', label: 'Allowed DNS name patterns', type: 'list', rows: 2, hint: 'One DNS name or wildcard per line.' },
+          ...publication(v),
+          { name: 'permittedDNSDomains', column: 'right', advanced: true, label: 'Permitted DNS domains', type: 'list', hint: 'One per line. A leading dot limits the constraint to subdomains.' },
+          { name: 'excludedDNSDomains', column: 'right', advanced: true, label: 'Excluded DNS domains', type: 'list', hint: 'One per line. The signing CA must preserve the requested restrictions.' },
+        ],
+        onSubmit({ kind, encipherment, useCustomUrls, issuerUrl, crlUrl, ...policy }, { keyFor }) {
+          const keyUsages = encipherment ? ['digital_signature', 'key_encipherment'] : ['digital_signature'];
+          const body = { ...policy, keyUsages,
+            ...((!publicationOrigin || useCustomUrls) && issuerUrl && issuerUrl !== urls.issuerUrl ? { issuerUrl } : {}),
+            ...((!publicationOrigin || useCustomUrls) && crlUrl && crlUrl !== urls.crlUrl ? { crlUrl } : {}),
+          };
+          return api.call(kind === 'root' ? 'createIssuingRoot' : 'createIssuingSubordinate', { body, idempotencyKey: keyFor(body) });
+        },
+        onSuccess(result, _values, submitter) {
+          V.forms.created(result, 'CA profile created.');
+          if (onSaved) return onSaved(result, submitter);
+          else location.hash = href(result.id);
+        },
+      });
+    },
+  };
+
+  function state(ca) {
+    if (ca.notAfter && Date.parse(ca.notAfter) <= clock.now()) return chip('error', 'CA certificate expired');
+    return chip(...(statuses[ca.status] || ['neutral', ca.status]));
+  }
+
+  function publicationPanel(ca) {
+    return panel('CA certificates and revocation lists', ca.generations.length
+      ? html`<p>These are the URLs embedded in issued certificates. If you use custom URLs, publish each generation’s files there and replace the CRL after every refresh.</p>
+          ${ca.crlPublicationParked && html`<p class="notice">CRL publication is parked. Check the publication failure in <a href="#alerts">Alerts</a>, then retry.</p>
+            <div class="actions">${button('Retry CRL publication', { action: 'retry-issuing-crl', data: { id: ca.id }, allowed: may('manage'), reason: roleReason('manage') })}</div>`}
+          ${table([fit('Generation'), 'Publication URLs and files', fit('CRL status'), fit('Keep published until')],
+            [...ca.generations].reverse().map((g) => {
+              const download = (extension) => apiPath(ca.id) + '/publications/' + g.generation + '.' + extension;
+              return [
+                html`<strong>${g.generation}</strong><small>${g.active ? 'Current' : 'Previous'}</small><small>CA expires ${V.ui.date(g.notAfter)}</small>`,
+                html`<a href="${download('crt')}" download aria-label="Download CA certificate for generation ${g.generation}">Download certificate</a>
+                  <small class="break"><code>${g.issuerUrl}</code></small>
+                  <a href="${download('crl')}" download aria-label="Download revocation list for generation ${g.generation}">Download CRL</a>
+                  <small class="break"><code>${g.crlUrl}</code></small>`,
+                html`${Date.parse(g.crlNextUpdate) <= clock.now() ? chip('error', 'Past next update') : chip('success', 'Current')}
+                  <small>CRL ${g.crlNumber} · signed ${dateTime(g.crlThisUpdate)}</small><small>Next update ${dateTime(g.crlNextUpdate)}</small>`,
+                html`${g.serveUntil ? dateTime(g.serveUntil) : 'While current'}
+                  <small>${g.lastLeafExpiresAt ? 'Last leaf expires ' + dateTime(g.lastLeafExpiresAt) : 'No certificates issued'}</small>`,
+              ];
+            }), 'Files and publication URLs by CA generation')}`
+      : empty('No published files yet', 'The CA certificate and its first CRL are available after activation.'), { count: ca.generations.length });
+  }
+
+  function revocationPanel(revocations) {
+    const revocationState = (r) => {
+      if (r.crlStatus === 'published') return html`${chip('success', 'Published by VERNIMP')}<small>CRL ${r.crlNumber} · ${dateTime(r.publishedAt)}</small>`;
+      if (r.crlStatus === 'expired') return chip('neutral', 'Expired before publication');
+      return chip('warning', 'Waiting for CRL refresh');
+    };
+    return panel('Revocations', revocations.length
+      ? table(['Certificate version', fit('Generation'), 'Reason', fit('Revoked'), fit('CRL publication')],
+          revocations.map((r) => [
+            html`<a href="#certificates/${r.certificateId}">${r.certificateName}</a><small>Serial <code>${r.serial}</code></small>`,
+            r.generation,
+            reasons[r.reasonCode],
+            dateTime(r.revokedAt),
+            revocationState(r),
+          ]), 'Certificate revocations')
+      : empty('No revocations recorded', 'Open a certificate issued by this CA to revoke one of its versions.'), { count: revocations.length });
+  }
+
+  views['issuing-ca'] = {
+    ...settingsView,
+    title: ({ ca }) => ca.name,
+    async load({ id }) {
+      const [ca, { revocations }] = await Promise.all([load(id), api.call('issuingRevocations', { params: { id } })]);
+      return { ca, revocations };
+    },
+    render({ ca, revocations }, { resume, continuation = '' } = {}) {
+      const heading = ca.pendingGeneration ? 'Review signed certificate'
+        : ca.activeGeneration ? 'Renew CA certificate' : 'Activate CA';
+      const action = ca.pendingGeneration ? linkButton(heading, href(ca.id) + '/upload' + continuation, 'primary')
+        : ca.activeGeneration ? linkButton(heading, href(ca.id) + '/renew')
+        : button(heading, { action: 'activate-issuing-root', tone: 'primary', allowed: may('manage'), reason: roleReason('manage') });
+      return html`${title(ca.name, rootCA(ca) ? 'VERNIMP root CA' : 'VERNIMP subordinate CA', may('manage') ? action : '')}
+        ${facts([
+          ['State', state(ca), ca.pendingGeneration && ca.activeGeneration ? 'Generation ' + ca.pendingGeneration + ' is awaiting its signed certificate.' : ''],
+          ['Environment', ca.pendingGeneration && !ca.activeGeneration ? 'Assigned at activation' : environment(ca.environment)],
+          ['Signing generation', ca.activeGeneration || 'None yet'],
+          ['CA certificate expires', ca.notAfter ? dateTime(ca.notAfter) : 'After activation'],
+        ])}
+        ${resume && may('manage') && html`<div class="actions">${ca.activeGeneration
+          ? linkButton('Continue to certificate', resume, 'primary')
+          : html`<p>Activate this CA to use it for the first certificate.</p>${linkButton('Back to certificate setup', resume)}`}</div>`}
+        ${ca.pendingGeneration && panel('Certificate signing request', html`<p>Download the CSR for generation ${ca.pendingGeneration}. Have your signing CA issue the requested certificate, then return with the signed certificate and its chain to the root.</p>
+          <div class="actions">${linkButton('Download CSR', apiPath(ca.id) + '/csr')}</div>`)}
+        ${V.templates.renderTemplatePanel({ ...ca, source: 'vernimp' })}
+        ${publicationPanel(ca)}
+        ${revocationPanel(revocations)}
+        ${panel('Issuance policy', html`<dl class="definition">
+          <div><dt>Subject</dt><dd>${ca.policy.subject}</dd></div>
+          <div><dt>CA signing key</dt><dd>${ca.policy.keyPolicy}</dd></div>
+          <div><dt>Maximum subordinate CA depth</dt><dd>${ca.policy.pathLength}</dd></div>
+          <div><dt>Issued certificate validity</dt><dd>${ca.policy.leafValidityDays} days</dd></div>
+          <div><dt>CRL validity</dt><dd>${ca.policy.crlValidityDays} days</dd></div>
+          <div><dt>Default certificate use</dt><dd>${ekus.find((e) => e.value === ca.policy.ekuTemplate)?.label}</dd></div>
+          <div><dt>Key usages</dt><dd>${ca.policy.keyUsages.map((k) => k.replaceAll('_', ' ')).join(', ')}</dd></div>
+          <div><dt>Allowed name patterns</dt><dd>${ca.policy.allowedNamePatterns?.join(', ') || 'Any name permitted by the signing chain'}</dd></div>
+          <div><dt>Permitted DNS domains</dt><dd>${ca.policy.permittedDNSDomains?.join(', ') || 'No additional constraints'}</dd></div>
+          <div><dt>Excluded DNS domains</dt><dd>${ca.policy.excludedDNSDomains?.join(', ') || 'None'}</dd></div>
+        </dl>`)}`;
+    },
+  };
+
+  function activation(ca, spec, review = {}) {
+    return V.approvals.perform({
+      ...spec,
+      question: { action: 'ca_activate', caProfileId: ca.id, ...review },
+      subjects: [caSubject(ca)],
+      confirmObject: { type: 'ca_profile', id: ca.id },
+    });
+  }
+
+  // A failed preparation stays next to the button that started it, so it is still readable after a
+  // toast would have faded. A page that was left meanwhile gets no late message.
+  function activationProblem(el, id, message) {
+    const noteId = 'activation-error-' + id;
+    let note = el.ownerDocument.getElementById(noteId);
+    if (!note && !message) return;
+    if (!note) {
+      note = el.ownerDocument.createElement('p');
+      note.id = noteId;
+      note.className = 'error-text';
+      note.setAttribute('role', 'alert');
+      (el.closest('.page-title') || el).after(note);
+    }
+    note.textContent = message;
+    if (message) el.setAttribute('aria-describedby', noteId);
+    else el.removeAttribute('aria-describedby');
+  }
+
+  async function activateRoot(el, ca, reload) {
+    const params = { id: ca.id };
+    let fingerprint;
+    activationProblem(el, ca.id, '');
+    if (ca.environment === 'production') {
+      el.disabled = true;
+      try {
+        ({ fingerprint } = await api.call('prepareIssuingRoot', { params, body: {}, idempotencyKey: api.newKey() }));
+      } catch (error) {
+        if (el.isConnected) activationProblem(el, ca.id, 'Activation could not be prepared. ' + V.forms.explain(error, { write: false }) +
+          ' Nothing was activated. Fix the cause, then try again.');
+        return;
+      } finally {
+        el.disabled = false;
+      }
+      if (!el.isConnected) return;
+    }
+    return activation(ca, {
+      heading: 'Activate ' + ca.name,
+      body: html`<p>Activation publishes the root certificate and its first CRL. Review the certificate before distributing it as a trust anchor.</p>`,
+      confirm: 'Activate CA',
+      done: 'CA certificate activated.',
+      request: () => ['activateIssuingRoot', { params, body: fingerprint ? { fingerprint } : undefined }],
+      after: reload,
+    }, { caFingerprint: fingerprint });
+  }
+  V.actions.register('activate-issuing-root', (el) => activateRoot(el, V.current.data.ca, () => V.app.reload()));
+  V.actions.register('setup-issuing-ca', async (el) => {
+    const context = V.actions.context(el);
+    el.disabled = true;
+    activationProblem(el, el.dataset.id, '');
+    try {
+      const ca = await load(el.dataset.id);
+      if (!el.isConnected) return;
+      if (!ca.activeGeneration && !ca.pendingGeneration) return await activateRoot(el, ca, context.reload);
+      if (!ca.pendingGeneration) {
+        await context.reload();
+        return;
+      }
+      const { openModal, closeModal } = V.ui;
+      const root = openModal(html`<h2 id="modal-title">Upload signed certificate for ${ca.name}</h2>
+        <p>Download the CSR and have the signing CA issue a certificate. Upload the signed certificate and its parent chain in signing order, ending with the root.</p>
+        <div class="actions">${linkButton('Download CSR', apiPath(ca.id) + '/csr')}</div>
+        <div id="issuing-ca-upload"></div>`, { wide: true });
+      views['issuing-ca-upload'].bind(root, ca, {}, {
+        onSaved: () => context.reload(), close: closeModal,
+      });
+    } catch (error) {
+      if (el.isConnected) activationProblem(el, el.dataset.id, 'The CA could not be loaded. ' + V.forms.explain(error, { write: false }) +
+        ' Nothing was changed. Try again.');
+    } finally {
+      el.disabled = false;
+    }
+  });
+
+  V.actions.register('retry-issuing-crl', async (el) => {
+    try {
+      await api.call('retryIssuingCrl', { params: { id: el.dataset.id } });
+      toast('CRL publication will retry on the next scheduled pass.');
+      await V.app.reload();
+    } catch (error) {
+      toast(V.forms.explain(error));
+    }
+  });
+
+  // File selection and pasting both populate the same labelled PEM fields.
+  function pemProblem(value, many) {
+    const blocks = value.match(/-----BEGIN CERTIFICATE-----[\t ]*\r?\n[A-Za-z0-9+/=\t \r\n]+-----END CERTIFICATE-----/g) || [];
+    if (!blocks.length || (!many && blocks.length !== 1) || blocks.join('').replace(/\s/g, '') !== value.replace(/\s/g, '')) {
+      return many ? 'Enter the parent CA certificates in PEM format.' : 'Enter one signed CA certificate in PEM format.';
+    }
+    return '';
+  }
+
+  function bindFile(root, id, target, many) {
+    const input = $(id, root);
+    const field = $(target, root);
+    const error = $(id + '-error', root);
+    input.addEventListener('change', async () => {
+      const file = input.files[0];
+      if (!file) return;
+      input.value = '';
+      try {
+        if (file.size > 1024 * 1024) throw new Error('Choose a PEM file smaller than 1 MiB.');
+        const contents = (await file.text()).trim();
+        const problem = pemProblem(contents, many);
+        if (problem) throw new Error(problem);
+        field.value = contents;
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        error.textContent = '';
+        field.focus();
+      } catch (failure) {
+        error.textContent = failure.message;
+        input.focus();
+      }
+    });
+  }
+
+  views['issuing-ca-upload'] = {
+    ...settingsView,
+    title: 'Upload signed certificate',
+    form: true,
+    load: ({ id }) => load(id),
+    render: (ca, route) => !may('manage') ? denied('Upload signed certificate')
+      : html`${title('Upload signed certificate', ca.name, linkButton('Back to CA', href(ca.id) + (route?.continuation || '')))}
+        ${ca.pendingGeneration ? panel('Generation ' + ca.pendingGeneration, html`<p>Select PEM files or paste their contents. Provide the signed certificate on its own and the parent chain in signing order, ending with the root. A single-use approval is required to activate the certificate.</p>
+          <div id="issuing-ca-upload"></div>`, { id: 'issuing-upload-form-title' })
+          : panel('No pending request', html`<p>Open the CA to see its current certificate and renewal options.</p>`)}`,
+    bind(root, ca, _route, { onSaved, close } = {}) {
+      const host = $('#issuing-ca-upload', root);
+      if (!host) return;
+      const fileInput = (id, label) => html`<div class="field"><label for="${id}">${label}</label>
+        <input type="file" id="${id}" accept=".pem,.crt,.cer" aria-describedby="${id}-error" />
+        <p id="${id}-error" class="field-error" role="alert"></p></div>`;
+      V.forms.mount(host, {
+        id: 'issuing-upload-form',
+        labelledBy: close ? 'modal-title' : undefined,
+        intro: html`${fileInput('ca-certificate-file', 'Choose signed certificate file')}${fileInput('ca-chain-file', 'Choose parent chain file')}`,
+        submit: 'Review activation',
+        cancel: !close && { href: href(ca.id) + (_route?.continuation || '') },
+        onCancel: close,
+        fields: [
+          { name: 'certificatePem', label: 'Signed CA certificate', type: 'textarea', mono: true, rows: 4, required: true, validate: (pem) => pemProblem(pem, false) },
+          { name: 'chainPem', label: 'Parent chain through the root', type: 'textarea', mono: true, rows: 5, required: true, validate: (pem) => pemProblem(pem, true) },
+        ],
+        onSubmit(body) {
+          return activation(ca, {
+            heading: 'Activate signed certificate for ' + ca.name,
+            body: html`<p>VERNIMP checks the signed certificate against its CSR and the supplied chain before activating generation ${ca.pendingGeneration}. The root of that chain determines the CA’s environment.</p>`,
+            confirm: 'Activate CA',
+            done: 'Signed CA certificate activated.',
+            request: () => ['uploadIssuingCertificate', { params: { id: ca.id }, body }],
+          }, { signedCa: body });
+        },
+        onSuccess: () => {
+          if (onSaved) onSaved();
+          else location.hash = href(ca.id) + (_route?.continuation || '');
+        },
+      });
+      bindFile(root, '#ca-certificate-file', '#issuing-upload-form-certificatePem', false);
+      bindFile(root, '#ca-chain-file', '#issuing-upload-form-chainPem', true);
+    },
+  };
+
+  views['issuing-ca-renew'] = {
+    ...settingsView,
+    title: 'Renew CA certificate',
+    form: true,
+    load: ({ id }) => load(id),
+    render: (ca) => !may('manage') ? denied('Renew CA certificate')
+      : html`${title('Renew CA certificate', ca.name, linkButton('Back to CA', href(ca.id)))}
+        ${ca.activeGeneration && !ca.pendingGeneration
+          ? panel('Generation ' + (ca.activeGeneration + 1), html`<p>Publication URLs apply to new certificates. Existing certificates continue to use their original URLs.</p>
+            ${rootCA(ca) && html`<p>Distribute the renewed root certificate to the clients that will trust it and keep the previous root trusted until its certificates expire.</p>`}
+            <div id="issuing-ca-renew"></div>`, { id: 'issuing-renew-form-title' })
+          : panel('Renewal unavailable', html`<p>Complete the pending activation before starting another generation.</p>`)}`,
+    bind(root, ca) {
+      const host = $('#issuing-ca-renew', root);
+      if (!host) return;
+      V.forms.mount(host, {
+        id: 'issuing-renew-form',
+        submit: rootCA(ca) ? 'Review renewal' : 'Prepare new CSR',
+        cancel: { href: href(ca.id) },
+        fields: [
+          { name: 'reuseKey', label: 'Reuse the current signing key', type: 'checkbox', hint: 'Leave unchecked to generate a new key in the vault.' },
+          ...publicationFields(),
+        ],
+        async onSubmit(values, { keyFor }) {
+          const body = { ...values, expectedGeneration: ca.activeGeneration };
+          const params = { id: ca.id };
+          if (rootCA(ca) && ca.environment === 'production') {
+            const draft = await api.call('prepareIssuingRoot', { params, body, idempotencyKey: keyFor(body, 'prepare-activation') });
+            keyFor.forget(body, 'prepare-activation');
+            body.fingerprint = draft.fingerprint;
+          }
+          const request = () => ['renewIssuingCa', { params, body }];
+          if (rootCA(ca)) return activation(ca, {
+            heading: 'Renew ' + ca.name,
+            body: html`<p>Generation ${ca.activeGeneration + 1} becomes the signing CA. Its certificate uses ${body.reuseKey ? 'the current key' : 'a new key'}.</p>`,
+            confirm: 'Renew CA certificate',
+            done: 'CA certificate renewed.',
+            request,
+          }, { caFingerprint: body.fingerprint });
+          return api.call('renewIssuingCa', { ...request()[1], idempotencyKey: keyFor(body) });
+        },
+        onSuccess(result) {
+          if (!rootCA(ca)) V.forms.created(result, 'CSR prepared. Download it from the CA page.');
+          location.hash = href(ca.id);
+        },
+      });
+    },
+  };
+
+  V.issuingCA = {
+    href,
+    versionAction(c, version) {
+      const recorded = c.revocations?.find((r) => r.versionId === version.id);
+      if (recorded) return chip('error', 'Revoked');
+      if (Date.parse(version.notAfter) <= clock.now()) return '';
+      return button(c.restoreRevocation ? 'Record missing revocation…' : 'Revoke…', { action: 'revoke-issuing-version', data: { id: version.id }, allowed: may('manage'), reason: roleReason('manage') });
+    },
+  };
+
+  V.actions.register('revoke-issuing-version', (el) => {
+    const c = V.current.data;
+    const version = c.versions.find((v) => v.id === el.dataset.id);
+    const ca = c.issuingCa;
+    if (!version || !ca) return;
+    return V.approvals.perform({
+      heading: (c.restoreRevocation ? 'Record missing revocation for version ' : 'Revoke version ') + version.number + ' of ' + c.name,
+      body: html`${c.restoreRevocation && html`<p class="notice">Use only for an existing revocation missing from this backup. Check the original serial, version and reason. Publication stays on hold until restore acknowledgement.</p>`}<p>Revocation is permanent. Clients that check this CA’s CRL can reject the certificate after publication. Replace the version on systems that still serve it.</p>
+        <div class="field"><label for="ca-revocation-reason">Reason</label><select id="ca-revocation-reason">
+          ${Object.entries(reasons).map(([code, label]) => html`<option value="${code}">${label}</option>`)}
+        </select></div>`,
+      question: { action: 'ca_revoke', caProfileId: ca.id, versionId: version.id },
+      subjects: [{ type: 'certificate', id: c.id, name: c.name, environment: c.environment }, caSubject(ca), { type: 'version', id: version.id, name: c.name + ' · Version ' + version.number }],
+      confirmObject: { type: 'certificate', id: c.id },
+      typedTarget: c.name,
+      confirm: 'Revoke version',
+      tone: 'danger',
+      acknowledge: 'I understand that this version cannot be restored.',
+      request: (root) => ['revokeIssuingVersion', { params: { id: ca.id },
+        body: { versionId: version.id, ...(c.restoreRevocation && { restoreRevocation: true }), reasonCode: Number($('#ca-revocation-reason', root).value) } }],
+      after(result) {
+        toast(result.crlStatus === 'published' ? 'Revocation published by VERNIMP.' : 'Revocation recorded. See the CA page for CRL status.');
+        return V.app.reload();
+      },
+    });
+  });
+})();

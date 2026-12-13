@@ -1,0 +1,49 @@
+/* Keep the policy editor readable without extending the dialog beyond the viewport. */
+dialog:has([data-template-editor]) {
+  width: min(940px, 94vw);
+}
+[data-template-editor] .form {
+  max-width: none;
+}
+.template-policy-columns,
+.template-subject-rules {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--space-5);
+}
+.template-policy-columns .field {
+  margin-bottom: var(--space-3);
+}
+.template-policy-columns .subheading {
+  margin-bottom: var(--space-3);
+}
+.template-subject-rules .field-flag {
+  display: none;
+}
+[data-template-editor] .form-actions,
+.template-list-actions {
+  justify-content: flex-end;
+  border-top: 1px solid var(--line);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+}
+[data-template-editor] .form-actions {
+  position: sticky;
+  bottom: calc(-1 * var(--overlay-inset));
+  padding-bottom: var(--space-3);
+  background: var(--surface);
+}
+[data-template-editor] .form-actions .form-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+@media (max-width: 720px) {
+  .template-policy-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 430px) {
+  .template-subject-rules {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

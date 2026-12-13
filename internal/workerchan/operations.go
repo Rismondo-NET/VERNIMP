@@ -1,0 +1,843 @@
+package workerchan
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/backup"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/remote"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/updates"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+)
+
+const (
+	passwordPurpose = "worker-pfx-password"
+	SilentCondition = "host_silent"
+	LeaseCondition  = "worker_lease_unknown"
+	SilentAfter     = 5 * time.Minute
+)
+
+type record struct {
+	id, host, job, delivery, state, raw, result, status, lease string
+	expires, offered                                           int64
+	artifact, password                                         sql.NullString
+}
+
+const opCols = `id,host_id,job_id,COALESCE(delivery_id,''),state,operation,result,reported_status,lease,expires_ms,artifact_digest,password_secret_id,offered_ms`
+
+// An invalidated live lease may still be executing on the agent. Do not give
+// it new work (even read-back) until the original deadline.
+const openLease = `(state='leased' OR (state='unknown' AND lease<>'' AND expires_ms>?))`
+
+func scanOp(row interface{ Scan(...any) error }) (record, error) {
+	var r record
+	err := row.Scan(&r.id, &r.host, &r.job, &r.delivery, &r.state, &r.raw, &r.result, &r.status, &r.lease, &r.expires, &r.artifact, &r.password, &r.offered)
+	return r, err
+}
+
+func (r record) operation() (Operation, error) {
+	var o Operation
+	if json.Unmarshal([]byte(r.raw), &o) != nil || o.Validate() != nil {
+		return o, ErrUnavailable
+	}
+	return o, nil
+}
+
+func (c *Channel) erase(ctx context.Context, tx *sql.Tx, r record) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE worker_operations SET artifact_digest=NULL,password_secret_id=NULL WHERE id=?`, r.id); err != nil {
+		return err
+	}
+	if r.password.Valid {
+		_, err := tx.ExecContext(ctx, `DELETE FROM secrets WHERE id=?`, r.password.String)
+		return err
+	}
+	return nil
+}
+
+// invalidate is called only with fixed internal SQL predicates. Once a lease
+// disappears its outcome is unknown and its credentials are destroyed.
+func (c *Channel) invalidate(ctx context.Context, tx *sql.Tx, predicate string, args ...any) error {
+	rows, err := tx.QueryContext(ctx, `SELECT `+opCols+` FROM worker_operations WHERE state IN ('offered','leased') AND (`+predicate+`)`, args...)
+	if err != nil {
+		return err
+	}
+	var expired []record
+	for rows.Next() {
+		r, err := scanOp(rows)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		expired = append(expired, r)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, r := range expired {
+		if err := c.erase(ctx, tx, r); err != nil {
+			return err
+		}
+		if r.lease == "" {
+			op, err := r.operation()
+			if err == nil && op.Enrollment != nil {
+				// No agent obtained this offer. Journal a local conclusion so
+				// there is no unknown external effect to hold future updates.
+				result, _ := json.Marshal(EnrollmentResult{State: "not_leased", RequestID: op.Enrollment.RequestID})
+				if _, err := tx.ExecContext(ctx, `UPDATE worker_operations SET state='reported',result=?,reported_status='ok' WHERE id=?`, string(result), r.id); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE worker_operations SET state='unknown' WHERE id=?`, r.id); err != nil {
+			return err
+		}
+		if r.state == "leased" {
+			if err := c.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "worker.lease_unknown", ObjectType: "worker_host", ObjectID: r.host,
+				Detail: map[string]any{"operation": r.id, "job": r.job}}); err != nil {
+				return err
+			}
+			if err := c.Audit.RaiseAlertWithEvidence(ctx, tx, "worker_host", r.host, LeaseCondition, "A worker lease ended without an accepted report; read back before repeating any change.", map[string]any{"operation": r.id, "job": r.job}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (c *Channel) expire(ctx context.Context, tx *sql.Tx) error {
+	return c.invalidate(ctx, tx, `(state='leased' AND expires_ms<=?) OR job_id IN (SELECT id FROM jobs WHERE state NOT IN ('queued','running'))`, store.Ms(c.Clock.Now()))
+}
+
+func silence(h Host, now time.Time) bool {
+	last := h.LastSeen
+	if last.IsZero() {
+		last = h.Created
+	}
+	return !now.Before(last.Add(SilentAfter))
+}
+
+// Sweep opens one alert per silent host and destroys credentials when leases
+// end, even when no worker or delivery is asking to use the channel.
+func (c *Channel) Sweep(ctx context.Context) error {
+	hosts, err := c.Hosts(ctx)
+	if err != nil {
+		return err
+	}
+	return c.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := c.expire(ctx, tx); err != nil {
+			return err
+		}
+		if paused, err := backup.Quarantined(ctx, tx); err != nil || paused {
+			return err
+		}
+		if err := c.expireAgentUpdates(ctx, tx); err != nil {
+			return err
+		}
+		for _, old := range hosts {
+			if old.State != "active" || !silence(old, c.Clock.Now()) {
+				continue
+			}
+			h, err := get(ctx, tx, old.ID)
+			if err != nil {
+				return err
+			}
+			if h.State != "active" || !silence(h.Host, c.Clock.Now()) {
+				continue
+			}
+			last := "never"
+			if !h.LastSeen.IsZero() {
+				last = h.LastSeen.UTC().Format(time.RFC3339)
+			}
+			message := "The host is not polling; deliveries wait for it to reconnect. Last seen: " + last + "."
+			evidence := map[string]any{"lastSeen": last}
+			if !c.Clock.Now().Before(h.NotAfter) {
+				message = cause.Sentence(cause.Cause{Code: cause.HostIdentityExpired}, false) + " Last seen: " + last + "."
+				evidence["cause"] = cause.HostIdentityExpired
+				evidence["notAfter"] = h.NotAfter.UTC().Format(time.RFC3339)
+			}
+			var unchanged bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM alerts WHERE object_type='worker_host' AND object_id=? AND condition=? AND state='open' AND message=?)`, h.ID, SilentCondition, message).Scan(&unchanged); err != nil {
+				return err
+			}
+			if unchanged {
+				continue
+			}
+			if err := c.Audit.RaiseAlertWithEvidence(ctx, tx, "worker_host", h.ID, SilentCondition, message, evidence); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Call returns a retained result or offers the next ordered call after the
+// engine recorded intent. It does not wait on a goroutine or keep a key open.
+func (c *Channel) Call(ctx context.Context, connectionID string, o Operation) (json.RawMessage, error) {
+	// Removal remains disabled until a retention policy can prove that a
+	// candidate is ours, unused, and not either protected fingerprint.
+	if o.Kind == RemoveOld {
+		return nil, remote.Errorf(remote.Terminal, "worker certificate removal is not enabled")
+	}
+	if o.Validate() != nil {
+		return nil, remote.Errorf(remote.Terminal, "invalid typed operation")
+	}
+	call, ok := engine.NextExternalCall(ctx)
+	if !ok {
+		return nil, remote.Errorf(remote.Terminal, "live worker inventory requires a journaled delivery or host inspection")
+	}
+	return c.call(ctx, connectionID, o, call)
+}
+
+func (c *Channel) call(ctx context.Context, connectionID string, o Operation, call engine.ExternalCall) (json.RawMessage, error) {
+	raw, _ := json.Marshal(o)
+	prefix := fmt.Sprintf("%s/%d/%s/%d/%t/", call.JobID, call.JobAttempt, call.Step, call.Attempt, call.Reconciling)
+	key := fmt.Sprintf("%s%d/%x", prefix, call.Index, sha256.Sum256(raw))
+	var r record
+	var h identity
+	var ahead bool
+	err := c.DB.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		h, err = scanIdentity(tx.QueryRowContext(ctx, `SELECT `+hostCols+` FROM worker_hosts WHERE connection_id=?`, connectionID))
+		if err != nil {
+			return err
+		}
+		if err := h.deliveryStatus(c.Clock.Now()); err != nil {
+			return err
+		}
+		if !h.acceptsBindings(o) {
+			return remote.Errorf(remote.Terminal, "the host platform does not support this worker binding")
+		}
+		if !readOnly(o.Kind) {
+			if err := h.requireDelivery(); err != nil {
+				return err
+			}
+		}
+		if err = c.expire(ctx, tx); err != nil {
+			return err
+		}
+		r, err = scanOp(tx.QueryRowContext(ctx, `SELECT `+opCols+` FROM worker_operations WHERE call_key=? AND host_id=?`, key, h.ID))
+		if o.Kind == Bind && r.lease == "" && (err == nil || errors.Is(err, sql.ErrNoRows)) {
+			if err := h.CheckBindingPayload(*o.Binding); err != nil {
+				return err
+			}
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		// Discard an unleased offer from an interrupted attempt. A leased
+		// one may have changed the host; wait for it before reconciling.
+		if err = c.invalidate(ctx, tx, `job_id=? AND state='offered' AND substr(call_key,1,?)<>?`, call.JobID, len(prefix), prefix); err != nil {
+			return err
+		}
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_operations WHERE host_id=? AND `+openLease+`)`, h.ID, store.Ms(c.Clock.Now())).Scan(&ahead); err != nil || ahead {
+			return err
+		}
+		j, err := engine.JobIn(ctx, tx, call.JobID)
+		if err != nil {
+			return err
+		}
+		if j.State != engine.JobRunning {
+			return ErrInvalid
+		}
+		var delivery any
+		switch j.SubjectType {
+		case dnsCertificateSubject, dnsCleanupSubject:
+			if o.Kind != DNSChallenge {
+				return ErrInvalid
+			}
+			if err := c.authorizeDNS(ctx, tx, j, h, *o.DNS); err != nil {
+				return err
+			}
+		case inspectionSubject:
+			if !inspectionOperation(j, h, o) {
+				return ErrInvalid
+			}
+		case "deployment":
+			if o.Kind == DNSChallenge {
+				return ErrInvalid
+			}
+			var id, ownConnection, mode string
+			if err := tx.QueryRowContext(ctx, `SELECT d.id,c.connection_profile_id,d.mode FROM deployments d
+				JOIN consumers c ON c.id=d.consumer_id WHERE d.id=?`, j.SubjectID).Scan(&id, &ownConnection, &mode); err != nil {
+				return err
+			}
+			if ownConnection != connectionID || (mode != "deploy" && !readOnly(o.Kind)) {
+				return ErrInvalid
+			}
+			delivery = id
+		default:
+			return ErrInvalid
+		}
+		id := store.NewID("wop")
+		_, err = tx.ExecContext(ctx, `INSERT INTO worker_operations(id,call_key,host_id,job_id,delivery_id,state,operation,offered_ms)
+			VALUES(?,?,?,?,?,'offered',?,?)`, id, key, h.ID, call.JobID, delivery, string(raw), store.Ms(c.Clock.Now()))
+		return err
+	})
+	var parked *engine.Parked
+	switch {
+	case errors.As(err, &parked):
+		return nil, parked
+	case errors.Is(err, ErrAuth), errors.Is(err, store.ErrNotFound):
+		return nil, remote.Errorf(remote.Terminal, "the enrolled host is unavailable")
+	case errors.Is(err, ErrInvalid) || errors.Is(err, ErrConflict):
+		if o.Kind == DNSChallenge {
+			return nil, remote.Errorf(remote.Terminal, "the Windows DNS worker or record does not match the authorized DNS profile")
+		}
+		return nil, remote.Errorf(remote.Terminal, "worker delivery does not identify an approved binding")
+	case err != nil:
+		return nil, remote.Errorf(remote.Retryable, "the worker operation could not be journaled")
+	}
+	switch r.state {
+	case "reported":
+		if r.status == "ok" {
+			return json.RawMessage(r.result), nil
+		}
+		return nil, reportedOperationFailure(o.Kind, r.result)
+	case "unknown":
+		if o.Kind == DNSChallenge {
+			return nil, cause.With(remote.Errorf(remote.Unknown, "The Windows DNS lease ended without a confirmed result"), cause.DNSWriteUnknown, nil)
+		}
+		return nil, remote.Errorf(remote.Unknown, "the worker lease outcome is unknown; read back before repeating a change")
+	}
+	reason := "waiting for the worker operation report"
+	if ahead {
+		reason = "waiting for an earlier worker lease to end before read-back"
+	}
+	after := 2 * time.Second
+	if silence(h.Host, c.Clock.Now()) {
+		reason = "the host is not answering; waiting for it to poll"
+		after = 10 * time.Second
+	}
+	return nil, &engine.Wait{After: after, Reason: reason, Free: o.Kind != DNSChallenge}
+}
+
+type Lease struct {
+	Mode                  string
+	AgentPolicy           string
+	AgentAck              string
+	AgentRollbackOverride string
+	ID                    string
+	Lease                 string
+	Seconds               int
+	Operation             Operation
+	Password              vault.Secret
+	ArtifactToken         vault.Secret
+	BindingPasswords      map[string]vault.Secret
+	LinuxRemovedReceipts  []string
+	LinuxReceiptRetention bool
+}
+
+func ready(ctx context.Context, tx *sql.Tx) error {
+	paused, err := backup.Quarantined(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if paused {
+		return ErrConflict
+	}
+	return nil
+}
+
+const activeJob = `EXISTS(SELECT 1 FROM jobs j WHERE j.id=worker_operations.job_id AND j.state IN ('queued','running'))
+	AND (delivery_id IS NULL OR EXISTS(SELECT 1 FROM deployments d JOIN consumers c ON c.id=d.consumer_id
+	WHERE d.id=worker_operations.delivery_id AND c.paused=0))`
+
+// Authorize at lease and artifact time as well as on the scheduler pass: an
+// administrator can pause a consumer or revoke approval while an offer waits.
+func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identity, o Operation) error {
+	if !readOnly(o.Kind) && h.Mode != ModeDeliver {
+		return ErrConflict
+	}
+	if !h.acceptsBindings(o) {
+		return ErrConflict
+	}
+	j, err := engine.JobIn(ctx, tx, r.job)
+	if err != nil {
+		return err
+	}
+	if j.State != engine.JobQueued && j.State != engine.JobRunning {
+		return ErrConflict
+	}
+	if o.Enrollment != nil {
+		err := c.authorizeEnrollment(ctx, tx, j, h, o)
+		var parked *engine.Parked
+		if errors.As(err, &parked) {
+			return ErrConflict
+		}
+		return err
+	}
+	if o.Kind == DNSChallenge {
+		if r.delivery != "" {
+			return ErrConflict
+		}
+		err := c.authorizeDNS(ctx, tx, j, h, *o.DNS)
+		var parked *engine.Parked
+		if errors.As(err, &parked) || errors.Is(err, ErrInvalid) || errors.Is(err, store.ErrNotFound) {
+			return ErrConflict
+		}
+		return err
+	}
+	if r.delivery == "" {
+		if !inspectionOperation(j, h, o) {
+			return ErrConflict
+		}
+		return nil
+	}
+	if c.Approvals == nil {
+		return ErrUnavailable
+	}
+	d, err := store.GetDeployment(ctx, tx, r.delivery)
+	if err != nil {
+		return err
+	}
+	cn, err := store.GetConsumer(ctx, tx, d.ConsumerID)
+	if err != nil {
+		return err
+	}
+	crt, err := store.GetCertificate(ctx, tx, d.CertificateID)
+	if err != nil {
+		return err
+	}
+	if cn.ConnectionProfileID != h.ConnectionID || j.SubjectType != "deployment" || j.SubjectID != d.ID || cn.Paused {
+		return ErrConflict
+	}
+	bindings, err := store.ListBindings(ctx, tx, cn.ID, crt.ID)
+	if err != nil {
+		return err
+	}
+	sc := approval.Scope{Certificate: crt.ID, CAProfile: crt.CAProfileID, Consumer: cn.ID, Connection: h.ConnectionID, WorkerHost: h.ID}
+	for _, b := range bindings {
+		sc.Bindings = append(sc.Bindings, b.ID)
+	}
+	if o.Kind == ImportPFX || o.Kind == Bind {
+		if j.Params["action"] != approval.ActionRollback && j.Params["action"] != approval.ActionRollbackCompensating {
+			v, err := store.GetVersion(ctx, tx, d.VersionID)
+			if err != nil {
+				return err
+			}
+			if !c.Clock.Now().Before(v.NotAfter) {
+				return ErrConflict
+			}
+		}
+		places, err := store.ListDeploymentBindings(ctx, tx, d.ID)
+		if err != nil {
+			return err
+		}
+		if len(places) == 0 || d.Mode != "deploy" {
+			return ErrConflict
+		}
+		found := false
+		for _, p := range places {
+			// ImportPFX carries no selectors. A grant may have been withdrawn
+			// after planning or even between leasing and the artifact request.
+			planned := Binding{Kind: p.Kind, Params: p.Params}
+			if o.Kind == ImportPFX && !h.acceptsBinding(planned) {
+				return ErrConflict
+			}
+			current := false
+			for _, b := range bindings {
+				if p.BindingID == b.ID && bindingKey(planned) == bindingKey(Binding{Kind: b.Kind, Params: b.Params}) {
+					current = true
+					if o.Binding != nil && bindingKey(*o.Binding) == bindingKey(planned) {
+						found = true
+					}
+					break
+				}
+			}
+			if !current {
+				return ErrConflict
+			}
+		}
+		if o.Kind == Bind && !found {
+			return ErrConflict
+		}
+	}
+	if _, err := c.Approvals.Check(ctx, tx, j, sc); err != nil {
+		var parked *engine.Parked
+		if errors.As(err, &parked) {
+			return ErrConflict
+		}
+		return err
+	}
+	return nil
+}
+
+func (c *Channel) Poll(ctx context.Context, p Peer, version string) (Lease, error) {
+	return c.PollAgent(ctx, p, version, "")
+}
+
+// PollAgent returns the mode read in the same transaction that authorizes a
+// lease, including an idle poll. A previous local setting is historical.
+func (c *Channel) PollAgent(ctx context.Context, p Peer, version, legacyMode string) (Lease, error) {
+	return c.PollBinary(ctx, p, version, legacyMode, AgentPoll{})
+}
+
+func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode string, agentPoll AgentPoll) (Lease, error) {
+	if !versionName.MatchString(version) || (legacyMode != "" && legacyMode != ModeInspect && legacyMode != ModeDeliver) {
+		return Lease{}, ErrInvalid
+	}
+	if agentPoll.Linux != nil && (legacyMode != "" || !agentPoll.Linux.Valid()) {
+		return Lease{}, ErrInvalid
+	}
+	if payload := agentPoll.WindowsPayloadVersion; payload != "" && (agentPoll.Linux != nil || !updates.ValidVersion(payload)) {
+		return Lease{}, ErrInvalid
+	}
+	if !validLinuxReceiptKeys(agentPoll.Linux, agentPoll.LinuxReceiptKeys) || agentPoll.Linux == nil && agentPoll.LinuxReceiptQuarantined {
+		return Lease{}, ErrInvalid
+	}
+	if agentPoll.UpdateID != "" && (!agentPoll.Supported || !validID(agentPoll.UpdateID)) {
+		return Lease{}, ErrInvalid
+	}
+	if ((agentPoll.RolledBack || agentPoll.Committed || agentPoll.RollbackRefused) && agentPoll.UpdateID == "") ||
+		(agentPoll.RolledBack && agentPoll.Committed) || (agentPoll.RollbackRefused && (agentPoll.RolledBack || agentPoll.Committed)) {
+		return Lease{}, ErrInvalid
+	}
+	var out Lease
+	err := c.DB.Tx(ctx, func(tx *sql.Tx) error {
+		h, err := c.peer(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if err := ready(ctx, tx); err != nil {
+			return err
+		}
+		out.Mode = h.Mode
+		out.AgentPolicy = h.AgentUpdatePolicy
+		now := c.Clock.Now()
+		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET last_seen_ms=?,agent_version=?,receipt_digest=NULL,agent_update_supported=?,windows_payload_version=? WHERE id=?`,
+			store.Ms(now), version, agentPoll.Supported, agentPoll.WindowsPayloadVersion, h.ID); err != nil {
+			return err
+		}
+		if h.Linux != nil && (agentPoll.Linux == nil || h.Linux.Arch != agentPoll.Linux.Arch) {
+			return ErrConflict
+		}
+		if agentPoll.Linux != nil {
+			if h.Linux == nil && h.AgentVersion != "" {
+				return ErrConflict
+			}
+			scope, err := json.Marshal(agentPoll.Linux)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE worker_hosts SET linux_scope=? WHERE id=?`, string(scope), h.ID); err != nil {
+				return err
+			}
+			h.Linux = agentPoll.Linux
+			out.LinuxReceiptRetention = true
+			out.LinuxRemovedReceipts, err = c.linuxReceiptInstructions(ctx, tx, h, agentPoll)
+			if err != nil {
+				return err
+			}
+		}
+		if legacyMode != "" && h.LegacyLocalMode == "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE worker_hosts SET legacy_local_mode=? WHERE id=? AND legacy_local_mode=''`, legacyMode, h.ID); err != nil {
+				return err
+			}
+			if legacyMode == ModeInspect && h.Mode == ModeDeliver {
+				if err := c.narrowLegacyMode(ctx, tx, h); err != nil {
+					return err
+				}
+				h.Mode, out.Mode = ModeInspect, ModeInspect
+			}
+		}
+		if err = c.Audit.CloseAlert(ctx, tx, "worker_host", h.ID, SilentCondition); err != nil {
+			return err
+		}
+		if err := c.Audit.CloseAlert(ctx, tx, "connection_profile", h.ConnectionID, backup.ConditionNotContacted); err != nil {
+			return err
+		}
+		if err = c.expire(ctx, tx); err != nil {
+			return err
+		}
+		if agentPoll.RollbackRefused {
+			// Classify a refusal before expiring this poll's lease. An
+			// expiry by an earlier sweep is corrected by the same report.
+			if err := c.recordAgentRollbackRefusal(ctx, tx, h.ID, version, agentPoll.UpdateID); err != nil {
+				return err
+			}
+			out.AgentAck = agentPoll.UpdateID
+			return c.expireAgentUpdates(ctx, tx)
+		}
+		if err := c.expireAgentUpdates(ctx, tx); err != nil {
+			return err
+		}
+		if busy, err := c.reconcileAgentUpdate(ctx, tx, h, version, agentPoll, &out); err != nil || busy {
+			return err
+		}
+		r, err := scanOp(tx.QueryRowContext(ctx, `SELECT `+opCols+` FROM worker_operations WHERE host_id=? AND state='offered' AND `+activeJob+`
+			AND (? OR json_extract(operation,'$.enrollment') IS NULL)
+			AND (? OR json_extract(operation,'$.kind')<>'submit_csr' OR COALESCE(json_extract(operation,'$.enrollment.poll'),0)=0)
+			AND (? OR json_extract(operation,'$.kind')<>?)
+			AND NOT EXISTS(SELECT 1 FROM worker_operations WHERE host_id=? AND `+openLease+`) ORDER BY offered_ms,id LIMIT 1`,
+			h.ID, agentPoll.Enrollment, agentPoll.EnrollmentRecovery, agentPoll.DNSChallenge, DNSChallenge, h.ID, store.Ms(now)))
+		if errors.Is(err, sql.ErrNoRows) {
+			return c.offerAgentUpdate(ctx, tx, h, version, agentPoll, &out)
+		}
+		if err != nil {
+			return err
+		}
+		o, err := r.operation()
+		if err != nil {
+			return err
+		}
+		if o.Kind == RemoveOld {
+			return c.invalidate(ctx, tx, `id=?`, r.id)
+		}
+		if err := c.authorize(ctx, tx, r, h, o); err != nil {
+			if errors.Is(err, ErrConflict) {
+				return c.invalidate(ctx, tx, `id=?`, r.id)
+			}
+			return err
+		}
+		// Check the version on this poll in case the worker downgraded after the offer.
+		currentHost := h.Host
+		currentHost.AgentVersion = version
+		currentHost.AgentUpdateSupported = agentPoll.Supported
+		currentHost.WindowsPayloadVersion = agentPoll.WindowsPayloadVersion
+		if o.Kind == Bind && currentHost.CheckBindingPayload(*o.Binding) != nil {
+			return c.invalidate(ctx, tx, `id=?`, r.id)
+		}
+		if readOnly(o.Kind) {
+			o = currentHost.compatibleRead(o)
+			if o.Validate() != nil {
+				return ErrInvalid
+			}
+			// Validate the report against the selector actually sent to this worker.
+			wire, _ := json.Marshal(o)
+			r.raw = string(wire)
+		}
+		lease := store.NewID("wls")
+		out.ID, out.Lease, out.Seconds, out.Operation = r.id, lease, int(LeaseDuration/time.Second), o
+		out.BindingPasswords = c.linuxBindingPasswords(ctx, tx, h, o)
+		var td, sid any
+		if o.Kind == ImportPFX {
+			out.ArtifactToken, err = secret()
+			if err != nil {
+				return err
+			}
+			out.Password, err = secret()
+			if err != nil {
+				return err
+			}
+			td, _ = digest(out.ArtifactToken)
+			sid, err = c.Keys.Put(ctx, tx, r.id, passwordPurpose, out.Password)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE worker_operations SET state='leased',lease=?,expires_ms=?,artifact_digest=?,password_secret_id=?,operation=? WHERE id=?`, lease, store.Ms(now.Add(LeaseDuration)), td, sid, r.raw, r.id); err != nil {
+			return err
+		}
+		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: h.ID, Action: "worker.operation_leased", ObjectType: "worker_host", ObjectID: h.ID,
+			Detail: map[string]any{"operation": r.id, "kind": o.Kind, "delivery": r.delivery, "job": r.job}})
+	})
+	if err != nil {
+		out.Password.Zero()
+		out.ArtifactToken.Zero()
+		for _, v := range out.BindingPasswords {
+			v.Zero()
+		}
+	}
+	return out, err
+}
+
+func (c *Channel) Report(ctx context.Context, p Peer, report Report) (err error) {
+	if !validID(report.ID) || !validID(report.Lease) {
+		return ErrInvalid
+	}
+	return c.DB.Tx(ctx, func(tx *sql.Tx) error {
+		h, err := c.peer(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if err := ready(ctx, tx); err != nil {
+			return err
+		}
+		r, err := scanOp(tx.QueryRowContext(ctx, `SELECT `+opCols+` FROM worker_operations WHERE id=? AND host_id=? AND lease=?`, report.ID, h.ID, report.Lease))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrLease
+		}
+		if err != nil {
+			return err
+		}
+		o, err := r.operation()
+		if err != nil {
+			return err
+		}
+		if o.Kind == RemoveOld || (!readOnly(o.Kind) && h.Mode != ModeDeliver) {
+			return ErrLease
+		}
+		result, err := resultFor(o, report)
+		if err != nil {
+			return err
+		}
+		if r.state == "reported" && r.result == result && r.status == report.Status {
+			return nil
+		}
+		if r.state != "leased" || r.expires <= store.Ms(c.Clock.Now()) {
+			return ErrLease
+		}
+		if r.delivery == "" {
+			if err := c.authorize(ctx, tx, r, h, o); err != nil {
+				return err
+			}
+			if report.Status == "ok" && o.Enrollment == nil && o.Kind != DNSChallenge {
+				if err := c.recordObservation(ctx, tx, r, o, result); err != nil {
+					return err
+				}
+			}
+		}
+		if err = c.erase(ctx, tx, r); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE worker_operations SET state='reported',result=?,reported_status=? WHERE id=?`, result, report.Status, r.id); err != nil {
+			return err
+		}
+		if o.Kind == ReadBinding || o.Kind == Inventory || o.Enrollment != nil || o.Kind == DNSChallenge {
+			if report.Status == "ok" {
+				if err = c.Audit.CloseAlert(ctx, tx, "worker_host", h.ID, LeaseCondition); err != nil {
+					return err
+				}
+			}
+		}
+		detail := map[string]any{"operation": r.id, "kind": o.Kind, "status": report.Status}
+		if report.Status == "failed" {
+			var why FailureReason
+			if json.Unmarshal([]byte(result), &why) == nil && why.Reason != "" {
+				detail["reason"] = why.Reason
+				if why.Detail != "" {
+					detail["detail"] = why.Detail
+				}
+				if len(why.Also) > 0 {
+					detail["also"] = why.Also
+				}
+				if why.Held {
+					detail["held"] = true
+				}
+			}
+		}
+		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: h.ID, Action: "worker.operation_reported", ObjectType: "worker_host", ObjectID: h.ID, Detail: detail})
+	})
+}
+
+func validID(s string) bool {
+	if len(s) == 0 || len(s) > 80 {
+		return false
+	}
+	for _, b := range s {
+		if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Channel) Artifact(ctx context.Context, p Peer, id, lease string, token vault.Secret) ([]byte, error) {
+	if !validID(id) || !validID(lease) {
+		return nil, ErrInvalid
+	}
+	d, valid := digest(token)
+	var result []byte
+	denied := false
+	err := c.DB.Tx(ctx, func(tx *sql.Tx) error {
+		h, err := c.peer(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if err := ready(ctx, tx); err != nil {
+			return err
+		}
+		if h.Mode != ModeDeliver {
+			denied = true
+			return nil
+		}
+		r, err := scanOp(tx.QueryRowContext(ctx, `SELECT `+opCols+` FROM worker_operations WHERE id=? AND host_id=? AND lease=? AND delivery_id IS NOT NULL AND `+activeJob, id, h.ID, lease))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err != nil || !valid || !r.artifact.Valid || r.artifact.String != d || !r.password.Valid || r.state != "leased" || r.expires <= store.Ms(c.Clock.Now()) {
+			denied = true
+			return nil
+		}
+		o, err := r.operation()
+		if err != nil || o.Kind != ImportPFX {
+			return ErrUnavailable
+		}
+		if err := c.authorize(ctx, tx, r, h, o); err != nil {
+			return err
+		}
+		dep, err := store.GetDeployment(ctx, tx, r.delivery)
+		if err != nil {
+			return err
+		}
+		v, err := store.GetVersion(ctx, tx, dep.VersionID)
+		if err != nil {
+			return err
+		}
+		if dep.Mode != "deploy" || v.Fingerprint != o.Fingerprint || !c.Clock.Now().Before(v.NotAfter) {
+			return ErrConflict
+		}
+		bundle, err := pki.ParseBundle([]byte(v.LeafPEM + v.ChainPEM))
+		if err != nil || pki.Fingerprint(bundle.Leaf) != o.Fingerprint {
+			return ErrUnavailable
+		}
+		if h.Linux != nil {
+			bundle.Chain, err = LinuxServiceChain(bundle.Leaf, bundle.Chain)
+			if err != nil {
+				return ErrUnavailable
+			}
+		}
+		keyPEM, err := c.Keys.Get(ctx, tx, v.KeySecretID, v.OrderID, keystore.PurposeCertificateKey)
+		if err != nil {
+			return err
+		}
+		defer keyPEM.Zero()
+		key, err := pki.ParsePKCS8(keyPEM)
+		if err != nil {
+			return err
+		}
+		if err = pki.KeyMatchesCertificate(key, bundle.Leaf); err != nil {
+			return err
+		}
+		pw, err := c.Keys.Get(ctx, tx, r.password.String, r.id, passwordPurpose)
+		if err != nil {
+			return err
+		}
+		defer pw.Zero()
+		result, err = pki.EncodePFX(key, bundle, pw)
+		if err != nil || len(result) > MaxArtifact {
+			return ErrUnavailable
+		}
+		if err = c.erase(ctx, tx, r); err != nil {
+			return err
+		}
+		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: h.ID, Action: "worker.artifact_fetched", ObjectType: "worker_host", ObjectID: h.ID,
+			Detail: map[string]any{"operation": r.id, "delivery": r.delivery, "job": r.job}})
+	})
+	if err != nil {
+		clear(result)
+		return nil, err
+	}
+	if denied {
+		if err := c.Audit.Aggregate(ctx, audit.Event{Actor: p.id, Action: "worker.artifact_refused", ObjectType: "worker_host", ObjectID: p.id}); err != nil {
+			return nil, err
+		}
+		return nil, ErrLease
+	}
+	return result, nil
+}

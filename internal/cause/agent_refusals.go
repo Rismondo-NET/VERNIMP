@@ -1,0 +1,191 @@
+package cause
+
+// Codes carried by Windows worker operation reports.
+const (
+	AgentArtifactUnavailable                  = "artifact_unavailable"
+	AgentBindingCertificateMissingOrAmbiguous = "binding_certificate_missing_or_ambiguous"
+	AgentBindingClearRequiresOperator         = "binding_clear_requires_operator"
+	AgentBindingDesiredKeyMissing             = "binding_desired_key_missing"
+	AgentBindingIISEndpointInvalid            = "binding_iis_endpoint_invalid"
+	AgentBindingIISNotApplied                 = "binding_iis_not_applied"
+	AgentBindingInvalidHash                   = "binding_invalid_hash"
+	AgentBindingOtherStore                    = "binding_other_store"
+	AgentBindingPlaceMissingOrAmbiguous       = "binding_place_missing_or_ambiguous"
+	AgentBindingPreviousMismatch              = "binding_previous_mismatch"
+	AgentBindingRDPCustomAccount              = "binding_rdp_custom_account"
+	AgentBindingRDPKeyAccessDenied            = "binding_rdp_key_access_denied"
+	AgentBindingRDPKeyACLReadNotFound         = "binding_rdp_key_acl_read_not_found"
+	AgentBindingRDPKeyACLWriteNotFound        = "binding_rdp_key_acl_write_not_found"
+	AgentBindingRDPKeyFile                    = "binding_rdp_key_file"
+	AgentBindingRDPKeyProvider                = "binding_rdp_key_provider"
+	AgentBindingRDPListenerNotFound           = "binding_rdp_listener_not_found"
+	AgentBindingRDPPolicyOrInvalid            = "binding_rdp_policy_or_invalid"
+	AgentBindingRDGWNotConfigured             = "binding_rdgw_not_configured"
+	AgentBindingRDGWSet                       = "binding_rdgw_set"
+	AgentBindingReadbackMismatch              = "binding_readback_mismatch"
+	AgentBindingRoleMissing                   = "binding_role_missing"
+	AgentBindingRoleMissingOrAmbiguous        = "binding_role_missing_or_ambiguous"
+	AgentBindingRoleStateUnknown              = "binding_role_state_unknown"
+	AgentBindingSiteMissing                   = "binding_site_missing"
+	AgentBindingSSLFlags                      = "binding_ssl_flags"
+	AgentBindingUnknown                       = "binding_unknown"
+	AgentHoldStateUnreadable                  = "hold_state_unreadable"
+	AgentIdentityRequired                     = "identity_required"
+	AgentInventoryCertificateExpiry           = "inventory_certificate_expiry"
+	AgentInventoryLimit                       = "inventory_limit"
+	AgentLeaseExpired                         = "lease_expired"
+	AgentOperationRefused                     = "operation_refused"
+	AgentPFXChainLimit                        = "pfx_chain_limit"
+	AgentPFXConcurrentLeaf                    = "pfx_concurrent_leaf"
+	AgentPFXKeyMismatch                       = "pfx_key_mismatch"
+	AgentPFXMissingLeaf                       = "pfx_missing_leaf"
+	AgentPFXProviderLink                      = "pfx_provider_link"
+	AgentPFXStoreReadback                     = "pfx_store_readback"
+	AgentPFXType                              = "pfx_type"
+	AgentPFXUnexpectedKey                     = "pfx_unexpected_key"
+	AgentPFXUnexpectedLeaf                    = "pfx_unexpected_leaf"
+	AgentProtocolContentType                  = "protocol_content_type"
+	AgentProtocolField                        = "protocol_field"
+	AgentProtocolIP                           = "protocol_ip"
+	AgentProtocolMissing                      = "protocol_missing"
+	AgentProtocolObject                       = "protocol_object"
+	AgentProtocolPort                         = "protocol_port"
+	AgentProtocolRequestSize                  = "protocol_request_size"
+	AgentProtocolRetryAfter                   = "protocol_retry_after"
+	AgentProtocolRoute                        = "protocol_route"
+	AgentProtocolSize                         = "protocol_size"
+	AgentProtocolValue                        = "protocol_value"
+	AgentProtocolVersion                      = "protocol_version"
+	AgentTLSCertificateMissing                = "tls_certificate_missing"
+	AgentTLSCertificateName                   = "tls_certificate_name"
+	AgentTLSCertificateRoot                   = "tls_certificate_root"
+	AgentTLSCertificateUsage                  = "tls_certificate_usage"
+	AgentTLSCertificateValidity               = "tls_certificate_validity"
+	AgentTransportNotConnected                = "transport_not_connected"
+	AgentTransportRedirect                    = "transport_redirect"
+	AgentTransportTimeout                     = "transport_timeout"
+	AgentOperationFailed                      = "operation_failed"
+)
+
+var agentFailureSentences = map[string]string{
+	"binding_ldaps_restored":                  "LDAPS could not serve the requested certificate. The worker restored the previous NTDS certificate and confirmed it on port 636.",
+	"binding_ldaps_restore_not_serving":       "The worker could not confirm the previous LDAPS certificate on port 636. Check the NTDS store and LDAPS listener before retrying.",
+	"worker_role_consent_required":            "Local approval is required for this Windows role. Rerun the Windows installer with -EnableDelivery at the host console.",
+	"binding_ldaps_dc_unavailable":            "The NTDS service is unavailable or the selected DNS name does not identify this domain controller. Check NTDS and the binding’s DC FQDN.",
+	"binding_ldaps_probe_unavailable":         "The worker could not read the leaf on the domain controller’s local LDAPS listener. Check TCP 636 and the current LDAPS certificate.",
+	"binding_ldaps_store_unavailable":         "The worker could not open the NTDS Personal store. Check the AD DS role and access to the service store.",
+	"binding_ldaps_store_empty":               "The NTDS Personal store has no selected certificate. Configure and verify the initial LDAPS certificate before delivery.",
+	"binding_ldaps_store_ambiguous":           "The NTDS Personal store has more than one certificate. Check which certificate the controller serves and resolve the extra entries before retrying.",
+	"binding_ldaps_selection_uncertain":       "The NTDS Personal store and port 636 show different selections. Check the service store and refresh the LDAPS selection before retrying.",
+	"binding_ldaps_intent_unsettled":          "A previous LDAPS change is unresolved. Leave one certificate with a working key in the NTDS Personal store, refresh LDAPS, and confirm port 636 serves that certificate before retrying.",
+	"binding_ldaps_certificate_name":          "The certificate does not name this domain controller. Deliver a leaf with the controller’s exact DNS name.",
+	"binding_ldaps_previous_key_missing":      "The served LDAPS certificate has no usable key in Local Computer Personal. Make that certificate and its existing key available there before a rotation.",
+	"binding_ldaps_store_write_failed":        "The NTDS store write did not finish. Inspect the NTDS Personal store and port 636 before attempting recovery.",
+	"binding_ldaps_refresh_failed":            "AD DS did not confirm the no-restart certificate refresh. Inspect the NTDS Personal store, the local LDAP refresh permission, and port 636.",
+	"binding_winrm_unavailable":               "The worker could not read the local WinRM configuration. Check the WinRM service and permissions.",
+	"binding_winrm_listener_missing":          "Windows did not return exactly one HTTPS listener for that address. Check the listener address in WinRM.",
+	"binding_winrm_set_failed":                "WinRM did not confirm the listener update. Inspect that HTTPS listener and its policy before retrying.",
+	"binding_winrm_shared_port":               "This WinRM HTTPS listener shares a port or its HTTP.sys certificate registration belongs to another application. Use a dedicated WinRM HTTPS listener before retrying.",
+	"binding_iis_ssl_mode_mismatch":           "The IIS binding mode differs from the pairing. Check the binding’s SNI setting in IIS and update the pairing before retrying.",
+	"binding_sstp_unavailable":                "The worker could not read the active RRAS SSTP configuration. Check that Routing and Remote Access is running.",
+	"binding_sstp_selection_uncertain":        "RRAS and HTTP.sys do not confirm a single SSTP certificate. Check the RRAS security settings and wildcard SSL registrations on TCP 443.",
+	"binding_sstp_shared_port":                "The TCP 443 registrations do not match the selected SSTP ownership. Review IIS, SNI, central certificate store, and IP-specific registrations.",
+	"binding_sstp_set_failed":                 "RRAS did not confirm the SSTP certificate update. Check RRAS and the HTTP.sys registrations before retrying.",
+	"binding_sstp_http_sys_changed":           "RRAS did not preserve the expected HTTP.sys registrations and settings. Inspect the TCP 443 registrations before retrying.",
+	"binding_rds_module_missing":              "Windows could not load its RemoteDesktop module. Check that the Remote Desktop Services management tools are installed.",
+	"binding_rds_role_missing":                "The local RDS deployment did not report the selected certificate role. Check the Connection Broker and role services.",
+	"binding_rds_deployment_not_local":        "The RDS deployment includes servers outside this enrolled host. Review its members before changing any deployment certificate.",
+	"binding_rds_web_shared_port":             "The RD Web Access registration is missing, shared, or changed unexpectedly. Inspect the RDWeb site and HTTP.sys TCP 443 bindings.",
+	"binding_rds_set_failed":                  "Remote Desktop Services did not confirm the role certificate update. Check the selected role in the local deployment.",
+	"binding_https_role_scope_changed":        "The HTTPS registrations changed during a role update. Inspect and repair TCP 443 registrations before retrying.",
+	AgentArtifactUnavailable:                  "The Windows agent could not download the certificate. Check the worker connection and artifact response, then retry the delivery to get a new artifact lease.",
+	AgentBindingCertificateMissingOrAmbiguous: "The selected certificate is missing or ambiguous. Check the selected thumbprint against LocalMachine\\My. Restore the matching certificate or correct the selection on the host.",
+	AgentBindingClearRequiresOperator:         "Clearing the Windows certificate selection requires an administrator. Check the binding and restore its previous unbound state on the host if that is still the intended selection. Then inspect the host again.",
+	AgentBindingDesiredKeyMissing:             "The selected version has no usable machine key. Check that the requested certificate and its private key are installed in LocalMachine\\My. For a rollback, recover the original certificate and key before retrying.",
+	AgentBindingIISEndpointInvalid:            "An IIS HTTPS endpoint could not be interpreted. Inspect the IIS HTTPS bindings for invalid or unsupported IP, port or host name syntax, then correct the entry on the host.",
+	AgentBindingIISNotApplied:                 "IIS and HTTP.sys did not confirm the requested certificate selection. Compare the exact IIS binding and HTTP.sys SSL registration before releasing a hold or retrying.",
+	AgentBindingInvalidHash:                   "Windows returned an invalid certificate thumbprint. Inspect the role’s certificate selection and correct it on the host before retrying.",
+	AgentBindingOtherStore:                    "The IIS binding selects a certificate outside the Personal store. Review the existing store and selection in IIS. The agent can manage only bindings using LocalMachine\\My.",
+	AgentBindingPlaceMissingOrAmbiguous:       "The IIS binding selector is missing or ambiguous. Check the HTTPS site, IP, port and host name in IIS, then match the VERNIMP binding to one exact existing entry.",
+	AgentBindingPreviousMismatch:              "The binding no longer holds the certificate VERNIMP expected. Read the host again before retrying.",
+	AgentBindingRDPCustomAccount:              "Remote Desktop Services uses an unsupported service account. Check the TermService logon account. The agent grants key access only to Network Service.",
+	AgentBindingRDPKeyAccessDenied:            "An ACL denies the Remote Desktop listener access to the private key. Review the key file ACL and resolve the conflicting deny entry with the host administrator.",
+	AgentBindingRDPKeyACLReadNotFound:         "Windows reported the Remote Desktop private-key file missing while reading its permissions. Check the certificate’s machine key and confirm its ACL can be read under the agent’s account.",
+	AgentBindingRDPKeyACLWriteNotFound:        "Windows reported the Remote Desktop private-key file missing while granting Network Service access. Check the certificate’s machine key and its current ACL before retrying.",
+	AgentBindingRDPKeyFile:                    "The Remote Desktop private-key file could not be identified safely. Check the machine key container and file type for the selected certificate before granting the listener access.",
+	AgentBindingRDPKeyProvider:                "The Remote Desktop private key uses an unsupported provider. Use a supported Windows machine software key provider for the listener certificate.",
+	AgentBindingRDPListenerNotFound:           "Windows could not find the RDP-Tcp listener during a read or update. Check that Remote Desktop Services exposes the listener through its management provider and read the current selection before retrying.",
+	AgentBindingRDPPolicyOrInvalid:            "Group policy or an invalid certificate selection controls RDP-Tcp. Inspect the RDP-Tcp certificate policy and thumbprint on the host. Correct the controlling policy or selection before trying again.",
+	AgentBindingRDGWNotConfigured:             "The Remote Desktop Gateway role is unconfigured. Complete RD Gateway setup on the host before delivering to the gateway.",
+	AgentBindingRDGWSet:                       "Remote Desktop Gateway reported failure while setting the certificate. Check the gateway’s configured selection and HTTPS listener before retrying or rolling back.",
+	AgentBindingReadbackMismatch:              "Windows did not read back the requested certificate. Inspect the role’s configured selection and the certificate served on the wire. For IIS, check HTTP.sys and the exact HTTPS binding before retrying.",
+	AgentBindingRoleMissing:                   "The Windows management component is missing. Check that IIS and its management components are installed on the intended host.",
+	AgentBindingRoleMissingOrAmbiguous:        "The Windows role did not resolve to one setting. Inspect the RD Gateway or RDP-Tcp management instance and check that the binding type matches the role installed on the host.",
+	AgentBindingRoleStateUnknown:              "The Windows role state could not be established. Check the role’s WMI provider and its configuration on the host before retrying.",
+	AgentBindingSiteMissing:                   "The IIS site is missing or ambiguous. Check the IIS site name, including case, and update the selector to match the intended site.",
+	AgentBindingSSLFlags:                      "The IIS SSL flags are unsupported. Inspect sslFlags in IIS. Use a regular HTTPS binding without flags, or an SNI binding with a host name. Manage Central Certificate Store bindings separately.",
+	AgentBindingUnknown:                       "The Windows binding type is unsupported. Check the binding type and the server and agent versions before trying again.",
+	AgentHoldStateUnreadable:                  "The Windows agent could not read holds.json. Check the file and inspect the affected IIS registrations before releasing a hold.",
+	AgentIdentityRequired:                     "The Windows agent lacks a client identity. Check the host enrollment and agent status before retrying.",
+	AgentInventoryCertificateExpiry:           "The Windows inventory contains a certificate with an unsupported expiry date. Inspect the host certificate stores and the requested selections for invalid certificate dates.",
+	AgentInventoryLimit:                       "The Windows certificate inventory exceeds the reporting limit. Review the host’s certificate inventory. Remove obsolete entries only after checking their use, or inspect a specific managed certificate.",
+	AgentLeaseExpired:                         "The worker lease ran out. Check host responsiveness and wait for VERNIMP to read back the operation before retrying.",
+	AgentOperationRefused:                     "The Windows agent refused an unsupported operation. Check the agent and server versions and use an operation supported by both.",
+	AgentPFXChainLimit:                        "The certificate bundle contains too many intermediates. Review the certificate chain and remove unnecessary certificates from the source bundle.",
+	AgentPFXConcurrentLeaf:                    "The Windows certificate store changed during import. Inspect the matching leaf and its key in LocalMachine\\My. Resolve the concurrent change before retrying the import.",
+	AgentPFXKeyMismatch:                       "The Windows private key could not prove it matches the certificate. Check the certificate’s key association and provider. Use a matching certificate and key before retrying.",
+	AgentPFXMissingLeaf:                       "The certificate bundle has no end-entity certificate. Check the source certificate and rebuild the delivery bundle with the requested leaf.",
+	AgentPFXProviderLink:                      "The Windows private-key link is unsupported. Inspect the certificate’s provider metadata and key association on the host before retrying.",
+	AgentPFXStoreReadback:                     "Windows did not read back the imported certificate and key. Inspect LocalMachine\\My and its key association. Check the host report before retrying.",
+	AgentPFXType:                              "The delivered artifact is not a PKCS#12 bundle. Check the server’s artifact response and the source certificate before retrying.",
+	AgentPFXUnexpectedKey:                     "An additional certificate in the bundle has a private key. Use a bundle with one leaf private key and public issuing certificates only.",
+	AgentPFXUnexpectedLeaf:                    "The certificate bundle does not match the requested leaf and key. Check the staged version, bundle fingerprint and private-key association before retrying.",
+	AgentProtocolContentType:                  "The worker endpoint returned an unexpected content type. Check that the agent connects directly to the private worker listener and inspect its artifact response.",
+	AgentProtocolField:                        "A worker protocol field failed validation. Check that the server and agent versions support the same operation fields.",
+	AgentProtocolIP:                           "A worker protocol address failed validation. Check that the selector uses a canonical IP address or the IIS wildcard.",
+	AgentProtocolMissing:                      "A required worker protocol field was missing. Check the server and agent versions and inspect the operation issued to the host.",
+	AgentProtocolObject:                       "An unexpected object reached the worker. Check the protocol versions and whether the agent can read its state files before retrying.",
+	AgentProtocolPort:                         "The worker received an invalid port. Review the configured endpoint and select a port from 1 through 65535.",
+	AgentProtocolRequestSize:                  "The worker request exceeded the protocol size limit. Check the worker and server versions and inspect the requested operation before retrying.",
+	AgentProtocolRetryAfter:                   "The worker endpoint returned an invalid retry interval. Check the private worker listener and any configuration that can rewrite response headers.",
+	AgentProtocolRoute:                        "The agent did not recognize the worker route. Check that the server and agent versions support the requested operation.",
+	AgentProtocolSize:                         "The worker response size was invalid. Check the private worker listener’s response and the size of the staged artifact.",
+	AgentProtocolValue:                        "A worker protocol value failed validation. Check the host binding selector and the server and agent versions before retrying.",
+	AgentProtocolVersion:                      "The worker protocol versions did not match. Check that the agent connects to the private worker listener and that the installed versions are compatible.",
+	AgentTLSCertificateMissing:                "The worker endpoint presented no certificate. Check the certificate served by the private worker listener.",
+	AgentTLSCertificateName:                   "The worker endpoint certificate does not cover its address. Check the worker URL and the certificate’s subject alternative names.",
+	AgentTLSCertificateRoot:                   "The worker could not verify the endpoint against its pinned root. Compare the installation root fingerprint with trusted records and check the served chain.",
+	AgentTLSCertificateUsage:                  "The worker endpoint certificate has incompatible key usage. Check the worker listener’s certificate and its server-authentication usage.",
+	AgentTLSCertificateValidity:               "The worker endpoint certificate is outside its validity period. Check the host clock and the certificate validity on the private worker listener.",
+	AgentTransportNotConnected:                "The Windows agent could not connect to the worker listener. Check listener reachability from the host, including name resolution and port.",
+	AgentTransportRedirect:                    "The worker listener returned a redirect. Configure the agent to connect directly to the private worker HTTPS listener.",
+	AgentTransportTimeout:                     "The worker listener did not respond in time. Check listener reachability and server load before retrying.",
+}
+
+func init() {
+	registerSentence(AgentOperationFailed, func(c Cause, _ bool) string {
+		return "The Windows worker could not complete its read. Inspect the host’s certificate stores and role configuration before retrying." + hostReported(c.Evidence)
+	})
+	for code, sentence := range agentFailureSentences {
+		registerSentence(code, func(c Cause, _ bool) string {
+			s := sentence
+			if restore, _ := c.Evidence["restore"].(bool); restore {
+				s = "The worker could not restore the previous certificate. " + s
+			}
+			if held, _ := c.Evidence["held"].(bool); held {
+				s += heldWords
+			}
+			return s
+		})
+	}
+}
+
+// AgentFailureCause returns the specific cause for an operation reason with
+// a sentence of its own. Older refusal and side-effect causes retain their
+// existing codes and evidence.
+func AgentFailureCause(reason string) string {
+	if _, ok := agentFailureSentences[reason]; ok {
+		return reason
+	}
+	return ""
+}

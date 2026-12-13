@@ -1,0 +1,298 @@
+.setup-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+.setup-rail {
+  padding: var(--space-5) var(--space-4);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.setup-progress-label {
+  margin: 0 0 var(--space-2);
+  font-size: var(--type-supporting);
+  font-weight: var(--weight-semibold);
+}
+#setup-rail-toggle {
+  display: none;
+}
+.setup-rail progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-bottom: var(--space-4);
+  accent-color: var(--accent-indicator);
+}
+.setup-steps {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.setup-steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1);
+  border-radius: var(--radius);
+}
+.setup-steps li[aria-current='step'] {
+  background: var(--selected-surface);
+  color: var(--selected-ink);
+  font-weight: var(--weight-semibold);
+}
+.setup-step-number {
+  display: grid;
+  flex: 0 0 28px;
+  place-items: center;
+  height: 28px;
+  border: 1px solid var(--control-line);
+  border-radius: 50%;
+}
+.setup-steps [aria-current='step'] .setup-step-number {
+  border: 2px solid var(--accent-indicator);
+}
+.setup-steps small,
+.setup-rail-note {
+  color: var(--muted);
+  font-size: var(--type-metadata);
+  font-weight: var(--weight-regular);
+}
+.setup-steps small {
+  display: block;
+}
+.setup-rail-note {
+  margin: var(--space-4) var(--space-1) 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+.setup-layout .setup-panel {
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-6);
+}
+.setup-panel h2 {
+  margin: 0 0 var(--space-3);
+}
+.setup-panel #setup-heading:focus {
+  outline: none;
+}
+.setup-panel #setup-error:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+.setup-checks {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+.setup-checks > * {
+  min-width: 0;
+}
+.setup-checks h3 {
+  margin-top: 0;
+}
+.setup-panel :is(dd, .setup-steps, .button, button) {
+  overflow-wrap: anywhere;
+}
+.setup-inventory {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+.setup-inventory li,
+.setup-editor {
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.setup-inventory li p {
+  margin: var(--space-1) 0;
+}
+.setup-section {
+  margin-top: var(--space-5);
+}
+.setup-section + .setup-section {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+.setup-section h3 {
+  margin: 0 0 var(--space-2);
+}
+.setup-editor {
+  margin: var(--space-3) 0;
+}
+.definition dd.signin-redirect {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+.signin-redirect code {
+  min-width: 0;
+}
+.setup-editor summary {
+  cursor: pointer;
+  font-weight: var(--weight-semibold);
+}
+.setup-editor summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+[data-setup-list="signin"] .setup-editor {
+  border: 0;
+  padding-inline: 0;
+}
+.setup-editor[open] summary {
+  margin-bottom: var(--space-4);
+}
+.setup-editor :is(input, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+}
+.setup-recheck {
+  margin-block: var(--space-4);
+}
+/* A list under a row of buttons keeps the same gap as the rest of the step. */
+.setup-panel .actions + [data-setup-list] {
+  margin-top: var(--space-4);
+}
+[data-setup-list="notifications"] {
+  container: setup-notifications / inline-size;
+}
+@container setup-notifications (max-width: 55rem) {
+  .setup-panel .worklist-row {
+    grid-template-columns: 7.5rem minmax(0, 1fr);
+  }
+  .setup-panel .worklist-row > .status-chip {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+  }
+  .setup-panel .worklist-row > :is(.worklist-body, .worklist-buttons) {
+    grid-column: 2;
+  }
+  .setup-panel .worklist-buttons {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+}
+@container setup-notifications (max-width: 30rem) {
+  .setup-panel .worklist-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .setup-panel .worklist-row > :is(.status-chip, .worklist-body, .worklist-buttons) {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}
+.setup-footer,
+.setup-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.setup-footer {
+  justify-content: space-between;
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+.setup-panel :is(#setup-status, #setup-error):empty {
+  margin: 0;
+}
+@media (max-width: 1080px) {
+  .setup-checks {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 900px) {
+  .setup-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+  .setup-steps {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .setup-rail-note {
+    display: none;
+  }
+}
+@media (max-width: 600px) {
+  .setup-rail {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: var(--space-2);
+  }
+  .setup-rail-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .setup-progress-label {
+    margin: 0;
+  }
+  .setup-rail progress {
+    margin: var(--space-2) 0 0;
+  }
+  #setup-rail-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    justify-content: space-between;
+    text-align: left;
+    min-height: 44px;
+  }
+  .setup-chevron {
+    flex: none;
+    width: 0.45em;
+    height: 0.45em;
+    margin-inline-end: 0.15em;
+    border-block-end: 2px solid currentColor;
+    border-inline-end: 2px solid currentColor;
+    transform: translateY(-0.15em) rotate(45deg);
+  }
+  #setup-rail-toggle[aria-expanded='true'] .setup-chevron {
+    transform: translateY(0.15em) rotate(225deg);
+  }
+  .setup-rail:has(#setup-rail-toggle[aria-expanded='false']) .setup-steps {
+    display: none;
+  }
+  .setup-layout .setup-panel {
+    padding: var(--space-4);
+  }
+  .setup-steps {
+    margin-top: var(--space-2);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    font-size: var(--type-supporting);
+    overflow-wrap: anywhere;
+  }
+  .setup-step-number {
+    flex-basis: 23px;
+    height: 23px;
+  }
+  .setup-step-actions {
+    width: 100%;
+  }
+  .setup-panel :is(button, .button) {
+    min-height: 44px;
+  }
+  .setup-editor summary {
+    min-height: 44px;
+    align-content: center;
+  }
+  .setup-step-actions .primary {
+    flex-basis: 100%;
+  }
+}

@@ -1,0 +1,789 @@
+/* Reports and Overview share the console's card, type, and status tokens. */
+.reports-page {
+  container-type: inline-size;
+  --authority-1: var(--info-line);
+  --authority-2: color-mix(in srgb, var(--orange) 75%, var(--shadow-ink));
+  --authority-3: var(--brand-violet);
+}
+.report-summary {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: var(--space-3);
+  margin-block-end: var(--space-4);
+}
+.report-summary button {
+  display: grid;
+  justify-items: start;
+  justify-content: stretch;
+  align-items: start;
+  grid-template-rows: auto auto 1fr;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-5);
+  text-align: start;
+  background: var(--raised);
+  border-color: var(--line);
+  overflow-wrap: anywhere;
+}
+.report-summary button[aria-pressed="true"] {
+  border-color: var(--control-line);
+  background: var(--surface);
+  box-shadow: inset 0 -3px var(--focus);
+}
+.report-summary button:hover {
+  background: var(--hover);
+  border-color: var(--focus);
+}
+.report-summary strong {
+  font-size: var(--type-page);
+  line-height: var(--leading-title);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.report-summary small, .report-description {
+  color: var(--muted);
+  font-size: var(--type-supporting);
+  font-weight: var(--weight-regular);
+}
+.report-summary .report-urgent {
+  color: var(--red);
+  font-weight: var(--weight-semibold);
+}
+.report-summary .report-caution {
+  color: var(--orange);
+  font-weight: var(--weight-semibold);
+}
+.report-description {
+  margin: calc(-1 * var(--space-2)) 0 var(--space-4);
+}
+.report-warning, .report-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.report-warning {
+  margin-block-end: var(--space-4);
+  color: var(--orange);
+}
+.report-filter, .report-filter select {
+  margin: 0;
+  max-inline-size: 100%;
+}
+.report-filter select {
+  width: auto;
+  font-weight: var(--weight-regular);
+}
+.reports-page :is(th, td, .status-chip) {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.reports-page .status-chip {
+  line-height: var(--leading-body);
+}
+#report-detail td a, .report-week td a {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+.reports-page h2[tabindex] {
+  scroll-margin-block-start: var(--space-8);
+}
+@container (max-width: 53rem) {
+  .report-summary {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .report-summary button {
+    padding: var(--space-3);
+  }
+}
+@container (max-width: 21rem) {
+  .report-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .report-summary button {
+    grid-template-columns: 1fr auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+  }
+  .report-summary small {
+    grid-column: 1 / -1;
+  }
+}
+:root[data-theme="light"] .reports-page {
+  --authority-1: var(--link);
+  --authority-2: color-mix(in srgb, var(--orange) 90%, var(--shadow-ink));
+}
+.report-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin-block-end: var(--space-6);
+}
+@container (max-width: 53rem) {
+  .report-chart-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 33rem) {
+  .report-chart-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.report-chart {
+  container-type: inline-size;
+  margin: 0;
+  padding: var(--space-5);
+}
+.report-chart h2 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--type-section);
+  font-weight: var(--weight-semibold);
+}
+.report-chart-empty {
+  margin: 0;
+}
+.report-donut-body {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+}
+.report-donut {
+  display: grid;
+  place-items: center;
+  inline-size: 100%;
+  max-inline-size: 112px;
+  justify-self: center;
+}
+.report-donut > * {
+  grid-area: 1 / 1;
+}
+.report-donut svg {
+  display: block;
+  inline-size: 100%;
+}
+.report-donut circle {
+  fill: none;
+  stroke-width: 12;
+}
+.report-donut-track {
+  stroke: var(--line-soft);
+}
+.report-donut-mark {
+  stroke: var(--report-mark);
+}
+.report-donut-total {
+  display: grid;
+  text-align: center;
+  line-height: var(--leading-title);
+}
+.report-donut-total strong {
+  font-size: var(--type-overlay);
+  font-variant-numeric: tabular-nums;
+}
+.reports-page .is-info, .reports-page .is-renewal { --report-mark: var(--info); }
+.reports-page .is-success { --report-mark: var(--success); }
+.reports-page .is-warning { --report-mark: var(--orange); }
+.reports-page .is-error { --report-mark: var(--red); }
+.reports-page .is-automation { --report-mark: var(--automation); }
+.reports-page .is-neutral, .reports-page .is-expiry { --report-mark: var(--muted); }
+.reports-page .is-paused { --report-mark: var(--control-line); }
+.reports-page .is-authority-1 { --report-mark: var(--authority-1); }
+.reports-page .is-authority-2 { --report-mark: var(--authority-2); }
+.reports-page .is-authority-3 { --report-mark: var(--authority-3); }
+.report-legend, .report-ranked {
+  margin: 0;
+  font-size: var(--type-supporting);
+  font-variant-numeric: tabular-nums;
+}
+.report-legend > div, .report-ranked > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+}
+.report-legend > div + div, .report-ranked > div + div {
+  margin-block-start: var(--space-1);
+}
+.report-legend dt, .report-ranked dt {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.report-legend dd, .report-ranked dd {
+  margin: 0;
+  font-weight: var(--weight-semibold);
+}
+.report-legend dt {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.report-swatch, .report-event-kind > span {
+  flex: none;
+  display: inline-block;
+  inline-size: 0.6em;
+  block-size: 0.6em;
+  background: var(--report-mark);
+  border-radius: 2px;
+}
+.report-ranked svg {
+  display: block;
+  grid-column: 1 / -1;
+  inline-size: 100%;
+  block-size: 6px;
+}
+.report-bar-track {
+  fill: var(--line-soft);
+}
+.report-bar {
+  fill: var(--report-mark);
+}
+.report-timeline-period, .report-agenda-note {
+  margin: calc(-1 * var(--space-2)) 0 var(--space-3);
+  font-size: var(--type-supporting);
+}
+.report-timeline-legend .report-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-5);
+  margin-block-end: var(--space-3);
+}
+.report-timeline-legend .report-legend > div {
+  margin: 0;
+  min-inline-size: 0;
+}
+.report-timeline-chart {
+  display: grid;
+  max-inline-size: 75rem;
+  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-rows: 5.5rem auto;
+  gap: var(--space-2);
+  margin-block: var(--space-4);
+  color: var(--muted);
+  font-size: var(--type-metadata);
+  font-variant-numeric: tabular-nums;
+}
+.report-timeline-chart svg {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+}
+.report-timeline-axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  margin-block: -0.5lh;
+}
+.report-timeline-labels {
+  grid-column: 2;
+  display: flex;
+}
+.report-timeline-labels span {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  display: grid;
+  justify-content: center;
+  text-align: center;
+  white-space: nowrap;
+}
+.report-gridline {
+  stroke: var(--line);
+  vector-effect: non-scaling-stroke;
+}
+.report-data > summary {
+  color: var(--link);
+  margin-block: var(--space-2);
+  padding-block: var(--space-2);
+  cursor: pointer;
+}
+.report-data > summary:hover {
+  text-decoration: underline;
+}
+.report-agenda {
+  max-inline-size: 75rem;
+}
+.report-more-events {
+  margin-block-start: var(--space-4);
+}
+.report-week + .report-week {
+  margin-block-start: var(--space-4);
+}
+.report-week h3 {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--raised);
+  border-radius: var(--radius) var(--radius) 0 0;
+  color: var(--ink);
+  font-size: var(--type-supporting);
+  font-weight: var(--weight-semibold);
+}
+@media (min-width: 801px) {
+  #report-detail td {
+    padding-block: var(--space-3);
+  }
+  #report-detail table, .report-week table {
+    table-layout: fixed;
+  }
+  .report-week th:nth-child(1) { width: 23%; }
+  .report-week th:nth-child(2) { width: 27%; }
+  .report-week th:nth-child(3) { width: 20%; }
+}
+@media (max-width: 800px) {
+  .reports-page table.stack td {
+    grid-template-columns: min(8rem, 37%) minmax(0, 1fr);
+  }
+  .reports-page td a {
+    display: inline-block;
+    padding-block: var(--space-1);
+  }
+}
+.report-week td time {
+  font-variant-numeric: tabular-nums;
+}
+.report-week td a {
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+.report-week .report-status-note {
+  display: block;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+.report-week a.report-status-note {
+  font-weight: inherit;
+}
+.report-event-kind {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.report-downloads {
+  --format-width: 7rem;
+}
+.report-download-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  padding-block: var(--space-3);
+}
+.report-download-row + .report-download-row, .report-audit {
+  border-block-start: 1px solid var(--line-soft);
+}
+.report-download-row h3 {
+  margin: 0;
+  font-size: var(--type-body);
+  font-weight: var(--weight-semibold);
+}
+.report-download-row p {
+  margin: var(--space-1) 0 0;
+  color: var(--muted);
+  font-size: var(--type-supporting);
+}
+.report-download-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, var(--format-width)));
+  justify-content: end;
+  align-items: stretch;
+  gap: var(--space-2);
+}
+.report-download-actions > :only-child {
+  grid-column: 2;
+}
+.report-download-actions > :is(button, .button) {
+  min-block-size: var(--control-height);
+  min-inline-size: 0;
+  justify-content: center;
+  text-align: center;
+  white-space: normal;
+}
+.report-audit fieldset {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: end;
+  min-inline-size: 0;
+  margin: 0;
+  border: 0;
+  padding-inline: 0;
+}
+.report-audit-description {
+  align-self: center;
+}
+.report-audit-dates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 9.5rem));
+  gap: var(--space-2);
+}
+.report-audit label {
+  display: grid;
+  min-inline-size: 0;
+  margin: 0;
+}
+.report-audit input {
+  min-inline-size: 0;
+  width: 100%;
+}
+#report-audit-error:empty {
+  display: none;
+}
+
+.overview-page .console-figures {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.overview-page .console-figure {
+  grid-template-rows: auto auto 1fr;
+  gap: var(--space-2);
+  background: var(--raised);
+}
+.overview-page .console-figure:hover {
+  background: var(--hover);
+}
+.overview-figure-unit {
+  display: block;
+  font-size: var(--type-supporting);
+  font-weight: var(--weight-regular);
+  color: var(--muted);
+}
+.overview-page .worklist-row {
+  grid-template-columns: 6rem minmax(0, 1fr) auto minmax(11rem, auto);
+  align-items: start;
+}
+.overview-page .worklist-row > .worklist-buttons {
+  margin: 0;
+}
+@media (min-width: 1151px) {
+  .overview-page .worklist-row > .worklist-buttons {
+    grid-column: 4;
+  }
+}
+.overview-services {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--space-3);
+  margin-block-end: var(--space-4);
+}
+.overview-services > .panel {
+  margin: 0;
+  padding: var(--space-4);
+}
+.overview-services .panel-title {
+  margin-block-end: var(--space-2);
+}
+.overview-services .panel p {
+  color: var(--muted);
+  margin: 0;
+}
+.overview-discovery-findings {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  font-size: var(--type-supporting);
+}
+
+@container (max-width: 19rem) {
+  .report-donut-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 1150px) {
+  .overview-page .worklist-row {
+    grid-template-columns: 6rem minmax(0, 1fr);
+  }
+}
+@media (max-width: 1100px) {
+  .report-audit fieldset {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .report-audit-description {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 879px) {
+  .overview-page .console-figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 43rem) {
+  .report-timeline-labels span:last-child {
+    justify-content: end;
+  }
+  .report-timeline-labels span:nth-child(even) {
+    visibility: hidden;
+    overflow: clip;
+  }
+}
+@container (max-width: 26rem) {
+  .report-timeline-labels span:not(:nth-child(4n + 1)) {
+    visibility: hidden;
+    overflow: clip;
+  }
+}
+@container (max-width: 18rem) {
+  .report-timeline-labels span:not(:nth-child(8n + 1)) {
+    visibility: hidden;
+    overflow: clip;
+  }
+}
+@container (max-width: 42rem) {
+  .report-download-row, .report-audit fieldset {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .report-audit-dates {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .report-download-actions {
+    justify-content: start;
+  }
+  .report-download-actions > :only-child {
+    grid-column: 1;
+  }
+}
+@media (max-width: 480px) {
+  .overview-page .worklist-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .overview-page .worklist-row > .worklist-buttons {
+    grid-column: 1;
+  }
+}
+@container (max-width: 24rem) {
+  .report-audit-dates {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (forced-colors: active) {
+  .report-summary button[aria-pressed="true"] {
+    border-block-end: 4px solid Highlight;
+    text-decoration: underline;
+  }
+  .report-donut svg, .report-ranked svg, .report-timeline-chart, .report-swatch, .report-event-kind > span {
+    display: none;
+  }
+}
+
+/* Needs attention on a narrow screen: one sentence, then the evidence behind a disclosure. The box
+   inside repeats the sentence above it, so it is shown once. */
+.worklist-evidence {
+  margin-top: var(--space-1);
+  font-size: var(--type-supporting);
+}
+.worklist-evidence > summary {
+  display: list-item;
+  line-height: 44px;
+  color: var(--link);
+  cursor: pointer;
+}
+.worklist-evidence > summary:hover {
+  color: var(--ink);
+}
+.worklist-evidence .cause-summary {
+  display: none;
+}
+.worklist-evidence .cause-facts dd {
+  overflow-wrap: anywhere;
+}
+.overview-page .worklist-evidence .cause {
+  margin-top: 0;
+}
+.overview-page .console-figure.needs-action .console-figure-value {
+  color: var(--orange);
+}
+/* The figures stay the strongest text on the page; on a phone they shrink with it so a label and
+   its note still fit in a half-width tile. */
+@media (max-width: 480px) {
+  .overview-page .page-title {
+    flex-flow: row wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+  }
+  .overview-page .page-title-actions {
+    max-width: 100%;
+  }
+  .overview-page .page-title h1 {
+    margin: 0;
+  }
+  .overview-page .console-figures {
+    margin-bottom: var(--space-3);
+  }
+  .overview-page .console-figure {
+    padding: var(--space-2) var(--space-3);
+    gap: var(--space-1);
+  }
+  .overview-page .console-figure-value {
+    font-size: var(--type-overlay);
+  }
+}
+
+/* Overview: renewal readiness at the top. With work items it is not the page's status banner (the list
+   below carries the status), but it reads like one: the same edge in the tone of the worst item. */
+.overview-readiness:not(.status-banner) {
+  --state: var(--info);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-6);
+  margin-bottom: var(--space-6);
+  padding: var(--space-5) var(--space-6);
+  border: 1px solid var(--line);
+  border-inline-start: 4px solid var(--state);
+  border-radius: var(--card-radius);
+  background: var(--surface);
+}
+.overview-readiness.is-fine {
+  --state: var(--success);
+}
+.overview-readiness.is-warning {
+  --state: var(--orange);
+}
+.overview-readiness.is-problem {
+  --state: var(--red);
+}
+.overview-readiness-copy {
+  flex: 1 1 24rem;
+  min-width: 0;
+}
+.overview-readiness h2 {
+  margin: 0 0 var(--space-1);
+  font-size: var(--type-section);
+}
+.overview-readiness p {
+  max-width: var(--measure);
+  margin: 0;
+  color: var(--muted);
+}
+.overview-readiness p + p {
+  margin-top: var(--space-1);
+}
+.overview-readiness p strong {
+  color: var(--ink);
+}
+.overview-readiness .overview-readiness-tally {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-block: var(--space-2);
+}
+
+/* Dates: the label and the relative time first, the exact local time under it, UTC on hover. A passed
+   date says "Expired" or "Due" in words; the colour only repeats it. */
+.overview-date time {
+  font-variant-numeric: tabular-nums;
+}
+.overview-date small {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--muted);
+  font-size: var(--type-supporting);
+  font-weight: var(--weight-regular);
+}
+.overview-date.is-overdue {
+  color: var(--red);
+  font-weight: var(--weight-medium);
+}
+.overview-date.is-soon {
+  color: var(--orange);
+}
+.overview-date-exact {
+  color: var(--muted);
+}
+.overview-page .worklist-wait .overview-date {
+  display: block;
+}
+
+/* A failure leads the list and carries the edge of its tone, so it stands out beside warnings and notes. */
+.overview-page .worklist-row.is-error {
+  border-inline-start: 4px solid var(--red);
+}
+.overview-page .worklist-buttons .overview-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  font-size: var(--type-supporting);
+}
+
+/* The status column links its worst work item. The chip keeps its look; the link shows on hover and focus. */
+.overview-status {
+  display: inline-block;
+  text-decoration: none;
+}
+.overview-status:hover .status-chip,
+.overview-status:focus-visible .status-chip {
+  text-decoration: underline;
+}
+.overview-certificate-list td {
+  overflow-wrap: anywhere;
+}
+/* The sidebar still occupies part of a tablet screen. Give each date and
+   status room to wrap before the shared phone layout takes over. */
+@media (min-width: 801px) and (max-width: 1050px) {
+  .overview-certificate-list table.stack,
+  .overview-certificate-list table.stack tbody {
+    display: block;
+  }
+  .overview-certificate-list table.stack thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .overview-certificate-list table.stack tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: var(--space-3);
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .overview-certificate-list table.stack td {
+    width: auto;
+    white-space: normal;
+    padding-block: var(--space-2);
+    border: 0;
+  }
+  .overview-certificate-list table.stack td:first-child {
+    grid-column: 1 / -1;
+  }
+  .overview-certificate-list table.stack td:not(:first-child):not(:empty)::before {
+    content: attr(data-label);
+    display: block;
+    font-size: var(--type-supporting);
+    color: var(--muted);
+  }
+}
+
+/* Backup, notifications and discovery: one shape, status chip at the top, the way in at the bottom. */
+.overview-services > .panel {
+  display: flex;
+  flex-direction: column;
+}
+.overview-services > .panel > .actions {
+  margin-top: var(--space-3);
+}
+.overview-services > .panel > :nth-last-child(2) {
+  margin-bottom: auto;
+}
+.overview-services .panel-title .status-chip {
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .overview-readiness:not(.status-banner) {
+    padding: var(--space-3);
+    margin-bottom: var(--space-3);
+  }
+  .overview-page .worklist-wait .overview-date small {
+    display: inline-block;
+    margin: 0 0 0 var(--space-2);
+  }
+  .overview-certificate-list td .overview-date small {
+    display: inline;
+    margin-inline-start: var(--space-2);
+  }
+}
+@media (pointer: coarse) {
+  .overview-page .worklist-buttons .overview-link {
+    min-height: 44px;
+  }
+}

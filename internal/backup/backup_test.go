@@ -1,0 +1,430 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
+	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+)
+
+type fixture struct {
+	ctx                      context.Context
+	clk                      *clock.Fake
+	db                       *store.DB
+	aud                      *audit.Writer
+	dbPath, out, keyPath, id string
+	key, der                 []byte
+	vault                    *vault.Vault
+}
+
+func newFixture(t *testing.T, out string) fixture {
+	t.Helper()
+	return newFixtureAt(t, out, 0)
+}
+
+func newFixtureAt(t *testing.T, out string, version int) fixture {
+	t.Helper()
+	d := t.TempDir()
+	f := fixture{ctx: t.Context(), clk: clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), dbPath: filepath.Join(d, "source.db"), keyPath: filepath.Join(d, "key"), out: out, id: store.NewID("inst")}
+	if out == "" {
+		f.out = filepath.Join(d, "backups")
+	}
+	if version != 0 {
+		ref, err := store.OpenMigrationReference(f.ctx, version, nil)
+		must(t, err)
+		_, err = ref.SQL().Exec(`VACUUM INTO ?`, f.dbPath)
+		must(t, errors.Join(err, ref.Close()))
+	}
+	var err error
+	if version != 0 {
+		f.db, err = store.OpenExisting(f.ctx, f.dbPath)
+	} else {
+		dbfixture.Seed(t, f.dbPath)
+		f.db, err = store.Open(f.ctx, f.dbPath)
+	}
+	must(t, err)
+	t.Cleanup(func() { _ = f.db.Close() })
+	f.aud = audit.New(f.db, f.clk)
+	f.key = randomKey(t, f.keyPath)
+	v, err := vault.Load(f.keyPath, 1)
+	must(t, err)
+	f.vault = v
+	ks := &keystore.Keystore{Vault: v, Clock: f.clk}
+	must(t, ks.CheckKEK(f.ctx, f.db))
+	generated, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must(t, err)
+	f.der, err = x509.MarshalPKCS8PrivateKey(generated)
+	must(t, err)
+	_, err = ks.Put(f.ctx, f.db.SQL(), "generated-test-key", keystore.PurposeCertificateKey, vault.NewSecret(f.der))
+	must(t, err)
+	must(t, store.CreateInstance(f.ctx, f.db.SQL(), f.id, f.clk.Now()))
+	must(t, f.aud.Append(f.ctx, audit.Event{Actor: "system", Action: "instance.created", ObjectType: "instance", ObjectID: f.id}))
+	h, err := f.aud.Head(f.ctx)
+	must(t, err)
+	must(t, os.WriteFile(f.dbPath+".audit-anchor", fmt.Appendf(nil, "%d %s %d\n", h.Seq, h.Hash, f.clk.Now().Unix()), 0o600))
+	return f
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+func randomKey(t *testing.T, path string) []byte {
+	t.Helper()
+	key := make([]byte, vault.KeySize)
+	_, err := rand.Read(key)
+	must(t, err)
+	must(t, os.WriteFile(path, key, 0o600))
+	return key
+}
+
+func (f fixture) make(t *testing.T, keep int) (Record, string, []string) {
+	t.Helper()
+	var lines []string
+	rec, err := Create(f.ctx, CreateOptions{Database: f.dbPath, Out: f.out, KEKFile: f.keyPath, Keep: keep, Clock: f.clk, ServerVersion: "test", Progress: func(line string) { lines = append(lines, line) }})
+	must(t, err)
+	return rec, filepath.Join(f.out, rec.Name), lines
+}
+
+func TestOnlineBackupWhileAnotherConnectionWrites(t *testing.T) {
+	f := newFixture(t, "")
+	start, finished := make(chan struct{}), make(chan error, 1)
+	go func() {
+		close(start)
+		for i := range 80 {
+			if err := f.aud.Append(f.ctx, audit.Event{Actor: "system", Action: "job.test", Detail: map[string]any{"iteration": i}}); err != nil {
+				finished <- err
+				return
+			}
+		}
+		finished <- nil
+	}()
+	<-start
+	rec, path, lines := f.make(t, 0)
+	must(t, <-finished)
+	info, err := os.Stat(path)
+	must(t, err)
+	if rec.SizeBytes != info.Size() || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatal("incorrect archive size or permissions")
+	}
+	m, _, err := verify(f.ctx, f.clk, path, filepath.Join(t.TempDir(), databaseName), f.vault, false)
+	must(t, err)
+	if m.ChainHead != rec.ChainHead || m.InstanceID != f.id || len(lines) != 5 {
+		t.Fatalf("unexpected snapshot metadata or progress: %+v (%d lines)", m, len(lines))
+	}
+	h, err := f.aud.Head(f.ctx)
+	must(t, err)
+	if h.Seq != 82 || h.Seq <= m.ChainHead.Seq {
+		t.Fatalf("live audit head %v, snapshot %v", h, m.ChainHead)
+	}
+	rows, err := f.aud.Rows(f.ctx, 0, 100)
+	must(t, err)
+	auditText := ""
+	for _, r := range rows {
+		if r.Action == createdAction {
+			auditText += store.JSONString(r.Detail)
+		}
+	}
+	if !strings.Contains(auditText, rec.Name) || strings.Contains(auditText, f.out) {
+		t.Fatal("success audit does not contain only basename metadata")
+	}
+	archive, err := os.ReadFile(path)
+	must(t, err)
+	for _, candidate := range [][]byte{f.der, f.key, []byte("BEGIN PRIVATE KEY"), []byte("BEGIN EC PRIVATE KEY"), []byte("BEGIN RSA PRIVATE KEY"), []byte(hex.EncodeToString(f.key))} {
+		if bytes.Contains(archive, candidate) || strings.Contains(strings.Join(lines, "\n"), string(candidate)) || strings.Contains(auditText, string(candidate)) {
+			t.Fatal("plaintext secret found in archive, progress or audit")
+		}
+	}
+}
+
+func TestRestoreRefusalsLeaveDestinationUntouched(t *testing.T) {
+	f := newFixture(t, "")
+	_, archive, _ := f.make(t, 0)
+	raw, err := os.ReadFile(archive)
+	must(t, err)
+	m, anchor, err := unpack(f.ctx, archive, filepath.Join(t.TempDir(), databaseName), f.vault, false)
+	must(t, err)
+	t.Run("wrong key", func(t *testing.T) {
+		key := filepath.Join(t.TempDir(), "different-key")
+		randomKey(t, key)
+		assertRefused(t, f, archive, key, "backup_archive_authentication_failed")
+	})
+	t.Run("flipped bytes", func(t *testing.T) {
+		// Probe the tar header, manifest/body, database, padding, end marker,
+		// and checksum itself. A flip is never repaired by rewriting the file.
+		for _, i := range []int{0, 512, len(raw) / 2, len(raw) - 1200, len(raw) - 500, len(raw) - 1} {
+			data := bytes.Clone(raw)
+			data[i] ^= 1
+			path := filepath.Join(t.TempDir(), "flipped")
+			must(t, os.WriteFile(path, data, 0o600))
+			want := "backup_archive_invalid"
+			if i == len(raw)-1 {
+				want = "backup_archive_authentication_failed"
+			}
+			assertRefused(t, f, path, f.keyPath, want)
+		}
+	})
+	t.Run("truncated and extended", func(t *testing.T) {
+		for _, data := range [][]byte{raw[:len(raw)-1], raw[:len(raw)/2], append(bytes.Clone(raw), 0)} {
+			path := filepath.Join(t.TempDir(), "damaged")
+			must(t, os.WriteFile(path, data, 0o600))
+			assertRefused(t, f, path, f.keyPath, "backup_archive_invalid")
+		}
+	})
+	t.Run("valid format with false claims", func(t *testing.T) {
+		for _, tc := range []struct {
+			change func(*Manifest)
+			code   string
+		}{
+			{func(m *Manifest) { m.SchemaVersion += 100 }, "backup_schema_unsupported"},
+			{func(m *Manifest) { m.ChainHead.Hash = audit.GenesisHash }, "backup_audit_invalid"},
+			{func(m *Manifest) { m.SHA256[databaseName] = audit.GenesisHash }, "backup_archive_invalid"},
+		} {
+			snap := filepath.Join(t.TempDir(), databaseName)
+			_, _, err := unpack(f.ctx, archive, snap, f.vault, false)
+			must(t, err)
+			mut := m
+			mut.SHA256 = map[string]string{databaseName: m.SHA256[databaseName], anchorName: m.SHA256[anchorName]}
+			tc.change(&mut)
+			path := filepath.Join(t.TempDir(), "changed")
+			out, err := os.Create(path)
+			must(t, err)
+			must(t, errors.Join(writeArchive(f.ctx, out, mut, snap, anchor, f.vault), out.Close()))
+			assertRefused(t, f, path, f.keyPath, tc.code)
+		}
+	})
+	t.Run("audit row tampered with valid archive checksums", func(t *testing.T) {
+		snap := filepath.Join(t.TempDir(), databaseName)
+		_, _, err := unpack(f.ctx, archive, snap, f.vault, false)
+		must(t, err)
+		db, err := store.OpenExisting(f.ctx, snap)
+		must(t, err)
+		var trigger string
+		must(t, db.SQL().QueryRow(`SELECT sql FROM sqlite_master WHERE name='audit_log_no_update'`).Scan(&trigger))
+		_, err = db.SQL().Exec(`DROP TRIGGER audit_log_no_update; UPDATE audit_log SET actor='different' WHERE seq=1; ` + trigger)
+		must(t, errors.Join(err, db.Close()))
+		mut := m
+		sha, err := fileDigest(f.ctx, snap)
+		must(t, err)
+		mut.SHA256 = map[string]string{databaseName: sha, anchorName: m.SHA256[anchorName]}
+		path := filepath.Join(t.TempDir(), "tampered")
+		out, err := os.Create(path)
+		must(t, err)
+		must(t, errors.Join(writeArchive(f.ctx, out, mut, snap, anchor, f.vault), out.Close()))
+		assertRefused(t, f, path, f.keyPath, "backup_audit_invalid")
+	})
+	t.Run("existing files", func(t *testing.T) {
+		for _, suffix := range []string{"", "-wal", "-shm", "-journal", ".audit-anchor"} {
+			dst := filepath.Join(t.TempDir(), "target.db")
+			marker := sha256.Sum256([]byte(suffix))
+			must(t, os.WriteFile(dst+suffix, marker[:], 0o600))
+			_, err := Restore(f.ctx, RestoreOptions{Database: dst, From: archive, KEKFile: f.keyPath, Clock: f.clk})
+			if cause.Of(err).Code != "restore_destination_exists" {
+				t.Fatalf("expected existing file refusal; got %v", err)
+			}
+			b, err := os.ReadFile(dst + suffix)
+			must(t, err)
+			if !bytes.Equal(b, marker[:]) {
+				t.Fatal("restore replaced existing evidence")
+			}
+		}
+	})
+	t.Run("existing lock contents are unchanged", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "target.db")
+		marker := []byte("old lock evidence\n")
+		must(t, os.WriteFile(dst+".lock", marker, 0o600))
+		_, err := Restore(f.ctx, RestoreOptions{Database: dst, From: archive, KEKFile: f.keyPath, Clock: f.clk, Own: func(file *os.File) error {
+			if filepath.Ext(file.Name()) == ".lock" {
+				t.Error("restore tried to change ownership of the pre-existing lock")
+			}
+			return nil
+		}})
+		must(t, err)
+		got, err := os.ReadFile(dst + ".lock")
+		must(t, err)
+		if !bytes.Equal(got, marker) {
+			t.Fatal("restore rewrote pre-existing lock evidence")
+		}
+	})
+	t.Run("instance lock held", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "target.db")
+		lock, err := instancelock.Acquire(dst + ".lock")
+		must(t, err)
+		defer lock.Release()
+		_, err = Restore(f.ctx, RestoreOptions{Database: dst, From: archive, KEKFile: f.keyPath, Clock: f.clk})
+		if !errors.Is(err, instancelock.ErrHeld) {
+			t.Fatalf("want lock refusal, got %v", err)
+		}
+		for _, p := range []string{dst, dst + ".audit-anchor"} {
+			if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("restore wrote state despite lock")
+			}
+		}
+	})
+}
+
+func assertRefused(t *testing.T, f fixture, archive, key, code string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "not-created")
+	_, err := Restore(f.ctx, RestoreOptions{Database: filepath.Join(dir, "target.db"), From: archive, KEKFile: key, Clock: f.clk})
+	if cause.Of(err).Code != code {
+		t.Fatalf("wanted %s, got %v (%s)", code, err, cause.Of(err).Code)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("refusal modified destination")
+	}
+	if strings.Contains(err.Error(), archive) || strings.Contains(err.Error(), key) {
+		t.Fatal("refusal exposed a path")
+	}
+}
+
+func TestRetentionOnlyPrunesReadableNamedArchivesForThisInstance(t *testing.T) {
+	f := newFixture(t, "")
+	_, old, _ := f.make(t, 0)
+	f.clk.Advance(time.Hour)
+	_, next, _ := f.make(t, 0)
+	other := newFixture(t, f.out)
+	_, otherPath, _ := other.make(t, 0)
+	unrelated := filepath.Join(f.out, "keep-this")
+	must(t, os.WriteFile(unrelated, []byte("unrelated"), 0o600))
+	unreadable := strings.Replace(old, filepath.Base(old)[len(filepath.Base(old))-32:], "000000000000000000000000.vbackup", 1)
+	must(t, os.WriteFile(unreadable, []byte("no manifest"), 0o600))
+	f.clk.Advance(time.Hour)
+	_, current, _ := f.make(t, 1)
+	for _, p := range []string{old, next} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("old archive remained: %v", err)
+		}
+	}
+	for _, p := range []string{current, otherPath, unrelated, unreadable} {
+		_, err := os.Stat(p)
+		must(t, err)
+	}
+}
+
+func TestRetentionUsesOneTieBreakAtTheSameClockReading(t *testing.T) {
+	f := newFixture(t, "")
+	_, first, _ := f.make(t, 0)
+	_, second, _ := f.make(t, 0)
+	n, err := prune(f.out, f.id, 1)
+	must(t, err)
+	if n != 1 {
+		t.Fatalf("retention deleted %d archives, want 1", n)
+	}
+	_, err = os.Stat(max(first, second))
+	must(t, err)
+	if _, err := os.Stat(min(first, second)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the older archive by deterministic tie break remained")
+	}
+}
+
+func TestRestorePre0008SuspendsHostsBeforeEnablingDelivery(t *testing.T) {
+	f := newFixtureAt(t, "", 7)
+	for _, stmt := range []string{
+		`INSERT INTO connection_profiles(id,name,adapter,host,port,environment,created_ms) VALUES('con_old','worker','worker','device.invalid',443,'lab',0)`,
+		`INSERT INTO ca_profiles(id,name,directory_url,environment,created_ms) VALUES('ca_old','CA','','lab',0)`,
+		`INSERT INTO certificates(id,name,names,ca_profile_id,key_policy,environment,created_ms) VALUES('crt_old','cert','[]','ca_old','{}','lab',0)`,
+		`INSERT INTO consumers(id,name,adapter,connection_profile_id,environment,created_ms) VALUES('cn_old','device','worker','con_old','lab',0)`,
+		`INSERT INTO versions(id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms) VALUES('ver_old','crt_old','ord_old','','','','',0,1,'',0)`,
+		`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES('job_old','deploy','old','deployment','dep_old','succeeded',0,0,0)`,
+		`INSERT INTO deployments(id,version_id,consumer_id,certificate_id,stage,state,job_id,created_ms,updated_ms) VALUES('dep_old','ver_old','cn_old','crt_old','verified','succeeded','job_old',0,0)`,
+		`INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr,connection_id,receipt_digest) VALUES
+			('wrk_delivered','delivered.test','127.0.0.1','lab','delivered','active',0,X'','con_old','old-receipt'),
+			('wrk_unused','unused.test','127.0.0.1','lab','unused','active',0,X'',NULL,NULL),
+			('wrk_pending','pending.test','127.0.0.1','lab','pending','pending',0,X'01',NULL,'pending-receipt')`,
+		`INSERT INTO worker_operations(id,call_key,host_id,job_id,delivery_id,state,operation,offered_ms,reported_status) VALUES
+			('op_old','old','wrk_delivered','job_old','dep_old','reported','{"kind":"import_pfx"}',0,'ok'),
+			('op_unused','unused','wrk_unused','job_old','dep_old','offered','{"kind":"import_pfx"}',0,'')`,
+	} {
+		_, err := f.db.SQL().ExecContext(f.ctx, stmt)
+		must(t, err)
+	}
+	_, archive, _ := f.make(t, 0)
+	dst := filepath.Join(t.TempDir(), "restored.db")
+	m, err := Restore(f.ctx, RestoreOptions{Database: dst, From: archive, KEKFile: f.keyPath, Clock: f.clk})
+	must(t, err)
+	if m.SchemaVersion != 7 {
+		t.Fatalf("expected a schema 7 backup, got %d", m.SchemaVersion)
+	}
+	db, err := store.Open(f.ctx, dst)
+	must(t, err)
+	defer db.Close()
+	for _, want := range []struct{ id, state, reason, mode string }{
+		{"wrk_delivered", "active", "host_suspended_after_restore", "deliver"},
+		{"wrk_unused", "active", "host_suspended_after_restore", "inspect"},
+		{"wrk_pending", "revoked", "", "inspect"},
+	} {
+		var state, reason, mode string
+		var renewed, csr int
+		var noReceipt bool
+		must(t, db.SQL().QueryRowContext(f.ctx, `SELECT state,suspension_reason,mode,last_renewed_ms,length(csr),receipt_digest IS NULL FROM worker_hosts WHERE id=?`, want.id).
+			Scan(&state, &reason, &mode, &renewed, &csr, &noReceipt))
+		if state != want.state || reason != want.reason || mode != want.mode || renewed != 0 || csr != 0 || !noReceipt {
+			t.Errorf("%s: state=%s reason=%s mode=%s renewed=%d csr bytes=%d no receipt=%t", want.id, state, reason, mode, renewed, csr, noReceipt)
+		}
+	}
+	var state string
+	must(t, db.SQL().QueryRowContext(f.ctx, `SELECT state FROM worker_operations WHERE id='op_unused'`).Scan(&state))
+	if state != "unknown" {
+		t.Fatalf("restore left an offer in %s", state)
+	}
+}
+
+func TestRestoreOlderSchemaWithoutMigrating(t *testing.T) {
+	f := newFixtureAt(t, "", 3)
+	older, err := store.SchemaVersion(f.ctx, f.db.SQL())
+	must(t, err)
+	if older != 3 {
+		t.Fatalf("the fixture did not start at schema 3: %d", older)
+	}
+	_, err = f.db.SQL().ExecContext(f.ctx, `INSERT INTO connection_profiles(id,name,adapter,host,port,environment,created_ms) VALUES('con_old','Old connection','test','device.invalid',443,'lab',0)`)
+	must(t, err)
+	_, archive, _ := f.make(t, 0)
+	dst := filepath.Join(t.TempDir(), "restored.db")
+	_, err = Restore(f.ctx, RestoreOptions{Database: dst, From: archive, KEKFile: f.keyPath, Clock: f.clk})
+	must(t, err)
+	db, err := store.OpenSnapshot(f.ctx, dst)
+	must(t, err)
+	version, err := store.SchemaVersion(f.ctx, db.SQL())
+	must(t, err)
+	var state string
+	err = db.SQL().QueryRowContext(f.ctx, `SELECT state FROM alerts WHERE object_id='con_old' AND condition=?`, ConditionNotContacted).Scan(&state)
+	must(t, errors.Join(err, db.Close()))
+	if state != "open" {
+		t.Fatalf("restored connection alert state: %q", state)
+	}
+	if version != older {
+		t.Fatalf("restore changed schema from %d to %d", older, version)
+	}
+	db, err = store.Open(f.ctx, dst)
+	must(t, err)
+	defer db.Close()
+	policy, err := store.GetPolicy(f.ctx, db.SQL())
+	must(t, err)
+	if policy.BackupMaxAgeDays != 7 {
+		t.Fatal("normal startup did not migrate backup policy")
+	}
+}

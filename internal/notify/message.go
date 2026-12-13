@@ -1,0 +1,133 @@
+package notify
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+)
+
+// Message is the versioned HTTPS payload. SMTP renders the same facts as prose.
+type Message struct {
+	Version        int           `json:"version"`
+	ID             string        `json:"id"`
+	Event          string        `json:"event"`
+	EventID        string        `json:"event_id"`
+	OccurredAt     time.Time     `json:"occurred_at"`
+	Subject        string        `json:"subject"`
+	Object         *Object       `json:"object,omitempty"`
+	CertificateIDs []string      `json:"certificate_ids,omitempty"`
+	Cause          *MessageCause `json:"cause,omitempty"`
+	NextAction     string        `json:"next_action,omitempty"`
+	URL            string        `json:"url"`
+	Summary        *Digest       `json:"summary,omitempty"`
+	ExpiryWindow   *ExpiryWindow `json:"expiry_window,omitempty"`
+}
+
+type Object struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// MessageCause uses the stable code convention and the sentence from internal/cause.
+// Evidence only contains selected, validated fields, not the underlying error.
+type MessageCause struct {
+	Code     string            `json:"code"`
+	Severity string            `json:"severity"`
+	Summary  string            `json:"summary"`
+	Evidence map[string]string `json:"evidence,omitempty"`
+}
+
+type Digest struct {
+	From              time.Time    `json:"from"`
+	Through           time.Time    `json:"through"`
+	Next              time.Time    `json:"next"`
+	Renewals          []DigestItem `json:"renewals"`
+	Deliveries        []DigestItem `json:"deliveries"`
+	OpenAlerts        []DigestItem `json:"open_alerts"`
+	UpcomingApprovals []DigestItem `json:"upcoming_approvals"`
+	UpcomingExpiries  []DigestItem `json:"upcoming_expiries"`
+	CollectedEvents   []DigestItem `json:"collected_events"`
+	AuditHead         AuditHead    `json:"audit_head"`
+	Truncated         bool         `json:"truncated"`
+}
+
+type AuditHead struct {
+	Seq  int64  `json:"seq"`
+	Hash string `json:"hash"`
+}
+
+type DigestItem struct {
+	Object Object        `json:"object"`
+	Detail string        `json:"detail"`
+	At     time.Time     `json:"at"`
+	URL    string        `json:"url"`
+	Cause  *MessageCause `json:"cause,omitempty"`
+}
+
+const ConditionFailed = "notification_failed"
+
+func (m Message) plainText() string {
+	var b strings.Builder
+	if m.Object != nil {
+		fmt.Fprintf(&b, "%s: %s\n", m.Object.Type, m.Object.Name)
+	}
+	if m.Cause != nil {
+		writeCause(&b, m.Cause)
+	}
+	if m.NextAction != "" {
+		fmt.Fprintln(&b, m.NextAction)
+	}
+	if m.Summary != nil {
+		b.WriteString(m.summaryText())
+	}
+	if m.ExpiryWindow != nil {
+		b.WriteString(m.ExpiryWindow.text())
+	}
+	fmt.Fprintf(&b, "\nConsole: %s\n", m.URL)
+	return b.String()
+}
+
+func (m Message) summaryText() string {
+	var b strings.Builder
+	d := m.Summary
+	fmt.Fprintf(&b, "Activity since %s through %s. Next summary: %s.\n", date(d.From), date(d.Through), date(d.Next))
+	for _, section := range []struct {
+		heading string
+		items   []DigestItem
+	}{
+		{"Renewals completed", d.Renewals}, {"Deliveries verified", d.Deliveries}, {"Open alerts", d.OpenAlerts},
+		{"Approvals ending before the next summary", d.UpcomingApprovals}, {"Certificates expiring before the next summary", d.UpcomingExpiries}, {"Collected events", d.CollectedEvents},
+	} {
+		fmt.Fprintf(&b, "\n%s\n", section.heading)
+		if len(section.items) == 0 {
+			fmt.Fprintln(&b, "None.")
+		}
+		for _, i := range section.items {
+			fmt.Fprintf(&b, "- %s: %s (%s)\n  %s\n", i.Object.Name, i.Detail, date(i.At), i.URL)
+			if i.Cause != nil {
+				writeCause(&b, i.Cause)
+			}
+		}
+	}
+	if d.Truncated {
+		fmt.Fprintln(&b, "\nSome entries were omitted; see the console for the full list.")
+	}
+	fmt.Fprintf(&b, "\nAudit head: sequence %d, SHA-256 %s\n", d.AuditHead.Seq, d.AuditHead.Hash)
+	return b.String()
+}
+
+func writeCause(b *strings.Builder, c *MessageCause) {
+	fmt.Fprintf(b, "%s\n", c.Summary)
+	ev := map[string]any{}
+	for k, v := range c.Evidence {
+		ev[k] = v
+	}
+	for _, name := range cause.EvidenceKeys(ev) {
+		fmt.Fprintf(b, "  %s: %s\n", name, c.Evidence[name])
+	}
+}
+
+func date(t time.Time) string { return t.UTC().Format(time.RFC3339) }

@@ -1,0 +1,246 @@
+/* Approvals: the dialog that takes responsibility for a production action, the standing-approval
+   panel, the approvals screen and the pieces the settings screens share. Tokens only: every colour
+   comes from theme.css, so both themes are covered by the same rules. */
+
+.approval {
+  margin: var(--space-4) 0;
+  padding: var(--space-4);
+  border: 1px solid var(--control-line);
+  border-inline-start-width: 4px;
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+.approval-needed {
+  border-inline-start-color: var(--orange);
+}
+.approval-covered {
+  border-inline-start-color: var(--success);
+}
+.approval-problem {
+  border-inline-start-color: var(--red);
+}
+.approval h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+  font-size: var(--type-section);
+}
+.approval h4 {
+  margin: var(--space-4) 0 var(--space-1);
+}
+.approval-lead,
+.approval-action {
+  margin-bottom: var(--space-2);
+}
+.approval-objects {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+  padding: 0;
+  list-style: none;
+}
+.approval-objects li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.approval-objects li small {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+.approval-type {
+  min-width: 7.5rem;
+  color: var(--muted);
+  font-size: var(--type-metadata);
+}
+.approval-details,
+.approval-aftermath {
+  margin-top: var(--space-3);
+}
+.approval-aftermath {
+  padding: var(--space-3);
+  border-inline-start: 3px solid var(--info-line);
+  background: var(--info-surface);
+  color: var(--ink);
+}
+.approval-change {
+  margin-bottom: var(--space-2);
+}
+.approval-confirm {
+  margin-top: var(--space-4);
+}
+.approval-expected {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.approval-nonadmin {
+  margin-top: var(--space-4);
+}
+.approval-state {
+  margin-bottom: var(--space-2);
+}
+.approval-preview-note {
+  margin-top: var(--space-3);
+}
+.approval-dialog .field + .field {
+  margin-top: var(--space-3);
+}
+
+/* A panel that says something is not as it should be */
+.panel-warning {
+  border-color: var(--orange);
+}
+
+/* Several buttons or links in the place of one */
+.worklist-buttons,
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: flex-end;
+}
+.worklist-row > .worklist-buttons {
+  justify-self: end;
+}
+.row-actions {
+  justify-content: flex-start;
+}
+.row-actions .action-slot {
+  display: inline-flex;
+  flex-direction: column;
+}
+
+/* A list of boxes the person ticks one by one */
+.choices {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 var(--space-1);
+  padding: var(--space-3);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
+  background: var(--control);
+}
+.choices label.check small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--type-metadata);
+}
+
+#standing-form [data-field="bindingIds"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-2);
+}
+#standing-form [data-choices="bindingIds"],
+#standing-form [data-field="bindingIds"] .field-error {
+  grid-column: 1 / -1;
+  min-width: 0;
+  gap: var(--space-3);
+}
+.standing-system {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.standing-system + .standing-system {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+.standing-system-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+.standing-system-head small, .standing-system-head [data-selected] {
+  color: var(--muted);
+  font-size: var(--type-metadata);
+}
+.standing-system-head small { display: block; }
+.standing-system-head [data-selected] { margin-left: var(--space-2); }
+.standing-system label.check {
+  min-height: 36px;
+  margin: 0;
+  padding-block: var(--space-1);
+  align-items: center;
+  cursor: pointer;
+}
+.standing-system label.check:hover { background: var(--surface); }
+@media (pointer: coarse), (max-width: 700px) {
+  .standing-system label.check { min-height: 44px; }
+}
+
+/* The steps of a test, one line each */
+.test-steps {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+  padding: 0;
+  list-style: none;
+}
+.test-steps li {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  align-items: start;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.test-steps small {
+  grid-column: 2;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.test-steps strong {
+  grid-column: 2;
+  grid-row: 1;
+}
+.test-steps .status-chip {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+@media (max-width: 480px) {
+  .approval {
+    padding: var(--space-3);
+  }
+  .worklist-buttons,
+  .row-actions {
+    justify-content: flex-start;
+  }
+  .worklist-buttons > *,
+  .approval-dialog .dialog-footer button {
+    flex: 1 1 100%;
+  }
+  .test-steps li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .test-steps :is(small, strong, .status-chip) {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}
+@media (max-width: 1150px) {
+  .worklist-row > .worklist-buttons {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+@media (max-width: 480px) {
+  .worklist-row > .worklist-buttons {
+    grid-column: 1;
+  }
+}

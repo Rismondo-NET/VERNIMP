@@ -1,0 +1,178 @@
+/* Causes: why something failed or waits, as one block (causes.js). Colours come from the theme
+   tokens only. The tone is carried by the stripe, the icon and a hidden word, so an information or
+   warning cause never looks like a failure and an error is never told by colour alone. */
+.cause {
+  --cause-tone: var(--red);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-3);
+  max-width: var(--measure);
+  margin: var(--space-4) 0 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid color-mix(in srgb, var(--cause-tone) 30%, var(--line));
+  border-inline-start: 3px solid var(--cause-tone);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--cause-tone) 7%, var(--surface));
+}
+.cause.is-warning {
+  --cause-tone: var(--orange);
+}
+.cause.is-info {
+  --cause-tone: var(--info);
+}
+.cause-icon {
+  display: grid;
+  place-items: start center;
+  padding-top: 2px;
+}
+.cause-icon-svg {
+  width: var(--icon-size);
+  height: var(--icon-size);
+  fill: none;
+  stroke: var(--cause-tone);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.cause-body {
+  min-width: 0;
+}
+.cause-summary {
+  margin: 0;
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+.cause-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--space-2) var(--space-4);
+  margin: var(--space-3) 0 0;
+}
+.cause-facts dt {
+  color: var(--muted);
+  font-size: var(--type-metadata);
+}
+.cause-facts dd {
+  margin: 0;
+  font-size: var(--type-supporting);
+  overflow-wrap: anywhere;
+}
+.cause-facts dd small {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--muted);
+}
+.cause-raw {
+  margin: var(--space-3) 0 0;
+  color: var(--muted);
+  font-size: var(--type-supporting);
+}
+.cause-raw p {
+  margin: var(--space-1) 0 0;
+  overflow-wrap: anywhere;
+}
+.cause-step {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid color-mix(in srgb, var(--cause-tone) 24%, var(--line-soft));
+  font-size: var(--type-supporting);
+}
+.cause-step p {
+  margin: 0 0 var(--space-2);
+}
+.cause-step .actions:not(:first-child) {
+  margin-top: var(--space-2);
+}
+/* Inside a list row the row has its own buttons and its own spacing. */
+.worklist-body .cause {
+  max-width: none;
+  margin: var(--space-2) 0 0;
+}
+td .cause {
+  margin-top: var(--space-2);
+}
+/* Beside full-width blocks (a delivery's proof and endpoints) the box spans the same width; its
+   sentences keep a readable line length, and its facts use the room. */
+.cause.cause-wide {
+  max-width: none;
+}
+.cause-wide :is(.cause-summary, .cause-step p, .cause-raw p) {
+  max-width: var(--measure);
+}
+@media (max-width: 700px) {
+  .cause {
+    padding: var(--space-3);
+    gap: var(--space-2);
+  }
+}
+@media (forced-colors: active) {
+  .cause {
+    border-color: CanvasText;
+  }
+  .cause-icon-svg {
+    stroke: CanvasText;
+  }
+}
+
+/* The explanation of an address that answers as another device. */
+.identity-explainer {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line-soft);
+  font-size: var(--type-supporting);
+}
+.identity-explainer h4 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--type-supporting);
+  font-weight: var(--weight-semibold);
+}
+.identity-explainer h4:not(:first-child) {
+  margin-top: var(--space-4);
+}
+.identity-explainer .cause-facts {
+  margin-top: 0;
+}
+.identity-ways {
+  margin: 0 0 var(--space-3);
+  padding-inline-start: var(--space-5);
+}
+.identity-ways li + li {
+  margin-top: var(--space-2);
+}
+
+/* Trust this server, and the same fingerprint on the first-start screen. */
+.ca-fingerprint-line,
+.ca-fingerprint-form {
+  margin: 0 0 var(--space-2);
+  overflow-wrap: anywhere;
+}
+.gate-ca {
+  margin-top: var(--space-6);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: var(--type-supporting);
+}
+.trust-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: var(--space-4);
+}
+.trust-steps h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--type-body);
+}
+.trust-steps ol {
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
+.trust-steps li + li {
+  margin-top: var(--space-2);
+}
+
+/* A device's identity next to its address. */
+.device-cell small {
+  display: block;
+  color: var(--muted);
+}
