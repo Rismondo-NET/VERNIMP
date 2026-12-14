@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,6 +48,9 @@ type Faults struct {
 	Hold bool
 	// RefuseReason and RefuseDetail go with the report of a Refuse.
 	RefuseReason, RefuseDetail string
+	// UnofferedDetails sends certificate details with every inventory, even
+	// when the lease did not offer the certificate-details feature.
+	UnofferedDetails bool
 }
 
 type Double struct {
@@ -62,21 +66,38 @@ type Double struct {
 	DNSChallenge   bool
 	PayloadVersion string
 	Linux          *linuxbinding.HostScope
-	Trace          []string
-	Writes         map[string]int
-	Last           Lease
-	ReplayStatus   int
-	mu             sync.RWMutex
-	installed      map[string]tls.Certificate
-	owned          map[string]bool
-	previous       map[string]string
-	bound          map[string]string
-	served         string
-	held           map[string]bool
-	wrote          map[string]string
+	Discovery      *workerchan.Discovery
+	// CertificateDetails makes the double a newer agent: it adds display
+	// details to an inventory report when, and only when, the lease's
+	// response offered the certificate-details feature. False is an older
+	// agent that ignores the feature.
+	CertificateDetails bool
+	// Features is the Vernimp-Worker-Features value of the last poll answer.
+	Features string
+	// LDAPS models a domain controller for preflight_binding and
+	// initialize_binding (ldaps.go); nil is an agent without them.
+	LDAPS *LDAPS
+	// Offers records, for every lease received, what it was and which
+	// features its response named.
+	Offers       []Offer
+	Trace        []string
+	Writes       map[string]int
+	Last         Lease
+	ReplayStatus int
+	mu           sync.RWMutex
+	installed    map[string]tls.Certificate
+	owned        map[string]bool
+	previous     map[string]string
+	bound        map[string]string
+	served       string
+	held         map[string]bool
+	wrote        map[string]string
 }
 
 type Lease struct {
+	// Features is the Vernimp-Worker-Features value of the response that
+	// carried this lease; it is not part of the lease body.
+	Features  string `json:"-"`
 	ID        string `json:"id"`
 	Lease     string `json:"lease"`
 	Seconds   int    `json:"lease_seconds"`
@@ -86,6 +107,23 @@ type Lease struct {
 		Token            string            `json:"artifact_token"`
 		BindingPasswords map[string]string `json:"binding_passwords"`
 	} `json:"operation"`
+}
+
+// Offer summarises one received lease: its kind, whether it was targeted
+// (a fingerprint or selectors) and the features its response named.
+type Offer struct {
+	Kind     string
+	Targeted bool
+	Features string
+}
+
+// Offered reports whether the response that carried this lease named feature.
+func (l Lease) Offered(feature string) bool { return offers(l.Features, feature) }
+
+func (d *Double) record(l Lease) {
+	d.Trace = append(d.Trace, l.Operation.Kind)
+	d.Last = l
+	d.Offers = append(d.Offers, Offer{Kind: l.Operation.Kind, Targeted: l.Operation.Fingerprint != "" || len(l.Operation.Bindings) > 0, Features: l.Features})
 }
 
 func New(url, name string, root *x509.Certificate, now func() time.Time) (*Double, error) {
@@ -116,6 +154,11 @@ func mustSPKI(k *ecdsa.PrivateKey) []byte {
 }
 
 func (d *Double) Request(ctx context.Context, path string, body any, peer *tls.Certificate) (int, []byte, error) {
+	status, b, _, err := d.request(ctx, path, body, peer)
+	return status, b, err
+}
+
+func (d *Double) request(ctx context.Context, path string, body any, peer *tls.Certificate) (int, []byte, http.Header, error) {
 	var raw []byte
 	if b, ok := body.([]byte); ok {
 		raw = b
@@ -123,7 +166,7 @@ func (d *Double) Request(ctx context.Context, path string, body any, peer *tls.C
 		var err error
 		raw, err = json.Marshal(body)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
 	}
 	t := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: d.Roots, Time: d.Clock}, DisableKeepAlives: true}
@@ -136,7 +179,7 @@ func (d *Double) Request(ctx context.Context, path string, body any, peer *tls.C
 	}
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, d.URL+path, bytes.NewReader(raw))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Vernimp-Worker-Version", workerchan.Version)
@@ -149,14 +192,14 @@ func (d *Double) Request(ctx context.Context, path string, body any, peer *tls.C
 	c := &http.Client{Transport: t, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := c.Do(r)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	defer res.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(res.Body, workerchan.MaxArtifact+1))
 	if len(b) > workerchan.MaxArtifact {
-		return res.StatusCode, nil, errors.New("worker response is too large")
+		return res.StatusCode, nil, res.Header, errors.New("worker response is too large")
 	}
-	return res.StatusCode, b, err
+	return res.StatusCode, b, res.Header, err
 }
 
 const prefix = "/worker/v1/"
@@ -223,16 +266,17 @@ func (d *Double) Poll(ctx context.Context) (Lease, int, error) {
 	if d.Linux != nil {
 		body["linux"] = d.Linux
 	}
-	status, raw, err := d.Request(ctx, prefix+"poll", body, &d.Peer)
+	status, raw, header, err := d.request(ctx, prefix+"poll", body, &d.Peer)
+	d.Features = header.Get("Vernimp-Worker-Features")
 	var l Lease
 	if err == nil && status == 200 {
 		err = json.Unmarshal(raw, &l)
+		l.Features = d.Features
 		if err == nil {
 			err = l.Operation.Validate()
 		}
 		if err == nil {
-			d.Trace = append(d.Trace, l.Operation.Kind)
-			d.Last = l
+			d.record(l)
 		}
 	}
 	return l, status, err
@@ -264,10 +308,18 @@ func (d *Double) Once(ctx context.Context) error {
 	result, err := d.Apply(ctx, l)
 	reportStatus := "ok"
 	if err != nil {
-		if !errors.Is(err, errRefused) && !errors.Is(err, errArtifactLost) && !errors.Is(err, errHeld) {
+		var refused refusal
+		isRefusal := errors.As(err, &refused)
+		if !isRefusal && !errors.Is(err, errRefused) && !errors.Is(err, errArtifactLost) && !errors.Is(err, errHeld) {
 			return err
 		}
 		reason := map[string]any{}
+		if isRefusal {
+			reason["reason"] = refused.reason
+			if refused.detail != "" {
+				reason["detail"] = refused.detail
+			}
+		}
 		if errors.Is(err, errHeld) {
 			reason["reason"], reason["held"] = "binding_iis_write_held", true
 		}
@@ -343,6 +395,12 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 	if d.Faults.Refuse == o.Kind {
 		return nil, errRefused
 	}
+	// As the agent: the first setup's kinds run only when the poll answer
+	// offered them, and only on an agent that has them.
+	if (o.Kind == workerchan.PreflightBinding || o.Kind == workerchan.InitializeBinding) &&
+		(!l.Offered(workerchan.BindingInitializationFeature) || d.LDAPSState().DC == "") {
+		return nil, errRefused
+	}
 	var imported tls.Certificate
 	if o.Kind == workerchan.ImportPFX {
 		d.mu.Lock()
@@ -386,16 +444,29 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 	key := func(b workerchan.Binding) string { return adapters.Binding{Kind: b.Kind, Params: b.Params}.Key() }
 	switch o.Kind {
 	case workerchan.Inventory:
+		if err := d.ldapsInventory(o); err != nil {
+			return nil, err
+		}
 		result := workerchan.InventoryResult{Certificates: []workerchan.Installed{}, Bindings: []workerchan.Selection{}}
-		want := map[string]bool{o.Fingerprint: true}
+		if o.Fingerprint == "" && len(o.Bindings) == 0 {
+			result.Discovery = d.Discovery
+		}
+		want := map[string]bool{}
 		for _, b := range o.Bindings {
 			fp := d.bound[key(b)]
 			want[fp] = true
 			result.Bindings = append(result.Bindings, workerchan.Selection{Binding: b, Fingerprint: fp})
 		}
+		details := d.Faults.UnofferedDetails || (d.CertificateDetails && offers(l.Features, workerchan.CertificateDetailsFeature))
 		for fp, x := range d.installed {
-			if o.Fingerprint == "" || want[fp] {
-				result.Certificates = append(result.Certificates, workerchan.Installed{Fingerprint: fp, NotAfter: x.Leaf.NotAfter})
+			// A service selection is evidence of use, not ownership. A
+			// targeted inventory without selectors requires the managed key.
+			if o.Fingerprint == "" || want[fp] || (fp == o.Fingerprint && d.owned[fp] && x.PrivateKey != nil) {
+				found := workerchan.Installed{Fingerprint: fp, NotAfter: x.Leaf.NotAfter}
+				if details {
+					found.Details = displayDetails(x.Leaf)
+				}
+				result.Certificates = append(result.Certificates, found)
 			}
 		}
 		sort.Slice(result.Certificates, func(i, j int) bool { return result.Certificates[i].Fingerprint < result.Certificates[j].Fingerprint })
@@ -407,6 +478,7 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 		if d.Faults.Lie != o.Kind {
 			d.installed[o.Fingerprint] = imported
 			d.owned[o.Fingerprint] = true
+			d.importedLeaf(imported)
 			d.Writes[o.Kind]++
 		}
 	case workerchan.Bind:
@@ -443,6 +515,12 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 			if !d.Faults.StaleTLS {
 				d.served = o.Fingerprint
 			}
+		}
+	case workerchan.PreflightBinding:
+		return d.preflight(o)
+	case workerchan.InitializeBinding:
+		if err := d.initialize(o); err != nil {
+			return nil, err
 		}
 	default:
 		return nil, errors.New("operation is not supported")
@@ -499,4 +577,28 @@ func (d *Double) TLSListener() (*httptest.Server, error) {
 	// The probe sets a DNS SNI, so GetCertificate chooses the live binding.
 	s.StartTLS()
 	return s, nil
+}
+
+// offers reports whether a Vernimp-Worker-Features value names feature.
+func offers(features, feature string) bool {
+	for _, f := range strings.Split(features, ",") {
+		if strings.TrimSpace(f) == feature {
+			return true
+		}
+	}
+	return false
+}
+
+// displayDetails is what an agent shows of a leaf: the simple subject and
+// issuer names and at most four DNS names, never keys or other identities.
+func displayDetails(leaf *x509.Certificate) *workerchan.CertificateDetails {
+	out := &workerchan.CertificateDetails{Name: leaf.Subject.CommonName, Issuer: leaf.Issuer.CommonName}
+	for _, n := range leaf.DNSNames {
+		if len(out.DNSNames) == workerchan.MaxDetailDNSNames {
+			out.MoreDNSNames = true
+			break
+		}
+		out.DNSNames = append(out.DNSNames, n)
+	}
+	return out
 }

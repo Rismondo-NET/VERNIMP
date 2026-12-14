@@ -17,7 +17,9 @@ try {
     if (!$Force) {
         try { $operationLock = Open-WorkerOperationLock $directory }
         catch { throw 'A worker operation is in flight. Stopping it can interrupt a delivery. Wait and retry; use -Force only when you accept that risk.' }
-        if ($null -ne (Open-WorkerJournal $directory).Import) { throw 'An interrupted import is awaiting recovery. Allow the worker to recover it or use -Force to stop and recover it now.' }
+        $recorded = Open-WorkerJournal $directory
+        if ($null -ne $recorded.Import) { throw 'An interrupted import is awaiting recovery. Allow the worker to recover it or use -Force to stop and recover it now.' }
+        if ($null -ne $recorded.LdapsInit) { throw ('An unfinished first LDAPS setup is recorded (certificate SHA-256 ' + $recorded.LdapsInit.written + '). Removing the worker removes that record. Let it be settled first, or use -Force and check the NTDS Personal store yourself.') }
     }
     # Stop the task, then hold both locks (a stopped process can take a moment to release them)
     # before the task is unregistered. If a lock never frees, the task stays registered.
@@ -26,6 +28,9 @@ try {
     $journal = Open-WorkerJournal $directory
     if ($null -ne $journal.Import) {
         Repair-WorkerJournal $journal
+    }
+    if ($null -ne $journal.LdapsInit) {
+        Write-Host ('The unfinished first LDAPS setup was not settled. The NTDS Personal store can still hold certificate SHA-256 ' + $journal.LdapsInit.written + ', which this agent added; check it on this domain controller.')
     }
     Remove-WorkerIdentity $state.key
     # Leave identity and locks until last; partial failure can be inspected.
@@ -40,7 +45,8 @@ try {
     [IO.Directory]::Delete($directory)
     Write-Host 'Worker removed. Delivered certificates and bindings were not changed. Revoke the host separately in VERNIMP.'
 } catch {
-    if ($_.Exception.Message -clike 'A worker operation is in flight.*' -or $_.Exception.Message -clike 'The worker is still running.*' -or $_.Exception.Message -clike 'An interrupted import is awaiting recovery.*') { Write-Host $_.Exception.Message }
+    if ($_.Exception.Message -clike 'A worker operation is in flight.*' -or $_.Exception.Message -clike 'The worker is still running.*' -or $_.Exception.Message -clike 'An interrupted import is awaiting recovery.*' -or
+        $_.Exception.Message -clike 'An unfinished first LDAPS setup is recorded*') { Write-Host $_.Exception.Message }
     else { Write-Host 'Uninstall did not finish. Inspect the worker task and protected state before retrying.' }
     exit 1
 } finally {

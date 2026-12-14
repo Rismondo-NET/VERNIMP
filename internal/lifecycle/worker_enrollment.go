@@ -16,14 +16,16 @@ type WorkerBulkCodeInput struct {
 	Expires     *time.Time `json:"expiresAt,omitempty"`
 }
 
-func (a Acting) WorkerBulkCodes(ctx context.Context) ([]workerchan.BulkCode, error) {
+// WorkerBulkCodes lists bulk enrollment codes. Deleted codes are included only
+// when includeDeleted is set.
+func (a Acting) WorkerBulkCodes(ctx context.Context, includeDeleted bool) ([]workerchan.BulkCode, error) {
 	if err := a.allow(authz.Manage); err != nil {
 		return nil, err
 	}
 	if a.s.Workers == nil {
 		return []workerchan.BulkCode{}, nil
 	}
-	return a.s.Workers.BulkCodes(ctx)
+	return a.s.Workers.BulkCodes(ctx, includeDeleted)
 }
 
 func (a Acting) CreateWorkerBulkCode(ctx context.Context, in WorkerBulkCodeInput) (workerchan.BulkCode, vault.Secret, error) {
@@ -55,4 +57,17 @@ func (a Acting) RevokeWorkerBulkCode(ctx context.Context, id string) error {
 		return conflictf("enable the worker HTTPS listener first")
 	}
 	return a.s.Workers.RevokeBulkCode(ctx, a.who.ID, id)
+}
+
+// DeleteWorkerBulkCode revokes the code if it is active, rejects requests still
+// pending with it and removes it from the list. Hosts enrolled with it keep
+// their reference.
+func (a Acting) DeleteWorkerBulkCode(ctx context.Context, id string) error {
+	if err := a.allow(authz.Manage); err != nil {
+		return err
+	}
+	if a.s.Workers == nil {
+		return conflictf("enable the worker HTTPS listener first")
+	}
+	return a.s.Workers.DeleteBulkCode(ctx, a.who.ID, id)
 }

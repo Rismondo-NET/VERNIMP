@@ -86,32 +86,33 @@ test('viewers and operators see adoption requests without a usable Adopt action'
   }
 });
 
-test('adopting confirms the source environment and needs the full typed fingerprint', async () => {
+test('adopting compares the match code without typing and submits the exact observed key', async () => {
   const V = hostsConsole('admin', { answers: { approvals: { approvals: [] } } });
-  V.current.data = { hosts: [pendingHost({ enrollmentMethod: 'adoption', environment: 'production' })] };
+  V.current.data = { hosts: [pendingHost({ enrollmentMethod: 'adoption', environment: 'production', matchCode: 'ABAB ABAB ABAB ABAB' })] };
   V.handlers.get('adopt-host')({ dataset: { id: 'h1' } });
   assert.match(V.root.markup, /<h2 id="modal-title">Adopt app01\.example\.test/);
   assert.doesNotMatch(V.root.markup, /<select id="adopt-environment"/);
+  assert.doesNotMatch(V.root.markup, /review-fingerprint/, 'no fingerprint is typed for adoption');
   assert.match(V.root.markup, /Determined by the host’s source address/);
-  assert.doesNotMatch(V.root.markup, new RegExp(FP), 'the held key is never shown whole before a match');
-  assert.match(V.root.markup, /no work and no keys/);
+  assert.match(V.root.markup, /192\.0\.2\.10/);
+  assert.match(V.root.markup, /class="match-code"[^>]*>ABAB ABAB ABAB ABAB</);
+  assert.match(V.root.markup, new RegExp('<summary>Full key fingerprint</summary><code class="break">' + FP), 'the full key stays available in a disclosure');
   assert.match(V.root.markup, /Inspect only/);
   assert.match(V.root.markup, /data-action="reject-host"/, 'Reject stays available');
-  const field = V.element('#review-fingerprint');
-  const confirm = V.element('#host-confirm');
-  const submit = () => V.element('#host-review').onsubmit({ preventDefault() {} });
-  field.value = FP.slice(0, 60);
-  field.oninput();
-  assert.equal(confirm.disabled, true);
+  const box = V.element('#adopt-matched');
+  const adopt = V.element('#adopt-confirm');
+  const submit = () => V.element('#host-adopt').onsubmit({ preventDefault() {} });
   submit();
-  assert.equal(V.performed.length, 0, 'a partial fingerprint never reaches confirmation');
-  field.value = FP.toUpperCase() + ' ';
-  field.oninput();
-  assert.equal(confirm.disabled, false);
+  assert.equal(V.performed.length, 0, 'nothing is adopted before the deliberate comparison');
+  box.checked = true;
+  box.onchange();
+  assert.equal(adopt.disabled, false);
   submit();
   const spec = V.performed.at(-1);
   assert.equal(spec.confirm, 'Adopt host');
+  assert.deepEqual(JSON.parse(JSON.stringify(spec.question)), { action: 'confirm_worker', workerHostId: 'h1' });
   assert.deepEqual(JSON.parse(JSON.stringify(spec.request())), ['confirmHost', { params: { id: 'h1' }, body: { fingerprint: FP, environment: 'production' } }]);
+  assert.equal(spec.subjects.length, 1);
   assert.equal(spec.subjects[0].environment, 'production');
   assert.match(spec.body.text, /<strong>Production<\/strong>/);
   const need = await spec.fallbackNeed();
@@ -119,17 +120,53 @@ test('adopting confirms the source environment and needs the full typed fingerpr
   assert.equal(need.required, 'single_use');
 });
 
-test('a host without a recognized source environment cannot be adopted', () => {
+test('an unassigned request is adopted only into a chosen environment, named in the approval', () => {
+  const V = hostsConsole('admin');
+  V.current.data = { hosts: [pendingHost({ enrollmentMethod: 'adoption', environment: '', unassigned: true })] };
+  const row = V.views.hosts.render(listData(V.current.data.hosts)).text;
+  assert.match(row, />Unassigned</);
+  assert.match(row, /Adoption request from an unassigned network/);
+  V.handlers.get('adopt-host')({ dataset: { id: 'h1' } });
+  assert.match(V.root.markup, /<select id="adopt-environment" required/);
+  assert.match(V.root.markup, /<option value="" selected>Choose an environment/, 'no environment is preselected');
+  assert.match(V.root.markup, /Your network settings do not change/);
+  assert.match(V.root.markup, /ABAB ABAB ABAB ABAB/, 'the match code is derived from the key when the server sends none');
+  const box = V.element('#adopt-matched');
+  const select = V.element('#adopt-environment');
+  const adopt = V.element('#adopt-confirm');
+  box.checked = true;
+  box.onchange();
+  assert.equal(adopt.disabled, true, 'an environment has to be chosen');
+  V.element('#host-adopt').onsubmit({ preventDefault() {} });
+  assert.equal(V.performed.length, 0);
+  select.value = 'lab';
+  select.onchange();
+  assert.equal(adopt.disabled, false);
+  V.element('#host-adopt').onsubmit({ preventDefault() {} });
+  const spec = V.performed.at(-1);
+  assert.deepEqual(JSON.parse(JSON.stringify(spec.question)), { action: 'confirm_worker', workerHostId: 'h1', adoptionEnvironment: 'lab' });
+  assert.deepEqual(JSON.parse(JSON.stringify(spec.request())), ['confirmHost', { params: { id: 'h1' }, body: { fingerprint: FP, environment: 'lab' } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(spec.subjects.map((s) => [s.type, s.id]))), [['worker_host', 'h1'], ['adoption_environment', 'lab']]);
+});
+
+test('a request without a recognized environment that is not unassigned cannot be adopted', () => {
   const V = hostsConsole('admin');
   V.current.data = { hosts: [pendingHost({ enrollmentMethod: 'adoption', environment: '' })] };
   V.handlers.get('adopt-host')({ dataset: { id: 'h1' } });
-  assert.match(V.root.markup, /Unknown environment/);
-  const field = V.element('#review-fingerprint');
-  field.value = FP;
-  field.oninput();
-  assert.equal(V.element('#host-confirm').disabled, true);
-  V.element('#host-review').onsubmit({ preventDefault() {} });
+  assert.equal(V.root.markup, '');
+  assert.match(V.toasts.at(-1), /Refresh Hosts/);
   assert.equal(V.performed.length, 0);
+});
+
+test('with unassigned adoption switched off, an unassigned request can only be rejected', () => {
+  const V = hostsConsole('admin');
+  const host = pendingHost({ enrollmentMethod: 'adoption', environment: '', unassigned: true, unassignedAdoptionDisabled: true });
+  V.current.data = { hosts: [host] };
+  const page = V.views.hosts.render(listData([host])).text;
+  assert.match(page, /Adoption from unassigned networks is disabled/);
+  assert.doesNotMatch(page, /data-action="adopt-host"/);
+  V.handlers.get('adopt-host')({ dataset: { id: 'h1' } });
+  assert.equal(V.root.markup, '');
 });
 
 test('normal and bulk confirmation send only the fingerprint and keep the stored environment', () => {
@@ -331,8 +368,150 @@ test('the API knows the bulk code endpoints', () => {
   const ctx = vm.createContext({ window: {}, crypto: globalThis.crypto });
   vm.runInContext(readFileSync(new URL('../../static/api.js', import.meta.url), 'utf8'), ctx);
   const { ENDPOINTS } = ctx.window.Vernimp.api;
-  assert.deepEqual([...ENDPOINTS.hostEnrollmentCodes], ['GET', '/api/v1/hosts/enrollment-codes']);
+  assert.deepEqual([...ENDPOINTS.hostEnrollmentCodes], ['GET', '/api/v1/hosts/enrollment-codes?includeDeleted=true']);
+  assert.deepEqual([...ENDPOINTS.deleteHostEnrollmentCode], ['DELETE', '/api/v1/hosts/enrollment-codes/{id}/record']);
   assert.deepEqual([...ENDPOINTS.createHostEnrollmentCode], ['POST', '/api/v1/hosts/enrollment-codes']);
   assert.deepEqual([...ENDPOINTS.revokeHostEnrollmentCode], ['DELETE', '/api/v1/hosts/enrollment-codes/{id}']);
   assert.deepEqual([...ENDPOINTS.confirmHost], ['POST', '/api/v1/hosts/{id}/confirm']);
+});
+
+const devices = [
+  { id: 'h-a', hostname: 'app01.example.test', state: 'active' },
+  { id: 'h-b', hostname: 'app01.example.test', state: 'pending' },
+  { id: 'h-c', hostname: 'app02.example.test', state: 'revoked' },
+  { id: 'h-d', hostname: 'app03.example.test', state: 'suspended' },
+];
+const withDevices = [
+  { ...codes[0], devices },
+  codes[1], codes[2], codes[3],
+  { id: 'c5', name: 'Gone batch', environment: 'staging', createdAt: '2026-10-01T08:00:00Z', deletedAt: '2026-11-04T08:00:00Z', uses: 2,
+    devices: [{ id: 'h-e', hostname: 'old01.example.test', state: 'active' }] },
+];
+
+test('each bulk code lists its devices by host ID with state, links and confirmed or submitted stage', () => {
+  const V = hostsConsole('admin');
+  const page = V.views.hosts.render(listData([], { enrollmentCodes: { items: withDevices } })).text;
+  assert.match(page, /<details class="code-devices"><summary>4 devices<small>1 active, 1 paused, 1 waiting for review<\/small><\/summary>/);
+  assert.match(page, /aria-label="Devices that used Vienna rollout"/);
+  for (const id of ['h-a', 'h-b', 'h-c', 'h-d']) assert.match(page, new RegExp(`href="#hosts/${id}"`), id + ' links by its ID');
+  assert.match(page, /Host ID h-a/, 'same-named hosts are told apart by ID');
+  assert.match(page, /Host ID h-b/);
+  assert.doesNotMatch(page, /Host ID h-c/, 'a unique name needs no ID');
+  assert.match(page, /Submitted · waiting for review/);
+  assert.match(page, />Confirmed</);
+  assert.match(page, /Confirmed · paused after restore/);
+  assert.match(page, /Removed or rejected/);
+  assert.match(page, /Waiting for your review/);
+  assert.match(page, /<span class="muted">None<\/span>/, 'a code without devices says so');
+  assert.doesNotMatch(page, /SECRET|digest/i);
+});
+
+test('expired identities and requests are neither active nor waiting for review', () => {
+  const V = hostsConsole('admin');
+  const code = { ...codes[0], devices: [
+    { id: 'expired', hostname: 'old.example.test', state: 'expired' },
+    { id: 'timed-out', hostname: 'late.example.test', state: 'request_expired' },
+  ] };
+  const page = V.views.hosts.render(listData([], { enrollmentCodes: { items: [code] } })).text;
+  assert.match(page, /2 devices<\/summary>/);
+  assert.match(page, /Identity expired/);
+  assert.match(page, /Request expired/);
+  assert.doesNotMatch(page, /1 active|1 waiting for review/);
+});
+
+test('deleted codes are hidden in a closed disclosure and never offer actions', () => {
+  const V = hostsConsole('admin');
+  const page = V.views.hosts.render(listData([], { enrollmentCodes: { items: withDevices } })).text;
+  const main = page.slice(0, page.indexOf('id="deleted-enrollment-codes"'));
+  const hidden = page.slice(page.indexOf('id="deleted-enrollment-codes"'));
+  assert.doesNotMatch(main, /Gone batch/, 'a deleted code is not in the main list');
+  assert.match(page, /<details class="destination" id="deleted-enrollment-codes"><summary>Deleted bulk codes \(1\)<\/summary>/);
+  assert.match(hidden, /Gone batch/);
+  assert.match(hidden, /href="#hosts\/h-e"/);
+  assert.doesNotMatch(hidden.slice(0, hidden.indexOf('</details>', hidden.indexOf('Gone batch') + 200)), /data-id="c5"/);
+  assert.match(page, /panel-count">4</, 'the count leaves deleted codes out');
+  const none = V.views.hosts.render(listData([], { enrollmentCodes: { items: codes } })).text;
+  assert.doesNotMatch(none, /Deleted bulk codes/);
+});
+
+test('Revoke stays for usable codes and Delete is offered for every code that is not deleted', () => {
+  const V = hostsConsole('admin');
+  const page = V.views.hosts.render(listData([], { enrollmentCodes: { items: withDevices } })).text;
+  for (const id of ['c1', 'c2']) assert.match(page, new RegExp(`data-action="revoke-enrollment-code" data-id="${id}">Revoke…`));
+  for (const id of ['c3', 'c4']) assert.doesNotMatch(page, new RegExp(`data-action="revoke-enrollment-code" data-id="${id}"`));
+  for (const id of ['c1', 'c2', 'c3', 'c4']) assert.match(page, new RegExp(`data-action="delete-enrollment-code" data-id="${id}">Delete…`));
+  assert.doesNotMatch(page, /data-action="delete-enrollment-code" data-id="c5"/);
+  assert.match(page, /Expired/);
+  assert.match(page, /Revoked/);
+});
+
+test('deleting explains its effects and sends the record DELETE for that code only', () => {
+  const V = hostsConsole('admin');
+  V.current.data = { enrollmentCodes: { items: withDevices } };
+  V.handlers.get('delete-enrollment-code')({ dataset: { id: 'c5' } });
+  V.handlers.get('revoke-enrollment-code')({ dataset: { id: 'c5' } });
+  assert.equal(V.performed.length, 0, 'a deleted code is not deleted or revoked again');
+  V.handlers.get('delete-enrollment-code')({ dataset: { id: 'c1' } });
+  const active = V.performed[0];
+  assert.equal(active.heading, 'Delete Vienna rollout');
+  assert.equal(active.confirm, 'Delete code');
+  assert.equal(active.tone, 'danger');
+  assert.match(active.body.text, /revokes the code now/);
+  assert.match(active.body.text, /Created/);
+  assert.match(active.body.text, /rejects all pending requests/);
+  assert.match(active.body.text, /1 device is waiting for review/);
+  assert.match(active.body.text, /Confirmed hosts keep their access/);
+  assert.match(active.body.text, /Deleted bulk codes/);
+  assert.match(active.body.text, /cannot be undone/);
+  assert.deepEqual(JSON.parse(JSON.stringify(active.request())), ['deleteHostEnrollmentCode', { params: { id: 'c1' } }]);
+  for (const id of ['c3', 'c4']) {
+    V.handlers.get('delete-enrollment-code')({ dataset: { id } });
+    const spec = V.performed.at(-1);
+    assert.match(spec.body.text, /already inactive/);
+    assert.doesNotMatch(spec.body.text, /revokes the code now/);
+    assert.deepEqual(JSON.parse(JSON.stringify(spec.request())), ['deleteHostEnrollmentCode', { params: { id } }]);
+  }
+});
+
+test('deleting is for administrators outside sample mode only', () => {
+  for (const [role, sample] of [['viewer', false], ['operator', false], ['admin', true]]) {
+    const V = hostsConsole(role, { sample });
+    V.current.data = { enrollmentCodes: { items: withDevices } };
+    V.handlers.get('delete-enrollment-code')({ dataset: { id: 'c1' } });
+    assert.equal(V.performed.length, 0, `${role}${sample ? ' sample' : ''} cannot delete`);
+  }
+});
+
+test('the Hosts page reads bulk codes including deleted ones', async () => {
+  const V = hostsConsole('admin', { answers: { hosts: { hosts: [] }, alerts: { alerts: [] }, connectionProfiles: { connectionProfiles: [] },
+    hostEnrollmentCodes: { items: withDevices } } });
+  const data = await V.views.hosts.load();
+  assert.ok(V.calls.some(([name]) => name === 'hostEnrollmentCodes'));
+  assert.equal(data.enrollmentCodes.items.length, 5);
+});
+
+test('silent installation explains code files, omitting them for adoption, and the optional prompt', () => {
+  const packages = [
+    { platform: 'windows-amd64', binary_sha256: 'a'.repeat(64), setup_sha256: 'f'.repeat(64), version: '1.2.3' },
+    { platform: 'linux-amd64', binary_sha256: 'b'.repeat(64), version: '1.2.3' },
+  ];
+  for (const adoptionDisabled of [false, true]) {
+    const V = hostsConsole('admin');
+    V.app.internalCaFingerprint = '';
+    V.current.data = { packages, workerPort: 9443, workerNames: ['worker.example.test'], adoptionDisabled };
+    V.handlers.get('agent-downloads')();
+    const m = V.root.markup;
+    assert.match(m, /Codes go in a protected file because the system and deployment tools can record command lines\./);
+    assert.match(m, /\/CODEFILE/);
+    assert.match(m, /--code-file PATH/);
+    if (adoptionDisabled) {
+      assert.doesNotMatch(m, /To request adoption, omit/);
+      assert.doesNotMatch(m, /prompt is optional|a code is optional/);
+    } else {
+      assert.match(m, /To request adoption, omit <code>\/CODEFILE<\/code>/);
+      assert.match(m, /To request adoption, omit <code>--code-file<\/code>/);
+      assert.match(m, /In the interactive wizard, the code prompt is optional\./);
+      assert.match(m, /Enrolling by hand, a code is optional\./);
+    }
+  }
 });

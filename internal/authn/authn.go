@@ -338,9 +338,21 @@ type Session struct {
 	Expires     time.Time
 
 	// Set only when creating a session with an administrator's password.
-	orderInstallConfirm bool
-	renewalConfirm      bool
+	choices LoginChoices
 }
+
+// LoginChoices are the independent confirmations an administrator may opt
+// into at password sign-in. Each is false unless the person chose it in that
+// sign-in, and none implies another. HostAdoption covers only adopting or
+// confirming one named pending host; it allows no delivery, order, update or
+// renewal.
+type LoginChoices struct {
+	OrderInstall bool
+	Renewal      bool
+	HostAdoption bool
+}
+
+func (c LoginChoices) any() bool { return c.OrderInstall || c.Renewal || c.HostAdoption }
 
 // CSRFToken derives the CSRF token of a session. It can be recomputed from the
 // cookie, and a cross-site page can read neither.
@@ -360,8 +372,14 @@ func (s *Service) Login(ctx context.Context, username string, password vault.Sec
 	return s.LoginWithConfirmations(ctx, username, password, source, false, false)
 }
 
-// LoginWithConfirmations records independent choices at password sign-in.
+// LoginWithConfirmations records the order and renewal choices at password
+// sign-in. It never grants host adoption; use LoginWithChoices for that.
 func (s *Service) LoginWithConfirmations(ctx context.Context, username string, password vault.Secret, source string, orderInstall, renewal bool) (Session, error) {
+	return s.LoginWithChoices(ctx, username, password, source, LoginChoices{OrderInstall: orderInstall, Renewal: renewal})
+}
+
+// LoginWithChoices records independent choices at password sign-in.
+func (s *Service) LoginWithChoices(ctx context.Context, username string, password vault.Secret, source string, choices LoginChoices) (Session, error) {
 	var out Session
 	keys := []string{"user:" + username, "source:" + source}
 	if err := s.slow(ctx, keys...); err != nil {
@@ -409,7 +427,7 @@ func (s *Service) LoginWithConfirmations(ctx context.Context, username string, p
 	}
 	out.User = u
 	if u.Role == string(authz.Admin) && UserSource(u) == SourceLocal {
-		out.orderInstallConfirm, out.renewalConfirm = orderInstall, renewal
+		out.choices = choices
 	}
 	if err := s.openSession(ctx, out, source); err != nil {
 		return Session{}, err
@@ -425,7 +443,7 @@ func (s *Service) openSession(ctx context.Context, out Session, source string) e
 		if err != nil {
 			return err
 		}
-		if u.Disabled || ((out.orderInstallConfirm || out.renewalConfirm) && (u.Role != out.User.Role || u.External() || u.PasswordHash != out.User.PasswordHash)) {
+		if u.Disabled || (out.choices.any() && (u.Role != out.User.Role || u.External() || u.PasswordHash != out.User.PasswordHash)) {
 			return ErrCredentials
 		}
 		return s.storeSession(ctx, tx, out, map[string]any{"source": source})
@@ -518,20 +536,23 @@ func (s *Service) storeSession(ctx context.Context, tx *sql.Tx, out Session, det
 		Created: now, Expires: out.Expires, LastSeen: now}); err != nil {
 		return err
 	}
-	if out.orderInstallConfirm || out.renewalConfirm {
-		res, err := tx.ExecContext(ctx, `UPDATE sessions SET order_install_confirm=?, renewal_confirm=? WHERE id_hash=? AND user_id=?`,
-			out.orderInstallConfirm, out.renewalConfirm, id, out.User.ID)
+	if c := out.choices; c.any() {
+		res, err := tx.ExecContext(ctx, `UPDATE sessions SET order_install_confirm=?, renewal_confirm=?, host_adoption_confirm=? WHERE id_hash=? AND user_id=?`,
+			c.OrderInstall, c.Renewal, c.HostAdoption, id, out.User.ID)
 		if err != nil {
 			return err
 		}
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			return errors.Join(ErrSession, err)
 		}
-		if out.orderInstallConfirm {
+		if c.OrderInstall {
 			detail["orderInstallConfirm"] = true
 		}
-		if out.renewalConfirm {
+		if c.Renewal {
 			detail["renewalConfirm"] = true
+		}
+		if c.HostAdoption {
+			detail["hostAdoptionConfirm"] = true
 		}
 	}
 	return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: out.User.ID, Action: "session.sign_in", ObjectType: "user", ObjectID: out.User.ID, Detail: detail})

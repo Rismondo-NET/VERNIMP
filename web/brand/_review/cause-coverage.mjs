@@ -132,9 +132,10 @@ export async function causeCoverage(c) {
   check('causes: a previous-selection mismatch still offers Retry after the operator checks the host', retry.staleJob && retry.staleDelivery, JSON.stringify(retry));
   check('causes: a superseded binding suppresses delivery Retry even with a retryable failure', !retry.supersededDelivery, JSON.stringify(retry));
   check('causes: exception types use a neutral host detail label', retry.detailLabel === 'Host detail', retry.detailLabel);
-  check('causes: an unknown delivery outcome explains held rollback, names both actions and shows read-back evidence',
-    ['Automatic rollback was held back', 'Retry delivery', 'Roll back delivery', 'Read-back reported', 'binding_iis_not_applied']
-      .every((text) => retry.unknownText.includes(text)), retry.unknownText);
+  // The host's detail is a known cause: it is said in words, never as its code.
+  check('causes: an unknown delivery outcome explains held rollback, names both actions and shows read-back evidence in words',
+    ['Automatic rollback was held back', 'Retry delivery', 'Roll back delivery', 'Read-back reported', 'IIS and HTTP.sys did not confirm the certificate selection']
+      .every((text) => retry.unknownText.includes(text)) && !retry.unknownText.includes('binding_iis_not_applied'), retry.unknownText);
   check('causes: a settled read-back appears on the job step', retry.observedStep);
   check('causes: unreachable systems promise another automatic attempt only on queued jobs', retry.queuedRetryWords && !retry.parkedRetryWords);
   check('causes: delivery wording follows the queued job state', retry.queuedDeliveryWords && !retry.parkedDeliveryWords);

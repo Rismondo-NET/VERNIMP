@@ -34,8 +34,8 @@ function consoleForms() {
 test('private address validation names the line and accepts CIDRs with host bits', () => {
   const { V } = consoleForms();
   const validate = V.forms.validatePrivateAddresses;
-  assert.equal(validate(['10.2.3.4/8', '172.16.0.1', 'fd00::1/8', '::ffff:192.168.218.1']), '');
-  for (const address of ['10.0.0.0/7', '10.1.2.3/08', 'fd00::1%test', 'fd00:ec2::254', '127.0.0.1', '192.168.1.1/33', 'mail.example.test']) {
+  assert.equal(validate(['10.2.3.4/8', '172.27.203.28', 'fd00::1/8', '::ffff:192.168.218.1']), '');
+  for (const address of ['10.0.0.0/7', '10.1.2.3/08', 'fd00::1%test', 'fd00:ec2::254', '127.0.0.1', '192.168.203.28/33', 'mail.example.test']) {
     assert.match(validate(['10.2.3.4', address]), /line 2/);
   }
 });

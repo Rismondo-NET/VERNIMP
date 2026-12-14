@@ -371,7 +371,7 @@ func TestInitRefusesAPublicListenAddressUnlessAllowed(t *testing.T) {
 	if err := CheckListenAddress("8443", false); err == nil {
 		t.Error("a listen address without a host is accepted")
 	}
-	for _, listen := range []string{"127.0.0.1:8443", "[::1]:8443", "localhost:8443", "10.1.2.3:8443", "172.16.0.9:8443", "192.168.218.24:8443", "[fd00::24]:8443", "[fe80::1%eth0]:8443", "169.254.1.1:8443"} {
+	for _, listen := range []string{"127.0.0.1:8443", "[::1]:8443", "localhost:8443", "10.1.2.3:8443", "172.27.203.36:8443", "192.168.218.24:8443", "[fd00::24]:8443", "[fe80::1%eth0]:8443", "169.254.1.1:8443"} {
 		if err := CheckListenAddress(listen, false); err != nil {
 			t.Errorf("%s: %v", listen, err)
 		}

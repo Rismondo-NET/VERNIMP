@@ -75,7 +75,11 @@ var handlerReads = map[string][]string{
 	"DNSDraft": nil, "PreviewStanding": nil, "RenewalPlan": nil, "RenewalApproval": nil, "RenewalPlanForReport": nil,
 	"IssueRecovery": nil, "CurrentIssueJob": nil,
 	"AgentConsoleURL": nil,
-	"Adapters":        {"Get", "Manifests"}, "DNS": {"Definitions"}, "Engine": {"Job", "Jobs", "Steps"},
+	// DeliveryRetireAvailable answers whether a stopped delivery could be
+	// retired; it runs the same SELECTs as the refusal of RetireDelivery
+	// (lifecycle.retireBlocker, store.GetDeliveryRetireFacts) and writes nothing.
+	"DeliveryRetireAvailable": nil,
+	"Adapters":                {"Get", "Manifests"}, "DNS": {"Definitions"}, "Engine": {"Job", "Jobs", "Steps"},
 	// Refused writes the audit row of a request an approval was missing for; it
 	// changes no object.
 	"Approvals":     {"List", "Get", "Refused", "CheckCreate", "CheckStandingConfirmation", "StandingFor", "PlanReissue", "DeliveryAfterReissue"},

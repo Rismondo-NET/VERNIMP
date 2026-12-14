@@ -22,6 +22,7 @@ export async function checkBindingOptions(adapters) {
         html,
         put: (_, rendered) => { markup = rendered; },
         ENVIRONMENTS: { lab: 'Lab' },
+        may: (level) => level === 'manage',
       },
       api: {
         keyed: () => () => 'review',
@@ -51,7 +52,9 @@ export async function checkBindingOptions(adapters) {
     };
     const consumer = { id: 'target', name: 'Target', adapterType: type, environment: 'lab' };
     const certificates = [{ id: 'leaf', name: 'Leaf', environment: 'lab' }];
-    V.views['binding-new'].bind({ querySelector: () => host }, { consumer, certificates, adapters }, { place: '' });
+    // Neither target has a Linux service panel. Its empty state must not overwrite the captured form.
+    const root = { querySelector: (selector) => selector === '#form-host' ? host : null };
+    V.views['binding-new'].bind(root, { consumer, certificates, adapters }, { place: '' });
     const choice = markup.match(new RegExp(`<select id="binding-form-${field}"[^>]*>([\\s\\S]*?)</select>`));
     assert.ok(choice, `${type} choice renders as a select`);
     assert.match(choice[1], new RegExp(`<option value="${preferred}" selected`), `${type} renders its declared default`);
@@ -67,6 +70,7 @@ export async function checkBindingOptions(adapters) {
 export function checkServiceApplyOptions() {
   const handlers = new Map();
   const V = {
+    api: { keyed: () => () => 'review' },
     ui: {
       html, button: (label, { data }) => `<button data-decision="${data.decision}">${label}</button>`,
       may: () => true, roleReason: () => '', when: () => '', facts: () => '', chip: () => '',
@@ -75,7 +79,7 @@ export function checkServiceApplyOptions() {
       $: (selector, root) => root.querySelector(selector),
     },
     actions: { register: (name, handler) => handlers.set(name, handler) },
-    pieces: { confirmAction: (dialog) => dialog, deliveryChip: () => '', deliveryBody: () => '', deliveryAccess: () => ({ allowed: true }) },
+    pieces: { storePlace: () => false, confirmAction: (dialog) => dialog, deliveryChip: () => '', deliveryBody: () => '', deliveryAccess: () => ({ allowed: true }) },
   };
   const context = vm.createContext({ window: { Vernimp: V } });
   for (const script of ['causes.js', 'causes/binding.js', 'model.js', 'views-ops.js']) {

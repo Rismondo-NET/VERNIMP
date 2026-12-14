@@ -86,8 +86,13 @@ export async function signInWalk(c, ids) {
   await admin.fill('#signin-form-clientId', server.signIn.clientId);
   await admin.fill('#signin-form-ownPassword', 'not-the-password-123');
   await admin.click('#signin-form-submit');
-  await admin.wait(`document.querySelector('#signin-form-error')?.textContent && !/Working/.test(document.querySelector('#signin-form-error').textContent)`, 'the refusal');
-  check('sign-in settings: a wrong password saves nothing and clears the password field', !(await config()).tenantId && (await admin.eval(`document.querySelector('#signin-form-ownPassword').value`)) === '', await admin.text('#signin-form-error'));
+  await admin.wait(`/password is wrong/i.test(document.querySelector('#signin-form-ownPassword-error')?.textContent || '')`, 'the refusal at the password field');
+  check('sign-in settings: a wrong password saves nothing and returns focus to the cleared, marked field',
+    !(await config()).tenantId && await admin.eval(`(() => {
+      const field = document.querySelector('#signin-form-ownPassword');
+      return field.value === '' && field === document.activeElement && field.getAttribute('aria-invalid') === 'true'
+        && !document.querySelector('#signin-form-error').textContent.trim();
+    })()`), await admin.text('#signin-form-ownPassword-error'));
   await sleep(6500); // the wrong password counted against the sign-in limit
   await admin.fill('#signin-form-ownPassword', ADMIN.password);
   await admin.click('#signin-form-submit');

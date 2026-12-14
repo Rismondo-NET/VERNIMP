@@ -92,6 +92,7 @@ func exerciseWorkerAdminRoutes(t *testing.T, w *world) {
 	item, _ := createEnrollmentCode(t, c, map[string]any{"name": "Review", "environment": "lab"})
 	c.must(200, "GET", enrollmentCodes, nil)
 	c.must(204, "DELETE", enrollmentCodes+"/"+str(item["id"]), nil)
+	c.must(204, "DELETE", enrollmentCodes+"/"+str(item["id"])+"/record", nil)
 	installAgentReleaseFixture(t, w)
 	w.admin().must(200, "GET", "/api/v1/agent-packages/windows-amd64", nil)
 	s := workerServer(t, w)
@@ -216,6 +217,7 @@ type workerDelivery struct {
 	worker                        *workerdouble.Double
 	listener                      *httptest.Server
 	connection, consumer, binding string
+	probePort                     int // port of the double's TLS listener on the worker's loopback address
 }
 
 func workerSetup(t *testing.T, production bool) *workerDelivery {
@@ -248,7 +250,9 @@ func workerInspectSetup(t *testing.T, production bool, binding adapters.Binding)
 	if production {
 		env = "production"
 	}
-	d := pendingWorker(t, w, s, "agent.example.test", env)
+	// The host enrolls under the name its certificate and an LDAPS pairing use:
+	// an LDAPS binding can only name the domain controller it runs on.
+	d := pendingWorker(t, w, s, "agent.lab.example.test", env)
 	c := w.admin()
 	if production {
 		c.must(403, "POST", "/api/v1/hosts/"+d.ID+"/confirm", map[string]string{"fingerprint": d.Fingerprint()})
@@ -306,7 +310,7 @@ func workerInspectSetup(t *testing.T, production bool, binding adapters.Binding)
 	if production {
 		w.bindingID = b
 	}
-	return &workerDelivery{world: w, worker: d, listener: s, connection: conn, consumer: cn, binding: b}
+	return &workerDelivery{world: w, worker: d, listener: s, connection: conn, consumer: cn, binding: b, probePort: port}
 }
 
 func (w *workerDelivery) run(done func() bool) {

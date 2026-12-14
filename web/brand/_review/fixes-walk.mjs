@@ -70,8 +70,8 @@ export async function overviewApprovalChecks(c, { prodCertId, renewal, row }) {
   check('overview: the dates shown are the renewal start and approval deadline of the server, in local time', expected.every((d) => shown.includes(d)), `expected ${expected.join(' and ')} in: ${shown.slice(0, 300)}`);
   const headings = await page.eval(`[...document.querySelectorAll('#main .worklist-row')].filter((r) => r.textContent.includes('Production shop')).map((r) => r.textContent.replace(/\\s+/g, ' '))`);
   const first = headings[0] || '';
-  const sentence = first.match(/Production shop: renewal starts [^.]*(?=The next renewal)/)?.[0].trim() || '';
-  check('overview: the headline sentence is said once in the entry', !!sentence && first.split(sentence).length === 2, first.slice(0, 300));
+  const sentence = 'Production shop: renewal approval needed';
+  check('overview: the headline sentence is said once in the entry', first.split(sentence).length === 2, first.slice(0, 300));
 }
 
 /**
@@ -468,17 +468,18 @@ export async function hostWalk(c) {
   check('host page: the page says it is not a live check', /not a live check/.test(await page.text('#host-observed-note')));
   await shots('host-detail');
   await contrastHere('host-detail');
+  const inspectFrom = page.requests.length;
   await page.click('[data-action=inspect-host]');
-  await confirmDialog(page, 'Inspect production.example.test');
-  await submitDialog(page);
-  await page.wait(`document.querySelector('#inspect-result')`, 'the inspection to be queued');
-  const jobLink = await page.eval(`document.querySelector('#inspect-result a').getAttribute('href')`);
+  await page.wait(`document.querySelector('#inspect-status a[href^="#jobs/"]')`, 'the inspection to be queued');
+  const writes = page.requests.slice(inspectFrom).filter((r) => r.method === 'POST');
+  check('inspect: one click queues only the read-only inspection without a dialog',
+    !(await page.eval(`document.querySelector('#modal').open`)) && writes.length === 1 &&
+    writes[0].url.endsWith(`/api/v1/hosts/${production.id}/inspect`) &&
+    /Inspection (queued|running) for production\.example\.test/.test(await page.text('#inspect-status')));
+  const jobLink = await page.eval(`document.querySelector('#inspect-status a').getAttribute('href')`);
   const jobId = jobLink.replace('#jobs/', '');
   const job = await get(`/api/v1/jobs/${jobId}`);
-  check('inspect: the page links the job the server queued', !!job.id && /inspect/i.test(job.kind), JSON.stringify({ kind: job.kind, state: job.state }));
-  await page.click('#action-cancel').catch(() => {});
-  await page.key('Escape', 27);
-  await dialogGone(page);
+  check('inspect: the page links the job the server queued', !!job.id && job.id === jobId && /inspect/i.test(job.kind), JSON.stringify({ kind: job.kind, state: job.state }));
 
   // Switch to delivery: production, so a single-use enable_worker_delivery approval from the server's preview.
   await hash(page, `hosts/${production.id}`);
@@ -504,7 +505,10 @@ export async function hostWalk(c) {
   // and its alert to the server's answers.
   await hash(page, `hosts/${production.id}`);
   const none = await page.text('#host-holds');
-  check('host holds: with no report the page does not claim there is none', /does not show that there is none/.test(none) && /Status-Worker\.ps1/.test(none), none);
+  check('host holds: the page distinguishes missing delivery alerts from the actual local holds',
+    /No delivery alert currently reports a local hold/.test(none) &&
+    /The host does not send the server its holds or say when one is released/.test(none) &&
+    /To see the holds in force, run Status-Worker\.ps1/.test(none), none);
   const place = 'iis?hostname=&ip=%2A&port=443&site=Test+Site';
   const consumer = { id: 'cns_walk', name: 'Walk web server', adapterType: 'walk', connection: 'walk.example.test:0', environment: 'production' };
   const holding = (n, evidence) => ({ id: `alt_walk${n}`, condition: `deploy_failed:crt_walk${n}`, title: 'Delivery failed', objectType: 'consumer', objectId: consumer.id, objectName: consumer.name, state: 'open', severity: 'error', message: 'The host refused the change.', occurrences: 1, openedAt: new Date().toISOString(), cause: { code: 'worker_refused_by_host', summary: 'The host refused the change.', severity: 'error', evidence } });

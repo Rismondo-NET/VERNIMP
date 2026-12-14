@@ -64,6 +64,9 @@ type Server struct {
 	WorkerPort             string
 	WorkerNames            func() []string
 	WorkerAdoptionDisabled bool
+	// WorkerUnassignedAdoptionDisabled refuses adoption requests from source
+	// addresses in no configured environment.
+	WorkerUnassignedAdoptionDisabled bool
 	// ConsoleNames reports, for every name the console serves, which certificate
 	// answers for it. Nil when the server does not serve TLS itself.
 	ConsoleNames func(ctx context.Context) []ConsoleName
@@ -193,6 +196,10 @@ func (s *Server) routes() []route {
 		{get, "/api/v1/team-access", false, "", s.teamAccess},
 		{post, "/api/v1/teams", false, authz.Manage, s.saveTeam},
 		{put, "/api/v1/teams/{id}", false, authz.Manage, s.saveTeam},
+		{post, "/api/v1/device-requests/options", true, "", s.deviceRequestOptions},
+		{post, "/api/v1/device-requests", true, "", s.submitDeviceRequest},
+		{get, "/api/v1/device-requests", false, authz.Manage, s.listDeviceRequests},
+		{post, "/api/v1/device-requests/{id}/decision", false, authz.Manage, s.decideDeviceRequest},
 		{get, "/api/v1/requests/options", false, authz.Requests, s.requestPortalOptions},
 		{get, "/api/v1/requests", false, authz.Requests, s.listPortalRequests},
 		{post, "/api/v1/requests", false, authz.Requests, s.submitPortalRequest},
@@ -292,11 +299,20 @@ func (s *Server) routes() []route {
 		{get, "/api/v1/consumers", false, authz.Read, s.listConsumers},
 		{post, "/api/v1/consumers", false, authz.Manage, s.createConsumer},
 		{get, "/api/v1/consumers/{id}", false, authz.Read, s.getConsumer},
+		{del, "/api/v1/consumers/{id}", false, authz.Manage, s.removeConsumer},
+		{put, "/api/v1/consumers/{id}/name", false, authz.Manage, s.renameConsumer},
 		{put, "/api/v1/consumers/{id}/owner-team", false, authz.Manage, s.setConsumerOwnerTeam},
 		{post, "/api/v1/consumers/{id}/bindings", false, authz.Manage, s.createBinding},
 		{put, "/api/v1/consumers/{id}/bindings/{bindingId}/endpoints", false, authz.Manage, s.setBindingEndpoints},
 		{del, "/api/v1/consumers/{id}/bindings/{bindingId}", false, authz.Manage, s.removeBinding},
 		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/probe", false, authz.Deploy, s.probeBinding},
+		// The first setup of one binding: global administrators only, never a
+		// team role; the start needs a fresh confirmation (binding_initialization.go).
+		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/preflights", false, authz.Manage, s.preflightBinding},
+		{get, "/api/v1/consumers/{id}/bindings/{bindingId}/preflights/{jobId}", false, authz.Read, s.bindingPreflight},
+		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/initialization/preview", false, authz.Manage, s.previewBindingInitialization},
+		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/initialization", false, authz.Manage, s.startBindingInitialization},
+		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth", false, authz.Manage, s.reauthBindingInitialization},
 		{post, "/api/v1/consumers/{id}/preview", false, authz.Deploy, s.preview},
 		{post, "/api/v1/consumers/{id}/import", false, authz.Manage, s.importOnly},
 		{post, "/api/v1/consumers/{id}/rollback", false, authz.Rollback, s.rollback},
@@ -308,6 +324,7 @@ func (s *Server) routes() []route {
 		{get, "/api/v1/deployments/{id}", false, authz.Read, s.getDeployment},
 		{post, "/api/v1/deployments/{id}/retry", false, authz.Deploy, s.retryDeployment},
 		{post, "/api/v1/deployments/{id}/rollback", false, authz.Rollback, s.rollbackDeployment},
+		{post, "/api/v1/deployments/{id}/retire", false, authz.Manage, s.retireDeployment},
 		{post, "/api/v1/deployments/{id}/upload-resolution", false, authz.Manage, s.resolveUpload},
 		{get, "/api/v1/jobs", false, authz.Read, s.listJobs},
 		{get, "/api/v1/jobs/{id}", false, authz.Read, s.getJob},

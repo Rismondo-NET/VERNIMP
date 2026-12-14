@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+
+// The console's words for a management host the device address policy refused,
+// rendered in a VM without a browser. The browser walk first-connection-walk.mjs
+// drives the same form against the development server.
+function consoleWithCauses() {
+  const V = {
+    views: {}, current: { data: {} }, api: { isSample: () => false, keyed: () => ({}) },
+    actions: { register: () => {} }, app: { session: { user: { role: 'admin' } } },
+    settingsTitle: () => '', consumerTabs: () => '', confirm: { note: () => '' }, consoleTLS: { panel: () => '' },
+  };
+  const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test' }, URL, URLSearchParams, Intl });
+  for (const script of ['ui', 'causes', 'causes/connection_address', 'model', 'views-settings'])
+    vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
+  return V;
+}
+
+// The refusals of a management host, as the console expects them. Once the server declares its list
+// (cause.DeviceAddressCodes), both must be the same set; until then the console's list is the contract.
+const EXPECTED = ['device_name_unresolved', 'device_addresses_not_configured', 'device_address_outside_environment',
+  'device_address_partly_outside', 'device_address_not_private', 'device_address_loopback', 'device_address_blocked'];
+const serverCodes = () => {
+  const source = readFileSync(new URL('../../../internal/cause/connection.go', import.meta.url), 'utf8');
+  const declared = /var DeviceAddressCodes = \[\]string\{([^}]*)\}/.exec(source);
+  if (!declared) return EXPECTED;
+  const list = declared[1].split(',').map((s) => s.trim()).filter(Boolean);
+  const codes = list.map((name) => new RegExp(`\\b${name}\\s*=\\s*"([a-z_]+)"`).exec(source)[1]);
+  assert.deepEqual([...codes].sort(), [...EXPECTED].sort(), 'the server and the console know the same refusals');
+  return codes;
+};
+
+const cause = (code, environment = 'production') => ({ code, severity: 'warning', summary: `Server sentence for ${code}.`, evidence: { environment } });
+
+test('every refusal the server can send has words, a field and a next step, and none shows an address or a made-up link', () => {
+  const V = consoleWithCauses();
+  const codes = serverCodes();
+  assert.equal(codes.length, 7);
+  for (const code of codes) {
+    assert.ok(V.causes.known(code), `${code} has a console label`);
+    for (const environment of ['lab', 'staging', 'production']) {
+      const r = V.connections.addressRefusal({ cause: cause(code, environment) });
+      assert.ok(r, `${code} is recognised`);
+      assert.ok(['host', 'environment'].includes(r.field), `${code} names a form field`);
+      assert.match(r.words, /\.$/);
+      assert.ok(r.step.length > 20, `${code} has a next step`);
+      assert.doesNotMatch(r.words + r.step, /\d+\.\d+\.\d+|::|#settings|href|Retry/i, `${code}: ${r.words} ${r.step}`);
+    }
+  }
+  assert.equal(V.connections.addressRefusal({ cause: cause('device_addresses_not_configured') }).field, 'environment');
+  assert.equal(V.connections.addressRefusal({ cause: cause('device_name_unresolved') }).field, 'host');
+});
+
+test('the next step names the configuration that holds the device addresses of each environment', () => {
+  const V = consoleWithCauses();
+  const step = (environment) => V.connections.addressRefusal({ cause: cause('device_address_outside_environment', environment) }).step;
+  assert.match(step('production'), /vernimp-installer reconfigure/);
+  assert.match(step('lab'), /lab_networks/);
+  assert.match(step('staging'), /staging_device_networks/);
+  assert.match(V.connections.addressRefusal({ cause: cause('device_addresses_not_configured', 'production') }).words, /Production/);
+  assert.match(V.connections.addressRefusal({ cause: cause('device_address_loopback', 'lab') }).step, /Allow a loopback address/);
+  assert.doesNotMatch(V.connections.addressRefusal({ cause: cause('device_address_loopback', 'production') }).step, /turn on/i);
+});
+
+test('a refused save puts the short words at the field and the sentence with its next step above the form', () => {
+  const V = consoleWithCauses();
+  const refused = Object.assign(new Error('environment refused: the management host is outside the configured production device addresses'),
+    { status: 403, cause: cause('device_address_outside_environment') });
+  const explained = V.connections.explainAddressRefusal(refused);
+  assert.equal(explained.field, 'host');
+  assert.match(explained.fieldMessage, /outside the device addresses for Production/);
+  assert.match(explained.message, /^Server sentence for device_address_outside_environment\. If the device belongs/);
+  // The edit dialog has no host field: the environment carries it.
+  const edit = V.connections.explainAddressRefusal(Object.assign(new Error('x'), { cause: cause('device_address_partly_outside') }), ['environment']);
+  assert.equal(edit.field, 'environment');
+  // Anything else stays as the server said it.
+  const other = Object.assign(new Error('the server refused'), { status: 409, cause: { code: 'connection_changed', evidence: {} } });
+  assert.equal(V.connections.explainAddressRefusal(other), other);
+  assert.equal(other.field, undefined);
+  assert.equal(other.message, 'the server refused');
+  assert.equal(V.connections.addressRefusal(new Error('no cause')), null);
+});
+
+test('each next step ends with the control that repeats the check: read, check the address, or save', () => {
+  const V = consoleWithCauses();
+  for (const code of serverCodes()) {
+    const read = V.connections.addressRefusal({ cause: cause(code) }).step;
+    const check = V.connections.addressRefusal({ cause: cause(code) }, 'check').step;
+    assert.match(read, /Then read the certificate again\.$/, code);
+    assert.match(check, /Then check the address again\.$/, code);
+    assert.doesNotMatch(read + check, /Then try again/, code);
+    const saved = V.connections.explainAddressRefusal(Object.assign(new Error('x'), { cause: cause(code) }));
+    assert.match(saved.message, /Then save again\.$/, code);
+    // A refused save was sent to the server: nothing may claim that the server got nothing.
+    assert.doesNotMatch(saved.message, /Nothing was sent\.|token stayed in this form/, code);
+  }
+});
+
+test('a lab loopback address needs the switch and the lab network, and only the lab is offered loopback', () => {
+  const V = consoleWithCauses();
+  const lab = V.connections.addressRefusal({ cause: cause('device_address_loopback', 'lab') }).step;
+  assert.match(lab, /turn on Allow a loopback address/);
+  assert.match(lab, /must also be in lab_networks/);
+  for (const environment of ['staging', 'production']) {
+    const step = V.connections.addressRefusal({ cause: cause('device_address_loopback', environment) }).step;
+    assert.match(step, /Only a lab connection may use a loopback address/);
+    assert.doesNotMatch(step, /Allow a loopback address|lab_networks/);
+  }
+});

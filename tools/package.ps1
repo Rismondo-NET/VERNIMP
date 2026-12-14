@@ -81,7 +81,8 @@ try {
     $assetRoots = @('web/static','web/brand','deploy') + $legalFiles
     # The web package embeds the cause fragments and Windows tray identity.
     # These inputs are compiled in as sources and also shipped as assets.
-    $sourceRoots = @('cmd','internal','worker/windows','web','go.mod','go.sum')
+    # tools/winres writes the Windows agent's version and icon resources.
+    $sourceRoots = @('cmd','internal','worker/windows','web','tools/winres','go.mod','go.sum')
     $buildRoots = $sourceRoots + $assetRoots
     if (-not $Development) {
         $dirty = @(Invoke-Native git @('status','--porcelain=v1','--untracked-files=all'))
@@ -144,7 +145,9 @@ try {
             $dirtyLines.Add("$state`t$file`t" + $(if ($present) { Get-Sha256 $bytes } else { '-' }))
         }
         if (-not $present) { continue }
-        if ($file -ceq $agentConfigTestUnit -or $file -cmatch '^(cmd/|internal/|worker/windows/|web/[^/]+\.go$|web/static/causes/[^/]+\.js$|web/brand/(brand\.json|icon-192\.png)$|deploy/(agent_linux\.go|vernimp-agent[-.][^/]+)$|go\.(mod|sum)$)') {
+        if ($file -ceq $agentConfigTestUnit -or $file -cmatch '^(cmd/|internal/|worker/windows/|tools/winres/[^/]+\.go$|web/[^/]+\.go$|web/static/causes/[^/]+\.js$|web/brand/(brand\.json|icon-192\.png)$|deploy/(agent_linux\.go|vernimp-agent[-.][^/]+)$|go\.(mod|sum)$)') {
+            # Prebuilt objects are linked unseen; the build writes its own.
+            if ($file -cmatch '\.syso$') { throw "Refusing to build with a prebuilt object in the source tree: $file" }
             $sources[$file] = $bytes
         }
         if ($legalFiles -ccontains $file) {
@@ -210,6 +213,11 @@ try {
         # Re-hash the modules in the local cache against go.sum before they are compiled in.
         Invoke-Native go @('mod','verify')
         $agent = Join-Path $stage 'vernimp-agent.exe'
+        # Version information and icon of the Windows agent, as a COFF object
+        # linked from the snapshot only. It carries the agent version and no
+        # timestamp, so the EXE stays reproducible; it is not a signature.
+        $agentResources = Join-Path $sourceTree 'cmd/vernimp-agent/rsrc_windows_amd64.syso'
+        Invoke-Native go @('run','-mod=readonly','-trimpath','-buildvcs=false','./tools/winres','-version',$agentVersion,'-icon','worker/windows/setup/installer.ico','-arch','amd64','-out',$agentResources)
         $env:GOOS = 'windows'
         $env:GOARCH = 'amd64'
         Invoke-Native go @('build','-mod=readonly','-buildmode=exe','-buildvcs=false','-trimpath','-ldflags',"-X main.version=$agentVersion",'-o',$agent,'./cmd/vernimp-agent')

@@ -68,7 +68,7 @@ func binding(name string) adapters.Binding {
 func TestOnlyPlainLowerCaseNamesAreBindings(t *testing.T) {
 	a := vernimpconsole.New()
 	for name, ok := range map[string]bool{"console.example.org": true, "a.b.c": true, "Console.Example.org": false, "*.example.org": false,
-		"192.168.1.1": false, "": false, "a b": false, "console.example.org.": false} {
+		"192.168.203.28": false, "": false, "a b": false, "console.example.org.": false} {
 		if err := a.CheckBinding(binding(name)); (err == nil) != ok {
 			t.Errorf("%q: %v", name, err)
 		}

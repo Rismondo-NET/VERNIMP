@@ -10,6 +10,7 @@ func init() {
 		"WorkerBulkCodes":          authz.Manage,
 		"CreateWorkerBulkCode":     authz.Manage,
 		"RevokeWorkerBulkCode":     authz.Manage,
+		"DeleteWorkerBulkCode":     authz.Manage,
 		"StoreWorkerLinuxPassword": authz.Manage,
 		"ConfirmWorkerHost":        authz.Manage,
 		"ReinstateWorkerHost":      authz.Manage,

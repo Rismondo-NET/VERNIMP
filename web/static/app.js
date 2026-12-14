@@ -35,7 +35,10 @@
     const [path, query] = hash.replace(/^#\/?/, '').split('?', 2);
     const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
     const selected = new URLSearchParams(query);
-    const pairing = () => Object.fromEntries(['connection', 'kind', 'place'].map((key) => [key, selected.get(key) || '']));
+    // `requested` is the destination a device request asked for; it travels with the pairing so every
+    // step can say what was asked. Only a destination word is accepted.
+    const pairing = () => ({ ...Object.fromEntries(['connection', 'kind', 'place'].map((key) => [key, selected.get(key) || ''])),
+      requested: /^[a-z_]{1,32}$/.test(selected.get('requested') || '') ? selected.get('requested') : '' });
     const [a, b, c, d] = parts;
     const role = V.app.session?.user?.role;
     if (role === 'requester' && (a !== 'requests' || b)) {
@@ -101,8 +104,12 @@
     if (a === 'consumers' && b === 'retention' && !c)
       return { name: V.ui.may('manage') ? 'retention' : 'not-found', params: { consumer: selected.get('consumer') || '', state: selected.get('state') || '' } };
     if (a === 'consumers' && b && !c && selected.has('binding'))
-      return { name: 'consumer', params: { id: b, binding: selected.get('binding') } };
-    if (a === 'requests' && !b && selected.has('host')) return { name: 'requests', params: { host: selected.get('host').slice(0, 253) } };
+      // setup=1 points at the binding's first setup (from a cause or a job); check names its last check. Neither starts anything.
+      return { name: 'consumer', params: { id: b, binding: selected.get('binding'),
+        ...(selected.get('setup') === '1' ? { setup: '1' } : {}),
+        ...(/^[A-Za-z0-9_.-]{1,128}$/.test(selected.get('check') || '') ? { check: selected.get('check') } : {}) } };
+    if (a === 'requests' && !b && selected.has('host')) return { name: 'requests', params: { host: selected.get('host').slice(0, 253),
+      device: selected.get('device') || '', destination: selected.get('destination') || '' } };
     if (a === 'hosts' && !b && selected.get('show') === 'downloads' && V.ui.may('manage') && !api.isSample())
       return { name: 'hosts', params: {}, redirect: '#hosts', showDownloads: true };
     if (a === 'consumers' && b && c === 'bind') return { name: 'binding-new', params: { ...pairing(), id: b, certificate, sighting: selected.get('sighting') || '' } };
@@ -123,6 +130,11 @@
     if (a === 'certificates' && b && !c && (selected.has('consumer') || consoleName) && V.ui.may('manage'))
       return { name: 'certificate', params: { id: b, ...pairing(), consumer: selected.get('consumer'), consoleName } };
     if (TOP.includes(a) && !b) return { name: a, params: {} };
+    // A host opened from another page keeps the way back to it. Only an in-console hash is accepted.
+    if (a === 'hosts' && b && !c && selected.has('back')) {
+      const back = selected.get('back') || '';
+      return { name: 'host', params: { id: b, ...(/^#[A-Za-z0-9/_?=&%.~+-]*$/.test(back) && !back.startsWith('#hosts/') && { back, from: (selected.get('from') || '').slice(0, 128) }) } };
+    }
     if (b && !c && ['certificates', 'consumers', 'deployments', 'jobs', 'hosts'].includes(a)) return { name: a.replace(/s$/, ''), params: { id: b } };
     return { name: 'not-found', params: {} };
   }
@@ -308,6 +320,7 @@
     const invoked = editor && main.contains(document.activeElement) && document.activeElement.matches('a[href]');
     const invoker = invoked && focusSelector(document.activeElement);
     const token = ++current.token;
+    if (previous !== location.hash) V.ui.routeChanged();
     Object.assign(current, { name: route.name, params: route.params, hash: location.hash, data: null, json: '' });
     if (!app.expired) closeModal();
     if ($('#alerts-panel').open) $('#alerts-panel').close();
@@ -455,6 +468,8 @@
       // The reading pause, editing or a sign-in may have begun during the request.
       if ((json !== current.json || force) && !holding()) {
         Object.assign(current, { data, json });
+        // A rename changes the page's own name: the breadcrumb and the window title follow at once.
+        if (typeof view.title === 'function') chrome(view, view.title(data));
         if (!view.form) draw();
       }
       await alertCount();
@@ -699,6 +714,19 @@
     retryTimer = setTimeout(() => !$('#gate').hidden && $('#gate [data-action="reload-view"]') && start(), 10000);
   }
 
+  // The tray URL names a computer, never a credential. Only the worker
+  // channel can prove which computer a guest is asking about.
+  function requestHost() {
+    if (!location.hash.startsWith('#requests?')) return '';
+    const host = new URLSearchParams(location.hash.slice('#requests?'.length)).get('host') || '';
+    return /^[a-z0-9][a-z0-9.-]{0,252}$/i.test(host) ? host : '';
+  }
+  function guestRequest() {
+    const host = requestHost();
+    if (host) V.deviceRequestPage(host, showGate, () => showSignIn());
+    return !!host;
+  }
+
   let countdown = 0;
   let signInWait = 0;
   // `source` is how the person of an ended session signed in.
@@ -720,8 +748,19 @@
       /* the name and password form is still offered */
     }
     if (mine !== gateShown) return;
-    showGate(V.signInPage({ ...view, options }), { signIn: true });
-    if (options?.directory && expired) $('#sign-in-microsoft').onclick = () => signInInAWindow(options.startUrl);
+    showGate(V.signInPage({ ...view, options, requestFor: expired ? '' : requestHost() }), { signIn: true });
+    if (options?.directory && (expired || requestHost())) $('#sign-in-microsoft').onclick = (event) => {
+      event.preventDefault();
+      signInInAWindow(options.startUrl);
+    };
+    if (!expired && requestHost()) {
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'login-recovery';
+      back.textContent = 'Request with an agent code instead';
+      back.onclick = () => { clearInterval(signInWait); guestRequest(); };
+      $('#sign-in').append(back);
+    }
     wirePasswordSignIn(wait);
   }
 
@@ -785,18 +824,20 @@
       countdown = setInterval(draw, 500);
     };
     if (wait) hold(wait);
+    // Each sign-in choice is its own, starts unchecked and is sent only when ticked: none implies another.
+    const CHOICES = ['orderInstallConfirm', 'hostAdoptionConfirm', 'renewalConfirm'];
+    const clearChoices = () => CHOICES.forEach((name) => { if (form[name]) form[name].checked = false; });
     if (form.source) form.source.onchange = () => {
       form.password.value = '';
-      form.orderInstallConfirm.checked = false;
-      form.renewalConfirm.checked = false;
+      clearChoices();
     };
+    form.addEventListener('reset', () => setTimeout(clearChoices));
     form.onsubmit = async (event) => {
       event.preventDefault();
       if (submit.disabled) return;
       const body = { username: form.username.value.trim(), password: form.password.value };
       if (form.source) body.source = form.source.value;
-      if (form.orderInstallConfirm?.checked) body.orderInstallConfirm = true;
-      if (form.renewalConfirm?.checked) body.renewalConfirm = true;
+      for (const name of CHOICES) if (form[name]?.checked === true) body[name] = true;
       if (!body.username || !body.password) {
         error.textContent = 'Enter your user name and your password.';
         return;
@@ -811,6 +852,14 @@
         form.password.value = '';
         submit.disabled = false;
         if (failure.status === 429 && failure.retryAfter) return hold(failure.retryAfter);
+        // A server from before this choice refuses the unknown field. It is never dropped silently: the
+        // person learns the choice is not available, it is cleared, and they decide to sign in without it.
+        if (failure.status === 400 && body.hostAdoptionConfirm && form.hostAdoptionConfirm) {
+          form.hostAdoptionConfirm.checked = false;
+          error.textContent = 'This server does not offer host adoption and confirmation at sign-in yet, so you were not signed in. The option was cleared. Enter your password again to sign in without it.';
+          form.password.focus();
+          return;
+        }
         error.textContent = failure.unreachable
           ? 'No answer from the server. Nothing was changed. Try again in a moment.'
           : failure.status === 401
@@ -953,7 +1002,7 @@
     if (!app.pageVersion && app.mode === 'live' && session.version) app.pageVersion = session.version;
     const resumed = app.expired;
     app.expired = false;
-    if (!resumed && await V.setupGuide.shouldOpen()) history.replaceState(null, '', '#settings/setup');
+    if (!resumed && !requestHost() && await V.setupGuide.shouldOpen()) history.replaceState(null, '', '#settings/setup');
     clock.sync(session.serverTime);
     hideGate();
     $('#shell').hidden = false;
@@ -1050,6 +1099,7 @@
       if (error.status === 401) {
         // A server that says it still needs its first administrator goes straight to that form.
         if (health?.bootstrapRequired === true) return showBootstrap();
+        if (!problem && guestRequest()) return;
         return showSignIn({ problem });
       }
       if (error.unreachable) return showUnreachable(error);
@@ -1111,11 +1161,12 @@
         current.data = null;
         showSignIn();
       } catch (error) {
-        toast(`Sign out failed. ${V.forms.explain(error, { write: false })} You are still signed in.`);
+        toast(`Sign out failed. ${V.forms.explain(error, { write: false })} You are still signed in.`, { tone: 'error' });
       }
     });
     window.addEventListener('hashchange', () => {
       if (app.session && !$('#shell').hidden) navigate({ focus: true });
+      else if (!app.session && ($('#device-form') || requestHost()) && !app.bootstrapRequired) start();
     });
     setInterval(poll, 2000);
     start();

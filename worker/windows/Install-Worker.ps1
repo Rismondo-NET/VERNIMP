@@ -13,8 +13,15 @@ param(
     # Unattended fresh setup only. The code comes from a protected local file, never from an
     # argument; without a code the host sends an adoption request for an administrator.
     [string] $CodeFile,
-    [switch] $RequestAdoption
+    [switch] $RequestAdoption,
+    # The separate local consent to the first setup of this domain controller's LDAPS binding.
+    # Off by default; asked for at the console; ends after one completed setup or 24 hours.
+    [switch] $AllowLdapsInitialization,
+    [switch] $RevokeLdapsInitialization,
+    # In-process wizard feedback only. Never return response bodies or exception details.
+    [hashtable] $SetupProgress = @{}
 )
+$SetupProgress.Outcome = 'local'
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version 3
@@ -126,6 +133,43 @@ if ($FreshInstallOnly) {
         exit 1
     }
 }
+if ($AllowLdapsInitialization -or $RevokeLdapsInitialization) {
+    # This run changes only that consent: no code, mode, identity or task.
+    if (($AllowLdapsInitialization -and $RevokeLdapsInitialization) -or $EnableDelivery -or $ReadOnly -or $AllowDowngrade -or
+        $ReleaseDirectory -or $FreshInstallOnly -or $CodeFile -or $RequestAdoption) {
+        Write-Host 'Use -AllowLdapsInitialization or -RevokeLdapsInitialization on its own. No changes were made.'
+        exit 1
+    }
+    if (!$existing) {
+        Write-Host 'Install the agent and allow delivery first. No changes were made.'
+        exit 1
+    }
+    try {
+        Initialize-WorkerTls
+        Assert-WorkerStateTree $directory -ServiceInstalled:($null -ne (Get-WorkerLocalService 'VERNIMPAgent'))
+        $operationLock = Open-WorkerOperationLock $directory
+        try {
+            if ($RevokeLdapsInitialization) {
+                Remove-WorkerInitializeConsent $directory
+                Write-Host 'Local consent to the first LDAPS setup revoked.'
+                exit 0
+            }
+            try { Assert-WorkerRoleConsent $directory 'ldaps' }
+            catch { Write-Host 'Delivery to LDAPS is not allowed on this host. Rerun with -EnableDelivery first. No changes were made.'; exit 1 }
+            if (Test-WorkerInputRedirected) { Write-Host 'Run this at an interactive console. No changes were made.'; exit 1 }
+            Write-Host (Get-WorkerInitializeWarning)
+            $answer = try { Read-Host 'Type INITIALIZE to allow the first LDAPS setup for 24 hours' } catch { '' }
+            if ($answer -cne 'INITIALIZE') { Write-Host 'Cancelled. No changes were made.'; exit 1 }
+            $utc = & (New-WorkerClock).Utc
+            Save-WorkerInitializeConsent $directory $utc 24
+            Write-Host ('First LDAPS setup allowed until ' + (ConvertTo-WorkerUtc $utc.AddHours(24)) + '. It still needs its approval in the VERNIMP console.')
+        } finally { $operationLock.Dispose() }
+    } catch {
+        Write-Host (Get-WorkerEventText $_.Exception.Message)
+        exit 1
+    }
+    exit 0
+}
 $compiled = $false
 try {
     $source = $PSScriptRoot
@@ -164,6 +208,7 @@ try {
             $operationLock = Open-WorkerOperationLock $directory
             if ($mode -ceq 'read-only') {
                 [IO.File]::Delete((Join-Path $directory 'delivery-consent.json'))
+                Remove-WorkerInitializeConsent $directory
                 if ($null -ne (Get-OwnedWorkerTask $directory)) { Set-WorkerMode $directory $true }
                 Write-Host 'Local Windows role delivery consent revoked. Change the agent service mode in Hosts.'
             } else {
@@ -179,6 +224,7 @@ try {
     }
     if (Test-Path -LiteralPath $directory) { throw 'worker_installation_needs_recovery' }
     Initialize-WorkerDirectory $directory
+    $SetupProgress.Cleaned = $false
     $cleanup = $true
     $lock = Open-WorkerLock $directory
     $owned.Add((Join-Path $directory 'instance.lock'))
@@ -223,6 +269,7 @@ try {
         if ($adoption) { $body.adoption = $true } else { $body.code = $code }
         if ($adoption) { Write-Host 'No code was given. Sending an adoption request for an administrator to review in Hosts.' }
         $answer = $null
+        $SetupProgress.Outcome = 'unknown'
         try { $answer = Invoke-WorkerRequest $context 'enrol' $body }
         catch {
             $enrolmentFailure = switch -CaseSensitive ($_.Exception.Message) {
@@ -234,13 +281,21 @@ try {
                 'transport_not_connected' { 'Could not connect to the worker listener.' }
                 default { '' }
             }
-            if ($enrolmentFailure -ne '') { throw 'enrolment_not_sent' }
+            if ($enrolmentFailure -ne '') {
+                $SetupProgress.Outcome = if ($_.Exception.Message -ceq 'transport_not_connected') { 'connection' } else { 'tls' }
+                throw 'enrolment_not_sent'
+            }
             $cleanup = $false # unknown whether the code was consumed; keep the receipt
             if ($adoption) { Write-Host 'Enrollment response not established. The worker will claim using the saved receipt; do not send another request.' }
             else { Write-Host 'Enrollment response not established. The worker will claim using the saved receipt; do not reuse the code.' }
         }
         if ($null -ne $answer) {
-            if ($answer.Status -ne 202) { throw 'enrolment_refused' }
+            if ($answer.Status -ne 202) {
+                $SetupProgress.Status = [int]$answer.Status
+                $SetupProgress.Outcome = 'refused'
+                throw 'enrolment_refused'
+            }
+            $SetupProgress.Outcome = 'accepted'
             $cleanup = $false
             try { Save-WorkerPending $context $state $answer.Value } finally { Clear-WorkerSecrets $answer.Value }
         }
@@ -274,7 +329,8 @@ try {
     }
     if ($enrolmentFailure -ne '') { Write-Host ('Enrollment was not sent. ' + $enrolmentFailure) }
     $refused = $_.Exception.Message -ceq 'enrolment_refused'
-    if ($refused -and $adoption) { Write-Host 'The server refused the adoption request. Check in Hosts that adoption requests are accepted and that the DNS name is not already in use.' }
+    if ($refused -and $SetupProgress.Status -eq 403) { Write-Host 'The server refused this source address (HTTP 403). Check the device networks for this environment and the address the server sees.' }
+    elseif ($refused -and $adoption) { Write-Host 'The server refused the adoption request. Check that adoption is enabled and review pending requests in Hosts.' }
     elseif ($refused) { Write-Host 'The server refused the code. Check in Hosts that the code is current and allows this DNS name.' }
     if ($cleanup) {
         try {
@@ -282,7 +338,8 @@ try {
             if ($null -ne $lock) { $lock.Dispose(); $lock = $null }
             foreach ($path in $owned) { [IO.File]::Delete($path) }
             [IO.Directory]::Delete($directory)
-            Write-Host 'No worker task was registered and new local state was removed. Correct the cause and rerun the installer; use an unexpired code (request a fresh one if needed).'
+            $SetupProgress.Cleaned = $true
+            Write-Host 'No worker task was registered and new local state was removed. Correct the cause and rerun the installer.'
             if ($enrolmentFailure -ne '') { exit 20 }
             if ($refused) { exit 21 }
         } catch { Write-Host 'Local cleanup did not finish. Inspect the protected state before retrying. No worker task was registered.' }

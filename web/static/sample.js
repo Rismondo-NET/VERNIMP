@@ -194,6 +194,7 @@
       return {
         ...base, bindings,
         actions: {
+          remove: { allowed: false, reason: 'This consumer has a binding and recorded deliveries. Pause scheduling to stop future deliveries.' },
           preview: { allowed: true }, deploy: { allowed: true }, redeploy: { allowed: true },
           retry: id === 'cns_vpn' ? { allowed: true } : { allowed: false, reason: 'No step has failed.' },
           rollback: { allowed: true },
@@ -299,7 +300,7 @@
         case 'consumer': return consumerDetail(params.id);
         case 'deployment': {
           const d = deployments.find((d) => d.id === params.id);
-          return { ...d, observations: [], actions: { rollback: { allowed: d?.state === 'needs_attention' }, checkUpload: { allowed: false } } };
+          return { ...d, observations: [], actions: { rollback: { allowed: d?.state === 'needs_attention' }, checkUpload: { allowed: false }, retire: { allowed: false } } };
         }
         case 'job': {
           const job = jobs.find((j) => j.id === params.id);

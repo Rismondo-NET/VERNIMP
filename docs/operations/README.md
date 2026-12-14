@@ -17,6 +17,8 @@ The server configuration on a managed installation is `/etc/vernimp/vernimpd.jso
 | `issuing_ca_trust_anchors` | Identify the issuing roots that qualify for lab or staging. Check the actual issuer chain before trusting an internal CA. |
 | `worker_listen` | Enable a separate HTTPS listener if you use agents. Include the listener name in the server certificate. |
 | `disable_worker_adoption` | Set to `true` if every new host must present an enrollment code. |
+| `disable_unassigned_worker_adoption` | Set to `true` to refuse code-free requests from source addresses that belong to no configured environment. Adoption from configured device networks is unaffected. An adopted unassigned address admits only that host's worker channel. It never extends what the server may probe. |
+| `request_policy.disabled` | Set to `true` to stop certificate requests from people and from enrolled computers. Agents then receive no request codes. Requests already waiting can still be reviewed and declined. |
 
 Keep production outside the test ranges. An operation involving a production object needs a production approval, even when other objects belong to a test environment.
 
@@ -35,7 +37,7 @@ Use a single-use approval for a particular production action. A standing renewal
 
 A new binding or changed scope can require a replacement approval. Check **Approvals** for expiry and **Overview** for gaps before the next order. The start of the renewal window is a scheduling event. Expiry and missed approval deadlines require separate attention. A paused consumer can still have a failed or unverified binding.
 
-For a new host, compare the full public-key fingerprint through a separate trusted channel before confirming it. A pending host receives no work. Confirmed hosts start in **Inspect** mode. See [agent enrollment](../agents/README.md) for bulk codes, expiration and revocation.
+For a new host, compare the full public-key fingerprint, or for adoption the match code, through a separate trusted channel before confirming it. A pending host receives no work. Confirmed hosts start in **Inspect** mode. Review the host's bindings before **Allow delivery…**, because a version that is already waiting is then delivered at once. See [agent enrollment](../agents/README.md) for bulk codes, expiration and revocation, and [Inspect and confirm before delivery](../agents/README.md#inspect-and-confirm-before-delivery).
 
 ## Triage a failure
 

@@ -157,7 +157,7 @@
       if (!outdated.length) return openTemplateList(ca);
       await confirmAssignment(ca.id, outdated.slice(0, 100), template, () => openTemplateList(ca), true);
     } catch (error) {
-      toast(V.forms.explain(error));
+      toast(V.forms.explain(error), { tone: 'error' });
     } finally {
       target.disabled = false;
     }
@@ -189,7 +189,7 @@
         onSubmit: ({ templateId }) => confirmAssignment(cert.caProfileId, [cert], templates.find((t) => t.id === templateId), () => V.app.reload()),
       });
     } catch (error) {
-      toast(V.forms.explain(error));
+      toast(V.forms.explain(error), { tone: 'error' });
     } finally {
       el.disabled = false;
     }

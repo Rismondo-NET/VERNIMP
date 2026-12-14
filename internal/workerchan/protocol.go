@@ -24,6 +24,10 @@ const (
 	Bind          = "bind"
 	ReadBinding   = "read_binding"
 	RemoveOld     = "remove_old"
+	// PreflightBinding and InitializeBinding are the first setup of one
+	// service binding: see binding_initialization.go.
+	PreflightBinding  = "preflight_binding"
+	InitializeBinding = "initialize_binding"
 )
 
 var hexFingerprint = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -42,7 +46,16 @@ const (
 	SSTPOwnerOption   = "option.sstp_owner"
 	SSTPOwnerOnly     = "SSTP only"
 	SSTPOwnerShared   = "IIS wildcard"
+	// WindowsStoreBinding is the LocalMachine\My store itself. It is a place
+	// in the console, never a worker selection: Validate refuses it, so no
+	// operation carries it to a host. import_pfx delivers it and an inventory
+	// that names the leaf without selectors reads it back.
+	WindowsStoreBinding = "windows_store"
 )
+
+// StorePlace reports whether a paired kind is a certificate store place that
+// no worker operation names as a binding.
+func StorePlace(kind string) bool { return kind == WindowsStoreBinding }
 
 func fingerprint(s string) bool         { return hexFingerprint.MatchString(s) }
 func optionalFingerprint(s string) bool { return s == "" || fingerprint(s) }
@@ -130,9 +143,16 @@ type Operation struct {
 	AgentUpdate *AgentUpdateTarget   `json:"agent_update,omitempty"`
 	Enrollment  *EnrollmentOperation `json:"enrollment,omitempty"`
 	DNS         *DNSRecord           `json:"dns,omitempty"`
+	// Initialize is the explicit choice of an initialize_binding operation:
+	// InitializeAdoptServed or InitializeFirstActivation. Every other kind
+	// leaves it empty, so their stored JSON is unchanged.
+	Initialize string `json:"initialize,omitempty"`
 }
 
 func (o Operation) Validate() error {
+	if o.Initialize != "" && o.Kind != InitializeBinding {
+		return ErrInvalid
+	}
 	if o.Enrollment != nil || o.Kind == SubmitCSR || o.Kind == RetrieveRequest {
 		if o.AgentUpdate == nil && o.DNS == nil && o.enrollmentValid() {
 			return nil
@@ -192,6 +212,15 @@ func (o Operation) Validate() error {
 		if o.Binding != nil && len(o.Bindings) == 0 && o.Fingerprint == "" && o.Previous == nil && o.Current == "" {
 			return nil
 		}
+	case PreflightBinding:
+		if o.Binding != nil && o.Binding.Kind == LDAPSBinding && len(o.Bindings) == 0 && o.Previous == nil && o.Current == "" {
+			return nil
+		}
+	case InitializeBinding:
+		if o.Binding != nil && o.Binding.Kind == LDAPSBinding && len(o.Bindings) == 0 && o.Previous != nil && fingerprint(o.Fingerprint) &&
+			o.Current == "" && validInitialization(o.Initialize, o.Fingerprint, *o.Previous) {
+			return nil
+		}
 	case RemoveOld:
 		if o.Binding != nil && len(o.Bindings) == 0 && o.Previous != nil && o.Fingerprint != "" && o.Current != "" && o.Fingerprint != o.Current && o.Fingerprint != *o.Previous {
 			return nil
@@ -215,6 +244,8 @@ type Installed struct {
 	Fingerprint string    `json:"fingerprint"`
 	NotAfter    time.Time `json:"not_after"`
 	Paths       []string  `json:"paths,omitempty"`
+	// Details is display text from an explicit inspection only.
+	Details *CertificateDetails `json:"details,omitempty"`
 }
 
 type Selection struct {
@@ -329,6 +360,12 @@ func (f FailureReason) valid(o Operation) bool {
 }
 
 func resultFor(o Operation, r Report) (string, error) {
+	return resultForLease(o, r, false)
+}
+
+// resultForLease decodes a report strictly. details says whether this lease
+// was offered the certificate-details feature (see certificateDetails).
+func resultForLease(o Operation, r Report, details bool) (string, error) {
 	var into any
 	if r.Status == "failed" {
 		into = &FailureReason{}
@@ -340,6 +377,8 @@ func resultFor(o Operation, r Report) (string, error) {
 			into = &InventoryResult{}
 		case ReadBinding:
 			into = &ReadResult{}
+		case PreflightBinding:
+			into = &PreflightResult{}
 		case SubmitCSR, RetrieveRequest:
 			into = &EnrollmentResult{}
 		default:
@@ -361,7 +400,8 @@ func resultFor(o Operation, r Report) (string, error) {
 		}
 		*v = v.normalized()
 	case *InventoryResult:
-		if v.Certificates == nil || v.Bindings == nil || len(v.Certificates) > 256 || len(v.Bindings) != len(o.Bindings) || !v.Discovery.valid(o) {
+		if v.Certificates == nil || v.Bindings == nil || len(v.Certificates) > 256 || len(v.Bindings) != len(o.Bindings) || !v.Discovery.valid(o) ||
+			!validCertificateDetails(v.Certificates, details) {
 			return "", ErrInvalid
 		}
 		want := map[string]bool{}
@@ -395,6 +435,10 @@ func resultFor(o Operation, r Report) (string, error) {
 		}
 	case *EnrollmentResult:
 		if !v.valid(*o.Enrollment) {
+			return "", ErrInvalid
+		}
+	case *PreflightResult:
+		if !v.valid(o) {
 			return "", ErrInvalid
 		}
 	case *ReadResult:

@@ -54,6 +54,13 @@ type Reply struct {
 	UpdatePolicy string        `json:"update_policy"`
 	UpdateAck    string        `json:"update_ack"`
 	Update       *updateTarget `json:"update"`
+	// LdapsInitialize is the phase of an unfinished first LDAPS setup the
+	// Windows payload records on this host (intent, written or recovering),
+	// "" when none is open. Local status only: the payload refuses to fetch an
+	// agent while one is open, and the server does not offer one.
+	LdapsInitialize string `json:"ldaps_initialize"`
+	// RequestCode never reaches Status, logs or the status pipe.
+	RequestCode string `json:"request_code,omitempty"`
 }
 
 // Exchange serially runs one command. Errors mean the local backend failed.
@@ -69,6 +76,9 @@ type Status struct {
 	Version      string    `json:"version"`
 	LastContact  time.Time `json:"last_contact,omitzero"`
 	Condition    string    `json:"condition"`
+	// LdapsSetup: the phase of an unfinished first LDAPS setup on this host,
+	// as the last reply of the Windows payload said; "" for none.
+	LdapsSetup string `json:"ldaps_setup,omitempty"`
 }
 
 func (s Status) JSON() []byte {
@@ -89,6 +99,7 @@ type Loop struct {
 	legacyMode    string
 	updater       agentUpdater
 	updateLog     func(string)
+	requests      requestCodes
 
 	mu     sync.Mutex
 	status Status
@@ -99,7 +110,7 @@ func NewLoop(c clock.Clock, exchange Exchange, version string, initial Reply) *L
 		clock: c, exchange: exchange, expiry: initial.Expiry, held: initial.Held, legacyMode: consoleMode(initial.LegacyMode),
 		status: Status{
 			Hostname: initial.Hostname, Server: initial.Server,
-			Version: version, Condition: "connecting",
+			Version: version, Condition: "connecting", LdapsSetup: ldapsSetupPhase(initial.LdapsInitialize),
 		},
 	}
 }
@@ -112,6 +123,12 @@ func (l *Loop) Status() Status {
 		s.Condition = "disconnected"
 	}
 	return s
+}
+
+// RequestCode returns the request code of the latest successful poll until
+// its local expiry. Only the dedicated local request channel serves it.
+func (l *Loop) RequestCode() (string, time.Time) {
+	return l.requests.current(l.clock.Now())
 }
 
 func (l *Loop) publish(update func(*Status)) {
@@ -200,6 +217,7 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
+	l.requests.observePoll(answer, l.clock.Now())
 	switch answer.Status {
 	case http.StatusBadRequest:
 		// A server rollback after capability discovery can reject the
@@ -228,6 +246,7 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 			s.ConsoleURL = consoleOrigin(answer.ConsoleURL)
 			s.LastContact = l.clock.Now().UTC()
 			s.Condition = l.connectedCondition()
+			s.LdapsSetup = ldapsSetupPhase(answer.LdapsInitialize)
 		})
 	default:
 		return l.backoff(answer), nil
@@ -312,6 +331,15 @@ func (l *Loop) logUpdate(code string) {
 	if l.updateLog != nil {
 		l.updateLog(code)
 	}
+}
+
+// ldapsSetupPhase keeps only the phases the payload records.
+func ldapsSetupPhase(phase string) string {
+	switch phase {
+	case "intent", "written", "recovering":
+		return phase
+	}
+	return ""
 }
 
 func (l *Loop) connectedCondition() string {
@@ -407,7 +435,10 @@ func (l *Loop) lease(ctx context.Context, deadline time.Time, mode string) (err 
 		return err
 	}
 	l.refused, l.held = answer.Failed, answer.Held
-	l.condition(l.connectedCondition())
+	l.publish(func(s *Status) {
+		s.Condition = l.connectedCondition()
+		s.LdapsSetup = ldapsSetupPhase(answer.LdapsInitialize)
+	})
 	for failures := 1; ; failures++ {
 		left = deadline.Sub(l.clock.Now())
 		if left <= 100*time.Millisecond {

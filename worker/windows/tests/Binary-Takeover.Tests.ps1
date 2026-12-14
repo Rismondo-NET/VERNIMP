@@ -283,6 +283,44 @@ function Invoke-WorkerOperation($Context, $Lease, $Deadline, $Journal, $Effect) 
         $restart.legacy_mode | Should -BeNullOrEmpty
     }
 
+    It 'passes a well-formed request code from a successful poll to the binary only' {
+        Write-WorkerText (Join-Path $state 'binary-mode-test') 'use the binary fixture'
+        $identity = Get-Content -LiteralPath (Join-Path $state 'identity.json') -Raw | ConvertFrom-Json
+        $identity.client = ''
+        Write-WorkerText (Join-Path $state 'identity.json') (ConvertTo-Json -InputObject $identity -Compress)
+        [IO.File]::AppendAllText((Join-Path $code 'Wire.ps1'), @'
+
+function Invoke-WorkerRequest($Context, $Route, $Body, $ReportBody, $BudgetMs, [switch] $BinaryAgent, $UpdateId, [switch] $RolledBack, [switch] $Committed, [switch] $RollbackRefused) {
+    if ($Route -cne 'poll') { throw 'unexpected test request' }
+    $result = @{ Status = 204; RetryAfter = 0; Mode = 'inspect'; ConsoleUrl = ''; UpdatePolicy = 'manual'; UpdateAck = ''
+        SharedBinding = $false; FailureReason = $true; FailureDetail = $true }
+    switch -CaseSensitive ($Body.agent_version) {
+        'code' { $result.RequestCode = 'ABCDEFGHJK' }
+        'lower' { $result.RequestCode = 'abcdefghjk' }
+        'failed' { $result.Status = 503; $result.RequestCode = 'ABCDEFGHJK' }
+        'legacy' { }
+    }
+    return $result
+}
+'@)
+        $requests = @(@{ action = 'init' })
+        foreach ($version in @('code','lower','failed','legacy')) {
+            $requests += @{ action = 'poll'; version = $version; budget_ms = 10000; agent_updates = $true }
+        }
+        $answers = @(Invoke-TestBridge -Action 'request code fixture' -Requests $requests -BridgeEnvironment)
+        $answers[1].request_code | Should -BeExactly 'ABCDEFGHJK'
+        $answers[1].mode | Should -BeExactly 'inspect'
+        foreach ($i in 2..4) {
+            $answers[$i].PSObject.Properties['request_code'] | Should -BeNullOrEmpty
+        }
+        $answers[3].status | Should -Be 503
+        $answers[4].status | Should -Be 204
+        foreach ($name in @('agent-update.log','worker.log')) {
+            $log = Join-Path $state $name
+            if ([IO.File]::Exists($log)) { [IO.File]::ReadAllText($log) | Should -Not -Match 'ABCDEFGHJK' }
+        }
+    }
+
     It 'downloads only a typed software lease and its publisher proof in inspect mode and keeps the worker journal and holds' {
         Write-WorkerText (Join-Path $state 'binary-mode-test') 'use the binary fixture'
         $identity = Get-Content -LiteralPath (Join-Path $state 'identity.json') -Raw | ConvertFrom-Json

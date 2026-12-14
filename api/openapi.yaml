@@ -9,6 +9,123 @@ info:
 security:
 - session: []
 paths:
+  /api/v1/device-requests/options:
+    post:
+      summary: Show destination hints for a valid local request code
+      description: >-
+        Lists the destinations this host may ask for now, and no others: the submission routes, guest and the agent's own
+        channel, accept exactly these. A Windows host is offered auto and its certificate store, plus each service its latest
+        inspection could read (windows_ldaps only once a directory listener was read). A Linux host is offered auto, plus files,
+        nginx, tomcat or openclaw only when the local scope it reported grants paths and, where the profile needs one, a unit for
+        it. Looking does not spend the code. A valid code gives back the token it took from the shared anonymous sign-in budget;
+        a refusal (403, the same for a wrong code and a wrong host name) keeps costing it.
+      operationId: deviceRequestOptions
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [hostname, code]
+              properties:
+                hostname: {type: string, minLength: 1, maxLength: 253}
+                code: {type: string, writeOnly: true, minLength: 10, maxLength: 10}
+      responses:
+        '200':
+          description: The agent's platform and latest inspection determine these choices.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [destinations]
+                properties:
+                  destinations: {type: array, items: {$ref: '#/components/schemas/DeviceDestination'}}
+        '403': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/device-requests:
+    post:
+      summary: Ask an administrator for a certificate for this device
+      description: >-
+        Requires the short-lived one-use code shown by the enrolled agent. This grants no session and triggers no issuance or
+        delivery. The destination must be one the options route lists for the host now; it is never replaced by another one.
+        A wrong code, or a code given with another host's name, is refused with 403 and the same body, and a code tried for another
+        host is spent. A destination name no platform knows is refused with 400. A destination not offered for this host now, or
+        a different destination while a request of the host is already waiting for review, is refused with 409 and a sentence that
+        names no host; the code stays valid for another attempt. Asking again for the waiting destination answers 202 without a
+        second request. An accepted request spends the code. The agent's own channel (POST /worker/v1/certificate-requests)
+        applies the same destination and pending-request rules.
+      operationId: submitDeviceRequest
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [hostname, code, destination]
+              properties:
+                hostname: {type: string, minLength: 1, maxLength: 253}
+                code: {type: string, writeOnly: true, minLength: 10, maxLength: 10}
+                destination: {$ref: '#/components/schemas/DeviceDestination'}
+      responses:
+        '202': {description: Waiting for administrator review.}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      summary: List pending device requests
+      operationId: listDeviceRequests
+      x-role: admin
+      responses:
+        '200':
+          description: Requests submitted by enrolled agents or their local users.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, hostId, hostname, environment, destination, createdAt]
+                      properties:
+                        id: {type: string}
+                        hostId: {type: string}
+                        hostname: {type: string}
+                        environment: {type: string}
+                        destination: {$ref: '#/components/schemas/DeviceDestination'}
+                        createdAt: {type: string, format: date-time}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/device-requests/{id}/decision:
+    post:
+      summary: Record an administrator's decision about a device request
+      description: The administrator still chooses the certificate and completes the standard issuance, pairing and delivery approvals separately.
+      operationId: decideDeviceRequest
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision]
+              properties:
+                decision: {type: string, enum: [approve, decline]}
+      responses:
+        '204': {description: Decision recorded.}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/requests/options:
     get:
       summary: List teams and eligible choices for certificate requests
@@ -2086,6 +2203,10 @@ paths:
                   type: boolean
                   default: false
                   description: A local or LDAP administrator can opt in separately to confirming named standing certificate renewal and delivery approvals during this session.
+                hostAdoptionConfirm:
+                  type: boolean
+                  default: false
+                  description: A local or LDAP administrator can opt in separately to confirming the single-use confirm_worker approval that adopts or confirms one named pending host into inspect mode during this session. Missing means false. orderInstallConfirm never implies it, and it allows no delivery, order, update, renewal or binding setup.
               required:
               - username
               - password
@@ -3375,6 +3496,12 @@ paths:
           $ref: '#/components/responses/Error'
     post:
       summary: Create a connection profile
+      description: >-
+        The management host is checked under the device address policy of the environment before anything is stored. A
+        refused host answers with a cause (see Error.cause): 400 device_name_unresolved, or 403 for the other device address
+        rules, recorded as a denied request. Such a refusal is not kept as the answer of the Idempotency-Key: once DNS or the
+        configuration is corrected, the same key and body are checked again and create the profile once; a further repeat
+        then answers the kept 201.
       operationId: post_connection_profiles
       x-role: admin
       parameters:
@@ -3452,7 +3579,17 @@ paths:
   /api/v1/connection-profiles/inspect-certificate:
     post:
       summary: Read the current certificate of one device before adding its connection
-      description: Makes a TLS handshake under the device address policy without using any credential. Nothing is trusted or saved automatically. Compare the certificate fingerprint with the device through an independent trusted channel before using spki in pins.
+      description: >-
+        Makes a TLS handshake under the device address policy without using any credential; a body with any other field,
+        a token included, is refused with 400 before the host is resolved. Nothing is trusted or saved automatically. Compare
+        the certificate fingerprint with the device through an independent trusted channel before using spki in pins.
+        The host is checked as saving the connection checks it, on one answer of the resolver, and the handshake uses an
+        address from that answer. A refused host answers with a cause and nothing is sent to the device: 400
+        device_name_unresolved, or 403 device_addresses_not_configured, device_address_outside_environment,
+        device_address_partly_outside, device_address_not_private, device_address_loopback or device_address_blocked.
+        The cause's evidence holds the environment only; neither the error nor the cause contains the addresses the name
+        resolved to, the configured device addresses or the resolver's message. Entering pins or a CA manually does not
+        bypass this check: saving the connection checks the host again.
       operationId: inspectConnectionCertificate
       x-role: admin
       parameters:
@@ -3522,6 +3659,8 @@ paths:
         Production use, host enrollment, and an adapter-defined environment lock reclassification.
         A concurrent environment change is refused with 409 and cause connection_changed.
         A change to a lower environment than a bound certificate is refused with 409 and cause connection_in_use_by_higher_environment.
+        A management host outside the device addresses of the new environment is refused with its device address cause
+        (400 device_name_unresolved, otherwise 403; see Error.cause) and the environment stays as it was.
       operationId: patch_connection_profiles_id
       x-role: admin
       parameters:
@@ -4439,12 +4578,61 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+    delete:
+      summary: Remove an unused consumer
+      description: Refused for a console-managed target or while bindings, any delivery history, open jobs or requests, approvals, discovery drafts or configured grants reference the consumer. Keeps the host, connection, certificates and audit history. Does not write to the target.
+      operationId: removeConsumer
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204': {description: Removed.}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/consumers/{id}/name:
+    put:
+      summary: Rename a consumer
+      description: >-
+        Changes only the name the consumer is shown under. The consumer keeps its id, so its bindings, renewal schedule,
+        deliveries, jobs, approvals, alerts, owner team and audit history stay attached, and nothing is written to the target.
+        The name follows the rules for new objects (1 to 64 letters, digits, spaces, dots, hyphens or underscores) and must be
+        unique. currentName is the name the administrator saw; if the consumer has another name now, the rename is refused with
+        409 and nothing changes. Refused with 409 for a console-managed consumer and for a name another consumer already has.
+        Recorded in the audit log as consumer.renamed with the previous name. Renaming to the current name changes nothing.
+      operationId: renameConsumer
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, currentName]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 64, description: The new name.}
+                currentName: {type: string, description: The name shown when the rename was started.}
+      responses:
+        '204': {description: 'Renamed, or the name was already the requested one.'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/consumers/{id}/bindings:
     post:
       summary: Pair a certificate with a place on the consumer
       description: >-
         Every address of every endpoint has to be inside the device allowlist of the connection profile's environment, as when
         endpoints are changed later; otherwise the pairing is refused with the cause endpoint_not_allowed and nothing is spent.
+        A host-agent LDAPS binding must name the enrolled host's own DNS name as dc_fqdn: another name is refused with 409 and
+        the cause binding_ldaps_host_mismatch, a host without a full DNS name with binding_ldaps_host_name_unknown. A certificate
+        whose DNS names do not contain dc_fqdn exactly (a wildcard alone is not enough) is refused with 400 and the cause
+        binding_ldaps_certificate_name_missing. The same checks run again before every delivery, ahead of the import that sends
+        the private key, so a binding stored before them parks with the cause instead of reaching the host.
       operationId: post_consumers_id_bindings
       x-role: admin
       parameters:
@@ -4526,8 +4714,9 @@ paths:
         selected, and VERNIMP stops delivering to it and verifying it. Deliveries keep their own record of the places they changed.
         An administrator or authorized team manager can remove one binding. Refused with 409 while a delivery of the certificate
         to the consumer is running or an unfinished delivery holds a change to that binding. A place only planned in an idle
-        unfinished delivery is dropped from that plan. An unresolved service restart returns 409 with the blocking job ID. Held while a restore or a platform
-        update holds outbound work. Audited as binding.removed.
+        unfinished delivery is dropped from that plan. A stopped delivery whose last planned place this was, and that changed
+        nothing, is retired in the same transaction (see POST /api/v1/deployments/{id}/retire). An unresolved service restart returns 409 with the blocking job ID. Held while a restore or a platform
+        update holds outbound work. Audited as binding.removed, which lists retiredDeliveries.
       operationId: delete_consumers_id_bindings_bindingId
       x-role: admin
       parameters:
@@ -4683,6 +4872,187 @@ paths:
         '429':
           $ref: '#/components/responses/Error'
         '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/consumers/{id}/bindings/{bindingId}/preflights:
+    post:
+      summary: Read one binding on its host before its first setup
+      description: >-
+        Queues one explicit preflight of the binding (today only LDAPS on a domain controller) on the agent of the consumer's host.
+        The agent reads the place and reports what it observes; nothing is written on the host. versionId names the version a first
+        setup would put in place; without it the preflight only looks and offers nothing. The same requestKey (or Idempotency-Key)
+        returns the same preflight job. Global administrators only; a team role never stands in. Refused with 409 and a cause when
+        the binding's kind cannot be set up this way (binding_initialize_kind_unsupported), the agent is too old
+        (binding_initialize_agent_unsupported), the host is reached only through a reviewed address (endpoint_not_allowed) or the
+        host is not active.
+      operationId: post_consumers_id_bindings_bindingId_preflights
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - name: bindingId
+        in: path
+        required: true
+        schema: {type: string}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindingPreflightInput'
+      responses:
+        '202':
+          description: The preflight job, queued or already known for this requestKey
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindingPreflight'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/consumers/{id}/bindings/{bindingId}/preflights/{jobId}:
+    get:
+      summary: Read one preflight of a binding and what it allows
+      description: >-
+        status is waiting until the agent reports, observed when it reported facts and failed when it reported a failure or the job
+        stopped. Facts are observations of the agent, never a verification. assessment says what they allow; offer is present only when
+        the preflight established adopt_served or first_activation for the named version and is neither superseded (later work on the
+        host) nor stale (older than an hour). Send preflight and the offer's fields back verbatim to the preview and the start.
+      operationId: get_consumers_id_bindings_bindingId_preflights_jobId
+      x-role: viewer
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - name: bindingId
+        in: path
+        required: true
+        schema: {type: string}
+      - name: jobId
+        in: path
+        required: true
+        schema: {type: string}
+      responses:
+        '200':
+          description: The preflight
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindingPreflight'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/consumers/{id}/bindings/{bindingId}/initialization/preview:
+    post:
+      summary: Review the first setup of a binding without changing anything
+      description: >-
+        Runs every check of the start and reads only: holds (restore, paused consumer or certificate, archived certificate), the
+        version, the host (active, delivering, agent support, address), the preflight (this place, this version, the newest, not
+        superseded, not older than an hour, local consent on the host, exactly the reviewed intent), the delivery side and the
+        approval. Whatever stands in the way is a blocker with its cause code; a blocker is never an error. ready is true only when
+        nothing blocks. An input that names no first setup (missing preflight, version or mode, adopt_served without the served
+        fingerprint, first_activation with one) is refused with 400.
+      operationId: post_consumers_id_bindings_bindingId_initialization_preview
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - name: bindingId
+        in: path
+        required: true
+        schema: {type: string}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindingInitializationInput'
+      responses:
+        '200':
+          description: What the start would do and what stands in the way
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindingInitializationPreview'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/consumers/{id}/bindings/{bindingId}/initialization:
+    post:
+      summary: Start the reviewed first setup of a binding
+      description: >-
+        Gives a single-use approval for exactly this first setup and spends it on the job that carries it out (kind
+        initialize_binding). It needs a fresh confirmation made for this request just now: the own password of a local or LDAP user, or
+        reauthId from .../initialization/reauth for a Microsoft user. The session's earlier confirmation is never used
+        (confirmWithSession is refused with 400), and an MCP token can never start it. The checks of the preview run first; when
+        anything blocks, the answer is 409 with the first blocker as error and cause and every blocker in blockers, before the person
+        is asked to confirm. adopt_served pins exactly the certificate served now and imports nothing; first_activation imports the
+        approved version only when the host does not hold it and pins it into the empty binding. Only the server's probe afterwards
+        marks the binding verified. A stopped job resumes only through POST /api/v1/jobs/{id}/retry, under this same approval.
+        If the start response is lost, check the binding and Jobs before trying again. A repeated request runs the
+        checks again. An unfinished first setup can block the start with 409 and identify the existing job.
+      operationId: post_consumers_id_bindings_bindingId_initialization
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - name: bindingId
+        in: path
+        required: true
+        schema: {type: string}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindingInitializationStart'
+      responses:
+        '201':
+          description: The approval given and spent, the delivery and its job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindingInitializationStarted'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth:
+    post:
+      summary: Sign in again to confirm exactly this first setup
+      description: >-
+        For Microsoft users. Runs the checks of the preview first (409 with blockers when anything blocks), then returns the sign-in
+        to send the browser to. Post the same fields with reauthId to .../initialization within the confirmation's lifetime.
+      operationId: post_consumers_id_bindings_bindingId_initialization_reauth
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - name: bindingId
+        in: path
+        required: true
+        schema: {type: string}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindingInitializationReauth'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignInReauth'
+        default:
           $ref: '#/components/responses/Error'
   /api/v1/consumers/{id}/preview:
     post:
@@ -5273,6 +5643,68 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/deployments/{id}/retire:
+    post:
+      summary: Retire a stopped delivery that has nothing left to do
+      description: >-
+        Ends a failed or parked delivery whose planned places were all removed before it changed anything. Its job is cancelled,
+        the delivery is kept as failed with its plan, journal and audit history, and the consumer's delivery-failure alert for the
+        certificate is closed when no other unresolved failure stands behind it. Nothing is sent to the target and no approval is
+        used. Refused with 409, with the reason, while a place it planned is still paired, while the certificate is still paired
+        with the consumer and the delivery has no saved plan, once it put the certificate on the target, changed a place, recorded
+        a service apply, holds a worker operation that is offered, leased, of unknown outcome or a write, or once a step after its
+        plan started to act. Removing a binding retires such a delivery in the same transaction when that binding was its last
+        place. Audited as deployment.retired and job.cancelled. Held while a restore holds outbound work.
+      operationId: post_deployments_id_retire
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: Retired.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  deploymentId:
+                    type: string
+                  jobId:
+                    type: string
+                  state:
+                    type: string
+                    enum:
+                    - failed
+                  alertClosed:
+                    type: boolean
+                    description: True when the consumer's delivery-failure alert for the certificate was closed.
+                required:
+                - deploymentId
+                - jobId
+                - state
+                - alertClosed
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/v1/deployments/{id}/upload-resolution:
     post:
       summary: Check or confirm that a parked upload was not applied
@@ -5545,7 +5977,7 @@ paths:
       summary: Give an approval from the administrator's interactive session
       operationId: post_approvals
       x-role: admin
-      description: Confirm with the local or LDAP password, a request-bound Microsoft confirmation, or a recent confirmation in this session where the action allows it. Administrators may opt in at sign-in to confirmWithSession separately for single-use certificate orders and for standing certificate approvals. Standing approvals require the scopeHash from the preview and fresh authentication unless the renewalConfirm preference applies. If the scope has changed, the request returns 409. For reissue_deliver, copy the exact named objects from the preview. Replacing a disabled approver or removing an existing end date requires fresh confirmation.
+      description: Confirm with the local or LDAP password, a request-bound Microsoft confirmation, or a recent confirmation in this session where the action allows it. Administrators may opt in at sign-in to confirmWithSession separately for single-use certificate orders, for standing certificate approvals and for single-use host adoption (confirm_worker). Standing approvals require the scopeHash from the preview and fresh authentication unless the renewalConfirm preference applies. If the scope has changed, the request returns 409. For reissue_deliver, copy the exact named objects from the preview. Replacing a disabled approver or removing an existing end date requires fresh confirmation.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       requestBody:
@@ -6317,6 +6749,7 @@ paths:
                     items: {type: string}
                     description: Administrator-only DNS names on the current private listener certificate. Confirm reachability from the host before use.
                   adoptionDisabled: {type: boolean, description: True when the worker listener cannot accept adoption requests.}
+                  unassignedAdoptionDisabled: {type: boolean, description: True when adoption requests from addresses in no configured environment are refused and pending ones cannot be adopted (disable_unassigned_worker_adoption).}
                   agent_packages:
                     type: array
                     items:
@@ -6583,8 +7016,17 @@ paths:
   /api/v1/hosts/enrollment-codes:
     get:
       summary: List bulk enrollment codes (administrator)
-      description: Lists named, reusable enrollment codes with their use count. The code value itself is never returned here.
+      description: >-
+        Lists named, reusable enrollment codes with their use count and the hosts that asked to enroll with each
+        code. Hosts are matched by the code's id, not its name. The code value itself is never returned here.
+        Deleted codes are omitted unless includeDeleted is true.
       x-role: admin
+      parameters:
+        - name: includeDeleted
+          in: query
+          required: false
+          description: Also list deleted codes, with deletedAt. Any value other than true or false is refused with 400.
+          schema: {type: boolean, default: false}
       responses:
         '200':
           description: Bulk enrollment codes
@@ -6644,14 +7086,35 @@ paths:
       responses:
         '204': {description: Code revoked}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/hosts/enrollment-codes/{id}/record:
+    delete:
+      summary: Delete a bulk enrollment code (administrator)
+      description: >-
+        In one transaction, revokes the code if it is still active, discards its stored digest, rejects requests
+        still pending with it and marks the record deleted. The code then no longer appears in the list unless
+        includeDeleted is true. Hosts already confirmed keep their identities and their reference to the code,
+        and the audit trail is kept. Deleting a deleted code changes nothing and returns 204. An unknown id
+        returns 404. DELETE /api/v1/hosts/enrollment-codes/{id} still revokes without deleting.
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/WorkerID'}}
+        - {$ref: '#/components/parameters/CSRF'}
+      responses:
+        '204': {description: Code deleted}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/hosts/{id}/confirm:
     post:
       summary: Confirm a reviewed worker key (administrator)
       description: >-
         A production host requires single-use action confirm_worker on this worker_host. A host with
         enrollmentMethod adoption requires explicit confirmation of the environment determined from
-        the direct source address. Other hosts keep
-        the environment fixed at enrollment.
+        the direct source address. A host with unassigned true (an adoption request from an address in
+        no configured environment) takes the environment chosen here, in every environment only with a
+        single-use confirm_worker approval that names this worker_host and the adoption_environment, and
+        records reviewedAddress: only this host, from exactly that address, may then use the worker
+        channel, and only while no configured environment claims the address. Other hosts keep
+        the environment fixed at enrollment. The fingerprint must be the exact key of the pending
+        request (409 otherwise). Adopted and confirmed hosts start in inspect mode.
       parameters: [{$ref: '#/components/parameters/WorkerHostID'}, {$ref: '#/components/parameters/CSRF'}]
       requestBody:
         required: true
@@ -6663,7 +7126,7 @@ paths:
               required: [fingerprint]
               properties:
                 fingerprint: {$ref: '#/components/schemas/WorkerFingerprint'}
-                environment: {type: string, enum: [lab, staging, production], description: Required only when the host's enrollmentMethod is adoption.}
+                environment: {type: string, enum: [lab, staging, production], description: Required only when the host's enrollmentMethod is adoption. For an unassigned request it is the chosen environment; otherwise it must equal the derived one.}
       responses:
         '200':
           description: Active worker and its connection profile
@@ -6821,6 +7284,7 @@ paths:
         '200':
           description: Leased operation; import secrets appear only on this channel
           headers:
+            Vernimp-Request-Code: {schema: {type: string, pattern: '^[A-HJ-NP-Z2-9]{10}$'}, description: Optional one-use request code for the local user. Expires after ten minutes.}
             Vernimp-Agent-Update-Policy: {schema: {$ref: '#/components/schemas/AgentUpdatePolicy'}}
             Vernimp-Agent-Rollback-Override: {schema: {type: string, pattern: '^[a-f0-9]{64}$'}, description: Exact SHA-256 covered by a spent single-use update approval for this lease.}
             Vernimp-Linux-Removed-Receipts: {schema: {type: string}, description: A comma-separated subset of requested receipt keys whose bindings were removed. A dash enables the check with no removals.}
@@ -6830,10 +7294,38 @@ paths:
         '204':
           description: Idle or an offer was withheld, including after approval revocation.
           headers:
+            Vernimp-Request-Code: {schema: {type: string, pattern: '^[A-HJ-NP-Z2-9]{10}$'}, description: Optional one-use request code for the local user. Expires after ten minutes.}
             Vernimp-Agent-Update-Policy: {schema: {$ref: '#/components/schemas/AgentUpdatePolicy'}}
             Vernimp-Agent-Update-Ack: {schema: {$ref: '#/components/schemas/WorkerID'}, description: The server accepted this attempt's version or rollback readback.}
             Vernimp-Linux-Removed-Receipts: {schema: {type: string}, description: A comma-separated subset of requested receipt keys whose bindings were removed. A dash enables the check with no removals.}
         '409': {description: Restore quarantine or the worker is suspended.}
+        default: {$ref: '#/components/responses/Error'}
+  /worker/v1/certificate-requests:
+    post:
+      summary: Submit a request for the authenticated worker's own host
+      description: >-
+        The destination must be one POST /api/v1/device-requests/options would list for this host now. An unknown destination
+        name is 400. A destination not offered now, or a different destination while a request of this host is waiting for
+        review, is 409 with a sentence that says what to do and names no host. 403 while certificate requests are switched off.
+      security: []
+      x-mutual-tls-required: true
+      parameters:
+        - $ref: '#/components/parameters/WorkerVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [destination]
+              properties:
+                destination: {$ref: '#/components/schemas/DeviceDestination'}
+      responses:
+        '202': {description: Pending administrator review. Repeating the same pending request has no additional effect.}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /worker/v1/agent/{version}:
     get:
@@ -8507,6 +8999,9 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/WorkerIdentity'}
   schemas:
+    DeviceDestination:
+      type: string
+      enum: [auto, windows_store, windows_ldaps, iis, rdp_listener, rdgw, winrm_https, sstp, rds_role, nginx, tomcat, openclaw, files]
     CertificateRequestInput:
       type: object
       additionalProperties: false
@@ -9618,8 +10113,11 @@ components:
         id: {$ref: '#/components/schemas/WorkerID'}
         hostname: {type: string}
         address: {type: string}
-        environment: {type: string, enum: [lab, staging, production]}
+        environment: {type: string, enum: ['', lab, staging, production], description: Empty only while unassigned is true.}
         fingerprint: {$ref: '#/components/schemas/WorkerFingerprint'}
+        matchCode: {type: string, pattern: '^[0-9A-F]{4}( [0-9A-F]{4}){3}$', description: 'The first 16 hexadecimal digits of fingerprint in four groups, as the agent shows them for a visual comparison. A display aid; every decision uses the full fingerprint.'}
+        unassigned: {type: boolean, description: An adoption request from a source address outside configured networks that at least one environment could accept after review. Unassigned loopback and shared carrier addresses are refused before a request is stored. An administrator chooses the environment when adopting it.}
+        reviewedAddress: {type: string, description: 'For a host adopted from an unassigned network, the one source address that was reviewed for it.'}
         state: {type: string, enum: [pending, active, suspended, revoked]}
         mode: {type: string, enum: [inspect, deliver], description: New hosts always start in inspect.}
         legacy_local_mode: {type: string, enum: [inspect, deliver], description: Historical setting from the previous script agent when reported.}
@@ -9639,9 +10137,10 @@ components:
         enrollmentMethod: {type: string, enum: [adoption, bulk], description: How the host enrolled when it did not use a one-use code. Omitted for one-use code enrollment.}
         bulkCodeName: {type: string, description: Name of the code used for bulk enrollment.}
         adoptionDisabled: {type: boolean, description: True when adoption requests cannot be confirmed.}
+        unassignedAdoptionDisabled: {type: boolean, description: True when unassigned adoption requests cannot be adopted.}
     HostEnrollmentCode:
       type: object
-      required: [id, name, environment, createdAt, uses]
+      required: [id, name, environment, createdAt, uses, devices]
       properties:
         id: {$ref: '#/components/schemas/WorkerID'}
         name: {type: string, minLength: 1, maxLength: 64}
@@ -9650,6 +10149,19 @@ components:
         expiresAt: {type: string, format: date-time}
         uses: {type: integer, minimum: 0, description: Number of enrollments accepted with this code.}
         revokedAt: {type: string, format: date-time}
+        deletedAt: {type: string, format: date-time, description: "Present only on deleted codes, which are listed only with includeDeleted=true."}
+        devices:
+          type: array
+          description: Hosts that asked to enroll with this code, oldest first, in any state. Empty when none did.
+          items: {$ref: '#/components/schemas/HostEnrollmentCodeDevice'}
+    HostEnrollmentCodeDevice:
+      type: object
+      additionalProperties: false
+      required: [id, hostname, state]
+      properties:
+        id: {$ref: '#/components/schemas/WorkerID'}
+        hostname: {type: string}
+        state: {type: string, enum: [pending, active, suspended, revoked, expired, request_expired]}
     LinuxAgentScope:
       type: object
       additionalProperties: false
@@ -9741,6 +10253,15 @@ components:
       properties:
         code: {type: string}
         sentence: {type: string}
+    WorkerCertificateDetails:
+      type: object
+      additionalProperties: false
+      description: Optional display text an agent added to an explicit host inspection after the poll response offered the certificate-details feature. It never selects, matches, verifies or authorizes anything; the fingerprint identifies the leaf. Absent from older agents, delivery read-backs and targeted inventories. An empty object means the agent found nothing it may show.
+      properties:
+        name: {type: string, maxLength: 64, description: 'One simple subject name, normally the common name; never a distinguished name.'}
+        issuer: {type: string, maxLength: 64, description: 'One simple issuer name, normally the common name.'}
+        dns_names: {type: array, maxItems: 4, items: {type: string, maxLength: 253}, description: 'Subject alternative DNS names only; never e-mail, UPN, URI, IP or directory names.'}
+        more_dns_names: {type: boolean, description: The leaf lists more DNS names than shown.}
     WorkerObservations:
       type: object
       additionalProperties: false
@@ -9772,6 +10293,7 @@ components:
                       fingerprint: {$ref: '#/components/schemas/WorkerFingerprint'}
                       not_after: {type: string, format: date-time}
                       paths: {type: array, maxItems: 4, items: {type: string, maxLength: 253}, description: Linux files in which the host found the leaf.}
+                      details: {$ref: '#/components/schemas/WorkerCertificateDetails'}
                 bindings: {type: array, maxItems: 0, items: {type: object}}
                 discovery:
                   type: object
@@ -10364,8 +10886,244 @@ components:
             (binding_endpoint_required, endpoint_not_allowed, binding_has_no_endpoint, binding_not_delivered), on a CA profile refused for
             lack of EAB (ca_eab_required), on a refused certificate identity or template selection (certificate_template_refused), and on a
             delivery blocked by an unconfirmed restore (rollback_outcome_unknown) or upload (binding_prior_upload_unresolved).
+            A management host refused by the device address policy when a certificate is read, a connection profile is created
+            or its environment is changed carries its rule: device_name_unresolved with 400; device_addresses_not_configured,
+            device_address_outside_environment, device_address_partly_outside, device_address_not_private,
+            device_address_loopback or device_address_blocked with 403; evidence environment only. Such a refusal is never kept
+            as the answer of an Idempotency-Key: the same key and body are checked again once DNS or the configuration is corrected.
+            Refusals of the first setup of a binding carry their cause whenever they have one (binding_initialize_*,
+            binding_ldaps_*, worker_initialize_consent_required, endpoint_not_allowed).
+        blockers:
+          type: array
+          description: Only on a refused start of a first setup (409); everything the preview found in the way.
+          items:
+            $ref: '#/components/schemas/InitializationBlocker'
       required:
       - error
+    BindingPreflightInput:
+      type: object
+      additionalProperties: false
+      properties:
+        versionId: {type: string, description: The version a first setup would put in place; empty only looks.}
+        requestKey: {type: string, description: 'Idempotency of the request; the Idempotency-Key header is used when empty.'}
+    BindingInitializationInput:
+      type: object
+      additionalProperties: false
+      required: [preflight, versionId, mode]
+      properties:
+        preflight: {type: string, description: 'The preflight (worker operation ID) the first setup is based on, as the offer gave it.'}
+        versionId: {type: string}
+        mode: {type: string, enum: [adopt_served, first_activation]}
+        baseline: {type: string, description: The served fingerprint for adopt_served; empty for first_activation.}
+    BindingInitializationStart:
+      type: object
+      additionalProperties: false
+      required: [preflight, versionId, mode, reason]
+      properties:
+        preflight: {type: string}
+        versionId: {type: string}
+        mode: {type: string, enum: [adopt_served, first_activation]}
+        baseline: {type: string}
+        reason: {type: string, maxLength: 500}
+        requestKey: {type: string, description: 'Deduplicates job submission. The server uses the Idempotency-Key header when empty. The approval and start response are never replayed.'}
+        password: {type: string, format: password, writeOnly: true, description: 'The own password of a local or LDAP user, typed for this start.'}
+        reauthId: {type: string, description: 'For a Microsoft user, from .../initialization/reauth.'}
+        confirmWithSession: {type: boolean, description: Refused when true; the first setup is never confirmed with the session.}
+    BindingInitializationReauth:
+      type: object
+      additionalProperties: false
+      required: [preflight, versionId, mode, reason]
+      properties:
+        preflight: {type: string}
+        versionId: {type: string}
+        mode: {type: string, enum: [adopt_served, first_activation]}
+        baseline: {type: string}
+        reason: {type: string, maxLength: 500}
+    BindingPreflight:
+      type: object
+      additionalProperties: false
+      required: [jobId, jobState, status, consumerId, bindingId, hostId, superseded, stale]
+      properties:
+        jobId: {type: string}
+        jobState: {type: string}
+        status: {type: string, enum: [waiting, observed, failed]}
+        consumerId: {type: string}
+        bindingId: {type: string}
+        hostId: {type: string}
+        target: {type: string, description: Fingerprint of the version the preflight evaluated.}
+        versionId: {type: string}
+        preflight: {type: string, description: The observation a first setup names; send it back verbatim.}
+        observedAt: {type: string, format: date-time}
+        superseded: {type: boolean, description: The host was given a later preflight of the place or a write since.}
+        stale: {type: boolean, description: Older than a first setup may be approved on.}
+        assessment: {$ref: '#/components/schemas/PreflightAssessment'}
+        facts: {$ref: '#/components/schemas/PreflightFacts'}
+        failure:
+          type: object
+          additionalProperties: false
+          required: [sentence]
+          properties:
+            reason: {type: string}
+            detail: {type: string}
+            sentence: {type: string}
+        offer: {$ref: '#/components/schemas/BindingInitializationOffer'}
+    PreflightAssessment:
+      type: object
+      additionalProperties: false
+      required: [state, needsImport, localConsent]
+      properties:
+        state: {type: string, enum: [unknown, refused, pending, rotation, adopt_served, first_activation, no_certificate]}
+        reason: {type: string, description: Cause code of a state that allows no first setup.}
+        sentence: {type: string}
+        baseline: {type: string}
+        needsImport: {type: boolean}
+        localConsent: {type: boolean}
+    PreflightFacts:
+      type: object
+      additionalProperties: false
+      description: What the agent observed. None of it is a verification.
+      required: [probe, ntds, machine, consent]
+      properties:
+        probe:
+          type: object
+          additionalProperties: false
+          required: [outcome]
+          properties:
+            outcome: {type: string, enum: [certificate, closed_without_certificate, unknown]}
+            fingerprint: {type: string}
+        ntds:
+          type: object
+          additionalProperties: false
+          required: [state, count]
+          properties:
+            state: {type: string, enum: [read, absent, unavailable]}
+            count: {type: integer}
+            entries:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [fingerprint, has_key]
+                properties:
+                  fingerprint: {type: string}
+                  has_key: {type: boolean}
+        machine:
+          type: object
+          additionalProperties: false
+          required: [state, count]
+          properties:
+            state: {type: string, enum: [read, unavailable]}
+            count: {type: integer}
+            candidates:
+              type: array
+              items: {$ref: '#/components/schemas/PreflightLeaf'}
+        served: {$ref: '#/components/schemas/PreflightLeaf'}
+        target: {$ref: '#/components/schemas/PreflightLeaf'}
+        pending:
+          type: object
+          additionalProperties: false
+          required: [mode, fingerprint, phase]
+          properties:
+            mode: {type: string, enum: [adopt_served, first_activation]}
+            fingerprint: {type: string}
+            phase: {type: string, enum: [intent, written, recovering]}
+        consent: {type: boolean, description: "The host administrator's local consent to a first setup is in place."}
+    PreflightLeaf:
+      type: object
+      additionalProperties: false
+      required: [fingerprint, present, has_key, key_usable, names_dc, valid_now, usage, managed]
+      properties:
+        fingerprint: {type: string}
+        present: {type: boolean}
+        has_key: {type: boolean}
+        key_usable: {type: boolean}
+        names_dc: {type: boolean}
+        cn_names_dc:
+          type: boolean
+          description: >-
+            Only the subject common name is the controller's name (never together with names_dc). Such a leaf is a candidate Windows
+            can select for LDAPS and blocks a first activation like any other candidate; it is never pinned.
+        valid_now: {type: boolean}
+        usage: {type: string, enum: ['', server_auth, any, other]}
+        managed: {type: boolean}
+    BindingInitializationOffer:
+      type: object
+      additionalProperties: false
+      required: [preflight, mode, baseline, target, versionId]
+      properties:
+        preflight: {type: string}
+        mode: {type: string, enum: [adopt_served, first_activation]}
+        baseline: {type: string}
+        target: {type: string}
+        versionId: {type: string}
+    InitializationBlocker:
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        code: {type: string, description: Cause code when the blocker has one.}
+        message: {type: string}
+    BindingInitializationPreview:
+      type: object
+      additionalProperties: false
+      required: [ready, consumerId, bindingId, hostId, preflight, versionId, certificateId, mode, baseline, target, pins, needsImport,
+        localConsent, endpoints, production, productionObjects, named, steps, blockers]
+      properties:
+        ready: {type: boolean}
+        consumerId: {type: string}
+        bindingId: {type: string}
+        hostId: {type: string}
+        preflight: {type: string}
+        versionId: {type: string}
+        certificateId: {type: string}
+        mode: {type: string, enum: [adopt_served, first_activation]}
+        baseline: {type: string}
+        target: {type: string}
+        pins: {type: string, description: The fingerprint the binding is pinned to.}
+        needsImport: {type: boolean}
+        localConsent: {type: boolean}
+        observedAt: {type: string, format: date-time}
+        endpoints:
+          type: array
+          description: Where this server probes the binding afterwards; only that probe marks it verified.
+          items:
+            type: object
+            additionalProperties: false
+            required: [host, port, sni]
+            properties:
+              host: {type: string}
+              port: {type: integer}
+              sni: {type: string}
+        production: {type: boolean}
+        productionObjects: {type: array, items: {type: string}}
+        named:
+          type: array
+          description: What the single-use approval of the start names.
+          items: {$ref: '#/components/schemas/ApprovalObject'}
+        approvalMessage: {type: string}
+        steps: {type: array, items: {type: string}}
+        blockers: {type: array, items: {$ref: '#/components/schemas/InitializationBlocker'}}
+    BindingInitializationStarted:
+      type: object
+      additionalProperties: false
+      required: [approvalId, deployment, job]
+      properties:
+        approvalId: {type: string}
+        deployment:
+          type: object
+          additionalProperties: false
+          description: The delivery of the first setup; read it in full with GET /api/v1/deployments/{id}.
+          required: [id, state, stage, mode, certificateId, consumerId, versionId, jobId]
+          properties:
+            id: {type: string}
+            state: {type: string}
+            stage: {type: string}
+            mode: {type: string}
+            certificateId: {type: string}
+            consumerId: {type: string}
+            versionId: {type: string}
+            jobId: {type: string}
+        job: {$ref: '#/components/schemas/Job'}
     Created:
       type: object
       additionalProperties: false
@@ -10524,6 +11282,9 @@ components:
         renewalConfirm:
           type: boolean
           description: True only for an eligible local or LDAP administrator who opted in at sign-in to confirm standing renewal and delivery approvals. Every new or replacement grant still needs explicit review.
+        hostAdoptionConfirm:
+          type: boolean
+          description: True only for an eligible local or LDAP administrator who opted in at sign-in to confirm single-use confirm_worker approvals for one named pending host. Omitted for every other session, including sessions created before this choice existed. Each approval still names the host and, for an unassigned request, the environment.
         confirmationRules:
           type: object
           additionalProperties:
@@ -11245,9 +12006,18 @@ components:
               endpoint_from_target:
                 type: boolean
                 description: Omit operator endpoints; verification uses the external HTTPS endpoint discovered on the target.
+              certificate_store:
+                type: boolean
+                description: Import and read back each certificate separately without selecting it for a service.
               read_back_only:
                 type: boolean
                 description: TLS probe endpoints are refused. A delivery can be read back and ends at bound.
+              initialization:
+                type: boolean
+                description: >-
+                  The binding has a first setup of its own (preflight, preview, Microsoft re-sign-in where needed and start under
+                  .../bindings/{bindingId}/preflights and .../initialization), started only under that setup's single-use approval.
+                  Ordinary delivery never sets it up.
             required:
             - kind
             - description
@@ -12424,6 +13194,14 @@ components:
         unresolvedImport:
           $ref: '#/components/schemas/Cause'
           description: The original job and cause that hold this place until read-back, including when the consumer is paused.
+        placeProblem:
+          $ref: '#/components/schemas/Cause'
+          description: >-
+            Why delivery to this pairing, as stored, is refused before anything is sent to the target. For a Windows LDAPS
+            binding: binding_ldaps_host_mismatch when dc_fqdn is not the enrolled host's DNS name, binding_ldaps_host_name_unknown
+            when the enrolled host has no full DNS name, binding_ldaps_certificate_name_missing when the certificate's DNS names do
+            not contain dc_fqdn exactly (a wildcard alone does not count). Nothing is changed for it; remove the binding and pair
+            again to correct it. The host name is compared only for viewers who may see the consumer's connection.
         forceRenew:
           $ref: '#/components/schemas/Allowed'
         rollback:
@@ -12544,6 +13322,7 @@ components:
             $ref: '#/components/schemas/Binding'
         actions:
           type: object
+          description: 'preview, deploy, redeploy, retry and rollback. GET /api/v1/consumers/{id} alone adds remove: whether DELETE would be refused, with what still holds the consumer as counts (bindings, recorded deliveries, open jobs, open requests, active approvals, discovery claims). It never names other objects. DELETE still decides: its refusal names each dependency, including preauthorized request rules of the server configuration, which this action does not count.'
           additionalProperties:
             $ref: '#/components/schemas/Allowed'
       required:
@@ -12676,7 +13455,8 @@ components:
           type: string
           description: >-
             One of certificate, certificate_template_version, consumer, connection_profile, dns_profile, ca_profile, ca_certificate,
-            binding, job, job_attempt, deployment, binding_place, version, worker_host, agent_release, reissue_scope or
+            binding, job, job_attempt, deployment, binding_place, binding_initialization (the reviewed first setup of a binding), version, worker_host, agent_release, adoption_environment (lab,
+            staging or production, only for confirm_worker on an unassigned host), reissue_scope or
             certificate_request or renewal_job. The last two references are added by the server to bind a grant to a request or scheduled renewal.
         id:
           type: string
@@ -12697,7 +13477,7 @@ components:
           description: For a single_use renew grant, restrict use to this parked scheduled order. Copy the named objects from its preview. A changed or already covered renewal returns 409.
         confirmWithSession:
           type: boolean
-          description: Requires orderInstallConfirm for single_use issue, renew, force_renew or reissue_deliver, or renewalConfirm for a standing certificate approval. Cannot be combined with password or reauthId. Excludes ACME enrollment and separate re-confirmation or end-date removal actions. Replacing a disabled approver or removing an existing end date requires fresh confirmation.
+          description: Requires orderInstallConfirm for single_use issue, renew, force_renew or reissue_deliver; hostAdoptionConfirm (never orderInstallConfirm) for single_use confirm_worker (one named host into inspect mode; never enable_worker_delivery or initialize_binding); or renewalConfirm for a standing certificate approval. Cannot be combined with password or reauthId. Excludes ACME enrollment and separate re-confirmation or end-date removal actions. Replacing a disabled approver or removing an existing end date requires fresh confirmation.
         password:
           type: string
           writeOnly: true
@@ -12840,7 +13620,11 @@ components:
           description: For renew, supply the parked order ID to include approvals bound to that job in the coverage check.
         workerHostId:
           type: string
-          description: For enable_worker_delivery or agent_update, the worker host the single-use approval names.
+          description: For confirm_worker, enable_worker_delivery or agent_update, the worker host the single-use approval names.
+        adoptionEnvironment:
+          type: string
+          enum: [lab, staging, production]
+          description: For confirm_worker on a host whose unassigned is true, the environment chosen for it. Required for such a host and refused for every other.
         agentVersion:
           $ref: '#/components/schemas/AgentUpdateVersion'
         agentSha256:

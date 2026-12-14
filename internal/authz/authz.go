@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cacatalogue"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -57,6 +59,11 @@ var grants = map[Role][]Action{
 	Requester: {Requests},
 }
 
+// InitializeBindingAction is the job action of the first setup of a service
+// binding (approval.ActionInitializeBinding; this package cannot import that
+// one). Starting or retrying it needs Manage; no role gains anything from it.
+const InitializeBindingAction = "initialize_binding"
+
 // Allow reports whether role may perform action.
 func Allow(role Role, action Action) bool { return slices.Contains(grants[role], action) }
 
@@ -65,9 +72,12 @@ func Allow(role Role, action Action) bool { return slices.Contains(grants[role],
 // do more. A forced renewal is retried as a forced renewal, a rollback as a
 // rollback, and the import of a version that selects nothing, which pairs no
 // place but sends the private key to a device, as the administrator action it
-// started as.
+// started as. The first setup of a service binding is an administrator action
+// whatever kind of job carries it.
 func RetryAction(kind, action string) Action {
 	switch {
+	case action == InitializeBindingAction:
+		return Manage
 	case kind == "issue" && action == "force_renew":
 		return ForceRenew
 	case kind == "issue":
@@ -194,17 +204,74 @@ func (p Environments) CheckDNS(environment string, labOnly bool, zones []string)
 // CheckDevice refuses a host whose addresses are not all inside the
 // environment's list.
 func (p Environments) CheckDevice(ctx context.Context, g *netguard.Guard, environment, host string, allowLoopback bool) error {
+	_, err := p.ResolveDevice(ctx, g, environment, host, allowLoopback)
+	return err
+}
+
+// ResolveDevice resolves host once and returns its addresses when every one of
+// them is allowed for a device of the environment. A refusal wraps
+// ErrEnvironment and carries a cause code from cause.DeviceAddressCodes. Its
+// text names the rule that refused, never the addresses the name resolved to,
+// the configured lists or what the resolver said: those stay on the server.
+func (p Environments) ResolveDevice(ctx context.Context, g *netguard.Guard, environment, host string, allowLoopback bool) ([]netip.Addr, error) {
 	addrs, err := g.Resolve(ctx, host)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrEnvironment, err)
+		return nil, deviceRefusal(cause.DeviceNameUnresolved, environment, "the management host did not resolve to an address on this server")
 	}
+	if err := p.checkDeviceAddresses(environment, host, addrs, allowLoopback); err != nil {
+		return nil, err
+	}
+	return addrs, nil
+}
+
+// checkDeviceAddresses applies the device policy to every address and, when
+// one is refused, names the rule. The order is the order in which a correction
+// helps: an address that no list can allow first, then the list itself.
+func (p Environments) checkDeviceAddresses(environment, host string, addrs []netip.Addr, allowLoopback bool) error {
 	policy := p.DevicePolicy(environment, allowLoopback)
+	list := p.Devices(environment)
+	var loopback, blocked, outside, public, other bool
+	inside := false
 	for _, a := range addrs {
-		if err := policy.Check(host, a); err != nil {
-			return fmt.Errorf("%w: a %s device must be in the configured %s device addresses: %v", ErrEnvironment, environment, environment, err)
+		listed := list.Allows(host, a)
+		inside = inside || listed
+		err := policy.Check(host, a)
+		switch {
+		case err == nil:
+		case a.Unmap().IsLoopback() && !policy.AllowLoopback:
+			loopback = true
+		case errors.Is(err, netguard.ErrBlockedAddress):
+			blocked = true
+		case !listed:
+			outside = true
+		case policy.PrivateOnly && !a.Unmap().IsPrivate():
+			public = true
+		default:
+			other = true
 		}
 	}
+	switch {
+	case loopback:
+		return deviceRefusal(cause.DeviceAddressLoopback, environment, "the management host resolves to this server itself")
+	case blocked:
+		return deviceRefusal(cause.DeviceAddressBlocked, environment, "the management host resolves to an address that is never contacted")
+	case outside && len(list.Prefixes) == 0:
+		return deviceRefusal(cause.DeviceAddressesNotConfigured, environment, "no device addresses are configured for the "+environment+" environment")
+	case outside && inside:
+		return deviceRefusal(cause.DeviceAddressPartlyOutside, environment, "an address of the management host is outside the configured "+environment+" device addresses")
+	case outside:
+		return deviceRefusal(cause.DeviceAddressOutsideEnvironment, environment, "the management host is outside the configured "+environment+" device addresses")
+	case public:
+		return deviceRefusal(cause.DeviceAddressNotPrivate, environment, "the management host resolves to a public address and lab devices must be private")
+	case other:
+		// No rule above explains it, so no cause is claimed.
+		return fmt.Errorf("%w: the management host is not allowed for the %s environment", ErrEnvironment, environment)
+	}
 	return nil
+}
+
+func deviceRefusal(code, environment, why string) error {
+	return cause.With(fmt.Errorf("%w: %s", ErrEnvironment, why), code, map[string]any{"environment": environment})
 }
 
 // stagingDirectory says whether directoryURL is a configured staging directory,

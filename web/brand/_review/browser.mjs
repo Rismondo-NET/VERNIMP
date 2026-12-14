@@ -4,21 +4,77 @@
 // by its public-key hash, and every host name is blocked: only this machine loads (127.0.0.1, and
 // "localhost", under which the development server's stand-in directory answers).
 // Only the process id started here is ever stopped.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-export async function launch({ spki, shots }) {
+/**
+ * The debugging port and path Edge writes to DevToolsActivePort. Edge may still hold the file open while
+ * it writes it (EBUSY or EPERM on Windows) or have written only the first line: both are read again,
+ * a bounded number of times. Exported for its test.
+ */
+export async function readActivePort(file, { attempts = 150, wait = 100, read = readFileSync, exists = existsSync, pause = sleep, failed = () => null } = {}) {
+  let last = 'it was not written';
+  for (let i = 0; i < attempts; i++) {
+    // Edge could not be started at all (for example EBUSY or EACCES on its executable): no file will come.
+    const startError = failed();
+    if (startError) throw new Error(`Edge did not start: ${startError.code || startError.message}`);
+    if (exists(file)) {
+      try {
+        const [port, path] = read(file, 'utf8').trim().split(/\r?\n/);
+        if (/^\d+$/.test(port || '') && path?.startsWith('/devtools/browser/')) return { port, path };
+        last = 'it was incomplete';
+      } catch (error) {
+        if (!['EBUSY', 'EPERM', 'EACCES', 'ENOENT'].includes(error.code)) throw error;
+        last = `reading it failed with ${error.code}`;
+      }
+    }
+    await pause(wait);
+  }
+  throw new Error(`Edge did not report its debugging port: ${last}`);
+}
+
+/**
+ * Stops the process started here and, on Windows, the child processes Edge started under it (renderer,
+ * GPU, utility). Only that one process id and its own tree: never a process found by name, never another
+ * Edge or another profile.
+ */
+export function stopTree(child) {
+  if (!child?.pid || child.exitCode !== null) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  }
+  if (child.exitCode === null) child.kill();
+}
+
+/** Removes the temporary profile; Edge's last writes can hold files for a moment. */
+export function removeProfile(profile, remove = rmSync) {
+  try {
+    remove(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    return true;
+  } catch {
+    console.log('left temporary profile', profile);
+    return false;
+  }
+}
+
+/**
+ * Starts the review browser. profileRoot is the folder its temporary profile is made in (default: the
+ * system's temporary folder); a caller with a folder of its own passes it, so nothing is shared with
+ * another run.
+ */
+export async function launch({ spki, shots, profileRoot = tmpdir() }) {
   const edge = [
     'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
     'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
   ].find(existsSync);
   if (!edge) throw new Error('Microsoft Edge not found');
   mkdirSync(shots, { recursive: true });
-  const profile = mkdtempSync(join(tmpdir(), 'vernimp-check-'));
+  mkdirSync(profileRoot, { recursive: true });
+  const profile = mkdtempSync(join(profileRoot, 'vernimp-check-'));
   const child = spawn(
     edge,
     [
@@ -29,11 +85,23 @@ export async function launch({ spki, shots }) {
     ],
     { stdio: 'ignore' },
   );
-  const portFile = join(profile, 'DevToolsActivePort');
-  for (let i = 0; i < 150 && !existsSync(portFile); i++) await sleep(100);
-  const [port, path] = readFileSync(portFile, 'utf8').trim().split('\n');
-  const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
-  await new Promise((done, fail) => ((socket.onopen = done), (socket.onerror = fail)));
+  // A failed start is an 'error' event, not an exception: without a listener it would end this process.
+  let startError = null;
+  child.once('error', (error) => { startError = error; });
+  // Until the connection stands, a failure stops what was started here and removes its profile, so no
+  // Edge is left running headless and no profile is left behind.
+  let socket;
+  try {
+    const { port, path } = await readActivePort(join(profile, 'DevToolsActivePort'), { failed: () => startError });
+    socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+    await new Promise((done, fail) => ((socket.onopen = done), (socket.onerror = () => fail(new Error('the DevTools connection to Edge failed')))));
+  } catch (error) {
+    try { socket?.close(); } catch { /* not open */ }
+    stopTree(child);
+    await sleep(300);
+    removeProfile(profile);
+    throw error;
+  }
 
   let next = 0;
   const pending = new Map();
@@ -247,13 +315,9 @@ export async function launch({ spki, shots }) {
   async function close() {
     await Promise.race([send('Browser.close').catch(() => {}), sleep(3000)]);
     await sleep(1200);
-    if (child.exitCode === null) child.kill(); // only the process started above
+    stopTree(child); // only the process started above, with the processes it started
     await sleep(300);
-    try {
-      rmSync(profile, { recursive: true, force: true });
-    } catch {
-      console.log('left temporary profile', profile);
-    }
+    removeProfile(profile);
   }
   return { newPage, newContext, disposeContext, popup, pages, close, pid: child.pid };
 }

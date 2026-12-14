@@ -238,8 +238,16 @@ api:POST /api/v1/hosts/enrolments
 api:GET /api/v1/hosts/enrollment-codes
 api:POST /api/v1/hosts/enrollment-codes
 api:DELETE /api/v1/hosts/enrollment-codes/{id}
+api:DELETE /api/v1/hosts/enrollment-codes/{id}/record
+`},
+	{step: "excluded", reason: "Deleting an unused consumer is inventory maintenance after setup.", items: `
+api:DELETE /api/v1/consumers/{id}
+`},
+	{step: "excluded", reason: "Renaming a consumer changes only its label and is inventory maintenance after setup.", items: `
+api:PUT /api/v1/consumers/{id}/name
 `},
 	{step: "targets", mode: "linked", evidence: "linkButton('Add a binding'", items: `
+worker-binding:windows_store
 worker-binding:iis
 worker-binding:rdgw
 worker-binding:rdp_listener
@@ -470,6 +478,13 @@ setting:POST /api/v1/settings/production-agent-updates/clear-halt#version
 setting:POST /api/v1/settings/production-agent-updates/release-slot#reason
 setting:POST /api/v1/settings/production-agent-updates/release-slot#update_id
 `},
+	{step: "excluded", reason: "The first setup of a service binding is an administrator action on one existing binding once its host delivers: a read-only preflight, a preview, a Microsoft re-sign-in that confirms exactly that first setup where the account signs in through Microsoft, and a start under its own fresh single-use approval. Setup creates no binding that it could set up, so it is not part of setup.", items: `
+api:GET /api/v1/consumers/{id}/bindings/{bindingId}/preflights/{jobId}
+api:POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization
+api:POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/preview
+api:POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth
+api:POST /api/v1/consumers/{id}/bindings/{bindingId}/preflights
+`},
 	{step: "excluded", reason: "Deleting saved schedules, CT monitoring and adopting discovered certificates are administrative tasks after initial setup.", items: `
 api:DELETE /api/v1/discovery/ct-watches/{id}
 api:DELETE /api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement
@@ -578,6 +593,7 @@ host-config:allow_public_listen
 host-config:allowed_hosts
 host-config:brand_dir
 host-config:database
+host-config:disable_unassigned_worker_adoption
 host-config:disable_worker_adoption
 host-config:listen
 host-config:service_user

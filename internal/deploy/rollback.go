@@ -78,7 +78,16 @@ func (r rollback) Gate(ctx context.Context, job engine.Job, _ string) error {
 	if err := pauseGate(s); err != nil {
 		return err
 	}
-	places := ChangedPlaces(s.dep, s.places)
+	// The first setup of a binding is undone only by the target's own
+	// recovery of it: a rollback would select "nothing" in a place that
+	// never had a managed selection.
+	if first, err := IsInitialization(ctx, r.d.DB.SQL(), s.dep); err != nil {
+		return remote.New(remote.Retryable, "read the delivery's job", err)
+	} else if first {
+		why := causes.Cause{Code: causes.InitializeNoRollback, Evidence: map[string]any{"deployment": s.dep.ID}}
+		return &engine.Parked{Reason: causes.Sentence(why, false), Code: why.Code, Evidence: why.Evidence}
+	}
+	places := RestorablePlaces(s.adapter.Manifest(), s.dep, s.places)
 	// A manual rollback restores what its approval named, no more: when the
 	// places the delivery changed are not the ones it was approved for, nothing is
 	// written until a new approval names them.
@@ -143,7 +152,7 @@ func (r rollback) Steps(job engine.Job) []engine.Step {
 
 // pending are the places still to be restored, the management connection last.
 func pending(s subject) []store.DeploymentBinding {
-	return slices.DeleteFunc(changed(s.places, s.dep.ObjectName), func(p store.DeploymentBinding) bool { return p.State == store.BindRestored })
+	return slices.DeleteFunc(RestorablePlaces(s.adapter.Manifest(), s.dep, s.places), func(p store.DeploymentBinding) bool { return p.State == store.BindRestored })
 }
 
 func placeIDs(places []store.DeploymentBinding) []string {
@@ -450,7 +459,7 @@ func (r rollback) probe(ctx context.Context, job engine.Job) error {
 	}
 	var places []store.DeploymentBinding
 	control, pin := "", ""
-	for _, p := range changed(s.places, s.dep.ObjectName) {
+	for _, p := range RestorablePlaces(s.adapter.Manifest(), s.dep, s.places) {
 		if p.State != store.BindRestored || rollbackFingerprint(p) == "" {
 			continue
 		}
@@ -578,7 +587,15 @@ func (r rollback) Retrying(ctx context.Context, tx *sql.Tx, job engine.Job) ([]s
 	if err != nil {
 		return nil, err
 	}
-	if err := CheckRollbackOwnership(ctx, tx, dep, ChangedPlaces(dep, places)); err != nil {
+	consumer, err := store.GetConsumer(ctx, tx, dep.ConsumerID)
+	if err != nil {
+		return nil, err
+	}
+	a, err := d.Adapters.Get(consumer.Adapter)
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckRollbackOwnership(ctx, tx, dep, RestorablePlaces(a.Manifest(), dep, places)); err != nil {
 		return nil, err
 	}
 	return []string{stepProbe}, d.updateIn(ctx, tx, dep.ID, func(x *store.Deployment) { x.State, x.LastError = StateRollingBack, x.Cause })

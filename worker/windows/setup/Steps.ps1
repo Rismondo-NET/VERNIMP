@@ -2,12 +2,13 @@
 # Run in an in-process runspace. WizardData is supplied by the UI. No code
 # passes through command arguments, process environments or temporary files.
 # Unattended.ps1 dot-sources this file with -Phase Define for the functions only.
-param([ValidateSet('Check', 'Enrol', 'Install', 'Define')][string] $Phase)
+param([ValidateSet('Check', 'Enrol', 'Install', 'AllowLdaps', 'RevokeLdaps', 'Define')][string] $Phase)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 . "$PSScriptRoot/Windows.ps1"
 . "$PSScriptRoot/Wire.ps1"
 . "$PSScriptRoot/State.ps1"
+. "$PSScriptRoot/Clock.ps1"
 
 function Get-SetupInput($Fields) {
     try { $origin = ConvertTo-WorkerOrigin $Fields.Address.Trim().ToLowerInvariant() }
@@ -74,7 +75,51 @@ function Read-SetupConfiguration([string] $Path, [string] $Folder) {
     return @{ ServerUrl = $origin.AbsoluteUri; Fingerprint = $data.rootSha256 }
 }
 
-function Submit-SetupEnrolment($Fields, $Options) {
+# Only locally defined outcomes and numeric statuses may reach the wizard.
+function Get-SetupEnrollmentFailure([hashtable] $Result, [bool] $Adoption) {
+    $request = if ($Adoption) { 'adoption request' } else { 'enrollment request' }
+    $retry = if ($Result['Cleaned'] -eq $true) { 'Then run setup again.' }
+             else { 'Check local agent state before retrying. Cleanup did not finish.' }
+    switch -CaseSensitive ($Result['Outcome']) {
+        'local' {
+            $hint = 'Setup stopped before sending a request. Check administrator rights, the local agent files and Windows Services.'
+            if ($Result.ContainsKey('Cleaned')) { return "$hint $retry" }
+            return $hint
+        }
+        'connection' { return "No request was sent. Check the worker HTTPS address, port and network connection. $retry" }
+        'tls' { return "No request was sent. Check the server name, certificate validity and root fingerprint against the package from Hosts. $retry" }
+        'accepted' { return "The server accepted the $request, but local setup did not finish. Check Hosts and follow Windows agent recovery. Do not enroll again." }
+        'refused' {
+            $status = [int]$Result['Status']
+            $hint = switch ($status) {
+                400 { 'Check the DNS name and use the setup package from this server.' }
+                401 {
+                    if ($Adoption) { 'Ask an administrator to check whether adoption is enabled on this server.' }
+                    else { 'Check the code, its expiration and the computer name in Hosts.' }
+                }
+                403 {
+                    if ($Adoption) { 'Ask an administrator to check that the source IP seen by the server belongs to exactly one configured device network.' }
+                    else { 'Check that the source IP seen by the server matches the address or environment assigned to this code.' }
+                }
+                409 { 'Check Hosts for existing or pending requests for this computer.' }
+                421 { 'Check the worker address against the package from Hosts.' }
+                429 { 'Wait a few minutes before trying again.' }
+                503 { 'Check that the worker service is available.' }
+                default { 'Check the worker connection and server history.' }
+            }
+            if ($status -ge 500) {
+                return "The server returned HTTP $status for the $request. $hint Check Hosts before trying again. Do not send a duplicate request."
+            }
+            return "The server refused the $request (HTTP $status). $hint $retry"
+        }
+        default {
+            if ($Adoption) { return 'Setup could not confirm the adoption request. Check Hosts before trying again. Do not send a second request if this computer is already pending.' }
+            return 'Setup could not confirm enrollment. Check Hosts and the worker connection before trying again. Do not reuse the code if the request may have been sent.'
+        }
+    }
+}
+
+function Submit-SetupEnrolment($Fields, $Options, [hashtable] $Result = @{}) {
     # Limit the override to this invocation and refuse any unexpected prompt.
     # Install-Worker owns and disposes the copy it receives.
     function Read-Host([string] $Prompt, [switch] $AsSecureString) {
@@ -85,7 +130,7 @@ function Submit-SetupEnrolment($Fields, $Options) {
         return $copy
     }
     # A blank code is an adoption request, sent without any prompt.
-    $request = @{}
+    $request = @{ SetupProgress = $Result }
     if ($Fields.Code.Length -eq 0) {
         $Fields.Code.Dispose()
         $Fields.Code = $null
@@ -124,6 +169,62 @@ function Get-SetupServiceIdentity([string] $Directory) {
     } finally { $identity.receipt.Dispose() }
 }
 
+# A domain controller is where the first LDAPS setup applies. Read only; any failure means no.
+function Test-SetupDomainController {
+    try { return (Get-Service -Name NTDS -ErrorAction Stop).Status -eq 'Running' } catch { return $false }
+}
+
+# The local consent to the first LDAPS setup (initialize_binding), offered only on an active agent
+# service of a domain controller: the state it can take effect in. It is the same consent as
+# Install-Worker -AllowLdapsInitialization, from the same functions. Returns $null when it does not
+# apply. Reads only; never sets, extends or implies a consent.
+function Get-SetupLdapsConsent([string] $Directory) {
+    if (!(Test-SetupDomainController)) { return $null }
+    Assert-WorkerStateTree $Directory -ServiceInstalled
+    $identity = Read-WorkerIdentityState $Directory
+    try {
+        Assert-WorkerFingerprint $identity.public_key
+        if ($identity.client -ceq '') { return $null }
+        $result = @{ Step = 'Ldaps'; Key = $identity.public_key; Name = $identity.hostname; Address = $identity.origin }
+        $root = $identity.root
+    } finally { $identity.receipt.Dispose() }
+    $result.RoleConsent = $true
+    try { Assert-WorkerRoleConsent $Directory 'ldaps' } catch { $result.RoleConsent = $false }
+    $until = Get-WorkerInitializeConsentUntil $Directory (& (New-WorkerClock).Utc)
+    $result.Until = if ($null -ne $until) { ConvertTo-WorkerUtc $until } else { '' }
+    $result.Warning = Get-WorkerInitializeWarning
+    # Without local LDAPS delivery the consent could not take effect. That separate consent is given
+    # with the installer from the Windows agent ZIP in Hosts; these are the values it must repeat.
+    $quote = { param([string] $Value) "'" + $Value.Replace("'", "''") + "'" }
+    $result.DeliveryCommand = '.\Install-Worker.ps1 -ServerUrl ' + (& $quote $result.Address) + ' -HostName ' + (& $quote $result.Name) +
+        ' -RootFile ' + (& $quote (Join-Path $Directory 'root.cer')) + ' -RootFingerprint ' + (& $quote $root) + ' -EnableDelivery'
+    return $result
+}
+
+# Allows (typed INITIALIZE, 24 hours, never over a consent in force) or revokes that consent under the
+# operation lock, as Install-Worker does. Every outcome returns the state read again afterwards.
+function Set-SetupLdapsConsent([string] $Directory, [bool] $Allow, $Fields) {
+    try { $lock = Open-WorkerOperationLock $Directory }
+    catch {
+        $state = Get-SetupLdapsConsent $Directory
+        if ($null -ne $state) { $state.Message = 'The agent is running an operation. Nothing was changed. Try again in a minute.' }
+        return $state
+    }
+    try {
+        $state = Get-SetupLdapsConsent $Directory
+        if ($null -eq $state) { return $null }
+        if ($Allow) {
+            if (!$state.RoleConsent) { $state.Message = 'Delivery to LDAPS is not allowed on this computer. Nothing was changed.'; return $state }
+            if ($state.Until -cne '') { $state.Message = 'The first LDAPS setup is already allowed. Nothing was changed.'; return $state }
+            if ([string]$Fields['Confirmation'] -cne 'INITIALIZE') { $state.Message = 'Type INITIALIZE in capital letters to allow the first LDAPS setup. Nothing was changed.'; return $state }
+            Save-WorkerInitializeConsent $Directory (& (New-WorkerClock).Utc) 24
+        } else { Remove-WorkerInitializeConsent $Directory }
+    } finally { $lock.Dispose() }
+    $state = Get-SetupLdapsConsent $Directory
+    if ($null -ne $state) { $state.Changed = if ($Allow) { 'Allowed' } else { 'Revoked' } }
+    return $state
+}
+
 $marker = 'SOFTWARE\VERNIMP\Setup'
 # The marker holds only the public key fingerprint and whether a code or an adoption request was sent.
 function Set-SetupMarker([string] $Key, [bool] $Adoption) {
@@ -155,6 +256,259 @@ function Install-SetupService {
         if ($process.ExitCode -ne 0) { throw 'service_setup_failed' }
     } finally { $process.Dispose() }
 }
+
+# First tray start after interactive setup installed the service. Setup runs elevated, so it never
+# starts the tray itself: it asks the signed-in user's own Explorer (the desktop shell window of this
+# session) to run it, the supported way to start a program without setup's administrator token.
+# Explorer runs Windows PowerShell hidden, which starts only the installed tray with the fixed
+# argument "tray". The hidden hop avoids a console flash without hiding the tray's first window.
+# No token, permission, account or registry value is changed. The sign-in entry stays the fallback.
+function Initialize-SetupDesktop {
+    if ('Vernimp.Setup.Desktop' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+namespace Vernimp.Setup {
+    [ComImport, Guid("85CB6900-4D95-11CF-960C-0080C7F4EE85"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    interface IShellWindows {
+        int Count { get; }
+        [return: MarshalAs(UnmanagedType.IDispatch)] object Item(object index);
+        [return: MarshalAs(UnmanagedType.IUnknown)] object NewEnum();
+        void Register();
+        void RegisterPending();
+        void Revoke();
+        void OnNavigate();
+        void OnActivated();
+        [return: MarshalAs(UnmanagedType.IDispatch)]
+        object FindWindowSW(ref object location, ref object root, int windowClass, out int window, int options);
+    }
+    [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellServiceProvider {
+        [return: MarshalAs(UnmanagedType.IUnknown)] object QueryService(ref Guid service, ref Guid id);
+    }
+    // Only the slot order matters for the placeholders before the one method called.
+    [ComImport, Guid("000214E2-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellBrowser {
+        void GetWindow(); void ContextSensitiveHelp(); void InsertMenusSB(); void SetMenuSB(); void RemoveMenusSB();
+        void SetStatusTextSB(); void EnableModelessSB(); void TranslateAcceleratorSB(); void BrowseObject();
+        void GetViewStateStream(); void GetControlWindow(); void SendControlMsg();
+        IShellView QueryActiveShellView();
+    }
+    [ComImport, Guid("000214E3-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellView {
+        void GetWindow(); void ContextSensitiveHelp(); void TranslateAccelerator(); void EnableModeless(); void UIActivate();
+        void Refresh(); void CreateViewWindow(); void DestroyViewWindow(); void GetCurrentInfo(); void AddPropertySheetPages();
+        void SaveViewState(); void SelectItem();
+        [return: MarshalAs(UnmanagedType.IUnknown)] object GetItemObject(uint item, ref Guid id);
+    }
+    public static class Desktop {
+        [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool ProcessIdToSessionId(uint process, out uint session);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint process);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr OpenMutexW(uint access, bool inherit, string name);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+        [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+        [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr data, int length, out int needed);
+        [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSQuerySessionInformationW(IntPtr server, uint session, int kind, out IntPtr data, out int length);
+        [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr data);
+
+        // 1: the named object exists in this session, also when this account may not open it.
+        // 0: it does not exist. -1: unknown.
+        public static int ObjectState(string name) {
+            IntPtr handle = OpenMutexW(0x00100000, false, name);
+            if (handle != IntPtr.Zero) { CloseHandle(handle); return 1; }
+            int error = Marshal.GetLastWin32Error();
+            return error == 5 ? 1 : error == 2 ? 0 : -1;
+        }
+        public static long Session(uint process) {
+            uint session;
+            return ProcessIdToSessionId(process, out session) ? (long)session : -1L;
+        }
+        public static uint ShellProcess() {
+            IntPtr window = GetShellWindow();
+            uint process = 0;
+            if (window != IntPtr.Zero) GetWindowThreadProcessId(window, out process);
+            return process;
+        }
+        // Mandatory integrity level of a process, read without duplicating its token.
+        // -1: this account may not query it (the shell belongs to another account).
+        public static int Integrity(uint process) {
+            IntPtr handle = OpenProcess(0x1000, false, process);
+            if (handle == IntPtr.Zero) {
+                if (Marshal.GetLastWin32Error() == 5) return -1;
+                throw new InvalidOperationException("shell_process");
+            }
+            try {
+                IntPtr token;
+                if (!OpenProcessToken(handle, 0x0008, out token)) {
+                    if (Marshal.GetLastWin32Error() == 5) return -1;
+                    throw new InvalidOperationException("shell_token");
+                }
+                try {
+                    int needed;
+                    GetTokenInformation(token, 25, IntPtr.Zero, 0, out needed);
+                    if (needed <= 0 || needed > 4096) throw new InvalidOperationException("shell_integrity");
+                    IntPtr data = Marshal.AllocHGlobal(needed);
+                    try {
+                        if (!GetTokenInformation(token, 25, data, needed, out needed)) throw new InvalidOperationException("shell_integrity");
+                        IntPtr sid = Marshal.ReadIntPtr(data);
+                        int count = Marshal.ReadByte(sid, 1);
+                        if (count < 1) throw new InvalidOperationException("shell_integrity");
+                        return Marshal.ReadInt32(sid, 8 + 4 * (count - 1));
+                    } finally { Marshal.FreeHGlobal(data); }
+                } finally { CloseHandle(token); }
+            } finally { CloseHandle(handle); }
+        }
+        // 5: user name, 7: domain of the account signed in to this session.
+        public static string SessionAccount(int kind) {
+            IntPtr data; int length;
+            if (!WTSQuerySessionInformationW(IntPtr.Zero, 0xFFFFFFFF, kind, out data, out length)) throw new InvalidOperationException("session_account");
+            try { return Marshal.PtrToStringUni(data); } finally { WTSFreeMemory(data); }
+        }
+        // Asks the desktop's own Explorer to run one program. A hung shell cannot hold setup:
+        // false means no answer within the limit. The request may still be carried out later.
+        public static bool Launch(uint shell, string file, string arguments, string directory, int milliseconds) {
+            Exception failure = null;
+            Thread worker = new Thread(() => {
+                try { Execute(shell, file, arguments, directory); } catch (Exception e) { failure = e; }
+            });
+            worker.IsBackground = true;
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.Start();
+            if (!worker.Join(milliseconds)) return false;
+            if (failure != null) throw new InvalidOperationException("shell_launch", failure);
+            return true;
+        }
+        static void Execute(uint shell, string file, string arguments, string directory) {
+            object windows = null, desktop = null, browser = null, view = null, folder = null, application = null;
+            try {
+                windows = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39"), true));
+                object location = 0, root = null;
+                int window;
+                desktop = ((IShellWindows)windows).FindWindowSW(ref location, ref root, 8, out window, 1);
+                uint owner = 0;
+                GetWindowThreadProcessId(new IntPtr(window), out owner);
+                if (desktop == null || owner != shell) throw new InvalidOperationException("shell_changed");
+                Guid service = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837"), browserId = typeof(IShellBrowser).GUID;
+                browser = ((IShellServiceProvider)desktop).QueryService(ref service, ref browserId);
+                view = ((IShellBrowser)browser).QueryActiveShellView();
+                Guid dispatch = new Guid("00020400-0000-0000-C000-000000000046");
+                folder = ((IShellView)view).GetItemObject(0, ref dispatch);
+                application = folder.GetType().InvokeMember("Application", BindingFlags.GetProperty, null, folder, null);
+                application.GetType().InvokeMember("ShellExecute", BindingFlags.InvokeMethod, null, application,
+                    new object[] { file, arguments, directory, "open", 0 });
+            } finally {
+                foreach (object item in new object[] { application, folder, view, browser, desktop, windows }) {
+                    if (item != null && Marshal.IsComObject(item)) Marshal.ReleaseComObject(item);
+                }
+            }
+        }
+    }
+}
+'@
+}
+
+# The tray's single-instance mutex, created by internal/agent in each signed-in session.
+function Get-SetupTrayState { Initialize-SetupDesktop; return [Vernimp.Setup.Desktop]::ObjectState('Local\VERNIMPAgentTray') }
+
+# Fixed installed path from the 64-bit Program Files folder. Only characters that need no quoting.
+function Get-SetupTrayPath {
+    $path = [IO.Path]::Combine((Get-WorkerSystemFolder ProgramFiles), 'VERNIMP Agent', 'tray', 'vernimp-agent.exe')
+    if ($path -cnotmatch '\A[A-Za-z]:\\[A-Za-z0-9 ._()~\\-]+\z') { throw 'tray_path' }
+    foreach ($item in @([IO.FileInfo]::new($path), [IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($path)))) {
+        if (!$item.Exists -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'tray_missing' }
+    }
+    return $path
+}
+
+function Get-SetupDesktopFacts {
+    Initialize-SetupDesktop
+    $shell = [Vernimp.Setup.Desktop]::ShellProcess()
+    $facts = @{ Session = [Vernimp.Setup.Desktop]::Session([uint32]$PID); Shell = $shell; ShellSession = -1; Integrity = -1 }
+    if ($shell -ne 0) {
+        $facts.ShellSession = [Vernimp.Setup.Desktop]::Session($shell)
+        $facts.Integrity = [Vernimp.Setup.Desktop]::Integrity($shell)
+    }
+    return $facts
+}
+
+# For another account's Explorer, which this account may not inspect: with UAC on, Explorer runs
+# without administrator rights, except for the built-in Administrator outside admin approval mode.
+function Test-SetupShellFiltered {
+    $policy = 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+    $uac = [Microsoft.Win32.Registry]::GetValue($policy, 'EnableLUA', $null)
+    if ($null -ne $uac -and $uac -ne 1) { return $false }
+    if ([Microsoft.Win32.Registry]::GetValue($policy, 'FilterAdministratorToken', $null) -eq 1) { return $true }
+    $domain = [Vernimp.Setup.Desktop]::SessionAccount(7)
+    $user = [Vernimp.Setup.Desktop]::SessionAccount(5)
+    if (!$user) { return $false }
+    # A domain or cloud account is never this computer's built-in Administrator.
+    if ($domain -ine [Environment]::MachineName) { return $true }
+    $sid = [Security.Principal.NTAccount]::new($domain, $user).Translate([Security.Principal.SecurityIdentifier])
+    return $sid.Value -notmatch '-500\z'
+}
+
+# The Explorer of this interactive session, if it runs without administrator rights. Otherwise 0.
+function Get-SetupTrayShell {
+    $facts = Get-SetupDesktopFacts
+    if ($facts.Session -le 0 -or $facts.Shell -eq 0 -or $facts.ShellSession -ne $facts.Session) { return 0 }
+    if ($facts.Integrity -ge 0) {
+        # Medium or lower. High and System mean an elevated shell: never start the tray from it.
+        if ($facts.Integrity -lt 0x3000) { return $facts.Shell }
+        return 0
+    }
+    if (Test-SetupShellFiltered) { return $facts.Shell }
+    return 0
+}
+
+function Invoke-SetupDesktopLaunch([uint32] $Shell, [string] $File, [string] $Arguments, [string] $Directory) {
+    Initialize-SetupDesktop
+    return [Vernimp.Setup.Desktop]::Launch($Shell, $File, $Arguments, $Directory, 10000)
+}
+
+# Tries once and never throws: the installation stands whatever happens here, and nothing retries.
+# Started: the tray was not running, setup asked Explorer and then saw the tray's own marker.
+# Running: already running, nothing started. NoDesktop: no suitable non-elevated shell, nothing
+# started. Unconfirmed: asked, not seen in time. Failed: not asked, or the request failed.
+function Start-SetupTray([double] $Limit = 10) {
+    $result = @{ Tray = 'Failed' }
+    try {
+        $tray = Get-SetupTrayPath
+        $result.TrayCommand = '"' + $tray + '" tray'
+        $state = Get-SetupTrayState
+        if ($state -eq 1) { return @{ Tray = 'Running' } }
+        if ($state -ne 0) { return $result }
+        $shell = Get-SetupTrayShell
+        if ($shell -eq 0) { return @{ Tray = 'NoDesktop' } }
+        $system = [Environment]::SystemDirectory
+        $hostFile = [IO.Path]::Combine($system, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+        if ($hostFile -cnotmatch '\A[A-Za-z]:\\[A-Za-z0-9 ._()~\\-]+\z') { return $result }
+        $folder = [IO.Path]::GetDirectoryName($tray)
+        # Fixed text plus the two validated paths in single quotes. No setup data or user input.
+        $arguments = "-NoLogo -NoProfile -NonInteractive -Command `"Start-Process -FilePath '$tray' -ArgumentList 'tray' -WorkingDirectory '$folder' -NoNewWindow`""
+        # A shell that does not answer in time may still run the request later: report it as unconfirmed.
+        try { [void](Invoke-SetupDesktopLaunch $shell $hostFile $arguments $system) } catch { return $result }
+        $result.Tray = 'Unconfirmed'
+        $clock = New-WorkerClock
+        do {
+            if ((Get-SetupTrayState) -eq 1) { return @{ Tray = 'Started' } }
+            & $clock.Wait 1
+        } while ((& $clock.Elapsed) -lt $Limit)
+        if ((Get-SetupTrayState) -eq 1) { return @{ Tray = 'Started' } }
+        return $result
+    } catch { return $result }
+}
+
+function Add-SetupTrayResult([hashtable] $Result) {
+    $tray = Start-SetupTray
+    foreach ($key in $tray.Keys) { $Result[$key] = $tray[$key] }
+    # Completion screens explain when the first LDAPS setup of a domain controller can be allowed.
+    $Result.DomainController = Test-SetupDomainController
+    return $Result
+}
 if ($Phase -eq 'Define') { return }
 
 # Store only the public key fingerprint. If setup is closed during approval,
@@ -172,12 +526,29 @@ try {
         if ($Phase -eq 'Check') {
             # After unattended setup: show the fingerprint while the host waits in Hosts.
             Initialize-WorkerTls
-            $waiting = Get-SetupServiceIdentity $directory
+            try { $waiting = Get-SetupServiceIdentity $directory }
+            catch {
+                # An active service on a domain controller offers the separate first LDAPS consent.
+                # Every other service state keeps the failure above.
+                if ([string]$_.Exception.Message -cne 'service_identity_active') { throw }
+                $ldaps = Get-SetupLdapsConsent $directory
+                if ($null -eq $ldaps) { throw }
+                return $ldaps
+            }
             $waiting.Step = 'Waiting'
+            $waiting.DomainController = Test-SetupDomainController
             return $waiting
+        }
+        if ($Phase -cin @('AllowLdaps', 'RevokeLdaps')) {
+            $failure = 'Setup could not change the local consent to the first LDAPS setup. Check the agent in Hosts and Windows Services, then run setup again.'
+            Initialize-WorkerTls
+            $ldaps = Set-SetupLdapsConsent $directory ($Phase -ceq 'AllowLdaps') $WizardData
+            if ($null -eq $ldaps) { throw 'ldaps_consent_not_applicable' }
+            return $ldaps
         }
         throw 'existing_service'
     }
+    if ($Phase -cnotin @('Check', 'Enrol', 'Install')) { throw 'unexpected_phase' }
     $existing = Test-Path -LiteralPath $directory -ErrorAction Stop
     if (!$existing -and $Phase -eq 'Check') {
         if (Get-OwnedWorkerTask $directory) { throw 'existing_task' }
@@ -192,7 +563,6 @@ try {
     Initialize-WorkerTls
     if ($Phase -eq 'Enrol') {
         if ($existing) { throw 'existing_worker' }
-        $failure = 'Setup could not confirm enrollment. Check Hosts and the worker connection before trying again. Do not reuse the code if the request may have been sent.'
         if ($WizardData['Configured']) {
             # Only the root this wizard wrote to its protected folder, never a path from the UI.
             if ($WizardData['RootConfirmed'] -ne $true) { return @{ Step = 'Correct'; Message = 'Confirm that the root fingerprint matches the one from a trusted source. No request was sent.' } }
@@ -206,10 +576,28 @@ try {
             try { $validated = [Vernimp.Windows.Secret]::FromSecureString($WizardData.Code); $validated.Dispose() }
             catch { return @{ Step = 'Correct'; Message = 'Enter the complete code from Hosts, or clear the field to request adoption. No request was sent.' } }
         }
-        Submit-SetupEnrolment $WizardData $options
+        $progress = @{}
+        try { Submit-SetupEnrolment $WizardData $options $progress }
+        catch { return @{ Step = 'Failure'; Message = Get-SetupEnrollmentFailure $progress $adoption } }
+        $failure = Get-SetupEnrollmentFailure $progress $adoption
         $identity = Get-SetupIdentity $directory
         Set-SetupMarker $identity.Key $adoption
         $identity.Adoption = $adoption
+        if ($adoption) {
+            # Like unattended setup: install the service now. It keeps claiming with the saved
+            # receipt and finishes in the background once an administrator adopts this computer,
+            # so setup can be closed immediately. The marker stays if the service did not install,
+            # so reopening setup resumes this request instead of sending another one.
+            try { Install-SetupService }
+            catch {
+                $identity.Step = 'Review'
+                $identity.ServiceFailed = $true
+                return $identity
+            }
+            try { Clear-SetupMarker } catch { }
+            $identity.Step = 'Submitted'
+            return (Add-SetupTrayResult $identity)
+        }
     } else {
         $identity = Get-SetupIdentity $directory
         $saved = Get-SetupMarker
@@ -219,11 +607,15 @@ try {
         $failure = 'This worker is not linked to this setup. Check its fingerprint in Hosts. For an interrupted setup, follow Windows agent recovery with the matching support ZIP. Do not enroll again.'
         $ready = Test-SetupTransition $identity $pending $reviewed
         if ($Phase -eq 'Install') {
-            if (!$ready) { return @{ Step = 'Pending' } }
+            # A code enrollment installs the service after confirmation. An adoption request
+            # installs it while still pending; the service finishes claiming in the background.
+            if (!$ready -and !$identity.Adoption) { return @{ Step = 'Pending' } }
             $failure = "Service setup did not finish. $recovery"
             Install-SetupService
             Clear-SetupMarker
-            return @{ Step = 'Done' }
+            # Once per successful install in this window. Its outcome never changes the step.
+            if (!$ready) { $identity.Step = 'Submitted'; return (Add-SetupTrayResult $identity) }
+            return (Add-SetupTrayResult @{ Step = 'Done' })
         }
     }
     $identity.Step = 'Review'

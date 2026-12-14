@@ -20,8 +20,10 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,7 +34,9 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/hostagent"
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
@@ -42,13 +46,32 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
+// fixtureHostname is the name the loopback host enrols with.
+const fixtureHostname = "windows-worker.lab.test"
+
 func check(err error) {
 	if err != nil {
 		panic("worker fixture could not complete setup: " + err.Error())
 	}
 }
 
-func newApp(ctx context.Context, dir string, clk clock.Clock) *app.App {
+// The real adapter derives the LDAPS endpoint from the binding. Keep its
+// checks and redirect only the fixture's live probe to a listener we own.
+type fixtureAdapter struct {
+	*hostagent.Adapter
+	port int
+}
+
+func (a *fixtureAdapter) InitializationEndpoint(b adapters.Binding) (adapters.Endpoint, bool) {
+	ep, ok := a.Adapter.InitializationEndpoint(b)
+	if !ok || ep.Host != fixtureHostname || ep.Port != 636 {
+		return adapters.Endpoint{}, false
+	}
+	ep.Port = a.port
+	return ep, true
+}
+
+func newApp(ctx context.Context, dir string, clk clock.Clock, probePort int) *app.App {
 	check(os.Mkdir(dir, 0o700))
 	kek := make([]byte, 32)
 	_, err := rand.Read(kek)
@@ -59,9 +82,11 @@ func newApp(ctx context.Context, dir string, clk clock.Clock) *app.App {
 	a, err := app.New(ctx, app.Config{
 		Database: filepath.Join(dir, "state.db"), KEKFile: kekFile,
 		BootstrapTokenFile: filepath.Join(dir, "bootstrap"), WorkerListen: "127.0.0.1:0",
-		AllowedHosts: []string{"127.0.0.1", "localhost", "different.lab.test"}, LabNetworks: []string{"127.0.0.0/8"},
+		// The enrolled host's name lets the internal CA sign the lab version
+		// of its LDAPS place, which must name the controller exactly.
+		AllowedHosts: []string{"127.0.0.1", "localhost", "different.lab.test", fixtureHostname}, LabNetworks: []string{"127.0.0.0/8"},
 	}, app.Options{
-		Clock: clk, Adapters: adapters.NewRegistry(hostagent.New()), WorkerAdapter: hostagent.Type,
+		Clock: clk, Adapters: adapters.NewRegistry(&fixtureAdapter{Adapter: hostagent.New(), port: probePort}), WorkerAdapter: hostagent.Type,
 		Log: logging.New(io.Discard, slog.LevelError), Version: "windows-worker-test",
 	})
 	check(err)
@@ -130,13 +155,45 @@ func faultPair(now time.Time, kind string) (tls.Certificate, *x509.Certificate) 
 // Seed an already-issued lab version (no ACME/DNS transaction). The real
 // lifecycle service still creates the consumer, approval, pairing and job.
 func queueDelivery(ctx context.Context, a *app.App, admin lifecycle.Acting, h workerchan.Host, now time.Time) {
-	issued, err := a.CA.IssueServer([]string{"localhost"}, now, 24*time.Hour)
+	crt, version := seedVersion(ctx, a, "loopback delivery", "localhost", now)
+	cn, err := admin.CreateConsumer(ctx, lifecycle.ConsumerInput{Name: "test worker", Adapter: hostagent.Type, ConnectionProfileID: h.ConnectionID, Environment: "lab"})
+	check(err)
+	_, err = admin.CreateApproval(ctx, approval.CreateInput{Kind: approval.SingleUse, Action: approval.ActionPair, Reason: "loopback worker fixture",
+		Objects: []approval.Ref{{Type: "certificate", ID: crt.ID}, {Type: "consumer", ID: cn.ID}, approval.PairRef("rdgw", nil), {Type: "worker_host", ID: h.ID}}})
+	check(err)
+	_, err = admin.CreateBinding(ctx, lifecycle.BindingInput{ConsumerID: cn.ID, CertificateID: crt.ID, Kind: "rdgw", Endpoints: []store.Endpoint{{Host: "127.0.0.1", Port: 443, SNI: "localhost"}}})
+	check(err)
+	_, _, _, err = admin.Redeploy(ctx, version.ID, cn.ID, "fixture-delivery")
+	check(err)
+}
+
+// pairLDAPS pairs a lab certificate with the LDAPS place of the confirmed
+// host through the real lifecycle service, so a preflight can be queued. It
+// queues no delivery: nothing is offered for the host to write. The place
+// names the host itself as its domain controller, as the service requires;
+// no test resolves that name or connects to it, the agent's readers are
+// test doubles.
+func pairLDAPS(ctx context.Context, a *app.App, admin lifecycle.Acting, h workerchan.Host, now time.Time) (string, string) {
+	crt, _ := seedVersion(ctx, a, "loopback directory", h.Hostname, now)
+	cn, err := admin.CreateConsumer(ctx, lifecycle.ConsumerInput{Name: "test directory", Adapter: hostagent.Type, ConnectionProfileID: h.ConnectionID, Environment: "lab"})
+	check(err)
+	params := map[string]string{"dc_fqdn": h.Hostname}
+	_, err = admin.CreateApproval(ctx, approval.CreateInput{Kind: approval.SingleUse, Action: approval.ActionPair, Reason: "loopback worker fixture",
+		Objects: []approval.Ref{{Type: "certificate", ID: crt.ID}, {Type: "consumer", ID: cn.ID}, approval.PairRef(workerchan.LDAPSBinding, params), {Type: "worker_host", ID: h.ID}}})
+	check(err)
+	b, err := admin.CreateBinding(ctx, lifecycle.BindingInput{ConsumerID: cn.ID, CertificateID: crt.ID, Kind: workerchan.LDAPSBinding, Params: params})
+	check(err)
+	return cn.ID, b.ID
+}
+
+func seedVersion(ctx context.Context, a *app.App, name, dns string, now time.Time) (store.Certificate, store.Version) {
+	issued, err := a.CA.IssueServer([]string{dns}, now, 24*time.Hour)
 	check(err)
 	defer issued.Key.Zero()
 	bundle, err := pki.ParseBundle(issued.CertPEM)
 	check(err)
-	ca := store.CAProfile{ID: store.NewID("ca"), Name: "offline lab issuer", DirectoryURL: "https://127.0.0.1/directory", Environment: "lab", Created: now}
-	crt := store.Certificate{ID: store.NewID("crt"), Name: "loopback delivery", Names: []string{"localhost"}, CAProfileID: ca.ID, Environment: "lab", KeyPolicy: string(pki.ECDSAP256), RenewBeforeDays: 1, Created: now}
+	ca := store.CAProfile{ID: store.NewID("ca"), Name: name + " issuer", DirectoryURL: "https://127.0.0.1/directory", Environment: "lab", Created: now}
+	crt := store.Certificate{ID: store.NewID("crt"), Name: name, Names: []string{dns}, CAProfileID: ca.ID, Environment: "lab", KeyPolicy: string(pki.ECDSAP256), RenewBeforeDays: 1, Created: now}
 	version := store.Version{ID: store.NewID("ver"), CertificateID: crt.ID, OrderID: store.NewID("ord"), LeafPEM: string(issued.CertPEM),
 		ChainPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: a.CA.Certificate().Raw})), Fingerprint: issued.Fingerprint,
 		NotBefore: bundle.Leaf.NotBefore, NotAfter: issued.NotAfter, Serial: issued.Serial, Created: now}
@@ -154,15 +211,38 @@ func queueDelivery(ctx context.Context, a *app.App, admin lifecycle.Acting, h wo
 		version.KeySecretID = id
 		return store.CreateVersion(ctx, tx, version)
 	}))
-	cn, err := admin.CreateConsumer(ctx, lifecycle.ConsumerInput{Name: "test worker", Adapter: hostagent.Type, ConnectionProfileID: h.ConnectionID, Environment: "lab"})
+	return crt, version
+}
+
+// adoptVersion records a leaf the test generated (public part only) as a
+// version of the LDAPS place's certificate, so that the agent's own preflight
+// can show it served and adoptable. No key is stored: an adoption imports
+// nothing.
+func adoptVersion(ctx context.Context, a *app.App, bindingID, der64 string, now time.Time) store.Version {
+	raw, err := base64.StdEncoding.DecodeString(der64)
 	check(err)
-	_, err = admin.CreateApproval(ctx, approval.CreateInput{Kind: approval.SingleUse, Action: approval.ActionPair, Reason: "loopback worker fixture",
-		Objects: []approval.Ref{{Type: "certificate", ID: crt.ID}, {Type: "consumer", ID: cn.ID}, approval.PairRef("rdgw", nil), {Type: "worker_host", ID: h.ID}}})
+	leaf, err := x509.ParseCertificate(raw)
 	check(err)
-	_, err = admin.CreateBinding(ctx, lifecycle.BindingInput{ConsumerID: cn.ID, CertificateID: crt.ID, Kind: "rdgw", Endpoints: []store.Endpoint{{Host: "127.0.0.1", Port: 443, SNI: "localhost"}}})
+	b, err := store.GetBinding(ctx, a.DB.SQL(), bindingID)
 	check(err)
-	_, _, _, err = admin.Redeploy(ctx, version.ID, cn.ID, "fixture-delivery")
-	check(err)
+	v := store.Version{ID: store.NewID("ver"), CertificateID: b.CertificateID, OrderID: store.NewID("ord"),
+		LeafPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw})), Fingerprint: pki.Fingerprint(leaf),
+		NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, Serial: leaf.SerialNumber.Text(16), Created: now}
+	check(store.CreateVersion(ctx, a.DB.SQL(), v))
+	return v
+}
+
+// loopbackDC resolves the enrolled host's name, which the LDAPS place names
+// as its domain controller, to 127.0.0.1 only: the server's own probe of a
+// first setup stays on the fixture's own loopback listener, and no
+// other name is resolved at all.
+type loopbackDC struct{}
+
+func (loopbackDC) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	if strings.EqualFold(strings.TrimSuffix(host, "."), fixtureHostname) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	return nil, &net.DNSError{Err: "the fixture resolves no other name", Name: host, IsNotFound: true}
 }
 
 // versionsWriter replaces the Vernimp-Worker-Versions header just before the
@@ -198,6 +278,29 @@ func (v *versionsWriter) Unwrap() http.ResponseWriter { return v.ResponseWriter 
 
 func loopbackName(url string) string { return strings.Replace(url, "127.0.0.1", "localhost", 1) }
 
+const (
+	requestCodeHeader = "Vernimp-Request-Code"
+	// fixedRequestCode is a well-formed synthetic code for header-fault modes.
+	fixedRequestCode = "ABCDEFGHJK"
+)
+
+// headerModes switch the loopback server's header faults by test command.
+var headerModes = map[string]int32{
+	"code_bad": 7, "code_twice": 8, "code_none": 9, "code_all": 10, "details_feature": 11, "current": 12, "unavailable": 13,
+	"without_initialization": 14,
+}
+
+// withoutFeature removes one name from a Vernimp-Worker-Features value.
+func withoutFeature(list, name string) string {
+	var kept []string
+	for _, f := range strings.Split(list, ",") {
+		if f = strings.TrimSpace(f); f != "" && f != name {
+			kept = append(kept, f)
+		}
+	}
+	return strings.Join(kept, ", ")
+}
+
 func main() {
 	if len(os.Args) != 2 {
 		panic("pass a disposable test directory")
@@ -205,9 +308,24 @@ func main() {
 	ctx := context.Background()
 	now := clock.Real().Now()
 	clk := clock.NewFake(now.Add(-11 * 24 * time.Hour))
-	a := newApp(ctx, filepath.Join(os.Args[1], "real"), clk)
+	// Close every connection without a TLS handshake. A local LDAPS service
+	// on the standard port must neither receive the probe nor affect its result.
+	probe, err := net.Listen("tcp4", "127.0.0.1:0")
+	check(err)
+	defer probe.Close()
+	go func() {
+		for {
+			conn, err := probe.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	probePort := probe.Addr().(*net.TCPAddr).Port
+	a := newApp(ctx, filepath.Join(os.Args[1], "real"), clk, probePort)
 	defer a.Close()
-	other := newApp(ctx, filepath.Join(os.Args[1], "alternate"), clk)
+	other := newApp(ctx, filepath.Join(os.Args[1], "alternate"), clk, probePort)
 	defer other.Close()
 	var fault atomic.Int32
 	enc := json.NewEncoder(os.Stdout)
@@ -223,19 +341,39 @@ func main() {
 			handler.ServeHTTP(&versionsWriter{ResponseWriter: w, list: list}, r)
 			return
 		}
-		if mode == 0 || mode == 4 {
+		if mode == 0 || mode == 4 || (mode >= 7 && mode <= 12) || mode == 14 {
 			// Translate the feature header before committing the response, so
 			// mode 0 still models an older v1 server with the real handler.
+			// Modes 7 to 12 keep the real handler's answer and change only the
+			// one header under test; mode 12 passes it through unchanged.
+			// Mode 14 keeps every feature the real handler names except
+			// binding-initialization.
 			out := httptest.NewRecorder()
 			handler.ServeHTTP(out, r)
 			defer clear(out.Body.Bytes())
 			for name, values := range out.Header() {
 				w.Header()[name] = values
 			}
-			if mode == 4 {
-				w.Header().Set("Vernimp-Worker-Features", "future, shared-binding, failure-reason, failure-detail")
-			} else {
+			switch mode {
+			case 0:
 				w.Header().Del("Vernimp-Worker-Features")
+			case 4:
+				w.Header().Set("Vernimp-Worker-Features", "future, shared-binding, failure-reason, failure-detail")
+			case 7:
+				w.Header().Set(requestCodeHeader, "abcdefghjk")
+			case 8:
+				w.Header().Del(requestCodeHeader)
+				w.Header().Add(requestCodeHeader, fixedRequestCode)
+				w.Header().Add(requestCodeHeader, "LMNPQRSTUV")
+			case 9:
+				w.Header().Del(requestCodeHeader)
+			case 10:
+				// On every route and status, not only on a successful poll.
+				w.Header().Set(requestCodeHeader, fixedRequestCode)
+			case 11:
+				w.Header().Set("Vernimp-Worker-Features", w.Header().Get("Vernimp-Worker-Features")+", certificate-details")
+			case 14:
+				w.Header().Set("Vernimp-Worker-Features", withoutFeature(w.Header().Get("Vernimp-Worker-Features"), workerchan.BindingInitializationFeature))
 			}
 			w.WriteHeader(out.Code)
 			_, _ = w.Write(out.Body.Bytes())
@@ -253,6 +391,13 @@ func main() {
 			w.WriteHeader(http.StatusOK)
 			w.(http.Flusher).Flush() // deliberately no Content-Length
 			fmt.Fprint(w, strings.Repeat(" ", (32<<10)+1))
+		case 13:
+			// A refused poll that still names a code and the feature: neither may be used.
+			w.Header().Set(requestCodeHeader, fixedRequestCode)
+			w.Header().Set("Vernimp-Worker-Features", "shared-binding, certificate-details")
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"error":"worker channel is unavailable"}`)
 		}
 	})
 	good := listen(a, "127.0.0.1", clk, guarded)
@@ -269,8 +414,15 @@ func main() {
 		faults[kind] = loopbackName(s.URL)
 		faults[kind+"root"] = base64.StdEncoding.EncodeToString(pin.Raw)
 	}
+	a.Service.Guard.Resolver = loopbackDC{}
+	if a.Deployer.Guard != a.Service.Guard {
+		panic("the console and the delivery use different network guards")
+	}
+	// First setup rechecks the actor's current role in the transaction.
+	// The fixture has no console sign-in or usable password.
+	check(store.CreateUser(ctx, a.DB.SQL(), store.User{ID: "worker-fixture", Username: "worker-fixture", Role: string(authz.Admin), Created: clk.Now()}))
 	admin := a.Service.As(lifecycle.Actor{ID: "worker-fixture", Role: authz.Admin})
-	const hostname = "windows-worker.lab.test"
+	const hostname = fixtureHostname
 	code, _, err := admin.CreateWorkerEnrolment(ctx, lifecycle.WorkerEnrolmentInput{Hostname: hostname, Address: "127.0.0.1", Environment: "lab"})
 	check(err)
 	faults["url"], faults["wrongname"], faults["wrongroot"], faults["hostname"] = good.URL, wrongName.URL, loopbackName(wrongRoot.URL), hostname
@@ -279,6 +431,7 @@ func main() {
 	check(enc.Encode(faults))
 	delete(faults, "code")
 	var host workerchan.Host
+	var ldapsConsumer, ldapsBinding string
 	code.Zero()
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
@@ -286,7 +439,167 @@ func main() {
 		if len(v) == 0 {
 			continue
 		}
+		if m, ok := headerModes[v[0]]; ok && len(v) == 1 {
+			fault.Store(m)
+			fmt.Fprintln(os.Stdout, "ok")
+			continue
+		}
 		switch v[0] {
+		case "inspect":
+			// An explicit host inspection through the real lifecycle service.
+			// Prints the job id in place of "ok".
+			check(a.Engine.RunDue(ctx))
+			j, _, err := admin.InspectWorkerHost(ctx, host.ID, "")
+			check(err)
+			check(a.Engine.RunDue(ctx))
+			fmt.Fprintln(os.Stdout, j.ID)
+			continue
+		case "observed":
+			// The stored inventory observation of the confirmed host, as the
+			// console reads it: one JSON line with the job id and certificates.
+			view, err := admin.WorkerInventory(ctx, host.ID)
+			check(err)
+			out := map[string]any{"job": "", "certificates": []any{}}
+			if view.Inventory != nil {
+				var stored struct {
+					Certificates json.RawMessage `json:"certificates"`
+				}
+				check(json.Unmarshal(view.Inventory.Result, &stored))
+				out["job"], out["certificates"] = view.Inventory.JobID, stored.Certificates
+			}
+			check(enc.Encode(out))
+			continue
+		case "ldaps-pair":
+			// Pair a lab certificate with the LDAPS place of the confirmed host,
+			// once. Nothing is delivered; it only makes the place preflightable.
+			if ldapsConsumer == "" {
+				ldapsConsumer, ldapsBinding = pairLDAPS(ctx, a, admin, host, clk.Now())
+			}
+		case "preflight":
+			// An explicit preflight through the real lifecycle service. Prints
+			// the job id, or "refused <cause>" when the service refuses it.
+			view, err := admin.PreflightBinding(ctx, ldapsConsumer, ldapsBinding, lifecycle.BindingPreflightInput{})
+			if err != nil {
+				fmt.Fprintln(os.Stdout, "refused "+cause.Of(err).Code)
+				continue
+			}
+			check(a.Engine.RunDue(ctx))
+			fmt.Fprintln(os.Stdout, view.JobID)
+			continue
+		case "ldaps-adopt-version":
+			// Record the test's leaf (base64 DER, public part only) as a
+			// version of the LDAPS place's certificate. Prints its id.
+			if len(v) != 2 || ldapsBinding == "" {
+				panic("bad ldaps-adopt-version command")
+			}
+			fmt.Fprintln(os.Stdout, adoptVersion(ctx, a, ldapsBinding, v[1], clk.Now()).ID)
+			continue
+		case "preflight-version":
+			// An explicit preflight that evaluates one version. Prints the job
+			// id, or "refused <cause>".
+			if len(v) != 2 {
+				panic("bad preflight-version command")
+			}
+			view, err := admin.PreflightBinding(ctx, ldapsConsumer, ldapsBinding, lifecycle.BindingPreflightInput{VersionID: v[1]})
+			if err != nil {
+				fmt.Fprintln(os.Stdout, "refused "+cause.Of(err).Code)
+				continue
+			}
+			check(a.Engine.RunDue(ctx))
+			fmt.Fprintln(os.Stdout, view.JobID)
+			continue
+		case "initialize":
+			// Start the first setup the preflight job offers, through the real
+			// lifecycle service, with a confirmation made just now. Prints the
+			// job id, or "refused <cause>", or "no offer".
+			if len(v) != 2 {
+				panic("bad initialize command")
+			}
+			view, err := admin.BindingPreflight(ctx, ldapsConsumer, ldapsBinding, v[1])
+			check(err)
+			if view.Offer == nil {
+				fmt.Fprintln(os.Stdout, "no offer")
+				continue
+			}
+			confirmed := approval.WithConfirmation(ctx, authn.Confirmation{Method: "password", At: clk.Now()}, func(context.Context, store.Querier) error { return nil })
+			reviewed := lifecycle.BindingInitializationInput{Preflight: view.Offer.Preflight, VersionID: view.Offer.VersionID, Mode: view.Offer.Mode, Baseline: view.Offer.Baseline}
+			start := lifecycle.BindingInitializationStart{BindingInitializationInput: reviewed, Reason: "loopback first setup", RequestKey: "fixture-" + v[1]}
+			started, err := admin.StartBindingInitialization(confirmed, ldapsConsumer, ldapsBinding, start)
+			if err != nil {
+				fmt.Fprintln(os.Stdout, "refused "+cause.Of(err).Code+" "+strings.ReplaceAll(err.Error(), "\n", " "))
+				continue
+			}
+			check(a.Engine.RunDue(ctx))
+			fmt.Fprintln(os.Stdout, started.Job.ID)
+			continue
+		case "job":
+			// One job and its deployment as one JSON line: state, cause, and
+			// the recorded place of a first setup.
+			if len(v) != 2 {
+				panic("bad job command")
+			}
+			j, err := a.Engine.Job(ctx, v[1])
+			check(err)
+			out := map[string]any{"state": j.State, "cause": j.CauseCode, "places": []any{}, "stage": "", "deployment": ""}
+			if dep := j.Params["deployment_id"]; dep != "" {
+				d, err := store.GetDeployment(ctx, a.DB.SQL(), dep)
+				check(err)
+				out["deployment"], out["stage"] = d.State, d.Stage
+				places, err := store.ListDeploymentBindings(ctx, a.DB.SQL(), dep)
+				check(err)
+				ps := []any{}
+				for _, p := range places {
+					ps = append(ps, map[string]any{"state": p.State, "configured": p.ConfiguredFP})
+				}
+				out["places"] = ps
+			}
+			check(enc.Encode(out))
+			continue
+		case "deliver-only":
+			// Let the host deliver, and queue nothing.
+			_, err := admin.SetWorkerHostMode(ctx, host.ID, workerchan.ModeDeliver)
+			check(err)
+		case "preflight-view":
+			// What the console shows for one preflight job, as one JSON line.
+			// It does not run the engine: "tick" does.
+			if len(v) != 2 {
+				panic("bad preflight-view command")
+			}
+			view, err := admin.BindingPreflight(ctx, ldapsConsumer, ldapsBinding, v[1])
+			check(err)
+			check(enc.Encode(view))
+			continue
+		case "operations":
+			// The channel's rows of one job: state, reported status and whether
+			// a lease was handed out, oldest first, as one JSON line.
+			if len(v) != 2 {
+				panic("bad operations command")
+			}
+			rows, err := a.DB.SQL().QueryContext(ctx, `SELECT json_extract(operation,'$.kind'),state,reported_status,lease<>'' FROM worker_operations WHERE job_id=? ORDER BY rowid`, v[1])
+			check(err)
+			out := []map[string]any{}
+			for rows.Next() {
+				var kind, state, status string
+				var leased bool
+				check(rows.Scan(&kind, &state, &status, &leased))
+				out = append(out, map[string]any{"kind": kind, "state": state, "status": status, "leased": leased})
+			}
+			check(rows.Err())
+			check(rows.Close())
+			check(enc.Encode(out))
+			continue
+		case "cancel":
+			// Settle a job a test left waiting, so later tests see no offer of
+			// it. The engine cancels only a job that is not running. Prints the
+			// job's state afterwards in place of "ok".
+			if len(v) != 2 {
+				panic("bad cancel command")
+			}
+			check(a.Engine.Cancel(ctx, v[1], "worker-fixture", "loopback test settled"))
+			j, err := a.Engine.Job(ctx, v[1])
+			check(err)
+			fmt.Fprintln(os.Stdout, j.State)
+			continue
 		case "new-enrollment":
 			// Give each method its own bootstrap window on the shared loopback address.
 			clk.Advance(time.Minute)
@@ -353,12 +666,15 @@ func main() {
 		case "tick":
 			clk.Advance(3 * time.Second)
 			check(a.Engine.RunDue(ctx))
-		case "check":
-			var state, report string
-			check(a.DB.SQL().QueryRowContext(ctx, `SELECT state,reported_status FROM worker_operations WHERE json_extract(operation,'$.kind')='import_pfx'`).Scan(&state, &report))
+		case "finish-import-test":
+			var state, report, job string
+			check(a.DB.SQL().QueryRowContext(ctx, `SELECT state,reported_status,job_id FROM worker_operations WHERE json_extract(operation,'$.kind')='import_pfx'`).Scan(&state, &report, &job))
 			if state != "reported" || report != "ok" {
 				check(errors.New("real import report did not complete"))
 			}
+			// This test ends after the import. Its follow-up inventory must
+			// not be leased to a later test using the same enrolled fixture.
+			check(a.Engine.Cancel(ctx, job, "worker-fixture", "loopback import test finished"))
 		case "quit":
 			return
 		default:

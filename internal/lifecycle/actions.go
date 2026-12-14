@@ -570,11 +570,21 @@ func (s *Service) rollbackScope(ctx context.Context, q store.Querier, action str
 }
 
 func (s *Service) deploymentRollbackScope(ctx context.Context, q store.Querier, action string, consumer store.Consumer, cert store.Certificate, dep store.Deployment) (approval.Scope, error) {
+	if first, err := initializationDelivery(ctx, q, dep); err != nil || first {
+		if err == nil {
+			err = refusal(conflictf, causes.InitializeNoRollback, map[string]any{"deployment": dep.ID})
+		}
+		return approval.Scope{}, err
+	}
 	all, err := store.ListDeploymentBindings(ctx, q, dep.ID)
 	if err != nil {
 		return approval.Scope{}, err
 	}
-	places := deploy.ChangedPlaces(dep, all)
+	adapter, err := s.Adapters.Get(consumer.Adapter)
+	if err != nil {
+		return approval.Scope{}, err
+	}
+	places := deploy.RestorablePlaces(adapter.Manifest(), dep, all)
 	if err := deploy.CheckRollbackOwnership(ctx, q, dep, places); err != nil {
 		return approval.Scope{}, conflictf("%v", err)
 	}
@@ -667,7 +677,11 @@ func (s *Service) submitRollback(ctx context.Context, actor string, consumer sto
 		if err != nil {
 			return "", err
 		}
-		changed := deploy.ChangedPlaces(current, planned)
+		adapter, err := s.Adapters.Get(consumer.Adapter)
+		if err != nil {
+			return "", err
+		}
+		changed := deploy.RestorablePlaces(adapter.Manifest(), current, planned)
 		if err := deploy.CheckRollbackOwnership(ctx, tx, current, changed); err != nil {
 			return "", conflictf("%v", err)
 		}
@@ -731,6 +745,14 @@ func (s *Service) submitRollback(ctx context.Context, actor string, consumer sto
 // rollbackTarget is the newest delivery of a certificate to a consumer that
 // changed anything a rollback could restore.
 func (s *Service) rollbackTarget(ctx context.Context, consumerID, certificateID string) (store.Deployment, []store.DeploymentBinding, error) {
+	consumer, err := store.GetConsumer(ctx, s.DB.SQL(), consumerID)
+	if err != nil {
+		return store.Deployment{}, nil, err
+	}
+	adapter, err := s.Adapters.Get(consumer.Adapter)
+	if err != nil {
+		return store.Deployment{}, nil, err
+	}
 	all, err := store.ListDeployments(ctx, s.DB.SQL(), consumerID)
 	if err != nil {
 		return store.Deployment{}, nil, err
@@ -743,7 +765,7 @@ func (s *Service) rollbackTarget(ctx context.Context, consumerID, certificateID 
 		if err != nil {
 			return d, nil, err
 		}
-		if changed := deploy.ChangedPlaces(d, places); len(changed) > 0 {
+		if changed := deploy.RestorablePlaces(adapter.Manifest(), d, places); len(changed) > 0 {
 			return d, changed, nil
 		}
 	}
@@ -754,6 +776,13 @@ func (s *Service) rollbackTarget(ctx context.Context, consumerID, certificateID 
 // the places it would restore.
 func (s *Service) RollbackAvailable(ctx context.Context, consumerID, certificateID string) bool {
 	d, places, err := s.rollbackTarget(ctx, consumerID, certificateID)
+	if err == nil {
+		var first bool
+		first, err = initializationDelivery(ctx, s.DB.SQL(), d)
+		if first {
+			return false
+		}
+	}
 	return err == nil && d.State != deploy.StateRollingBack && d.State != deploy.StateRolledBack &&
 		deploy.CheckRollbackOwnership(ctx, s.DB.SQL(), d, places) == nil
 }
@@ -795,6 +824,10 @@ func (s *Service) doSetPolicy(ctx context.Context, actor string, p store.Policy)
 
 // jobScope is what a job involves, read from the objects it is about.
 func (s *Service) jobScope(ctx context.Context, j engine.Job) (approval.Scope, error) {
+	if initializationJob(j) {
+		// Never the scope of an ordinary delivery: the first setup's own.
+		return s.initializationJobScope(ctx, s.DB.SQL(), j)
+	}
 	switch j.Kind {
 	case deploy.KindRetire:
 		return deploy.RetirementJobScope(ctx, s.DB.SQL(), j)
@@ -836,9 +869,21 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, resolut
 	if actor != "system" && j.CauseCode == causes.ClockOffset {
 		return j, conflictf("this renewal is paused because of the clock; correct the clock, or use force renewal")
 	}
+	connection := scope.Connection
+	if initializationJob(j) {
+		// The first setup of a binding resumes only when a person asks.
+		if actor == "system" {
+			return j, conflictf("the first setup of a binding is resumed only by an administrator")
+		}
+		consumer, err := store.GetConsumer(ctx, s.DB.SQL(), scope.Consumer)
+		if err != nil {
+			return j, err
+		}
+		connection = consumer.ConnectionProfileID
+	}
 	checkMode := func(ctx context.Context, q store.Querier) error {
-		if (j.Kind == deploy.Kind || j.Kind == deploy.KindRollback) && scope.Connection != "" {
-			return workerchan.CheckDeliveryMode(ctx, q, scope.Connection)
+		if (j.Kind == deploy.Kind || j.Kind == deploy.KindRollback || initializationJob(j)) && connection != "" {
+			return workerchan.CheckDeliveryMode(ctx, q, connection)
 		}
 		return nil
 	}
@@ -856,6 +901,11 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, resolut
 		}
 		if err := checkMode(ctx, tx); err != nil {
 			return "", err
+		}
+		if initializationJob(job) {
+			if err := requireGlobalAdministrator(ctx, tx, actor); err != nil {
+				return "", err
+			}
 		}
 		if job.Kind == acme.Kind && actor == "system" && scope.Action == approval.ActionRenew {
 			if job.State != j.State || job.Attempt != j.Attempt {
@@ -900,6 +950,21 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, resolut
 // admitRetry applies the original approval's retry window and spends a fresh
 // grant when necessary. Recovery records its decision in the same transaction.
 func (s *Service) admitRetry(ctx context.Context, tx *sql.Tx, job engine.Job, scope approval.Scope, actor string) (string, error) {
+	if initializationJob(job) {
+		// Only the approval the first setup was started under resumes it, and
+		// only within its retry window. No retry approval, standing approval
+		// or MCP policy stands in for it.
+		if approval.IsMCP(ctx) {
+			return "", approval.ErrInitializeBindingMCP
+		}
+		id, err := s.Approvals.CheckRetry(ctx, tx, job, scope)
+		var parked *engine.Parked
+		if errors.As(err, &parked) {
+			return "", conflictf("%s. The first setup of a binding resumes only under the approval it was started with, within %s of starting; run the preflight again and start a new first setup",
+				strings.TrimSuffix(parked.Reason, "."), approval.RetryWindow)
+		}
+		return id, err
+	}
 	if job.Kind == deploy.KindRetire {
 		// Check and spend against the same receipt in the retry transaction.
 		var err error
@@ -937,6 +1002,19 @@ func (s *Service) doRetry(ctx context.Context, actor string, scope authz.Scope, 
 	}
 	resource := authz.OwnedResource{Type: j.SubjectType, ID: j.SubjectID}
 	action := authz.RetryAction(j.Kind, j.Params["action"])
+	if initializationJob(j) {
+		// An installation-wide administrator, at the console: a team role or
+		// an MCP token never resumes a first setup.
+		if !authz.Allow(scope.Global, action) {
+			return j, authz.ErrRole
+		}
+		if approval.IsMCP(ctx) {
+			return j, approval.ErrInitializeBindingMCP
+		}
+		if resolution != nil {
+			return j, invalid("the first setup of a binding takes no service restart decision")
+		}
+	}
 	ctx, err = withTeamAuthorization(ctx, s.DB.SQL(), func(ctx context.Context, q store.Querier) (string, error) {
 		if j.Kind == acme.Kind {
 			return scope.AuthorizeCertificateOrder(ctx, q, action, j.SubjectID)
@@ -967,6 +1045,11 @@ func (s *Service) doRetry(ctx context.Context, actor string, scope authz.Scope, 
 		return s.Engine.Job(ctx, j.ID)
 	}
 	out, err := s.retry(ctx, actor, j, resolution)
+	if initializationJob(j) && errors.Is(err, authz.ErrRole) {
+		// The account no longer acts as an administrator: a refusal of the
+		// role, not a conflict.
+		return out, err
+	}
 	var req *approval.RequiredError
 	code := causes.Of(err).Code
 	if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.As(err, &req) && !errors.Is(err, approval.ErrUnavailable) &&

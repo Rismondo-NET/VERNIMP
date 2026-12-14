@@ -79,10 +79,16 @@ func (s *Service) checkUpdateHold() error {
 }
 
 func (s *Service) checkRestore(ctx context.Context) error {
+	return s.checkRestoreIn(ctx, s.DB.SQL())
+}
+
+// checkRestoreIn is checkRestore read through q, such as the transaction the
+// caller already holds.
+func (s *Service) checkRestoreIn(ctx context.Context, q store.Querier) error {
 	if err := s.checkUpdateHold(); err != nil {
 		return err
 	}
-	paused, err := backup.Quarantined(ctx, s.DB.SQL())
+	paused, err := backup.Quarantined(ctx, q)
 	if err == nil && paused {
 		return fmt.Errorf("%w: %w", ErrConflict, backup.QuarantineError())
 	}

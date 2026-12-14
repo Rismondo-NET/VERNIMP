@@ -4,6 +4,7 @@ Describe 'Windows setup wizard' {
         $worker = [IO.Path]::GetFullPath("$PSScriptRoot/..")
         $setup = Join-Path $worker 'setup'
         . "$worker/Wire.ps1"
+        . "$worker/Clock.ps1"
         $tokens = $null; $errors = $null
         $steps = [Management.Automation.Language.Parser]::ParseFile("$setup/Steps.ps1", [ref]$tokens, [ref]$errors)
         if ($errors) { throw 'Malformed wizard steps' }
@@ -138,9 +139,15 @@ Describe 'Windows setup wizard' {
     It 'passes a single secure input to the nested script and propagates installation failure' {
         $submit = $steps.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Submit-SetupEnrolment'}, $false)
         $body = @'
-param([string] $ServerUrl, [switch] $ReadOnly, [switch] $FreshInstallOnly, [switch] $RequestAdoption)
+param([string] $ServerUrl, [switch] $ReadOnly, [switch] $FreshInstallOnly, [switch] $RequestAdoption, [hashtable] $SetupProgress)
 if (!$ReadOnly -or !$FreshInstallOnly -or $args.Count -ne 0) { throw 'unexpected_arguments' }
 if ($RequestAdoption) {
+    if ($ServerUrl -ceq 'source') {
+        $SetupProgress.Outcome = 'refused'
+        $SetupProgress.Status = 403
+        $SetupProgress.Cleaned = $true
+        exit 21
+    }
     if ($ServerUrl -cne 'adopt') { throw 'unexpected_adoption' }
     exit 0
 }
@@ -169,8 +176,96 @@ exit 0
         $payload = @{ Code = [Security.SecureString]::new() }
         Submit-SetupEnrolment $payload @{ ServerUrl = 'adopt' }
         $payload.Code | Should -BeNullOrEmpty
+        $progress = @{}
+        $payload = @{ Code = [Security.SecureString]::new() }
+        { Submit-SetupEnrolment $payload @{ ServerUrl = 'source' } $progress } | Should -Throw '*enrolment_incomplete*'
+        $message = Get-SetupEnrollmentFailure $progress $true
+        $message | Should -Match 'adoption request .*HTTP 403.*source IP.*device network.*run setup again'
+        $message | Should -Not -Match 'code'
         $payload = @{ Code = New-Code }
         { Submit-SetupEnrolment $payload @{ ServerUrl = 'adopt' } } | Should -Throw '*enrolment_incomplete*'
+    }
+
+    It 'explains enrollment failures without returning untrusted details or claiming a retry is safe' {
+        $result = @{ Outcome = 'refused'; Status = 403; Detail = 'untrusted-response' }
+        Get-SetupEnrollmentFailure $result $false | Should -Match 'HTTP 403.*address or environment.*Cleanup did not finish'
+        $result.Status = 401
+        Get-SetupEnrollmentFailure $result $true | Should -Match 'adoption is enabled'
+        Get-SetupEnrollmentFailure $result $false | Should -Match 'code, its expiration'
+        foreach ($status in 400,401,403,409,421,429,500,503) {
+            $result.Status = $status
+            $text = Get-SetupEnrollmentFailure $result $true
+            $text | Should -Match "HTTP $status"
+            $text | Should -Not -Match 'untrusted-response|run setup again|code'
+        }
+        foreach ($state in 'connection','tls') {
+            Get-SetupEnrollmentFailure @{ Outcome = $state; Cleaned = $true } $true | Should -Match 'No request was sent.*run setup again'
+        }
+        Get-SetupEnrollmentFailure @{ Outcome = 'accepted' } $true | Should -Match 'accepted.*Do not enroll again'
+        Get-SetupEnrollmentFailure @{ Outcome = 'unknown' } $true | Should -Match 'adoption request.*Do not send a second'
+        Get-SetupEnrollmentFailure @{} $false | Should -Match 'Do not reuse the code'
+        Get-SetupEnrollmentFailure @{ Outcome = 'local' } $true | Should -Match 'before sending'
+        Get-SetupEnrollmentFailure @{ Outcome = 'local' } $true | Should -Not -Match 'Cleanup'
+        Get-SetupEnrollmentFailure @{ Outcome = 'local'; Cleaned = $false } $true | Should -Match 'Cleanup did not finish'
+        Get-SetupEnrollmentFailure @{ Outcome = 'refused'; Status = 503; Cleaned = $true } $true | Should -Match 'Check Hosts.*duplicate'
+    }
+
+    It 'carries an address refusal from the real installer to the wizard and removes new test state' {
+        Initialize-WorkerTls
+        $fixture = Join-Path $TestDrive 'refused'
+        $null = [IO.Directory]::CreateDirectory($fixture)
+        foreach ($name in 'Install-Worker.ps1','Wire.ps1') { Copy-Item -LiteralPath "$worker/$name" -Destination $fixture }
+        foreach ($name in 'Windows.ps1','State.ps1','Clock.ps1') { [IO.File]::WriteAllText("$fixture/$name", '') }
+        [IO.File]::WriteAllText("$fixture/Bootstrap-Worker.ps1", 'exit 0')
+        # No local machine access. Only the test directory and the in-memory response exist.
+        [IO.File]::WriteAllText("$fixture/Agent.ps1", @'
+$script:WorkerCodeFiles = @()
+function Assert-WorkerInstallationPolicy {}
+function Assert-WorkerRuntime {}
+function Assert-WorkerAdmin {}
+function Get-WorkerDirectory { Join-Path $PSScriptRoot 'temporary-state' }
+function Get-WorkerLocalService {}
+function Get-OwnedWorkerTask {}
+function Get-WorkerInstallerLoggingPolicy { @{ Desktop = @{}; Core = $null } }
+function Format-WorkerLoggingPolicy {}
+function Resolve-WorkerInstallMode { 'read-only' }
+function Read-WorkerRoot {
+    $cert = [IO.MemoryStream]::new()
+    Add-Member -InputObject $cert -NotePropertyName RawData -NotePropertyValue ([byte[]]@(1,2))
+    return $cert
+}
+function New-WorkerClock {}
+function New-WorkerContext { @{} }
+function Initialize-WorkerDirectory($Path) { [void][IO.Directory]::CreateDirectory($Path) }
+function Open-WorkerLock { [IO.MemoryStream]::new() }
+function Set-WorkerMode {}
+function Get-WorkerModeName { 'read-only' }
+function Save-WorkerIdentityState {}
+function New-WorkerKey {
+    $k = [IO.MemoryStream]::new()
+    Add-Member -InputObject $k -MemberType ScriptMethod -Name Delete -Value {}
+    return $k
+}
+function New-WorkerCsr { @{ Fingerprint = 'a' * 64; Der = [byte[]]@(1) } }
+function Assert-WorkerStateTree {}
+function Invoke-WorkerRequest($Context, $Route, $Body) {
+    if ($Route -cne 'enrol' -or !$Body.adoption -or $Body.ContainsKey('code')) { throw 'unexpected_request' }
+    return @{ Status = 403; Value = 'untrusted-response' }
+}
+'@)
+        $submit = $steps.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Submit-SetupEnrolment'}, $false)
+        [IO.File]::WriteAllText("$fixture/Submit.ps1", $submit.Extent.Text)
+        . "$fixture/Submit.ps1"
+        $progress = @{}
+        $payload = @{ Code = [Security.SecureString]::new() }
+        $options = @{ ServerUrl = 'https://worker.example.test:8444/'; HostName = 'web.example.test'; RootFile = 'fixture'; RootFingerprint = 'a' * 64 }
+        { Submit-SetupEnrolment $payload $options $progress } | Should -Throw '*enrolment_incomplete*'
+        $progress.Outcome | Should -BeExactly 'refused'
+        $progress.Status | Should -Be 403
+        $progress.Cleaned | Should -BeTrue
+        $progress.Count | Should -Be 3
+        Test-Path -LiteralPath "$fixture/temporary-state" | Should -BeFalse
+        Get-SetupEnrollmentFailure $progress $true | Should -Match 'adoption request .*HTTP 403.*source IP'
     }
 
     It 'drives the real off-screen WPF form through an isolated runspace without installing' {
@@ -294,7 +389,7 @@ try {
         } finally { $ps.Dispose(); $rs.Dispose() }
     }
 
-    It 'names the action after the code field, sends a blank field as adoption and shows the fingerprint' {
+    It 'names the action after the code field, sends a blank field as adoption and lets setup close at once' {
         $folder = Join-Path $TestDrive 'adoption'
         [void](New-Item -ItemType Directory $folder)
         Copy-Item -LiteralPath "$setup/Wizard.xaml" -Destination $folder
@@ -305,7 +400,7 @@ switch ($Phase) {
     'Check' { return @{ Step = 'Connect'; Name = 'server.example.test' } }
     'Enrol' {
         if ($WizardData.Code -isnot [Security.SecureString] -or $WizardData.Code.Length -ne 0) { throw 'expected_blank' }
-        return @{ Step = 'Review'; Key = ('a' * 64); Name = $WizardData.Name; Address = $WizardData.Address; Adoption = $true }
+        return @{ Step = 'Submitted'; Key = ('a' * 64); Name = $WizardData.Name; Address = $WizardData.Address; Adoption = $true; Sent = $true }
     }
 }
 '@
@@ -325,9 +420,12 @@ try {
     if ($controls.Action.Content -cne 'Request adoption') { throw 'cleared label' }
     $controls.Address.Text = 'https://worker.example.test:8444'
     Invoke-Stage 'Enrol'
-    if ($controls.Heading.Text -cne 'Adopt this computer' -or $controls.Key.Text -cne ('a' * 64)) { throw 'adoption review' }
-    if ($controls.Mode.Text -notlike 'Inspect only.*' -or $controls.ServiceStep.Visibility -ne 'Visible' -or $controls.Action.IsEnabled) { throw 'adoption gate' }
-    if ($controls.Action.Content -cne 'Install service') { throw 'service label' }
+    # Submitted: the service is installed and claims in the background. Nothing waits in setup.
+    if ($controls.Heading.Text -cne 'Adoption request sent' -or $controls.Key.Text -cne ('a' * 64)) { throw 'adoption submitted' }
+    if ($controls.MatchCode.Text -cne 'AAAA AAAA AAAA AAAA' -or !$controls.MatchCode.IsReadOnly) { throw 'match code' }
+    if ($controls.Action.Visibility -ne 'Collapsed' -or $controls.ServiceStep.Visibility -ne 'Collapsed') { throw 'nothing left to do' }
+    if ($state.ExitCode -ne 0 -or !$controls.CloseSetup.IsEnabled -or $controls.CloseSetup.Content -cne 'Close' -or $state.Busy) { throw 'close at once' }
+    if ($controls.Mode.Text -notlike 'Inspect only.*') { throw 'mode' }
     'success'
 } finally { $window.Close() }
 '@
@@ -346,6 +444,93 @@ try {
         } finally { $ps.Dispose(); $rs.Dispose() }
     }
 
+    It 'says an unknown adoption outcome plainly and offers only a retry of the service after a failed install' {
+        $folder = Join-Path $TestDrive 'adoption-outcomes'
+        [void](New-Item -ItemType Directory $folder)
+        Copy-Item -LiteralPath "$setup/Wizard.xaml" -Destination $folder
+        Copy-Item -LiteralPath "$worker/../../web/brand/icon-192.png" -Destination $folder
+        [IO.File]::WriteAllText("$folder/Steps.ps1", @'
+param($Phase)
+switch ($Phase) {
+    'Check' { return @{ Step = 'Connect'; Name = 'server.example.test' } }
+    'Enrol' {
+        if ($WizardData.Name -ceq 'unknown.example.test') { return @{ Step = 'Submitted'; Key = ('c' * 64); Name = $WizardData.Name; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $false } }
+        return @{ Step = 'Review'; Key = ('d' * 64); Name = $WizardData.Name; Address = 'https://worker.example.test:8444/'; Adoption = $true; ServiceFailed = $true }
+    }
+    'Install' {
+        if ($WizardData.Key -cne ('d' * 64)) { throw 'reviewed_key' }
+        return @{ Step = 'Submitted'; Key = ('d' * 64); Name = 'retry.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $true }
+    }
+}
+'@)
+        $exercises = @'
+function Invoke-Stage($phase) {
+    Start-SetupStep $phase
+    if (!$state.Handle.AsyncWaitHandle.WaitOne(15000)) { throw 'runspace timeout' }
+    Complete-SetupStep
+}
+try {
+    Invoke-Stage 'Check'
+    $controls.Address.Text = 'https://worker.example.test:8444'
+    $controls.ServerName.Text = 'unknown.example.test'
+    Invoke-Stage 'Enrol'
+    if ($controls.Heading.Text -cne 'Adoption request may have been sent' -or $controls.Intro.Text -notmatch 'Do not run setup again or send a second request') { throw 'unknown outcome' }
+    if ($controls.Action.Visibility -ne 'Collapsed' -or $state.ExitCode -ne 0) { throw 'unknown outcome actions' }
+    'success'
+} finally { $window.Close() }
+'@
+        $retry = @'
+function Invoke-Stage($phase) {
+    Start-SetupStep $phase
+    if (!$state.Handle.AsyncWaitHandle.WaitOne(15000)) { throw 'runspace timeout' }
+    Complete-SetupStep
+}
+try {
+    Invoke-Stage 'Check'
+    $controls.Address.Text = 'https://worker.example.test:8444'
+    $controls.ServerName.Text = 'retry.example.test'
+    Invoke-Stage 'Enrol'
+    if ($controls.Heading.Text -cne 'Adoption request sent' -or $controls.Status.Text -notmatch 'could not be installed.*Do not send a second request') { throw 'service failure' }
+    if ($controls.Action.Content -cne 'Install service' -or !$controls.Action.IsEnabled -or $controls.Checked.Visibility -ne 'Collapsed') { throw 'retry offered' }
+    if ($state.Next -cne 'Install' -or $controls.MatchCode.Text -cne 'DDDD DDDD DDDD DDDD') { throw 'retry state' }
+    Invoke-Stage 'Install'
+    if ($controls.Heading.Text -cne 'Adoption request sent' -or $controls.Action.Visibility -ne 'Collapsed' -or $state.ExitCode -ne 0) { throw 'retry submitted' }
+    'success'
+} finally { $window.Close() }
+'@
+        $start = $gui.IndexOf('$ErrorActionPreference')
+        $end = $gui.IndexOf('[void]$window.ShowDialog()')
+        foreach ($script in @($exercises, $retry)) {
+            [IO.File]::WriteAllText("$folder/UI.ps1", '$SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $script)
+            $rs = [RunspaceFactory]::CreateRunspace()
+            $ps = [PowerShell]::Create()
+            try {
+                $rs.ApartmentState = 'STA'
+                $rs.Open()
+                $ps.Runspace = $rs
+                [void]$ps.AddCommand("$folder/UI.ps1")
+                $ps.Invoke() | Should -BeExactly 'success'
+                $ps.HadErrors | Should -BeFalse
+            } finally { $ps.Dispose(); $rs.Dispose() }
+        }
+    }
+
+    It 'installs the service right after an adoption request and keeps the marker until it is installed' {
+        $text = $steps.Extent.Text
+        $enrol = $text.Substring($text.IndexOf('Set-SetupMarker $identity.Key $adoption'))
+        $enrol = $enrol.Substring(0, $enrol.IndexOf('} else {'))
+        # Marker first, then the service, then the marker is cleared. A failed install keeps the marker.
+        $marker = $enrol.IndexOf('Set-SetupMarker'); $service = $enrol.IndexOf('Install-SetupService'); $clear = $enrol.IndexOf('Clear-SetupMarker')
+        ($marker -lt $service -and $service -lt $clear) | Should -BeTrue
+        $enrol | Should -Match ([regex]::Escape("`$identity.ServiceFailed = `$true"))
+        $enrol | Should -Match ([regex]::Escape("`$identity.Step = 'Submitted'"))
+        # The install step never sends a request; an adoption may install while still pending.
+        $text | Should -Match ([regex]::Escape('if (!$ready -and !$identity.Adoption) { return @{ Step = ''Pending'' } }'))
+        $install = $text.Substring($text.IndexOf("if (`$Phase -eq 'Install') {"))
+        $install | Should -Not -Match 'Submit-SetupEnrolment|Install-Worker'
+        $text | Should -Match ([regex]::Escape('Test-SetupTransition $identity $pending $reviewed'))
+    }
+
     It 'shows a service waiting for approval read-only, with its fingerprint and mode' {
         $folder = Join-Path $TestDrive 'waiting'
         [void](New-Item -ItemType Directory $folder)
@@ -362,6 +547,7 @@ try {
     if (!$state.Handle.AsyncWaitHandle.WaitOne(15000)) { throw 'runspace timeout' }
     Complete-SetupStep
     if ($controls.Heading.Text -cne 'Waiting for approval in Hosts' -or $controls.Key.Text -cne ('b' * 64)) { throw 'waiting view' }
+    if ($controls.MatchCode.Text -cne 'BBBB BBBB BBBB BBBB') { throw 'waiting match code' }
     if ($controls.Action.Visibility -ne 'Collapsed' -or $controls.ServiceStep.Visibility -ne 'Collapsed' -or $controls.Connect.Visibility -ne 'Collapsed') { throw 'waiting actions' }
     if ($controls.Review.Visibility -ne 'Visible' -or $controls.Mode.Text -notlike 'Inspect only.*' -or !$controls.Key.IsReadOnly) { throw 'waiting details' }
     if ($state.ExitCode -ne 0 -or $controls.CloseSetup.Content -cne 'Close') { throw 'waiting close' }
@@ -419,5 +605,202 @@ try {
                 ($lines[$i - 2].Trim() -ceq 'Quit' -and $lines[$i - 4].Trim() -ceq '${If} $Unattended == 1')
             $guarded | Should -BeTrue -Because $lines[$i]
         }
+    }
+
+    Context 'first tray start after interactive setup' {
+        BeforeEach {
+            $script:fakePrograms = Join-Path $TestDrive ('Programs' + [guid]::NewGuid().ToString('N'))
+            $script:fakeTray = Join-Path $script:fakePrograms 'VERNIMP Agent\tray\vernimp-agent.exe'
+            [void](New-Item -ItemType Directory (Split-Path $script:fakeTray))
+            [IO.File]::WriteAllBytes($script:fakeTray, [byte[]]@(0))
+            $script:states = [Collections.Generic.Queue[int]]::new()
+            $script:launches = [Collections.Generic.List[object]]::new()
+            $script:shell = [uint32]4242
+            $script:launchFails = $false
+            function Get-WorkerSystemFolder([string] $Folder) {
+                if ($Folder -cne 'ProgramFiles') { throw 'unexpected_folder' }
+                return $script:fakePrograms
+            }
+            function Get-SetupTrayState { if ($script:states.Count) { return $script:states.Dequeue() }; return 0 }
+            function Get-SetupTrayShell { return $script:shell }
+            function Invoke-SetupDesktopLaunch([uint32] $Shell, [string] $File, [string] $Arguments, [string] $Directory) {
+                $script:launches.Add(@{ Shell = $Shell; File = $File; Arguments = $Arguments; Directory = $Directory })
+                if ($script:launchFails) { throw 'shell_launch' }
+                return $true
+            }
+        }
+
+        It 'asks the signed-in user''s shell once for the installed tray with the fixed argument and reports a start it saw' {
+            foreach ($value in @(0, 0, 1)) { $script:states.Enqueue($value) }
+            $result = Start-SetupTray 5
+            $result.Tray | Should -BeExactly 'Started'
+            $result.ContainsKey('TrayCommand') | Should -BeFalse
+            $script:launches.Count | Should -Be 1
+            $launch = $script:launches[0]
+            $launch.Shell | Should -Be 4242
+            $launch.File | Should -BeExactly ([IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell', 'v1.0', 'powershell.exe'))
+            $launch.Directory | Should -BeExactly ([Environment]::SystemDirectory)
+            $folder = Split-Path $script:fakeTray
+            $launch.Arguments | Should -BeExactly ("-NoLogo -NoProfile -NonInteractive -Command `"Start-Process -FilePath '$($script:fakeTray)' -ArgumentList 'tray' -WorkingDirectory '$folder' -NoNewWindow`"")
+            $launch.Arguments | Should -Not -Match '(?i)runas|-verb|credential|encodedcommand|executionpolicy|windowstyle'
+            # The hidden host receives one fixed Start-Process command: constant strings only, no variables or expressions.
+            $inner = $launch.Arguments.Substring($launch.Arguments.IndexOf('-Command "') + 10).TrimEnd('"')
+            $tokens = $null; $errors = $null
+            $ast = [Management.Automation.Language.Parser]::ParseInput($inner, [ref]$tokens, [ref]$errors)
+            $errors | Should -BeNullOrEmpty
+            $commands = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true))
+            $commands.Count | Should -Be 1
+            $commands[0].GetCommandName() | Should -BeExactly 'Start-Process'
+            @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.VariableExpressionAst] -or $n -is [Management.Automation.Language.SubExpressionAst] -or $n -is [Management.Automation.Language.ExpandableStringExpressionAst] }, $true)).Count | Should -Be 0
+            $values = @($commands[0].CommandElements | Where-Object { $_ -is [Management.Automation.Language.StringConstantExpressionAst] -and $_.StringConstantType -eq 'SingleQuoted' } | ForEach-Object Value)
+            $values | Should -Be @($script:fakeTray, 'tray', $folder)
+        }
+
+        It 'reports an unconfirmed start truthfully, offers the manual command and never asks twice' {
+            $result = Start-SetupTray 0.3
+            $result.Tray | Should -BeExactly 'Unconfirmed'
+            $result.TrayCommand | Should -BeExactly ('"' + $script:fakeTray + '" tray')
+            $script:launches.Count | Should -Be 1
+        }
+
+        It 'keeps a failed request from failing setup or repeating it' {
+            $script:launchFails = $true
+            { $script:result = Start-SetupTray 0.3 } | Should -Not -Throw
+            $script:result.Tray | Should -BeExactly 'Failed'
+            $script:result.TrayCommand | Should -BeExactly ('"' + $script:fakeTray + '" tray')
+            $script:launches.Count | Should -Be 1
+            function Get-SetupTrayShell { throw 'shell_unknown' }
+            $script:launches.Clear()
+            (Start-SetupTray 0.3).Tray | Should -BeExactly 'Failed'
+            $script:launches.Count | Should -Be 0
+        }
+
+        It 'starts nothing when the tray already runs, the state is unknown or no suitable shell exists' {
+            $script:states.Enqueue(1)
+            $running = Start-SetupTray 0.3
+            $running.Tray | Should -BeExactly 'Running'
+            $running.ContainsKey('TrayCommand') | Should -BeFalse
+            $script:states.Enqueue(-1)
+            (Start-SetupTray 0.3).Tray | Should -BeExactly 'Failed'
+            $script:shell = [uint32]0
+            $none = Start-SetupTray 0.3
+            $none.Tray | Should -BeExactly 'NoDesktop'
+            $none.ContainsKey('TrayCommand') | Should -BeFalse
+            $script:launches.Count | Should -Be 0
+        }
+
+        It 'starts only an existing tray at a path that needs no quoting' {
+            [IO.File]::Delete($script:fakeTray)
+            $missing = Start-SetupTray 0.3
+            $missing.Tray | Should -BeExactly 'Failed'
+            $missing.ContainsKey('TrayCommand') | Should -BeFalse
+            $script:fakePrograms = "C:\Program Files'; Remove-Item x; '"
+            (Start-SetupTray 0.3).ContainsKey('TrayCommand') | Should -BeFalse
+            $script:launches.Count | Should -Be 0
+        }
+    }
+
+    It 'chooses only a non-elevated Explorer in this interactive session' {
+        $script:filtered = $true
+        function Test-SetupShellFiltered { return $script:filtered }
+        function Get-SetupDesktopFacts { return $script:facts }
+        $base = @{ Session = 1; Shell = 10; ShellSession = 1; Integrity = 0x2000 }
+        $cases = @(
+            @(@{}, 10), @(@{ Integrity = 0x1000 }, 10), @(@{ Integrity = 0x3000 }, 0), @(@{ Integrity = 0x4000 }, 0),
+            @(@{ Session = 0; ShellSession = 0 }, 0), @(@{ ShellSession = 2 }, 0), @(@{ Shell = 0 }, 0), @(@{ Session = -1 }, 0),
+            @(@{ Integrity = -1 }, 10))
+        foreach ($case in $cases) {
+            $script:facts = $base.Clone()
+            foreach ($key in $case[0].Keys) { $script:facts[$key] = $case[0][$key] }
+            Get-SetupTrayShell | Should -Be $case[1] -Because ($case[0] | ConvertTo-Json -Compress)
+        }
+        # Another account's shell that UAC may not filter is never used.
+        $script:filtered = $false
+        $script:facts = $base.Clone(); $script:facts.Integrity = -1
+        Get-SetupTrayShell | Should -Be 0
+    }
+
+    It 'checks the tray marker through the compiled helper without changing anything' {
+        Initialize-SetupDesktop
+        $name = 'Local\VERNIMPSetupTest' + [guid]::NewGuid().ToString('N')
+        [Vernimp.Setup.Desktop]::ObjectState($name) | Should -Be 0
+        $marker = [Threading.Mutex]::new($false, $name)
+        try { [Vernimp.Setup.Desktop]::ObjectState($name) | Should -Be 1 } finally { $marker.Dispose() }
+        # The same single-instance name as the tray itself.
+        $agent = [IO.File]::ReadAllText("$worker/../../internal/agent/tray_windows.go")
+        $agent.Contains('trayInstance{name: `Local\VERNIMPAgentTray`}') | Should -BeTrue
+        $state = $steps.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-SetupTrayState'}, $false).Extent.Text
+        $state.Contains("ObjectState('Local\VERNIMPAgentTray')") | Should -BeTrue
+        # Inspection reads integrity only: no token duplication, impersonation, privilege or permission change.
+        $helper = $steps.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Initialize-SetupDesktop'}, $false).Extent.Text
+        $helper | Should -Not -Match 'DuplicateToken|ImpersonateLoggedOnUser|CreateProcessWithToken|CreateProcessAsUser|AdjustTokenPrivileges|SetTokenInformation|SetSecurityInfo|WTSQueryUserToken'
+        $helper | Should -Match 'OpenProcess\(0x1000, false, process\)'
+        $helper | Should -Match 'OpenProcessToken\(handle, 0x0008, out token\)'
+    }
+
+    It 'tries the tray once after each successful interactive install and leaves silent setup alone' {
+        $text = $steps.Extent.Text
+        $body = $text.Substring($text.IndexOf("if (`$Phase -eq 'Define') { return }"))
+        @([regex]::Matches($body, 'Add-SetupTrayResult')).Count | Should -Be 3
+        $enrol = $body.Substring($body.IndexOf('Set-SetupMarker $identity.Key $adoption'))
+        $enrol = $enrol.Substring(0, $enrol.IndexOf('} else {'))
+        # A failed service install returns before any tray start.
+        $enrol.IndexOf('$identity.ServiceFailed = $true') | Should -BeLessThan $enrol.IndexOf('Add-SetupTrayResult')
+        $enrol.IndexOf('Clear-SetupMarker') | Should -BeLessThan $enrol.IndexOf('Add-SetupTrayResult')
+        $install = $body.Substring($body.IndexOf("if (`$Phase -eq 'Install') {"))
+        $install.IndexOf('Clear-SetupMarker') | Should -BeLessThan $install.IndexOf('Add-SetupTrayResult')
+        $install | Should -Match ([regex]::Escape("return (Add-SetupTrayResult @{ Step = 'Done' })"))
+        # Check (including the waiting view) never starts anything.
+        $check = $body.Substring(0, $body.IndexOf("if (`$Phase -eq 'Enrol') {"))
+        $check | Should -Not -Match 'SetupTray'
+        $service = $steps.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Install-SetupService'}, $false).Extent.Text
+        $service | Should -Not -Match 'Tray'
+        [IO.File]::ReadAllText("$setup/Unattended.ps1") | Should -Not -Match 'SetupTray|SetupDesktop'
+    }
+
+    It 'says what happened to the tray, offers a copyable command only when it may not run, and keeps the setup outcome' {
+        $folder = Join-Path $TestDrive 'tray-note'
+        [void](New-Item -ItemType Directory $folder)
+        Copy-Item -LiteralPath "$setup/Wizard.xaml" -Destination $folder
+        Copy-Item -LiteralPath "$worker/../../web/brand/icon-192.png" -Destination $folder
+        [IO.File]::WriteAllText("$folder/Steps.ps1", "param(`$Phase)`nthrow 'not_used'")
+        $exercises = @'
+$command = '"C:\Program Files\VERNIMP Agent\tray\vernimp-agent.exe" tray'
+function Assert-Tray($Result, [string] $Note, [bool] $Offered) {
+    Set-SetupResult $Result
+    if ($state.ExitCode -ne 0 -or $controls.Tray.Visibility -ne 'Visible') { throw "outcome $($Result.Tray)" }
+    if (!$controls.TrayNote.Text.StartsWith($Note)) { throw "note $($Result.Tray): $($controls.TrayNote.Text)" }
+    if ($Offered) {
+        if ($controls.TrayCommand.Visibility -ne 'Visible' -or $controls.TrayCommand.Text -cne $command -or !$controls.TrayCommand.IsReadOnly) { throw "command $($Result.Tray)" }
+        if ($controls.TrayNote.Text -notmatch 'press Windows\+R, enter this command and choose OK\.$') { throw "command hint $($Result.Tray)" }
+    } elseif ($controls.TrayCommand.Visibility -ne 'Collapsed' -or $controls.TrayCommand.Text -cne '' -or $controls.TrayNote.Text -match 'Windows\+R') { throw "no command $($Result.Tray)" }
+}
+try {
+    if ($controls.Tray.Visibility -ne 'Collapsed') { throw 'tray note before install' }
+    Assert-Tray @{ Step = 'Done'; Tray = 'Started' } 'Setup started the VERNIMP tray. Its icon is in the notification area' $false
+    if ($controls.Intro.Text -match 'sign-in' -or $controls.Heading.Text -cne 'Windows service installed') { throw 'done text' }
+    Assert-Tray @{ Step = 'Done'; Tray = 'Running' } 'The VERNIMP tray is already running.' $false
+    Assert-Tray @{ Step = 'Done'; Tray = 'Failed'; TrayCommand = $command } 'Setup could not start the VERNIMP tray. The tray starts at the next Windows sign-in.' $true
+    Assert-Tray @{ Step = 'Done'; Tray = 'Failed' } 'Setup could not start the VERNIMP tray. The tray starts at the next Windows sign-in.' $false
+    Assert-Tray @{ Step = 'Done' } 'The tray starts at the next Windows sign-in.' $false
+    Assert-Tray @{ Step = 'Submitted'; Key = ('e' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $true; Tray = 'Unconfirmed'; TrayCommand = $command } 'Setup asked Windows to start the VERNIMP tray but could not confirm that it is running.' $true
+    if ($controls.Heading.Text -cne 'Adoption request sent' -or $controls.MatchCode.Text -cne 'EEEE EEEE EEEE EEEE') { throw 'submitted identity' }
+    Assert-Tray @{ Step = 'Submitted'; Key = ('e' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $true; Tray = 'NoDesktop'; TrayCommand = $command } 'Setup did not start the VERNIMP tray, because this session has no Windows desktop that runs without administrator rights.' $false
+    'success'
+} finally { $window.Close() }
+'@
+        $start = $gui.IndexOf('$ErrorActionPreference')
+        $end = $gui.IndexOf('[void]$window.ShowDialog()')
+        [IO.File]::WriteAllText("$folder/UI.ps1", '$SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $exercises)
+        $rs = [RunspaceFactory]::CreateRunspace()
+        $ps = [PowerShell]::Create()
+        try {
+            $rs.ApartmentState = 'STA'
+            $rs.Open()
+            $ps.Runspace = $rs
+            [void]$ps.AddCommand("$folder/UI.ps1")
+            $ps.Invoke() | Should -BeExactly 'success'
+            $ps.HadErrors | Should -BeFalse
+        } finally { $ps.Dispose(); $rs.Dispose() }
     }
 }

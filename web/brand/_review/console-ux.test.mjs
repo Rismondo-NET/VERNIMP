@@ -6,8 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch } from './browser.mjs';
+import { deviceRequestWalk } from './device-request-walk.mjs';
 import { settingsWalk } from './settings-walk.mjs';
 import { consoleTLSWalk } from './console-tls-walk.mjs';
+import { operator027Walk } from './operator-027-walk.mjs';
+import { firstSetupWalk } from './first-setup-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
 import { startDevServer } from './devserver.mjs';
 
@@ -81,6 +84,7 @@ try {
       'discovery/summary': { total: 0, byFinding: {} }, updates: { hold: { active: false }, installedVersion: 'test' },
       adapters: { adapters: [] }, 'team-access': { teams: [] }, requests: { requests: [] }, 'requests/options': { teams: [] },
     };
+    if (role === 'admin') await deviceRequestWalk(page, dev.info.url, setAnswers, answers);
     await setAnswers(answers);
     await page.size(1280, 900);
     await page.goto(dev.info.url + '/?fixture=' + role + '#overview');
@@ -668,6 +672,9 @@ try {
   await page.size(1280, 900);
   await settingsWalk(page, dev.info.url, capture);
   await consoleTLSWalk(page, dev.info.url, capture);
+  await operator027Walk(page, dev.info.url, capture);
+  await firstSetupWalk(page, dev.info.url, capture);
+  console.log('ok first setup (simulated server answers)');
   await page.rules([]);
   await page.goto(dev.info.url + '/?sample#overview');
   await page.wait("document.querySelector('.overview-binding-figure')", 'populated overview', 5000);

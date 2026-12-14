@@ -37,6 +37,8 @@ type uninstallPrompt struct {
 	confirm   func(text string) bool
 	inform    func(text string, failed bool)
 	uninstall func() (UninstallResult, error)
+	// notice adds what the confirmation must also say, "" for nothing.
+	notice func() string
 }
 
 func (u uninstallPrompt) run() int {
@@ -51,7 +53,11 @@ func (u uninstallPrompt) run() int {
 		}
 		return int(code)
 	}
-	if !u.confirm(uninstallConfirm) {
+	text := uninstallConfirm
+	if u.notice != nil {
+		text += u.notice()
+	}
+	if !u.confirm(text) {
 		return uninstallExitCancelled
 	}
 	result, err := u.uninstall()
@@ -59,7 +65,7 @@ func (u uninstallPrompt) run() int {
 		u.inform(uninstallFailed+err.Error()+uninstallFailedEnd, true)
 		return uninstallExitFailed
 	}
-	text := uninstallDone
+	text = uninstallDone
 	if result.RestartPending {
 		text += uninstallRestart
 	}
@@ -88,7 +94,17 @@ func UninstallInteractive(c clock.Clock) int {
 			uninstallMessage(text, style)
 		},
 		uninstall: func() (UninstallResult, error) { return Uninstall(c) },
+		notice:    UninstallNotice,
 	}.run()
+}
+
+// UninstallNotice gives both uninstall entry points the same recovery warning.
+func UninstallNotice() string {
+	p, err := windowsPaths()
+	if err != nil || p.state == "" {
+		return unreadableSetup
+	}
+	return ldapsSetupNotice(p.state)
 }
 
 func uninstallMessage(text string, style uintptr) uintptr {

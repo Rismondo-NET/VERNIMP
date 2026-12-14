@@ -125,8 +125,12 @@ type userView struct {
 }
 
 type sessionView struct {
-	RenewalConfirm      bool                                 `json:"renewalConfirm,omitempty"`
-	OrderInstallConfirm bool                                 `json:"orderInstallConfirm,omitempty"`
+	RenewalConfirm      bool `json:"renewalConfirm,omitempty"`
+	OrderInstallConfirm bool `json:"orderInstallConfirm,omitempty"`
+	// HostAdoptionConfirm: this administrator chose at sign-in to confirm the
+	// single-use approval for adopting or confirming one named pending host.
+	// It is its own choice; orderInstallConfirm never implies it.
+	HostAdoptionConfirm bool                                 `json:"hostAdoptionConfirm,omitempty"`
 	User                userView                             `json:"user"`
 	CSRFToken           string                               `json:"csrfToken"`
 	Version             string                               `json:"version"`
@@ -175,21 +179,24 @@ func (s *Server) signIn(c *call) (int, any, error) {
 		Source              string      `json:"source"`
 		OrderInstallConfirm bool        `json:"orderInstallConfirm"`
 		RenewalConfirm      bool        `json:"renewalConfirm"`
+		HostAdoptionConfirm bool        `json:"hostAdoptionConfirm"`
 	}
 	defer in.Password.value.Zero()
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
+	// Each choice is false unless the person selected it; none implies another.
+	choices := authn.LoginChoices{OrderInstall: in.OrderInstallConfirm, Renewal: in.RenewalConfirm, HostAdoption: in.HostAdoptionConfirm}
 	var sess authn.Session
 	var err error
 	switch in.Source {
 	case "", authn.SourceLocal:
-		sess, err = s.Auth.LoginWithConfirmations(c.r.Context(), in.Username, in.Password.value, source(c.r), in.OrderInstallConfirm, in.RenewalConfirm)
+		sess, err = s.Auth.LoginWithChoices(c.r.Context(), in.Username, in.Password.value, source(c.r), choices)
 	case authn.SourceLDAP:
 		if s.SignIn == nil {
 			return failed(authn.ErrCredentials)
 		}
-		sess, err = s.SignIn.LoginLDAPWithConfirmations(c.r.Context(), in.Username, in.Password.value, source(c.r), in.OrderInstallConfirm, in.RenewalConfirm)
+		sess, err = s.SignIn.LoginLDAPWithChoices(c.r.Context(), in.Username, in.Password.value, source(c.r), choices)
 	default:
 		return failed(fmt.Errorf("%w: unknown password sign-in source", errBadRequest))
 	}
@@ -200,16 +207,26 @@ func (s *Server) signIn(c *call) (int, any, error) {
 		c.refund()
 	}
 	view := s.sessionView(sess.User, sess.Token)
-	if in.OrderInstallConfirm || in.RenewalConfirm {
-		proof, renewal, err := s.Auth.LoginConfirmations(c.r.Context(), s.db(), sess.Token, sess.User)
-		if err != nil {
+	if in.OrderInstallConfirm || in.RenewalConfirm || in.HostAdoptionConfirm {
+		if err := s.setSessionChoices(c, &view, sess.Token, sess.User); err != nil {
 			return failed(err)
 		}
-		view.OrderInstallConfirm = !proof.At.IsZero()
-		view.RenewalConfirm = !renewal.At.IsZero()
 	}
 	setSessionCookie(c, sess.Token)
 	return ok(view)
+}
+
+// setSessionChoices reports the sign-in choices this session may still use.
+// A choice that was not made, or no longer applies, is left out.
+func (s *Server) setSessionChoices(c *call, view *sessionView, token string, u store.User) error {
+	choices, err := s.Auth.SessionConfirmations(c.r.Context(), s.db(), token, u)
+	if err != nil {
+		return err
+	}
+	view.OrderInstallConfirm = !choices.OrderInstall.At.IsZero()
+	view.RenewalConfirm = !choices.Renewal.At.IsZero()
+	view.HostAdoptionConfirm = !choices.HostAdoption.At.IsZero()
+	return nil
 }
 
 func setSessionCookie(c *call, token string) {
@@ -220,12 +237,9 @@ func setSessionCookie(c *call, token string) {
 func (s *Server) session(c *call) (int, any, error) {
 	out := s.sessionView(c.user, c.token)
 	out.ConfirmationRules = approval.ConfirmationRules()
-	login, renewal, err := s.Auth.LoginConfirmations(c.r.Context(), s.db(), c.token, c.user)
-	if err != nil {
+	if err := s.setSessionChoices(c, &out, c.token, c.user); err != nil {
 		return failed(err)
 	}
-	out.OrderInstallConfirm = !login.At.IsZero()
-	out.RenewalConfirm = !renewal.At.IsZero()
 	proof, err := s.Auth.RecentConfirmation(c.r.Context(), s.db(), c.token, c.user)
 	if err != nil {
 		return failed(err)
@@ -700,7 +714,7 @@ func (s *Server) createConnectionProfile(c *call) (int, any, error) {
 	p, err := s.as(c).CreateConnectionProfile(c.r.Context(), lifecycle.ConnectionProfileInput{Name: in.Name, Adapter: in.Adapter,
 		Host: in.Host, Port: in.Port, Environment: in.Environment, Pins: in.Pins, TrustedRootsPEM: in.TrustedRootsPEM, Token: in.Token.value, AllowLoopback: in.AllowLoopback, Config: in.Config})
 	if err != nil {
-		return failed(err)
+		return failed(deviceAddressRefused(err))
 	}
 	return made(created{p.ID})
 }
@@ -712,9 +726,48 @@ func (s *Server) inspectConnectionCertificate(c *call) (int, any, error) {
 	}
 	view, err := s.as(c).InspectConnectionCertificate(c.r.Context(), in)
 	if err != nil {
-		return failed(err)
+		return failed(deviceAddressRefused(err))
 	}
 	return ok(view)
+}
+
+// deviceAddressRefusal is a management host that the device address policy
+// refused. It is answered with the rule as a cause, so that a console can point
+// at the field or the configuration to correct. Neither the text nor the
+// evidence holds the addresses the name resolved to or the configured lists.
+//
+// It travels as an error, never as a body: idempotently keeps only answers, so
+// a refused create is not replayed under its Idempotency-Key. Once DNS or the
+// configuration is corrected, the same key and body are checked again and can
+// create the connection.
+type deviceAddressRefusal struct{ err error }
+
+func (r *deviceAddressRefusal) Error() string { return r.err.Error() }
+func (r *deviceAddressRefusal) Unwrap() error { return r.err }
+
+// deviceAddressRefused marks err as a device address refusal when it is one,
+// and returns every other error unchanged.
+func deviceAddressRefused(err error) error {
+	if cause.IsDeviceAddress(cause.Of(err).Code) && errors.Is(err, authz.ErrEnvironment) {
+		return &deviceAddressRefusal{err}
+	}
+	return err
+}
+
+// answerDeviceAddress writes a device address refusal. A name that did not
+// resolve is a problem with the input, not a denial; every other refusal stays
+// a recorded 403, as before.
+func (s *Server) answerDeviceAddress(c *call, actor string, refused *deviceAddressRefusal) {
+	why := cause.Of(refused.err)
+	status := http.StatusBadRequest
+	if why.Code != cause.DeviceNameUnresolved {
+		status = http.StatusForbidden
+		s.record(c.r, actor, status)
+	}
+	writeJSON(c.w, status, struct {
+		Error string     `json:"error"`
+		Cause *causeView `json:"cause"`
+	}{refused.Error(), newCause(why, false, "warning")})
 }
 
 func (s *Server) updateConnectionProfile(c *call) (int, any, error) {
@@ -726,6 +779,9 @@ func (s *Server) updateConnectionProfile(c *call) (int, any, error) {
 		return failed(err)
 	}
 	if err := s.as(c).UpdateConnectionProfile(c.r.Context(), c.id(), in.Name, in.Environment); err != nil {
+		if cause.IsDeviceAddress(cause.Of(err).Code) {
+			return failed(deviceAddressRefused(err))
+		}
 		return connectionEnvironmentRefused(err)
 	}
 	return http.StatusNoContent, nil, nil
@@ -1262,6 +1318,11 @@ func (s *Server) getConsumer(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	// Only the detail of one consumer says whether it can be removed: the
+	// lists that reuse describeConsumer do not run this check for every row.
+	if out.Actions["remove"], err = s.consumerRemoval(c, consumer); err != nil {
+		return failed(err)
+	}
 	return ok(out)
 }
 
@@ -1330,6 +1391,9 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 			if hold != nil {
 				bv.UnresolvedImport = newCause(hold.Cause(), false, "warning")
 			}
+		}
+		if bv.PlaceProblem, err = s.placeProblem(ctx, adapter, consumer, b, sn.certificates[b.CertificateID]); err != nil {
+			return consumerDetail{}, err
 		}
 		if bv.Endpoints, bv.Verification, err = s.bindingEndpoints(ctx, sn, b, kind); err != nil {
 			return consumerDetail{}, err
@@ -1482,7 +1546,8 @@ func (s *Server) bindingEndpoints(ctx context.Context, sn *snapshot, b store.Bin
 func bindingRefused(err error) (int, any, error) {
 	why := cause.Of(err)
 	switch why.Code {
-	case cause.BindingEndpointRequired, cause.BindingReadBackOnly, cause.EndpointNotAllowed, cause.BindingWithoutEndpoint, cause.BindingNotDelivered:
+	case cause.BindingEndpointRequired, cause.BindingReadBackOnly, cause.EndpointNotAllowed, cause.BindingWithoutEndpoint, cause.BindingNotDelivered,
+		cause.LDAPSHostMismatch, cause.LDAPSHostNameUnknown, cause.LDAPSCertificateName:
 	default:
 		return failed(err)
 	}
@@ -1912,6 +1977,16 @@ func (s *Server) getDeployment(c *call) (int, any, error) {
 			s.Log.Warn("cannot check upload action availability", "deployment", d.ID, "error", err.Error())
 		}
 	}
+	// Retire is offered only where its route (global Manage, no team grant)
+	// and the service's action allow it, holds on outbound work included.
+	retire := allowed(false, "An administrator can retire a stopped delivery whose places were all removed before it changed anything.")
+	if authz.Allow(authz.Role(c.user.Role), authz.Manage) && s.Service.DeliveryRetireAvailable(ctx, d) {
+		held, err := s.workHeld(c, "Retire the delivery")
+		if err != nil {
+			return failed(err)
+		}
+		retire = allowed(held == "", held)
+	}
 	return ok(struct {
 		deploymentView
 		Observations []observationView      `json:"observations"`
@@ -1920,7 +1995,18 @@ func (s *Server) getDeployment(c *call) (int, any, error) {
 		"rollback": allowed(authz.Allow(authz.Role(c.user.Role), authz.Rollback) && s.Service.DeploymentRollbackAvailable(ctx, d),
 			"An administrator can roll back a failed delivery while it still holds places it changed."),
 		"checkUpload": allowed(canCheckUpload, "An administrator can check the previous selection of a parked upload."),
+		"retire":      retire,
 	}})
+}
+
+// retireDeployment ends a stopped delivery that has nothing left to do. The
+// service decides whether it may: a refusal says why.
+func (s *Server) retireDeployment(c *call) (int, any, error) {
+	out, err := s.as(c).RetireDelivery(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(out)
 }
 
 func (s *Server) resolveUpload(c *call) (int, any, error) {

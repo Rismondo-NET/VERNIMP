@@ -738,3 +738,14 @@ Describe 'Uninstall takes both locks before it unregisters the task' {
         $text | Should -Not -Match 'Unregister-ScheduledTask'
     }
 }
+Describe 'A poll carries at most one request code' {
+    It 'accepts exactly one header value of ten characters from the code alphabet' {
+        Get-WorkerRequestCode @('ABCDEFGHJK') | Should -BeExactly 'ABCDEFGHJK'
+        Get-WorkerRequestCode @('23456789ZZ') | Should -BeExactly '23456789ZZ'
+        foreach ($values in @(@(), @('abcdefghjk'), @('ABCDEFGHJI'), @('ABCDEFGH0K'), @('ABCDEFGH1K'), @('ABCDEFGHJ'), @('ABCDEFGHJKL'),
+            @('ABCDE FGHJ'), @("ABCDEFGHJK`n"), @('ABCDEFGHJK','ABCDEFGHJK'))) {
+            Get-WorkerRequestCode $values | Should -BeExactly ''
+        }
+        Get-WorkerRequestCode $null | Should -BeExactly ''
+    }
+}

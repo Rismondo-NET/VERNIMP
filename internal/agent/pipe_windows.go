@@ -50,6 +50,12 @@ func startStatusPipe() (windows.Handle, error) {
 // Status publication is optional. A reserved name or a broken client cannot
 // interrupt the worker or prevent a replacement service from polling.
 func withStatusPublisher(ctx context.Context, c clock.Clock, start func() (windows.Handle, error), snapshot func() Status, work func(context.Context) error) error {
+	return withPipePublisher(ctx, c, start, func(ctx context.Context, h windows.Handle) error {
+		return runStatusPipe(ctx, c, h, snapshot)
+	}, work)
+}
+
+func withPipePublisher(ctx context.Context, c clock.Clock, start func() (windows.Handle, error), run func(context.Context, windows.Handle) error, work func(context.Context) error) error {
 	ctx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -58,7 +64,7 @@ func withStatusPublisher(ctx context.Context, c clock.Clock, start func() (windo
 		for ctx.Err() == nil {
 			if pipe, err := start(); err == nil {
 				delay = 250 * time.Millisecond
-				_ = runStatusPipe(ctx, c, pipe, snapshot)
+				_ = run(ctx, pipe)
 			}
 			if c.Sleep(ctx, delay) != nil {
 				return
@@ -123,12 +129,18 @@ func serveStatus(ctx context.Context, h windows.Handle, body []byte) error {
 // Each instance sends exactly one message. Close the server handle without
 // DisconnectNamedPipe, which would discard data the client has yet to read.
 func runStatusPipe(ctx context.Context, c clock.Clock, h windows.Handle, snapshot func() Status) error {
+	return runPipeInstances(ctx, c, h, statusPipeName, statusPipeSDDL, func(ctx context.Context, h windows.Handle) error {
+		return serveStatus(ctx, h, snapshot().JSON())
+	})
+}
+
+func runPipeInstances(ctx context.Context, c clock.Clock, h windows.Handle, pipeName, sddl string, serve func(context.Context, windows.Handle) error) error {
 	defer func() { _ = windows.CloseHandle(h) }()
-	name, err := windows.UTF16PtrFromString(statusPipeName)
+	name, err := windows.UTF16PtrFromString(pipeName)
 	if err != nil {
 		return err
 	}
-	sd, err := windows.SecurityDescriptorFromString(statusPipeSDDL)
+	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return err
 	}
@@ -136,7 +148,7 @@ func runStatusPipe(ctx context.Context, c clock.Clock, h windows.Handle, snapsho
 		err := connectStatus(ctx, h)
 		if err == nil {
 			writeCtx, cancel := clock.WithTimeout(ctx, 2*time.Second)
-			err = serveStatus(writeCtx, h, snapshot().JSON())
+			err = serve(writeCtx, h)
 			cancel()
 		}
 		if err != nil && ctx.Err() == nil && !errors.Is(err, windows.ERROR_BROKEN_PIPE) &&
@@ -183,30 +195,46 @@ func ReadStatus(ctx context.Context, c clock.Clock) (Status, error) {
 }
 
 func readStatus(ctx context.Context, name *uint16, ownerSID string) (Status, error) {
-	h, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
-	if err != nil {
-		return Status{}, err
-	}
-	defer windows.CloseHandle(h)
-	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-	if err != nil {
-		return Status{}, err
-	}
-	owner, _, err := sd.Owner()
-	if err != nil || owner == nil || owner.String() != ownerSID {
+	raw, err := readPipeMessage(ctx, name, ownerSID, statusLimit)
+	if errors.Is(err, errPipeOwner) {
 		return Status{}, errors.New("VERNIMP agent status pipe has an unexpected owner")
 	}
-	buf := make([]byte, statusLimit)
-	n, err := pipeIO(ctx, h, func(op *windows.Overlapped, n *uint32) error {
-		return windows.ReadFile(h, buf, n, op)
-	})
 	if err != nil {
 		return Status{}, err
 	}
 	var status Status
-	if err := json.Unmarshal(buf[:n], &status); err != nil {
+	if err := json.Unmarshal(raw, &status); err != nil {
 		return Status{}, errors.New("invalid VERNIMP agent status")
 	}
 	return status, nil
+}
+
+var errPipeOwner = errors.New("VERNIMP agent pipe has an unexpected owner")
+
+// readPipeMessage reads the one message of an outbound service pipe after
+// checking that the expected account created it. The caller clears the bytes.
+func readPipeMessage(ctx context.Context, name *uint16, ownerSID string, limit int) ([]byte, error) {
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseHandle(h)
+	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return nil, err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil || owner.String() != ownerSID {
+		return nil, errPipeOwner
+	}
+	buf := make([]byte, limit)
+	n, err := pipeIO(ctx, h, func(op *windows.Overlapped, n *uint32) error {
+		return windows.ReadFile(h, buf, n, op)
+	})
+	if err != nil {
+		clear(buf)
+		return nil, err
+	}
+	return buf[:n], nil
 }

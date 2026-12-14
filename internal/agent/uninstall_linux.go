@@ -118,6 +118,10 @@ func (h linuxHost) uninstall(ctx context.Context, c clock.Clock, args []string, 
 	for _, unit := range p.units() {
 		remove(unit)
 	}
+	// A service that was killed can leave its transient request code behind.
+	if err := linuxRemove(linuxRequestCodePath(p.state)); err != nil {
+		errs = append(errs, errors.New("could not remove the transient request code"))
+	}
 	remove(p.scopeDropIn)
 	_ = os.Remove(filepath.Dir(p.scopeDropIn)) // only when empty
 	// Leave a command of the same name that install did not create.

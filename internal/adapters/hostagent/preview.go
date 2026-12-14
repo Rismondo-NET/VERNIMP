@@ -52,6 +52,12 @@ func (*Adapter) PreviewFromInspection(ctx context.Context, t adapters.Target, re
 		if err := checkServiceScope(h, b); err != nil {
 			return plan, inv, at, err
 		}
+		if err := (&Adapter{}).CheckPlaceNames(b, h.Hostname, adapters.LeafNames(req.Bundle.Leaf)); err != nil {
+			return plan, inv, at, err
+		}
+		if storePlace(b) {
+			continue // planned from the inventory below
+		}
 		o, ok := observed[b.Key()]
 		if !ok {
 			return plan, inv, at, adapters.ErrPreviewNeedsInspection
@@ -66,6 +72,8 @@ func (*Adapter) PreviewFromInspection(ctx context.Context, t adapters.Target, re
 	if err != nil {
 		return plan, inv, at, err
 	}
-	plan, err = planSelections(req, bindings, inv)
+	// The inspection inventory lists every leaf with a key, not only the
+	// agent's imports, so a store place is planned as a change.
+	plan, err = planPlaces(req, bindings, inv, false)
 	return plan, inv, view.Inventory.ObservedAt, err
 }

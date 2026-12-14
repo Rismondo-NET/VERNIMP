@@ -123,7 +123,7 @@
       ])}
       ${donut('report-bindings', 'Binding verification', 'binding', [
         ['Verified live', bindings.verified, 'success'],
-        ['Bound, cannot be probed', bindings.unprobed, 'info'],
+        ['Without live check (read back only)', bindings.unprobed, 'info'],
         ['Failed', bindings.failed, 'error'],
         ['In progress', bindings.inProgress, 'automation'],
         ['Not verified', bindings.notVerified, 'neutral'],

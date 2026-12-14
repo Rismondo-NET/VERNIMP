@@ -34,7 +34,7 @@ func options() devserver.Options {
 }
 
 func TestRefusesAddressesThatAreNotLoopback(t *testing.T) {
-	for _, address := range []string{"0.0.0.0:0", "192.168.1.10:8443", "10.0.0.1:1", "example.com:443", "localhost:8443", "[::]:0", ":8443", "no-port"} {
+	for _, address := range []string{"0.0.0.0:0", "192.168.203.37:8443", "10.0.0.1:1", "example.com:443", "localhost:8443", "[::]:0", ":8443", "no-port"} {
 		if devserver.RequireLoopback(address) == nil {
 			t.Errorf("%q was accepted", address)
 		}

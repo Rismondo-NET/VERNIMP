@@ -47,7 +47,7 @@ function Invoke-Step {
 Invoke-Step 'go version' { go version }
 
 Invoke-Step 'format' {
-    $unformatted = @(gofmt -l cmd internal worker)
+    $unformatted = @(gofmt -l cmd internal worker tools/winres)
     if ($LASTEXITCODE -eq 0 -and $unformatted.Count -gt 0) {
         $unformatted | ForEach-Object { Write-Host "not gofmt-formatted: $_" }
         $global:LASTEXITCODE = 1

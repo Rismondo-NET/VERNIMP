@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
@@ -31,13 +32,14 @@ func (*Adapter) Manifest() adapters.Manifest {
 			Values: []string{workerchan.IISSSLModeAuto, workerchan.IISSSLModeIP, workerchan.IISSSLModeSNI},
 		}}},
 		{Kind: "rdp_listener", Description: "RDP-TCP listener (Windows Server 2019, build 17763, or later)"},
-		{Kind: workerchan.LDAPSBinding, Description: "Active Directory LDAPS on TCP 636 (Windows Server 2019, build 17763, or later)", Params: []string{"dc_fqdn"}, EndpointFromTarget: true},
+		{Kind: workerchan.LDAPSBinding, Description: "Active Directory LDAPS on TCP 636 (Windows Server 2019, build 17763, or later)", Params: []string{"dc_fqdn"}, EndpointFromTarget: true, Initialization: true},
 		{Kind: workerchan.WinRMHTTPSBinding, Description: "WinRM HTTPS listener (Windows Server 2019, build 17763, or later)", Params: []string{"address"}},
 		{Kind: workerchan.SSTPBinding, Description: "RRAS SSTP VPN on TCP 443 (Windows Server 2019, build 17763, or later)", Options: []adapters.BindingOption{{
 			Name: workerchan.SSTPOwnerOption, Label: "HTTP.sys registration owner", Default: workerchan.SSTPOwnerOnly,
 			Values: []string{workerchan.SSTPOwnerOnly, workerchan.SSTPOwnerShared},
 		}}},
 		{Kind: workerchan.RDSRoleBinding, Description: "Remote Desktop deployment role: RDWebAccess, RDRedirector, or RDPublishing (Windows Server 2019, build 17763, or later)", Params: []string{"role"}, EndpointOptional: true},
+		storeKind(),
 	}
 	for _, profile := range []struct{ kind, description string }{
 		{linuxbinding.PEM, "Linux PEM certificate and key files"},
@@ -89,7 +91,12 @@ func selection(b adapters.Binding) workerchan.Binding {
 	return workerchan.Binding{Kind: b.Kind, Params: p}
 }
 
-func (*Adapter) CheckBinding(b adapters.Binding) error { return selection(b).Validate() }
+func (*Adapter) CheckBinding(b adapters.Binding) error {
+	if storePlace(b) {
+		return checkStorePlace(b)
+	}
+	return selection(b).Validate()
+}
 
 func bindingPlatform(kind string) string {
 	if linuxbinding.Kind(kind) {
@@ -113,6 +120,15 @@ func (*Adapter) CheckTargetBinding(ctx context.Context, t adapters.Target, b ada
 	}
 	if err := checkServiceScope(h, b); err != nil {
 		return err
+	}
+	// The enrolled name is the only one the host proved. An LDAPS pairing
+	// that names any other controller is refused before anything is sent.
+	if err := (&Adapter{}).CheckPlaceNames(b, h.Hostname, nil); err != nil {
+		return err
+	}
+	if storePlace(b) {
+		// Every Windows agent imports into LocalMachine\My and reads it back.
+		return checkStorePlace(b)
 	}
 	return h.CheckBindingPayload(requested)
 }
@@ -181,10 +197,7 @@ func call(ctx context.Context, t adapters.Target, o workerchan.Operation, result
 
 func readInventory(ctx context.Context, t adapters.Target, fp string, bindings []adapters.Binding) (adapters.Inventory, error) {
 	var r workerchan.InventoryResult
-	o := workerchan.Operation{Kind: workerchan.Inventory, Fingerprint: fp}
-	for _, b := range bindings {
-		o.Bindings = append(o.Bindings, selection(b))
-	}
+	o := workerchan.Operation{Kind: workerchan.Inventory, Fingerprint: fp, Bindings: wireSelections(bindings)}
 	if err := call(ctx, t, o, &r); err != nil {
 		return adapters.Inventory{}, err
 	}
@@ -220,15 +233,42 @@ func (a *Adapter) Plan(ctx context.Context, t adapters.Target, r adapters.Reques
 		if err := a.CheckTargetBinding(ctx, t, binding); err != nil {
 			return adapters.Plan{}, err
 		}
+		// The leaf is known here, before the import that sends its key.
+		if err := a.CheckPlaceNames(binding, "", adapters.LeafNames(r.Bundle.Leaf)); err != nil {
+			return adapters.Plan{}, err
+		}
 	}
 	inv, err := readInventory(ctx, t, r.Fingerprint, b)
 	if err != nil {
-		return adapters.Plan{}, err
+		return adapters.Plan{}, settledRead(err, b)
+	}
+	// A service selector also returns the leaf it uses, even for an
+	// unmanaged key. In that case only a separate, selector-free inventory
+	// can attest to the store copy. Keep the service facts for rollback.
+	if slices.ContainsFunc(b, storePlace) {
+		for _, selected := range inv.Bindings {
+			if slices.Contains(selected, r.Fingerprint) {
+				managed, err := managedLeaf(ctx, t, r.Fingerprint)
+				if err != nil {
+					return adapters.Plan{}, err
+				}
+				p, err := planPlaces(r, b, inv, managed)
+				p.ObjectExists = managed
+				return p, err
+			}
+		}
 	}
 	return planSelections(r, b, inv)
 }
 
 func planSelections(r adapters.Request, bindings []adapters.Binding, inv adapters.Inventory) (adapters.Plan, error) {
+	return planPlaces(r, bindings, inv, true)
+}
+
+// planPlaces plans every binding. managed says that the inventory named the
+// leaf, so a reported leaf is the agent's own import with its key; only then
+// does a store place count as already delivered.
+func planPlaces(r adapters.Request, bindings []adapters.Binding, inv adapters.Inventory, managed bool) (adapters.Plan, error) {
 	p := adapters.Plan{ObjectName: r.Fingerprint}
 	byFP := map[string]adapters.Object{}
 	for _, obj := range inv.Objects {
@@ -237,14 +277,25 @@ func planSelections(r adapters.Request, bindings []adapters.Binding, inv adapter
 	_, p.ObjectExists = byFP[r.Fingerprint]
 	for _, b := range bindings {
 		k := b.Key()
+		if storePlace(b) {
+			// Nothing gives way in a store: the other certificates stay.
+			place := adapters.Place{Key: k}
+			if managed && p.ObjectExists {
+				place.Current = []string{r.Fingerprint}
+			} else {
+				p.Changes = append(p.Changes, k)
+			}
+			p.Places = append(p.Places, place)
+			continue
+		}
 		values := inv.Bindings[k]
 		if len(values) != 1 {
 			return adapters.Plan{}, remote.Errorf(remote.Terminal, "the worker did not report the requested selection")
 		}
 		place := adapters.Place{Key: k, Current: values, Replaces: values[0], ReplacesFingerprint: values[0], ReplacesNotAfter: byFP[values[0]].NotAfter}
 		if b.Kind == workerchan.LDAPSBinding {
-			host := b.Params["dc_fqdn"]
-			place.Endpoint = &adapters.Endpoint{Host: host, Port: 636, SNI: host}
+			ep, _ := ldapsEndpoint(b)
+			place.Endpoint = &ep
 		}
 		if values[0] != r.Fingerprint {
 			p.Changes = append(p.Changes, k)
@@ -278,6 +329,9 @@ func (*Adapter) ChainPresent(context.Context, adapters.Target, adapters.Request)
 func (*Adapter) ImportChain(context.Context, adapters.Target, adapters.Request) error { return nil }
 
 func (*Adapter) Bind(ctx context.Context, t adapters.Target, b adapters.Binding, c adapters.Change) error {
+	if storePlace(b) {
+		return confirmStored(ctx, t, c.To)
+	}
 	p := selection(b)
 	return call(ctx, t, workerchan.Operation{Kind: workerchan.Bind, Binding: &p, Fingerprint: c.To, Previous: &c.From}, nil)
 }
@@ -298,6 +352,15 @@ func (*Adapter) ReadBack(ctx context.Context, t adapters.Target, name string, bi
 		}
 	}
 	for _, b := range bindings {
+		if storePlace(b) {
+			// The store holds the named leaf when the agent reports it as its
+			// own import with a matching key. Without a name it cannot say.
+			if st.ObjectExists {
+				st.Bindings[b.Key()] = []string{name}
+				st.Fingerprints[b.Key()] = st.ObjectFingerprint
+			}
+			continue
+		}
 		var r workerchan.ReadResult
 		p := selection(b)
 		if err := call(ctx, t, workerchan.Operation{Kind: workerchan.ReadBinding, Binding: &p}, &r); err != nil {
@@ -322,6 +385,9 @@ func (*Adapter) ReadBack(ctx context.Context, t adapters.Target, name string, bi
 
 func (a *Adapter) Rollback(ctx context.Context, t adapters.Target, bindings []adapters.Binding, previous map[string]adapters.Change) error {
 	for _, b := range bindings {
+		if _, ok := previous[b.Key()]; ok && storePlace(b) {
+			return storeRollbackRefused()
+		}
 		if c, ok := previous[b.Key()]; ok {
 			if err := a.Bind(ctx, t, b, c); err != nil {
 				return err

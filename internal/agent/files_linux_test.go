@@ -16,10 +16,12 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -40,6 +42,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
@@ -1451,6 +1454,13 @@ func testLinuxWorkerListener(t *testing.T) (*app.App, *clock.Fake, string, []byt
 		Adapters: adapters.NewRegistry(hostagent.New()), WorkerAdapter: hostagent.Type, DNS: dnsprovider.NewRegistry(), Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	check(err)
 	t.Cleanup(func() { _ = a.Close() })
+	// These tests drive the engine by hand against the simulated clock, so each
+	// Tick must finish its pass before the test polls. With the shipped
+	// concurrency a pass runs on its own goroutine and waits for the SQLite
+	// write lock in wall-clock time; the test's back-to-back polls through the
+	// real listener can then hold that lock at every retry of the busy handler
+	// until the hand-driven loop has run out of iterations.
+	a.Engine.Concurrency = 1
 	check(a.EnsureInternalCA(ctx))
 	serverLeaf, err := a.CA.IssueServer([]string{"127.0.0.1"}, c.Now(), 48*time.Hour)
 	check(err)
@@ -1819,12 +1829,16 @@ func TestLinuxAgentClaimsAndInspectsThroughRealWorkerListener(t *testing.T) {
 	}
 	job, _, err := admin.InspectWorkerHost(ctx, issued.ID, "linux-test")
 	check(err)
+	var record engine.Job
 	for range 30 {
 		_, err = a.Engine.Tick(ctx)
 		check(err)
+		if running := a.Engine.Running(); running != 0 {
+			t.Fatalf("engine pass still running after Tick: %d", running)
+		}
 		_, err = loop.cycle(ctx)
 		check(err)
-		record, err := a.Engine.Job(ctx, job.ID)
+		record, err = a.Engine.Job(ctx, job.ID)
 		check(err)
 		if record.State == "succeeded" {
 			obs, err := admin.WorkerInventory(ctx, issued.ID)
@@ -1836,7 +1850,8 @@ func TestLinuxAgentClaimsAndInspectsThroughRealWorkerListener(t *testing.T) {
 		}
 		c.Advance(2 * time.Second)
 	}
-	t.Fatal("live worker inspection did not complete")
+	t.Fatalf("live worker inspection did not complete: job %s, next run %s, last error %q",
+		record.State, record.NextRun.Format(time.RFC3339), record.LastError)
 }
 
 func TestLinuxConfigRefusesReservedScope(t *testing.T) {
@@ -3022,6 +3037,10 @@ func TestLinuxSilentInstallRequestsAdoption(t *testing.T) {
 			if err != nil || !strings.Contains(out.String(), linuxDigest(der)) || !strings.Contains(out.String(), "Adoption requested") {
 				t.Fatal("output omits the key fingerprint to compare")
 			}
+			// The short match code the console shows beside the pending request.
+			if code := workerchan.MatchCode(linuxDigest(der)); len(code) != 19 || !strings.Contains(out.String(), "Match code: "+code) {
+				t.Fatal("output omits the match code to compare")
+			}
 			if last := systemd.calls[len(systemd.calls)-1]; !slices.Equal(last, []string{"start", linuxServiceName}) {
 				t.Fatalf("service not started to claim: %v", systemd.calls)
 			}
@@ -3116,9 +3135,17 @@ func TestLinuxUninstallDetachesOnlyOwnedFiles(t *testing.T) {
 	var systemd systemdLog
 	h, kept := installedHost(t, &systemd)
 	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	// A killed service can leave its transient request code behind.
+	codePath := linuxRequestCodePath(h.paths.state)
+	if err := linuxWriteJSON(codePath, linuxRequestCode{Code: "ABCDEFGHJK", Expires: c.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
 	if err := h.uninstall(t.Context(), c, []string{"--silent"}, refuseRead{t}, &out); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Lstat(codePath); !errors.Is(err, os.ErrNotExist) || strings.Contains(out.String(), "ABCDEFGHJK") {
+		t.Fatal("uninstall kept or printed the transient request code")
 	}
 	want := [][]string{{"stop", linuxWatchdogPath, linuxWatchdogName, linuxServiceName}, {"disable", linuxServiceName, linuxWatchdogPath}, {"daemon-reload"}}
 	if !reflect.DeepEqual(systemd.calls, want) {
@@ -3453,4 +3480,424 @@ func TestLinuxTransportFetchesProofWithTheLease(t *testing.T) {
 	if _, err := wire.proof(t.Context(), updateTarget{ID: "wau_test", Version: "1.2.5", SHA256: target.SHA256}); err == nil {
 		t.Fatal("accepted a refused proof request")
 	}
+}
+
+func TestLinuxPollReadsOnlyAWellFormedRequestCode(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	var status int
+	var values []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/worker/v1/poll" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		for _, v := range values {
+			w.Header().Add(requestCodeHeader, v)
+		}
+		w.WriteHeader(status)
+	}))
+	defer server.Close()
+	wire := linuxTransport{ctx: t.Context(), clock: c, config: linuxConfig{Server: server.URL}, client: server.Client()}
+	for _, tt := range []struct {
+		status int
+		values []string
+		want   string
+	}{
+		{http.StatusNoContent, []string{"ABCDEFGHJK"}, "ABCDEFGHJK"},
+		{http.StatusNoContent, []string{"23456789ZZ"}, "23456789ZZ"},
+		{http.StatusNoContent, nil, ""},                                  // a server from before request codes
+		{http.StatusNoContent, []string{"abcdefghjk"}, ""},               // lowercase
+		{http.StatusNoContent, []string{"ABCDEFGHJI"}, ""},               // I is outside the alphabet
+		{http.StatusNoContent, []string{"ABCDEFGH0K"}, ""},               // 0 is outside the alphabet
+		{http.StatusNoContent, []string{"ABCDEFGHJ"}, ""},                // too short
+		{http.StatusNoContent, []string{"ABCDEFGHJKL"}, ""},              // too long
+		{http.StatusNoContent, []string{"ABCDE FGHJ"}, ""},               // no separators on the wire
+		{http.StatusNoContent, []string{"ABCDEFGHJK", "ABCDEFGHJK"}, ""}, // repeated
+		{http.StatusServiceUnavailable, []string{"ABCDEFGHJK"}, ""},      // only successful polls count
+		{http.StatusForbidden, []string{"ABCDEFGHJK"}, ""},
+	} {
+		status, values = tt.status, tt.values
+		reply, err := wire.exchange(Request{Action: "poll", Version: "1.2.3", BudgetMS: 5000}, 10*time.Second)
+		if err != nil || reply.Status != tt.status || reply.RequestCode != tt.want {
+			t.Errorf("%d %q: reply %d %q, %v; want %q", tt.status, tt.values, reply.Status, reply.RequestCode, err, tt.want)
+		}
+	}
+}
+
+func TestLinuxRequestCodeFileFollowsTheServer(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	dir := t.TempDir()
+	path := linuxRequestCodePath(dir)
+	var logs []string
+	store := linuxRequestCodeStore{path: path, log: func(s string) { logs = append(logs, s) }}
+	read := func() string {
+		t.Helper()
+		code, _ := linuxReadRequestCode(path, c.Now())
+		return code
+	}
+	store.clear()
+	store.observe(Reply{Status: http.StatusNoContent, RequestCode: "ABCDEFGHJK"}, c.Now())
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode().Perm() != 0600 || read() != "ABCDEFGHJK" {
+		t.Fatalf("code file: %v %v %q", info, err, read())
+	}
+	_, expires := linuxReadRequestCode(path, c.Now())
+	c.Advance(5 * time.Minute)
+	store.observe(Reply{Status: http.StatusOK, RequestCode: "ABCDEFGHJK"}, c.Now())
+	if _, again := linuxReadRequestCode(path, c.Now()); !again.Equal(expires) {
+		t.Fatal("a repeated code extended its local lifetime")
+	}
+	// A failed poll keeps the code only until the server's lifetime ends.
+	store.observe(Reply{Failure: "transport"}, c.Now())
+	if read() != "ABCDEFGHJK" {
+		t.Fatal("a transient failure dropped a valid code")
+	}
+	c.Advance(5 * time.Minute)
+	if read() != "" {
+		t.Fatal("the CLI showed an expired code")
+	}
+	store.observe(Reply{Status: http.StatusServiceUnavailable}, c.Now())
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("expired code stayed on disk")
+	}
+	store.observe(Reply{Status: http.StatusNoContent, RequestCode: "23456789ZZ"}, c.Now())
+	if read() != "23456789ZZ" {
+		t.Fatal("new code was not published")
+	}
+	for _, status := range []int{401, 403, 409} {
+		store.observe(Reply{Status: status, RequestCode: "ABCDEFGHJK"}, c.Now())
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("code stayed on disk after HTTP %d", status)
+		}
+		store.observe(Reply{Status: http.StatusNoContent, RequestCode: "23456789ZZ"}, c.Now())
+	}
+	// The server stops offering a code once it was used or turned off.
+	store.observe(Reply{Status: http.StatusNoContent}, c.Now())
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("withdrawn code stayed on disk")
+	}
+	store.observe(Reply{Status: http.StatusNoContent, RequestCode: "23456789ZZ"}, c.Now())
+	store.clear()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) || len(logs) != 0 {
+		t.Fatalf("service stop left the code on disk: %v %v", err, logs)
+	}
+	// A state directory that cannot hold the file never stops polling and
+	// never logs the code.
+	broken := linuxRequestCodeStore{path: filepath.Join(dir, "missing", linuxRequestCodeFile), log: func(s string) { logs = append(logs, s) }}
+	for range 3 {
+		broken.observe(Reply{Status: http.StatusNoContent, RequestCode: "ABCDEFGHJK"}, c.Now())
+	}
+	if len(logs) != 1 || logs[0] != "request_code_unavailable" {
+		t.Fatalf("unexpected log for a failed code file: %q", logs)
+	}
+}
+
+func TestLinuxRequestCodeReaderRefusesUnsafeOrStaleFiles(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	path := linuxRequestCodePath(dir)
+	for name, held := range map[string]linuxRequestCode{
+		"expired":     {Code: "ABCDEFGHJK", Expires: now},
+		"future":      {Code: "ABCDEFGHJK", Expires: now.Add(requestCodeLifetime + time.Second)},
+		"malformed":   {Code: "abcdefghjk", Expires: now.Add(time.Minute)},
+		"unspecified": {Code: "ABCDEFGHJK"},
+	} {
+		if err := linuxWriteJSON(path, held); err != nil {
+			t.Fatal(err)
+		}
+		if code, _ := linuxReadRequestCode(path, now); code != "" {
+			t.Errorf("%s code accepted", name)
+		}
+	}
+	if err := linuxWriteJSON(path, linuxRequestCode{Code: "ABCDEFGHJK", Expires: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := linuxReadRequestCode(path, now); code != "" {
+		t.Fatal("read a code from a file other users can read")
+	}
+}
+
+func TestLinuxRequestCommandShowsTheCodeOnlyOnATerminal(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	status := Status{ConsoleURL: "https://console.lab.test", Hostname: "linux.lab.test"}
+	link := "https://console.lab.test/#requests?host=linux.lab.test"
+	held := func(now time.Time) (string, time.Time) { return "ABCDEFGHJK", now.Add(9*time.Minute + time.Second) }
+	none := func(time.Time) (string, time.Time) { return "", time.Time{} }
+	noSubmit := func(context.Context, string) (linuxResponse, error) {
+		t.Fatal("plain request submitted")
+		return linuxResponse{}, nil
+	}
+	var out bytes.Buffer
+	asked := false
+	if err := linuxRequest(t.Context(), c, status, nil, &out, linuxRequestDeps{code: func(now time.Time) (string, time.Time) {
+		asked = true
+		return held(now)
+	}, submit: noSubmit}); err != nil || out.String() != link+"\n" || asked {
+		t.Fatalf("redirected output changed or read the code: %q %v", out.String(), err)
+	}
+	out.Reset()
+	if err := linuxRequest(t.Context(), c, status, nil, &out, linuxRequestDeps{terminal: true, code: held, submit: noSubmit}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Request a certificate for linux.lab.test", "any computer", link, "Request code: ABCDE FGHJK\n",
+		"check that VERNIMP shows linux.lab.test", "It works once, for up to 10 minutes", "run this command again for the current code",
+		"it may already be used", "next contact with the server, usually within a minute (an estimate; longer while it runs an operation). Wait that long, then run",
+		"signed in to VERNIMP, you don’t need it", "request --submit", requestDecision, requestNoStatus} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("terminal output is missing %q: %q", want, out.String())
+		}
+	}
+	linuxNoPromises(t, out.String())
+	out.Reset()
+	if err := linuxRequest(t.Context(), c, status, nil, &out, linuxRequestDeps{terminal: true, code: none, submit: noSubmit}); err != nil ||
+		!strings.Contains(out.String(), link) || strings.Contains(out.String(), "Request code:") ||
+		!strings.Contains(out.String(), "No request code is available right now") || !strings.Contains(out.String(), requestNoStatus) {
+		t.Fatalf("server without request codes: %q %v", out.String(), err)
+	}
+	linuxNoPromises(t, out.String())
+	if err := linuxRequest(t.Context(), c, Status{Hostname: "linux.lab.test"}, nil, io.Discard, linuxRequestDeps{terminal: true, code: held, submit: noSubmit}); err == nil ||
+		!strings.Contains(err.Error(), "request --submit") {
+		t.Fatalf("missing console address did not offer the headless request: %v", err)
+	}
+	for _, args := range [][]string{{"--destination", "nginx"}, {"extra"}, {"--submit", "extra"}, {"--code", "ABCDEFGHJK"}} {
+		if err := linuxRequest(t.Context(), c, status, args, io.Discard, linuxRequestDeps{code: none, submit: noSubmit}); !errors.Is(err, errLinuxRequestUsage) {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+	for _, destination := range []string{"linux.lab.test", "apache", "AUTO", ""} {
+		err := linuxRequest(t.Context(), c, status, []string{"--submit", "--destination", destination}, io.Discard, linuxRequestDeps{code: none, submit: noSubmit})
+		if err == nil || !strings.Contains(err.Error(), "unknown destination") {
+			t.Errorf("destination %q: %v", destination, err)
+		}
+	}
+	if linuxTerminal(&out) {
+		t.Fatal("a buffer counted as a terminal")
+	}
+	f, err := os.Create(filepath.Join(t.TempDir(), "redirected"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if linuxTerminal(f) {
+		t.Fatal("a redirected file counted as a terminal")
+	}
+	// A pseudo-terminal stands for an interactive sudo session.
+	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer master.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(unix.IoctlSetPointerInt(int(master.Fd()), unix.TIOCSPTLCK, 0))
+	n, err := unix.IoctlGetInt(int(master.Fd()), unix.TIOCGPTN)
+	check(err)
+	tty, err := os.OpenFile("/dev/pts/"+strconv.Itoa(n), os.O_RDWR|unix.O_NOCTTY, 0)
+	check(err)
+	defer tty.Close()
+	if !linuxTerminal(tty) {
+		t.Fatal("an interactive terminal was not recognised")
+	}
+}
+
+// Acceptance 0.1.27: the requester never sees the decision. Nothing tells
+// them to track it, promises issuance or approval, or to get a fresh code.
+func linuxNoPromises(t *testing.T, text string) {
+	t.Helper()
+	lower := strings.ToLower(text)
+	for _, promise := range []string{"track", "will be issued", "will be approved", "will be installed", "try again", "fresh code", "retry", "check requests"} {
+		if strings.Contains(lower, promise) {
+			t.Errorf("%q promises %q", text, promise)
+		}
+	}
+}
+
+func TestLinuxRequestSubmitNamesAHostOnlyWhenItIsValid(t *testing.T) {
+	var out bytes.Buffer
+	if err := linuxSubmitOutcome(&out, linuxResponse{status: http.StatusAccepted}, "", "this host"); err != nil ||
+		!strings.HasPrefix(out.String(), "Certificate request sent for this host.") {
+		t.Fatalf("%q %v", out.String(), err)
+	}
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	out.Reset()
+	err := linuxRequest(t.Context(), c, Status{Hostname: "bad host"}, []string{"--submit"}, &out, linuxRequestDeps{
+		code: func(time.Time) (string, time.Time) { t.Fatal("submit read the code"); return "", time.Time{} },
+		submit: func(context.Context, string) (linuxResponse, error) {
+			return linuxResponse{status: http.StatusAccepted}, nil
+		}})
+	if err != nil || strings.Contains(out.String(), "bad host") || !strings.Contains(out.String(), "sent for this host.") {
+		t.Fatalf("%q %v", out.String(), err)
+	}
+}
+
+func TestLinuxRequestSubmitSendsOnlyTheDestination(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	var reply int
+	var bodies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		if r.Method != http.MethodPost || r.URL.Path != "/worker/v1/certificate-requests" || r.URL.RawQuery != "" ||
+			r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Vernimp-Worker-Version") != workerchan.Version ||
+			r.Header.Get(requestCodeHeader) != "" {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		if reply == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "42")
+		}
+		w.WriteHeader(reply)
+	}))
+	wire := linuxTransport{ctx: t.Context(), clock: c, config: linuxConfig{Server: server.URL}, client: server.Client()}
+	link := "https://console.lab.test/#requests?host=linux.lab.test"
+	status := Status{ConsoleURL: "https://console.lab.test", Hostname: "linux.lab.test"}
+	submit := func(args []string) (string, error) {
+		var out bytes.Buffer
+		err := linuxRequest(t.Context(), c, status, append([]string{"--submit"}, args...), &out, linuxRequestDeps{
+			code:   func(time.Time) (string, time.Time) { t.Fatal("submit read the code"); return "", time.Time{} },
+			submit: wire.submitRequest})
+		return out.String(), err
+	}
+	reply = http.StatusAccepted
+	if out, err := submit(nil); err != nil || !strings.Contains(out, "Certificate request sent for linux.lab.test.") ||
+		!strings.Contains(out, "already waiting, it was kept") || !strings.Contains(out, requestDecision) || !strings.Contains(out, requestNoStatus) {
+		t.Fatalf("submit: %q %v", out, err)
+	} else {
+		linuxNoPromises(t, out)
+	}
+	for _, destination := range []string{"nginx", "tomcat", "openclaw", "files", "auto"} {
+		if _, err := submit([]string{"--destination", destination}); err != nil {
+			t.Fatalf("%s: %v", destination, err)
+		}
+	}
+	want := []string{`{"destination":"auto"}`, `{"destination":"nginx"}`, `{"destination":"tomcat"}`, `{"destination":"openclaw"}`, `{"destination":"files"}`, `{"destination":"auto"}`}
+	if !slices.Equal(bodies, want) {
+		t.Fatalf("request bodies: %q", bodies)
+	}
+	for status, want := range map[int]string{
+		http.StatusBadRequest:          "--destination",
+		http.StatusUnauthorized:        "identity",
+		http.StatusForbidden:           "request policy",
+		http.StatusNotFound:            "does not accept certificate requests from the agent. Update the server, or request in a browser: " + link,
+		http.StatusMethodNotAllowed:    "Update the server",
+		http.StatusConflict:            "a request for linux.lab.test with another destination may already be waiting for review, this destination may not be offered for linux.lab.test now, or the host's state does not allow requests right now. Ask a VERNIMP administrator before sending another. Sending again does not replace a waiting request",
+		http.StatusTooManyRequests:     "Retry after 42 seconds",
+		http.StatusInternalServerError: "does not create a second one",
+		http.StatusOK:                  "unexpected answer",
+	} {
+		reply = status
+		if out, err := submit(nil); err == nil || out != "" || !strings.Contains(err.Error(), want) {
+			t.Errorf("HTTP %d: %q %v", status, out, err)
+		} else if status < 500 && status != http.StatusTooManyRequests {
+			// Only transient answers suggest sending the request again.
+			linuxNoPromises(t, err.Error())
+		}
+	}
+	server.Close()
+	if _, err := submit(nil); !errors.Is(err, errLinuxWorkerUnreachable) {
+		t.Fatalf("unreachable server: %v", err)
+	}
+}
+
+func TestLinuxRequestSubmitUsesTheEnrolledIdentityWithoutChangingState(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := t.TempDir()
+	rootPath := filepath.Join(t.TempDir(), "installation-root.pem")
+	config := linuxConfig{Hostname: "linux.lab.test"}
+	if _, err := linuxSubmitEnrolled(t.Context(), c, config, state, rootPath, "auto"); err == nil || !strings.Contains(err.Error(), "not enrolled") {
+		t.Fatalf("unenrolled host: %v", err)
+	}
+	key, err := pki.GenerateKey(pki.ECDSAP256)
+	check(err)
+	secret, err := pki.MarshalPKCS8(key)
+	check(err)
+	check(linuxAtomic(filepath.Join(state, "identity.pem"), secret.Reveal(), 0600))
+	secret.Zero()
+	check(linuxWriteJSON(filepath.Join(state, "identity.json"), linuxIdentity{Receipt: "pending-receipt"}))
+	if _, err := linuxSubmitEnrolled(t.Context(), c, config, state, rootPath, "auto"); err == nil || !strings.Contains(err.Error(), "pending") {
+		t.Fatalf("pending host: %v", err)
+	}
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check(err)
+	rootTemplate := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test installation root"},
+		NotBefore: c.Now().Add(-time.Hour), NotAfter: c.Now().Add(48 * time.Hour), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTemplate, rootTemplate, rootKey.Public(), rootKey)
+	check(err)
+	root, err := x509.ParseCertificate(rootDER)
+	check(err)
+	issue := func(serial int64, template *x509.Certificate, public crypto.PublicKey) *x509.Certificate {
+		template.SerialNumber, template.NotBefore = big.NewInt(serial), c.Now().Add(-time.Hour)
+		der, err := x509.CreateCertificate(rand.Reader, template, root, public, rootKey)
+		check(err)
+		leaf, err := x509.ParseCertificate(der)
+		check(err)
+		return leaf
+	}
+	client := issue(2, &x509.Certificate{Subject: pkix.Name{CommonName: "wh_test"}, NotAfter: c.Now().Add(24 * time.Hour),
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, KeyUsage: x509.KeyUsageDigitalSignature}, key.Public())
+	serverKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check(err)
+	serverLeaf := issue(3, &x509.Certificate{Subject: pkix.Name{CommonName: "127.0.0.1"}, NotAfter: c.Now().Add(24 * time.Hour),
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}, serverKey.Public())
+	check(linuxAtomic(rootPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}), 0600))
+	check(linuxWriteJSON(filepath.Join(state, "identity.json"), linuxIdentity{ID: "wh_test", Certificate: client.Raw, Expiry: client.NotAfter}))
+	var presented [][]byte
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, cert := range r.TLS.PeerCertificates {
+			presented = append(presented, cert.Raw)
+		}
+		if r.URL.Path != "/worker/v1/certificate-requests" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	// The server's own clock judges validity here, so only presence and
+	// identity of the client certificate are checked.
+	server.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert, Certificates: []tls.Certificate{{Certificate: [][]byte{serverLeaf.Raw}, PrivateKey: serverKey}}}
+	server.StartTLS()
+	defer server.Close()
+	config.Server = server.URL
+	before := linuxTreeDigest(t, state)
+	r, err := linuxSubmitEnrolled(t.Context(), c, config, state, rootPath, "nginx")
+	if err != nil || r.status != http.StatusAccepted || len(presented) != 1 || !bytes.Equal(presented[0], client.Raw) {
+		t.Fatalf("mTLS submit: %d %v, presented %d certificates", r.status, err, len(presented))
+	}
+	if linuxTreeDigest(t, state) != before {
+		t.Fatal("headless submit changed agent state")
+	}
+	c.Advance(25 * time.Hour)
+	if _, err := linuxSubmitEnrolled(t.Context(), c, config, state, rootPath, "auto"); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expired identity: %v", err)
+	}
+}
+
+func linuxTreeDigest(t *testing.T, dir string) string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, entry := range entries {
+		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.WriteString(entry.Name() + ":" + linuxDigest(raw) + ";")
+	}
+	return b.String()
 }

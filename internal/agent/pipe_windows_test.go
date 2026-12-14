@@ -1236,3 +1236,432 @@ func TestShellExecuteInfoLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestPipeDescriptorDeniesNetworkAndAllowsInteractiveRead(t *testing.T) {
+	sd, err := windows.SecurityDescriptorFromString(requestPipeSDDL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner.String() != "S-1-5-18" {
+		t.Fatalf("request pipe owner = %v, %v", owner, err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil || dacl.AceCount != 3 {
+		t.Fatalf("request pipe DACL = %v, %v", dacl, err)
+	}
+	want := []struct {
+		kind byte
+		sid  string
+		mask windows.ACCESS_MASK
+	}{
+		{windows.ACCESS_DENIED_ACE_TYPE, "S-1-5-2", windows.GENERIC_ALL},
+		{windows.ACCESS_ALLOWED_ACE_TYPE, "S-1-5-18", windows.GENERIC_ALL},
+		{windows.ACCESS_ALLOWED_ACE_TYPE, "S-1-5-4", windows.GENERIC_READ},
+	}
+	for i, w := range want {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, uint32(i), &ace); err != nil {
+			t.Fatal(err)
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
+		if ace.Header.AceType != w.kind || sid != w.sid || ace.Mask != w.mask {
+			t.Errorf("ACE %d = type %d %s %#x", i, ace.Header.AceType, sid, ace.Mask)
+		}
+	}
+	if requestPipeName == statusPipeName || strings.Contains(statusPipeName, "request") {
+		t.Fatal("the request code must not share the status pipe")
+	}
+}
+
+func testRequestPipe(t *testing.T, suffix string) (*uint16, windows.Handle, string) {
+	t.Helper()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := user.User.Sid.String()
+	name, err := windows.UTF16PtrFromString(`\\.\pipe\vernimp-request-` + suffix + "-" + filepath.Base(filepath.Dir(t.TempDir())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;GR;;;" + sid + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := newStatusPipe(name, sd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name, h, sid
+}
+
+func TestRequestPipeServesTheCodeOnlyToAnAllowedClient(t *testing.T) {
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	current := func() (string, time.Time) { return "ABCDEFGHJK", now.Add(9 * time.Minute) }
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var session uint32
+	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &session); err != nil {
+		t.Fatal(err)
+	}
+	for _, allowed := range []bool{true, false} {
+		name, h, sid := testRequestPipe(t, map[bool]string{true: "allowed", false: "refused"}[allowed])
+		ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Second)
+		var seen requestClient
+		var inspectErr error
+		served := make(chan error, 1)
+		go func() {
+			if err := connectStatus(ctx, h); err != nil {
+				served <- err
+				return
+			}
+			served <- serveRequestCode(ctx, h, func(h windows.Handle) error {
+				seen, inspectErr = inspectRequestClient(h)
+				if !allowed {
+					return errRequestClient
+				}
+				return nil
+			}, current)
+			_ = windows.CloseHandle(h)
+		}()
+		code, expires, err := readRequestCode(ctx, name, sid, now)
+		if serveErr := <-served; serveErr != nil {
+			t.Fatal(serveErr)
+		}
+		cancel()
+		if allowed && (err != nil || code != "ABCDEFGHJK" || !expires.Equal(now.Add(9*time.Minute))) {
+			t.Fatalf("allowed client: %q %v %v", code, expires, err)
+		}
+		if !allowed && (err == nil || code != "") {
+			t.Fatalf("refused client received %q, %v", code, err)
+		}
+		// What Windows records about the client, not what it says.
+		if inspectErr != nil || seen.pid != uint32(os.Getpid()) || !strings.EqualFold(filepath.Clean(seen.image), filepath.Clean(exe)) ||
+			seen.session != session || seen.tokenSession != session || seen.user != sid {
+			t.Fatalf("client facts = %+v, %v", seen, inspectErr)
+		}
+		if seen.allowed(`C:\Program Files\VERNIMP Agent\tray\vernimp-agent.exe`) {
+			t.Fatal("a process other than the installed tray was accepted")
+		}
+	}
+}
+
+func TestRequestClientMustBeTheInteractiveTray(t *testing.T) {
+	tray := `C:\Program Files\VERNIMP Agent\tray\vernimp-agent.exe`
+	ok := requestClient{pid: 42, session: 1, tokenSession: 1, image: `c:\program files\vernimp agent\TRAY\vernimp-agent.exe`, user: "S-1-5-21-1-2-3-1001", interactive: true}
+	if !ok.allowed(tray) {
+		t.Fatal("the interactive tray was refused")
+	}
+	for name, change := range map[string]func(*requestClient){
+		"session 0 service":        func(r *requestClient) { r.session, r.tokenSession = 0, 0 },
+		"token from another login": func(r *requestClient) { r.tokenSession = 2 },
+		"not interactive":          func(r *requestClient) { r.interactive = false },
+		"network logon":            func(r *requestClient) { r.network = true },
+		"SYSTEM":                   func(r *requestClient) { r.user = systemSID },
+		"LocalService":             func(r *requestClient) { r.user = "S-1-5-19" },
+		"NetworkService":           func(r *requestClient) { r.user = "S-1-5-20" },
+		"service image":            func(r *requestClient) { r.image = `C:\Program Files\VERNIMP Agent\vernimp-agent.exe` },
+		"other image":              func(r *requestClient) { r.image = `C:\Temp\VERNIMP\vernimp-agent.exe` },
+		"unknown process":          func(r *requestClient) { r.pid = 0 },
+	} {
+		r := ok
+		change(&r)
+		if r.allowed(tray) {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if ok.allowed("") {
+		t.Fatal("an unknown tray path accepted any client")
+	}
+}
+
+func TestRequestCodeReaderRefusesStaleOrMalformedMessages(t *testing.T) {
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{"code":"ABCDEFGHJK","expires":"2026-12-11T00:09:00Z"}`, true},
+		{`{}`, false}, // no code: an older server or a used code
+		{`{"code":"ABCDEFGHJK","expires":"2026-12-11T00:00:00Z"}`, false},
+		{`{"code":"ABCDEFGHJK","expires":"2026-12-11T00:10:01Z"}`, false},
+		{`{"code":"abcdefghjk","expires":"2026-12-11T00:09:00Z"}`, false},
+		{`{"code":"ABCDEFGHJK"}`, false},
+		{`not json`, false},
+	} {
+		name, h, sid := testRequestPipe(t, "message")
+		ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Second)
+		go func() {
+			if connectStatus(ctx, h) == nil {
+				_ = serveStatus(ctx, h, []byte(tt.body))
+			}
+			_ = windows.CloseHandle(h)
+		}()
+		code, _, _ := readRequestCode(ctx, name, sid, now)
+		cancel()
+		if (code != "") != tt.ok {
+			t.Errorf("%s: code %q", tt.body, code)
+		}
+	}
+	name, h, _ := testRequestPipe(t, "owner")
+	ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go func() {
+		if connectStatus(ctx, h) == nil {
+			_ = serveStatus(ctx, h, []byte(`{"code":"ABCDEFGHJK","expires":"2026-12-11T00:09:00Z"}`))
+		}
+		_ = windows.CloseHandle(h)
+	}()
+	if code, _, err := readRequestCode(ctx, name, systemSID, now); code != "" || !errors.Is(err, errPipeOwner) {
+		t.Fatalf("read a code from a pipe that SYSTEM does not own: %q %v", code, err)
+	}
+}
+
+func TestRequestCodeIsAbsentWithoutTheServicePipe(t *testing.T) {
+	// No service on this test host serves the installed tray's pipe to a test
+	// binary: an older agent, a stopped service and a refused client all read
+	// as no code, so the browser link alone remains.
+	c := clock.NewFake(time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC))
+	if code, expires := ReadRequestCode(t.Context(), c); code != "" || !expires.IsZero() {
+		t.Fatalf("unexpected request code %q", code)
+	}
+}
+
+func TestBridgeReplyRequestCodeMustBeWellFormed(t *testing.T) {
+	if !validReply(Reply{Status: 204, RequestCode: "ABCDEFGHJK"}) || !validReply(Reply{Status: 204}) {
+		t.Fatal("valid bridge reply refused")
+	}
+	for _, code := range []string{"abcdefghjk", "ABCDEFGHJ", "ABCDE FGHJK", strings.Repeat("A", 4000)} {
+		if validReply(Reply{Status: 204, RequestCode: code}) {
+			t.Fatalf("bridge reply with request code %q accepted", code)
+		}
+	}
+}
+
+func TestTrayRequestPageShowsTheCodeUntilItExpires(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	c := clock.NewFake(now)
+	w := &trayWindow{clock: c, status: Status{Hostname: "win.lab.example", ConsoleURL: "https://console.lab.example", Condition: "connected", Mode: "inspect", LastContact: now}}
+	module, _, _ := getTrayModule.Call(0)
+	name := windows.StringToUTF16Ptr("VERNIMPAgentTrayWindow")
+	class := trayClass{proc: windows.NewCallback(w.windowProc), module: windows.Handle(module), className: name}
+	class.size = uint32(unsafe.Sizeof(class))
+	if ok, _, err := registerTrayClass.Call(uintptr(unsafe.Pointer(&class))); ok == 0 {
+		t.Fatal(err)
+	}
+	defer func() { unregisterTrayClass.Call(uintptr(unsafe.Pointer(name)), module) }()
+	defer w.closeStatus()
+	read := func(h uintptr) string {
+		var b [512]uint16
+		user32.NewProc("GetWindowTextW").Call(h, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+		return windows.UTF16ToString(b[:])
+	}
+	// The code arrives after Request certificate: the Requests page opens.
+	w.code, w.codeExpires, w.codeRead = "ABCDEFGHJK", now.Add(requestCodeLifetime), now
+	w.codeArrived(true)
+	if w.panel.hwnd == 0 || w.panel.page != statusRequests {
+		t.Fatal("Request certificate with a code did not open the Requests page")
+	}
+	if read(w.panel.labels[1]) != "Request code" || read(w.panel.values[1]) != "ABCDE FGHJK" || read(w.panel.values[2]) != "Up to 10 minutes, one use" ||
+		read(w.panel.labels[3]) != "Already sent?" || read(w.panel.values[3]) != "Ask an administrator" ||
+		!strings.Contains(read(w.panel.summary), "shows this host") || read(w.panel.values[0]) != "win.lab.example" {
+		t.Fatalf("request page: %q %q %q", read(w.panel.labels[1]), read(w.panel.values[1]), read(w.panel.values[2]))
+	}
+	testTrayPainting(t, &w.panel)
+	w.panel.selectPage(statusRequests)
+	// Each 5-second refresh reads the pipe again while the page is open.
+	refresh := func(step time.Duration, code string) {
+		c.Advance(step)
+		w.stateMu.Lock()
+		w.code, w.codeRead = code, c.Now()
+		w.stateMu.Unlock()
+		w.updateStatus()
+	}
+	for range 54 {
+		refresh(5*time.Second, "ABCDEFGHJK")
+	}
+	if read(w.panel.values[2]) != "Up to 6 minutes, one use" {
+		t.Fatalf("validity did not count down: %q", read(w.panel.values[2]))
+	}
+	// A window left open: once the pipe stops serving the code (withdrawn by a
+	// poll answer without it or after 401/403/409, service restarted or
+	// stopped, or a read that stalls), it leaves the screen within the
+	// freshness bound. That bound covers only the local pipe contact: a code
+	// used or dropped by a server restart stays served until the next poll.
+	c.Advance(requestCodeFresh)
+	w.updateStatus()
+	if read(w.panel.values[1]) != "ABCDE FGHJK" {
+		t.Fatal("a code confirmed within the bound disappeared")
+	}
+	c.Advance(time.Second)
+	w.updateStatus()
+	if read(w.panel.values[1]) != "Your VERNIMP account" || w.code != "" || !strings.Contains(read(w.panel.summary), "No request code") {
+		t.Fatal("a code the service no longer confirms is still shown")
+	}
+	// A read after a withdrawal returns no code: the page says so at once.
+	w.stateMu.Lock()
+	w.code, w.codeExpires, w.codeRead = "ABCDEFGHJK", c.Now().Add(time.Minute), c.Now()
+	w.stateMu.Unlock()
+	w.updateStatus()
+	refresh(5*time.Second, "")
+	if read(w.panel.values[1]) != "Your VERNIMP account" {
+		t.Fatal("a withdrawn code is still shown")
+	}
+	// The local expiry wins even while the service still serves the code.
+	w.stateMu.Lock()
+	w.code, w.codeExpires, w.codeRead = "ABCDEFGHJK", c.Now().Add(4*time.Second), c.Now()
+	w.stateMu.Unlock()
+	refresh(5*time.Second, "ABCDEFGHJK")
+	if read(w.panel.values[1]) != "Your VERNIMP account" || w.code != "" {
+		t.Fatal("expired code is still shown")
+	}
+	// A server without request codes: the page offers sign-in.
+	w.codeArrived(true)
+	if read(w.panel.values[1]) != "Your VERNIMP account" {
+		t.Fatal("no code changed the request page")
+	}
+	// Leaving the Requests page drops the code from tray memory.
+	w.stateMu.Lock()
+	w.code, w.codeExpires, w.codeRead = "ABCDEFGHJK", c.Now().Add(time.Minute), c.Now()
+	w.stateMu.Unlock()
+	w.updateStatus()
+	traySend.Call(w.panel.hwnd, 0x111, statusNav+statusOverview, 0)
+	if w.panel.page != statusOverview || w.code != "" || w.panel.code != "" {
+		t.Fatal("the code stayed in memory after leaving the Requests page")
+	}
+	// A read that finishes after the person left the page is dropped.
+	w.stateMu.Lock()
+	w.code, w.codeExpires, w.codeRead = "ABCDEFGHJK", c.Now().Add(time.Minute), c.Now()
+	w.stateMu.Unlock()
+	w.codeArrived(false)
+	if w.code != "" || w.panel.code != "" {
+		t.Fatal("a late read kept the code off the Requests page")
+	}
+	w.panel.selectPage(statusRequests)
+	w.code, w.codeExpires, w.codeRead = "ABCDEFGHJK", c.Now().Add(time.Minute), c.Now()
+	w.closeStatus()
+	if w.code != "" {
+		t.Fatal("closing the status window kept the code in tray memory")
+	}
+	// A code that arrives for a closed window is dropped, not shown.
+	w.code, w.codeExpires, w.codeRead = "ABCDEFGHJK", c.Now().Add(time.Minute), c.Now()
+	w.codeArrived(false)
+	if w.panel.hwnd != 0 || w.code != "" {
+		t.Fatal("a background code fetch opened the window or kept the code")
+	}
+}
+
+// The Requests page copy must fit the native controls at both layouts: the
+// summary in its two lines, each label and value on its line.
+func TestTrayRequestPageCopyFitsTheWindow(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	w := &trayWindow{clock: clock.NewFake(now), status: Status{Hostname: "win-app-01.lab.example", ConsoleURL: "https://console.lab.example", Condition: "connected", Mode: "inspect", LastContact: now}}
+	module, _, _ := getTrayModule.Call(0)
+	name := windows.StringToUTF16Ptr("VERNIMPAgentTrayWindow")
+	class := trayClass{proc: windows.NewCallback(w.windowProc), module: windows.Handle(module), className: name}
+	class.size = uint32(unsafe.Sizeof(class))
+	if ok, _, err := registerTrayClass.Call(uintptr(unsafe.Pointer(&class))); ok == 0 {
+		t.Fatal(err)
+	}
+	defer func() { unregisterTrayClass.Call(uintptr(unsafe.Pointer(name)), module) }()
+	defer w.closeStatus()
+	drawText := user32.NewProc("DrawTextW")
+	getDC, releaseDC := user32.NewProc("GetDC"), user32.NewProc("ReleaseDC")
+	selectObject := gdi32.NewProc("SelectObject")
+	// measure returns the height DrawText needs for text wrapped at the
+	// control's width, in the control's own font.
+	measure := func(h uintptr, text string) (int32, int32) {
+		t.Helper()
+		var bounds trayRect
+		user32.NewProc("GetClientRect").Call(h, uintptr(unsafe.Pointer(&bounds)))
+		font, _, _ := traySend.Call(h, 0x31, 0, 0) // WM_GETFONT
+		dc, _, _ := getDC.Call(h)
+		defer releaseDC.Call(h, dc)
+		old, _, _ := selectObject.Call(dc, font)
+		defer selectObject.Call(dc, old)
+		r := trayRect{right: bounds.right}
+		text16, _ := windows.UTF16FromString(text)
+		drawText.Call(dc, uintptr(unsafe.Pointer(&text16[0])), ^uintptr(0), uintptr(unsafe.Pointer(&r)), 0x410|0x800) // DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX
+		var line trayRect
+		one, _ := windows.UTF16FromString("Ag")
+		drawText.Call(dc, uintptr(unsafe.Pointer(&one[0])), ^uintptr(0), uintptr(unsafe.Pointer(&line)), 0x400|0x800)
+		return r.bottom, line.bottom
+	}
+	for _, width := range []int32{statusWidth, statusWidth - 1} {
+		if w.buildStatusForArea(trayRect{right: width, bottom: statusHeight}) == 0 {
+			t.Fatal("could not create native status controls")
+		}
+		for _, code := range []string{"", "ABCDEFGHJK"} {
+			w.stateMu.Lock()
+			w.code, w.codeExpires, w.codeRead = code, now.Add(requestCodeLifetime), now
+			w.stateMu.Unlock()
+			w.updateStatus()
+			w.panel.selectPage(statusRequests)
+			c := w.panel.last.contentWithCode(statusRequests, w.panel.origin, w.panel.canRequest, w.panel.code, w.panel.validity)
+			var box trayRect
+			user32.NewProc("GetClientRect").Call(w.panel.summary, uintptr(unsafe.Pointer(&box)))
+			// The measurement must be able to fail.
+			if height, line := measure(w.panel.summary, strings.Repeat(c.summary+" ", 2)); height <= 2*line || line < 10 {
+				t.Fatalf("text measurement is not sensitive: %d px for 4 lines, line %d px", height, line)
+			}
+			if height, line := measure(w.panel.values[0], strings.Repeat("long-value ", 6)); height <= line {
+				t.Fatal("text measurement does not detect a wrapping value")
+			}
+			if height, line := measure(w.panel.summary, c.summary); height > box.bottom || height > 2*line {
+				t.Errorf("width %d, code %q: summary needs %d px, has %d: %q", width, code, height, box.bottom, c.summary)
+			}
+			for i, row := range c.rows {
+				for _, cell := range []struct {
+					h    uintptr
+					text string
+				}{{w.panel.labels[i], row[0]}, {w.panel.values[i], row[1]}} {
+					if height, line := measure(cell.h, cell.text); height > line {
+						t.Errorf("width %d, code %q: %q wraps", width, code, cell.text)
+					}
+				}
+			}
+		}
+		w.closeStatus()
+	}
+}
+
+// The confirmation names an open setup; nothing else about the uninstall
+// changes, because the state directory with the record is kept.
+func TestUninstallConfirmationNamesAnOpenLdapsSetup(t *testing.T) {
+	var asked string
+	code := uninstallPrompt{
+		elevated:  func() bool { return true },
+		relaunch:  func() (uint32, error) { t.Fatal("relaunch"); return 0, nil },
+		confirm:   func(text string) bool { asked = text; return false },
+		inform:    func(string, bool) {},
+		uninstall: func() (UninstallResult, error) { t.Fatal("uninstalled without consent"); return UninstallResult{}, nil },
+		notice:    func() string { return "\n\nA first LDAPS setup is unfinished." },
+	}.run()
+	if code != uninstallExitCancelled || !strings.HasPrefix(asked, uninstallConfirm) || !strings.HasSuffix(asked, "A first LDAPS setup is unfinished.") {
+		t.Fatalf("%d %q", code, asked)
+	}
+}
+
+func TestBridgeReplyAcceptsOnlyRecordedLdapsPhases(t *testing.T) {
+	for phase, ok := range map[string]bool{"": true, "intent": true, "written": true, "recovering": true, "done": false, "Intent": false} {
+		if validReply(Reply{LdapsInitialize: phase}) != ok {
+			t.Errorf("%q", phase)
+		}
+		var reply Reply
+		if !decodeBridgeReply([]byte(`{"status":204,"ldaps_initialize":"`+phase+`"}`), &reply) ||
+			reply.Status != 204 || reply.LdapsInitialize != ldapsSetupPhase(phase) {
+			t.Errorf("bridge did not preserve the reply with phase %q", phase)
+		}
+	}
+	var invalid Reply
+	if decodeBridgeReply([]byte(`{"status":700,"ldaps_initialize":"later"}`), &invalid) {
+		t.Fatal("an unknown phase must not mask an invalid response")
+	}
+}

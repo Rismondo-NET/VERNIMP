@@ -9,6 +9,20 @@
 
   // ---- deliveries -----------------------------------------------------------------------------
   const MODE_WORDS = { deploy: 'Deliver and select', import: 'Import only' };
+  // A certificate store is installed and read back, never selected. A delivery to stores and services keeps both.
+  const storeCount = (d) => (d.bindings || []).filter(pieces.storePlace).length;
+  function modeWords(d) {
+    const stores = d.mode === 'deploy' ? storeCount(d) : 0;
+    if (!stores) return MODE_WORDS[d.mode] || d.mode;
+    return stores === d.bindings.length ? 'Install in the certificate store' : 'Deliver and select (certificate store: install only)';
+  }
+  function noCheckYet(d) {
+    const stores = storeCount(d);
+    if (stores && stores === d.bindings.length) return empty('No live check', 'A certificate store has no live check. The agent reads the store back on the host instead.');
+    return empty('No check yet', stores
+      ? 'Endpoints are checked live after the certificate is selected. A certificate store has no live check.'
+      : 'Endpoints are checked live after the certificate is selected.');
+  }
 
   views.deployments = {
     section: 'deployments',
@@ -23,7 +37,7 @@
                 html`<a href="#deployments/${d.id}"><strong>${d.certificateName}</strong></a>`,
                 html`<a href="#consumers/${d.consumerId}">${d.consumerName}</a>`,
                 `Version ${d.versionNumber}`,
-                MODE_WORDS[d.mode] || d.mode,
+                modeWords(d),
                 html`${pieces.deliveryChip(d, d.bindings.length === 1 ? d.bindings[0] : null)}${(model.isParked(d) || d.state === 'rolled_back') && html`<small>${V.causes.sentence(d.failure, d.error || d.cause)}</small>`}`,
                 when(d.updatedAt),
               ]), 'Deliveries, newest first')
@@ -60,7 +74,13 @@
     },
     busy: (d) => model.isActive(d),
     render(d) {
-      const retry = model.isParked(d) && d.mode && !model.retryRestriction(d);
+      // The server offers retirement only for a stopped delivery whose places were all removed before it
+      // changed anything. Then a retry has nowhere to deliver, so Retire takes its place. Who may retire is
+      // the server's answer for this person (a global administrator, or a team manager it admits): the
+      // console adds no role check of its own and infers nothing from the delivery's state.
+      const retirable = d.actions?.retire?.allowed === true;
+      const retireButton = retirable ? button('Retire delivery…', { action: 'retire-delivery', data: { deployment: d.id }, tone: 'primary' }) : '';
+      const retry = model.isParked(d) && d.mode && !model.retryRestriction(d) && !retirable;
       const retryButton = retry ? button('Retry delivery', { action: 'retry-delivery', data: { consumer: d.consumerId, deployment: d.id }, tone: 'primary', ...pieces.deliveryAccess(d.mode, d.teamManaged) }) : '';
       const rollbackButton = may('manage') && d.actions?.rollback?.allowed && !d.actions?.checkUpload?.allowed
         ? button('Roll back delivery', { action: 'rollback-delivery' }) : '';
@@ -68,8 +88,8 @@
       const primary = withCause ? '' : retryButton;
       const places = d.bindings.length ? d.bindings : [null];
       const successorLink = (id) => html`<a href="#deployments/${id}">${d.successorNames?.[id] || 'Open superseding delivery'}</a>`;
-      return html`${title(`${d.certificateName} on ${d.consumerName}`, `Version ${d.versionNumber}, ${MODE_WORDS[d.mode] || d.mode}`,
-        (primary || rollbackButton) && html`${primary}${rollbackButton}`)}
+      return html`${title(`${d.certificateName} on ${d.consumerName}`, `Version ${d.versionNumber}, ${modeWords(d)}`,
+        (primary || rollbackButton || retireButton) && html`${primary}${rollbackButton}${retireButton}`)}
         ${facts([
           ['State', pieces.deliveryChip(d, d.bindings.length === 1 ? d.bindings[0] : null)],
           ...(d.supersededBy ? [['Superseded by', successorLink(d.supersededBy)]] : []),
@@ -81,13 +101,15 @@
           ['Last change', when(d.updatedAt, { utc: true })],
         ])}
         ${model.isActive(d) && html`<p class="next-step" role="status"><strong>In progress.</strong> This page updates by itself.</p>`}
-        ${model.isParked(d) && html`<p class="next-step" role="status">${d.failure?.code === 'service_apply_unknown'
+        ${model.isParked(d) && html`<p class="next-step" role="status" id="delivery-next-step">${retirable
+          ? html`<strong>Nothing is left to deliver.</strong> Every place this delivery planned was removed before it changed anything. Retire it to close it: its history stays, it is not retried, and nothing is sent to the target.`
+          : d.failure?.code === 'service_apply_unknown'
           ? html`<a href="#jobs/${d.jobId}">Review activation in the job</a> before starting another delivery.`
           : retry ? html`Retry resumes this job with version ${d.versionNumber}. It never orders a certificate. ${d.bindings.length > 1 && `This job covers ${d.bindings.length} bindings.`}`
             : 'Review the job and the affected bindings before starting another delivery.'}
           ${!may('manage') && ' An administrator must grant any missing production approval.'}</p>`}
         ${places.map((p, i) =>
-          panel(p ? p.binding : 'Delivery', html`${p?.supersededBy && p.supersededBy !== d.supersededBy && html`<p>Superseded by ${successorLink(p.supersededBy)}.</p>`}
+          panel(p ? (pieces.storePlace(p) ? model.placeLabel({ kind: p.kind }) : p.binding) : 'Delivery', html`${p?.supersededBy && p.supersededBy !== d.supersededBy && html`<p>Superseded by ${successorLink(p.supersededBy)}.</p>`}
             ${pieces.deliveryBody(d, { retry: withCause ? retryButton : '', cause: i === 0, place: p, versions: d.versions, worker: d.worker, propagation: d.propagation, job: d.job, endpoints: p ? d.endpoints.filter((e) => e.bindingId === p.bindingId) : d.endpoints })}
             ${d.actions?.checkUpload?.allowed && p?.state === 'binding' && !p.supersededBy &&
               button('Check upload', { action: 'check-parked-upload', data: { binding: p.bindingId } })}`,
@@ -103,12 +125,87 @@
                 pieces.CHAIN[o.chainResult] ? chip(...pieces.CHAIN[o.chainResult]) : chip('neutral', o.chainResult || 'Not checked'),
                 pieces.nameCheck(o),
               ]), 'All endpoint checks of this delivery')
-          : empty('No check yet', 'Endpoints are checked live after the certificate is selected.'), { count: d.observations.length })}`;
+          : noCheckYet(d), { count: d.observations.length })}`;
     },
   };
 
+  // ---- retiring a stopped delivery that has nothing left to do -----------------------------------
+  // Offered only where the server's delivery view says it may (actions.retire). Shown once: the server
+  // checks everything again, a refusal says why and is not offered again, and when no answer came the
+  // delivery is read back before anything else is tried.
+  const retireKey = api.keyed();
+  /** The server's reason, without the delivery's internal ID it starts with. */
+  const retireRefusal = (failure) => {
+    const reason = V.forms.plain(String(failure?.message || '').replace(/^(conflict:\s*)?delivery \S+ was not retired:\s*/i, ''));
+    return reason || 'The server refused without a reason.';
+  };
+  V.actions.register('retire-delivery', (el) => {
+    const d = V.current?.data;
+    if (!d || d.id !== el.dataset.deployment || d.actions?.retire?.allowed !== true) return;
+    const { openModal, closeModal, toast } = V.ui;
+    const root = openModal(html`<h2 id="modal-title">Retire this delivery?</h2>
+      <p>Delivery of <strong class="break">${d.certificateName}</strong>, version ${d.versionNumber}, to <strong class="break">${d.consumerName}</strong>. It stopped, and every place it planned was removed before it changed anything.</p>
+      <ul class="spaced-list" id="retire-effects">
+        <li>Its record, plan and history stay in Deliveries and History.</li>
+        <li>It is not retried: its job is cancelled.</li>
+        <li>Nothing is sent to ${d.consumerName} and nothing on it changes.</li>
+        <li>The delivery alert for this certificate on ${d.consumerName} closes if no other unresolved failure stands behind it.</li>
+      </ul>
+      <div id="retire-outcome" role="alert" tabindex="-1"></div>
+      <div class="dialog-footer" id="retire-footer">
+        <button type="button" id="retire-cancel">Cancel</button>
+        <button type="button" class="primary" id="retire-submit">Retire delivery</button>
+      </div>`);
+    const outcome = $('#retire-outcome', root);
+    const footer = $('#retire-footer', root);
+    const submit = $('#retire-submit', root);
+    $('#retire-cancel', root).onclick = closeModal;
+    // After a refusal or an unknown outcome the only way on is to read the delivery again.
+    const settleWith = (markup, label) => {
+      put(outcome, markup);
+      put(footer, html`<button type="button" class="primary" id="retire-reload">${label}</button>`);
+      $('#retire-reload', root).onclick = () => {
+        closeModal();
+        V.app.reload();
+      };
+      outcome.focus();
+    };
+    let sent = false;
+    submit.onclick = async () => {
+      if (sent) return;
+      sent = true;
+      submit.disabled = true;
+      submit.textContent = 'Retiring…';
+      const params = { id: d.id };
+      let result;
+      try {
+        result = await api.call('retireDeployment', { params, idempotencyKey: retireKey(params, 'retire') });
+      } catch (failure) {
+        if (failure?.status === 401) {
+          // The shell asks for the sign-in; nothing was done, so the same request may be sent again.
+          sent = false;
+          submit.disabled = false;
+          submit.textContent = 'Retire delivery';
+          return;
+        }
+        if (failure?.unreachable || (failure?.status >= 500 && !failure.updateHold)) {
+          return settleWith(html`<div class="notice"><p><strong>The outcome is unknown.</strong> ${failure?.unreachable ? 'No answer came from the server.' : V.forms.plain(failure.message)}</p>
+            <p>The delivery may or may not have been retired. Reload it to see its state before trying again.</p></div>`, 'Reload delivery');
+        }
+        return settleWith(html`<div class="notice"><p><strong>The delivery was not retired.</strong> ${retireRefusal(failure)}</p>
+          <p>Nothing was changed. Reload the delivery to see what the server offers now.</p></div>`, 'Reload delivery');
+      }
+      retireKey.forget(params, 'retire');
+      closeModal();
+      toast(`Delivery retired. Its history is kept and nothing was sent to ${d.consumerName}.${result?.alertClosed === true ? ' Its delivery alert was closed.' : ''}`, { tone: 'success' });
+      V.app.refreshAlerts?.();
+      V.app.reload();
+    };
+    submit.focus();
+  });
+
   // ---- jobs -----------------------------------------------------------------------------------
-  const KIND_WORDS = { discovery_ct_poll: 'Check public certificate logs', discovery_scan: 'Scan for certificates', retire_import: 'Remove a superseded certificate import', issue: 'Order a certificate', deploy: 'Deliver a certificate', rollback: 'Roll back a delivery', read_back_delivery: 'Read the selected certificate', inspect_host: 'Inspect a host', windows_dns_cleanup: 'Remove a Windows DNS challenge' };
+  const KIND_WORDS = { discovery_ct_poll: 'Check public certificate logs', discovery_scan: 'Scan for certificates', retire_import: 'Remove a superseded certificate import', issue: 'Order a certificate', deploy: 'Deliver a certificate', initialize_binding: 'Set up a binding for the first time', preflight_binding: 'Check a binding before its first setup', rollback: 'Roll back a delivery', read_back_delivery: 'Read the selected certificate', inspect_host: 'Inspect a host', windows_dns_cleanup: 'Remove a Windows DNS challenge' };
   const JOB_STATE = {
     queued: ['neutral', 'Queued'],
     running: ['info', 'Running'],
@@ -142,6 +239,19 @@
     }
     for (const x of w.hosts) names.set('worker_host' + x.id, { name: x.hostname, href: `#hosts/${x.id}` });
     return names;
+  }
+  /**
+   * A delivery job can finish while the live check of what it delivered still found a problem. The job
+   * row says so next to "Succeeded", in the words of the Deliveries page, so the two never disagree.
+   */
+  function liveCheckAfter(names, j) {
+    if (j.kind !== 'deploy' || j.state !== 'succeeded' || j.subjectType !== 'deployment') return '';
+    const subject = names.get('deployment' + j.subjectId);
+    const d = subject?.deployment;
+    if (!d || d.state !== 'succeeded') return '';
+    const [tone, label] = model.deliveryLabel(d);
+    if (tone !== 'warning' && tone !== 'error') return '';
+    return html`<small><a href="${subject.href}">Delivered · Live check: ${label}</a></small>`;
   }
   const ctWaiting = (job) => job.kind === 'discovery_ct_poll' && job.state === 'queued' && job.nextRunAt &&
     job.cause?.code === 'discovery_ct_poll_failed';
@@ -205,13 +315,21 @@
                 html`<a href="#jobs/${j.id}"><strong>${KIND_WORDS[j.kind] || j.kind}</strong></a>`,
                 subject(names, j),
                 html`${jobChip(j.state)}${ctWaiting(j) ? html`<small>Waiting for the next attempt</small>` : !ctScheduled(j) && (j.cause || j.error) && !(discoveryRun(j) && j.state === 'cancelled') && html`<small>${V.causes.sentence(j.cause, j.error)}</small>`}
-                  ${j.issueRecovery && html`<small>${model.issueGuidance[model.issueRecovery(j)]}</small>`}`,
+                  ${j.issueRecovery && html`<small>${model.issueGuidance[model.issueRecovery(j)]}</small>`}
+                  ${liveCheckAfter(names, j)}`,
                 when(j.createdAt),
-                j.state === 'queued' && j.nextRunAt ? when(j.nextRunAt) : '',
+                j.state === 'queued' && j.nextRunAt ? when(j.nextRunAt) : html`<span class="muted" aria-label="None scheduled">—</span>`,
               ]), 'Jobs, newest first')
           : empty('No jobs yet', 'Jobs appear when a certificate is ordered or delivered.'), { count: sorted.length })}`;
     },
   };
+
+  /** The check of the one binding a stopped delivery or first setup concerns, for causes that lead there. */
+  function setupHref(j) {
+    const d = j.delivery?.deployment;
+    const places = d?.bindings || [];
+    return d && places.length === 1 && V.firstSetup ? V.firstSetup.href(d.consumerId, places[0].bindingId) : '';
+  }
 
   views.job = {
     section: 'jobs',
@@ -221,7 +339,7 @@
       const { id } = route;
       const [job, names, { teams }] = await Promise.all([load('job', { id }), jobSubjects(), V.teamAccess()]);
       await discoverySubjects(names, [job], route);
-      const delivery = ['deploy', 'rollback'].includes(job.kind) && job.subjectType === 'deployment' && names.get('deployment' + job.subjectId);
+      const delivery = ['deploy', 'rollback', 'initialize_binding'].includes(job.kind) && job.subjectType === 'deployment' && names.get('deployment' + job.subjectId);
       // The order check includes every destination and connection. Team membership alone cannot prove it.
       const certificate = job.kind === 'issue' && job.subjectType === 'certificate' && model.isParked(job)
         ? await load(job.approvalQuestion?.action === 'standing' ? 'certificateWithDestinations' : 'certificate', { id: job.subjectId }) : null;
@@ -232,7 +350,10 @@
     render(j) {
       const adminAction = ['issue', 'retire_import'].includes(j.kind);
       const recovery = model.issueRecovery(j, j.adcsRequest);
-      const { allowed: retryAllowed, reason: retryReason } = j.orderPermission && !j.approvalQuestion ? j.orderPermission : adminAction
+      // A first setup resumes only under its own approval and only by a global administrator; no team role stands in.
+      const firstSetup = j.kind === 'initialize_binding';
+      const { allowed: retryAllowed, reason: retryReason } = firstSetup ? { allowed: may('manage') && V.ui.role() !== 'scoped', reason: 'Only a global administrator can resume a first setup.' }
+        : j.orderPermission && !j.approvalQuestion ? j.orderPermission : adminAction
         ? { allowed: may('manage'), reason: roleReason('manage') }
         : pieces.deliveryAccess(j.kind === 'rollback' ? 'rollback' : j.delivery?.mode, j.teamManaged);
       const applyIntent = j.cause?.code === 'service_apply_unknown' && j.cause.evidence?.applyIntent;
@@ -241,7 +362,7 @@
       const canStopWaiting = observeOnly && (resolve || j.state === 'queued');
       const waiting = V.model.PARKED.includes(j.state) && (!!j.approvalQuestion || /^needs approval/i.test(j.error || ''));
       const showRetry = model.canRetryJob(j, j.delivery?.deployment, j.adcsRequest);
-      const retryLabel = j.approvalQuestion?.action === 'standing' ? 'Approve unattended renewal…'
+      const retryLabel = firstSetup ? 'Resume first setup' : j.approvalQuestion?.action === 'standing' ? 'Approve unattended renewal…'
         : waiting && may('manage') ? 'Approve and retry…' : recovery === 'collect' ? 'Retry original order' : j.delivery?.mode === 'import' ? 'Retry import' : 'Retry job';
       const retryButton = showRetry ? button(retryLabel, { action: 'retry-job', data: { job: j.id, kind: j.kind, mode: j.delivery?.mode || '', label: `${KIND_WORDS[j.kind] || j.kind}: ${(j.names.get(j.subjectType + j.subjectId) || {}).name || j.subjectId}` }, tone: 'primary', allowed: retryAllowed, reason: retryReason }) : '';
       const once = showRetry && j.renewalCertificate && V.approvals.renewalButton(j.renewalCertificate, j);
@@ -266,7 +387,7 @@
           VERNIMP will try again automatically at ${when(j.nextRunAt)}. Earlier results remain available.</p>`}
         ${stopped && html`<p>${j.error || 'The check was cancelled.'}</p>`}
         ${recovery && html`<p class="notice" role="status">${model.issueGuidance[recovery]} <a href="#certificates/${j.subjectId}">Open certificate</a></p>`}
-        ${joined && V.causes.block(j.cause, { text: j.error, step: !recovery, queued: j.state === 'queued', tone: waiting ? 'warning' : 'error', retry: act, approve: act, key: j.id, certificateHref: j.subjectType === 'certificate' ? `#certificates/${j.subjectId}` : '', consumerHref: j.subjectType === 'consumer' ? `#consumers/${j.subjectId}` : '' })}
+        ${joined && V.causes.block(j.cause, { text: j.error, step: !recovery, queued: j.state === 'queued', tone: waiting ? 'warning' : 'error', retry: act, approve: act, key: j.id, certificateHref: j.subjectType === 'certificate' ? `#certificates/${j.subjectId}` : '', consumerHref: j.subjectType === 'consumer' ? `#consumers/${j.subjectId}` : '', setupHref: setupHref(j) })}
         ${canStopWaiting && html`<div class="actions" role="group" aria-label="Certificate activation">
           ${resolve && button('Check again', { action: 'resolve-service-apply', data: { job: j.id, intent: applyIntent, decision: 'check_again', note: j.cause.evidence.observeNote || '' }, allowed: retryAllowed, reason: retryReason })}
           ${button('Stop waiting for activation…', { action: 'resolve-service-apply', data: { job: j.id, intent: applyIntent, decision: 'stop_waiting' }, allowed: may('manage'), reason: roleReason('manage') })}

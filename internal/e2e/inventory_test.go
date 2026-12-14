@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 type endpointChecks map[string]func(*world, *client)
@@ -32,6 +33,13 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	for _, area := range slices.Sorted(maps.Keys(beforeSignOut)) {
 		beforeSignOut[area](w, c)
 	}
+	original, err := store.GetConsumer(w.ctx, w.app.DB.SQL(), w.consumerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unused := id(w, c.must(201, "POST", "/api/v1/consumers", map[string]any{"name": "Unused destination", "connectionProfileId": original.ConnectionProfileID, "adapter": original.Adapter}))
+	c.must(204, "PUT", "/api/v1/consumers/"+unused+"/name", map[string]any{"name": "Unused destination renamed", "currentName": "Unused destination"})
+	c.must(204, "DELETE", "/api/v1/consumers/"+unused, nil)
 	// Last of the consumer routes: the pairing ends, nothing is written.
 	writes := len(w.dev.Writes())
 	w.admin().must(204, "DELETE", "/api/v1/consumers/"+w.consumerID+"/bindings/"+w.bindingID, nil)
@@ -49,6 +57,16 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	admin.must(200, "POST", "/api/v1/deployments/"+dep.ID+"/upload-resolution", map[string]any{"bindingId": upload.bindingID})
 	const uploadRoute = "POST /api/v1/deployments/{id}/upload-resolution"
 	w.exercised[uploadRoute] = upload.exercised[uploadRoute]
+	// Retiring needs a stopped delivery left without a place, in its own world.
+	orphan, dep2 := orphanedParkedDelivery(t)
+	orphan.admin().must(200, "POST", "/api/v1/deployments/"+dep2["id"].(string)+"/retire", nil)
+	const retireRoute = "POST /api/v1/deployments/{id}/retire"
+	w.exercised[retireRoute] = orphan.exercised[retireRoute]
+	// The first setup of a binding needs an agent that runs it, in its own world.
+	ldaps := exerciseLDAPSInitialization(t)
+	for _, key := range ldapsInitializationRoutes {
+		w.exercised[key] = ldaps.exercised[key]
+	}
 
 	for _, r := range httpapi.Routes() {
 		if strings.HasPrefix(r.Path, "/worker/") {

@@ -98,8 +98,11 @@ Section
   IfFileExists "$EXEDIR\vernimp-setup.json" 0 +2
   StrCpy $R1 ' -SetupFile "$EXEDIR\vernimp-setup.json"'
   StrCmp $Unattended 1 unattended
-  ExecWait '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -STA -WindowStyle Hidden -File "$INSTDIR\Wizard.ps1"$R1' $0
-  IfErrors failed
+  ; Start the WPF host without allocating a console. The wizard owns the UI.
+  nsExec::Exec '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -STA -File "$INSTDIR\Wizard.ps1"$R1'
+  Pop $0
+  StrCmp $0 "error" failed
+  StrCmp $0 "timeout" failed
   ; The wizard handles its own errors (2) and cancellation (1602).
   StrCmp $0 0 cleanup
   StrCmp $0 2 cleanup

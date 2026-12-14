@@ -700,7 +700,62 @@
     validate: (v) => /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(v) ? '' : 'Start with a letter or digit and use at most 64 allowed characters.',
   });
 
-  function deviceTrust(wrap, form, show) {
+  // The server's causes for a refused management host. Each names a rule, and
+  // the field that corrects it; the addresses the name resolved to never reach
+  // the console.
+  const ADDRESS_WORDS = {
+    device_name_unresolved: () => 'This name does not resolve on the VERNIMP server.',
+    device_addresses_not_configured: (env) => `No device addresses are configured for ${env} yet.`,
+    device_address_outside_environment: (env) => `This host is outside the device addresses for ${env}.`,
+    device_address_partly_outside: (env) => `One of this host’s addresses is outside the device addresses for ${env}.`,
+    device_address_not_private: () => 'This host has a public address. Lab devices must use private addresses.',
+    device_address_loopback: () => 'This host is this server itself.',
+    device_address_blocked: () => 'This host points to an address VERNIMP never contacts.',
+  };
+
+  // The last sentence of a next step names the control that repeats the check:
+  // the certificate read, the address check of manual trust, or the save.
+  const AGAIN = {
+    read: 'Then read the certificate again.',
+    check: 'Then check the address again.',
+    save: 'Then save again.',
+  };
+
+  /**
+   * A refused management host as { code, field, words, step, cause }, or null
+   * for any other error. again names what repeats the check once the cause is
+   * corrected: 'read' (default), 'check' or 'save'.
+   */
+  function addressRefusal(error, again = 'read') {
+    const cause = error?.cause;
+    const words = cause && Object.hasOwn(ADDRESS_WORDS, cause.code) ? ADDRESS_WORDS[cause.code] : null;
+    if (!words) return null;
+    const env = V.ui.ENVIRONMENTS[cause.evidence?.environment] || 'this environment';
+    const step = (V.causes.CODES[cause.code]?.step?.(cause, {})?.text || '').replace(/\s*Then try again\.$/, '');
+    return {
+      code: cause.code,
+      field: cause.code === 'device_addresses_not_configured' ? 'environment' : 'host',
+      words: words(env),
+      step: [step, AGAIN[again] || AGAIN.read].filter(Boolean).join(' '),
+      cause,
+    };
+  }
+
+  /**
+   * The error of a save that the address policy refused, with the field it
+   * concerns: the short words go next to that field, the sentence and the next
+   * step above the form. A form without that field gets it at the environment.
+   */
+  function explainAddressRefusal(error, fields = ['host', 'environment']) {
+    const refused = addressRefusal(error, 'save');
+    if (!refused) return error;
+    error.field = fields.includes(refused.field) ? refused.field : 'environment';
+    error.fieldMessage = refused.words;
+    error.message = [error.cause.summary, refused.step].filter(Boolean).join(' ');
+    return error;
+  }
+
+  function deviceTrust(wrap, form, show, showFor) {
     const input = $('textarea', wrap);
     const roots = $('[data-field=trustedRootsPem]', form);
     const panel = document.createElement('div');
@@ -722,19 +777,48 @@
       host: form.elements.host.value.trim(), port: Number(form.elements.port.value),
       allowLoopback: !!form.elements.allowLoopback?.checked && form.elements.environment.value === 'lab',
     });
-    let revision = 0, manual = false, candidate;
-    const confirmed = () => candidate && candidate.address === JSON.stringify(target()) && $('[data-approve-key]', review)?.checked;
+    // refused: the address policy turned this destination away; it holds until
+    // the destination changes or a new check answers otherwise. failed: another
+    // error of the last read is shown at this field. A correction made outside
+    // the form (DNS, the device, the server's address lists) is picked up by
+    // checking again: in manual mode too, without touching what was entered.
+    let revision = 0, manual = false, candidate, refused = null, failed = false;
+    const here = () => JSON.stringify(target());
+    const confirmed = () => candidate && candidate.address === here() && $('[data-approve-key]', review)?.checked;
+    const refusal = () => (refused && refused.address === here() ? refused : null);
+    // Commands and configuration keys read as code, so they can be found and typed exactly.
+    const codeWords = (text) => text.split(/(vernimp-installer reconfigure|lab_networks|staging_device_networks)/)
+      .map((part, i) => (i % 2 ? html`<code>${part}</code>` : part));
+    function showRefusal() {
+      const r = refusal();
+      if (!r) return;
+      const { step } = addressRefusal({ cause: r.cause }, manual ? 'check' : 'read');
+      put(status, html`<p class="hint">${manual ? 'The management host was refused.' : 'The certificate was not read.'} Nothing was sent to the device, and the API token stayed in this form.</p>
+        ${step && html`<p class="hint" data-address-step>${codeWords(step)}</p>`}
+        ${manual && html`<div class="row-actions"><button type="button" data-address-recheck>Check address again</button></div>`}`);
+      const again = $('[data-address-recheck]', status);
+      if (again) again.onclick = () => check();
+    }
+    function clearRefusal() {
+      if (!refused) return;
+      const field = refused.field;
+      refused = null;
+      status.textContent = '';
+      showFor(field, '');
+    }
     function reset(message = '') {
       revision++;
       candidate = null;
       review.replaceChildren();
       inspect.disabled = false;
       status.textContent = message;
-      show('');
+      if (failed) show('');
+      failed = false;
+      showRefusal();
     }
     function mode(useManual) {
-      reset();
       manual = useManual;
+      reset();
       for (const el of [input, $('label', wrap), $('.hint', wrap), roots]) el.hidden = !manual;
       inspect.hidden = manual;
       manualButton.textContent = manual ? 'Use the current certificate instead' : 'Enter pins or CA manually';
@@ -749,28 +833,51 @@
       (manual ? input : inspect).focus();
     };
     const invalidate = (event) => {
-      if (manual || !['adapter', 'host', 'port', 'environment', 'allowLoopback'].includes(event.target.name)) return;
+      if (!['adapter', 'host', 'port', 'environment', 'allowLoopback'].includes(event.target.name)) return;
+      // A result belongs to the destination it was read for, whichever way trust is entered.
+      if (refused && !refusal()) clearRefusal();
+      if (manual) {
+        if (inspect.disabled) reset();
+        else if (!refusal()) status.textContent = '';
+        return;
+      }
       if (candidate || inspect.disabled) reset('The destination changed. Read the certificate again.');
+      else if (failed) reset();
     };
     form.addEventListener('input', invalidate);
     form.addEventListener('change', invalidate);
-    inspect.onclick = async () => {
+    // One check of the destination, without the API token. In normal mode it
+    // reads the certificate for comparison; in manual mode it only asks whether
+    // the address is allowed now, and the pins and CA entered stay as they are.
+    async function check() {
       const body = target();
+      const asManual = manual;
+      clearRefusal();
       reset();
       if (!body.host || !Number.isInteger(body.port) || body.port < 1 || body.port > 65535) {
-        show({ input: inspect, message: 'Enter the management host and HTTPS port first.' });
+        if (asManual) status.textContent = 'Enter the management host and HTTPS port first.';
+        else {
+          failed = true;
+          show({ input: inspect, message: 'Enter the management host and HTTPS port first.' });
+        }
         form.elements[body.host ? 'port' : 'host'].focus();
         return;
       }
       const address = JSON.stringify(body);
       const request = revision;
-      const active = () => request === revision && panel.isConnected && address === JSON.stringify(target());
+      const active = () => request === revision && panel.isConnected && address === here() && manual === asManual;
+      let note = '';
       inspect.disabled = true;
-      status.textContent = 'Reading the public certificate without an API token…';
+      status.textContent = asManual ? 'Checking the address without an API token…' : 'Reading the public certificate without an API token…';
       try {
         const r = await api.call('inspectConnectionCertificate', { body });
         if (!active()) return;
+        if (asManual) {
+          note = 'The management host was accepted. The pins and CA certificates entered here are kept.';
+          return;
+        }
         if (!/^[0-9a-f]{64}$/.test(r.spki) || !/^[0-9a-f]{64}$/.test(r.fingerprint)) {
+          failed = true;
           show('The certificate could not be identified. Read it again.');
           return;
         }
@@ -783,25 +890,50 @@
           <div>${r.nameMatch ? chip('success', 'Name matches') : chip('warning', 'Name mismatch')}
           ${r.chainResult === 'trusted' ? chip('success', 'Trusted chain') : chip('warning', chain[r.chainResult] || 'Chain not verified')}</div>
           <small>Certificate SHA-256</small><code class="break">${r.fingerprint}</code>
-          <p class="hint">Compare this fingerprint with the one on the device over a separate trusted connection. If they match, you can trust the public key. VERNIMP also accepts future certificates with that key.</p>
+          <p class="hint" data-compare-where>Compare it with the certificate details on the device itself, or with your browser's certificate viewer at https://${host}:${r.port}, from a network you trust. If they match, you can trust the public key. VERNIMP also accepts later certificates with that same key. No API token is sent until you confirm.</p>
           <label class="check"><input type="checkbox" data-approve-key><span>I checked the fingerprint. Trust this public key for ${host}:${r.port}.</span></label>`);
-        const check = $('[data-approve-key]', review);
-        check.onchange = () => show('');
-        check.focus();
+        const approve = $('[data-approve-key]', review);
+        approve.onchange = () => show('');
+        approve.focus();
       } catch (error) {
-        if (active()) show({ input: inspect, message: V.forms.explain(error, { write: false }) });
+        if (!active()) return;
+        const r = addressRefusal(error);
+        if (r) {
+          refused = { ...r, address };
+          showFor(r.field, r.words);
+          return;
+        }
+        // Not a refusal of the address: the old refusal no longer stands. Manual
+        // trust does not need the certificate, and saving checks the address again.
+        if (asManual) {
+          note = `The certificate could not be read: ${V.forms.explain(error, { write: false })} Saving checks the address again.`;
+          return;
+        }
+        failed = true;
+        show({ input: inspect, message: V.forms.explain(error, { write: false }) });
       } finally {
         if (request === revision) {
           inspect.disabled = false;
-          status.textContent = '';
+          status.textContent = note;
+          showRefusal();
+          // The check-again button was replaced: keep the keyboard on it, or on the entered pins.
+          if (asManual) ($('[data-address-recheck]', status) || input).focus();
         }
       }
-    };
+    }
+    inspect.onclick = () => check();
     return {
       read: () => manual ? input.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : confirmed() ? [candidate.pin] : [],
+      // While the destination stands refused, the field to correct carries the
+      // refusal and nothing here offers manual pins as a way around it.
+      deferred: () => !!refusal(),
       problem: () => !manual && !confirmed() && {
         input: $('[data-approve-key]', review) || inspect,
         message: candidate ? 'Compare the fingerprint and confirm the public key first.' : 'Read the current certificate or enter pins or a CA manually.',
+      },
+      problemFor: (name) => {
+        const r = refusal();
+        return r && r.field === name ? r.words : '';
       },
     };
   }
@@ -845,7 +977,7 @@
         hint: 'PEM certificates for the management server.', live: true,
         validate: (pem) => /-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(pem) ? '' : 'Paste the PEM certificate, including its BEGIN and END lines.' },
       token('API token', 'Use a token scoped to certificate management. VERNIMP stores it encrypted.'),
-      { name: 'allowLoopback', label: 'Allow a loopback address (lab only)', type: 'checkbox', column: 'right', showWhen: (v) => v.environment === 'lab', hint: 'For a system on this same computer.' },
+      { name: 'allowLoopback', label: 'Allow a loopback address (lab only)', type: 'checkbox', column: 'right', showWhen: (v) => v.environment === 'lab', hint: 'For a local device, the loopback address must also be in lab_networks.' },
     ];
   }
 
@@ -861,12 +993,13 @@
         Object.assign(body, { host: v.host, port: v.port, pins: v.pins.map((p) => p.toLowerCase()), trustedRootsPem: v.trustedRootsPem, allowLoopback: !!v.allowLoopback, token: v.token });
       }
     }
-    const result = await api.call('createConnectionProfile', { body, idempotencyKey: keyFor(body, 'connection') });
+    const result = await api.call('createConnectionProfile', { body, idempotencyKey: keyFor(body, 'connection') })
+      .catch((error) => { throw explainAddressRefusal(error); });
     return { ...result, name, adapter: adapter.type, host: body.host || '', port: body.port || 0,
       environment: adapter.connection?.environment || body.environment, config: body.config, certificateCredential: isCertificateCredential(adapter, body.config) };
   }
 
-  V.connections = { panel: connectionPanel, nameField: connectionName, fields: connectionFields, create: createConnection, address: connectionAddress, setupHelp, identitySummary };
+  V.connections = { panel: connectionPanel, nameField: connectionName, fields: connectionFields, create: createConnection, address: connectionAddress, setupHelp, identitySummary, addressRefusal, explainAddressRefusal };
 
   views['connection-new'] = {
     base: '#consumers/connections',
@@ -1052,7 +1185,8 @@
       V.forms.mount(host, {
         id: 'connection-edit', labelledBy, onCancel, submit: 'Save connection',
         fields: [{ ...connectionName(), value: profile.name }, field],
-        onSubmit: (body) => api.call('updateConnectionProfile', { params: { id: profile.id }, body }),
+        onSubmit: (body) => api.call('updateConnectionProfile', { params: { id: profile.id }, body })
+          .catch((error) => { throw explainAddressRefusal(error, ['environment']); }),
         onSuccess() { toast('Connection saved.'); return onSaved(); },
       });
     },

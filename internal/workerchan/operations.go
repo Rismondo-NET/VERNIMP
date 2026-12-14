@@ -222,6 +222,9 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 		if !h.acceptsBindings(o) {
 			return remote.Errorf(remote.Terminal, "the host platform does not support this worker binding")
 		}
+		if initializationKind(o.Kind) && !h.Host.SupportsBindingInitialization() {
+			return remote.Errorf(remote.Terminal, "%s", ErrInitializationUnsupported.Error())
+		}
 		if !readOnly(o.Kind) {
 			if err := h.requireDelivery(); err != nil {
 				return err
@@ -238,6 +241,15 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
+		}
+		if o.Kind == ImportPFX {
+			// The same import leased in this step attempt at another position
+			// is this call: its outcome stands and its key is not sent again.
+			r, err = leasedImport(ctx, tx, h.ID, call.JobID, prefix, o.Fingerprint)
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			r = record{}
 		}
 		// Discard an unleased offer from an interrupted attempt. A leased
 		// one may have changed the host; wait for it before reconciling.
@@ -264,11 +276,14 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 				return err
 			}
 		case inspectionSubject:
-			if !inspectionOperation(j, h, o) {
+			if !inspectionOperation(j, h, o) && !preflightOperation(j, h, o) {
 				return ErrInvalid
 			}
 		case "deployment":
-			if o.Kind == DNSChallenge {
+			// A preflight is its own explicit job, or the read that admits the
+			// import of a first setup; initialize_binding belongs only to a job
+			// admitted for exactly that first setup.
+			if o.Kind == DNSChallenge || (initializationKind(o.Kind) && j.Params["action"] != approval.ActionInitializeBinding) {
 				return ErrInvalid
 			}
 			var id, ownConnection, mode string
@@ -280,6 +295,28 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 				return ErrInvalid
 			}
 			delivery = id
+			// Under the single-use approval of a first setup, what its reviewed
+			// intent does not cover is refused before anything is journaled.
+			// The lease (authorize) checks the same scope again.
+			if j.Params["action"] == approval.ActionInitializeBinding {
+				d, err := store.GetDeployment(ctx, tx, id)
+				if err != nil {
+					return err
+				}
+				bindings, err := store.ListBindings(ctx, tx, d.ConsumerID, d.CertificateID)
+				if err != nil {
+					return err
+				}
+				if _, err := initializationScope(j, h, o, d.CertificateID, d.VersionID, d.ConsumerID, bindings); err != nil {
+					return ErrInvalid
+				}
+			}
+			if o.Kind == ImportPFX {
+				imp := pendingImport{host: h.ID, job: call.JobID, delivery: id, op: o, key: callKey{prefix: prefix, index: call.Index}, keyOK: true}
+				if err := c.checkImport(ctx, tx, imp, c.Clock.Now()); err != nil {
+					return err
+				}
+			}
 		default:
 			return ErrInvalid
 		}
@@ -294,6 +331,9 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 		return nil, parked
 	case errors.Is(err, ErrAuth), errors.Is(err, store.ErrNotFound):
 		return nil, remote.Errorf(remote.Terminal, "the enrolled host is unavailable")
+	case errors.Is(err, errImportCheck):
+		// Nothing was offered. A new step attempt reads first.
+		return nil, remote.Errorf(remote.Retryable, "%s", errImportCheck.Error())
 	case errors.Is(err, ErrInvalid) || errors.Is(err, ErrConflict):
 		if o.Kind == DNSChallenge {
 			return nil, remote.Errorf(remote.Terminal, "the Windows DNS worker or record does not match the authorized DNS profile")
@@ -340,6 +380,13 @@ type Lease struct {
 	BindingPasswords      map[string]vault.Secret
 	LinuxRemovedReceipts  []string
 	LinuxReceiptRetention bool
+	// CertificateDetails: this lease is an inspection inventory, so the
+	// response advertises CertificateDetailsFeature (see Lease.Features).
+	CertificateDetails bool
+	// BindingInitialization: this lease is a preflight_binding or an
+	// initialize_binding, so the response advertises
+	// BindingInitializationFeature (see Lease.Features).
+	BindingInitialization bool
 }
 
 func ready(ctx context.Context, tx *sql.Tx) error {
@@ -364,6 +411,9 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 		return ErrConflict
 	}
 	if !h.acceptsBindings(o) {
+		return ErrConflict
+	}
+	if initializationKind(o.Kind) && !h.Host.SupportsBindingInitialization() {
 		return ErrConflict
 	}
 	j, err := engine.JobIn(ctx, tx, r.job)
@@ -393,10 +443,13 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 		return err
 	}
 	if r.delivery == "" {
-		if !inspectionOperation(j, h, o) {
+		if !inspectionOperation(j, h, o) && !preflightOperation(j, h, o) {
 			return ErrConflict
 		}
 		return nil
+	}
+	if o.Kind == PreflightBinding && j.Params["action"] != approval.ActionInitializeBinding {
+		return ErrConflict
 	}
 	if c.Approvals == nil {
 		return ErrUnavailable
@@ -424,7 +477,16 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 	for _, b := range bindings {
 		sc.Bindings = append(sc.Bindings, b.ID)
 	}
-	if o.Kind == ImportPFX || o.Kind == Bind {
+	// The first setup of a binding is admitted by its own single-use approval
+	// only, and initialize_binding by nothing else.
+	if j.Params["action"] == approval.ActionInitializeBinding {
+		if sc, err = initializationScope(j, h, o, crt.ID, d.VersionID, cn.ID, bindings); err != nil {
+			return err
+		}
+	} else if o.Kind == InitializeBinding {
+		return ErrConflict
+	}
+	if o.Kind == ImportPFX || o.Kind == Bind || o.Kind == InitializeBinding {
 		if j.Params["action"] != approval.ActionRollback && j.Params["action"] != approval.ActionRollbackCompensating {
 			v, err := store.GetVersion(ctx, tx, d.VersionID)
 			if err != nil {
@@ -463,7 +525,7 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 				return ErrConflict
 			}
 		}
-		if o.Kind == Bind && !found {
+		if (o.Kind == Bind || o.Kind == InitializeBinding) && !found {
 			return ErrConflict
 		}
 	}
@@ -612,6 +674,22 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		if o.Kind == Bind && currentHost.CheckBindingPayload(*o.Binding) != nil {
 			return c.invalidate(ctx, tx, `id=?`, r.id)
 		}
+		if initializationKind(o.Kind) && !currentHost.SupportsBindingInitialization() {
+			return c.invalidate(ctx, tx, `id=?`, r.id)
+		}
+		if o.Kind == ImportPFX {
+			// The read that admits the key must still be current now, whether
+			// or not the engine has run since it was offered.
+			imp, err := importAt(ctx, tx, r, o)
+			if err != nil {
+				return err
+			}
+			if err := c.checkImport(ctx, tx, imp, now); errors.Is(err, errImportCheck) {
+				return c.withdrawImport(ctx, tx, r)
+			} else if err != nil {
+				return err
+			}
+		}
 		if readOnly(o.Kind) {
 			o = currentHost.compatibleRead(o)
 			if o.Validate() != nil {
@@ -623,6 +701,8 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		}
 		lease := store.NewID("wls")
 		out.ID, out.Lease, out.Seconds, out.Operation = r.id, lease, int(LeaseDuration/time.Second), o
+		out.CertificateDetails = certificateDetails(r, o)
+		out.BindingInitialization = initializationKind(o.Kind)
 		out.BindingPasswords = c.linuxBindingPasswords(ctx, tx, h, o)
 		var td, sid any
 		if o.Kind == ImportPFX {
@@ -682,7 +762,7 @@ func (c *Channel) Report(ctx context.Context, p Peer, report Report) (err error)
 		if o.Kind == RemoveOld || (!readOnly(o.Kind) && h.Mode != ModeDeliver) {
 			return ErrLease
 		}
-		result, err := resultFor(o, report)
+		result, err := resultForLease(o, report, certificateDetails(r, o))
 		if err != nil {
 			return err
 		}
@@ -696,7 +776,9 @@ func (c *Channel) Report(ctx context.Context, p Peer, report Report) (err error)
 			if err := c.authorize(ctx, tx, r, h, o); err != nil {
 				return err
 			}
-			if report.Status == "ok" && o.Enrollment == nil && o.Kind != DNSChallenge {
+			// A preflight stays in the operation journal (ReadPreflight); the
+			// observation table holds inventories and binding reads only.
+			if report.Status == "ok" && (o.Kind == Inventory || o.Kind == ReadBinding) {
 				if err := c.recordObservation(ctx, tx, r, o, result); err != nil {
 					return err
 				}
@@ -708,7 +790,7 @@ func (c *Channel) Report(ctx context.Context, p Peer, report Report) (err error)
 		if _, err = tx.ExecContext(ctx, `UPDATE worker_operations SET state='reported',result=?,reported_status=? WHERE id=?`, result, report.Status, r.id); err != nil {
 			return err
 		}
-		if o.Kind == ReadBinding || o.Kind == Inventory || o.Enrollment != nil || o.Kind == DNSChallenge {
+		if readOnly(o.Kind) || o.Enrollment != nil || o.Kind == DNSChallenge {
 			if report.Status == "ok" {
 				if err = c.Audit.CloseAlert(ctx, tx, "worker_host", h.ID, LeaseCondition); err != nil {
 					return err
@@ -779,6 +861,17 @@ func (c *Channel) Artifact(ctx context.Context, p Peer, id, lease string, token 
 			return ErrUnavailable
 		}
 		if err := c.authorize(ctx, tx, r, h, o); err != nil {
+			return err
+		}
+		// The lease was admitted by a read that was current when it was
+		// granted; nothing may have made it stale since.
+		imp, err := importAt(ctx, tx, r, o)
+		if err != nil {
+			return err
+		}
+		if err := c.checkImport(ctx, tx, imp, store.T(r.expires).Add(-LeaseDuration)); errors.Is(err, errImportCheck) {
+			return ErrConflict
+		} else if err != nil {
 			return err
 		}
 		dep, err := store.GetDeployment(ctx, tx, r.delivery)

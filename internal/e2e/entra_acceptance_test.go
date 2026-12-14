@@ -22,7 +22,7 @@ func TestEntraAdministratorIssuesAndAuthorizesUnattendedRenewal(t *testing.T) {
 	inspect := func() {
 		t.Helper()
 		session := admin.must(200, "GET", "/api/v1/session", nil)
-		if session["orderInstallConfirm"] == true || session["renewalConfirm"] == true {
+		if session["orderInstallConfirm"] == true || session["renewalConfirm"] == true || session["hostAdoptionConfirm"] == true {
 			t.Fatal("the directory sign-in inherited a local login choice")
 		}
 	}

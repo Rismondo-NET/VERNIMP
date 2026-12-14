@@ -40,6 +40,7 @@
     credential_replace: 'Replace the credential of a connection',
     confirm_worker: 'Confirm or reinstate the identity of a host',
     enable_worker_delivery: 'Allow certificate delivery to a host',
+    initialize_binding: 'Set up one binding for the first time',
     agent_update: 'Install the reviewed agent release on a host',
     dns_test: 'Test a DNS provider',
     ca_activate: 'Activate a VERNIMP CA certificate',
@@ -62,7 +63,9 @@
   const TYPE_WORDS = {
     agent_release: 'Agent release',
     certificate: 'Certificate', consumer: 'System', binding: 'Binding', job: 'Job', connection_profile: 'Target connection',
-    dns_profile: 'DNS provider', ca_profile: 'Certificate authority', deployment: 'Delivery', binding_place: 'Place on the system', worker_host: 'Host', renewal_job: 'Scheduled renewal', job_attempt: 'Job attempt',
+    dns_profile: 'DNS provider', ca_profile: 'Certificate authority', deployment: 'Delivery', binding_place: 'Destination', worker_host: 'Host', renewal_job: 'Scheduled renewal', job_attempt: 'Job attempt',
+    adoption_environment: 'Environment on adoption',
+    binding_initialization: 'First setup',
     version: 'Certificate version',
     certificate_template_version: 'Template version',
     ca_certificate: 'CA certificate',
@@ -72,9 +75,15 @@
   /** The server writes the place a pairing creates as the kind, a space and its parameters as JSON. */
   const placeName = (id) => {
     const at = String(id).indexOf(' ');
-    if (at < 0) return String(id);
-    const params = id.slice(at + 1);
-    return params === '{}' ? id.slice(0, at) : `${id.slice(0, at)} ${params}`;
+    const kind = at < 0 ? String(id) : id.slice(0, at);
+    const params = at < 0 ? '{}' : id.slice(at + 1);
+    const label = V.model?.PLACE_LABELS?.[kind];
+    if (label) {
+      let values = [];
+      try { values = Object.entries(JSON.parse(params) || {}).filter(([k, v]) => v !== '' && v != null && !/secret|password/i.test(k)).map(([k, v]) => `${k.replace(/_/g, ' ')} ${v}`); } catch { /* shown as written below */ }
+      return values.length ? `${label} · ${values.join(', ')}` : label;
+    }
+    return params === '{}' ? kind : `${kind} ${params}`;
   };
   /** How the server writes the production objects of a need ("certificate crt_x") mapped to a type. */
   const PRODUCTION_LABELS = [['CA profile', 'ca_profile'], ['ACME profile', 'acme_profile'], ['connection profile', 'connection_profile'], ['DNS profile', 'dns_profile'], ['certificate', 'certificate'], ['consumer', 'consumer']];
@@ -118,11 +127,15 @@
     add('certificate', c.certificates);
     add('consumer', k.consumers);
     if (!scoped) {
+      // A host is named by its host name, never by its identifier. Best effort: without the list the name falls back.
+      const hosts = await (api.isSample() ? Promise.resolve({ hosts: [] }) : api.call('hosts')).catch(() => ({ hosts: [] }));
+      for (const h of hosts.hosts || []) map.set('worker_host:' + h.id, { name: h.hostname, environment: h.environment });
       add('ca_profile', ca.caProfiles);
       add('dns_profile', dns.dnsProfiles);
       add('connection_profile', con.connectionProfiles);
-      const [acme] = await Promise.all([api.isSample() ? { profiles: [] } : api.call('acmeProfiles'), loadPeople()]);
-      add('acme_profile', acme.profiles);
+      // Best effort as well: a list that cannot be read must not take the names already found with it.
+      const [acme] = await Promise.all([(api.isSample() ? Promise.resolve({ profiles: [] }) : api.call('acmeProfiles')).catch(() => ({ profiles: [] })), loadPeople().catch(() => {})]);
+      add('acme_profile', acme.profiles || []);
     }
     if (bindings) {
       const details = await Promise.all(k.consumers.map((x) => api.call('consumer', { params: { id: x.id } })));
@@ -144,7 +157,8 @@
       const given = (subjects || []).find((s) => s.type === type && (s.id === id || s.id === undefined));
       const known = map?.get(key);
       const env = production.has(key) ? 'production' : given?.environment || known?.environment || '';
-      out.push({ type, id, name: given?.name || nameOf(map, type, id, need.templateVersionLabels), environment: env, production: production.has(key) || env === 'production', named });
+      const name = given?.name || nameOf(map, type, id, need.templateVersionLabels);
+      out.push({ type, id, name, unnamed: type === 'worker_host' && !given?.name && !known?.name, environment: env, production: production.has(key) || env === 'production', named });
     };
     for (const n of need.named || []) if (n.type !== 'reissue_scope') push(n.type, n.id, true);
     for (const key of production) push(key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1), false);
@@ -176,7 +190,7 @@
         (o) => html`<li>
           <span class="approval-type">${TYPE_WORDS[o.type] || o.type}</span>
           ${o.type === 'agent_release' ? agentRelease(o.id) : o.type === 'ca_certificate' ? caCertificate(o.id) : html`<strong>${o.name}</strong>`}
-          ${o.environment ? environment(o.environment) : ''}
+          ${o.type === 'adoption_environment' ? '' : o.environment ? environment(o.environment) : ''}
           ${!o.named && html`<small>also involved, so this is a production action</small>`}
         </li>`,
       )}
@@ -200,13 +214,22 @@
   // ---- the dialog -----------------------------------------------------------------------------
   const isAdmin = () => V.ui.role() === 'admin';
 
+  // The administrator choices at password sign-in, each with the single-use approval actions it may
+  // confirm. flag is the session field the server sets only when that choice holds for this session;
+  // a missing field (an older server, or a session from before the upgrade) means it does not.
+  const SESSION_CHOICES = [
+    { flag: 'orderInstallConfirm', label: 'Certificate orders and platform updates', actions: ['issue', 'renew', 'force_renew', 'reissue_deliver'] },
+    { flag: 'hostAdoptionConfirm', label: 'Host adoption and confirmation', actions: ['confirm_worker'] },
+  ];
+  const sessionChoiceFor = (action) => SESSION_CHOICES.find((c) => c.actions.includes(action)) || null;
+
   /** The words for a refused or failed attempt to give an approval. */
   function approvalFailure(error) {
     if (error.unreachable) return 'No answer from the server. The outcome is unknown: the approval may have been given. Open the Approvals screen and look before trying again.';
     if (error.status === 429)
-      return `Too many attempts from this computer.${error.retryAfter ? ` Wait ${error.retryAfter} seconds,` : ' Wait a little,'} then try again. Nothing was approved and nothing was done. The server said: ${error.message}`;
-    if (error.status === 403) return `The approval was refused: ${error.message}. Nothing was approved and nothing was done.`;
-    return `${error.message} Nothing was approved and nothing was done.`;
+      return `Too many attempts from this computer.${error.retryAfter ? ` Wait ${error.retryAfter} seconds,` : ' Wait a little,'} then try again. Nothing was approved and nothing was done.`;
+    if (error.status === 403) return `The approval was refused. ${V.forms.plain(error.message)} Nothing was approved and nothing was done.`;
+    return `${V.forms.plain(error.message) || 'The approval was not given.'} Nothing was approved and nothing was done.`;
   }
 
   /**
@@ -303,8 +326,11 @@
       const actionRule = () => spec.confirmationAction || state.need?.action || spec.question?.action;
       const typedName = () => !spec.prepareOnly && V.confirm.rule(state.session, actionRule()).typedName;
       const expectedName = () => spec.typedTarget || confirmTarget()?.name;
-      const isOrder = () => ['issue', 'renew', 'force_renew', 'reissue_deliver'].includes(state.need?.action);
-      const sessionOrder = () => state.session?.orderInstallConfirm === true && !V.confirm.microsoft() && isOrder();
+      // Which sign-in choice may confirm this approval, if any. Each choice covers only its own actions and
+      // none stands in for another: orders never confirm a host, and no choice allows delivery or pairing.
+      const sessionChoice = () => sessionChoiceFor(state.need?.action);
+      const sessionEligible = () => !!sessionChoice();
+      const sessionOrder = () => sessionEligible() && state.session?.[sessionChoice().flag] === true && !V.confirm.microsoft();
       const proof = () => V.confirm.recent(state.session, actionRule());
       const typedField = () => html`<div class="field approval-confirm">
         <label for="approval-confirm">Type <strong class="approval-expected">${expectedName()}</strong> to confirm</label>
@@ -315,12 +341,11 @@
         const standing = state.need.required === 'standing_or_single_use';
         const lifetime = minutesInWords(state.need.limits?.singleUse?.defaultMinutes || LIMITS.singleUseMinutes);
         if (state.need.reissue) return html`<p>This approval covers one reissue and expires after ${lifetime} if the reissue has not started.</p>`;
-        return html`<h4>What kind of approval this is</h4>
-          <p>
-            <strong>A single-use approval.</strong> It is for this one action on exactly the objects above and nothing else. It can be used once, and it
-            ends ${lifetime} after you give it, used or not.
-            ${standing && html`It is spent when VERNIMP starts the action; if that action is then retried or rolled back by itself, the retry runs under the same approval.`}
-          </p>
+        return html`<p class="approval-kind"><strong>Single-use approval</strong> · Valid for ${lifetime} · Covers only the objects listed above.</p>
+          <details class="destination" data-detail="approval-kind"><summary>Approval details</summary>
+            <p>It is for this one action on exactly the objects above and nothing else. It can be used once, and it ends ${lifetime} after you give it, used or not.
+            ${standing && html`It is spent when VERNIMP starts the action; if that action is then retried or rolled back by itself, the retry runs under the same approval.`}</p>
+          </details>
           ${standing && spec.question?.certificateId && html`<p class="muted">For renewals and deliveries that happen when nobody is present, give a <a href="#certificates/${spec.question.certificateId}">standing approval on the certificate</a> instead.</p>`}`;
       }
 
@@ -352,9 +377,23 @@
             ${state.aftermath && html`<p class="approval-aftermath" role="status">${state.aftermath}</p>`}
             ${details && html`<div class="approval-details">${details}</div>`}
           </section>`;
+        // A host without a known name is not put into the sentence; the consumer it serves names the system instead.
+        const hostName = state.objects.find((o) => o.type === 'worker_host' && !o.unnamed)?.name;
+        const target = hostName || state.objects.find((o) => o.type === 'consumer')?.name || 'this system';
+        const unassigned = state.objects.some((o) => o.type === 'adoption_environment') || spec.question?.adoptionEnvironment;
         const lead = need.production
           ? html`<p class="approval-lead"><strong>This changes something in production.</strong> VERNIMP does nothing until an administrator has named exactly this in an approval.</p>`
-          : html`<p class="approval-lead"><strong>This needs a named approval,</strong> although nothing involved is production, because ${need.message ? 'the server says so:' : 'it decides where a private key may go.'} ${need.message && html`<em>${need.message}</em>`}</p>`;
+          : need.action === 'pair'
+            ? html`<p class="approval-lead"><strong>Private-key approval required.</strong> Pairing allows ${target} to receive this certificate’s private key, so VERNIMP requires a single-use approval in every environment.</p>`
+            : need.action === 'enable_worker_delivery'
+              ? html`<p class="approval-lead"><strong>Private-key approval required.</strong> Allowing delivery lets ${target} receive certificates and their private keys, so VERNIMP requires a named approval.</p>`
+              : need.action === 'confirm_worker' && unassigned
+                ? html`<p class="approval-lead"><strong>Named approval required.</strong> This host comes from a network that belongs to no environment, so adopting it always needs a named approval.</p>`
+                : html`<p class="approval-lead"><strong>Named approval required.</strong> This action decides where a private key may go, so it needs a named approval in every environment.</p>`;
+        const technical = html`<details class="destination approval-technical" data-detail="approval-technical"><summary>Technical details</summary>
+          ${need.message && html`<p class="muted">The server’s reason: ${need.message}</p>`}
+          <ul class="plain">${(need.named || []).map((n) => html`<li><code class="break">${n.type}: ${n.id ?? ''}</code></li>`)}</ul>
+          ${state.need.declared && html`<p class="muted">The server’s preview does not know this action yet. The console states the approval the server enforces when the action is sent; it never assumes less.</p>`}</details>`;
         const tail =
           phase === 'nonadmin'
             ? html`<p class="notice approval-nonadmin">An administrator has to give this approval. You are signed in as ${V.ui.role() === 'operator' ? 'an operator' : 'a viewer'}, so you cannot. Ask an administrator to open this page and do the same; the Approvals screen then shows what was given.</p>`
@@ -368,7 +407,7 @@
                   : html`<div class="field">
                       <label for="approval-password">${V.confirm.passwordName()}, to approve it <span class="field-flag">required</span></label>
                       <input id="approval-password" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" aria-describedby="approval-password-hint approval-password-error" aria-required="true" />
-                      <p class="hint" id="approval-password-hint">${isOrder() ? 'This sign-in requires another confirmation. Next time, select “Certificate orders and platform updates” when signing in.' : 'Your password is sent once to confirm this action.'}</p>
+                      <p class="hint" id="approval-password-hint">${sessionEligible() ? `This sign-in requires another confirmation. Next time, select “${sessionChoice().label}” when signing in.` : 'Your password is sent once to confirm this action.'}</p>
                       <p class="field-error" id="approval-password-error" role="alert"></p>
                     </div>`}`;
         return html`<section class="approval approval-needed" aria-labelledby="approval-heading">
@@ -381,6 +420,7 @@
           ${details && html`<div class="approval-details">${details}</div>`}
           ${state.aftermath && html`<p class="approval-aftermath" role="status">${state.aftermath}</p>`}
           ${kindText()}
+          ${technical}
           ${tail}
         </section>`;
       }
@@ -394,16 +434,21 @@
           ${typedName() && ['needs', 'covered', 'free'].includes(state.phase) && typedField()}
           ${spec.acknowledge && html`<label class="check"><input type="checkbox" id="acknowledge" ${state.acknowledged && html`checked`} /><span>${spec.acknowledge}</span></label>`}
           ${api.isSample() && html`<p class="notice">Sample data: confirming sends nothing.</p>`}
-          <p class="error-text" id="action-error" role="alert" tabindex="-1">${state.error && state.phase !== 'unknown' ? state.error : ''}</p>
-          ${state.cause && state.phase !== 'unknown' && V.causes.block(state.cause, { step: false })}
+          ${state.recovery
+            ? html`<div class="notice" role="alert" id="action-error" tabindex="-1"><p><strong>${state.recovery.message}</strong></p>${state.recovery.detail && html`<p>${state.recovery.detail}</p>`}</div>`
+            : html`<p class="error-text" id="action-error" role="alert" tabindex="-1">${state.error && state.phase !== 'unknown' && !state.cause ? state.error : ''}</p>
+              ${state.cause && state.phase !== 'unknown' && html`<div role="alert">${V.causes.block(state.cause, { step: false })}</div>`}`}
           <div class="dialog-footer">
-            <button type="button" id="action-cancel">${state.phase === 'nonadmin' ? 'Close' : 'Cancel'}</button>
-            ${primary.alternative && state.phase !== 'nonadmin' && html`<button type="button" id="action-alternative" ${state.busy && html`disabled`}>${spec === primary ? primary.alternative.label : primary.confirm}</button>`}
-            ${state.phase !== 'nonadmin' && html`<button type="submit" class="${spec.tone || 'primary'}" id="action-submit" ${submitDisabled() && html`disabled`}>${confirmLabel()}</button>`}
+            <button type="button" id="action-cancel">${state.phase === 'nonadmin' || state.recovery ? 'Close' : 'Cancel'}</button>
+            ${state.recovery ? (state.recovery.action?.href
+                ? html`<a class="button primary" id="action-recover" href="${state.recovery.action.href}">${state.recovery.action.label}</a>`
+                : state.recovery.action && html`<button type="button" class="primary" id="action-recover">${state.recovery.action.label}</button>`)
+              : html`${primary.alternative && state.phase !== 'nonadmin' && html`<button type="button" id="action-alternative" ${state.busy && html`disabled`}>${spec === primary ? primary.alternative.label : primary.confirm}</button>`}
+            ${state.phase !== 'nonadmin' && html`<button type="submit" class="${spec.tone || 'primary'}" id="action-submit" ${submitDisabled() && html`disabled`}>${confirmLabel()}</button>`}`}
           </div>
         </form>`;
       }
-      const submitDisabled = () => state.busy || ['checking', 'unknown'].includes(state.phase) ||
+      const submitDisabled = () => state.busy || !!state.recovery || ['checking', 'unknown'].includes(state.phase) ||
         (spec.detailsRequired && !state.detailsLoaded) || (!!spec.acknowledge && !state.acknowledged);
 
       /** Draws the dialog again, keeping what was typed or chosen in the page's own controls. */
@@ -430,7 +475,12 @@
         }
         bind();
         const target = focus || (had && document.getElementById(had) ? had : '');
-        if (target) document.getElementById(target)?.focus();
+        // An action that sends private keys has no default button: Enter right after opening confirms nothing.
+        // Focus starts on the heading; Tab reaches Cancel before the confirm button.
+        // A redraw (details read, a recheck) keeps that: the heading it had is focused again, never the confirm button.
+        const title = spec.noDefault && ['action-submit', 'modal-title'].includes(target) && document.getElementById('modal-title');
+        if (title) { title.tabIndex = -1; title.focus(); }
+        else if (target) document.getElementById(target)?.focus();
       }
 
       function bind() {
@@ -444,6 +494,16 @@
           $('#action-submit', root).disabled = submitDisabled();
         });
         $('#approval-recheck', root)?.addEventListener('click', () => check());
+        // A deterministic refusal offers its way out. One dialog at a time: this one closes first.
+        $('#action-recover', root)?.addEventListener('click', (event) => {
+          const run = state.recovery?.action?.run;
+          closeModal();
+          settle(CANCELLED);
+          if (run) {
+            event.preventDefault();
+            run();
+          }
+        });
         $('#action-alternative', root)?.addEventListener('click', () => {
           spec = spec === primary ? { ...primary, ...primary.alternative } : primary;
           state.approved = null;
@@ -465,6 +525,7 @@
 
       async function check() {
         const token = ++state.sequence;
+        state.recovery = null;
         state.phase = 'checking';
         state.error = '';
         state.detailsLoaded = false;
@@ -665,6 +726,18 @@
             if (spec.discard) return stopSensitiveAttempt(approvalFailure(error));
             if (settled || error.status === 401) return; // the shell asks for the sign-in
             $('#action-submit', root).disabled = submitDisabled();
+            // A refused password is said once, at the cleared password field, and the focus goes back into it.
+            if (passwordInput && error.status === 403 && /\bpassword is wrong\b/i.test(error.message || '')) {
+              message('');
+              $('#approval-password-error', root).textContent = `${approvalFailure(error)} Type it again.`;
+              passwordInput.setAttribute('aria-invalid', 'true');
+              passwordInput.addEventListener('input', () => {
+                passwordInput.removeAttribute('aria-invalid');
+                $('#approval-password-error', root).textContent = '';
+              }, { once: true });
+              passwordInput.focus();
+              return;
+            }
             message(approvalFailure(error));
             ($('#approval-password', root) || $('#action-submit', root))?.focus();
             return;
@@ -695,6 +768,7 @@
           }
           const failure = V.forms.explain(error);
           const approvedId = state.approved?.id;
+          const recovery = !error.unreachable && spec.recover?.(error) || null;
           state.error = failure;
           state.cause = error.cause || null; // a failed sign-in at the target says why, in the same words as everywhere else
           state.aftermath = '';
@@ -703,7 +777,8 @@
           await check();
           state.error = failure;
           state.cause = error.cause || null;
-          draw({ focus: 'action-submit' });
+          state.recovery = recovery;
+          draw({ focus: recovery?.action ? 'action-recover' : recovery ? 'action-cancel' : 'action-submit' });
         }
       }
 
@@ -1229,9 +1304,17 @@
   const HEADING_REASON = /^(Pair .+ with .+|Deliver version \d+ to .+|Redeploy an existing version to .+|Import only to .+|Roll back .+|Retry this job|Retry the delivery to .+|Issue this certificate|Force renewal of .+|Test .+|Replace the pinned keys of .+)$/;
   const typedReason = (a) => !!a.reason && !(a.kind !== 'standing' && HEADING_REASON.test(a.reason));
 
+  /** A first setup is named by its intent, never by the canonical text the server keeps for it. */
+  function initializationName(id) {
+    let mode = '';
+    try { mode = JSON.parse(id)?.mode || ''; } catch { /* not readable: say what it is */ }
+    return mode === 'adopt_served' ? 'Adopt the certificate that is served' : mode === 'first_activation' ? 'First activation of a version' : 'First setup of a binding';
+  }
   function nameOf(map, type, id, templateVersionLabels) {
     if (type === 'certificate_template_version') return templateVersionLabels?.[id] || 'Unavailable template version';
-    return map?.get(type + ':' + id)?.name || (type === 'binding_place' ? placeName(id) : id);
+    if (type === 'adoption_environment') return V.ui.ENVIRONMENTS[id] || (id ? String(id) : 'Unassigned');
+    if (type === 'binding_initialization') return initializationName(id);
+    return map?.get(type + ':' + id)?.name || (type === 'binding_place' ? placeName(id) : type === 'worker_host' ? 'Host (name not available)' : id);
   }
 
   function whatItNames(a, map) {
@@ -1324,6 +1407,6 @@
   };
 
   V.approvals = {
-    pendingRenewal, admittedRenewal, awaitingRenewal, renewalButton, loadPeople, perform, lookup, need: (question) => api.call('approvalPreview', { body: question }), certificatePanel, standingDialog, standingOf, soon, ACTION_WORDS, LIMITS, objectsOf, objectList, approvalFailure };
+    pendingRenewal, admittedRenewal, awaitingRenewal, renewalButton, loadPeople, perform, lookup, need: (question) => api.call('approvalPreview', { body: question }), certificatePanel, standingDialog, standingOf, soon, ACTION_WORDS, LIMITS, objectsOf, objectList, approvalFailure, sessionChoiceFor };
   void ago; void linkButton; void may; void model;
 })();

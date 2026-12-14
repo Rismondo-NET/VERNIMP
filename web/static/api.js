@@ -193,9 +193,10 @@
     updatesInstall: ['POST', '/api/v1/updates/install'],
     reauthInstall: ['POST', '/api/v1/updates/install/reauth'],
     createEnrolment: ['POST', '/api/v1/hosts/enrolments'],
-    hostEnrollmentCodes: ['GET', '/api/v1/hosts/enrollment-codes'],
+    hostEnrollmentCodes: ['GET', '/api/v1/hosts/enrollment-codes?includeDeleted=true'],
     createHostEnrollmentCode: ['POST', '/api/v1/hosts/enrollment-codes'],
     revokeHostEnrollmentCode: ['DELETE', '/api/v1/hosts/enrollment-codes/{id}'],
+    deleteHostEnrollmentCode: ['DELETE', '/api/v1/hosts/enrollment-codes/{id}/record'],
     confirmHost: ['POST', '/api/v1/hosts/{id}/confirm'],
     rejectHost: ['POST', '/api/v1/hosts/{id}/reject'],
     revokeHost: ['POST', '/api/v1/hosts/{id}/revoke'],
@@ -221,9 +222,22 @@
     forceRenew: ['POST', '/api/v1/certificates/{id}/force-renew'],
     pauseCertificate: ['PUT', '/api/v1/certificates/{id}/paused'],
     consumers: ['GET', '/api/v1/consumers'],
+    removeConsumer: ['DELETE', '/api/v1/consumers/{id}'],
+    renameConsumer: ['PUT', '/api/v1/consumers/{id}/name'],
+    deviceRequestOptions: ['POST', '/api/v1/device-requests/options'],
+    deviceRequests: ['GET', '/api/v1/device-requests'],
+    submitDeviceRequest: ['POST', '/api/v1/device-requests'],
+    decideDeviceRequest: ['POST', '/api/v1/device-requests/{id}/decision'],
     createConsumer: ['POST', '/api/v1/consumers'],
     consumer: ['GET', '/api/v1/consumers/{id}'],
     probeBinding: ['POST', '/api/v1/consumers/{id}/bindings/{bindingId}/probe'],
+    // The first setup of one binding (ui-contract.md): a read-only check on the host, its result, a
+    // read-only review of the start, and the start itself with a fresh confirmation.
+    bindingPreflight: ['POST', '/api/v1/consumers/{id}/bindings/{bindingId}/preflights'],
+    bindingPreflightResult: ['GET', '/api/v1/consumers/{id}/bindings/{bindingId}/preflights/{jobId}'],
+    bindingInitializationPreview: ['POST', '/api/v1/consumers/{id}/bindings/{bindingId}/initialization/preview'],
+    bindingInitialization: ['POST', '/api/v1/consumers/{id}/bindings/{bindingId}/initialization'],
+    reauthBindingInitialization: ['POST', '/api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth'],
     removeBinding: ['DELETE', '/api/v1/consumers/{id}/bindings/{bindingId}'],
     createBinding: ['POST', '/api/v1/consumers/{id}/bindings'],
     preview: ['POST', '/api/v1/consumers/{id}/preview'],
@@ -246,6 +260,7 @@
     deployment: ['GET', '/api/v1/deployments/{id}'],
     retryDeployment: ['POST', '/api/v1/deployments/{id}/retry'],
     rollbackDeployment: ['POST', '/api/v1/deployments/{id}/rollback'],
+    retireDeployment: ['POST', '/api/v1/deployments/{id}/retire'],
     resolveUpload: ['POST', '/api/v1/deployments/{id}/upload-resolution'],
     jobs: ['GET', '/api/v1/jobs'],
     job: ['GET', '/api/v1/jobs/{id}'],
@@ -256,7 +271,7 @@
     auditVerify: ['GET', '/api/v1/audit/verify'],
   });
   // Calls that are allowed to answer 401 without meaning "your session ended".
-  const ANONYMOUS = new Set(['health', 'bootstrap', 'signIn', 'session', 'authOptions']);
+  const ANONYMOUS = new Set(['health', 'bootstrap', 'signIn', 'session', 'authOptions', 'submitDeviceRequest', 'deviceRequestOptions']);
   // Calls whose success answer is a DER certificate, not JSON.
   const BINARY = new Set(['connectionCertificate', 'preparedConnectionCertificate']);
   // While the root updater holds the platform, the server answers every call except health and the update

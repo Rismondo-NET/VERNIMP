@@ -63,7 +63,7 @@ func (a Acting) SetWorkerHostMode(ctx context.Context, id, mode string) (workerc
 		channel = &workerchan.Channel{DB: a.s.DB, Audit: a.s.Audit, Clock: a.s.Clock}
 	}
 	h, err := channel.SetMode(ctx, a.who.ID, id, mode, func(tx *sql.Tx, h workerchan.Host) error {
-		if _, err := a.s.workerAddress(h.Environment, h.Address); err != nil {
+		if err := a.s.workerAddressAllowed(h); err != nil {
 			return err
 		}
 		sc, err := enableWorkerScope(ctx, tx, h)

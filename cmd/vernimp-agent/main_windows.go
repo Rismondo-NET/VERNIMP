@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/agent"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
@@ -47,6 +48,9 @@ func run(args []string) error {
 		fmt.Println("VERNIMPAgent installed and running. The existing worker identity and journal were kept.")
 		return nil
 	case "uninstall":
+		if warning := strings.TrimSpace(agent.UninstallNotice()); warning != "" {
+			fmt.Fprintln(os.Stderr, warning)
+		}
 		result, err := agent.Uninstall(c)
 		if err != nil {
 			return err

@@ -12,7 +12,9 @@ import (
 // doRemoveBinding ends a pairing. It writes nothing to the target: whatever the
 // place selects there stays selected, and VERNIMP stops delivering to it and
 // verifying it. A delivery that still holds the place and is not finished would
-// write it again on a retry, so it has to be finished or cancelled first.
+// write it again on a retry, so it has to be finished or cancelled first. A
+// stopped delivery that planned only places removed by now, and never started
+// to change the target, is retired with it: nothing could resolve it any more.
 func (s *Service) doRemoveBinding(ctx context.Context, actor, consumerID, bindingID string) error {
 	consumer, err := store.GetConsumer(ctx, s.DB.SQL(), consumerID)
 	if err != nil {
@@ -48,6 +50,12 @@ func (s *Service) doRemoveBinding(ctx context.Context, actor, consumerID, bindin
 				return conflictf("delivery %s changed this binding (state %s) and still holds it; open that delivery in Deliveries for available actions", h.DeploymentID, h.State)
 			}
 		}
+		// The stopped deliveries that planned this place, before it is dropped
+		// from them: once nothing of theirs is paired they are retired.
+		planned, err := store.DeliveriesPlanning(ctx, tx, b.ID)
+		if err != nil {
+			return err
+		}
 		for _, h := range held {
 			if err := store.DropPlannedPlace(ctx, tx, h.DeploymentID, b.ID); err != nil {
 				return err
@@ -59,11 +67,18 @@ func (s *Service) doRemoveBinding(ctx context.Context, actor, consumerID, bindin
 		if err := s.Deployer.BindingRemoved(ctx, tx, consumer.ID, b.CertificateID); err != nil {
 			return err
 		}
+		retired, err := s.retireAfterRemoval(ctx, tx, actor, consumer.ID, b.CertificateID, planned)
+		if err != nil {
+			return err
+		}
 		if err := s.Audit.CloseAlert(ctx, tx, "consumer", consumer.ID, liveExpiring+b.ID); err != nil {
 			return err
 		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "binding.removed", ObjectType: "binding", ObjectID: b.ID,
-			Detail: map[string]any{"consumer": consumer.ID, "certificate": b.CertificateID, "kind": b.Kind, "params": b.Params,
-				"endpoints": append([]store.Endpoint{}, b.Endpoints...)}})
+		detail := map[string]any{"consumer": consumer.ID, "certificate": b.CertificateID, "kind": b.Kind, "params": b.Params,
+			"endpoints": append([]store.Endpoint{}, b.Endpoints...)}
+		if len(retired) > 0 {
+			detail["retiredDeliveries"] = retired
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "binding.removed", ObjectType: "binding", ObjectID: b.ID, Detail: detail})
 	})
 }

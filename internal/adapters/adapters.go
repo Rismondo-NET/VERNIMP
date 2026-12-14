@@ -76,6 +76,17 @@ type BindingKind struct {
 	PublicEndpoint     bool `json:"public_endpoint,omitempty"` // public DNS view and public addresses only
 	// ReadBackOnly places cannot be observed by a TLS probe.
 	ReadBackOnly bool `json:"read_back_only,omitempty"`
+	// CertificateStore: the place is a certificate store on the target, and
+	// the import with its read-back is the whole delivery. Nothing is selected
+	// or replaced there and the other certificates stay, so several
+	// certificates can be paired with the same store. A rollback has nothing
+	// to restore at such a place: like every imported object, the certificate
+	// stays where it is.
+	CertificateStore bool `json:"certificate_store,omitempty"`
+	// Initialization: the place has a first setup of its own (see
+	// BindingInitializer), started only under that setup's single-use
+	// approval. Ordinary delivery never sets a place up for the first time.
+	Initialization bool `json:"initialization,omitempty"`
 }
 
 // BindingOption is a named choice stored in binding params. Its name must

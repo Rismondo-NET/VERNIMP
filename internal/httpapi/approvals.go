@@ -154,6 +154,13 @@ func (s *Server) createApproval(c *call) (int, any, error) {
 		switch {
 		case in.Kind == approval.SingleUse && orderAction(in.Action):
 			ctx, err = s.orderInstallContext(c, in.Password, in.ReauthID)
+		case in.Kind == approval.SingleUse && in.Action == approval.ActionConfirmWorker:
+			// Adopting or confirming one named pending host into Inspect only,
+			// under its own sign-in choice: the order choice never stands in
+			// for it. It names the host (and, for an unassigned request, the
+			// chosen environment) and never allows delivery, which has its own
+			// action.
+			ctx, err = s.loginConfirmationContext(c, in.Password, in.ReauthID, s.Auth.HostAdoptionConfirmation)
 		case in.Kind == approval.Standing && in.Action == "" && in.CertificateID != "":
 			ctx, err = s.loginConfirmationContext(c, in.Password, in.ReauthID, s.Auth.RenewalConfirmation)
 		default:
@@ -331,25 +338,28 @@ func viewNeed(sc approval.Scope, n approval.Need) needView {
 // previewApproval answers "what approval would this action need".
 func (s *Server) previewApproval(c *call) (int, any, error) {
 	var in struct {
-		Action             string                       `json:"action"`
-		CAProfileID        string                       `json:"caProfileId"`
-		ACMEProfileID      string                       `json:"acmeProfileId"`
-		ACMEAccountID      string                       `json:"acmeAccountId"`
-		CAFingerprint      string                       `json:"caFingerprint"`
-		SignedCA           *issuingca.SignedCertificate `json:"signedCa"`
-		VersionID          string                       `json:"versionId"`
-		CertificateID      string                       `json:"certificateId"`
-		ConsumerID         string                       `json:"consumerId"`
-		BindingID          string                       `json:"bindingId"`
-		DeploymentID       string                       `json:"deploymentId"`
-		ConnectionID       string                       `json:"connectionProfileId"`
-		DNSProfileID       string                       `json:"dnsProfileId"`
-		JobID              string                       `json:"jobId"`
-		WorkerHostID       string                       `json:"workerHostId"`
-		AgentVersion       string                       `json:"agentVersion"`
-		AgentSHA256        string                       `json:"agentSha256"`
-		MCPPreview         bool                         `json:"mcpPreview"`
-		TemplateAssignment lifecycle.TemplateAssignment `json:"templateAssignment"`
+		Action        string                       `json:"action"`
+		CAProfileID   string                       `json:"caProfileId"`
+		ACMEProfileID string                       `json:"acmeProfileId"`
+		ACMEAccountID string                       `json:"acmeAccountId"`
+		CAFingerprint string                       `json:"caFingerprint"`
+		SignedCA      *issuingca.SignedCertificate `json:"signedCa"`
+		VersionID     string                       `json:"versionId"`
+		CertificateID string                       `json:"certificateId"`
+		ConsumerID    string                       `json:"consumerId"`
+		BindingID     string                       `json:"bindingId"`
+		DeploymentID  string                       `json:"deploymentId"`
+		ConnectionID  string                       `json:"connectionProfileId"`
+		DNSProfileID  string                       `json:"dnsProfileId"`
+		JobID         string                       `json:"jobId"`
+		WorkerHostID  string                       `json:"workerHostId"`
+		// AdoptionEnvironment is the environment chosen for an unassigned
+		// adoption request; ignored for every other question.
+		AdoptionEnvironment string                       `json:"adoptionEnvironment"`
+		AgentVersion        string                       `json:"agentVersion"`
+		AgentSHA256         string                       `json:"agentSha256"`
+		MCPPreview          bool                         `json:"mcpPreview"`
+		TemplateAssignment  lifecycle.TemplateAssignment `json:"templateAssignment"`
 		// BindingKind and BindingParams are the place a pairing would create.
 		BindingKind   string            `json:"bindingKind"`
 		BindingParams map[string]string `json:"bindingParams"`
@@ -359,7 +369,7 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 	}
 	question := lifecycle.ApprovalQuestion{Action: in.Action, CertificateID: in.CertificateID, ConsumerID: in.ConsumerID,
 		BindingID: in.BindingID, DeploymentID: in.DeploymentID, ConnectionID: in.ConnectionID, DNSID: in.DNSProfileID, JobID: in.JobID, WorkerHostID: in.WorkerHostID,
-		AgentVersion: in.AgentVersion, AgentSHA256: in.AgentSHA256,
+		AdoptionEnvironment: in.AdoptionEnvironment, AgentVersion: in.AgentVersion, AgentSHA256: in.AgentSHA256,
 		CAProfileID: in.CAProfileID, ACMEProfileID: in.ACMEProfileID, ACMEAccountID: in.ACMEAccountID, CAFingerprint: in.CAFingerprint, SignedCA: in.SignedCA,
 		VersionID: in.VersionID, BindingKind: in.BindingKind, BindingParams: in.BindingParams, MCPPreview: in.MCPPreview,
 		TemplateAssignment: in.TemplateAssignment}

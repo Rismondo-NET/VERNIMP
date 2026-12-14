@@ -302,7 +302,7 @@
       toast('CRL publication will retry on the next scheduled pass.');
       await V.app.reload();
     } catch (error) {
-      toast(V.forms.explain(error));
+      toast(V.forms.explain(error), { tone: 'error' });
     }
   });
 

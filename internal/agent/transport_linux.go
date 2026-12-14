@@ -218,6 +218,7 @@ func (t *linuxTransport) poll(ctx context.Context, req Request) (Reply, error) {
 		answer.ConsoleURL = r.header.Get("Vernimp-Console-URL")
 		answer.UpdatePolicy = updatePolicy(r.header.Get("Vernimp-Agent-Update-Policy"))
 		answer.UpdateAck = r.header.Get("Vernimp-Agent-Update-Ack")
+		answer.RequestCode = requestCodeValue(r.header.Values(requestCodeHeader))
 		if r.status == http.StatusOK {
 			var lease linuxLease
 			if json.Unmarshal(r.data, &lease) != nil || !linuxWireID(lease.ID) || !linuxWireID(lease.Lease) {

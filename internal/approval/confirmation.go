@@ -23,6 +23,9 @@ var confirmationRules = map[string]ConfirmationRule{
 	ActionExportKey:      {TypedName: true, Fresh: true},
 	"remove_end_date":    {Fresh: true},
 	"reconfirm_standing": {Fresh: true},
+
+	// CreateInitializeBinding also refuses a reused confirmation itself.
+	ActionInitializeBinding: {Fresh: true},
 }
 
 func RuleFor(action string) ConfirmationRule { return confirmationRules[action] }

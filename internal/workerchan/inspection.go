@@ -22,7 +22,15 @@ const (
 	inspectionSubject = "worker_host"
 )
 
-func readOnly(kind string) bool { return kind == Inventory || kind == ReadBinding }
+func readOnly(kind string) bool {
+	return kind == Inventory || kind == ReadBinding || kind == PreflightBinding
+}
+
+// hostWrites selects every operation of a host (host_id=?) that readOnly does
+// not call a read, including one without a kind. Narrowing a host to inspection
+// invalidates these and keeps its reads, preflights among them.
+const hostWrites = `host_id=? AND json_extract(operation,'$.kind') IS NOT 'inventory' AND json_extract(operation,'$.kind') IS NOT 'read_binding'
+	AND json_extract(operation,'$.kind') IS NOT 'preflight_binding'`
 
 func (h Host) requireDelivery() error {
 	if h.Mode == ModeDeliver {
@@ -83,7 +91,7 @@ func (c *Channel) SetMode(ctx context.Context, actor, id, mode string, admit fun
 			if err := admit(tx, h.Host); err != nil {
 				return err
 			}
-		} else if err := c.invalidate(ctx, tx, `host_id=? AND json_extract(operation,'$.kind') IS NOT 'inventory' AND json_extract(operation,'$.kind') IS NOT 'read_binding'`, id); err != nil {
+		} else if err := c.invalidate(ctx, tx, hostWrites, id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE worker_hosts SET mode=? WHERE id=?`, mode, id); err != nil {
@@ -99,7 +107,7 @@ func (c *Channel) SetMode(ctx context.Context, actor, id, mode string, admit fun
 // The first authenticated takeover report can narrow certificate permissions.
 // A retry cannot override an administrator's later choice.
 func (c *Channel) narrowLegacyMode(ctx context.Context, tx *sql.Tx, h identity) error {
-	if err := c.invalidate(ctx, tx, `host_id=? AND json_extract(operation,'$.kind') IS NOT 'inventory' AND json_extract(operation,'$.kind') IS NOT 'read_binding'`, h.ID); err != nil {
+	if err := c.invalidate(ctx, tx, hostWrites, h.ID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE worker_hosts SET mode='inspect' WHERE id=?`, h.ID); err != nil {
@@ -204,6 +212,10 @@ func (c *Channel) SubmitInspection(ctx context.Context, eng *engine.Engine, id, 
 				rows.Close()
 				return err
 			}
+			if StorePlace(b.Kind) {
+				// The inventory step reads the store; it has no selection to read.
+				continue
+			}
 			if json.Unmarshal([]byte(raw), &b.Params) != nil || b.Validate() != nil {
 				rows.Close()
 				return ErrInvalid
@@ -276,7 +288,7 @@ func (i inspection) Gate(ctx context.Context, j engine.Job, _ string) error {
 	if err != nil {
 		return err
 	}
-	if h.ConnectionID != j.Params["connection"] || (i.c.CheckAddress != nil && i.c.CheckAddress(h.Environment, h.Address) != nil) {
+	if h.ConnectionID != j.Params["connection"] || !i.c.addressAllowed(h.Host) {
 		return remote.Errorf(remote.Terminal, "the enrolled host no longer matches this inspection")
 	}
 	return h.deliveryStatus(i.c.Clock.Now())

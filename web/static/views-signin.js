@@ -17,7 +17,7 @@
     <path fill="#00a4ef" d="M0 11h10v10H0z"/><path fill="#ffb900" d="M11 11h10v10H11z"/>
   </svg>${buttonText(options)}`;
 
-  V.signInPage = ({ options, expired, message, username, source, wait, offerBootstrap, loading = false }) => {
+  V.signInPage = ({ options, expired, message, username, source, wait, offerBootstrap, loading = false, requestFor = '' }) => {
     const { taglineFirst, taglineSecond } = $('#gate').dataset;
     const directory = !!options?.directory;
     const ldap = !!options?.ldap;
@@ -29,6 +29,7 @@
       <h1>${taglineFirst}<br />${taglineSecond}</h1>
       ${expired && html`<h2>Your session ended</h2>
         <p>Sign in again to carry on. Whatever you typed on the page is still there and nothing was sent.</p>`}
+      ${!expired && requestFor && html`<p class="login-context" id="sign-in-context">Sign in to set up a certificate for <strong class="break">${requestFor}</strong>. You return to this host after signing in.</p>`}
       ${loading ? html`<p class="muted" role="status">Loading…</p>` : html`
         ${options?.problem && html`<p class="notice" id="sign-in-problem" role="alert">${options.problem.message}</p>`}
         ${directory && options.unreachable && options.problem?.code !== 'provider_unreachable' && html`<p class="notice" id="sign-in-unreachable">This server cannot reach Microsoft at the moment. A local administrator can still sign in below.</p>`}
@@ -48,12 +49,14 @@
           <div class="field"><label for="signin-password">Password</label>
             <input id="signin-password" name="password" type="password" autocomplete="current-password" required ${resume && formOpen && username && 'autofocus'} /></div>
           <details class="login-admin-options" id="signin-admin-options">
-            <summary>Administrator options<span class="login-admin-state">On</span></summary>
+            <summary>Session approval options (administrators only)<span class="login-admin-state">On</span></summary>
             <fieldset aria-describedby="signin-admin-options-hint">
               <legend class="visually-hidden">Use this sign-in to confirm</legend>
               <p class="hint" id="signin-admin-options-hint">For this session, you can confirm these actions without typing your password again. Each one still needs your explicit approval.</p>
               <label class="check"><input type="checkbox" name="orderInstallConfirm" id="signin-order-install" autocomplete="off" />
                 <span>Certificate orders and platform updates</span></label>
+              <label class="check"><input type="checkbox" name="hostAdoptionConfirm" id="signin-host-adoption" autocomplete="off" aria-describedby="signin-host-adoption-hint" />
+                <span>Host adoption and confirmation<small id="signin-host-adoption-hint">One named host at a time. Never allows delivery or pairing.</small></span></label>
               <label class="check"><input type="checkbox" name="renewalConfirm" id="signin-renewal" autocomplete="off" />
                 <span>Unattended renewal and delivery approvals</span></label>
             </fieldset>

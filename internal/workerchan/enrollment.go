@@ -20,11 +20,31 @@ type BulkCode struct {
 	Created     time.Time `json:"createdAt"`
 	Expires     time.Time `json:"expiresAt,omitzero"`
 	Revoked     time.Time `json:"revokedAt,omitzero"`
+	Deleted     time.Time `json:"deletedAt,omitzero"`
 	Uses        int64     `json:"uses"`
+	// Devices are the hosts that asked to enrol with this code, matched by the
+	// code's id. Never nil.
+	Devices []BulkCodeDevice `json:"devices"`
 }
 
-func (c *Channel) BulkCodes(ctx context.Context) ([]BulkCode, error) {
-	rows, err := c.DB.SQL().QueryContext(ctx, `SELECT id,name,environment,created_ms,expires_ms,revoked_ms,uses FROM worker_bulk_codes ORDER BY created_ms DESC,id`)
+// BulkCodeDevice names a host enrolled with a bulk code. It carries no address,
+// fingerprint or receipt.
+type BulkCodeDevice struct {
+	ID       string `json:"id"`
+	Hostname string `json:"hostname"`
+	State    string `json:"state"`
+}
+
+// BulkCodes lists the codes, newest first. Deleted codes are listed only when
+// includeDeleted is set.
+func (c *Channel) BulkCodes(ctx context.Context, includeDeleted bool) ([]BulkCode, error) {
+	// Read codes and devices in one snapshot. A concurrent enrollment or
+	// deletion must not pair an old count with a new set of devices.
+	now := c.Clock.Now()
+	rows, err := c.DB.SQL().QueryContext(ctx, `SELECT b.id,b.name,b.environment,b.created_ms,b.expires_ms,b.revoked_ms,b.deleted_ms,b.uses,
+		h.id,h.hostname,h.state,h.suspension_reason,h.created_ms,h.expires_ms
+		FROM worker_bulk_codes b LEFT JOIN worker_hosts h ON h.bulk_code_id=b.id
+		WHERE ? OR b.deleted_ms IS NULL ORDER BY b.created_ms DESC,b.id,h.created_ms,h.id`, includeDeleted)
 	if err != nil {
 		return nil, err
 	}
@@ -33,18 +53,42 @@ func (c *Channel) BulkCodes(ctx context.Context) ([]BulkCode, error) {
 	for rows.Next() {
 		var item BulkCode
 		var created int64
-		var expires, revoked sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.Name, &item.Environment, &created, &expires, &revoked, &item.Uses); err != nil {
+		var expires, revoked, deleted, requested, validUntil sql.NullInt64
+		var id, hostname, state, suspension sql.NullString
+		if err := rows.Scan(&item.ID, &item.Name, &item.Environment, &created, &expires, &revoked, &deleted, &item.Uses,
+			&id, &hostname, &state, &suspension, &requested, &validUntil); err != nil {
 			return nil, err
 		}
-		item.Created = store.T(created)
-		if expires.Valid {
-			item.Expires = store.T(expires.Int64)
+		if len(items) == 0 || items[len(items)-1].ID != item.ID {
+			item.Created = store.T(created)
+			if expires.Valid {
+				item.Expires = store.T(expires.Int64)
+			}
+			if revoked.Valid {
+				item.Revoked = store.T(revoked.Int64)
+			}
+			if deleted.Valid {
+				item.Deleted = store.T(deleted.Int64)
+			}
+			item.Devices = []BulkCodeDevice{}
+			items = append(items, item)
 		}
-		if revoked.Valid {
-			item.Revoked = store.T(revoked.Int64)
+		if !id.Valid {
+			continue
 		}
-		items = append(items, item)
+		d := BulkCodeDevice{ID: id.String, Hostname: hostname.String, State: state.String}
+		// Match host suspension, identity lifetime and the confirmation deadline.
+		// These are display states. Listing a code never changes a host.
+		switch {
+		case d.State == "active" && suspension.String != "":
+			d.State = "suspended"
+		case d.State == "active" && !now.Before(store.T(validUntil.Int64)):
+			d.State = "expired"
+		case d.State == "pending" && !now.Before(store.T(requested.Int64).Add(ClaimValidity)):
+			d.State = "request_expired"
+		}
+		code := &items[len(items)-1]
+		code.Devices = append(code.Devices, d)
 	}
 	return items, rows.Err()
 }
@@ -61,7 +105,7 @@ func (c *Channel) CreateBulkCode(ctx context.Context, actor, name, environment s
 		return BulkCode{}, vault.Secret{}, err
 	}
 	hash, _ := digest(code)
-	b := BulkCode{ID: store.NewID("bec"), Name: name, Environment: environment}
+	b := BulkCode{ID: store.NewID("bec"), Name: name, Environment: environment, Devices: []BulkCodeDevice{}}
 	err = c.DB.Tx(ctx, func(tx *sql.Tx) error {
 		now := c.Clock.Now()
 		if _, err := approval.CheckMCPAdmission(ctx, tx, actor, now); err != nil {
@@ -102,54 +146,98 @@ func (c *Channel) RevokeBulkCode(ctx context.Context, actor, id string) error {
 		if err != nil || revoked.Valid {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE worker_bulk_codes SET digest=NULL,revoked_ms=? WHERE id=?`, store.Ms(c.Clock.Now()), id); err != nil {
-			return err
-		}
-		result, err := tx.ExecContext(ctx, `UPDATE worker_hosts SET state='revoked',receipt_digest=NULL,csr=X'' WHERE state='pending' AND bulk_code_id=?`, id)
+		n, err := revokeBulkCodeTx(ctx, tx, id, c.Clock.Now())
 		if err != nil {
 			return err
 		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "worker.bulk_code_revoked", ObjectType: "worker_bulk_code", ObjectID: id, Detail: map[string]any{"pending_rejected": n}})
+		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "worker.bulk_code_revoked", ObjectType: "worker_bulk_code", ObjectID: id, Detail: audit.MCPDetail(ctx, map[string]any{"pending_rejected": n})})
 	})
 }
 
+// DeleteBulkCode removes a code from the list in one transaction: it revokes
+// the code if it is still active, discards its digest, rejects hosts still
+// pending with it and marks the record deleted. Confirmed hosts keep working
+// and keep their reference to the code. Deleting a deleted code changes nothing.
+func (c *Channel) DeleteBulkCode(ctx context.Context, actor, id string) error {
+	return c.DB.Tx(ctx, func(tx *sql.Tx) error {
+		var revoked, deleted, expires sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT revoked_ms,deleted_ms,expires_ms FROM worker_bulk_codes WHERE id=?`, id).Scan(&revoked, &deleted, &expires)
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrNotFound
+		}
+		if err != nil || deleted.Valid {
+			return err
+		}
+		now := c.Clock.Now()
+		// Include expired codes. An earlier request can still be awaiting review.
+		wasActive := !revoked.Valid && (!expires.Valid || store.Ms(now) < expires.Int64)
+		n, err := revokeBulkCodeTx(ctx, tx, id, now)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE worker_bulk_codes SET deleted_ms=? WHERE id=?`, store.Ms(now), id); err != nil {
+			return err
+		}
+		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "worker.bulk_code_deleted", ObjectType: "worker_bulk_code", ObjectID: id,
+			Detail: audit.MCPDetail(ctx, map[string]any{"pending_rejected": n, "was_active": wasActive})})
+	})
+}
+
+// revokeBulkCodeTx discards the digest, keeps an earlier revocation time and
+// rejects pending requests made with the code.
+func revokeBulkCodeTx(ctx context.Context, tx *sql.Tx, id string, now time.Time) (int64, error) {
+	if _, err := tx.ExecContext(ctx, `UPDATE worker_bulk_codes SET digest=NULL,revoked_ms=COALESCE(revoked_ms,?) WHERE id=?`, store.Ms(now), id); err != nil {
+		return 0, err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE worker_hosts SET state='revoked',receipt_digest=NULL,csr=X'' WHERE state='pending' AND bulk_code_id=?`, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 // All three paths create the same pending identity. For adoption the environment
-// is derived from the observed address, never from unauthenticated input.
+// is derived from the observed address, never from unauthenticated input. An
+// address in no configured environment yields an unassigned request: it is
+// stored with the fail-closed placeholder 'production' and an administrator
+// chooses its environment when adopting it.
 type enrollment struct {
 	method, environment, bulkID string
+	unassigned                  bool
 }
+
+// Outstanding unsolicited requests are bounded so they cannot crowd out
+// prepared installations. Unassigned requests have a tighter bound of their own.
+const (
+	adoptionLimit, adoptionPerAddress     = 512, 32
+	unassignedLimit, unassignedPerAddress = 64, 4
+)
 
 func (c *Channel) enrollmentFor(ctx context.Context, tx *sql.Tx, hostname, address, hash string, adopt bool, now time.Time) (enrollment, error) {
 	var e enrollment
 	if adopt {
-		if c.CheckAddress == nil {
-			return e, ErrUnavailable
+		// Config rejects overlapping networks. Also refuse ambiguous results
+		// from any replacement policy at the channel boundary.
+		env, err := c.knownEnvironment(address)
+		if err != nil {
+			return e, err
 		}
-		for _, env := range []string{store.EnvLab, store.EnvStaging, store.EnvProduction} {
-			if c.CheckAddress(env, address) == nil {
-				// Config rejects overlapping networks. Also refuse ambiguous
-				// results from any replacement policy at the channel boundary.
-				if e.environment != "" {
-					return e, ErrSource
-				}
-				e.method, e.environment = "adoption", env
-			}
-		}
+		e.method, e.environment = "adoption", env
 		if e.environment == "" {
-			return e, ErrSource
+			if c.DisableUnassignedAdoption || !c.unassignedSource(address) {
+				return e, ErrSource
+			}
+			e.method, e.environment, e.unassigned = "adoption", store.EnvProduction, true
 		}
 		// Rate limiting also covers bootstrap calls. Bound outstanding, unsolicited
 		// requests separately so they cannot crowd out prepared installations.
-		var total, here int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE address=?) FROM worker_hosts
- WHERE state='pending' AND enrollment_method='adoption' AND created_ms>?`, address, store.Ms(now.Add(-ClaimValidity))).Scan(&total, &here); err != nil {
+		var total, here, unassigned, unassignedHere int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE address=?),
+ count(*) FILTER (WHERE environment_unassigned=1),count(*) FILTER (WHERE environment_unassigned=1 AND address=?) FROM worker_hosts
+ WHERE state='pending' AND enrollment_method='adoption' AND created_ms>?`, address, address, store.Ms(now.Add(-ClaimValidity))).Scan(&total, &here, &unassigned, &unassignedHere); err != nil {
 			return e, err
 		}
-		if total >= 512 || here >= 32 {
+		if total >= adoptionLimit || here >= adoptionPerAddress || (e.unassigned && (unassigned >= unassignedLimit || unassignedHere >= unassignedPerAddress)) {
 			return e, ErrConflict
 		}
 		return e, nil

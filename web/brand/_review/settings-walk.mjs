@@ -107,6 +107,7 @@ export async function settingsWalk(page, url, capture) {
   await wait('[data-action=update-install]');
   assert.equal(JSON.parse(latest('POST', 'session').body).orderInstallConfirm, true);
   assert.equal(JSON.parse(latest('POST', 'session').body).renewalConfirm, true);
+  assert.equal('hostAdoptionConfirm' in JSON.parse(latest('POST', 'session').body), false, 'orders and renewal never bring host adoption along');
   const buttons = await page.eval(`[...document.querySelectorAll('[data-action=update-refresh],#update-actions button')].map(b=>{
     const {y, height} = b.getBoundingClientRect(); return [y, height];
   })`);

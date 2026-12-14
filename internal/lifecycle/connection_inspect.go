@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -12,7 +13,9 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/tlsprobe"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 )
 
 // ConnectionInspection deliberately has no credential or trust fields.
@@ -67,9 +70,16 @@ func (a Acting) InspectConnectionCertificate(ctx context.Context, in ConnectionI
 	}
 	bounded, cancel := clock.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	d := s.Guard.Dialer(s.Environments.DevicePolicy(in.Environment, in.AllowLoopback))
-	if err = d.Pin(bounded, host); err != nil {
-		err = fmt.Errorf("%w: check the management host, DNS and the device address list for this environment", authz.ErrEnvironment)
+	// The same check as saving the connection, on one answer of the resolver:
+	// the handshake goes to an address that was checked, and a refusal names
+	// its rule without the addresses.
+	var addrs []netip.Addr
+	if addrs, err = s.Environments.ResolveDevice(bounded, s.Guard, in.Environment, host, in.AllowLoopback); err != nil {
+		event.Detail["cause"] = cause.Of(err).Code
+	} else if d := (&netguard.Guard{Resolver: checkedAnswer(addrs)}).Dialer(
+		s.Environments.DevicePolicy(in.Environment, in.AllowLoopback)); d.Pin(bounded, host) != nil {
+		// Not expected: the policy refused what it allowed a moment ago.
+		err = fmt.Errorf("%w: the management host is not allowed for the %s environment", authz.ErrEnvironment, in.Environment)
 	} else {
 		p := tlsprobe.Prober{Now: s.Clock.Now}
 		got := p.Probe(bounded, d, tlsprobe.Request{Host: host, Port: in.Port})
@@ -90,4 +100,12 @@ func (a Acting) InspectConnectionCertificate(ctx context.Context, in ConnectionI
 		return ObservedCertificate{}, auditErr
 	}
 	return out, err
+}
+
+// checkedAnswer answers the one name with the addresses already checked, so
+// that the handshake cannot use a second, different answer of the resolver.
+type checkedAnswer []netip.Addr
+
+func (a checkedAnswer) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return a, nil
 }

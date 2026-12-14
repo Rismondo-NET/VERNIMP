@@ -71,7 +71,7 @@ func TestOrderInstallChoiceIsPerAdminSessionOnly(t *testing.T) {
 	}
 	viewer, viewerPassword := orderInstallAccount(t, s, authz.Viewer)
 	limited, err := s.LoginWithConfirmations(ctx, viewer.Username, viewerPassword, "test", true, true)
-	if err != nil || limited.orderInstallConfirm || limited.renewalConfirm {
+	if err != nil || limited.choices.any() {
 		t.Fatalf("a non-admin should receive an ordinary session: %v", err)
 	}
 	checkLoginConfirmations(t, s, limited, time.Time{})
@@ -132,7 +132,7 @@ func TestOrderInstallLDAPChoiceFollowsCurrentDirectoryRoleAndPolicy(t *testing.T
 		t.Helper()
 		who := ldap.Identity{Subject: "subject", Login: "admin@example.test"}
 		who.Role = role
-		session, err := f.openLDAPSession(ctx, settings, who, "test", request, request)
+		session, err := f.openLDAPSession(ctx, settings, who, "test", LoginChoices{OrderInstall: request, Renewal: request})
 		if err != nil {
 			t.Fatal(err)
 		}

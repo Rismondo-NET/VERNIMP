@@ -68,13 +68,22 @@ const (
 )
 
 var agentFailureSentences = map[string]string{
+	// The first setup of a binding (binding_initialization.go).
+	InitializePending:                         "The domain controller has an unfinished LDAPS setup. Resume the original job. If it can no longer run and NTDS Personal is empty, ask a host administrator to run Clear-WorkerHold.ps1 -LdapsSetup to check the store and port 636 before closing the record.",
+	InitializeReturnUnproven:                  "The agent removed its entry from NTDS Personal but could not confirm that LDAPS returned to its previous state. Check the store and the certificate served on port 636, then run the first setup check again.",
+	InitializeReverted:                        "The agent removed its own entry from NTDS Personal and confirmed the previous state on port 636. Check LDAPS setup again before starting over.",
+	InitializeRecoveryUnproven:                "The agent could not confirm that it removed the entry it had added to the NTDS Personal store. Inspect the store and port 636 on the domain controller before retrying the same first setup.",
+	InitializeWriteFailed:                     "The agent could not add the certificate to the empty NTDS Personal store, and the store shows that nothing was added.",
+	InitializePrestateChanged:                 "The domain controller changed since the last check. The agent did not change the selection. Check LDAPS setup again.",
+	InitializeTargetUnusable:                  "Check that the certificate is valid, names this domain controller exactly, allows server authentication and has a working private key.",
+	InitializeConsentRequired:                 "The host needs local consent for first setup. On the domain controller, open VERNIMP Setup and allow first setup, then check again.",
 	"binding_ldaps_restored":                  "LDAPS could not serve the requested certificate. The worker restored the previous NTDS certificate and confirmed it on port 636.",
 	"binding_ldaps_restore_not_serving":       "The worker could not confirm the previous LDAPS certificate on port 636. Check the NTDS store and LDAPS listener before retrying.",
 	"worker_role_consent_required":            "Local approval is required for this Windows role. Rerun the Windows installer with -EnableDelivery at the host console.",
 	"binding_ldaps_dc_unavailable":            "The NTDS service is unavailable or the selected DNS name does not identify this domain controller. Check NTDS and the binding’s DC FQDN.",
 	"binding_ldaps_probe_unavailable":         "The worker could not read the leaf on the domain controller’s local LDAPS listener. Check TCP 636 and the current LDAPS certificate.",
 	"binding_ldaps_store_unavailable":         "The worker could not open the NTDS Personal store. Check the AD DS role and access to the service store.",
-	"binding_ldaps_store_empty":               "The NTDS Personal store has no selected certificate. Configure and verify the initial LDAPS certificate before delivery.",
+	"binding_ldaps_store_empty":               "NTDS Personal is empty. LDAPS may still serve a certificate from Local Computer Personal. Choose Check LDAPS setup on the binding to see what port 636 serves.",
 	"binding_ldaps_store_ambiguous":           "The NTDS Personal store has more than one certificate. Check which certificate the controller serves and resolve the extra entries before retrying.",
 	"binding_ldaps_selection_uncertain":       "The NTDS Personal store and port 636 show different selections. Check the service store and refresh the LDAPS selection before retrying.",
 	"binding_ldaps_intent_unsettled":          "A previous LDAPS change is unresolved. Leave one certificate with a working key in the NTDS Personal store, refresh LDAPS, and confirm port 636 serves that certificate before retrying.",

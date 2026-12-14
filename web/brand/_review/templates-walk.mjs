@@ -154,7 +154,7 @@ export async function templateApprovalWalk({ page, api, check, hash, confirmDial
   await page.fill(prefix + 'name', 'Unsaved name');
   await request('PUT', `${path}/${template.id}`, { ...policy, expectedVersionId: saved.versionId });
   await page.click(prefix + 'submit');
-  await page.wait(`document.querySelector('${prefix}error')?.textContent.includes('the template changed while you were editing')`, 'the template save conflict');
+  await page.wait(`document.querySelector('${prefix}error')?.textContent.includes('The template changed while you were editing.')`, 'the template save conflict');
   check('templates: a stale save explains how to continue and keeps the unsaved value',
     /Reopen it to review the current version/.test(await page.text(prefix + 'error')) &&
     await page.eval(`(() => {

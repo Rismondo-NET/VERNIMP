@@ -10,6 +10,18 @@
   const { html, put, chip } = V.ui;
   const { api } = V;
 
+  /**
+   * A server sentence as a person reads it: the Go error class the server puts in front ("conflict: ",
+   * "invalid request: ") is the HTTP status in words, which the console already conveys, so it goes.
+   */
+  const SERVER_PREFIX = /^(?:(?:conflict|invalid request|bad request|forbidden|not found|unauthorized|precondition failed|unprocessable entity)\s*:\s*)+/i;
+  function plain(message) {
+    const text = String(message ?? '').trim().replace(SERVER_PREFIX, '');
+    if (!text) return '';
+    const sentence = text.charAt(0).toUpperCase() + text.slice(1);
+    return /[.!?)]$/.test(sentence) ? sentence : sentence + '.';
+  }
+
   /** The words for an error the server (or the lack of one) returned. */
   function explain(error, { write = true } = {}) {
     if (error.unreachable)
@@ -18,8 +30,8 @@
         : 'No answer from the server.';
     if (error.status === 429)
       return error.retryAfter
-        ? `Too many requests from this computer. Wait ${error.retryAfter} seconds and try again. ${error.message}`
-        : error.message;
+        ? `Too many requests from this computer. Wait ${error.retryAfter} seconds and try again.`
+        : plain(error.message) || 'Too many requests from this computer. Wait a minute and try again.';
     if (error.status === 401) return 'Your session ended. Sign in again and review the form before submitting.';
     // The server keeps one answer for each Idempotency-Key. The same key with other values means a request
     // that was already sent was changed afterwards.
@@ -27,12 +39,14 @@
       return 'This form was already sent once with other values, and the server keeps one answer for each submission. Nothing was created by this attempt. Check the list for what the first one made, then reload the page and fill the form in again.';
     if (error.status === 409 && /quarantine|restore.*acknowledge/i.test(error.message))
       return 'The instance is in restore quarantine. Open Settings → Backup and review the restored inventory before continuing.';
-    return V.ui.durationWords(error.message);
+    return V.ui.durationWords(plain(error.message)) || (write
+      ? 'The server could not complete this and gave no reason. Check the affected item before trying again.'
+      : 'The server answered without a reason.');
   }
 
   /** The toast for a create, unless the server only repeated its first answer: then it was said already. */
   function created(result, message) {
-    if (!result?.replayed) V.ui.toast(message);
+    if (!result?.replayed) V.ui.toast(message, { tone: 'success', carry: true });
   }
 
   const FLAG = { required: 'required', optional: 'optional' };
@@ -301,8 +315,8 @@
           ${spec.onCancel && root.closest('.editor') ? html`<div class="editor-fields">${body}</div>` : body}
           <div class="form-actions">
             ${spec.onCancel && html`<button type="button" id="${formId}-cancel">Cancel</button>`}
-            <button type="submit" class="primary" id="${formId}-submit" ${savedButStale && html`disabled`}>${spec.submit}</button>
             ${spec.cancel && html`<a class="button" href="${spec.cancel.href}">${spec.cancel.label || 'Cancel'}</a>`}
+            <button type="submit" class="primary" id="${formId}-submit" ${savedButStale && html`disabled`}>${spec.submit}</button>
           </div>
         </form>`);
       } finally {
@@ -400,7 +414,12 @@
     }
 
     function problem(f, value, all) {
-      const issue = enhanced.get(f.name)?.problem?.();
+      const own = enhanced.get(f.name);
+      // An enhancement may also hold a finding about another field, such as a
+      // refused management host found while reading a certificate. Until that
+      // field is corrected, its own field has nothing to add.
+      if (own?.deferred?.()) return '';
+      const issue = own?.problem?.() || [...enhanced.values()].map((e) => e?.problemFor?.(f.name)).find(Boolean);
       if (issue) return issue;
       const label = f.label.replace(/\s*\(.*$/, '');
       const blank =
@@ -464,7 +483,7 @@
       const form = el();
       enhanced.clear();
       for (const f of fieldsNow()) {
-        if (f.enhance) enhanced.set(f.name, f.enhance(field(f.name), form, (issue) => show(f.name, issue)));
+        if (f.enhance) enhanced.set(f.name, f.enhance(field(f.name), form, (issue) => show(f.name, issue), show));
       }
       const addName = (before, value, described) => {
         const holder = document.createElement('div');
@@ -667,8 +686,18 @@
             result = await spec.onSubmit(all, { keyFor });
           } catch (failure) {
             const reported = $form('.form-error');
+            // The server refused the person's own password: the error belongs to that (cleared) field, said once there,
+            // and the focus goes back into it so the password can be typed again (writing.md › Best practices).
+            const own = wrongOwnPassword(failure);
+            if (own) {
+              reported.textContent = '';
+              clearAttempt();
+              show(own, `${explain(failure)} Type it again.`);
+              control(own)?.focus();
+              return;
+            }
             reported.textContent = `${failure instanceof api.ApiError ? explain(failure) : 'The console could not send this request.'}${sentPasswords ? ' The registration passwords were cleared. Type them again.' : attemptedSecrets.length ? ' Re-enter the cleared secret fields.' : ''}`;
-            if (failure instanceof api.ApiError && failure.field) show(failure.field, failure.message);
+            if (failure instanceof api.ApiError && failure.field) show(failure.field, failure.fieldMessage || failure.message);
             if (reported.isConnected) reported.focus();
             return;
           } finally {
@@ -695,6 +724,16 @@
       });
     }
     const $form = (selector) => el().querySelector(selector);
+    /**
+     * The field of the person's own confirmation password when the server refused exactly that password (403,
+     * "the password is wrong"), or ''. Only a secret field this form clears after every attempt qualifies.
+     */
+    const wrongOwnPassword = (failure) => {
+      if (!(failure instanceof api.ApiError) || failure.status !== 403 || !/\bpassword is wrong\b/i.test(failure.message || '')) return '';
+      const name = (spec.clearAfterAttempt || []).find((n) => ['ownPassword', 'password'].includes(n));
+      const f = name && fieldsNow().find((x) => x.name === name);
+      return f && f.type === 'secret' && field(name) && !field(name).hidden ? name : '';
+    };
     /** Fields named in spec.clearAfterAttempt (a password typed again) never survive an attempt. */
     const clearAttempt = () => {
       for (const name of spec.clearAfterAttempt || []) {
@@ -755,5 +794,5 @@
     return index < 0 ? '' : `Enter a private IP address or range on line ${index + 1}, without a zone ID.`;
   }
 
-  V.forms = { mount, explain, created, validatePrivateAddresses, CANCELLED };
+  V.forms = { mount, explain, plain, created, validatePrivateAddresses, CANCELLED };
 })();

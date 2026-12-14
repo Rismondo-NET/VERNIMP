@@ -519,6 +519,11 @@ func (c *Channel) offerAgentUpdate(ctx context.Context, tx *sql.Tx, h identity, 
 		h.ID, store.Ms(c.Clock.Now())).Scan(&live); err != nil || live {
 		return err
 	}
+	// The update stays queued while the host's first LDAPS setup may be open
+	// (binding_initialization.go, ldapsSetupMayBeOpen).
+	if open, err := ldapsSetupMayBeOpen(ctx, tx, h.ID); err != nil || open {
+		return err
+	}
 	r, err := readAgentUpdate(tx.QueryRowContext(ctx, `SELECT `+agentUpdateCols+` FROM worker_agent_updates WHERE host_id=? AND state='queued'`, h.ID))
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err

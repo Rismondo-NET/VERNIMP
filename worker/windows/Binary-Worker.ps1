@@ -122,6 +122,11 @@ function Get-BinaryWorkerHolds($Directory) {
     return (@(Read-WorkerIisHolds $Directory).Count -gt 0)
 }
 
+function Set-BinaryWorkerLdapsInit($Reply, $Journal) {
+    # A local status signal: the phase of an unfinished first LDAPS setup, absent when none is open.
+    if ($null -ne $Journal -and $null -ne $Journal['LdapsInit']) { $Reply.ldaps_initialize = $Journal.LdapsInit.Phase }
+}
+
 function Write-BinaryWorkerUpdateNote($Directory,$Clock,[ValidateSet('worker_poll_payload_invalid','agent_update_offer_invalid')][string] $Event) {
     try {
         $line = (& $Clock.Utc).ToString('o') + ' ' + $Event + "`r`n"
@@ -216,6 +221,7 @@ try {
                     $operationLock = Open-WorkerOperationLock $directory
                     try { Repair-WorkerJournal $journal } finally { $operationLock.Dispose(); $operationLock = $null }
                     $reply = @{ expiry = Get-BinaryWorkerExpiry $context; hostname = $identity.hostname; server = $context.Origin.Authority; legacy_mode = Get-BinaryWorkerLegacyMode $directory $legacyMarker; held = Get-BinaryWorkerHolds $directory }
+                    Set-BinaryWorkerLdapsInit $reply $journal
                 }
                 { $_ -cin @('prepare', 'check_task', 'retire_task', 'restore_task') } {
                     if ($null -ne $context) { throw 'control_state' }
@@ -337,9 +343,14 @@ try {
                             }
                             $reply = New-BinaryWorkerReply $answer
                             $reply.held = Get-BinaryWorkerHolds $directory
+                            Set-BinaryWorkerLdapsInit $reply $journal
                             if ($answer.Status -in @(200,204)) {
                                 $reply.mode = $answer.Mode
                                 $reply.console_url = $answer.ConsoleUrl
+                                # Only the binary's private reply stream carries the code.
+                                if ($answer['RequestCode'] -is [string] -and $answer['RequestCode'] -cmatch '\A[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}\z') {
+                                    $reply.request_code = $answer['RequestCode']
+                                }
                                 if ($agentUpdates) {
                                     $reply.update_policy = $answer.UpdatePolicy
                                     $reply.update_ack = $answer.UpdateAck
@@ -364,6 +375,8 @@ try {
                                 $context.SharedBinding = $answer.SharedBinding
                                 $context.BindingDiscovery = $answer['BindingDiscovery'] -eq $true
                                 $context.ExtendedDiscovery = $answer['ExtendedDiscovery'] -eq $true
+                                $context.CertificateDetails = $answer['CertificateDetails'] -eq $true
+                                $context.BindingInitialization = $answer['BindingInitialization'] -eq $true
                                 $context.FailureReason = $answer.FailureReason
                                 $context.FailureDetail = $answer.FailureDetail
                                 $leaseEnd = $sent + $lease.lease_seconds - 2
@@ -375,14 +388,14 @@ try {
                             Assert-WorkerShape $request @('action','budget_ms')
                             if ($null -eq $lease -or $lease.operation.kind -cne 'agent_update' -or $null -ne $operationLock) { throw 'control_state' }
                             $remaining = [int][Math]::Floor(1000 * ($leaseEnd - (& $clock.Elapsed)))
-                            if ($remaining -le 0 -or $null -ne $journal.Import) { $reply.status = 409; break }
+                            if ($remaining -le 0 -or (Test-WorkerAgentUpdateBlocked $journal)) { $reply.status = 409; break }
                             $reply.status = Save-BinaryWorkerUpdate $context $lease ([Math]::Min($budget, $remaining)) $directory
                         }
                         'agent_proof' {
                             Assert-WorkerShape $request @('action','budget_ms')
                             if ($null -eq $lease -or $lease.operation.kind -cne 'agent_update' -or $null -ne $operationLock) { throw 'control_state' }
                             $remaining = [int][Math]::Floor(1000 * ($leaseEnd - (& $clock.Elapsed)))
-                            if ($remaining -le 0 -or $null -ne $journal.Import) { $reply.status = 409; break }
+                            if ($remaining -le 0 -or (Test-WorkerAgentUpdateBlocked $journal)) { $reply.status = 409; break }
                             $reply.status = Save-BinaryWorkerProof $context $lease ([Math]::Min($budget, $remaining)) $directory
                         }
                         'execute' {
@@ -399,6 +412,7 @@ try {
                             $reply.has_report = $true
                             $reply.failed = $result.status -ceq 'failed'
                             $reply.held = Get-BinaryWorkerHolds $directory
+                            Set-BinaryWorkerLdapsInit $reply $journal
                         }
                         'report' {
                             if ($null -eq $report -or $null -eq $operationLock) { throw 'control_state' }

@@ -1,0 +1,139 @@
+// 0.1.27 operator contracts in the console's real scripts, without a browser: the separate host
+// adoption sign-in choice, the host's reported certificate names, retiring an orphaned delivery.
+// The same paths run end to end in Edge in operator-027-walk.mjs (through console-ux.test.mjs).
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+
+function consoleFor(role, scripts) {
+  const handlers = new Map();
+  const V = {
+    views: {}, current: { data: {} }, api: { isSample: () => false, keyed: () => Object.assign(() => 'key', { forget() {} }) },
+    actions: { register: (key, fn) => handlers.set(key, fn) },
+    app: { session: { user: { role } }, reload() {} }, settingsTitle: () => '', confirm: { note: () => '' }, handlers,
+  };
+  const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test', hash: '' }, URL, URLSearchParams, Intl });
+  for (const script of ['ui', ...scripts]) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
+  return V;
+}
+
+test('sign-in offers host adoption as its own unchecked choice, and orders no longer mention hosts', () => {
+  const V = consoleFor('viewer', []);
+  V.ui.$ = (selector) => (selector === '#gate' ? { dataset: { taglineFirst: 'A', taglineSecond: 'B' } } : null);
+  vm.runInContext(readFileSync(new URL('../../static/views-signin.js', import.meta.url), 'utf8'), vm.createContext({ window: { Vernimp: V }, URL, location: { origin: 'https://console.example.test' } }));
+  const page = V.signInPage({ options: {}, username: '', message: '' }).text;
+  const inputs = [...page.matchAll(/<input type="checkbox" name="(\w+)"[^>]*>/g)];
+  assert.deepEqual(inputs.map((m) => m[1]), ['orderInstallConfirm', 'hostAdoptionConfirm', 'renewalConfirm']);
+  for (const [input] of inputs) assert.doesNotMatch(input, /\bchecked\b/);
+  assert.match(page, /<span>Certificate orders and platform updates<\/span>/);
+  assert.doesNotMatch(page, /orders, platform updates and host adoption/);
+  assert.match(page, /Host adoption and confirmation<small id="signin-host-adoption-hint">One named host at a time\. Never allows delivery or pairing\.<\/small>/);
+});
+
+test('each session choice confirms only its own approvals; nothing confirms delivery, pairing or binding initialization', () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'approvals']);
+  const flag = (action) => V.approvals.sessionChoiceFor(action)?.flag || null;
+  assert.equal(flag('confirm_worker'), 'hostAdoptionConfirm');
+  for (const action of ['issue', 'renew', 'force_renew', 'reissue_deliver']) assert.equal(flag(action), 'orderInstallConfirm', action);
+  for (const action of ['enable_worker_delivery', 'initialize_binding', 'pair', 'deliver', 'retry', 'rollback', 'retire_import', 'standing', undefined])
+    assert.equal(flag(action), null, String(action));
+  assert.equal(V.approvals.sessionChoiceFor('confirm_worker').label, 'Host adoption and confirmation');
+});
+
+test('reported certificate details: missing, empty and malformed are told apart and never trusted as markup', () => {
+  const V = consoleFor('operator', ['model', 'pieces', 'causes', 'views-hosts']);
+  const { reportedDetails: d } = V.hostInventory;
+  assert.equal(d({ fingerprint: 'a' }), null, 'no details: an older agent or inspection');
+  assert.equal(d({ details: null }), null);
+  assert.equal(d({ details: {} }).empty, true, '{}: the agent found nothing it may show');
+  const odd = d({ details: { name: 42, issuer: ['x'], dns_names: ['ok.example', 7, ''], more_dns_names: 'yes' } });
+  assert.deepEqual(JSON.parse(JSON.stringify(odd)), { name: '', issuer: '', dns: ['ok.example'], more: false, empty: false });
+  assert.equal(d({ details: { more_dns_names: true } }).more, false, 'no "+ more" without names');
+});
+
+test('the installed-certificate filter matches words, and fingerprints typed with colons or spaces', () => {
+  const V = consoleFor('operator', ['model', 'pieces', 'causes', 'views-hosts']);
+  const { inventoryMatch: m } = V.hostInventory;
+  const row = 'portal.lab.example Issuer: Lab CA 2 DNS: portal.lab.example ' + 'ab12'.repeat(16);
+  assert.equal(m(row, ''), true);
+  assert.equal(m(row, 'Portal  lab ca'), true);
+  assert.equal(m(row, 'portal other'), false);
+  assert.equal(m(row, 'AB:12:AB:12:AB:12'), true);
+  assert.equal(m(row, 'ab12 ab12 ab12'), true);
+  assert.equal(m(row, 'cd:34:cd:34'), false);
+});
+
+test('a host renders reported names as text, separate from the VERNIMP record, and sorts by expiry', () => {
+  const V = consoleFor('operator', ['model', 'pieces', 'causes', 'views-hosts']);
+  V.ui.clock.now = () => Date.parse('2026-12-14T00:00:00Z');
+  const fp = (c) => c.repeat(64);
+  const certs = [
+    { fingerprint: fp('b'), not_after: '2027-06-01T00:00:00Z', details: { name: '<script>alert(1)</script>', issuer: 'CA "one"', dns_names: ['a.example', 'b.example', 'c.example', 'd.example'], more_dns_names: true } },
+    { fingerprint: fp('a'), not_after: '2026-12-11T00:00:00Z' },
+    ...Array.from({ length: 4 }, (_, i) => ({ fingerprint: fp(String(i)), not_after: '2028-01-01T00:00:00Z', details: {} })),
+  ];
+  const host = { id: 'h1', hostname: 'web.example.test', state: 'active', mode: 'inspect', agent_version: '1.6.0',
+    observations: { bindings: [], inventory: { observed_at: '2026-12-13T08:00:00Z', result: { certificates: certs } } } };
+  const known = [[fp('b'), { id: 'cert', name: 'Intranet', number: 2, bindings: [{ consumerId: 'site', consumer: 'Site', bindingId: 'bind', label: 'IIS' }] }]];
+  const page = V.views.host.render({ host, alerts: [], connectionProfiles: [], consumers: [], known }).text;
+  assert.doesNotMatch(page, /<script>/);
+  assert.match(page, /<strong class="break">&lt;script&gt;alert\(1\)&lt;\/script&gt;<\/strong>/);
+  assert.match(page, /Issuer: CA &quot;one&quot;/);
+  assert.match(page, /DNS: a\.example, b\.example, c\.example, d\.example <span title="[^"]+">\+ more<\/span>/);
+  assert.match(page, /VERNIMP certificate: <a href="#certificates\/cert">Intranet<\/a>, version 2/);
+  assert.match(page, /VERNIMP binding: <a href="#consumers\/site\?binding=bind">Site<\/a>/);
+  assert.ok(page.indexOf(fp('a').slice(0, 8)) < page.indexOf(fp('b').slice(0, 8)), 'the expired certificate comes first');
+  assert.match(page, /Name not reported/);
+  assert.match(page, /No name to show/);
+  assert.match(page, /id="installed-filter" type="search" placeholder="Filter by name, issuer, DNS name, or fingerprint"/);
+  assert.doesNotMatch(page, /id="installed-unnamed"/);
+});
+
+const delivery = (retire) => ({ id: 'dep', certificateId: 'cert', certificateName: 'Intranet', consumerId: 'site', consumerName: 'Site',
+  versionNumber: 3, mode: 'deploy', state: 'needs_attention', stage: 'issued', jobId: 'job', objectName: '', bindings: [], endpoints: [],
+  observations: [], updatedAt: '2026-12-14T00:00:00Z', failure: null, actions: { rollback: { allowed: false }, checkUpload: { allowed: false }, retire } });
+
+test('Retire is offered exactly where the server says this person may, and replaces Retry there', () => {
+  const admin = consoleFor('admin', ['model', 'pieces', 'causes', 'views-ops']);
+  const offered = admin.views.deployment.render(delivery({ allowed: true })).text;
+  assert.match(offered, /data-action="retire-delivery"/);
+  assert.doesNotMatch(offered, /data-action="retry-delivery"/);
+  assert.match(offered, /Nothing is left to deliver\./);
+  for (const retire of [{ allowed: false, reason: 'not now' }, undefined]) {
+    const page = admin.views.deployment.render(delivery(retire)).text;
+    assert.doesNotMatch(page, /retire-delivery/);
+    assert.doesNotMatch(page, /Nothing is left to deliver/);
+  }
+  // The server computes actions.retire for the person asking (a global administrator, or a team manager it
+  // admits for the delivery); the console adds no role gate of its own and never infers it from a state.
+  for (const role of ['scoped', 'operator']) {
+    const other = consoleFor(role, ['model', 'pieces', 'causes', 'views-ops']);
+    assert.match(other.views.deployment.render(delivery({ allowed: true })).text, /data-action="retire-delivery"/, role + ': the server allowed it');
+    assert.doesNotMatch(other.views.deployment.render(delivery({ allowed: false, reason: 'An administrator can retire…' })).text, /retire-delivery/, role);
+  }
+});
+
+test('an undone first LDAPS setup that does not read as before offers no retry and says what to check', () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'causes']);
+  vm.runInContext(readFileSync(new URL('../../static/causes/binding_initialization.js', import.meta.url), 'utf8'),
+    vm.createContext({ window: { Vernimp: V } }));
+  const { CODES, retryRestriction, wants } = V.causes;
+  const code = 'binding_ldaps_initialize_return_unproven';
+  const cause = (hostDetail) => ({ code, evidence: hostDetail ? { hostDetail } : {}, summary: 'Server sentence.' });
+  assert.ok(V.causes.known(code));
+  // Never sent again on its own: the person reads the host first.
+  assert.equal(retryRestriction(cause('changed')), 'review');
+  assert.equal(retryRestriction({ code: 'delivery_failed', evidence: { hostReason: code } }), 'review', 'also as the host reason of a delivery');
+  assert.notEqual(wants(cause('changed'), { retry: '<button>' }), 'retry');
+  const changed = CODES[code].step(cause('changed'), { setupHref: '#consumers/c?binding=b&setup=1' });
+  assert.match(changed.text, /removed its own entry from NTDS Personal, but port 636 or NTDS Personal does not show the state from before/);
+  assert.match(changed.text, /Nothing else was removed\..*check LDAPS setup again\. Retrying the same first setup is not offered\./);
+  assert.deepEqual([changed.want, changed.href, changed.label], ['link', '#consumers/c?binding=b&setup=1', 'Check LDAPS setup']);
+  const unknown = CODES[code].step(cause('unknown'), {});
+  assert.match(unknown.text, /what port 636 serves could not be read afterwards/);
+  assert.match(unknown.text, /Open the binding to check its LDAPS setup\.$/, 'without the binding, the way there is named');
+  assert.doesNotMatch(changed.text + unknown.text, /verified|try again later|retry the job/i);
+  // The earlier unfinished setup names the administrator's way out once its job has ended.
+  assert.match(CODES.binding_ldaps_initialize_pending.step().text, /Clear-WorkerHold\.ps1 -LdapsSetup/);
+});

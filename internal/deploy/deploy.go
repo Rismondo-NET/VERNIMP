@@ -37,6 +37,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
@@ -128,6 +129,9 @@ type Deployer struct {
 	// Local is this server's own handle, given to the adapters whose manifest
 	// says InProcess. It is never a network client.
 	Local any
+	// initReports replaces the worker channel's report history of first
+	// setups (tests only).
+	initReports initReportSource
 }
 
 type subject struct {
@@ -223,11 +227,30 @@ func changed(places []store.DeploymentBinding, object string) []store.Deployment
 	return out
 }
 
-// ChangedPlaces are the places a rollback of the deployment restores: every one
-// where this delivery selected, or may have selected, something that was not
-// selected there before.
+// ChangedPlaces are the places where this delivery selected, or may have
+// selected, something that was not selected there before, including
+// certificate store places. RestorablePlaces are those a rollback restores.
 func ChangedPlaces(dep store.Deployment, places []store.DeploymentBinding) []store.DeploymentBinding {
 	return changed(places, dep.ObjectName)
+}
+
+// RestorablePlaces are the places a rollback of the deployment restores: the
+// changed places except certificate stores, where nothing was selected or
+// replaced and the imported certificate stays as every imported object does.
+func RestorablePlaces(m adapters.Manifest, dep store.Deployment, places []store.DeploymentBinding) []store.DeploymentBinding {
+	return restorable(m, changed(places, dep.ObjectName))
+}
+
+// Restorable reports whether a deployment has anything a rollback could restore.
+func Restorable(m adapters.Manifest, dep store.Deployment, places []store.DeploymentBinding) bool {
+	return len(RestorablePlaces(m, dep, places)) > 0
+}
+
+func restorable(m adapters.Manifest, places []store.DeploymentBinding) []store.DeploymentBinding {
+	return slices.DeleteFunc(places, func(p store.DeploymentBinding) bool {
+		kind, _ := m.BindingKind(p.Kind)
+		return kind.CertificateStore
+	})
 }
 
 // PlacesParam is how a rollback job remembers which bindings it was approved for.
@@ -869,6 +892,9 @@ func (d *Deployer) importStep(ctx context.Context, job engine.Job) error {
 	if err != nil {
 		return err
 	}
+	if err := checkPlacesBeforeImport(ctx, s.adapter, t, req, selections(s.places)); err != nil {
+		return err
+	}
 	caps := s.adapter.Manifest().Capabilities
 	// Only the pull worker can attest that a present key came from its own
 	// protected import list; an inventory match must not skip its import lease.
@@ -891,18 +917,14 @@ func (d *Deployer) importStep(ctx context.Context, job engine.Job) error {
 		}
 	}
 	if caps.ReceivesPrivateKey && !caps.AsyncExternalActor {
-		sec, err := d.Keys.Get(ctx, d.DB.SQL(), s.ver.KeySecretID, s.ver.OrderID, keystore.PurposeCertificateKey)
-		if err != nil {
-			return remote.New(remote.Terminal, "open certificate key", err)
+		if req.Key, err = d.versionKey(ctx, s, req); err != nil {
+			return err
 		}
-		key, err := pki.ParsePKCS8(sec)
-		if err != nil {
-			return remote.New(remote.Terminal, "certificate key", err)
-		}
-		if err := pki.KeyMatchesCertificate(key, req.Bundle.Leaf); err != nil {
-			return remote.New(remote.Terminal, "certificate key", err)
-		}
-		req.Key = sec
+	}
+	// After any read-back of an earlier import and before this one: the
+	// selection the plan saw must still be there for the key to leave.
+	if err := checkLiveSelectionsBeforeImport(ctx, s.adapter, t, req, s.places); err != nil {
+		return err
 	}
 	var origin adapters.ImportOrigin
 	if recorder, ok := s.adapter.(adapters.ImportRecorder); ok {
@@ -921,6 +943,23 @@ func (d *Deployer) importStep(ctx context.Context, job engine.Job) error {
 		return remote.Errorf(remote.Retryable, "the target reported success but object %s is not there", s.dep.ObjectName)
 	}
 	return nil
+}
+
+// versionKey opens the version's key for a target that receives it directly,
+// and checks that it belongs to the leaf.
+func (d *Deployer) versionKey(ctx context.Context, s subject, req adapters.Request) (vault.Secret, error) {
+	sec, err := d.Keys.Get(ctx, d.DB.SQL(), s.ver.KeySecretID, s.ver.OrderID, keystore.PurposeCertificateKey)
+	if err != nil {
+		return sec, remote.New(remote.Terminal, "open certificate key", err)
+	}
+	key, err := pki.ParsePKCS8(sec)
+	if err != nil {
+		return vault.Secret{}, remote.New(remote.Terminal, "certificate key", err)
+	}
+	if err := pki.KeyMatchesCertificate(key, req.Bundle.Leaf); err != nil {
+		return vault.Secret{}, remote.New(remote.Terminal, "certificate key", err)
+	}
+	return sec, nil
 }
 
 // chain gives the target the intermediates it needs to serve the certificate.
@@ -1687,7 +1726,7 @@ func (d *Deployer) compensates(ctx context.Context, jobID string, dep store.Depl
 	if err != nil {
 		return compensationDecision{}, err
 	}
-	changed := ChangedPlaces(dep, places)
+	changed := RestorablePlaces(a.Manifest(), dep, places)
 	caps := a.Manifest().Capabilities
 	eligible := policy.AutoRollback && caps.CanRollback && len(changed) > 0
 	if unresolved || (caps.EventuallyConsistentReadBack &&

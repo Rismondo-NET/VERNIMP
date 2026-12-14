@@ -1,7 +1,7 @@
 . "$PSScriptRoot/Adcs.ps1"
 
 function New-WorkerContext([string] $Directory, $Origin, $Root, $Clock) {
-    return @{ Directory = $Directory; Origin = $Origin; Root = $Root; Clock = $Clock; Client = $null; OwnKey = ''; NextRenew = 0; OnHold = $false; Authenticated = $false; ReadOnly = $true; ModeFromDisk = $false; SharedBinding = $false; FailureReason = $false; FailureDetail = $false; AgentVersion = $script:WorkerV1.Agent }
+    return @{ Directory = $Directory; Origin = $Origin; Root = $Root; Clock = $Clock; Client = $null; OwnKey = ''; NextRenew = 0; OnHold = $false; Authenticated = $false; ReadOnly = $true; ModeFromDisk = $false; SharedBinding = $false; BindingInitialization = $false; FailureReason = $false; FailureDetail = $false; AgentVersion = $script:WorkerV1.Agent }
 }
 function Get-WorkerIdleDelay {
     return ($script:WorkerV1.Idle + (Get-Random -Minimum 0 -Maximum ($script:WorkerV1.IdleJitter + 1)))
@@ -19,6 +19,10 @@ function Test-WorkerManagedLeaf($Journal, $Certificate, [string] $Fingerprint) {
     try { Assert-WorkerKeyMatch $Certificate; return $true } catch { return $false }
 }
 function Read-WorkerSelection($Binding, $Certificates, [ref] $Shared, $Journal = $null) {
+    # An unfinished first setup decides what the NTDS store holds until it is resumed, or until a
+    # complete read shows the store without its entry but with others' (Resolve-WorkerLdapsInitAbsence).
+    if ($null -ne $Journal -and $Binding.kind -ceq 'ldaps' -and $null -ne $Journal['LdapsInit'] -and
+        !(Resolve-WorkerLdapsInitAbsence $Journal)) { throw 'binding_ldaps_initialize_pending' }
     $intent = $null; $written = ''
     if ($null -ne $Journal -and (Test-WorkerRoleBindIntent $Binding)) {
         $key = Get-WorkerBindingKey $Binding
@@ -38,6 +42,46 @@ function Read-WorkerBindingResult($Context, $Binding, $Certificates, $Journal) {
     if ($shared) { $result.shared = $true }
     return $result
 }
+# Two fixed limits hold a successful report, and neither moves. The server and Wire.ps1 take a body
+# of at most 131072 UTF-8 bytes. The journal row that keeps it ({"phase":"result","id":..,"report":..})
+# is read back as text, at most 131072 characters a line (Open-WorkerJournal). Both are measured
+# exactly as New-WorkerLeaseReport and its callers serialize them.
+function Get-WorkerReportSize($Lease, $Result) {
+    $report = [ordered]@{ id = $Lease.id; lease = $Lease.lease; status = 'ok'; result = $Result }
+    $body = ConvertTo-Json -InputObject $report -Compress -Depth 12
+    $line = ConvertTo-Json -InputObject @{ phase = 'result'; id = $Lease.id; report = $report } -Compress -Depth 12
+    return @{ Bytes = 131072 - $script:WorkerUtf8.GetByteCount($body); Chars = 131072 - $line.Length }
+}
+# Display names are the only optional part of an inventory. They are added last, in leaf order,
+# into what both limits leave free and within 32768 bytes in all; the first that does not fit ends
+# them. Fingerprints, expiry, bindings and discovery are never shed for them.
+function Add-WorkerInventoryDetails($Lease, $Result, $Leaves, $Clock, [double] $Deadline) {
+    $free = Get-WorkerReportSize $Lease $Result
+    $budget = 32768
+    $added = [Collections.Generic.List[object]]::new()
+    foreach ($entry in @($Result.certificates)) {
+        if ((& $Clock.Elapsed) + 15 -ge $Deadline) { break }
+        $details = Get-WorkerCertificateDetails $Leaves[$entry.fingerprint]
+        $json = ConvertTo-Json -InputObject $details -Compress
+        $size = $script:WorkerUtf8.GetByteCount($json)
+        # What the entry grows by, in the body and in the row alike: ,"details":{...}
+        $text = ',"details":' + $json
+        if ($size -gt $budget -or $script:WorkerUtf8.GetByteCount($text) -gt $free.Bytes -or $text.Length -gt $free.Chars) { break }
+        $entry.details = $details
+        $added.Add($entry)
+        $budget -= $size
+        $free.Bytes -= $script:WorkerUtf8.GetByteCount($text)
+        $free.Chars -= $text.Length
+    }
+    # Read the sum back once. Should a serializer count differently, take names off from the end.
+    while ($added.Count) {
+        $free = Get-WorkerReportSize $Lease $Result
+        if ($free.Bytes -ge 0 -and $free.Chars -ge 0) { return }
+        if ((& $Clock.Elapsed) + 15 -ge $Deadline) { foreach ($entry in $added) { $entry.Remove('details') }; return }
+        $added[$added.Count - 1].Remove('details')
+        $added.RemoveAt($added.Count - 1)
+    }
+}
 function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, $Effect) {
     $op = $Lease.operation
     $clock = $Context.Clock
@@ -49,7 +93,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
         $mayRead = { if ((& $clock.Elapsed) -ge $Deadline) { throw 'lease_expired' } }.GetNewClosure()
         return (Invoke-WorkerDnsChallenge $op.dns $mayRead $mayWrite)
     }
-    if ($op.kind -in @('import_pfx','bind')) {
+    if ($op.kind -in @('import_pfx','bind','initialize_binding')) {
         if ($Context.ReadOnly) { throw 'worker_read_only' }
         # Re-read at each write: a policy can arrive after the worker started.
         $loggingRefusal = Get-WorkerLoggingRefusal (Get-WorkerLoggingPolicy)
@@ -91,6 +135,14 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
         } finally { [Array]::Clear($response.Value, 0, $response.Value.Length) }
         return @{}
     }
+    if ($op.kind -ceq 'preflight_binding') {
+        # Read-only, and only for a server that said it asks for it on this lease.
+        if (!$Context['BindingInitialization']) { throw 'operation_refused' }
+        $mayRead = { if ((& $clock.Elapsed) -ge $Deadline) { throw 'lease_expired' } }.GetNewClosure()
+        $target = if ($op.Contains('fingerprint')) { $op.fingerprint } else { '' }
+        return (Read-WorkerLdapsPreflight $op.binding.params.dc_fqdn $target $Journal (& $clock.Utc) $Context.Directory $mayRead)
+    }
+    if ($op.kind -ceq 'initialize_binding') { return (Invoke-WorkerLdapsInitialization $Context $op $Journal $Lease.id $mayWrite) }
     $certs = Get-WorkerCertificates
     try {
         switch ($op.kind) {
@@ -104,6 +156,10 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                     $selection
                 })
                 $distinct = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                # Names only for an explicit inspection that offered them, added after discovery
+                # into what the report and its journal row leave free (Add-WorkerInventoryDetails).
+                $wantDetails = $Context['CertificateDetails'] -and !$op.Contains('fingerprint') -and !$bindings.Count
+                $leaves = @{}
                 $found = @(foreach ($cert in $certs) {
                     $fingerprint = Get-WorkerSha256 $cert.RawData
                     if ($Context.OwnKey -ne '' -and (Test-WorkerKeyOwner $cert $Context.OwnKey $true)) { continue }
@@ -116,6 +172,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                     if ($report) {
                         if (!$distinct.Add($fingerprint)) { continue }
                         if ($cert.NotAfter.ToUniversalTime().Year -lt 1900) { throw 'inventory_certificate_expiry' }
+                        if ($wantDetails) { $leaves[$fingerprint] = $cert }
                         @{ fingerprint = $fingerprint; not_after = ConvertTo-WorkerUtc $cert.NotAfter }
                     }
                 })
@@ -127,6 +184,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                         $result.certificates = $found[0..255]
                     }
                 } elseif ($found.Count -gt 256) { throw 'inventory_limit' }
+                if ($wantDetails) { Add-WorkerInventoryDetails $Lease $result $leaves $clock $Deadline }
                 return $result
             }
             'read_binding' { return (Read-WorkerBindingResult $Context $op.binding $certs $Journal) }
@@ -137,6 +195,10 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                     if ($null -ne $held) { throw ('binding_iis_write_held:' + (Format-WorkerEndpoint $held.ip $held.port)) }
                 }
                 $bindingKey = Get-WorkerBindingKey $op.binding
+                # Only the same initialize_binding finishes an unfinished first setup. Only a complete read
+                # showing the store without its entry but with others' closes it otherwise.
+                if ($op.binding.kind -ceq 'ldaps' -and $null -ne $Journal['LdapsInit'] -and
+                    !(Resolve-WorkerLdapsInitAbsence $Journal)) { throw 'binding_ldaps_initialize_pending' }
                 $roleIntent = Test-WorkerRoleBindIntent $op.binding
                 if ($roleIntent) { Assert-WorkerRoleConsent $Context.Directory $op.binding.kind }
                 $priorOnHost = $Journal.Previous[$bindingKey]
@@ -320,6 +382,7 @@ function ConvertTo-WorkerFailure([string] $Cause, [string] $Kind, [Exception] $E
     if ($Cause -cmatch '\Abinding_iis_tls_flags_unsupported:([a-z0-9_+]+)\z') { $detail = $Matches[1]; $Cause = 'binding_iis_tls_flags_unsupported' }
     elseif ($Cause -cmatch '\A(binding_http_sys_(?:foreign_owner|sni_shadows|absent_sni)):([a-z0-9.-]{1,253}:[0-9]{1,5})\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
     elseif ($Cause -cmatch '\A(binding_http_sys_other_(?:changed|unverified)):((?:0\.0\.0\.0|\[::\]):[0-9]{1,5}(?:\+(?:0\.0\.0\.0|\[::\]):[0-9]{1,5})?)\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
+    elseif ($Cause -cmatch '\A(binding_ldaps_initialize_return_unproven):(changed|unknown)\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
     elseif ($Cause -cmatch '\A(binding_iis_write_held):((?:\*|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|\[[0-9a-f:.]+\]):[0-9]{1,5})\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
     if ($Cause -cin $script:WorkerFailureCodes) {
         return @{ Code = $Cause; Detail = $detail; LogDetail = $detail }
@@ -388,7 +451,14 @@ function New-WorkerLeaseReport($Context, $Journal, $Lease, [double] $Deadline) {
     $report = [ordered]@{ id = $Lease.id; lease = $Lease.lease; status = 'failed'; result = @{} }
     $effect = @{ Value = $null }
     try {
-        $report.result = Invoke-WorkerOperation $Context $Lease $deadline $Journal $effect
+        $result = Invoke-WorkerOperation $Context $Lease $deadline $Journal $effect
+        # Without its optional names an inventory can still be too large to send or to journal. It is
+        # not written as a row the next start could not read: the lease fails with inventory_limit.
+        if ($Lease.operation.kind -ceq 'inventory') {
+            $free = Get-WorkerReportSize $Lease $result
+            if ($free.Bytes -lt 0 -or $free.Chars -lt 0) { throw 'inventory_limit' }
+        }
+        $report.result = $result
         $report.status = 'ok'
     } catch {
         $exception = $_.Exception
@@ -525,6 +595,8 @@ function Invoke-WorkerCycle($Context, $Identity, $Journal) {
     $Context.SharedBinding = $lease['SharedBinding'] -eq $true
     $Context.BindingDiscovery = $lease['BindingDiscovery'] -eq $true
     $Context.ExtendedDiscovery = $lease['ExtendedDiscovery'] -eq $true
+    $Context.CertificateDetails = $lease['CertificateDetails'] -eq $true
+    $Context.BindingInitialization = $lease['BindingInitialization'] -eq $true
     $Context.FailureReason = $lease['FailureReason'] -eq $true
     $Context.FailureDetail = $lease['FailureDetail'] -eq $true
     if ($lease.Status -in @(401,403)) { throw 'worker_auth' }

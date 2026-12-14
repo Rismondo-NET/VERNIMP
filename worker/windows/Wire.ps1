@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.30'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.31'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 
@@ -113,8 +113,8 @@ function Assert-WorkerLease($Lease) {
     Assert-WorkerId $Lease.lease
     if ($Lease.lease_seconds -isnot [long] -or $Lease.lease_seconds -lt 1 -or $Lease.lease_seconds -gt $script:WorkerV1.Lease) { throw 'protocol_lease_time' }
     $op = $Lease.operation
-    Assert-WorkerShape $op @('kind') @('fingerprint','bindings','binding','previous','password','artifact_token','dns','enrollment')
-    Assert-WorkerPattern $op.kind '\A(?:inventory|import_pfx|bind|read_binding|dns_challenge|submit_csr|retrieve_request)\z'
+    Assert-WorkerShape $op @('kind') @('fingerprint','bindings','binding','previous','password','artifact_token','dns','enrollment','initialize')
+    Assert-WorkerPattern $op.kind '\A(?:inventory|import_pfx|bind|read_binding|dns_challenge|submit_csr|retrieve_request|preflight_binding|initialize_binding)\z'
     switch ($op.kind) {
         'inventory' {
             Assert-WorkerShape $op @('kind') @('fingerprint','bindings')
@@ -147,6 +147,24 @@ function Assert-WorkerLease($Lease) {
         'read_binding' {
             Assert-WorkerShape $op @('kind','binding')
             Assert-WorkerBinding $op.binding
+        }
+        'preflight_binding' {
+            # The first setup of a binding exists for LDAPS only.
+            Assert-WorkerShape $op @('kind','binding') @('fingerprint')
+            Assert-WorkerBinding $op.binding
+            if ($op.binding.kind -cne 'ldaps') { throw 'protocol_value' }
+            if ($op.Contains('fingerprint')) { Assert-WorkerFingerprint $op.fingerprint }
+        }
+        'initialize_binding' {
+            Assert-WorkerShape $op @('kind','binding','fingerprint','previous','initialize')
+            Assert-WorkerBinding $op.binding
+            if ($op.binding.kind -cne 'ldaps') { throw 'protocol_value' }
+            Assert-WorkerFingerprint $op.fingerprint
+            Assert-WorkerFingerprint $op.previous -Optional
+            Assert-WorkerPattern $op.initialize '\A(?:adopt_served|first_activation)\z'
+            # adopt_served pins the served leaf itself; first_activation pins a leaf where none was served.
+            if (($op.initialize -ceq 'adopt_served' -and $op.previous -cne $op.fingerprint) -or
+                ($op.initialize -ceq 'first_activation' -and $op.previous -cne '')) { throw 'protocol_value' }
         }
         'dns_challenge' {
             Assert-WorkerShape $op @('kind','dns')
@@ -204,6 +222,12 @@ function Test-WorkerVersionHeader([string[]] $Values) {
         }
     }
     return $found
+}
+function Get-WorkerRequestCode([string[]] $Values) {
+    # A poll may carry one short-lived request code for this device. A missing,
+    # repeated or malformed header means none. The code never reaches a log.
+    if ($null -eq $Values -or $Values.Count -ne 1 -or $Values[0] -cnotmatch '\A[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}\z') { return '' }
+    return $Values[0]
 }
 function Wait-WorkerHttp($Task, $Watch, [int] $BudgetMs) {
     $left = $BudgetMs - $Watch.ElapsedMilliseconds
@@ -303,18 +327,24 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             $retry = [int]$delay
         }
         $sharedBinding = $false; $failureReason = $false; $failureDetail = $false; $bindingDiscovery = $false; $extendedDiscovery = $false
+        $certificateDetails = $false; $bindingInitialization = $false
         if ($Route -ceq 'poll' -and $response.Headers.Contains('Vernimp-Worker-Features')) {
             foreach ($features in $response.Headers.GetValues('Vernimp-Worker-Features')) {
                 $names = @($features.Split(',') | ForEach-Object { $_.Trim() })
                 if ('shared-binding' -cin $names) { $sharedBinding = $true }
                 if ('binding-discovery' -cin $names) { $bindingDiscovery = $true }
                 if ('extended-discovery' -cin $names) { $extendedDiscovery = $true }
+                # Offered only with the lease of an explicit inspection's inventory.
+                if ('certificate-details' -cin $names) { $certificateDetails = $true }
+                # Offered only with the lease of a preflight_binding or initialize_binding.
+                if ('binding-initialization' -cin $names) { $bindingInitialization = $true }
                 if ('failure-reason' -cin $names) { $failureReason = $true }
                 if ('failure-detail' -cin $names) { $failureDetail = $true }
             }
         }
         $answer = @{ Status = $status; RetryAfter = $retry; Value = $null; SharedBinding = $sharedBinding; FailureReason = $failureReason; FailureDetail = $failureDetail
-            BindingDiscovery = $bindingDiscovery; ExtendedDiscovery = $extendedDiscovery; Mode = ''; ConsoleUrl = ''; UpdatePolicy = ''; UpdateAck = ''; AgentSha256 = ''; RollbackOverrideSha256 = '' }
+            BindingDiscovery = $bindingDiscovery; ExtendedDiscovery = $extendedDiscovery; CertificateDetails = $certificateDetails; BindingInitialization = $bindingInitialization; Mode = ''; ConsoleUrl = ''; UpdatePolicy = ''; UpdateAck = ''; AgentSha256 = ''; RollbackOverrideSha256 = ''
+            RequestCode = '' }
         if ($Route -ceq 'poll' -and $status -in @(200,204)) {
             if ($response.Headers.Contains('Vernimp-Worker-Mode')) {
                 $modes = @($response.Headers.GetValues('Vernimp-Worker-Mode'))
@@ -323,6 +353,9 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             if ($response.Headers.Contains('Vernimp-Console-URL')) {
                 $urls = @($response.Headers.GetValues('Vernimp-Console-URL'))
                 if ($urls.Count -eq 1 -and $urls[0].Length -le 512) { $answer.ConsoleUrl = $urls[0] }
+            }
+            if ($response.Headers.Contains('Vernimp-Request-Code')) {
+                $answer.RequestCode = Get-WorkerRequestCode @($response.Headers.GetValues('Vernimp-Request-Code'))
             }
             if ($BinaryAgent -and $response.Headers.Contains('Vernimp-Agent-Update-Policy')) {
                 $policies = @($response.Headers.GetValues('Vernimp-Agent-Update-Policy'))

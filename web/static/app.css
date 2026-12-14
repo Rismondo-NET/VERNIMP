@@ -1248,8 +1248,39 @@ td small {
   color: var(--muted);
   font-size: var(--type-supporting);
 }
+#enrollment-codes summary {
+  cursor: pointer;
+}
+.code-devices > summary {
+  min-inline-size: 8rem;
+  padding-block: var(--space-1);
+}
+.code-devices > ul {
+  margin-block: var(--space-2) 0;
+  padding-inline-start: 0;
+  list-style: none;
+  min-inline-size: min(14rem, 55vw);
+}
+.code-devices li + li {
+  margin-block-start: var(--space-3);
+}
+.code-devices li a {
+  display: block;
+  margin-block-end: var(--space-1);
+}
 td .fingerprint {
   max-width: 24rem;
+}
+/* An installed certificate: what the host reported, then VERNIMP's own record, then the fingerprint. */
+td .installed-fingerprint {
+  display: block;
+  margin-top: var(--space-1);
+}
+.installed-filter {
+  margin-block: 0 var(--space-3);
+}
+.list-filter.installed-filter input {
+  width: min(26rem, 100%);
 }
 .expiry {
   display: inline-flex;
@@ -1893,6 +1924,9 @@ body:has(#stale-banner) .update-connection.is-live {
 dialog {
   width: min(var(--dialog-form-width), 94vw);
   max-height: 90vh;
+  max-height: 90dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
   padding: var(--overlay-inset);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -1930,6 +1964,20 @@ dialog h2 {
   margin-top: var(--space-4);
   padding-top: var(--space-4);
   border-top: 1px solid var(--line);
+}
+/* However tall a dialog grows (small window, 200% zoom), its Cancel and its action stay on screen:
+   the footer sticks to the bottom edge of the dialog's own scroll area. */
+dialog:not(.editor-dialog) .dialog-footer {
+  position: sticky;
+  bottom: calc(-1 * var(--overlay-inset));
+  z-index: 1;
+  margin-inline: calc(-1 * var(--overlay-inset));
+  margin-bottom: calc(-1 * var(--overlay-inset));
+  padding: var(--space-3) var(--overlay-inset) var(--overlay-inset);
+  background: var(--surface);
+}
+.dialog-footer .footer-lead {
+  margin-inline-end: auto;
 }
 .editor-dialog {
   --editor-inset: clamp(16px, 3vw, 36px);
@@ -2027,6 +2075,9 @@ dialog h2 {
 }
 .editor-field-group > .hint {
   margin-top: 0;
+}
+textarea:not([hidden]) + .device-trust {
+  margin-top: var(--space-2);
 }
 .device-trust [data-certificate-review]:not(:empty) {
   display: grid;
@@ -2179,14 +2230,45 @@ td .row-actions.connection-row-actions {
   position: sticky;
   top: 0;
   z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
   margin: var(--space-3) 32px 0;
   max-width: var(--measure);
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
   border: 1px solid var(--control-line);
-  border-inline-start: 3px solid var(--accent);
+  border-inline-start: 3px solid var(--toast-tone, var(--info));
   border-radius: var(--radius);
   background: var(--raised);
   box-shadow: var(--menu-shadow);
+}
+/* The tone says what kind of news it is; the brand accent stays for actions. */
+.toast-success {
+  --toast-tone: var(--success);
+}
+.toast-info {
+  --toast-tone: var(--info);
+}
+.toast-warning {
+  --toast-tone: var(--orange);
+}
+.toast-error {
+  --toast-tone: var(--red);
+}
+.toast-text {
+  flex: 1;
+  min-width: 0;
+  padding-block: var(--space-1);
+  overflow-wrap: anywhere;
+}
+.toast-dismiss {
+  flex: none;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-color: transparent;
+  font-size: 1.25rem;
+  line-height: 1;
 }
 .toast[hidden] {
   display: none;
@@ -2206,6 +2288,33 @@ td .row-actions.connection-row-actions {
 }
 .gate-panel {
   width: min(390px, 100%);
+}
+#gate .device-request h1 {
+  margin-block: var(--space-5) var(--space-2);
+  font-size: 2rem;
+  letter-spacing: -.03em;
+}
+.device-request form, .device-signin {
+  display: grid;
+  gap: var(--space-4);
+  margin-block-start: var(--space-5);
+}
+.device-signin {
+  border-block-start: 1px solid var(--line);
+  padding-block-start: var(--space-4);
+}
+.device-signin p, .device-request [role="alert"] {
+  margin: 0;
+}
+.device-request input, .device-request select, .device-request .field {
+  width: 100%;
+  min-width: 0;
+}
+.device-request button {
+  white-space: normal;
+}
+.device-request [role="alert"]:not(.notice) {
+  color: var(--red);
 }
 .gate-panel .brand-symbol {
   width: 44px;
@@ -3003,6 +3112,11 @@ ul.stacked li > small {
   color: var(--ink);
   font-weight: var(--weight-regular);
 }
+.login-admin-options label.check small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--type-metadata);
+}
 .login-admin-options > fieldset {
   display: grid;
   gap: var(--space-3);
@@ -3022,5 +3136,249 @@ ul.stacked li > small {
 @media (prefers-reduced-motion: no-preference) {
   .login-admin-options > summary::before {
     transition: transform 120ms ease;
+  }
+}
+
+/* Adopting a host: the short match code the agent shows, compared at a glance. */
+.match-panel {
+  margin: var(--space-4) 0;
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.match-panel .match-label {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--type-metadata);
+}
+.match-code {
+  margin: var(--space-1) 0 var(--space-2);
+  font-family: var(--font-mono);
+  font-size: 1.5rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+}
+.match-code.small {
+  display: block;
+  margin: 0;
+  font-size: 1rem;
+}
+
+/* Requests from a device: the code can be shown while typing; an accepted code is settled. */
+.code-entry {
+  display: flex;
+  gap: var(--space-2);
+}
+.code-entry input {
+  flex: 1;
+  min-width: 0;
+}
+.code-verified {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.login-context {
+  margin-bottom: var(--space-4);
+}
+.back-link {
+  margin-bottom: var(--space-2);
+  font-size: var(--type-supporting);
+}
+/* An inspection the page is waiting for: where it is, and that the page follows it by itself. */
+.inspect-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--info);
+  border-radius: 50%;
+  animation: vernimp-spin 0.9s linear infinite;
+}
+@keyframes vernimp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+    border-top-color: var(--line-strong);
+  }
+}
+.approval-kind {
+  margin-bottom: var(--space-2);
+}
+.approval-technical code {
+  font-size: var(--type-supporting);
+}
+
+/* A small filter of a list: each choice is a pressed or released button. */
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.segmented button[aria-pressed='true'] {
+  background: var(--selected-surface);
+  color: var(--selected-ink);
+  border-color: var(--control-line);
+}
+
+.list-filter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.list-filter input {
+  width: min(320px, 60vw);
+}
+
+/* First setup of one binding (first-setup.js): a section on the binding, and one sheet that walks the
+   check, its result, the review and the start. Theme tokens only; the tone is carried by the stripe and
+   the heading text, never by colour alone. */
+.first-setup {
+  max-width: var(--measure);
+  margin: var(--space-4) 0 0;
+  padding: var(--space-3) var(--space-4);
+  border-inline-start: 3px solid var(--info);
+  background: color-mix(in srgb, var(--info) 7%, var(--surface));
+  font-size: var(--type-supporting);
+}
+.first-setup h3 {
+  margin: 0 0 var(--space-1);
+  font-size: var(--type-body);
+}
+.first-setup p {
+  margin: 0 0 var(--space-2);
+}
+.first-setup .actions {
+  margin-top: var(--space-2);
+}
+.first-setup-sheet p {
+  max-width: var(--measure);
+}
+.first-setup-result {
+  --result-tone: var(--info);
+  margin: var(--space-3) 0;
+  padding: var(--space-3) var(--space-4);
+  border-inline-start: 3px solid var(--result-tone);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--result-tone) 7%, var(--surface));
+}
+.first-setup-result.is-warning {
+  --result-tone: var(--orange);
+}
+.first-setup-result.is-error {
+  --result-tone: var(--red);
+}
+.first-setup-result.is-success {
+  --result-tone: var(--success);
+}
+.first-setup-result h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--type-body);
+}
+.first-setup-result p:last-child {
+  margin-bottom: 0;
+}
+.first-setup-subhead {
+  margin: var(--space-4) 0 var(--space-1);
+  font-size: var(--type-body);
+}
+.first-setup-facts {
+  margin-top: var(--space-2);
+}
+.first-setup-steps {
+  margin: var(--space-2) 0;
+  padding-inline-start: var(--space-6);
+}
+.first-setup-steps li + li {
+  margin-top: var(--space-1);
+}
+.first-setup-blockers {
+  margin-top: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border-inline-start: 3px solid var(--orange);
+  background: color-mix(in srgb, var(--orange) 9%, var(--surface));
+}
+.first-setup-blockers h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--type-body);
+}
+.first-setup-blockers li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.first-setup-blockers li > span:first-child {
+  flex: 1 1 18rem;
+}
+.first-setup-ready {
+  border-inline-start-color: var(--success);
+  background: color-mix(in srgb, var(--success) 8%, var(--surface));
+}
+.first-setup-plan {
+  margin-top: var(--space-3);
+  color: var(--muted);
+  font-size: var(--type-supporting);
+}
+.first-setup-versions {
+  margin: var(--space-3) 0;
+  padding: 0;
+  border: 0;
+}
+.first-setup-versions legend {
+  margin-bottom: var(--space-2);
+  font-weight: var(--weight-medium);
+}
+.first-setup-versions .radio-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  min-height: 32px;
+  padding-block: var(--space-1);
+}
+.first-setup-versions .radio-row small {
+  display: block;
+  color: var(--muted);
+}
+.first-setup-wait {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  margin: var(--space-3) 0;
+}
+.first-setup-wait p {
+  margin: 0;
+}
+.spinner {
+  display: inline-block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 2px solid color-mix(in srgb, var(--info) 30%, var(--surface));
+  border-top-color: var(--info);
+  border-radius: 50%;
+  vertical-align: middle;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .spinner {
+    animation: first-setup-spin 0.9s linear infinite;
+  }
+}
+@keyframes first-setup-spin {
+  to {
+    transform: rotate(360deg);
   }
 }

@@ -109,7 +109,7 @@ test('administrator opt-ins sit in a closed disclosure, both off, with plain gui
   const block = page.match(/<details class="login-admin-options" id="signin-admin-options">[\s\S]*?<\/details>/)?.[0];
   assert.ok(block, 'the disclosure exists');
   assert.doesNotMatch(block.split('>')[0], /\bopen\b/);
-  assert.match(block, /<summary[^>]*>Administrator options<span class="login-admin-state"/);
+  assert.match(block, /<summary[^>]*>Session approval options \(administrators only\)<span class="login-admin-state"/);
   for (const name of ['orderInstallConfirm', 'renewalConfirm']) {
     const input = block.match(new RegExp(`<input type="checkbox" name="${name}"[^>]*>`))?.[0];
     assert.ok(input, name + ' is inside the disclosure');

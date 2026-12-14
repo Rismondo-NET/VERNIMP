@@ -100,6 +100,88 @@ namespace Vernimp.Windows {
             return LocalLeaf(name, 636, (sender, cert, chain, errors) => cert != null);
         }
 
+        // Outcomes of ProbeLocalLdaps. Only Certificate carries a leaf.
+        public const int ProbeCertificate = 0, ProbeClosedWithoutCertificate = 1, ProbeUnknown = 2;
+
+        // A read-only handshake with the local port 636 that says what it saw.
+        // ClosedWithoutCertificate needs all of: the connection was made, the
+        // client hello was sent, the server sent not a single byte and closed or
+        // reset the connection, and no timeout. A server that answered anything
+        // (an alert, a hello), a timeout, a refused connection or any other
+        // failure is Unknown. Even ClosedWithoutCertificate does not prove that
+        // no certificate is configured; the caller weighs it with the stores.
+        public static int ProbeLocalLdaps(string name, out byte[] raw) {
+            if (String.IsNullOrEmpty(name)) throw new ArgumentException();
+            return Probe(name, 636, out raw);
+        }
+
+        private static int Probe(string name, int port, out byte[] raw) {
+            raw = null;
+            bool presented = false;
+            try {
+                using (var client = new TcpClient(AddressFamily.InterNetwork)) {
+                    IAsyncResult connect = client.BeginConnect(IPAddress.Loopback, port, null, null);
+                    using (var wait = connect.AsyncWaitHandle) {
+                        if (!wait.WaitOne(2500)) return ProbeUnknown;
+                        client.EndConnect(connect);
+                    }
+                    var counted = new CountingStream(client.GetStream());
+                    using (var tls = new SslStream(counted, false, (sender, cert, chain, errors) => { presented |= cert != null; return cert != null; })) {
+                        IAsyncResult handshake = tls.BeginAuthenticateAsClient(name, new X509CertificateCollection(), SslProtocols.None, false, null, null);
+                        using (var wait = handshake.AsyncWaitHandle) {
+                            if (!wait.WaitOne(4000)) return ProbeUnknown;
+                            try { tls.EndAuthenticateAsClient(handshake); }
+                            catch (Exception e) {
+                                if ((e is IOException || e is AuthenticationException) && !presented &&
+                                    counted.BytesWritten > 0 && counted.BytesRead == 0 && counted.Closed) return ProbeClosedWithoutCertificate;
+                                return ProbeUnknown;
+                            }
+                        }
+                        if (!presented || tls.RemoteCertificate == null) return ProbeUnknown;
+                        raw = tls.RemoteCertificate.GetRawCertData();
+                        return ProbeCertificate;
+                    }
+                }
+            } catch { raw = null; return ProbeUnknown; }
+        }
+
+        // Counts what passes, and whether the server ended the stream (end of
+        // stream or a reset), to tell "closed without a byte" from the rest.
+        private sealed class CountingStream : Stream {
+            private readonly Stream inner;
+            public long BytesRead, BytesWritten;
+            public bool Closed;
+            public CountingStream(Stream inner) { this.inner = inner; }
+            public override bool CanRead { get { return true; } }
+            public override bool CanWrite { get { return true; } }
+            public override bool CanSeek { get { return false; } }
+            public override long Length { get { throw new NotSupportedException(); } }
+            public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+            public override void Flush() { inner.Flush(); }
+            public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override int Read(byte[] buffer, int offset, int count) {
+                int n;
+                try { n = inner.Read(buffer, offset, count); }
+                catch (IOException e) {
+                    var socket = e.InnerException as SocketException;
+                    if (socket != null && (socket.SocketErrorCode == SocketError.ConnectionReset || socket.SocketErrorCode == SocketError.ConnectionAborted)) Closed = true;
+                    throw;
+                }
+                if (n == 0) Closed = true;
+                BytesRead += n;
+                return n;
+            }
+            public override void Write(byte[] buffer, int offset, int count) {
+                inner.Write(buffer, offset, count);
+                BytesWritten += count;
+            }
+            protected override void Dispose(bool disposing) {
+                if (disposing) inner.Dispose();
+                base.Dispose(disposing);
+            }
+        }
+
         public static byte[] ReadTrustedDirectoryLeaf(string name, int port) {
             if (String.IsNullOrEmpty(name) || (port != 636 && port != 3269)) throw new ArgumentException();
             return LocalLeaf(name, port, null); // SslStream's standard host and chain checks

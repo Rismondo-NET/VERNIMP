@@ -35,10 +35,13 @@ import { teamsWalk } from './teams-walk.mjs';
 import { requestsWalk } from './requests-walk.mjs';
 import { dialogsWalk } from './dialogs-walk.mjs';
 import { monitoringWalk } from './monitoring-walk.mjs';
+import { firstConnectionWalk } from './first-connection-walk.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..', '..');
-const shots = join(here, 'screens');
+// A run of its own (another agent's walk at the same time) names its own folders: screenshots, the build of
+// the development server and the browser profile. Unset, the shared defaults below are used.
+const shots = process.env.VERNIMP_CHECK_SHOTS || join(here, 'screens');
 const sampleDir = new URL('./samples/', import.meta.url);
 const sampleAreas = await Promise.all(readdirSync(sampleDir, { withFileTypes: true })
   .filter((entry) => entry.isFile() && entry.name.endsWith('.mjs'))
@@ -234,7 +237,7 @@ async function signInDesign({ browser, server, check }) {
       !document.querySelector('#signin-admin-options input:checked')`));
     await page.key('Enter', 13, '\r');
     await page.key('Tab', 9);
-    for (const [id, choice] of [['signin-order-install', 'orders and updates'], ['signin-renewal', 'standing approvals']]) {
+    for (const [id, choice] of [['signin-order-install', 'orders and updates'], ['signin-host-adoption', 'host adoption and confirmation'], ['signin-renewal', 'standing approvals']]) {
       check('sign-in: Tab reaches the unchecked choice for ' + choice, await page.eval(`
         document.activeElement.id === '${id}' && document.activeElement.type === 'checkbox' &&
         !document.activeElement.checked && !!document.activeElement.labels[0].textContent.trim()`));
@@ -297,12 +300,12 @@ async function main() {
   if (!process.argv.includes('--keep-screens'))
     for (const f of readdirSync(shots)) if (f.endsWith('.png')) unlinkSync(join(shots, f));
 
-  const outDir = join(tmpdir(), 'vernimp-check-build');
+  const outDir = process.env.VERNIMP_CHECK_BUILD || join(tmpdir(), 'vernimp-check-build');
   mkdirSync(outDir, { recursive: true });
   const dev = await startDevServer({ root, outDir, go, args: ['-signin-burst', '3', '-signin-every', '6s'] });
   const { info: server } = dev;
   info(`dev server at ${server.url}`);
-  const browser = await launch({ spki: server.tlsSpkiSha256, shots });
+  const browser = await launch({ spki: server.tlsSpkiSha256, shots, profileRoot: process.env.VERNIMP_CHECK_PROFILES || undefined });
   info(`edge pid ${browser.pid}`);
   const control = (name, device = '') => dev.control('POST', '/scenario/' + name + (device ? '?device=' + device : ''));
   const problemsOf = (page, ignore = []) => page.problems.filter((p) => !ignore.some((i) => p.includes(i)));
@@ -509,8 +512,9 @@ async function main() {
     };
     const hostsOnly = process.argv.includes('--hosts-only');
     const approvalsOnly = process.argv.includes('--approvals-only');
+    const firstConnectionOnly = process.argv.includes('--first-connection-only');
     // Focused walks bootstrap via the API. The issuing CA starts without DNS or target profiles.
-    if (hostsOnly || approvalsOnly || issuingCAOnly || templatesOnly || setupOnly || dialogsOnly || signInOnly || teamsOnly || requestsOnly || process.argv.includes('--production-only') || process.argv.includes('--discovery-only')) {
+    if (hostsOnly || firstConnectionOnly || approvalsOnly || issuingCAOnly || templatesOnly || setupOnly || dialogsOnly || signInOnly || teamsOnly || requestsOnly || process.argv.includes('--production-only') || process.argv.includes('--discovery-only')) {
       await page.close();
       const a = api;
       const must = async (method, path, body) => {
@@ -524,6 +528,16 @@ async function main() {
         return;
       }
       await must('POST', '/api/v1/session', ADMIN);
+      if (firstConnectionOnly) {
+        page = await browser.newPage();
+        await enter(page);
+        await signIn(page, ADMIN);
+        await firstConnectionWalk(walkContext(page));
+        check('first connection: no browser errors beyond the refused answers', problemsOf(page, ['Failed to load resource']).length === 0, problemsOf(page, ['Failed to load resource']).join(' | '));
+        check('first connection: no request left this machine', page.external().length === 0, page.external().join(', '));
+        await page.close();
+        return;
+      }
       if (hostsOnly) {
         page = await browser.newPage();
         await enter(page);
@@ -888,7 +902,8 @@ async function main() {
     await confirmDialog(page, 'Approve: Pair');
     const pairing = await page.text('#modal');
     check('approval dialog: says what is approved, names every object with its environment, and what kind of approval it is', /Approval needed/.test(pairing) && /Lab wildcard/.test(pairing) && /Lab firewall/.test(pairing) && (await page.eval(`document.querySelectorAll('#modal .approval-objects li .status-chip').length`)) >= 2 && /single-use approval/.test(pairing) && /one hour/.test(pairing), pairing.slice(0, 500));
-    check('approval dialog: a lab pairing says it needs approval although nothing is production, and why', /although nothing involved is production/.test(pairing), pairing.slice(0, 300));
+    check('approval dialog: a lab pairing explains private key access and the approval required in every environment',
+      /Pairing allows .* to receive this certificate’s private key/.test(pairing) && /single-use approval in every environment/.test(pairing), pairing.slice(0, 300));
     check('approval dialog: the password is asked for again, masked, never filled in', (await page.eval(`document.querySelector('#approval-password').type`)) === 'password' && (await page.eval(`document.querySelector('#approval-password').value`)) === '' && (await page.eval(`document.querySelector('#approval-password').autocomplete`)) === 'new-password');
     await page.shot('dialog-approval-pair-dark-1280');
     await page.scheme('light');
@@ -905,9 +920,9 @@ async function main() {
     check('approval dialog: without the password it says so and sends nothing', /Type your password/.test(await page.text('#approval-password-error')) && !page.requests.some((r) => r.method === 'POST' && r.url.endsWith('/api/v1/approvals')));
     await page.fill('#approval-password', 'not-the-password-123');
     await submitDialog(page);
-    await page.wait(`/refused/i.test(document.querySelector('#action-error')?.textContent||'')`, 'the wrong-password message');
-    const refusal = await page.text('#action-error');
-    check('approval dialog: a wrong password is refused in the server\'s words, says nothing was approved, and the field is cleared', /Nothing was approved and nothing was done/.test(refusal) && (await page.eval(`document.querySelector('#approval-password').value`)) === '' && (await approvalsNow()).length === approvalsBefore, refusal);
+    await page.wait(`/refused/i.test(document.querySelector('#approval-password-error')?.textContent||'')`, 'the wrong-password message at the field');
+    const refusal = await page.text('#approval-password-error');
+    check('approval dialog: a wrong password is refused in the server\'s words at the cleared, focused password field, says nothing was approved, and is said once', /Nothing was approved and nothing was done/.test(refusal) && (await page.eval(`document.querySelector('#approval-password').value`)) === '' && (await page.eval(`document.activeElement?.id`)) === 'approval-password' && (await page.eval(`document.querySelector('#approval-password').getAttribute('aria-invalid')`)) === 'true' && (await page.text('#action-error')) === '' && (await approvalsNow()).length === approvalsBefore, refusal);
     await page.shot('dialog-approval-wrong-password-dark-1280');
     await page.fill('#approval-password', ADMIN.password);
     await submitDialog(page);
@@ -1336,7 +1351,9 @@ async function main() {
     check('renewal: certificate shows the time selected by the server and the CA window', !!renewal.renewalWindow && await page.eval(`!![...document.querySelectorAll('time')].find(e=>e.dateTime===${JSON.stringify(renewal.renewalStartsAt)})`) && /CA recommended this window/.test(await page.text('#main')));
     await hash(page, 'overview');
     const dueRow = `[data-action=standing-approval][data-id="${production.prodCertId}"]`;
-    check('renewal: overview shows the renewal date and approval deadline with one action', /Production shop: renewal starts .*The next renewal is not covered/s.test(await page.text('#main .worklist')) && await page.exists(dueRow));
+    check('renewal: overview names the uncovered renewal and offers one approval action',
+      /Production shop: renewal approval needed\s*The next renewal is not covered/.test(await page.text('#main .worklist')) &&
+      await page.eval(`document.querySelectorAll('${dueRow}').length === 1`));
     await fixes.overviewApprovalChecks(fx(), { prodCertId: production.prodCertId, renewal, row: dueRow });
     await screenVariants(page, 'overview-renewal-approval-due');
     await fixes.coveredAndSupersededChecks(fx(), { prodCertId: production.prodCertId, row: dueRow });
@@ -1594,6 +1611,7 @@ async function main() {
     await teamsWalk({ ...walkContext(page), api });
     await requestsWalk({ ...walkContext(page), api });
     await dialogsWalk(walkContext(page));
+    await firstConnectionWalk(walkContext(page));
 
     // =========================================================================================
     // 14. Whole-run facts.

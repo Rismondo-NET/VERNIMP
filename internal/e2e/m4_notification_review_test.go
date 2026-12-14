@@ -18,6 +18,7 @@ func TestReopenedAlertIsSentOnceWithCurrentCauseAfterThrottle(t *testing.T) {
 	h := notifydouble.StartWebhook(t, w.clk.Now(), nil)
 	c := w.admin()
 	ch := id(w, c.must(201, "POST", channelPath, webhookInput("Transitions", h, "")))
+	m14KeepImmediateRules(c)
 	c.must(201, "POST", rulePath, map[string]any{"name": "Resolution", "events": []string{notify.Resolved}, "channel_ids": []string{ch}, "delivery": notify.Immediately})
 	const cond = "test_alert"
 	raiseNotify(w, "object", cond)

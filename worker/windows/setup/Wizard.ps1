@@ -32,7 +32,8 @@ function New-SetupWindow([string] $Folder) {
 $window = New-SetupWindow $PSScriptRoot
 $controls = @{}
 foreach ($name in @('Heading','Intro','Connect','Manual','ManualRoot','Configured','ConfiguredUrl','ConfiguredRoot','RootConfirmed','Address','ServerName','RootFile','Browse','Fingerprint','Code',
-    'Review','HostDetails','Key','Mode','ServiceStep','Checked','CheckedText','Status','Action','CloseSetup')) {
+    'Review','HostDetails','MatchCode','Key','Mode','ServiceStep','Checked','CheckedText','Status','Action','CloseSetup','Tray','TrayNote','TrayCommand',
+    'Ldaps','LdapsHost','LdapsState','LdapsWhen','LdapsWhat','LdapsConfirm','LdapsConfirmation','LdapsDelivery','LdapsDeliveryNote','LdapsDeliveryCommand','DcNote','DcNoteText')) {
     $controls[$name] = $window.FindName($name)
 }
 $state = @{ ExitCode = 1602; Busy = $false; Next = 'Enrol'; Configured = $null }
@@ -45,11 +46,94 @@ function Update-SetupAction {
     $controls.Action.Content = if ($controls.Code.SecurePassword.Length -gt 0) { 'Enroll host' } else { 'Request adoption' }
 }
 
+# The short form of the key fingerprint that Hosts shows beside the request: four groups of four.
+function Get-SetupMatchCode([string] $Key) {
+    if ($Key -cnotmatch '\A[0-9a-f]{64}\z') { return '' }
+    return $Key.Substring(0, 16).ToUpperInvariant() -replace '(.{4})(?=.)', '$1 '
+}
+
 function Show-SetupIdentity($Result) {
     $controls.Connect.Visibility = 'Collapsed'
     $controls.Review.Visibility = 'Visible'
     $controls.HostDetails.Text = $Result.Name + [Environment]::NewLine + $Result.Address
+    $controls.MatchCode.Text = Get-SetupMatchCode $Result.Key
     $controls.Key.Text = $Result.Key
+}
+
+# States only what setup observed about the first tray start. The command is the fixed sign-in command:
+# run from Windows+R it starts the installed tray as the signed-in user, without administrator rights.
+function Show-SetupTray($Result) {
+    $icon = 'Its icon is in the notification area, or under Show hidden icons.'
+    $later = 'The tray starts at the next Windows sign-in.'
+    $command = [string]$Result['TrayCommand']
+    $controls.TrayNote.Text = switch -CaseSensitive ([string]$Result['Tray']) {
+        'Started' { "Setup started the VERNIMP tray. $icon" }
+        'Running' { "The VERNIMP tray is already running. $icon" }
+        'NoDesktop' { 'Setup did not start the VERNIMP tray, because this session has no Windows desktop that runs without administrator rights. The tray starts when a user signs in to Windows.' }
+        'Unconfirmed' { "Setup asked Windows to start the VERNIMP tray but could not confirm that it is running. If its icon doesn't appear, the tray starts at the next Windows sign-in." }
+        'Failed' { "Setup could not start the VERNIMP tray. $later" }
+        default { $later }
+    }
+    $offer = $command -and $Result['Tray'] -cin @('Unconfirmed', 'Failed')
+    if ($offer) { $controls.TrayNote.Text += ' To start it now, press Windows+R, enter this command and choose OK.' }
+    $controls.TrayCommand.Text = if ($offer) { $command } else { '' }
+    $controls.TrayCommand.Visibility = if ($offer) { 'Visible' } else { 'Collapsed' }
+    $controls.Tray.Visibility = 'Visible'
+}
+
+# A domain controller's first LDAPS setup needs its own local consent, and only later: say when, and how.
+function Show-SetupDcNote($Result) {
+    if ($Result['DomainController'] -ne $true) { $controls.DcNote.Visibility = 'Collapsed'; return }
+    $controls.DcNoteText.Text = 'Setup doesn''t ask for this consent now. It can take effect only after this computer is adopted, delivery to LDAPS is allowed on it and a first-setup approval is ready in the VERNIMP console, and it lasts 24 hours. When that approval is ready, run this setup again as an administrator to allow it. Renewals don''t need it.'
+    $controls.DcNote.Visibility = 'Visible'
+}
+
+function Format-SetupUntil([string] $Until) {
+    $at = [DateTimeOffset]::Parse($Until, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal)
+    return $at.ToLocalTime().ToString('f') + ' (' + $at.UtcDateTime.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture) + ' UTC)'
+}
+
+# The separate, explicit consent to the first LDAPS setup of this domain controller. Offered only
+# where it can take effect; never preselected, never extended while one is in force.
+function Show-SetupLdaps($Result) {
+    $state.ExitCode = 0
+    $controls.Heading.Text = 'First LDAPS setup on this domain controller'
+    $controls.Intro.Text = 'The agent service is active. VERNIMP sets up this domain controller''s LDAPS certificate for the first time only with a separate consent on this computer and a single-use approval in the VERNIMP console. Renewals don''t need it.'
+    $controls.Ldaps.Visibility = 'Visible'
+    $controls.LdapsHost.Text = $Result.Name + [Environment]::NewLine + $Result.Address
+    $controls.LdapsWhat.Text = $Result.Warning
+    $controls.LdapsWhen.Text = 'Allow it only when the first LDAPS setup is ready for approval in the VERNIMP console and this computer is in delivery mode in Hosts. In inspection mode the agent writes nothing. The consent ends 24 hours after you allow it, or after the first setup that completes, whichever comes first.'
+    $controls.LdapsConfirmation.Clear()
+    $controls.Action.IsDefault = $false
+    $controls.Action.Visibility = 'Visible'
+    $controls.CloseSetup.Content = 'Close'
+    $controls.LdapsConfirm.Visibility = 'Collapsed'
+    $controls.LdapsDelivery.Visibility = 'Collapsed'
+    if (!$Result.RoleConsent) {
+        $state.Next = ''
+        $controls.LdapsState.Text = 'Not available: delivery to LDAPS is not allowed on this computer, so a consent could not take effect.'
+        $controls.LdapsDeliveryNote.Text = 'To allow delivery, extract the Windows agent ZIP from Hosts, open Windows PowerShell as administrator in that folder and run this command. It asks you to type ENABLE. Then run this setup again.'
+        $controls.LdapsDeliveryCommand.Text = $Result.DeliveryCommand
+        $controls.LdapsDelivery.Visibility = 'Visible'
+        $controls.Action.Visibility = 'Collapsed'
+        [void]$controls.LdapsDeliveryCommand.Focus()
+    } elseif ($Result.Until -cne '') {
+        $state.Next = 'RevokeLdaps'
+        $controls.LdapsState.Text = 'Allowed until ' + (Format-SetupUntil $Result.Until) + '.'
+        $controls.Action.Content = 'Revoke consent'
+        $controls.Action.IsEnabled = $true
+        [void]$controls.LdapsState.Focus()
+    } else {
+        $state.Next = 'AllowLdaps'
+        $controls.LdapsState.Text = 'Not allowed.'
+        $controls.LdapsConfirm.Visibility = 'Visible'
+        $controls.Action.Content = 'Allow for 24 hours'
+        $controls.Action.IsEnabled = $false
+        [void]$controls.LdapsConfirmation.Focus()
+    }
+    if ($Result['Message']) { $controls.Status.Text = $Result.Message }
+    elseif ($Result['Changed'] -ceq 'Allowed' -and $Result.Until -cne '') { $controls.Status.Text = 'First LDAPS setup allowed until ' + (Format-SetupUntil $Result.Until) + '. It still needs its approval in the VERNIMP console.' }
+    elseif ($Result['Changed'] -ceq 'Revoked') { $controls.Status.Text = 'Consent revoked. A first LDAPS setup is refused until you allow it again.' }
 }
 
 function Set-SetupResult($Result) {
@@ -57,6 +141,7 @@ function Set-SetupResult($Result) {
     $controls.CloseSetup.IsEnabled = $true
     $controls.Connect.IsEnabled = $true
     $controls.Review.IsEnabled = $true
+    $controls.Ldaps.IsEnabled = $true
     $controls.Status.Text = ''
     switch ($Result.Step) {
         'Connect' {
@@ -87,9 +172,13 @@ function Set-SetupResult($Result) {
         'Review' {
             $state.Next = 'Install'
             if ($Result['Adoption']) {
-                $controls.Heading.Text = 'Adopt this computer'
-                $controls.Intro.Text = 'An administrator adopts this computer in Hosts. Check the DNS name and source IP of the adoption request there, and compare the public key fingerprint below before choosing Adopt.'
-                $controls.CheckedText.Text = 'I checked this fingerprint and this host was adopted in VERNIMP.'
+                # Reached when the request was sent but the service did not install, or when setup
+                # is reopened for such a request. No second request is sent from here.
+                $controls.Heading.Text = 'Adoption request sent'
+                $controls.Intro.Text = 'The request reached the server, but the Windows service is not installed yet. Install it now. It finishes setup in the background once an administrator adopts this computer in Hosts.'
+                $controls.Checked.Visibility = 'Collapsed'
+                $controls.Action.IsEnabled = $true
+                if ($Result['ServiceFailed']) { $controls.Status.Text = 'The Windows service could not be installed. Choose Install service to try again. Do not send a second request.' }
             } else {
                 $controls.Heading.Text = 'Confirm this computer'
                 $controls.Intro.Text = 'In Hosts, open the pending enrollment. Check its DNS name and source IP. Compare the public key fingerprint below before you confirm.'
@@ -99,6 +188,24 @@ function Set-SetupResult($Result) {
             $controls.CloseSetup.Content = 'Finish later'
             [void]$controls.Key.Focus()
         }
+        'Submitted' {
+            # Like unattended setup: the service is installed and claims in the background.
+            $state.ExitCode = 0
+            if ($Result['Sent']) {
+                $controls.Heading.Text = 'Adoption request sent'
+                $controls.Intro.Text = 'You can close setup now. The Windows service finishes setup in the background once an administrator adopts this computer in Hosts. Compare the name and match code there with the values below.'
+            } else {
+                $controls.Heading.Text = 'Adoption request may have been sent'
+                $controls.Intro.Text = 'Setup did not receive the server''s answer. The Windows service is installed and keeps trying with the saved request. Check Hosts for this computer. Do not run setup again or send a second request.'
+            }
+            Show-SetupIdentity $Result
+            Show-SetupTray $Result
+            Show-SetupDcNote $Result
+            $controls.ServiceStep.Visibility = 'Collapsed'
+            $controls.Action.Visibility = 'Collapsed'
+            $controls.CloseSetup.Content = 'Close'
+            [void]$controls.CloseSetup.Focus()
+        }
         'Pending' {
             $controls.Status.Text = 'The agent is still waiting for its identity. Check approval in Hosts and try Install service again in a few seconds. No new code is needed.'
             $controls.Action.IsEnabled = $true
@@ -107,22 +214,27 @@ function Set-SetupResult($Result) {
             # Unattended setup installed the service. Nothing to do here except compare.
             $state.ExitCode = 0
             $controls.Heading.Text = 'Waiting for approval in Hosts'
-            $controls.Intro.Text = 'The Windows service is installed and waits until an administrator confirms or adopts this computer in Hosts. Compare the DNS name, source IP and public key fingerprint there with the values below.'
+            $controls.Intro.Text = 'The Windows service is installed and waits until an administrator confirms or adopts this computer in Hosts. Compare the DNS name, source IP and match code there with the values below.'
             Show-SetupIdentity $Result
+            Show-SetupDcNote $Result
             $controls.ServiceStep.Visibility = 'Collapsed'
             $controls.Action.Visibility = 'Collapsed'
             $controls.CloseSetup.Content = 'Close'
             [void]$controls.Key.Focus()
         }
+        'Ldaps' { Show-SetupLdaps $Result }
         default {
             $controls.Action.Visibility = 'Collapsed'
             $controls.CloseSetup.Content = 'Close'
             $controls.Connect.Visibility = 'Collapsed'
             $controls.Review.Visibility = 'Collapsed'
+            $controls.Ldaps.Visibility = 'Collapsed'
             if ($Result.Step -eq 'Done') {
                 $state.ExitCode = 0
                 $controls.Heading.Text = 'Windows service installed'
-                $controls.Intro.Text = 'Check the latest contact in Hosts. The tray icon appears at the next Windows sign-in. Delivery remains subject to your host policy and local permissions.'
+                $controls.Intro.Text = 'Check the latest contact in Hosts. Delivery remains subject to your host policy and local permissions.'
+                Show-SetupTray $Result
+                Show-SetupDcNote $Result
             } else {
                 $state.ExitCode = 2
                 $controls.Heading.Text = 'Setup needs attention'
@@ -148,6 +260,7 @@ function Start-SetupStep([string] $Phase) {
     $controls.CloseSetup.IsEnabled = $false
     $controls.Connect.IsEnabled = $false
     $controls.Review.IsEnabled = $false
+    $controls.Ldaps.IsEnabled = $false
     $state.Fields = @{}
     if ($Phase -eq 'Check' -and $SetupFile) {
         $state.Fields.SetupFile = $SetupFile
@@ -172,6 +285,12 @@ function Start-SetupStep([string] $Phase) {
     } elseif ($Phase -eq 'Install') {
         $controls.Status.Text = 'Checking activation before installing the Windows service...'
         $state.Fields.Key = $controls.Key.Text
+    } elseif ($Phase -eq 'AllowLdaps') {
+        $controls.Status.Text = 'Saving the local consent...'
+        $state.Fields.Confirmation = $controls.LdapsConfirmation.Text
+        $controls.LdapsConfirmation.Clear()
+    } elseif ($Phase -eq 'RevokeLdaps') {
+        $controls.Status.Text = 'Revoking the local consent...'
     }
     try {
         $state.Runspace = [RunspaceFactory]::CreateRunspace()
@@ -201,6 +320,8 @@ function Complete-SetupStep {
 $timer.Add_Tick({ Complete-SetupStep })
 $controls.Code.Add_PasswordChanged({ Update-SetupAction })
 $controls.Checked.Add_Checked({ $controls.Action.IsEnabled = $true })
+# Only the exact word enables the consent; nothing is preselected or remembered.
+$controls.LdapsConfirmation.Add_TextChanged({ if (!$state.Busy -and $state.Next -eq 'AllowLdaps') { $controls.Action.IsEnabled = $controls.LdapsConfirmation.Text -ceq 'INITIALIZE' } })
 $controls.Checked.Add_Unchecked({ $controls.Action.IsEnabled = $false })
 $controls.RootConfirmed.Add_Checked({ if (!$state.Busy) { $controls.Action.IsEnabled = $true } })
 $controls.RootConfirmed.Add_Unchecked({ $controls.Action.IsEnabled = $false })

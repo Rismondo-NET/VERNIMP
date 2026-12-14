@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -44,6 +45,7 @@ func (s *Server) workerAdminRoutes() []route {
 		{http.MethodGet, "/api/v1/hosts/enrollment-codes", false, authz.Manage, s.workerBulkCodes},
 		{http.MethodPost, "/api/v1/hosts/enrollment-codes", false, authz.Manage, s.workerCreateBulkCode},
 		{http.MethodDelete, "/api/v1/hosts/enrollment-codes/{id}", false, authz.Manage, s.workerRevokeBulkCode},
+		{http.MethodDelete, "/api/v1/hosts/enrollment-codes/{id}/record", false, authz.Manage, s.workerDeleteBulkCode},
 		{http.MethodPost, "/api/v1/hosts/{id}/confirm", false, authz.Manage, s.workerConfirm},
 		{http.MethodPost, "/api/v1/hosts/{id}/reject", false, authz.Manage, s.workerReject},
 		{http.MethodPost, "/api/v1/hosts/{id}/revoke", false, authz.Manage, s.workerRevoke},
@@ -96,7 +98,10 @@ func (s *Server) workerHosts(c *call) (int, any, error) {
 		WorkerPort       string                       `json:"worker_port,omitempty"`
 		WorkerNames      []string                     `json:"worker_names,omitempty"`
 		AdoptionDisabled bool                         `json:"adoptionDisabled,omitempty"`
-	}{h, update, s.availablePackages(c), s.WorkerPort, names, s.WorkerAdoptionDisabled}, nil
+		// UnassignedAdoptionDisabled: requests from networks in no configured
+		// environment are refused, and pending ones cannot be adopted.
+		UnassignedAdoptionDisabled bool `json:"unassignedAdoptionDisabled,omitempty"`
+	}{h, update, s.availablePackages(c), s.WorkerPort, names, s.WorkerAdoptionDisabled, s.WorkerUnassignedAdoptionDisabled}, nil
 }
 
 func (s *Server) workerHost(c *call) (int, any, error) {
@@ -114,10 +119,11 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 	}
 	return ok(struct {
 		workerchan.Host
-		Observations     workerchan.InspectionView    `json:"observations"`
-		Update           workerchan.AgentUpdateStatus `json:"agent_updates"`
-		AdoptionDisabled bool                         `json:"adoptionDisabled,omitempty"`
-	}{h, v, update, s.WorkerAdoptionDisabled})
+		Observations               workerchan.InspectionView    `json:"observations"`
+		Update                     workerchan.AgentUpdateStatus `json:"agent_updates"`
+		AdoptionDisabled           bool                         `json:"adoptionDisabled,omitempty"`
+		UnassignedAdoptionDisabled bool                         `json:"unassignedAdoptionDisabled,omitempty"`
+	}{h, v, update, s.WorkerAdoptionDisabled, s.WorkerUnassignedAdoptionDisabled})
 }
 
 func (s *Server) workerInventory(c *call) (int, any, error) {
@@ -179,7 +185,17 @@ func (s *Server) workerEnrolment(c *call) (int, any, error) {
 }
 
 func (s *Server) workerBulkCodes(c *call) (int, any, error) {
-	items, err := s.as(c).WorkerBulkCodes(c.r.Context())
+	var includeDeleted bool
+	if q := c.r.URL.Query(); q.Has("includeDeleted") {
+		switch q.Get("includeDeleted") {
+		case "true":
+			includeDeleted = true
+		case "false":
+		default:
+			return failed(fmt.Errorf("%w: includeDeleted is true or false", errBadRequest))
+		}
+	}
+	items, err := s.as(c).WorkerBulkCodes(c.r.Context(), includeDeleted)
 	if err != nil {
 		return workerAdminStatus(err)
 	}
@@ -222,6 +238,17 @@ func (s *Server) workerRevokeBulkCode(c *call) (int, any, error) {
 		}
 	}
 	return http.StatusNoContent, nil, s.as(c).RevokeWorkerBulkCode(c.r.Context(), c.id())
+}
+
+// workerDeleteBulkCode keeps the older DELETE on the code itself as revocation
+// and deletes the record on its own path.
+func (s *Server) workerDeleteBulkCode(c *call) (int, any, error) {
+	if c.r.ContentLength != 0 {
+		if err := decode(c, &struct{}{}); err != nil {
+			return failed(err)
+		}
+	}
+	return http.StatusNoContent, nil, s.as(c).DeleteWorkerBulkCode(c.r.Context(), c.id())
 }
 
 func (s *Server) workerConfirm(c *call) (int, any, error) {
@@ -301,7 +328,7 @@ type workerRoute struct {
 	max    int64
 }
 
-var workerRoutes = []workerRoute{{"enrol", 16 << 10}, {"claim", 1024}, {"poll", 4 << 10}, {"artifact", 1024}, {"report", workerchan.MaxReport}, {"renew", 1024}}
+var workerRoutes = []workerRoute{{"enrol", 16 << 10}, {"claim", 1024}, {"poll", 4 << 10}, {"certificate-requests", 512}, {"artifact", 1024}, {"report", workerchan.MaxReport}, {"renew", 1024}}
 
 // WorkerHandler runs only on the separate TLS listener. Do not serve a console
 // route or allow URL rewriting here, even for a worker with a valid certificate.
@@ -310,7 +337,7 @@ func (s *Server) WorkerHandler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Vernimp-Worker-Versions", workerchan.Version)
-		w.Header().Set("Vernimp-Worker-Features", "shared-binding, failure-reason, failure-detail, binding-discovery, extended-discovery")
+		w.Header().Set("Vernimp-Worker-Features", workerchan.WorkerFeatures)
 		if r.TLS == nil {
 			writeError(w, http.StatusUnauthorized, "worker HTTPS is required")
 			return
@@ -413,8 +440,14 @@ func (s *Server) WorkerHandler() http.Handler {
 				limiter.Refund(key)
 			case errors.Is(err, workerchan.ErrAuth), errors.Is(err, workerchan.ErrSuspended):
 				status, msg = http.StatusUnauthorized, "worker authentication required"
+			case errors.Is(err, authz.ErrRole):
+				status, msg = http.StatusForbidden, "certificate requests are disabled"
 			case errors.Is(err, workerchan.ErrSource):
 				status, msg = http.StatusForbidden, "worker source address is not approved"
+			case route.action == "certificate-requests" && errors.Is(err, lifecycle.ErrConflict):
+				// The request service's own sentences: they say what to do and
+				// name no host.
+				status, msg = http.StatusConflict, strings.TrimPrefix(err.Error(), lifecycle.ErrConflict.Error()+": ")
 			case errors.Is(err, workerchan.ErrLease), errors.Is(err, workerchan.ErrConflict), errors.Is(err, lifecycle.ErrConflict),
 				errors.Is(err, workerchan.ErrAgentProofMissing):
 				status, msg = http.StatusConflict, "worker request does not match the required state"
@@ -434,7 +467,13 @@ func (s *Server) WorkerHandler() http.Handler {
 				status = http.StatusAccepted
 			}
 			writeJSON(w, status, v)
-		case workerchan.Lease:
+		case lifecycle.WorkerPoll:
+			defer v.RequestCode.Zero()
+			setCode := func() {
+				if !v.RequestCode.IsZero() {
+					w.Header().Set("Vernimp-Request-Code", string(v.RequestCode.Reveal()))
+				}
+			}
 			defer v.Password.Zero()
 			defer v.ArtifactToken.Zero()
 			for _, password := range v.BindingPasswords {
@@ -453,11 +492,12 @@ func (s *Server) WorkerHandler() http.Handler {
 				w.Header().Set("Vernimp-Agent-Rollback-Override", v.AgentRollbackOverride)
 			}
 			if v.ID == "" {
+				setCode()
 				s.setWorkerPollHeaders(r.Context(), w, v.Mode)
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-			answer := leaseAnswer(v)
+			answer := leaseAnswer(v.Lease)
 			defer clear(answer.Operation)
 			payload, err := json.Marshal(answer)
 			defer clear(payload)
@@ -472,7 +512,11 @@ func (s *Server) WorkerHandler() http.Handler {
 			if v.Operation.Enrollment != nil {
 				w.Header().Set("Vernimp-Agent-Enrollment", "1")
 			}
+			setCode()
 			s.setWorkerPollHeaders(r.Context(), w, v.Mode)
+			// Only this lease's response names the features it may use, for
+			// example certificate details for an explicit inspection.
+			w.Header().Set("Vernimp-Worker-Features", v.Lease.Features())
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			_, _ = w.Write(payload)
 		case agentproof.Proof:
@@ -488,6 +532,10 @@ func (s *Server) WorkerHandler() http.Handler {
 			w.Header().Set("Content-Length", strconv.Itoa(len(v)))
 			_, _ = w.Write(v)
 		default:
+			if route.action == "certificate-requests" {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})
@@ -510,6 +558,12 @@ func decodeWorker(c *call, action string) (lifecycle.WorkerInput, error) {
 	var out lifecycle.WorkerInput
 	var err error
 	switch action {
+	case "certificate-requests":
+		var body struct {
+			Destination string `json:"destination"`
+		}
+		err = decode(c, &body)
+		out.Destination = body.Destination
 	case "enrol":
 		var b struct {
 			Hostname string          `json:"hostname"`

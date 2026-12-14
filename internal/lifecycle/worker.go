@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
+	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -112,7 +114,25 @@ func (a Acting) confirmWorkerHost(ctx context.Context, id, fp, environment strin
 	if len(fp) != 64 {
 		return workerchan.Host{}, invalid("confirm the complete reviewed key fingerprint")
 	}
-	h, err := a.s.Workers.Confirm(ctx, a.who.ID, id, fp, a.s.WorkerAdapter, func(tx *sql.Tx, h workerchan.Host) error {
+	current, err := workerchan.GetHost(ctx, a.s.DB.SQL(), id)
+	if err != nil {
+		return workerchan.Host{}, err
+	}
+	// Only an unassigned adoption request takes a chosen environment. A known
+	// environment is derived from the source address and only confirmed here.
+	assign := ""
+	if current.Unassigned {
+		// Read first, so the refusal names the network; Confirm decides again
+		// in its transaction.
+		if err := a.s.adoptionNetworkClaimed(current); err != nil {
+			return workerchan.Host{}, err
+		}
+		if environment == "" {
+			return workerchan.Host{}, invalid("choose the environment for the host requesting adoption from an unassigned network")
+		}
+		assign = environment
+	}
+	h, err := a.s.Workers.Confirm(ctx, a.who.ID, id, fp, a.s.WorkerAdapter, assign, func(tx *sql.Tx, h workerchan.Host) error {
 		if h.EnrollmentMethod == "adoption" {
 			if environment == "" {
 				return invalid("confirm the environment of the host requesting adoption")
@@ -125,6 +145,15 @@ func (a Acting) confirmWorkerHost(ctx context.Context, id, fp, environment strin
 		}
 		return a.admitWorker(ctx, tx, h)
 	})
+	if errors.Is(err, workerchan.ErrSource) {
+		if claimed := a.s.adoptionNetworkClaimed(current); claimed != nil {
+			return h, claimed
+		}
+		return h, conflictf("the host's source address now belongs to a configured environment. Refresh Hosts and review the request again")
+	}
+	if errors.Is(err, workerchan.ErrInvalid) {
+		return h, invalid("choose lab, staging or production")
+	}
 	return h, workerStateError(err)
 }
 
@@ -145,11 +174,106 @@ func (a Acting) ReinstateWorkerHost(ctx context.Context, id, fp string) (workerc
 }
 
 func (a Acting) admitWorker(ctx context.Context, tx *sql.Tx, h workerchan.Host) error {
-	if _, err := a.s.workerAddress(h.Environment, h.Address); err != nil {
+	if err := a.s.workerAddressAllowed(h); err != nil {
 		return err
 	}
-	_, err := a.s.Approvals.Admit(ctx, tx, approval.Scope{Action: approval.ActionConfirmWorker, WorkerHost: h.ID}, a.who.ID, "worker_host:"+h.ID)
+	_, err := a.s.Approvals.Admit(ctx, tx, WorkerConfirmScope(h), a.who.ID, "worker_host:"+h.ID)
 	return err
+}
+
+// workerAddressAllowed applies WorkerSourceAllowed to a host before an
+// administrator confirms, reinstates or lets it deliver.
+func (s *Service) workerAddressAllowed(h workerchan.Host) error {
+	return s.WorkerSourceAllowed(h.Environment, h.Address, h.ReviewedAddress)
+}
+
+// WorkerSourceAllowed is the one rule for a worker host's source address, for
+// the console's actions and for every request on the worker channel: the
+// address passes its environment's device policy, or the host was adopted from
+// a network in no environment for exactly this reviewed address. The reviewed
+// address stands in only for the missing network membership (see
+// netguard.Policy.CheckReviewed): every other rule of the environment's device
+// policy still applies, a reviewed address of another host or another address
+// of the same network does not count, and once a configured network holds the
+// address that network decides and the association is refused. Nothing here
+// changes what a probe or a connection of the environment may reach.
+func (s *Service) WorkerSourceAllowed(environment, address, reviewed string) error {
+	if err := checkEnvironment(environment); err != nil {
+		return err
+	}
+	addr, err := netip.ParseAddr(address)
+	if err != nil || addr.Zone() != "" {
+		return invalid("the expected worker address must be an IP literal")
+	}
+	addr = addr.Unmap()
+	var exact netip.Addr
+	if reviewed != "" {
+		// A reviewed value that is not an address reviews nothing.
+		if r, err := netip.ParseAddr(reviewed); err == nil {
+			exact = r
+		}
+	}
+	envs := s.Environments
+	err = envs.DevicePolicy(environment, environment == store.EnvLab).
+		CheckReviewed(addr.String(), addr, exact, &envs.LabDevices, &envs.StagingDevices, &envs.ProductionDevices)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, netguard.ErrReviewedAddressClaimed) {
+		var known []string
+		for _, env := range []string{store.EnvLab, store.EnvStaging, store.EnvProduction} {
+			if env != environment && envs.Devices(env).Allows(addr.String(), addr) {
+				known = append(known, env)
+			}
+		}
+		if len(known) == 0 {
+			// Its own environment lists it, and refuses it for its class.
+			return fmt.Errorf("%w: the worker address must belong to the configured %s device addresses", authz.ErrEnvironment, environment)
+		}
+		return fmt.Errorf("%w: the host's reviewed address now belongs to the configured %s device addresses, not to %s; enroll it for that environment",
+			authz.ErrEnvironment, strings.Join(known, " and "), environment)
+	}
+	return fmt.Errorf("%w: the worker address must belong to the configured %s device addresses", authz.ErrEnvironment, environment)
+}
+
+// adoptionNetworkClaimed refuses to adopt a host from an unassigned network
+// into a chosen environment once a configured network holds its address: the
+// environment then follows from that network, and the request has to be
+// reviewed again. It applies the rule workerchan.Confirm applies in the
+// transaction (the device policy of each environment, as the worker channel
+// is given it), reads only, and changes no policy. A host that is not
+// unassigned, or whose address does not parse, is left to Confirm.
+func (s *Service) adoptionNetworkClaimed(h workerchan.Host) error {
+	if !h.Unassigned {
+		return nil
+	}
+	addr, err := netip.ParseAddr(h.Address)
+	if err != nil {
+		return nil
+	}
+	var known []string
+	for _, env := range []string{store.EnvLab, store.EnvStaging, store.EnvProduction} {
+		if s.Environments.DevicePolicy(env, env == store.EnvLab).Check(h.Address, addr) == nil {
+			known = append(known, env)
+		}
+	}
+	if len(known) == 0 {
+		return nil
+	}
+	return conflictf("the host's source address %s now belongs to the configured %s device addresses, so its environment follows from that network and cannot be chosen. "+
+		"Refresh Hosts and review the request again", h.Address, strings.Join(known, " and "))
+}
+
+// WorkerConfirmScope is the approval scope of confirming or adopting a host. An
+// unassigned adoption request needs a single-use approval in every environment
+// that names the host and the chosen environment; Environment carries the
+// choice while the host is still unassigned.
+func WorkerConfirmScope(h workerchan.Host) approval.Scope {
+	sc := approval.Scope{Action: approval.ActionConfirmWorker, WorkerHost: h.ID}
+	if h.Unassigned {
+		sc.AdoptionEnvironment, sc.RequireSingleUse = h.Environment, true
+	}
+	return sc
 }
 
 func workerStateError(err error) error {
@@ -206,6 +330,7 @@ func (a Acting) StoreWorkerLinuxPassword(ctx context.Context, id string, value v
 }
 
 type WorkerInput struct {
+	Destination                  string
 	Adoption                     bool
 	Hostname, Version            string
 	LegacyMode                   string
@@ -258,8 +383,18 @@ func (a Acting) WorkerRequest(ctx context.Context, action, address string, leaf 
 		return c.Claim(ctx, address, in.Receipt)
 	case "renew":
 		return c.Renew(ctx, peer)
+	case "certificate-requests":
+		return nil, a.s.submitDeviceRequest(ctx, peer, "", in.Destination, address, nil)
 	case "poll":
-		return c.PollBinary(ctx, peer, in.Version, in.LegacyMode, in.AgentPoll)
+		lease, err := c.PollBinary(ctx, peer, in.Version, in.LegacyMode, in.AgentPoll)
+		if err != nil {
+			return nil, err
+		}
+		out := WorkerPoll{Lease: lease}
+		if !a.s.RequestPolicy.Disabled {
+			out.RequestCode = a.s.deviceCodes.issue(a.s.Clock.Now(), leaf.Subject.CommonName, peer)
+		}
+		return out, nil
 	case "agent":
 		data, hash, err := c.AgentBinary(ctx, peer, in.Version, in.Lease)
 		return WorkerAgentBinary{Data: data, SHA256: hash}, err

@@ -129,3 +129,26 @@ func TestEnvironmentListsDoNotOverlapAndHostsStayInTheirNetworks(t *testing.T) {
 		t.Errorf("a listed address: %v", err)
 	}
 }
+
+func TestRetryingAFirstSetupNeedsManageAndOtherRetriesAreUnchanged(t *testing.T) {
+	for _, kind := range []string{"", "deploy", "issue", "rollback", "worker_inspection"} {
+		if got := RetryAction(kind, InitializeBindingAction); got != Manage {
+			t.Fatalf("retrying a %q first setup needs %s, want manage", kind, got)
+		}
+	}
+	if Allow(Operator, RetryAction("deploy", InitializeBindingAction)) || !Allow(Admin, RetryAction("deploy", InitializeBindingAction)) {
+		t.Fatal("only an administrator may retry a first setup")
+	}
+	unchanged := []struct {
+		kind, action string
+		want         Action
+	}{
+		{"issue", "force_renew", ForceRenew}, {"issue", "issue", Issue}, {"rollback", "rollback", Rollback},
+		{"deploy", "import_only", Manage}, {"retire_import", "", Manage}, {"deploy", "deliver", Deploy}, {"deploy", "", Deploy},
+	}
+	for _, c := range unchanged {
+		if got := RetryAction(c.kind, c.action); got != c.want {
+			t.Fatalf("RetryAction(%q, %q) = %s, want %s", c.kind, c.action, got, c.want)
+		}
+	}
+}

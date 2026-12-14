@@ -58,6 +58,11 @@
   const TONE_WORDS = { error: 'Error.', warning: 'Warning.', info: 'For your information.' };
 
   // ---- evidence --------------------------------------------------------------------------------
+  /** Words for the states the server names in evidence (approved, found) where they are not causes themselves. */
+  const ENUM_WORDS = {
+    first_activation: 'A first activation', adopt_served: 'Adopting the served certificate', no_certificate: 'Nothing served or selectable',
+    closed_without_certificate: 'Closed the connection without a certificate', not_found: 'Not found',
+  };
   const LABELS = {
     endpoint: 'Endpoint',
     job: 'Original job',
@@ -89,6 +94,14 @@
     currentApprovalExpiresAt: 'The current approval ends',
     missing: 'Not yet covered',
     propagationDeadline: 'Waits until',
+    dcFqdn: 'Domain controller in the binding',
+    enrolledHost: 'Enrolled host',
+    certificateNames: 'DNS names in the certificate',
+    baseline: 'Served on port 636',
+    target: 'Chosen version',
+    selected: 'Selected now',
+    approved: 'Approved',
+    observed: 'Found now',
   };
   /** Whether the host said that it holds the place: further IIS writes there are refused until released on the host. */
   const holds = (cause) => cause?.evidence?.held === true || cause?.evidence?.hostReason === 'binding_iis_write_held';
@@ -113,7 +126,7 @@
   const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
   // An identifier is for the machine. It is shown only where the console can say whose it is.
   const isIdKey = (key) => /(^|[a-z])Ids?$|^id$/.test(key);
-  const BOOLEAN_KEYS = new Set(['waitingForPropagation']);
+  const BOOLEAN_KEYS = new Set(['waitingForPropagation', 'wildcardOnly']);
 
   /** What one missing piece of a standing approval is, in words: the renewal itself, or one delivery. */
   const gapWords = (gap) => {
@@ -151,7 +164,14 @@
     if (key === 'held') return value === true && !/holds further IIS writes/.test(ctx.summary) ? ['Hold on the host', 'Further IIS writes to this address and port are refused there'] : null;
     if (key === 'restore' || (ctx.code === 'clock_offset' && CLOCK_SAID.has(key))) return null;
     if (key === 'pausedCertificates' && (!value || /Certificates paused/.test(ctx.summary))) return null;
+    // A binding named by its ID (the first-setup causes) is shown by name where the page knows it, else not at all.
+    if (key === 'binding' && typeof value === 'string' && /^[a-z]+_[A-Za-z0-9]+$/.test(value)) {
+      const name = ctx.nameOf ? ctx.nameOf(value) : '';
+      return name && name !== value ? ['Binding', name] : null;
+    }
     if (key === 'binding' && typeof value === 'string') return [LABELS.binding || 'Place', placeWords(value)];
+    // A SHA-256 fingerprint under any name (baseline, target, selected) is shown as a fingerprint.
+    if (typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value)) return [LABELS[key] || humanize(key), fingerprint(value)];
     if (key === 'hostReason') return [LABELS[key], html`<code>${value}</code>`];
     const label = LABELS[key] || humanize(key);
     if (key === 'missing' && Array.isArray(value)) {
@@ -173,6 +193,12 @@
     if (typeof value === 'string' && (ISO.test(value) || key === 'notAfter') && !Number.isNaN(Date.parse(value))) return [label, V.ui.when(value)];
     if (key === 'action') return [label, ACTIONS()[value] || String(value).replace(/_/g, ' ')];
     if (key === 'deliveryCode' || key === 'rollbackCode' || key === 'readBackCode') return [label, CODES[value]?.short || String(value).replace(/_/g, ' ')];
+    // A machine word (first_activation, binding_ldaps_candidates_present) is never shown as it is: a known cause
+    // or state is said in words, anything else is left out. The cause's own sentence already says why.
+    if (typeof value === 'string' && /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(value)) {
+      const words = CODES[value]?.short || ENUM_WORDS[value];
+      return words ? [label, words] : null;
+    }
     return [label, String(value)];
   }
 

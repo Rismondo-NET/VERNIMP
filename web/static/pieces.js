@@ -39,6 +39,9 @@
     noendpoint: ['○', 'Bound, not probed (no endpoint)', 'is-noendpoint'],
   };
 
+  // The stages of a certificate store place in its own terms: the key is installed, not selected.
+  const STORE_STAGE_LABELS = { bound: 'Installed and read back', verified: 'Live check' };
+
   const CHAIN = {
     trusted: ['success', 'Trusted'],
     incomplete: ['warning', 'Incomplete: the intermediate is missing'],
@@ -63,7 +66,11 @@
     return { allowed, reason };
   }
 
+  // A certificate store place only holds the certificate: nothing is selected there and nothing is checked live.
+  const storePlace = (place) => !!place && model.isStore({ kind: place.kind });
+
   function stageEvidence(key, d, place) {
+    const store = storePlace(place);
     switch (key) {
       case 'issued':
         return html`Version ${d.versionNumber}, SHA-256 <code title="${d.versionFingerprint}">${shortFp(d.versionFingerprint)}…</code>`;
@@ -72,6 +79,9 @@
       case 'imported':
         return html`Certificate object <code>${d.objectName}</code> is on the system.`;
       case 'bound':
+        if (store)
+          return html`Installed with its private key and read back on the host. No service was changed.
+            ${place.configuredFingerprint && html`Read-back SHA-256 <code title="${place.configuredFingerprint}">${shortFp(place.configuredFingerprint)}…</code>.`}`;
         return place
           ? html`Selected in <code>${place.binding}</code>.
               ${place.configuredFingerprint && html`API read-back SHA-256 <code title="${place.configuredFingerprint}">${shortFp(place.configuredFingerprint)}…</code>.`}
@@ -80,6 +90,7 @@
           : '';
       case 'verified': {
         const endpoints = d.endpoints?.filter((e) => !place || e.bindingId === place.bindingId) || [];
+        if (store) return 'A certificate store has no live check. The read-back on the host is the last step.';
         if (place?.readBackOnly) return 'VERNIMP confirms the selection through the target API. Wire verification is unavailable for this binding.';
         if (!endpoints.length) return place && place.verifiable === false ? 'This binding names no endpoint, so there is nothing to check on the wire.' : '';
         const checked = endpoints.filter((e) => e.checkedAt);
@@ -93,14 +104,23 @@
   }
 
   /** The five stages of one delivery to one binding, each with its time and the evidence behind it. */
-  function proofChain(d, place, { worker, propagation, job } = {}) {
+  function proofChain(d, place, { worker, propagation, job, waiting = false } = {}) {
     const rows = model.stages(d, place);
     const rolled = d.state === 'rolled_back' || d.state === 'rolling_back';
     return html`<ol class="track proof" aria-label="Delivery stages of version ${d.versionNumber}">
       ${rows.map((row) => {
-        const [symbol, normal, css] = row.state === 'noendpoint' && place?.readBackOnly
-          ? ['○', 'API read-back only', 'is-noendpoint']
-          : STEP_WORDS[row.state];
+        const store = storePlace(place);
+        const [symbol, normal, css] = waiting && row.state === 'failed'
+          // The expected state before a first setup (an empty NTDS store): it waits for that setup, it did not fail.
+          ? ['○', 'Waiting for first setup', 'is-noendpoint']
+          : row.state === 'noendpoint' && store
+          ? ['○', 'No live check for a certificate store', 'is-noendpoint']
+          : row.state === 'noendpoint' && place?.readBackOnly
+            ? ['○', 'API read-back only', 'is-noendpoint']
+            : STEP_WORDS[row.state];
+        // Until the server records a verification, the last stage is named by what it does: a stage
+        // reading "Verified" next to "Failed" or "Not started" says the opposite of its state.
+        const label = store && STORE_STAGE_LABELS[row.key] || (row.key === 'verified' ? 'Live check' : row.label);
         const isWaiting = row.state === 'current' && job?.state === 'queued';
         const text = isWaiting && worker && row.key !== 'issued' && row.key !== 'verified'
           ? 'Waiting for the host to ask'
@@ -109,11 +129,11 @@
         return html`<li class="${css}" ${row.state === 'current' && html`aria-current="step"`}>
           <span class="track-icon" aria-hidden="true">${symbol}</span>
           <span class="track-copy"
-            ><strong>${row.key === 'verified' && row.state === 'done' ? 'Verification recorded' : row.label}</strong><small>${text}</small>
+            ><strong>${row.key === 'verified' && row.state === 'done' ? 'Verification recorded' : label}</strong><small>${text}</small>
             ${row.at && html`<span class="stage-time">${when(row.at, { utc: true })}</span>`}
             ${(row.state === 'done' || row.state === 'noendpoint' || (row.state === 'current' && row.key === 'verified')) &&
             html`<span class="evidence">${stageEvidence(row.key, d, place)}</span>`}
-            ${row.state === 'failed' && model.whyText(d) && html`<span class="evidence evidence-error">${model.whyText(d)}</span>`}</span
+            ${row.state === 'failed' && !waiting && model.whyText(d) && html`<span class="evidence evidence-error">${model.whyText(d)}</span>`}</span
           >
         </li>`;
       })}
@@ -188,19 +208,26 @@
         <div><dt>Chain</dt><dd>${chip(chainTone, chainText)}</dd></div>
         <div><dt>Name</dt><dd>${name}</dd></div>
       </dl>
-      ${endpoint.error && html`<p class="error-text">${endpoint.error}</p>`}
+      ${systemSaid(endpoint.error)}
     </div>`;
   }
+  /** The endpoint's own error text (an OS or network message) stays available, folded, so it is not the headline. */
+  const systemSaid = (text) => text ? html`<details class="system-said"><summary>What the system said</summary><p class="error-text">${text}</p></details>` : '';
 
   /** Everything the server knows about one delivery to one binding. */
-  function deliveryBody(d, { place = null, versions = [], endpoints, retry = '', cause = true, worker, propagation, job } = {}) {
+  /** The check of the one binding a stopped delivery concerns, for the causes that lead there. */
+  const setupHref = (d, place) => {
+    const binding = place?.bindingId || (d.bindings?.length === 1 ? d.bindings[0].bindingId : '');
+    return binding && V.firstSetup ? V.firstSetup.href(d.consumerId, binding) : '';
+  };
+  function deliveryBody(d, { place = null, versions = [], endpoints, retry = '', cause = true, worker, propagation, job, waiting = false } = {}) {
     const list = (place ? endpoints : endpoints ?? d.endpoints) || [];
     const after = (d.rollbackEndpoints || []).filter((e) => !place || e.bindingId === place.bindingId);
-    return html`${proofChain(d, place, { worker, propagation, job })}
+    return html`${proofChain(d, place, { worker, propagation, job, waiting })}
     ${worker && html`<p class="muted">Last host contact: ${when(worker.last_seen, { none: 'Not reported' })}.</p>`}
-    ${cause && (d.failure || d.error || d.cause) && d.state !== 'succeeded' && V.causes.block(d.failure, { wide: true, text: d.error || d.cause, queued: job?.state === 'queued', tone: d.state === 'rolled_back' ? 'warning' : 'error', retry, key: `${d.id}-${place?.bindingId || 'all'}`, certificateHref: `#certificates/${d.certificateId}`, consumerHref: `#consumers/${d.consumerId}` })}
+    ${cause && (d.failure || d.error || d.cause) && d.state !== 'succeeded' && V.causes.block(d.failure, { wide: true, text: d.error || d.cause, queued: job?.state === 'queued', tone: d.state === 'rolled_back' ? 'warning' : 'error', retry, key: `${d.id}-${place?.bindingId || 'all'}`, certificateHref: `#certificates/${d.certificateId}`, consumerHref: `#consumers/${d.consumerId}`, setupHref: setupHref(d, place) })}
     ${list.map((e) => endpointBlock(e, d, versions))}
-    ${!list.length && place?.configuredFingerprint === '' && html`<p class="muted">${emptySelectionLabel(place.kind)}. Read back ${when(place.configuredReadAt)}.</p>`}
+    ${!list.length && place?.configuredFingerprint === '' && html`<p class="muted">${storePlace(place) ? 'Not found in the store' : emptySelectionLabel(place.kind)}. Read back ${when(place.configuredReadAt)}.</p>`}
     ${after.length
       ? html`<h3 class="subheading">After the rollback</h3>
           ${after.map(
@@ -214,7 +241,7 @@
                   <div><dt>Chain</dt><dd>${chip(...(CHAIN[e.chainResult] || ['neutral', 'Not checked']))}</dd></div>
                   <div><dt>Name</dt><dd>${nameCheck(e)}</dd></div>
                 </dl>
-                ${e.error && html`<p class="error-text">${e.error}</p>`}
+                ${systemSaid(e.error)}
               </div>`,
           )}`
       : ''}`;
@@ -229,6 +256,6 @@
    */
   const confirmAction = (spec) => V.approvals.perform(spec);
 
-  V.pieces = { STEP_WORDS, CHAIN, leafCheck, nameCheck, deliveryChip, deliveryAccess, proofChain, endpointBlock, servedExpiry, deliveryBody, confirmAction, stageEvidence };
+  V.pieces = { storePlace, STEP_WORDS, CHAIN, leafCheck, nameCheck, deliveryChip, deliveryAccess, proofChain, endpointBlock, servedExpiry, deliveryBody, confirmAction, stageEvidence };
   void put;
 })();

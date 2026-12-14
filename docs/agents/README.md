@@ -44,7 +44,7 @@ During setup you check the worker address and the root SHA-256 against **Hosts �
 
 | Method | Where to start | Best for |
 | --- | --- | --- |
-| **Adoption** | No code. Leave the code blank or use `--adopt`. Approve it with **Hosts → Adopt…**. | Individual hosts on networks the server already knows. The server derives the environment from the source address. |
+| **Adoption** | No code. Leave the code blank or use `--adopt`. Approve it with **Hosts → Adopt…**. | Individual hosts. On a network the server knows, the server derives the environment from the source address. From any other network the request waits as **Unassigned** and you choose the environment when you adopt it. |
 | **One-use code** | **Hosts → Add a host** | One prepared host. The code is tied to that host name, source address and environment, and lasts ten minutes. |
 | **Bulk code** | **Hosts → Bulk enrollment codes** | A fleet rollout. One code serves many hosts in one environment. |
 
@@ -54,9 +54,36 @@ When you create a bulk code, give it a descriptive name and choose one environme
 - **Revoke…** stops the code and rejects its outstanding requests. Hosts that are already confirmed stay active.
 - Every host enrolled with a bulk code still waits in **Hosts** until an administrator confirms its key.
 
-Over the API, `POST /api/v1/hosts/enrollment-codes` takes `name`, `environment` and an optional RFC 3339 `expiresAt`. Leave out `expiresAt` for a code that is valid until it is revoked.
+Under **Hosts → Bulk enrollment codes**, expand **Devices** for a code to see the computers that used it. Follow the host link to review the request or the current identity. The list distinguishes an expired request from an expired identity. A host paused after a restore requires review before it can resume. **Uses** counts accepted submissions, including requests that were later rejected. Codes with the same name have separate device lists.
+
+**Delete…** immediately invalidates the code and rejects pending requests, including those for an expired code. Confirmed hosts remain enrolled. Expand **Deleted bulk codes** to review the code name, dates and devices. You cannot restore the code or retrieve its value. To remove an individual host's access, revoke the host separately.
+
+Over the API, `POST /api/v1/hosts/enrollment-codes` takes `name`, `environment` and an optional RFC 3339 `expiresAt`. Leave out `expiresAt` for a code that is valid until it is revoked. Administrators can list the history with `GET /api/v1/hosts/enrollment-codes?includeDeleted=true`. Use `DELETE /api/v1/hosts/enrollment-codes/{id}` for revocation or `DELETE /api/v1/hosts/enrollment-codes/{id}/record` for deletion.
 
 Your server administrator can turn adoption off. In that case every host needs a one-use or bulk code.
+
+### Adopt a host
+
+**Hosts → Adopt…** shows the host name, source address, environment and a **match code**: the first 16 characters of the public key fingerprint in four groups, for example `3F9A 21C4 77DE 0B12`. The Windows wizard and `vernimp-agent enroll` show the same code. Compare the name, address and match code with the computer, tick the confirmation and choose **Adopt host**. You do not type the fingerprint. The full fingerprint is under **Full key fingerprint**, and the console submits the exact key it shows. If the computer sent a new request in the meantime, adoption is refused and you review the new request.
+
+A request from a source address that belongs to no configured environment is listed as **Unassigned**. Compare the name, the address and the match code with the computer, then choose its environment in the dialog. Adopting it always needs a single-use approval that names the host and the chosen environment, also for lab and staging. Production needs a production approval. The server limits outstanding unassigned requests to 64, and to 4 per address. To refuse them, set `disable_unassigned_worker_adoption` in the server configuration. Requests from configured networks are not affected.
+
+#### What an adopted unassigned address allows
+
+- **Only the network membership is replaced.** After adoption this host, from exactly this one address, may use the worker channel. Another address of the same network, or another host, gains nothing. Your network settings do not change.
+- **Every other address rule of the environment still applies**: blocked ranges such as shared address space, link-local and metadata addresses, loopback only for lab, and no public addresses for lab.
+- **It grants no outbound checks.** The server's live checks of endpoints still follow the environment's network list. An endpoint at this address is refused with `endpoint_not_allowed` when you add or change it, and nothing is written to the host. Use a binding without an endpoint, such as the [Windows Certificate Store](#windows-certificate-store), or ask the server administrator to add the address to the network list of the host's environment.
+- **A configured network always decides.** If the host's own environment later lists the address, that list applies. If another environment lists it, the host is refused from that address. Enroll it again for that environment.
+
+Adopted hosts start in **Inspect only**. They receive no keys until you allow delivery, which is a separate action with its own approval.
+
+Setup on the computer only sends a request. It cannot approve anything. Every decision is made in the console, and an approval names the host it covers. Confirm such an approval with your password, or with a new Microsoft sign-in if you sign in through Microsoft.
+
+A local or directory administrator can instead tick **Host adoption and confirmation** under **Session approval options (administrators only)** when signing in. In that session, a single-use approval to adopt or confirm one named host is confirmed with the sign-in.
+
+- It is a separate choice. **Certificate orders and platform updates**, and sessions started before this release, never include it.
+- It never covers allowing delivery, pairing or delivering.
+- It ends with the session, and when the account's role, status or credentials change.
 
 ## Windows
 
@@ -65,24 +92,26 @@ Your server administrator can turn adoption off. In that case every host needs a
 1. Run `VERNIMP-Setup.exe` from the extracted folder, with `vernimp-setup.json` beside it, and approve elevation.
 2. Compare the worker HTTPS address and root SHA-256 with **Hosts → Download agent** in your trusted console. Confirm only if both match.
 3. Check the proposed DNS name.
-   - To request adoption, leave **Enrollment code** blank and choose **Request adoption**.
+   - To request adoption, leave **Enrollment code** blank and choose **Request adoption**. Setup sends the request, installs the Windows service and shows **Adoption request sent** with the match code. You can close setup at once. The service finishes in the background after you adopt the computer in **Hosts**. If the wizard says the request **may have been sent**, check **Hosts** and do not send a second request. If the service could not be installed, choose **Install service** to try again; setup never sends a second request.
    - To use a code, enter a one-use or bulk code and choose **Enroll host**.
-4. In the console, open **Hosts** and choose **Adopt…** (no code) or **Review…** (with a code). Compare the host name, source address, environment and full public key fingerprint with what the wizard shows. Confirm only a match, and reject anything you did not expect.
-5. Return to the wizard to finish installing the Windows service. Wait for the first contact in **Hosts**.
+4. In the console, open **Hosts** and choose **Adopt…** (no code) or **Review…** (with a code). For adoption, compare the host name, source address and match code. For a code, compare the full public key fingerprint. Confirm only a match, and reject anything you did not expect.
+5. With a code, return to the wizard to finish installing the Windows service. Wait for the first contact in **Hosts**.
 
 The service is named `VERNIMPAgent` and runs as LocalSystem. The tray icon starts at each Windows sign-in and shows the connection, mode and last contact.
+
+After the service is installed, interactive setup tries once to start the tray as the signed-in user, without administrator rights. The last page says what happened. If setup could not confirm the start, it shows a command to run with **Windows+R**. Otherwise the tray starts at the next Windows sign-in. Silent setup never starts the tray.
 
 ### Silent installation
 
 Run the configured installer elevated, with `vernimp-setup.json` beside it. The switches are case-sensitive. Replace `HEX` with the 64 hexadecimal digits of the root SHA-256 that you verified in **Hosts**.
 
-Request adoption:
+For adoption, leave out `/CODEFILE`. From an address in one configured environment the environment is derived. From any other address the request is **Unassigned** unless that is turned off. The root fingerprint identifies the server and is public.
 
 ```text
 VERNIMP-Setup.exe /S /ROOTSHA256=HEX
 ```
 
-Use a one-use or bulk code from a protected file, and set the host name explicitly:
+For code enrollment, pass only the path to the protected file. A code in a command line could be recorded in shell history and deployment logs. If you are installing by hand, open the wizard and enter the code directly. This silent example also sets the host name explicitly.
 
 ```text
 VERNIMP-Setup.exe /S /ROOTSHA256=HEX /HOSTNAME=web01.example.net /CODEFILE="C:\VernimpDeploy\enrollment.txt"
@@ -99,7 +128,7 @@ icacls C:\VernimpDeploy /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32
 
 Have your deployment system write the code into `C:\VernimpDeploy\enrollment.txt`, and delete the file after setup. Keep the code off command lines, out of environment variables, transcripts and logs, and out of the ZIP.
 
-Silent setup installs and starts the service while the host waits for review. An administrator must still confirm each host. To read the fingerprint on the machine, open the installer interactively on that host.
+Silent setup installs and starts the service while the host waits for review. It does not start the tray, which starts at the next Windows sign-in. An administrator must still confirm each host. To read the fingerprint on the machine, open the installer interactively on that host.
 
 | Exit code | Meaning | What to do |
 | --- | --- | --- |
@@ -113,7 +142,7 @@ Silent setup installs and starts the service while the host waits for review. An
 | 15 | No usable DNS name | Pass `/HOSTNAME`. |
 | 16 | An agent, worker task or agent state already exists | Check the existing installation and **Hosts** first. |
 | 20 | Request not sent | Check connectivity and trust. Local setup state was removed. |
-| 21 | Request refused | Check the enrollment method. Local setup state was removed. |
+| 21 | Request refused | Check the enrollment method and the [source address](../RUNBOOK.md#the-host-does-not-appear-after-setup). Local setup state was removed. |
 | 22 | Request accepted, service not installed | Open setup interactively on the host to finish. Do not enroll again. |
 | 23 | Outcome unknown | The service keeps trying with its saved receipt. Check **Hosts**. Do not enroll again or reuse the code. |
 
@@ -129,6 +158,8 @@ Get-Service -Name VERNIMPAgent
 ```
 
 `status` shows the host, worker address, version, mode, condition and last successful contact. The installer and service record their steps in `%ProgramData%\VERNIMP-Worker\agent-install.log`.
+
+In File Explorer, **Properties → Details** of `vernimp-agent.exe` shows the product name, file version and product version of the agent. This information is embedded in the file. It is not a signature and does not show who built it. Verify the download with its SHA-256 as described above. An Authenticode signature, if your publisher added one, appears on its own **Digital Signatures** tab. See [Windows agent version information and icon](../WINDOWS-AGENT-RESOURCES.md).
 
 ## Linux
 
@@ -157,7 +188,7 @@ Or, with a one-use or bulk code, enter it at the hidden prompt:
 sudo vernimp-agent enroll
 ```
 
-Compare the printed public-key fingerprint, environment and source address with the pending host in **Hosts** before confirming it. The service then claims its identity and renews it before it expires.
+Compare the printed match code, source address and host name with the pending host in **Hosts** before adopting or confirming it. The full public-key fingerprint is printed below the match code. The service then claims its identity and renews it before it expires.
 
 ### Silent installation
 
@@ -209,12 +240,135 @@ The console shows the new scope after the next poll. System trust directories, s
 2. Choose **Inspect host**. The agent reports the certificates and bindings it can see. It only reads.
 3. Pair the certificate with a consumer for this host and add a binding (examples below).
 4. Choose **Preview** on the binding. Preview shows what a delivery would change, based on the latest inspection.
-5. When the host is ready, choose **Allow delivery…** on the host. A production host needs its own approval.
-6. Approve and deliver. Then check the served fingerprint, chain and host name in the console. They are separate results.
+5. Check the host and every binding paired on it. Then choose **Allow delivery…** on the host. A production host needs its own approval.
+6. Approve and deliver where a delivery is still needed. Then check the served fingerprint, chain and host name in the console. They are separate results.
+
+**Allow delivery can start deliveries at once.** A version that was issued while the host was in Inspect only waits for it. As soon as delivery is allowed, VERNIMP delivers such a version to the bindings that approvals cover, without a further **Deliver** click. The dialog does not list them, so review the bindings before you allow delivery.
 
 To stop deliveries to a host at any time, choose **Switch to inspect only…**. If the server sends no mode or an invalid one, the agent stays read-only.
 
+### Installed certificates
+
+After **Inspect host**, the host page lists the certificates the agent reported, soonest expiry first, with where the inspection saw each one in use. Newer Windows agents also report a name, the issuer and up to four DNS names for each certificate.
+
+- These details are display text from the host. They identify nothing: the fingerprint identifies the certificate, and VERNIMP never selects, pairs or verifies by name.
+- The name is one simple name, normally the common name. It is not a guaranteed subject or common name.
+- **Name not reported** means the agent or the inspection supplied no details. Older agents report fingerprints only. Inspect the host again after an agent update.
+- With more than five certificates, a filter searches name, issuer, DNS names and fingerprint.
+
+## Request a certificate from the host
+
+A certificate for an enrolled host can start in two ways:
+
+- **An administrator acts in the console.** Open the host's consumer and choose **Add a binding** (see [Binding examples](#binding-examples)). No request is involved.
+- **Someone on the computer asks.** The agent sends or prepares a *device request*. It states only which computer asks and, optionally, a destination such as IIS or nginx. An administrator then decides in the console. A device request authorizes nothing by itself.
+
+The host must be **active**. A request can be made while it is in **Inspect only**, but the certificate is installed only after **Allow delivery…** and the usual approvals. The ten-character request code used here is separate from the enrollment code used during installation.
+
+### Ask from the computer
+
+- **Windows.** Right-click the VERNIMP tray icon and choose **Request certificate…**. The browser opens the console page for this computer. When the server offers a code, the agent's status window opens on its **Requests** page and shows the code there. The menu item is missing until an administrator sets an HTTPS address in **Settings → Console address** and the agent has reported a full DNS host name. The tray then offers **Console setup…** instead.
+- **Linux with a browser.** Run `sudo vernimp-agent request` in a terminal. It prints a link to open in a trusted browser on any computer and, when one is available, the request code. Redirected output contains only the link, never the code.
+- **Linux without a browser.** Run `sudo vernimp-agent request --submit`. The agent sends the request with its enrolled identity, so no code or browser is needed. To suggest a destination, add `--destination nginx`, `tomcat`, `openclaw` or `files`. Without the option, the administrator chooses. Windows has no `--submit`; use the tray.
+
+### Enter the request in the console
+
+**Without a console account**, enter the request code shown by the agent and choose **Continue**. Check that the console shows the same computer name. Select a destination and choose **Send request**. A code works once, only for that computer, and for at most ten minutes. It also stops working when the server restarts. If it is refused, get the current code from the tray or run `sudo vernimp-agent request` again. The link never contains the code.
+
+**Continue** only looks the code up and lists the destinations. It never uses the code up. **Send request** decides:
+
+| Result of **Send request** | HTTP | The code |
+| --- | --- | --- |
+| Request sent | 202 | Used up |
+| The same request was already waiting. It is kept and no second one is made. | 202 | Used up |
+| A request for another destination is waiting | 409 | Stays valid |
+| The destination is not offered for this computer now | 409 | Stays valid. Choose again from the list. |
+| Unknown destination name | 400 | Stays valid |
+| The code was entered with another computer's name | 403 | Used up |
+| Unknown, used or expired code | 403 | — |
+
+The tray and `sudo vernimp-agent request` show the code from the agent's latest contact with the server. A used code stays on screen until the next contact, which can take a minute, and then a new code appears. The time shown next to the code is an estimate from that contact. The server can end the code sooner, for example on restart.
+
+**With a console account**, choose **Sign in to continue without a code**. An existing session goes straight to the choices your role permits. Administrators can select **New certificate…** or **Use existing certificate…**. If the host has no consumer yet, continuing creates one for it. People with team access can submit a team request. If no team destination matches, use **Request with an agent code**.
+
+### What the person who asked sees
+
+Nothing after sending. The tray and the Linux command never show whether the request was approved, declined or completed. They say only that an administrator decides. Ask an administrator about the outcome.
+
+- **Sending the same request again** while it is still waiting keeps the existing one. No second request is created.
+- **A different destination** while one request is waiting is refused (HTTP 409). Ask an administrator to decide the waiting request first. The request code stays valid.
+- **After a decline** no request is waiting for the computer. A new request is accepted, so first ask the administrator why it was declined.
+
+### Review a request
+
+Open **Requests → From enrolled computers → Review…**. Only administrators see this list.
+
+1. Check the computer and the destination. The request proves which computer asked, not who asked. Anyone signed in to a shared Windows host can ask, so confirm separately who needs the certificate.
+2. Choose **Decline** to close it, or **Approve and continue**. Approval requires an active host and certificate requests that are not disabled in the server's `request_policy`.
+3. Approval only records your decision and opens the destination choices for exactly that host. It issues no certificate, pairs nothing and installs nothing. Choose or create a certificate, pair it with a binding on that host's consumer, and approve the delivery where your policy requires it. If you leave early, open the request link again while signed in to continue.
+
+If `request_policy.disabled` is `true` in the server configuration, agents receive no codes and new requests are refused. Administrators can still review and decline the requests already waiting.
+
+Treat the code as temporary private data. Keep it out of tickets, logs and scripts. Exclude the root-only Linux file `/var/lib/vernimp-agent/request-code.json` from backups.
+
 ## Binding examples
+
+### Windows Certificate Store
+
+Choose **Windows Certificate Store (Local Computer → Personal)** to install a certificate and private key in `LocalMachine\My` without changing any service. It needs Windows Server 2019 or later and takes no parameters or endpoints. The binding does two things only: import, then read back. After each import the agent reads the store back and reports the certificate only if it is its own import with a matching private key. A copy someone installed by hand does not count, and VERNIMP imports its own. Success ends at **Bound** and is shown as installed, read back only. It is never shown as verified, because there is no listener to check, and no service selection is made.
+
+You can pair different certificates with the same store. Renewal adds the new version and keeps previous versions. **Redeploy a version…** delivers the same version again without a new order. This binding does not change application access to the private key, switch a listener or remove old certificates. There is no store rollback.
+
+**Store only or a service binding?**
+
+| | Windows Certificate Store | Service binding (IIS, LDAPS, RDP, RD Gateway, WinRM, SSTP, RDS role) |
+| --- | --- | --- |
+| What changes on the host | The certificate and key are added to `LocalMachine\My` | The certificate is imported and the service is switched to it |
+| Proof | The agent reads the store back. Ends at **Bound**. | Read-back, then the server's live check of the endpoint. Can reach **verified**. |
+| Undo | None. Previous certificates stay in the store. | The agent restores the previous selection. |
+| Use when | An application picks its certificate from the store itself, or you configure it yourself | VERNIMP should switch the service and prove what it serves |
+
+If a service should use the certificate, add a binding for that service instead of, or in addition to, the store.
+
+### Active Directory LDAPS
+
+On a domain controller, run **Inspect host** first, then choose **Active Directory LDAPS (TCP 636)** on that host's consumer. VERNIMP fills in the domain controller's DNS name from the enrolled host name. You cannot type another name.
+
+- **The host must be enrolled with its full DNS name**, for example `dc01.corp.example`. With a short name, LDAPS cannot be added, and an existing LDAPS binding parks with `binding_ldaps_host_name_unknown`. Enroll the domain controller again with its full name.
+- **The certificate must contain that exact name** as a DNS name. A certificate without DNS names counts only if its common name is that exact name. Windows does not use a wildcard name alone for LDAPS. A wildcard next to the exact name is fine. Otherwise VERNIMP refuses the pairing, and before every delivery it parks with `binding_ldaps_certificate_name_missing`. In both cases this happens before the private key is sent.
+
+What the inspection reports for LDAPS:
+
+| On the domain controller | In the binding list |
+| --- | --- |
+| No Active Directory Domain Services | LDAPS is not listed. |
+| Certificates in the `NTDS\My` store, or a TLS answer on port 636 or 3269 | **found on this host** |
+| An empty `NTDS\My` store and no TLS answer on 636 or 3269 | **not confirmed** |
+| An empty `NTDS\My` store, on an agent that does not test the ports | **no certificate in use yet** |
+
+An empty `NTDS\My` store does not mean that LDAPS is off. Windows can still serve LDAPS with a certificate it picks from `LocalMachine\My`. In that case the TLS answer shows that a listener is active.
+
+Delivery renews LDAPS only from the one certificate selected in `NTDS\My`, and checks that store and port 636 again right before the import. It stops at the first such answer, without retries and before the private key is sent:
+
+| On the domain controller | Delivery parks with | What to do on the host |
+| --- | --- | --- |
+| `NTDS\My` is empty | `binding_ldaps_store_empty` | Use **Check LDAPS setup…** on the binding for a [first setup](#first-ldaps-setup), or put the certificate that port 636 serves into `NTDS\My` yourself, then deliver again. |
+| `NTDS\My` holds more than one certificate | `binding_ldaps_store_ambiguous` | Leave one LDAPS certificate there, then deliver again. |
+| `NTDS\My` and port 636 show different certificates | `binding_ldaps_selection_uncertain` | Check what port 636 serves with **Check live**, settle `NTDS\My`, then deliver again. |
+
+Do not retry these deliveries unchanged. They stop again for the same reason. After a delivery, check the served certificate on port 636. A store import alone does not prove which certificate the listener serves.
+
+A stopped or starting NTDS service gives `binding_ldaps_dc_unavailable`. That one is retried a bounded number of times before the delivery parks with it. Before every import to a domain controller, the server has the agent read the selection again in the same step; an import whose read is more than 5 minutes old is not handed out (see [Worker protocol: import gate](../WORKER-PROTOCOL.md#first-setup-of-an-ldaps-binding)).
+
+#### First LDAPS setup
+
+When `NTDS\My` is empty, a global administrator can set up the binding once from the console, and the host administrator allows it on the domain controller. The procedure is in the [runbook](../RUNBOOK.md#set-up-ldaps-on-a-domain-controller-for-the-first-time). In short:
+
+- **Check LDAPS setup…** only reads. If one certificate is already selected in `NTDS\My` and port 636 serves it, no first setup is needed: ordinary delivery rotates it.
+- **Adoption** pins the certificate port 636 already serves. Nothing is imported. **First activation** is offered only when port 636 serves nothing and Windows has no other certificate it could select; only then is the version imported with its private key.
+- **Local consent.** Run `VERNIMP-Setup.exe` again as an administrator. On **First LDAPS setup on this domain controller**, type `INITIALIZE` and choose **Allow for 24 hours**. From an elevated Windows PowerShell in the extracted package, `.\Install-Worker.ps1 -AllowLdapsInitialization` does the same, and `-RevokeLdapsInitialization` withdraws it. The consent needs delivery to LDAPS to be allowed on the host already. It ends after 24 hours or with the first setup that completes. Renewals do not need it.
+- The start in the console asks for a reason and a fresh password or Microsoft sign-in, and creates a single-use approval that is spent on that one job at once. A first setup has no rollback.
+- If a first setup stays unfinished after its job has ended, and `NTDS\My` holds no entry of the agent, close the record with `Clear-WorkerHold.ps1 -LdapsSetup` in an elevated console (type `CLEAR`). It checks the store and port 636 again and changes nothing but the agent's journal.
 
 ### IIS site on Windows
 
@@ -320,6 +474,8 @@ Before you remove an agent, pause deliveries to the host and let running operati
 
 ### Windows: Programs and Features
 
+On a domain controller, check `Status-Worker.ps1` before removal. If the first LDAPS setup is unfinished or its record cannot be read, the confirmation warns you. Removing the agent keeps the journal but stops recovery. Resolve the setup first. The quiet command writes the warning to standard error and continues without asking.
+
 1. Open **Control Panel → Programs and Features** (on newer Windows versions also listed under **Installed apps**).
 2. Select **VERNIMP Agent → Uninstall** and approve elevation.
 3. Confirm the removal. **Cancel** leaves the agent installed.
@@ -355,5 +511,12 @@ To retire a host permanently, also choose **Hosts → Remove host…** in the co
 | Windows exit 22 or 23 | Do not enroll again. Open setup interactively, or check **Hosts**. |
 | Tray shows a grey slash | The agent is waiting, updating or disconnected. A gap of more than 15 minutes counts as disconnected. |
 | Delivery refused with a cause code | Open the delivery in the console. The cause names the check that failed. |
+| No **Request certificate…** in the tray menu | Set an HTTPS address in **Settings → Console address** and check that the host reports its full DNS name. |
+| The console refuses the request code | The code was used, expired or withdrawn by a server restart. Wait for the agent's next contact and use the new code. A waiting request for another destination is refused separately, and the code stays valid. See [Enter the request in the console](#enter-the-request-in-the-console). |
+| `request --submit` reports HTTP 409 | A request for another destination is waiting, or the host's state does not allow requests. Ask an administrator. |
+| Deliveries started right after **Allow delivery…** | A version issued while the host was in Inspect only was waiting. See [Inspect and confirm before delivery](#inspect-and-confirm-before-delivery). |
+| An endpoint is refused with `endpoint_not_allowed` on a host adopted from an unassigned network | The adopted address allows only the worker channel, not live checks. See [What an adopted unassigned address allows](#what-an-adopted-unassigned-address-allows). |
+| LDAPS delivery parks with `binding_ldaps_store_*` or `binding_ldaps_selection_uncertain` | Settle `NTDS\My` on the host. See [Active Directory LDAPS](#active-directory-ldaps). |
+| LDAPS is missing or **not confirmed** | Run **Inspect host** on the domain controller. See [Active Directory LDAPS](#active-directory-ldaps). |
 
 Never delete agent state, reuse a one-use code or clear a journal to get past an error. For more on daily work, see [Operations](../operations/README.md).

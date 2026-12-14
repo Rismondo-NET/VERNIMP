@@ -405,6 +405,7 @@ func TestEndpointsAreRefusedWhereTheBindingNeedsThem(t *testing.T) {
 	c := w.admin()
 	connID := id(w, c.must(201, "POST", "/api/v1/connection-profiles", map[string]any{"name": "this server", "adapter": vernimpconsole.Type, "environment": "lab", "allowLoopback": true}))
 	consumerID := id(w, c.must(201, "POST", "/api/v1/consumers", map[string]any{"name": "console", "adapter": vernimpconsole.Type, "connectionProfileId": connID, "environment": "lab"}))
+	c.must(409, "DELETE", "/api/v1/consumers/"+consumerID, nil)
 	params := map[string]string{vernimpconsole.ParamName: "console.lab.example.test"}
 	w.approvePair(c, w.certID, consumerID, vernimpconsole.KindName, params)
 	console := id(w, c.must(201, "POST", "/api/v1/consumers/"+consumerID+"/bindings", map[string]any{"certificateId": w.certID, "kind": vernimpconsole.KindName,

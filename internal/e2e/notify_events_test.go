@@ -92,6 +92,7 @@ func TestNotificationAlertChangesAndFlapping(t *testing.T) {
 	h := notifydouble.StartWebhook(t, w.clk.Now(), nil)
 	c := w.admin()
 	ch := id(w, c.must(201, "POST", channelPath, webhookInput("Alerts", h, "")))
+	m14KeepImmediateRules(c)
 	c.must(201, "POST", rulePath, map[string]any{"name": "Resolutions", "events": []string{notify.Resolved}, "channel_ids": []string{ch}, "delivery": notify.Immediately})
 	raiseNotify(w, "same", "test_alert")
 	notifyTick(w)
@@ -130,6 +131,9 @@ func TestNotificationAlertChangesAndFlapping(t *testing.T) {
 
 func TestNotificationRenewalSuccessOnlyInScheduledSummary(t *testing.T) {
 	w := newWorldWith(t, worldOptions{loopback: true})
+	// Leave at least one full hour for issuance and renewal before the
+	// first weekly summary, even when the test starts just before 09:00.
+	w.clk.Set(w.clk.Now().UTC().Truncate(time.Hour).Add(time.Hour))
 	w.configure(options{})
 	h := notifydouble.StartWebhook(t, w.clk.Now(), func(resp http.ResponseWriter, _ *http.Request, _ int) { resp.WriteHeader(204) })
 	c := w.admin()

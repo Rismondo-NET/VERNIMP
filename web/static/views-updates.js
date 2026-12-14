@@ -357,7 +357,7 @@
       await api.call(name, { body });
       toast(done);
     } catch (error) {
-      toast(V.forms.explain(error));
+      toast(V.forms.explain(error), { tone: 'error' });
     }
     await V.app.reload();
     el.disabled = false;

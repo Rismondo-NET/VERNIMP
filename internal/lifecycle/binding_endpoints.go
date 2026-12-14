@@ -102,7 +102,11 @@ func (s *Service) doSetBindingEndpoints(ctx context.Context, actor, consumerID, 
 		if err := store.SetBindingEndpoints(ctx, tx, b.ID, endpoints); err != nil {
 			return err
 		}
-		if err := setDeliveryEndpoints(ctx, tx, before, endpoints); err != nil {
+		adapter, err := s.Adapters.Get(consumer.Adapter)
+		if err != nil {
+			return err
+		}
+		if err := setDeliveryEndpoints(ctx, tx, before, endpoints, adapter.Manifest()); err != nil {
 			return err
 		}
 		if !slices.Equal(before.Endpoints, endpoints) {
@@ -181,7 +185,7 @@ func (s *Service) checkEndpointAddresses(ctx context.Context, consumer store.Con
 // newest delivery that holds the binding, of the one a rollback would undo, and
 // of any that a job is at work on or an operator has still to decide about.
 // Older deliveries keep what they were verified on.
-func setDeliveryEndpoints(ctx context.Context, tx *sql.Tx, b store.Binding, endpoints []store.Endpoint) error {
+func setDeliveryEndpoints(ctx context.Context, tx *sql.Tx, b store.Binding, endpoints []store.Endpoint, manifest adapters.Manifest) error {
 	all, err := store.ListDeployments(ctx, tx, b.ConsumerID)
 	if err != nil {
 		return err
@@ -200,7 +204,7 @@ func setDeliveryEndpoints(ctx context.Context, tx *sql.Tx, b store.Binding, endp
 		if holds && !current {
 			current, use = true, true
 		}
-		if !target && d.JobID != "" && deploy.Changed(d, places) {
+		if !target && d.JobID != "" && deploy.Restorable(manifest, d, places) {
 			target, use = true, true
 		}
 		if !holds || !use {

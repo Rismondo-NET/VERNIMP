@@ -84,7 +84,8 @@ const newerFinishedDelivery = `SELECT 1 FROM deployments later
 
 // LatestUnresolvedDeliveryFailure returns the failure still represented by the
 // shared alert. Older failures only remain relevant while they hold a changed
-// place. Newer failures can need attention before any write.
+// place. Newer failures can need attention before any write, unless their job
+// was cancelled: a retired delivery changed nothing and will not run again.
 func LatestUnresolvedDeliveryFailure(ctx context.Context, q Querier, consumerID, certificateID string) (string, bool, error) {
 	var message string
 	// Older deployments stored the bare failure. Use the matching job outcome
@@ -99,7 +100,8 @@ func LatestUnresolvedDeliveryFailure(ctx context.Context, q Querier, consumerID,
 		AND (EXISTS (SELECT 1 FROM deployment_bindings p
 			WHERE p.deployment_id=d.id AND p.state<>'planned' AND p.superseded_by=''
 				AND NOT EXISTS (SELECT 1 FROM json_each(p.previous) WHERE value=d.object_name))
-			OR NOT EXISTS (`+newerFinishedDelivery+`))
+			OR (NOT EXISTS (`+newerFinishedDelivery+`)
+				AND NOT EXISTS (SELECT 1 FROM jobs WHERE id=d.job_id AND state='cancelled')))
 		ORDER BY d.updated_ms DESC, d.rowid DESC LIMIT 1`, consumerID, certificateID).Scan(&message)
 	if err == sql.ErrNoRows {
 		return "", false, nil

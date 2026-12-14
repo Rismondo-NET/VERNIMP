@@ -360,11 +360,17 @@ func (f *Federation) ldapSessionStill(ctx context.Context, q store.Querier, user
 }
 
 func (f *Federation) LoginLDAP(ctx context.Context, login string, password vault.Secret, source string) (Session, error) {
-	return f.LoginLDAPWithConfirmations(ctx, login, password, source, false, false)
+	return f.LoginLDAPWithChoices(ctx, login, password, source, LoginChoices{})
 }
 
-// LoginLDAPWithConfirmations records independent choices only for a mapped administrator.
+// LoginLDAPWithConfirmations records the order and renewal choices only for a
+// mapped administrator. It never grants host adoption.
 func (f *Federation) LoginLDAPWithConfirmations(ctx context.Context, login string, password vault.Secret, source string, orderInstall, renewal bool) (Session, error) {
+	return f.LoginLDAPWithChoices(ctx, login, password, source, LoginChoices{OrderInstall: orderInstall, Renewal: renewal})
+}
+
+// LoginLDAPWithChoices records independent choices only for a mapped administrator.
+func (f *Federation) LoginLDAPWithChoices(ctx context.Context, login string, password vault.Secret, source string, choices LoginChoices) (Session, error) {
 	s, err := f.LDAPSettings(ctx)
 	if err != nil {
 		return Session{}, err
@@ -386,7 +392,7 @@ func (f *Federation) LoginLDAPWithConfirmations(ctx context.Context, login strin
 	}
 	var session Session
 	if err == nil {
-		session, err = f.openLDAPSession(ctx, s, who, source, orderInstall, renewal)
+		session, err = f.openLDAPSession(ctx, s, who, source, choices)
 	}
 	f.Service.count(err == nil, keys...)
 	if err != nil {
@@ -434,7 +440,7 @@ func (f *Federation) dropLDAPAccess(ctx context.Context, version int64, subject 
 	})
 }
 
-func (f *Federation) openLDAPSession(ctx context.Context, s LDAPSettings, who ldap.Identity, source string, orderInstall, renewal bool) (Session, error) {
+func (f *Federation) openLDAPSession(ctx context.Context, s LDAPSettings, who ldap.Identity, source string, choices LoginChoices) (Session, error) {
 	session, err := f.Service.newSession()
 	if err != nil {
 		return Session{}, err
@@ -482,7 +488,7 @@ func (f *Federation) openLDAPSession(ctx context.Context, s LDAPSettings, who ld
 		}
 		session.User = u
 		if u.Role == string(authz.Admin) {
-			session.orderInstallConfirm, session.renewalConfirm = orderInstall, renewal
+			session.choices = choices
 		}
 		session.Expires = f.Service.Clock.Now().Add(directorySession(s.SessionMinutes))
 		if err := f.Service.storeSession(ctx, tx, session, map[string]any{"method": SourceLDAP, "source": source}); err != nil {

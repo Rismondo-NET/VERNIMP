@@ -373,19 +373,56 @@
     const first = [...root.querySelectorAll('input, select, textarea')].find((item) => !item.disabled && item.getClientRects().length);
     (first || $('#modal-title', root)).focus();
   }
-  let toastTimer;
-  function toast(message) {
+  // A toast belongs to the page it was said on. It names its tone (a confirmation never wears the
+  // error colour), has its own Dismiss button, waits while the pointer or focus is on it, and is
+  // cleared by the next navigation. `carry` keeps it across exactly one navigation, for an action
+  // whose result is shown on another page (remove, then the list; approve, then the next step).
+  const TOAST_TONES = new Set(['success', 'info', 'warning', 'error']);
+  const toastState = { timer: 0, carry: false, held: false };
+  function hideToast() {
     const node = $('#toast');
-    node.textContent = message;
+    clearTimeout(toastState.timer);
+    toastState.carry = false;
+    if (!node) return;
+    node.hidden = true;
+    node.textContent = '';
+  }
+  function armToast() {
+    clearTimeout(toastState.timer);
+    toastState.timer = setTimeout(() => (toastState.held ? armToast() : hideToast()), 7000);
+  }
+  function toast(message, { tone = 'info', carry = false } = {}) {
+    const node = $('#toast');
+    if (!node) return;
+    const kind = TOAST_TONES.has(tone) ? tone : 'info';
+    node.className = `toast toast-${kind}`;
+    node.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    put(node, html`<span class="toast-text">${message}</span><button type="button" class="toast-dismiss" aria-label="Dismiss notification">×</button>`);
+    node.querySelector('.toast-dismiss').onclick = hideToast;
+    if (!node.dataset.ready) {
+      node.dataset.ready = 'true';
+      node.addEventListener('pointerenter', () => { toastState.held = true; });
+      node.addEventListener('pointerleave', () => { toastState.held = false; });
+      node.addEventListener('focusin', () => { toastState.held = true; });
+      node.addEventListener('focusout', () => { toastState.held = false; });
+    }
     node.hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (node.hidden = true), 7000);
+    toastState.carry = !!carry;
+    armToast();
+  }
+  /** Called by the shell when the route changes: a toast from the previous page does not follow. */
+  function routeChanged() {
+    if (toastState.carry) {
+      toastState.carry = false;
+      return;
+    }
+    hideToast();
   }
 
   V.ui = {
     $, html, put, escape, Markup, nextId, clock, day, span, durationWords, date, dateTime, utcText, when, ago, agoText, chip, environment,
     ENVIRONMENTS, CERTIFICATE_STATES, certificateStatus, pausedNearExpiry, certificateSchedule,
     expiryState, expiryInner, expiry, fingerprint, shortFp, title, empty, facts, panel, table, fit, slug,
-    may, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast,
+    may, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
   };
 })();

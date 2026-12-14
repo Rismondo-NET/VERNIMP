@@ -34,7 +34,7 @@ func TestPolicyDecisions(t *testing.T) {
 		addr   string
 		refuse bool
 	}{
-		{"inside allowlist", lan, "h", "192.168.1.99", false},
+		{"inside allowlist", lan, "h", "192.168.203.126", false},
 		{"outside allowlist", lan, "h", "10.0.0.1", true},
 		{"loopback without lab allowance", everything, "h", "127.0.0.1", true},
 		{"loopback v6 without allowance", everything, "h", "::1", true},
@@ -50,7 +50,7 @@ func TestPolicyDecisions(t *testing.T) {
 		{"exact host", Policy{Hosts: []string{"ca.example"}}, "CA.example.", "93.184.216.34", false},
 		{"other host", Policy{Hosts: []string{"ca.example"}}, "evil.example", "93.184.216.34", true},
 		{"exact host cannot reach metadata", Policy{Hosts: []string{"ca.example"}}, "ca.example", "169.254.169.254", true},
-		{"empty policy", Policy{}, "h", "192.168.1.1", true},
+		{"empty policy", Policy{}, "h", "192.168.203.28", true},
 	}
 	for _, c := range cases {
 		err := c.p.Check(c.host, netip.MustParseAddr(c.addr))
@@ -117,7 +117,7 @@ func (r *changingResolver) LookupNetIP(context.Context, string, string) ([]netip
 
 func TestAddressIsResolvedOnceAndPinned(t *testing.T) {
 	// The second answer would be a forbidden address (DNS rebinding).
-	res := &changingResolver{answers: []string{"192.168.1.10", "169.254.169.254"}}
+	res := &changingResolver{answers: []string{"192.168.203.37", "169.254.169.254"}}
 	d := (&Guard{Resolver: res}).Dialer(Policy{CIDRs: prefixes("192.168.0.0/16")})
 	var dialled []string
 	d.dial = func(_ context.Context, _, addr string) (net.Conn, error) {
@@ -131,7 +131,7 @@ func TestAddressIsResolvedOnceAndPinned(t *testing.T) {
 		t.Fatalf("dials: %v", dialled)
 	}
 	for _, a := range dialled {
-		if a != "192.168.1.10:8443" {
+		if a != "192.168.203.37:8443" {
 			t.Fatalf("address not pinned: %v", dialled)
 		}
 	}
@@ -144,7 +144,7 @@ func (m multiResolver) LookupNetIP(context.Context, string, string) ([]netip.Add
 }
 
 func TestNameWithOneForbiddenAddressIsRefused(t *testing.T) {
-	r := multiResolver{netip.MustParseAddr("192.168.1.10"), netip.MustParseAddr("127.0.0.1")}
+	r := multiResolver{netip.MustParseAddr("192.168.203.37"), netip.MustParseAddr("127.0.0.1")}
 	d := (&Guard{Resolver: r}).Dialer(Policy{CIDRs: prefixes("192.168.0.0/16")})
 	if _, err := d.DialContext(context.Background(), "tcp", "device.example:443"); !errors.Is(err, ErrRefused) {
 		t.Fatalf("got %v", err)
@@ -235,7 +235,7 @@ func TestForbiddenAddressesUnderAWidePolicy(t *testing.T) {
 // being allowed does not make a private answer acceptable.
 func TestPublicOnlyRefusesInternalAnswersEvenForAnAllowedName(t *testing.T) {
 	p := Policy{Hosts: []string{"ca.example"}, PublicOnly: true}
-	for _, a := range []string{"10.0.0.1", "172.16.5.5", "192.168.1.1", "127.0.0.1", "::1", "fd00::1", "100.64.0.9", "169.254.1.1", "::ffff:10.0.0.1", "64:ff9b::a00:1"} {
+	for _, a := range []string{"10.0.0.1", "172.16.5.5", "192.168.203.28", "127.0.0.1", "::1", "fd00::1", "100.64.0.9", "169.254.1.1", "::ffff:10.0.0.1", "64:ff9b::a00:1"} {
 		if err := p.Check("ca.example", netip.MustParseAddr(a)); err == nil {
 			t.Errorf("%s was allowed", a)
 		}

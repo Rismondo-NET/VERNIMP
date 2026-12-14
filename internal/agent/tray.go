@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf16"
 )
@@ -22,6 +23,8 @@ type trayView struct {
 	glyph          trayGlyph
 	tooltip        string
 	detail         string
+	// ldapsSetup: a first LDAPS setup is unfinished on this host.
+	ldapsSetup bool
 }
 
 func describeTray(s Status, now time.Time) trayView {
@@ -49,7 +52,7 @@ func describeTray(s Status, now time.Time) trayView {
 	}
 	hostname, server, version := trayValue(s.Hostname), trayValue(s.Server), trayValue(s.Version)
 	return trayView{
-		title: label, summary: explanation,
+		title: label, summary: explanation, ldapsSetup: s.LdapsSetup != "",
 		rows:  [6][2]string{{"Host", hostname}, {"Worker", server}, {"Access", mode}, {"Last contact", fullContact}, {"Version", version}, {"Updates", policy}},
 		glyph: glyph,
 		tooltip: fmt.Sprintf("%s · %s\nHost: %s\nServer: %s\nContact: %s\nAgent: %s",
@@ -74,6 +77,12 @@ type statusContent struct {
 }
 
 func (v trayView) content(page int, origin string, canRequest bool) statusContent {
+	return v.contentWithCode(page, origin, canRequest, "", "")
+}
+
+// contentWithCode shows a request code, already in two groups of five, on the
+// Requests page. Without a code the page reads as it did before codes existed.
+func (v trayView) contentWithCode(page int, origin string, canRequest bool, code, validity string) statusContent {
 	host, worker, mode, contact, version, updates := v.rows[0], v.rows[1], v.rows[2], v.rows[3], v.rows[4], v.rows[5]
 	var c statusContent
 	switch page {
@@ -89,13 +98,18 @@ func (v trayView) content(page int, origin string, canRequest bool) statusConten
 		}
 		c.rows = [4][2]string{{"Agent status", v.title}, mode, worker, {"Console", origin}}
 	case statusRequests:
+		// A code requester never sees the outcome: only administrators list
+		// and decide device requests. Nothing here promises tracking.
 		c.title = "Certificate requests"
-		c.summary = "Request a certificate for this host and track it in the console."
+		c.summary = "Sign in to VERNIMP to request a certificate for this host. No request code is available right now."
 		c.rows = [4][2]string{host, {"Sign in with", "Your VERNIMP account"}, {"Select", "A consumer in your team"}, {"Approval", "Depends on the request policy"}}
 		if origin == "" {
 			c.summary = "Open VERNIMP in your browser and choose Requests."
 		} else if !canRequest {
 			c.summary = "Requests need a valid enrolled host name. Check this host in the console."
+		} else if code != "" {
+			c.summary = "Enter this code when VERNIMP asks for it, and check that VERNIMP shows this host. An administrator decides."
+			c.rows = [4][2]string{host, {"Request code", code}, {"Valid for", validity + ", one use"}, {"Already sent?", "Ask an administrator"}}
 		}
 	case statusSystem:
 		c.title = "Agent software"
@@ -104,6 +118,8 @@ func (v trayView) content(page int, origin string, canRequest bool) statusConten
 		c.rows = [4][2]string{version, {"Tray version", trayValue(v.trayVersion)}, updates, host}
 		if v.trayVersion != "" && version[1] != "Unknown" && version[1] != v.trayVersion {
 			c.summary = "The versions differ. If the tray doesn’t restart automatically, exit and reopen it."
+		} else if v.ldapsSetup {
+			c.summary = "Agent updates wait until the first LDAPS setup on this host is finished or undone."
 		}
 	default:
 		c.title, c.summary = v.title, v.summary
@@ -115,12 +131,22 @@ func (v trayView) content(page int, origin string, canRequest bool) statusConten
 	return c
 }
 
+// requestCodeDialog is the fallback when the status window cannot open. It
+// carries the same facts as the Requests page.
+func requestCodeDialog(host, code, validity string) string {
+	return "Request code for " + host + ": " + code + "\r\n\r\nEnter it when VERNIMP asks for it, and check that VERNIMP shows " + host +
+		". It works once, for " + strings.ToLower(validity) + ". " + requestCodeLag + "\r\n\r\n" + requestDecision + " " + requestNoStatus
+}
+
 func trayState(s Status, now time.Time) (trayGlyph, string, string) {
 	if !s.LastContact.IsZero() && now.Sub(s.LastContact) > 15*time.Minute {
 		return trayOffline, "Disconnected", "Contact is overdue. The server last answered more than 15 minutes ago."
 	}
 	switch s.Condition {
 	case "connected":
+		if !s.LastContact.IsZero() && s.LdapsSetup != "" {
+			return trayAttention, "Needs attention", "A first LDAPS setup on this domain controller is unfinished. Retry it in the VERNIMP console. Agent updates wait until it is finished or undone."
+		}
 		if !s.LastContact.IsZero() {
 			if s.Mode == modeDeliver {
 				return trayDelivery, "Connected", "Connected to VERNIMP."

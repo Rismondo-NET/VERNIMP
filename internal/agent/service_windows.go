@@ -123,7 +123,7 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 	loop.updater, loop.updateLog = &updater, updater.record
 	loop.condition("installing")
 	close(ready)
-	return withStatusPublisher(ctx, s.clock, startStatusPipe, loop.Status, func(runCtx context.Context) error {
+	work := func(runCtx context.Context) error {
 		if err := waitForActivation(runCtx, s.clock, paths.active()); err != nil {
 			return err
 		}
@@ -136,6 +136,10 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 		defer func() { stopEntry(); <-entryDone }()
 		loop.condition("connecting")
 		return loop.Run(runCtx)
+	}
+	// Only the installed tray of an interactive session receives the request code.
+	return withStatusPublisher(ctx, s.clock, startStatusPipe, loop.Status, func(statusCtx context.Context) error {
+		return withRequestPublisher(statusCtx, s.clock, startRequestPipe, allowRequestClient(paths.trayExecutable()), loop.RequestCode, work)
 	})
 }
 

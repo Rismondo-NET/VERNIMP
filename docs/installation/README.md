@@ -132,7 +132,7 @@ Health now reports `bootstrapRequired` as `false`. The setup guide opens automat
 
 Never put a production address in the lab or staging list.
 
-**Agent listener.** Windows and Linux agents connect to a separate HTTPS listener, which is off by default. Set `worker_listen` in the same file, for example `"worker_listen": "10.0.0.10:8444"`. The agent name, such as `vernimp.corp.example`, must resolve to that address and be one of the console host names. An agent's address must fall inside one of the device networks above, which also decides its environment.
+**Agent listener.** Windows and Linux agents connect to a separate HTTPS listener, which is off by default. Set `worker_listen` in the same file, for example `"worker_listen": "10.0.0.10:8444"`. The agent name, such as `vernimp.corp.example`, must resolve to that address and be one of the console host names. An agent's source address normally falls inside one of the device networks above, which also decides its environment. A host from an address in no list can still request adoption without a code. It waits as **Unassigned** until an administrator chooses its environment under a named approval, unless `disable_unassigned_worker_adoption` is set. See [Choose how a host enrolls](../agents/README.md#choose-how-a-host-enrolls).
 
 After editing the file, restart and repeat the health check.
 
@@ -207,7 +207,7 @@ Use this path for hosts without outbound access. It has no automatic rollback.
   /opt/vernimp/vernimp-updater recover status
   ```
 
-- **Manual upgrade.** The installer refuses to install an older version over newer data, and an older server refuses a database a newer one has migrated. To go back, restore the backup taken before the upgrade with the older release, as described under Restore.
+- **Manual upgrade.** The installer refuses to install an older version over newer data, and an older server refuses a database a newer one has migrated. Never start the older server on the migrated data. To go back, restore the backup taken just before the upgrade with the older release, as described under Restore. Keep that backup and its key until you are sure you will not go back.
 
 Any restore loses what happened after the backup, including orders placed at a CA and changes written to targets. Check the CA's records and the targets before relying on the restored state.
 

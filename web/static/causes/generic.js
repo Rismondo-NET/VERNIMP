@@ -75,6 +75,8 @@
     endpoint_not_observable: {
       icon: 'hidden',
       short: 'the endpoint could not be reached to check it',
+      // Nothing was observed, so a read-only Check live comes before a Retry of the job (model.nextStep).
+      liveCheckFirst: true,
       step: () => ({ text: 'Check DNS, the port and the server name from the VERNIMP server. Choose Check live on the binding to test it again.' }),
     },
     version_expired: {

@@ -73,6 +73,9 @@ type Config struct {
 	WorkerListen string `json:"worker_listen"`
 	// Refuse code-free requests on installations that require prepared codes.
 	DisableWorkerAdoption bool `json:"disable_worker_adoption,omitempty"`
+	// Refuse code-free requests from source addresses in no configured
+	// environment. Adoption from configured device networks is unaffected.
+	DisableUnassignedWorkerAdoption bool `json:"disable_unassigned_worker_adoption,omitempty"`
 	// TLSCert and TLSKey, when both are set, are the certificate the console
 	// serves. Unset, the console serves a certificate of the internal CA for
 	// every entry of AllowedHosts, renewed by the server itself.
@@ -354,8 +357,13 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 	eng.Register(deploy.KindRetire, deploy.Retirement{D: deployer})
 	eng.Register(deploy.KindRollback, deployer.RollbackHandler())
 	eng.Register(deploy.KindAtomicRecovery, deployer.AtomicRecoveryHandler(eng))
+	// The first setup of a binding: its own kind, admitted only by its own
+	// single-use approval. Without the worker channel every first setup is
+	// refused (approval.ErrPreflightEvidenceUnavailable).
+	eng.Register(deploy.KindInitialize, deployer.InitializationHandler())
 	svc := &lifecycle.Service{DB: db, Clock: clk, Keys: keys, Engine: eng, Issuer: issuer, Deployer: deployer, Adapters: opt.Adapters,
 		DNS: opt.DNS, Guard: guard, Audit: aud, Log: log, Environments: envs, Approvals: approvals, Resolver: resolver}
+	svc.Initializations = deployer.Initializations()
 	svc.Discovery = &discovery.Service{DB: db, Clock: clk, Audit: aud, Engine: eng, Guard: guard, Keys: keys, Allowlist: scanAllowlist}
 	eng.Register(discovery.ScanKind, svc.Discovery)
 	eng.Register(discovery.CTKind, svc.Discovery.CTHandler())
@@ -402,6 +410,7 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 	}
 	a.CAs = &internalca.Authority{DB: db, Keys: keys, Clock: clk, Audit: aud, Hosts: cfg.AllowedHosts}
 	a.API.WorkerAdoptionDisabled = cfg.DisableWorkerAdoption || cfg.WorkerListen == ""
+	a.API.WorkerUnassignedAdoptionDisabled = a.API.WorkerAdoptionDisabled || cfg.DisableUnassignedWorkerAdoption
 	if cfg.WorkerListen != "" {
 		_, a.API.WorkerPort, _ = net.SplitHostPort(cfg.WorkerListen)
 		a.API.WorkerNames = a.workerNames
@@ -416,7 +425,7 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 			return nil, errors.New("worker listener requires a registered asynchronous adapter")
 		}
 		workers := &workerchan.Channel{DB: db, Clock: clk, Keys: keys, Audit: aud, CA: a.CAs, Approvals: approvals, AgentReleases: agentrelease.Running(),
-			DisableAdoption: cfg.DisableWorkerAdoption,
+			DisableAdoption: cfg.DisableWorkerAdoption, DisableUnassignedAdoption: cfg.DisableUnassignedWorkerAdoption,
 			CheckAddress: func(environment, address string) error {
 				addr, err := netip.ParseAddr(address)
 				if err != nil {
@@ -424,8 +433,15 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 				}
 				return envs.DevicePolicy(environment, environment == store.EnvLab).Check(address, addr)
 			}}
+		// A host adopted with a reviewed address is held to the console's
+		// rule for it on every request, not to the environment's alone.
+		workers.CheckSource = svc.WorkerSourceAllowed
 		svc.Workers, svc.WorkerAdapter, deployer.Workers = workers, opt.WorkerAdapter, workers
 		eng.Register(workerchan.InspectionKind, workers.InspectionHandler())
+		// Explicit preflights of a binding, and the evidence an approval of
+		// its first setup names.
+		eng.Register(workerchan.PreflightJobKind, workers.PreflightHandler())
+		approvals.Preflights = workers
 		if opt.WorkerDNS != nil {
 			defs := append(opt.DNS.Definitions(), opt.WorkerDNS(workers, eng))
 			issuer.DNS = dnsprovider.NewRegistry(defs...)

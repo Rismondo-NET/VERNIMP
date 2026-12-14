@@ -21,6 +21,79 @@
       !k.agent_platform || !consumer?.agentPlatform || k.agent_platform === consumer.agentPlatform);
   }
 
+  // Names a person recognises for the places a host agent can serve. The adapter's own description
+  // (with its version requirement) stays available as the explanation.
+  const PLACE_LABELS = {
+    windows_store: 'Windows Certificate Store (Local Computer → Personal)',
+    iis: 'IIS website (HTTPS binding)',
+    rdgw: 'Remote Desktop Gateway',
+    rdp_listener: 'Remote Desktop (RDP) listener',
+    ldaps: 'Active Directory LDAPS (TCP 636)',
+    winrm_https: 'WinRM over HTTPS',
+    sstp: 'SSTP VPN (Routing and Remote Access)',
+    rds_role: 'Remote Desktop Services role',
+    pem_files: 'PEM certificate and key files',
+    pkcs12_file: 'PKCS#12 file',
+    pkcs12_unit: 'Service that reads a PKCS#12 file',
+    nginx: 'nginx',
+    apache: 'Apache HTTP Server',
+    haproxy: 'HAProxy',
+    generic_unit: 'Other systemd service (PEM files)',
+    openclaw_gateway: 'OpenClaw Gateway',
+  };
+  const placeLabel = (kind) => PLACE_LABELS[kind?.kind] || kind?.description || kind?.kind || '';
+  /** The Windows store only holds the certificate: no service, no endpoint, read back on the host. */
+  const STORE_KIND = 'windows_store';
+  // The manifest marks a store place; the kind name covers a server that predates the flag.
+  const isStore = (kind) => !!kind && (kind.certificate_store === true || kind.kind === STORE_KIND);
+  // The inspection source that tells whether each Windows service exists on the host.
+  const WINDOWS_SOURCES = { iis: 'iis', rdgw: 'rdgw', rdp_listener: 'rdp_listener', ldaps: 'ldaps', winrm_https: 'winrm_https', sstp: 'sstp', rds_role: 'rds_role' };
+
+  /**
+   * What the latest inspection of a host says about its Windows services, from the host detail
+   * (`observations.inventory`). state: none (never inspected) | legacy (no service report, older agent) | reported.
+   * Only the agent's own words count; nothing here is a live check.
+   */
+  function windowsInspection(host) {
+    const inventory = host?.observations?.inventory;
+    if (!inventory) return { state: 'none', at: null, coverage: {}, uses: [] };
+    const discovery = inventory.result?.discovery;
+    if (!discovery || typeof discovery.coverage !== 'object' || !discovery.coverage) return { state: 'legacy', at: inventory.observed_at || null, coverage: {}, uses: [] };
+    return { state: 'reported', at: inventory.observed_at || null, coverage: discovery.coverage, uses: Array.isArray(discovery.uses) ? discovery.uses : [] };
+  }
+
+  /**
+   * Whether one place exists on the host, as far as the inspection can tell.
+   * found: the service reported a certificate use | idle: read, but no certificate use reported |
+   * absent: the agent established that the service is not there | unknown: not read, not reported or not inspected.
+   * The store and kinds without an inspection source are never hidden.
+   */
+  function placePresence(kind, inspection) {
+    const source = WINDOWS_SOURCES[kind];
+    if (!source || inspection?.state !== 'reported') return 'unknown';
+    const status = inspection.coverage[source];
+    if (status === 'absent') return 'absent';
+    if (!['read', 'partial', 'truncated'].includes(status)) return 'unknown';
+    return inspection.uses.some((u) => u.provider === source) ? 'found' : 'idle';
+  }
+
+  /**
+   * The places offered for a new binding, the store first, then what the inspection found, then what it
+   * could not confirm. Places the inspection found missing are left out; `hidden` names them.
+   */
+  function bindingPlaces(kinds, inspection) {
+    const rank = { store: 0, found: 1, idle: 2, unknown: 3 };
+    const out = [];
+    const hidden = [];
+    for (const k of kinds) {
+      const presence = isStore(k) ? 'store' : placePresence(k.kind, inspection);
+      if (presence === 'absent') hidden.push(k);
+      else out.push({ ...k, presence });
+    }
+    out.sort((a, b) => rank[a.presence] - rank[b.presence]);
+    return { places: out, hidden };
+  }
+
   /** The place (binding) of a delivery that belongs to one binding. */
   const placeOf = (deployment, bindingId) => deployment?.bindings?.find((p) => p.bindingId === bindingId) || null;
   // The consumer API returns the latest delivery for the certificate. It can predate a
@@ -107,6 +180,7 @@
     if (d.state === 'failed') return ['error', 'Failed'];
     if (isActive(d)) return ['info', 'In progress'];
     if (d.mode === 'import') return ['neutral', 'Imported, not selected'];
+    if (place && isStore({ kind: place.kind }) && place.state === 'bound') return ['neutral', 'Installed (read-back only)'];
     if (place?.readBackOnly && place.state === 'bound') return ['neutral', 'Bound, API read-back only'];
     if (hasNoEndpoint(place) && d.stage === 'bound') return ['neutral', 'Bound, not probed (no endpoint)'];
     const problem = liveProblem(d, place, endpoints);
@@ -115,10 +189,33 @@
     return ['neutral', 'Done'];
   }
 
+  /**
+   * A binding that has no live TLS check: the Windows store, or a place the server marks as read back
+   * only. It is never called verified (only a live probe sets that); once delivered it is installed.
+   */
+  const noLiveCheck = (b, manifestKind) => !!b && (isStore(manifestKind || { kind: b.kind }) || b.verification === 'none');
+  const storeInstalled = (b) => {
+    const d = bindingDelivery(b);
+    return !!d && d.state === 'succeeded' && d.mode === 'deploy' && !superseded(d);
+  };
+
   function bindingLabel(b) {
     const d = bindingDelivery(b);
     if (!d && b.deployment) return ['neutral', 'Not in latest delivery'];
+    if (noLiveCheck(b) && storeInstalled(b)) return ['neutral', 'Installed (read-back only)'];
     return deliveryLabel(d, placeOf(d, b.id), b.endpoints || []);
+  }
+
+  /**
+   * Why a host-agent consumer cannot receive a delivery right now, or null. Inspect only is the
+   * host's own setting: the console never switches it implicitly. A host whose mode the server did
+   * not report is not called blocked, and not called ready either (mode: 'unknown').
+   */
+  function deliveryHold(consumer) {
+    const host = consumer?.worker;
+    if (!host) return null;
+    if (host.mode === 'deliver') return null;
+    return { host, mode: host.mode === 'inspect' ? 'inspect' : 'unknown' };
   }
 
   const superseded = (d) => d?.state === 'superseded' || !!d?.supersededBy || !!d?.bindings?.some((p) => p.supersededBy);
@@ -154,11 +251,21 @@
     return !!delivery && !retryRestriction(delivery);
   }
 
+  /** What the stopped job was, in the words of its kind: a first setup is not called a delivery. */
+  const jobWords = (d, consumer) => consumer?.jobs?.find((j) => j.id === d.jobId)?.kind === 'initialize_binding'
+    ? `The first setup of version ${d.versionNumber}` : `Delivery of version ${d.versionNumber}`;
+
   /**
    * The next sensible step for one binding, from its newest delivery and its valid versions.
-   * kind: deliver | retry | recover | wait | review | none. `primary` says whether it deserves the page's primary button.
+   * kind: deliver | retry | probe | setup | recover | wait | review | none. `primary` says whether it deserves the page's
+   * primary button. With the consumer (its manifest and jobs), two more answers are possible, both from the server's
+   * own facts: `setup` where the manifest says the binding has a first setup and the delivery stopped for a reason
+   * that first setup answers, and `probe` where the write is done and only the live check could not reach the
+   * endpoint, so a read-only Check live comes before a Retry. `retry: true` says the job may also be retried.
+   * With causeShown (the binding panel, where the cause block sits right below), a stopped job's note leaves the
+   * cause's sentence to that block instead of saying it twice.
    */
-  function nextStep(binding) {
+  function nextStep(binding, consumer = null, { causeShown = false } = {}) {
     const newest = binding.versions?.[0];
     const d = bindingDelivery(binding);
     const place = placeOf(d, binding.id);
@@ -167,13 +274,25 @@
     if (isActive(d)) return { kind: 'wait', note: d.state === 'rolling_back' ? 'Rolling back the selection and checking it. This page updates by itself.' : `Delivering version ${d.versionNumber}. This page updates by itself.` };
     if (isParked(d)) {
       const restriction = retryRestriction(d);
+      const setup = consumer && V.firstSetup?.stoppedFor?.(consumer, binding);
+      if (setup) return { kind: 'setup', label: 'Check LDAPS setup…', primary: true, retry: restriction === '', waiting: setup.waiting, note: setup.note };
       if (restriction === 'review') return { kind: 'review', note: `Open the job for version ${d.versionNumber} to review what stopped and how to continue.` };
       if (restriction === 'recover') return { kind: 'recover', note: 'Review the delivery before choosing rollback or previewing a new delivery.' };
+      // The certificate was written; only the check from this server could not reach the endpoint. Checking live
+      // changes nothing and may settle it; retrying resumes the job and repeats its own check.
+      const checkFirst = consumer && d.mode === 'deploy' && ['bound', 'verified'].includes(d.stage) && binding.endpoints?.length > 0 &&
+        V.causes?.CODES?.[d.failure?.code]?.liveCheckFirst === true;
+      if (checkFirst) return {
+        kind: 'probe', label: 'Check live', primary: true, retry: true,
+        note: `${jobWords(d, consumer)} stopped at the live check${causeShown ? '' : `: ${whyText(d)}`}. Check live first: it only reads. If the endpoint still cannot be reached, fix what ${causeShown ? 'the cause below' : 'the cause'} names, then retry; retrying resumes the same job with the same version.`,
+      };
       return {
         kind: 'retry',
         label: 'Retry delivery',
         primary: true,
-        note: `Delivery of version ${d.versionNumber} stopped. ${whyText(d) || 'No cause was recorded.'} Retry resumes this job with the same version.`,
+        note: causeShown && d.failure
+          ? `${jobWords(d, consumer)} stopped. Retry resumes this job with the same version.`
+          : `${jobWords(d, consumer)} stopped. ${whyText(d) || 'No cause was recorded.'} Retry resumes this job with the same version.`,
       };
     }
     if (!newest) return { kind: 'none', note: 'No valid version exists. Issue or renew the certificate first.' };
@@ -189,6 +308,7 @@
       return { kind: 'review', note: 'Open the delivery to review its replacement.' };
     if (d.versionNumber < newest.number)
       return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number, note: `Version ${newest.number} is available. The latest delivery used version ${d.versionNumber}.` };
+    if (noLiveCheck(binding) && d.state === 'succeeded') return { kind: 'none', note: `Version ${d.versionNumber} is installed. The agent read the store back; there is no live TLS check for this binding.` };
     if (hasNoEndpoint(place)) return { kind: 'none', note: 'The service has no live endpoint to check. Review the selection on the system.' };
     const problem = liveProblem(d, place, binding.endpoints || []);
     if (problem) return { kind: 'review', note: `${binding.label} · ${problem}. Review the endpoint and check live again.` };
@@ -343,5 +463,5 @@
     return { steps, done: next === -1, doneCount: steps.filter((s) => s.done).length, next: next === -1 ? null : steps[next] };
   }
 
-  V.model = { bindingKinds, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
+  V.model = { noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
 })();

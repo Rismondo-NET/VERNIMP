@@ -29,6 +29,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
 	"golang.org/x/sys/unix"
 )
@@ -318,7 +319,11 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 	t.afterClaim = func(reply Reply) error {
 		return linuxPublishClaim(statusPath, &status, reply, refused)
 	}
+	codes := linuxRequestCodeStore{path: linuxRequestCodePath(linuxState), log: refused}
+	codes.clear()
+	defer codes.clear()
 	t.afterPoll = func(reply Reply) error {
+		codes.observe(reply, c.Now())
 		status.Mode, status.Condition = modeInspect, "disconnected"
 		if reply.Status == http.StatusOK || reply.Status == http.StatusNoContent {
 			status.LastContact, status.Condition = c.Now().UTC(), "connected"
@@ -380,7 +385,7 @@ func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string
 	if err != nil {
 		return err
 	}
-	if len(args) != 1 && args[0] != "allow" && args[0] != "enroll" && !(len(args) == 2 && args[0] == "config-test") {
+	if len(args) != 1 && args[0] != "allow" && args[0] != "enroll" && args[0] != "request" && !(len(args) == 2 && args[0] == "config-test") {
 		return errors.New("unexpected argument")
 	}
 	if err := linuxVerifyRunningImage(config); err != nil {
@@ -423,12 +428,15 @@ func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string
 			status.Condition, status.Mode = "disconnected", modeInspect
 		}
 		if args[0] == "request" {
-			link, err := RequestURL(status)
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintln(out, link)
-			return err
+			return linuxRequest(ctx, c, status, args[1:], out, linuxRequestDeps{
+				terminal: linuxTerminal(out),
+				code: func(now time.Time) (string, time.Time) {
+					return linuxReadRequestCode(linuxRequestCodePath(linuxState), now)
+				},
+				submit: func(ctx context.Context, destination string) (linuxResponse, error) {
+					return linuxSubmitEnrolled(ctx, c, config, linuxState, linuxRootPath, destination)
+				},
+			})
 		}
 		return linuxPrintJSON(out, linuxStatus{Status: status, Paths: scope.Paths, Units: scope.Units, PKCS12Units: scope.PKCS12Units, OpenClaw: scope.OpenClawUnits, Arch: scope.Arch, PathRules: config.PathRules})
 	default:
@@ -744,7 +752,8 @@ func linuxPrintFingerprint(out io.Writer, key crypto.Signer) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(out, "Compare this key fingerprint with the pending host in the console before confirming.", linuxDigest(der))
+	fp := linuxDigest(der)
+	_, err = fmt.Fprintf(out, "Match code: %s\nIn Hosts, compare this host's name, source address and match code with the pending request before adopting or confirming it.\nFull key fingerprint: %s\n", workerchan.MatchCode(fp), fp)
 	return err
 }
 

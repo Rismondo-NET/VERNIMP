@@ -79,3 +79,64 @@ func TestTrayTooltipFitsShellAndDetailsKeepFullValues(t *testing.T) {
 		}
 	}
 }
+
+func TestTrayRequestPageWithCode(t *testing.T) {
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	v := describeTray(Status{Condition: "connected", Hostname: "win.lab.example", Mode: "inspect", LastContact: now}, now)
+	plain := v.content(statusRequests, "https://console.lab.example", true)
+	if plain != v.contentWithCode(statusRequests, "https://console.lab.example", true, "", "") || plain.rows[1][1] != "Your VERNIMP account" {
+		t.Fatal("the request page changed for servers without request codes")
+	}
+	if !strings.Contains(plain.summary, "Sign in to VERNIMP") || !strings.Contains(plain.summary, "No request code") {
+		t.Fatalf("request page without a code: %+v", plain)
+	}
+	got := v.contentWithCode(statusRequests, "https://console.lab.example", true, "ABCDE FGHJK", "Up to 9 minutes")
+	if got.rows[0] != v.rows[0] || got.rows[1] != [2]string{"Request code", "ABCDE FGHJK"} || got.rows[2] != [2]string{"Valid for", "Up to 9 minutes, one use"} ||
+		got.rows[3] != [2]string{"Already sent?", "Ask an administrator"} ||
+		!strings.Contains(got.summary, "shows this host") || !strings.Contains(got.summary, "An administrator decides") {
+		t.Fatalf("request page with code: %+v", got)
+	}
+	if got := v.contentWithCode(statusRequests, "https://console.lab.example", false, "ABCDE FGHJK", "Up to 9 minutes"); got.rows[1][1] == "ABCDE FGHJK" {
+		t.Fatal("code shown although the host cannot request")
+	}
+	for _, page := range []int{statusOverview, statusConnection, statusSystem} {
+		if v.contentWithCode(page, "https://console.lab.example", true, "ABCDE FGHJK", "Up to 9 minutes") != v.content(page, "https://console.lab.example", true) {
+			t.Fatalf("code leaked onto page %d", page)
+		}
+	}
+}
+
+// Acceptance 0.1.27: a code requester has no view of the decision. The tray
+// must not send people to track it, or promise issuance, approval or a retry.
+func TestTrayRequestPageMakesNoPromisesItCannotKeep(t *testing.T) {
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	v := describeTray(Status{Condition: "connected", Hostname: "win.lab.example", Mode: "inspect", LastContact: now}, now)
+	pages := []statusContent{
+		v.contentWithCode(statusRequests, "", false, "", ""),
+		v.contentWithCode(statusRequests, "https://console.lab.example", false, "", ""),
+		v.contentWithCode(statusRequests, "https://console.lab.example", true, "", ""),
+		v.contentWithCode(statusRequests, "https://console.lab.example", true, "ABCDE FGHJK", "Up to 1 minute"),
+	}
+	texts := []string{requestCodeDialog("win.lab.example", "ABCDE FGHJK", "Up to 9 minutes")}
+	for _, page := range pages {
+		texts = append(texts, page.summary)
+		for _, row := range page.rows {
+			texts = append(texts, row[0]+" "+row[1])
+		}
+	}
+	for _, text := range texts {
+		lower := strings.ToLower(text)
+		for _, promise := range []string{"track", "will be issued", "will be approved", "will be installed", "try again", "get a fresh code", "we "} {
+			if strings.Contains(lower, promise) {
+				t.Errorf("%q promises %q", text, promise)
+			}
+		}
+	}
+	dialog := texts[0]
+	for _, want := range []string{"Request code for win.lab.example: ABCDE FGHJK", "shows win.lab.example", "works once, for up to 9 minutes",
+		"installs nothing", "isn’t shown here", "already waiting or was declined, ask an administrator", requestCodeLag} {
+		if !strings.Contains(dialog, want) {
+			t.Errorf("fallback dialog is missing %q: %q", want, dialog)
+		}
+	}
+}

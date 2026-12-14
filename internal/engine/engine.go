@@ -1328,3 +1328,34 @@ func (e *Engine) CancelIn(ctx context.Context, tx *sql.Tx, jobID, actor, reason 
 	return e.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "job.cancelled", ObjectType: "job", ObjectID: jobID,
 		Detail: audit.MCPDetail(ctx, map[string]any{"reason": reason})})
 }
+
+// StartedSteps names the steps of a job, from position first on, that ever
+// began to act: their Do or Reconcile was entered, so an intent, reconcile or
+// recovery is in the journal, or their outcome is open. A step a gate refused
+// before it acted is not one of them.
+func StartedSteps(ctx context.Context, q store.Querier, jobID string, first int) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT s.name FROM steps s WHERE s.job_id=? AND s.seq>=?
+		AND (s.state IN (?,?) OR s.intent_ms IS NOT NULL OR EXISTS (SELECT 1 FROM journal j
+			WHERE j.job_id=s.job_id AND j.step=s.name AND j.event IN ('intent','reconcile','reconciled','recovered')))
+		ORDER BY s.seq`, jobID, first, StepIntended, StepUnknown)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
+// FirstStep names the job's step at position 0, empty when none was recorded.
+func FirstStep(ctx context.Context, q store.Querier, jobID string) (string, error) {
+	var name string
+	err := q.QueryRowContext(ctx, `SELECT COALESCE((SELECT name FROM steps WHERE job_id=? AND seq=0), '')`, jobID).Scan(&name)
+	return name, err
+}

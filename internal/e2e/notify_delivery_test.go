@@ -109,6 +109,7 @@ func TestNotificationSMTPUnknownKeepsMessageID(t *testing.T) {
 	c := w.admin()
 	smtp := notifydouble.StartSMTP(t, w.clk.Now(), notifydouble.SMTPOptions{Mode: "starttls", DropFirst: true})
 	c.must(201, "POST", channelPath, smtpInput("Mail", smtp, "starttls", "", ""))
+	m14KeepImmediateRules(c)
 	raiseNotify(w, "disappeared", "issuance_failed")
 	notifyTick(w)
 	entries := notificationOutbox(w)
@@ -198,7 +199,9 @@ func TestNotificationWebhookSlowIsUnknownAndRetried(t *testing.T) {
 		}
 		r.WriteHeader(200)
 	})
-	w.admin().must(201, "POST", channelPath, webhookInput("Slow receiver", h, newNotificationSecret()))
+	c := w.admin()
+	c.must(201, "POST", channelPath, webhookInput("Slow receiver", h, newNotificationSecret()))
+	m14KeepImmediateRules(c)
 	raiseNotify(w, "test-slow", "issuance_failed")
 	ctx, stop := context.WithCancel(w.ctx)
 	defer stop()
@@ -292,6 +295,7 @@ func TestNotificationExhaustionOpensOneAlertWithoutLoop(t *testing.T) {
 	c := w.admin()
 	a := id(w, c.must(201, "POST", channelPath, webhookInput("Broken", h, "")))
 	b := id(w, c.must(201, "POST", channelPath, webhookInput("Also broken", other, "")))
+	m14KeepImmediateRules(c)
 	c.must(201, "POST", rulePath, map[string]any{"name": "Route all failures", "delivery": notify.Immediately, "events": []string{notify.Failure}, "channel_ids": []string{a, b}})
 	raiseNotify(w, "break-this", "test_alert")
 	for range 15 {

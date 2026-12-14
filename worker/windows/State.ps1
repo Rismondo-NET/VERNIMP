@@ -240,12 +240,16 @@ function Update-WorkerInstallation([string] $Source, [string] $Directory, $Clock
             # settle by reading the host.
             $journal = Open-WorkerJournal $Directory
             if ($null -ne $journal.Import) { throw 'worker_operation_unresolved' }
+            # An unfinished first LDAPS setup is known only to releases that read its journal. Even
+            # with -AllowDowngrade, no older release (or one whose number cannot be read) replaces them.
+            if ($null -ne $journal.LdapsInit -and (Test-WorkerDowngrade $Source $Directory)) { throw 'worker_ldaps_initialize_open' }
             if (Test-WorkerReportMayBePending $Directory $journal $Clock) { throw 'worker_report_may_be_pending' }
             $stopped = $true
             $locks = Enter-WorkerUninstall $Directory $Clock $Stop {} $operation
             $instance = $locks.Instance
             # Before comparing: staging over an unfinished swap would delete the only previous copy.
             $null = Restore-WorkerCode $Directory
+            if ($null -ne $journal.LdapsInit -and (Test-WorkerDowngrade $Source $Directory)) { throw 'worker_ldaps_initialize_open' }
             if (!$AllowDowngrade -and (Test-WorkerDowngrade $Source $Directory)) { throw 'worker_downgrade_refused' }
             if ($null -ne $journal.Pending) {
                 Write-WorkerLog @{ Directory = $Directory; Clock = $Clock } 'upgrade_dead_intent' $journal.Pending
@@ -259,7 +263,7 @@ function Update-WorkerInstallation([string] $Source, [string] $Directory, $Clock
         } else { Write-Host ('Installed code is unchanged. Digest: ' + (Get-WorkerCodeDigest $Directory)) }
         Set-WorkerMode $Directory $readOnly
         if ($Mode -ceq 'delivery') { Save-WorkerRoleConsent $Directory }
-        if ($Mode -ceq 'read-only') { [IO.File]::Delete((Join-Path $Directory 'delivery-consent.json')) }
+        if ($Mode -ceq 'read-only') { [IO.File]::Delete((Join-Path $Directory 'delivery-consent.json')); Remove-WorkerInitializeConsent $Directory }
         Write-Host (Format-WorkerModeStatement $before $readOnly)
         $done = $true
     } finally {
@@ -314,6 +318,51 @@ function Assert-WorkerRoleConsent([string] $Directory, [string] $Kind) {
         Assert-WorkerAgentVersion $consent.version
         if ($consent.kinds -isnot [array] -or $Kind -cnotin $consent.kinds) { throw 'worker_role_consent_required' }
     } catch { throw 'worker_role_consent_required' }
+}
+# The host administrator's separate consent to the first setup of the local LDAPS binding
+# (initialize_binding). It is off unless written here, it ends at "until" (at most seven days
+# ahead), and the first setup that completes removes it. Delivery consent does not imply it.
+$script:WorkerInitializeConsentMaxHours = 168
+function Save-WorkerInitializeConsent([string] $Directory, [datetime] $Utc, [int] $Hours = 24) {
+    if ($Hours -lt 1 -or $Hours -gt $script:WorkerInitializeConsentMaxHours) { throw 'worker_initialize_consent_hours' }
+    $consent = [ordered]@{ version = $script:WorkerV1.Agent; kinds = @('ldaps'); until = ConvertTo-WorkerUtc $Utc.ToUniversalTime().AddHours($Hours) }
+    Write-WorkerText (Join-Path $Directory 'initialize-consent.json') (ConvertTo-Json -Compress $consent)
+}
+# The end of a consent in force, or $null when there is none (absent, unreadable, ended, or too far ahead).
+function Get-WorkerInitializeConsentUntil([string] $Directory, [datetime] $Utc) {
+    try {
+        $path = Join-Path $Directory 'initialize-consent.json'
+        $file = [IO.FileInfo]::new($path)
+        if (!$file.Exists -or $file.Length -gt 1024) { return $null }
+        $consent = ConvertFrom-WorkerJson ([IO.File]::ReadAllBytes($path))
+        Assert-WorkerShape $consent @('version','kinds','until')
+        Assert-WorkerAgentVersion $consent.version
+        if ($consent.kinds -isnot [array] -or 'ldaps' -cnotin $consent.kinds) { return $null }
+        $until = ConvertFrom-WorkerUtc $consent.until
+        $now = $Utc.ToUniversalTime()
+        if ($now -lt $until -and $until -le $now.AddHours($script:WorkerInitializeConsentMaxHours)) { return $until }
+        return $null
+    } catch { return $null }
+}
+function Test-WorkerInitializeConsent([string] $Directory, [datetime] $Utc) {
+    return ($null -ne (Get-WorkerInitializeConsentUntil $Directory $Utc))
+}
+function Assert-WorkerInitializeConsent([string] $Directory, [datetime] $Utc) {
+    if (!(Test-WorkerInitializeConsent $Directory $Utc)) { throw 'worker_initialize_consent_required' }
+}
+function Remove-WorkerInitializeConsent([string] $Directory) {
+    # A consent left behind only allows what the server still has to approve on its own.
+    try { [IO.File]::Delete((Join-Path $Directory 'initialize-consent.json')) } catch { }
+}
+function Get-WorkerInitializeWarning {
+    return @(
+        'This allows VERNIMP, once, to set up the LDAPS certificate of this domain controller for the first time:'
+        '  - if the controller serves a certificate it picked from LocalMachine\My on its own and the NTDS store is empty,'
+        '    VERNIMP adds exactly that certificate to the NTDS store, so that later renewals cannot change it by accident;'
+        '  - if the controller serves no certificate, VERNIMP adds the certificate it delivered to the NTDS store.'
+        'Each needs a single-use approval in the VERNIMP console as well. VERNIMP never removes a certificate it did not add.'
+        'The consent ends after the first setup that completes, or at the time shown, whichever comes first.'
+    ) -join [Environment]::NewLine
 }
 function Get-WorkerDeliveryWarning {
     return @(
@@ -445,6 +494,9 @@ function Test-WorkerRoleLeafRecorded($Journal, [string] $Fingerprint) {
     foreach ($intent in $Journal.RoleBindIntents.Values) {
         if ($intent.previous -ceq $Fingerprint -or $intent.written -ceq $Fingerprint) { return $true }
     }
+    # The first LDAPS setup links the NTDS entry to this key; it is not replaced under it.
+    $init = $Journal['LdapsInit']
+    if (($null -ne $init -and $init.written -ceq $Fingerprint) -or $Journal['LdapsInitialized'] -ceq $Fingerprint) { return $true }
     foreach ($table in @($Journal.Previous, $Journal.Written)) {
         foreach ($key in $table.Keys) {
             if ($key -cmatch '\A(?:ldaps\z|sstp\z|winrm_https\||rds_role\|)' -and $table[$key] -ceq $Fingerprint) { return $true }
@@ -503,6 +555,125 @@ function Set-WorkerRoleEvent($Journal, $Row) {
         }
         default { throw 'journal_invalid' }
     }
+}
+# The first setup of the LDAPS binding keeps its own journal, ldaps-initialize.jsonl, which an
+# older agent does not read: its rows never change what an older agent finds in the other two.
+# intent -> written -> done; intent|written -> abandoned (a complete read showed the store without
+# the entry; "others" counts the entries of others it left as they were); intent|written -> recover
+# -> recovered (the agent's own entry was removed again; "place" says whether the store was empty and
+# port 636 then showed what it showed before: returned, changed or unknown). Rows are never removed: LdapsInitLast keeps
+# how the last one ended, for the local status.
+function Set-WorkerLdapsInitEvent($Journal, $Row) {
+    Assert-WorkerId $Row.id
+    if (!$Journal.Seen.Contains($Row.id)) { throw 'journal_invalid' }
+    $pending = $Journal['LdapsInit']
+    switch -CaseSensitive ($Row.phase) {
+        'init_intent' {
+            Assert-WorkerShape $Row @('phase','id','binding','mode','written','baseline')
+            Assert-WorkerBinding $Row.binding
+            Assert-WorkerFingerprint $Row.written
+            Assert-WorkerFingerprint $Row.baseline -Optional
+            if ($Row.binding.kind -cne 'ldaps' -or $null -ne $pending -or
+                !(($Row.mode -ceq 'adopt_served' -and $Row.baseline -ceq $Row.written) -or ($Row.mode -ceq 'first_activation' -and $Row.baseline -ceq ''))) { throw 'journal_invalid' }
+            $Journal.LdapsInit = @{ id = $Row.id; binding = $Row.binding; mode = $Row.mode; written = $Row.written; baseline = $Row.baseline; Phase = 'intent' }
+            return
+        }
+        'init_done' {
+            Assert-WorkerShape $Row @('phase','id','binding','observed')
+            Assert-WorkerFingerprint $Row.observed
+        }
+        'init_recovered' {
+            Assert-WorkerShape $Row @('phase','id','binding') @('place','by')
+            if ($Row.Contains('place') -and ($Row.place -isnot [string] -or $Row.place -cnotin @('returned','changed','unknown'))) { throw 'journal_invalid' }
+            # Closed by the host administrator (Close-WorkerLdapsInitByAdministrator): only with the place shown back.
+            if ($Row.Contains('by') -and ($Row.by -isnot [string] -or $Row.by -cne 'administrator' -or !$Row.Contains('place') -or $Row.place -cne 'returned')) { throw 'journal_invalid' }
+        }
+        'init_abandoned' {
+            Assert-WorkerShape $Row @('phase','id','binding') @('others','by')
+            if ($Row.Contains('others') -and (($Row.others -isnot [int] -and $Row.others -isnot [long]) -or $Row.others -lt 0 -or $Row.others -gt 4096)) { throw 'journal_invalid' }
+            if ($Row.Contains('by') -and ($Row.by -isnot [string] -or $Row.by -cne 'administrator' -or !$Row.Contains('others') -or $Row.others -ne 0)) { throw 'journal_invalid' }
+        }
+        default { Assert-WorkerShape $Row @('phase','id','binding') }
+    }
+    Assert-WorkerBinding $Row.binding
+    if ($null -eq $pending -or $pending.id -cne $Row.id -or $Row.binding.kind -cne 'ldaps' -or
+        $pending.binding.params.dc_fqdn -cne $Row.binding.params.dc_fqdn) { throw 'journal_invalid' }
+    switch -CaseSensitive ($Row.phase) {
+        'init_written' {
+            if ($pending.Phase -cne 'intent') { throw 'journal_invalid' }
+            $pending.Phase = 'written'
+        }
+        'init_done' {
+            if ($pending.Phase -cne 'written' -or $Row.observed -cne $pending.written) { throw 'journal_invalid' }
+            $Journal.LdapsInitialized = $pending.written
+            $Journal.LdapsInit = $null
+            $Journal['LdapsInitLast'] = @{ phase = 'init_done'; mode = $pending.mode; written = $pending.written }
+        }
+        'init_recover' {
+            if ($pending.Phase -cnotin @('intent','written')) { throw 'journal_invalid' }
+            $pending.Phase = 'recovering'
+        }
+        'init_recovered' {
+            if ($pending.Phase -cne 'recovering') { throw 'journal_invalid' }
+            $Journal.LdapsInit = $null
+            $place = if ($Row.Contains('place')) { $Row.place } else { 'unobserved' }
+            $by = if ($Row.Contains('by')) { $Row.by } else { '' }
+            $Journal['LdapsInitLast'] = @{ phase = 'init_recovered'; mode = $pending.mode; written = $pending.written; place = $place; by = $by }
+        }
+        'init_abandoned' {
+            if ($pending.Phase -cnotin @('intent','written')) { throw 'journal_invalid' }
+            $Journal.LdapsInit = $null
+            $others = if ($Row.Contains('others')) { [int]$Row.others } else { 0 }
+            $by = if ($Row.Contains('by')) { $Row.by } else { '' }
+            $Journal['LdapsInitLast'] = @{ phase = 'init_abandoned'; mode = $pending.mode; written = $pending.written; others = $others; by = $by }
+        }
+        default { throw 'journal_invalid' }
+    }
+}
+function Test-WorkerAgentUpdateBlocked($Journal) {
+    # No new agent is fetched while an import or a first LDAPS setup is unfinished. Which payload an
+    # offered agent carries is not known here, and a payload before the first setup existed does not
+    # read its journal: it would bind or rotate LDAPS under an entry it does not know.
+    return ($null -ne $Journal.Import -or $null -ne $Journal['LdapsInit'])
+}
+function Get-WorkerLdapsInitStatus($Journal) {
+    # What the local status says about the first LDAPS setup: an open one first, else how the last
+    # one ended. Never a reason to delete the journal; nothing here changes anything.
+    $open = $Journal['LdapsInit']
+    if ($null -ne $open) {
+        'An unfinished first LDAPS setup is recorded (' + $open.mode + ', certificate SHA-256 ' + $open.written + ', phase ' + $open.Phase + ').'
+        if ($open.Phase -ceq 'recovering') { 'The agent was removing its own NTDS entry again and has not yet shown that it is gone.' }
+        'LDAPS reads, changes and agent updates wait until this is settled. Review the original job in VERNIMP before retrying it. If NTDS Personal holds this certificate alongside others, recovery waits for an administrator to review the entries and check what port 636 serves. The agent never removes other entries.'
+        'If only other entries remain, the next LDAPS operation or preflight can close the record. If the store is empty and the job will not be retried, a host administrator can use Clear-WorkerHold.ps1 -LdapsSetup once port 636 shows what it showed before setup. Do not delete the journal.'
+        return
+    }
+    $last = $Journal['LdapsInitLast']
+    if ($null -eq $last) { return }
+    $byAdmin = $last.Contains('by') -and $last.by -ceq 'administrator'
+    switch -CaseSensitive ($last.phase) {
+        'init_done' { 'Last first LDAPS setup: done; certificate SHA-256 ' + $last.written + ' was pinned and served.' }
+        'init_abandoned' {
+            if ($byAdmin) { 'Last first LDAPS setup: closed by a host administrator; the NTDS Personal store was empty and port 636 showed what it showed before the setup (certificate SHA-256 ' + $last.written + ' was not in effect). A new first setup needs a new preflight, approval and local consent.' }
+            else { 'The first LDAPS setup record was closed. NTDS Personal did not hold certificate SHA-256 ' + $last.written + '. Other entries left unchanged: ' + $last.others + '. Check what port 636 serves before starting another setup.' }
+        }
+        'init_recovered' {
+            $tail = switch -CaseSensitive ($last.place) {
+                'returned' { 'the store was empty and port 636 then showed what it showed before the setup.' }
+                'changed' { 'but the store holds entries of others, or port 636 then did NOT show what it showed before the setup (a certificate in Local Computer Personal can be served now). Nothing else was removed. Check the store and port 636.' }
+                'unknown' { 'whether port 636 shows what it showed before the setup could not be read. Check port 636.' }
+                default { 'port 636 was not checked afterwards.' }
+            }
+            $text = 'Last first LDAPS setup: the agent removed its own NTDS entry (certificate SHA-256 ' + $last.written + ') again; ' + $tail
+            if ($byAdmin) { $text += ' A host administrator closed the record.' }
+            $text
+        }
+    }
+}
+function Add-WorkerLdapsInitEvent($Journal, $Row) {
+    try {
+        Set-WorkerLdapsInitEvent $Journal $Row
+        Write-WorkerJournalRow @{ Path = $Journal.InitPath } $Row
+    } catch { throw 'journal_fault' }
 }
 function Add-WorkerRoleEvent($Journal, $Row) {
     try {
@@ -599,6 +770,7 @@ function Open-WorkerJournal([string] $Directory) {
     $journal = @{
         Path = Join-Path $Directory 'journal.jsonl'; Directory = $Directory
         RolePath = Join-Path $Directory 'role-bindings.jsonl'
+        InitPath = Join-Path $Directory 'ldaps-initialize.jsonl'; LdapsInit = $null; LdapsInitialized = ''; LdapsInitLast = $null
         Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         Imported = @{}; Previous = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
         Written = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
@@ -669,6 +841,15 @@ function Open-WorkerJournal([string] $Directory) {
             }
         } finally { $reader.Dispose() }
     }
+    if ([IO.File]::Exists($journal.InitPath)) {
+        $reader = Open-WorkerJournalReader $journal.InitPath
+        try {
+            while ($null -ne ($line = $reader.ReadLine())) {
+                if ($line.Length -gt 4096) { throw 'journal_invalid' }
+                Set-WorkerLdapsInitEvent $journal (ConvertFrom-WorkerJson ($script:WorkerUtf8.GetBytes($line)))
+            }
+        } finally { $reader.Dispose() }
+    }
     # Even a valid intent without a result consumes its operation id forever.
     # A persisted lease has no meaning in a new process, so never replay it.
     $journal.Pending = $pending
@@ -699,6 +880,14 @@ function Write-WorkerJournalRow($Journal, $Row) {
 }
 # The fixed operation codes are shared by the report classifier and log writer.
 $script:WorkerFailureCodes = @(
+    'binding_ldaps_initialize_pending',
+    'binding_ldaps_initialize_reverted',
+    'binding_ldaps_initialize_recovery_unproven',
+    'binding_ldaps_initialize_return_unproven',
+    'binding_ldaps_initialize_write_failed',
+    'binding_initialize_prestate_changed',
+    'binding_initialize_target_unusable',
+    'worker_initialize_consent_required',
     'binding_ldaps_intent_unsettled',
     'binding_ldaps_restored',
     'binding_ldaps_restore_not_serving',
@@ -767,6 +956,9 @@ $script:WorkerLocalEvents = @(
     'auth_suspended_reinstate_in_console','auth_resumed','poll_on_hold','poll_resumed',
     'worker_mode_invalid','worker_mode_no_console','worker_system_path_unavailable','iis_hold_set','iis_hold_cleared',
     'worker_hold_no_console','worker_hold_clear_cancelled','worker_hold_busy','transport_failed',
+    'ldaps_init_closed','worker_ldaps_init_no_console','worker_ldaps_init_close_cancelled','worker_ldaps_init_busy',
+    'worker_ldaps_init_changed','worker_ldaps_init_unreadable','worker_ldaps_init_entry_present',
+    'worker_ldaps_init_place_changed','worker_ldaps_init_place_unknown',
     'report_unknown','fatal','upgrade_dead_intent','pfx_rollback_uncertain','adcs_receipt_cleanup_failed'
 )
 function Write-WorkerLog($Context, $Code, [string] $Detail = '') {
@@ -796,6 +988,7 @@ $script:WorkerEventText = @{
     upgrade_dead_intent = 'An operation without a result was found. It is not replayed and stays in the journal; the server settles it by reading the host.'
     worker_operation_unresolved = 'The journal holds an interrupted import. Nothing was changed. Start the worker task and let it recover, then run the installer again.'
     worker_downgrade_refused = 'The installed code is from a newer release than this installer, or its release number cannot be read. The requested release was not installed. Use the newer release, or add -AllowDowngrade after reading the downgrade notes.'
+    worker_ldaps_initialize_open = 'An unfinished first LDAPS setup is recorded on this host, and the requested release is older than the installed one or its release number cannot be read. An older release does not know that setup and could change LDAPS under it, so it was not installed, also not with -AllowDowngrade. Status-Worker.ps1 shows the setup; let it be settled, then run the installer again.'
     worker_release_incomplete = 'This copy of the release is missing worker files. Nothing was changed.'
     worker_upgrade_failed = 'The code could not be replaced. The previous set is back in place.'
     worker_upgrade_restore_failed = 'The code could not be replaced and the previous set could not be put back. The worker will not load a half-replaced set; rerun the installer.'
@@ -835,6 +1028,15 @@ $script:WorkerEventText = @{
     worker_hold_no_console = 'CLEAR could not be asked because there is no console to answer on (a non-interactive session, or piped or redirected input). No hold was released. Run the script in an interactive elevated PowerShell console.'
     worker_hold_clear_cancelled = 'CLEAR was not typed. No hold was released.'
     worker_hold_busy = 'The worker is running an operation. No hold was released; run the script again.'
+    ldaps_init_closed = 'A host administrator closed an unfinished first LDAPS setup. The NTDS Personal store was not changed, and the local consent to a first setup was withdrawn.'
+    worker_ldaps_init_no_console = 'CLEAR could not be asked because there is no console to answer on (a non-interactive session, or piped or redirected input). The first LDAPS setup stays open. Run the script in an interactive elevated PowerShell console.'
+    worker_ldaps_init_close_cancelled = 'CLEAR was not typed. The first LDAPS setup stays open.'
+    worker_ldaps_init_busy = 'The worker is running an operation. The first LDAPS setup stays open; run the script again.'
+    worker_ldaps_init_changed = 'The record of the first LDAPS setup changed while the question stood. Nothing was closed; run Status-Worker.ps1 and the script again.'
+    worker_ldaps_init_unreadable = 'The NTDS Personal store could not be read, or the NTDS service is not running on this domain controller. Absence is never concluded from a failed read: the first LDAPS setup stays open.'
+    worker_ldaps_init_entry_present = 'The NTDS Personal store holds the certificate this agent added for the first LDAPS setup. Only that setup, retried from VERNIMP, finishes or undoes it; the record stays open. Nothing was changed.'
+    worker_ldaps_init_place_changed = 'The NTDS Personal store is empty, but port 636 does not show what it showed before the first LDAPS setup (a certificate is served that was not, or another one). The record stays open: check port 636 and LocalMachine\My, then run the script again.'
+    worker_ldaps_init_place_unknown = 'The NTDS Personal store is empty, but what port 636 serves could not be read. The record stays open; run the script again when the local LDAPS port answers.'
 }
 $script:WorkerFlagText = @{
     disable_http2 = 'Disable HTTP/2'; disable_ocsp_stapling = 'Disable OCSP Stapling'; disable_quic = 'Disable QUIC'

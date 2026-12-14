@@ -71,7 +71,9 @@ func (s *Service) mcpCovering(ctx context.Context, tx *sql.Tx, req *mcpRequest, 
 	if n.Production {
 		required = policy.ProductionApprovalRequired
 	}
-	if n.Covering != nil || required || !authz.Allow(authz.Role(req.role), authz.Manage) {
+	// A first setup is never approved automatically (Need refuses it over MCP
+	// before this point; this keeps it so if that changes).
+	if n.Covering != nil || required || !authz.Allow(authz.Role(req.role), authz.Manage) || sc.Action == ActionInitializeBinding {
 		return n.Covering, nil
 	}
 	a, err := s.draft(ctx, tx, actor, CreateInput{Kind: SingleUse, Action: sc.Action, Objects: n.Named})

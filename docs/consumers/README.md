@@ -53,6 +53,38 @@ Things worth knowing:
 - **Removing a binding stops management. The system is left unchanged.** **Remove binding…** stops delivery and live checks for that place. It does not remove the certificate from the system, does not revoke it and does not change any selection there. Removing one binding can prevent rollback of an earlier delivery that included other bindings.
 - **One certificate can serve many bindings, and one consumer can hold bindings for different certificates.** A delivery of a new version covers the bindings of that certificate on one consumer together.
 
+### Add a certificate to a consumer
+
+Open **Consumers**, choose the consumer, then **Add a binding**. Choose an existing certificate. Administrators can also choose **New certificate…** and select the destination before continuing to the certificate form. If you manage a team, this dialog lists the team's certificates. To add one, open **Certificates**, choose **New certificate** for that team, then return to the consumer.
+
+Windows destinations come from the latest host inspection. Services the inspection found missing are not listed. If a service says **not confirmed**, run **Inspect host** before selecting it.
+
+For a certificate and private key without a service change, choose [Windows Certificate Store](../agents/README.md#windows-certificate-store). It installs and reads back, selects nothing for a service, needs no endpoint and ends at **Bound**, never at verified.
+
+For **Active Directory LDAPS**, the domain controller name is taken from the enrolled host of the consumer and cannot be typed. A domain controller can only receive its own LDAPS certificate, and the certificate must contain that exact DNS name. VERNIMP checks this when you pair and again before every delivery, ahead of the import that sends the private key. A binding stored by an earlier release with another domain controller shows the problem on the consumer, and its deliveries stop before anything reaches the host. VERNIMP does not change or remove such a binding. Remove it and add LDAPS on the consumer of the intended domain controller. See [Active Directory LDAPS](../agents/README.md#active-directory-ldaps) for the name rules and what the inspection reports.
+
+VERNIMP renews LDAPS only from the one certificate selected in `NTDS\My`. Before the first delivery, and after a delivery or first setup stopped for a reason a first setup addresses (for example `binding_ldaps_store_empty`), the LDAPS binding shows **LDAPS first setup** with **Check LDAPS setup…** for a global administrator. A first setup adopts what port 636 already serves, or activates one version, once, under its own single-use approval and the host administrator's local consent. Unlike a delivery, a first setup has no rollback. See [Set up LDAPS on a domain controller for the first time](../RUNBOOK.md#set-up-ldaps-on-a-domain-controller-for-the-first-time).
+
+### Rename, remove or pause a consumer
+
+These three actions answer different needs. None of them writes anything to the system or changes what it serves.
+
+| You want to | Use | Allowed when |
+| --- | --- | --- |
+| Give the consumer a clearer name | **Rename…** next to the name | Always, except for the console's own consumer |
+| Undo a consumer created by mistake | **Remove consumer…** | Nothing uses it and no delivery to it was ever recorded |
+| Stop automatic delivery of new versions | **Pause scheduling** | Always. **Resume scheduling** undoes it. |
+
+**Rename.** An administrator chooses **Rename…**, enters the new name and confirms. Names follow the same rules as new consumers and must be unique. The consumer keeps its bindings, renewal and delivery schedules, history, approvals and team access. If another administrator renamed it in the meantime, the console shows the current name and changes nothing. The audit log records each rename with the previous name.
+
+**Remove.** An administrator chooses **Remove consumer…**, types its name and confirms. The console first lists everything that still holds the consumer, with the way to resolve each: bindings, jobs that are queued, running or waiting for attention, open certificate requests, active approvals, discovery claims and preauthorized request rules in the server configuration. Removing it keeps its connection, host, certificates and audit history, and closes its open alerts.
+
+Only a global administrator can remove a consumer, and only an administrator's view of the consumer says what holds it; others see that an administrator removes consumers. The consumer's page and the removal itself use the same check, so **Remove consumer…** is not offered while DELETE would refuse. That includes a preauthorized request rule in `request_policy` (a server administrator removes it from the configuration), an active approval stored in a form the server cannot read (revoke it in **Approvals** or let it expire), and a platform update or a restore that holds changes for now.
+
+**Pause.** A consumer with any recorded delivery stays in the inventory for its history and cannot be removed. Choose **Pause scheduling** instead. New versions are then not delivered there automatically, and what the system serves now stays. A paused consumer can still show a failed or unverified binding.
+
+The console's own consumer, under **Settings → Console address**, can be neither renamed nor removed.
+
 ## Trusting the management interface
 
 Before VERNIMP sends a credential to an appliance, it has to know that it is talking to the right device. Every connection with a management address must have at least one of the following:
@@ -168,6 +200,7 @@ The last column says how far each kind has been exercised against the real produ
 | --- | --- | --- | --- | --- |
 | FortiGate (FortiOS REST API) | Administrative HTTPS listener · authentication portal and IKE SAML port · SAML service-provider certificate of one SAML entry · server certificate of one SSL/SSH inspection profile | Endpoints you name. SAML and inspection usually have none. | Re-selects the previous certificate object, which stays on the device | Import and re-binding on one real device and one firmware release. Rollback on a real device: not yet. |
 | Microsoft Entra Application Proxy | Custom-domain certificate of one published application | The application's external URL, via public DNS. Up to 15 minutes for propagation. | Only if VERNIMP still holds the previous version and its key | Upload and live verification observed with one tenant. Rollback tested with a simulator. |
+| Host agent: Windows Certificate Store | Local Computer → Personal with the private key | Agent read-back only, ends at Bound | Previous versions remain in the store | Simulated only |
 | Host agent: Windows | RD Gateway listener · IIS HTTPS site binding · RDP-TCP listener · Active Directory LDAPS · WinRM HTTPS listener · RRAS SSTP VPN · Remote Desktop deployment role | Endpoints you name. LDAPS uses the domain controller name. RDS roles may have none. | The agent restores the previous binding | RD Gateway, IIS and RDP listener observed on real systems. LDAPS, WinRM, SSTP and RDS roles tested with simulators. |
 | Host agent: Linux | PEM files · PKCS#12 file · PKCS#12 service · nginx · Apache · HAProxy · systemd service · OpenClaw Gateway | Endpoints you name. File-only kinds may have none. | The agent restores the previous file set. It keeps only the latest previous set for each path. | nginx in an isolated lab. Other profiles: simulated only. |
 | TrueNAS Community Edition / SCALE 25.04+ (JSON-RPC) | Web UI and API over HTTPS | From the connection | Re-selects the previous certificate, which must still exist on the appliance | Simulated only |
@@ -329,7 +362,7 @@ VERNIMP never switches between the two on error. If you pick the wrong one, the 
 
 Windows and Linux hosts are reached through the VERNIMP agent. The agent polls the server over mutually authenticated TLS, so the server holds no host credential and needs no inbound access to the host. In outline:
 
-1. Enroll the host under **Hosts** and confirm its identity. A new host starts in **Inspect only**, with delivery off. Allowing delivery is a separate, approved step.
+1. Enroll the host under **Hosts** and confirm its identity. A new host starts in **Inspect only**, with delivery off. Allowing delivery is a separate, approved step. It can start waiting deliveries at once, so check the host's bindings first. See [Inspect and confirm before delivery](../agents/README.md#inspect-and-confirm-before-delivery).
 2. **Add consumer**, choose **Host agent** and the enrolled host.
 3. **Add a binding**. The list shows Windows or Linux services according to the host's operating system. Examples:
    - IIS: **site**, **ip**, **port**, **hostname**, and **IIS HTTPS binding mode** (`Auto`, `IP:port` or `SNI`). Check the site on its real host name, for example `portal.example.com:443` with server name `portal.example.com`.
@@ -376,6 +409,29 @@ Rollback is not always possible:
 
 Retry and redeploy never order a new certificate. **Redeploy a version…** sends an existing valid version again. Ordering a new certificate is a separate action on the certificate page. Expired versions are never delivered.
 
+### When Retry is the wrong answer
+
+**Retry delivery** repeats a stopped delivery to the places that are still paired. Use it after fixing access, credentials or the system itself, when the destination is still wanted.
+
+If the delivery stopped because a binding is wrong or no longer wanted, for example an LDAPS binding that names another domain controller, Retry cannot fix it. It would stop again for the same reason, or deliver to bindings you did not mean. Remove the binding instead:
+
+- **The delivery only planned that place and changed nothing.** Removing the binding drops the place from the stopped delivery. A delivery left with no paired place is ended: its job is cancelled, the delivery shows as failed, and its record and history stay. The consumer's delivery alert closes when nothing else is unresolved.
+- **The delivery had started to change that place.** Removal is refused and names the delivery. Open it in **Deliveries** and resolve it there, for example with **Roll back…**, before you remove the binding.
+- **The binding is already gone.** An earlier release could leave a stopped delivery whose binding was removed and which still waits with its alert open. Retrying it does nothing useful. Retire it instead, as described below.
+
+Then add the correct binding and deliver through it.
+
+#### Retire a stopped delivery
+
+Open the delivery in **Deliveries**. **Retire delivery…** appears only when the server offers it for that delivery (`actions.retire` in its view), and then takes the place of **Retry delivery**. Over the API, use `POST /api/v1/deployments/{id}/retire`.
+
+- **Offered only when nothing is left to do.** The delivery stopped, every place it planned is removed, and it never started to change the system.
+- **Offered only to whom it would work for.** A global administrator, as the route requires; no team role covers it. While a platform update or a restore holds changes, it is not offered and the reason is shown.
+- **Checked again when you confirm.** VERNIMP refuses with the reason when a place is still paired, the delivery put a certificate on the system or changed a place, a step after its plan started, or an agent operation is offered, leased, has an unknown outcome or wrote. An unclear write state always blocks retirement. Resolve it in the delivery first.
+- **Reads that never ran do not block.** A delivery from an earlier release can hold an agent read that its plan offered and that no agent ever picked up before the job stopped. It changed nothing and can no longer run. The audit event `deployment.retired` counts such reads as `invalidatedPlanReads`.
+- **What retiring does.** The job is cancelled and the delivery ends as failed. Its record, plan and history stay. The consumer's delivery alert for the certificate closes when nothing else is unresolved. Nothing is sent to the system and no approval is used.
+- If the outcome of the request is unknown, reload the delivery before you try again.
+
 ## Troubleshooting
 
 | Symptom | Likely cause | What to do |
@@ -388,3 +444,6 @@ Retry and redeploy never order a new certificate. **Redeploy a version…** send
 | A delivery stops waiting for a service restart decision | The restart reply was lost | Check the service on the system, then choose **Confirm the service was restarted** or **Restart again…** on the job. |
 | Automatic delivery after renewal does not happen | The standing approval does not cover a new or changed binding | On the certificate page, review **Approve unattended renewal…**. |
 | A Proxmox VE delivery is refused | ACME domains are configured on the node | Remove them, or leave that node to its own ACME client. |
+| A stopped delivery keeps failing for a binding you no longer want | Retry repeats the same places | Remove the binding instead. See [When Retry is the wrong answer](#when-retry-is-the-wrong-answer). |
+| A stopped delivery waits although its binding is gone | Left by an earlier release | Use **Retire delivery…**. See [Retire a stopped delivery](#retire-a-stopped-delivery). |
+| An endpoint on an agent host is refused with `endpoint_not_allowed` | The endpoint's address is outside the network list of the host's environment. A host adopted from an unassigned network does not extend that list. | Use a binding without an endpoint, or have the address added to the right list. See [What an adopted unassigned address allows](../agents/README.md#what-an-adopted-unassigned-address-allows). |

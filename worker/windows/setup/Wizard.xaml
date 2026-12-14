@@ -41,6 +41,10 @@
       <StackPanel Margin="24,15,24,8">
         <TextBlock Name="Heading" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,8">Checking this computer</TextBlock>
         <TextBlock Name="Intro">Checking Windows requirements and any existing installation.</TextBlock>
+        <StackPanel Name="Tray" Visibility="Collapsed" Margin="0,12,0,0">
+          <TextBlock Name="TrayNote"/>
+          <TextBox Name="TrayCommand" Visibility="Collapsed" Margin="0,8,0,0" FontFamily="Consolas" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Command that starts the VERNIMP tray"/>
+        </StackPanel>
         <StackPanel Name="Connect" Visibility="Collapsed">
           <StackPanel Name="Configured" Visibility="Collapsed">
             <Label Target="{Binding ElementName=ConfiguredUrl}">Worker HTTPS address from this package</Label>
@@ -74,6 +78,9 @@
         <StackPanel Name="Review" Visibility="Collapsed">
           <Label Target="{Binding ElementName=HostDetails}">Computer and worker address</Label>
           <TextBox Name="HostDetails" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Computer and worker address"/>
+          <Label Target="{Binding ElementName=MatchCode}">Match code</Label>
+          <TextBox Name="MatchCode" FontFamily="Consolas" FontSize="24" FontWeight="SemiBold" IsReadOnly="True" BorderThickness="0" Padding="0,2" AutomationProperties.Name="Match code" AutomationProperties.HelpText="The first sixteen characters of the public key fingerprint. Hosts shows the same code beside the request."/>
+          <TextBlock FontSize="14" Margin="0,0,0,4">Hosts shows the same code beside this computer's request.</TextBlock>
           <Label Target="{Binding ElementName=Key}">This computer's public key SHA-256</Label>
           <TextBox Name="Key" FontFamily="Consolas" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Public key SHA-256"/>
           <Label Target="{Binding ElementName=Mode}">Mode</Label>
@@ -84,6 +91,26 @@
             </CheckBox>
             <TextBlock>Setup will replace the temporary enrollment task with the Windows service. To finish later, reopen this installer.</TextBlock>
           </StackPanel>
+        </StackPanel>
+        <StackPanel Name="Ldaps" Visibility="Collapsed">
+          <Label Target="{Binding ElementName=LdapsHost}">Computer and worker address</Label>
+          <TextBox Name="LdapsHost" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Computer and worker address"/>
+          <Label Target="{Binding ElementName=LdapsState}">Local consent</Label>
+          <TextBox Name="LdapsState" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Padding="0,2" FontWeight="SemiBold" AutomationProperties.Name="Local consent to the first LDAPS setup"/>
+          <TextBlock Name="LdapsWhen" Margin="0,12,0,0"/>
+          <TextBlock Name="LdapsWhat" Margin="0,12,0,0" FontSize="14"/>
+          <StackPanel Name="LdapsConfirm" Visibility="Collapsed">
+            <Label Target="{Binding ElementName=LdapsConfirmation}">_Type INITIALIZE to allow it for 24 hours</Label>
+            <TextBox Name="LdapsConfirmation" MaxLength="16" FontFamily="Consolas" AutomationProperties.Name="Type INITIALIZE to allow the first LDAPS setup for 24 hours"/>
+          </StackPanel>
+          <StackPanel Name="LdapsDelivery" Visibility="Collapsed" Margin="0,12,0,0">
+            <TextBlock Name="LdapsDeliveryNote"/>
+            <TextBox Name="LdapsDeliveryCommand" Margin="0,8,0,0" FontFamily="Consolas" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Command that allows delivery on this computer"/>
+          </StackPanel>
+        </StackPanel>
+        <StackPanel Name="DcNote" Visibility="Collapsed" Margin="0,18,0,0">
+          <TextBlock FontWeight="SemiBold">First LDAPS setup on this domain controller</TextBlock>
+          <TextBlock Name="DcNoteText" Margin="0,4,0,0" FontSize="14"/>
         </StackPanel>
       </StackPanel>
     </ScrollViewer>

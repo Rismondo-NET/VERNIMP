@@ -162,7 +162,19 @@ type Scope struct {
 	// admission still requires a trusted MCP transport context.
 	MCPPreview     bool
 	ReissueObjects []Ref
+	// AdoptionEnvironment is the environment an administrator chose for a host
+	// that requested adoption from a network in no configured environment. It
+	// is the environment of that host for the production gate, and a
+	// single-use approval for the adoption names it.
+	AdoptionEnvironment string
+	// Initialization is the reviewed preflight and intent of the first setup of
+	// one binding (ActionInitializeBinding). Its single-use approval names it.
+	Initialization BindingInitialization
 }
+
+// AdoptionEnvironmentType names the environment chosen for an unassigned
+// adoption request in a single-use approval for confirm_worker.
+const AdoptionEnvironmentType = "adoption_environment"
 
 // Place is one place a rollback puts back, as the preview and the approval show
 // it: the binding, what kind of place it is and where, the object it selects now
@@ -232,8 +244,25 @@ func (s Scope) Named() []Ref {
 	case ActionDeliver, ActionImportOnly:
 		add("certificate", s.Certificate)
 		add("consumer", s.Consumer)
-	case ActionConfirmWorker, ActionEnableWorkerDelivery:
+	case ActionConfirmWorker:
 		add("worker_host", s.WorkerHost)
+		if s.WorkerHost != "" {
+			add(AdoptionEnvironmentType, s.AdoptionEnvironment)
+		}
+	case ActionEnableWorkerDelivery:
+		add("worker_host", s.WorkerHost)
+	case ActionInitializeBinding:
+		add("certificate", s.Certificate)
+		add("version", s.Version)
+		add("consumer", s.Consumer)
+		add("worker_host", s.WorkerHost)
+		for _, id := range s.Bindings {
+			add("binding", id)
+		}
+		if s.Initialization.valid() {
+			r := s.Initialization.Ref()
+			add(r.Type, r.ID)
+		}
 	case ActionAgentUpdate:
 		add("worker_host", s.WorkerHost)
 		if s.AgentRelease.valid() {
@@ -374,6 +403,9 @@ type Service struct {
 	Audit           *audit.Writer
 	Environments    authz.Environments
 	CurrentIssueJob func(context.Context, store.Querier, string) (engine.Job, error)
+	// Preflights reads explicit preflight evidence for the first setup of a
+	// binding. Without it every first setup is refused.
+	Preflights PreflightSource
 }
 
 // Get returns one approval.
@@ -472,8 +504,37 @@ func ProductionObjects(ctx context.Context, q store.Querier, sc Scope) ([]string
 	if err := check("connection_profiles", "connection profile", sc.Connection); err != nil {
 		return nil, err
 	}
-	if err := check("worker_hosts", "worker host", sc.WorkerHost); err != nil {
+	if sc.AdoptionEnvironment != "" {
+		// The stored environment of a host still requesting adoption from no
+		// configured environment is a placeholder, and only there does the
+		// chosen environment stand in for it. A host that has an environment
+		// keeps it, whatever a caller passes: a choice that differs from it is
+		// refused.
+		if err := adoptionOverride(ctx, q, sc); err != nil {
+			return nil, err
+		}
+		if sc.AdoptionEnvironment == store.EnvProduction {
+			out = append(out, "worker host "+sc.WorkerHost)
+		}
+	} else if err := check("worker_hosts", "worker host", sc.WorkerHost); err != nil {
 		return nil, err
+	}
+	if sc.Action == ActionInitializeBinding {
+		// The device of the binding is involved in its first setup.
+		for _, id := range sc.Bindings {
+			b, err := store.GetBinding(ctx, q, id)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if b.ConnectionProfileID != sc.Connection {
+				if err := check("connection_profiles", "connection profile", b.ConnectionProfileID); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	for _, c := range sc.Consumers {
 		if c == sc.Consumer {
@@ -489,6 +550,34 @@ func ProductionObjects(ctx context.Context, q store.Querier, sc Scope) ([]string
 		}
 	}
 	return out, nil
+}
+
+// adoptionOverride refuses an adoption environment anywhere but on a
+// confirm_worker scope for a host that is still unassigned, or that the
+// confirmation being admitted has just assigned to exactly that environment
+// (workerchan.Confirm stores the choice before it admits, in one transaction).
+func adoptionOverride(ctx context.Context, q store.Querier, sc Scope) error {
+	if sc.Action != ActionConfirmWorker || sc.WorkerHost == "" {
+		return invalid("an adoption environment is only chosen when a host is adopted")
+	}
+	switch sc.AdoptionEnvironment {
+	case store.EnvLab, store.EnvStaging, store.EnvProduction:
+	default:
+		return invalid("an adoption environment is lab, staging or production")
+	}
+	var unassigned bool
+	var stored string
+	err := q.QueryRowContext(ctx, `SELECT environment_unassigned,environment FROM worker_hosts WHERE id=?`, sc.WorkerHost).Scan(&unassigned, &stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return invalid("worker host %s does not exist", sc.WorkerHost)
+	}
+	if err != nil {
+		return err
+	}
+	if !unassigned && stored != sc.AdoptionEnvironment {
+		return invalid("worker host %s already has an environment; only a host requesting adoption from an unassigned network takes one", sc.WorkerHost)
+	}
+	return nil
 }
 
 // covers says whether a standing approval allows the scope.
@@ -526,6 +615,12 @@ func (a Approval) names(sc Scope) bool {
 		return false
 	}
 	if sc.Action == ActionAgentUpdate && !sc.AgentRelease.valid() {
+		return false
+	}
+	// A first setup is named in full or not at all, and it is retried only
+	// under its own approval, never under a retry approval for its job.
+	if (sc.Action == ActionInitializeBinding && !sc.initializationComplete()) ||
+		(sc.Action == ActionRetry && sc.JobAction == ActionInitializeBinding) {
 		return false
 	}
 	want := sc.Named()
@@ -568,6 +663,16 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 	if sc.Action == ActionExportKey && (IsMCP(ctx) || sc.MCPPreview) {
 		return Need{}, ErrExportKeyMCP
 	}
+	if sc.Action == ActionInitializeBinding {
+		if IsMCP(ctx) || sc.MCPPreview || ctx.Value(portalGrantKey{}) != nil {
+			return Need{}, ErrInitializeBindingMCP
+		}
+		// Read in the transaction that records the intent when Admit calls it.
+		if err := s.checkInitialization(ctx, q, sc, initializationAdmit, ""); err != nil {
+			return Need{}, err
+		}
+		sc.RequireSingleUse = true
+	}
 	portal, scoped := ctx.Value(portalGrantKey{}).(portalGrant)
 	if scoped {
 		sc.portalRequestID, sc.RequireSingleUse = portal.requestID, true
@@ -609,6 +714,10 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 			why = "manual agent updates require approval in every environment"
 		} else if sc.Action == ActionADCSResubmit {
 			why = "resubmitting an ambiguous AD CS request requires approval in every environment"
+		} else if sc.Action == ActionConfirmWorker {
+			why = "adopting a host from a network in no configured environment requires approval in every environment"
+		} else if sc.Action == ActionInitializeBinding {
+			why = "the first setup of a service binding requires its own approval in every environment"
 		} else {
 			why = "activating a subordinate CA requires an approval in every environment"
 		}
@@ -654,6 +763,10 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 		description = "an MCP action"
 	} else if !n.Production && sc.Action == ActionAgentUpdate {
 		description = "a manual agent update"
+	} else if !n.Production && sc.Action == ActionConfirmWorker {
+		description = "the adoption of a host from an unassigned network"
+	} else if !n.Production && sc.Action == ActionInitializeBinding {
+		description = "the first setup of a service binding"
 	}
 	switch {
 	case n.Covering != nil && n.Covering.Kind == Standing && n.Covering.Expires.IsZero():
@@ -813,7 +926,7 @@ func (s *Service) CheckRetry(ctx context.Context, q store.Querier, job engine.Jo
 
 func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc Scope, byPerson bool) (string, error) {
 	sc.Action = job.Params["action"]
-	sc.RequireSingleUse = sc.RequireSingleUse || sc.Action == ActionADCSResubmit
+	sc.RequireSingleUse = sc.RequireSingleUse || sc.Action == ActionADCSResubmit || sc.Action == ActionInitializeBinding
 	// The compensating rollback of a delivery runs on that delivery's admission,
 	// whatever has happened to the approval since: revoked, expired or worded
 	// without it. Leaving a failed production change in place because an approval
@@ -850,6 +963,13 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 		}
 		return &engine.Parked{Reason: reason,
 			Code: causes.ApprovalMissing, Evidence: map[string]any{"action": sc.Action, "objects": prod, "why": why}}
+	}
+	if sc.Action == ActionInitializeBinding {
+		if err := s.checkInitialization(ctx, q, sc, initializationRun, job.ID); errors.Is(err, ErrInvalid) || errors.Is(err, ErrUnavailable) {
+			return "", missing("the first setup no longer matches its approval: " + err.Error())
+		} else if err != nil {
+			return "", err
+		}
 	}
 	if job.Params[ReissueDeliveryParam] == ReissueAfter {
 		switch sc.Action {
@@ -905,9 +1025,13 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 		}
 		if err == nil {
 			switch {
+			// An approval for a first setup runs that first setup and nothing
+			// else, and only such an approval runs one.
+			case (a.Action == ActionInitializeBinding) != (sc.Action == ActionInitializeBinding):
 			case a.Kind == SingleUse && a.State == "used" && (a.UsedBy == job.ID || a.UsedBy == job.Params["covers_job"]) &&
 				(!templateBoundAction(a.Action) || a.templateVersion() == sc.TemplateVersionID) &&
-				((sc.Action != ActionAgentUpdate && sc.Action != ActionADCSResubmit && sc.Action != ActionRetireImport) || (a.UsedBy == job.ID && a.names(sc))):
+				((sc.Action != ActionAgentUpdate && sc.Action != ActionADCSResubmit && sc.Action != ActionRetireImport && sc.Action != ActionInitializeBinding) ||
+					(a.UsedBy == job.ID && a.names(sc))):
 				if !byPerson || s.Clock.Now().Before(a.Used.Add(RetryWindow)) {
 					return a.ID, nil
 				}
@@ -1119,6 +1243,13 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 					}
 					if o != jobAttemptRef(job.ID, job.Attempt) {
 						return fmt.Errorf("%w: the upload attempt changed. Check the upload again", ErrUnavailable)
+					}
+					a.Objects = append(a.Objects, o)
+					continue
+				}
+				if o.Type == AdoptionEnvironmentType {
+					if in.Action != ActionConfirmWorker || (o.ID != store.EnvLab && o.ID != store.EnvStaging && o.ID != store.EnvProduction) {
+						return invalid("an adoption environment is lab, staging or production, and only for confirm_worker")
 					}
 					a.Objects = append(a.Objects, o)
 					continue

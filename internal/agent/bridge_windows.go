@@ -333,7 +333,7 @@ func startBridge(dir string) (*bridge, error) {
 		lines.Buffer(make([]byte, 4096), 4096)
 		for lines.Scan() {
 			var reply Reply
-			if json.Unmarshal(lines.Bytes(), &reply) != nil || !validReply(reply) {
+			if !decodeBridgeReply(lines.Bytes(), &reply) {
 				break
 			}
 			select {
@@ -350,6 +350,16 @@ func startBridge(dir string) (*bridge, error) {
 	return &bridge{cmd: cmd, job: job, code: dir, input: in, reply: replies, done: done}, nil
 }
 
+func decodeBridgeReply(data []byte, reply *Reply) bool {
+	if json.Unmarshal(data, reply) != nil {
+		return false
+	}
+	// This is an optional status hint. A new phase in a later payload must
+	// neither appear as arbitrary text nor discard the operation's reply.
+	reply.LdapsInitialize = ldapsSetupPhase(reply.LdapsInitialize)
+	return validReply(*reply)
+}
+
 func validReply(reply Reply) bool {
 	if reply.Status < 0 || reply.Status > 599 || reply.RetryAfter < 0 || reply.RetryAfter > 999999999 {
 		return false
@@ -357,7 +367,8 @@ func validReply(reply Reply) bool {
 	return len(reply.Hostname) <= 253 && len(reply.Server) <= 260 &&
 		len(reply.Mode) <= 64 && len(reply.LegacyMode) <= 64 && len(reply.ConsoleURL) <= 512 &&
 		len(reply.UpdatePolicy) <= 16 && (reply.UpdateAck == "" || updateIDPattern.MatchString(reply.UpdateAck)) &&
-		(reply.Update == nil || reply.Update.valid())
+		(reply.Update == nil || reply.Update.valid()) && (reply.RequestCode == "" || validRequestCode(reply.RequestCode)) &&
+		(reply.LdapsInitialize == "" || ldapsSetupPhase(reply.LdapsInitialize) != "")
 }
 
 func (b *bridge) exchange(req Request, timeout time.Duration) (Reply, error) {

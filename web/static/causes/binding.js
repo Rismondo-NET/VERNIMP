@@ -18,6 +18,12 @@
         return job ? { text, want: 'link', href: '#jobs/' + encodeURIComponent(job), label: 'Open the earlier job' } : { text };
       },
     },
+    binding_ldaps_host_mismatch: { ...plain('devices', 'the LDAPS binding names another domain controller',
+      'Remove this binding, then add LDAPS on the consumer of the intended domain controller. Nothing was sent to the host.', '#consumers', 'Open consumers'), retry: false },
+    binding_ldaps_host_name_unknown: { ...plain('devices', 'the host has no full DNS name to confirm the domain controller',
+      'Enroll the domain controller with its full DNS name, then add LDAPS on its consumer. Nothing was sent to the host.', '#hosts', 'Open hosts'), retry: false },
+    binding_ldaps_certificate_name_missing: { ...plain('certificate', 'the certificate lacks the domain controller’s exact DNS name',
+      'Add the exact domain controller name to the certificate, or remove this binding and choose a certificate that has it. A wildcard name alone is not enough.'), retry: false },
     binding_upload_confirmed_incomplete: plain('alert', 'the earlier delivery is incomplete', 'Preview a new delivery to select the certificate on the intended bindings.'),
     change_observed_incomplete: serverSummary,
     verification_propagation_pending: plain('clock', 'the endpoint has not served the new certificate yet', 'Nothing to do yet: VERNIMP keeps looking until the deadline in the facts.'),

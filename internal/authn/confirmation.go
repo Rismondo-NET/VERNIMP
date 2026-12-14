@@ -20,60 +20,86 @@ type Confirmation struct {
 
 // OrderInstallConfirmation checks only the choice for orders and updates.
 func (s *Service) OrderInstallConfirmation(ctx context.Context, q store.Querier, token string, user store.User) (Confirmation, error) {
-	orderInstall, _, err := s.LoginConfirmations(ctx, q, token, user)
-	return orderInstall, err
+	c, err := s.SessionConfirmations(ctx, q, token, user)
+	return c.OrderInstall, err
 }
 
 // RenewalConfirmation checks only the choice for standing renewal grants.
 func (s *Service) RenewalConfirmation(ctx context.Context, q store.Querier, token string, user store.User) (Confirmation, error) {
-	_, renewal, err := s.LoginConfirmations(ctx, q, token, user)
-	return renewal, err
+	c, err := s.SessionConfirmations(ctx, q, token, user)
+	return c.Renewal, err
 }
 
-// LoginConfirmations reads both independent administrator choices without
+// HostAdoptionConfirmation checks only the choice for adopting or confirming
+// one named pending host. The order and update choice never stands in for it.
+func (s *Service) HostAdoptionConfirmation(ctx context.Context, q store.Querier, token string, user store.User) (Confirmation, error) {
+	c, err := s.SessionConfirmations(ctx, q, token, user)
+	return c.HostAdoption, err
+}
+
+// LoginConfirmations reads the order and renewal choices. It is kept for
+// callers that predate host adoption; it never reports that choice.
+func (s *Service) LoginConfirmations(ctx context.Context, q store.Querier, token string, user store.User) (orderInstall, renewal Confirmation, err error) {
+	c, err := s.SessionConfirmations(ctx, q, token, user)
+	return c.OrderInstall, c.Renewal, err
+}
+
+// SessionConfirmations holds the sign-in choices still valid for a session.
+// A zero Confirmation means that choice is not available.
+type SessionConfirmations struct {
+	OrderInstall Confirmation
+	Renewal      Confirmation
+	HostAdoption Confirmation
+}
+
+// SessionConfirmations reads the independent administrator choices without
 // opening the recent approval window. Callers must recheck the selected
 // action in the transaction that admits it.
-func (s *Service) LoginConfirmations(ctx context.Context, q store.Querier, token string, user store.User) (orderInstall, renewal Confirmation, err error) {
+func (s *Service) SessionConfirmations(ctx context.Context, q store.Querier, token string, user store.User) (SessionConfirmations, error) {
+	var out SessionConfirmations
 	if token == "" || len(token) > 128 || user.Disabled || user.Role != string(authz.Admin) {
-		return orderInstall, renewal, nil
+		return out, nil
 	}
 	source := UserSource(user)
 	if source != SourceLocal && source != SourceLDAP {
-		return orderInstall, renewal, nil
+		return out, nil
 	}
 	now := s.Clock.Now()
 	var created int64
-	var orders, renewals bool
+	var orders, renewals, adoption bool
 	// Both the sign-in and the last observed activity must predate this
 	// check, even when the clock has moved backwards.
-	err = q.QueryRowContext(ctx, `SELECT s.created_ms,s.order_install_confirm,s.renewal_confirm FROM sessions s JOIN users u ON u.id=s.user_id
-		WHERE s.id_hash=? AND (s.order_install_confirm=1 OR s.renewal_confirm=1)
+	err := q.QueryRowContext(ctx, `SELECT s.created_ms,s.order_install_confirm,s.renewal_confirm,s.host_adoption_confirm FROM sessions s JOIN users u ON u.id=s.user_id
+		WHERE s.id_hash=? AND (s.order_install_confirm=1 OR s.renewal_confirm=1 OR s.host_adoption_confirm=1)
 		AND u.id=? AND u.role=? AND u.disabled=0 AND u.team_only=0 AND u.request_only=0
 		AND u.idp_tenant=? AND u.idp_subject=?
 		AND s.expires_ms>? AND s.created_ms<=s.last_seen_ms AND s.last_seen_ms BETWEEN ? AND ?`,
 		digest(token), user.ID, user.Role, user.IDPTenant, user.IDPSubject,
-		store.Ms(now), store.Ms(now.Add(-SessionIdle)), store.Ms(now)).Scan(&created, &orders, &renewals)
+		store.Ms(now), store.Ms(now.Add(-SessionIdle)), store.Ms(now)).Scan(&created, &orders, &renewals, &adoption)
 	if errors.Is(err, sql.ErrNoRows) {
-		return orderInstall, renewal, nil
+		return out, nil
 	}
 	if err != nil {
-		return orderInstall, renewal, err
+		return out, err
 	}
 	at := store.T(created)
 	if source == SourceLDAP {
 		active, minutes, err := store.GetLDAPSessionPolicy(ctx, q)
 		if err != nil || !active || now.Sub(at) >= directorySession(minutes) {
-			return orderInstall, renewal, err
+			return out, err
 		}
 	}
 	proof := Confirmation{Method: "session_login", At: at, Reused: true}
 	if orders {
-		orderInstall = proof
+		out.OrderInstall = proof
 	}
 	if renewals {
-		renewal = proof
+		out.Renewal = proof
 	}
-	return orderInstall, renewal, nil
+	if adoption {
+		out.HostAdoption = proof
+	}
+	return out, nil
 }
 
 // RememberConfirmation opens the approval window after a fresh confirmation

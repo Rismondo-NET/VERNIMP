@@ -918,9 +918,21 @@ func scanBinding(r interface{ Scan(...any) error }) (Binding, error) {
 	var c int64
 	err := r.Scan(&b.ID, &b.ConsumerID, &b.ConnectionProfileID, &b.CertificateID, &b.Kind, &p, &e, &c)
 	decodeJSON(p, &b.Params)
+	// The store slot is a database key, not an operator or agent parameter.
+	if len(b.Params) == 1 && b.Params[storeSlot] == b.CertificateID {
+		delete(b.Params, storeSlot)
+	}
 	decodeJSON(e, &b.Endpoints)
 	b.Created = T(c)
 	return b, err
+}
+
+const storeSlot = "$certificate"
+
+// CertificateSlot names a certificate's non-exclusive place in an import-only
+// store. The ordinary uniqueness constraints still reject duplicate pairings.
+func CertificateSlot(certificateID string) map[string]string {
+	return map[string]string{storeSlot: certificateID}
 }
 
 // CreateBinding inserts a binding.

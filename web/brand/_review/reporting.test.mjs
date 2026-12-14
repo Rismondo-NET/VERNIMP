@@ -159,8 +159,10 @@ try {
         assert.equal(await page.exists('.status-banner'), false);
         assert.equal(await page.eval('document.querySelectorAll(\'.worklist [data-action="standing-approval"][data-id="gateway"]\').length'), 1);
         assert.match(await page.text('.worklist-row[data-alert=approval-next-step]'), /Next step.*The next renewal is not covered/);
-        assert.match(await page.text('.overview-binding-figure'), /2 of 4.*2 bound/);
-        assert.match(await page.text('.overview-certificate-list'), /2 of 4.*2 bound/);
+        // Read-back-only bindings are neither verified nor a failed live check: the denominator is what a probe can check.
+        assert.match(await page.text('.overview-binding-figure'), /2 of 2 bindings verified live.*2 without live check \(read back only\)/);
+        assert.match(await page.text('.overview-certificate-list'), /2 of 2 bindings verified live.*2 without live check \(read back only\)/);
+        assert.doesNotMatch(await page.text('.overview-binding-figure'), /2 of 4/);
       }
       if (name === 'one' && route === 'reports') {
         assert.equal(await page.exists('.report-month'), false);
@@ -171,10 +173,10 @@ try {
         assert.match(await page.text('.report-week time'), /10:00 CET/);
         assert.ok(await page.visible('.report-week .utc'), 'UTC is visible without hovering');
         assert.equal(await page.text('.report-week .utc'), '2027-02-09 09:00:00 UTC');
-        assert.match(await page.text('[aria-labelledby=report-bindings]'), /Verified live 2.*Bound, cannot be probed 2/);
+        assert.match(await page.text('[aria-labelledby=report-bindings]'), /Verified live 2.*Without live check \(read back only\) 2/);
       }
       if (name === 'mixed' && route === 'overview') {
-        assert.match(await page.text('.overview-binding-figure'), /3 of 8.*2 bound.*1 failed.*1 in progress.*1 not verified/);
+        assert.match(await page.text('.overview-binding-figure'), /3 of 6 bindings verified live.*2 without live check \(read back only\).*1 failed.*1 in progress.*1 not verified/);
         assert.match(await page.text('.worklist'), /Delivery failed: Exchange on Mail server/);
         assert.match(await page.text('.worklist-row[data-alert=approval_due]'), /Warning.*The next renewal is not covered/);
         assert.doesNotMatch(await page.text('.worklist'), /Build agents has no deliveries|Rolled back: Webmail|Example FortiGate needs attention/);
@@ -257,7 +259,7 @@ try {
           return getComputedStyle(chart.querySelector('.report-donut-mark.is-paused')).stroke !==
             getComputedStyle(chart.querySelector('.report-donut-mark.is-neutral')).stroke;
         })()`), true, 'Paused and Not issued use distinct ring marks');
-        assert.match(await page.text('[aria-labelledby=report-bindings]'), /Verified live 3.*Bound, cannot be probed 2.*Failed 1.*In progress 1.*Not verified 1/);
+        assert.match(await page.text('[aria-labelledby=report-bindings]'), /Verified live 3.*Without live check \(read back only\) 2.*Failed 1.*In progress 1.*Not verified 1/);
         assert.match(await page.text('[aria-labelledby=report-timeline]'), /Expiries.*Renewal starts and CSR preparations/);
         assert.equal(await page.eval(`document.querySelectorAll('.report-week time[datetime="${at(2)}"]').length`), 0, 'paused renewal omitted');
         assert.match(await page.text('.report-agenda'), /CSR preparation/);

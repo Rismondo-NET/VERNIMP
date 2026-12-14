@@ -231,9 +231,13 @@ type bindingView struct {
 	Verification     string          `json:"verification"`
 	Deployment       *deploymentView `json:"deployment"`
 	UnresolvedImport *causeView      `json:"unresolvedImport,omitempty"`
-	ForceRenew       allowedView     `json:"forceRenew"`
-	Rollback         allowedView     `json:"rollback"`
-	Versions         []versionView   `json:"versions"`
+	// PlaceProblem says why the adapter would refuse to deliver to this
+	// pairing as it stands, for example an LDAPS binding that names another
+	// domain controller. Nothing is changed for it: the operator decides.
+	PlaceProblem *causeView    `json:"placeProblem,omitempty"`
+	ForceRenew   allowedView   `json:"forceRenew"`
+	Rollback     allowedView   `json:"rollback"`
+	Versions     []versionView `json:"versions"`
 }
 
 type consumerDetail struct {

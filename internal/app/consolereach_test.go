@@ -747,7 +747,7 @@ func TestCAPermitsReadsNameConstraintsLikeAVerifier(t *testing.T) {
 	for host, want := range map[string]bool{
 		"console.lab.test": true, "a.console.lab.test": true, "Console.Lab.Test": true, "lab.test": false, "xconsole.lab.test": false,
 		"only-below.test": false, "a.only-below.test": true, "console.example.org": false,
-		"192.168.218.24": true, "10.0.0.1": false, "[192.168.1.1]": true,
+		"192.168.218.24": true, "10.0.0.1": false, "[192.168.203.28]": true,
 	} {
 		if got := caPermits(ca, host); got != want {
 			t.Errorf("%s: %v, want %v", host, got, want)

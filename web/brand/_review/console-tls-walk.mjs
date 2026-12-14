@@ -40,6 +40,8 @@ export async function consoleTLSWalk(page, url, capture) {
     'ca-catalogue': { entries: [{ id: 'test-ca', name: 'Example issuer', directoryUrl: 'https://acme.example/directory', eab: 'none', environment: 'production' }] },
     'dns-providers': { providers: [{ id: 'example', displayName: 'Example DNS', fields: [{ name: 'account', description: 'Account name', required: true }] }] },
     'dns-profiles': { dnsProfiles: [] }, approvals: { approvals: [] }, users: { users: [] }, 'acme-profiles': { profiles: [] },
+    // The consumer page reads delivery history to say up front whether removal is possible.
+    deployments: { deployments: [] }, hosts: { hosts: [] },
   };
   const writes = [];
   const post = {

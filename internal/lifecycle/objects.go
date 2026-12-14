@@ -66,6 +66,7 @@ func conflictf(format string, args ...any) error {
 // Service is the application service.
 type Service struct {
 	approvalSchedule approvalSchedule
+	deviceCodes      deviceCodeCache
 
 	DB            *store.DB
 	Clock         clock.Clock
@@ -105,6 +106,9 @@ type Service struct {
 	// Resolver answers the DNS questions of validation (CNAMEs at challenge
 	// names, name servers). Nil or unconfigured: CNAMEs are not followed.
 	Resolver *dnscheck.Resolver
+	// Initializations runs the first setup of a binding (see
+	// binding_initialization.go). Nil: every first setup is refused.
+	Initializations BindingInitializations
 }
 
 var (
@@ -1219,6 +1223,9 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 			return b, causes.With(conflictf("%v", err), why.Code, why.Evidence)
 		}
 	}
+	if err := checkPlaceCertificateNames(adapter, place, cert); err != nil {
+		return b, err
+	}
 	if kind.EndpointFromTarget && len(in.Endpoints) != 0 {
 		return b, invalid("this binding takes its verification endpoint from the target, not from operator input")
 	}
@@ -1252,6 +1259,9 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 	}
 	// A delivery option does not change the place being paired.
 	selectionParams := in.Params
+	if kind.CertificateStore {
+		selectionParams = store.CertificateSlot(cert.ID)
+	}
 	var optionNames []string
 	if len(kind.Options) > 0 {
 		selectionParams = maps.Clone(in.Params)
@@ -1311,7 +1321,11 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 			if _, err := s.Approvals.Admit(ctx, tx, scope, actor, "binding:"+b.ID); err != nil {
 				return err
 			}
-			if err := store.CreateBinding(ctx, tx, b); err != nil {
+			row := b
+			if kind.CertificateStore {
+				row.Params = selectionParams
+			}
+			if err := store.CreateBinding(ctx, tx, row); err != nil {
 				return err
 			}
 			return s.Approvals.BindingAdded(ctx, tx, actor, b)

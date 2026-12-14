@@ -21,6 +21,7 @@ const (
 	wmContextMenu   = 0x007B
 	trayCallback    = 0x8001
 	trayRefresh     = 0x8002
+	trayCodeReady   = 0x8003
 	trayIconID      = 1
 	trayOpen        = 101
 	trayDetails     = 102
@@ -113,6 +114,14 @@ type trayWindow struct {
 	glyph          trayGlyph
 	highContrast   bool
 	lastTip        string
+	// The request code stays in tray memory only while the Requests page is
+	// open, never past its expiry, and is shown only while the service has
+	// confirmed it recently. stateMu guards these fields.
+	code         string
+	codeExpires  time.Time
+	codeRead     time.Time
+	codeFetching bool
+	codeShow     bool
 }
 
 // RunTray runs once per interactive Windows session, on its own message-loop
@@ -275,6 +284,12 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 			}
 			if id >= statusNav && int(id)-statusNav < len(statusPages) {
 				w.panel.selectPage(int(id) - statusNav)
+				if int(id)-statusNav == statusRequests {
+					w.fetchCode(false)
+				} else {
+					w.forgetRequestCode()
+					w.updateStatus()
+				}
 				return 0
 			}
 			switch id {
@@ -284,6 +299,8 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 				w.launch(uintptr(uint16(wParam)))
 			case traySetup:
 				w.panel.selectPage(statusConnection)
+				w.forgetRequestCode()
+				w.updateStatus()
 			}
 			return 0
 		}
@@ -294,11 +311,17 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 	case wmClose:
 		postTrayQuit.Call(0)
 		return 0
+	case trayCodeReady:
+		w.codeArrived(wParam != 0)
+		return 0
 	case trayRefresh, wmSettingChange:
 		if message == wmSettingChange && w.panel.hwnd != 0 {
 			w.panel.background = nil // A high-contrast palette can change without toggling the mode.
 		}
 		w.refresh(false)
+		if message == trayRefresh && w.panel.hwnd != 0 && w.panel.page == statusRequests {
+			w.fetchCode(false)
+		}
 		w.updateStatus()
 		return 0
 	case trayCallback:
@@ -393,6 +416,8 @@ func (w *trayWindow) menu(x, y int32) {
 		w.showStatus()
 		if w.panel.hwnd != 0 {
 			w.panel.selectPage(statusConnection)
+			w.forgetRequestCode()
+			w.updateStatus()
 			user32.NewProc("SetFocus").Call(w.panel.nav[statusConnection])
 		}
 	case trayExit:
@@ -428,8 +453,93 @@ func (w *trayWindow) launch(action uintptr) {
 	}
 	result, _, _ := openConsoleURL.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("open"))),
 		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(url))), 0, 0, 1)
+	if action == trayRequest {
+		// The link stays the same. A code, if the service has one, opens on
+		// the Requests page next to the browser.
+		w.fetchCode(true)
+	}
 	if result <= 32 {
 		w.dialog("The default browser could not open the VERNIMP console.")
+	}
+}
+
+// fetchCode reads the service's request pipe off the UI thread. show asks
+// for the Requests page to open when a code arrives.
+func (w *trayWindow) fetchCode(show bool) {
+	w.stateMu.Lock()
+	w.codeShow = w.codeShow || show
+	if w.codeFetching {
+		w.stateMu.Unlock()
+		return
+	}
+	w.codeFetching = true
+	w.stateMu.Unlock()
+	go func() {
+		code, expires := ReadRequestCode(context.Background(), w.clock)
+		w.stateMu.Lock()
+		w.code, w.codeExpires, w.codeRead, w.codeFetching = code, expires, w.clock.Now(), false
+		show := w.codeShow
+		w.codeShow = false
+		w.stateMu.Unlock()
+		var wParam uintptr
+		if show {
+			wParam = 1
+		}
+		postTrayMessage.Call(uintptr(w.hwnd), trayCodeReady, wParam, 0)
+	}()
+}
+
+// requestCodeFresh bounds how long the tray shows a code without a new read of
+// the service's pipe. It is the freshness of the local contact only, not proof
+// that the server still accepts the code: the service itself learns that a code
+// was used, withdrawn or dropped by a server restart only from its next poll
+// answer, and serves the old code until then. The Requests page reads the pipe
+// on every 5-second refresh, so a code the service no longer serves (withdrawn
+// by a poll answer, or gone with a service restart or stop) disappears within
+// one refresh, and a stalled read never leaves a code on screen.
+const requestCodeFresh = 15 * time.Second
+
+func (w *trayWindow) requestCodeView() (string, string) {
+	w.stateMu.Lock()
+	defer w.stateMu.Unlock()
+	now := w.clock.Now()
+	if w.code == "" || !now.Before(w.codeExpires) || now.Sub(w.codeRead) > requestCodeFresh || now.Before(w.codeRead) {
+		w.code, w.codeExpires, w.codeRead = "", time.Time{}, time.Time{}
+		return "", ""
+	}
+	return formatRequestCode(w.code), requestCodeValidity(w.codeExpires, now)
+}
+
+func (w *trayWindow) forgetRequestCode() {
+	w.stateMu.Lock()
+	w.code, w.codeExpires, w.codeRead = "", time.Time{}, time.Time{}
+	w.stateMu.Unlock()
+}
+
+func (w *trayWindow) codeArrived(show bool) {
+	code, validity := w.requestCodeView()
+	if show && code != "" {
+		p := &w.panel
+		if p.hwnd == 0 {
+			if w.buildStatus() == 0 {
+				w.forgetRequestCode()
+				w.dialog(requestCodeDialog(requestHostName(w.snapshot()), code, validity))
+				return
+			}
+			user32.NewProc("ShowWindow").Call(p.hwnd, 5)
+		}
+		w.updateStatus()
+		p.selectPage(statusRequests)
+		foregroundTrayWindow.Call(p.hwnd)
+		user32.NewProc("SetFocus").Call(p.nav[statusRequests])
+		return
+	}
+	if w.panel.hwnd == 0 || w.panel.page != statusRequests {
+		// A read that finishes after the person left the Requests page.
+		w.forgetRequestCode()
+	}
+	if w.panel.hwnd != 0 {
+		w.updateStatus()
 	}
 }
 
@@ -456,6 +566,7 @@ type statusWindow struct {
 	font, headline, label, brand                 uintptr
 	labels, values, nav                          [4]uintptr
 	icon                                         windows.Handle
+	code, validity                               string
 	page                                         int
 	contrast                                     bool
 	last                                         trayView
@@ -471,6 +582,7 @@ func (w *trayWindow) closeStatus() {
 	}
 	destroyTrayWindow.Call(p.hwnd)
 	w.panel = statusWindow{}
+	w.forgetRequestCode()
 	destroyTrayIcon(p.icon)
 	for _, f := range []uintptr{p.font, p.headline, p.label, p.brand} {
 		if f != 0 {
@@ -593,7 +705,9 @@ func (w *trayWindow) updateStatus() {
 	contrast := trayHighContrast()
 	origin := consoleOrigin(s.ConsoleURL)
 	_, err := RequestURL(s)
-	if p.background != nil && p.last == v && p.contrast == contrast && p.origin == origin && p.canRequest == (err == nil) {
+	code, validity := w.requestCodeView()
+	if p.background != nil && p.last == v && p.contrast == contrast && p.origin == origin && p.canRequest == (err == nil) &&
+		p.code == code && p.validity == validity {
 		return
 	}
 	if p.background == nil || p.icon == 0 || p.last.glyph != v.glyph || p.contrast != contrast {
@@ -606,12 +720,13 @@ func (w *trayWindow) updateStatus() {
 		p.background = statusArtwork(v.glyph, contrast)
 	}
 	p.last, p.contrast, p.origin, p.canRequest = v, contrast, origin, err == nil
+	p.code, p.validity = code, validity
 	p.selectPage(p.page)
 }
 
 func (p *statusWindow) selectPage(page int) {
 	p.page = page
-	c := p.last.content(page, p.origin, p.canRequest)
+	c := p.last.contentWithCode(page, p.origin, p.canRequest, p.code, p.validity)
 	set := func(h uintptr, text string) {
 		traySetText.Call(h, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(text))))
 	}

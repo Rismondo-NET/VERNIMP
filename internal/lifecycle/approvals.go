@@ -22,15 +22,19 @@ type ApprovalQuestion struct {
 	Action                                                    string
 	CertificateID, ConsumerID, BindingID, ConnectionID, DNSID string
 	JobID, WorkerHostID, DeploymentID                         string
-	AgentVersion, AgentSHA256                                 string
-	MCPPreview                                                bool
-	CAProfileID                                               string
-	ACMEProfileID                                             string
-	ACMEAccountID                                             string
-	VersionID                                                 string
-	CAFingerprint                                             string
-	TemplateAssignment                                        TemplateAssignment
-	SignedCA                                                  *issuingca.SignedCertificate
+	// AdoptionEnvironment is the environment an administrator chose for an
+	// unassigned adoption request. It is the one environment a caller states,
+	// and only for a host whose network belongs to no environment.
+	AdoptionEnvironment       string
+	AgentVersion, AgentSHA256 string
+	MCPPreview                bool
+	CAProfileID               string
+	ACMEProfileID             string
+	ACMEAccountID             string
+	VersionID                 string
+	CAFingerprint             string
+	TemplateAssignment        TemplateAssignment
+	SignedCA                  *issuingca.SignedCertificate
 	// BindingKind and BindingParams are the place a pairing would create.
 	BindingKind   string
 	BindingParams map[string]string
@@ -55,6 +59,9 @@ func (s *Service) scopeAndRetryJob(ctx context.Context, q ApprovalQuestion) (app
 	}
 	if err != nil {
 		return approval.Scope{}, j, err
+	}
+	if initializationJob(j) {
+		return approval.Scope{}, j, invalid("the first setup of a binding resumes only under the approval it was started with; no retry approval can be given for it")
 	}
 	sc, err := s.jobScope(ctx, j)
 	// A delayed removal still requires the exact receipt and version.
@@ -144,8 +151,21 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		if err != nil {
 			return sc, err
 		}
+		if h.Unassigned {
+			// A network configured since the request decides the environment:
+			// the preview refuses as the confirmation would, with the reason.
+			if err := s.adoptionNetworkClaimed(h); err != nil {
+				return sc, err
+			}
+			if err := checkEnvironment(q.AdoptionEnvironment); err != nil {
+				return sc, invalid("choose the environment for the host requesting adoption from an unassigned network")
+			}
+			h.Environment = q.AdoptionEnvironment
+		} else if q.AdoptionEnvironment != "" {
+			return sc, invalid("only a host requesting adoption from an unassigned network takes an environment")
+		}
 		// The same scope the confirmation itself is admitted under.
-		return approval.Scope{Action: q.Action, WorkerHost: h.ID}, nil
+		return WorkerConfirmScope(h), nil
 	case approval.ActionEnableWorkerDelivery:
 		h, err := workerchan.GetHost(ctx, db, q.WorkerHostID)
 		if err != nil {

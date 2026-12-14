@@ -365,6 +365,62 @@ function Get-WorkerCertificates {
     try { return ,$store.Certificates } finally { $store.Dispose() }
 }
 
+# Display text for an explicit inspection (feature certificate-details). A name never selects,
+# matches or authorizes anything; the fingerprint identifies the leaf. Only one simple name per
+# subject and issuer and the subject alternative dNSName entries are read: no distinguished name,
+# e-mail, UPN, URI, IP, raw data or key. Each part is read on its own, so a name that cannot be
+# read or shown is left out and the rest of the inventory stays as it is. The server accepts
+# exactly these character classes and bounds (internal/workerchan/certificate_details.go).
+$script:WorkerDisplayName = '\A[A-Za-z0-9\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u017F*][A-Za-z0-9\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u017F ._*(),:/+-]{0,63}\z'
+$script:WorkerDetailDnsNames = 4
+function Get-WorkerDisplayName([string] $Value) {
+    $Value = $Value.Trim()
+    if ($Value -cmatch $script:WorkerDisplayName) { return $Value }
+    return ''
+}
+function Test-WorkerDetailDnsName([string] $Name) {
+    if ($Name.Length -gt 253) { return $false }
+    if ($Name.StartsWith('*.')) { $Name = $Name.Substring(2) }
+    foreach ($label in $Name.Split('.')) {
+        if ($label -cnotmatch '\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z') { return $false }
+    }
+    return $true
+}
+function Get-WorkerSanDnsNames($Certificate) {
+    # CertEnroll decodes the extension; no hand-written ASN.1. Other name types are skipped.
+    $extension = $Certificate.Extensions['2.5.29.17']
+    if ($null -eq $extension) { return }
+    $san = $null
+    try {
+        $san = New-Object -ComObject 'X509Enrollment.CX509ExtensionAlternativeNames' -ErrorAction Stop
+        $san.InitializeDecode(1, [Convert]::ToBase64String($extension.RawData))
+        foreach ($name in $san.AlternativeNames) {
+            if ($name.Type -eq 3) { [string]$name.strValue }
+        }
+    } finally {
+        if ($null -ne $san) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($san) }
+    }
+}
+function Get-WorkerCertificateDetails($Certificate) {
+    $details = [ordered]@{}
+    $simple = [Security.Cryptography.X509Certificates.X509NameType]::SimpleName
+    try { $name = Get-WorkerDisplayName $Certificate.GetNameInfo($simple, $false); if ($name) { $details.name = $name } } catch { }
+    try { $issuer = Get-WorkerDisplayName $Certificate.GetNameInfo($simple, $true); if ($issuer) { $details.issuer = $issuer } } catch { }
+    try {
+        $names = [Collections.Generic.List[string]]::new()
+        $more = $false
+        foreach ($value in @(Get-WorkerSanDnsNames $Certificate)) {
+            $dns = ([string]$value).ToLowerInvariant()
+            if (!(Test-WorkerDetailDnsName $dns) -or $names.Contains($dns)) { continue }
+            if ($names.Count -ge $script:WorkerDetailDnsNames) { $more = $true; break }
+            $names.Add($dns)
+        }
+        if ($names.Count) { $details.dns_names = [string[]]$names.ToArray() }
+        if ($more) { $details.more_dns_names = $true }
+    } catch { }
+    return $details
+}
+
 # The discovery report describes local selections. Do not retain native objects, paths,
 # exception text, undocumented settings or commands in it. A report never authorizes a write.
 function Add-WorkerDiscoveredUse($Scan, [string] $Place, [byte[]] $Hash, [string] $Endpoint = '', [string] $Fingerprint = '', [string] $Store = 'My') {

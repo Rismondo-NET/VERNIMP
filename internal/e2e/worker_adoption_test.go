@@ -251,6 +251,15 @@ func TestBulkEnrollmentCodeExpiresAtItsDeadline(t *testing.T) {
 	// The host that enrolled in time still waits for review.
 	wantPendingWithoutCertificate(t, w, before)
 
+	admin.must(204, "DELETE", enrollmentCodes+"/"+codeID+"/record", nil)
+	wantDevices(t, "expired bulk code", codesByID(t, admin, enrollmentCodes+"?includeDeleted=true")[codeID], map[string]string{before.ID: "revoked"})
+	var wasActive bool
+	backupOK(t, w.app.DB.SQL().QueryRow(`SELECT json_extract(detail,'$.was_active') FROM audit_log
+		WHERE action='worker.bulk_code_deleted' AND object_id=?`, codeID).Scan(&wasActive))
+	if wasActive {
+		t.Fatal("deletion audit described an expired code as active")
+	}
+
 	// A deadline that has passed, or is not a time, is refused.
 	for _, expires := range []any{w.clk.Now().UTC().Add(-time.Minute).Format(time.RFC3339), "tomorrow", nil} {
 		status, _ := admin.do("POST", enrollmentCodes, map[string]any{"name": "Bad deadline", "environment": "lab", "expiresAt": expires}, nil)
@@ -359,6 +368,44 @@ func TestCodeFreeAdoptionNeedsEnvironmentAtConfirmation(t *testing.T) {
 	wantRefusal(t, "confirm a rejected adoption", status)
 }
 
+func TestAdoptionRejectsUnassignedSourceWhenSwitchedOffWithoutCreatingAHost(t *testing.T) {
+	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true})
+	w.cfg.DisableUnassignedWorkerAdoption = true
+	enableWorkers(w)
+	s := workerServer(t, w)
+	d := newWorkerDouble(t, w, s, "unassigned.example.test")
+	d.Source = "127.0.0.4"
+	status, err := d.Adopt(w.ctx)
+	wantWorkerStatus(t, 403, status, err)
+	if len(objects(w.admin().must(200, "GET", "/api/v1/hosts", nil)["hosts"])) != 0 {
+		t.Fatal("address refusal left a pending host")
+	}
+}
+
+func TestBulkDevicesShowApprovalAndIdentityDeadlines(t *testing.T) {
+	w := newWorld(t)
+	enableWorkers(w)
+	s := workerServer(t, w)
+	admin := w.admin()
+	item, code := createEnrollmentCode(t, admin, map[string]any{"name": "Temporary fleet", "environment": "lab"})
+	id := str(item["id"])
+	active := enrol0(t, w, s, "approved.lab.test", code)
+	pending := enrol0(t, w, s, "waiting.lab.test", code)
+	if active.ID == "" || pending.ID == "" {
+		t.Fatal("expected two pending hosts")
+	}
+	admin.must(200, "POST", "/api/v1/hosts/"+active.ID+"/confirm", map[string]string{"fingerprint": active.Fingerprint()})
+	status, err := active.Claim(w.ctx)
+	wantWorkerStatus(t, 200, status, err)
+
+	w.clk.Advance(24 * time.Hour)
+	wantDevices(t, "approval deadline", codesByID(t, w.admin(), enrollmentCodes)[id],
+		map[string]string{active.ID: "active", pending.ID: "request_expired"})
+	w.clk.Advance(30 * 24 * time.Hour)
+	wantDevices(t, "identity expired", codesByID(t, w.admin(), enrollmentCodes)[id],
+		map[string]string{active.ID: "expired", pending.ID: "request_expired"})
+}
+
 func TestAdoptionRequiresTheProductionHostApproval(t *testing.T) {
 	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true})
 	enableWorkers(w)
@@ -423,4 +470,230 @@ func TestPreparedEnrollmentOnlyAndBulkRevocation(t *testing.T) {
 	if h := hostView(t, w, b.ID); h["state"] != "revoked" || h["adoptionDisabled"] != true {
 		t.Fatal("host detail did not reflect revocation and disabled adoption")
 	}
+}
+
+// codesByID lists the codes at path and indexes them by id. Every entry must
+// carry a devices array, never null, whose entries hold only id, hostname and
+// state.
+func codesByID(t *testing.T, c *client, path string) map[string]map[string]any {
+	t.Helper()
+	out := map[string]map[string]any{}
+	for _, item := range objects(c.must(200, "GET", path, nil)["items"]) {
+		devices, ok := item["devices"].([]any)
+		if !ok {
+			t.Fatalf("code %v has devices %v, want an array", item["id"], item["devices"])
+		}
+		for _, d := range objects(devices) {
+			if len(d) != 3 || str(d["id"]) == "" || str(d["hostname"]) == "" || str(d["state"]) == "" {
+				t.Fatalf("code %v lists device %v, want only id, hostname and state", item["id"], d)
+			}
+		}
+		out[str(item["id"])] = item
+	}
+	return out
+}
+
+// codeDevices maps device id to state for one listed code.
+func codeDevices(item map[string]any) map[string]string {
+	out := map[string]string{}
+	devices, _ := item["devices"].([]any)
+	for _, d := range objects(devices) {
+		out[str(d["id"])] = str(d["state"])
+	}
+	return out
+}
+
+func wantDevices(t *testing.T, what string, item map[string]any, want map[string]string) {
+	t.Helper()
+	got := codeDevices(item)
+	if len(got) != len(want) {
+		t.Fatalf("%s lists devices %v, want %v", what, got, want)
+	}
+	for id, state := range want {
+		if got[id] != state {
+			t.Fatalf("%s lists devices %v, want %v", what, got, want)
+		}
+	}
+}
+
+func TestDeletingBulkEnrollmentCodeKeepsEnrolledDevices(t *testing.T) {
+	w := newWorld(t)
+	enableWorkers(w)
+	s := workerServer(t, w)
+	admin := w.admin()
+
+	// Two codes share a name. Devices belong to the code they used, not the name.
+	first, firstCode := createEnrollmentCode(t, admin, map[string]any{"name": "Fleet", "environment": "lab"})
+	second, secondCode := createEnrollmentCode(t, admin, map[string]any{"name": "Fleet", "environment": "lab"})
+	unused, _ := createEnrollmentCode(t, admin, map[string]any{"name": "Unused", "environment": "lab"})
+	firstID, secondID, unusedID := str(first["id"]), str(second["id"]), str(unused["id"])
+	if d, ok := unused["devices"].([]any); !ok || len(d) != 0 {
+		t.Fatalf("created code has devices %v, want an empty array", unused["devices"])
+	}
+
+	enrol := func(name, code string) *workerdouble.Double {
+		d := enrol0(t, w, s, name, code)
+		if d.ID == "" {
+			t.Fatalf("enrolment of %s with a fresh code was refused", name)
+		}
+		return d
+	}
+	confirmed := enrol("fleet-confirmed.lab.test", firstCode)
+	pending := enrol("fleet-pending.lab.test", firstCode)
+	other := enrol("fleet-other.lab.test", secondCode)
+	admin.must(200, "POST", "/api/v1/hosts/"+confirmed.ID+"/confirm", map[string]string{"fingerprint": confirmed.Fingerprint()})
+	status, err := confirmed.Claim(w.ctx)
+	wantWorkerStatus(t, 200, status, err)
+
+	codes := codesByID(t, admin, enrollmentCodes)
+	wantDevices(t, "first Fleet code", codes[firstID], map[string]string{confirmed.ID: "active", pending.ID: "pending"})
+	wantDevices(t, "second Fleet code", codes[secondID], map[string]string{other.ID: "pending"})
+	wantDevices(t, "unused code", codes[unusedID], map[string]string{})
+	if strings.Contains(w.answers.String(), `"devices":null`) {
+		t.Fatal("a code was listed with devices null")
+	}
+
+	// Only administrators delete codes or list deleted ones.
+	for _, c := range []*client{w.user("operator"), w.user("viewer")} {
+		c.must(403, "DELETE", enrollmentCodes+"/"+firstID+"/record", nil)
+		c.must(403, "GET", enrollmentCodes+"?includeDeleted=true", nil)
+	}
+	admin.must(404, "DELETE", enrollmentCodes+"/bec_missing/record", nil)
+	if status, _ := admin.do("GET", enrollmentCodes+"?includeDeleted=yes", nil, nil); status != 400 {
+		t.Fatalf("includeDeleted=yes: %d, want 400", status)
+	}
+
+	// Deleting an active code revokes it, rejects its pending request and
+	// hides it from the list. The confirmed host keeps working.
+	admin.must(204, "DELETE", enrollmentCodes+"/"+firstID+"/record", nil)
+	codes = codesByID(t, admin, enrollmentCodes)
+	if _, ok := codes[firstID]; ok {
+		t.Fatal("deleted code is still listed")
+	}
+	if str(codes[secondID]["revokedAt"]) != "" || str(codes[secondID]["deletedAt"]) != "" {
+		t.Fatalf("deleting one Fleet code changed the other: %v", codes[secondID])
+	}
+	wantDevices(t, "second Fleet code after the first was deleted", codes[secondID], map[string]string{other.ID: "pending"})
+	all := codesByID(t, admin, enrollmentCodes+"?includeDeleted=true")
+	deleted := all[firstID]
+	if deleted == nil {
+		t.Fatal("includeDeleted=true omits the deleted code")
+	}
+	for _, field := range []string{"deletedAt", "revokedAt"} {
+		if _, err := time.Parse(time.RFC3339, str(deleted[field])); err != nil {
+			t.Fatalf("deleted code %s %v: %v", field, deleted[field], err)
+		}
+	}
+	if !w.clk.Now().Truncate(time.Millisecond).Equal(mustTime(t, str(deleted["deletedAt"]))) {
+		t.Fatalf("deletedAt %v is not the injected clock %s", deleted["deletedAt"], w.clk.Now())
+	}
+	wantDevices(t, "deleted code", deleted, map[string]string{confirmed.ID: "active", pending.ID: "revoked"})
+	if str(all[secondID]["deletedAt"]) != "" {
+		t.Fatal("includeDeleted marked a live code deleted")
+	}
+	_, status, err = confirmed.Poll(w.ctx)
+	wantWorkerStatus(t, 204, status, err)
+	if h := hostView(t, w, confirmed.ID); h[fieldBulkCodeName] != "Fleet" || h["state"] != "active" {
+		t.Fatalf("confirmed host lost its code reference: %v", h)
+	}
+	status, err = pending.Claim(w.ctx)
+	if err != nil || status == 200 {
+		t.Fatalf("pending host of a deleted code claimed a certificate: %d %v", status, err)
+	}
+	late := enrol0(t, w, s, "fleet-late.lab.test", firstCode)
+	if late.ID != "" {
+		t.Fatal("deleted code created a host")
+	}
+	var digests int
+	backupOK(t, w.app.DB.SQL().QueryRow("SELECT COUNT(*) FROM worker_bulk_codes WHERE id=? AND digest IS NOT NULL", firstID).Scan(&digests))
+	if digests != 0 {
+		t.Fatal("deleted code kept its digest")
+	}
+
+	// Deleting again changes nothing.
+	before := deleted["deletedAt"]
+	w.clk.Advance(time.Minute)
+	admin.must(204, "DELETE", enrollmentCodes+"/"+firstID+"/record", nil)
+	if again := codesByID(t, admin, enrollmentCodes+"?includeDeleted=true")[firstID]; again["deletedAt"] != before {
+		t.Fatalf("second delete moved deletedAt from %v to %v", before, again["deletedAt"])
+	}
+
+	// The older DELETE still only revokes. Deleting a revoked code keeps its
+	// revocation time.
+	admin.must(204, "DELETE", enrollmentCodes+"/"+secondID, nil)
+	revoked := codesByID(t, admin, enrollmentCodes)[secondID]
+	if revoked == nil || str(revoked["revokedAt"]) == "" || str(revoked["deletedAt"]) != "" {
+		t.Fatalf("revocation by the older DELETE: %v", revoked)
+	}
+	w.clk.Advance(time.Minute)
+	admin.must(204, "DELETE", enrollmentCodes+"/"+secondID+"/record", nil)
+	gone := codesByID(t, admin, enrollmentCodes+"?includeDeleted=true")[secondID]
+	if gone["revokedAt"] != revoked["revokedAt"] || str(gone["deletedAt"]) == "" {
+		t.Fatalf("deleting a revoked code: %v, revoked at %v", gone, revoked["revokedAt"])
+	}
+	wantDevices(t, "deleted revoked code", gone, map[string]string{other.ID: "revoked"})
+
+	admin.must(200, "GET", "/api/v1/audit", nil)
+	if n := strings.Count(w.answers.String(), "worker.bulk_code_deleted"); n < 2 {
+		t.Fatalf("audit answer shows %d deletions, want at least 2", n)
+	}
+	for _, code := range []string{firstCode, secondCode} {
+		if strings.Count(w.answers.String(), code) != 1 {
+			t.Fatal("an enrollment code appears in more than the answer that created it")
+		}
+		if strings.Contains(w.logs.String(), code) {
+			t.Fatal("an enrollment code is in the logs")
+		}
+	}
+}
+
+func TestRestoreKeepsDeletedBulkEnrollmentCodeDeleted(t *testing.T) {
+	w := newWorld(t)
+	enableWorkers(w)
+	s := workerServer(t, w)
+	c := w.admin()
+	item, code := createEnrollmentCode(t, c, map[string]any{"name": "Fleet", "environment": "lab"})
+	id := str(item["id"])
+	d := enrol0(t, w, s, "restored.lab.test", code)
+	if d.ID == "" {
+		t.Fatal("enrolment with a fresh code failed")
+	}
+	activateWorker(t, w, d)
+	c.must(204, "DELETE", enrollmentCodes+"/"+id+"/record", nil)
+	_, archive := w.copyBackup()
+	w.restoreFrom(archive)
+	admin := w.admin()
+	if _, ok := codesByID(t, admin, enrollmentCodes)[id]; ok {
+		t.Fatal("restore listed a deleted code again")
+	}
+	restored := codesByID(t, admin, enrollmentCodes+"?includeDeleted=true")[id]
+	if restored == nil || str(restored["deletedAt"]) == "" {
+		t.Fatalf("restored deleted code: %v", restored)
+	}
+	wantDevices(t, "restored devices", restored, map[string]string{d.ID: "suspended"})
+}
+
+// enrol0 asks to enrol with code and returns the double. Its ID is empty when
+// the request was refused.
+func enrol0(t *testing.T, w *world, s *httptest.Server, name, code string) *workerdouble.Double {
+	t.Helper()
+	refillBootstrap(w)
+	d := newWorkerDouble(t, w, s, name)
+	status, err := d.Enrol(w.ctx, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != 202 && d.ID != "" {
+		t.Fatalf("refused enrolment %d left a host id", status)
+	}
+	return d
+}
+
+func mustTime(t *testing.T, s string) time.Time {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
 }

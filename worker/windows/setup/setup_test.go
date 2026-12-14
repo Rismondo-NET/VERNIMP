@@ -53,6 +53,11 @@ func TestBootstrapPayload(t *testing.T) {
 	if strings.Contains(strings.ToLower(script), "-executionpolicy") {
 		t.Error("installer must respect the local execution policy")
 	}
+	// Hiding a window after PowerShell starts still flashes a console.
+	if !regexp.MustCompile(`(?m)^\s*nsExec::Exec [^\r\n]* -STA -File "\$INSTDIR\\Wizard\.ps1"\$R1'\s+Pop \$0`).MatchString(script) ||
+		strings.Contains(script, "ExecWait ") || strings.Contains(script, "-WindowStyle") {
+		t.Error("launch the interactive WPF wizard without a console and collect its exit status")
+	}
 	// Caller parameters are data for Unattended.ps1, never part of a command line.
 	for _, line := range strings.Split(script, "\n") {
 		if (strings.Contains(line, "ExecWait") || strings.Contains(line, "nsExec::")) && (strings.Contains(line, "$Arguments") || strings.Contains(line, "$CMDLINE")) {

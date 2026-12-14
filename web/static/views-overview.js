@@ -29,9 +29,13 @@
     }
     return total;
   }
-  const verifiedText = ({ total, verified }) => `${verified} of ${count(total, 'binding')} verified live`;
+  // Bindings without a live check (the Windows store, read-back places) are never counted as verified
+  // or as failing it: the denominator is only what a live probe can check.
+  const verifiedText = ({ total, verified, unprobed }) => unprobed >= total
+    ? `${count(total, 'binding')} · no live check`
+    : `${verified} of ${count(total - unprobed, 'binding')} verified live`;
   const otherBindings = ({ unprobed, failed, inProgress, notVerified }) =>
-    [unprobed && `${unprobed} bound, cannot be probed`, failed && `${failed} failed`,
+    [unprobed && `${unprobed} without live check (read back only)`, failed && `${failed} failed`,
       inProgress && `${inProgress} in progress`, notVerified && `${notVerified} not verified`].filter(Boolean).join(' · ');
   function bindingStatus(c) {
     const counts = bindingCounts(c);
@@ -683,7 +687,9 @@
           ${figure('#certificates', 'Certificates', certificates.length, inventoryNote || 'View inventory')}
           ${figure(focus ? certificateLink(focus.id) : '#certificates', 'Next expiry', expiry, focus?.name, !next && past ? 'needs-action' : '')}
           ${figure('#deployments', 'Binding verification', bindings.total
-            ? html`${bindings.verified} of ${bindings.total}<span class="overview-figure-unit"> ${bindings.total === 1 ? 'binding' : 'bindings'} verified live</span>`
+            ? (bindings.unprobed >= bindings.total
+              ? html`${bindings.total}<span class="overview-figure-unit"> ${bindings.total === 1 ? 'binding' : 'bindings'} · no live check</span>`
+              : html`${bindings.verified} of ${bindings.total - bindings.unprobed}<span class="overview-figure-unit"> ${bindings.total - bindings.unprobed === 1 ? 'binding' : 'bindings'} verified live</span>`)
             : 'No bindings', otherBindings(bindings), `overview-binding-figure${bindings.failed ? ' needs-action' : ''}`)}
           ${figure('#alerts', 'Open alerts', open.length, [open.length && count(errors, 'error'),
             clearedCount && `${clearedCount} cleared by you, still open`].filter(Boolean).join(' · ') || 'View alert history', errors > 0 ? 'needs-action' : '')}

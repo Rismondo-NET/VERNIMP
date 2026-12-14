@@ -17,8 +17,7 @@
       ? 'Request a certificate for this server. An administrator or your team reviews it before anything is issued.'
       : 'Request a certificate for a service your team owns. An administrator or your team reviews it before anything is issued.');
     if (disabled) return empty('No requests yet', 'New requests are turned off by server policy. Ask an administrator if you need a certificate.');
-    if (admin) return empty('No requests yet', 'Requests from teams appear here for review.');
-    if (ui.may('manage')) return empty('No requests yet', 'Requests come from team members. Create a team and give it consumers and a certificate authority to let its members ask for certificates.',
+    if (admin) return empty('No requests yet', 'Requests from enrolled computers and from team members appear here for review. Create a team to let its members request certificates.',
       linkButton('Open Teams', '#settings/teams'));
     return empty('No requests yet', issuerMissing
       ? 'Your team has no certificate authority for this environment yet. Ask an administrator to assign one.'
@@ -35,73 +34,491 @@
 
   const matchesHost = (c, host) => c.hostname && c.hostname.toLowerCase() === host.toLowerCase();
 
-  // The agent link is a filter, never a grant. Resolve the admin shortcut
-  // separately so an unassigned service cannot enter a team request.
-  async function adminDestination(host) {
+  // A device code can queue one request. It cannot grant an authenticated
+  // session, select a different host, or approve issuance or delivery.
+  const requestPlace = (value) => ({
+    auto: '', windows_ldaps: 'ldaps', files: 'pem_files', openclaw: 'openclaw_gateway',
+    tomcat: 'pkcs12_unit',
+  })[value] ?? value;
+  const destinationName = (value) => ({
+    auto: 'Let the administrator choose', files: 'Certificate and key files',
+    openclaw: 'OpenClaw gateway', tomcat: 'Tomcat',
+  })[value] || V.model.PLACE_LABELS[requestPlace(value)] || 'Service on this host';
+
+  V.requestDestinationName = destinationName;
+
+  V.deviceRequestPage = (hostname, showGate, signIn) => {
+    const section = signIn ? html`class="gate-panel device-request" role="main"` : html`class="device-request"`;
+    showGate(html`<section ${section}>
+      ${signIn ? html`<h1>Request a certificate</h1>` : html`<h2 id="modal-title">Request a certificate</h2>`}
+      <p class="break"><strong>${hostname}</strong></p>
+      <p>Ask an administrator to set up a certificate for this computer.</p>
+      <form id="device-form" autocomplete="off">
+        <div class="field" id="device-code-field"><label for="device-code">Code from this computer</label>
+          <div class="code-entry">
+            <input id="device-code" type="password" maxlength="13" autocomplete="one-time-code" spellcheck="false" autocapitalize="characters"
+              required aria-describedby="device-code-hint device-error" autofocus />
+            <button type="button" id="device-code-reveal" aria-controls="device-code" aria-pressed="false">Show</button>
+          </div>
+          <small id="device-code-hint">Open Request certificate in the agent tray, or run <code>sudo vernimp-agent request</code> on Linux. The code has 10 characters and is valid for up to 10 minutes.</small>
+        </div>
+        <p class="code-verified" id="device-code-verified" hidden><span class="status-chip success">Code accepted</span>
+          <button type="button" class="link" id="device-code-change">Change code</button></p>
+        <div id="device-choice" hidden></div>
+        <p role="alert" id="device-error" hidden></p>
+        <button type="submit" class="primary">Continue</button>
+      </form>
+      ${signIn ? html`<div class="device-signin">
+        <p>Have permission to issue certificates?</p>
+        <button type="button" id="device-sign-in">Sign in to continue without a code</button>
+      </div>` : html`<button type="button" id="device-sign-in">Cancel</button>`}
+    </section>`);
+    const form = $('#device-form');
+    const field = $('#device-code');
+    const choice = $('#device-choice');
+    const error = $('#device-error');
+    const submit = $('button[type="submit"]', form);
+    const login = $('#device-sign-in');
+    const signInBox = $('.device-signin');
+    const reveal = $('#device-code-reveal');
+    const codeField = $('#device-code-field');
+    const verified = $('#device-code-verified');
+    login.onclick = () => { field.value = ''; (signIn || closeModal)(); };
+    // The code is short-lived and read off the tray next to the person: they may show it while typing.
+    reveal.onclick = () => {
+      const showing = field.type === 'text';
+      field.type = showing ? 'password' : 'text';
+      reveal.textContent = showing ? 'Show' : 'Hide';
+      reveal.setAttribute('aria-pressed', String(!showing));
+      field.focus();
+    };
+    const say = (text, tone = 'error') => {
+      error.textContent = text;
+      error.className = tone === 'error' ? 'error-text' : 'notice';
+      error.hidden = false;
+    };
+    const reset = () => {
+      choice.hidden = true;
+      ui.put(choice, '');
+      error.hidden = true;
+      codeField.hidden = false;
+      verified.hidden = true;
+      if (signInBox) signInBox.hidden = false;
+      submit.textContent = 'Continue';
+    };
+    field.oninput = reset;
+    $('#device-code-change').onclick = () => {
+      reset();
+      field.value = '';
+      field.focus();
+    };
+    let keep = false; // the accepted code stays in the field when only the destination was refused
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const body = { hostname, code: field.value.toUpperCase().replace(/[\s-]/g, '') };
+      if (!/^[A-HJ-NP-Z2-9]{10}$/.test(body.code)) {
+        say('Enter the 10 characters shown by the agent.');
+        field.focus();
+        return;
+      }
+      const sending = !choice.hidden;
+      submit.disabled = login.disabled = field.readOnly = true;
+      error.hidden = true;
+      try {
+        if (!sending) {
+          const { destinations } = await api.call('deviceRequestOptions', { body });
+          if (!form.isConnected) return;
+          ui.put(choice, html`<div class="field">
+            <label for="device-destination">What will use this certificate?</label>
+            <select id="device-destination">${destinations.map((d) => html`<option value="${d}">${destinationName(d)}</option>`)}</select>
+            <small>If your service is missing, choose “Let the administrator choose”. The administrator can inspect the host first.</small>
+          </div>`);
+          choice.hidden = false;
+          // The accepted code is settled: it is not typed again, and signing in instead is no longer the question.
+          codeField.hidden = true;
+          verified.hidden = false;
+          if (signInBox) signInBox.hidden = true;
+          submit.textContent = 'Send request';
+          $('#device-destination').focus();
+          return;
+        }
+        body.destination = $('#device-destination').value;
+        await api.call('submitDeviceRequest', { body });
+        if (!form.isConnected) return;
+        // 202 is also the answer when the same request was already waiting: it is kept, never doubled.
+        // The code is spent; the agent learns that at its next check-in and then shows a new one.
+        const asked = destinationName(body.destination);
+        if (!signIn) {
+          closeModal();
+          toast(`Request for ${hostname} (${asked}) is waiting for an administrator’s review. Nothing is installed before that.`, { tone: 'success' });
+          return;
+        }
+        showGate(html`<section class="gate-panel device-request" role="main">
+          <h1 tabindex="-1" autofocus>Request sent</h1>
+          <p>Requested <strong>${asked}</strong> for <strong class="break">${hostname}</strong>. It is waiting for an administrator’s review in the console. If this computer had already asked for the same thing, that request was kept and no second one was made.</p>
+          <p>Nothing has been installed yet. Only administrators can see the status of this request; ask them if you need to know the outcome. The code you entered is used up: the agent shows a new one after its next check-in. You can close this page.</p>
+        </section>`);
+      } catch (problem) {
+        if (!form.isConnected) return;
+        if (problem.status === 409 && sending && /not offered/i.test(problem.message || '')) {
+          // The code stays valid: only the destination no longer fits. Offer what the host offers now.
+          keep = true;
+          await offerAgain(body.destination, body.code);
+          return;
+        }
+        if (problem.status === 409) {
+          // Waiting is the answer: the open request has to be reviewed first, and another code cannot change that.
+          settleWaiting();
+          return;
+        }
+        if (sending || problem.status === 403) reset();
+        say(problem.status === 403 ? `That code wasn’t accepted for ${hostname}. If it was just used or has run out, the agent shows a new code after its next check-in, which can take a minute. Wait for the new code in the agent tray, then enter it. If none appears, ask an administrator whether requests are enabled.`
+          : problem.status === 429 ? 'Too many attempts. Wait a minute before trying again.'
+          : problem.status === 404 ? 'This console does not support device codes. Sign in to continue.'
+          : V.forms.explain(problem, { write: sending }));
+        field.focus();
+        if (problem.status === 403) field.select();
+      } finally {
+        body.code = '';
+        if (sending && !keep) field.value = '';
+        keep = false;
+        submit.disabled = login.disabled = field.readOnly = false;
+      }
+    };
+    // The host already has a request waiting. Nothing here can move it on: an administrator reviews it.
+    function settleWaiting() {
+      reset();
+      field.value = '';
+      codeField.hidden = true;
+      submit.hidden = true;
+      if (!signIn) login.textContent = 'Close';
+      say(`A request for ${hostname} is already waiting for an administrator’s review. Ask an administrator to review it in the console. You don’t need another code: this computer can ask again once that request has been decided.`, 'info');
+      error.setAttribute('tabindex', '-1');
+      error.focus();
+    }
+    // The destination chosen is no longer offered for this host. The accepted code still works.
+    async function offerAgain(refused, code) {
+      try {
+        const { destinations } = await api.call('deviceRequestOptions', { body: { hostname, code } });
+        if (!form.isConnected) return;
+        const select = $('#device-destination');
+        ui.put(select, html`${destinations.map((d) => html`<option value="${d}">${destinationName(d)}</option>`)}`);
+        say(`${destinationName(refused)} is no longer offered for ${hostname}. Choose another destination; the code you entered still works.`, 'info');
+        select.focus();
+      } catch {
+        if (!form.isConnected) return;
+        reset();
+        field.value = '';
+        say(`That destination is no longer offered for ${hostname}, and the choices could not be read again. Enter the code again to see what the host offers now.`);
+        field.focus();
+      }
+    }
+  };
+
+  V.actions.register('request-with-code', () => {
+    const { host, disabled } = V.current.data;
+    if (!host || disabled) return;
+    V.deviceRequestPage(host, openModal);
+    $('#device-code').focus();
+  });
+
+  // A tray link selects a machine. Access is still determined by the session.
+  // What was asked for is kept through every step: it is shown, never silently replaced.
+  const platformOf = (details) => details.linux ? 'linux' : details.agent_version || details.windows_payload_version || details.agent_platform === 'windows' ? 'windows' : 'unknown';
+  // Linux units for PKCS#12 and OpenClaw exist only where a root administrator allowed them on the host.
+  const linuxAllowed = (kind, details) => kind.kind === 'pkcs12_unit' ? !!details.linux?.pkcs12_units?.some((u) => details.linux.units?.includes(u))
+    : kind.kind === 'openclaw_gateway' ? !!details.linux?.openclaw_units?.some((u) => details.linux.units?.includes(u)) : true;
+
+  /**
+   * The requested destination against what this host offers: available (and confirmed or not), not found
+   * by the last inspection, not allowed on the host, or not a destination of this platform.
+   */
+  function requestedPlace(destination, { kinds, places, hidden, inspection, linux }) {
+    if (!destination) return null;
+    const label = destinationName(destination);
+    if (destination === 'auto') return { label, state: 'auto' };
+    const kind = requestPlace(destination);
+    const offered = places.find((k) => k.kind === kind);
+    if (offered) return { label, kind, state: offered.presence === 'unknown' && !linux ? 'unconfirmed' : 'available' };
+    if (hidden.some((k) => k.kind === kind)) return { label, kind, state: 'absent', at: inspection?.at };
+    if (linux && kinds.some((k) => k.kind === kind)) return { label, kind, state: 'not_allowed' };
+    return { label, kind, state: 'unsupported' };
+  }
+
+  async function adminDestination(host, device, destination) {
     try {
       const { hosts } = await api.call('hosts');
-      const matches = (hosts || []).filter(h => h.state !== 'revoked' && matchesHost(h, host));
-      if (matches.length !== 1) return { reason: matches.length
+      const matches = (hosts || []).filter(h => h.state !== 'revoked' && matchesHost(h, host) && (!device || h.id === device));
+      if (matches.length !== 1) return { destination, reason: matches.length
         ? 'Several hosts have this name. Check their addresses in Hosts.'
         : 'No enrolled host has this name. Check the name or enroll the server in Hosts.' };
       const [machine] = matches;
       if (machine.state !== 'active' || !machine.connection_profile_id)
-        return { machine, reason: 'This host needs an active agent connection. Review its enrollment and status.' };
-      const { consumers } = await api.call('consumers');
-      return { machine, services: consumers.filter(c => c.connectionProfileId === machine.connection_profile_id) };
+        return { destination, machine, reason: 'Finish enrollment in Hosts before choosing a certificate.' };
+      await V.hostInspection?.follow();
+      const [{ consumers }, { connectionProfiles }, { adapters }, details] = await Promise.all([
+        api.call('consumers'), api.call('connectionProfiles'), api.call('adapters'), api.call('host', { params: { id: machine.id } }),
+      ]);
+      const profile = connectionProfiles.find(p => p.id === machine.connection_profile_id);
+      const adapter = adapters.find(a => a.type === profile?.adapter && a.capabilities?.async_external_actor);
+      if (!profile || !adapter || details.id !== machine.id || details.state !== 'active' || details.connection_profile_id !== profile.id)
+        return { destination, machine, reason: 'The agent connection changed. Review the host before continuing.' };
+      const services = consumers.filter(c => c.connectionProfileId === profile.id);
+      const platform = platformOf(details);
+      const linux = platform === 'linux';
+      const inspection = V.model.windowsInspection(details);
+      if (platform === 'unknown') return { destination, machine: details, profile, services, places: [], platform, linux,
+        requested: destination ? { label: destinationName(destination), state: 'unsupported' } : null, needsInspection: true };
+      const kinds = V.model.bindingKinds({ agentPlatform: platform }, adapter).filter((k) => !linux || linuxAllowed(k, details));
+      const { places, hidden } = V.model.bindingPlaces(kinds, inspection);
+      const visible = places.filter(k => linux || k.presence !== 'unknown');
+      const allKinds = V.model.bindingKinds({ agentPlatform: platform }, adapter);
+      const requested = requestedPlace(destination, { kinds: allKinds, places, hidden, inspection, linux });
+      // Only a confirmed, offered destination is chosen for the person. Anything else waits for their choice.
+      const suggestion = requested?.state === 'available' ? requested.kind : '';
+      // A requested service that is offered but not confirmed stays in the list, marked, so it can be chosen knowingly.
+      const listed = requested?.state === 'unconfirmed' && !visible.some((k) => k.kind === requested.kind)
+        ? [...visible, places.find((k) => k.kind === requested.kind)] : visible;
+      return { destination, machine: details, profile, services, places: listed, linux, platform, suggestion, requested, inspection,
+        needsInspection: !linux && !visible.some(k => !V.model.isStore(k)) };
     } catch (error) {
       if (error.status === 401 || error.updateHold) throw error;
-      return { reason: 'Couldn’t load the host and its services. Check Hosts and try again.' };
+      return { destination, reason: 'Couldn’t load the agent or its services. Check Hosts and try again.' };
     }
   }
 
-  function adminActions({ machine, services, reason }, issuerMissing) {
-    const hostLink = machine ? '#hosts/' + encodeURIComponent(machine.id) : '#hosts';
-    if (reason) return html`<p class="notice">${reason} <a href="${hostLink}">Open Hosts</a></p>`;
-    if (!services.length) return panel('Set up a service', html`<p>The agent is active. Add a consumer for the service that will use this certificate.</p>
-      ${linkButton('Add a consumer', '#consumers/new?connection=' + encodeURIComponent(machine.connection_profile_id), 'primary')}`);
-    return panel('Certificates for this server', html`
-      <p>${issuerMissing ? 'Your team has no available issuer for this server.' : 'This server isn’t set up for team requests.'}
-        As an administrator, you can create or bind a certificate directly. Production changes still require approval.</p>
-      ${machine.mode !== 'deliver' && html`<p class="notice">The host is in inspect mode. <a href="${hostLink}">Allow delivery</a> before installing a certificate.</p>`}
-      ${table(['Service', 'Environment', 'Certificate'], services.map(c => {
-        const path = '#consumers/' + encodeURIComponent(c.id);
-        const query = new URLSearchParams({ consumer: c.id, host: machine.hostname });
-        return [html`<a href="${path}">${c.name}</a>`, environment(c.environment),
-          c.paused ? html`Consumer paused. <a href="${path}">Review consumer</a>` : html`<div class="actions">
-            ${linkButton('New certificate', '#certificates/new?' + query, services.length === 1 ? 'primary' : '')}
-            ${linkButton('Bind existing certificate', path + '/bind')}</div>`];
-      }), 'Services on this server')}
-      <p class="hint">For team requests, check the consumer’s owner, connection, allowed names and certificate authority in <a href="#settings/teams">Teams</a>.</p>`);
+  /** What was requested, and why it is or is not offered here, with the way to find out. */
+  function requestedNotice({ requested, machine, inspection, linux }) {
+    if (!requested) return '';
+    const name = machine.hostname;
+    const inspect = V.ui.may('deploy') && button('Inspect host', { action: 'inspect-host', data: { id: machine.id } });
+    const lead = html`<strong>Requested: ${requested.label}.</strong>`;
+    switch (requested.state) {
+      case 'available': return html`<p class="next-step" id="requested-destination">${lead} It is preselected below.</p>`;
+      case 'auto': return html`<p class="next-step" id="requested-destination">${lead} Choose the destination below${linux ? '' : ', or inspect the host first to see which services it has'}.</p>`;
+      case 'unconfirmed': return html`<div class="notice" id="requested-destination" role="status"><p>${lead} ${name} hasn’t been inspected${inspection?.state === 'reported' ? ' for this service' : ' yet'}, so it isn’t confirmed. Inspect the host to confirm it, or choose another destination below.</p>
+        ${inspect && html`<div class="actions">${inspect}</div>`}</div>`;
+      case 'absent': return html`<div class="notice" id="requested-destination" role="status"><p>${lead} It wasn’t found on ${name} during the last inspection${requested.at ? html` (${when(requested.at)})` : ''}. Confirm with the requester, inspect again, or choose another destination below.</p>
+        ${inspect && html`<div class="actions">${inspect}</div>`}</div>`;
+      case 'not_allowed': return html`<p class="notice" id="requested-destination" role="status">${lead} It isn’t allowed on ${name}. A root administrator allows Linux services on the host with <code>vernimp-agent allow</code>; until then choose another destination below.</p>`;
+      default: return html`<p class="notice" id="requested-destination" role="status">${lead} ${name} can’t serve it${machine.linux ? ' on Linux' : ''}. Confirm with the requester or choose another destination below.</p>`;
+    }
   }
+
+  function adminActions(admin) {
+    const { machine, services, places, suggestion, reason, needsInspection, linux, platform, destination } = admin;
+    const hostLink = machine ? '#hosts/' + encodeURIComponent(machine.id) : '#hosts';
+    if (reason) return html`${destination && html`<p class="next-step"><strong>Requested: ${destinationName(destination)}.</strong></p>`}
+      <p class="notice">${reason} <a href="${hostLink}">Open Hosts</a></p>`;
+    const available = services.filter(c => !c.paused);
+    const name = machine.hostname;
+    // A destination is chosen for the administrator only when it is the one requested and confirmed,
+    // or, without a request, the only one there is. Never the store in place of something else.
+    const target = suggestion || (!destination && places.length === 1 ? places[0].kind : '');
+    const inspection = V.hostInspection?.status(machine.id);
+    if (platform === 'unknown') return html`${requestedNotice(admin)}${inspection}
+      <div class="notice" role="status"><p><strong>${name} hasn’t reported its platform yet.</strong> Inspect it so VERNIMP knows which destinations it can offer.</p>
+        <div class="actions">${V.ui.may('deploy') && button('Inspect host', { action: 'inspect-host', data: { id: machine.id } })}<a class="button" href="${hostLink}">Open ${name}</a></div></div>`;
+    return html`
+      ${machine.mode !== 'deliver' && html`<div class="notice" role="status">
+        <p><strong>Inspect-only mode.</strong> You can prepare the certificate now. Before it can be installed, ${name} has to be allowed to receive certificates and private keys.</p>
+        <div class="actions">${button('Allow delivery…', { action: 'host-mode', data: { id: machine.id, mode: 'deliver' } })}</div>
+      </div>`}
+      ${requestedNotice(admin)}
+      ${inspection}
+      ${panel('Where should the certificate go?', html`
+        ${available.length > 1 && html`<div class="field"><label for="request-service">Service on ${name}</label>
+          <select id="request-service" required><option value="">Choose a service…</option>
+            ${available.map(c => html`<option value="${c.id}">${c.name}</option>`)}</select></div>`}
+        ${available.length === 1 && html`<p>Service · <a href="#consumers/${encodeURIComponent(available[0].id)}">${available[0].name}</a></p>`}
+        ${!services.length && html`<p>Continuing adds <strong>${name}</strong> to Consumers so VERNIMP can deliver to this host.</p>`}
+        ${services.length > 0 && !available.length ? html`<p>Delivery is paused for every service on this host. <a href="${hostLink}">Review services</a></p>` : html`
+          <div class="field"><label for="request-place">Destination</label>
+            <select id="request-place">
+              <option value="">Choose in the next step</option>
+              ${places.map(k => html`<option value="${k.kind}" ${k.kind === target && html`selected`}>${V.model.placeLabel(k)}${k.presence === 'unknown' && !linux ? ' · not confirmed' : ''}</option>`)}
+            </select>
+            ${!linux && html`<small>The Windows Certificate Store saves the certificate and private key on this computer without changing a service.</small>`}
+          </div>
+          ${!linux && !admin.requested && html`<p class="hint">${needsInspection ? 'No Windows services have been confirmed.' : 'Missing a service?'}
+            ${button('Inspect host', { action: 'inspect-host', data: { id: machine.id } })}</p>`}
+          <p role="alert" id="destination-error" tabindex="-1" hidden></p>
+          <div class="actions">
+            ${button('New certificate…', { action: 'choose-device-certificate', data: { use: 'new' }, tone: 'primary' })}
+            ${button('Use existing certificate…', { action: 'choose-device-certificate', data: { use: 'existing' } })}
+          </div>
+          <p class="hint">You’ll review the certificate and destination before delivery. Production changes require approval.</p>`}
+      `)}
+    `;
+  }
+
+  V.actions.register('choose-device-certificate', async (trigger) => {
+    const admin = V.current.data?.admin;
+    if (!admin?.profile || !ui.may('manage') || admin.saving) return;
+    const { machine, services, profile, places, destination } = admin;
+    const field = $('#request-service');
+    const chosen = $('#request-place')?.value;
+    const kind = places.find(k => k.kind === chosen)?.kind;
+    const error = $('#destination-error');
+    let consumer = services.find(c => !c.paused && (!field || c.id === field.value));
+    if (services.length && !consumer) {
+      error.hidden = false;
+      error.textContent = 'Choose a service to continue.';
+      field?.focus();
+      return;
+    }
+    admin.saving = true;
+    trigger.disabled = true;
+    try {
+      if (!consumer) {
+        const name = machine.hostname.length <= 64 ? machine.hostname : machine.hostname.slice(0, 51) + '-' + machine.id.slice(-12);
+        // No write on opening a link. Reuse an existing destination only if
+        // the administrator saw it. An interrupted create gets the same key.
+        const current = await api.call('consumers');
+        if (V.current.data?.admin !== admin || !trigger.isConnected) return;
+        if (current.consumers.some(c => c.connectionProfileId === profile.id))
+          return V.app.reload();
+        admin.createKey ||= api.newKey();
+        consumer = await api.call('createConsumer', { idempotencyKey: admin.createKey,
+          body: { name, adapter: profile.adapter, connectionProfileId: profile.id, config: {} } });
+      }
+      if (V.current.data?.admin !== admin || !trigger.isConnected) return;
+      // The requested destination travels with the next step when the administrator has not chosen one yet.
+      const query = new URLSearchParams(kind ? { kind, place: kind } : destination && destination !== 'auto' ? { requested: destination } : {});
+      if (trigger.dataset.use === 'new') {
+        query.set('host', machine.hostname);
+        query.set('consumer', consumer.id);
+        location.hash = '#certificates/new?' + query;
+      } else {
+        location.hash = '#consumers/' + encodeURIComponent(consumer.id) + '/bind' + (query.size ? '?' + query : '');
+      }
+    } catch (problem) {
+      error.textContent = V.forms.explain(problem);
+      error.hidden = false;
+      error.focus();
+    } finally {
+      admin.saving = false;
+      trigger.disabled = false;
+    }
+  });
+
+  function pendingDevices(devices, unavailable) {
+    if (unavailable) return html`<p class="notice" role="alert">Requests from enrolled computers could not be read. Reload Requests to try again.</p>`;
+    if (!devices.length) return '';
+    return panel('From enrolled computers', table(['Computer', 'Destination', 'Requested', 'Review'], devices.map(d => [
+      html`<a href="#hosts/${encodeURIComponent(d.hostId)}">${d.hostname}</a> ${environment(d.environment)}`,
+      destinationName(d.destination), when(d.createdAt),
+      button('Review…', { action: 'review-device-request', data: { id: d.id } }),
+    ]), 'Requests from enrolled computers'), { count: devices.length });
+  }
+
+  V.actions.register('review-device-request', (trigger) => {
+    const d = V.current.data?.devices?.find(d => d.id === trigger.dataset.id);
+    if (!d || !ui.may('manage')) return;
+    const root = openModal(html`<h2 id="modal-title">Certificate for ${d.hostname}</h2>
+      <p>Requested: <strong>${destinationName(d.destination)}</strong> · ${environment(d.environment)}</p>
+      <p>This request identifies the computer only. On shared Windows hosts, any signed-in user can ask. Confirm who needs the certificate before approving.</p>
+      <p>Approval closes this request and opens the certificate choices. Nothing is issued or installed until you complete those steps.</p>
+      <p id="decision-error" tabindex="-1" role="alert" hidden></p>
+      <div class="dialog-footer">
+        <button type="button" data-cancel>Cancel</button>
+        <button type="button" data-decision="decline">Decline</button>
+        <button type="button" class="primary" data-decision="approve">Approve and continue</button>
+      </div>`);
+    $('[data-cancel]', root).onclick = closeModal;
+    for (const control of root.querySelectorAll('[data-decision]')) control.onclick = async () => {
+      const decision = control.dataset.decision;
+      for (const el of root.querySelectorAll('button')) el.disabled = true;
+      try {
+        await api.call('decideDeviceRequest', { params: { id: d.id }, body: { decision } });
+        if (!control.isConnected) return;
+        closeModal();
+        if (decision === 'approve') {
+          toast(`Request approved. Choose a certificate for ${d.hostname}.`, { tone: 'success', carry: true });
+          location.hash = '#requests?' + new URLSearchParams({ host: d.hostname, device: d.hostId, destination: d.destination });
+        } else {
+          toast(`Request for ${d.hostname} declined.`, { tone: 'info' });
+          await V.app.reload();
+        }
+      } catch (problem) {
+        const error = $('#decision-error', root);
+        if (!error) return;
+        if (problem.status === 409) {
+          // Someone else decided, or it expired: deciding again cannot work. Say so and offer the fresh list.
+          error.textContent = 'This request is no longer waiting for review. Reload the list to see its current status.';
+          error.hidden = false;
+          const footer = $('.dialog-footer', root);
+          ui.put(footer, html`<button type="button" class="primary" data-refresh-requests>Close and refresh</button>`);
+          const refresh = $('[data-refresh-requests]', root);
+          refresh.onclick = async () => { closeModal(); await V.app.reload(); };
+          refresh.focus();
+          return;
+        }
+        error.textContent = V.forms.explain(problem);
+        error.hidden = false;
+        error.focus();
+        for (const el of root.querySelectorAll('button')) el.disabled = false;
+      }
+    };
+  });
 
   V.views.requests = {
     section: 'requests',
     title: 'Requests',
-    async load({ host = '' } = {}) {
+    holdRefresh: ({ host }) => !!host && (!!V.current.data?.admin?.saving || !!$('#request-place')?.matches(':focus, [data-edited]') || !!$('#request-service')?.matches(':focus, [data-edited]')),
+    busy: (data) => !!data?.admin && !!V.hostInspection?.busy() || (data?.requests || []).some((r) => r.state === 'approved' || r.state === 'running'),
+    async load({ host = '', device = '', destination = '' } = {}) {
       if (api.isSample()) return { requests: [], teams: [], productionReview: false };
+      if (host && ui.may('manage')) {
+        const admin = await adminDestination(host, device, destination);
+        return { requests: [], teams: [], host, admin, hosts: admin.machine ? [admin.machine] : [] };
+      }
       const [list, options] = await Promise.all(['portalRequests', 'portalOptions'].map((name) => api.call(name)));
-      if (!host || options.disabled) return { ...list, ...options, host };
+      if (!host || options.disabled) {
+        const data = { ...list, ...options, host };
+        if (ui.may('manage')) {
+          try { data.devices = (await api.call('deviceRequests')).items; }
+          catch (error) {
+            if (error.status === 401 || error.updateHold) throw error;
+            data.devicesUnavailable = true;
+          }
+        }
+        return data;
+      }
       const matching = options.teams.map(t => ({ ...t, consumers: t.consumers.filter(c => matchesHost(c, host)) }))
         .filter(t => t.consumers.length);
       const destinations = matching.map(t => ({ ...t, consumers: t.consumers.filter(c => t.caProfiles.some(p => p.environment === c.environment)) }))
         .filter(t => t.consumers.length);
-      const admin = !destinations.length && ui.may('manage') ? await adminDestination(host) : null;
-      return { ...list, ...options, host, destinations, admin, issuerMissing: !!matching.length && !destinations.length };
+      return { ...list, ...options, host, destinations, issuerMissing: !!matching.length && !destinations.length };
     },
-    busy: ({ requests }) => requests.some((r) => r.state === 'approved' || r.state === 'running'),
-    render({ requests, teams, host, disabled, destinations, admin, issuerMissing }) {
+    bind() {
+      for (const id of ['#request-service', '#request-place']) {
+        const el = $(id);
+        if (el) el.onchange = () => { el.dataset.edited = 'true'; };
+      }
+    },
+    render({ requests, teams, host, disabled, destinations, admin, issuerMissing, devices = [], devicesUnavailable }) {
+      if (host && admin) return html`${title('Certificate for ' + host, html`${admin.destination ? html`<a href="#requests">Back to Requests</a>` : html`<a href="#requests">Open Requests</a>`}${admin.machine && html` · <a href="#hosts/${encodeURIComponent(admin.machine.id)}">Open ${admin.machine.hostname}</a>`}`)}${adminActions(admin)}`;
       const mine = requests.filter((r) => r.mine);
       const review = requests.filter((r) => !r.mine);
       const available = !disabled && (destinations || teams).length > 0;
+      const manager = ui.may('manage');
       const reason = disabled ? 'New requests are disabled by server policy.' : issuerMissing
         ? 'Your team needs a certificate authority and allowed DNS names for this environment.' : 'Ask an administrator for team access to this destination.';
-      return html`${title('My requests', host && html`Requested server · <strong class="break">${host}</strong> · <a href="#requests">Show all destinations</a>`,
-        !admin && button(host ? 'Request for this server' : 'New request', { action: 'new-portal-request', tone: 'primary', allowed: available, reason }))}
-        ${admin && adminActions(admin, issuerMissing)}
-        ${host && !disabled && !admin && !issuerMissing && html`<p class="notice">${available ? 'Confirm the server and team before submitting. The link only filters your authorized choices.' : 'No authorized consumer matches this host. Ask an administrator to check the agent connection and your team’s access to the service.'}</p>`}
-        <section class="panel">${rows(mine, 'My requests', { available, disabled, host, issuerMissing, admin })}</section>
-        ${review.length > 0 && panel('Review requests', rows(review, 'Review requests'), { count: review.length })}`;
+      const roleName = ui.roleNames[ui.role()] || 'this role';
+      // An administrator reviews; a disabled “ask an administrator” button would point them at themselves.
+      const newRequest = host && !disabled && !available ? button('Request with an agent code', { action: 'request-with-code', tone: 'primary' })
+        : manager && !available ? '' : button(host ? 'Request for this server' : 'New request', { action: 'new-portal-request', tone: 'primary', allowed: available, reason });
+      const reviewing = manager && !host;
+      const quietTeam = reviewing && !mine.length && (devices.length > 0 || review.length > 0);
+      return html`${title(manager ? 'Requests' : 'My requests', host && html`Requested server · <strong class="break">${host}</strong> · <a href="#requests">Show all destinations</a>`, newRequest)}
+        ${pendingDevices(devices, devicesUnavailable)}
+        ${host && !disabled && !issuerMissing && html`<p class="notice">${available ? 'Confirm the server and team before submitting. The link only filters your authorized choices.'
+          : `Your account (${roleName}) doesn’t have team access to request certificates for ${host}. You can still send a request with the code shown by the host’s agent.`}</p>`}
+        ${review.length > 0 && panel('Review requests', rows(review, 'Review requests'), { count: review.length })}
+        ${quietTeam ? panel(manager ? 'Team requests' : 'My requests', html`<p class="muted">No team requests yet. ${ui.may('manage') ? html`Create a team in <a href="#settings/teams">Settings → Teams</a> to let its members request certificates.` : ''}</p>`, { count: 0 })
+          : html`<section class="panel">${rows(mine, 'My requests', { available, disabled, host, issuerMissing, admin: manager })}</section>`}`;
     },
   };
 
@@ -167,7 +584,7 @@
       },
       onSuccess() {
         closeModal();
-        toast('Request submitted.');
+        toast('Request submitted.', { tone: 'success' });
         return V.app.reload();
       },
     });
@@ -250,7 +667,7 @@
           allowOrderInstall: ['new_certificate', 'renew'].includes(req.type),
           change: { action: 'approve_certificate_request', requestId: req.id },
           send: (body) => api.call('approvePortalRequest', { params, body }),
-          done() { toast('Request approved.'); V.app.reload(); },
+          done() { toast('Request approved.', { tone: 'success' }); V.app.reload(); },
         });
       }
       const reason = $('#request-reason', root);
@@ -265,7 +682,7 @@
       try {
         await api.call(reject ? 'rejectPortalRequest' : 'approvePortalRequest', { params, body: reject ? { reason: reason.value.trim() } : {} });
         closeModal();
-        toast(reject ? 'Request rejected.' : 'Request approved.');
+        toast(reject ? 'Request rejected.' : 'Request approved.', { tone: reject ? 'info' : 'success' });
         await V.app.reload();
       } catch (problem) {
         error.textContent = V.forms.explain(problem);

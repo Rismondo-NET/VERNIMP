@@ -45,20 +45,40 @@ var (
 
 type Channel struct {
 	DisableAdoption bool
-	DB              *store.DB
-	Clock           clock.Clock
-	Audit           *audit.Writer
-	Keys            *keystore.Keystore
-	CA              *internalca.Authority
-	Approvals       *approval.Service
-	AgentReleases   agentrelease.Catalog
-	CheckAddress    func(environment, address string) error
-	CheckDNSHost    func(provider string, credential vault.Secret, hostID string) bool
-	CheckDNSPolicy  func(store.DNSProfile) error
+	// DisableUnassignedAdoption refuses code-free requests from source
+	// addresses outside every configured environment. Adoption from a known
+	// environment is unaffected.
+	DisableUnassignedAdoption bool
+	DB                        *store.DB
+	Clock                     clock.Clock
+	Audit                     *audit.Writer
+	Keys                      *keystore.Keystore
+	CA                        *internalca.Authority
+	Approvals                 *approval.Service
+	AgentReleases             agentrelease.Catalog
+	CheckAddress              func(environment, address string) error
+	// CheckSource is the one rule for an enrolled host's source address
+	// (lifecycle.Service.WorkerSourceAllowed): the environment's device
+	// policy, where a reviewed address of an unassigned adoption stands in
+	// only for the missing network list (netguard.Policy.CheckReviewed). When
+	// it is nil the channel applies CheckAddress alone and refuses a reviewed
+	// address, whose other rules it cannot evaluate.
+	CheckSource    func(environment, address, reviewed string) error
+	CheckDNSHost   func(provider string, credential vault.Secret, hostID string) bool
+	CheckDNSPolicy func(store.DNSProfile) error
 }
 
 type Host struct {
-	EnrollmentMethod      string                  `json:"enrollmentMethod,omitempty"`
+	EnrollmentMethod string `json:"enrollmentMethod,omitempty"`
+	// Unassigned marks an adoption request from an address in no configured
+	// environment. Its Environment is empty until an administrator adopts it.
+	Unassigned bool `json:"unassigned,omitempty"`
+	// ReviewedAddress is set for a host adopted from such an address: the one
+	// source address an administrator reviewed for this host and no other.
+	ReviewedAddress string `json:"reviewedAddress,omitempty"`
+	// MatchCode is the short form of Fingerprint that the agent shows for a
+	// visual comparison. The full fingerprint remains the identity.
+	MatchCode             string                  `json:"matchCode,omitempty"`
 	BulkCodeName          string                  `json:"bulkCodeName,omitempty"`
 	ID                    string                  `json:"id"`
 	Hostname              string                  `json:"hostname"`
@@ -133,7 +153,7 @@ type identity struct {
 const hostCols = `id,hostname,address,environment,fingerprint,state,created_ms,last_seen_ms,agent_version,expires_ms,COALESCE(connection_id,''),csr,certificate,serial,previous_serial,suspension_reason,last_renewed_ms,mode,legacy_local_mode,
 	` + store.WorkerAgentUpdatePolicySQL + `,
 	CASE WHEN environment<>'production' THEN '' WHEN production_agent_update_override='' THEN 'default' ELSE 'override' END,agent_update_supported,linux_scope,windows_payload_version,
-	enrollment_method,COALESCE((SELECT name FROM worker_bulk_codes WHERE id=worker_hosts.bulk_code_id),'')`
+	enrollment_method,COALESCE((SELECT name FROM worker_bulk_codes WHERE id=worker_hosts.bulk_code_id),''),environment_unassigned,reviewed_address`
 
 func scanIdentity(row interface{ Scan(...any) error }) (identity, error) {
 	var h identity
@@ -141,7 +161,7 @@ func scanIdentity(row interface{ Scan(...any) error }) (identity, error) {
 	var linux string
 	err := row.Scan(&h.ID, &h.Hostname, &h.Address, &h.Environment, &h.Fingerprint, &h.State, &created, &seen,
 		&h.AgentVersion, &expires, &h.ConnectionID, &h.csr, &h.certificate, &h.serial, &h.previousSerial, &h.StateReason, &renewed, &h.Mode, &h.LegacyLocalMode,
-		&h.AgentUpdatePolicy, &h.UpdatePolicySource, &h.AgentUpdateSupported, &linux, &h.WindowsPayloadVersion, &h.EnrollmentMethod, &h.BulkCodeName)
+		&h.AgentUpdatePolicy, &h.UpdatePolicySource, &h.AgentUpdateSupported, &linux, &h.WindowsPayloadVersion, &h.EnrollmentMethod, &h.BulkCodeName, &h.Unassigned, &h.ReviewedAddress)
 	if errors.Is(err, sql.ErrNoRows) {
 		return h, store.ErrNotFound
 	}
@@ -153,6 +173,11 @@ func scanIdentity(row interface{ Scan(...any) error }) (identity, error) {
 		h.Linux = &scope
 	}
 	h.Created = store.T(created)
+	h.MatchCode = MatchCode(h.Fingerprint)
+	if h.Unassigned {
+		// The stored placeholder is never an environment the host belongs to.
+		h.Environment = ""
+	}
 	if seen != 0 {
 		h.LastSeen = store.T(seen)
 	}
@@ -339,13 +364,16 @@ func (c *Channel) pending(ctx context.Context, hostname, address, d string, rece
 			hostname, fp, store.Ms(now.Add(-ClaimValidity)), store.Ms(now)); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,receipt_digest,created_ms,csr,enrollment_method,bulk_code_id) VALUES(?,?,?,?,?,'pending',?,?,?,?,NULLIF(?,''))`, id, hostname, address, e.environment, fp, rd, store.Ms(now), der, e.method, e.bulkID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,receipt_digest,created_ms,csr,enrollment_method,bulk_code_id,environment_unassigned) VALUES(?,?,?,?,?,'pending',?,?,?,?,NULLIF(?,''),?)`, id, hostname, address, e.environment, fp, rd, store.Ms(now), der, e.method, e.bulkID, e.unassigned); err != nil {
 			if store.IsUnique(err) {
 				return ErrConflict
 			}
 			return err
 		}
 		detail := map[string]any{"hostname": hostname, "address": address, "fingerprint": fp, "environment": e.environment}
+		if e.unassigned {
+			detail["environment"], detail["unassigned"] = "", true
+		}
 		if e.method != "" {
 			detail["enrollment_method"] = e.method
 		}
@@ -404,7 +432,14 @@ func connectionName(ctx context.Context, q store.Querier, hostname string) (stri
 
 // Confirm signs and publishes a leaf only in the transaction that records
 // approval and creates the connection profile for this exact identity.
-func (c *Channel) Confirm(ctx context.Context, actor, id, fingerprint, adapter string, admit func(*sql.Tx, Host) error) (Host, error) {
+//
+// assign is the environment an administrator chose for an unassigned adoption
+// request. It is required for such a request and refused for every other host:
+// a known environment is derived from the source address and never chosen.
+// Assigning records the reviewed association of this host with its one source
+// address. admit receives the host with the chosen environment and Unassigned
+// still set, so it can require the approval an unassigned adoption needs.
+func (c *Channel) Confirm(ctx context.Context, actor, id, fingerprint, adapter, assign string, admit func(*sql.Tx, Host) error) (Host, error) {
 	ca, err := c.CA.Load(ctx)
 	if err != nil {
 		return Host{}, ErrUnavailable
@@ -416,12 +451,31 @@ func (c *Channel) Confirm(ctx context.Context, actor, id, fingerprint, adapter s
 			return err
 		}
 		now := c.Clock.Now()
-		if h.State != "pending" || h.Fingerprint != fingerprint || !now.Before(h.Created.Add(ClaimValidity)) || (h.EnrollmentMethod == "adoption" && c.DisableAdoption) {
+		if h.State != "pending" || h.Fingerprint != fingerprint || !now.Before(h.Created.Add(ClaimValidity)) || (h.EnrollmentMethod == "adoption" && c.DisableAdoption) ||
+			(h.Unassigned && c.DisableUnassignedAdoption) {
 			return ErrConflict
+		}
+		if h.Unassigned != (assign != "") {
+			return ErrConflict
+		}
+		if h.Unassigned {
+			if assign != store.EnvLab && assign != store.EnvStaging && assign != store.EnvProduction {
+				return ErrInvalid
+			}
+			// The network may have been configured since the request: then the
+			// environment is derived again and cannot be chosen.
+			if env, err := c.knownEnvironment(h.Address); err != nil || env != "" {
+				return ErrSource
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE worker_hosts SET environment=?,environment_unassigned=0,reviewed_address=address WHERE id=? AND state='pending' AND environment_unassigned=1`, assign, id); err != nil {
+				return err
+			}
+			h.Environment, h.ReviewedAddress = assign, h.Address
 		}
 		if err := admit(tx, h.Host); err != nil {
 			return err
 		}
+		h.Unassigned = false
 		leaf, err := ca.IssueWorker(h.ID, h.csr, now)
 		if err != nil {
 			return err
@@ -465,8 +519,11 @@ func (c *Channel) Confirm(ctx context.Context, actor, id, fingerprint, adapter s
 		}
 		h.State, h.NotAfter, h.ConnectionID = "active", leaf.NotAfter, p.ID
 		out = h.Host
-		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "worker.confirmed", ObjectType: "worker_host", ObjectID: id,
-			Detail: map[string]any{"fingerprint": h.Fingerprint, "connection_profile_id": p.ID}})
+		detail := map[string]any{"fingerprint": h.Fingerprint, "connection_profile_id": p.ID}
+		if assign != "" {
+			detail["environment"], detail["reviewed_address"] = assign, h.ReviewedAddress
+		}
+		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "worker.confirmed", ObjectType: "worker_host", ObjectID: id, Detail: detail})
 	})
 	return out, err
 }
@@ -586,13 +643,49 @@ func (c *Channel) peer(ctx context.Context, q store.Querier, p Peer) (identity, 
 	if (h.State != "active" && h.State != "suspended") || !now.Before(h.NotAfter) || !now.Before(p.expires) || (h.serial != p.serial && h.previousSerial != p.serial) || h.Fingerprint != p.fingerprint {
 		return h, ErrAuth
 	}
-	if h.Address != p.address || (c.CheckAddress != nil && c.CheckAddress(h.Environment, h.Address) != nil) {
+	if h.Address != p.address || !c.addressAllowed(h.Host) {
 		return h, ErrSource
 	}
 	if h.State == "suspended" {
 		return h, ErrSuspended
 	}
 	return h, nil
+}
+
+// addressAllowed applies the environment's device policy to a host's source
+// address. A host adopted from an unassigned network passes on its reviewed
+// association with exactly this address in place of the missing network list
+// only: every other rule of its environment still applies (blocked ranges,
+// loopback, public addresses for lab), and only while no configured network
+// holds the address, which then decides. That rule is CheckSource; without it
+// a reviewed address is refused rather than let past the rules the channel
+// cannot see.
+func (c *Channel) addressAllowed(h Host) bool {
+	if c.CheckSource != nil {
+		return c.CheckSource(h.Environment, h.Address, h.ReviewedAddress) == nil
+	}
+	if c.CheckAddress == nil {
+		return true
+	}
+	return c.CheckAddress(h.Environment, h.Address) == nil
+}
+
+// knownEnvironment is the one environment whose device networks contain the
+// address, or "" for none. More than one is an error.
+func (c *Channel) knownEnvironment(address string) (string, error) {
+	if c.CheckAddress == nil {
+		return "", ErrUnavailable
+	}
+	var found string
+	for _, env := range []string{store.EnvLab, store.EnvStaging, store.EnvProduction} {
+		if c.CheckAddress(env, address) == nil {
+			if found != "" {
+				return "", ErrSource
+			}
+			found = env
+		}
+	}
+	return found, nil
 }
 
 func (c *Channel) Renew(ctx context.Context, p Peer) (Certificate, error) {

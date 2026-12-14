@@ -838,7 +838,7 @@
       toast('Acknowledgement removed.');
       await V.app.reload();
     } catch (error) {
-      toast(V.forms.explain(error));
+      toast(V.forms.explain(error), { tone: 'error' });
     }
   });
 
@@ -861,7 +861,7 @@
         if (context?.scanned) await context.scanned(params.id, destination);
         else location.hash = destination;
       } catch (error) {
-        toast(V.forms.explain(error));
+        toast(V.forms.explain(error), { tone: 'error' });
         el.disabled = false;
       }
     });
@@ -1082,7 +1082,7 @@
       if (result === V.forms.CANCELLED || V.current.token !== token || V.app.expired) return;
       uploadDialog(sighting, certificate);
     } catch (error) {
-      toast(V.forms.explain(error, { write: false }));
+      toast(V.forms.explain(error, { write: false }), { tone: 'error' });
     } finally {
       el.disabled = false;
     }

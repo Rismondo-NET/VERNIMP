@@ -27,8 +27,9 @@ export async function requestsWalk({ page, browser, server, api, get, check, has
       return links.length === 1 && links[0].dataset.section === 'requests';
     })()`));
     await hash(requester, 'requests?host=unassigned.example.test');
-    await requester.wait(`document.querySelector('#main').textContent.includes('No authorized consumer')`, 'the unauthorized host notice');
-    check('An agent link cannot select an unassigned host', await requester.eval(`document.querySelector('[data-action=new-portal-request]')?.disabled === true`));
+    await requester.wait(`document.querySelector('#main').textContent.includes('doesn’t have team access to request certificates for unassigned.example.test')`, 'the unauthorized host notice');
+    check('An agent link cannot select an unassigned host; the agent code is the one way on', await requester.eval(`!document.querySelector('[data-action=new-portal-request]') &&
+      document.querySelector('[data-action=request-with-code]')?.classList.contains('primary')`));
     check('An unassigned requester receives no administrator shortcuts', !await requester.visible('#main a[href^="#certificates"], #main a[href^="#hosts"]'));
     const host = 'server.example.test';
     const fixture = { teams: [{ id: team, name: 'Request review team', caProfiles: [authority], templates: [], certificates: [],
@@ -54,10 +55,10 @@ export async function requestsWalk({ page, browser, server, api, get, check, has
       await dialogGone(requester, 'cancel the agent request');
       fixture.teams[0].caProfiles = [];
       await hash(requester, 'requests?host=' + host.toUpperCase());
-      check('A missing issuer explains the team configuration instead of inviting an unusable request', await requester.eval(`document.querySelector('[data-action=new-portal-request]')?.disabled &&
+      check('A missing issuer explains the team configuration instead of inviting an unusable request', await requester.eval(`!document.querySelector('[data-action=new-portal-request]:not([disabled])') &&
         document.querySelector('#main').textContent.includes('certificate authority')`));
     } finally { await requester.rules([]); }
-    await adminAgentWalk({ page, check, hash, host, fixture, OVERFLOW, CONTRAST });
+    await adminAgentWalk({ page, check, hash, host, OVERFLOW, CONTRAST });
     await hash(requester, 'requests');
     await requester.wait(`document.querySelector('[data-action=new-portal-request]')?.textContent.includes('New request')`, 'unfiltered requests');
     await requester.eval(`document.querySelector('[data-action=new-portal-request]').focus()`);
@@ -105,50 +106,77 @@ export async function requestsWalk({ page, browser, server, api, get, check, has
   }
 }
 
-async function adminAgentWalk({ page, check, hash, host, fixture, OVERFLOW, CONTRAST }) {
-  const active = { id: 'agent', hostname: host, state: 'active', mode: 'deliver', connection_profile_id: 'conn' };
-  const first = { id: 'one', name: 'Web service', connectionProfileId: 'conn', environment: 'lab' };
-  const options = { teams: [] };
+async function adminAgentWalk({ page, check, hash, host, OVERFLOW, CONTRAST }) {
+  // A Windows host inspected with IIS present and LDAPS absent; SSTP could not be read.
+  const inventory = { observed_at: '2026-12-12T08:00:00Z', result: { certificates: [], discovery: {
+    coverage: { personal_store: 'read', iis: 'read', ldaps: 'absent', sstp: 'unavailable' },
+    uses: [{ provider: 'iis', place: 'IIS Default Web Site', fingerprint: 'cd'.repeat(32) }] } } };
+  const active = { id: 'agent', hostname: host, state: 'active', mode: 'deliver', connection_profile_id: 'conn', agent_version: '1.4.0',
+    environment: 'lab', observations: { inventory, bindings: [] } };
+  const first = { id: 'one', name: 'Web service', connectionProfileId: 'conn', environment: 'lab', adapterType: 'hostagent' };
+  const adapter = { type: 'hostagent', capabilities: { async_external_actor: true }, binding_kinds: [
+    { kind: 'windows_store', description: 'Windows certificate store', agent_platform: 'windows', certificate_store: true, read_back_only: true },
+    { kind: 'iis', description: 'IIS HTTPS site binding', agent_platform: 'windows', params: ['site'] },
+    { kind: 'ldaps', description: 'Active Directory LDAPS', agent_platform: 'windows', params: ['dc_fqdn'], endpoint_from_target: true },
+    { kind: 'sstp', description: 'RRAS SSTP VPN', agent_platform: 'windows' },
+  ] };
   const hosts = [active, { ...active, id: 'old', state: 'revoked', connection_profile_id: 'retired' }];
   const consumers = [first, { ...first, id: 'unrelated', connectionProfileId: 'other' }];
-  const answers = { 'requests/options': options, hosts: { hosts }, consumers: { consumers } };
+  const device = { id: 'drq', hostname: host, hostId: active.id, environment: 'lab', destination: 'windows_ldaps', createdAt: '2026-12-12T08:00:00Z' };
+  const answers = { 'requests/options': { teams: [] }, hosts: { hosts }, consumers: { consumers }, 'hosts/agent': active,
+    'connection-profiles': { connectionProfiles: [{ id: 'conn', name: 'Agent connection', adapter: 'hostagent', environment: 'lab' }] },
+    adapters: { adapters: [adapter] }, 'device-requests': { items: [device] }, requests: { requests: [] } };
   const writes = [];
+  // Any write answers 409: opening links and choosing never writes, and a decision that lost a race is shown as such.
   await page.rules([{ match(url, method) {
     if (method === 'GET' || !url.includes('/api/v1/') || url.endsWith('/api/v1/dns-plan')) return false;
-    writes.push(method);
+    writes.push(method + ' ' + new URL(url).pathname);
     return true;
-  }, fulfill: { code: 409, body: {} } }, ...Object.entries(answers).map(([path, body]) => ({
-    match: (url, method) => method === 'GET' && url.endsWith('/api/v1/' + path), fulfill: { code: 200, body },
+  }, fulfill: { code: 409, body: { error: 'conflict: device request drq is not pending' } } }, ...Object.entries(answers).map(([path, body]) => ({
+    match: (url, method) => method === 'GET' && new URL(url).pathname === '/api/v1/' + path, fulfill: { code: 200, body },
   }))]);
-  const direct = '#main a[href^="#certificates/new?"]';
-  const links = () => page.eval(`[...document.querySelectorAll('${direct}')].map(a => a.hash)`);
   const route = 'requests?host=' + host;
+  const place = () => page.eval(`document.querySelector('#request-place')?.value ?? null`);
+  const main = () => page.eval(`document.querySelector('#main').innerText`);
+  const rawIds = /\b(crt|cns|wrk|bnd|con|drq)_[0-9a-f]{8,}\b|\bconflict:|\binvalid request:/;
   try {
-    await hash(page, 'requests?host=' + host.toUpperCase());
-    check('A global administrator can start a certificate or bind one without a team', (await links()).join() === '#certificates/new?consumer=one&host=' + host &&
-      await page.visible('#main a[href="#consumers/one/bind"]'));
-    check('An administrator sees the direct workflow instead of a disabled team request', !await page.visible('[data-action=new-portal-request]'));
-    await page.click(direct);
-    await page.wait(`document.querySelector('#modal #certificate-form-name')`, 'certificate editor for the enrolled host');
-    check('The certificate editor confirms the service and suggests the enrolled name', await page.eval(`document.querySelector('#certificate-form-name').value === '${host}' &&
-      document.querySelector('#certificate-form [data-dns-name]').value === '${host}' && document.querySelector('#certificate-form').textContent.includes('Web service')`));
-    await page.click('#certificate-form-cancel');
-    for (const [object, field, changed, reason] of [[first, 'connectionProfileId', 'changed', 'a service moved to another host'],
-      [active, 'state', 'suspended', 'an agent suspended since the link appeared']]) {
-      await hash(page, route);
-      const before = object[field];
-      object[field] = changed;
-      await page.click(direct);
-      await page.wait(`document.querySelector('#modal [data-action=cancel-editor]')`, 'the changed destination warning');
-      check('The editor refuses ' + reason, !await page.visible('#certificate-form') && await page.visible('#modal a[href="#hosts"]'));
-      object[field] = before;
-      await page.click('#modal [data-action=cancel-editor]');
-    }
-    options.teams = fixture.teams;
+    await hash(page, route.replace(host, host.toUpperCase()));
+    check('An administrator opening an agent link gets the direct certificate choices, not a team request',
+      await page.visible('[data-action=choose-device-certificate][data-use=new]') && !await page.visible('[data-action=new-portal-request]') &&
+      await page.eval(`document.querySelector('#main h1').textContent.startsWith('Certificate for')`));
+    check('Only the inspected services and the store are offered, nothing preselected without a request',
+      await page.eval(`[...document.querySelectorAll('#request-place option')].map(o => o.value).join()`) === ',windows_store,iis' && await place() === '');
+
+    await hash(page, route + '&destination=iis');
+    check('A requested, confirmed service is named and preselected', await place() === 'iis' &&
+      (await main()).includes('Requested: IIS'));
+    await hash(page, route + '&destination=windows_ldaps');
+    const absent = await main();
+    check('A requested service the inspection did not find is explained, never replaced by the store',
+      await place() === '' && /wasn’t found on .* during the last inspection/.test(absent) && await page.visible('#requested-destination [data-action=inspect-host]'), absent.slice(0, 300));
+    await hash(page, route + '&destination=sstp');
+    check('A requested service that could not be confirmed stays choosable and is marked',
+      await place() === '' && await page.eval(`document.querySelector('#request-place option[value=sstp]')?.textContent.includes('not confirmed')`));
+    await hash(page, route + '&destination=auto');
+    check('"Let the administrator choose" never picks the store by itself', await place() === '');
+
+    await hash(page, route + '&destination=windows_ldaps');
+    await page.click('[data-action=choose-device-certificate][data-use=existing]');
+    await page.wait(`location.hash.startsWith('#consumers/one/bind')`, 'binding with the requested destination');
+    check('The requested destination travels to the binding step when none was chosen',
+      new URLSearchParams((await page.eval('location.hash')).split('?')[1]).get('requested') === 'windows_ldaps');
+    await hash(page, route + '&destination=iis');
+    await page.click('[data-action=choose-device-certificate][data-use=new]');
+    await page.wait(`location.hash.startsWith('#certificates/new?')`, 'new certificate for the requested service');
+    const query = new URLSearchParams((await page.eval('location.hash')).split('?')[1]);
+    check('A new certificate keeps the host, the service and the chosen destination',
+      query.get('consumer') === 'one' && query.get('kind') === 'iis' && query.get('host') === host, query.toString());
+
     consumers.push({ ...first, id: 'two', name: 'Gateway' });
     await hash(page, route);
-    check('Multiple services stay distinct even when the team lacks a CA', (await links()).length === 2 &&
-      await page.eval(`document.querySelector('#main').textContent.includes('Gateway') && document.querySelector('#main').textContent.includes('Web service')`));
+    await page.click('[data-action=choose-device-certificate][data-use=new]');
+    check('Several services ask which one before continuing', await page.eval(`document.querySelector('#destination-error')?.textContent === 'Choose a service to continue.' &&
+      document.activeElement?.id === 'request-service'`));
     for (const [width, height] of [[390, 844], [1280, 900]]) {
       await page.size(width, height);
       const layout = await page.eval(OVERFLOW);
@@ -158,27 +186,61 @@ async function adminAgentWalk({ page, check, hash, host, fixture, OVERFLOW, CONT
     }
     first.paused = true;
     await hash(page, route);
-    check('A paused service links to review while the other can proceed', (await links()).join() === '#certificates/new?consumer=two&host=' + host &&
-      await page.visible('#main a[href="#consumers/one"]'));
+    check('A paused service is not offered while the other can proceed', !await page.visible('#request-service') && (await main()).includes('Gateway'));
     first.paused = false;
-    consumers.length = 0;
+    consumers.splice(0, consumers.length);
     await hash(page, route);
-    check('An active host without a service links to its own connection', await page.visible('#main a[href="#consumers/new?connection=conn"]'));
+    check('An active host without a service says continuing adds it to Consumers', (await main()).includes('to Consumers so VERNIMP can deliver to this host'));
     consumers.push(first);
+
+    active.mode = 'inspect';
+    await hash(page, route + '&destination=iis');
+    check('An inspect-only host offers Allow delivery in place and still keeps the request', await page.visible('#main [data-action=host-mode][data-mode=deliver]') && await place() === 'iis');
+    active.mode = 'deliver';
+    const reported = { agent_version: active.agent_version, observations: active.observations };
+    delete active.agent_version;
+    active.observations = {};
+    await hash(page, route + '&destination=iis');
+    check('A host that has not reported its platform asks for an inspection instead of guessing',
+      (await main()).includes('hasn’t reported its platform yet') && await page.eval(`!document.querySelector('#request-place')`));
+    Object.assign(active, reported);
     active.state = 'suspended';
     await hash(page, route);
-    check('Suspended hosts go to host recovery', !(await links()).length && await page.visible('#main a[href="#hosts/agent"]'));
+    check('A suspended host goes to host recovery', await page.eval(`!document.querySelector('#request-place')`) && await page.visible('#main a[href="#hosts/agent"]'));
     active.state = 'active';
     hosts.push({ ...active, id: 'other', connection_profile_id: 'other' });
     await hash(page, route);
-    check('A repeated host name does not select a machine', !(await links()).length && await page.visible('#main a[href="#hosts"]'));
+    check('A repeated host name does not select a machine', (await main()).includes('Several hosts have this name') && await page.visible('#main a[href="#hosts"]'));
     hosts.pop();
     await hash(page, route + '.unrelated');
-    check('A similar name never matches a managed service', !(await links()).length);
-    options.disabled = true;
-    await hash(page, route);
-    check('Disabling requests also hides the agent shortcut', !(await links()).length &&
-      await page.eval(`document.querySelector('[data-action=new-portal-request]')?.disabled === true`));
-    check('Opening agent links performs no writes', writes.length === 0, writes.join(', '));
+    check('A similar name never matches a managed service', (await main()).includes('No enrolled host has this name'));
+    check('No identifiers or raw server prefixes on the agent pages', !rawIds.test(await main()));
+
+    // Review of an incoming request: the dialog footer stays reachable, and a decision that lost a race says so once.
+    await hash(page, 'requests');
+    check('An administrator’s list is titled Requests and has no disabled New request', await page.eval(`document.querySelector('#main h1').textContent === 'Requests' &&
+      ![...document.querySelectorAll('#main button')].some(b => b.disabled && b.textContent.includes('New request'))`));
+    await page.click('[data-action=review-device-request][data-id=drq]');
+    await page.wait(`document.querySelector('#modal[open] [data-decision=approve]')`, 'device request review');
+    check('Review names the requested destination', (await page.text('#modal-body')).includes('Requested: Active Directory LDAPS'));
+    for (const [width, height] of [[1024, 768], [1280, 720], [390, 520]]) {
+      await page.size(width, height);
+      const box = await page.eval(`(() => {
+        const dialog = document.querySelector('#modal').getBoundingClientRect();
+        const footer = document.querySelector('#modal .dialog-footer').getBoundingClientRect();
+        return { footer: footer.bottom, dialog: dialog.bottom, view: innerHeight, top: footer.top };
+      })()`);
+      check(`The dialog footer stays visible at ${width}×${height}`, box.footer <= box.dialog + 1 && box.dialog <= box.view + 1 && box.top >= 0, JSON.stringify(box));
+    }
+    await page.size(1280, 900);
+    await page.click('[data-decision=decline]');
+    await page.wait(`document.querySelector('[data-refresh-requests]')`, 'the stale decision explained');
+    const stale = await page.text('#modal-body');
+    check('A decision that lost a race is explained once in plain words, with one way on',
+      stale.includes('no longer waiting for review') && !rawIds.test(stale) && !await page.visible('[data-decision]') &&
+      await page.eval(`document.activeElement?.hasAttribute('data-refresh-requests')`), stale);
+    await page.click('[data-refresh-requests]');
+    await page.wait(`!document.querySelector('#modal').open`, 'the refreshed list');
+    check('Opening agent links and choosing performs no other writes', writes.length === 1 && writes[0] === 'POST /api/v1/device-requests/drq/decision', writes.join(', '));
   } finally { await page.rules([]); }
 }
