@@ -68,10 +68,21 @@ Invoke-Step 'e2e worker coverage and failure propagation' {
 }
 
 $goFlags = @()
+$suiteFlags = @()
 if ($IsLinux) {
     $env:CGO_ENABLED = '1'
     $goFlags += '-race'
-    $suite = 'Go packages outside e2e (race detector enabled)'
+    # Under the race detector, long sequential packages share the CPUs with every
+    # other test binary, and the 10-minute limit is per package. Run at most six
+    # package binaries at once. Tests inside a package keep their own parallelism.
+    # A smaller machine or a lower -p in GOFLAGS keeps its lower limit.
+    $packageLimit = [Math]::Min(6, [Environment]::ProcessorCount)
+    if ("$env:GOFLAGS" -match '(?:^|\s)-p=(\d+)(?:\s|$)') {
+        $packageLimit = [Math]::Min($packageLimit, [int]$Matches[1])
+    }
+    $packageLimit = [Math]::Max(1, $packageLimit)
+    $suiteFlags += "-p=$packageLimit"
+    $suite = "Go packages outside e2e (race detector enabled, $packageLimit packages at a time)"
 }
 else {
     $suite = 'Go packages outside e2e (race detector runs on Linux: CI or WSL)'
@@ -81,7 +92,7 @@ if ($LASTEXITCODE -ne 0) { throw "Could not list Go packages (exit $LASTEXITCODE
 if (@($packages -clike '*/internal/e2e').Count -ne 1) {
     throw 'Expected exactly one internal/e2e package.'
 }
-$testArgs = @('test', '-count=1', '-timeout', '10m') + $goFlags + ($packages -cnotlike '*/internal/e2e')
+$testArgs = @('test', '-count=1', '-timeout', '10m') + $goFlags + $suiteFlags + ($packages -cnotlike '*/internal/e2e')
 $suiteWatch = [System.Diagnostics.Stopwatch]::StartNew()
 Invoke-Step $suite { go @testArgs }
 if (!$E2EInMatrix) {

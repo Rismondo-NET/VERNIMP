@@ -1338,8 +1338,11 @@ func TestRequestPipeServesTheCodeOnlyToAnAllowedClient(t *testing.T) {
 		if !allowed && (err == nil || code != "") {
 			t.Fatalf("refused client received %q, %v", code, err)
 		}
-		// What Windows records about the client, not what it says.
-		if inspectErr != nil || seen.pid != uint32(os.Getpid()) || !strings.EqualFold(filepath.Clean(seen.image), filepath.Clean(exe)) ||
+		// What Windows records about the client, not what it says. Windows reports
+		// the image by its resolved path, while os.Executable keeps the path the
+		// process was started from (a junction or mount point in TEMP differs),
+		// so compare the file itself.
+		if inspectErr != nil || seen.pid != uint32(os.Getpid()) || !sameTestFile(t, seen.image, exe) ||
 			seen.session != session || seen.tokenSession != session || seen.user != sid {
 			t.Fatalf("client facts = %+v, %v", seen, inspectErr)
 		}
@@ -1664,4 +1667,23 @@ func TestBridgeReplyAcceptsOnlyRecordedLdapsPhases(t *testing.T) {
 	if decodeBridgeReply([]byte(`{"status":700,"ldaps_initialize":"later"}`), &invalid) {
 		t.Fatal("an unknown phase must not mask an invalid response")
 	}
+}
+
+// sameTestFile reports whether an absolute path names the given file, by
+// file identity rather than by spelling.
+func sameTestFile(t *testing.T, path, want string) bool {
+	t.Helper()
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	got, err := os.Stat(path)
+	if err != nil {
+		t.Logf("client image %q: %v", path, err)
+		return false
+	}
+	exe, err := os.Stat(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return os.SameFile(got, exe)
 }

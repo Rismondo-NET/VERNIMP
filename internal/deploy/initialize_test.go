@@ -36,6 +36,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
@@ -333,7 +334,10 @@ func testLeaf(t *testing.T, now time.Time, serial int64, eku ...x509.ExtKeyUsage
 func newInitWorld(t *testing.T) *initWorld {
 	t.Helper()
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "init.db"))
+	// A copy of the migrated empty schema: these cases do not test migrations.
+	path := filepath.Join(t.TempDir(), "init.db")
+	dbfixture.Seed(t, path)
+	db, err := store.Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
