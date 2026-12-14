@@ -72,16 +72,16 @@ These three actions answer different needs. None of them writes anything to the 
 | You want to | Use | Allowed when |
 | --- | --- | --- |
 | Give the consumer a clearer name | **Rename…** next to the name | Always, except for the console's own consumer |
-| Undo a consumer created by mistake | **Remove consumer…** | Nothing uses it and no delivery to it was ever recorded |
+| Remove an unused consumer | **Remove consumer…** | Nothing uses it and any recorded attempts were retired before a write |
 | Stop automatic delivery of new versions | **Pause scheduling** | Always. **Resume scheduling** undoes it. |
 
 **Rename.** An administrator chooses **Rename…**, enters the new name and confirms. Names follow the same rules as new consumers and must be unique. The consumer keeps its bindings, renewal and delivery schedules, history, approvals and team access. If another administrator renamed it in the meantime, the console shows the current name and changes nothing. The audit log records each rename with the previous name.
 
-**Remove.** An administrator chooses **Remove consumer…**, types its name and confirms. The console first lists everything that still holds the consumer, with the way to resolve each: bindings, jobs that are queued, running or waiting for attention, open certificate requests, active approvals, discovery claims and preauthorized request rules in the server configuration. Removing it keeps its connection, host, certificates and audit history, and closes its open alerts.
+**Remove.** If the page offers **Review stopped delivery**, [retire that attempt](#retire-a-stopped-delivery) and choose **Review consumer**. Check any remaining bindings, open jobs or certificate requests, active approvals, discovery claims and preauthorized request rules. Once the consumer is free, choose **Remove consumer…**, type its name and confirm. Removal closes its open alerts and keeps its host, certificates and audit history. Its connection stays in place and can be removed separately if unused.
 
 Only a global administrator can remove a consumer, and only an administrator's view of the consumer says what holds it; others see that an administrator removes consumers. The consumer's page and the removal itself use the same check, so **Remove consumer…** is not offered while DELETE would refuse. That includes a preauthorized request rule in `request_policy` (a server administrator removes it from the configuration), an active approval stored in a form the server cannot read (revoke it in **Approvals** or let it expire), and a platform update or a restore that holds changes for now.
 
-**Pause.** A consumer with any recorded delivery stays in the inventory for its history and cannot be removed. Choose **Pause scheduling** instead. New versions are then not delivered there automatically, and what the system serves now stays. A paused consumer can still show a failed or unverified binding.
+**Pause.** A consumer with a recorded delivery other than a retired attempt stays in inventory. Choose **Pause scheduling** instead. New versions are then not delivered there automatically, and what the system serves now stays. A paused consumer can still show a failed or unverified binding.
 
 The console's own consumer, under **Settings → Console address**, can be neither renamed nor removed.
 
@@ -415,7 +415,7 @@ Retry and redeploy never order a new certificate. **Redeploy a version…** send
 
 If the delivery stopped because a binding is wrong or no longer wanted, for example an LDAPS binding that names another domain controller, Retry cannot fix it. It would stop again for the same reason, or deliver to bindings you did not mean. Remove the binding instead:
 
-- **The delivery only planned that place and changed nothing.** Removing the binding drops the place from the stopped delivery. A delivery left with no paired place is ended: its job is cancelled, the delivery shows as failed, and its record and history stay. The consumer's delivery alert closes when nothing else is unresolved.
+- **The delivery only planned that place and changed nothing.** Removing the last paired place retires the stopped delivery. Its job is cancelled and its record stays under **Retired deliveries**. The consumer's delivery alert closes when nothing else is unresolved.
 - **The delivery had started to change that place.** Removal is refused and names the delivery. Open it in **Deliveries** and resolve it there, for example with **Roll back…**, before you remove the binding.
 - **The binding is already gone.** An earlier release could leave a stopped delivery whose binding was removed and which still waits with its alert open. Retrying it does nothing useful. Retire it instead, as described below.
 
@@ -429,8 +429,10 @@ Open the delivery in **Deliveries**. **Retire delivery…** appears only when th
 - **Offered only to whom it would work for.** A global administrator, as the route requires; no team role covers it. While a platform update or a restore holds changes, it is not offered and the reason is shown.
 - **Checked again when you confirm.** VERNIMP refuses with the reason when a place is still paired, the delivery put a certificate on the system or changed a place, a step after its plan started, or an agent operation is offered, leased, has an unknown outcome or wrote. An unclear write state always blocks retirement. Resolve it in the delivery first.
 - **Reads that never ran do not block.** A delivery from an earlier release can hold an agent read that its plan offered and that no agent ever picked up before the job stopped. It changed nothing and can no longer run. The audit event `deployment.retired` counts such reads as `invalidatedPlanReads`.
-- **What retiring does.** The job is cancelled and the delivery ends as failed. Its record, plan and history stay. The consumer's delivery alert for the certificate closes when nothing else is unresolved. Nothing is sent to the system and no approval is used.
+- **What retiring does.** The job is cancelled. The original failed state and plan stay in **Deliveries → Retired deliveries**. The API marks the attempt with `retired: true`. The consumer's delivery alert for the certificate closes when nothing else is unresolved. Nothing is sent to the system and no approval is used.
 - If the outcome of the request is unknown, reload the delivery before you try again.
+
+To remove the consumer, choose **Review consumer** after retiring the delivery. If **Review stopped delivery** appears, another attempt can be retired. Once all attempts are retired and no other dependencies remain, choose **Remove consumer…** and type the name. This works for retirements recorded by 0.1.27 too. A failed or cancelled job alone does not qualify. The name becomes available again. Historical deliveries keep the original ID, name and team visibility and show the consumer as removed. They never point at a new consumer with the same name.
 
 ## Troubleshooting
 

@@ -145,10 +145,11 @@ func deliveryOperations(ctx context.Context, q Querier, d Deployment) ([]RetireO
 
 // RetirableDeliveries lists the stopped deliveries of a consumer and a
 // certificate whose job can still be retried, newest first: the candidates
-// for retirement once a place is removed.
+// for retirement once a place is removed. An empty certificateID lists
+// candidates across the consumer for the removal check.
 func RetirableDeliveries(ctx context.Context, q Querier, consumerID, certificateID string) ([]Deployment, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+depCols+` FROM deployments d
-		WHERE d.consumer_id=? AND d.certificate_id=? AND d.mode='deploy' AND d.state IN ('needs_attention','failed')
+	rows, err := q.QueryContext(ctx, `SELECT `+readDepCols+` FROM deployments d
+		WHERE d.consumer_id=?1 AND (?2='' OR d.certificate_id=?2) AND d.mode='deploy' AND d.state IN ('needs_attention','failed')
 			AND EXISTS (SELECT 1 FROM jobs j WHERE j.id=d.job_id AND j.state IN ('needs_attention','failed'))
 		ORDER BY d.created_ms DESC, d.rowid DESC`, consumerID, certificateID)
 	if err != nil {

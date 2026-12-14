@@ -265,7 +265,7 @@ func SetCertificateOwner(ctx context.Context, q Querier, id, teamID string) erro
 }
 
 func SetConsumerOwner(ctx context.Context, q Querier, id, teamID string) error {
-	r, err := q.ExecContext(ctx, `UPDATE consumers SET owner_team_id=NULLIF(?, '') WHERE id=?`, teamID, id)
+	r, err := q.ExecContext(ctx, `UPDATE consumers SET owner_team_id=NULLIF(?, '') WHERE id=? AND removed_name IS NULL`, teamID, id)
 	return teamRowChanged(r, err)
 }
 

@@ -91,7 +91,7 @@ SELECT d.id, coalesce(j.id,''),coalesce(j.state,''), c.connection_profile_id, c.
 FROM deployments d
 LEFT JOIN jobs j ON j.idempotency_key='retire_import:'||d.id
 JOIN versions_numbered v ON v.id=d.version_id
-JOIN consumers c ON c.id=d.consumer_id
+JOIN active_consumers c ON c.id=d.consumer_id
 JOIN certificates cert ON cert.id=d.certificate_id
 LEFT JOIN pairs ON pairs.consumer_id=c.id AND pairs.certificate_id=cert.id
 LEFT JOIN deployment_bindings p ON p.deployment_id=d.id AND p.superseded_by=''

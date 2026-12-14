@@ -1123,9 +1123,12 @@
         ],
         async onSubmit(v, { keyFor }) {
           if (destinations.reading()) throw new api.ApiError('Wait for the published URLs and review them before approving.');
-          if (!acknowledgement.hidden && !acknowledgement.querySelector('input').checked) {
-            acknowledgement.querySelector('input').focus();
-            throw new api.ApiError('Confirm the reduction in unattended coverage before approving.');
+          estimate();
+          if (!acknowledgement.hidden && !confirmReduction.checked) {
+            reductionError.textContent = 'Review the changes above and check the box to confirm them.';
+            confirmReduction.setAttribute('aria-invalid', 'true');
+            confirmReduction.focus();
+            return V.forms.CANCELLED;
           }
           try {
             const request = { kind: 'standing', certificateId, scopeHash: preview.scopeHash, bindingIds: v.bindingIds, actions: v.actions, reason: v.reason };
@@ -1160,11 +1163,17 @@
         },
       });
       const endField = $('[data-field=endDate]', root);
-      const acknowledgement = document.createElement('label');
-      acknowledgement.className = 'check';
+      const acknowledgement = document.createElement('div');
       acknowledgement.hidden = true;
-      put(acknowledgement, html`<input type="checkbox" id="standing-reduction"><span>I understand which unattended permissions will be removed.</span>`);
+      put(acknowledgement, html`<div id="standing-losses"></div>
+        <label class="check"><input type="checkbox" id="standing-reduction" aria-describedby="standing-losses standing-loss-error">
+          <span>I confirm these changes to automatic renewal and delivery.</span></label>
+        <p id="standing-loss-error" class="error-text" role="alert"></p>`);
       endField.after(acknowledgement);
+      const confirmReduction = $('#standing-reduction', acknowledgement);
+      const reductionError = $('#standing-loss-error', acknowledgement);
+      const currentIds = new Set(rows.map((row) => row.id));
+      const unavailable = previous?.bindingIds.filter((id) => !currentIds.has(id)) || [];
       let lastRemoval = '';
       const scopeNote = document.createElement('p');
       scopeNote.className = 'hint';
@@ -1178,7 +1187,7 @@
       const dateInput = $('#standing-form-endDate', root);
       const priorEnd = endDate;
       dateInput.setAttribute('aria-describedby', `${dateInput.getAttribute('aria-describedby')} ${warning.id}`);
-      const estimate = () => {
+      const estimate = (refreshAddresses = false) => {
         const { endDate, bindingIds = [], actions = [] } = form.values();
         destinations.counts(host, bindingIds);
         const force = fresh({ endDate });
@@ -1187,22 +1196,36 @@
         const password = $('#standing-form-password', host);
         if (password && !needsPassword({ endDate })) password.value = '';
         if (previous) {
-          const removed = previous.bindingIds.filter((id) => !bindingIds.includes(id));
+          // A deleted binding cannot be selected or receive a delivery. Keep its
+          // history visible, but never transfer approval by host or place name.
+          const removed = previous.bindingIds.filter((id) => currentIds.has(id) && !bindingIds.includes(id));
           const added = bindingIds.filter((id) => !previous.bindingIds.includes(id));
           const lost = previous.actions.filter((a) => !actions.includes(a));
           const shortens = endDate && (!end || Date.parse(endDate) < Date.parse(priorEnd));
           const describe = (id) => {
             const row = rows.find((r) => r.id === id);
-            return row ? `${destinations.name(row)} · ${destinations.address(row)}`
-              : html`<details><summary>Binding no longer available</summary><code class="break">${id}</code></details>`;
+            return `${destinations.name(row)} · ${destinations.address(row)}`;
           };
           const removal = JSON.stringify([removed, lost, shortens && endDate, bindingIds, actions]);
-          if (lastRemoval !== removal) acknowledgement.querySelector('input').checked = false;
+          const selectionChanged = lastRemoval !== removal;
+          if (selectionChanged) confirmReduction.checked = false;
+          if (selectionChanged || refreshAddresses === true) {
+            put($('#standing-losses', acknowledgement), html`
+              ${removed.map((id) => html`<p>Stop automatic delivery to ${describe(id)}.</p>`)}
+              ${lost.map((a) => html`<p>Stop · ${STANDING_WORDS[a]?.[0] || a}</p>`)}
+              ${shortens && html`<p>The new approval ends sooner.</p>`}`);
+          }
+          if (selectionChanged || confirmReduction.checked) {
+            confirmReduction.removeAttribute('aria-invalid');
+            reductionError.textContent = '';
+          }
           lastRemoval = removal;
           acknowledgement.hidden = !(removed.length || lost.length || shortens);
-          put($('#standing-difference', root), html`<p>${previous.bindingIds.length - removed.length} kept · ${added.length} added · ${removed.length} removed</p>
+          if (selectionChanged || refreshAddresses === true) put($('#standing-difference', root), html`<p>${previous.bindingIds.length - unavailable.length - removed.length} kept · ${added.length} added · ${removed.length} removed</p>
             ${added.map((id) => html`<div>Add · ${describe(id)}</div>`)}
-            ${removed.map((id) => html`<div>${rows.some((r) => r.id === id) && 'Remove · '}${describe(id)}</div>`)}
+            ${removed.map((id) => html`<div>Remove · ${describe(id)}</div>`)}
+            ${unavailable.length > 0 && html`<p>${unavailable.length === 1 ? 'One previous destination is' : unavailable.length + ' previous destinations are'} no longer available. Approval does not carry over to new destinations.</p>
+              <details><summary>Show previous binding IDs</summary>${unavailable.map((id) => html`<div><code class="break">${id}</code></div>`)}</details>`}
             ${lost.map((a) => html`<p>Stop · ${STANDING_WORDS[a]?.[0] || a}</p>`)}
             ${shortens && html`<p>The new approval ends sooner.</p>`}`);
         }
@@ -1217,15 +1240,13 @@
         const scope = [left.length ? `Still needs approval: ${left.join(', ')}.` : '',
           blocked.size ? 'Automatic delivery requires permission to deliver and all destinations on that system selected.' : ''].filter(Boolean).join(' ');
         scopeNote.className = blocked.size ? 'notice' : 'hint';
-        if (previous && blocked.size && previous.actions.includes('deliver') &&
-          rows.some((r) => blocked.has(r.consumerId) && previous.bindingIds.includes(r.id))) acknowledgement.hidden = false;
         if (scopeNote.textContent !== scope) scopeNote.textContent = scope;
         scopeNote.hidden = !scope;
         if (warning.textContent !== (short || '')) warning.textContent = short || '';
         warning.hidden = !short;
       };
       $('#standing-host', root).addEventListener('input', estimate);
-      destinations.bind(host, estimate);
+      destinations.bind(host, () => estimate(true));
       estimate();
       const cancel = document.createElement('button');
       cancel.type = 'button';

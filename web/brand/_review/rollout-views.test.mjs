@@ -31,6 +31,25 @@ test('release verification alerts open platform updates', () => {
   assert.match(markup, /href="#settings\/updates">Open platform updates/);
 });
 
+test('a prepared update explains outstanding work before asking for a password', () => {
+  const V = consoleViews();
+  const render = (installBlocked) => V.views['settings-updates'].render({
+    status: {
+      state: 'Ready to install', installedVersion: '1.0.0', repository: 'example/repo',
+      candidate: { version: '2.0.0', releaseId: 7, size: 1024, digest: 'c'.repeat(64), commit: 'e'.repeat(40) },
+      actions: installBlocked ? ['cancel'] : ['install', 'cancel'], installBlocked,
+    }, alerts: [],
+  }).text;
+  const blocked = render({ reason: 'Check the host.', jobId: 'job_123' });
+    assert.match(blocked, /Waiting to install/);
+  assert.match(blocked, /Check the host\./);
+  assert.match(blocked, /href="#jobs\/job_123"/);
+  assert.match(blocked, /Refresh status/);
+  assert.doesNotMatch(blocked, /Review installation|Ready for your approval|Release source needs a new check/);
+  assert.doesNotMatch(render({ reason: 'A notification is being sent.' }), /Open the blocking job/);
+  assert.match(render(), /Review installation/);
+});
+
 test('technical details show how the offered platform release was verified', () => {
   const V = consoleViews();
   const fingerprint = 'a'.repeat(64);

@@ -4580,7 +4580,7 @@ paths:
           $ref: '#/components/responses/Error'
     delete:
       summary: Remove an unused consumer
-      description: Refused for a console-managed target or while bindings, any delivery history, open jobs or requests, approvals, discovery drafts or configured grants reference the consumer. Keeps the host, connection, certificates and audit history. Does not write to the target.
+      description: Refused for a console-managed target or while bindings, deliveries other than retired attempts, open jobs or requests, approvals, discovery drafts or configured grants reference the consumer. A retired attempt retains its consumer identity and history. Removal frees the name and keeps the host, connection, certificates and audit history. Does not write to the target.
       operationId: removeConsumer
       x-role: admin
       parameters:
@@ -10049,6 +10049,14 @@ components:
         observedVersion: {type: string, description: Version first observed when an installation outside the console resolved a request.}
         requestId: {type: string}
         candidate: {$ref: '#/components/schemas/UpdateCandidate'}
+        installBlocked:
+          type: object
+          description: For administrators, one outstanding operation preventing installation of the prepared release. Refresh status to check again. The install action is omitted while blocked and rechecked at submission.
+          additionalProperties: false
+          required: [reason]
+          properties:
+            reason: {type: string}
+            jobId: {type: string, description: The job associated with the blocking host operation.}
         causeCode: {type: string}
         checkCauseCode: {type: string, description: Latest check outcome. update_development_trust is an informational policy block.}
         developmentTrust: {type: boolean, description: Whether the server has loaded development release pins.}
@@ -12306,6 +12314,12 @@ components:
       type: object
       additionalProperties: false
       properties:
+        retired:
+          type: boolean
+          description: The job was retired before any write. The original failed state and evidence are retained for history only.
+        consumerRemoved:
+          type: boolean
+          description: The consumer has left inventory. Its original name and ID remain on the historical record.
         id:
           type: string
         certificateId:
@@ -12559,6 +12573,12 @@ components:
       type: object
       additionalProperties: false
       properties:
+        retired:
+          type: boolean
+          description: The job was retired before any write. The original failed state and evidence are retained for history only.
+        consumerRemoved:
+          type: boolean
+          description: The consumer has left inventory. Its original name and ID remain on the historical record.
         id:
           type: string
         certificateId:
@@ -13275,6 +13295,9 @@ components:
       type: object
       additionalProperties: false
       properties:
+        retireDeliveryId:
+          type: string
+          description: An administrator can review and retire this stopped attempt before checking removal again. Only returned on the individual consumer.
         agentPlatform:
           type: string
           enum: [windows, linux]
@@ -13322,7 +13345,7 @@ components:
             $ref: '#/components/schemas/Binding'
         actions:
           type: object
-          description: 'preview, deploy, redeploy, retry and rollback. GET /api/v1/consumers/{id} alone adds remove: whether DELETE would be refused, with what still holds the consumer as counts (bindings, recorded deliveries, open jobs, open requests, active approvals, discovery claims). It never names other objects. DELETE still decides: its refusal names each dependency, including preauthorized request rules of the server configuration, which this action does not count.'
+          description: 'preview, deploy, redeploy, retry and rollback. GET /api/v1/consumers/{id} alone adds remove. For administrators it explains whether a stopped delivery can be retired first or which dependencies still prevent removal, including preauthorized request rules. Retired attempts do not count as active dependencies. DELETE checks again in its transaction.'
           additionalProperties:
             $ref: '#/components/schemas/Allowed'
       required:

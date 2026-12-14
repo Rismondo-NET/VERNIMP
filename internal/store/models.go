@@ -547,9 +547,9 @@ type ConnectionUse struct {
 func GetConnectionUse(ctx context.Context, q Querier, p ConnectionProfile) (ConnectionUse, error) {
 	var use ConnectionUse
 	err := q.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM consumers WHERE connection_profile_id = ?1),
+		EXISTS(SELECT 1 FROM active_consumers WHERE connection_profile_id = ?1),
 		EXISTS(SELECT 1 FROM worker_hosts WHERE connection_id = ?1),
-		EXISTS(SELECT 1 FROM consumers WHERE connection_profile_id = ?1 AND environment = 'production') OR
+		EXISTS(SELECT 1 FROM active_consumers WHERE connection_profile_id = ?1 AND environment = 'production') OR
 		EXISTS(SELECT 1 FROM bindings b JOIN certificates c ON c.id = b.certificate_id
 			JOIN ca_profiles ca ON ca.id = c.ca_profile_id
 			WHERE b.connection_profile_id = ?1 AND (c.environment = 'production' OR ca.environment = 'production' OR
@@ -574,7 +574,7 @@ func UpdateConnectionProfile(ctx context.Context, tx *sql.Tx, p ConnectionProfil
 		return mapUnique(err)
 	}
 	if reclassified {
-		_, err := tx.ExecContext(ctx, `UPDATE consumers SET environment=? WHERE connection_profile_id=?`, p.Environment, p.ID)
+		_, err := tx.ExecContext(ctx, `UPDATE consumers SET environment=? WHERE connection_profile_id=? AND removed_name IS NULL`, p.Environment, p.ID)
 		return err
 	}
 	return nil
@@ -844,9 +844,12 @@ type Consumer struct {
 	Config                                              json.RawMessage
 	Created                                             time.Time
 	OwnerTeamID                                         string
+	Removed                                             bool // Only set for the historical identity on a retired delivery.
 }
 
 const consCols = `id,name,adapter,connection_profile_id,environment,paused,config,created_ms,owner_team_id`
+
+const readConsCols = `id,COALESCE(removed_name,name),adapter,COALESCE(connection_profile_id,''),environment,paused,config,created_ms,owner_team_id,removed_name IS NOT NULL`
 
 func scanConsumer(r interface{ Scan(...any) error }) (Consumer, error) {
 	var c Consumer
@@ -854,7 +857,7 @@ func scanConsumer(r interface{ Scan(...any) error }) (Consumer, error) {
 	var cfg string
 	var cr int64
 	var owner sql.NullString
-	err := r.Scan(&c.ID, &c.Name, &c.Adapter, &c.ConnectionProfileID, &c.Environment, &p, &cfg, &cr, &owner)
+	err := r.Scan(&c.ID, &c.Name, &c.Adapter, &c.ConnectionProfileID, &c.Environment, &p, &cfg, &cr, &owner, &c.Removed)
 	c.Paused, c.Config, c.Created = p != 0, json.RawMessage(cfg), T(cr)
 	c.OwnerTeamID = owner.String
 	return c, err
@@ -872,13 +875,23 @@ func CreateConsumer(ctx context.Context, q Querier, c Consumer) error {
 
 // GetConsumer loads a consumer.
 func GetConsumer(ctx context.Context, q Querier, id string) (Consumer, error) {
-	c, err := scanConsumer(q.QueryRowContext(ctx, `SELECT `+consCols+` FROM consumers WHERE id=?`, id))
+	c, err := scanConsumer(q.QueryRowContext(ctx, `SELECT `+readConsCols+` FROM active_consumers WHERE id=?`, id))
 	return c, notFound(err)
 }
 
 // ListConsumers lists consumers.
 func ListConsumers(ctx context.Context, q Querier) ([]Consumer, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+consCols+` FROM consumers ORDER BY name`)
+	return listConsumers(ctx, q, `SELECT `+readConsCols+` FROM active_consumers ORDER BY name`)
+}
+
+// ListDeliveryConsumers includes historical identities for displaying delivery
+// evidence. It must not be used to find targets for new work.
+func ListDeliveryConsumers(ctx context.Context, q Querier) ([]Consumer, error) {
+	return listConsumers(ctx, q, `SELECT `+readConsCols+` FROM consumers`)
+}
+
+func listConsumers(ctx context.Context, q Querier, query string) ([]Consumer, error) {
+	rows, err := q.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -1033,6 +1046,8 @@ var Stages = []string{"issued", "staged", "imported", "bound", "verified"}
 type Deployment struct {
 	ID, VersionID, ConsumerID, CertificateID, JobID string
 	Stage, State, ObjectName                        string
+	// Retired is read from the recorded retirement and its cancelled job.
+	Retired bool
 	// Mode is "deploy", or "import" for a delivery that selects the
 	// certificate nowhere.
 	Mode                 string
@@ -1051,13 +1066,15 @@ type Deployment struct {
 
 const depCols = `id,version_id,consumer_id,certificate_id,job_id,stage,state,object_name,mode,cause,failure_code,failure_evidence,rollback_job_id,management_pin_before,last_bind_ms,staged_ms,imported_ms,bound_ms,verified_ms,last_error,created_ms,updated_ms,superseded_by`
 
+const readDepCols = depCols + `,EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=d.id)`
+
 func scanDeployment(r interface{ Scan(...any) error }) (Deployment, error) {
 	var d Deployment
 	var lb, st, im, bo, ve sql.NullInt64
 	var c, u int64
 	var evidence string
 	err := r.Scan(&d.ID, &d.VersionID, &d.ConsumerID, &d.CertificateID, &d.JobID, &d.Stage, &d.State, &d.ObjectName,
-		&d.Mode, &d.Cause, &d.FailureCode, &evidence, &d.RollbackJobID, &d.ManagementPinBefore, &lb, &st, &im, &bo, &ve, &d.LastError, &c, &u, &d.SupersededBy)
+		&d.Mode, &d.Cause, &d.FailureCode, &evidence, &d.RollbackJobID, &d.ManagementPinBefore, &lb, &st, &im, &bo, &ve, &d.LastError, &c, &u, &d.SupersededBy, &d.Retired)
 	decodeJSON(evidence, &d.FailureEvidence)
 	d.LastBind = FromNullMs(lb)
 	d.Staged, d.Imported, d.Bound, d.Verified = FromNullMs(st), FromNullMs(im), FromNullMs(bo), FromNullMs(ve)
@@ -1084,13 +1101,13 @@ func CreateDeployment(ctx context.Context, q Querier, d Deployment) error {
 
 // GetDeployment loads a deployment.
 func GetDeployment(ctx context.Context, q Querier, id string) (Deployment, error) {
-	d, err := scanDeployment(q.QueryRowContext(ctx, `SELECT `+depCols+` FROM deployments WHERE id=?`, id))
+	d, err := scanDeployment(q.QueryRowContext(ctx, `SELECT `+readDepCols+` FROM deployments d WHERE id=?`, id))
 	return d, notFound(err)
 }
 
 // ListDeployments lists deployments, newest first, optionally for one consumer.
 func ListDeployments(ctx context.Context, q Querier, consumerID string) ([]Deployment, error) {
-	query := `SELECT ` + depCols + ` FROM deployments`
+	query := `SELECT ` + readDepCols + ` FROM deployments d`
 	var args []any
 	if consumerID != "" {
 		query += ` WHERE consumer_id=?`

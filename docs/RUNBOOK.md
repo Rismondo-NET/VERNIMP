@@ -2,6 +2,22 @@
 
 [Operations](operations/README.md) · [Installation](installation/README.md) · [Host agents](agents/README.md)
 
+## A previous destination is no longer available
+
+When replacing a standing approval, compare the current destinations and actions. **Show previous binding IDs** lists old entries that are no longer available to select. Recreating a binding gives it a new ID even when its host and service look the same. The old permission cannot transfer to it. Select the new destination only if you intend to authorize it. If the approval allows delivery, check which systems will receive the private key.
+
+The confirmation box lists current destinations or actions you are removing and any earlier end date. A historical ID alone needs no removal confirmation. If some destinations on a system remain unchecked, the dialog explains that automatic delivery to that system still needs approval. A standing approval cannot authorize first-time LDAPS setup or unblock a platform update.
+
+## A prepared platform update is waiting
+
+Open **Settings → Platform updates**. While installation is waiting, the verified download stays available. **Refresh status** checks again without requesting a restart.
+
+- If a host is working, use **Open the blocking job** and wait for its report. If the outcome is unknown, check the operation and the actual host state before repeating any change. Never delete a journal entry to clear the hold.
+- For an agent update, check **Hosts** and wait for the update to finish. For a notification in transit, wait for the send to complete.
+- An invalidated read offered by a stopped delivery during planning can stay in history. If the agent never obtained it and the record proves it was only a plan read, it does not hold installation. A lease, an uncertain write or an unidentified operation still blocks it.
+
+Servers running 0.1.26 or 0.1.27 can report all of these conditions as a leased delivery and count even an unclaimed plan read. The running server decides whether to restart. Downloading a newer archive does not change that decision. If the only blocker is a confirmed unclaimed plan read, follow the [manual upgrade procedure](installation/README.md#by-hand) for an installer-managed system. First ensure all actual work has finished, verify the release media and a current off-host backup, and confirm access to its key. A manual upgrade has no automatic rollback. Stop if an operation is unresolved or the updater is already installing or recovering.
+
 ## The host does not appear after setup
 
 1. Open **Hosts** and look for the computer before sending a second request. If it is pending, compare its public key fingerprint with setup and review it there. Do not enroll it again.
@@ -21,7 +37,7 @@ Going back to an earlier release does not keep this history. An earlier server r
 2. Follow [Request a certificate from the host](agents/README.md#request-a-certificate-from-the-host). If a code fails, reopen the tray request or run `sudo vernimp-agent request` after the next poll. The console expires codes after ten minutes, on use or on restart. The time the agent shows is an estimate and can be longer. A waiting request for another destination, or a destination that is not offered, is refused without using up the code. Never ask a user to send the code to you. A host without a browser can use `sudo vernimp-agent request --submit` on Linux.
 3. In **Requests**, review the computer and the intended use. Verify the requester separately. **Approve and continue** records the decision and opens setup. It issues no certificate by itself. A different pending request for the same host must be reviewed before another can be submitted. With `request_policy.disabled` set to `true`, new requests and code offers stop. Administrators can review and decline pending requests while the policy is disabled. Approval requires requests to be enabled.
 4. Choose or create the certificate and pair it. Check the host and every binding on it before **Allow delivery…**: it can deliver a version that is already waiting at once. Follow production approval prompts. Confirm **Bound** for a store import or check the actual service and its live probe. Store imports keep earlier certificates and have no automatic reversal.
-5. To undo an unused consumer, use **Remove consumer…**. If any delivery is on record, use **Pause scheduling** instead. To give it a clearer name, use **Rename…**. Bindings, schedules, history and permissions stay attached. See [Rename, remove or pause a consumer](consumers/README.md#rename-remove-or-pause-a-consumer).
+5. To undo an unused consumer, use **Remove consumer…**. If the page offers **Review stopped delivery**, open it and choose **Retire delivery…**. No approval or retry is needed. Choose **Review consumer** to check removal again. Attempts retired before any write remain under **Deliveries → Retired deliveries** and no longer block removal. Other deliveries still keep the consumer in inventory. Use **Pause scheduling** to stop automatic delivery. To give it a clearer name, use **Rename…**. Bindings, schedules, history and permissions stay attached. See [Rename, remove or pause a consumer](consumers/README.md#rename-remove-or-pause-a-consumer).
 6. If a stopped delivery belongs to a binding you no longer want, remove the binding instead of retrying. If the binding is already gone, use **Retire delivery…**. See [When Retry is the wrong answer](consumers/README.md#when-retry-is-the-wrong-answer).
 
 ## A certificate is missing from a team binding

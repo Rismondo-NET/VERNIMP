@@ -36,7 +36,7 @@ var ErrUnavailable = errors.New("updates are not configured")
 var ErrBusy = errors.New("an update is in progress or recovery is required")
 var ErrStale = errors.New("the requested release does not match the current update state")
 var ErrPolicyChanged = errors.New("the update policy changed. Refresh update status before saving")
-var ErrDelivery = errors.New("a worker delivery is leased; finish or reconcile it before installing")
+var ErrDelivery = errors.New("external work has not finished")
 var ErrWait = errors.New("wait until the release source cooldown ends")
 var ErrDevelopmentTrust = errors.New("managed updates are unavailable under development trust")
 
@@ -132,6 +132,16 @@ type HoldView struct {
 	Effects []string  `json:"effects"`
 }
 
+// InstallBlock describes one outstanding operation, never its credentials or
+// payload. The status endpoint only shows this information to administrators.
+type InstallBlock struct {
+	Reason string `json:"reason"`
+	JobID  string `json:"jobId,omitempty"`
+}
+
+func (b *InstallBlock) Error() string { return b.Reason }
+func (b *InstallBlock) Unwrap() error { return ErrDelivery }
+
 type View struct {
 	Status
 	ObservedVersion    string   `json:"observedVersion,omitempty"`
@@ -150,6 +160,7 @@ type View struct {
 	CheckCause          string               `json:"checkCauseCode,omitempty"`
 	DevelopmentTrust    bool                 `json:"developmentTrust,omitempty"`
 	ReleaseVerification *ReleaseVerification `json:"releaseVerification,omitempty"`
+	InstallBlocked      *InstallBlock        `json:"installBlocked,omitempty"`
 	Actions             []string             `json:"actions"`
 }
 

@@ -116,7 +116,7 @@
     const reload = s.state === 'Update complete' && !!loadedVersion && s.installedVersion !== loadedVersion;
     return html`<div class="actions" id="update-actions">
       ${reload && button('Reload console', { action: 'update-reload', tone: 'primary' })}
-      ${offered('install') && button('Review installation', { action: 'update-install', data, tone: 'primary' })}
+      ${offered('install') && !s.installBlocked && button('Review installation', { action: 'update-install', data, tone: 'primary' })}
       ${offered('prepare') && button('Download & verify', { action: 'update-prepare', data, tone: 'primary' })}
       ${offered('cancel') && button('Cancel prepared release', { action: 'update-cancel', data })}
       ${offered('dismiss') && button('Dismiss request', { action: 'update-dismiss', data: { request: s.requestId } })}
@@ -177,6 +177,13 @@
     if (cancelling) [heading, body] = ['Discarding the prepared release', html`<p>${DISCARDING}</p>`];
     else if (s.state === 'Preparing') [heading, body] = ['Downloading and verifying the release', html`<p>${UNDER_WAY.Preparing}</p>`];
     else if (s.state === 'Installing') [heading, body] = ['Installing the prepared release', html`<p>${UNDER_WAY.Installing}</p>`];
+    else if (s.state === 'Ready to install' && s.installBlocked) {
+      const { reason, jobId } = s.installBlocked;
+      heading = 'Waiting to install';
+      body = html`<p id="update-no-step">${reason}</p>
+        ${jobId && html`<p><a href="#jobs/${encodeURIComponent(jobId)}">Open the blocking job</a></p>`}
+        <p class="muted">The download is ready. Choose Refresh status to check again. Installation still requires your approval.</p>`;
+    }
     else if (s.state === 'Ready to install') {
       [heading, body] = s.actions?.includes('cancel') && !s.actions.includes('install') && !why && !s.causeCode
         ? ['Release source needs a new check', html`<p>Cancel this preparation and check the configured repository before installing.</p>`]
@@ -278,6 +285,7 @@
     let [tone, words] = cancelling ? ['info', 'Cancelling'] : STATE[s.state] || ['neutral', s.state];
     if (!cancelling && s.state === 'Ready to install' && SIGNATURE_CAUSES[s.causeCode]) [tone, words] = ['warning', 'Prepared release blocked'];
     if (!cancelling && s.state === 'Ready to install' && s.causeCode === DEVELOPMENT_TRUST) [tone, words] = ['info', 'Prepared release blocked'];
+    if (!cancelling && s.state === 'Ready to install' && s.installBlocked) [tone, words] = ['warning', 'Waiting to install'];
     const recovery = s.state === 'Recovery required';
     const unconfirmed = s.state === 'Request unconfirmed';
     const installedOutside = s.state === 'Installed outside the console';

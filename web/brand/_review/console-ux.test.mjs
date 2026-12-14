@@ -518,10 +518,12 @@ try {
           endpoints: [], versions: [{ id: 'version', number: 1 }],
           deployment: { id: 'initial', versionNumber: 1, state: 'succeeded', bindings: [{ bindingId: 'site' }] } }] }] };
       const current = { ...delivered, notAfter: '2027-02-20T08:00:00Z', totalBindings: 1, verifiedBindings: 1, bindingIds: ['site'] };
-      await setAnswers({ ...answers, 'certificates/cert': delivered, 'setup-guide': { finished: true }, certificates: { certificates: [
+      const readiness = { ...answers, session: { ...answers.session, user: { ...answers.session.user, source: 'local' } },
+        'certificates/cert': delivered, 'setup-guide': { finished: true }, certificates: { certificates: [
         { ...current, id: 'other', name: 'Customer portal', bindingIds: ['other-site'] },
         { ...current, pausedBindings: 1, approvalGap: 'deliver', approvalNeededBy: current.renewalStartsAt, environment: 'production' },
-      ] } });
+      ] } };
+      await setAnswers(readiness);
       await page.goto(dev.info.url + '/?fixture=readiness#overview');
       await page.wait("document.querySelector('.overview-readiness')", 'renewal summary', 5000);
       assert.match(await page.text('.overview-readiness'), /1 item needs attention/);
@@ -548,7 +550,7 @@ try {
       const hits = () => page.requests.filter((r) => new URL(r.url).pathname === inventoryPath).length;
       const before = hits();
       await page.rules([
-        ...Object.entries({ ...answers, 'certificates/cert': delivered }).map(([path, body]) => ({
+        ...Object.entries(readiness).map(([path, body]) => ({
           match: (url, method) => method === 'GET' && new URL(url).pathname === '/api/v1/' + path,
           fulfill: { body },
         })),
@@ -580,9 +582,60 @@ try {
       assert.deepEqual(await selection(), ['rd', 'bnd_0', 'bnd_1']);
       await page.click('.standing-ids');
       assert.ok(await page.visible('[data-binding-id]'));
+      // An unavailable historical ID and a still-incomplete selection are
+      // visible, but neither was removed by the person editing the grant.
+      assert.match(await page.text('#standing-difference'), /2 kept · 1 added · 0 removed/);
+      assert.match(await page.text('#standing-difference'), /no longer available/);
+      assert.match(await page.text('[data-field=actions]'), /Still needs approval/);
+      assert.equal(await page.visible('#standing-reduction'), false);
+      await page.check('[name=bindingIds][value=rd]', false);
       assert.ok(await page.visible('#standing-reduction'));
+      assert.match(await page.text('#standing-losses'), /rd.example.test/);
+      const beforeConfirm = page.requests.length;
+      await page.fill('#standing-form-password', 'test-only');
+      await page.click('#standing-form-submit');
+      await page.wait("document.querySelector('#standing-reduction').getAttribute('aria-invalid') === 'true'", 'missing confirmation at checkbox', 3000);
+      assert.equal(await page.eval('document.activeElement.id'), 'standing-reduction');
+      assert.equal(await page.eval("document.querySelector('#standing-form-password').value"), '');
+      assert.ok(page.requests.slice(beforeConfirm).every(r => r.method === 'GET'));
+      await page.check('#standing-reduction');
+      assert.equal(await page.text('#standing-loss-error'), '');
+      assert.equal(await page.text('#standing-form-error'), '');
+      await page.check('[name=actions][value=deliver]', false);
+      assert.equal(await page.eval("document.querySelector('#standing-reduction').checked"), false);
+      await page.check('[name=bindingIds][value=rd]');
+      assert.ok(await page.visible('#standing-reduction'), 'dropping an action needs confirmation');
+      await page.check('[name=actions][value=deliver]');
+      assert.equal(await page.visible('#standing-reduction'), false);
       await page.key('Escape', 27);
       await page.wait("!document.querySelector('#modal').open", 'closed standing approval', 4000);
+      // Only a new binding remains. The old ID must not select it by name
+      // and the new approval must contain precisely the current selection.
+      const replacement = { ...standing, bindings: [standing.bindings[0]],
+        previous: { ...standing.previous, bindingIds: ['deleted'] } };
+      await setAnswers(readiness, [
+        { match: (url, method) => method === 'POST' && new URL(url).pathname === '/api/v1/approvals/preview', fulfill: { body: replacement } },
+        { match: (url, method) => method === 'POST' && new URL(url).pathname === '/api/v1/approvals', fulfill: { body: { id: 'renewal' } } },
+      ]);
+      await page.click('[data-action=standing-approval]');
+      await page.wait("document.querySelector('#standing-form')", 'replacement for a previous destination', 4000);
+      assert.deepEqual(await selection(), []);
+      await page.check('[name=bindingIds][value=rd]');
+      assert.match(await page.text('#standing-difference'), /0 kept · 1 added · 0 removed/);
+      assert.equal(await page.visible('#standing-reduction'), false);
+      await page.eval(`(() => {const e=document.querySelector('#standing-form-endDate'); e.value='2099-12-01T10:00'; e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+      assert.ok(await page.visible('#standing-reduction'), 'shortening unlimited coverage needs confirmation');
+      await page.eval(`(() => {const e=document.querySelector('#standing-form-endDate'); e.value=''; e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+      assert.equal(await page.visible('#standing-reduction'), false);
+      await page.fill('#standing-form-password', 'test-only');
+      await page.click('#standing-form-submit');
+      await page.wait("!document.querySelector('#modal').open && document.querySelector('.overview-readiness')", 'saved standing approval', 4000);
+      const grants = page.requests.slice(beforeConfirm).filter(r => r.method === 'POST' && new URL(r.url).pathname === '/api/v1/approvals');
+      assert.equal(grants.length, 1);
+      const grant = JSON.parse(grants[0].body);
+      assert.deepEqual(grant.bindingIds, ['rd']);
+      assert.deepEqual(grant.actions, ['renew', 'deliver']);
+      assert.equal(grant.scopeHash, replacement.scopeHash);
       await setAnswers({ ...answers, 'certificates/cert': delivered });
       for (const width of [1280, 390]) {
         await page.size(width, 900);

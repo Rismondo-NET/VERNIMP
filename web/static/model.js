@@ -100,12 +100,13 @@
   // binding. Pending work may have no plan yet and imports don't select any binding.
   function bindingDelivery(binding) {
     const d = binding?.deployment;
+    if (d?.retired) return null;
     if (!d || d.mode === 'import') return d;
     if (d.bindings?.length || d.state === 'succeeded') return placeOf(d, binding.id) ? d : null;
     return d;
   }
   const isActive = (d) => !!d && ACTIVE.includes(d.state);
-  const isParked = (d) => !!d && PARKED.includes(d.state);
+  const isParked = (d) => !!d && !d.retired && PARKED.includes(d.state);
   // The delivery retains its original endpoints. A binding can now name a
   // different service, even with the same number of endpoints.
   const afterReadBack = (e) => Number.isFinite(Date.parse(e.checkedAt)) &&
@@ -166,6 +167,7 @@
 
   /** How a delivery to one binding is described in one chip: [tone, text]. */
   function deliveryLabel(d, place, endpoints) {
+    if (d?.retired) return ['neutral', 'Retired'];
     if (!d) return ['neutral', 'Never delivered'];
     if (d.state === 'superseded' || d.supersededBy || place?.supersededBy) return ['neutral', 'Superseded'];
     if (d.state === 'rolling_back') return ['info', 'Rolling back'];
@@ -324,6 +326,7 @@
     const seen = new Set();
     const out = [];
     for (const d of deployments) {
+      if (d.retired) continue;
       const ids = current.get(d.certificateId);
       if (ids && d.bindings?.length && !d.bindings.some(b => ids.has(b.bindingId))) continue;
       const key = d.consumerId + '|' + d.certificateId;

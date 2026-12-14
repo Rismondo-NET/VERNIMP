@@ -267,9 +267,9 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 		m.CertificateIDs = []string{id}
 		nameQuery = `SELECT name FROM certificates WHERE id=?`
 	case "consumer":
-		nameQuery = `SELECT name FROM consumers WHERE id=?`
+		nameQuery = `SELECT COALESCE(removed_name,name) FROM consumers WHERE id=?`
 	case "deployment":
-		nameQuery = `SELECT c.name||' on '||u.name FROM deployments d JOIN certificates c ON c.id=d.certificate_id JOIN consumers u ON u.id=d.consumer_id WHERE d.id=?`
+		nameQuery = `SELECT c.name||' on '||COALESCE(u.removed_name,u.name) FROM deployments d JOIN certificates c ON c.id=d.certificate_id JOIN consumers u ON u.id=d.consumer_id WHERE d.id=?`
 	case "connection_profile":
 		nameQuery = `SELECT name FROM connection_profiles WHERE id=?`
 	case "approval":

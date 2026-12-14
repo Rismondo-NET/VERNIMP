@@ -1320,7 +1320,7 @@ func (s *Server) getConsumer(c *call) (int, any, error) {
 	}
 	// Only the detail of one consumer says whether it can be removed: the
 	// lists that reuse describeConsumer do not run this check for every row.
-	if out.Actions["remove"], err = s.consumerRemoval(c, consumer); err != nil {
+	if out.Actions["remove"], out.RetireDeliveryID, err = s.consumerRemoval(c, consumer); err != nil {
 		return failed(err)
 	}
 	return ok(out)
@@ -2224,7 +2224,7 @@ func (s *Server) objectNames(c *call, ids []string) (map[string]string, error) {
 	rows, err := s.db().QueryContext(c.r.Context(), `
 		WITH wanted(id) AS (SELECT DISTINCT value FROM json_each(?) WHERE value<>'')
 		SELECT id,name FROM certificates WHERE id IN wanted UNION ALL
-		SELECT id,name FROM consumers WHERE id IN wanted UNION ALL
+		SELECT id,COALESCE(removed_name,name) FROM consumers WHERE id IN wanted UNION ALL
 		SELECT id,name FROM ca_profiles WHERE id IN wanted UNION ALL
 		SELECT id,name FROM dns_profiles WHERE id IN wanted UNION ALL
 		SELECT id,name FROM connection_profiles WHERE id IN wanted UNION ALL

@@ -113,9 +113,8 @@ func TestRemovingTheLastPlaceOfAFailedDeliveryRetiresIt(t *testing.T) {
 	writes := len(w.dev.Writes())
 	w.admin().must(204, "DELETE", "/api/v1/consumers/"+w.consumerID+"/bindings/"+w.bindingID, nil)
 	w.requireRetired(dep, writes)
-	// History stays: the delivery and its plan are kept and still name the
-	// consumer, so the consumer is not deleted along with it.
-	w.consumerRemovalRefused(w.admin(), "a delivery to it is recorded")
+	// The plan and consumer name survive explicit removal from inventory.
+	w.removeAfterRetirement(dep)
 	if bindings := objects(w.get("/api/v1/deployments/" + dep["id"].(string))["bindings"]); len(bindings) != 1 {
 		t.Fatalf("the failed delivery's plan was not kept: %v", bindings)
 	}
@@ -126,10 +125,51 @@ func TestRemovingTheLastPlaceOfAParkedDeliveryRetiresIt(t *testing.T) {
 	writes := len(w.dev.Writes())
 	w.admin().must(204, "DELETE", "/api/v1/consumers/"+w.consumerID+"/bindings/"+w.bindingID, nil)
 	w.requireRetired(dep, writes)
-	// No open job holds the consumer any more; only its delivery history does.
-	out := w.admin().must(409, "DELETE", "/api/v1/consumers/"+w.consumerID, nil)
-	if msg, _ := out["error"].(string); strings.Contains(msg, "job") || !strings.Contains(msg, "a delivery to it is recorded") {
-		t.Fatalf("consumer removal refusal: %q", msg)
+	w.removeAfterRetirement(dep)
+}
+
+func (w *world) removeAfterRetirement(dep map[string]any) {
+	w.t.Helper()
+	c := w.admin()
+	consumer := "/api/v1/consumers/" + w.consumerID
+	path := "/api/v1/deployments/" + dep["id"].(string)
+	before := w.get(consumer)
+	w.expect(w.removal(c), "allowed", true)
+	w.expect(w.get(path), "retired", true)
+	ca, device := w.outbound()
+	w.user("operator").must(403, "DELETE", consumer, nil)
+	c.must(204, "DELETE", consumer, nil)
+	c.must(404, "GET", consumer, nil)
+	c.must(404, "DELETE", consumer, nil)
+	c.must(404, "PUT", consumer+"/paused", map[string]any{"paused": false})
+	for _, item := range objects(w.get("/api/v1/consumers")["consumers"]) {
+		if item["id"] == w.consumerID {
+			w.t.Fatal("removed consumer in inventory")
+		}
+	}
+	check := func(item map[string]any) {
+		w.expect(item, "retired", true)
+		w.expect(item, "consumerRemoved", true)
+		w.expect(item, "consumerName", before["name"])
+		w.expect(item, "consumerId", w.consumerID)
+		w.expect(item, "jobId", dep["jobId"])
+	}
+	check(w.get(path))
+	found := false
+	for _, item := range objects(w.get("/api/v1/deployments")["deployments"]) {
+		if item["id"] == dep["id"] {
+			check(item)
+			found = true
+		}
+	}
+	if !found {
+		w.t.Fatal("lost the historical delivery")
+	}
+	if n := w.auditActions()["consumer.deleted"]; n != 1 {
+		w.t.Fatalf("consumer.deleted count %d", n)
+	}
+	if ca2, device2 := w.outbound(); ca != ca2 || device != device2 {
+		w.t.Fatal("removal reached the CA or device")
 	}
 }
 
@@ -291,6 +331,14 @@ func TestAnOrphanedDeliveryWithOnlyPlanReadsIsRetired(t *testing.T) {
 	t.Run("plan reads only", func(t *testing.T) {
 		w, dep := orphanedParkedDelivery(t)
 		planReads(w, dep)
+		w.consumerRemovalRefused(w.admin(), "retire the stopped delivery first")
+		for _, role := range []string{"operator", "viewer"} {
+			detail := w.user(role).must(200, "GET", "/api/v1/consumers/"+w.consumerID, nil)
+			if _, ok := detail["retireDeliveryId"]; ok {
+				t.Fatalf("%s received retirement offer", role)
+			}
+		}
+		w.expect(w.get("/api/v1/consumers/"+w.consumerID), "retireDeliveryId", dep["id"])
 		path := "/api/v1/deployments/" + dep["id"].(string)
 		actions, _ := w.get(path)["actions"].(map[string]any)
 		if retire, _ := actions["retire"].(map[string]any); retire["allowed"] != true {
@@ -300,6 +348,16 @@ func TestAnOrphanedDeliveryWithOnlyPlanReadsIsRetired(t *testing.T) {
 		out := w.admin().must(200, "POST", path+"/retire", nil)
 		w.expect(out, "state", "failed")
 		w.requireRetired(dep, writes)
+		// If the audit write fails, the name and the original identity must
+		// still be in inventory and the attempt must remain retired.
+		w.exec(`CREATE TRIGGER refuse_consumer_audit BEFORE INSERT ON audit_log WHEN NEW.action='consumer.deleted'
+			BEGIN SELECT RAISE(ABORT,'audit storage unavailable'); END`)
+		consumer := "/api/v1/consumers/" + w.consumerID
+		before := w.get(consumer)
+		w.admin().must(500, "DELETE", consumer, nil)
+		w.expect(w.get(consumer), "name", before["name"])
+		w.exec(`DROP TRIGGER refuse_consumer_audit`)
+		w.removeAfterRetirement(dep)
 	})
 	for name, op := range map[string]struct{ state, operation, lease, step, digest string }{
 		"write never leased":        {"unknown", `{"kind":"import_pfx"}`, "", "plan", ""},
@@ -335,6 +393,11 @@ func TestAnOrphanedDeliveryWithOnlyPlanReadsIsRetired(t *testing.T) {
 			if j := w.job(job); j["state"] != "needs_attention" {
 				t.Fatalf("a refused retirement changed the job: %v", j["state"])
 			}
+			detail := w.get("/api/v1/consumers/" + w.consumerID)
+			if _, offered := detail["retireDeliveryId"]; offered {
+				t.Fatal("consumer suggests retiring a possible write")
+			}
+			w.consumerRemovalRefused(w.admin(), "a delivery to it is recorded")
 			if w.auditActions()["deployment.retired"] != 0 {
 				t.Fatal("a delivery that may have written was retired")
 			}

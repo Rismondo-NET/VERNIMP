@@ -8,7 +8,7 @@ import "context"
 // caller read: ErrConflict when the name changed meanwhile or another
 // consumer already has the new one, ErrNotFound when the consumer is gone.
 func RenameConsumer(ctx context.Context, q Querier, id, current, name string) error {
-	res, err := q.ExecContext(ctx, `UPDATE consumers SET name=? WHERE id=? AND name=?`, name, id, current)
+	res, err := q.ExecContext(ctx, `UPDATE consumers SET name=? WHERE id=? AND name=? AND removed_name IS NULL`, name, id, current)
 	if IsUnique(err) {
 		return ErrConflict
 	}

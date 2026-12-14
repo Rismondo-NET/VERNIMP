@@ -1712,7 +1712,7 @@
       // A recorded delivery is never forgotten, so once found it is not read again on the next refresh.
       // The API has no per-consumer delivery list; the whole list is read only while the answer is open.
       const historyOf = () => load('deployments').then(({ deployments }) => {
-        const found = deployments.some((d) => d.consumerId === c.id);
+        const found = deployments.some((d) => d.consumerId === c.id && !d.retired);
         if (found) consumersWithHistory.add(c.id);
         return found || undefined;
       }, () => undefined);
@@ -1747,6 +1747,7 @@
         return bd && model.isParked(bd) && bd.failure?.code === c.attentionCause.code && !b.unresolvedImport;
       });
       const removal = removalState(c);
+      const retireFirst = removableConsumer(c) && removal.blocked && c.retireDeliveryId;
       const retention = may('manage') && !api.isSample() && linkButton('Review versions', `#consumers/retention?consumer=${encodeURIComponent(c.id)}`);
       const rename = renamableConsumer(c) && button(html`Rename…<span class="visually-hidden"> ${c.name}</span>`, { action: 'rename-consumer', data: { id: c.id } });
       return html`${title(c.name, c.adapter, html`${rename}${retention}${addBinding}`)}
@@ -1756,7 +1757,7 @@
           ['Bindings', c.bindings.length],
           ...(c.agentPlatform ? [['Agent platform', c.agentPlatform === 'windows' ? 'Windows' : 'Linux']] : []),
         ])}
-        ${!c.paused && c.attention && c.attentionCause && !causeInPanel && V.causes.block(c.attentionCause, { wide: true, text: c.attention, tone: 'warning', key: c.id, consumerHref: `#consumers/${c.id}`, step: !scoped || c.attentionCause.code === 'credential_rejected', credentialHref: c.profile ? `#consumers/connections/${c.profile.id}` : '#consumers/connections' })}
+        ${!c.paused && c.attention && c.attentionCause && !causeInPanel && V.causes.block(c.attentionCause, { wide: true, text: c.attention, tone: 'warning', key: c.id, consumerHref: `#consumers/${c.id}`, step: !retireFirst && (!scoped || c.attentionCause.code === 'credential_rejected'), credentialHref: c.profile ? `#consumers/connections/${c.profile.id}` : '#consumers/connections' })}
         ${c.worker && html`<p>Host <a href="${hostHref(c.worker)}">${c.worker.hostname}</a></p>`}
         ${hold && inspectOnlyNotice(c, hold)}
         <h2 class="section-heading">${binding ? 'Selected binding' : 'Bindings and what each one serves'}</h2>
@@ -1769,7 +1770,7 @@
           : html`<section class="panel">${empty('No bindings', c.paused
               ? 'Scheduling is paused, so nothing is delivered here automatically. A binding is one place on this system where a certificate is selected.'
               : 'A binding is one place on this system where a certificate is selected, with the endpoints that prove it.',
-            may('manage') ? linkButton('Add a binding', `#consumers/${c.id}/bind`, c.paused ? '' : 'primary')
+            may('manage') ? linkButton('Add a binding', `#consumers/${c.id}/bind`, c.paused || retireFirst ? '' : 'primary')
               : c.teamManaged ? button('Add a binding', { action: 'team-binding-new', data: { id: c.id }, tone: c.paused ? '' : 'primary' }) : '')}</section>`}
         ${c.profile ? V.connections.panel(c.profile, c.manifest, c.worker) : scoped
           ? c.connection && panel('Connection', html`<p>${c.connection}</p>`)
@@ -1780,7 +1781,13 @@
         </ul>
         <div class="admin-zone-row">${button(c.paused ? 'Resume scheduling' : 'Pause scheduling', { action: 'pause-consumer', data: { id: c.id, paused: String(!c.paused) }, allowed: may('manage') || c.teamManaged, reason: V.ui.role() === 'scoped' ? 'Manage access to the owner team is required.' : roleReason('manage') })}
         <span class="muted">${c.paused ? 'Paused: new versions are not delivered here automatically.' : 'Pausing stops the automatic delivery of new versions to this system. What it serves now stays.'}</span></div>`)}
-        ${removableConsumer(c) && (removal.blocked
+        ${removableConsumer(c) && (retireFirst
+          ? html`<section class="admin-zone" aria-labelledby="remove-consumer-heading">
+            <h2 id="remove-consumer-heading">Close the stopped delivery first</h2>
+            <p>This attempt changed nothing on the target. Open it and choose <strong>Retire delivery…</strong>, then return here to check removal again. No delivery approval is needed.</p>
+            ${linkButton('Review stopped delivery', `#deployments/${retireFirst}`, 'primary')}
+          </section>`
+          : removal.blocked
           ? html`<section class="admin-zone" aria-labelledby="remove-consumer-heading">
             <div class="panel-title"><h2 id="remove-consumer-heading">Retire or pause this consumer</h2>${chip('warning', 'Admin only')}</div>
             <p>${removal.text}</p>
@@ -1789,7 +1796,7 @@
           </section>`
           : html`<section class="admin-zone" aria-labelledby="remove-consumer-heading">
             <div class="panel-title"><h2 id="remove-consumer-heading">Remove this consumer</h2>${chip('warning', 'Admin only')}</div>
-            <p>${removal.known ? `Nothing holds ${c.name} now. Removing checks again: if something holds it by then, nothing is removed and the reason is shown.` : removal.unchecked
+            <p>${removal.known ? `Nothing holds ${c.name} now. Removing checks again: if something holds it by then, nothing is removed and the reason is shown. Retired attempts stay in delivery history.` : removal.unchecked
               ? `${removal.unchecked} If anything still holds ${c.name}, nothing is removed and the reason is shown.`
               : `You can remove an unused consumer. If ${c.name} has a delivery history, VERNIMP keeps it and you can pause it instead.`} The host and installed certificates stay in place.</p>
             <div class="admin-zone-row">${button(html`Remove consumer…<span class="visually-hidden"> ${c.name}</span>`, { action: 'remove-consumer', data: { id: c.id }, tone: 'danger' })}</div>
@@ -2056,7 +2063,7 @@
     if (!consumer || consumer.id !== el.dataset.id || !removableConsumer(consumer) || removalState(consumer).blocked) return;
     const bindings = consumer.bindings || [];
     openModal(html`<h2 id="modal-title">Remove ${consumer.name}?</h2>
-      <p>This removes only the unused consumer. Its connection, host and installed certificates stay in place.</p>
+      <p>This removes the consumer from inventory and frees its name. Retired attempts stay in delivery history. Its connection, host and installed certificates stay in place.</p>
       ${bindings.length ? html`<p>${consumer.name} still has ${bindings.length === 1 ? 'one binding' : bindings.length + ' bindings'}:</p>
         <ul class="plain">${bindings.map((b) => { const { title } = bindingIdentity(b); return html`<li class="break"><strong>${title}</strong> · ${b.certificateName}</li>`; })}</ul>
         <p class="notice">VERNIMP keeps a consumer while anything still depends on it, such as a binding or a running delivery. It then says what remains and nothing changes.</p>`

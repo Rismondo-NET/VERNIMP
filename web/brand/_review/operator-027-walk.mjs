@@ -227,21 +227,44 @@ export async function operator027Walk(page, url, capture) {
     rule('GET', 'consumers/site', { ...service, bindings: [], adapterType: 'local' }),
     rule('GET', 'adapters', { adapters: [{ type: 'local', capabilities: {}, binding_kinds: [] }] }),
   ];
-  const openRetire = async (label, extra) => {
-    await given(session, deliveryRules({ allowed: true }, extra));
-    await page.goto(url + '/?fixture=' + label + '#deployments/dep');
+  const selectRetire = async () => {
     await wait('[data-action=retire-delivery]');
     assert.equal(await page.exists('[data-action=retry-delivery]'), false, 'nothing is left to retry');
     assert.match(await page.text('#delivery-next-step'), /Nothing is left to deliver/);
     await page.click('[data-action=retire-delivery]');
     await wait('#retire-submit');
+    assert.equal(await page.eval('document.activeElement.id'), 'retire-cancel');
   };
-  await openRetire('retire-ok', [rule('POST', 'deployments/dep/retire', { deploymentId: 'dep', jobId: 'job', state: 'failed', alertClosed: true })]);
+  const openRetire = async (label, extra) => {
+    await given(session, deliveryRules({ allowed: true }, extra));
+    await page.goto(url + '/?fixture=' + label + '#deployments/dep');
+    await selectRetire();
+  };
+  // Start at the blocked consumer. Retiring the attempt and removing the
+  // consumer each require a separate, deliberate action.
+  const site = { ...service, bindings: [], adapterType: 'local' };
+  const start = page.requests.length;
+  await given(session, deliveryRules({ allowed: true }, [
+    rule('GET', 'consumers/site', { ...site, retireDeliveryId: 'dep', actions: { remove: { allowed: false } } }),
+  ]));
+  await page.goto(url + '/?fixture=retire-ok#consumers/site');
+  const review = '#remove-consumer-heading ~ a[href="#deployments/dep"]';
+  await wait(review);
+  assert.equal(await page.exists('[data-action=remove-consumer]'), false);
+  await page.click(review);
+  await selectRetire();
   const dialog = await page.text('#modal-body');
   assert.match(dialog, /Its record, plan and history stay/);
   assert.match(dialog, /It is not retried/);
   assert.match(dialog, /Nothing is sent to Intranet site and nothing on it changes/);
   if (capture) await page.shot('retire-delivery', { viewport: true });
+  await given(session, [
+    rule('POST', 'deployments/dep/retire', { deploymentId: 'dep', jobId: 'job', state: 'failed', alertClosed: true }),
+    rule('GET', 'deployments/dep', { ...delivery({ allowed: false }), retired: true, state: 'failed' }),
+    rule('GET', 'consumers/site', { ...site, actions: { remove: { allowed: true } } }),
+    rule('GET', 'adapters', { adapters: [{ type: 'local', capabilities: {}, binding_kinds: [] }] }),
+    rule('DELETE', 'consumers/site', null, 204),
+  ]);
   const beforeRetire = posts('deployments/dep/retire').length;
   await page.eval("document.querySelector('#retire-submit').click(); document.querySelector('#retire-submit')?.click()");
   await closed();
@@ -249,6 +272,20 @@ export async function operator027Walk(page, url, capture) {
   assert.ok(posts('deployments/dep/retire').at(-1).headers['Idempotency-Key'], 'sent with an idempotency key');
   await page.wait("document.querySelector('#toast')?.textContent.includes('Delivery retired')", 'retired toast', 4000);
   assert.match(await page.text('#toast'), /alert was closed/);
+  await page.wait("document.querySelector('main')?.innerText.includes('Delivery retired.')", 'retired history');
+  const back = await page.eval(`[...document.querySelectorAll('main a')].find(a => a.textContent.trim() === 'Review consumer')?.hash`);
+  assert.equal(back, '#consumers/site');
+  await page.click('main a[href="#consumers/site"]');
+  await wait('[data-action=remove-consumer]');
+  await page.click('[data-action=remove-consumer]');
+  await wait('#remove-consumer-submit');
+  assert.equal(await page.eval('document.querySelector("#remove-consumer-submit").disabled'), true);
+  await page.fill('#remove-consumer-name', site.name);
+  await page.click('#remove-consumer-submit');
+  await closed();
+  await page.wait("location.hash === '#consumers'", 'back in inventory');
+  assert.deepEqual(page.requests.slice(start).filter(r => r.method !== 'GET').map(r => r.method + ' ' + new URL(r.url).pathname),
+    ['POST /api/v1/deployments/dep/retire', 'DELETE /api/v1/consumers/site']);
 
   await openRetire('retire-refused', [rule('POST', 'deployments/dep/retire',
     { error: 'conflict: delivery dep was not retired: a place it planned is still paired; retry it, or remove that binding first' }, 409)]);

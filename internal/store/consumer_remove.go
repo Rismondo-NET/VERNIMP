@@ -14,8 +14,8 @@ import (
 type ConsumerUse struct {
 	// Bindings are the pairings of certificates with places on the consumer.
 	Bindings int
-	// Deliveries are every delivery and import recorded for the consumer,
-	// finished or not. Their records are history and name the consumer.
+	// Deliveries counts all imports and deliveries except attempts retired
+	// before any change. Failed or cancelled alone is not enough.
 	Deliveries int
 	// OpenJobs are queued, running or parked jobs that name the consumer.
 	OpenJobs int
@@ -46,7 +46,8 @@ func GetConsumerUse(ctx context.Context, q Querier, id string, now time.Time) (C
 	// of the terms of an AND is not guaranteed.
 	err := q.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM bindings WHERE consumer_id=?1),
-		(SELECT count(*) FROM deployments WHERE consumer_id=?1),
+		(SELECT count(*) FROM deployments d WHERE d.consumer_id=?1
+			AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=d.id)),
 		(SELECT count(*) FROM jobs WHERE state IN ('queued','running','needs_attention')
 			AND (subject_id=?1 OR instr(params, ?1) > 0)),
 		(SELECT count(*) FROM certificate_requests WHERE state IN (?2,?3,?4)
@@ -182,10 +183,25 @@ func OpenConsumerAlerts(ctx context.Context, q Querier, id string) ([]string, er
 	return out, rows.Err()
 }
 
-// DeleteConsumer removes the consumer row and nothing else. The schema's
-// foreign keys refuse it while a binding or delivery still names the consumer.
+// DeleteConsumer keeps only a historical identity if retired deliveries
+// reference the consumer. Its name becomes available again. Run in the same
+// transaction as GetConsumerUse. Bindings and other deliveries still prevent
+// deletion, including when both kinds of delivery exist.
 func DeleteConsumer(ctx context.Context, q Querier, id string) error {
-	res, err := q.ExecContext(ctx, `DELETE FROM consumers WHERE id=?`, id)
+	res, err := q.ExecContext(ctx, `UPDATE consumers
+		SET removed_name=name, name='removed:'||id, paused=1, config='{}', connection_profile_id=NULL
+		WHERE id=?1 AND removed_name IS NULL
+		AND NOT EXISTS (SELECT 1 FROM bindings WHERE consumer_id=?1)
+		AND EXISTS (SELECT 1 FROM deployments WHERE consumer_id=?1)
+		AND NOT EXISTS (SELECT 1 FROM deployments d WHERE d.consumer_id=?1
+			AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=d.id))`, id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		return err
+	}
+	res, err = q.ExecContext(ctx, `DELETE FROM consumers WHERE id=? AND removed_name IS NULL`, id)
 	if err != nil {
 		return err
 	}

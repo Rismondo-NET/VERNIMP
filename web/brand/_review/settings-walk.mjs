@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 
 export async function settingsWalk(page, url, capture) {
+  const firstRequest = page.requests.length;
   const agent = 'https://console.lab.example';
   const address = { defaultUrl: '', serverUrl: '', publicUrl: '', agentUrl: '', selectedUrl: '', options: [agent], revision: '1'.repeat(64) };
   const session = { user: { id: 'one', name: 'Lab administrator', role: 'admin', source: 'local' },
@@ -85,7 +86,7 @@ export async function settingsWalk(page, url, capture) {
   };
   const wait = selector => page.wait(`document.querySelector('${selector}')`, selector, 6000);
   const close = () => page.wait("!document.querySelector('#modal').open", 'closed dialog', 4000);
-  const latest = (method, endpoint) => page.requests.findLast(req => req.method === method && new URL(req.url).pathname === '/api/v1/' + endpoint);
+  const latest = (method, endpoint) => page.requests.slice(firstRequest).findLast(req => req.method === method && new URL(req.url).pathname === '/api/v1/' + endpoint);
   await page.size(1440, 900);
   await given(null);
   await page.goto(url + '/?fixture=install#settings/updates');

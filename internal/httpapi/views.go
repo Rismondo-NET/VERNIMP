@@ -80,6 +80,8 @@ type endpointView struct {
 }
 
 type deploymentView struct {
+	Retired            bool              `json:"retired,omitempty"`
+	ConsumerRemoved    bool              `json:"consumerRemoved,omitempty"`
 	ID                 string            `json:"id"`
 	CertificateID      string            `json:"certificateId"`
 	CertificateName    string            `json:"certificateName"`
@@ -241,6 +243,7 @@ type bindingView struct {
 }
 
 type consumerDetail struct {
+	RetireDeliveryID string `json:"retireDeliveryId,omitempty"`
 	consumerView
 	Bindings []bindingView          `json:"bindings"`
 	Actions  map[string]allowedView `json:"actions"`
@@ -290,7 +293,7 @@ func (s *Server) snapshot(ctx context.Context) (*snapshot, error) {
 	}
 	q := s.Service.DB.SQL()
 	out.consumers = map[string]store.Consumer{}
-	consumers, err := store.ListConsumers(ctx, q)
+	consumers, err := store.ListDeliveryConsumers(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +338,7 @@ func (sn *snapshot) latest(consumerID, certificateID string) (store.Deployment, 
 	var best store.Deployment
 	found := false
 	for _, d := range sn.deployments {
-		if d.ConsumerID == consumerID && d.CertificateID == certificateID && (!found || d.Created.After(best.Created)) {
+		if !d.Retired && d.ConsumerID == consumerID && d.CertificateID == certificateID && (!found || d.Created.After(best.Created)) {
 			best, found = d, true
 		}
 	}
@@ -379,6 +382,7 @@ func endpoints(bindingID string, configured []store.Endpoint, observations []sto
 func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deployment) (deploymentView, error) {
 	q := s.Service.DB.SQL()
 	v := deploymentView{
+		Retired: d.Retired, ConsumerRemoved: sn.consumers[d.ConsumerID].Removed,
 		ID: d.ID, CertificateID: d.CertificateID, CertificateName: sn.certificates[d.CertificateID].Name,
 		ConsumerID: d.ConsumerID, ConsumerName: sn.consumers[d.ConsumerID].Name, VersionID: d.VersionID,
 		JobID: d.JobID, Stage: d.Stage, State: d.State, SupersededBy: d.SupersededBy, Error: d.LastError, ObjectName: d.ObjectName, Mode: d.Mode,
@@ -422,7 +426,7 @@ func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deplo
 		v.Endpoints = append(v.Endpoints, endpoints(p.BindingID, p.Endpoints, observations, "deploy", &p)...)
 		v.RollbackEndpoints = append(v.RollbackEndpoints, rolledBack(endpoints(p.BindingID, p.Endpoints, observations, "rollback", &p))...)
 	}
-	if len(places) == 0 {
+	if len(places) == 0 && !d.Retired {
 		// Not planned yet: show what is configured.
 		bindings, err := store.ListBindings(ctx, q, d.ConsumerID, d.CertificateID)
 		if err != nil {

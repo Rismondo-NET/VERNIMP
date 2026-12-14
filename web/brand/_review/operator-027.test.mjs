@@ -114,6 +114,32 @@ test('Retire is offered exactly where the server says this person may, and repla
   }
 });
 
+test('retirement supersedes approval guidance and preserves the original delivery after consumer removal', async () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-ops']);
+  const attempt = { ...delivery({ allowed: true }), failure: { code: 'approval_required', summary: 'Stopped before staging.' } };
+  V.causes.block = () => { throw new Error('an orphan must never ask for approval or retry'); };
+  assert.match(V.views.deployment.render(attempt).text, /No approval or retry is needed/);
+  const closed = { ...attempt, state: 'failed', retired: true, actions: { retire: { allowed: false } } };
+  const history = V.views.deployment.render(closed).text;
+  assert.match(history, /Delivery retired/);
+  assert.match(history, /Review consumer/);
+  assert.doesNotMatch(history, /Retry delivery|Retire delivery…|Open binding|Needs attention/);
+  assert.equal(V.model.latestDeliveries([closed]).length, 0);
+  V.api.call = async (endpoint) => {
+    assert.equal(endpoint, 'deployment', 'history does not require the deleted consumer');
+    return { ...closed, consumerRemoved: true };
+  };
+  const removed = await V.views.deployment.load({ id: closed.id });
+  const page = V.views.deployment.render(removed).text;
+  assert.match(page, /Site .*\(removed\)/);
+  assert.match(page, /#jobs\/job/);
+  assert.doesNotMatch(page, /#consumers\/site/);
+  const list = V.views.deployments.render({ deployments: [removed] }).text;
+  assert.match(list, /<summary>Retired deliveries \(1\)<\/summary>/);
+  assert.equal((list.match(/#deployments\/dep/g) || []).length, 1);
+  assert.doesNotMatch(list, /#consumers\/site/);
+});
+
 test('an undone first LDAPS setup that does not read as before offers no retry and says what to check', () => {
   const V = consoleFor('admin', ['model', 'pieces', 'causes']);
   vm.runInContext(readFileSync(new URL('../../static/causes/binding_initialization.js', import.meta.url), 'utf8'),

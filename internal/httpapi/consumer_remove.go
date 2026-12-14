@@ -29,35 +29,41 @@ func (s *Server) removeConsumer(c *call) (int, any, error) {
 // and only for a global administrator: nobody else may remove a consumer, so
 // nobody else is told what holds it. It shows counts and kinds; DELETE still
 // decides, and its refusal names each dependency and how to resolve it.
-func (s *Server) consumerRemoval(c *call, consumer store.Consumer) (allowedView, error) {
+func (s *Server) consumerRemoval(c *call, consumer store.Consumer) (allowedView, string, error) {
 	ctx := c.r.Context()
 	const adminOnly = "Only an administrator can remove a consumer."
 	// Removal takes a global administrator; a team grant does not cover it.
 	if !authz.Allow(authz.Role(c.user.Role), authz.Manage) || !authz.VisibleOwner(ctx, "") {
-		return allowed(false, adminOnly), nil
+		return allowed(false, adminOnly), "", nil
 	}
 	check, err := s.as(c).ConsumerRemoval(ctx, consumer.ID)
 	switch {
 	case errors.Is(err, authz.ErrRole):
-		return allowed(false, adminOnly), nil
+		return allowed(false, adminOnly), "", nil
 	case err != nil:
 		if ctx.Err() != nil || errors.Is(err, store.ErrNotFound) {
-			return allowedView{}, err
+			return allowedView{}, "", err
 		}
 		// The detail stays readable: this answer only advises, and DELETE
 		// decides with the same check.
 		s.Log.Warn("cannot check whether a consumer can be removed", "consumer", consumer.ID, "error", err.Error())
-		return allowed(false, "Whether this consumer can be removed could not be checked. Removing it says what still holds it."), nil
+		return allowed(false, "Whether this consumer can be removed could not be checked. Removing it says what still holds it."), "", nil
 	case check.Managed:
-		return allowed(false, "The console manages this consumer and it cannot be removed."), nil
+		return allowed(false, "The console manages this consumer and it cannot be removed."), "", nil
 	case !check.Removable:
-		return allowed(false, removalHeldBy(check.Use, check.RequestRules)), nil
+		if check.RetireDeliveryID != "" {
+			if held, err := s.workHeld(c, "Retire the delivery"); err != nil || held != "" {
+				return allowed(false, held), "", err
+			}
+			return allowed(false, "A stopped delivery has no destinations left. Retire it, then check removal again."), check.RetireDeliveryID, nil
+		}
+		return allowed(false, removalHeldBy(check.Use, check.RequestRules)), "", nil
 	}
 	// Nothing holds it, but DELETE also waits while outbound work is held.
 	if reason, err := s.workHeld(c, "Remove the consumer"); err != nil || reason != "" {
-		return allowed(false, reason), err
+		return allowed(false, reason), "", err
 	}
-	return allowed(true, ""), nil
+	return allowed(true, ""), "", nil
 }
 
 // workHeld says why an action that waits for held outbound work would be

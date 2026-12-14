@@ -248,6 +248,15 @@ function consumerPage(role, extra) {
   return V.views.consumer.render(c).text;
 }
 
+test('a stopped delivery has a way out on the consumer and does not prompt for approval', () => {
+  const orphan = { retireDeliveryId: 'stopped', actions: { remove: { allowed: false, reason: 'One stopped attempt.' } } };
+  const page = consumerPage('admin', orphan);
+  assert.match(page, /href="#deployments\/stopped">Review stopped delivery/);
+  assert.match(page, /No delivery approval is needed/);
+  assert.doesNotMatch(page, /data-action="remove-consumer"|Cannot remove:/);
+  assert.doesNotMatch(consumerPage('operator', orphan), /#deployments\/stopped/);
+});
+
 test('consumer removal: the server’s answer decides, with its reason and the next step; no guess overrides it', () => {
   const held = consumerPage('admin', { actions: { remove: { allowed: false, reason: 'Still in use: 1 active approval.' } } });
   assert.match(held, /Retire or pause this consumer/);

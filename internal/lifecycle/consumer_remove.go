@@ -35,6 +35,9 @@ type ConsumerRemoval struct {
 	Removable bool
 	// Managed: the console manages the consumer; it is never removed.
 	Managed bool
+	// RetireDeliveryID names a stopped attempt the administrator can retire.
+	// Removing a consumer never cancels a job on the administrator's behalf.
+	RetireDeliveryID string
 	// Use is what still depends on the consumer in the database.
 	Use store.ConsumerUse
 	// RequestRules are the preauthorized request rules naming the consumer.
@@ -69,7 +72,28 @@ func (s *Service) consumerRemoval(ctx context.Context, q store.Querier, c store.
 	if r.Use, err = store.GetConsumerUse(ctx, q, c.ID, s.Clock.Now()); err != nil {
 		return ConsumerRemoval{}, err
 	}
-	r.Reasons = consumerInUse(r.Use, r.RequestRules)
+	use := r.Use
+	if use.Bindings == 0 && use.Deliveries > 0 {
+		candidates, err := store.RetirableDeliveries(ctx, q, c.ID, "")
+		if err != nil {
+			return ConsumerRemoval{}, err
+		}
+		for _, d := range candidates {
+			why, _, err := retireBlocker(ctx, q, d)
+			if err != nil {
+				return ConsumerRemoval{}, err
+			}
+			if why == "" {
+				r.RetireDeliveryID = d.ID
+				// Closing an attempt is useful even if other dependencies
+				// remain. A pause would leave this attempt unresolved.
+				r.Reasons = append(r.Reasons, "a delivery to it is recorded (retire the stopped delivery first, then check removal again)")
+				use.Deliveries = 0
+				break
+			}
+		}
+	}
+	r.Reasons = append(r.Reasons, consumerInUse(use, r.RequestRules)...)
 	r.Removable = len(r.Reasons) == 0
 	if r.Reasons == nil {
 		r.Reasons = []string{}

@@ -24,24 +24,35 @@
       : 'Endpoints are checked live after the certificate is selected.');
   }
 
+  function consumerLink(d) {
+    return d.consumerRemoved
+      ? html`${d.consumerName} <span class="muted">(removed)</span>`
+      : html`<a href="#consumers/${d.consumerId}">${d.consumerName}</a>`;
+  }
+
   views.deployments = {
     section: 'deployments',
     title: 'Deliveries',
     load: () => load('deployments'),
     busy: ({ deployments }) => deployments.some((d) => model.isActive(d)),
     render({ deployments }) {
-      return html`${title('Deliveries', 'Every delivery of a certificate version to a consumer, newest first. Open one for the evidence behind each stage.')}
-        ${panel('All deliveries', deployments.length
-          ? table(['Certificate', 'Consumer', fit('Version'), fit('Mode'), 'State', fit('Last change')],
-              deployments.map((d) => [
-                html`<a href="#deployments/${d.id}"><strong>${d.certificateName}</strong></a>`,
-                html`<a href="#consumers/${d.consumerId}">${d.consumerName}</a>`,
-                `Version ${d.versionNumber}`,
-                modeWords(d),
-                html`${pieces.deliveryChip(d, d.bindings.length === 1 ? d.bindings[0] : null)}${(model.isParked(d) || d.state === 'rolled_back') && html`<small>${V.causes.sentence(d.failure, d.error || d.cause)}</small>`}`,
-                when(d.updatedAt),
-              ]), 'Deliveries, newest first')
-          : empty('Nothing has been delivered yet', 'A delivery starts from a consumer, once a certificate is issued and bound.', linkButton('Open consumers', '#consumers')), { count: deployments.length })}`;
+      const current = deployments.filter((d) => !d.retired);
+      const retired = deployments.filter((d) => d.retired);
+      const rows = (items) => table(['Certificate', 'Consumer', fit('Version'), fit('Mode'), 'State', fit('Last change')],
+        items.map((d) => [
+          html`<a href="#deployments/${d.id}"><strong>${d.certificateName}</strong></a>`,
+          consumerLink(d),
+          `Version ${d.versionNumber}`,
+          modeWords(d),
+          html`${pieces.deliveryChip(d, d.bindings.length === 1 ? d.bindings[0] : null)}${(model.isParked(d) || d.state === 'rolled_back') && html`<small>${V.causes.sentence(d.failure, d.error || d.cause)}</small>`}`,
+          when(d.updatedAt),
+        ]), 'Deliveries, newest first');
+      return html`${title('Deliveries', 'Open a delivery to see what happened at each stage.')}
+        ${panel('Deliveries', current.length ? rows(current)
+          : retired.length ? empty('No current deliveries', 'Retired attempts are in the history below.')
+          : empty('Nothing has been delivered yet', 'A delivery starts from a consumer, once a certificate is issued and bound.', linkButton('Open consumers', '#consumers')), { count: current.length })}
+        ${retired.length > 0 && html`<details class="destination" data-detail="retired-deliveries">
+          <summary>Retired deliveries (${retired.length})</summary>${rows(retired)}</details>`}`;
     },
   };
 
@@ -51,6 +62,9 @@
     title: (d) => `${d.certificateName} on ${d.consumerName}`,
     async load({ id }) {
       const d = await load('deployment', { id });
+      // Retired attempts are self-contained history. The consumer may have
+      // since left inventory or its name may now belong to a different ID.
+      if (d.retired) return d;
       const [certificate, consumer, { adapters }, { teams }] = await Promise.all([
         load('certificate', { id: d.certificateId }), load('consumer', { id: d.consumerId }), load('adapters'), V.teamAccess(),
       ]);
@@ -74,6 +88,20 @@
     },
     busy: (d) => model.isActive(d),
     render(d) {
+      if (d.retired) {
+        return html`${title(`${d.certificateName} on ${d.consumerName}`, `Version ${d.versionNumber}`,
+          !d.consumerRemoved && may('manage') && linkButton('Review consumer', `#consumers/${d.consumerId}`))}
+          <p class="next-step" role="status"><strong>Delivery retired.</strong> The job was cancelled before it changed the target. It will not run again.</p>
+          ${facts([
+            ['State', pieces.deliveryChip(d)],
+            ['Certificate', html`<a href="#certificates/${d.certificateId}">${d.certificateName}</a>`],
+            ['Consumer', consumerLink(d)],
+            ['Job', html`<a href="#jobs/${d.jobId}">Open the job and its steps</a>`],
+            ['Last change', when(d.updatedAt, { utc: true })],
+          ])}
+          ${d.bindings.length > 0 && panel('Original plan', html`<ul>${d.bindings.map((p) => html`<li>${p.binding}</li>`)}</ul>`)}
+          ${(d.failure || d.error || d.cause) && html`<details><summary>Why the attempt stopped</summary><p>${V.causes.sentence(d.failure, d.error || d.cause)}</p></details>`}`;
+      }
       // The server offers retirement only for a stopped delivery whose places were all removed before it
       // changed anything. Then a retry has nowhere to deliver, so Retire takes its place. Who may retire is
       // the server's answer for this person (a global administrator, or a team manager it admits): the
@@ -102,7 +130,7 @@
         ])}
         ${model.isActive(d) && html`<p class="next-step" role="status"><strong>In progress.</strong> This page updates by itself.</p>`}
         ${model.isParked(d) && html`<p class="next-step" role="status" id="delivery-next-step">${retirable
-          ? html`<strong>Nothing is left to deliver.</strong> Every place this delivery planned was removed before it changed anything. Retire it to close it: its history stays, it is not retried, and nothing is sent to the target.`
+          ? html`<strong>Nothing is left to deliver.</strong> Retire this attempt to close the job. No approval or retry is needed. The history stays and nothing is sent to the target.`
           : d.failure?.code === 'service_apply_unknown'
           ? html`<a href="#jobs/${d.jobId}">Review activation in the job</a> before starting another delivery.`
           : retry ? html`Retry resumes this job with version ${d.versionNumber}. It never orders a certificate. ${d.bindings.length > 1 && `This job covers ${d.bindings.length} bindings.`}`
@@ -110,10 +138,10 @@
           ${!may('manage') && ' An administrator must grant any missing production approval.'}</p>`}
         ${places.map((p, i) =>
           panel(p ? (pieces.storePlace(p) ? model.placeLabel({ kind: p.kind }) : p.binding) : 'Delivery', html`${p?.supersededBy && p.supersededBy !== d.supersededBy && html`<p>Superseded by ${successorLink(p.supersededBy)}.</p>`}
-            ${pieces.deliveryBody(d, { retry: withCause ? retryButton : '', cause: i === 0, place: p, versions: d.versions, worker: d.worker, propagation: d.propagation, job: d.job, endpoints: p ? d.endpoints.filter((e) => e.bindingId === p.bindingId) : d.endpoints })}
+            ${pieces.deliveryBody(d, { retry: withCause ? retryButton : '', cause: i === 0 && !retirable, place: p, versions: d.versions, worker: d.worker, propagation: d.propagation, job: d.job, endpoints: p ? d.endpoints.filter((e) => e.bindingId === p.bindingId) : d.endpoints })}
             ${d.actions?.checkUpload?.allowed && p?.state === 'binding' && !p.supersededBy &&
               button('Check upload', { action: 'check-parked-upload', data: { binding: p.bindingId } })}`,
-            { id: 'place-' + (p ? p.bindingId : 'none'), actions: p && linkButton('Open binding', `#consumers/${d.consumerId}?binding=${encodeURIComponent(p.bindingId)}`) }),
+            { id: 'place-' + (p ? p.bindingId : 'none'), actions: p && !retirable && linkButton('Open binding', `#consumers/${d.consumerId}?binding=${encodeURIComponent(p.bindingId)}`) }),
         )}
         ${panel('Every check made', d.observations.length
           ? table([fit('Time'), 'Endpoint', 'Served on the wire', fit('Fingerprint'), fit('Chain'), fit('Name')],
@@ -201,7 +229,7 @@
       V.app.refreshAlerts?.();
       V.app.reload();
     };
-    submit.focus();
+    $('#retire-cancel', root).focus();
   });
 
   // ---- jobs -----------------------------------------------------------------------------------

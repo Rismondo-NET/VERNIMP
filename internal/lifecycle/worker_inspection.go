@@ -87,7 +87,7 @@ func enableWorkerScope(ctx context.Context, q store.Querier, h workerchan.Host) 
 	if h.ConnectionID == "" {
 		return sc, nil
 	}
-	rows, err := q.QueryContext(ctx, `SELECT id FROM consumers WHERE connection_profile_id=? AND environment='production' ORDER BY id`, h.ConnectionID)
+	rows, err := q.QueryContext(ctx, `SELECT id FROM active_consumers WHERE connection_profile_id=? AND environment='production' ORDER BY id`, h.ConnectionID)
 	if err != nil {
 		return sc, err
 	}

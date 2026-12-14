@@ -1350,14 +1350,14 @@ func (s *Service) doSetPaused(ctx context.Context, actor, objectType, id string,
 	if table == "" {
 		return invalid("unknown object type")
 	}
-	var n int
-	if err := s.DB.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE id=?`, id).Scan(&n); err != nil {
-		return err
-	}
-	if n == 0 {
-		return store.ErrNotFound
-	}
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if objectType == "consumer" {
+			if _, err := store.GetConsumer(ctx, tx, id); err != nil {
+				return err
+			}
+		} else if _, err := store.GetCertificate(ctx, tx, id); err != nil {
+			return err
+		}
 		if err := recheckTeamAuthorization(ctx, tx); err != nil {
 			return err
 		}

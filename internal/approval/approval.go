@@ -1107,7 +1107,7 @@ func invalid(format string, args ...any) error {
 }
 
 var objectTables = map[string]string{
-	"certificate": "certificates", "consumer": "consumers", "connection_profile": "connection_profiles",
+	"certificate": "certificates", "consumer": "active_consumers", "connection_profile": "connection_profiles",
 	"dns_profile": "dns_profiles", "ca_profile": "ca_profiles", "binding": "bindings", "job": "jobs", "deployment": "deployments",
 	"worker_host": "worker_hosts", "version": "versions", "acme_profile": "acmes_profiles", "acme_account": "acmes_accounts",
 	TemplateVersionType: "certificate_template_versions",

@@ -2,16 +2,40 @@ package lifecycle
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
+	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
-func (s *Service) UpdateView(ctx context.Context) (updates.View, error) { return s.Updates.View(ctx) }
+func (s *Service) UpdateView(ctx context.Context) (updates.View, error) {
+	v, err := s.Updates.View(ctx)
+	if err != nil || !slices.Contains(v.Actions, "install") {
+		return v, err
+	}
+	s.reviewInstallAction(ctx, &v)
+	return v, nil
+}
+
+func (s *Service) reviewInstallAction(ctx context.Context, v *updates.View) {
+	block, err := s.installBlocker(ctx)
+	if err != nil {
+		// Keep status available, but never offer a restart on an incomplete check.
+		block = &updates.InstallBlock{Reason: "Could not check for work in progress. Refresh status before installing."}
+	}
+	v.InstallBlocked = block
+	if v.InstallBlocked != nil {
+		v.Actions = slices.DeleteFunc(v.Actions, func(action string) bool { return action == "install" })
+	}
+}
 
 func (a Acting) CheckUpdate(ctx context.Context) error {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
@@ -90,16 +114,67 @@ func (s *Service) UpdateDrained(ctx context.Context) (bool, error) {
 	if quarantined, err := backup.Quarantined(ctx, s.DB.SQL()); err != nil || quarantined {
 		return false, err
 	}
-	return s.noExternalStep(ctx)
+	block, err := s.installBlocker(ctx)
+	return block == nil && err == nil, err
 }
 
-func (s *Service) noExternalStep(ctx context.Context) (bool, error) {
-	var busy bool
-	err := s.DB.SQL().QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM worker_operations WHERE state IN ('leased','unknown'))
-		OR EXISTS(SELECT 1 FROM worker_agent_updates WHERE state IN ('leased','downloaded'))
-		OR EXISTS(SELECT 1 FROM notification_outbox WHERE state='sending')`).Scan(&busy)
-	return !busy, err
+// The channel ends each plan call key with a hex encoded SHA-256 digest.
+var planReadDigest = regexp.MustCompile(`/[0-9a-f]{64}$`)
+
+// Take a fresh snapshot at preview, admission and drain, using the same rule.
+// Older servers invalidated unclaimed plan reads as "unknown". They never
+// left the server. Keep their history and never infer safety from age alone.
+func (s *Service) installBlocker(ctx context.Context) (*updates.InstallBlock, error) {
+	tx, err := s.DB.SQL().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT o.state,o.lease,o.expires_ms,o.job_id,o.call_key,
+		COALESCE(CASE WHEN json_valid(o.operation) THEN json_extract(o.operation,'$.kind') END,''),
+		o.artifact_digest IS NOT NULL,o.password_secret_id IS NOT NULL,COALESCE(j.id,'')
+		FROM worker_operations o
+		LEFT JOIN deployments d ON d.id=o.delivery_id AND d.job_id=o.job_id
+		LEFT JOIN jobs j ON j.id=d.job_id AND j.kind=? AND j.subject_type='deployment'
+			AND j.subject_id=d.id AND j.state IN ('failed','needs_attention','cancelled','succeeded')
+			AND EXISTS (SELECT 1 FROM steps WHERE job_id=j.id AND seq=0 AND name=?)
+		WHERE o.state IN ('leased','unknown')
+		ORDER BY o.state DESC,o.offered_ms,o.id`, deploy.Kind, deliveryPlanStep)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var o store.RetireOperation
+		var planJob string
+		if err := rows.Scan(&o.State, &o.Lease, &o.Expires, &o.JobID, &o.CallKey, &o.Kind, &o.Artifact, &o.Password, &planJob); err != nil {
+			return nil, err
+		}
+		if deliveryReads.InvalidatedPlanRead(o, planJob) && planReadDigest.MatchString(o.CallKey) {
+			continue
+		}
+		reason := "A host operation is still in progress. Wait for the agent to report, then refresh status."
+		if o.State == "unknown" {
+			reason = "A host operation has an unknown outcome. Review the job and check the host before retrying any change."
+		}
+		return &updates.InstallBlock{Reason: reason, JobID: o.JobID}, nil
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var agent, sending bool
+	if err := tx.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM worker_agent_updates WHERE state IN ('leased','downloaded')),
+		EXISTS(SELECT 1 FROM notification_outbox WHERE state='sending')`).Scan(&agent, &sending); err != nil {
+		return nil, err
+	}
+	if agent {
+		return &updates.InstallBlock{Reason: "An agent update is in progress. Check Hosts and refresh status when it finishes."}, nil
+	}
+	if sending {
+		return &updates.InstallBlock{Reason: "A notification is being sent. Wait for it to finish, then refresh status."}, nil
+	}
+	return nil, nil
 }
 
 func (s *Service) CanInstallUpdate(ctx context.Context) error {
@@ -110,12 +185,12 @@ func (s *Service) CanInstallUpdate(ctx context.Context) error {
 	if paused {
 		return backup.QuarantineError()
 	}
-	ok, err := s.noExternalStep(ctx)
+	block, err := s.installBlocker(ctx)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return updates.ErrDelivery
+	if block != nil {
+		return block
 	}
 	return nil
 }
