@@ -16,7 +16,104 @@
   const providerLabels = { personal_store: 'Machine personal store', iis: 'IIS', http_sys: 'HTTP.sys', rdgw: 'RD Gateway',
     rdp_listener: 'RDP listener', winrm_https: 'WinRM HTTPS', sstp: 'SSTP', ldaps: 'LDAPS', rds_role: 'RDS deployment roles',
     tomcat: 'Tomcat snapshot', exchange: 'Exchange', adfs: 'AD FS' };
-  function usageReport(discovery, h) {
+  const roleKeys = ['iis', 'ldaps', 'rdgw', 'rdp_listener', 'rds_role', 'sstp', 'winrm_https'];
+  const roleNames = (value) => roleKeys.filter((k) => value?.split('+').includes(k)).map((k) => providerLabels[k]).join(', ') || 'None';
+  const destinationLabels = (p) => ({
+    inherit: `Use system default (${p.default === 'host' ? 'suggestions allowed' : 'console administrator chooses'})`,
+    admin: 'Console administrator chooses',
+    host: 'Local Windows administrator can suggest a destination',
+  });
+  function destinationPolicy(h) {
+    const p = h.destinationPolicy;
+    if (!p || h.linux || h.state !== 'active' || !may('manage') || api.isSample()) return '';
+    const labels = destinationLabels(p);
+    const effective = p.choice === 'inherit' ? p.default : p.choice;
+    const state = p.locked ? 'Paused' : effective === 'host' ? 'Tray suggestions allowed' : labels.admin;
+    return html`<details class="destination" id="host-request-policy">
+      <summary>Certificate requests · ${state}</summary>
+      <p>Use the current Windows service and tray for suggestions. Scheduled tasks cannot offer this choice. If a service is missing, choose Inspect host. A console administrator still reviews each request and authorizes delivery separately.</p>
+      ${p.locked ? html`<p>Certificate requests are off. Saved setting · ${labels[p.choice]}</p>`
+        : html`<fieldset><legend>Destination for new requests on ${h.hostname}</legend>
+          ${Object.entries(labels).map(([value, label]) => html`<label class="check">
+            <input type="radio" name="request-destination-policy" value="${value}" ${value === p.choice && html`checked`} /><span>${label}</span>
+          </label>`)}
+          ${button('Review setting…', { action: 'host-destination-policy', data: { id: h.id } })}
+        </fieldset>`}
+      <p><a href="#settings/users">View system settings for certificate requests</a></p>
+    </details>`;
+  }
+
+  V.actions.register('host-destination-policy', (el) => {
+    const h = getHost(el.dataset.id);
+    const p = h?.destinationPolicy;
+    if (!p || p.locked || h.linux || h.state !== 'active' || !may('manage') || api.isSample()) return;
+    const choice = el.closest('fieldset').querySelector('input[name="request-destination-policy"]:checked')?.value;
+    if (!['inherit', 'admin', 'host'].includes(choice)) return;
+    if (choice === p.choice) return toast('This setting is already saved.');
+    const labels = destinationLabels(p);
+    const policy = { feature: 'hostDestination', hostId: h.id, choice, revision: p.revision };
+    return V.confirm.dialog({
+      heading: `Change certificate requests on ${h.hostname}?`,
+      body: html`<p>Current setting · ${labels[p.choice]}</p><p>New setting · <strong>${labels[choice]}</strong></p>
+        <p>Applies to new requests. Pending requests, service roles and delivery permissions stay the same.</p>`,
+      confirm: 'Save setting',
+      change: { action: 'access.configure', policy },
+      send: (proof) => api.call('changeAccessPolicy', { body: { ...policy, ...proof } }),
+      done() {
+        toast('Setting saved. Compatible agents receive it at the next check-in.');
+        V.app.reload();
+      },
+    });
+  });
+
+  function windowsRoles(h) {
+    if (h.linux || !h.agent_version || h.state !== 'active') return '';
+    const report = h.windows_role_report;
+    const saved = h.windows_roles;
+    const pending = report && report !== 'blocked' && saved && report !== 'managed:' + saved;
+    const current = report?.split(':')[1];
+    const selected = (saved || current || '-').split('+');
+    return panel('Windows service roles', html`
+      ${!report ? html`<p>Roles not reported. Use the Windows agent service with worker 1.1.35 or later. A scheduled task cannot receive role changes.</p>`
+        : report === 'blocked' ? html`<p class="notice">Delivery to Windows services is disabled on this computer. Only a local administrator can lift that block.</p>`
+        : html`<p>${report.startsWith('local:') ? 'Local settings' : 'Agent confirmed'} · <strong>${roleNames(current)}</strong></p>`}
+      ${!current && saved && html`<p>Saved in the console · <strong>${roleNames(saved)}</strong>. This selection applies again when the agent can accept it.</p>
+        ${saved !== '-' && h.mode === 'deliver' && may('manage') && !api.isSample() && button('Revoke saved roles…', { action: 'review-host-roles', data: { id: h.id, revoke: 'all' } })}`}
+      ${pending && html`<p class="notice" role="status">Saved in the console · ${roleNames(saved)}. Waiting for the agent to confirm.</p>`}
+      ${h.mode !== 'deliver' ? html`<p>Inspect only is on. Allow delivery before changing service roles.</p>`
+        : may('manage') && current && !api.isSample() && html`<details class="destination">
+          <summary>Edit service roles</summary>
+          <fieldset><legend>Allow certificate changes on ${h.hostname}</legend>
+          ${roleKeys.map((k) => html`<label class="check"><input type="checkbox" name="service-role" value="${k}" ${selected.includes(k) && html`checked`} /><span>${providerLabels[k]}</span></label>`)}
+          <p>Shared SSTP bindings and RD Web Access also need IIS. RD Redirector also needs RDP listener.</p>
+          <p>Uncheck a service to stop future changes. Installed certificates stay in place. Store-only delivery is separate.</p>
+          ${button('Review changes…', { action: 'review-host-roles', data: { id: h.id } })}
+          </fieldset></details>`}`, { id: 'windows-service-roles' });
+  }
+
+  V.actions.register('review-host-roles', (el) => {
+    const h = getHost(el.dataset.id);
+    const revoke = el.dataset.revoke === 'all' && h?.windows_roles && h.windows_roles !== '-';
+    if (!may('manage') || h?.mode !== 'deliver' || (!revoke && !h.windows_role_report?.includes(':')) || h.linux) return;
+    const selected = revoke ? [] : [...el.closest('fieldset').querySelectorAll('input[name="service-role"]:checked')].map((e) => e.value);
+    const roles = roleKeys.filter((k) => selected.includes(k)).join('+') || '-';
+    const previous = h.windows_roles || '';
+    if (roles === previous) return toast('The selected roles are already saved.');
+    const report = h.windows_role_report || '';
+    const named = { type: 'worker_host', id: h.id };
+    V.approvals.perform({
+      heading: `Change service roles on ${h.hostname}`, confirm: 'Save roles', hasKey: false, noDefault: true,
+      subjects: [{ ...named, name: h.hostname, environment: h.environment }], confirmObject: named,
+      question: { action: 'enable_worker_delivery', workerHostId: h.id },
+      body: html`<p>Current selection · ${roleNames(previous || report.split(':')[1])}</p>
+        <p>Allow changes to <strong>${roleNames(roles)}</strong></p>
+        <p>The console will control these service roles. A previously approved delivery may use them on the next check-in. This does not approve any new delivery.</p>`,
+      request: () => ['setHostRoles', { params: { id: h.id }, body: { roles, previous, report } }],
+      done: revoke ? 'Saved roles revoked. Existing certificates remain in place.' : 'Roles saved. Refresh this host after the next agent check-in to confirm.', after: () => V.app.reload(),
+    });
+  });
+
+  function usageReport(discovery, h, services = []) {
     if (!discovery) return html`<p>Service discovery was not reported. Check the Windows agent version and run Inspect host. Certificates without a reported binding may still be in use.</p>`;
     const coverage = Object.entries(discovery.coverage);
     const scope = {
@@ -38,9 +135,10 @@
       ${incomplete.length > 0 && html`<p class="notice">Incomplete inspection · ${incomplete.map(([k, v]) => `${providerLabels[k] || k} (${v})`).join(', ')}</p>`}
       <details><summary>Inspection coverage</summary>
         ${table(['Source', 'Result', 'Scope'], coverage.map(([k, v]) => [providerLabels[k] || k, stateText(k, v), scope[k] || 'Local configuration']), 'Inspection coverage')}</details>
-      ${uses.length ? table(['Service', 'Location or observation', 'Certificate'], uses.map((u) => [
+      ${uses.length ? table(['Service', 'Location or observation', 'Certificate', 'Actions'], uses.map((u) => [
         providerLabels[u.provider] || u.provider, html`<span class="break">${String(u.place).replace(/(:\d+):$/, '$1')}</span>${u.shared && html`<small>Shared registration</small>`}`,
         u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : 'No leaf identified',
+        serviceActions(h, u, services),
       ]), 'Discovered service settings') : html`<p>${noUses}</p>`}`;
   }
 
@@ -51,6 +149,24 @@
     suspended: ['warning', 'Paused after restore'],
     revoked: ['neutral', 'Revoked'],
   };
+  function serviceActions(h, use, services) {
+    if (h?.linux || !roleKeys.includes(use.provider) || !use.fingerprint || !h.connection_profile_id ||
+        h.state !== 'active' || !may('manage') || api.isSample()) return '';
+    const found = services.flatMap((c) => (c.bindings || []).filter((b) => b.kind === use.provider &&
+      b.versions?.some((v) => sameFingerprint(v.fingerprint, use.fingerprint))).map((b) => ({ c, b })));
+    // A shared leaf can occur on several listeners. A fingerprint alone
+    // cannot tell which site a binding belongs to.
+    const review = found.map(({ c, b }) => html`<a href="#consumers/${encodeURIComponent(c.id)}?binding=${encodeURIComponent(b.id)}">Review ${c.name} · ${b.label || b.kind}</a>`);
+    // A reference is a proposal only. The binding editor validates the service,
+    // the certificate and the target. It never trusts a free-form display name.
+    const query = new URLSearchParams({ kind: use.provider, place: use.provider });
+    if (!services.length) return linkButton('Add a consumer', `#consumers/new?connection=${encodeURIComponent(h.connection_profile_id)}&${query}`);
+    const options = services.map((c) => linkButton(services.length === 1 ? 'Set up delivery…' : c.name,
+      `#consumers/${encodeURIComponent(c.id)}/bind?${query}`));
+    if (review.length) return html`<div>${review}</div><details><summary>Set up another binding…</summary>${options}</details>`;
+    return services.length === 1 ? options[0] : html`<details><summary>Set up delivery…</summary>${options}</details>`;
+  }
+
   const MODE = {
     inspect: ['info', 'Inspect only'],
     deliver: ['success', 'Delivers certificates'],
@@ -75,7 +191,13 @@
     if (h.state === 'active' && silent) return chip('warning', 'Silent');
     return chip(...(STATE[h.state] || ['neutral', h.state]));
   };
-  const modeChip = (h) => chip(...(MODE[h.mode] || ['neutral', h.mode || 'Not reported']));
+  const modeChip = (h) => {
+    if (h.mode !== 'deliver' || h.linux) return chip(...(MODE[h.mode] || ['neutral', h.mode || 'Not reported']));
+    if (h.windows_role_report === 'blocked') return chip('warning', 'Service changes blocked');
+    if (h.windows_roles && h.windows_role_report !== 'managed:' + h.windows_roles) return chip('warning', 'Role change pending');
+    if (h.windows_roles === '-') return chip('info', 'Store only');
+    return chip(...MODE.deliver);
+  };
   // A Linux file may be shared or copied. Associate a unit only with the
   // same path and SHA-256, and never render the password reference or key.
   const certificatePath = (p) => p?.certificate_path || p?.fullchain_path || p?.combined_path || p?.pkcs12_path;
@@ -111,6 +233,31 @@
     if (!requests) return hosts;
     return `${hosts.slice(0, -1)}, ${requests === 1 ? 'one of them an adoption request' : `${requests} of them adoption requests`} without a code.`;
   };
+  const renameButton = (h) => may('manage') && !api.isSample() && ['active', 'suspended'].includes(h.state)
+    && adminButton(html`Rename…<span class="visually-hidden"> ${h.hostname}</span>`, 'rename-host', h.id);
+  V.actions.register('rename-host', (el) => {
+    const h = getHost(el.dataset.id);
+    if (!h || !renameButton(h)) return;
+    const currentName = h.display_name || '';
+    const root = openModal(html`<h2 class="break" id="modal-title">Rename ${h.hostname}</h2>
+      <p>Only the label in Hosts changes. The computer name, connection and certificate bindings stay the same.</p>
+      <div id="rename-host-form"></div>`);
+    V.forms.mount($('#rename-host-form', root), {
+      id: 'rename-host', labelledBy: 'modal-title', submit: 'Save name', onCancel: closeModal,
+      fields: [{ name: 'name', label: 'Display name', type: 'text', value: currentName,
+        hint: `Leave blank to show only ${h.hostname}.`,
+        validate: (v) => {
+          const label = String(v || '').trim();
+          return !label || /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(label) ? ''
+            : 'Start with a letter or digit. Use up to 64 letters, digits, spaces, dots, hyphens or underscores.';
+        } }],
+      onSubmit: ({ name }) => api.call('renameHost', { params: { id: h.id }, body: { currentName, name: String(name || '').trim() } }),
+      onSuccess() { closeModal(); toast('Host name saved.'); return V.app.reload(); },
+    });
+  });
+  const inspectRow = (h) => h?.state === 'active' && may('deploy') && !api.isSample() &&
+    button(html`Inspect host<span class="visually-hidden"> ${h.hostname}</span>`,
+      { action: 'inspect-host', data: { id: h.id, report: 'host' } });
   const rowActions = (h, restoring) => {
     if (adoption(h) && adoptionBlocked(h)) return html`<small>${h.adoptionDisabled ? 'Adoption is disabled.' : 'Adoption from unassigned networks is disabled.'} Install with a code.</small>${adminButton('Reject…', 'reject-host', h.id)}`;
     if (adoption(h)) return adminButton('Adopt…', 'adopt-host', h.id, 'primary');
@@ -118,7 +265,12 @@
     if (h.state === 'suspended')
       return html`${button('Reinstate…', { action: 'reinstate-host', data: { id: h.id }, tone: 'primary', allowed: may('manage') && !restoring, reason: restoring ? 'Acknowledge the restore first: a host is reinstated only after that.' : roleReason('manage') })}
         ${adminButton('Remove host…', 'revoke-host', h.id, 'danger')}`;
-    if (h.state === 'active') return adminButton('Remove host…', 'revoke-host', h.id, 'danger');
+    if (h.state === 'active') {
+      const inspect = inspectRow(h);
+      const rename = renameButton(h);
+      return rename ? ui.rowMenu(`host-actions-${h.id}`, h.hostname, inspect,
+        html`${rename}${adminButton('Remove host…', 'revoke-host', h.id, 'danger')}`) : inspect;
+    }
     return '';
   };
   const platforms = { 'windows-amd64': 'Windows x64', 'linux-amd64': 'Linux x64', 'linux-arm64': 'Linux ARM64' };
@@ -398,6 +550,7 @@
 
   V.views.hosts = {
     section: 'hosts', title: 'Hosts',
+    holdRefresh: ui.rowMenuOpen,
     async load() {
       // Bulk codes are an administrator's list. Other roles never ask for it, and sample mode has none.
       const codes = may('manage') && !api.isSample()
@@ -430,11 +583,11 @@
           const silent = alerts.some((a) => a.state === 'open' && a.condition === 'host_silent' && a.objectId === h.id);
           const connection = connectionProfiles.find((p) => p.id === h.connection_profile_id);
           const method = enrollmentWords(h);
-          return [html`<a href="#hosts/${h.id}"><strong>${h.hostname}</strong></a><small>${h.address}</small>${method && html`<small>${method}</small>`}${connection && html`<small>Target connection: ${connection.name}</small>`}`, hostEnvironment(h),
+          return [html`<a href="#hosts/${h.id}"><strong>${h.display_name || h.hostname}</strong></a>${h.display_name && html`<small>${h.hostname}</small>`}<small>${h.address}</small>${method && html`<small>${method}</small>`}${connection && html`<small>Target connection: ${connection.name}</small>`}`, hostEnvironment(h),
             html`${hostState(h, silent)}${silent && html`<small>Check the agent is running and can reach the worker HTTPS address.</small>`}${h.state === 'suspended' && html`<small>Deliveries to it wait.</small>`}`,
             h.state === 'active' || h.state === 'suspended' ? modeChip(h) : html`<span class="muted">Not applicable</span>`,
             when(h.last_seen, { none: 'Never' }), h.agent_version || 'Not reported', UPDATE_POLICY[h.agent_update_policy] || 'Unavailable',
-            rowActions(h, restoring)];
+            html`<div class="row-actions">${h.state === 'suspended' && renameButton(h)}${rowActions(h, restoring)}</div>`];
         }), 'Enrolled hosts') : empty('No hosts enrolled', may('manage')
           ? adoptionDisabled ? 'Download the agent and use Add a host to create an enrollment code. Adoption is disabled.'
             : 'Download the agent and request adoption from Windows setup or Linux. To prepare a one-use code instead, choose Add a host.'
@@ -620,6 +773,7 @@
     section: 'hosts', parent: ['hosts', 'Hosts'], title: (d) => d.host?.hostname || 'Agent diagnostics',
     bind: (main, data) => bindInventoryFilter(main, data?.host?.id || ''),
     busy: () => inspecting(),
+    holdRefresh: () => !!$('#host-request-policy[open]'),
     async load({ id, diagnostics }) {
       if (diagnostics) {
         // A tray link is only a hint. Never pick an arbitrary enrollment.
@@ -653,7 +807,7 @@
       const restoring = restoreOpen(alerts);
       const silent = alerts.some((a) => a.state === 'open' && a.condition === 'host_silent' && a.objectId === h.id);
       const inspectable = h.state === 'active';
-      const actions = html`${inspectable && may('manage') && !api.isSample() && linkButton('Request certificate…', '#requests?host=' + encodeURIComponent(h.hostname))}
+      const actions = html`${renameButton(h)}${inspectable && may('manage') && !api.isSample() && linkButton('Request certificate…', '#requests?host=' + encodeURIComponent(h.hostname))}
         ${button('Inspect host', { action: 'inspect-host', data: { id: h.id }, tone: inspectable ? 'primary' : '', allowed: may('deploy') && inspectable, reason: !inspectable ? 'Only an active host can be inspected.' : roleReason('deploy') })}
         ${(h.state === 'active' || h.state === 'suspended') && (h.mode === 'deliver'
           ? button('Switch to inspect only…', { action: 'host-mode', data: { id: h.id, mode: 'inspect' }, allowed: may('deploy'), reason: roleReason('deploy') })
@@ -664,8 +818,9 @@
       const knownVersions = new Map(known);
       const holds = h.state === 'pending' || h.linux ? null : reportedHolds(alerts, consumers, connection);
       return html`${route.back && html`<p class="back-link"><a href="${route.back}">← Back${route.from ? ` to ${route.from}` : ''}</a></p>`}
-        ${title(h.hostname, h.linux ? `Linux agent (${h.linux.arch})` : h.agent_version ? 'Windows agent' : 'Host agent', actions)}
+        ${title(h.display_name ? `${h.display_name} (${h.hostname})` : h.hostname, h.linux ? `Linux agent (${h.linux.arch})` : h.agent_version ? 'Windows agent' : 'Host agent', actions)}
         ${inspectionStatus(h.id)}
+        ${windowsRoles(h)}
         ${panel('Agent diagnostics', html`<dl class="facts">
           <div><dt>Agent</dt><dd>${hostState(h, silent)} ${modeChip(h)}<small>${h.agent_version || 'Version unknown'}</small></dd></div>
           <div><dt>Last contact</dt><dd>${when(h.last_seen, { none: 'Never' })}</dd></div>
@@ -677,7 +832,7 @@
           <p>With Linux agent 0.1.29 or later, check downloads, installed files and pending changes by running <code class="break">sudo vernimp-agent diagnostics</code> on this host. It works offline.</p>`
           : html`<p class="muted" id="host-observed-note">The last inspection is not a live check. Inspect host reads certificates and service settings without changing them.</p>`}
         ${obs.inventory ? html`
-          ${!h.linux && usageReport(obs.inventory.result.discovery, h)}
+          ${!h.linux && usageReport(obs.inventory.result.discovery, h, services)}
           <h3>${h.linux ? 'Certificates in allowed PEM files' : 'Installed certificates'}</h3>
           ${installedCertificates(h, obs.inventory, certs, knownVersions)}
           ${h.linux && obs.inventory.result.discovery && usageReport(obs.inventory.result.discovery, h)}`
@@ -702,7 +857,7 @@
               inspectable && may('manage') ? linkButton('Add a consumer', `#consumers/new?connection=${encodeURIComponent(connection.id)}`) : ''))}
         ${panel('This host', html`<dl class="definition">
           <div><dt>State</dt><dd>${hostState(h, silent)}<small>${REASON[h.state_reason] || (h.state === 'pending' ? (adoption(h) ? 'Compare the name and match code with the computer’s own screen before adopting. Until then it gets no work and no keys.' : 'Review the key fingerprint against the host’s own screen before confirming. Until then it gets no work and no keys.') : h.state === 'active' && silent ? 'It has not asked for work recently. Check that the agent is running and can reach the worker HTTPS address.' : '')}${h.state_reason && !REASON[h.state_reason] ? `Reason: ${h.state_reason.replace(/_/g, ' ')}` : ''}</small></dd></div>
-          <div><dt>Console mode</dt><dd id="host-mode">${modeChip(h)}<small>${MODE_SENTENCE[h.mode] || 'The server did not report a mode.'}${!h.linux && ' Windows role changes also need local consent on this host.'}</small></dd></div>
+          <div><dt>Console mode</dt><dd id="host-mode">${modeChip(h)}<small>${MODE_SENTENCE[h.mode] || 'The server did not report a mode.'}${!h.linux && ' Check Windows service roles for individual permissions.'}</small></dd></div>
           ${MODE[h.legacy_local_mode] && html`<div><dt>Previous local mode</dt><dd>${MODE[h.legacy_local_mode][1]}<small>Reported during the move from the script worker.</small></dd></div>`}
           <div><dt>Environment</dt><dd>${hostEnvironment(h)}${adoption(h) && html`<small>${h.unassigned ? 'The source address belongs to no configured environment. Choose one when you adopt the host.' : 'Determined by the host’s source address.'}</small>`}${h.reviewedAddress && html`<small>Adopted from an unassigned network. Only ${h.reviewedAddress} may connect for this host.</small>`}</dd></div>
           ${enrollmentWords(h) && html`<div><dt>Enrollment</dt><dd>${enrollmentWords(h)}</dd></div>`}
@@ -716,9 +871,10 @@
           <div><dt>Target connection</dt><dd>${connection ? html`<a href="#consumers/connections/${connection.id}">${connection.name}</a>` : 'None yet'}</dd></div>
           <div><dt>Enrolled</dt><dd>${when(h.created)}</dd></div>
         </dl>
+        ${destinationPolicy(h)}
         ${may('manage') && html`<details class="destination"><summary>Local setup and removal</summary>
           ${h.linux ? html`<p>On this computer, run <code class="break">sudo vernimp-agent status</code> to check its connection, mode and local permissions.</p>`
-            : html`<p>On Windows, check the VERNIMP Agent tray and run <code>Status-Worker.ps1</code> as administrator to review local permissions. Approve only the required service roles on the host.</p>
+            : html`<p>For the Windows agent service, open the tray and review Windows service roles above. Only for a scheduled task, run <code>Status-Worker.ps1</code> as administrator.</p>
               <p>If LDAPS already serves a certificate and delivery is allowed, choose <strong>Check LDAPS setup…</strong> on the binding to select it in the console. For first activation or older agents, reopen <code>VERNIMP-Setup.exe</code> as administrator and review <strong>First LDAPS setup on this domain controller</strong>. Consent ends after 24 hours or the first completed setup. Then check the binding again.</p>`}
           <p>Before removal, pause deliveries and let work and updates finish. Resolve any unfinished setup first. Removing the host here revokes its identity. ${h.linux
             ? html`To uninstall locally, run <code class="break">sudo vernimp-agent uninstall</code>.`
@@ -739,7 +895,7 @@
           ]), 'Holds that failed deliveries reported') : html`<p>No delivery alert currently reports a local hold on this host.</p>`}
           ${holds.length > 0 && html`<p class="muted">While a place is held, the host refuses further IIS writes there.</p>`}
           <details class="destination" ${holds.length ? 'open' : ''}><summary>Check local holds on the host</summary>
-            <p class="muted">The host does not send the server its holds or say when one is released. To see the holds in force, run <code>Status-Worker.ps1</code> in an elevated console on the host; <code>Clear-WorkerHold.ps1</code> releases them, after you have checked the binding.</p></details></div>`, holds.length ? { count: holds.length } : {})}`;
+            <p class="muted">The console cannot tell whether a hold is still active. A host administrator can run <code>Clear-WorkerHold.ps1</code> on this computer to review the affected addresses. Check each IIS binding before confirming a release. For scheduled tasks, <code>Status-Worker.ps1</code> also lists holds.</p></details></div>`, holds.length ? { count: holds.length } : {})}`;
     },
   };
 
@@ -1024,13 +1180,15 @@
     if (entry.state === 'unknown') return html`<p class="notice" role="status" id="inspect-status">The console could not read the inspection job. ${job}</p>`;
     return html`<p class="notice" role="status" id="inspect-status">The inspection of ${entry.hostname} did not finish. ${job} to see why.</p>`;
   }
-  V.hostInspection = { status: inspectionStatus, follow: followInspections, busy: inspecting };
+  V.hostInspection = { status: inspectionStatus, follow: followInspections, busy: inspecting, rowAction: inspectRow };
   // The approval the console states when the server preview does not know a host action (tests read it too).
   V.hostApprovalNeed = workerHostNeed;
   V.actions.register('inspect-host', async (el) => {
     const id = el.dataset.id;
     const h = getHost(id) || { id, hostname: el.dataset.hostname || 'the host' };
-    if (!may('deploy') || el.disabled) return;
+    const fromRow = el.dataset.report === 'host';
+    if (!may('deploy') || el.disabled || (fromRow && (h.state !== 'active' || api.isSample()))) return;
+    const token = V.current.token;
     el.disabled = true;
     const view = V.views[V.current.name];
     const place = el.closest('.notice, .hint, .empty, .actions') || el.parentElement;
@@ -1041,6 +1199,10 @@
       el.disabled = false;
       if (error.status === 401) return;
       toast(`${h.hostname} was not inspected. ${V.forms.explain(error)}`, { tone: 'error' });
+      return;
+    }
+    if (fromRow) {
+      if (token === V.current.token) location.hash = '#hosts/' + encodeURIComponent(id);
       return;
     }
     if (!view?.form) {

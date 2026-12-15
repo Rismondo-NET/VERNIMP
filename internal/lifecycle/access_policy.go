@@ -7,11 +7,14 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 type AccessChange struct {
+	HostID   string `json:"hostId,omitempty"`
+	Choice   string `json:"choice,omitempty"`
 	Feature  string `json:"feature"`
-	Enabled  *bool  `json:"enabled"`
+	Enabled  *bool  `json:"enabled,omitempty"`
 	Revision int64  `json:"revision"`
 }
 
@@ -21,12 +24,13 @@ type AccessOption struct {
 }
 
 type AccessPolicyView struct {
-	Revision         int64        `json:"revision"`
-	Requests         AccessOption `json:"requests"`
-	Preauthorization AccessOption `json:"preauthorization"`
-	Adoption         AccessOption `json:"adoption"`
-	Unassigned       AccessOption `json:"unassigned"`
-	RuleCount        int          `json:"ruleCount"`
+	WindowsDestinations AccessOption `json:"windowsDestinations"`
+	Revision            int64        `json:"revision"`
+	Requests            AccessOption `json:"requests"`
+	Preauthorization    AccessOption `json:"preauthorization"`
+	Adoption            AccessOption `json:"adoption"`
+	Unassigned          AccessOption `json:"unassigned"`
+	RuleCount           int          `json:"ruleCount"`
 }
 
 func (s *Service) accessView(p store.AccessPolicy) AccessPolicyView {
@@ -36,12 +40,13 @@ func (s *Service) accessView(p store.AccessPolicy) AccessPolicyView {
 	unassignedLocked := adoptionLocked || s.Workers.DisableUnassignedAdoption
 	grants := len(s.RequestPolicy.Preauthorized)
 	return AccessPolicyView{
-		Revision:         p.Revision,
-		Requests:         AccessOption{requests, s.RequestPolicy.Disabled},
-		Preauthorization: AccessOption{requests && grants > 0 && !p.GrantsDisabled, !requests || grants == 0},
-		Adoption:         AccessOption{adoption, adoptionLocked},
-		Unassigned:       AccessOption{adoption && !unassignedLocked && !p.UnassignedDisabled, !adoption || unassignedLocked},
-		RuleCount:        grants,
+		Revision:            p.Revision,
+		WindowsDestinations: AccessOption{requests && !p.WindowsDestinationsDisabled, !requests},
+		Requests:            AccessOption{requests, s.RequestPolicy.Disabled},
+		Preauthorization:    AccessOption{requests && grants > 0 && !p.GrantsDisabled, !requests || grants == 0},
+		Adoption:            AccessOption{adoption, adoptionLocked},
+		Unassigned:          AccessOption{adoption && !unassignedLocked && !p.UnassignedDisabled, !adoption || unassignedLocked},
+		RuleCount:           grants,
 	}
 }
 
@@ -56,17 +61,42 @@ func (s *Service) accessPolicy(ctx context.Context, q store.Querier, change *Acc
 	if change == nil {
 		return view, p, nil
 	}
-	if change.Enabled == nil || change.Revision <= 0 {
-		return view, p, invalid("provide the policy revision and the new setting")
+	if change.Revision <= 0 {
+		return view, p, invalid("provide the policy revision")
 	}
 	if change.Revision != view.Revision {
-		return view, p, conflictf("the policy changed. Reload Users before changing it again")
+		return view, p, conflictf("the policy changed. Refresh the page before changing it again")
+	}
+	if change.Feature == "hostDestination" {
+		if change.HostID == "" || change.Enabled != nil || (change.Choice != "inherit" && change.Choice != "admin" && change.Choice != "host") {
+			return view, p, invalid("choose a Windows host and a destination policy")
+		}
+		h, err := workerchan.GetHost(ctx, q, change.HostID)
+		if err != nil {
+			return view, p, err
+		}
+		if !view.Requests.Enabled || h.State != "active" || h.BindingPlatform() != "windows" {
+			return view, p, conflictf("enable certificate requests and select an active Windows host")
+		}
+		current, err := store.GetWindowsDestinationPolicy(ctx, q, h.ID)
+		if err != nil {
+			return view, p, err
+		}
+		if current.Choice == change.Choice {
+			return view, p, conflictf("this host already has that setting")
+		}
+		return view, p, nil
+	}
+	if change.Enabled == nil || change.HostID != "" || change.Choice != "" {
+		return view, p, invalid("provide the new setting without a host override")
 	}
 	var current AccessOption
 	var disabled *bool
 	switch change.Feature {
 	case "requests":
 		current, disabled = view.Requests, &p.RequestsDisabled
+	case "windowsDestinations":
+		current, disabled = view.WindowsDestinations, &p.WindowsDestinationsDisabled
 	case "preauthorization":
 		current, disabled = view.Preauthorization, &p.GrantsDisabled
 	case "adoption":
@@ -96,6 +126,16 @@ func (a Acting) AccessPolicy(ctx context.Context, change *AccessChange) (AccessP
 	return v, err
 }
 
+// WindowsDestinationPolicy combines the host override and the server request setting.
+func (a Acting) WindowsDestinationPolicy(ctx context.Context, id string) (store.WindowsDestinationPolicy, error) {
+	if err := a.allow(authz.Manage); err != nil {
+		return store.WindowsDestinationPolicy{}, err
+	}
+	policy, err := store.GetWindowsDestinationPolicy(ctx, a.s.DB.SQL(), id)
+	policy.Locked = policy.Locked || a.s.RequestPolicy.Disabled
+	return policy, err
+}
+
 func (a Acting) ChangeAccessPolicy(ctx context.Context, change AccessChange, session func(store.Querier) error) (AccessPolicyView, error) {
 	var result AccessPolicyView
 	if err := a.allow(authz.Manage); err != nil {
@@ -120,10 +160,19 @@ func (a Acting) ChangeAccessPolicy(ctx context.Context, change AccessChange, ses
 			return err
 		}
 		p.Revision++
-		if _, err = tx.ExecContext(ctx, `UPDATE access_policy SET revision=?,requests_disabled=?,grants_disabled=?,adoption_disabled=?,unassigned_disabled=? WHERE singleton=1`, p.Revision, p.RequestsDisabled, p.GrantsDisabled, p.AdoptionDisabled, p.UnassignedDisabled); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE access_policy SET revision=?,requests_disabled=?,grants_disabled=?,
+ adoption_disabled=?,unassigned_disabled=?,windows_destinations_disabled=? WHERE singleton=1`, p.Revision,
+			p.RequestsDisabled, p.GrantsDisabled, p.AdoptionDisabled, p.UnassignedDisabled, p.WindowsDestinationsDisabled); err != nil {
 			return err
 		}
 		result = a.s.accessView(p)
+		if change.Feature == "hostDestination" {
+			if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET request_destination_choice=? WHERE id=?`, change.Choice, change.HostID); err != nil {
+				return err
+			}
+			return a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "access.configure", ObjectType: "worker_host", ObjectID: change.HostID,
+				Detail: map[string]any{"feature": change.Feature, "choice": change.Choice, "revision": p.Revision}})
+		}
 		return a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "access.configure", ObjectType: "access_policy", ObjectID: change.Feature, Detail: map[string]any{"enabled": *change.Enabled, "revision": p.Revision}})
 	})
 	return result, err

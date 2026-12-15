@@ -371,6 +371,7 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 }
 
 type Lease struct {
+	WindowsRoles          string
 	Mode                  string
 	AgentPolicy           string
 	AgentAck              string
@@ -417,6 +418,9 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 		return ErrConflict
 	}
 	if !h.acceptsBindings(o) {
+		return ErrConflict
+	}
+	if !readOnly(o.Kind) && o.Binding != nil && !h.allowsWindowsBinding(o.Binding.Kind, o.Binding.Params) {
 		return ErrConflict
 	}
 	if initializationKind(o.Kind) && !h.Host.SupportsBindingInitialization() {
@@ -488,6 +492,9 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 	}
 	sc := approval.Scope{Certificate: crt.ID, CAProfile: crt.CAProfileID, Consumer: cn.ID, Connection: h.ConnectionID, WorkerHost: h.ID}
 	for _, b := range bindings {
+		if o.Kind == ImportPFX && !h.allowsWindowsBinding(b.Kind, b.Params) {
+			return ErrConflict
+		}
 		sc.Bindings = append(sc.Bindings, b.ID)
 	}
 	// The first setup of a binding is admitted by its own single-use approval
@@ -569,6 +576,9 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 	if agentPoll.Linux != nil && (legacyMode != "" || !agentPoll.Linux.Valid()) {
 		return Lease{}, ErrInvalid
 	}
+	if !validRoleReport(agentPoll) {
+		return Lease{}, ErrInvalid
+	}
 	if payload := agentPoll.WindowsPayloadVersion; payload != "" && (agentPoll.Linux != nil || !updates.ValidVersion(payload)) {
 		return Lease{}, ErrInvalid
 	}
@@ -593,10 +603,22 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		}
 		out.Mode = h.Mode
 		out.AgentPolicy = h.AgentUpdatePolicy
+		// A downgraded agent cannot confirm that a local veto was lifted.
+		// Keep the last explicit veto until a capable agent reports again.
+		if h.WindowsRoleReport == "blocked" && agentPoll.WindowsRoleReport == "" {
+			agentPoll.WindowsRoleReport = "blocked"
+		}
 		now := c.Clock.Now()
-		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET last_seen_ms=?,agent_version=?,receipt_digest=NULL,agent_update_supported=?,windows_payload_version=? WHERE id=?`,
-			store.Ms(now), version, agentPoll.Supported, agentPoll.WindowsPayloadVersion, h.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET last_seen_ms=?,agent_version=?,receipt_digest=NULL,agent_update_supported=?,windows_payload_version=?,windows_role_report=? WHERE id=?`,
+			store.Ms(now), version, agentPoll.Supported, agentPoll.WindowsPayloadVersion, agentPoll.WindowsRoleReport, h.ID); err != nil {
 			return err
+		}
+		h.WindowsRoleReport = agentPoll.WindowsRoleReport
+		if h.WindowsRoles != "" && h.roleCapable() {
+			if !validWindowsRoles(h.WindowsRoles) {
+				return ErrConflict
+			}
+			out.WindowsRoles = h.WindowsRoles
 		}
 		if h.Linux != nil && (agentPoll.Linux == nil || h.Linux.Arch != agentPoll.Linux.Arch) {
 			return ErrConflict

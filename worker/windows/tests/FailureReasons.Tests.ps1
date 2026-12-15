@@ -16,7 +16,9 @@ Describe 'Worker failure reason coverage' {
         }
         $seen = [Collections.Generic.HashSet[string]]::new()
         $codes = [Collections.Generic.HashSet[string]]::new()
-        $stateWords = @('unreadable','none','on','off','delivery','keep')
+        # Get-WorkerRoleReport returns a policy source or local veto. A throw
+        # with any of these names still needs a classified refusal.
+        $stateWords = @('unreadable','none','on','off','delivery','keep','local','managed','blocked')
         function Add-ReachableRefusals([string] $Name) {
             if (!$functions.ContainsKey($Name) -or !$seen.Add($Name)) { return }
             $body = $functions[$Name]

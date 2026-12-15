@@ -218,6 +218,36 @@ export async function operator027Walk(page, url, capture) {
   assert.match(await page.text('#installed-unnamed'), /Names were not part of this inspection/);
   assert.equal(await page.exists('#installed-filter'), false, 'a short list needs no filter');
 
+  // Role edits use the review dialog. Opening it or cancelling must never send a policy.
+  const roleHost = { ...unnamed, mode: 'deliver', windows_role_report: 'local:iis+rdgw+rdp_listener' };
+  await given(session, [
+    rule('GET', 'hosts/web', roleHost),
+    rule('POST', 'approvals/preview', { action: 'enable_worker_delivery', required: 'none', production: false,
+      named: [{ type: 'worker_host', id: 'web' }], productionObjects: [], covered: false, places: [] }),
+    rule('POST', 'hosts/web/windows-roles', { ...roleHost, windows_roles: 'iis+ldaps+rdgw+rdp_listener' }),
+  ]);
+  await page.goto(url + '/?fixture=windows-roles#hosts/web');
+  await wait('[data-action=review-host-roles]');
+  await page.click('section[aria-labelledby="windows-service-roles"] summary');
+  await page.check('[name=service-role][value=ldaps]');
+  const reviewRoles = async () => {
+    await page.click('[data-action=review-host-roles]');
+    await wait('#action-submit:not([disabled])');
+    assert.match(await page.text('#modal-body'), /Allow changes to.*LDAPS/s);
+    assert.equal(latest('approvals/preview').workerHostId, 'web');
+  };
+  await reviewRoles();
+  await page.click('#action-cancel');
+  await closed();
+  assert.equal(posts('hosts/web/windows-roles').length, 0);
+  await reviewRoles();
+  await page.click('#action-submit');
+  await closed();
+  assert.deepEqual(latest('hosts/web/windows-roles'), {
+    roles: 'iis+ldaps+rdgw+rdp_listener', previous: '', report: roleHost.windows_role_report,
+  });
+  assert.equal(posts('hosts/web/windows-roles').length, 1);
+
   // ---- 3. Retiring an orphaned stopped delivery ----------------------------------------------
   const delivery = (retire) => ({ id: 'dep', certificateId: 'cert', certificateName: 'Intranet', consumerId: 'site', consumerName: 'Intranet site',
     versionNumber: 3, mode: 'deploy', state: 'needs_attention', stage: 'issued', jobId: 'job', objectName: '', bindings: [], endpoints: [],
@@ -248,11 +278,20 @@ export async function operator027Walk(page, url, capture) {
   const site = { ...service, bindings: [], adapterType: 'local' };
   const start = page.requests.length;
   await given(session, deliveryRules({ allowed: true }, [
+    rule('GET', 'consumers', { consumers: [site] }),
     rule('GET', 'consumers/site', { ...site, retireDeliveryId: 'dep', actions: { remove: { allowed: false } } }),
   ]));
-  await page.goto(url + '/?fixture=retire-ok#consumers/site');
+  await page.goto(url + '/?fixture=retire-ok#consumers');
+  const more = '[popovertarget="consumer-actions-site"]';
+  const removal = '#consumer-actions-site a[href="#consumers/site?review=removal"]';
+  await wait(more);
+  await page.click(more);
+  assert.ok(await page.visible(removal));
+  await page.click(removal);
   const review = '#remove-consumer-heading ~ a[href="#deployments/dep"]';
   await wait(review);
+  assert.equal(await page.eval('document.activeElement.id'), 'remove-consumer-heading');
+  assert.equal(page.requests.slice(start).some(r => r.method !== 'GET'), false, 'review only reads current data');
   assert.equal(await page.exists('[data-action=remove-consumer]'), false);
   await page.click(review);
   await selectRetire();

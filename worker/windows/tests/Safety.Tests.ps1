@@ -751,3 +751,29 @@ Describe 'A poll carries at most one request code' {
         Get-WorkerRequestCode $null | Should -BeExactly ''
     }
 }
+
+Describe 'Request status from a binary poll' {
+    It 'accepts only one fixed decision state' {
+        foreach ($valid in @('none','pending','approved','declined')) {
+            Get-WorkerRequestStatus @($valid) | Should -BeExactly $valid
+        }
+        foreach ($bad in @('','pending,approved','Approved','approve',' approved','approved extra',"approved`n")) {
+            Get-WorkerRequestStatus @($bad) | Should -BeExactly ''
+        }
+        Get-WorkerRequestStatus @('pending','pending') | Should -BeExactly ''
+        Get-WorkerRequestStatus $null | Should -BeExactly ''
+    }
+}
+
+Describe 'Destination proposals from a binary poll' {
+    It 'only accepts one canonical subset starting with auto' {
+        foreach ($valid in @('auto','auto,iis','auto,windows_ldaps,winrm_https','auto,windows_store,windows_ldaps,iis,rdp_listener,rdgw,winrm_https,sstp,rds_role')) {
+            Get-WorkerRequestDestinations @($valid) | Should -BeExactly $valid
+        }
+        foreach ($bad in @('','iis','auto,','auto, IIS','auto,IIS','auto,iis,iis','auto,rdgw,iis','auto,unknown',"auto,iis`n")) {
+            Get-WorkerRequestDestinations @($bad) | Should -BeExactly ''
+        }
+        Get-WorkerRequestDestinations @('auto','auto,iis') | Should -BeExactly ''
+        Get-WorkerRequestDestinations $null | Should -BeExactly ''
+    }
+}

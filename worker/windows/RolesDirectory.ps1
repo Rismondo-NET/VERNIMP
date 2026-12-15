@@ -269,7 +269,7 @@ function Get-WorkerLdapsServedNames($Certificate) {
     return $out
 }
 
-function Read-WorkerLdapsPreflight([string] $Fqdn, [string] $Target, $Journal, [datetime] $Utc, [string] $Directory, [scriptblock] $MayRead = {}, [switch] $IncludeNames, [switch] $SelectServed) {
+function Read-WorkerLdapsPreflight([string] $Fqdn, [string] $Target, $Journal, [datetime] $Utc, [string] $Directory, [scriptblock] $MayRead = {}, [switch] $IncludeNames, [switch] $SelectServed, [string] $ConsoleRoles = '') {
     # Read-only. Every field is what was observed now; what could not be read is said to be so.
     Assert-WorkerLocalDc $Fqdn
     $result = [ordered]@{}
@@ -344,7 +344,7 @@ function Read-WorkerLdapsPreflight([string] $Fqdn, [string] $Target, $Journal, [
     # role. A read or a failed role check never grants a host permission.
     if ($SelectServed -and $result.probe.outcome -ceq 'certificate') {
         try {
-            Assert-WorkerRoleConsent $Directory 'ldaps'
+            Assert-WorkerRoleConsent $Directory 'ldaps' $ConsoleRoles
             $result.can_select_served = $true
         } catch { $result.can_select_served = $false }
     }
@@ -608,7 +608,7 @@ function Resume-WorkerLdapsInitialization($Context, $Journal, $Intent, [scriptbl
 function Invoke-WorkerLdapsInitialization($Context, $Op, $Journal, [string] $Id, [scriptblock] $MayWrite) {
     # The explicit first setup of the local LDAPS binding. Never part of bind, import or a read.
     if (!$Context['BindingInitialization']) { throw 'operation_refused' }
-    Assert-WorkerRoleConsent $Context.Directory 'ldaps'
+    Assert-WorkerRoleConsent $Context.Directory 'ldaps' $Context['ConsoleRoles']
     if ($Journal['ClosedLdapsOperations'] -and $Journal.ClosedLdapsOperations.ContainsKey($Id)) { throw 'binding_initialize_prestate_changed' }
     $utc = & $Context.Clock.Utc
     $fqdn = $Op.binding.params.dc_fqdn
@@ -653,7 +653,7 @@ function Invoke-WorkerLdapsInitialization($Context, $Op, $Journal, [string] $Id,
         $leaf = Find-WorkerCertificate $certs $Op.fingerprint
         if ($null -eq $leaf) { throw 'binding_initialize_target_unusable' }
         try { Assert-WorkerLdapsName $leaf $fqdn } catch { throw 'binding_initialize_target_unusable' }
-        Assert-WorkerRoleConsent $Context.Directory 'ldaps'
+        Assert-WorkerRoleConsent $Context.Directory 'ldaps' $Context['ConsoleRoles']
         & $MayWrite
         Add-WorkerLdapsInitEvent $Journal @{ phase = 'init_intent'; id = $Id; binding = $Op.binding; mode = $Op.initialize; written = $Op.fingerprint; baseline = $Op.previous }
         $intent = $Journal.LdapsInit

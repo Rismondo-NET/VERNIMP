@@ -49,6 +49,15 @@ func (d *Double) PollRequestCode(ctx context.Context) (string, int, error) {
 		return "", status, err
 	}
 	d.Features = header.Get("Vernimp-Worker-Features")
+	destinations := header.Values("Vernimp-Request-Destinations")
+	if len(destinations) > 1 {
+		return "", status, errors.New("poll answer carries more than one destination list")
+	}
+	d.RequestDestinations = header.Get("Vernimp-Request-Destinations")
+	if len(header.Values("Vernimp-Request-Status")) > 1 {
+		return "", status, errors.New("poll answer carries more than one request status")
+	}
+	d.RequestStatus = header.Get("Vernimp-Request-Status")
 	codes := header.Values(RequestCodeHeader)
 	if len(codes) > 1 {
 		return "", status, errors.New("poll answer carries more than one request code")

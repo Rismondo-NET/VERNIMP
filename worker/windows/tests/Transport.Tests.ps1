@@ -281,14 +281,26 @@ Describe 'Loopback worker channel with actual Go server code' {
         $idle = Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}
         $idle.Status | Should -Be 204
         $idle.RequestCode | Should -MatchExactly $codePattern
+        $idle['RequestStatus'] | Should -BeNullOrEmpty
+        (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'} -BinaryAgent).RequestStatus | Should -BeExactly 'none'
         # The same device keeps its code while it is valid.
         (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).RequestCode | Should -BeExactly $idle.RequestCode
         try {
             Set-Fixture 'code_all'
             (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).RequestCode | Should -BeExactly 'ABCDEFGHJK'
+            $binary = Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'} -BinaryAgent
+            $binary.RequestCode | Should -BeExactly 'ABCDEFGHJK'
+            $binary.RequestDestinations | Should -BeExactly 'auto,iis,rdgw'
+            $binary.RequestStatus | Should -BeExactly 'pending'
+            # A simulated poll header cannot override the actual server policy.
+            $offered = $ctx.Clone()
+            $offered.RequestDestinations = $binary.RequestDestinations
+            (Invoke-WorkerRequest $offered 'certificate-requests' 'iis').Status | Should -Be 409
+            { Invoke-WorkerRequest $offered 'certificate-requests' 'sstp' } | Should -Throw -ExpectedMessage 'protocol_field'
             $renew = Invoke-WorkerRequest $ctx 'renew' @{}
             $renew.Status | Should -Be 200
             $renew.RequestCode | Should -BeExactly ''
+            $renew['RequestStatus'] | Should -BeNullOrEmpty
             $claim = Invoke-WorkerRequest $ctx 'claim' @{receipt=(New-WorkerSecret)}
             $claim.Status | Should -Be 401
             $claim.RequestCode | Should -BeExactly ''
@@ -310,6 +322,8 @@ Describe 'Loopback worker channel with actual Go server code' {
         }
     }
     It 'requests a certificate over the enrolled channel with no destination or code' {
+        { Invoke-WorkerRequest $ctx 'certificate-requests' 'iis' } | Should -Throw -ExpectedMessage 'protocol_field'
+        { Invoke-WorkerRequest $ctx 'certificate-requests' 'iis,rdgw' } | Should -Throw -ExpectedMessage 'protocol_field'
         { Invoke-WorkerRequest $ctx 'certificate-requests' @{destination='iis'} } | Should -Throw -ExpectedMessage 'protocol_field'
         { Invoke-WorkerRequest $ctx 'certificate-requests' -ReportBody '{}' } | Should -Throw -ExpectedMessage 'protocol_field'
         $pending = New-WorkerContext $TestDrive $ctx.Origin $root $ctx.Clock
@@ -321,7 +335,10 @@ Describe 'Loopback worker channel with actual Go server code' {
                 $reply.Status | Should -Be 202
                 $reply.Value | Should -BeNullOrEmpty
                 $reply.RequestCode | Should -BeExactly ''
+                $reply['RequestStatus'] | Should -BeNullOrEmpty
             }
+            Set-Fixture 'normal'
+            (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'} -BinaryAgent).RequestStatus | Should -BeExactly 'pending'
             Set-Fixture 'unavailable'
             (Invoke-WorkerRequest $ctx 'certificate-requests').Status | Should -Be 503
         } finally { Set-Fixture 'normal' }

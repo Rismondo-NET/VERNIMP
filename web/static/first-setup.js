@@ -487,7 +487,8 @@
         local.names_dc === true && local.valid_now === true && local.usage === 'server_auth';
     if (selectable && ['pin_current', 'adopt_served'].includes(a.state) && facts.can_select_served === false) {
       return { tone: 'warning', title: 'The agent could not confirm LDAPS delivery permission',
-        body: html`<p>On <strong>${flow.hostName}</strong>, check that the Windows agent is allowed to deliver to LDAPS. Then check again here.</p>`,
+        body: html`<p>Open <strong>${flow.hostName}</strong> and review <strong>Windows service roles</strong>. If you can edit the roles, select LDAPS and save. Check again here after the agent confirms.</p>`,
+        link: flow.host?.id ? ['Open host', `#hosts/${encodeURIComponent(flow.host.id)}`] : null,
         primary: canCheck() ? again() : null };
     }
     if (a.state === 'pin_current' || view.offer?.mode === 'pin_current') {

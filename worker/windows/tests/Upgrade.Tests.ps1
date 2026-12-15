@@ -144,6 +144,9 @@ function Read-WorkerIdentityState { return @{ origin = 'https://test.invalid/'; 
         { Assert-WorkerRoleConsent $fixture 'ldaps' } | Should -Throw '*worker_role_consent_required*'
         Read-WorkerMode $fixture | Should -Be $taskPresent
         $expected = $withConsent -replace '(^|;)delivery-consent\.json:[a-f0-9]{64}(?=;|$)', '' -replace '^;', ''
+        $disabledHash = Get-WorkerSha256 ([Text.Encoding]::UTF8.GetBytes('disabled'))
+        $expected = (@($expected.Split(';')) + @('roles-disabled:' + $disabledHash) | Sort-Object) -join ';'
+        Get-WorkerRoleReport @{ Directory = $fixture; ConsoleRoles = 'ldaps' } | Should -BeExactly 'blocked'
         if ($taskPresent) {
             # Compare the rest of the state separately from the changed local task mode.
             $mode = ';mode\.json:[a-f0-9]{64}'

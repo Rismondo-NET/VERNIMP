@@ -127,7 +127,7 @@ func TestSquattedStatusPipeDoesNotBlockServiceWork(t *testing.T) {
 		default:
 		}
 		return h, err
-	}, func() Status { return Status{} }, func(ctx context.Context) error {
+	}, func(windows.Handle) Status { return Status{} }, func(ctx context.Context) error {
 		select {
 		case err := <-attempted:
 			if err == nil {
@@ -374,6 +374,19 @@ func TestEmbeddedBridgeChecksCodeAgainBeforeDispatch(t *testing.T) {
 	}
 }
 
+func TestLocalInventoryWindow(t *testing.T) {
+	// Create a hidden native window with a synthetic report only. No shell,
+	// installed agent, privilege prompt, external services or real inventory.
+	called := make(chan bool, 1)
+	err := runInventoryWindow(func() string {
+		called <- true
+		return strings.Repeat("Local test certificate\n", 2000)
+	}, true)
+	if err != nil || len(called) != 1 {
+		t.Fatalf("window completion: %v", err)
+	}
+}
+
 func TestTrayStatusWindowLifecycle(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -410,7 +423,7 @@ func TestTrayStatusWindowLifecycle(t *testing.T) {
 			}
 			return ok != 0
 		}
-		if read(w.panel.values[0]) != "win.lab.example" || enabled(w.panel.diagnostics) || enabled(w.panel.open) || enabled(w.panel.request) || !enabled(w.panel.setup) {
+		if read(w.panel.values[0]) != "win.lab.example" || !enabled(w.panel.diagnostics) || enabled(w.panel.open) || enabled(w.panel.request) || !enabled(w.panel.setup) {
 			t.Fatal("unexpected initial status")
 		}
 		user32.NewProc("SetFocus").Call(w.panel.setup)
@@ -428,14 +441,14 @@ func TestTrayStatusWindowLifecycle(t *testing.T) {
 			t.Fatal("native controls did not refresh")
 		}
 		if !enabled(w.panel.diagnostics) || read(w.panel.diagnostics) != "Certificates and bindings" {
-			t.Fatal("status needs a direct link to this host's report")
+			t.Fatal("status needs a local inspection action")
 		}
 		user32.NewProc("SetFocus").Call(w.panel.diagnostics)
 		w.status.Hostname = "bad host?"
 		w.updateStatus()
 		focus, _, _ = user32.NewProc("GetFocus").Call()
-		if enabled(w.panel.diagnostics) || focus != w.panel.nav[statusOverview] {
-			t.Fatal("invalid host left a report action or stranded focus")
+		if !enabled(w.panel.diagnostics) || focus != w.panel.diagnostics {
+			t.Fatal("a local inspection must not depend on a host URL or lose focus")
 		}
 		w.status.Hostname = "win.lab.example"
 		w.updateStatus()
@@ -1296,7 +1309,8 @@ func testRequestPipe(t *testing.T, suffix string) (*uint16, windows.Handle, stri
 		t.Fatal(err)
 	}
 	sid := user.User.Sid.String()
-	name, err := windows.UTF16PtrFromString(`\\.\pipe\vernimp-request-` + suffix + "-" + filepath.Base(filepath.Dir(t.TempDir())))
+	dir := t.TempDir()
+	name, err := windows.UTF16PtrFromString(`\\.\pipe\vernimp-request-` + suffix + "-" + filepath.Base(filepath.Dir(dir)) + "-" + filepath.Base(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1396,6 +1410,14 @@ func TestRequestClientMustBeTheInteractiveTray(t *testing.T) {
 	}
 }
 
+// The previous message server can still be closing when the next case starts.
+func TestRequestPipeCasesHaveSeparateNames(t *testing.T) {
+	_, first, _ := testRequestPipe(t, "message")
+	defer windows.CloseHandle(first)
+	_, second, _ := testRequestPipe(t, "message")
+	defer windows.CloseHandle(second)
+}
+
 func TestRequestCodeReaderRefusesStaleOrMalformedMessages(t *testing.T) {
 	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
 	for _, tt := range []struct {
@@ -1412,7 +1434,9 @@ func TestRequestCodeReaderRefusesStaleOrMalformedMessages(t *testing.T) {
 	} {
 		name, h, sid := testRequestPipe(t, "message")
 		ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Second)
+		closed := make(chan struct{})
 		go func() {
+			defer close(closed)
 			if connectStatus(ctx, h) == nil {
 				_ = serveStatus(ctx, h, []byte(tt.body))
 			}
@@ -1420,6 +1444,7 @@ func TestRequestCodeReaderRefusesStaleOrMalformedMessages(t *testing.T) {
 		}()
 		code, _, _ := readRequestCode(ctx, name, sid, now)
 		cancel()
+		<-closed
 		if (code != "") != tt.ok {
 			t.Errorf("%s: code %q", tt.body, code)
 		}
@@ -1456,6 +1481,199 @@ func TestBridgeReplyRequestCodeMustBeWellFormed(t *testing.T) {
 		if validReply(Reply{Status: 204, RequestCode: code}) {
 			t.Fatalf("bridge reply with request code %q accepted", code)
 		}
+	}
+}
+
+const allTrayDestinations = "auto,windows_store,windows_ldaps,iis,rdp_listener,rdgw,winrm_https,sstp,rds_role"
+
+func TestTrayRequestStatusRequiresARecentPollAndInstalledTray(t *testing.T) {
+	for _, status := range []string{"none", "pending", "approved", "declined"} {
+		for _, code := range []string{"200", "204"} {
+			var reply Reply
+			line := `{"status":` + code + `,"request_status":"` + status + `"}`
+			if !decodeBridgeReply([]byte(line), &reply) || reply.RequestStatus != status {
+				t.Fatal("valid status was dropped when requests were paused")
+			}
+		}
+	}
+	for _, line := range []string{
+		`{"status":204}`, `{"status":204,"request_status":"checking"}`,
+		`{"status":204,"request_status":"approved extra"}`,
+		`{"status":204,"request_status":"Pending"}`,
+		`{"status":202,"request_status":"approved"}`,
+		`{"status":401,"request_status":"pending"}`,
+		`{"status":204,"failure":"transport","request_status":"approved"}`,
+	} {
+		var reply Reply
+		if !decodeBridgeReply([]byte(line), &reply) || reply.RequestStatus != "" {
+			t.Fatal("unexpected status escaped or broke a poll")
+		}
+	}
+	l, c := testLoop(t,
+		replyStep{"poll", Reply{Status: 204, RequestStatus: "pending"}, 0},
+		replyStep{"poll", Reply{Status: 503, RequestStatus: "approved"}, 0},
+		replyStep{"poll", Reply{Status: 204, RequestStatus: "declined"}, 0},
+		replyStep{"poll", Reply{Status: 204}, 0},
+	)
+	l.publish(func(s *Status) { s.DirectRequests = true })
+	ordinary := func(windows.Handle) (bool, error) { return false, nil }
+	refused := func(windows.Handle) (bool, error) { return true, errRequestClient }
+	for _, want := range []string{"pending", "", "declined", ""} {
+		if _, err := l.cycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		s := l.Status()
+		if got := trayStatus(s, c.Now(), 0, ordinary); got.RequestStatus != want {
+			t.Fatalf("installed tray got %q; want %q", got.RequestStatus, want)
+		}
+		if strings.Contains(string(trayStatus(s, c.Now(), 0, refused).JSON()), "request_status") {
+			t.Fatal("ordinary status reader received tray-only details")
+		}
+		if trayStatus(s, c.Now().Add(time.Minute+1), 0, ordinary).RequestStatus != "" {
+			t.Fatal("stale host status escaped")
+		}
+	}
+}
+
+func TestTrayRequestDestinationsRequireCanonicalOffer(t *testing.T) {
+	for _, offer := range []string{"auto,iis", "auto,windows_store,rdgw,rds_role", allTrayDestinations} {
+		for _, status := range []string{"200", "204"} {
+			var reply Reply
+			line := `{"status":` + status + `,"request_code":"ABCDEFGHJK","request_destinations":"` + offer + `"}`
+			if !decodeBridgeReply([]byte(line), &reply) || reply.RequestDestinations != offer {
+				t.Fatal("valid offer was unavailable")
+			}
+		}
+	}
+	for _, raw := range []string{"", "auto", "iis", "auto,iis,", "auto, iis", "auto,IIS", "auto,rdgw,iis", "auto,iis,iis",
+		"auto,,iis", "auto,auto", "auto,files", "auto,C:/file", "auto,unknown", "auto,iis,auto,rdgw"} {
+		var reply Reply
+		line := `{"status":204,"request_code":"ABCDEFGHJK","request_destinations":"` + raw + `"}`
+		if !decodeBridgeReply([]byte(line), &reply) || reply.RequestDestinations != "" {
+			t.Errorf("unsafe hint %q changed the poll or enabled selection", raw)
+		}
+	}
+	for _, line := range []string{
+		`{"status":204,"request_destinations":"auto,iis"}`,
+		`{"status":409,"request_code":"ABCDEFGHJK","request_destinations":"auto,iis"}`,
+		`{"status":204,"failure":"transport","request_code":"ABCDEFGHJK","request_destinations":"auto,iis"}`,
+	} {
+		var reply Reply
+		if !decodeBridgeReply([]byte(line), &reply) || reply.RequestDestinations != "" {
+			t.Fatal("offer survived missing proof, refusal or failure")
+		}
+	}
+}
+
+func TestTrayRequestChoicesRequireLocalAdministrator(t *testing.T) {
+	admin, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary, err := windows.CreateWellKnownSid(windows.WinBuiltinUsersSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		sid   *windows.SID
+		flags uint32
+		want  bool
+	}{
+		{admin, windows.SE_GROUP_ENABLED, true},
+		{admin, 0, false},
+		{admin, windows.SE_GROUP_USE_FOR_DENY_ONLY, false},
+		{admin, windows.SE_GROUP_USE_FOR_DENY_ONLY | windows.SE_GROUP_ENABLED, false},
+		{ordinary, windows.SE_GROUP_ENABLED, false},
+	} {
+		groups := []windows.SIDAndAttributes{{Sid: tc.sid, Attributes: tc.flags}}
+		if enabledAdministratorsGroup(groups) != tc.want {
+			t.Error("only an enabled Administrators membership can expose the choices")
+		}
+	}
+	now := time.Unix(100, 0)
+	s := Status{Hostname: "win.lab.example", LastContact: now, Condition: "connected", DirectRequests: true, RequestDestinations: "auto,iis"}
+	for _, tc := range []struct {
+		admin   bool
+		err     error
+		elapsed time.Duration
+		want    string
+	}{
+		{true, nil, time.Minute, "auto,iis"},
+		{true, nil, time.Minute + 1, ""},
+		{true, nil, -time.Second, ""},
+		{true, errRequestClient, 0, ""},
+		{false, nil, 0, ""},
+	} {
+		got := trayStatus(s, now.Add(tc.elapsed), 0, func(windows.Handle) (bool, error) { return tc.admin, tc.err })
+		if got.RequestDestinations != tc.want || !got.DirectRequests {
+			t.Fatal("status disclosed a restricted choice or removed administrator selection")
+		}
+	}
+}
+
+func TestTrayRequestChecksLastOfferBeforeExchange(t *testing.T) {
+	for _, tc := range []struct {
+		offer, choice string
+		want          sendResult
+	}{
+		{"auto,iis", "iis", sendAccepted},
+		{allTrayDestinations, "rdp_listener", sendAccepted},
+		{"auto,windows_store", "iis", sendConflict},
+		{"auto", "windows_store", sendConflict},
+		{"", "windows_store", sendConflict},
+		{"auto,files", "files", sendConflict},
+		{"auto,iis", "ii", sendConflict},
+	} {
+		c := clock.NewFake(time.Unix(100, 0))
+		calls := 0
+		loop := NewLoop(c, func(req Request, timeout time.Duration) (Reply, error) {
+			switch req.Action {
+			case "poll":
+				return Reply{Status: 204, RequestCode: "ABCDEFGHJK", RequestDestinations: tc.offer}, nil
+			case "request_certificate":
+				calls++
+				if tc.want != sendAccepted || req != (Request{Action: "request_certificate", Destination: tc.choice, BudgetMS: 10000}) {
+					t.Fatal("unoffered or altered selection reached bridge")
+				}
+				return Reply{Status: 202}, nil
+			}
+			t.Fatal("unexpected action")
+			return Reply{}, nil
+		}, "test", Reply{Hostname: "win.lab.example", Expiry: c.Now().Add(60 * 24 * time.Hour)})
+		loop.publish(func(s *Status) { s.DirectRequests = true })
+		q := make(traySubmissions, 1)
+		ch := make(chan sendResult, 1)
+		q <- traySubmission{destination: tc.choice, answer: ch}
+		loop.idle = q.idleWait(loop)
+		if _, err := loop.cycle(t.Context()); err != nil || len(ch) != 1 || <-ch != tc.want || (calls == 1) != (tc.want == sendAccepted) {
+			t.Fatalf("offer %q / choice %q was handled incorrectly", tc.offer, tc.choice)
+		}
+		if strings.Contains(string(loop.Status().JSON()), "ABCDEFGHJK") {
+			t.Fatal("status carried the request code")
+		}
+	}
+}
+
+func TestTrayRequestWithdrawsOfferOnPollFailureAndProofExpiry(t *testing.T) {
+	first := Reply{Status: 204, RequestCode: "ABCDEFGHJK", RequestDestinations: "auto,iis"}
+	for _, status := range []int{204, 401, 403, 409, 429, 503} {
+		l, _ := testLoop(t, replyStep{"poll", first, 0}, replyStep{"poll", Reply{Status: status}, 0})
+		if _, err := l.cycle(t.Context()); err != nil || l.Status().RequestDestinations != first.RequestDestinations {
+			t.Fatal("first poll did not expose the offer")
+		}
+		if _, err := l.cycle(t.Context()); err != nil || l.Status().RequestDestinations != "" {
+			t.Fatalf("offer survived HTTP %d without a current list", status)
+		}
+	}
+	l, c := testLoop(t, replyStep{"poll", first, 0}, replyStep{"poll", first, requestCodeLifetime - time.Second})
+	for range 2 {
+		if _, err := l.cycle(t.Context()); err != nil || l.Status().RequestDestinations == "" {
+			t.Fatal("current offer was dropped early")
+		}
+	}
+	c.Advance(time.Second)
+	if l.Status().RequestDestinations != "" {
+		t.Fatal("offer outlived its proof even with a recent poll")
 	}
 }
 
@@ -1621,6 +1839,33 @@ func TestTrayRequestPageCopyFitsTheWindow(t *testing.T) {
 		if w.buildStatusForArea(trayRect{right: width, bottom: statusHeight}) == 0 {
 			t.Fatal("could not create native status controls")
 		}
+		for _, option := range trayDestinations {
+			if height, line := measure(w.panel.values[1], option.label); height > line {
+				t.Errorf("width %d, destination label %q wraps", width, option.label)
+			}
+		}
+		for _, offer := range []string{allTrayDestinations, "auto,iis"} {
+			w.panel.offer, w.panel.choice = offer, "rdgw"
+			w.panel.outcome, w.panel.availability = sendReady, sendReady
+			summary := w.panel.directContent().summary
+			if height, line := measure(w.panel.summary, summary); height > 48 || height > 2*line {
+				t.Errorf("width %d, picker summary needs %d px: %q", width, height, summary)
+			}
+		}
+		w.panel.offer, w.panel.choice = "", ""
+		for _, latest := range []string{"none", "pending", "approved", "declined", "checking"} {
+			for _, outcome := range []sendResult{sendReady, sendUnknown, sendAccepted} {
+				w.panel.latest, w.panel.outcome, w.panel.availability = latest, outcome, sendReady
+				content := w.panel.directContent()
+				if h, line := measure(w.panel.summary, content.summary); h > 48 || h > 2*line {
+					t.Errorf("width %d, status needs %d px: %q", width, h, content.summary)
+				}
+				if h, line := measure(w.panel.values[3], content.rows[3][1]); h > line {
+					t.Errorf("width %d wraps host status %q", width, content.rows[3][1])
+				}
+			}
+		}
+		w.panel.latest = ""
 		for state := sendReady; state <= sendOlder; state++ {
 			w.panel.outcome, w.panel.availability = state, sendReady
 			w.panel.selectPage(statusRequests)
@@ -1784,13 +2029,13 @@ func testSubmitPipe(t *testing.T) (*uint16, windows.Handle, string) {
 }
 
 func TestSubmitPipeNeedsExactlyOneExplicitCommandFromAllowedTray(t *testing.T) {
-	for _, test := range []string{"send", "busy", "connect only", "wrong owner", "wrong client", "short", "wrong", "oversize", "lost reply"} {
+	for _, test := range []string{"send", "selected", "ordinary", "busy", "connect only", "wrong owner", "wrong client", "short", "wrong", "oversize", "lost reply", "unknown", "path", "extra", "auto", "empty"} {
 		t.Run(test, func(t *testing.T) {
 			ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			name, h, owner := testSubmitPipe(t)
 			q := make(traySubmissions, 1) // Observe even an unexpected send.
-			allow := func(windows.Handle) error { return nil }
+			allow := func(windows.Handle) (bool, error) { return test != "ordinary" && test != "send", nil }
 			if test == "busy" {
 				q = make(traySubmissions)
 			}
@@ -1812,17 +2057,24 @@ func TestSubmitPipeNeedsExactlyOneExplicitCommandFromAllowedTray(t *testing.T) {
 				done <- q.serveOne(ctx, h, allow)
 			}()
 			switch test {
-			case "send", "lost reply":
+			case "send", "lost reply", "selected":
+				destination := ""
+				if test == "selected" {
+					destination = "windows_store"
+				}
 				result := make(chan sendResult, 1)
-				go func() { result <- sendFromTray(ctx, name, owner) }()
+				go func() { result <- sendFromTray(ctx, name, owner, destination) }()
 				want := sendAccepted
 				select {
-				case answer := <-q:
+				case submission := <-q:
 					if test == "lost reply" {
 						cancel()
 						want = sendUnknown
 					} else {
-						answer <- sendAccepted
+						if submission.destination != destination {
+							t.Fatal("destination changed in transit")
+						}
+						submission.answer <- sendAccepted
 					}
 				case <-ctx.Done():
 					t.Fatal("explicit send never reached the service")
@@ -1830,16 +2082,20 @@ func TestSubmitPipeNeedsExactlyOneExplicitCommandFromAllowedTray(t *testing.T) {
 				if got := <-result; got != want {
 					t.Fatalf("result %d, want %d", got, want)
 				}
+			case "ordinary":
+				if got := sendFromTray(ctx, name, owner, "iis"); got != sendRefused {
+					t.Fatalf("ordinary tray received %d for an explicit choice", got)
+				}
 			case "busy":
-				if got := sendFromTray(ctx, name, owner); got != sendBusy {
+				if got := sendFromTray(ctx, name, owner, ""); got != sendBusy {
 					t.Fatalf("busy service returned %d", got)
 				}
 			case "wrong owner":
-				if got := sendFromTray(ctx, name, "S-1-5-0"); got != sendUnavailable {
+				if got := sendFromTray(ctx, name, "S-1-5-0", ""); got != sendUnavailable {
 					t.Fatalf("untrusted owner returned %d", got)
 				}
 			case "wrong client":
-				if got := sendFromTray(ctx, name, owner); got == sendAccepted {
+				if got := sendFromTray(ctx, name, owner, ""); got == sendAccepted {
 					t.Fatal("untrusted tray accepted")
 				}
 			default:
@@ -1852,7 +2108,10 @@ func TestSubmitPipeNeedsExactlyOneExplicitCommandFromAllowedTray(t *testing.T) {
 				case <-ctx.Done():
 					t.Fatal("pipe did not connect")
 				}
-				data := map[string]string{"short": "sen", "wrong": "poll", "oversize": "send extra"}[test]
+				data := map[string]string{
+					"short": "sen", "wrong": "poll", "oversize": "send:windows_store!", "unknown": "send:nginx",
+					"path": "send:C:/file", "extra": "send:iis,rdgw", "auto": "send:auto", "empty": "send:",
+				}[test]
 				if data != "" {
 					_, err = pipeIO(ctx, client, func(op *windows.Overlapped, n *uint32) error {
 						return windows.WriteFile(client, []byte(data), n, op)
@@ -1900,7 +2159,7 @@ func TestTrayRequestDuringIdlePreservesPollAndNeverRetries(t *testing.T) {
 		result := make(chan sendResult, 1)
 		go func() {
 			select {
-			case q <- result:
+			case q <- traySubmission{answer: result}:
 			case <-ctx.Done():
 			}
 		}()
@@ -1915,11 +2174,67 @@ func TestTrayRequestDuringIdlePreservesPollAndNeverRetries(t *testing.T) {
 	}
 }
 
+func TestTraySubmissionClearsEarlierDecisionForEverySession(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		reply       Reply
+		exchangeErr error
+		want        sendResult
+		prior       string
+	}{
+		{"accepted", Reply{Status: 202}, nil, sendAccepted, ""},
+		{"unknown", Reply{Failure: "transport"}, nil, sendUnknown, ""},
+		{"bridge stopped", Reply{}, errors.New("bridge stopped"), sendUnknown, ""},
+		{"refused", Reply{Status: 403}, nil, sendRefused, "approved"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := clock.NewFake(time.Unix(100, 0))
+			initial := c.Now()
+			const offer = "auto,windows_store"
+			decision := "approved"
+			loop := NewLoop(c, func(req Request, _ time.Duration) (Reply, error) {
+				switch req.Action {
+				case "poll":
+					return Reply{Status: 204, RequestStatus: decision, RequestDestinations: offer, RequestCode: "ABCDEFGHJK"}, nil
+				case "request_certificate":
+					c.Advance(time.Second)
+					return tc.reply, tc.exchangeErr
+				default:
+					t.Fatalf("unexpected operation %s", req.Action)
+					return Reply{}, nil
+				}
+			}, "test", Reply{Hostname: "win.lab.example", Expiry: c.Now().Add(60 * 24 * time.Hour)})
+			loop.publish(func(s *Status) { s.DirectRequests = true })
+			q := make(traySubmissions, 1)
+			result := make(chan sendResult, 1)
+			q <- traySubmission{answer: result}
+			loop.idle = q.idleWait(loop)
+			_, err := loop.cycle(t.Context())
+			if !errors.Is(err, tc.exchangeErr) || len(result) != 1 || <-result != tc.want {
+				t.Fatalf("unexpected send outcome: %v", err)
+			}
+			read := func() Status {
+				return trayStatus(loop.Status(), c.Now(), 0, func(windows.Handle) (bool, error) { return true, nil })
+			}
+			// A second tray has no local submission time and sees only service state.
+			s := read()
+			if s.RequestStatus != tc.prior || s.RequestDestinations != offer || !s.LastContact.Equal(initial) {
+				t.Fatalf("status %q, interface or last contact changed unexpectedly", s.RequestStatus)
+			}
+			loop.idle = nil
+			decision = "pending"
+			if _, err := loop.cycle(t.Context()); err != nil || read().RequestStatus != decision {
+				t.Fatal("next poll did not publish the new decision")
+			}
+		})
+	}
+}
+
 func TestTrayRequestKeepsNextPollDeadline(t *testing.T) {
 	loop, _ := testLoop(t) // No exchange can fit with less than six seconds left.
 	q := make(traySubmissions, 1)
 	result := make(chan sendResult, 1)
-	q <- result
+	q <- traySubmission{answer: result}
 	delay, err := q.idleWait(loop)(t.Context(), 5900*time.Millisecond)
 	if err != nil || delay != 5900*time.Millisecond || len(result) != 1 || <-result != sendBusy {
 		t.Fatal("late request delayed the poll or did not return busy")
@@ -1969,7 +2284,7 @@ func TestSendOutcome(t *testing.T) {
 	if sendOutcome(Reply{Status: 202, Failure: "transport"}) != sendUnknown || sendOutcome(Reply{Failure: "local_maintenance"}) != sendUnavailable {
 		t.Fatal("a failed request was reported as sent")
 	}
-	if got := sendFromTray(t.Context(), windows.StringToUTF16Ptr(`\\.\pipe\vernimp-no-service-`+filepath.Base(filepath.Dir(t.TempDir()))), systemSID); got != sendUnavailable {
+	if got := sendFromTray(t.Context(), windows.StringToUTF16Ptr(`\\.\pipe\vernimp-no-service-`+filepath.Base(filepath.Dir(t.TempDir()))), systemSID, ""); got != sendUnavailable {
 		t.Fatal("an older service appeared to accept requests")
 	}
 }
@@ -1980,7 +2295,13 @@ func TestDirectTrayRequiresSendButton(t *testing.T) {
 	now := time.Unix(100, 0)
 	w := &trayWindow{clock: clock.NewFake(now), status: Status{Hostname: "win.lab.example", Condition: "connected", Mode: "inspect", LastContact: now, DirectRequests: true}}
 	calls, release := make(chan struct{}, 2), make(chan sendResult, 1)
-	w.submit = func() sendResult { calls <- struct{}{}; return <-release }
+	w.submit = func(destination string) sendResult {
+		if destination != "" {
+			t.Error("legacy request carried a destination")
+		}
+		calls <- struct{}{}
+		return <-release
+	}
 	module, _, _ := getTrayModule.Call(0)
 	name := windows.StringToUTF16Ptr("VERNIMPAgentTrayWindow")
 	class := trayClass{proc: windows.NewCallback(w.windowProc), module: windows.Handle(module), className: name}
@@ -2063,5 +2384,220 @@ func TestDirectTrayRequiresSendButton(t *testing.T) {
 	click(p.back)
 	if !enabled(p.send) || p.outcome != sendReady || len(calls) != 0 {
 		t.Fatal("returning to the request page sent a request")
+	}
+}
+
+func TestDirectTrayDestinationPicker(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	now := time.Unix(100, 0)
+	w := &trayWindow{clock: clock.NewFake(now), status: Status{
+		Hostname: "win.lab.example", Condition: "connected", DirectRequests: true, LastContact: now,
+	}}
+	module, _, _ := getTrayModule.Call(0)
+	name := windows.StringToUTF16Ptr("VERNIMPAgentTrayWindow")
+	class := trayClass{proc: windows.NewCallback(w.windowProc), module: windows.Handle(module), className: name}
+	class.size = uint32(unsafe.Sizeof(class))
+	if ok, _, err := registerTrayClass.Call(uintptr(unsafe.Pointer(&class))); ok == 0 {
+		t.Fatal(err)
+	}
+	defer func() { unregisterTrayClass.Call(uintptr(unsafe.Pointer(name)), module) }()
+	defer w.closeStatus()
+	p := &w.panel
+	click := func(h uintptr) { traySend.Call(h, 0xf5, 0, 0) }
+	enabled := func(h uintptr) bool { ok, _, _ := user32.NewProc("IsWindowEnabled").Call(h); return ok != 0 }
+	text := func(h uintptr) string {
+		var b [512]uint16
+		user32.NewProc("GetWindowTextW").Call(h, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+		return windows.UTF16ToString(b[:])
+	}
+	choose := func(i uintptr) {
+		t.Helper()
+		if got, _, _ := traySend.Call(p.picker, 0x14e, i, 0); got != i {
+			t.Fatal("picker rejected choice")
+		}
+		traySend.Call(p.hwnd, 0x111, 1<<16|trayDestination, p.picker)
+	}
+	sent := make(chan string, 2)
+	w.submit = func(destination string) sendResult {
+		sent <- destination
+		return sendAccepted
+	}
+	for _, width := range []int32{statusWidth, statusWidth - 1} {
+		w.status.RequestDestinations = ""
+		if w.buildStatusForArea(trayRect{right: width, bottom: statusHeight}) == 0 {
+			t.Fatal("could not create native status controls")
+		}
+		click(p.nav[statusRequests])
+		if enabled(p.picker) || !enabled(p.send) || text(p.values[1]) != "An administrator chooses" {
+			t.Fatal("legacy administrator selection was lost")
+		}
+		w.status.RequestDestinations = allTrayDestinations
+		w.updateStatus()
+		style, _, _ := user32.NewProc("GetWindowLongW").Call(p.picker, ^uintptr(15))
+		if !enabled(p.picker) || enabled(p.values[1]) || style&0x10010003 != 0x10010003 || !enabled(p.send) || enabled(p.browserButton) {
+			t.Fatal("destination list must be visible, noneditable and keyboard-accessible without a console")
+		}
+		var before, picker, next trayRect
+		user32.NewProc("GetWindowRect").Call(p.values[0], uintptr(unsafe.Pointer(&before)))
+		user32.NewProc("GetWindowRect").Call(p.picker, uintptr(unsafe.Pointer(&picker)))
+		user32.NewProc("GetWindowRect").Call(p.values[2], uintptr(unsafe.Pointer(&next)))
+		if before.bottom > picker.top || picker.bottom > next.top || picker.bottom-picker.top < 20 {
+			t.Fatalf("width %d: picker %+v does not fit between adjacent rows %+v and %+v", width, picker, before, next)
+		}
+		if count, _, _ := traySend.Call(p.picker, 0x146, 0, 0); count != uintptr(len(trayDestinations)) {
+			t.Fatal("picker does not match server choices")
+		}
+		for i, d := range trayDestinations {
+			choose(uintptr(i))
+			if text(p.picker) != d.label || p.directContent().rows[1][1] != d.label {
+				t.Fatalf("selection %d did not match the visible label", i)
+			}
+		}
+		user32.NewProc("SetFocus").Call(p.picker)
+		traySend.Call(p.hwnd, 0x111, 1, 0) // Enter on a selection never sends a request.
+		testTrayPainting(t, p)
+		click(p.nav[statusRequests])
+		w.status.RequestDestinations = "auto,iis,rds_role"
+		w.updateStatus()
+		if p.choice != "rds_role" || text(p.picker) != destinationLabel("rds_role") {
+			t.Fatal("refresh changed the selection when earlier choices disappeared")
+		}
+		w.status.RequestDestinations = "auto,iis"
+		traySend.Call(p.hwnd, 0x111, traySendRequest, p.send)
+		if enabled(p.send) || enabled(p.picker) || !enabled(p.back) || !strings.Contains(text(p.summary), "no longer available") || len(sent) != 0 || w.codeFetching {
+			t.Fatalf("withdrawal silently changed or submitted the request, summary %q, choice %q", text(p.summary), p.choice)
+		}
+		click(p.back)
+		if !enabled(p.send) || !enabled(p.picker) || text(p.picker) != "An administrator chooses" {
+			t.Fatal("Back did not restore an explicit default selection")
+		}
+		choose(1)
+		w.stateMu.Lock()
+		w.outcome, w.submittedDestination = sendBusy, "iis"
+		w.stateMu.Unlock()
+		w.updateStatus()
+		click(p.back)
+		if !enabled(p.send) || p.choice != "iis" || text(p.picker) != destinationLabel("iis") || len(sent) != 0 {
+			t.Fatal("Back after a busy service lost the requested destination or sent it automatically")
+		}
+		click(p.send)
+		ctx, cancel := clock.WithTimeout(t.Context(), 2*time.Second)
+		select {
+		case destination := <-sent:
+			if destination != "iis" {
+				t.Fatalf("sent %q", destination)
+			}
+		case <-ctx.Done():
+			t.Fatal("explicit choice never sent")
+		}
+		for {
+			w.stateMu.Lock()
+			result := w.outcome
+			w.stateMu.Unlock()
+			if result == sendAccepted {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("request did not finish")
+			}
+			runtime.Gosched()
+		}
+		cancel()
+		w.closeStatus()
+		w.status.RequestDestinations = ""
+		if w.buildStatusForArea(trayRect{right: width, bottom: statusHeight}) == 0 {
+			t.Fatal("could not reopen window")
+		}
+		click(p.nav[statusRequests])
+		if text(p.values[1]) != "IIS website (HTTPS)" || text(p.values[2]) != "Sent for review" || enabled(p.send) || enabled(p.picker) || len(sent) != 0 {
+			t.Fatal("result did not retain the requested destination and submission status")
+		}
+		click(p.back)
+		w.closeStatus()
+	}
+}
+
+func TestDirectTrayRequestStatusSeparatesLatestHostDecisionFromReceipt(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	c := clock.NewFake(time.Unix(100, 0))
+	w := &trayWindow{clock: c, status: Status{
+		Hostname: "win.lab.example", Condition: "connected", DirectRequests: true, LastContact: c.Now(), RequestStatus: "approved",
+	}}
+	module, _, _ := getTrayModule.Call(0)
+	name := windows.StringToUTF16Ptr("VERNIMPAgentTrayWindow")
+	class := trayClass{proc: windows.NewCallback(w.windowProc), module: windows.Handle(module), className: name}
+	class.size = uint32(unsafe.Sizeof(class))
+	if ok, _, err := registerTrayClass.Call(uintptr(unsafe.Pointer(&class))); ok == 0 {
+		t.Fatal(err)
+	}
+	defer func() { unregisterTrayClass.Call(uintptr(unsafe.Pointer(name)), module) }()
+	defer w.closeStatus()
+	p := &w.panel
+	click := func(h uintptr) { traySend.Call(h, 0xf5, 0, 0) }
+	text := func(h uintptr) string {
+		var b [512]uint16
+		user32.NewProc("GetWindowTextW").Call(h, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+		return windows.UTF16ToString(b[:])
+	}
+	open := func() {
+		if w.buildStatus() == 0 {
+			t.Fatal("hidden tray window failed")
+		}
+		click(p.nav[statusRequests])
+	}
+	poll := func(status string) {
+		c.Advance(30 * time.Second)
+		w.status.LastContact, w.status.RequestStatus = c.Now(), status
+		w.updateStatus()
+	}
+	open()
+	if text(p.labels[3]) != "Latest on host" || text(p.values[3]) != "Approved" || !strings.Contains(text(p.summary), "installs nothing") {
+		t.Fatal("prior decision missing or implies installation")
+	}
+	for _, result := range []sendResult{sendUnknown, sendAccepted} {
+		calls := make(chan struct{}, 2)
+		w.submit = func(string) sendResult { calls <- struct{}{}; return result }
+		click(p.send)
+		ctx, cancel := clock.WithTimeout(t.Context(), 2*time.Second)
+		for {
+			w.stateMu.Lock()
+			got := w.outcome
+			w.stateMu.Unlock()
+			if got == result {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("send did not return")
+			}
+			runtime.Gosched()
+		}
+		cancel()
+		w.closeStatus()
+		open()
+		if text(p.values[3]) != "Awaiting check-in" {
+			t.Fatal("old host decision used as a new receipt")
+		}
+		for _, status := range []string{"approved", "pending", "declined"} {
+			poll(status)
+			if text(p.labels[2]) != "This submission" || text(p.values[3]) != requestStatusLabel(status) || len(calls) != 1 {
+				t.Fatal("fresh decision lost or send repeated")
+			}
+			if result == sendUnknown && (text(p.values[2]) != "Receipt unknown" || !strings.Contains(text(p.summary), "earlier")) {
+				t.Fatal("host status falsely confirmed a lost submission")
+			}
+			if result == sendAccepted && text(p.values[2]) != "Sent for review" {
+				t.Fatal("receipt lost")
+			}
+		}
+		click(p.back)
+		if text(p.values[3]) != "Declined" || len(calls) != 1 {
+			t.Fatal("Back lost status or repeated the submission")
+		}
+	}
+	poll("")
+	if text(p.labels[3]) != "Approval" || text(p.values[3]) != "VERNIMP administrator" {
+		t.Fatal("old server retained a decision")
 	}
 }

@@ -62,6 +62,39 @@ export function removeProfile(profile, remove = rmSync) {
   }
 }
 
+// A renderer can stop replying while the test file is still loading.
+// Bound each command independently. Never log request arguments or page data.
+export function browserCommands(socket, notify, timeout = 30000) {
+  let next = 0;
+  let closed = false;
+  const pending = new Map();
+  function finish(id, result, problem) {
+    const entry = pending.get(id);
+    if (!entry) return; // A late reply cannot resolve a later command.
+    clearTimeout(entry.timer);
+    pending.delete(id);
+    if (problem) entry.fail(new Error(`${entry.method}: ${problem}`));
+    else entry.done(result);
+  }
+  socket.onerror = socket.onclose = () => {
+    closed = true;
+    for (const id of pending.keys()) finish(id, null, 'Edge disconnected');
+  };
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    if (message.id) finish(message.id, message.result, message.error ? message.error.message || 'Browser command failed' : '');
+    else notify(message);
+  };
+  return (method, params = {}, sessionId) => new Promise((done, fail) => {
+    if (closed) return fail(new Error(`${method}: Edge disconnected`));
+    const id = ++next;
+    const timer = setTimeout(() => finish(id, null, 'Edge did not respond within the deadline'), timeout);
+    pending.set(id, { done, fail, method, timer });
+    try { socket.send(JSON.stringify({ id, method, params, sessionId })); }
+    catch { finish(id, null, 'Could not send browser command'); }
+  });
+}
+
 /**
  * Starts the review browser. profileRoot is the folder its temporary profile is made in (default: the
  * system's temporary folder); a caller with a folder of its own passes it, so nothing is shared with
@@ -81,6 +114,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
     [
       '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
       '--no-default-browser-check', '--disable-extensions', '--disable-background-networking',
+      '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
       '--disable-component-update', '--disable-sync', '--hide-scrollbars',
       `--ignore-certificate-errors-spki-list=${spki}`, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost', 'about:blank',
     ],
@@ -99,7 +133,11 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       : { failed: () => startError };
     const { port, path } = await readActivePort(join(profile, 'DevToolsActivePort'), portOpts);
     socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
-    await new Promise((done, fail) => ((socket.onopen = done), (socket.onerror = () => fail(new Error('the DevTools connection to Edge failed')))));
+    await new Promise((done, fail) => {
+      const timer = setTimeout(() => fail(new Error('Edge connection timed out')), 15000);
+      socket.onopen = () => { clearTimeout(timer); done(); };
+      socket.onerror = socket.onclose = () => { clearTimeout(timer); fail(new Error('the DevTools connection to Edge failed')); };
+    });
   } catch (error) {
     try { socket?.close(); } catch { /* not open */ }
     stopTree(child);
@@ -108,24 +146,10 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
     throw error;
   }
 
-  let next = 0;
-  const pending = new Map();
   const listeners = new Set();
-  const send = (method, params = {}, sessionId) =>
-    new Promise((done, fail) => {
-      const id = ++next;
-      pending.set(id, { done, fail, method });
-      socket.send(JSON.stringify({ id, method, params, sessionId }));
-    });
-  socket.onmessage = ({ data }) => {
-    const message = JSON.parse(data);
-    if (message.id) {
-      const entry = pending.get(message.id);
-      pending.delete(message.id);
-      return message.error ? entry.fail(new Error(`${entry.method}: ${message.error.message}`)) : entry.done(message.result);
-    }
+  const send = browserCommands(socket, (message) => {
     for (const f of listeners) f(message);
-  };
+  });
 
   /** A set of cookies and storage of its own: another person at another browser. */
   const newContext = async () => (await send('Target.createBrowserContext')).browserContextId;

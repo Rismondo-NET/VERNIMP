@@ -103,7 +103,36 @@ func exerciseWorkerAdminRoutes(t *testing.T, w *world) {
 	activateWorker(t, w, d)
 	path := "/api/v1/hosts/" + d.ID
 	w.admin().must(200, "GET", path, nil)
+	rename := map[string]string{"name": "Lab gateway", "currentName": ""}
+	w.user("operator").must(403, "PUT", path+"/display-name", rename)
+	w.admin().must(204, "PUT", path+"/display-name", rename)
+	w.admin().must(409, "PUT", path+"/display-name", rename)
+	renamed := w.admin().must(200, "GET", path, nil)
+	if renamed["display_name"] != "Lab gateway" || renamed["hostname"] != "revoked.lab.test" {
+		t.Fatal("host label or identity changed unexpectedly")
+	}
+	w.admin().must(400, "PUT", path+"/display-name", map[string]string{"currentName": "Lab gateway", "name": "@bad"})
+	w.admin().must(204, "PUT", path+"/display-name", map[string]string{"currentName": "Lab gateway", "name": ""})
 	w.admin().must(200, "GET", path+"/inventory", nil)
+	d.PayloadVersion, d.RoleReport = "1.1.35", "local:iis+rdgw+rdp_listener"
+	_, roleStatus, roleErr := d.Poll(w.ctx)
+	wantWorkerStatus(t, 204, roleStatus, roleErr)
+	change := map[string]string{"roles": "ldaps", "previous": "", "report": d.RoleReport}
+	w.admin().must(409, "POST", path+"/windows-roles", change)
+	w.admin().must(200, "POST", path+"/mode", map[string]string{"mode": "deliver"})
+	w.admin().must(200, "POST", path+"/windows-roles", change)
+	w.admin().must(409, "POST", path+"/windows-roles", change)
+	_, roleStatus, roleErr = d.Poll(w.ctx)
+	wantWorkerStatus(t, 204, roleStatus, roleErr)
+	if d.RolePolicy != "ldaps" {
+		t.Fatal("missing single-role policy")
+	}
+	d.RoleReport = "managed:ldaps"
+	_, roleStatus, roleErr = d.Poll(w.ctx)
+	wantWorkerStatus(t, 204, roleStatus, roleErr)
+	if host := w.admin().must(200, "GET", path, nil); host["windows_role_report"] != d.RoleReport {
+		t.Fatal("no agent confirmation")
+	}
 	w.admin().must(202, "POST", path+"/inspect", nil)
 	w.admin().must(200, "POST", path+"/mode", map[string]string{"mode": "inspect"})
 	_, err := w.app.DB.SQL().Exec(`UPDATE worker_hosts SET suspension_reason='host_suspended_after_restore' WHERE id=?`, d.ID)

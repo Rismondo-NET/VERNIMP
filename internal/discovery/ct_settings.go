@@ -199,7 +199,7 @@ func (s *Service) SaveCTSource(ctx context.Context, actor, id string, input CTSo
 			}
 		}
 		if changed {
-			if _, err := tx.ExecContext(ctx, `UPDATE discovery_ct_watches SET next_run_ms=? WHERE source_id=? AND paused=0`, store.Ms(s.Clock.Now()), id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE discovery_ct_watches SET next_run_ms=? WHERE (source_id=? OR fallback_source_id=?) AND paused=0`, store.Ms(s.Clock.Now()), id, id); err != nil {
 				return err
 			}
 		}
@@ -220,40 +220,52 @@ type ctSourceSettings struct {
 }
 
 type CTWatchInput struct {
-	SourceID        string   `json:"sourceId"`
-	Domain          string   `json:"domain"`
-	IntervalSeconds int      `json:"intervalSeconds"`
-	ExpectedIssuers []string `json:"expectedIssuers"`
-	Paused          bool     `json:"paused"`
+	FallbackSourceID string   `json:"fallbackSourceId,omitempty"`
+	SourceID         string   `json:"sourceId"`
+	Domain           string   `json:"domain"`
+	IntervalSeconds  int      `json:"intervalSeconds"`
+	ExpectedIssuers  []string `json:"expectedIssuers"`
+	Paused           bool     `json:"paused"`
 }
 
 type CTWatch struct {
-	ID              string     `json:"id"`
-	NextRun         *time.Time `json:"nextRun"`
-	LastRunID       string     `json:"lastRunId,omitempty"`
-	LastRunState    string     `json:"lastRunState,omitempty"`
-	LastPollPartial bool       `json:"lastPollPartial,omitempty"`
+	ID string `json:"id"`
 	CTWatchInput
-	revision, lastRevision, lastSourceRevision int
+	NextRun              *time.Time `json:"nextRun"`
+	LastRunID            string     `json:"lastRunId,omitempty"`
+	LastRunState         string     `json:"lastRunState,omitempty"`
+	LastPollPartial      bool       `json:"lastPollPartial,omitempty"`
+	LastPollSourceID     string     `json:"lastPollSourceId,omitempty"`
+	LastFallbackSourceID string     `json:"lastFallbackSourceId,omitempty"`
+	LastFallbackReason   string     `json:"lastFallbackReason,omitempty"`
+
+	revision, lastRevision, lastSourceRevision, lastFallbackRevision int
 }
 
 const selectCTWatch = `SELECT w.id,w.source_id,w.domain,w.interval_seconds,w.expected_issuers,w.paused,w.revision,w.next_run_ms,
-	COALESCE(j.id,''),COALESCE(j.state,''),COALESCE(json_extract(j.params,'$.revision'),0),COALESCE(json_extract(j.params,'$.sourceRevision'),0),COALESCE(p.partial,0)
+	COALESCE(j.id,''),COALESCE(j.state,''),COALESCE(json_extract(j.params,'$.revision'),0),COALESCE(json_extract(j.params,'$.sourceRevision'),0),COALESCE(p.partial,0),
+	COALESCE(w.fallback_source_id,''),COALESCE(json_extract(j.params,'$.fallbackRevision'),0),COALESCE(p.source_id,''),
+	COALESCE(fc.fallback_reason,''),COALESCE(json_extract(j.params,'$.fallbackSourceId'),'')
 	FROM discovery_ct_watches w LEFT JOIN jobs j ON j.rowid=(
 		SELECT max(rowid) FROM jobs WHERE subject_type='discovery_ct_watch' AND subject_id=w.id AND kind='discovery_ct_poll')
-	LEFT JOIN discovery_ct_polls p ON p.job_id=j.id`
+	LEFT JOIN discovery_ct_polls p ON p.job_id=j.id
+	LEFT JOIN discovery_ct_calls fc ON fc.job_id=j.id AND fc.fallback_reason<>''`
 
 func readCTWatch(row interface{ Scan(...any) error }) (CTWatch, error) {
 	var w CTWatch
 	var next sql.NullInt64
 	var issuers string
 	err := row.Scan(&w.ID, &w.SourceID, &w.Domain, &w.IntervalSeconds, &issuers, &w.Paused, &w.revision,
-		&next, &w.LastRunID, &w.LastRunState, &w.lastRevision, &w.lastSourceRevision, &w.LastPollPartial)
+		&next, &w.LastRunID, &w.LastRunState, &w.lastRevision, &w.lastSourceRevision, &w.LastPollPartial,
+		&w.FallbackSourceID, &w.lastFallbackRevision, &w.LastPollSourceID, &w.LastFallbackReason, &w.LastFallbackSourceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, store.ErrNotFound
 	}
 	if err != nil {
 		return w, err
+	}
+	if w.LastFallbackReason == "" {
+		w.LastFallbackSourceID = ""
 	}
 	if next.Valid {
 		at := store.T(next.Int64)
@@ -312,6 +324,14 @@ func (s *Service) SaveCTWatch(ctx context.Context, actor, id string, in CTWatchI
 		if _, err := ctSource(ctx, tx, in.SourceID); err != nil {
 			return err
 		}
+		if in.FallbackSourceID != "" {
+			if in.FallbackSourceID == in.SourceID {
+				return fmt.Errorf("%w: choose a different fallback source or turn fallback off", ErrInvalid)
+			}
+			if _, err := ctSource(ctx, tx, in.FallbackSourceID); err != nil {
+				return err
+			}
+		}
 		action := "discovery.ct_watch.created"
 		var next any
 		if !in.Paused {
@@ -320,25 +340,48 @@ func (s *Service) SaveCTWatch(ctx context.Context, actor, id string, in CTWatchI
 		var err error
 		if id == "" {
 			id = store.NewID("ctw")
-			_, err = tx.ExecContext(ctx, `INSERT INTO discovery_ct_watches(id,source_id,domain,interval_seconds,expected_issuers,paused,revision,next_run_ms)
-				VALUES(?,?,?,?,?,?,1,?)`, id, in.SourceID, in.Domain, in.IntervalSeconds, store.JSONString(in.ExpectedIssuers), in.Paused, next)
+			_, err = tx.ExecContext(ctx, `INSERT INTO discovery_ct_watches(id,source_id,fallback_source_id,domain,interval_seconds,expected_issuers,paused,revision,next_run_ms)
+				VALUES(?,?,NULLIF(?,''),?,?,?,?,1,?)`, id, in.SourceID, in.FallbackSourceID, in.Domain, in.IntervalSeconds, store.JSONString(in.ExpectedIssuers), in.Paused, next)
 		} else {
 			action = "discovery.ct_watch.updated"
 			old, err := ctWatch(ctx, tx, id)
 			if err != nil {
 				return err
 			}
-			changed := old.SourceID != in.SourceID || old.Domain != in.Domain || old.IntervalSeconds != in.IntervalSeconds ||
+			changed := old.FallbackSourceID != in.FallbackSourceID || old.SourceID != in.SourceID || old.Domain != in.Domain || old.IntervalSeconds != in.IntervalSeconds ||
 				old.Paused != in.Paused || !slices.Equal(old.ExpectedIssuers, in.ExpectedIssuers)
 			if changed {
-				_, err = tx.ExecContext(ctx, `UPDATE discovery_ct_watches SET source_id=?,domain=?,interval_seconds=?,expected_issuers=?,
+				_, err = tx.ExecContext(ctx, `UPDATE discovery_ct_watches SET source_id=?,fallback_source_id=NULLIF(?,''),domain=?,interval_seconds=?,expected_issuers=?,
 					paused=?,revision=revision+1,next_run_ms=? WHERE id=?`,
-					in.SourceID, in.Domain, in.IntervalSeconds, store.JSONString(in.ExpectedIssuers), in.Paused, next, id)
+					in.SourceID, in.FallbackSourceID, in.Domain, in.IntervalSeconds, store.JSONString(in.ExpectedIssuers), in.Paused, next, id)
 				if err != nil {
 					return ctSettingsError(err)
 				}
 			}
-			if old.SourceID != in.SourceID || old.Domain != in.Domain {
+			reset := old.SourceID != in.SourceID || old.Domain != in.Domain
+			if reset || old.FallbackSourceID != in.FallbackSourceID {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM discovery_ct_fallback_cursors WHERE watch_id=?", id); err != nil {
+					return err
+				}
+			}
+			if !reset && old.FallbackSourceID != "" && old.FallbackSourceID != in.FallbackSourceID {
+				if err := clearCTMembership(ctx, tx, id, old.FallbackSourceID); err != nil {
+					return err
+				}
+				old.CTWatchInput = in
+				held, err := loadMatches(ctx, tx)
+				if err != nil {
+					return err
+				}
+				findings, err := ctFindings(ctx, tx, old, held, s.Clock.Now())
+				if err != nil {
+					return err
+				}
+				if err = s.updateCTAlert(ctx, tx, old, findings, old.LastPollPartial); err != nil {
+					return err
+				}
+			}
+			if reset {
 				if _, err := tx.ExecContext(ctx, `DELETE FROM discovery_ct_cursors WHERE watch_id=?`, id); err != nil {
 					return err
 				}
@@ -353,7 +396,8 @@ func (s *Service) SaveCTWatch(ctx context.Context, actor, id string, in CTWatchI
 		if err != nil {
 			return ctSettingsError(err)
 		}
-		if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: action, ObjectType: ctWatchType, ObjectID: id}); err != nil {
+		if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: action, ObjectType: ctWatchType, ObjectID: id,
+			Detail: map[string]any{"sourceId": in.SourceID, "fallbackSourceId": in.FallbackSourceID}}); err != nil {
 			return err
 		}
 		out, err = ctWatch(ctx, tx, id)
@@ -394,15 +438,22 @@ func (s *Service) submitCT(ctx context.Context, actor, id, key string, scheduled
 		if err != nil {
 			return err
 		}
+		var fallback CTSource
+		if w.FallbackSourceID != "" {
+			fallback, err = ctSource(ctx, tx, w.FallbackSourceID)
+			if err != nil {
+				return err
+			}
+		}
 		now := s.Clock.Now()
 		if scheduled {
 			// Only failures with the current configuration park this watch.
 			parked := w.LastRunState == engine.JobNeedsAttention || w.LastRunState == engine.JobFailed
-			stopped := parked && w.lastRevision == w.revision && w.lastSourceRevision == src.revision
+			stopped := parked && w.lastRevision == w.revision && w.lastSourceRevision == src.revision && w.lastFallbackRevision == fallback.revision
 			if w.Paused || w.NextRun == nil || w.NextRun.After(now) || stopped {
 				return nil
 			}
-			key = "scheduled:" + strconv.FormatInt(store.Ms(*w.NextRun), 10)
+			key = fmt.Sprintf("scheduled:%d:%d:%d:%d", store.Ms(*w.NextRun), w.revision, src.revision, fallback.revision)
 		}
 		idempotent := CTKind + ":" + id + ":" + key
 		err = tx.QueryRowContext(ctx, `SELECT id FROM jobs WHERE idempotency_key=?`, idempotent).Scan(&jobID)
@@ -424,9 +475,14 @@ func (s *Service) submitCT(ctx context.Context, actor, id, key string, scheduled
 			return err
 		}
 		host := ctHost(u)
+		params := map[string]string{"revision": strconv.Itoa(w.revision), "sourceRevision": strconv.Itoa(src.revision), "host": host, "sourceId": src.ID}
+		if fallback.ID != "" {
+			params["fallbackSourceId"] = fallback.ID
+			params["fallbackRevision"] = strconv.Itoa(fallback.revision)
+		}
 		queued, _, err := s.Engine.SubmitTx(ctx, tx, engine.JobSpec{Kind: CTKind, SubjectType: ctWatchType, SubjectID: id,
 			IdempotencyKey: idempotent, LockKey: CTKind + ":" + host, Actor: actor,
-			Params: map[string]string{"revision": strconv.Itoa(w.revision), "sourceRevision": strconv.Itoa(src.revision), "host": host},
+			Params: params,
 		})
 		if err != nil {
 			return err

@@ -152,6 +152,17 @@ const delivery = (retire) => ({ id: 'dep', certificateId: 'cert', certificateNam
   versionNumber: 3, mode: 'deploy', state: 'needs_attention', stage: 'issued', jobId: 'job', objectName: '', bindings: [], endpoints: [],
   observations: [], updatedAt: '2026-12-14T00:00:00Z', failure: null, actions: { rollback: { allowed: false }, checkUpload: { allowed: false }, retire } });
 
+test('reviewing stop options links to the current decision without offering a write from the list', () => {
+  const list = (role, extra) => consoleFor(role, ['model', 'pieces', 'causes', 'views-ops']).views.deployments
+    .render({ deployments: [{ ...delivery(), ...extra }] }).text;
+  const page = list('admin');
+  assert.match(page, /href="#deployments\/dep">Review stop options/);
+  assert.doesNotMatch(page, /data-action="(stop|retire)-delivery"/);
+  for (const extra of [{ retired: true }, { consumerRemoved: true }, { state: 'succeeded' }, { state: 'rolling_back' }])
+    assert.doesNotMatch(list('admin', extra), /Review stop options/);
+  assert.doesNotMatch(list('viewer'), /Review stop options/);
+});
+
 test('a stopped wildcard delivery links only to its own LDAPS binding and never retries the wrong leaf', () => {
   const V = consoleFor('admin', ['model', 'pieces', 'causes', 'causes/binding', 'views-ops']);
   const attempt = { ...delivery({ allowed: false }), failure: { code: 'binding_ldaps_certificate_name_missing',
@@ -252,4 +263,67 @@ test('an undone first LDAPS setup that does not read as before offers no retry a
   assert.doesNotMatch(changed.text + unknown.text, /verified|try again later|retry the job/i);
   // The earlier unfinished setup names the administrator's way out once its job has ended.
   assert.match(CODES.binding_ldaps_initialize_pending.step().text, /Clear-WorkerHold\.ps1 -LdapsSetup/);
+});
+
+test('Windows service changes distinguish the last report from a saved policy and require review', () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'views-hosts']);
+  const host = { id: 'one', hostname: 'gateway.example.test', state: 'active', mode: 'deliver', agent_version: '0.1.32',
+    windows_role_report: 'local:iis+rdgw+rdp_listener', connection_profile_id: 'p' };
+  const data = { host, alerts: [], connectionProfiles: [], consumers: [] };
+  V.current.data = data;
+  const render = () => V.views.host.render(data).text;
+  assert.equal((render().match(/name="service-role"/g) || []).length, 7);
+  assert.match(render(), /value="iis" checked/);
+  assert.doesNotMatch(render(), /value="ldaps" checked/);
+  let review;
+  V.approvals = { perform: (v) => { review = v; } };
+  V.actions.run('review-host-roles', { dataset: { id: 'one' }, closest: () => ({ querySelectorAll: () => [{ value: 'ldaps' }] }) });
+  assert.equal(review.question.action, 'enable_worker_delivery');
+  assert.equal(review.question.workerHostId, host.id);
+  assert.equal(review.request()[1].body.roles, 'ldaps');
+  assert.equal(review.request()[1].body.report, host.windows_role_report);
+  host.windows_roles = 'ldaps';
+  assert.match(render(), /Waiting for the agent/);
+  host.windows_role_report = 'managed:ldaps';
+  assert.match(render(), /Agent confirmed/);
+  assert.doesNotMatch(render(), /Waiting for the agent/);
+  host.windows_role_report = 'blocked';
+  assert.match(render(), /Service changes blocked/);
+  assert.match(render(), /Revoke saved roles/);
+  V.actions.run('review-host-roles', { dataset: { id: 'one', revoke: 'all' } });
+  assert.equal(review.request()[1].body.roles, '-');
+  assert.equal(review.request()[1].body.report, 'blocked');
+  assert.doesNotMatch(render(), /Edit service roles/);
+  host.windows_role_report = '';
+  assert.match(render(), /Roles not reported/);
+  assert.doesNotMatch(render(), /Edit service roles/);
+  host.windows_role_report = 'managed:ldaps';
+  const viewer = consoleFor('viewer', ['model', 'pieces', 'views-hosts']);
+  assert.doesNotMatch(viewer.views.host.render(data).text, /Edit service roles/);
+});
+
+test('a discovered Windows service opens the binding editor without submitting a request', () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'views-hosts']);
+  const host = { id: 'one', hostname: 'gateway.example.test', state: 'active', mode: 'inspect', agent_version: '0.1.32',
+    connection_profile_id: 'p', observations: { inventory: { result: { certificates: [],
+      discovery: { coverage: { rdgw: 'read' }, uses: [{ provider: 'rdgw', place: 'Listener', fingerprint: 'a'.repeat(64) }] } } } } };
+  const data = { host, alerts: [], connectionProfiles: [], consumers: [], services: [] };
+  assert.match(V.views.host.render(data).text, /#consumers.new\?connection=p&amp;kind=rdgw&amp;place=rdgw/);
+  data.services = [{ id: 'gateway', name: 'Gateway', bindings: [] }];
+  assert.match(V.views.host.render(data).text, /#consumers.gateway.bind\?kind=rdgw&amp;place=rdgw/);
+  data.services[0].bindings.push({ id: 'existing', kind: 'rdgw', label: 'Listener', versions: [{ fingerprint: 'A'.repeat(64) }] });
+  const html = V.views.host.render(data).text;
+  assert.match(html, /Review Gateway · Listener/);
+  assert.match(html, /Set up another binding/);
+});
+
+test('a host label keeps the enrolled name visible and only admins can edit it', () => {
+  const host = { id: 'one', hostname: 'gateway.example.test', display_name: 'Branch gateway', state: 'active', mode: 'inspect', agent_version: '0.1.32' };
+  const data = { host, alerts: [], connectionProfiles: [], consumers: [], services: [] };
+  for (const role of ['admin', 'viewer']) {
+    const V = consoleFor(role, ['model', 'pieces', 'views-hosts']);
+    const page = V.views.host.render(data).text;
+    assert.match(page, /Branch gateway .gateway.example.test./);
+    assert.equal(page.includes('rename-host'), role === 'admin');
+  }
 });

@@ -26,6 +26,7 @@ const (
 // current lease, artifact, and pending report, and exposes only control data.
 type Request struct {
 	Action          string `json:"action"`
+	Destination     string `json:"destination,omitempty"` // optional request_certificate hint only
 	Version         string `json:"version,omitempty"`
 	BudgetMS        int64  `json:"budget_ms,omitempty"`
 	Mode            string `json:"mode,omitempty"`
@@ -60,7 +61,9 @@ type Reply struct {
 	// agent while one is open, and the server does not offer one.
 	LdapsInitialize string `json:"ldaps_initialize"`
 	// RequestCode never reaches Status, logs or the status pipe.
-	RequestCode string `json:"request_code,omitempty"`
+	RequestCode         string `json:"request_code,omitempty"`
+	RequestDestinations string `json:"request_destinations,omitempty"`
+	RequestStatus       string `json:"request_status,omitempty"`
 }
 
 // Exchange serially runs one command. Errors mean the local backend failed.
@@ -78,6 +81,10 @@ type Status struct {
 	Condition    string    `json:"condition"`
 	// Local capability only. It says nothing about the server's request policy.
 	DirectRequests bool `json:"direct_requests,omitempty"`
+	// Only the installed tray of a local administrator receives the list.
+	RequestDestinations string `json:"request_destinations,omitempty"`
+	// Latest device request for this host. Independent of a particular send.
+	RequestStatus string `json:"request_status,omitempty"`
 	// LdapsSetup: the phase of an unfinished first LDAPS setup on this host,
 	// as the last reply of the Windows payload said; "" for none.
 	LdapsSetup string `json:"ldaps_setup,omitempty"`
@@ -126,6 +133,11 @@ func (l *Loop) Status() Status {
 	s := l.status
 	if s.Condition == "connected" && l.clock.Now().Sub(s.LastContact) > 15*time.Minute {
 		s.Condition = "disconnected"
+	}
+	if s.RequestDestinations != "" {
+		if code, _ := l.RequestCode(); code == "" {
+			s.RequestDestinations = ""
+		}
 	}
 	return s
 }
@@ -223,6 +235,9 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 		return 0, err
 	}
 	l.requests.observePoll(answer, l.clock.Now())
+	if answer.Status != http.StatusOK && answer.Status != http.StatusNoContent {
+		l.publish(func(s *Status) { s.RequestDestinations, s.RequestStatus = "", "" })
+	}
 	switch answer.Status {
 	case http.StatusBadRequest:
 		// A server rollback after capability discovery can reject the
@@ -249,6 +264,8 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 			s.Mode = mode
 			s.UpdatePolicy = updatePolicy(answer.UpdatePolicy)
 			s.ConsoleURL = consoleOrigin(answer.ConsoleURL)
+			s.RequestDestinations = answer.RequestDestinations
+			s.RequestStatus = answer.RequestStatus
 			s.LastContact = l.clock.Now().UTC()
 			s.Condition = l.connectedCondition()
 			s.LdapsSetup = ldapsSetupPhase(answer.LdapsInitialize)

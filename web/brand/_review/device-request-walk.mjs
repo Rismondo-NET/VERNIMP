@@ -39,7 +39,7 @@ export async function deviceRequestWalk(page, url, setAnswers, base) {
   await page.size(390, 844);
   await setAnswers({ health: base.health, 'auth/options': {} }, [
     route('GET', 'session', { code: 401, body: { error: 'sign in' } }),
-    route('POST', 'device-requests/options', { body: { destinations: ['auto', 'windows_store', 'windows_ldaps'] } }),
+    route('POST', 'device-requests/options', { body: { destinations: ['auto'] } }),
     route('POST', 'device-requests', { code: 202, text: '' }),
   ]);
   await page.goto(url + '/?fixture=guest' + link);
@@ -62,13 +62,16 @@ export async function deviceRequestWalk(page, url, setAnswers, base) {
   assert.equal(writes().length, 0);
   await page.fill('#device-code', 'ABCDE FGHJK');
   await page.click('#device-form button[type=submit]');
-  await page.wait("document.querySelector('#device-destination')", 'inspected choices', 5000);
-  await page.fill('#device-destination', 'windows_ldaps');
+  await page.wait("document.querySelector('#device-auto')", 'administrator selection', 5000);
+  assert.equal(await page.exists('#device-destination'), false);
+  assert.match(await page.text('#device-auto'), /administrator will choose/);
+  assert.equal(await page.eval('document.activeElement.id'), 'device-auto');
+  assert.equal(writes().length, 1, 'code lookup does not send the request');
   await page.click('#device-form button[type=submit]');
   await page.wait("document.querySelector('#gate').innerText.includes('Request sent')", 'guest receipt', 5000);
   assert.equal(await page.exists('#device-code'), false);
   assert.equal(writes().length, 2);
-  assert.deepEqual(JSON.parse(writes()[1].body), { hostname, code: 'ABCDEFGHJK', destination: 'windows_ldaps' });
+  assert.deepEqual(JSON.parse(writes()[1].body), { hostname, code: 'ABCDEFGHJK', destination: 'auto' });
   assert.ok(page.requests.slice(first).every(r => !r.url.includes('ABCDE')));
 
   const host = { hostname, id: 'worker', state: 'active', mode: 'inspect', connection_profile_id: 'p', agent_version: '1.4.0',
@@ -120,4 +123,26 @@ export async function deviceRequestWalk(page, url, setAnswers, base) {
   await page.click('#device-sign-in');
   assert.equal(await page.exists('#device-code'), false);
   assert.equal(writes().length, 3);
+
+  // The host override is available in inspect mode and requires confirmation.
+  const destinationPolicy = { choice: 'inherit', default: 'admin', revision: 3, locked: false };
+  await setAnswers({ ...base, 'hosts/worker': { ...host, destinationPolicy },
+    session: { ...base.session, user: { id: 'admin', role: 'admin', source: 'local', name: 'Admin' } },
+    alerts: { alerts: [] }, consumers: { consumers: [] }, 'connection-profiles': { connectionProfiles: [] } });
+  await page.goto(url + '/?fixture=destination-policy#hosts/worker');
+  await page.wait("document.querySelector('#host-request-policy')", 'request destination setting', 5000);
+  await page.click('#host-request-policy summary');
+  assert.match(await page.text('#host-request-policy summary'), /Console administrator chooses/);
+  for (const [width, scheme] of [[390, 'dark'], [1280, 'light']]) {
+    await page.scheme(scheme);
+    await page.size(width, 844);
+    assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'));
+    assert.ok(await page.visible('[data-action=host-destination-policy]'));
+  }
+  await page.check('[name=request-destination-policy][value=host]');
+  await page.click('[data-action=host-destination-policy]');
+  await page.wait("document.querySelector('#confirm-form-ownPassword')", 'confirm host suggestion setting', 5000);
+  assert.match(await page.text('#modal'), /Local Windows administrator can suggest/);
+  await page.clickText('Cancel', '#confirm-form');
+  assert.equal(page.requests.slice(first).filter(r => r.method === 'PUT').length, 0);
 }

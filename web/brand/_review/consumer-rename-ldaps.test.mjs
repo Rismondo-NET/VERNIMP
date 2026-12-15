@@ -7,7 +7,7 @@ import vm from 'node:vm';
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-function consoleFor(role) {
+function consoleFor(role, document) {
   const handlers = new Map();
   const V = {
     views: {}, current: { data: {} }, api: { isSample: () => false, keyed: () => ({}), ApiError: class ApiError extends Error {} },
@@ -16,14 +16,14 @@ function consoleFor(role) {
     confirm: { note: () => '' }, handlers, toasts: [],
   };
   const location = { origin: 'https://console.example.test', hash: '' };
-  const ctx = vm.createContext({ window: { Vernimp: V }, location, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'causes', 'causes/binding', 'model', 'pieces', 'views-certs']) {
+  const ctx = vm.createContext({ window: { Vernimp: V, CSS: document?.css }, document, location, URL, URLSearchParams, Intl });
+  for (const script of ['ui', 'causes', 'causes/binding', 'model', 'pieces', 'views-certs', 'views-teams', 'views-hosts', 'views-settings']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
     if (script !== 'ui') continue;
     V.ui.openModal = (markup) => { V.modal = markup.text; return { querySelector: () => ({}) }; };
     V.ui.closeModal = () => { V.modal = null; };
     V.ui.toast = (text) => V.toasts.push(text);
-    V.ui.$ = () => ({});
+    V.ui.$ = document?.querySelector || (() => ({}));
   }
   return { V, location };
 }
@@ -31,6 +31,95 @@ function consoleFor(role) {
 const ldapsKind = { kind: 'ldaps', description: 'Active Directory LDAPS on TCP 636 (Windows Server 2019, build 17763, or later)', agent_platform: 'windows', params: ['dc_fqdn'], endpoint_from_target: true };
 const manifest = { type: 'hostagent', capabilities: { async_external_actor: true }, binding_kinds: [ldapsKind] };
 const dcHost = { id: 'h1', hostname: 'dc01.corp.example.test', state: 'active', connection_profile_id: 'p', agent_version: '1.4.0' };
+const site = { id: 'site', name: 'Site', adapter: 'Windows', connectionProfileId: 'p', connection: 'host.vernimp.invalid', environment: 'lab', ownerTeamId: 'team' };
+
+test('automatic redraw preserves an open row menu or host destination review and resumes on close', () => {
+  let open = '';
+  const document = {
+    css: { supports: (selector) => selector === 'selector(:popover-open)' },
+    querySelector: (selector) => selector === open ? {} : null,
+  };
+  const { V } = consoleFor('admin', document);
+  for (const list of [V.views.consumers, V.views.connections, V.views.hosts]) {
+    open = '#main .connection-more:popover-open';
+    assert.equal(list.holdRefresh(), true);
+    open = '';
+    assert.equal(list.holdRefresh(), false);
+  }
+  open = '#host-request-policy[open]';
+  assert.equal(V.views.host.holdRefresh(), true);
+  open = '';
+  assert.equal(V.views.host.holdRefresh(), false);
+  document.css.supports = () => false;
+  open = '#main .connection-more:popover-open';
+  assert.equal(V.views.consumers.holdRefresh(), false);
+});
+
+test('consumer shortcuts follow the owner and connection grants, leaving removal to a fresh detail review', () => {
+  const rows = { consumers: [site], hosts: [dcHost] };
+  const { V } = consoleFor('admin');
+  const list = V.views.consumers.render(rows).text;
+  assert.match(list, /href="#consumers\/site\?review=removal"/);
+  assert.match(list, /Pause scheduling/);
+  assert.match(list, /data-action="inspect-host"/);
+  assert.doesNotMatch(list, /data-action="remove-consumer"/);
+  const adminOnly = /review=removal|rename-consumer/;
+  const readonly = /review=removal|rename-consumer|pause-consumer|inspect-host/;
+  const team = { id: 'team', access: 'manage', connections: [] };
+  const scoped = consoleFor('scoped').V.views.consumers;
+  assert.match(scoped.render({ ...rows, teams: [team] }).text, /Pause scheduling/);
+  assert.doesNotMatch(scoped.render({ ...rows, teams: [team] }).text, adminOnly);
+  assert.doesNotMatch(scoped.render({ ...rows, teams: [{ ...team, access: 'read' }] }).text, readonly);
+  assert.doesNotMatch(consoleFor('viewer').V.views.consumers.render({ ...rows, teams: [team] }).text, readonly);
+  assert.doesNotMatch(V.views.consumers.render({ ...rows, selected: { id: 'cert', environment: 'lab' } }).text, readonly);
+  assert.doesNotMatch(V.views.consumers.render({ consumers: [{ ...site, systemManaged: true }] }).text, readonly);
+  V.api.isSample = () => true;
+  assert.doesNotMatch(V.views.consumers.render(rows).text, readonly);
+});
+
+test('scheduling uses the chosen row once, ignores stale state and recovers after failure', async () => {
+  const { V } = consoleFor('admin');
+  const pause = el => V.actions.run('pause-consumer', el);
+  const button = { dataset: { id: 'site', paused: 'true' } };
+  V.current.data = { consumers: [{ ...site, id: 'other' }, { ...site }] };
+  const calls = [];
+  V.api.call = async (...args) => { calls.push(plain(args)); };
+  await Promise.all([pause(button), pause(button)]);
+  assert.deepEqual(calls, [['pauseConsumer', { params: { id: 'site' }, body: { paused: true } }]]);
+  V.current.data.consumers[1].paused = true;
+  await pause(button);
+  assert.equal(calls.length, 1);
+  assert.match(V.views.consumers.render(V.current.data).text, /Resume scheduling/);
+  button.dataset.paused = 'false';
+  V.forms = { explain: () => 'Try again' };
+  V.api.call = async () => { throw new Error(); };
+  await pause(button);
+  assert.equal(button.disabled, false);
+  assert.equal(V.toasts.at(-1), 'Try again');
+  V.api.call = async (...args) => { calls.push(plain(args)); };
+  await pause(button);
+  assert.deepEqual(calls[1], ['pauseConsumer', { params: { id: 'site' }, body: { paused: false } }]);
+});
+
+test('row inspection follows only an active matching host and opens its report after queueing', async () => {
+  const { V, location } = consoleFor('operator');
+  const rows = { consumers: [site], connectionProfiles: [{ id: 'p', name: 'Web', adapter: 'hostagent', environment: 'lab', pins: [] }], adapters: [manifest] };
+  const inspect = el => V.actions.run('inspect-host', el);
+  const button = { dataset: { id: dcHost.id, report: 'host' }, closest: () => null };
+  const calls = [];
+  V.api.call = async (...args) => { calls.push(plain(args)); return { jobId: 'job' }; };
+  for (const host of [{ ...dcHost, state: 'suspended' }, { ...dcHost, state: 'revoked' }, { ...dcHost, connection_profile_id: 'elsewhere' }]) {
+    V.current.data = { ...rows, hosts: [host] };
+    for (const view of [V.views.consumers, V.views.connections]) assert.doesNotMatch(view.render(V.current.data).text, /inspect-host/);
+    if (host.state !== 'active') await inspect(button);
+  }
+  V.current.data = { ...rows, hosts: [dcHost] };
+  for (const view of [V.views.consumers, V.views.connections]) assert.match(view.render(V.current.data).text, /inspect-host/);
+  await Promise.all([inspect(button), inspect(button)]);
+  assert.deepEqual(calls, [['inspectHost', { params: { id: dcHost.id } }]]);
+  assert.equal(location.hash, '#hosts/h1');
+});
+
 const ldapsRead = { ...dcHost, observations: { inventory: { observed_at: '2026-12-12T08:00:00Z', result: { certificates: [], discovery: { coverage: { ldaps: 'read' }, uses: [] } } }, bindings: [] } };
 const certificates = [
   { id: 'exact', name: 'DC01', environment: 'production', currentVersion: 1, names: ['DC01.corp.example.test'] },
@@ -125,6 +214,17 @@ const detail = (extra = {}) => ({
   capabilities: [], verificationNote: '', connection: 'agent', bindings: [], manifest, jobs: [], ...extra,
 });
 
+test('renewal scope comes from the manifest and empty services never count as delivered', () => {
+  const { V } = consoleFor('admin');
+  const kinds = [{ kind: 'first', description: 'Administration' }, { kind: 'other', description: 'Portal' },
+    { kind: 'linuxOnly', description: 'Other platform', agent_platform: 'linux' }];
+  const page = V.views.consumer.render(detail({ agentPlatform: 'windows', manifest: { ...manifest, binding_kinds: kinds } })).text;
+  assert.match(page, /Which services can receive a renewal/);
+  assert.match(page, /Administration · <strong>No bindings/);
+  assert.match(page, /Portal · <strong>No bindings/);
+  assert.doesNotMatch(page, /Other platform/);
+});
+
 test('Rename… is offered to administrators on a normal consumer only', () => {
   const admin = consoleFor('admin').V;
   assert.match(admin.views.consumer.render(detail()).text, /data-action="rename-consumer" data-id="dc"/);
@@ -176,4 +276,22 @@ test('a stored LDAPS binding the server refuses shows why and how to correct it,
   assert.match(page, /Remove this binding, then add LDAPS on the consumer of the intended domain controller/);
   assert.match(page, /Enrolled host/);
   assert.match(page, /data-action="remove-binding"/, 'the way to correct it is on the binding; nothing is removed for the operator');
+});
+
+test('the consumer table offers Open and renames the selected row only', async () => {
+  const { V } = consoleFor('admin');
+  let form, sent;
+  V.consumerTabs = () => '';
+  V.current.data = { consumers: [detail(), { ...detail(), id: 'local', name: 'Local', systemManaged: true }] };
+  const page = V.views.consumers.render(V.current.data).text;
+  assert.match(page, /Open<span/);
+  assert.match(page, /data-action="rename-consumer" data-id="dc"/);
+  assert.doesNotMatch(page, /data-action="rename-consumer" data-id="local"/);
+  V.forms = { mount: (_, f) => { form = f; } };
+  V.api.call = (key, request) => { sent = plain({ key, request }); };
+  V.actions.run('rename-consumer', { dataset: { id: 'dc' } });
+  await form.onSubmit({ name: 'South' });
+  assert.equal(sent.key, 'renameConsumer');
+  assert.equal(sent.request.params.id, 'dc');
+  assert.equal(sent.request.body.currentName, detail().name);
 });

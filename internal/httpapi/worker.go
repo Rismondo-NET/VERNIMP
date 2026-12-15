@@ -33,6 +33,8 @@ func (s *Server) workerAdminRoutes() []route {
 		{http.MethodGet, "/api/v1/hosts/{id}", false, authz.Read, s.workerHost},
 		{http.MethodGet, "/api/v1/hosts/{id}/inventory", false, authz.Read, s.workerInventory},
 		{http.MethodPost, "/api/v1/hosts/{id}/inspect", false, authz.Deploy, s.workerInspect},
+		{http.MethodPut, "/api/v1/hosts/{id}/display-name", false, authz.Manage, s.renameHost},
+		{http.MethodPost, "/api/v1/hosts/{id}/windows-roles", false, authz.Manage, s.workerRoles},
 		{http.MethodPost, "/api/v1/hosts/{id}/mode", false, authz.Deploy, s.workerMode},
 		{http.MethodPost, "/api/v1/hosts/{id}/agent-update-policy", false, authz.Manage, s.workerAgentUpdatePolicy},
 		{http.MethodPost, "/api/v1/hosts/{id}/agent-update", false, authz.Manage, s.workerAgentUpdate},
@@ -143,13 +145,22 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 		return failed(err)
 	}
 	disabled := s.WorkerAdoptionDisabled || p.AdoptionDisabled
+	var destination *store.WindowsDestinationPolicy
+	if authz.Allow(authz.Role(c.user.Role), authz.Manage) && h.State == "active" && h.BindingPlatform() == "windows" {
+		policy, err := s.as(c).WindowsDestinationPolicy(c.r.Context(), h.ID)
+		if err != nil {
+			return failed(err)
+		}
+		destination = &policy
+	}
 	return ok(struct {
 		consoleWorkerHost
-		Observations               workerchan.InspectionView    `json:"observations"`
-		Update                     workerchan.AgentUpdateStatus `json:"agent_updates"`
-		AdoptionDisabled           bool                         `json:"adoptionDisabled,omitempty"`
-		UnassignedAdoptionDisabled bool                         `json:"unassignedAdoptionDisabled,omitempty"`
-	}{consoleWorker(h), v, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
+		Destination                *store.WindowsDestinationPolicy `json:"destinationPolicy,omitempty"`
+		Observations               workerchan.InspectionView       `json:"observations"`
+		Update                     workerchan.AgentUpdateStatus    `json:"agent_updates"`
+		AdoptionDisabled           bool                            `json:"adoptionDisabled,omitempty"`
+		UnassignedAdoptionDisabled bool                            `json:"unassignedAdoptionDisabled,omitempty"`
+	}{consoleWorker(h), destination, v, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
 }
 
 func (s *Server) workerInventory(c *call) (int, any, error) {
@@ -175,6 +186,22 @@ func (s *Server) workerInspect(c *call) (int, any, error) {
 		return workerAdminStatus(err)
 	}
 	return accepted(j, "", created)
+}
+
+func (s *Server) workerRoles(c *call) (int, any, error) {
+	var in struct {
+		Roles    string  `json:"roles"`
+		Previous *string `json:"previous"`
+		Report   *string `json:"report"`
+	}
+	if err := decode(c, &in); err != nil || in.Previous == nil || in.Report == nil {
+		return failed(errBadRequest)
+	}
+	h, err := s.as(c).SetWorkerHostRoles(c.r.Context(), c.id(), in.Roles, *in.Previous, *in.Report)
+	if err != nil {
+		return workerAdminStatus(err)
+	}
+	return ok(h)
 }
 
 func (s *Server) workerMode(c *call) (int, any, error) {
@@ -495,15 +522,24 @@ func (s *Server) WorkerHandler() http.Handler {
 			writeJSON(w, status, v)
 		case lifecycle.WorkerPoll:
 			defer v.RequestCode.Zero()
-			setCode := func() {
+			setRequestHeaders := func() {
+				if v.RequestStatus != "" {
+					w.Header().Set("Vernimp-Request-Status", v.RequestStatus)
+				}
 				if !v.RequestCode.IsZero() {
 					w.Header().Set("Vernimp-Request-Code", string(v.RequestCode.Reveal()))
+					if len(v.RequestDestinations) > 0 {
+						w.Header().Set("Vernimp-Request-Destinations", strings.Join(v.RequestDestinations, ","))
+					}
 				}
 			}
 			defer v.Password.Zero()
 			defer v.ArtifactToken.Zero()
 			for _, password := range v.BindingPasswords {
 				defer password.Zero()
+			}
+			if v.WindowsRoles != "" {
+				w.Header().Set("Vernimp-Windows-Roles", v.WindowsRoles)
 			}
 			w.Header().Set("Vernimp-Agent-Update-Policy", v.AgentPolicy)
 			if len(v.LinuxRemovedReceipts) > 0 {
@@ -518,7 +554,7 @@ func (s *Server) WorkerHandler() http.Handler {
 				w.Header().Set("Vernimp-Agent-Rollback-Override", v.AgentRollbackOverride)
 			}
 			if v.ID == "" {
-				setCode()
+				setRequestHeaders()
 				s.setWorkerPollHeaders(r.Context(), w, v.Mode)
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -538,7 +574,7 @@ func (s *Server) WorkerHandler() http.Handler {
 			if v.Operation.Enrollment != nil {
 				w.Header().Set("Vernimp-Agent-Enrollment", "1")
 			}
-			setCode()
+			setRequestHeaders()
 			s.setWorkerPollHeaders(r.Context(), w, v.Mode)
 			// Only this lease's response names the features it may use, for
 			// example certificate details for an explicit inspection.
@@ -688,4 +724,21 @@ func leaseAnswer(v workerchan.Lease) workerLeaseAnswer {
 	}
 	body.Operation, _ = json.Marshal(o)
 	return body
+}
+
+func (s *Server) renameHost(c *call) (int, any, error) {
+	var in struct {
+		Name        *string `json:"name"`
+		CurrentName *string `json:"currentName"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if in.Name == nil || in.CurrentName == nil {
+		return failed(errBadRequest)
+	}
+	if err := s.as(c).RenameWorkerHost(c.r.Context(), c.id(), *in.CurrentName, *in.Name); err != nil {
+		return failed(err)
+	}
+	return nothing()
 }

@@ -54,19 +54,22 @@ type Faults struct {
 }
 
 type Double struct {
-	URL, Name      string
-	Source         string
-	Clock          func() time.Time
-	Roots          *x509.CertPool
-	Key            *ecdsa.PrivateKey
-	Receipt        string
-	ID             string
-	Peer           tls.Certificate
-	Faults         Faults
-	DNSChallenge   bool
-	PayloadVersion string
-	Linux          *linuxbinding.HostScope
-	Discovery      *workerchan.Discovery
+	URL, Name              string
+	Source                 string
+	Clock                  func() time.Time
+	Roots                  *x509.CertPool
+	Key                    *ecdsa.PrivateKey
+	Receipt                string
+	ID                     string
+	Peer                   tls.Certificate
+	Faults                 Faults
+	DNSChallenge           bool
+	PayloadVersion         string
+	RoleReport, RolePolicy string
+	RequestDestinations    string
+	RequestStatus          string
+	Linux                  *linuxbinding.HostScope
+	Discovery              *workerchan.Discovery
 	// CertificateDetails makes the double a newer agent: it adds display
 	// details to an inventory report when, and only when, the lease's
 	// response offered the certificate-details feature. False is an older
@@ -188,6 +191,9 @@ func (d *Double) request(ctx context.Context, path string, body any, peer *tls.C
 	}
 	if path == prefix+"poll" && d.PayloadVersion != "" {
 		r.Header.Set("Vernimp-Worker-Payload", d.PayloadVersion)
+		if d.RoleReport != "" {
+			r.Header.Set("Vernimp-Windows-Roles", d.RoleReport)
+		}
 	}
 	c := &http.Client{Transport: t, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := c.Do(r)
@@ -268,6 +274,7 @@ func (d *Double) Poll(ctx context.Context) (Lease, int, error) {
 	}
 	status, raw, header, err := d.request(ctx, prefix+"poll", body, &d.Peer)
 	d.Features = header.Get("Vernimp-Worker-Features")
+	d.RolePolicy = header.Get("Vernimp-Windows-Roles")
 	var l Lease
 	if err == nil && status == 200 {
 		err = json.Unmarshal(raw, &l)

@@ -318,7 +318,10 @@ function Test-WorkerKeyOwner { return $true }
 $script:asked = 0
 function Invoke-WorkerRequest($Context, $Route, $Body, $ReportBody, $BudgetMs) {
     if ($Route -ceq 'poll') {
-        return @{ Status = 204; RetryAfter = 0; Mode = 'inspect'; ConsoleUrl = ''; RequestCode = 'ABCDEFGHJK' }
+        return @{ Status = 204; RetryAfter = 0; Mode = 'inspect'; ConsoleUrl = ''; RequestCode = 'ABCDEFGHJK'; RequestDestinations = 'auto,iis' }
+    }
+    if ($Route -ceq 'certificate-requests' -and $Body -ceq 'iis' -and !$ReportBody -and $BudgetMs -eq 8000) {
+        return @{ Status = 202; RetryAfter = 0 }
     }
     if ($Route -cne 'certificate-requests' -or $null -ne $Body -or $ReportBody -or $BudgetMs -ne 8000) { throw 'unexpected arguments' }
     $script:asked++
@@ -340,6 +343,11 @@ function Invoke-WorkerRequest($Context, $Route, $Body, $ReportBody, $BudgetMs) {
         @([regex]::Matches($log, 'certificate_request_intent')).Count | Should -Be 4
         $log | Should -Match 'certificate_request_unknown'
         Get-WorkerFileHash (Join-Path $state 'journal.jsonl') | Should -BeExactly $before
+        $pick = @{ action = 'request_certificate'; budget_ms = 8000; destination = 'iis' }
+        $other = @{ action = 'request_certificate'; budget_ms = 8000; destination = 'rdgw' }
+        $selected = @(Invoke-TestBridge -Action 'hint' -Requests @(@{ action = 'init' }, $pick, $poll, $other, $pick) -BridgeEnvironment)
+        $selected[2].request_destinations | Should -BeExactly 'auto,iis'
+        @($selected[1..4].status) | Should -Be @(409,204,409,202)
         $send.mode = 'deliver'
         { Invoke-TestBridge -Action 'extra' -Requests @(@{ action = 'init' }, $send) -BridgeEnvironment } | Should -Throw -ExpectedMessage 'bridge request_certificate: operation_state'
     }
@@ -380,23 +388,28 @@ function Invoke-WorkerRequest($Context, $Route, $Body, $ReportBody, $BudgetMs, [
     $result = @{ Status = 204; RetryAfter = 0; Mode = 'inspect'; ConsoleUrl = ''; UpdatePolicy = 'manual'; UpdateAck = ''
         SharedBinding = $false; FailureReason = $true; FailureDetail = $true }
     switch -CaseSensitive ($Body.agent_version) {
-        'code' { $result.RequestCode = 'ABCDEFGHJK' }
-        'lower' { $result.RequestCode = 'abcdefghjk' }
-        'failed' { $result.Status = 503; $result.RequestCode = 'ABCDEFGHJK' }
+        'code' { $result.RequestCode = 'ABCDEFGHJK'; $result.RequestStatus = 'pending' }
+        'lower' { $result.RequestCode = 'abcdefghjk'; $result.RequestStatus = 'approved extra' }
+        'failed' { $result.Status = 503; $result.RequestCode = 'ABCDEFGHJK'; $result.RequestStatus = 'approved' }
         'legacy' { }
+        'paused' { $result.RequestStatus = 'declined' }
     }
     return $result
 }
 '@)
         $requests = @(@{ action = 'init' })
-        foreach ($version in @('code','lower','failed','legacy')) {
+        foreach ($version in @('code','lower','failed','legacy','paused')) {
             $requests += @{ action = 'poll'; version = $version; budget_ms = 10000; agent_updates = $true }
         }
         $answers = @(Invoke-TestBridge -Action 'request code fixture' -Requests $requests -BridgeEnvironment)
         $answers[1].request_code | Should -BeExactly 'ABCDEFGHJK'
+        $answers[1].request_status | Should -BeExactly 'pending'
+        $answers[5].request_status | Should -BeExactly 'declined'
+        $answers[5].PSObject.Properties['request_code'] | Should -BeNullOrEmpty
         $answers[1].mode | Should -BeExactly 'inspect'
         foreach ($i in 2..4) {
             $answers[$i].PSObject.Properties['request_code'] | Should -BeNullOrEmpty
+            $answers[$i].PSObject.Properties['request_status'] | Should -BeNullOrEmpty
         }
         $answers[3].status | Should -Be 503
         $answers[4].status | Should -Be 204

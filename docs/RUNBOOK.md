@@ -25,6 +25,7 @@ Restoring global administrator access closes the account's outstanding review al
 Open **Settings → Users → Requests and host enrollment** as a global administrator. Confirm each change separately. The server applies the restriction immediately and keeps it across restarts. If another administrator changes a setting while you review it, reload Users first.
 
 - **Certificate requests** controls portal and agent submissions, request codes and approvals. While paused, **Requests** still lets you **Decline** a computer request or **Reject** a portal request with a reason. A pause or inactive host can prevent approval while the request stays pending. Check the host in **Hosts** or resume requests and refresh the list before approving.
+- **Windows tray suggestions** sets the default for new requests from Windows computers. It starts off. A console administrator chooses the destination unless the host permits a local administrator to suggest one. See [Windows request destinations](#windows-request-destinations).
 - **Automatic review** only permits the exact nonproduction rules already configured in `request_policy.preauthorized`. Turning it off requires a person to review new requests. A previously approved request that loses its required authorization before execution can fail. Check the request status before resubmitting.
 - **Enrollment without a code** controls both new and pending adoptions. **Hosts outside known networks** also requires enrollment without a code to be on. These settings leave existing enrolled agents and code-based enrollment alone.
 
@@ -99,10 +100,40 @@ Open **Consumers** and choose the system. Remove bindings you no longer want to 
 - Choose **Remove from inventory…** if only completed deliveries or imports and retired attempts remain. The name becomes available again. Past deliveries retain their original identity. VERNIMP leaves the host and its certificates alone.
 - If the system still has unfinished changes, open the delivery to see what happened. **Pause scheduling** prevents future automatic deliveries while you investigate.
 
+## Read certificates on the Windows computer
+
+In the installed tray, choose **Certificates and bindings**. Approve the local Windows administrator prompt. The read-only window lists local certificates, service references and inspection coverage even without a console address. It sends nothing to VERNIMP. **Open console** remains available separately.
+
+## Change Windows service roles
+
+Choose **Hosts → the computer → Windows service roles**. On a delivering Windows service agent with worker 1.1.35 or later, choose **Edit service roles**, select the services and choose **Review changes…**. The first save replaces the local service list for this host. Leave only LDAPS selected to grant just that service. Review all seven roles before saving. A selection with no roles blocks changes to services. Store-only delivery stays separate.
+
+The host must be active. Wait for writes to finish. A global administrator saves the selection under the same production approval as enabling delivery for the named host. Changing roles does not grant pairing or delivery approvals. Previously approved work may run at the next contact. Switching to inspect only stops deliveries and keeps the selected roles.
+
+Switch to **Inspect only** before downgrading an agent. If an agent already reported a local block, a poll from an older agent cannot clear it. A block never reported to the server is unknown to older agents.
+
+For SSTP with an IIS wildcard or RD Web Access, select IIS too. For RD Redirector, also select RDP listener. The server and the agent check both roles. Scheduled tasks cannot receive role changes from the console.
+
+If delivery is blocked locally or the Windows agent no longer reports roles, the saved selection remains visible and will apply again when the agent accepts it. Choose **Revoke saved roles** to withdraw all previously saved service grants before reconnecting. This leaves local restrictions intact.
+
+Refresh the host after it contacts VERNIMP. **Agent confirmed** shows the last reported selection. A pending change has no confirmation yet. A local block takes precedence. An older Windows service needs an agent update. A scheduled task does not accept a console role policy. For a controller already serving a certificate, return to **Check LDAPS setup…** after LDAPS is confirmed. First activation on an empty listener still requires local consent.
+
+Choose **Inspect host** to read current service references. Use **Review** for a possible matching binding or **Set up delivery…** to open the binding editor. When no consumer exists, **Add a consumer** starts with this connection. Review the exact service and certificate. A shared certificate can appear in more than one place. Only a separate live check verifies what clients receive.
+
+## Windows request destinations
+
+1. As a global administrator, open **Settings → Users → Requests and host enrollment**. Turn **Windows tray suggestions** on to let members of the local Windows Administrators group suggest a destination in the tray. Turn it off to leave the choice to the console administrator. Confirm the change. Explicit host choices take precedence over this default in both directions.
+2. To make an exception, open **Hosts**, choose an active Windows computer and expand **This host → Certificate requests**. Choose **Console administrator chooses** or **Local Windows administrator can suggest a destination**. To remove an exception, choose **Use system default**. Check the displayed default, choose **Review setting…**, confirm your identity and choose **Save setting**. If the control is missing, check the host's first Windows check-in and your administrator role. If requests are paused, the saved choice resumes when requests reopen.
+3. At the next successful check-in, a compatible tray offers the Windows certificate store and services the latest inspection could read. Use **Inspect host** to refresh that list. A stale selection can be refused, so check the current setting and inspection before trying again. A Windows browser code always leaves the destination to the console administrator. Linux scope and signed-in console permissions are unchanged.
+
+Changing the setting leaves pending requests, service roles and delivery permissions intact. To withdraw suggestions everywhere, turn the default off and reset any host exceptions that allow suggestions. Changes appear in the audit log as `access.configure`. For a downgrade across migration 0080, restore the matching pre-upgrade backup and keys.
+
 ## A host needs a certificate
 
+The Windows tray separates **This submission** from **Latest on host**. After a successful check-in, the second row shows the latest device request recorded for this computer, including requests made with a browser code. A decision can appear even while new requests are paused. If **Receipt unknown** persists, compare the waiting request in **Requests → From enrolled computers** and the submission and decision records in **Audit** before asking for another send. The tray cannot identify an individual attempt from a host status and never retries automatically. Older agents or servers may omit this row.
+
 1. Check **Hosts** for an active enrollment and a recent poll. **Inspect host** refreshes Windows service detection. An absent service is excluded. On a domain controller, look for LDAPS. For a key and certificate without a service change, choose **Windows Certificate Store**.
-2. On Windows, choose **Request certificate… → Send request** in the tray. On Linux, run `sudo vernimp-agent request --submit`. Both use the enrolled computer's identity. The administrator chooses the destination. No browser, sign-in or code is needed. To suggest a destination in the browser, follow [Request a certificate from the host](agents/README.md#request-a-certificate-from-the-host). Never ask someone to send you a code.
+2. On Windows, choose **Request certificate… → Send request** in the tray. On Linux, run `sudo vernimp-agent request --submit`. Both use the enrolled computer's identity. The console administrator chooses unless the requester suggests an available destination for review. No browser, sign-in or code is needed. For the browser flow, follow [Request a certificate from the host](agents/README.md#request-a-certificate-from-the-host). Never ask someone to send you a code.
 3. Open **Requests → From enrolled computers → Review…**. Check the computer and intended use. Verify who asked separately. **Approve and continue** opens setup. It issues no certificate by itself. If the sender did not receive confirmation, check this list before asking them to try again. Review a different pending request for the same host before submitting another. Setting `request_policy.disabled` to `true` stops new requests and code offers. Administrators can review and decline pending requests while the policy is disabled. Approval requires requests to be enabled.
 4. Choose or create the certificate and pair it. Check the host and every binding on it before **Allow delivery…**: it can deliver a version that is already waiting at once. Follow production approval prompts. Confirm **Bound** for a store import or check the actual service and its live probe. Store imports keep earlier certificates and have no automatic reversal.
 5. To undo an unused consumer, use **Remove consumer…**. If the page offers **Review stopped delivery**, open it and choose **Retire delivery…**. No approval or retry is needed. Choose **Review consumer** to check removal again. Attempts retired before any write remain under **Deliveries → Retired deliveries** and no longer block removal. Other deliveries still keep the consumer in inventory. Use **Pause scheduling** to stop automatic delivery. To give it a clearer name, use **Rename…**. Bindings, schedules, history and permissions stay attached. See [Rename, remove or pause a consumer](consumers/README.md#rename-remove-or-pause-a-consumer).
@@ -128,7 +159,7 @@ Restore archived entries first. For manual signing or an external CSR, start a n
 
 ## Stop one delivery and keep its bindings
 
-Open **Deliveries**, select the version and consumer, then choose **Stop delivery…**. A global administrator can end a queued, failed or parked delivery before any write starts. The confirmation covers every binding in this attempt. All bindings and approvals stay in place. The service keeps its installed certificate. This job cannot run again, even after a restart. The next certificate version can still be delivered. To deliver the same version later, start a new delivery from the binding.
+In **Deliveries**, open the delivery or choose **Review stop options** on the affected row. Choose **Stop delivery…** if available. A global administrator can end a queued, failed or parked delivery before any write starts. The confirmation covers every binding in this attempt. All bindings and approvals stay in place. The service keeps its installed certificate. This job cannot run again, even after a restart. The next certificate version can still be delivered. To deliver the same version later, start a new delivery from the binding.
 
 If work is already running, wait for the job to settle. If the result is uncertain, open the job, check the host and use the offered upload or activation check before deciding on recovery. Review **Roll back delivery** if the target changed. For a first setup, review the binding. **Stop delivery** never cancels a rollback or abandons a worker lease. When the original bindings are already gone, **Retire delivery…** remains available for an attempt that changed nothing.
 
@@ -345,3 +376,29 @@ Use this procedure only when the managed installer reports that it cannot identi
    ```
 
 5. Check health, backup scheduling and quarantine. Repairing the directory identity does not reconcile changes made outside VERNIMP.
+
+### Check renewal coverage
+
+Open a consumer with multiple supported service types and expand **Which services can receive a renewal?**. Counts include all configured bindings on this consumer. Check which certificate each one uses. Use **Preview** to check a planned replacement for references outside those bindings.
+
+FortiGate supports the administrative HTTPS listener, the authentication portal and its shared IKE SAML port, individual SAML service-provider entries, and individual SSL/SSH inspection profiles. The inventory can report other references. A renewal does not configure them. Check unsupported uses such as IPsec phase-1 interface certificates separately.
+
+### Rename a host, connection or consumer
+
+In **Hosts** choose **More** → **Rename** on an active host to give an enrolled computer a display name. Clear it to go back to just the hostname. The agent's DNS name stays visible and continues to identify the computer for LDAPS. This leaves its target connection unchanged.
+
+In **Connections** choose **Edit name** and save the connection. On active host connections, look under **More**. In **Consumers** choose **More** → **Rename** in the row, or **Open** to see bindings and delivery actions. A global administrator can change labels. A label change does not move a binding or contact the device.
+
+On the **Consumers** row, **Pause scheduling** and **Resume scheduling** take effect immediately. Administrators find these under **More**. **Review removal** opens the current dependency check. Any retirement, removal or archive action needs separate confirmation.
+
+For an active agent, an operator or administrator can choose **Inspect host** from **Hosts**, **Connections** or **Consumers**. Look under **More** if present. The host page opens with the inspection status. The inspection reads the host inventory and leaves delivery settings unchanged.
+
+### Review a discovery result
+
+An inventory match identifies a certificate. An IP check separately tests whether the certificate covers that address. For a service used by DNS name, check the intended name under **Monitored endpoints**.
+
+On **Discovery → CT watches**, choose **New CT source** for crt.sh or Cert Spotter. An administrator selects a saved **Primary CT source** for each domain. **Fallback CT source** defaults to **Off**, including on existing watches. To allow automatic fallback, save a second source, check its HTTPS endpoint and select it on that watch. Only choose providers authorized to receive the domain. This choice belongs to the individual watch after setup because every additional recipient needs authorization.
+
+Each new poll starts with the primary. After a request timeout or HTTP 429, 500, 502, 503 or 504, the next retry uses the selected fallback for the rest of that job. The normal retry limit, backoff, per-host pacing and provider pauses still apply. The fallback uses its own credentials, trust roots, cached results and cursor. Authentication failures, refused addresses or certificates, redirects, malformed responses, partial results and interrupted jobs do not trigger a switch. Pausing the watch or changing the watch or either source invalidates queued attempts. Review the current settings before starting a new poll.
+
+**Last poll** distinguishes a fallback selected for retry from a completed poll and explains the primary failure. **View issuances** shows reporting sources. The watch counts a certificate found by both sources once and retains each source’s sightings. A full snapshot replaces only that source’s results. Check the job and poll alert if attempts run out. To stop sharing with the second provider, edit the watch and choose **Off**. This removes its findings from the active watch and resets its cursor. Historical sightings remain. An already sent request cannot be withdrawn.

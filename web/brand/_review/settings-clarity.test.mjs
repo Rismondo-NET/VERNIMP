@@ -87,6 +87,50 @@ test('disabling a user starts from a secondary button and still confirms in red'
   assert.match(source, /confirm: 'Disable this user',\s*danger: true/, 'the confirmation keeps its destructive tone');
 });
 
+test('Windows suggestions use the shared confirmation and revision for the default and one named host', () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-hosts', 'views-settings']);
+  const policy = { revision: 3, requests: { enabled: true }, windowsDestinations: { enabled: false, locked: false } };
+  const users = () => V.views['settings-users'].render({ users: [], policy }).text;
+  assert.match(rowOf(users(), 'Windows tray suggestions'), /data-feature="windowsDestinations"/);
+  let dialog;
+  V.confirm.dialog = (spec) => { dialog = spec; };
+  V.actions.run('access-setting', { dataset: { feature: 'windowsDestinations', revision: '3', enabled: 'true' } });
+  assert.equal(dialog.change.action, 'access.configure');
+  assert.equal(dialog.change.policy.enabled, true);
+  assert.equal(dialog.change.policy.revision, 3);
+  assert.match(dialog.body.text, /Individual host settings take precedence/);
+  policy.windowsDestinations.locked = true;
+  assert.match(rowOf(users(), 'Windows tray suggestions'), /Certificate requests are off/);
+  assert.doesNotMatch(users(), /data-feature="windowsDestinations"/);
+
+  const host = { id: 'one', hostname: 'gateway.example.test', state: 'active', mode: 'inspect', agent_version: '1.2.3',
+    destinationPolicy: { choice: 'inherit', default: 'host', revision: 4, locked: false } };
+  V.current.data.host = host;
+  const render = () => V.views.host.render({ host, alerts: [], connectionProfiles: [], consumers: [] }).text;
+  assert.match(render(), /Certificate requests · Tray suggestions allowed/);
+  assert.match(render(), /value="inherit" checked/);
+  const el = { dataset: { id: host.id }, closest: () => ({ querySelector: () => ({ value: 'admin' }) }) };
+  V.actions.run('host-destination-policy', el);
+  assert.match(dialog.heading, /gateway.example.test/);
+  let sent;
+  V.api.call = (op, opts) => { sent = [op, opts.body]; };
+  dialog.send({ reauthId: 'confirmation' });
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), ['changeAccessPolicy',
+    { feature: 'hostDestination', hostId: 'one', choice: 'admin', revision: 4, reauthId: 'confirmation' }]);
+  assert.equal(dialog.change.policy.hostId, host.id);
+  host.destinationPolicy.choice = 'admin';
+  assert.match(render(), /Certificate requests · Console administrator chooses/);
+  host.destinationPolicy.locked = true;
+  assert.match(render(), /Certificate requests · Paused/);
+  assert.doesNotMatch(render(), /data-action="host-destination-policy"/);
+  host.destinationPolicy.locked = false;
+  V.app.session.user.role = 'operator';
+  assert.doesNotMatch(render(), /host-request-policy/);
+  V.app.session.user.role = 'admin';
+  host.linux = { arch: 'amd64', paths: [], units: [] };
+  assert.doesNotMatch(render(), /host-request-policy/);
+});
+
 test('the DNS wait names its condition and its unit', () => {
   const V = consoleFor('admin', ['model', 'views-settings']);
   let fields;

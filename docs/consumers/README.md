@@ -67,11 +67,11 @@ VERNIMP renews LDAPS only from the one certificate selected in `NTDS\My`. Before
 
 ### Rename, remove or pause a consumer
 
-These three actions answer different needs. None of them writes anything to the system or changes what it serves.
+In **Consumers**, open the row’s **More** menu. **Review removal** opens the current dependency check and leaves the consumer in place until you confirm a separate action. A team manager with access to the connection can pause or resume scheduling directly in the row. None of these actions changes what the system serves.
 
 | You want to | Use | Allowed when |
 | --- | --- | --- |
-| Give the consumer a clearer name | **Rename…** next to the name | Always, except for the console's own consumer |
+| Give the consumer a clearer name | **More** → **Rename…** | Global administrators, except for the console's own consumer |
 | Remove an unused consumer | **Remove consumer…** | Nothing uses it and any recorded attempts were retired before a write |
 | Stop automatic delivery of new versions | **Pause scheduling** | Always. **Resume scheduling** undoes it. |
 

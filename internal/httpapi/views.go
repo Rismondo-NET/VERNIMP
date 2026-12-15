@@ -206,6 +206,7 @@ type certificateDetail struct {
 }
 
 type consumerView struct {
+	SystemManaged       bool    `json:"systemManaged,omitempty"`
 	AgentPlatform       string  `json:"agentPlatform,omitempty"`
 	ConnectionProfileID string  `json:"connectionProfileId,omitempty"`
 	ID                  string  `json:"id"`
@@ -587,6 +588,7 @@ func (s *Server) consumerView(ctx context.Context, sn *snapshot, c store.Consume
 	}
 	if a, err := s.Service.Adapters.Get(c.Adapter); err == nil {
 		m := a.Manifest()
+		v.SystemManaged = m.Capabilities.InProcess
 		if m.Capabilities.InProcess && !scoped {
 			v.Connection = "this server"
 		}

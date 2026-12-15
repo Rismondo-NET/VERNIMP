@@ -207,12 +207,14 @@ try {
             # scheduled task uses the local mode and must also stop writing.
             $operationLock = Open-WorkerOperationLock $directory
             if ($mode -ceq 'read-only') {
+                Write-WorkerText (Join-Path $directory 'roles-disabled') 'disabled'
                 [IO.File]::Delete((Join-Path $directory 'delivery-consent.json'))
                 Remove-WorkerInitializeConsent $directory
                 if ($null -ne (Get-OwnedWorkerTask $directory)) { Set-WorkerMode $directory $true }
                 Write-Host 'Local Windows role delivery consent revoked. Change the agent service mode in Hosts.'
             } else {
                 Save-WorkerRoleConsent $directory
+                [IO.File]::Delete((Join-Path $directory 'roles-disabled'))
                 Write-Host 'Local Windows role delivery consent recorded. The agent service uses its server-selected mode.'
             }
             return

@@ -89,6 +89,7 @@ func TestManualRollbackOnAnInspectHostIsRefusedFirst(t *testing.T) {
 func TestOnlyAnAdministratorEnablesDelivery(t *testing.T) {
 	w := workerInspectSetup(t, false, adapters.Binding{Kind: "rdgw", Params: map[string]string{}})
 	path := "/api/v1/hosts/" + w.worker.ID + "/mode"
+	w.user("operator").must(403, "POST", "/api/v1/hosts/"+w.worker.ID+"/windows-roles", map[string]string{"roles": "ldaps", "previous": "", "report": "local:-"})
 	w.user("operator").must(403, "POST", path, map[string]string{"mode": "deliver"})
 	w.user("viewer").must(403, "POST", path, map[string]string{"mode": "deliver"})
 	if mode := hostMode(w); mode != "inspect" {

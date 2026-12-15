@@ -399,10 +399,21 @@ func (a Acting) WorkerRequest(ctx context.Context, action, address string, leaf 
 			return nil, err
 		}
 		out := WorkerPoll{Lease: lease}
+		// An administrator can still decline an existing request during
+		// a pause. Its status is independent of permission to send another.
+		if in.AgentPoll.Linux == nil {
+			out.RequestStatus = latestDeviceRequestStatus(ctx, a.s.DB.SQL(), leaf.Subject.CommonName)
+		}
 		// Code issuance is optional. A failed policy read must not lose a
 		// work lease already committed by PollBinary.
 		if policy, err := a.s.effectiveRequestPolicy(ctx, a.s.DB.SQL()); err == nil && !policy.Disabled {
 			out.RequestCode = a.s.deviceCodes.issue(a.s.Clock.Now(), leaf.Subject.CommonName, peer)
+			if in.AgentPoll.Linux == nil {
+				out.RequestDestinations, err = workerchan.WindowsRequestDestinations(ctx, a.s.DB.SQL(), leaf.Subject.CommonName)
+				if err != nil {
+					out.RequestDestinations = []string{"auto"}
+				}
+			}
 		}
 		return out, nil
 	case "agent":

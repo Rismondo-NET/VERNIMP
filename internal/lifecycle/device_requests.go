@@ -23,7 +23,32 @@ import (
 // WorkerPoll keeps the short-lived handoff out of operation and job records.
 type WorkerPoll struct {
 	workerchan.Lease
-	RequestCode vault.Secret `json:"-"`
+	RequestCode         vault.Secret `json:"-"`
+	RequestDestinations []string     `json:"-"`
+	RequestStatus       string       `json:"-"`
+}
+
+// Only the enrolled identity from a successful poll supplies hostID. One
+// pending request is allowed per host, and another can only be inserted after
+// it is decided. Insertion order also distinguishes equal clock readings.
+// Failure to read this optional hint must never lose a committed lease.
+func latestDeviceRequestStatus(ctx context.Context, q store.Querier, hostID string) string {
+	var decision sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT decision FROM device_requests WHERE host_id=? ORDER BY rowid DESC LIMIT 1`, hostID).Scan(&decision)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "none"
+	case err != nil:
+		return ""
+	case !decision.Valid:
+		return "pending"
+	case decision.String == "approve":
+		return "approved"
+	case decision.String == "decline":
+		return "declined"
+	default:
+		return ""
+	}
 }
 
 const requestAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -220,7 +245,7 @@ func (a Acting) DeviceDestinations(ctx context.Context, hostname string, code va
 	if policy.Disabled {
 		return nil, authz.ErrRole
 	}
-	return s.requestDestinations(ctx, h)
+	return requestDestinations(ctx, s.DB.SQL(), h, false)
 }
 
 // Device request refusals the person at the host can act on. They name no
@@ -232,17 +257,20 @@ var (
 		"choose one of the destinations listed for it", ErrConflict)
 )
 
-// requestDestinations is the one list of destinations a host may ask for:
-// the options route shows it and both submission routes enforce it. A
-// Windows host is offered the services its latest inspection could read, a
-// Linux host only what its reported local scope can serve, and a host whose
-// platform is not known yet only auto.
-func (s *Service) requestDestinations(ctx context.Context, h workerchan.Host) ([]string, error) {
-	offered, err := s.Workers.RequestDestinations(ctx, h)
-	if err != nil || h.BindingPlatform() != "linux" {
-		return offered, err
+// A Windows browser code identifies the host but cannot attest to local
+// administrator membership. Only the authenticated agent may suggest a
+// Windows destination. Linux keeps its local-scope checks on both routes.
+func requestDestinations(ctx context.Context, q store.Querier, h workerchan.Host, agent bool) ([]string, error) {
+	switch h.BindingPlatform() {
+	case "windows":
+		if agent {
+			return workerchan.WindowsRequestDestinations(ctx, q, h.ID)
+		}
+	case "linux":
+		offered := []string{"auto", "files", "nginx", "tomcat", "openclaw"}
+		return slices.DeleteFunc(offered, func(d string) bool { return !linuxScopeServes(h.Linux, d) }), nil
 	}
-	return slices.DeleteFunc(offered, func(d string) bool { return !linuxScopeServes(h.Linux, d) }), nil
+	return []string{"auto"}, nil
 }
 
 // linuxScopeServes says whether the scope the host administrator granted
@@ -329,7 +357,7 @@ func (s *Service) recordDeviceRequest(ctx context.Context, resolve func(store.Qu
 		if !knownRequestDestination(destination) {
 			return workerchan.ErrInvalid
 		}
-		offered, err := s.requestDestinations(ctx, h)
+		offered, err := requestDestinations(ctx, tx, h, use == nil)
 		if err != nil {
 			return err
 		}

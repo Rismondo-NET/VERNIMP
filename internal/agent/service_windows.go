@@ -142,8 +142,15 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 		return submissions.serve(runCtx, s.clock, allowTray, loop.Run)
 	}
 	// Only the installed tray of an interactive session receives the request code.
-	return withStatusPublisher(ctx, s.clock, startStatusPipe, loop.Status, func(statusCtx context.Context) error {
-		return withRequestPublisher(statusCtx, s.clock, startRequestPipe, allowTray, loop.RequestCode, work)
+	status := func(h windows.Handle) Status {
+		return trayStatus(loop.Status(), s.clock.Now(), h, allowTray)
+	}
+	allowCode := func(h windows.Handle) error {
+		_, err := allowTray(h)
+		return err
+	}
+	return withStatusPublisher(ctx, s.clock, startStatusPipe, status, func(statusCtx context.Context) error {
+		return withRequestPublisher(statusCtx, s.clock, startRequestPipe, allowCode, loop.RequestCode, work)
 	})
 }
 

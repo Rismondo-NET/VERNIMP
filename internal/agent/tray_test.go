@@ -110,8 +110,8 @@ func TestTrayRequestPageWithCode(t *testing.T) {
 	}
 }
 
-// Acceptance 0.1.27: a code requester has no view of the decision. The tray
-// must not send people to track it, or promise issuance, approval or a retry.
+// The code by itself cannot look up a decision. The fallback must not
+// promise issuance, approval or a retry.
 func TestTrayRequestPageMakesNoPromisesItCannotKeep(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
@@ -139,7 +139,7 @@ func TestTrayRequestPageMakesNoPromisesItCannotKeep(t *testing.T) {
 	}
 	dialog := texts[0]
 	for _, want := range []string{"Request code for win.lab.example: ABCDE FGHJK", "shows win.lab.example", "works once, for up to 9 minutes",
-		"installs nothing", "isn’t shown here", "already waiting or was declined, ask an administrator", requestCodeLag} {
+		"installs nothing", "already waiting or was declined, ask an administrator", requestCodeLag} {
 		if !strings.Contains(dialog, want) {
 			t.Errorf("fallback dialog is missing %q: %q", want, dialog)
 		}

@@ -79,6 +79,12 @@
   const matchChip = (status) => chip(status === 'matched' ? 'success' : status === 'candidate' ? 'info' : 'neutral',
     MATCH[status] || 'Unknown');
   const findingName = (code) => FINDINGS[code] || 'Certificate finding';
+  const ipMismatch = (x) => network(x) && x.host && (/^[0-9.]+$/.test(x.host) || x.host.includes(':'))
+    && x.findings.some((f) => f.code === 'discovery_name_mismatch');
+  const sightingFinding = (x) => {
+    const code = (x.findings.find((f) => f.code === 'discovery_expired') || x.findings[0]).code;
+    return code === 'discovery_name_mismatch' && ipMismatch(x) ? 'Certificate does not cover this IP' : findingName(code);
+  };
   const itemName = (x) => x.names?.[0] || x.host || x.place;
   const causeBlock = (cause) => V.causes.block(cause, { wide: true, step: false });
   const sightingPath = (id, filter) => idPath('#discovery/sightings', id) + inventoryHref(filter).slice(discovery.length);
@@ -179,7 +185,7 @@
             html`<span class="break">${observedAt(x, names)}</span><small>Last seen ${when(x.lastSeen)}</small>`,
             date(x.notAfter),
             matchChip(x.match.status),
-            x.findings.length ? html`<span class="break">${findingName((x.findings.find((f) => f.code === 'discovery_expired') || x.findings[0]).code)}</span>
+            x.findings.length ? html`<span class="break">${sightingFinding(x)}</span>
               ${x.findings.length > 1 && html`<small>${x.findings.length - 1} more</small>`}` : 'None',
             linkButton('Review', sightingPath(x.id, filter)),
           ]), 'Certificate sightings, most recently seen first')
@@ -289,7 +295,9 @@
         ${facts([['Inventory match', matchChip(x.match.status), MATCH_RULE[x.match.rule]],
           ['Last seen', when(x.lastSeen), network(x) ? 'At this endpoint' : 'In public logs'], ['Expires', when(x.notAfter)],
           ['Chain result', chip(...chain)]])}
-        ${x.findings.length ? panel('Findings', html`${x.findings.map(causeBlock)}`, { count: x.findings.length })
+        ${x.findings.length ? panel('Findings', html`${ipMismatch(x) && html`<p>The scan checked <strong>${x.host}</strong>. A DNS name or wildcard cannot cover an IP address.
+          To check what users see, use the service’s DNS name in <a href="#discovery/monitored-endpoints">Monitored endpoints</a>.
+          An inventory match identifies the certificate independently of this check.</p>`}${x.findings.map(causeBlock)}`, { count: x.findings.length })
           : html`<p class="muted">No findings in the recorded evidence.</p>`}
         ${panel('Certificate management', html`<p>${matchHelp[x.match.status]}</p>
           ${matches.length > 0 && html`<ul class="plain spaced">
@@ -576,6 +584,24 @@
   const missingRoots = (source) => source?.tlsRootStatus === 'missing';
   const watchSource = (source, id) => html`<a class="break" href="#discovery/sources">${source?.name || id}</a>
     ${missingRoots(source) && html`<small>${chip('warning', 'TLS roots missing')}</small>`}`;
+  const ctSourceName = (sources, id) => sources.find((s) => s.id === id)?.name || id;
+  const ctSourceOptions = (sources) => sources.map((s) => ({
+    value: s.id, label: s.settings?.baseUrl ? `${s.name} — ${s.settings.baseUrl}` : s.name,
+  }));
+  function watchSources(watch, source, sources) {
+    return html`${watchSource(source, watch.sourceId)}
+      ${watch.fallbackSourceId && html`<small>Fallback · ${watchSource(sources.find((s) => s.id === watch.fallbackSourceId), watch.fallbackSourceId)}</small>`}`;
+  }
+  function ctPollSource(watch, sources) {
+    const reason = { server_error: 'The primary source returned a server error.', rate_limit: 'The primary source requested a pause.',
+      timeout: 'The primary source timed out.' }[watch.lastFallbackReason];
+    if (reason) {
+      const fallback = ctSourceName(sources, watch.lastPollSourceId || watch.lastFallbackSourceId);
+      return html`<small class="break">${reason}
+        ${watch.lastPollSourceId ? `Fallback results from ${fallback}.` : `Fallback selected for retry · ${fallback}`}</small>`;
+    }
+    return watch.lastPollSourceId && (watch.fallbackSourceId || watch.lastPollSourceId !== watch.sourceId) && html`<small class="break">Results from ${ctSourceName(sources, watch.lastPollSourceId)}</small>`;
+  }
   const pollReason = (watch, source) => runReason(watch) || (missingRoots(source)
     ? may('manage') ? 'Add TLS roots in Sources.' : 'Ask an administrator to add TLS roots.'
     : '');
@@ -593,15 +619,17 @@
           : linkButton('Set up a CT source', '#discovery/sources', 'primary')))}
         ${!may('manage') && html`<p>${access()}</p>`}
         ${panel('CT watches', html`<p>Certificate Transparency (CT) is a public record of certificate issuance.
-          A watch sends the domain to the selected provider at regular intervals. Open <strong>View issuances</strong> to review unfamiliar certificates.</p>
+          A watch sends the domain to its primary source at regular intervals. Open <strong>View issuances</strong> to review unfamiliar certificates.</p>
+          ${may('manage') && html`<p>Add crt.sh or Cert Spotter here. Each watch starts with its primary source. You can choose a second source for retries when you create or edit the watch.</p>
+            <div class="actions">${action('New CT source…', 'discovery-edit-source')}${linkButton('Manage sources', '#discovery/sources')}</div>`}
           <p class="hint">Private certificates may be absent and logs can lag. For the certificate a service actually presents, use
             <a href="#discovery/monitored-endpoints">Monitored endpoints</a>.</p>${items.length ? table(['Domain', 'Source', fit('Next poll'), 'Last poll', ''],
           items.map((watch) => {
             const source = sources.find((s) => s.id === watch.sourceId);
             return [
               html`<strong class="break">${watch.domain}</strong><small><a href="${ctWatchHref(watch.id)}">View issuances</a></small>`,
-              watchSource(source, watch.sourceId),
-              schedule(watch), html`${lastRun(watch, jobPath, 'No poll yet')}
+              watchSources(watch, source, sources),
+              schedule(watch), html`${lastRun(watch, jobPath, 'No poll yet')}${ctPollSource(watch, sources)}
                 ${watch.lastPollPartial && html`<small>${chip('warning', 'Partial results')}</small>`}`,
               html`<div class="actions row-actions">
                 ${may('manage') && action('Edit…', 'discovery-edit-watch', { id: watch.id })}
@@ -630,11 +658,15 @@
     return html`
       ${watch.lastPollPartial && html`<p class="notice">${chip('warning', 'Partial results')} The last poll reached its limit. More issuances may exist.</p>`}
       ${state === 'queued' && job?.nextRunAt && job.cause?.code === 'discovery_ct_poll_failed' ? html`<p class="notice" role="status">The last check didn’t finish.
+        ${job.cause.evidence?.status === 429 ? 'The provider asked us to slow down.' : job.cause.evidence?.status >= 500 ? `The provider returned HTTP ${job.cause.evidence.status}.` : ''}
         VERNIMP will try again at ${when(job.nextRunAt)}. Any results below are from an earlier check.
         <a href="${jobPath(watch.lastRunId)}">View attempt</a></p>`
         : state === 'queued' ? html`<p role="status">Check queued${job?.nextRunAt && html` for ${when(job.nextRunAt)}`}. Results may be from an earlier check.
           <a href="${jobPath(watch.lastRunId)}">View job</a></p>`
         : activeRun(state) ? html`<p role="status">Poll in progress. Results may still be from an earlier poll.</p>`
+        : job?.cause?.code === 'discovery_ct_poll_stopped' ? html`<p class="notice">This check was queued with earlier settings.
+          ${watch.paused ? 'Resume the watch before checking again.' : 'Run a new check with the current source and settings.'}
+          <a href="${jobPath(watch.lastRunId)}">View attempt</a></p>`
         : watch.lastRunId && state !== 'succeeded' && html`<p class="notice">The last poll didn’t finish successfully. Results may be out of date.
           <a href="${jobPath(watch.lastRunId)}">Review the poll job</a></p>`}`;
   }
@@ -658,10 +690,10 @@
       const watch = watches.find((row) => row.id === id);
       if (!watch) throw new api.ApiError('This watch could not be found.', { status: 404 });
       const job = watch.lastRunId ? await load('job', { id: watch.lastRunId }).catch(() => null) : null;
-      return { watch, items, updatedAt: job?.updatedAt, job, source: sources.find((s) => s.id === watch.sourceId) };
+      return { watch, items, sources, updatedAt: job?.updatedAt, job, source: sources.find((s) => s.id === watch.sourceId) };
     },
     busy: ({ watch }) => activeRun(watch.lastRunState),
-    render({ watch, items, updatedAt, job, source }, route) {
+    render({ watch, items, updatedAt, job, source, sources = [] }, route) {
       const filter = Object.hasOwn(ctClasses, route.class) ? route.class : '';
       const rows = items.filter((item) => !filter || item.class === filter);
       const actions = html`<div class="filter-row">
@@ -672,8 +704,8 @@
         </div>`;
       return html`${heading('ct-watches', html`<strong class="break">${watch.domain}</strong> and its subdomains · Public logs don’t confirm live use.`, deleteSchedule(watch, true))}
         ${facts([
-          ['Source', watchSource(source, watch.sourceId), missingRoots(source) && !watch.paused && !activeRun(watch.lastRunState) && pollReason(watch, source)],
-          ['Last poll', lastRun(watch, jobPath, 'No poll yet'), updatedAt && html`Job updated ${when(updatedAt)}`],
+          ['Source', watchSources(watch, source, sources), missingRoots(source) && !watch.paused && !activeRun(watch.lastRunState) && pollReason(watch, source)],
+          ['Last poll', html`${lastRun(watch, jobPath, 'No poll yet')}${ctPollSource(watch, sources)}`, updatedAt && html`Job updated ${when(updatedAt)}`],
           ['Next poll', schedule(watch), watch.paused && runReason(watch)],
         ])}
         ${pollFeedback(watch, job)}
@@ -684,7 +716,8 @@
             row.problem ? html`<span>${ctProblems[row.problem]}</span><small class="break">Issuance ${row.issuanceId}</small>
               ${row.fingerprint && html`<small><code class="break">${row.fingerprint}</code></small>`}`
               : html`<a class="break" href="${discovery}/sightings/${encodeURIComponent(row.sighting)}">${row.names.join(', ')}</a>`,
-            html`<span class="break">${row.issuer || '—'}</span>`,
+            html`<span class="break">${row.issuer || '—'}</span>
+              ${row.sourceId && html`<small class="break">Reported by ${(row.sourceIds || [row.sourceId]).map((id) => ctSourceName(sources, id)).join(', ')}</small>`}`,
             row.problem ? '—' : V.ui.date(row.notBefore), row.problem ? '—' : V.ui.date(row.notAfter),
             html`${chip(ctClasses[row.class][0], ctOrigins[row.origin] || ctClasses[row.class][1])}
               ${row.acknowledgement && html`<small class="break">${row.acknowledgement}</small>`}`,
@@ -719,7 +752,7 @@
         </ul>` : empty('No approved network ranges', 'Scans and endpoint checks are blocked. A console administrator can add approved networks here.')}`,
           { actions: manage && !api.isSample() && networkRevision && Array.isArray(scanAllowlist) && action(scanAllowlist.length ? 'Edit network ranges…' : 'Add network ranges…', 'edit-network-ranges') })}
         ${panel('CT sources', html`<p>Choose a provider in <a href="#discovery/ct-watches">Certificate Transparency</a>.
-          Each watch sends its domain to that provider.</p>
+          Each watch sends its domain to its primary source. A retry can send it to a second source only if you select one on that watch.</p>
           ${sources.length ? table(['Source', 'Provider', 'HTTPS endpoint', ...(manage ? [''] : [])],
           sources.map((source) => [
             html`<span class="break">${source.name}</span>`,
@@ -807,19 +840,25 @@
     const watch = items.find((row) => row.id === id);
     editor(watch ? 'Edit CT watch' : 'New CT watch', watch ? 'Save CT watch' : 'Create CT watch', [
       { ...required('domain', 'Domain', watch?.domain), hint: 'For example, enter example.org to include example.org and its subdomains.' },
-      { ...required('sourceId', 'CT source', watch?.sourceId || (sources.length === 1 ? sources[0].id : ''), 'select'),
-        options: sources.map((s) => ({ value: s.id, label: s.name })) },
+      { ...required('sourceId', 'Primary CT source', watch?.sourceId || (sources.length === 1 ? sources[0].id : ''), 'select'),
+        options: ctSourceOptions(sources) },
+      { name: 'fallbackSourceId', label: 'Fallback CT source', type: 'select', value: watch?.fallbackSourceId || '', noPlaceholder: true,
+        options: [{ value: '', label: 'Off' }, ...ctSourceOptions(sources.length > 1 ? sources : [])],
+        hint: sources.length > 1 ? 'After a timeout, rate limit or temporary server error, the next retry sends the domain to this provider. Choose only a provider authorized to receive it.'
+          : 'To enable fallback, add a second CT source first.',
+        validate: (v, all) => v && v === all.sourceId ? 'Choose a different source or turn fallback off.' : '' },
       numbers('intervalSeconds', 'Poll every (seconds)', watch?.intervalSeconds || 3600, 60, secondsMax),
       { name: 'expectedIssuers', label: 'Expected issuers', type: 'list', value: watch?.expectedIssuers || [], rows: 3,
         hint: 'Optional. Enter one full issuer distinguished name per line. Leave empty if you are unsure.' },
       { name: 'paused', label: 'Paused', type: 'checkbox', value: !!watch?.paused },
     ], save('createDiscoveryCTWatch', 'updateDiscoveryCTWatch', id), 'CT watch saved.', {
-      intro: html`<p>Each poll sends the domain to the selected source. Use a domain you are authorized to share with that provider.</p>`,
+      intro: html`<p>Each poll sends the domain to the primary source. Check that you can share it with each selected provider.</p>`,
     });
   });
 
   V.actions.register('discovery-edit-source', ({ dataset: { id } }) => {
-    const source = ctSources(V.current.data.items).find((row) => row.id === id);
+    const source = !id ? undefined : ctSources(V.current.data.items).find((row) => row.id === id);
+    if (id && !source) return;
     const provider = source?.settings.provider || 'crtsh';
     const send = save('createDiscoveryCTSource', 'updateDiscoveryCTSource', id);
     editor(source ? 'Edit CT source' : 'New CT source', source ? 'Save CT source' : 'Create CT source', [

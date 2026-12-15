@@ -79,10 +79,10 @@ var (
 )
 
 type requestClient struct {
-	pid, session, tokenSession uint32
-	image                      string
-	user                       string
-	interactive, network       bool
+	pid, session, tokenSession  uint32
+	image                       string
+	user                        string
+	interactive, network, admin bool
 }
 
 // inspectRequestClient reads what Windows records about the client of a
@@ -136,7 +136,34 @@ func inspectRequestClient(h windows.Handle) (requestClient, error) {
 			client.network = true
 		}
 	}
+	client.admin = localAdministrator(token, groups.AllGroups())
 	return client, nil
+}
+
+// The tray normally runs without elevation. A deny-only group alone cannot
+// authorize a selection. For a split token check the enabled group on its
+// Windows-linked token. Never impersonate the user or run elevated code.
+func localAdministrator(token windows.Token, groups []windows.SIDAndAttributes) bool {
+	if enabledAdministratorsGroup(groups) {
+		return true
+	}
+	linked, err := token.GetLinkedToken()
+	if err != nil {
+		return false
+	}
+	defer linked.Close()
+	elevated, err := linked.GetTokenGroups()
+	return err == nil && enabledAdministratorsGroup(elevated.AllGroups())
+}
+
+func enabledAdministratorsGroup(groups []windows.SIDAndAttributes) bool {
+	for _, group := range groups {
+		if group.Attributes&windows.SE_GROUP_ENABLED != 0 && group.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY == 0 &&
+			group.Sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+			return true
+		}
+	}
+	return false
 }
 
 // allowed accepts only the installed tray of a person's interactive
@@ -150,13 +177,17 @@ func (r requestClient) allowed(tray string) bool {
 		tray != "" && strings.EqualFold(filepath.Clean(r.image), filepath.Clean(tray))
 }
 
-func allowRequestClient(tray string) func(windows.Handle) error {
-	return func(h windows.Handle) error {
+// The result is the local administrator membership of an allowed tray.
+// An ordinary interactive tray can still request administrator selection.
+type trayAuthorization func(windows.Handle) (bool, error)
+
+func allowRequestClient(tray string) trayAuthorization {
+	return func(h windows.Handle) (bool, error) {
 		client, err := inspectRequestClient(h)
 		if err != nil || !client.allowed(tray) {
-			return errRequestClient
+			return false, errRequestClient
 		}
-		return nil
+		return client.admin, nil
 	}
 }
 

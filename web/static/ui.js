@@ -263,6 +263,12 @@
     >`;
   }
   const linkButton = (label, href, tone = '') => html`<a class="button ${tone}" href="${href}">${label}</a>`;
+  // Keep the everyday action visible. Native popovers support Enter, Space and Escape.
+  const rowMenu = (id, name, visible, hidden) => html`${visible}
+    <button type="button" popovertarget="${id}" aria-label="More actions for ${name}">More</button>
+    <div id="${id}" class="connection-more" popover>${hidden}</div>`;
+  // A background redraw would dismiss the open menu and lose keyboard focus.
+  const rowMenuOpen = () => !!window.CSS?.supports?.('selector(:popover-open)') && !!$('#main .connection-more:popover-open');
 
   // ---- dialog and toast -----------------------------------------------------------------------
   const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
@@ -452,6 +458,6 @@
     $, html, put, escape, Markup, nextId, clock, day, span, durationWords, date, dateTime, utcText, when, ago, agoText, chip, environment,
     ENVIRONMENTS, CERTIFICATE_STATES, certificateStatus, pausedNearExpiry, certificateSchedule,
     expiryState, expiryInner, expiry, fingerprint, shortFp, namedVersion, leafIdentity, title, empty, facts, panel, table, fit, slug,
-    may, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
+    may, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
   };
 })();

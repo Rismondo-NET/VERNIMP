@@ -49,7 +49,7 @@ func startStatusPipe() (windows.Handle, error) {
 
 // Status publication is optional. A reserved name or a broken client cannot
 // interrupt the worker or prevent a replacement service from polling.
-func withStatusPublisher(ctx context.Context, c clock.Clock, start func() (windows.Handle, error), snapshot func() Status, work func(context.Context) error) error {
+func withStatusPublisher(ctx context.Context, c clock.Clock, start func() (windows.Handle, error), snapshot func(windows.Handle) Status, work func(context.Context) error) error {
 	return withPipePublisher(ctx, c, start, func(ctx context.Context, h windows.Handle) error {
 		return runStatusPipe(ctx, c, h, snapshot)
 	}, work)
@@ -128,9 +128,9 @@ func serveStatus(ctx context.Context, h windows.Handle, body []byte) error {
 
 // Each instance sends exactly one message. Close the server handle without
 // DisconnectNamedPipe, which would discard data the client has yet to read.
-func runStatusPipe(ctx context.Context, c clock.Clock, h windows.Handle, snapshot func() Status) error {
+func runStatusPipe(ctx context.Context, c clock.Clock, h windows.Handle, snapshot func(windows.Handle) Status) error {
 	return runPipeInstances(ctx, c, h, statusPipeName, statusPipeSDDL, func(ctx context.Context, h windows.Handle) error {
-		return serveStatus(ctx, h, snapshot().JSON())
+		return serveStatus(ctx, h, snapshot(h).JSON())
 	})
 }
 

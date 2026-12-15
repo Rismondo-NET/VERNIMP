@@ -60,6 +60,8 @@ func run(args []string) error {
 			fmt.Println("Windows removes the remaining agent files at the next restart.")
 		}
 		return nil
+	case "diagnostics-window":
+		return agent.DiagnosticsWindow(c)
 	case "diagnostics":
 		return agent.LocalDiagnostics(os.Stdout, c)
 	case "status", "request":

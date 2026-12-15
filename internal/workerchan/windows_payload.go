@@ -37,6 +37,9 @@ func (h Host) supportsIISMode() bool {
 
 // CheckBindingPayload checks an explicit binding mode against the last poll.
 func (h Host) CheckBindingPayload(b Binding) error {
+	if !h.allowsWindowsBinding(b.Kind, b.Params) {
+		return &engine.Parked{Code: "worker_role_consent_required", Reason: cause.Sentence(cause.Cause{Code: "worker_role_consent_required"}, false)}
+	}
 	if b.RequiresIISModePayload() && !h.supportsIISMode() {
 		return &engine.Parked{Code: cause.IISPayloadRequired, Reason: cause.Sentence(cause.Cause{Code: cause.IISPayloadRequired}, false)}
 	}

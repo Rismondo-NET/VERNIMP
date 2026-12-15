@@ -98,8 +98,8 @@ func (v trayView) contentWithCode(page int, origin string, canRequest bool, code
 		}
 		c.rows = [4][2]string{{"Agent status", v.title}, mode, worker, {"Console", origin}}
 	case statusRequests:
-		// A code requester never sees the outcome: only administrators list
-		// and decide device requests. Nothing here promises tracking.
+		// A code cannot look up a decision. A compatible service can supply
+		// the latest status independently on the enrolled host.
 		c.title = "Request in browser"
 		c.summary = "Sign in to VERNIMP to request a certificate for this host. No request code is available right now."
 		c.rows = [4][2]string{host, {"Sign in with", "Your VERNIMP account"}, {"Select", "A consumer in your team"}, {"Approval", "Depends on the request policy"}}
@@ -135,7 +135,8 @@ func (v trayView) contentWithCode(page int, origin string, canRequest bool, code
 // carries the same facts as the Requests page.
 func requestCodeDialog(host, code, validity string) string {
 	return "Request code for " + host + ": " + code + "\r\n\r\nEnter it when VERNIMP asks for it, and check that VERNIMP shows " + host +
-		". It works once, for " + strings.ToLower(validity) + ". " + requestCodeLag + "\r\n\r\n" + requestDecision + " " + requestNoStatus
+		". It works once, for " + strings.ToLower(validity) + ". " + requestCodeLag + "\r\n\r\n" + requestDecision +
+		" If a request is already waiting or was declined, ask an administrator before sending another."
 }
 
 func trayState(s Status, now time.Time) (trayGlyph, string, string) {

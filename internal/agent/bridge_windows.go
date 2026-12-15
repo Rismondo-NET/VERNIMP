@@ -357,6 +357,13 @@ func decodeBridgeReply(data []byte, reply *Reply) bool {
 	// This is an optional status hint. A new phase in a later payload must
 	// neither appear as arbitrary text nor discard the operation's reply.
 	reply.LdapsInitialize = ldapsSetupPhase(reply.LdapsInitialize)
+	if reply.Failure != "" || (reply.Status != 200 && reply.Status != 204) || requestStatusLabel(reply.RequestStatus) == "" {
+		reply.RequestStatus = ""
+	}
+	reply.RequestDestinations = destinationOffer(reply.RequestDestinations)
+	if reply.RequestCode == "" || reply.Failure != "" || (reply.Status != 200 && reply.Status != 204) {
+		reply.RequestDestinations = ""
+	}
 	return validReply(*reply)
 }
 

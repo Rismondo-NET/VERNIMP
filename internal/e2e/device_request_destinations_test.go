@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/workerdouble"
@@ -14,18 +15,30 @@ import (
 var everyDestination = []string{"auto", "windows_store", "windows_ldaps", "iis", "rdp_listener", "rdgw", "winrm_https", "sstp", "rds_role",
 	"nginx", "tomcat", "openclaw", "files"}
 
-// requireOffered checks that the options route lists exactly want for d and
-// that both submission routes accept exactly those destinations. A refused
+// requireOffered checks the agent offer and the code route separately.
+// A Windows code may only request administrator selection. A refused
 // destination is a conflict that leaves the guest's code valid; nothing
 // silently becomes another destination.
 func requireOffered(t *testing.T, w *world, d *workerdouble.Double, want ...string) {
 	t.Helper()
 	refillBootstrap(w)
-	if got := deviceOptions(t, w, d.Name, pollCode(t, w, d)); !slices.Equal(got, want) {
-		t.Fatalf("%s is offered %v, want %v", d.Name, got, want)
+	code := pollCode(t, w, d)
+	guestWant := want
+	header := ""
+	if d.Linux == nil {
+		guestWant = []string{"auto"}
+		header = strings.Join(want, ",")
+	} else if d.RequestStatus != "" {
+		t.Fatal("a Linux poll received the Windows tray status")
+	}
+	if d.RequestDestinations != header {
+		t.Fatalf("agent offered %q, want %q", d.RequestDestinations, header)
+	}
+	if got := deviceOptions(t, w, d.Name, code); !slices.Equal(got, guestWant) {
+		t.Fatalf("%s guest is offered %v, want %v", d.Name, got, guestWant)
 	}
 	for _, destination := range everyDestination {
-		offered := slices.Contains(want, destination)
+		offered := slices.Contains(guestWant, destination)
 		refillBootstrap(w)
 		code := pollCode(t, w, d)
 		status, data, _ := guest(w, deviceBody(d.Name, code, destination), nil, code)
@@ -41,6 +54,7 @@ func requireOffered(t *testing.T, w *world, d *workerdouble.Double, want ...stri
 			// The code was not spent by the refusal.
 			deviceOptions(t, w, d.Name, code)
 		}
+		offered = slices.Contains(want, destination)
 		status, data, err := d.RequestCertificate(w.ctx, destination)
 		switch {
 		case err != nil:
@@ -60,8 +74,11 @@ func requireOffered(t *testing.T, w *world, d *workerdouble.Double, want ...stri
 func TestDeviceRequestDestinationsAreTheOfferedOnesOnBothRoutes(t *testing.T) {
 	w, s := deviceWorld(t)
 
-	// Windows: the store always; a service only once an inspection read it.
+	// Windows: only auto by default. Local administrators can suggest the store
+	// or a service inspection read once the console enables suggestions.
 	win := activeDevice(t, w, s, "uninspected.lab.test")
+	requireOffered(t, w, win, "auto")
+	changeOption(w.admin(), "windowsDestinations", true, 200)
 	requireOffered(t, w, win, "auto", "windows_store")
 	inspectWindows(t, w, s, win, "unavailable")
 	requireOffered(t, w, win, "auto", "windows_store")
@@ -103,6 +120,7 @@ func TestDeviceRequestDestinationsAreTheOfferedOnesOnBothRoutes(t *testing.T) {
 func TestAGuestCodeSurvivesRefusalsThePersonCanFix(t *testing.T) {
 	w, s := deviceWorld(t)
 	d := activeDevice(t, w, s, "keep.lab.test")
+	d.Linux = &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/etc/web-tls"}, Units: []string{}}
 	code := pollCode(t, w, d)
 
 	status, _, _ := guest(w, deviceBody(d.Name, code, "linux_file"), nil, code)
@@ -119,7 +137,7 @@ func TestAGuestCodeSurvivesRefusalsThePersonCanFix(t *testing.T) {
 	// The agent asked first; the guest's different destination waits behind it.
 	status, _, err := d.RequestCertificate(w.ctx, "auto")
 	wantWorkerStatus(t, http.StatusAccepted, status, err)
-	status, data, _ := guest(w, deviceBody(d.Name, code, "windows_store"), nil, code)
+	status, data, _ := guest(w, deviceBody(d.Name, code, "files"), nil, code)
 	if status != http.StatusConflict || !bytes.Contains(data, []byte("already waiting for review")) {
 		t.Fatalf("a second destination while one waits: status %d (%s), want 409", status, data)
 	}
@@ -139,8 +157,8 @@ func TestAGuestCodeSurvivesRefusalsThePersonCanFix(t *testing.T) {
 	decide(w, w.admin(), id, "decline")
 	refillBootstrap(w)
 	next := pollCode(t, w, d)
-	guestAccepted(t, w, d, next, "windows_store")
-	onlyPending(t, w, d, "windows_store", code, next)
+	guestAccepted(t, w, d, next, "files")
+	onlyPending(t, w, d, "files", code, next)
 	if n := w.count(`SELECT COUNT(*) FROM audit_log WHERE action='device_request.submitted'`); n != 2 {
 		t.Fatalf("%d submissions audited, want 2", n)
 	}

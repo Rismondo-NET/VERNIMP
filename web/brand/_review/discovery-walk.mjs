@@ -101,8 +101,9 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   check('discovery: scan removal returns to the list', /No scan jobs/.test(await body()));
   await hash(page, 'discovery/ct-watches');
   await page.click('[data-action=discovery-edit-watch]');
-  check('discovery: the CT watch editor has a labeled source and an empty domain',
-    await page.visible('#discovery-edit-sourceId') && await scope('#discovery-edit-domain') === '');
+  check('discovery: the CT watch editor has a labeled source, an empty domain and fallback off',
+    await page.visible('#discovery-edit-sourceId') && await scope('#discovery-edit-domain') === '' &&
+    await page.visible('#discovery-edit-fallbackSourceId') && await scope('#discovery-edit-fallbackSourceId') === '');
   await page.fill('#discovery-edit-domain', 'paused.example.test');
   await page.click('#discovery-edit-paused');
   await page.click('#discovery-edit-submit');

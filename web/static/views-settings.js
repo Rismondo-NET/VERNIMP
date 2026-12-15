@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const V = (window.Vernimp = window.Vernimp || {});
-  const { html, put, chip, title, empty, panel, table, fit, environment, may, roleReason, button, linkButton, closeModal, toast, $ } = V.ui;
+  const { html, put, chip, title, empty, panel, table, fit, environment, may, roleReason, button, linkButton, rowMenu, closeModal, toast, $ } = V.ui;
   const { api } = V;
   const views = (V.views = V.views || {});
   const load = (name, params) => api.call(name, { params });
@@ -113,13 +113,6 @@
     return html`${chip(tone, text)}${p.statusDetail && html`<small>${p.statusDetail}</small>`}`;
   };
   const addButton = (label, href, any) => (may('manage') ? linkButton(label, href, any ? '' : 'primary') : '');
-  /**
-   * A list row keeps its everyday action visible and puts the rest behind one More button. The popover
-   * opens with Enter or Space, closes with Escape and returns focus to More.
-   */
-  const rowMenu = (id, name, visible, hidden) => html`${visible}
-    <button type="button" popovertarget="${id}" aria-label="More actions for ${name}">More</button>
-    <div id="${id}" class="connection-more" popover>${hidden}</div>`;
 
   /** A secret that is typed once and sent once. JSON objects are sent as objects, anything else as text. */
   const parseCredential = (text) => {
@@ -742,20 +735,33 @@
   }
 
   views.connections = {
+    holdRefresh: V.ui.rowMenuOpen,
     section: 'consumers',
     title: 'Connections',
-    load: async () => Object.assign({}, ...(await Promise.all([load('connectionProfiles'), load('adapters')]))),
-    render({ connectionProfiles, adapters }) {
+    async load() {
+      const [{ connectionProfiles }, { adapters }] = await Promise.all([load('connectionProfiles'), load('adapters')]);
+      const needsHosts = connectionProfiles.some(p => adapters.some(a => a.type === p.adapter && a.capabilities.async_external_actor));
+      const { hosts } = needsHosts && !api.isSample() ? await load('hosts').catch(() => ({ hosts: [] })) : {};
+      return { connectionProfiles, adapters, hosts };
+    },
+    render({ connectionProfiles, adapters, hosts = [] }) {
       return html`${V.consumerTabs('connections')}${title('Connections', 'Connections can be shared by several consumers.', addButton('Add connection', '#consumers/connections/new', connectionProfiles.length))}
         ${panel('All connections', connectionProfiles.length
           ? html`<p class="hint">The device identity is recorded at first contact. A different identity stops writes.</p>
             ${table(['Connection', 'Address', fit('Device'), fit('Environment'), fit('State'), ''],
               connectionProfiles.map((p) => {
                 const adapter = adapters.find((a) => a.type === p.adapter);
+                const host = adapter?.capabilities.async_external_actor && hosts.find(h => h.connection_profile_id === p.id && h.state !== 'revoked');
+                const inspect = host && V.hostInspection.rowAction(host);
+                const edit = may('manage') && !api.isSample() && adapter && !adapter.capabilities.in_process &&
+                  linkButton(html`Edit name…<span class="visually-hidden"> ${p.name}</span>`, `${connectionHref(p.id)}/edit`);
+                const actions = connectionActions(p, adapter, host, { row: true });
                 return [html`<a href="#consumers/connections/${p.id}"><strong>${p.name}</strong></a><small>${adapter?.display_name || p.adapter}</small>${identitySummary(p)}`,
                   html`<span class="connection-list-address break">${connectionAddress(p, adapter)}</span>${!adapter?.connection && !adapter?.capabilities.async_external_actor && !adapter?.capabilities.in_process && html`<small>${p.pins.length ? `${p.pins.length} pinned key${p.pins.length === 1 ? '' : 's'}` : 'Uses a trusted chain'}</small>`}`,
                   deviceInTable(p), environment(p.environment), connectionState(p, adapter),
-                  html`<div class="row-actions connection-row-actions">${connectionActions(p, adapter, null, { row: true })}</div>`];
+                  html`<div class="row-actions connection-row-actions">${inspect && edit
+                    ? rowMenu(`connection-actions-${p.id}`, p.name, actions, html`${inspect}${edit}`)
+                    : html`${edit}${actions}${inspect}`}</div>`];
               }), 'Connections')}`
           : empty('No connections yet', 'Add a connection for a firewall or gateway. A Windows or Linux host gets its connection when you enroll it under Hosts.',
             html`${addButton('Add connection', '#consumers/connections/new')}${linkButton('Open Hosts', '#hosts')}`), { count: connectionProfiles.length })}`;
@@ -1943,6 +1949,7 @@
 
   const accessSettings = {
     requests: ['Certificate requests', 'Allow requests from the portal and enrolled agents. Turning this off blocks new submissions and approvals.'],
+    windowsDestinations: ['Windows tray suggestions', 'Let local Windows administrators suggest a destination for new requests. When off, a console administrator chooses. Individual host settings take precedence. All requests still need review.'],
     preauthorization: ['Automatic review', 'Use exact server rules for eligible nonproduction requests. Turning this off requires a person to review new requests.'],
     adoption: ['Enrollment without a code', 'Allow hosts to ask to join without a code. An administrator must still approve each host. Turning this off also blocks pending adoptions.'],
     unassigned: ['Hosts outside known networks', 'Allow code-free requests from addresses outside the configured environments. Review the address and choose an environment before adoption.'],
@@ -1950,9 +1957,10 @@
 
   function accessPanel(policy) {
     if (!policy) return '';
-    return panel('Requests and host enrollment', table(['Setting', fit('State'), ''], Object.entries(accessSettings).map(([feature, [label, hint]]) => {
+    return panel('Requests and host enrollment', table(['Setting', fit('State'), ''], Object.entries(accessSettings).filter(([feature]) => policy[feature]).map(([feature, [label, hint]]) => {
       const { enabled, locked } = policy[feature];
       const reason = feature === 'unassigned' && !policy.adoption.enabled ? 'Enrollment without a code is off.'
+        : feature === 'windowsDestinations' ? 'Certificate requests are off.'
         : feature === 'preauthorization' ? (!policy.requests.enabled ? 'Certificate requests are off.' : 'No rules configured on this server.')
           : 'Disabled by this server.';
       return [html`<strong>${label}</strong><small>${hint}</small>
@@ -1970,10 +1978,11 @@
     const policy = { feature, revision: Number(revision), enabled: enabled === 'true' };
     const action = policy.enabled ? 'Turn on' : 'Turn off';
     return V.confirm.dialog({
-      heading: `${action} ${label.toLowerCase()}?`,
+      heading: `${action} ${feature === 'windowsDestinations' ? label : label.toLowerCase()}?`,
       body: html`<p>${hint}</p>
+        ${feature === 'windowsDestinations' && html`<p>To change one computer, open <strong>Hosts → This host → Certificate requests</strong>. Browser codes on Windows always leave the choice to the console administrator.</p>`}
         ${!policy.enabled && ['requests', 'preauthorization'].includes(feature) && html`<p>Approved requests that lose permission before work starts can fail. Check their status in Requests.</p>`}
-        ${['requests', 'adoption'].includes(feature) && html`<p>Turning this back on restores the previous choice for ${feature === 'requests' ? 'automatic review' : 'hosts outside known networks'} within this server’s limits.</p>`}`,
+        ${['requests', 'adoption'].includes(feature) && html`<p>Turning this back on restores the previous choice for ${feature === 'requests' ? 'automatic review and Windows tray suggestions' : 'hosts outside known networks'} within this server’s limits.</p>`}`,
       confirm: action,
       change: { action: 'access.configure', policy },
       send: (proof) => api.call('changeAccessPolicy', { body: { ...policy, ...proof } }),

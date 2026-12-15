@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -103,5 +106,120 @@ func TestCTWithoutTBSIdentityKeepsSeparateSightings(t *testing.T) {
 	}
 	if count != 2 {
 		t.Fatal("two certificate fingerprints with unavailable TBS identities were folded together")
+	}
+}
+
+func TestCTReviewSurvivesSourceAbsence(t *testing.T) {
+	for _, mode := range []string{"exact", "precertificate", "final"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			db, err := store.Open(ctx, filepath.Join(t.TempDir(), "discovery.db"))
+			must(err)
+			t.Cleanup(func() { _ = db.Close() })
+			now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+			clk := clock.NewFake(now)
+			s := Service{DB: db, Clock: clk, Audit: audit.New(db, clk)}
+			s.Engine = engine.New(db, clk, s.Audit, nil)
+			alt, err := s.SaveCTSource(ctx, "admin", "", CTSourceInput{Name: "Alternate", BaseURL: "https://ct.example.test/"})
+			must(err)
+			input := CTWatchInput{Domain: "example.test", SourceID: "ct_crtsh", FallbackSourceID: alt.ID}
+			watch, err := s.SaveCTWatch(ctx, "admin", "", input)
+			must(err)
+			primary := Sighting{ID: "primary", SourceID: input.SourceID, Place: "ct:" + input.SourceID,
+				Fingerprint: "final", FirstSeen: now, LastSeen: now, ctTBS: "same",
+				Facts: Facts{Names: []string{input.Domain}, NotAfter: now.Add(time.Hour)}}
+			other := primary
+			other.ID, other.SourceID, other.Place = "other", alt.ID, "ct:"+alt.ID
+			switch mode {
+			case "precertificate":
+				primary.Fingerprint, primary.Precertificate = "pre", true
+			case "final":
+				other.Fingerprint, other.Precertificate = "pre", true
+			}
+			for _, row := range []*Sighting{&primary, &other} {
+				must(recordSighting(ctx, db.SQL(), row))
+				_, err := db.SQL().ExecContext(ctx, `INSERT INTO discovery_ct_watch_issuances(watch_id,sighting_id) VALUES(?,?)`, watch.ID, row.ID)
+				must(err)
+			}
+			must(s.AcknowledgeCT(ctx, "admin", watch.ID, primary.ID, "Reviewed", false))
+			must(db.Tx(ctx, func(tx *sql.Tx) error { return clearCTMembership(ctx, tx, watch.ID, primary.SourceID) }))
+			must(s.AcknowledgeCT(ctx, "admin", watch.ID, other.ID, "Reviewed again", false))
+			var note string
+			must(db.SQL().QueryRowContext(ctx, `SELECT acknowledgement FROM discovery_ct_watch_issuances
+				WHERE watch_id=? AND sighting_id=? AND present=0`, watch.ID, primary.ID).Scan(&note))
+			if note != "Reviewed again" {
+				t.Fatal("the absent source retained an obsolete note")
+			}
+			must(s.AcknowledgeCT(ctx, "admin", watch.ID, other.ID, "", true))
+			assertUnknown := func(sourceCount int) {
+				t.Helper()
+				found, err := s.CTFindings(ctx, watch.ID)
+				must(err)
+				if len(found) != 1 || found[0].Class != ctUnknown || len(found[0].SourceIDs) != sourceCount {
+					t.Fatalf("unexpected findings after undo: %+v", found)
+				}
+				var open bool
+				must(db.SQL().QueryRowContext(ctx, `SELECT state='open' FROM alerts WHERE object_id=?`, watch.ID).Scan(&open))
+				if !open {
+					t.Fatal("undo must keep the issuance alert open")
+				}
+			}
+			assertUnknown(0) // Single-source findings use sourceId only.
+			job, err := s.PollCT(ctx, "admin", watch.ID, "again")
+			must(err)
+			plan, err := loadCTPlan(ctx, db.SQL(), job)
+			must(err)
+			must((ctHandler{s: &s}).apply(ctx, job, plan, map[string]Sighting{primary.Fingerprint: primary}, false, nil, 0))
+			assertUnknown(2)
+		})
+	}
+}
+
+func TestCTReviewScope(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "discovery.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	err = db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO discovery_ct_watches(id,source_id,domain,interval_seconds,expected_issuers,paused,revision)
+			VALUES('watch','ct_crtsh','example.test',3600,'[]',0,1),('another','ct_crtsh','www.example.test',3600,'[]',0,1)`); err != nil {
+			return err
+		}
+		for _, x := range []Sighting{
+			{ID: "final", Fingerprint: "one", ctTBS: "same"},
+			{ID: "other-final", Fingerprint: "two", ctTBS: "same"},
+			{ID: "invalid", Fingerprint: "one", Facts: Facts{CTProblem: "fingerprint_mismatch"}},
+			{ID: "unrelated", Fingerprint: "three", Facts: Facts{Precertificate: true}},
+			{ID: "pre", Fingerprint: "four", ctTBS: "same", Facts: Facts{Precertificate: true}},
+		} {
+			x.SourceID, x.Place = "ct_crtsh", x.ID
+			if err := recordSighting(ctx, tx, &x); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO discovery_ct_watch_issuances(watch_id,sighting_id,present)
+				VALUES('watch',?,?),('another',?,0)`, x.ID, x.ID == "final", x.ID); err != nil {
+				return err
+			}
+		}
+		return saveCTReview(ctx, tx, "watch", CTFinding{ctIssuance: ctIssuance{Sighting: "final"}}, "Reviewed")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wrong int
+	if err := db.SQL().QueryRowContext(ctx, `SELECT count(*) FROM discovery_ct_watch_issuances
+		WHERE (acknowledgement='Reviewed')<>(watch_id='watch' AND sighting_id IN ('final','pre'))`).Scan(&wrong); err != nil {
+		t.Fatal(err)
+	}
+	if wrong != 0 {
+		t.Fatalf("%d reviews incorrectly scoped", wrong)
 	}
 }

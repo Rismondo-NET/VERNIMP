@@ -1,11 +1,32 @@
 package discovery
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 )
+
+func TestDiscoveryCTFallbackRequiresProviderTimeout(t *testing.T) {
+	p := ctPlan{watch: CTWatch{CTWatchInput: CTWatchInput{SourceID: "main", FallbackSourceID: "other"}}, source: CTSource{ID: "main"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	timeout := ctTransportFailure(ctx, context.DeadlineExceeded, "read failed", nil)
+	if p.fallbackReason(timeout) != "timeout" {
+		t.Fatal("provider timeout ignored")
+	}
+	cancel()
+	if p.fallbackReason(ctTransportFailure(ctx, context.DeadlineExceeded, "read failed", nil)) != "" ||
+		p.fallbackReason(ctTransportFailure(t.Context(), errors.New("interrupted"), "read failed", nil)) != "" {
+		t.Fatal("local cancellation or ambiguous interruption selected a fallback")
+	}
+	p.source.ID = "other"
+	if p.fallbackReason(timeout) != "" {
+		t.Fatal("fallback picked another source")
+	}
+}
 
 func TestDiscoveryCTSearchBounds(t *testing.T) {
 	t.Run("entry limit", func(t *testing.T) {

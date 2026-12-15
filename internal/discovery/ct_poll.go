@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
@@ -21,9 +22,14 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-type ctHandler struct{ s *Service }
+type ctHandler struct {
+	s *Service
+	// The job's engine lock covers its primary. Also serialize actual
+	// requests when an alternate is another watch's primary or fallback.
+	busy *sync.Map
+}
 
-func (s *Service) CTHandler() engine.Handler { return ctHandler{s} }
+func (s *Service) CTHandler() engine.Handler { return ctHandler{s, &sync.Map{}} }
 
 type ctPlan struct {
 	watch  CTWatch
@@ -55,15 +61,44 @@ func loadCTPlan(ctx context.Context, q store.Querier, job engine.Job) (ctPlan, e
 		return ctPlan{}, err
 	}
 	host := ctHost(u)
-	if host != job.Params["host"] {
+	if host != job.Params["host"] || (job.Params["sourceId"] != "" && job.Params["sourceId"] != src.ID) || w.FallbackSourceID != job.Params["fallbackSourceId"] {
 		return ctPlan{}, stopped()
+	}
+	if w.FallbackSourceID != "" {
+		alternate, err := ctSource(ctx, q, w.FallbackSourceID)
+		if err != nil {
+			return ctPlan{}, err
+		}
+		if alternate.ID == src.ID || strconv.Itoa(alternate.revision) != job.Params["fallbackRevision"] {
+			return ctPlan{}, stopped()
+		}
+		// The job, not the most recent poll of this watch, owns the decision.
+		var switched bool
+		if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery_ct_calls
+			WHERE job_id=? AND source_id=? AND fallback_reason<>'')`, job.ID, src.ID).Scan(&switched); err != nil {
+			return ctPlan{}, err
+		}
+		if switched {
+			src = alternate
+			u, err = ctBase(src.BaseURL)
+			if err != nil {
+				return ctPlan{}, err
+			}
+			host = ctHost(u)
+		}
 	}
 	return ctPlan{watch: w, source: src, base: u, host: host}, nil
 }
 
 func (h ctHandler) Steps(engine.Job) []engine.Step {
 	return []engine.Step{{Name: "poll", Do: h.run, Reconcile: h.reconcile,
-		Hosts: func(_ context.Context, job engine.Job) ([]string, error) { return []string{job.Params["host"]}, nil }}}
+		Hosts: func(ctx context.Context, job engine.Job) ([]string, error) {
+			plan, err := loadCTPlan(ctx, h.s.DB.SQL(), job)
+			if err != nil {
+				return nil, err
+			}
+			return []string{plan.host}, nil
+		}}}
 }
 
 func (h ctHandler) Gate(ctx context.Context, job engine.Job, _ string) error {
@@ -89,8 +124,27 @@ func (h ctHandler) Finished(ctx context.Context, job engine.Job, _ string, err e
 	if c.Code == cause.DiscoveryCTStopped {
 		return nil
 	}
-	return h.s.Audit.RaiseAlertWithEvidence(ctx, db, ctWatchType, job.SubjectID, cause.DiscoveryCTPollFailed,
-		cause.Sentence(c, false), map[string]any{"job": job.ID, "cause": c.Code})
+	evidence := map[string]any{"job": job.ID, "cause": c.Code}
+	message := cause.Sentence(c, false)
+	// A fallback can be selected on the final allowed attempt. Attribute
+	// a failure to it only if the journal contains a fallback request.
+	var source string
+	readErr := db.QueryRowContext(ctx, `SELECT COALESCE(source_id,'') FROM discovery_ct_calls
+		WHERE job_id=? ORDER BY id DESC LIMIT 1`, job.ID).Scan(&source)
+	if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
+		return readErr
+	}
+	if source == "" {
+		source = job.Params["sourceId"]
+	}
+	if source != "" {
+		evidence["sourceId"] = source
+		if source == job.Params["fallbackSourceId"] {
+			evidence["primarySourceId"] = job.Params["sourceId"]
+			message = "The primary CT source was unavailable. The fallback also failed. " + message
+		}
+	}
+	return h.s.Audit.RaiseAlertWithEvidence(ctx, db, ctWatchType, job.SubjectID, cause.DiscoveryCTPollFailed, message, evidence)
 }
 
 func ctComplete(ctx context.Context, q store.Querier, jobID string) (bool, error) {
@@ -221,10 +275,21 @@ func unexpectedIssuers(out []cause.Cause, f Facts, watches []CTWatch) []cause.Ca
 	return out
 }
 
+// A snapshot or source removal must not clear the other provider's observations.
+func clearCTMembership(ctx context.Context, tx *sql.Tx, watchID, sourceID string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE discovery_ct_watch_issuances SET present=0 WHERE watch_id=?
+		AND sighting_id IN (SELECT id FROM discovery_sightings WHERE source_id=?)`, watchID, sourceID)
+	return err
+}
+
 func (h ctHandler) apply(ctx context.Context, job engine.Job, plan ctPlan, matches map[string]Sighting, partial bool, after *string, nextRun int64) error {
 	return h.s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := loadCTPlan(ctx, tx, job); err != nil {
+		current, err := loadCTPlan(ctx, tx, job)
+		if err != nil {
 			return err
+		}
+		if current.source.ID != plan.source.ID {
+			return store.ErrConflict
 		}
 		if done, err := ctComplete(ctx, tx, job.ID); err != nil || done {
 			return err
@@ -247,7 +312,7 @@ func (h ctHandler) apply(ctx context.Context, job engine.Job, plan ctPlan, match
 			return strings.Compare(a.Fingerprint, b.Fingerprint)
 		})
 		if after == nil && !partial {
-			if _, err := tx.ExecContext(ctx, `UPDATE discovery_ct_watch_issuances SET present=0 WHERE watch_id=?`, plan.watch.ID); err != nil {
+			if err := clearCTMembership(ctx, tx, plan.watch.ID, plan.source.ID); err != nil {
 				return err
 			}
 		}
@@ -271,7 +336,7 @@ func (h ctHandler) apply(ctx context.Context, job engine.Job, plan ctPlan, match
 			}
 		}
 		if after != nil {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO discovery_ct_cursors(watch_id,endpoint_revision,after_id)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO `+plan.cursorTable()+`(watch_id,endpoint_revision,after_id)
 				VALUES(?,?,?) ON CONFLICT(watch_id) DO UPDATE SET endpoint_revision=excluded.endpoint_revision,after_id=excluded.after_id`,
 				plan.watch.ID, plan.source.endpointRevision, *after); err != nil {
 				return err
@@ -286,14 +351,23 @@ func (h ctHandler) apply(ctx context.Context, job engine.Job, plan ctPlan, match
 		if err != nil {
 			return err
 		}
+		// If another source reported an already reviewed issuance, retain
+		// that review when either observation later drops out of a snapshot.
+		for _, finding := range findings {
+			if finding.syncReview {
+				if err := saveCTReview(ctx, tx, plan.watch.ID, finding, finding.Acknowledgement); err != nil {
+					return err
+				}
+			}
+		}
 		if err := h.s.updateCTAlert(ctx, tx, plan.watch, findings, partial); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO discovery_ct_polls(job_id,completed_ms,partial) VALUES(?,?,?)`,
-			job.ID, store.Ms(h.s.Clock.Now()), partial); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO discovery_ct_polls(job_id,completed_ms,partial,source_id) VALUES(?,?,?,?)`,
+			job.ID, store.Ms(h.s.Clock.Now()), partial, plan.source.ID); err != nil {
 			return err
 		}
-		if plan.source.Provider == ctCertSpotter {
+		if plan.source.Provider == ctCertSpotter || plan.source.ID != plan.watch.SourceID {
 			// A completed poll reconciles from its completion row. Keep the
 			// call outcomes but discard the pages in the same commit.
 			_, err := tx.ExecContext(ctx, "UPDATE discovery_ct_calls SET result='' WHERE job_id=? AND result<>''", job.ID)
@@ -304,6 +378,8 @@ func (h ctHandler) apply(ctx context.Context, job engine.Job, plan ctPlan, match
 }
 
 type ctIssuance struct {
+	SourceIDs   []string   `json:"sourceIds,omitempty"`
+	SourceID    string     `json:"sourceId"`
 	Sighting    string     `json:"sighting"`
 	Fingerprint string     `json:"fingerprint"`
 	Issuer      string     `json:"issuer"`
@@ -315,7 +391,7 @@ type ctIssuance struct {
 }
 
 func issuanceOf(x Sighting) ctIssuance {
-	out := ctIssuance{Sighting: x.ID, Fingerprint: x.Fingerprint, Issuer: x.Issuer, Serial: x.Serial,
+	out := ctIssuance{SourceID: x.SourceID, Sighting: x.ID, Fingerprint: x.Fingerprint, Issuer: x.Issuer, Serial: x.Serial,
 		IssuanceID: x.CTIssuanceID, Problem: x.CTProblem}
 	if x.CTProblem == "" {
 		out.NotBefore, out.NotAfter = &x.NotBefore, &x.NotAfter

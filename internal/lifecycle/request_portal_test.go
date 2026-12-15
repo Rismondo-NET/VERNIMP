@@ -10,6 +10,7 @@ func init() {
 		"ReviewCertificateRequest": authz.Requests,
 		"RequestOptions":           authz.Requests,
 		"AccessPolicy":             authz.Manage,
+		"WindowsDestinationPolicy": authz.Manage,
 		"ChangeAccessPolicy":       authz.Manage,
 	})
 }

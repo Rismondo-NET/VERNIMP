@@ -59,6 +59,12 @@ func workerAgentPoll(r *http.Request) (workerchan.AgentPoll, error) {
 	} else if len(payload) != 0 {
 		return p, workerchan.ErrInvalid
 	}
+	if v := r.Header.Values("Vernimp-Windows-Roles"); len(v) != 0 {
+		if len(v) != 1 || v[0] == "" {
+			return p, workerchan.ErrInvalid
+		}
+		p.WindowsRoleReport = v[0]
+	}
 	dns := r.Header.Values("Vernimp-Worker-DNS")
 	if len(dns) != 0 {
 		if len(dns) != 1 || dns[0] != "1" {

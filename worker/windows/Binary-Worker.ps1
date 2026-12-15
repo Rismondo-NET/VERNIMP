@@ -31,7 +31,8 @@ function Read-BinaryWorkerControl([string] $Line) {
     foreach ($property in $value.PSObject.Properties) {
         $request.Add($property.Name, $property.Value)
     }
-    Assert-WorkerShape $request @('action') @('version','budget_ms','mode','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
+    Assert-WorkerShape $request @('action') @('version','budget_ms','mode','destination','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
+    if ($request.Contains('destination') -and $request.action -cne 'request_certificate') { throw 'control_action' }
     Assert-WorkerPattern $request.action '\A[a-z_]{1,24}\z'
     return ,$request
 }
@@ -300,14 +301,24 @@ try {
                 }
                 { $_ -cin @('claim', 'renew', 'poll', 'execute', 'report', 'finish', 'agent_download', 'agent_proof', 'request_certificate') } {
                     if ($null -eq $context) { throw 'control_state' }
-                    Assert-WorkerShape $request @('action','budget_ms') @('version','mode','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
+                    Assert-WorkerShape $request @('action','budget_ms') @('version','mode','destination','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
                     $maxBudget = if ($request.action -ceq 'agent_download') { 300000 } else { 120000 }
                     if (($request.budget_ms -isnot [int] -and $request.budget_ms -isnot [long]) -or
                         $request.budget_ms -lt 1 -or $request.budget_ms -gt $maxBudget) { throw 'control_budget' }
                     $budget = [int]$request.budget_ms
                     switch -CaseSensitive ($request.action) {
                         'request_certificate' {
-                            Assert-WorkerShape $request @('action','budget_ms')
+                            Assert-WorkerShape $request @('action','budget_ms') @('destination')
+                            $choice = $null
+                            if ($request.Contains('destination')) {
+                                $choice = $request['destination']
+                                if ($choice -isnot [string] -or !$choice -or $choice.Length -gt 20 -or $choice.Contains(',') -or
+                                    !(Get-WorkerRequestDestinations @('auto,' + $choice))) { throw 'control_action' }
+                                if ($choice -cnotin ([string]$context['RequestDestinations']).Split(',')) {
+                                    $reply.status = 409
+                                    break
+                                }
+                            }
                             if ($budget -gt 10000) { throw 'control_budget' }
                             if ($null -ne $lease -or $null -ne $operationLock -or $null -ne $report) { throw 'control_state' }
                             if ($null -eq $context.Client -or $context.Client.NotAfter.ToUniversalTime() -le (& $clock.Utc)) {
@@ -317,7 +328,7 @@ try {
                             # Local intent and outcome contain no wire data. Never replay a lost reply.
                             try { Write-WorkerLog $context 'certificate_request_intent' }
                             catch { $reply.failure = 'local_maintenance'; break }
-                            $answer = Invoke-BinaryWorkerHttp $context 'certificate-requests' $null '' $budget
+                            $answer = Invoke-BinaryWorkerHttp $context 'certificate-requests' $choice '' $budget
                             $reply = New-BinaryWorkerReply $answer
                             $event = 'certificate_request_unknown'
                             if ($answer.Status -eq 202) { $event = 'certificate_request_accepted' }
@@ -380,11 +391,22 @@ try {
                             $reply.held = Get-BinaryWorkerHolds $directory
                             Set-BinaryWorkerLdapsInit $reply $journal
                             if ($answer.Status -in @(200,204)) {
+                                # Replace on every authenticated poll, including an idle response.
+                                $context.ConsoleRoles = [string]$answer['ConsoleRoles']
                                 $reply.mode = $answer.Mode
                                 $reply.console_url = $answer.ConsoleUrl
+                                $context.RequestDestinations = ''
+                                if ($answer['RequestStatus'] -is [string]) {
+                                    $requestStatus = Get-WorkerRequestStatus @($answer['RequestStatus'])
+                                    if ($requestStatus) { $reply.request_status = $requestStatus }
+                                }
                                 # Only the binary's private reply stream carries the code.
                                 if ($answer['RequestCode'] -is [string] -and $answer['RequestCode'] -cmatch '\A[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}\z') {
                                     $reply.request_code = $answer['RequestCode']
+                                    if ($answer['RequestDestinations'] -is [string]) {
+                                        $context.RequestDestinations = Get-WorkerRequestDestinations @($answer['RequestDestinations'])
+                                        if ($context.RequestDestinations) { $reply.request_destinations = $context.RequestDestinations }
+                                    }
                                 }
                                 if ($agentUpdates) {
                                     $reply.update_policy = $answer.UpdatePolicy

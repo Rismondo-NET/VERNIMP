@@ -1,0 +1,121 @@
+package workerchan
+
+import (
+	"context"
+	"database/sql"
+	"slices"
+	"strings"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/updates"
+)
+
+// One canonical representation for the poll header, the comparison on save
+// and the audit log. Empty retains local policy. "-" explicitly grants none.
+var windowsRoleNames = []string{"iis", "ldaps", "rdgw", "rdp_listener", "rds_role", "sstp", "winrm_https"}
+
+func validWindowsRoles(value string) bool {
+	if value == "-" {
+		return true
+	}
+	if value == "" || len(value) > 96 {
+		return false
+	}
+	prev := ""
+	for _, kind := range strings.Split(value, "+") {
+		if kind <= prev || !slices.Contains(windowsRoleNames, kind) {
+			return false
+		}
+		prev = kind
+	}
+	return true
+}
+
+func validRoleReport(p AgentPoll) bool {
+	if p.WindowsRoleReport == "" {
+		return true
+	}
+	if p.Linux != nil || !updates.Newer(p.WindowsPayloadVersion, "1.1.34") {
+		return false
+	}
+	if p.WindowsRoleReport == "blocked" {
+		return true
+	}
+	src, roles, _ := strings.Cut(p.WindowsRoleReport, ":")
+	return (src == "local" || src == "managed") && validWindowsRoles(roles)
+}
+
+func (h Host) roleCapable() bool {
+	return h.Linux == nil && h.WindowsRoleReport != "" && h.WindowsRoleReport != "blocked"
+}
+
+func (h Host) allowsWindowsRole(kind string) bool {
+	if h.Linux != nil || !slices.Contains(windowsRoleNames, kind) {
+		return true
+	}
+	if h.WindowsRoleReport == "blocked" {
+		return false
+	}
+	if h.WindowsRoles == "" {
+		return true
+	}
+	return h.roleCapable() && validWindowsRoles(h.WindowsRoles) && slices.Contains(strings.Split(h.WindowsRoles, "+"), kind)
+}
+
+// A shared Windows registration can change a second service. Require
+// both roles before import and before any selection, including rollback.
+func (h Host) allowsWindowsBinding(kind string, params map[string]string) bool {
+	if !h.allowsWindowsRole(kind) {
+		return false
+	}
+	switch {
+	case kind == SSTPBinding && params[SSTPOwnerOption] == SSTPOwnerShared,
+		kind == RDSRoleBinding && params["role"] == "RDWebAccess":
+		return h.allowsWindowsRole("iis")
+	case kind == RDSRoleBinding && params["role"] == "RDRedirector":
+		return h.allowsWindowsRole("rdp_listener")
+	}
+	return true
+}
+
+// SetWindowsRoles changes only the seven service selectors. It neither enables
+// delivery nor replays a job. Refuse changes during writes, including rollback.
+func (c *Channel) SetWindowsRoles(ctx context.Context, actor, id, roles, previous, report string, admit func(*sql.Tx, Host) error) (Host, error) {
+	var out Host
+	if !validWindowsRoles(roles) || admit == nil {
+		return out, ErrInvalid
+	}
+	err := c.DB.Tx(ctx, func(tx *sql.Tx) error {
+		h, err := get(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := ready(ctx, tx); err != nil {
+			return err
+		}
+		// Removing every previously saved grant is safe even if a local veto
+		// or a downgrade prevents the agent from accepting a new selection.
+		revoke := roles == "-" && h.WindowsRoles != "" && h.Linux == nil
+		if !h.active(c.Clock.Now()) || h.ConnectionID == "" || h.Mode != ModeDeliver || (!h.roleCapable() && !revoke) ||
+			h.WindowsRoles != previous || h.WindowsRoleReport != report || roles == previous {
+			return ErrConflict
+		}
+		var busy bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_operations WHERE `+hostWrites+` AND state IN ('offered','leased'))`, id).Scan(&busy); err != nil {
+			return err
+		}
+		if busy {
+			return ErrConflict
+		}
+		if err := admit(tx, h.Host); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE worker_hosts SET windows_roles=? WHERE id=?", roles, id); err != nil {
+			return err
+		}
+		out = h.Host
+		out.WindowsRoles = roles
+		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "worker.roles_changed", ObjectType: "worker_host", ObjectID: id, Detail: map[string]any{"from": previous, "to": roles, "reported": report}})
+	})
+	return out, err
+}

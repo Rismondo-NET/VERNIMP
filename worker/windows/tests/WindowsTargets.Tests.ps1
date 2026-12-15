@@ -930,3 +930,42 @@ Describe 'Specialized worker wire and journal validation' {
         $exclusive.Dispose()
     }
 }
+
+Describe 'Windows service role policy' {
+    It 'requires all roles touched by shared services' {
+        $sstp = @{kind='sstp'; params=@{'option.sstp_owner'='IIS wildcard'}}
+        { Assert-WorkerBindingRoles $TestDrive $sstp 'sstp' } | Should -Throw -ExpectedMessage 'worker_role_consent_required'
+        { Assert-WorkerBindingRoles $TestDrive $sstp 'iis+sstp' } | Should -Not -Throw
+        $sstp.params['option.sstp_owner'] = 'SSTP only'
+        { Assert-WorkerBindingRoles $TestDrive $sstp 'sstp' } | Should -Not -Throw
+        $rds = @{kind='rds_role'; params=@{role='RDWebAccess'}}
+        { Assert-WorkerBindingRoles $TestDrive $rds 'rds_role' } | Should -Throw
+        { Assert-WorkerBindingRoles $TestDrive $rds 'iis+rds_role' } | Should -Not -Throw
+        $rds.params.role = 'RDRedirector'
+        { Assert-WorkerBindingRoles $TestDrive $rds 'iis+rds_role' } | Should -Throw
+        { Assert-WorkerBindingRoles $TestDrive $rds 'rdp_listener+rds_role' } | Should -Not -Throw
+        $rds.params.role = 'RDPublishing'
+        { Assert-WorkerBindingRoles $TestDrive $rds 'rds_role' } | Should -Not -Throw
+    }
+
+    It 'reports local defaults until the console assigns a single role' {
+        $ctx = @{ Directory = $TestDrive }
+        Get-WorkerRoleReport $ctx | Should -BeExactly 'local:iis+rdgw+rdp_listener'
+        $ctx.ConsoleRoles = 'ldaps'
+        Get-WorkerRoleReport $ctx | Should -BeExactly 'managed:ldaps'
+        { Assert-WorkerRoleConsent $TestDrive 'ldaps' $ctx.ConsoleRoles } | Should -Not -Throw
+        { Assert-WorkerRoleConsent $TestDrive 'iis' $ctx.ConsoleRoles } | Should -Throw
+        { Assert-WorkerRoleConsent $TestDrive 'ldaps' } | Should -Throw
+        Test-Path (Join-Path $TestDrive 'delivery-consent.json') | Should -BeFalse
+    }
+    It 'restricts local permissions and rejects malformed or duplicated roles' {
+        Save-WorkerRoleConsent $TestDrive
+        foreach ($value in @('-', 'ldaps+ldaps', 'rdgw+ldaps', 'ldaps+other', 'LDAPS', 'ldaps+')) {
+            { Assert-WorkerRoleConsent $TestDrive 'ldaps' $value } | Should -Throw
+        }
+        { Assert-WorkerRoleConsent $TestDrive 'ldaps' 'iis+ldaps' } | Should -Not -Throw
+        Write-WorkerText (Join-Path $TestDrive 'roles-disabled') 'disabled'
+        { Assert-WorkerRoleConsent $TestDrive 'ldaps' 'ldaps' } | Should -Throw
+        Get-WorkerRoleReport @{ Directory = $TestDrive; ConsoleRoles = 'ldaps' } | Should -BeExactly 'blocked'
+    }
+}

@@ -44,7 +44,9 @@
           consumerLink(d),
           `Version ${d.versionNumber}`,
           modeWords(d),
-          html`${pieces.deliveryChip(d, d.bindings.length === 1 ? d.bindings[0] : null)}${(model.isParked(d) || d.state === 'rolled_back') && html`<small>${V.causes.sentence(d.failure, d.error || d.cause)}</small>`}`,
+          html`${pieces.deliveryChip(d, d.bindings.length === 1 ? d.bindings[0] : null)}${(model.isParked(d) || d.state === 'rolled_back') && html`<small>${V.causes.sentence(d.failure, d.error || d.cause)}</small>`}
+            ${may('manage') && !d.consumerRemoved && !d.retired && (model.isParked(d) || d.state === 'pending') &&
+              html`<small><a href="#deployments/${d.id}">Review stop options<span class="visually-hidden"> for ${d.certificateName} on ${d.consumerName}, version ${d.versionNumber}</span></a></small>`}`,
           when(d.updatedAt),
         ]), 'Deliveries, newest first');
       return html`${title('Deliveries', 'Open a delivery to see what happened at each stage.')}
@@ -492,7 +494,10 @@
           ${j.state === 'succeeded' ? html`Check LDAPS again before reviewing delivery. ${setupHref(j) && html`<a href="${setupHref(j)}">Open binding</a>`}`
             : expired ? 'The 24-hour retry period has ended. Ask the host administrator to check the agent journal and LDAPS selection before a new review.'
               : showRetry ? 'You can resume this job for 24 hours after approval. Delivery needs a separate review.' : 'Delivery needs a separate review.'}</p>`}
+        ${j.kind === 'discovery_ct_poll' && j.cause?.code === 'discovery_ct_poll_stopped' && html`<p class="notice">This attempt cannot resume.
+          <a href="#discovery/ct-watches">Open CT watches</a>, check that the watch is active and start a new check with the current settings.</p>`}
         ${pendingPoll && html`<p class="notice" role="status">${j.cause?.evidence?.host || 'The log provider'} didn’t complete the last check.
+          ${j.cause?.evidence?.status === 429 ? 'The provider asked us to slow down.' : j.cause?.evidence?.status >= 500 ? `The provider returned HTTP ${j.cause.evidence.status}.` : ''}
           VERNIMP will try again automatically at ${when(j.nextRunAt)}. Earlier results remain available.</p>`}
         ${stopped && html`<p>${j.error || 'The check was cancelled.'}</p>`}
         ${recovery && html`<p class="notice" role="status">${model.issueGuidance[recovery]} <a href="#certificates/${j.subjectId}">Open certificate</a></p>`}

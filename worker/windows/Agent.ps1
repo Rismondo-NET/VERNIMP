@@ -154,7 +154,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
         if (!$Context['BindingInitialization']) { throw 'operation_refused' }
         $mayRead = { if ((& $clock.Elapsed) -ge $Deadline) { throw 'lease_expired' } }.GetNewClosure()
         $target = if ($op.Contains('fingerprint')) { $op.fingerprint } else { '' }
-        return (Read-WorkerLdapsPreflight $op.binding.params.dc_fqdn $target $Journal (& $clock.Utc) $Context.Directory $mayRead -IncludeNames:($Context['LdapsServedNames'] -eq $true) -SelectServed:($Context['LdapsSelectServed'] -eq $true))
+        return (Read-WorkerLdapsPreflight $op.binding.params.dc_fqdn $target $Journal (& $clock.Utc) $Context.Directory $mayRead -IncludeNames:($Context['LdapsServedNames'] -eq $true) -SelectServed:($Context['LdapsSelectServed'] -eq $true) -ConsoleRoles $Context['ConsoleRoles'])
     }
     if ($op.kind -ceq 'initialize_binding') { return (Invoke-WorkerLdapsInitialization $Context $op $Journal $Lease.id $mayWrite) }
     $certs = Get-WorkerCertificates
@@ -214,7 +214,9 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                 if ($op.binding.kind -ceq 'ldaps' -and $null -ne $Journal['LdapsInit'] -and
                     !(Resolve-WorkerLdapsInitAbsence $Journal)) { throw 'binding_ldaps_initialize_pending' }
                 $roleIntent = Test-WorkerRoleBindIntent $op.binding
-                if ($roleIntent) { Assert-WorkerRoleConsent $Context.Directory $op.binding.kind }
+                if ($roleIntent -or $Context['ConsoleRoles']) {
+                    Assert-WorkerBindingRoles $Context.Directory $op.binding $Context['ConsoleRoles']
+                } elseif (Test-WorkerRoleBlock $Context.Directory) { throw 'worker_role_consent_required' }
                 $priorOnHost = $Journal.Previous[$bindingKey]
                 $writtenOnHost = $Journal.Written[$bindingKey]
                 $current = $null

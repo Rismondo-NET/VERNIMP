@@ -150,9 +150,11 @@ Exit codes 10 to 16 change nothing on the host.
 
 ### Check the Windows agent
 
-Open the agent's **Status** window and choose **Certificates and bindings**. You can also right-click the tray icon and choose **Diagnostics: certificates and bindings…**. The console opens the host's last report. Choose **Inspect host** for a fresh read. It shows local service references, installed certificates and the result for each discovery source. A partial result can omit bindings. The console never starts a delivery from this link.
+Open the agent's **Status** window and choose **Certificates and bindings**, or choose **Certificates and bindings on this computer…** from the tray menu. Windows asks for local administrator access. The window reads the installed certificates and service references on this computer, even when the console is offline. Close it and open it again for a new reading. Closing the prompt cancels the inspection. The report stays local.
 
-If the console is offline, run the following in an administrator PowerShell window on the computer with the updated Windows agent.
+To view the last report in the console, open **Hosts**, choose the computer and select **Inspect host** for a fresh read. A partial inspection can omit bindings. Neither action starts delivery.
+
+For the local command-line report, run the following in an administrator PowerShell window on the computer with the updated Windows agent.
 
 ```powershell
 & "$env:ProgramFiles\VERNIMP Agent\tray\vernimp-agent.exe" diagnostics
@@ -300,14 +302,14 @@ The host must be **active**. A request can be made while it is in **Inspect only
 
 ### Ask from the computer
 
-- **Windows.** Right-click the VERNIMP tray icon and choose **Request certificate…**. Check **This computer**, then choose **Send request**. The agent uses this computer’s enrolled identity. You need no code, browser, console address or sign-in. An administrator decides whether to continue and where the certificate goes. Opening the page sends nothing.
-- **Windows with a browser.** Choose **Open in browser** instead if you want to suggest a destination or use a console account. The tray shows a one-use code when available. You can enter the code in the browser or sign in. The link needs an HTTPS address in **Settings → Console address** and a reported host name.
+- **Windows.** Right-click the VERNIMP tray icon and choose **Request certificate…**. Check **This computer**. A console administrator chooses the destination by default. If [Windows tray suggestions](../RUNBOOK.md#windows-request-destinations) are allowed, a local Windows administrator can suggest the store or a service from the latest inspection. Choose **Send request** to submit. The agent uses this computer’s enrolled identity. You need no code, browser, console address or sign-in. An administrator decides whether to continue and where the certificate goes. Opening the page sends nothing.
+- **Windows with a browser.** Choose **Open in browser** to use a code or a console account. A code identifies only the computer, so a console administrator always chooses the destination for a Windows code request. The tray shows a one-use code when available. You can enter the code in the browser or sign in. The link needs an HTTPS address in **Settings → Console address** and a reported host name.
 - **Linux with a browser.** Run `sudo vernimp-agent request` in a terminal. It prints a link to open in a trusted browser on any computer and, when one is available, the request code. Redirected output contains only the link, never the code.
 - **Linux without a browser.** Run `sudo vernimp-agent request --submit`. The agent sends the request with its enrolled identity, so no code or browser is needed. To suggest a destination, add `--destination nginx`, `tomcat`, `openclaw` or `files`. Without the option, the administrator chooses. Windows has no `--submit`; use the tray.
 
 ### Enter the request in the console
 
-**Without a console account**, enter the request code shown by the agent and choose **Continue**. Check that the console shows the same computer name. Select a destination and choose **Send request**. A code works once, only for that computer, and for at most ten minutes. It also stops working when the server restarts. If it is refused, get the current code from the tray or run `sudo vernimp-agent request` again. The link never contains the code.
+**Without a console account**, enter the request code shown by the agent and choose **Continue**. Check that the console shows the same computer name. Select a destination if offered, then choose **Send request**. A code works once, only for that computer, and for at most ten minutes. It also stops working when the server restarts. If it is refused, get the current code from the tray or run `sudo vernimp-agent request` again. The link never contains the code.
 
 **Continue** only looks the code up and lists the destinations. It never uses the code up. **Send request** decides:
 
@@ -327,12 +329,17 @@ The tray and `sudo vernimp-agent request` show the code from the agent's latest 
 
 ### What the person who asked sees
 
-The tray and Linux command show whether VERNIMP accepted the request for review. Only an administrator can see the decision. Sending installs nothing.
+The tray and Linux command show whether VERNIMP accepted the request for review. Sending installs nothing.
 
-On Windows, the service sends at most one direct request between successful check-ins, while it has time before the next one. If it is busy, nothing is queued. Wait a few seconds, choose **Back**, then choose **Send request**. If VERNIMP may have received the request, ask an administrator to check **Requests → From enrolled computers** before sending another. The tray never sends again on its own.
+In the Windows tray, **Requests → This submission** shows the result of your send. **Latest on host** shows the most recent device request for this computer, including one made with a browser code. It can show **No request on record**, **Waiting for review**, **Approved** or **Declined**. A new send hides the previous decision until the next check-in. Approval alone never issues or installs a certificate.
 
-- **Sending the same request again** while it is still waiting keeps the existing one. No second request is created.
+If you see **Receipt unknown**, wait for the next check-in. The latest request can belong to someone else on this computer or to an earlier attempt. Ask an administrator to confirm before sending again. Older versions and stale connections can leave **Latest on host** unavailable. Only administrators can list or decide requests in the console.
+
+On Windows, the service sends at most one direct request between successful check-ins, while it has time before the next one. If it is busy, nothing is queued. Wait a few seconds, choose **Back**, check the selected destination, then choose **Send request**. If the destination is no longer available, review the new choices first. If VERNIMP may have received the request, ask an administrator to check **Requests → From enrolled computers** before sending another. The tray never sends again on its own.
+
+- **Sending the same request again** while it is still waiting and the destination is still offered keeps the existing one. No second request is created.
 - **A different destination** while one request is waiting is refused (HTTP 409). Ask an administrator to decide the waiting request first. The request code stays valid.
+- **A suggestion no longer allowed** is refused even if the tray showed it earlier. Wait for the next check-in. If the choice is still missing, ask the console administrator to review the setting or inspect the host.
 - **After a decline** no request is waiting for the computer. A new request is accepted, so first ask the administrator why it was declined.
 
 ### Review a request
@@ -395,6 +402,10 @@ Delivery renews LDAPS only from the one certificate selected in `NTDS\My`, and c
 Do not retry these deliveries unchanged. They stop again for the same reason. After a delivery, check the served certificate on port 636. A store import alone does not prove which certificate the listener serves.
 
 A stopped or starting NTDS service gives `binding_ldaps_dc_unavailable`. That one is retried a bounded number of times before the delivery parks with it. Before every import to a domain controller, the server has the agent read the selection again in the same step; an import whose read is more than 5 minutes old is not handed out (see [Worker protocol: import gate](../WORKER-PROTOCOL.md#first-setup-of-an-ldaps-binding)).
+
+#### Service roles on Windows
+
+Windows service worker 1.1.35 reports its service roles. A global administrator can change them in **Hosts → Windows service roles → Edit service roles**. [Review the scope and confirmation](../RUNBOOK.md#change-windows-service-roles). A local administrator can block service changes with the service installer’s `-ReadOnly`. The local `-EnableDelivery` choice removes that block. An existing console selection still limits which services the agent can change.
 
 #### First LDAPS setup
 

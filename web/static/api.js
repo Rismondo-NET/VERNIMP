@@ -195,6 +195,8 @@
     host: ['GET', '/api/v1/hosts/{id}'],
     hostInventory: ['GET', '/api/v1/hosts/{id}/inventory'],
     inspectHost: ['POST', '/api/v1/hosts/{id}/inspect'],
+    renameHost: ['PUT', '/api/v1/hosts/{id}/display-name'],
+    setHostRoles: ['POST', '/api/v1/hosts/{id}/windows-roles'],
     setHostMode: ['POST', '/api/v1/hosts/{id}/mode'],
     setHostAgentUpdatePolicy: ['POST', '/api/v1/hosts/{id}/agent-update-policy'],
     updateHostAgent: ['POST', '/api/v1/hosts/{id}/agent-update'],

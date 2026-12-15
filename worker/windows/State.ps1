@@ -309,7 +309,52 @@ function Save-WorkerRoleConsent([string] $Directory) {
     $consent = @{ version = $script:WorkerV1.Agent; kinds = @('iis','rdgw','rdp_listener','ldaps','winrm_https','sstp','rds_role') }
     Write-WorkerText (Join-Path $Directory 'delivery-consent.json') (ConvertTo-Json -Compress $consent)
 }
-function Assert-WorkerRoleConsent([string] $Directory, [string] $Kind) {
+# A service operator can veto console role grants locally. Unmanaged
+# scheduled tasks never accept a server policy.
+function Test-WorkerRoleBlock([string] $Directory) {
+    return [IO.File]::Exists((Join-Path $Directory 'roles-disabled'))
+}
+function Test-WorkerRoleSet([string] $Value) {
+    if ($Value -ceq '-') { return $true }
+    if (!$Value -or $Value.Length -gt 96) { return $false }
+    $previous = ''
+    foreach ($part in $Value.Split('+')) {
+        if ($part -cnotin @('iis','ldaps','rdgw','rdp_listener','rds_role','sstp','winrm_https') -or
+            [string]::CompareOrdinal($previous,$part) -ge 0) { return $false }
+        $previous = $part
+    }
+    return $true
+}
+function Get-WorkerRoleReport($Context) {
+    if (Test-WorkerRoleBlock $Context.Directory) { return 'blocked' }
+    if ($Context['ConsoleRoles']) {
+        if (!(Test-WorkerRoleSet $Context.ConsoleRoles)) { return 'blocked' }
+        return ('managed:' + $Context.ConsoleRoles)
+    }
+    # The original three selectors use the host delivery mode alone.
+    $names = foreach ($kind in @('iis','ldaps','rdgw','rdp_listener','rds_role','sstp','winrm_https')) {
+        if ($kind -cin @('iis','rdgw','rdp_listener')) { $kind; continue }
+        try { Assert-WorkerRoleConsent $Context.Directory $kind; $kind } catch { }
+    }
+    return ('local:' + ($names -join '+'))
+}
+function Assert-WorkerBindingRoles([string] $Directory, $Binding, [string] $ConsoleRoles) {
+    Assert-WorkerRoleConsent $Directory $Binding.kind $ConsoleRoles
+    if (!$ConsoleRoles) { return }
+    if (($Binding.kind -ceq 'sstp' -and $Binding.params['option.sstp_owner'] -ceq 'IIS wildcard') -or
+        ($Binding.kind -ceq 'rds_role' -and $Binding.params['role'] -ceq 'RDWebAccess')) {
+        Assert-WorkerRoleConsent $Directory 'iis' $ConsoleRoles
+    }
+    if ($Binding.kind -ceq 'rds_role' -and $Binding.params['role'] -ceq 'RDRedirector') {
+        Assert-WorkerRoleConsent $Directory 'rdp_listener' $ConsoleRoles
+    }
+}
+function Assert-WorkerRoleConsent([string] $Directory, [string] $Kind, [string] $ConsoleRoles = '') {
+    if (Test-WorkerRoleBlock $Directory) { throw 'worker_role_consent_required' }
+    if ($ConsoleRoles) {
+        if (!(Test-WorkerRoleSet $ConsoleRoles) -or $Kind -cnotin $ConsoleRoles.Split('+')) { throw 'worker_role_consent_required' }
+        return
+    }
     try {
         $path = Join-Path $Directory 'delivery-consent.json'
         if (([IO.FileInfo]::new($path)).Length -gt 1024) { throw 'worker_role_consent_required' }

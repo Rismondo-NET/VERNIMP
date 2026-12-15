@@ -372,6 +372,8 @@ func main() {
 				w.Header().Del(requestCodeHeader)
 			case 10:
 				// On every route and status, not only on a successful poll.
+				w.Header().Set("Vernimp-Request-Destinations", "auto,iis,rdgw")
+				w.Header().Set("Vernimp-Request-Status", "pending")
 				w.Header().Set(requestCodeHeader, fixedRequestCode)
 			case 11:
 				w.Header().Set("Vernimp-Worker-Features", w.Header().Get("Vernimp-Worker-Features")+", certificate-details")

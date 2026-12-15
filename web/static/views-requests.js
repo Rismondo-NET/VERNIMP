@@ -113,6 +113,17 @@
       field.value = '';
       field.focus();
     };
+    function showChoices(destinations) {
+      const autoOnly = destinations.length === 1 && destinations[0] === 'auto';
+      ui.put(choice, autoOnly ? html`<p id="device-auto" tabindex="-1">A console administrator will choose the destination.</p>`
+        : html`<div class="field">
+          <label for="device-destination">What will use this certificate?</label>
+          <select id="device-destination">${destinations.map((d) => html`<option value="${d}">${destinationName(d)}</option>`)}</select>
+          <small>If your service is missing, choose “Let the administrator choose”. The administrator can inspect the host first.</small>
+        </div>`);
+      choice.hidden = false;
+      $(autoOnly ? '#device-auto' : '#device-destination').focus();
+    }
     let keep = false; // the accepted code stays in the field when only the destination was refused
     form.onsubmit = async (event) => {
       event.preventDefault();
@@ -130,21 +141,15 @@
         if (!sending) {
           const { destinations } = await api.call('deviceRequestOptions', { body });
           if (!form.isConnected) return;
-          ui.put(choice, html`<div class="field">
-            <label for="device-destination">What will use this certificate?</label>
-            <select id="device-destination">${destinations.map((d) => html`<option value="${d}">${destinationName(d)}</option>`)}</select>
-            <small>If your service is missing, choose “Let the administrator choose”. The administrator can inspect the host first.</small>
-          </div>`);
-          choice.hidden = false;
           // The accepted code is settled: it is not typed again, and signing in instead is no longer the question.
           codeField.hidden = true;
           verified.hidden = false;
           if (signInBox) signInBox.hidden = true;
           submit.textContent = 'Send request';
-          $('#device-destination').focus();
+          showChoices(destinations);
           return;
         }
-        body.destination = $('#device-destination').value;
+        body.destination = $('#device-auto') ? 'auto' : $('#device-destination').value;
         await api.call('submitDeviceRequest', { body });
         if (!form.isConnected) return;
         // 202 is also the answer when the same request was already waiting: it is kept, never doubled.
@@ -203,10 +208,8 @@
       try {
         const { destinations } = await api.call('deviceRequestOptions', { body: { hostname, code } });
         if (!form.isConnected) return;
-        const select = $('#device-destination');
-        ui.put(select, html`${destinations.map((d) => html`<option value="${d}">${destinationName(d)}</option>`)}`);
-        say(`${destinationName(refused)} is no longer offered for ${hostname}. Choose another destination; the code you entered still works.`, 'info');
-        select.focus();
+        showChoices(destinations);
+        say(`${destinationName(refused)} is no longer offered for ${hostname}. Review the destination before sending again, as the code you entered still works.`, 'info');
       } catch {
         if (!form.isConnected) return;
         reset();

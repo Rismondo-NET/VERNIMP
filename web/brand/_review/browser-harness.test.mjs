@@ -3,7 +3,7 @@
 // times is enough; anything else fails with words, and cleanup never reaches beyond what was started here.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readActivePort, removeProfile, stopTree } from './browser.mjs';
+import { browserCommands, readActivePort, removeProfile, stopTree } from './browser.mjs';
 
 const busy = () => Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
 const scripted = (answers) => {
@@ -63,4 +63,24 @@ test('the profile is removed with retries for files Edge still holds, and a fail
   assert.equal(options.recursive, true);
   assert.ok(options.maxRetries >= 5 && options.retryDelay > 0);
   assert.equal(removeProfile('profile-dir', () => { throw busy(); }), false);
+});
+
+
+test('a stalled command fails without its arguments and a late reply is ignored', async () => {
+  const socket = { send() {} };
+  const send = browserCommands(socket, () => {}, 15);
+  await assert.rejects(send('Runtime.evaluate', { expression: 'fixture' }),
+    (error) => error.message === 'Runtime.evaluate: Edge did not respond within the deadline');
+  const current = send('Page.enable');
+  socket.onmessage({ data: JSON.stringify({ id: 1, result: 'late' }) });
+  socket.onmessage({ data: JSON.stringify({ id: 2, result: 'expected' }) });
+  assert.equal(await current, 'expected');
+});
+
+test('Edge disconnect rejects outstanding and future commands', async () => {
+  const socket = { send() {} };
+  const send = browserCommands(socket, () => {});
+  const waiting = [send('Page.enable'), send('Network.enable')];
+  socket.onclose();
+  await Promise.all([...waiting, send('Runtime.enable')].map((p) => assert.rejects(p, /Edge disconnected/)));
 });

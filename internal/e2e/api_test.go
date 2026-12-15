@@ -194,6 +194,8 @@ var minimumRole = map[string]string{
 	"GET /api/v1/hosts/{id}":                            "viewer",
 	"GET /api/v1/hosts/{id}/inventory":                  "viewer",
 	"POST /api/v1/hosts/{id}/inspect":                   "operator",
+	"PUT /api/v1/hosts/{id}/display-name":               "admin",
+	"POST /api/v1/hosts/{id}/windows-roles":             "admin",
 	"POST /api/v1/hosts/{id}/mode":                      "operator",
 	"POST /api/v1/hosts/{id}/agent-update-policy":       "admin",
 	"POST /api/v1/hosts/{id}/agent-update":              "admin",

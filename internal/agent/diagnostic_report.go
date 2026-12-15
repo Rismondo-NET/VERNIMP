@@ -59,7 +59,26 @@ func localReport(raw []byte) (string, error) {
 		if cert.Fingerprint != "" {
 			leaf[cert.Fingerprint] = i + 1
 		}
-		fmt.Fprintf(&out, "\n[%d] SHA-256 %q\n", i+1, cert.Fingerprint)
+		label := d.Friendly
+		if label == "" {
+			label = d.CN
+		}
+		if label == "" {
+			label = d.Name
+		}
+		if label == "" && len(d.DNS) > 0 {
+			label = d.DNS[0]
+		}
+		if label == "" {
+			label = "Unnamed certificate"
+		}
+		fmt.Fprintf(&out, "\n[%d] %q\n", i+1, label)
+		for _, use := range r.Discovery.Uses {
+			if cert.Fingerprint != "" && use.Fingerprint == cert.Fingerprint {
+				fmt.Fprintf(&out, "    Used by        %q  %q\n", use.Provider, use.Place)
+			}
+		}
+		fmt.Fprintf(&out, "    SHA-256        %q\n", cert.Fingerprint)
 		if d.Friendly != "" {
 			fmt.Fprintf(&out, "    Friendly name  %q\n", d.Friendly)
 		}

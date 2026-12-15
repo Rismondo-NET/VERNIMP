@@ -13,9 +13,8 @@ paths:
     post:
       summary: Show destination hints for a valid local request code
       description: >-
-        Lists the destinations this host may ask for now, and no others: the submission routes, guest and the agent's own
-        channel, accept exactly these. A Windows host is offered auto and its certificate store, plus each service its latest
-        inspection could read (windows_ldaps only once a directory listener was read). A Linux host is offered auto, plus files,
+        Lists destinations for a local code. Windows codes offer only auto. Only the authenticated Windows agent
+        can suggest another destination when the administrator permits it. A Linux host is offered auto, plus files,
         nginx, tomcat or openclaw only when the local scope it reported grants paths and, where the profile needs one, a unit for
         it. Looking does not spend the code. A valid code gives back the token it took from the shared anonymous sign-in budget;
         a refusal (403, the same for a wrong code and a wrong host name) keeps costing it.
@@ -34,7 +33,7 @@ paths:
                 code: {type: string, writeOnly: true, minLength: 10, maxLength: 10}
       responses:
         '200':
-          description: The agent's platform and latest inspection determine these choices.
+          description: Choices for this code and platform.
           content:
             application/json:
               schema:
@@ -56,7 +55,7 @@ paths:
         a different destination while a request of the host is already waiting for review, is refused with 409 and a sentence that
         names no host; the code stays valid for another attempt. Asking again for the waiting destination answers 202 without a
         second request. An accepted request spends the code. The agent's own channel (POST /worker/v1/certificate-requests)
-        applies the same destination and pending-request rules.
+        applies the same pending-request rules and can offer Windows hints to a local administrator.
       operationId: submitDeviceRequest
       security: []
       requestBody:
@@ -2516,7 +2515,12 @@ paths:
     put:
       summary: Change one request or adoption setting
       operationId: put_settings_access_policy
-      description: Fresh administrator confirmation required. Provide the current revision. Server limits apply even after later configuration changes.
+      description: >-
+        Fresh administrator confirmation and the current revision are required. Server limits always apply.
+        windowsDestinations enables Windows tray suggestions by default for local administrators. Initially off.
+        hostDestination sets an active Windows host to inherit that default, require a console administrator
+        (admin), or allow suggestions (host). Both settings share the access policy revision. Read back the
+        host override from GET /api/v1/hosts/{id}. Neither setting authorizes issuance or delivery.
       x-role: admin
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -2527,11 +2531,25 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [feature, enabled, revision]
+              required: [feature, revision]
+              oneOf:
+                - required: [enabled]
+                  properties:
+                    feature: {enum: [requests, preauthorization, adoption, unassigned, windowsDestinations]}
+                  not:
+                    anyOf:
+                      - required: [hostId]
+                      - required: [choice]
+                - required: [hostId, choice]
+                  properties:
+                    feature: {enum: [hostDestination]}
+                  not: {required: [enabled]}
               properties:
                 ownPassword: {type: string, writeOnly: true}
                 reauthId: {type: string}
-                feature: {type: string, enum: [requests, preauthorization, adoption, unassigned]}
+                feature: {type: string, enum: [requests, preauthorization, adoption, unassigned, windowsDestinations, hostDestination]}
+                hostId: {$ref: '#/components/schemas/WorkerID'}
+                choice: {type: string, enum: [inherit, admin, host]}
                 enabled: {type: boolean}
                 revision: {type: integer, format: int64, minimum: 1}
       responses:
@@ -7511,6 +7529,60 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/WorkerHost'}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/hosts/{id}/display-name:
+    put:
+      summary: Rename an enrolled host in the console
+      description: >-
+        Changes only the display label. The hostname, identity, connection and certificate bindings stay unchanged.
+        Send the previous display_name as currentName (empty if unset). A stale edit returns 409. An empty name
+        removes the label. Changes are recorded as worker.renamed.
+      operationId: renameHost
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, currentName]
+              properties:
+                name: {type: string, minLength: 0, maxLength: 64, description: The new name.}
+                currentName: {type: string, description: Previous label or an empty string.}
+      responses:
+        '204': {description: 'Renamed, or the name was already the requested one.'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/hosts/{id}/windows-roles:
+    post:
+      summary: Replace the allowed Windows service roles for one delivering host
+      description: Requires a current Windows agent report except to revoke all previously saved roles. For a missing report send an empty string. Production requires a single-use enable_worker_delivery approval for the host. A stale report or policy, or an unfinished write, prevents the change.
+      x-role: admin
+      parameters: [{$ref: '#/components/parameters/WorkerHostID'}, {$ref: '#/components/parameters/CSRF'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [roles, previous, report]
+              properties:
+                roles: {type: string, description: 'Sorted unique roles joined by + (iis, ldaps, rdgw, rdp_listener, rds_role, sstp, winrm_https) or - for none.'}
+                previous: {type: string, description: 'Previous windows_roles or an empty string for local control.'}
+                report: {type: string, description: 'Exact windows_role_report reviewed by the administrator.'}
+      responses:
+        '200':
+          description: Host with the saved policy
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkerHost'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/hosts/{id}/agent-update-policy:
     post:
       summary: Set the host's software update policy
@@ -7962,6 +8034,12 @@ paths:
           description: Leased operation; import secrets appear only on this channel
           headers:
             Vernimp-Request-Code: {schema: {type: string, pattern: '^[A-HJ-NP-Z2-9]{10}$'}, description: Optional one-use request code for the local user. Expires after ten minutes.}
+            Vernimp-Request-Destinations:
+              schema: {type: string, pattern: '^auto(,windows_store)?(,windows_ldaps)?(,iis)?(,rdp_listener)?(,rdgw)?(,winrm_https)?(,sstp)?(,rds_role)?$'}
+              description: Optional Windows request hints with the code. Missing or invalid means auto only.
+            Vernimp-Request-Status:
+              schema: {type: string, enum: [none, pending, approved, declined]}
+              description: Optional latest device request state for the authenticated Windows host, including during a pause. It conveys no permission to issue or deliver.
             Vernimp-Agent-Update-Policy: {schema: {$ref: '#/components/schemas/AgentUpdatePolicy'}}
             Vernimp-Agent-Rollback-Override: {schema: {type: string, pattern: '^[a-f0-9]{64}$'}, description: Exact SHA-256 covered by a spent single-use update approval for this lease.}
             Vernimp-Linux-Removed-Receipts: {schema: {type: string}, description: A comma-separated subset of requested receipt keys whose bindings were removed. A dash enables the check with no removals.}
@@ -7972,6 +8050,12 @@ paths:
           description: Idle or an offer was withheld, including after approval revocation.
           headers:
             Vernimp-Request-Code: {schema: {type: string, pattern: '^[A-HJ-NP-Z2-9]{10}$'}, description: Optional one-use request code for the local user. Expires after ten minutes.}
+            Vernimp-Request-Destinations:
+              schema: {type: string, pattern: '^auto(,windows_store)?(,windows_ldaps)?(,iis)?(,rdp_listener)?(,rdgw)?(,winrm_https)?(,sstp)?(,rds_role)?$'}
+              description: Optional Windows request hints with the code. Missing or invalid means auto only.
+            Vernimp-Request-Status:
+              schema: {type: string, enum: [none, pending, approved, declined]}
+              description: Optional latest device request state for the authenticated Windows host, including during a pause. It conveys no permission to issue or deliver.
             Vernimp-Agent-Update-Policy: {schema: {$ref: '#/components/schemas/AgentUpdatePolicy'}}
             Vernimp-Agent-Update-Ack: {schema: {$ref: '#/components/schemas/WorkerID'}, description: The server accepted this attempt's version or rollback readback.}
             Vernimp-Linux-Removed-Receipts: {schema: {type: string}, description: A comma-separated subset of requested receipt keys whose bindings were removed. A dash enables the check with no removals.}
@@ -7981,7 +8065,9 @@ paths:
     post:
       summary: Submit a request for the authenticated worker's own host
       description: >-
-        The destination must be one POST /api/v1/device-requests/options would list for this host now. An unknown destination
+        Windows defaults to auto. With suggestions enabled the authenticated agent may also request windows_store
+        and service hints from the latest inspection, as advertised in Vernimp-Request-Destinations. Linux uses
+        the same local scope as POST /api/v1/device-requests/options. The server rechecks each submission. An unknown destination
         name is 400. A destination not offered now, or a different destination while a request of this host is waiting for
         review, is 409 with a sentence that says what to do and names no host. 403 while certificate requests are switched off.
       security: []
@@ -10084,8 +10170,13 @@ components:
     DiscoveryCTIssuance:
       type: object
       additionalProperties: false
-      required: [sighting, fingerprint, issuer, serial, names, notBefore, notAfter, firstSeen, class]
+      required: [sourceId, sighting, fingerprint, issuer, serial, names, notBefore, notAfter, firstSeen, class]
       properties:
+        sourceId: {type: string, description: Saved CT source that reported this sighting.}
+        sourceIds:
+          type: array
+          items: {type: string}
+          description: Both selected sources when they reported the same issuance. The watch counts it once.
         sighting: {type: string}
         fingerprint: {type: string}
         issuer: {type: string}
@@ -10103,7 +10194,15 @@ components:
       type: object
       required: [sourceId, domain]
       properties:
-        sourceId: {type: string}
+        sourceId: {type: string, description: Saved primary CT source for every new poll.}
+        fallbackSourceId:
+          type: string
+          description: >-
+            Optional ID of a different saved CT source authorized to receive this domain.
+            Omit or set to an empty string to disable fallback on create or update.
+            After a request timeout or HTTP 429, 500, 502, 503 or 504 on the primary,
+            remaining attempts in this poll use the selected fallback within the same retry budget.
+            A change to either source or the watch invalidates queued attempts.
         domain: {type: string, description: One DNS domain without a wildcard. Includes its subdomains.}
         intervalSeconds: {type: integer, minimum: 60, maximum: 2592000, default: 3600}
         expectedIssuers:
@@ -10123,6 +10222,9 @@ components:
           lastRunId: {type: string}
           lastRunState: {type: string}
           lastPollPartial: {type: boolean, description: The completed poll hit its response or entry limit.}
+          lastPollSourceId: {type: string, description: Source that completed the latest poll if recorded.}
+          lastFallbackSourceId: {type: string, description: Fallback selected for retry in the latest poll. Selection alone does not confirm contact or success.}
+          lastFallbackReason: {type: string, enum: [rate_limit, server_error, timeout], description: Primary failure that selected the fallback in the latest poll.}
     DiscoveryCTWatches:
       type: object
       additionalProperties: false
@@ -10717,11 +10819,12 @@ components:
     AccessPolicy:
       type: object
       additionalProperties: false
-      required: [revision, requests, preauthorization, adoption, unassigned, ruleCount]
+      required: [revision, requests, windowsDestinations, preauthorization, adoption, unassigned, ruleCount]
       properties:
         revision: {type: integer, format: int64}
         ruleCount: {type: integer}
         requests: {$ref: '#/components/schemas/AccessOption'}
+        windowsDestinations: {$ref: '#/components/schemas/AccessOption'}
         preauthorization: {$ref: '#/components/schemas/AccessOption'}
         adoption: {$ref: '#/components/schemas/AccessOption'}
         unassigned: {$ref: '#/components/schemas/AccessOption'}
@@ -10734,10 +10837,24 @@ components:
         action: {type: string, enum: [user.create, user.disable, user.enable, user.change_role, user.reset_password, user.retire, access.configure, sign_in.configure, sign_in.prepare, sign_in.activate, sign_in.deactivate, ldap.configure, ldap.activate, ldap.deactivate, approve_certificate_request]}
         policy:
           type: object
-          required: [feature, enabled, revision]
+          required: [feature, revision]
+          oneOf:
+            - required: [enabled]
+              properties:
+                feature: {enum: [requests, preauthorization, adoption, unassigned, windowsDestinations]}
+              not:
+                anyOf:
+                  - required: [hostId]
+                  - required: [choice]
+            - required: [hostId, choice]
+              properties:
+                feature: {enum: [hostDestination]}
+              not: {required: [enabled]}
           additionalProperties: false
           properties:
-            feature: {type: string, enum: [requests, preauthorization, adoption, unassigned]}
+            feature: {type: string, enum: [requests, preauthorization, adoption, unassigned, windowsDestinations, hostDestination]}
+            hostId: {$ref: '#/components/schemas/WorkerID'}
+            choice: {type: string, enum: [inherit, admin, host]}
             enabled: {type: boolean}
             revision: {type: integer, format: int64, minimum: 1}
         requestId: {type: string, description: Required when confirming a production certificate request.}
@@ -10892,6 +11009,19 @@ components:
         not_after: {type: string, format: date-time}
         agent_version: {type: string}
         supportsBindingInitialization: {type: boolean, description: Whether the reported agent can check an initial service selection. Ordinary delivery has its own checks.}
+        display_name: {type: string, description: Optional console label. The reported hostname remains unchanged.}
+        destinationPolicy:
+          type: object
+          description: Administrator view of one active Windows host. Locked when certificate requests are disabled.
+          additionalProperties: false
+          required: [revision, default, choice, locked]
+          properties:
+            revision: {type: integer, format: int64}
+            default: {type: string, enum: [admin, host]}
+            choice: {type: string, enum: [inherit, admin, host]}
+            locked: {type: boolean}
+        windows_roles: {type: string, description: 'Configured service roles separated by + or - for none. Omitted while using local settings.'}
+        windows_role_report: {type: string, description: 'Last authenticated Windows poll. local:roles or managed:roles, blocked for a local refusal. Older agents normally omit this report. A previously reported block remains until an updated agent confirms a new state.'}
         windows_payload_version: {type: string, description: Last PowerShell worker payload version advertised by the Windows host.}
         agent_update_policy: {$ref: '#/components/schemas/AgentUpdatePolicy'}
         agent_update_policy_source: {type: string, enum: [default, override], description: Source of the effective production policy.}
@@ -13991,6 +14121,7 @@ components:
           type: string
         adapter:
           type: string
+        systemManaged: {type: boolean, description: The console manages this consumer.}
         adapterType:
           type: string
         environment:
@@ -14168,6 +14299,7 @@ components:
           type: string
         adapter:
           type: string
+        systemManaged: {type: boolean, description: The console manages this consumer.}
         adapterType:
           type: string
         environment:

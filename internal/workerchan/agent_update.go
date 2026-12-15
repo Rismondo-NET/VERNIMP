@@ -25,6 +25,7 @@ const AgentUpdateLeaseDuration = 5 * time.Minute
 const agentUpdateWindow = 10*time.Minute + AgentUpdateLeaseDuration
 
 type AgentPoll struct {
+	WindowsRoleReport       string
 	Enrollment              bool
 	EnrollmentRecovery      bool
 	DNSChallenge            bool

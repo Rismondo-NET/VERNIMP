@@ -21,6 +21,10 @@ api:PUT /api/v1/settings/access-policy
 setting:PUT /api/v1/settings/access-policy#feature
 setting:PUT /api/v1/settings/access-policy#enabled
 `},
+	{step: "excluded", reason: "A Windows destination override requires an enrolled host that has reported its platform. Set it in Hosts after enrollment.", items: `
+setting:PUT /api/v1/settings/access-policy#hostId
+setting:PUT /api/v1/settings/access-policy#choice
+`},
 	{step: "excluded", reason: "The access editor supplies the revision to reject a stale choice.", items: `
 setting:PUT /api/v1/settings/access-policy#revision
 `},
@@ -359,6 +363,8 @@ api:PUT /api/v1/connection-profiles/{id}/pins
 api:GET /api/v1/hosts/{id}
 api:POST /api/v1/hosts/{id}/confirm
 api:POST /api/v1/hosts/{id}/mode
+api:PUT /api/v1/hosts/{id}/display-name
+api:POST /api/v1/hosts/{id}/windows-roles
 api:POST /api/v1/hosts/{id}/pkcs12-passwords
 setting:POST /api/v1/hosts/{id}/pkcs12-passwords#password
 `},
@@ -522,7 +528,7 @@ api:POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/preview
 api:POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth
 api:POST /api/v1/consumers/{id}/bindings/{bindingId}/preflights
 `},
-	{step: "excluded", reason: "Deleting saved schedules, CT monitoring and adopting discovered certificates are administrative tasks after initial setup.", items: `
+	{step: "excluded", reason: "Deleting saved schedules, CT monitoring and adopting discovered certificates are administrative tasks after initial setup. CT fallback requires explicit authorization to share each watched domain with a second saved source.", items: `
 api:DELETE /api/v1/discovery/ct-watches/{id}
 api:DELETE /api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement
 api:DELETE /api/v1/discovery/scan-jobs/{id}

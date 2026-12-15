@@ -2,7 +2,9 @@ package workerchan
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -32,36 +34,38 @@ func ValidRequestDestination(platform, destination string) bool {
 	return true
 }
 
-// RequestDestinations lists the store and services the latest Windows
-// inspection could read. Linux requests are hints for local policy review.
-func (c *Channel) RequestDestinations(ctx context.Context, h Host) ([]string, error) {
+// WindowsRequestDestinations reads the latest inventory inside the same
+// transaction as the policy check and submission. Only request hints cross
+// the channel, never service selectors or certificate details.
+func WindowsRequestDestinations(ctx context.Context, q store.Querier, id string) ([]string, error) {
 	choices := []string{"auto"}
-	switch h.BindingPlatform() {
-	case "linux":
-		return append(choices, "files", "nginx", "tomcat", "openclaw"), nil
-	case "windows":
-		choices = append(choices, WindowsStoreBinding)
-		observations, err := c.Observations(ctx, h.ID)
-		if err != nil {
-			return nil, err
-		}
-		if observations.Inventory == nil {
-			return choices, nil
-		}
-		var report struct {
-			Discovery Discovery `json:"discovery"`
-		}
-		if err = json.Unmarshal(observations.Inventory.Result, &report); err != nil {
-			return nil, err
-		}
-		for _, kind := range []string{"ldaps", "iis", "rdp_listener", "rdgw", "winrm_https", "sstp", "rds_role"} {
-			switch report.Discovery.Coverage[kind] {
-			case "read", "partial", "truncated":
-				if kind == LDAPSBinding {
-					kind = "windows_ldaps"
-				}
-				choices = append(choices, kind)
+	p, err := store.GetWindowsDestinationPolicy(ctx, q, id)
+	if err != nil || !p.AllowsSuggestion() {
+		return choices, err
+	}
+	choices = append(choices, WindowsStoreBinding)
+	var raw []byte
+	// Use the inventory's empty binding so the host/kind/binding index
+	// can read the newest entry directly even after many inspections.
+	err = q.QueryRowContext(ctx, `SELECT COALESCE(json_extract(result,'$.discovery.coverage'),'{}')
+ FROM worker_observations WHERE host_id=? AND kind=? AND binding='' ORDER BY rowid DESC LIMIT 1`, id, Inventory).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return choices, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var coverage map[string]string
+	if err = json.Unmarshal(raw, &coverage); err != nil {
+		return nil, err
+	}
+	for _, kind := range []string{"ldaps", "iis", "rdp_listener", "rdgw", "winrm_https", "sstp", "rds_role"} {
+		switch coverage[kind] {
+		case "read", "partial", "truncated":
+			if kind == LDAPSBinding {
+				kind = "windows_ldaps"
 			}
+			choices = append(choices, kind)
 		}
 	}
 	return choices, nil

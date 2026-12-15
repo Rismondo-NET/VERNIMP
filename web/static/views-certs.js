@@ -1075,7 +1075,24 @@
     V.app.reload();
   });
 
+  function consumerRowActions(c, teams, host) {
+    const href = '#consumers/' + encodeURIComponent(c.id);
+    const open = linkButton(html`Open<span class="visually-hidden"> ${c.name}</span>`, href);
+    const admin = renamableConsumer(c);
+    const schedule = admin || (!api.isSample() && !systemManaged(c) && V.teamCanManageConsumer(teams, c));
+    const inspect = host && V.hostInspection.rowAction(host);
+    if (!schedule) return html`${open}${inspect}`;
+    const pause = button(html`${c.paused ? 'Resume scheduling' : 'Pause scheduling'}<span class="visually-hidden"> ${c.name}</span>`,
+      { action: 'pause-consumer', data: { id: c.id, paused: String(!c.paused) } });
+    if (!admin && !inspect) return html`${open}${pause}`;
+    return V.ui.rowMenu(`consumer-actions-${c.id}`, c.name, open, html`
+      ${admin && button(html`Rename…<span class="visually-hidden"> ${c.name}</span>`, { action: 'rename-consumer', data: { id: c.id } })}
+      ${inspect}${pause}
+      ${admin && linkButton(html`Review removal…<span class="visually-hidden"> ${c.name}</span>`, href + '?review=removal')}`);
+  }
+
   views.consumers = {
+    holdRefresh: V.ui.rowMenuOpen,
     section: 'consumers',
     title: 'Consumers',
     load: async ({ certificate } = {}) => {
@@ -1086,16 +1103,16 @@
         V.ui.role() === 'scoped' || api.isSample() ? { hosts: [] } : load('hosts').catch(() => ({ hosts: [] })),
       ]);
       // A host agent's connection is an internal address; people know the host by its name.
-      const hostNames = Object.fromEntries((agents.hosts || []).filter((h) => h.connection_profile_id).map((h) => [h.connection_profile_id, h.hostname]));
-      return { ...data, teams, selected, hostNames };
+      return { ...data, teams, selected, hosts: agents.hosts || [] };
     },
-    render: ({ consumers: all, teams, selected, hostNames = {} }) => {
+    render: ({ consumers: all, teams = [], selected, hosts = [] }) => {
+      const byConnection = new Map(hosts.filter(h => h.connection_profile_id && h.state !== 'revoked').map(h => [h.connection_profile_id, h]));
       const query = selected ? '?certificate=' + encodeURIComponent(selected.id) : '';
       const paused = all.filter((c) => c.paused).length;
       const filter = paused ? consumerFilter : 'all';
       const consumers = filter === 'all' ? all : all.filter((c) => (filter === 'paused') === !!c.paused);
       const connectionText = (c) => /\.vernimp\.invalid(?::\d+)?$/i.test(c.connection || '')
-        ? `Host agent${hostNames[c.connectionProfileId] ? ' · ' + hostNames[c.connectionProfileId] : ''}` : c.connection;
+        ? `Host agent${byConnection.has(c.connectionProfileId) ? ' · ' + byConnection.get(c.connectionProfileId).hostname : ''}` : c.connection;
       const filters = paused > 0 && html`<div class="segmented" role="group" aria-label="Show consumers">
         ${[['all', `All (${all.length})`], ['active', `Active (${all.length - paused})`], ['paused', `Paused (${paused})`]].map(([value, label]) =>
           html`<button type="button" data-action="consumer-filter" data-filter="${value}" aria-pressed="${String(filter === value)}">${label}</button>`)}</div>`;
@@ -1104,11 +1121,12 @@
         canAdd && linkButton('Add consumer', '#consumers/new' + query, consumers.length ? '' : 'primary'))}
       ${selected && html`<p class="next-step">Choose a consumer for <a href="#certificates/${selected.id}"><strong>${selected.name}</strong></a> ${environment(selected.environment)}. New binding opens the binding form; nothing is paired until you choose Create binding. <a href="#consumers">Clear selection</a></p>`}
       ${panel(filter === 'paused' ? 'Paused consumers' : filter === 'active' ? 'Active consumers' : 'All consumers', consumers.length
-        ? table(['Consumer', 'State', fit('Type'), fit('Environment'), ...(selected ? ['Destination'] : [])],
+        ? table(['Consumer', 'State', fit('Type'), fit('Environment'), selected ? 'Destination' : 'Actions'],
             consumers.map((c) => [
               html`<a href="#consumers/${c.id}"><strong>${c.name}</strong></a><small>${connectionText(c)}</small>`,
               consumerState(c), c.adapter, environment(c.environment),
-              ...(selected ? [linkButton(html`New binding<span class="visually-hidden"> on ${c.name}</span>`, `#consumers/${c.id}/bind${query}`)] : []),
+              selected ? linkButton(html`New binding<span class="visually-hidden"> on ${c.name}</span>`, `#consumers/${c.id}/bind${query}`)
+                : html`<div class="row-actions">${consumerRowActions(c, teams, byConnection.get(c.connectionProfileId))}</div>`,
             ]), 'Consumers')
         : all.length ? html`<p class="muted">No ${filter} consumers. <button type="button" class="link" data-action="consumer-filter" data-filter="all">Show all</button></p>`
         : empty('No consumers yet', may('manage')
@@ -1803,6 +1821,7 @@
     render(c, route = {}) {
       const { binding } = route;
       const visible = binding ? c.bindings.filter((b) => b.id === binding) : c.bindings;
+      const kinds = model.bindingKinds(c, c.manifest);
       const firstPrimary = visible.find((b) => ['retry', 'probe', 'setup'].includes(model.nextStep(b, c).kind)) || visible.find((b) => model.nextStep(b, c).primary);
       const scoped = V.ui.role() === 'scoped';
       // One prominent action per view: with no bindings the empty state carries Add a binding.
@@ -1830,6 +1849,15 @@
         ${c.worker && html`<p>Host <a href="${hostHref(c.worker)}">${c.worker.hostname}</a></p>`}
         ${hold && inspectOnlyNotice(c, hold, { checkFirst: visible.some(b => model.nextStep(b, c).kind === 'setup') })}
         <h2 class="section-heading">${binding ? 'Selected binding' : 'Bindings and what each one serves'}</h2>
+        ${!binding && kinds.length > 1 && html`<details class="destination" data-detail="consumer-coverage">
+          <summary>Which services can receive a renewal?</summary>
+          <p>Automatic delivery targets the bindings for the renewed certificate. Services that share a binding can change together.</p>
+          <p class="hint">These counts include all certificates on this consumer. A binding is a configured destination, not proof of delivery.</p>
+          <ul class="spaced-list">${kinds.map((kind) => {
+            const count = c.bindings.filter(b => b.kind === kind.kind).length;
+            return html`<li>${model.placeLabel(kind)} · <strong>${count === 0 ? 'No bindings' : count === 1 ? '1 binding' : `${count} bindings`}</strong></li>`;
+          })}</ul>
+        </details>`}
         ${c.manifest?.binding_kinds?.some(k => k.kind === 'app_proxy_custom_domain') && html`<p class="hint">Application ownership controls access in Entra. Inventory never adds or removes bindings. Open a row to manage its binding.</p>`}
         ${binding && html`<p><a href="#consumers/${c.id}">View all bindings (${c.bindings.length})</a></p>`}
         ${binding && !visible.length ? html`<p class="notice">This binding is no longer available.</p>` : visible.length
@@ -2121,16 +2149,25 @@
     }
   });
   V.actions.register('pause-consumer', async (button) => {
+    const data = current();
+    const c = data?.consumers?.find(row => row.id === button.dataset.id) || data;
+    if (!c || c.id !== button.dataset.id || button.disabled || button.dataset.paused !== String(!c.paused)) return;
+    if (data.consumers && (api.isSample() || systemManaged(c))) return;
+    if (!may('manage') && !(data.consumers ? V.teamCanManageConsumer(data.teams, c) : c.teamManaged)) return;
+    button.disabled = true;
     try {
       await api.call('pauseConsumer', { params: { id: button.dataset.id }, body: { paused: button.dataset.paused === 'true' } });
       toast(button.dataset.paused === 'true' ? 'Scheduling paused.' : 'Scheduling resumed.', { tone: 'success' });
-      refresh();
+      await refresh();
     } catch (error) {
       toast(V.forms.explain(error), { tone: 'error' });
+    } finally {
+      button.disabled = false;
     }
   });
   V.actions.register('rename-consumer', (el) => {
-    const consumer = current();
+    const data = current();
+    const consumer = data?.consumers?.find((c) => c.id === el.dataset.id) || data;
     if (!consumer || consumer.id !== el.dataset.id || !renamableConsumer(consumer)) return;
     const shown = consumer.name;
     const root = openModal(html`<h2 class="break" id="modal-title">Rename ${shown}</h2>

@@ -100,10 +100,9 @@ func requestCodeMinutes(expires, now time.Time) int {
 	return int((left + time.Minute - 1) / time.Minute)
 }
 
-// What the tray and the Linux CLI say about a request. Only administrators list
-// and decide device requests: the requester never sees the outcome, so the text
-// sends them to an administrator instead of promising issuance or tracking, or
-// suggesting an immediate new attempt. The server refuses a new request with
+// Only administrators list and decide device requests. The Linux CLI has
+// no decision view. The Windows tray can show a separate host-level status
+// from an authenticated poll. The server refuses a new request with
 // HTTP 409 while one with another destination is waiting, or when the chosen
 // destination is not offered for the host now. Such a refusal stores nothing
 // and leaves the code valid; only a stored request uses it up.

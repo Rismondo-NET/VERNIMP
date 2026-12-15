@@ -61,6 +61,15 @@ func TestWorkerPollReturnsCommittedModeAndRecordsLegacyModeOnce(t *testing.T) {
 	admin.must(200, "POST", host+"/mode", map[string]string{"mode": "deliver"})
 	poll(client, `{"agent_version":"test","legacy_mode":"inspect"}`, 204, "deliver", origin)
 	w.expect(admin.must(200, "GET", host, nil), "legacy_local_mode", "deliver")
+	d.PayloadVersion, d.RoleReport = "1.1.35", "local:iis+rdgw+rdp_listener"
+	_, status, err := d.Poll(w.ctx)
+	wantWorkerStatus(t, 204, status, err)
+	change := map[string]string{"previous": "", "roles": "ldaps", "report": d.RoleReport}
+	admin.must(403, "POST", host+"/windows-roles", change)
+	w.singleUse(admin, approval.ActionEnableWorkerDelivery, [2]string{"worker_host", d.ID})
+	admin.must(200, "POST", host+"/windows-roles", change)
+	change["previous"], change["roles"] = "ldaps", "iis"
+	admin.must(403, "POST", host+"/windows-roles", change)
 	admin.must(200, "POST", host+"/mode", map[string]string{"mode": "inspect"})
 	poll(client, `{"agent_version":"test"}`, 204, "inspect", origin)
 	admin.must(202, "POST", host+"/inspect", nil)

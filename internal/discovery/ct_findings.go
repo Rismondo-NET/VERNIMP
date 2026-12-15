@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -21,6 +22,9 @@ const (
 
 type CTFinding struct {
 	ctIssuance
+	members         []string
+	precertificate  bool
+	syncReview      bool
 	Names           []string  `json:"names"`
 	FirstSeen       time.Time `json:"firstSeen"`
 	Class           string    `json:"class"`
@@ -29,20 +33,22 @@ type CTFinding struct {
 }
 
 func ctFindings(ctx context.Context, q store.Querier, watch CTWatch, held matchIndex, now time.Time) ([]CTFinding, error) {
-	rows, err := q.QueryContext(ctx, `SELECT s.id,s.fingerprint,s.ct_tbs,s.facts,s.first_seen_ms,w.acknowledgement
+	rows, err := q.QueryContext(ctx, `SELECT s.id,s.fingerprint,s.ct_tbs,s.facts,s.first_seen_ms,w.acknowledgement,s.source_id
 		FROM discovery_ct_watch_issuances w JOIN discovery_sightings s ON s.id=w.sighting_id
-		WHERE w.watch_id=? AND w.present=1 AND s.source_id=?
-		ORDER BY s.first_seen_ms DESC,s.id`, watch.ID, watch.SourceID)
+		WHERE w.watch_id=? AND w.present=1 AND s.source_id IN (?,NULLIF(?,''))
+		ORDER BY s.first_seen_ms DESC,s.id`, watch.ID, watch.SourceID, watch.FallbackSourceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []CTFinding{}
+	fingerprints := map[string]int{}
+	precerts, finals := map[string]int{}, map[string]int{}
 	for rows.Next() {
 		var x Sighting
 		var facts, note string
 		var first int64
-		if err := rows.Scan(&x.ID, &x.Fingerprint, &x.ctTBS, &facts, &first, &note); err != nil {
+		if err := rows.Scan(&x.ID, &x.Fingerprint, &x.ctTBS, &facts, &first, &note, &x.SourceID); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(facts), &x.Facts); err != nil {
@@ -60,8 +66,45 @@ func ctFindings(ctx context.Context, q store.Querier, watch CTWatch, held matchI
 		} else if note != "" {
 			class = ctAcknowledged
 		}
-		out = append(out, CTFinding{ctIssuance: issuanceOf(x), Names: x.Names, FirstSeen: store.T(first),
-			Class: class, Origin: origin, Acknowledgement: note})
+		f := CTFinding{ctIssuance: issuanceOf(x), Names: x.Names, FirstSeen: store.T(first),
+			Class: class, Origin: origin, Acknowledgement: note, precertificate: x.Precertificate}
+		// Preserve separate raw observations. Never trust a claimed digest on
+		// an invalid row, or combine distinct signed finals on TBS alone.
+		if watch.FallbackSourceID != "" && x.CTProblem == "" {
+			same, opposite := finals, precerts
+			if x.Precertificate {
+				same, opposite = precerts, finals
+			}
+			idx, found := fingerprints[x.Fingerprint]
+			if !found && x.ctTBS != "" {
+				idx, found = opposite[x.ctTBS]
+				found = found && out[idx].precertificate != x.Precertificate
+			}
+			if !found {
+				idx = len(out)
+			}
+			fingerprints[x.Fingerprint] = idx
+			if x.ctTBS != "" {
+				same[x.ctTBS] = idx
+			}
+			if found {
+				prev := out[idx]
+				// Rows are newest first. Retain the earliest date and
+				// link to a final certificate in preference to a precertificate.
+				f.members = []string{prev.Sighting, x.ID}
+				if x.Precertificate && !prev.precertificate {
+					f.ctIssuance, f.Names, f.precertificate = prev.ctIssuance, prev.Names, prev.precertificate
+				}
+				f.SourceIDs = []string{prev.SourceID, x.SourceID}
+				if prev.Class == ctOurs || (prev.Class == ctAcknowledged && f.Class == ctUnknown) {
+					f.Class, f.Origin, f.Acknowledgement = prev.Class, prev.Origin, prev.Acknowledgement
+				}
+				f.syncReview = f.Class == ctAcknowledged && prev.Acknowledgement != note
+				out[idx] = f
+				continue
+			}
+		}
+		out = append(out, f)
 	}
 	return out, rows.Err()
 }
@@ -81,6 +124,27 @@ func (s *Service) CTFindings(ctx context.Context, id string) ([]CTFinding, error
 		return err
 	})
 	return out, err
+}
+
+func saveCTReview(ctx context.Context, tx *sql.Tx, watchID string, finding CTFinding, note string) error {
+	members := finding.members
+	if len(members) == 0 {
+		members = []string{finding.Sighting}
+	}
+	// A source removed from the watch or absent from a snapshot can return.
+	// Keep its review in sync so an old note cannot undo a later decision.
+	// Match against the displayed certificate, never through an intermediate
+	// precertificate that could connect two distinct signed finals.
+	_, err := tx.ExecContext(ctx, `UPDATE discovery_ct_watch_issuances SET acknowledgement=?
+		WHERE watch_id=? AND (sighting_id IN (SELECT value FROM json_each(?)) OR
+			(present=0 AND EXISTS (
+				SELECT 1 FROM discovery_sightings old JOIN discovery_sightings shown ON shown.id=?
+				WHERE old.id=discovery_ct_watch_issuances.sighting_id
+					AND json_extract(old.facts,'$.ctProblem') IS NULL AND json_extract(shown.facts,'$.ctProblem') IS NULL
+					AND (old.fingerprint=shown.fingerprint OR (old.ct_tbs<>'' AND old.ct_tbs=shown.ct_tbs
+						AND COALESCE(json_extract(old.facts,'$.precertificate'),0)<>COALESCE(json_extract(shown.facts,'$.precertificate'),0)))
+			)))`, note, watchID, store.JSONString(members), finding.Sighting)
+	return err
 }
 
 func (s *Service) AcknowledgeCT(ctx context.Context, actor, watchID, sightingID, note string, undo bool) error {
@@ -103,7 +167,7 @@ func (s *Service) AcknowledgeCT(ctx context.Context, actor, watchID, sightingID,
 			return err
 		}
 		for i, finding := range findings {
-			if finding.Sighting != sightingID {
+			if finding.Sighting != sightingID && !slices.Contains(finding.members, sightingID) {
 				continue
 			}
 			if finding.Class == ctOurs {
@@ -116,8 +180,7 @@ func (s *Service) AcknowledgeCT(ctx context.Context, actor, watchID, sightingID,
 			if note == finding.Acknowledgement {
 				return nil
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE discovery_ct_watch_issuances SET acknowledgement=?
-				WHERE watch_id=? AND sighting_id=?`, note, watchID, sightingID); err != nil {
+			if err := saveCTReview(ctx, tx, watchID, finding, note); err != nil {
 				return err
 			}
 			if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: action, ObjectType: ctWatchType, ObjectID: watchID,

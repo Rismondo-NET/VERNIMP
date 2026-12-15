@@ -103,6 +103,8 @@
     }
     if (a === 'consumers' && b === 'retention' && !c)
       return { name: V.ui.may('manage') ? 'retention' : 'not-found', params: { consumer: selected.get('consumer') || '', state: selected.get('state') || '' } };
+    if (a === 'consumers' && b && !c && selected.get('review') === 'removal' && V.ui.may('manage'))
+      return { name: 'consumer', params: { id: b }, reviewRemoval: true };
     if (a === 'consumers' && b && !c && selected.has('binding'))
       // setup=1 points at the binding's first setup (from a cause or a job); check names its last check. Neither starts anything.
       return { name: 'consumer', params: { id: b, binding: selected.get('binding'),
@@ -337,6 +339,17 @@
       chrome(view, typeof view.title === 'function' ? view.title(data) : view.title);
       setStale(false);
       draw();
+      // The detail view has just loaded the current dependencies and permissions.
+      // Focus the review, never a destructive button or a confirmation.
+      if (route.reviewRemoval) {
+        const heading = main.querySelector('#remove-consumer-heading');
+        if (heading) {
+          heading.tabIndex = -1;
+          heading.focus();
+          heading.scrollIntoView({ block: 'center' });
+          return;
+        }
+      }
       if (route.showDownloads && V.ui.may('manage') && !api.isSample()) {
         const downloads = main.querySelector('[data-action="agent-downloads"]');
         if (downloads) {

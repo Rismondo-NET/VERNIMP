@@ -293,12 +293,16 @@ func TestDeviceRequestCodeComesOnlyWithAuthenticatedPoll(t *testing.T) {
 	if err != nil || status != http.StatusUnauthorized {
 		t.Fatalf("poll without a client certificate: status %d, %v; want 401", status, err)
 	}
-	if code != "" {
-		t.Fatal("a refused poll carries a request code")
+	if code != "" || pending.RequestDestinations != "" || pending.RequestStatus != "" {
+		t.Fatal("a refused poll carries request metadata")
 	}
 
 	d := activeDevice(t, w, s, "codes.lab.test")
 	idle := pollCode(t, w, d) // 204: nothing to do
+	if d.RequestDestinations != "auto" || d.RequestStatus != "none" {
+		t.Fatal("204 poll lacks default destinations or empty request status")
+	}
+	changeOption(w.admin(), "windowsDestinations", true, 200)
 
 	// A poll that hands out work carries a code as well.
 	w.admin().must(202, "POST", "/api/v1/hosts/"+d.ID+"/inspect", nil)
@@ -308,6 +312,9 @@ func TestDeviceRequestCodeComesOnlyWithAuthenticatedPoll(t *testing.T) {
 	code, status, err = d.PollRequestCode(w.ctx)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("poll with an offered operation: status %d, %v; want 200", status, err)
+	}
+	if d.RequestDestinations != "auto,windows_store" || d.RequestStatus != "none" {
+		t.Fatal("200 poll lacks enabled destinations or empty request status")
 	}
 	if !workerdouble.ValidRequestCode(code) {
 		t.Fatalf("200 poll answer has no well-formed request code (%d characters)", len(code))
@@ -325,50 +332,48 @@ func TestGuestDeviceRequestWithoutSignInAndNoReplay(t *testing.T) {
 	d := activeDevice(t, w, s, "ldaps.lab.test")
 	code := pollCode(t, w, d)
 
-	// The directory listener is offered only once an inspection read it. A
-	// request for it before that is a conflict that leaves the code valid.
+	// A Windows code cannot suggest a service, even after inspection.
+	changeOption(w.admin(), "windowsDestinations", true, 200)
 	status, data, _ := guest(w, deviceBody(d.Name, code, "windows_ldaps"), nil, code)
 	if status != http.StatusConflict || !bytes.Contains(data, []byte("not offered for this host now")) {
 		t.Fatalf("windows_ldaps before an inspection: status %d, %s", status, data)
 	}
 	wantNoPending(t, w, code)
 	inspectWindows(t, w, s, d, "read")
-	guestAccepted(t, w, d, code, "windows_ldaps")
-	id := onlyPending(t, w, d, "windows_ldaps", code)
+	status, _, _ = guest(w, deviceBody(d.Name, code, "windows_ldaps"), nil, code)
+	if status != http.StatusConflict {
+		t.Fatal("a Windows code suggested a service")
+	}
+	guestAccepted(t, w, d, code, "auto")
+	id := onlyPending(t, w, d, "auto", code)
 	if w.count(`SELECT COUNT(*) FROM audit_log WHERE action='device_request.submitted' AND object_id=? AND json_extract(detail,'$.method')='local_code' AND length(json_extract(detail,'$.source'))>0`, id) != 1 {
 		t.Fatal("missing source address or local code method in audit")
 	}
 
 	// The same code is spent.
-	guestRefused(t, w, "the same code a second time", deviceBody(d.Name, code, "windows_ldaps"), nil, code, http.StatusForbidden, d)
-	guestRefused(t, w, "the same code for another destination", deviceBody(d.Name, code, "auto"), nil, code, http.StatusForbidden, d)
-	if again := onlyPending(t, w, d, "windows_ldaps", code); again != id {
+	guestRefused(t, w, "the same code a second time", deviceBody(d.Name, code, "auto"), nil, code, http.StatusForbidden, d)
+	guestRefused(t, w, "the same code for another destination", deviceBody(d.Name, code, "windows_ldaps"), nil, code, http.StatusForbidden, d)
+	if again := onlyPending(t, w, d, "auto", code); again != id {
 		t.Fatal("a refused replay replaced the pending request")
 	}
 
 	// The agent's own channel sees the pending request as a conflict, and is
 	// told what to do.
-	status, data, err := d.RequestCertificate(w.ctx, "auto")
+	status, data, err := d.RequestCertificate(w.ctx, "windows_ldaps")
 	wantWorkerStatus(t, http.StatusConflict, status, err)
 	if !bytes.Contains(data, []byte("already waiting for review")) {
 		t.Fatalf("the agent's conflict does not say why: %s", data)
 	}
-	onlyPending(t, w, d, "windows_ldaps", code)
+	onlyPending(t, w, d, "auto", code)
 
-	// The other Windows destinations are accepted for a Windows host.
-	if status := decide(w, w.admin(), id, "decline"); status != http.StatusNoContent {
-		t.Fatalf("decline: status %d, want 204", status)
-	}
-	store := pollCode(t, w, d)
-	guestAccepted(t, w, d, store, "windows_store")
-	id = onlyPending(t, w, d, "windows_store", code, store)
+	// A new code can request administrator selection again.
 	if status := decide(w, w.admin(), id, "decline"); status != http.StatusNoContent {
 		t.Fatalf("decline: status %d, want 204", status)
 	}
 	auto := pollCode(t, w, d)
 	guestAccepted(t, w, d, auto, "auto")
-	onlyPending(t, w, d, "auto", code, store, auto)
-	codesStayPrivate(t, w, code, store, auto)
+	onlyPending(t, w, d, "auto", code, auto)
+	codesStayPrivate(t, w, code, auto)
 }
 
 func TestGuestDeviceRequestRefusalsTellNothing(t *testing.T) {
@@ -482,13 +487,17 @@ func inspectWindows(t *testing.T, w *world, s *httptest.Server, d *workerdouble.
 
 func TestDeviceRequestUsesLatestWindowsServiceInspection(t *testing.T) {
 	w, s := deviceWorld(t)
+	changeOption(w.admin(), "windowsDestinations", true, 200)
 	win := activeDevice(t, w, s, "directory.lab.test")
 	win.PayloadVersion = "1.1.31"
 	wd := &workerDelivery{world: w, worker: win, listener: s}
 	check := func(want ...string) {
 		t.Helper()
 		code := pollCode(t, w, win)
-		if got := deviceOptions(t, w, win.Name, code); !slices.Equal(got, want) {
+		if !slices.Equal(deviceOptions(t, w, win.Name, code), []string{"auto"}) {
+			t.Fatal("Windows code offers service hints")
+		}
+		if got := strings.Split(win.RequestDestinations, ","); !slices.Equal(got, want) {
 			t.Fatalf("got %v, want %v", got, want)
 		}
 	}
@@ -520,15 +529,8 @@ func TestDeviceRequestOptionsShowPlatformDestinationsWithoutSpendingTheCode(t *t
 	codeW, codeL := pollCode(t, w, win), pollCode(t, w, linux)
 
 	got := deviceOptions(t, w, win.Name, codeW)
-	// windows_ldaps is offered only once an inspection found a directory
-	// listener; the store is always there on Windows.
-	if !slices.Contains(got, "auto") || !slices.Contains(got, "windows_store") {
-		t.Fatalf("Windows host destinations %v lack auto or windows_store", got)
-	}
-	for _, d := range got {
-		if d == "nginx" || d == "tomcat" || d == "openclaw" || d == "files" {
-			t.Fatalf("Windows host is offered the Linux destination %s", d)
-		}
+	if !slices.Equal(got, []string{"auto"}) {
+		t.Fatalf("Windows code options %v", got)
 	}
 	for _, d := range deviceOptions(t, w, linux.Name, codeL) {
 		if strings.HasPrefix(d, "windows_") {
@@ -544,8 +546,8 @@ func TestDeviceRequestOptionsShowPlatformDestinationsWithoutSpendingTheCode(t *t
 	}
 
 	// Looking at the options does not spend the code; submitting does.
-	guestAccepted(t, w, win, codeW, "windows_store")
-	onlyPending(t, w, win, "windows_store", codeW, codeL)
+	guestAccepted(t, w, win, codeW, "auto")
+	onlyPending(t, w, win, "auto", codeW, codeL)
 	guestRefusedAt(t, w, deviceOptionsPath, "options for a spent code", map[string]any{"hostname": win.Name, "code": codeW}, codeW, win, linux)
 	codesStayPrivate(t, w, codeW, codeL)
 }
@@ -652,15 +654,52 @@ func TestWorkerCertificateRequestOverMTLS(t *testing.T) {
 	codesStayPrivate(t, w, code)
 }
 
+func TestDeviceRequestStatusFollowsOnlyTheAuthenticatedHost(t *testing.T) {
+	w, s := deviceWorld(t)
+	d := activeDevice(t, w, s, "requester.lab.test")
+	other := activeDevice(t, w, s, "another.lab.test")
+	check := func(host *workerdouble.Double, want string) {
+		t.Helper()
+		pollCode(t, w, host)
+		if host.RequestStatus != want {
+			t.Fatalf("poll did not carry exactly %q for its authenticated host", want)
+		}
+	}
+	check(d, "none")
+	// Discard the response, as on a connection lost after submission.
+	if _, _, err := d.RequestCertificate(w.ctx, "auto"); err != nil {
+		t.Fatal(err)
+	}
+	check(d, "pending")
+	check(other, "none")
+	if decide(w, w.admin(), onlyPending(t, w, d, "auto"), "approve") != http.StatusNoContent {
+		t.Fatal("approval failed")
+	}
+	check(d, "approved")
+	check(other, "none")
+	// A browser code is a request for the same host. The fixture clock
+	// need not advance for the second row to supersede the first one.
+	guestAccepted(t, w, d, pollCode(t, w, d), "auto")
+	check(d, "pending")
+	if decide(w, w.admin(), onlyPending(t, w, d, "auto"), "decline") != http.StatusNoContent {
+		t.Fatal("decline failed")
+	}
+	check(d, "declined")
+	check(other, "none")
+}
+
 func TestDeviceRequestDecisionsAreAdminOnlyAndHaveNoSideEffects(t *testing.T) {
 	w, s := deviceWorld(t)
 	d := activeDevice(t, w, s, "decide.lab.test")
 	code := pollCode(t, w, d)
-	guestAccepted(t, w, d, code, "windows_store")
+	changeOption(w.admin(), "windowsDestinations", true, 200)
+	status, _, err := d.RequestCertificate(w.ctx, "windows_store")
+	wantWorkerStatus(t, http.StatusAccepted, status, err)
+	changeOption(w.admin(), "windowsDestinations", false, 200)
 	id := onlyPending(t, w, d, "windows_store", code)
 	decision := deviceRequestsPath + "/" + id + "/decision"
 
-	// Nobody but an administrator sees or decides requests.
+	// Only administrators can list or decide requests.
 	anonymous := w.newClient()
 	if status, _ := anonymous.do("GET", deviceRequestsPath, nil, nil); status != http.StatusUnauthorized {
 		t.Fatalf("anonymous list: status %d, want 401", status)
@@ -722,7 +761,7 @@ func TestDeviceRequestDecisionsAreAdminOnlyAndHaveNoSideEffects(t *testing.T) {
 	}
 
 	// A declined request is gone as well, and the host may ask again.
-	status, _, err := d.RequestCertificate(w.ctx, "auto")
+	status, _, err = d.RequestCertificate(w.ctx, "auto")
 	wantWorkerStatus(t, http.StatusAccepted, status, err)
 	second := onlyPending(t, w, d, "auto", code)
 	if second == id {
@@ -785,7 +824,7 @@ func TestDeviceRequestsConsoleRestriction(t *testing.T) {
 	changeOption(admin, "requests", false, 200)
 	fresh, status, err := d.PollRequestCode(w.ctx)
 	wantWorkerStatus(t, http.StatusNoContent, status, err)
-	if fresh != "" {
+	if fresh != "" || d.RequestDestinations != "" {
 		t.Fatal("request code offered while paused")
 	}
 	status, _, err = d.RequestCertificate(w.ctx, "auto")
@@ -801,6 +840,11 @@ func TestDeviceRequestsConsoleRestriction(t *testing.T) {
 	}
 	if decide(w, admin, pending, "decline") != http.StatusNoContent {
 		t.Fatal("could not decline a pending device request during the pause")
+	}
+	fresh, status, err = d.PollRequestCode(w.ctx)
+	wantWorkerStatus(t, http.StatusNoContent, status, err)
+	if fresh != "" || d.RequestDestinations != "" || d.RequestStatus != "declined" {
+		t.Fatal("paused requests should report the decision without offering new requests")
 	}
 	wantNoPending(t, w)
 }

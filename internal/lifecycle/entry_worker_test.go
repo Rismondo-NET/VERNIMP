@@ -19,6 +19,8 @@ func init() {
 		"GetWorkerHost":            authz.Read,
 		"WorkerInventory":          authz.Read,
 		"InspectWorkerHost":        authz.Deploy,
+		"RenameWorkerHost":         authz.Manage,
+		"SetWorkerHostRoles":       authz.Manage,
 		"SetWorkerHostMode":        authz.Deploy,
 		"WorkerRequest":            authz.Action("worker_channel"), // no console role is accepted
 	})

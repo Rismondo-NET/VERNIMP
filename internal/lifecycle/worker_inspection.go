@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -82,6 +83,30 @@ func (a Acting) SetWorkerHostMode(ctx context.Context, id, mode string) (workerc
 	return h, err
 }
 
+func (a Acting) SetWorkerHostRoles(ctx context.Context, id, roles, previous, report string) (workerchan.Host, error) {
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
+		return workerchan.Host{}, err
+	}
+	if a.s.Workers == nil {
+		return workerchan.Host{}, workerchan.ErrUnavailable
+	}
+	h, err := a.s.Workers.SetWindowsRoles(ctx, a.who.ID, id, roles, previous, report, func(tx *sql.Tx, h workerchan.Host) error {
+		if err := a.s.workerAddressAllowed(h); err != nil {
+			return err
+		}
+		sc, err := enableWorkerScope(ctx, tx, h)
+		if err != nil {
+			return err
+		}
+		_, err = a.s.Approvals.Admit(ctx, tx, sc, a.who.ID, "worker_host:"+h.ID)
+		return err
+	})
+	if errors.Is(err, workerchan.ErrConflict) {
+		return h, conflictf("Refresh the host and check its roles. The Windows agent must support role changes, delivery must be enabled and pending writes must finish first.")
+	}
+	return h, err
+}
+
 func enableWorkerScope(ctx context.Context, q store.Querier, h workerchan.Host) (approval.Scope, error) {
 	sc := approval.Scope{Action: approval.ActionEnableWorkerDelivery, WorkerHost: h.ID}
 	if h.ConnectionID == "" {
@@ -100,4 +125,35 @@ func enableWorkerScope(ctx context.Context, q store.Querier, h workerchan.Host) 
 		sc.Consumers = append(sc.Consumers, id)
 	}
 	return sc, rows.Err()
+}
+
+// RenameWorkerHost changes only the label. An empty display name restores the reported hostname.
+func (a Acting) RenameWorkerHost(ctx context.Context, id, previous, name string) error {
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
+		return err
+	}
+	if name != "" {
+		if err := checkName(name); err != nil {
+			return err
+		}
+	}
+	return a.s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		h, err := workerchan.GetHost(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if h.State != "active" && h.State != "suspended" {
+			return conflictf("Only enrolled hosts can be renamed.")
+		}
+		if h.DisplayName != previous {
+			return conflictf("The display name changed. Refresh the host and try again.")
+		}
+		if name == previous {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE worker_hosts SET display_name=? WHERE id=?", name, id); err != nil {
+			return err
+		}
+		return a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "worker.renamed", ObjectType: "worker_host", ObjectID: id, Detail: map[string]any{"previous_name": previous, "name": name}})
+	})
 }

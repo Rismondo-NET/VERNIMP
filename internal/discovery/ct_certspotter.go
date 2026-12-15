@@ -70,10 +70,17 @@ func parseSpotterPage(raw []byte, after string) (ctResult, error) {
 	return ctResult{spotter: &spotterPage{Rows: rows}}, nil
 }
 
+func (p ctPlan) cursorTable() string {
+	if p.source.ID == p.watch.SourceID {
+		return "discovery_ct_cursors"
+	}
+	return "discovery_ct_fallback_cursors"
+}
+
 func (h ctHandler) pollCertSpotter(ctx context.Context, client *http.Client, plan ctPlan, job engine.Job) error {
 	db := h.s.DB.SQL()
 	var after string
-	if err := db.QueryRowContext(ctx, `SELECT after_id FROM discovery_ct_cursors WHERE watch_id=? AND endpoint_revision=?`,
+	if err := db.QueryRowContext(ctx, `SELECT after_id FROM `+plan.cursorTable()+` WHERE watch_id=? AND endpoint_revision=?`,
 		plan.watch.ID, plan.source.endpointRevision).Scan(&after); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -115,7 +122,7 @@ func (h ctHandler) pollCertSpotter(ctx context.Context, client *http.Client, pla
 }
 
 func (h ctHandler) spotterPage(ctx context.Context, client *http.Client, plan ctPlan, job engine.Job, after string) (spotterPage, error) {
-	key := "issuances:" + after
+	key := plan.callKey("issuances:" + after)
 	var saved string
 	err := h.s.DB.SQL().QueryRowContext(ctx, `SELECT result FROM discovery_ct_calls
 		WHERE job_id=? AND request_key=? AND outcome='succeeded' ORDER BY id DESC LIMIT 1`, job.ID, key).Scan(&saved)

@@ -79,7 +79,7 @@ var agentFailureSentences = map[string]string{
 	InitializeConsentRequired:                 "The host needs local consent for first setup. On the domain controller, open VERNIMP Setup and allow first setup, then check again.",
 	"binding_ldaps_restored":                  "LDAPS could not serve the requested certificate. The worker restored the previous NTDS certificate and confirmed it on port 636.",
 	"binding_ldaps_restore_not_serving":       "The worker could not confirm the previous LDAPS certificate on port 636. Check the NTDS store and LDAPS listener before retrying.",
-	"worker_role_consent_required":            "Local approval is required for this Windows role. Rerun the Windows installer with -EnableDelivery at the host console.",
+	"worker_role_consent_required":            "This Windows service role is not allowed. Open Hosts and review Windows service roles on the affected computer.",
 	"binding_ldaps_dc_unavailable":            "The NTDS service is unavailable or the selected DNS name does not identify this domain controller. Check NTDS and the binding’s DC FQDN.",
 	"binding_ldaps_probe_unavailable":         "The worker could not read the leaf on the domain controller’s local LDAPS listener. Check TCP 636 and the current LDAPS certificate.",
 	"binding_ldaps_store_unavailable":         "The worker could not open the NTDS Personal store. Check the AD DS role and access to the service store.",

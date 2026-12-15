@@ -12,7 +12,7 @@ func TestLocalDiagnosticsLinksBindingsAndRejectsOtherOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Gateway", "web.example.test", "a.example.test", "partial list", "certificate [1] (shared)", "partial", "no leaf identified", fp} {
+	for _, want := range []string{"Gateway", "Used by", "HTTPS 443", "web.example.test", "a.example.test", "partial list", "certificate [1] (shared)", "partial", "no leaf identified", fp} {
 		if !strings.Contains(result, want) {
 			t.Errorf("missing %s", want)
 		}

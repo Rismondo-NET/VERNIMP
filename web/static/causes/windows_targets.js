@@ -4,7 +4,7 @@
   const labels = {
     binding_ldaps_restored: "The previous LDAPS certificate was restored",
     binding_ldaps_restore_not_serving: "The previous LDAPS certificate could not be confirmed on port 636",
-    worker_role_consent_required: "This Windows role needs local delivery consent",
+    worker_role_consent_required: "This Windows service role is not allowed",
     binding_ldaps_dc_unavailable: "Windows could not identify the selected domain controller",
     binding_ldaps_probe_unavailable: "The local LDAPS listener did not present a readable certificate",
     binding_ldaps_store_unavailable: "Windows could not open NTDS Personal",
@@ -41,7 +41,7 @@
   const fixed = (text) => ({ retry: false, step: () => ({ text }) });
   // Pairs, not an object literal: the label table above is the one list of codes (internal/cause checks it).
   const steps = Object.fromEntries([
-    ['worker_role_consent_required', fixed('Nothing was changed. Give local delivery consent for this Windows role on the host, then deliver again. Retrying without consent gets the same answer.')],
+    ['worker_role_consent_required', fixed('Nothing was changed. Open Hosts, choose the computer and review Windows service roles. Wait for the agent to confirm before retrying.')],
     ['binding_ldaps_dc_unavailable', fixed('Nothing was changed. Check that this host is the domain controller named in the binding and that AD DS runs there, then deliver again.')],
     ['binding_ldaps_certificate_name', fixed('Nothing was changed. Choose a certificate that contains the domain controller’s exact DNS name, then deliver again.')],
     ['binding_ldaps_store_ambiguous', fixed('Nothing was changed. Leave one LDAPS certificate in NTDS Personal on the host, then deliver again.')],

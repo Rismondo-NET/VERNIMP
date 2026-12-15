@@ -3,13 +3,14 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-function discoveryViews(role, call) {
+function discoveryViews(role, call, configure) {
   const V = {
     views: {}, api: { keyed() {}, isSample: () => false, call }, actions: { register() {} }, app: { session: { user: { role } } },
-    pieces: { CHAIN: {} },
+    pieces: { CHAIN: {} }, causes: { block: (c) => c.code },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, URLSearchParams });
   for (const script of ['ui', 'model', 'views-discovery', 'views-monitor']) {
+    if (script === 'views-discovery') configure?.(V);
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   }
   return V.views;
@@ -50,6 +51,7 @@ for (const role of ['viewer', 'operator', 'admin']) {
     assert.match(sources, /#discovery\/ct-watches/);
     const watches = views['discovery-ct-watches'].render({ items: [watch], sources: [source] }).text;
     assert.equal(watches.includes('data-action="discovery-edit-watch"'), admin);
+    assert.equal(watches.includes('data-action="discovery-edit-source"'), admin);
     assert.equal(watches.includes('data-action="discovery-delete-watch"'), admin);
     assert.match(watches, /Certificate Transparency \(CT\).*sends the domain.*Private certificates.*Monitored endpoints/s);
     assert.equal(watches.includes('data-action="discovery-poll-ct"'), operator);
@@ -220,6 +222,47 @@ test('running scans prioritise leaf expiry, keep pending checks separate and bou
   assert.match(result({ outcome: 'intended', query: '"<script>' }), /&quot;&lt;script&gt;.*No results match/s);
 });
 
+test('CT watch editor requires an explicit fallback choice and can turn it off', async () => {
+  const alternate = { ...source, name: 'Alternate', id: 'ct2', settings: { baseUrl: 'https://other.example.test/' } };
+  let open, form, submitted;
+  discoveryViews('admin', (name, { body }) => { submitted = { name, body }; }, (V) => {
+    V.actions.register = (action, callback) => { if (action === 'discovery-edit-watch') open = callback; };
+    V.ui.openModal = () => ({ querySelector: () => ({ querySelector: () => null }) });
+    V.forms = { mount: (_, config) => { form = config; } };
+    V.current = { data: { items: [{ ...watch, fallbackSourceId: alternate.id }], sources: [source, alternate] } };
+  });
+  const field = () => form.fields.find((item) => item.name === 'fallbackSourceId');
+  open({ dataset: {} });
+  assert.equal(field().value, '');
+  assert.equal(field().options[0].label, 'Off');
+  assert.match(field().options[2].label, /other\.example\.test/);
+  assert.match(field().hint, /sends the domain/);
+  assert.match(field().validate(source.id, watch), /different source/);
+  assert.equal(field().validate(alternate.id, watch), '');
+  open({ dataset: { id: watch.id } });
+  assert.equal(field().value, alternate.id);
+  await form.onSubmit({ ...watch, fallbackSourceId: '' });
+  assert.equal(submitted.name, 'updateDiscoveryCTWatch');
+  assert.equal(submitted.body.fallbackSourceId, '');
+});
+
+test('CT watch fallback distinguishes selection from results and identifies both reporting sources', () => {
+  const views = discoveryViews('viewer');
+  const alternate = { ...source, name: 'Alternate <CT>', id: 'ct2' };
+  const sources = [source, alternate];
+  const pending = { ...watch, lastRunId: 'j1', lastRunState: 'queued', fallbackSourceId: alternate.id,
+    lastFallbackReason: 'rate_limit', lastFallbackSourceId: alternate.id };
+  const list = views['discovery-ct-watches'].render({ items: [pending], sources }).text;
+  assert.match(list, /requested a pause.*Fallback selected for retry.*Alternate &lt;CT&gt;/s);
+  assert.doesNotMatch(list, /Fallback results|Alternate <CT>/);
+  const current = { ...pending, lastRunState: 'succeeded', lastPollSourceId: alternate.id };
+  const item = { sighting: 's1', names: [service.host], class: 'unknown', sourceId: source.id, sourceIds: sources.map((s) => s.id) };
+  const details = views['discovery-ct-watch'].render({ watch: current, source, sources, items: [item] }, {}).text;
+  assert.match(details, /Fallback results from Alternate &lt;CT&gt;/);
+  assert.match(details, /Reported by Local &lt;CT&gt;, Alternate &lt;CT&gt;/);
+  assert.doesNotMatch(details, /Alternate <CT>/);
+});
+
 test('queued CT retries and a running check have different actions and guidance', () => {
   const views = discoveryViews('admin');
   const current = { ...watch, lastRunId: 'j1', lastRunState: 'queued' };
@@ -332,4 +375,19 @@ test('current managed versions list findings separately from live sightings', as
   assert.match(page, /Public key reused/);
   assert.doesNotMatch(page, /Verified|<issuer>/);
   assert.match(screen.render({ items: [] }).text, /No managed versions/);
+});
+
+test('IP findings explain what the scan compared even with a matching inventory entry', () => {
+  const views = discoveryViews('admin');
+  const x = { ...sighting, host: '192.0.2.1', findings: [{ code: 'discovery_name_mismatch' }] };
+  assert.match(detail(views, [], x), /scan checked.*192.0.2.1.*DNS name or wildcard/s);
+  assert.doesNotMatch(detail(views, [], { ...x, host: service.host }), /scan checked/);
+});
+
+test('retry and replaced CT settings have different next steps', () => {
+  const view = discoveryViews('admin')['discovery-ct-watch'];
+  const render = (lastRunState, code) => view.render({ items: [], source, watch: { ...watch, lastRunId: 'old', lastRunState },
+    job: { nextRunAt: time, cause: { code, evidence: { status: 429 } } } }, {}).text;
+  assert.match(render('queued', 'discovery_ct_poll_failed'), /slow down.*try again/s);
+  assert.match(render('needs_attention', 'discovery_ct_poll_stopped'), /Run a new check/);
 });

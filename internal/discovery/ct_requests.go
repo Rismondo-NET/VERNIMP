@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -56,17 +57,25 @@ func (h ctHandler) recoverCalls(ctx context.Context, jobID string) error {
 }
 
 // reserve records one request intent and its host's next eligible time in
-// the same transaction. The engine serializes polls per host, and pacing
+// the same transaction. The handler serializes calls per host, and pacing
 // survives both a restart and an operator asking to poll a second watch.
-func (h ctHandler) reserve(ctx context.Context, job engine.Job, host, key string) (int64, error) {
+func (h ctHandler) reserve(ctx context.Context, job engine.Job, plan ctPlan, key string) (int64, error) {
 	var id int64
 	err := h.s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := loadCTPlan(ctx, tx, job); err != nil {
+		current, err := loadCTPlan(ctx, tx, job)
+		if err != nil {
 			return err
 		}
+		if current.source.ID != plan.source.ID {
+			return store.ErrConflict
+		}
+		host := plan.host
 		now := h.s.Clock.Now()
 		var next int64
-		err := tx.QueryRowContext(ctx, `SELECT next_ms FROM discovery_ct_pacing WHERE host=?`, host).Scan(&next)
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE(max(until_ms),0) FROM (
+			SELECT next_ms AS until_ms FROM discovery_ct_pacing WHERE host=?
+			UNION ALL SELECT until_ms FROM host_pauses WHERE host=?
+			UNION ALL SELECT fallback_after_ms FROM discovery_ct_calls WHERE job_id=? AND fallback_reason<>'')`, host, host, job.ID).Scan(&next)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -77,8 +86,8 @@ func (h ctHandler) reserve(ctx context.Context, job engine.Job, host, key string
 			ON CONFLICT(host) DO UPDATE SET next_ms=excluded.next_ms`, host, store.Ms(now.Add(ctSpacing))); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(ctx, `INSERT INTO discovery_ct_calls(job_id,request_key,intent_ms,outcome)
-			VALUES(?,?,?,'intended') RETURNING id`, job.ID, key, store.Ms(now)).Scan(&id)
+		return tx.QueryRowContext(ctx, `INSERT INTO discovery_ct_calls(job_id,request_key,intent_ms,outcome,source_id)
+			VALUES(?,?,?,'intended',?) RETURNING id`, job.ID, key, store.Ms(now), plan.source.ID).Scan(&id)
 	})
 	return id, err
 }
@@ -100,8 +109,7 @@ func (h ctHandler) request(ctx context.Context, client *http.Client, plan ctPlan
 			return nil, 0, cause.With(remote.Errorf(remote.Terminal, "the CT source address or certificate was refused"),
 				cause.DiscoveryCTRefused, map[string]any{"host": plan.host})
 		}
-		return nil, 0, cause.With(remote.Errorf(remote.Unknown, "the CT source request did not complete"),
-			cause.DiscoveryCTPollFailed, map[string]any{"host": plan.host})
+		return nil, 0, ctTransportFailure(ctx, err, "the CT source request did not complete", map[string]any{"host": plan.host})
 	}
 	defer res.Body.Close()
 	evidence := map[string]any{"host": plan.host, "status": res.StatusCode}
@@ -123,7 +131,7 @@ func (h ctHandler) request(ctx context.Context, client *http.Client, plan ctPlan
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
-		return nil, 0, cause.With(remote.Errorf(remote.Unknown, "the CT response ended before it could be read"), cause.DiscoveryCTPollFailed, evidence)
+		return nil, 0, ctTransportFailure(ctx, err, "the CT response ended before it could be read", evidence)
 	}
 	if int64(len(raw)) > limit && !query.Has("q") {
 		return nil, 0, ctInvalidReply("the CT response exceeds the size limit")
@@ -131,9 +139,51 @@ func (h ctHandler) request(ctx context.Context, client *http.Client, plan ctPlan
 	return raw, remote.ParseRetryAfter(res.Header.Get("Retry-After"), h.s.Clock.Now()), nil
 }
 
+var errCTTimeout = errors.New("CT source timed out")
+
+func ctTransportFailure(ctx context.Context, err error, message string, evidence map[string]any) error {
+	failure := cause.With(remote.Errorf(remote.Unknown, "%s", message), cause.DiscoveryCTPollFailed, evidence)
+	var network net.Error
+	if ctx.Err() == nil && errors.As(err, &network) && network.Timeout() {
+		return errors.Join(failure, errCTTimeout)
+	}
+	return failure
+}
+
+// Only a confirmed transient provider failure can change the recipient.
+// Unknown outcomes on restart, policy refusals and local errors cannot.
+func (p ctPlan) fallbackReason(err error) string {
+	if err == nil || p.watch.FallbackSourceID == "" || p.source.ID != p.watch.SourceID {
+		return ""
+	}
+	if errors.Is(err, errCTTimeout) {
+		return "timeout"
+	}
+	if c := cause.Of(err); c.Code == cause.DiscoveryCTPollFailed {
+		switch c.Evidence["status"] {
+		case http.StatusTooManyRequests:
+			return "rate_limit"
+		case 500, 502, 503, 504:
+			return "server_error"
+		}
+	}
+	return ""
+}
+
+func (p ctPlan) callKey(key string) string {
+	if p.source.ID != p.watch.SourceID {
+		return "fallback:" + key
+	}
+	return key
+}
+
 func (h ctHandler) call(ctx context.Context, client *http.Client, plan ctPlan, job engine.Job, key string, query url.Values, limit int64,
 	parse func([]byte) (ctResult, error)) (ctResult, error) {
-	id, err := h.reserve(ctx, job, plan.host, key)
+	if _, busy := h.busy.LoadOrStore(plan.host, true); busy {
+		return ctResult{}, &engine.Wait{After: ctSpacing, Reason: ctPacingReason, Free: true}
+	}
+	defer h.busy.Delete(plan.host)
+	id, err := h.reserve(ctx, job, plan, key)
 	if err != nil {
 		return ctResult{}, err
 	}
@@ -183,8 +233,27 @@ func (h ctHandler) call(ctx context.Context, client *http.Client, plan ctPlan, j
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE discovery_ct_calls SET outcome_ms=?,outcome=?,cause_code=?,result=? WHERE id=?`,
-			store.Ms(h.s.Clock.Now()), outcome, code, result.searchResult, id)
+		// The engine can stop before it records the retry or pauses the
+		// host. Commit both scopes with the decision: a 429 pauses the
+		// original host, while Retry-After follows only this job to its fallback.
+		now := h.s.Clock.Now()
+		reason := plan.fallbackReason(callErr)
+		var fallbackAfter *int64
+		if re, ok := remote.As(callErr); ok && re.RetryAfter > 0 {
+			until := store.Ms(now.Add(re.RetryAfter))
+			if reason != "" {
+				fallbackAfter = &until
+			}
+			if re.Kind == remote.RateLimited {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO host_pauses(host,until_ms,reason) VALUES(?,?,?)
+					ON CONFLICT(host) DO UPDATE SET until_ms=MAX(until_ms,excluded.until_ms), reason=excluded.reason`,
+					plan.host, until, re.Error()); err != nil {
+					return err
+				}
+			}
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE discovery_ct_calls SET outcome_ms=?,outcome=?,cause_code=?,result=?,fallback_reason=?,fallback_after_ms=? WHERE id=?`,
+			store.Ms(now), outcome, code, result.searchResult, reason, fallbackAfter, id)
 		return err
 	})
 	return result, errors.Join(err, callErr)
@@ -254,7 +323,7 @@ func newestCTEntries(ids []int64, partial bool) ctSearchPage {
 }
 
 func (h ctHandler) search(ctx context.Context, client *http.Client, plan ctPlan, job engine.Job, name string) (ctSearchPage, error) {
-	key := "search:" + name
+	key := plan.callKey("search:" + name)
 	var saved string
 	err := h.s.DB.SQL().QueryRowContext(ctx, `SELECT result FROM discovery_ct_calls WHERE job_id=? AND request_key=? AND outcome='succeeded' ORDER BY id DESC LIMIT 1`,
 		job.ID, key).Scan(&saved)
