@@ -369,6 +369,7 @@ Windows and Linux hosts are reached through the VERNIMP agent. The agent polls t
 3. **Add a binding**. The list shows Windows or Linux services according to the host's operating system. Examples:
    - IIS: **site**, **ip**, **port**, **hostname**, and **IIS HTTPS binding mode** (`Auto`, `IP:port` or `SNI`). Check the site on its real host name, for example `portal.example.com:443` with server name `portal.example.com`.
    - Linux nginx, Apache, HAProxy or a systemd service: absolute file paths in directories the host allows, and a systemd unit from the host's local allowlist. The agent runs the service's configuration test before it reloads, and keeps the previous files if the test fails.
+   - Under **Other systemd service (PEM files)**, [Caddy HTTPS and Dovecot IMAPS](../agents/README.md#caddy-https-and-dovecot-imaps-on-linux) templates help fill in an existing generic service binding. They require separate files and direct TLS on port 443 or 993 respectively. Confirm the local test and service account first. These templates have synthetic form and selector tests only.
 
 The agent guide covers installation, the local allowlists, PKCS#12 passwords, role prerequisites and updates: [Windows and Linux host agents](../agents/README.md).
 

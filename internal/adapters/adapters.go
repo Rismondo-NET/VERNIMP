@@ -66,6 +66,9 @@ type BindingKind struct {
 	Params []string `json:"params"`
 	// OptionalParams lists selector fields that may be left blank in the form.
 	OptionalParams []string `json:"optional_params,omitempty"`
+	// PEMTemplates guides setup only. The resulting binding uses the existing
+	// kind, file selectors and mandatory live endpoints.
+	PEMTemplates []PEMTemplate `json:"pem_templates,omitempty"`
 	// Options are saved with the parameters and affect delivery without
 	// identifying a different place.
 	Options []BindingOption `json:"options,omitempty"`
@@ -87,6 +90,16 @@ type BindingKind struct {
 	// BindingInitializer), started only under that setup's single-use
 	// approval. Ordinary delivery never sets a place up for the first time.
 	Initialization bool `json:"initialization,omitempty"`
+}
+
+// PEMTemplate describes a service with separate full chain and key files.
+// Only the host controls the configuration test, permissions and activation.
+type PEMTemplate struct {
+	Label    string `json:"label"`
+	Unit     string `json:"unit"`
+	Port     int    `json:"port"`
+	KeyOwner string `json:"key_owner"` // root or service
+	Guidance string `json:"guidance"`
 }
 
 // BindingOption is a named choice stored in binding params. Its name must
@@ -392,7 +405,28 @@ type Inventory struct {
 	Bindings  map[string][]string `json:"bindings"`
 	Unmanaged []Reference         `json:"unmanaged_references"`
 	Places    []InventoryPlace    `json:"places,omitempty"`
+	// Review is advisory metadata for delivery preview only. Never use it
+	// to authorize a binding change or to prove an object can be retired.
+	Review *ReferenceReview `json:"-"`
 }
+
+// ReferenceReview is supplied by adapters whose inventory includes both
+// binding selections and a bounded report of other uses of the same objects.
+type ReferenceReview struct {
+	Limit            int
+	Reports          map[string]ReportStatus
+	PartialSelectors bool
+	UnsupportedKeys  map[string]bool
+}
+
+type ReportStatus string
+
+const (
+	ReportRead        ReportStatus = "read"
+	ReportLimited     ReportStatus = "limited"
+	ReportIncomplete  ReportStatus = "incomplete"
+	ReportUnavailable ReportStatus = "unavailable"
+)
 
 // InventoryPlace describes a discovered binding, even if it could not be read.
 type InventoryPlace struct {

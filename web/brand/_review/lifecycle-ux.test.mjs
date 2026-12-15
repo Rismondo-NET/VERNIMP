@@ -20,6 +20,77 @@ function consoleFor(role, scripts, origin = 'https://console.example.test') {
 }
 
 const renewalAt = '2026-03-01T10:15:00Z';
+
+test('Add consumer suggests installed adapter kinds and respects host scope without proposing a binding', () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'views-certs']);
+  let form;
+  V.forms = { mount: (_, spec) => { form = spec; } };
+  V.connections = { nameField: () => ({}), identitySummary: () => '', address: () => '', setupHelp: () => '' };
+  const adapters = [
+    { type: 'system', display_name: 'Appliance', capabilities: {}, binding_kinds: [
+      { kind: 'listener', description: 'Administrative HTTPS', affects_control_channel: true },
+      { kind: 'profile', description: 'Inspect <profile>' },
+    ] },
+    { type: 'agent', capabilities: { async_external_actor: true }, binding_kinds: [
+      { kind: 'iis', agent_platform: 'windows' },
+      { kind: 'pkcs12_unit', params: ['unit'], agent_platform: 'linux' },
+      { kind: 'openclaw_gateway', params: ['unit'], agent_platform: 'linux' },
+      { kind: 'pem_files', agent_platform: 'linux' },
+    ] },
+  ];
+  const host = { connection_profile_id: 'p', state: 'active', hostname: 'test.example' };
+  const connectionProfiles = [{ adapter: 'agent', id: 'p' }, { adapter: 'system', id: 's' }];
+  V.views['consumer-new'].bind({}, { adapters, connectionProfiles, hosts: [host] }, {}, { host: {}, onCancel() {} });
+  const render = adapter => form.summary({ adapter }).text;
+  assert.match(render('system'), /Administrative HTTPS.*management connection.*Inspect &lt;profile&gt;/s);
+  assert.doesNotMatch(render('system'), /<profile>|IIS|service that reads|<input|<button/i);
+  assert.match(render('agent'), /once the agent reports/);
+  host.agent_version = '1';
+  assert.match(render('agent'), /IIS website/);
+  assert.doesNotMatch(render('agent'), /OpenClaw|PKCS|PEM/);
+  host.linux = { units: ['allowed'], pkcs12_units: ['allowed'], openclaw_units: ['other'] };
+  assert.match(render('agent'), /PKCS.*PEM/s);
+  assert.doesNotMatch(render('agent'), /IIS|OpenClaw/);
+  host.state = 'disabled';
+  assert.doesNotMatch(render('agent'), /IIS|OpenClaw|PKCS|PEM/);
+});
+
+test('delivery preview distinguishes remaining selectors, unsupported uses and limited reads without duplicating notes', async () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'views-certs']);
+  const binding = { id: 'b', label: 'Admin', kind: 'admin', certificateId: 'c', certificateName: 'Site', versions: [{ number: 2 }] };
+  V.current.data = { id: 'd', name: 'Device', bindings: [binding], manifest: { capabilities: {},
+    binding_kinds: [{ kind: 'profile', description: 'Inspection profile' }] } };
+  V.connections = { identitySummary: () => '' };
+  let spec;
+  V.pieces.confirmAction = s => { spec = s; };
+  V.actions.run('deliver', { dataset: { consumer: 'd', binding: 'b' } });
+  const note = 'Unrecognized <entry>';
+  const p = { objectName: 'next', notes: [note, 'Kept note'], changes: [], coverage: {
+    partialSelectors: true, truncated: true, reportLimit: 64, objects: [
+      { object: 'old <name>', report: 'limited', replaced: true, bindings: ['profile?entry=branch+office'], other: [note] },
+      { object: 'older', report: 'incomplete', replaced: false },
+      { object: 'unknown', report: 'unavailable', replaced: false },
+    ],
+  } };
+  V.api.call = async name => name === 'preview' ? p : {};
+  const rendered = (await spec.details()).text;
+  assert.match(rendered, /missing, ambiguous.*Only part.*old &lt;name&gt;.*Supported selections.*Inspection profile.*branch office.*Unsupported or unrecognized/s);
+  assert.match(rendered, /64 usage reports.*Another stored version.*incomplete.*No usage report.*Kept note/s);
+  assert.equal(rendered.match(/Unrecognized &lt;entry&gt;/g).length, 1);
+  assert.doesNotMatch(rendered, /<entry>|<name>/);
+  p.coverage = { objects: [{ object: 'old', replaced: true, report: 'incomplete' }] };
+  const surplus = (await spec.details()).text;
+  assert.match(surplus, /usage report was incomplete/);
+  assert.doesNotMatch(surplus, /No other uses/);
+  p.coverage.objects[0].report = 'read';
+  assert.match((await spec.details()).text, /No other uses/);
+  p.coverage.partialSelectors = true;
+  assert.doesNotMatch((await spec.details()).text, /No other uses/);
+  delete p.coverage;
+  const legacy = (await spec.details()).text;
+  assert.match(legacy, /Unrecognized &lt;entry&gt;/);
+  assert.doesNotMatch(legacy, /What may still use/);
+});
 const expires = '2026-03-24T11:00:00Z';
 const renewalCertificate = {
   id: 'cert', name: 'Site', names: ['site.example.test'], caProfile: 'CA', caProfileId: 'ca', environment: 'staging',
@@ -652,6 +723,124 @@ test('OpenClaw uses only an approved gateway on the active Linux host and requir
   consumer.agentPlatform = 'linux';
   host.state = 'suspended';
   assert.equal((await fields())['param.unit'], undefined);
+});
+
+function pemBindingFixture() {
+  const V = consoleFor('admin', ['model', 'views-certs']);
+  const consumer = { id: 'target', name: 'Lab', adapterType: 'worker', agentPlatform: 'linux', connectionProfileId: 'p' };
+  const scope = { paths: ['/etc/tls', '/etc/tls/direct'], direct_paths: ['/etc/tls/direct'], units: ['caddy.service', 'dovecot.service'] };
+  const host = { id: 'h', state: 'active', hostname: 'host.example.test', connection_profile_id: 'p', linux: scope };
+  const kind = { kind: 'generic_unit', agent_platform: 'linux', params: ['unit', 'fullchain_path', 'key_path', 'key_uid', 'combined_path'],
+    optional_params: ['fullchain_path', 'key_path', 'key_uid', 'combined_path'], pem_templates: [
+      { label: 'Caddy HTTPS', unit: 'caddy.service', port: 443, key_owner: 'service', guidance: 'Check the Caddyfile.' },
+      { label: 'Dovecot IMAPS', unit: 'dovecot.service', port: 993, key_owner: 'root', guidance: 'No STARTTLS.' },
+    ] };
+  const manifest = { type: 'worker', capabilities: { async_external_actor: true }, binding_kinds: [kind] };
+  const answers = { consumer, certificates: { certificates: [{ id: 'cert', name: 'Site' }] }, adapters: { adapters: [manifest] },
+    hosts: { hosts: [host] }, approvals: { approvals: [] } };
+  V.api.call = async (name) => {
+    assert.ok(Object.hasOwn(answers, name), 'unexpected read ' + name);
+    return answers[name];
+  };
+  V.api.ApiError = Error;
+  V.approvals = { standingOf: () => [], perform: spec => spec };
+  const bind = async () => {
+    const view = V.views['binding-new'];
+    let form;
+    V.forms = { mount: (_, spec) => { form = spec; } };
+    view.bind({ querySelector: () => ({}) }, await view.load({ id: consumer.id }), {});
+    return { form, fields: (values = {}) => Object.fromEntries(form.fields({ kind: kind.kind, ...values }).map(f => [f.name, f])) };
+  };
+  return { bind, scope, host, kind, consumer };
+}
+
+test('PEM suggestions need manifest metadata and matching scope from the active Linux host', async () => {
+  const { bind, scope, host, kind, consumer } = pemBindingFixture();
+  const choices = async () => (await bind()).fields().pemTemplate?.options.map(o => o.value).join(',');
+  assert.equal(await choices(), 'caddy.service,dovecot.service');
+  scope.pkcs12_units = ['caddy.service'];
+  assert.equal(await choices(), 'dovecot.service');
+  scope.openclaw_units = ['dovecot.service'];
+  assert.equal(await choices(), undefined);
+  scope.openclaw_units = [];
+  scope.units = ['other.service'];
+  assert.equal(await choices(), undefined);
+  scope.units = ['dovecot.service'];
+  scope.paths = [];
+  assert.equal(await choices(), undefined);
+  scope.paths = ['/etc/tls'];
+  host.state = 'suspended';
+  assert.equal(await choices(), undefined);
+  host.state = 'active';
+  consumer.agentPlatform = 'windows';
+  assert.equal(await choices(), undefined);
+  consumer.agentPlatform = 'linux';
+  delete kind.pem_templates;
+  const { form, fields } = await bind();
+  assert.equal(fields().pemTemplate, undefined);
+  assert.ok(fields()['param.unit'].required);
+  await assert.rejects(form.onSubmit({ kind: kind.kind, pemTemplate: 'caddy.service' }), /unavailable/);
+});
+
+test('PEM templates isolate drafts, validate paths and direct TLS, and pair only generic selectors', async () => {
+  const { bind, kind } = pemBindingFixture();
+  const { form, fields } = await bind();
+  assert.ok(form.redrawOn.includes('pemTemplate'));
+  for (const t of kind.pem_templates) {
+    const prefix = 'pem.' + t.unit + '.';
+    const values = { kind: kind.kind, certificateId: 'cert', pemTemplate: t.unit, 'param.combined_path': '/etc/tls/stale.pem',
+      'param.test': 'unused', endpoints: [{ host: 'other.example.test', port: 25 }] };
+    const f = fields(values);
+    assert.equal(f['param.combined_path'], undefined);
+    assert.equal(f.pemTemplate.hint, t.guidance);
+    assert.ok(f[prefix + 'fullchain_path'].required && f[prefix + 'key_path'].required);
+    const key = f[prefix + 'key_path'];
+    values[prefix + 'fullchain_path'] = '/etc/tls/direct/fullchain.pem';
+    for (const bad of ['/etc/tls/direct/fullchain.pem', '/etc/tls/direct/sub/file.pem', '/etc/tls/../other.key', '/etc/tls2/server.key', '/etc/tls/config.json'])
+      assert.ok(key.validate(bad, values), bad);
+    values[prefix + 'key_path'] = '/etc/tls/private/server.key';
+    assert.equal(key.validate(values[prefix + 'key_path'], values), '');
+    const uid = f[prefix + 'key_uid'];
+    if (t.key_owner === 'service') {
+      assert.ok(uid.required);
+      for (const bad of ['0', '04', '-1', 'root', '2147483648']) assert.ok(uid.validate(bad));
+      assert.equal(uid.validate('1234'), '');
+      values[prefix + 'key_uid'] = '1234';
+    } else assert.equal(uid, undefined);
+    const check = f[prefix + 'endpoints'];
+    assert.ok(check.required);
+    assert.equal(check.value[0].port, t.port);
+    assert.equal(check.value[0].host, '');
+    assert.ok(check.validate([{ port: t.port }, { port: 143 }]));
+    const endpoints = [{ host: 'host.example.test', port: t.port, sni: 'site.example.test' }];
+    assert.equal(check.validate(endpoints), '');
+    values[prefix + 'endpoints'] = endpoints;
+    const other = kind.pem_templates.find(item => item !== t);
+    assert.equal(fields({ ...values, pemTemplate: other.unit })[prefix + 'key_path'], undefined);
+    const approval = await form.onSubmit(values);
+    const [action, { body }] = approval.request();
+    assert.equal(action, 'createBinding');
+    assert.equal(approval.question.bindingKind, 'generic_unit');
+    assert.equal(approval.question.bindingParams, body.params);
+    assert.deepEqual(JSON.parse(JSON.stringify(body)), { kind: 'generic_unit', certificateId: 'cert', endpoints,
+      params: { unit: t.unit, fullchain_path: '/etc/tls/direct/fullchain.pem', key_path: '/etc/tls/private/server.key',
+        ...(t.key_owner === 'service' ? { key_uid: '1234' } : {}) } });
+  }
+});
+
+test('switching back to manual PEM settings preserves the original selectors and endpoint', async () => {
+  const { bind, kind } = pemBindingFixture();
+  const { form, fields } = await bind();
+  const values = { kind: kind.kind, certificateId: 'cert', pemTemplate: '', 'param.unit': 'custom.service',
+    'param.combined_path': '/etc/tls/custom.pem', 'param.key_uid': '', 'pem.caddy.service.key_uid': '1234',
+    'pem.caddy.service.endpoints': [{ host: 'stale.example.test', port: 443 }], endpoints: [{ host: 'custom.example.test', port: 8443 }] };
+  const manual = fields(values);
+  assert.ok(manual['param.unit'].required && manual.endpoints.required);
+  assert.equal(manual['pem.caddy.service.key_uid'], undefined);
+  const approval = await form.onSubmit(values);
+  const [, { body }] = approval.request();
+  assert.deepEqual(JSON.parse(JSON.stringify(body)), { kind: 'generic_unit', certificateId: 'cert', endpoints: values.endpoints,
+    params: { unit: 'custom.service', combined_path: '/etc/tls/custom.pem' } });
 });
 
 test('binding review restores the saved plan only for its intended certificate, service and supported kind', async () => {

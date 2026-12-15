@@ -19,7 +19,7 @@
   const roleKeys = ['iis', 'ldaps', 'rdgw', 'rdp_listener', 'rds_role', 'sstp', 'winrm_https'];
   const roleNames = (value) => roleKeys.filter((k) => value?.split('+').includes(k)).map((k) => providerLabels[k]).join(', ') || 'None';
   const destinationLabels = (p) => ({
-    inherit: `Use system default (${p.default === 'host' ? 'suggestions allowed' : 'console administrator chooses'})`,
+    inherit: `Use ${p.groupId ? 'group default · ' + p.groupName : 'system default'} (${(p.groupChoice || p.default) === 'host' ? 'suggestions allowed' : 'console administrator chooses'})`,
     admin: 'Console administrator chooses',
     host: 'Local Windows administrator can suggest a destination',
   });
@@ -27,10 +27,11 @@
     const p = h.destinationPolicy;
     if (!p || h.linux || h.state !== 'active' || !may('manage') || api.isSample()) return '';
     const labels = destinationLabels(p);
-    const effective = p.choice === 'inherit' ? p.default : p.choice;
+    const effective = p.choice === 'inherit' ? p.groupChoice || p.default : p.choice;
     const state = p.locked ? 'Paused' : effective === 'host' ? 'Tray suggestions allowed' : labels.admin;
     return html`<details class="destination" id="host-request-policy">
       <summary>Certificate requests · ${state}</summary>
+      ${p.groupId && html`<p>Windows host group · <strong>${p.groupName}</strong>. ${p.choice === 'inherit' ? 'This host follows the group.' : 'The individual host setting takes precedence.'}</p>`}
       <p>Use the current Windows service and tray for suggestions. Scheduled tasks cannot offer this choice. If a service is missing, choose Inspect host. A console administrator still reviews each request and authorizes delivery separately.</p>
       ${p.locked ? html`<p>Certificate requests are off. Saved setting · ${labels[p.choice]}</p>`
         : html`<fieldset><legend>Destination for new requests on ${h.hostname}</legend>
@@ -39,7 +40,7 @@
           </label>`)}
           ${button('Review setting…', { action: 'host-destination-policy', data: { id: h.id } })}
         </fieldset>`}
-      <p><a href="#settings/users">View system settings for certificate requests</a></p>
+      <p><a href="#settings/users">Manage Windows host groups and system settings</a></p>
     </details>`;
   }
 
@@ -66,6 +67,26 @@
     });
   });
 
+  // The host detail has already loaded each visible consumer with its saved bindings.
+  function roleImpact(before, after, services) {
+    const removed = roleKeys.filter((k) => before?.split('+').includes(k) && !after.split('+').includes(k));
+    if (!removed.length) return '';
+    const affected = [];
+    for (const c of services || []) for (const b of c.bindings || []) {
+      const needs = [b.kind];
+      if ((b.kind === 'sstp' && b.params?.['option.sstp_owner'] === 'IIS wildcard') ||
+          (b.kind === 'rds_role' && b.params?.role === 'RDWebAccess')) needs.push('iis');
+      if (b.kind === 'rds_role' && b.params?.role === 'RDRedirector') needs.push('rdp_listener');
+      const lost = removed.filter((k) => needs.includes(k));
+      if (lost.length) affected.push(html`<li class="break"><strong>${c.name}</strong> · ${b.label}
+        <small>${b.certificateName} · Requires ${roleNames(lost.join('+'))}</small></li>`);
+    }
+    return html`<div class="notice"><strong>Removing ${roleNames(removed.join('+'))}</strong>
+      ${affected.length ? html`<p>These bindings need the roles you are removing. Future deliveries and rollbacks can stop here.</p>
+        <ul class="spaced-list">${affected}</ul>` : html`<p>No affected bindings are visible in this host view.</p>`}
+      <p>Installed certificates stay in place. Check for changes made since you opened this page.</p></div>`;
+  }
+
   function windowsRoles(h) {
     if (h.linux || !h.agent_version || h.state !== 'active') return '';
     const report = h.windows_role_report;
@@ -81,7 +102,7 @@
         ${saved !== '-' && h.mode === 'deliver' && may('manage') && !api.isSample() && button('Revoke saved roles…', { action: 'review-host-roles', data: { id: h.id, revoke: 'all' } })}`}
       ${pending && html`<p class="notice" role="status">Saved in the console · ${roleNames(saved)}. Waiting for the agent to confirm.</p>`}
       ${h.mode !== 'deliver' ? html`<p>Inspect only is on. Allow delivery before changing service roles.</p>`
-        : may('manage') && current && !api.isSample() && html`<details class="destination">
+        : may('manage') && current && !api.isSample() && html`<details class="destination" id="host-service-roles">
           <summary>Edit service roles</summary>
           <fieldset><legend>Allow certificate changes on ${h.hostname}</legend>
           ${roleKeys.map((k) => html`<label class="check"><input type="checkbox" name="service-role" value="${k}" ${selected.includes(k) && html`checked`} /><span>${providerLabels[k]}</span></label>`)}
@@ -107,6 +128,8 @@
       question: { action: 'enable_worker_delivery', workerHostId: h.id },
       body: html`<p>Current selection · ${roleNames(previous || report.split(':')[1])}</p>
         <p>Allow changes to <strong>${roleNames(roles)}</strong></p>
+        ${!previous && report.startsWith('local:') && html`<p class="notice">Older agents did not distinguish a local refusal from permission that was never set. Confirm that this computer should accept the selected roles. A local block set with worker 1.1.35 or later still takes priority.</p>`}
+        ${roleImpact(previous || report.split(':')[1], roles, V.current.data.services)}
         <p>The console will control these service roles. A previously approved delivery may use them on the next check-in. This does not approve any new delivery.</p>`,
       request: () => ['setHostRoles', { params: { id: h.id }, body: { roles, previous, report } }],
       done: revoke ? 'Saved roles revoked. Existing certificates remain in place.' : 'Roles saved. Refresh this host after the next agent check-in to confirm.', after: () => V.app.reload(),
@@ -708,7 +731,7 @@
             ${d.dns.length > 0 && html`<small class="break">DNS: ${d.dns.join(', ')}${d.more && html` <span title="The certificate has more DNS names than the host reports.">+ more</span>`}</small>`}`;
       const record = known
         ? html`<small class="installed-record">VERNIMP certificate: <a href="#certificates/${encodeURIComponent(known.id)}">${known.name}</a>, version ${known.number}</small>`
-        : html`<small class="installed-record muted">${h.linux ? 'No matching version in this host’s bindings' : 'Not a VERNIMP certificate version'}</small>`;
+        : html`<small class="installed-record muted">No matching version in this host’s bindings</small>`;
       const paired = known?.bindings?.length > 0 && html`<small class="installed-record">VERNIMP binding: ${known.bindings.map((b, i) =>
         html`${i > 0 && ', '}<a href="#consumers/${encodeURIComponent(b.consumerId)}?binding=${encodeURIComponent(b.bindingId)}">${b.consumer}</a>`)}</small>`;
       return [
@@ -717,7 +740,8 @@
         html`${units.map((b) => html`<span class="break">${b.binding.params.unit}</span><small>Binding read ${when(b.observed_at)}</small>`)}
           ${uses.map((u) => html`${placeWords(u)}<br>`)}
           ${!uses.length && !units.length && (h.linux ? html`<span class="muted">No service reference reported</span>`
-            : discovery ? html`<span class="muted">Not seen in a service binding</span>` : html`<span class="muted">Not reported</span>`)}${paired}`,
+            : discovery ? html`<span class="muted">Not seen in a service binding</span>` : html`<span class="muted">Not reported</span>`)}${paired}
+          ${h.id && inventory.job_id && /^[a-f0-9]{64}$/i.test(c.fingerprint) && may('read') && !api.isSample() && html`<div><a href="#hosts/${encodeURIComponent(h.id)}/certificates/${c.fingerprint.toLowerCase()}?inspection=${encodeURIComponent(inventory.job_id)}">${may('manage') ? 'Review adoption…' : 'See dependencies'}<span class="visually-hidden"> for ${partial(c.fingerprint)}</span></a></div>`}`,
         c.not_after ? html`${when(c.not_after)}${expiry && expiry.tone !== 'success' && html` ${chip(expiry.tone, expiry.label === 'Renewal due' ? 'Expiring soon' : expiry.label)}`}`
           : html`<span class="muted">Not reported</span>`,
       ];
@@ -769,11 +793,203 @@
   }
   V.hostInventory = { reportedDetails, inventoryMatch };
 
+  // A review is tied to one immutable inspection ID and SHA-256. Nothing in
+  // a subject name, path or service description is a selector for setup.
+  const belongsTo = (c, profile) => !!profile?.id && c.connectionProfileId === profile.id && c.adapterType === profile.adapter;
+  const selectorKey = (b) => JSON.stringify([b.kind, Object.keys(b.params || {}).sort()
+    .filter((key) => !(b.kind === 'iis' && key === 'option.iis_ssl_mode' && b.params[key] === 'Auto'))
+    .map((key) => [key, b.params[key]])]);
+
+  async function loadCertificateReview({ id, fingerprint, inspection }) {
+    if (!may('read') || api.isSample()) return { stale: true };
+    const get = (name, id) => api.call(name, { params: { id } });
+    const host = await get('hostCertificateReview', id);
+    const inventory = host.observations?.inventory;
+    const matches = (inventory?.result?.certificates || []).filter((c) => sameFingerprint(fingerprint, c.fingerprint));
+    if (host.id !== id || host.observations?.host_id !== id || !inspection || inspection !== inventory?.job_id ||
+        !/^[a-f0-9]{64}$/i.test(fingerprint) || matches.length !== 1) return { host, stale: true };
+    const leaf = matches[0];
+    const map = host.certificateMatches;
+    const ids = map?.[fingerprint.toLowerCase()] ?? [];
+    const partial = { host, leaf, incomplete: true, services: [], records: [] };
+    if (!map || typeof map !== 'object' || Array.isArray(map) || !Array.isArray(ids) ||
+        ids.some((id) => !id || typeof id !== 'string')) return partial;
+    try {
+      const [job, { connectionProfiles }, { consumers }, { adapters }, records] = await Promise.all([
+        get('job', inspection), api.call('connectionProfiles'), api.call('consumers'), api.call('adapters'),
+        Promise.all(ids.map((cert) => get('certificateWithDestinations', cert))),
+      ]);
+      const profile = connectionProfiles.find((p) => p.id === host.connection_profile_id);
+      const adapter = adapters.find((a) => a.type === profile?.adapter && a.capabilities?.async_external_actor);
+      const local = consumers.filter((c) => belongsTo(c, profile));
+      const services = await Promise.all(local.map((c) => get('consumer', c.id)));
+      if ((host.connection_profile_id && !profile) || services.some((c, i) => c.id !== local[i].id || !belongsTo(c, profile) || !Array.isArray(c.bindings)) ||
+          records.some((r, i) => r.id !== ids[i] || r.archived || !r.versions?.some((v) => sameFingerprint(v.fingerprint, fingerprint)) ||
+            !Array.isArray(r.destinations) || r.totalBindings !== r.destinations.reduce((n, c) =>
+              n + c.bindings.filter((b) => b.certificateId === r.id).length, 0))) return partial;
+      const complete = job.id === inspection && job.kind === 'inspect_host' && job.subjectType === 'worker_host' &&
+        job.subjectId === host.id && job.state === 'succeeded';
+      return { host, leaf, profile, adapter, records, services, complete };
+    } catch (error) {
+      if (error.status === 401 || error.updateHold) throw error;
+      return partial;
+    }
+  }
+
+  function managedDependencies({ records, services, profile }, leaf, reads) {
+    // A pairing is distinct from an inspection read and from a live probe.
+    // Keep a single row per binding, even when more than one fact applies.
+    const affected = new Map();
+    const add = (c, b, fact) => {
+      const key = JSON.stringify([c.id, b.id]);
+      if (!affected.has(key)) affected.set(key, { c, b, facts: [] });
+      affected.get(key).facts.push(fact);
+    };
+    for (const record of records) for (const c of record.destinations) for (const b of c.bindings) {
+      if (b.certificateId === record.id) add(c, b, 'Paired with this certificate record');
+    }
+    const selected = new Set(reads.map((o) => selectorKey(o.binding)));
+    for (const c of services) for (const b of c.bindings || []) {
+      if (selected.has(selectorKey(b))) add(c, b, 'Same selector and fingerprint in this inspection');
+      const evidence = V.model.dependencyEvidence(b, ui.clock.now());
+      const { place, rollback, superseded, recorded } = evidence;
+      const matches = (fp) => sameFingerprint(fp, leaf.fingerprint);
+      if (!b.endpoints?.length && !superseded && matches(place?.configuredFingerprint) && recorded(place.configuredReadAt))
+        add(c, b, html`Configured ${when(place.configuredReadAt)}`);
+      for (const e of b.endpoints || []) {
+        if (e.bindingId && e.bindingId !== b.id) continue;
+        const name = V.model.addressOf(e) + (e.sni && e.sni !== e.host ? ' · SNI ' + e.sni : '');
+        if (!superseded && matches(e.configuredFingerprint) && recorded(e.configuredReadAt))
+          add(c, b, html`${name} · Configured ${when(e.configuredReadAt)}`);
+        if (V.model.noLiveCheck(b) || place?.readBackOnly) continue;
+        const { probe, problem } = evidence.liveCheck(e);
+        if (!problem && matches(probe.servedFingerprint)) {
+          add(c, b, html`${name} · ${rollback ? 'Observed after rollback' : 'Served'} ${when(probe.checkedAt)}`);
+          continue;
+        }
+        // Earlier observations are useful when retiring a certificate. Do
+        // not attribute a failed check or an unrelated listener to it.
+        const earlier = [probe, e].find((o) => o && !o.error && o.chainResult !== 'unreachable' &&
+          matches(o.servedFingerprint) && recorded(o.checkedAt));
+        if (earlier) add(c, b, html`${name} · Historical check ${when(earlier.checkedAt)}<small>${problem || 'Different certificate after rollback'}</small>`);
+      }
+    }
+    return [...affected.values()].map(({ c, b, facts }) => [
+      html`<a href="#consumers/${encodeURIComponent(c.id)}?binding=${encodeURIComponent(b.id)}">${c.name} · ${b.label || b.kind}</a>
+        <small>${belongsTo(c, profile) ? 'On this host' : 'Other destination'}${c.paused && ' · Paused'}</small>`,
+      html`<a href="#certificates/${encodeURIComponent(b.certificateId)}">${b.certificateName || b.certificateId}</a>`,
+      html`${facts.map((fact) => html`<div class="break">${fact}</div>`)}`,
+    ]);
+  }
+
+  function setupForKind(kind, { services, profile, host, adapter }) {
+    if (!adapter || !profile || !kind) return 'Review separately';
+    const platform = host.linux ? 'linux' : 'windows';
+    const supports = (c) => V.model.bindingKinds(c, adapter).some((k) => k.kind === kind && k.agent_platform === platform);
+    if (!supports({ agentPlatform: platform })) return 'Inspection only';
+    if (!host.linux && roleKeys.includes(kind) && host.windows_role_report === 'blocked') return 'Blocked on this computer';
+    const query = new URLSearchParams({ kind, place: kind });
+    if (!services.length) return html`<a href="#consumers/new?${new URLSearchParams({ connection: profile.id, kind, place: kind })}">Add a consumer…</a>`;
+    return html`${services.map((c) => {
+      if (c.paused || c.systemManaged || !supports(c)) return html`<div><a href="#consumers/${encodeURIComponent(c.id)}">${c.name}</a> · ${c.paused ? 'Paused' : 'Unavailable'}</div>`;
+      const target = new URLSearchParams({ consumer: c.id, kind, place: kind });
+      return html`<details><summary>Set up for ${c.name}…</summary>
+        <div><a href="#consumers/${encodeURIComponent(c.id)}/bind?${query}">Choose a managed certificate…</a></div>
+        <div><a href="#certificates/new?${target}">Request a new certificate…</a></div>
+        <div><a href="#certificates/manual/new?${target}">Create a manual CSR…</a></div></details>`;
+    })}`;
+  }
+
+  V.views['host-certificate'] = {
+    section: 'hosts', parent: ['hosts', 'Hosts'], title: 'Certificate dependencies',
+    load: loadCertificateReview,
+    render(data) {
+      const { host: h, leaf, records, complete, incomplete, adapter } = data;
+      const back = linkButton('Back to host', h ? '#hosts/' + encodeURIComponent(h.id) : '#hosts');
+      if (data.stale) return empty('Choose the certificate again', 'The latest inspection no longer matches this selection.', back);
+      const inventory = h.observations.inventory;
+      const details = reportedDetails(leaf);
+      const discovery = inventory.result.discovery;
+      const coverage = discovery?.coverage || {};
+      const expected = h.linux ? ['tomcat'] : ['personal_store', 'http_sys', ...roleKeys, 'exchange', 'adfs'];
+      const gaps = [...new Set([...expected, ...Object.keys(coverage)])].filter((k) => !['read', 'absent'].includes(coverage[k]));
+      const unidentified = discovery?.uses?.filter((u) => !u.fingerprint).length || 0;
+      const matches = (fp) => sameFingerprint(fp, leaf.fingerprint);
+      const uses = (discovery?.uses || []).filter((u) => matches(u.fingerprint));
+      const observations = (h.observations.bindings || []).filter((o) => o.kind === 'read_binding' && o.binding && matches(o.result?.fingerprint));
+      const reads = observations.filter((o) => o.job_id === inventory.job_id &&
+        (!h.linux || leaf.paths?.includes(certificatePath(o.binding.params))));
+      const dependencies = managedDependencies(data, leaf, reads);
+      const proposals = new Set();
+      const references = uses.map((u) => {
+        let kind = !h.linux && roleKeys.includes(u.provider) ? u.provider : '';
+        if (h.linux && u.provider === 'tomcat' && h.linux.pkcs12_units?.some((unit) => h.linux.units?.includes(unit))) kind = 'pkcs12_unit';
+        const supported = kind && ['read', 'partial', 'truncated'].includes(coverage[u.provider]);
+        if (supported) proposals.add(kind);
+        return [providerLabels[u.provider] || u.provider,
+          html`<span class="break">${u.place}</span>${u.shared && html`<small>Shared registration</small>`}`,
+          supported ? V.model.placeLabel({ kind }) : 'Review separately'];
+      });
+      for (const { binding, result, observed_at } of reads) {
+        const { kind, params } = binding;
+        if (h.linux && adapter?.binding_kinds?.some((k) => k.kind === kind && k.agent_platform === 'linux') &&
+            (!params?.unit || h.linux.units?.includes(params.unit)) &&
+            (kind !== 'pkcs12_unit' || h.linux.pkcs12_units?.includes(params?.unit)) &&
+            (kind !== 'openclaw_gateway' || h.linux.openclaw_units?.includes(params?.unit))) proposals.add(kind);
+        const label = [params?.site, params?.hostname, params?.port, params?.role].filter(Boolean).join(' · ');
+        references.push([V.model.placeLabel(binding), h.linux ? linuxBinding(binding)
+          : html`<span class="break">${label}</span><small>Binding read ${when(observed_at)}</small>`,
+          result.shared ? 'Shared binding' : 'Binding read']);
+      }
+      const managed = records.flatMap((r) => r.versions.filter((v) => matches(v.fingerprint)).map((v) => [
+        html`<a href="#certificates/${encodeURIComponent(r.id)}">${r.name}</a>${r.paused && ' · Paused'}`,
+        `Version ${v.number} · ${v.number === r.currentVersion ? 'Current' : 'Earlier'}`, r.caProfile || 'See record',
+        r.source || r.keyDeliveryRestricted || v.importRestriction ? 'Restricted' : `${r.totalBindings} paired`,
+      ]));
+      const admin = may('manage') && !api.isSample();
+      const setup = admin && complete && h.state === 'active' && adapter;
+      if (h.linux && leaf.paths?.length) proposals.add('pem_files');
+      if (!h.linux && coverage.personal_store === 'read') proposals.add('windows_store');
+      return html`${title(admin ? 'Review certificate adoption' : 'Certificate dependencies', h.hostname, back)}
+        <p>Inspected ${when(inventory.observed_at)} · <a href="#jobs/${encodeURIComponent(inventory.job_id)}">Inspection job</a></p>
+        <p class="break"><strong>${details?.cn || details?.name || details?.friendly || 'Installed certificate'}</strong>
+          ${details?.issuer && html` · Issued by ${details.issuer}`}
+          ${details?.dns.length > 0 && html`<br>DNS names · ${details.dns.join(', ')}${details.more && ' · More names omitted'}`}
+          <br>SHA-256 ${ui.fingerprint(leaf.fingerprint)}
+          ${leaf.paths?.map((path) => html`<br><code>${path}</code>`)}</p>
+        ${incomplete ? html`<p class="notice">Couldn’t load all dependencies. Reload the page before planning delivery.</p>`
+          : !complete && html`<p class="notice">The inspection hasn’t completed successfully. Check the job and inspect this host again.</p>`}
+        ${panel('Service references', html`
+          <p>These observations share the fingerprint. A service can appear more than once. Only a separate live check confirms what it serves.</p>
+          ${references.length ? table(['Service', 'Observation', 'Review'], references, 'Service references for this fingerprint')
+            : html`<p>No matching references reported. The certificate may still be in use.</p>`}
+          ${!discovery ? html`<p class="notice">The agent did not report service discovery.</p>`
+            : gaps.length > 0 && html`<p class="notice">Incomplete coverage · ${gaps.map((k) => `${providerLabels[k] || k} (${coverage[k] || 'not reported'})`).join(', ')}</p>`}
+          ${unidentified > 0 && html`<p>References without a fingerprint · ${unidentified}. Review them on the host.</p>`}
+          ${observations.length > reads.length && html`<p>Excluded binding reads from a different inspection or certificate path · ${observations.length - reads.length}.</p>`}
+          ${uses.some((u) => u.provider === 'tomcat') && html`<p>Confirm the connector, alias and file before choosing a service. A snapshot can include unused candidates.</p>`}`)}
+        ${!incomplete && panel('Managed certificates', managed.length
+          ? table(['Certificate', 'Matching version', 'Issuer profile', 'Delivery'], managed, 'Matching certificate versions')
+          : html`<p>No active certificate record matches this fingerprint.</p>`)}
+        ${!incomplete && panel('Affected bindings', html`<p>Includes all destinations of matching records and matching reads on this host. A pairing alone does not establish which version is installed. Historical checks show earlier use only.</p>
+          ${dependencies.length ? table(['Consumer and binding', 'Paired certificate', 'Evidence'], dependencies, 'Affected bindings')
+            : html`<p>No matching managed bindings found.</p>`}`)}
+        ${admin && !incomplete && complete && panel('Plan delivery', html`
+          ${h.mode !== 'deliver' && html`<p class="notice">This host is inspect only. An administrator must allow delivery separately.</p>`}
+          ${!h.linux && html`<p>${h.windows_role_report === 'blocked' ? 'A local setting blocks service delivery.' : 'Check allowed Windows service roles on the host before delivery.'}</p>`}
+          ${setup && proposals.size ? html`<p>Review each reference separately. Choose an existing certificate or request a new one, then confirm the service settings. This review imports no key and grants no approval.</p>
+            ${table(['Destination type', 'Next step'], [...proposals].map((kind) =>
+              [V.model.placeLabel({ kind }), setupForKind(kind, data)]), 'Delivery setup options')}
+            <p class="muted">Saving a copy in a store or file alone does not switch a service.</p>`
+            : html`<p>Check that the host is active and connected, and review its supported services.</p>`}`)}`;
+    },
+  };
+
   V.views.host = {
     section: 'hosts', parent: ['hosts', 'Hosts'], title: (d) => d.host?.hostname || 'Agent diagnostics',
     bind: (main, data) => bindInventoryFilter(main, data?.host?.id || ''),
     busy: () => inspecting(),
-    holdRefresh: () => !!$('#host-request-policy[open]'),
+    holdRefresh: () => !!$('#host-request-policy[open]') || !!$('#host-service-roles[open]'),
     async load({ id, diagnostics }) {
       if (diagnostics) {
         // A tray link is only a hint. Never pick an arbitrary enrollment.

@@ -1,0 +1,18 @@
+# Merge these entries into the corresponding lists in your configuration.
+rule_files:
+  - vernimp.rules.yml
+
+scrape_configs:
+  - job_name: vernimp
+    scheme: https
+    metrics_path: /metrics
+    scrape_interval: 1m
+    scrape_timeout: 10s
+    follow_redirects: false
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/vernimp.token
+    tls_config:
+      ca_file: /etc/prometheus/ca/vernimp.pem
+    static_configs:
+      - targets: ["console.example.invalid:8443"]

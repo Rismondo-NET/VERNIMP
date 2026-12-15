@@ -112,6 +112,9 @@
         ...(/^[A-Za-z0-9_.-]{1,128}$/.test(selected.get('check') || '') ? { check: selected.get('check') } : {}) } };
     if (a === 'requests' && !b && selected.has('host')) return { name: 'requests', params: { host: selected.get('host').slice(0, 253),
       device: selected.get('device') || '', destination: selected.get('destination') || '' } };
+    if (a === 'hosts' && b && c === 'certificates' && parts.length === 4 &&
+        /^[a-f0-9]{64}$/i.test(d) && V.ui.may('read') && !api.isSample())
+      return { name: 'host-certificate', params: { id: b, fingerprint: d.toLowerCase(), inspection: selected.get('inspection') || '' } };
     if (a === 'hosts' && !b && selected.get('diagnostics'))
       return { name: 'host', params: { diagnostics: selected.get('diagnostics').slice(0, 253) } };
     if (a === 'hosts' && !b && selected.get('show') === 'downloads' && V.ui.may('manage') && !api.isSample())
@@ -128,6 +131,7 @@
       if (c && !d && b === 'sightings') return { name: 'discovery-sighting', params: { ...filter, id: c } };
       if (c && !d && b === 'scan-runs') return { name: 'discovery-scan-run', params: { id: c } };
     }
+    if (a === 'reports' && b === 'trust' && !c) return { name: 'service-trust', params: {} };
     if (a === 'reports' && !b) return { name: 'reports', params: { month: selected.get('month') } };
     if (a === 'certificates' && b && !c && selected.get('remove') === '1' && V.ui.may('manage') && !api.isSample())
       return { name: 'certificate', params: { id: b, remove: true } };

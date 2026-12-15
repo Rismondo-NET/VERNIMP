@@ -14,9 +14,11 @@ func TestWindowsDestinationPolicyUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := db.SQL()
-	p, err := GetWindowsDestinationPolicy(ctx, q, "old")
-	if err != nil || p.Choice != "inherit" || p.Default != "admin" || p.AllowsSuggestion() {
-		t.Fatalf("upgrade changed defaults: %+v %v", p, err)
+	var choice string
+	var disabled bool
+	if err := q.QueryRowContext(ctx, `SELECT request_destination_choice,windows_destinations_disabled
+ FROM worker_hosts CROSS JOIN access_policy WHERE id='old'`).Scan(&choice, &disabled); err != nil || choice != "inherit" || !disabled {
+		t.Fatalf("upgrade changed defaults: %s %t %v", choice, disabled, err)
 	}
 	var n int
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM device_requests JOIN worker_hosts ON worker_hosts.id=host_id

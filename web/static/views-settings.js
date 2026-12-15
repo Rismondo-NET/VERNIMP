@@ -31,7 +31,7 @@
   // One catalogue supplies the index, local navigation and page titles.
   const groups = [
     ['Certificates', [
-      ['ca', 'Certificate authorities', 'Issuers, signing templates and CA keys'],
+      ['ca', 'Certificate authorities', 'Issuers, signing templates, CA keys and machine TLS certificates'],
       ['dns', 'DNS providers', 'DNS-01 challenges and zone access'],
       ['policy', 'Renewal policy', 'Renewal timing, retries and rollback'],
       ['acme', 'ACME enrollment', 'Client profiles, accounts and grants'],
@@ -279,7 +279,9 @@
                 html`<strong>${p.name}</strong>`,
                 html`Microsoft AD CS<small><code class="break">${p.adcs.caConfig}</code> · ${p.adcs.template}</small>`,
                 environment(p.environment),
-                'Windows agent',
+                html`Windows agent<small>${p.adcs.allowClientAuth
+                  ? 'Server authentication required, client authentication allowed'
+                  : 'Server authentication only'}</small>`,
                 html`<div class="row-actions">${V.templates.templateButton(p)}${may('manage') && linkButton('Edit', `#settings/ca/adcs/${p.id}`)}${removeProfile(p, 'ca')}</div>`,
               ] : p.source === 'manual' ? [
                 html`<strong>${p.name}</strong>`,
@@ -294,7 +296,14 @@
                 html`${statusChip(p, p.accountRegistered ? ['success', 'Account registered'] : ['neutral', 'Configured'])}${p.abandonedOrders > 0 && html`<small>${p.abandonedOrders} order${p.abandonedOrders === 1 ? '' : 's'} abandoned</small>`}`,
                 caActions(p, caEntry(entries, p.catalogueId)),
               ]), 'Certificate authorities')
-          : empty('No CA yet', 'A certificate authority signs your certificates. Start with a staging CA.', addButton('Add an ACME CA', '#settings/ca/new')), { count: caProfiles.length })}`;
+          : empty('No CA yet', 'A certificate authority signs your certificates. Start with a staging CA.', addButton('Add an ACME CA', '#settings/ca/new')), { count: caProfiles.length })}
+        <details class="destination">
+          <summary>Choosing a CA for machine TLS certificates</summary>
+          <p>Open a VERNIMP CA to check its client authentication policy and ACME enrollment profiles.
+            For a dedicated staging CA, choose <strong>TLS client</strong> under <strong>Issued certificate use</strong> and limit the allowed DNS names.</p>
+          <p>Microsoft AD CS always requires server authentication here. The template determines whether a certificate also includes client authentication.
+            VERNIMP does not support device enrollment through SCEP, EST or Intune.</p>
+        </details>`;
     },
   };
 
@@ -1949,7 +1958,7 @@
 
   const accessSettings = {
     requests: ['Certificate requests', 'Allow requests from the portal and enrolled agents. Turning this off blocks new submissions and approvals.'],
-    windowsDestinations: ['Windows tray suggestions', 'Let local Windows administrators suggest a destination for new requests. When off, a console administrator chooses. Individual host settings take precedence. All requests still need review.'],
+    windowsDestinations: ['Windows tray suggestions', 'Let local Windows administrators suggest a destination for new requests. When off, a console administrator chooses. Group defaults apply before this setting. Individual host settings take precedence. All requests still need review.'],
     preauthorization: ['Automatic review', 'Use exact server rules for eligible nonproduction requests. Turning this off requires a person to review new requests.'],
     adoption: ['Enrollment without a code', 'Allow hosts to ask to join without a code. An administrator must still approve each host. Turning this off also blocks pending adoptions.'],
     unassigned: ['Hosts outside known networks', 'Allow code-free requests from addresses outside the configured environments. Review the address and choose an environment before adoption.'],
@@ -1993,6 +2002,91 @@
     });
   });
 
+  const groupChoices = { admin: 'Console administrator chooses', host: 'Local Windows administrator can suggest a destination' };
+  const groupHostIdentity = h => html`<span class="break">${h.environment} · Enrollment ID ${h.id}${!h.eligible && ' · Inactive'}</span>`;
+  function windowsGroupPanel(policy) {
+    if (!may('manage') || api.isSample() || !policy?.windowsGroups) return '';
+    const enabled = policy.requests.enabled;
+    const groups = policy.windowsGroups;
+    return panel('Windows host groups', html`
+      <p>Set a default for new tray requests on several computers. A host setting overrides its group. Hosts outside groups use the system default unless they have an individual setting.</p>
+      ${!enabled && html`<p class="notice">Certificate requests are off. Group settings are saved and will apply when requests resume.</p>`}
+      ${groups.length ? table(['Group', 'Hosts', 'Group default', 'Actions'], groups.map(g => [
+        html`<strong class="break">${g.name}</strong>`,
+        html`<details><summary>${count(g.hostIds.length, 'host')}</summary>${policy.windowsHosts.filter(h => g.hostIds.includes(h.id)).map(h =>
+          html`<small class="break"><a href="#hosts/${encodeURIComponent(h.id)}">${h.hostname}</a> · ${groupHostIdentity(h)}${h.choice !== 'inherit' && ' · Individual setting'}</small>`)}</details>`,
+        groupChoices[g.choice],
+        enabled ? html`<div class="row-actions">
+          ${button(html`Edit…<span class="visually-hidden"> ${g.name}</span>`, { action: 'windows-group', data: { id: g.id } })}
+          ${!g.hostIds.length && button(html`Delete…<span class="visually-hidden"> ${g.name}</span>`, { action: 'delete-windows-group', data: { id: g.id } })}
+        </div>` : 'Paused',
+      ]), 'Windows host groups') : html`<p class="muted">No groups yet. A host can belong to one group. Groups grant no team access or delivery rights.</p>`}`,
+    { count: groups.length, actions: enabled && button('Add group…', { action: 'windows-group' }) });
+  }
+
+  function reviewWindowsGroup(policy, old, updated) {
+    const deleting = !updated;
+    const change = { feature: deleting ? 'removeWindowsGroup' : 'windowsGroup',
+      group: deleting ? { id: old.id } : updated, revision: policy.revision };
+    const members = policy.windowsHosts.filter(h => old?.hostIds.includes(h.id) || updated?.hostIds.includes(h.id));
+    const system = policy.windowsDestinations.enabled ? 'host' : 'admin';
+    const effect = (h, group) => h.choice !== 'inherit' ? h.choice : group?.hostIds.includes(h.id) ? group.choice : system;
+    return V.confirm.dialog({
+      heading: deleting ? `Delete ${old.name}?` : `Save ${updated.name}?`,
+      body: deleting ? html`<p>This group has no members. Deleting it leaves host settings unchanged.</p>` : html`
+        ${old && html`<p>Current group · ${old.name} · ${groupChoices[old.choice]}</p>`}
+        <p>New default · <strong>${groupChoices[updated.choice]}</strong></p>
+        ${members.length ? html`<ul class="plain">${members.map(h => html`<li class="break"><strong>${h.hostname}</strong> · ${groupHostIdentity(h)} ·
+          ${!updated.hostIds.includes(h.id) ? 'Leaving' : old?.hostIds.includes(h.id) ? 'Staying' : 'Joining'}
+          <small>${h.choice !== 'inherit' ? 'Individual setting retained' : effect(h, old) === effect(h, updated) ? 'Unchanged' : 'New setting'} · ${groupChoices[effect(h, updated)]}</small></li>`)}</ul>`
+          : html`<p>No hosts selected.</p>`}
+        <p>Only new requests are affected. Pending requests, review, team access, service roles and delivery permissions stay the same.</p>`,
+      confirm: deleting ? 'Delete group' : 'Save group', danger: deleting,
+      change: { action: 'access.configure', policy: change },
+      send: proof => api.call('changeAccessPolicy', { body: { ...change, ...proof } }),
+      done() {
+        toast(deleting ? 'Group deleted.' : 'Group saved. Compatible hosts receive the setting at their next check-in.');
+        V.app.reload();
+      },
+    });
+  }
+
+  V.actions.register('delete-windows-group', el => {
+    const policy = V.current.data?.policy;
+    const g = policy?.windowsGroups?.find(row => row.id === el.dataset.id);
+    if (may('manage') && !api.isSample() && policy?.requests.enabled && g && !g.hostIds.length) return reviewWindowsGroup(policy, g, null);
+  });
+  V.actions.register('windows-group', el => {
+    const policy = V.current.data?.policy;
+    if (!may('manage') || api.isSample() || !policy?.requests.enabled || !policy.windowsGroups) return;
+    const group = policy.windowsGroups.find(g => g.id === el.dataset.id);
+    if (el.dataset.id && !group) return;
+    const used = new Set(policy.windowsGroups.filter(g => g !== group).flatMap(g => g.hostIds));
+    const root = V.ui.openModal(html`<h2 id="modal-title">${group ? 'Edit Windows host group' : 'Add Windows host group'}</h2>
+      <p>Host settings take precedence. Removing a member restores the system default on hosts set to inherit. To delete a group, save it without members first.</p>
+      <div id="windows-group-editor"></div>`);
+    const host = root.querySelector('#windows-group-editor');
+    V.forms.mount(host, {
+      id: 'windows-group-form', labelledBy: 'modal-title', submit: 'Review group…', onCancel: closeModal,
+      fields: [
+        { name: 'name', label: 'Group name', required: true, value: group?.name || '',
+          hint: 'Use up to 64 letters, digits, spaces, dots, hyphens or underscores. Start with a letter or digit.',
+          validate: value => !/^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,63}$/.test(value.trim()) ? 'Enter a valid group name.'
+            : policy.windowsGroups.some(g => g !== group && g.name.toLowerCase() === value.trim().toLowerCase()) ? 'Choose a unique group name.' : '' },
+        { name: 'choice', type: 'radio', label: 'Destination for new tray requests', value: group?.choice || 'admin',
+          options: Object.entries(groupChoices).map(([value, label]) => ({ value, label })) },
+        { name: 'hostIds', type: 'choices', label: 'Windows hosts', value: group?.hostIds || [],
+          hint: 'Each host can belong to one group. To move it, first remove it from its current group.',
+          emptyText: 'No unassigned Windows hosts. Enroll a computer and wait for its first Windows check-in.',
+          options: policy.windowsHosts.filter(h => !used.has(h.id) && (h.eligible || group?.hostIds.includes(h.id))).map(h => ({ value: h.id, label: h.hostname,
+            hint: html`${groupHostIdentity(h)}${h.choice !== 'inherit' && ' · Individual setting · ' + groupChoices[h.choice]}` })) },
+      ],
+      onSubmit: values => ({ ...(group && { id: group.id }), name: values.name.trim(), choice: values.choice, hostIds: values.hostIds }),
+      onSuccess: updated => reviewWindowsGroup(policy, group, updated),
+    });
+    host.querySelector('input')?.focus();
+  });
+
   views['settings-users'] = {
     section: 'settings',
     title: 'Users',
@@ -2015,6 +2109,7 @@
           ]), 'Users'), { count: users.length })}
         <p class="muted">Directory users appear after their first sign-in. Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>. Manage team access under <a href="#settings/teams">Teams</a>.</p>
         ${accessPanel(data.policy)}
+        ${windowsGroupPanel(data.policy)}
         ${panel('What the roles may do', html`<ul class="plain spaced">
           <li><strong>Requester</strong> uses the request portal.</li>
           <li><strong>Team access only</strong> works within assigned teams.</li>

@@ -63,6 +63,35 @@ func RevokedFingerprints(ctx context.Context, q store.Querier) (map[string]bool,
 // still-paired place. Only stored live verification of that version counts.
 // Metrics passes a nil planner to group by operational state.
 func Inventory(ctx context.Context, q store.Querier, now time.Time, renewal RenewalPlanner) ([]Certificate, error) {
+	entries, err := inventoryEntries(ctx, q, now, renewal)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Certificate, 0, len(entries))
+	for _, e := range entries {
+		if renewal != nil {
+			counts, err := CountBindings(ctx, q, e.data.ID, e.version.ID, nil)
+			if err != nil {
+				return nil, err
+			}
+			e.data.TotalBindings, e.data.VerifiedBindings = counts.Total, counts.Verified
+			e.data.UnprobedBindings, e.data.FailedBindings = counts.Unprobed, counts.Failed
+			e.data.InProgressBindings, e.data.NotVerifiedBindings = counts.InProgress, counts.NotVerified
+		}
+		out = append(out, e.data)
+	}
+	return out, nil
+}
+
+type inventoryEntry struct {
+	data    Certificate
+	cert    store.Certificate
+	version store.Version
+	revoked bool
+}
+
+// Both exports use the same scoped certificate selection, version and renewal plan.
+func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renewal RenewalPlanner) ([]inventoryEntry, error) {
 	teams, limited := authz.ReadableTeams(ctx)
 	ids, err := json.Marshal(teams)
 	if err != nil {
@@ -83,15 +112,9 @@ func Inventory(ctx context.Context, q store.Querier, now time.Time, renewal Rene
 		return nil, err
 	}
 	defer rows.Close()
-	type entry struct {
-		data    Certificate
-		cert    store.Certificate
-		version store.Version
-		revoked bool
-	}
-	var entries []entry
+	var entries []inventoryEntry
 	for rows.Next() {
-		var e entry
+		var e inventoryEntry
 		var names string
 		var source string
 		var versionID, orderID sql.NullString
@@ -142,10 +165,11 @@ func Inventory(ctx context.Context, q store.Querier, now time.Time, renewal Rene
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	out := make([]Certificate, 0, len(entries))
-	for _, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		if e.version.ID != "" {
-			e.data.NotAfter = &e.version.NotAfter
+			expiry := e.version.NotAfter
+			e.data.NotAfter = &expiry
 		}
 		if renewal != nil {
 			if e.version.ID != "" && e.data.Source == "" {
@@ -159,17 +183,9 @@ func Inventory(ctx context.Context, q store.Querier, now time.Time, renewal Rene
 				}
 			}
 			e.data.State = CertificateState(now, e.data.NotAfter, e.data.RenewalStart, e.cert.Paused, e.data.Source != "", e.revoked)
-			counts, err := CountBindings(ctx, q, e.data.ID, e.version.ID, nil)
-			if err != nil {
-				return nil, err
-			}
-			e.data.TotalBindings, e.data.VerifiedBindings = counts.Total, counts.Verified
-			e.data.UnprobedBindings, e.data.FailedBindings = counts.Unprobed, counts.Failed
-			e.data.InProgressBindings, e.data.NotVerifiedBindings = counts.InProgress, counts.NotVerified
 		}
-		out = append(out, e.data)
 	}
-	return out, nil
+	return entries, nil
 }
 
 func WriteInventoryCSV(w io.Writer, certs []Certificate) error {

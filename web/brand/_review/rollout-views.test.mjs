@@ -93,6 +93,88 @@ test('development trust explains the managed update block as information', () =>
   assert.doesNotMatch(markup, /Could not check for updates|possible compromise/i);
 });
 
+function maintenancePanel(V, change = {}, days = 7, review) {
+  const checkedAt = '2026-12-15T12:00:00Z';
+  const status = {
+    manualBackup: { state: 'ready', revision: 'r' },
+    lastBackup: { name: 'local.vbackup', createdAt: '2026-12-08T12:00:00Z', authenticated: true, sizeBytes: 123, chainHead: { seq: 2, hash: 'a'.repeat(64) } },
+    ageSeconds: 7 * 86400,
+    maintenance: { checkedAt, queued: 0, running: 0, inProcess: 0, quarantined: false },
+    ...change,
+  };
+  const page = V.views['settings-backup'].render({ status, policy: { backupMaxAgeDays: days }, review }).text;
+  return page.split('aria-labelledby="panel-planned-maintenance"')[1]?.split('</section>')[0] || '';
+}
+
+test('maintenance is advisory, administrator only and makes no additional requests', async () => {
+  const V = consoleViews();
+  const calls = [];
+  V.api.call = async (name) => {
+    calls.push(name);
+    return { backupStatus: {}, policy: { backupMaxAgeDays: 7 }, alerts: { alerts: [] } }[name];
+  };
+  const view = V.views['settings-backup'];
+  const page = view.render(await view.load()).text;
+  assert.match(page, /Work status unknown/);
+  const panel = maintenancePanel(V);
+  assert.match(panel, /Complete the manual checks before handover/);
+  assert.match(panel, /Work checked <time datetime="2026-12-15T12:00:00Z"/);
+  assert.match(panel, /Authenticated archive recorded within the age limit/);
+  assert.match(panel, /does not pause work[^]*off-host copy[^]*separate key[^]*restore rehearsal/);
+  assert.match(panel, /no automatic failover[^]*Isolate the original writer/);
+  assert.doesNotMatch(panel, /data-action|<button|safe to stop|ready for failover/i);
+  for (const role of ['operator', 'viewer', 'scoped']) {
+    V.app.session.user.role = role;
+    assert.equal(maintenancePanel(V), '');
+  }
+  V.app.session.user.role = 'admin';
+  V.api.isSample = () => true;
+  assert.equal(maintenancePanel(V), '');
+  assert.deepEqual(calls, ['backupStatus', 'policy', 'alerts']);
+});
+
+test('maintenance distinguishes missing, stale, unauthenticated and uncertain backup evidence', () => {
+  const V = consoleViews();
+  for (const [change, days, reason] of [
+    [{ lastBackup: null }, 7, /No archive recorded/],
+    [{ lastBackup: { authenticated: false, chainHead: {} } }, 7, /Archive not authenticated/],
+    [{ ageSeconds: 7 * 86400 + 1 }, 7, /older than policy/],
+    [{ ageSeconds: null }, 7, /age or policy unknown/],
+    [{ ageSeconds: 0, lastBackup: { authenticated: true, createdAt: '2026-12-16T12:00:00Z', chainHead: {} } }, 7, /ahead of the work check/],
+    [{}, 0, /Age warning off/],
+    [{ manualBackup: { state: 'ready', lastResult: { outcome: 'unconfirmed' } } }, 7, /Check Manual backup/],
+    [{ manualBackup: { state: 'running' } }, 7, /Check Manual backup/],
+    [{ manualBackup: { state: 'update' } }, 7, /Check Manual backup/],
+  ]) {
+    const panel = maintenancePanel(V, change, days);
+    assert.match(panel, /Postpone the handover/);
+    assert.match(panel, reason);
+  }
+});
+
+test('maintenance blocks on work, restore indicators and incomplete observations', () => {
+  const V = consoleViews();
+  const idle = { checkedAt: '2026-12-15T12:00:00Z', queued: 0, running: 0, inProcess: 0, quarantined: false };
+  for (const field of ['queued', 'running', 'inProcess']) {
+    const panel = maintenancePanel(V, { maintenance: { ...idle, [field]: 2 } });
+    assert.match(panel, /Postpone the handover/);
+    assert.match(panel, /href="#jobs">Review jobs/);
+  }
+  for (const maintenance of [undefined, { ...idle, running: null }, { ...idle, checkedAt: 'bad' }]) {
+    const panel = maintenancePanel(V, { maintenance });
+    assert.match(panel, /Postpone the handover[^]*Work status unknown/);
+    assert.doesNotMatch(panel, /0 running|reports no blocking/);
+  }
+  const blocker = { reason: 'Unknown <operation>', jobId: 'job_123' };
+  const panel = maintenancePanel(V, { maintenance: { ...idle, blocker } });
+  assert.match(panel, /Postpone the handover[^]*Unknown &lt;operation&gt;[^]*href="#jobs\/job_123"/);
+  assert.doesNotMatch(panel, /<operation>/);
+  assert.match(maintenancePanel(V, { maintenance: { ...idle, quarantined: true } }), /Postpone the handover[^]*Finish the restore review/);
+  assert.match(maintenancePanel(V, { revocationReconciliationRequired: true }), /Postpone the handover[^]*Reconcile missing revocations/);
+  const review = { open: true, certs: [], systems: [], jobs: [], hosts: [], connectionProfiles: [] };
+  assert.match(maintenancePanel(V, {}, 7, review), /Postpone the handover[^]*Finish the restore review/);
+});
+
 test('the backup page offers the hook only when the server has it', () => {
   const V = consoleViews();
   const render = (hookAvailable) => V.views['settings-backup'].render({ status: { hookAvailable } }).text;

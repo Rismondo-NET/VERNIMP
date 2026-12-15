@@ -81,7 +81,7 @@
 .reports-page .status-chip {
   line-height: var(--leading-body);
 }
-#report-detail td a, .report-week td a {
+#report-detail td a, .report-week td a, .service-trust td a {
   text-decoration: underline;
   text-underline-offset: 0.15em;
 }
@@ -321,10 +321,10 @@
   font-weight: var(--weight-semibold);
 }
 @media (min-width: 801px) {
-  #report-detail td {
+  #report-detail td, .service-trust td {
     padding-block: var(--space-3);
   }
-  #report-detail table, .report-week table {
+  #report-detail table, .report-week table, .service-trust table {
     table-layout: fixed;
   }
   .report-week th:nth-child(1) { width: 23%; }
@@ -338,6 +338,10 @@
   .reports-page td a {
     display: inline-block;
     padding-block: var(--space-1);
+  }
+  .service-trust td a {
+    min-height: 44px;
+    min-width: min(44px, 100%);
   }
 }
 .report-week td time {
@@ -785,5 +789,103 @@
 @media (pointer: coarse) {
   .overview-page .worklist-buttons .overview-link {
     min-height: 44px;
+  }
+}
+
+@media (pointer: coarse), (max-width: 700px) {
+  .report-download-actions > :is(button, .button) {
+    min-block-size: 44px;
+  }
+}
+
+/* The standalone report keeps every row visible in print, including long IDs. */
+.compliance {
+  margin: 0;
+  padding: clamp(1rem, 3vw, 3rem);
+  font: var(--type-body)/var(--leading-body) var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  background: var(--paper);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.compliance h1 {
+  margin: 0;
+  font-size: var(--type-page);
+  line-height: var(--leading-title);
+}
+.compliance p {
+  margin: var(--space-2) 0 var(--space-4);
+  max-inline-size: 95ch;
+}
+.compliance table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  background: var(--surface);
+}
+.compliance :is(th, td) {
+  text-align: start;
+  vertical-align: top;
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--line-strong);
+}
+.compliance small {
+  display: block;
+  font-weight: var(--weight-regular);
+  font-size: var(--type-supporting);
+  color: var(--muted);
+}
+@media screen and (max-width: 70rem) {
+  .compliance :is(table, tbody) {
+    display: block;
+  }
+  .compliance thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .compliance tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+    border-bottom: 1px solid var(--line-strong);
+  }
+  .compliance th {
+    grid-column: 1 / -1;
+  }
+  .compliance td {
+    border: 0;
+  }
+  .compliance td::before {
+    content: attr(data-label);
+    display: block;
+    font-weight: var(--weight-semibold);
+  }
+}
+@media print {
+  .compliance {
+    color-scheme: light;
+    color: CanvasText;
+    background: Canvas;
+    padding: 0;
+    font-size: 10pt;
+  }
+  .compliance .print-help {
+    display: none;
+  }
+  .compliance table {
+    background: Canvas;
+  }
+  .compliance tr {
+    break-inside: avoid;
+  }
+  .compliance :is(th, td) {
+    border-color: CanvasText;
+    padding: 4pt;
+  }
+  .compliance small {
+    color: inherit;
+    font-size: 9pt;
   }
 }

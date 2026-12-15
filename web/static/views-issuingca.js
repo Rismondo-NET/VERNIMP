@@ -171,14 +171,79 @@
       : empty('No revocations recorded', 'Open a certificate issued by this CA to revoke one of its versions.'), { count: revocations.length });
   }
 
+  // Both keyless paths take their EKU from the CA, even if a named template exists.
+  function machineTLSBlocker(ca) {
+    const policy = ca.policy;
+    if (policy.ekuTemplate === 'tls_server') return 'This CA allows server authentication only. Choose a CA with TLS client as its default use.';
+    if (!['tls_client', 'tls_both'].includes(policy.ekuTemplate) || !(policy.leafValidityDays > 0)) return 'Check the issuance policy before enrolling machines.';
+    if (!policy.keyUsages?.includes('digital_signature')) return 'The CA policy must allow digital signatures.';
+    if (ca.status !== 'active' || !ca.activeGeneration) return 'This CA needs an active signing generation before it can issue certificates.';
+    if (!Number.isFinite(Date.parse(ca.notAfter))) return 'Check the CA certificate expiry before enrolling machines.';
+    if (Date.parse(ca.notAfter) <= clock.now()) return 'The CA certificate has expired. Review CA renewal before enrolling machines.';
+    return '';
+  }
+
+  function directoryState(ca, profile) {
+    if (!profile.environment || profile.environment !== ca.environment) return 'Environment mismatch. Use a profile in the CA’s environment.';
+    if (profile.activationPending) return 'Awaiting activation';
+    if (!profile.directory) return 'Check the server address. No directory URL is configured.';
+    if (profile.validityDays > ca.policy.leafValidityDays) return 'Validity exceeds CA policy';
+    return 'Directory configured';
+  }
+
+  function enrollmentGuidance(ca, profiles) {
+    const acme = html`<a href="#settings/acme">ACME enrollment</a>`;
+    if (!profiles) return html`ACME profiles could not be read. Retry in ${acme}.`;
+    if (!profiles.length) return html`No ACME profile for this CA. Review ${acme} to set up client renewal.`;
+    return html`Check the machine name against both the CA and profile rules. Registration requires External Account Binding (EAB).
+      ${ca.environment === 'production' && 'Production also requires an active enrollment grant.'}`;
+  }
+
+  function profileRow(ca, p) {
+    const names = p.identifiers.length > 2 ? p.identifiers.length + ' identifiers' : p.identifiers.join(', ');
+    return html`<div><dt><a class="break" href="#settings/acme/${encodeURIComponent(p.id)}">${p.name}</a></dt>
+      <dd>${directoryState(ca, p)}
+        <small>${names} · ${p.challenges.join(', ')} · ${p.keyTypes.join(', ')} · ${p.validityDays} days</small>
+        ${p.allowIp && ca.policy.allowedNamePatterns?.length > 0 && html`<small>The CA’s DNS allowlist excludes IP addresses.</small>`}
+      </dd></div>`;
+  }
+
+  function machineTLSPanel(ca, profiles) {
+    const blocker = machineTLSBlocker(ca);
+    const use = ca.policy.ekuTemplate === 'tls_client' ? 'Client authentication only' : 'Server and client authentication';
+    const signing = may('sign_csr') ? html`Review the request in <a href="#certificates/sign-csr">Sign a CSR</a>.`
+      : 'Ask an administrator to review the request in Sign a CSR.';
+    return panel('Machine TLS certificates', html`
+      ${blocker ? html`<p>${blocker}</p>` : html`
+        <p><strong>${use}.</strong> Generate the key on the machine. Manual signing and ACME use the CA defaults, even when a named template exists.</p>
+        ${(ca.crlPublicationParked || !(Date.parse(ca.crlNextUpdate) > clock.now())) &&
+          html`<p class="notice">Check the revocation list and its publication status below before rollout.</p>`}
+        <dl class="definition">
+          <div><dt>Manual signing</dt><dd>Use DNS names only and request up to ${ca.policy.leafValidityDays} days. ${signing} Submit a new CSR for renewal.</dd></div>
+          <div><dt>ACME renewal</dt><dd>${enrollmentGuidance(ca, profiles)}</dd></div>
+          ${profiles?.map((p) => profileRow(ca, p))}
+        </dl>
+        <p>This checks configuration only. Test mutual TLS with the receiving service before rollout.</p>`}
+      <p>Device enrollment through SCEP, EST and Intune is unsupported.</p>`);
+  }
+
   views['issuing-ca'] = {
     ...settingsView,
     title: ({ ca }) => ca.name,
     async load({ id }) {
       const [ca, { revocations }] = await Promise.all([load(id), api.call('issuingRevocations', { params: { id } })]);
-      return { ca, revocations };
+      let profiles = [];
+      if (!machineTLSBlocker(ca) && !api.isSample()) {
+        // The CA page and manual signing guidance remain usable if this optional read fails.
+        const result = await api.call('acmeProfiles').catch((error) => {
+          if (error.status === 401 || error.status === 403 || error.updateHold) throw error;
+          return null;
+        });
+        profiles = Array.isArray(result?.profiles) ? result.profiles.filter((p) => p.caId === ca.id) : undefined;
+      }
+      return { ca, revocations, profiles };
     },
-    render({ ca, revocations }, { resume, continuation = '' } = {}) {
+    render({ ca, revocations, profiles }, { resume, continuation = '' } = {}) {
       const heading = ca.pendingGeneration ? 'Review signed certificate'
         : ca.activeGeneration ? 'Renew CA certificate' : 'Activate CA';
       const action = ca.pendingGeneration ? linkButton(heading, href(ca.id) + '/upload' + continuation, 'primary')
@@ -189,7 +254,7 @@
           ['State', state(ca), ca.pendingGeneration && ca.activeGeneration ? 'Generation ' + ca.pendingGeneration + ' is awaiting its signed certificate.' : ''],
           ['Environment', ca.pendingGeneration && !ca.activeGeneration ? 'Assigned at activation' : environment(ca.environment)],
           ['Signing generation', ca.activeGeneration || 'None yet'],
-          ['CA certificate expires', ca.notAfter ? dateTime(ca.notAfter) : 'After activation'],
+          ['CA certificate expires', Number.isFinite(Date.parse(ca.notAfter)) ? dateTime(ca.notAfter) : ca.activeGeneration ? 'Unknown' : 'After activation'],
         ])}
         ${resume && may('manage') && html`<div class="actions">${ca.activeGeneration
           ? linkButton('Continue to certificate', resume, 'primary')
@@ -197,6 +262,7 @@
         ${ca.pendingGeneration && panel('Certificate signing request', html`<p>Download the CSR for generation ${ca.pendingGeneration}. Have your signing CA issue the requested certificate, then return with the signed certificate and its chain to the root.</p>
           <div class="actions">${linkButton('Download CSR', apiPath(ca.id) + '/csr')}</div>`)}
         ${V.templates.renderTemplatePanel({ ...ca, source: 'vernimp' })}
+        ${machineTLSPanel(ca, profiles)}
         ${publicationPanel(ca)}
         ${revocationPanel(revocations)}
         ${panel('Issuance policy', html`<dl class="definition">
@@ -206,7 +272,7 @@
           <div><dt>Issued certificate validity</dt><dd>${ca.policy.leafValidityDays} days</dd></div>
           <div><dt>CRL validity</dt><dd>${ca.policy.crlValidityDays} days</dd></div>
           <div><dt>Default certificate use</dt><dd>${ekus.find((e) => e.value === ca.policy.ekuTemplate)?.label}</dd></div>
-          <div><dt>Key usages</dt><dd>${ca.policy.keyUsages.map((k) => k.replaceAll('_', ' ')).join(', ')}</dd></div>
+          <div><dt>Key usages</dt><dd>${ca.policy.keyUsages?.map((k) => k.replaceAll('_', ' ')).join(', ') || 'Unknown'}</dd></div>
           <div><dt>Allowed name patterns</dt><dd>${ca.policy.allowedNamePatterns?.join(', ') || 'Any name permitted by the signing chain'}</dd></div>
           <div><dt>Permitted DNS domains</dt><dd>${ca.policy.permittedDNSDomains?.join(', ') || 'No additional constraints'}</dd></div>
           <div><dt>Excluded DNS domains</dt><dd>${ca.policy.excludedDNSDomains?.join(', ') || 'None'}</dd></div>

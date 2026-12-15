@@ -272,7 +272,7 @@ try {
         assert.match(await page.text('#main'), /No certificates to report/);
         assert.match(await page.text('#main'), /No certificate events in the next 90 days/);
         assert.equal(await page.text('.empty a'), 'Add certificate');
-        assert.equal(await page.eval("document.querySelectorAll('.report-downloads a[download]').length"), 3);
+        assert.equal(await page.eval("document.querySelectorAll('.report-downloads a[download]').length"), 4);
       }
       if (name === 'empty' && route === 'overview') assert.match(await page.text('.status-banner'), /Finish setting up the console/);
       for (const width of [1920, 1280, 390]) {
@@ -398,7 +398,7 @@ try {
       await reportsAs('viewer', 'no-inventory');
       assert.equal(await page.exists('#main a[href="#certificates/new"]'), false);
       assert.ok(await page.exists('.report-audit'));
-      assert.equal(await page.eval("document.querySelectorAll('.report-downloads a[download]').length"), 3);
+      assert.equal(await page.eval("document.querySelectorAll('.report-downloads a[download]').length"), 4);
       await page.click('#report-monitors');
       assert.match(await page.text('#report-detail'), /Customer portal.*No linked certificate/);
       assert.equal(page.requests.some((r) => r.url.endsWith('/deployments')), false);
@@ -416,12 +416,14 @@ try {
       await reportsAs('scoped', 'team');
       assert.match(await page.text('#main'), /Your teams.*Example FortiGate/);
       assert.equal(await page.exists('#report-monitors, .report-audit, #main a[href^="#discovery"], #main a[href="#certificates/new"]'), false);
-      assert.equal(await page.eval("document.querySelectorAll('.report-downloads a[download]').length"), 3);
+      assert.equal(await page.eval("document.querySelectorAll('.report-downloads a[download]').length"), 4);
+      assert.ok(await page.exists('.report-downloads a[download][href="/api/v1/reports/certificates?view=compliance&format=csv"]'));
+      assert.ok(await page.exists('.report-downloads a[target="_blank"][href="/api/v1/reports/certificates?view=compliance&format=html"]'));
       assert.equal(page.requests.some((r) => /\/discovery\/|\/reports\/audit/.test(r.url)), false);
       answers['team-access'] = { teams: [] };
       await reportsAs('scoped', 'no-team');
       assert.match(await page.text('#main'), /need read access to a team/);
-      assert.equal(await page.exists('#main a[download], .report-audit, #report-detail'), false);
+      assert.equal(await page.exists('#main a[download], a[href*="view=compliance"], .report-audit, #report-detail'), false);
       assert.equal(page.requests.some((r) => /\/(certificates|deployments|discovery\/monitored-endpoints)$/.test(r.url)), false);
       console.log('ok viewer and restricted team reports');
 
@@ -476,7 +478,7 @@ try {
       page.clear();
       await page.goto(dev.info.url + '/?sample#reports');
       await page.wait("document.querySelector('#report-detail')", 'sample reports');
-      assert.equal(await page.exists('#main a[download], #report-monitors'), false);
+      assert.equal(await page.exists('#main a[download], a[href*="view=compliance"], #report-monitors'), false);
       assert.ok(await page.exists('.report-audit fieldset[disabled]'));
       assert.equal(page.requests.some((r) => r.url.includes('/api/')), false);
       assert.deepEqual(page.problems, []);

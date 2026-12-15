@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Certificate compliance · VERNIMP</title>
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/reports.css">
+</head>
+<body class="compliance">
+  <main>
+    <header>
+      <h1>Certificate compliance</h1>
+      <p>VERNIMP · {{.At.Format "2006-01-02 15:04:05"}} UTC · Visible certificates ({{.Certificates}})</p>
+      <p class="print-help">Use your browser’s Print command to print or save a PDF.</p>
+    </header>
+    {{if .Rows}}
+    <p>All times are UTC. Each row shows the last stored evidence for a binding or endpoint.
+      <strong>Outdated</strong> means the fingerprint matches an older version of this certificate.
+      <strong>Other</strong> means it matches no stored version of this certificate. Chain trust applies to the served certificate at the time of the probe.</p>
+    <table aria-label="Certificate expiry, renewal and delivery evidence">
+      <thead><tr>
+        <th scope="col">Certificate</th><th scope="col">Latest expiry</th><th scope="col">Renewal</th>
+        <th scope="col">Binding</th><th scope="col">Configured</th><th scope="col">Served</th><th scope="col">Chain and probe</th>
+      </tr></thead>
+      <tbody>{{range .Rows}}
+        <tr>
+          <th scope="row"><bdi>{{.Name}}</bdi><small>{{.Environment}} · {{.ID}}</small></th>
+          <td data-label="Latest expiry">{{date .Expiry}}<small>{{label .State}}</small></td>
+          <td data-label="Renewal">{{.Renewal}}{{if and .Source (ne .Source "held")}} · {{label .Source}}{{end}}{{if .RenewalStart}}<small>Plan {{date .RenewalStart}}</small>{{end}}</td>
+          <td data-label="Binding">{{if .Binding}}<bdi>{{.Consumer}}</bdi><small>{{.Binding}}{{if .Endpoint}} · Endpoint {{.Endpoint}}{{end}}</small>{{else}}None visible{{end}}</td>
+          <td data-label="Configured">{{if eq .Configured "Outdated"}}<strong>Outdated</strong>{{else}}{{.Configured}}{{end}}{{if .ReadAt}}<small>Read {{date .ReadAt}}</small>{{end}}</td>
+          <td data-label="Served">{{if eq .Served "Outdated"}}<strong>Outdated</strong>{{else}}{{.Served}}{{end}}{{if .ServedExpiry}}<small>Expiry {{date .ServedExpiry}}</small>{{end}}</td>
+          <td data-label="Chain and probe">{{label .Chain}}<small>{{.Evidence}}{{if .CheckedAt}} · {{date .CheckedAt}}{{end}}</small></td>
+        </tr>
+      {{end}}</tbody>
+    </table>
+    {{else}}
+    <p>No active inventory entries are visible. Check your team access or add a certificate in the console.</p>
+    {{end}}
+  </main>
+</body>
+</html>

@@ -494,6 +494,81 @@
       <div class="actions">${may('manage') && allowDeliveryAction(hold.host, true)}${linkButton(may('manage') ? 'Open host' : `Open ${name}`, hostHref(hold.host))}</div></div>`;
   }
 
+  // Compare only the certificate's visible bindings. Historical delivery endpoints
+  // can name a different service, and a delivery may predate the binding.
+  function dependencyPanel(c) {
+    const heading = 'Certificate dependencies';
+    const ids = new Set(c.rows.map(row => row.binding.id));
+    const incomplete = c.rows.length !== c.totalBindings || ids.size !== c.totalBindings ||
+      (Array.isArray(c.bindingIds) && (c.bindingIds.length !== ids.size || c.bindingIds.some(id => !ids.has(id))));
+    const warning = incomplete && html`<p role="status">The binding list may be incomplete. Reload the certificate before planning a change.</p>`;
+    if (!c.rows.length) return panel(heading, warning || html`<p>No managed bindings are visible for this certificate.</p>`);
+
+    const consumers = new Set(c.rows.map(row => row.consumer.id));
+    const older = new Set();
+    const missing = new Set();
+    const rows = c.rows.flatMap(({ consumer, binding: b }) => {
+      const evidence = model.dependencyEvidence(b, V.ui.clock.now());
+      const { d, place, superseded, rollback } = evidence;
+      const intended = place && !superseded && d.versionNumber;
+      const kind = consumer.manifest?.binding_kinds?.find(k => k.kind === b.kind);
+      const readOnly = model.noLiveCheck(b, kind) || place?.readBackOnly;
+      const verified = !readOnly && model.bindingVerified(b);
+      const service = bindingIdentity({ ...b, endpoints: [] });
+      const gap = text => {
+        missing.add(b);
+        return text;
+      };
+      const leaf = (fp, version = V.ui.namedVersion(c.versions, fp)) => {
+        if (!version) return /^[a-f0-9]{64}$/i.test(fp)
+          ? html`Unknown version<small class="break">SHA-256 ${shortFp(fp)}…</small>` : gap('Fingerprint unavailable');
+        const old = version.number < c.currentVersion;
+        if (old) older.add(b);
+        return html`Version ${version.number}${old && html` <strong>· Older version</strong>`}`;
+      };
+      const plan = intended ? html`Version ${intended}${rollback && html`<small>${d.state === 'rolled_back' ? 'Rolled back' : 'Rollback'}</small>`}`
+        : d?.mode === 'import' ? 'Import only' : gap('No delivery plan');
+
+      function liveCheck(e) {
+        if (readOnly) return 'Read-back only';
+        const { probe, problem } = evidence.liveCheck(e);
+        if (problem) return html`${gap(problem)}${probe && html`<small>${when(probe.checkedAt)}</small>`}`;
+        // A rollback check compares with the previous selection.
+        e = probe;
+        const served = V.ui.namedVersion(c.versions, e.servedFingerprint);
+        const result = rollback ? 'Observed after rollback'
+          : !intended || e.fingerprintMatch == null ? gap('Fingerprint comparison unavailable')
+          : e.fingerprintMatch === false ? 'Fingerprint differs'
+          : served?.number !== intended ? gap('Fingerprint comparison unavailable')
+          : verified ? 'Verified by fingerprint' : 'Fingerprint matches';
+        const chain = pieces.CHAIN[e.chainResult]?.[1] || gap('Not checked');
+        const name = e.nameMatch == null ? gap('Name not checked') : e.nameMatch ? 'Name matches' : 'Name mismatch';
+        return html`${leaf(e.servedFingerprint, served)}<small>${result}</small><small>Chain · ${chain} · ${name}</small><small>${when(e.checkedAt)}</small>`;
+      }
+
+      return (b.endpoints?.length ? b.endpoints : [null]).map((e, index) => {
+        const read = !superseded && (e || place);
+        const fp = read?.configuredFingerprint;
+        const configured = fp == null ? gap('No read-back')
+          : !Number.isFinite(Date.parse(read.configuredReadAt)) ? gap('Read-back time unknown')
+          : html`${fp === '' ? 'Nothing selected' : leaf(fp)}<small>${when(read.configuredReadAt)}</small>`;
+        return [
+          html`<a class="break" href="${bindingHref(consumer, b)}" data-id="dependency-${index}"><span class="visually-hidden">Review binding on </span><strong>${consumer.name}</strong> · ${service.title || b.kind}</a>
+            ${service.detail && html`<small class="break">${service.detail}</small>`}
+            ${e && html`<small class="break">${e.host?.includes(':') ? '[' + e.host + ']' : e.host}:${e.port}${e.sni && e.sni !== e.host && ` · SNI ${e.sni}`}</small>`}`,
+          plan, configured, liveCheck(e),
+        ];
+      });
+    });
+    return panel(heading, html`${warning}
+      <details class="destination" data-detail="certificate-dependencies">
+        <summary>Compare ${c.rows.length} ${c.rows.length === 1 ? 'binding' : 'bindings'} across ${consumers.size} ${consumers.size === 1 ? 'consumer' : 'consumers'}
+          ${older.size > 0 && html` · ${older.size} with older versions`}${missing.size > 0 && html` · ${missing.size} with missing evidence`}</summary>
+        <p>${c.currentVersion ? `Current version ${c.currentVersion}.` : 'No current version.'} Intended shows the delivery plan. Older versions are flagged only in read-backs and live checks of visible bindings. Select a service to review its binding.</p>
+        ${table(['Consumer and service', 'Intended', 'Configured', 'Live check'], rows, `Certificate dependencies for ${c.name}`)}
+      </details>`, { actions: (may('manage') || c.teamManaged) && button('Review renewal options', { action: 'show-renewal', data: { id: c.id } }) });
+  }
+
   function destinationPanel(c, primary = {}) {
     const groups = new Map();
     for (const row of c.rows) {
@@ -683,6 +758,7 @@
         ${c.manual && may('manage') && !route.consoleName && route.consumer && html`<p class="next-step">${c.manual.pending ? 'Return the signed certificate to continue setting up your service.' : ''} ${linkButton('Return to binding review', views['certificate-new'].destination(c, route))}</p>`}
         ${!c.source && (manual ? V.monitor.manualPanel(c) : V.approvals.certificatePanel(c, c.approvals, c.rows))}
         ${!c.source && destinationPanel(c, primary)}
+        ${!c.source && dependencyPanel(c)}
         ${!c.source && c.reissueDelivery && (c.rows.some(({ binding }) => model.bindingDelivery(binding)?.versionNumber !== c.currentVersion) || (c.reissueDelivery === 'scope_changed' && !c.rows.length)) && html`<p class="notice" role="status">${c.reissueDelivery === 'scope_changed'
           ? `Delivery is waiting because the bindings changed after reissue was approved. ${c.rows.length ? 'Review the current bindings and approve delivery of the new version.' : 'Add a binding before approving delivery of the new version.'}`
           : 'This version was reissued for delivery later. Choose Deliver when you are ready.'}</p>`}
@@ -1193,21 +1269,23 @@
         submit: 'Add consumer',
         onCancel,
         columns: !!onCancel,
-        summary: onCancel && ((v) => {
+        summary: (v) => {
           const connection = currentConnection(v);
+          const adapter = adapterFor(v);
+          const suggestions = serviceSuggestions(adapter, connection && enrolledHost(connection));
+          if (!onCancel) return suggestions;
           if (!connection) {
-            const adapter = adapterFor(v);
             if (!adapter) return html`<h3>Choose a destination</h3>
               <p>For an appliance or cloud service, select its type to see what access it needs. You can reuse a connection.</p>
               <p>For Windows or Linux, <a href="#hosts">enroll the host</a> first. Select its agent here once it’s active.</p>
               <p>Only watching expiry? <a href="#discovery/monitored-endpoints">Monitor an endpoint</a> without delivering a key.</p>`;
             const help = V.connections.setupHelp(adapter);
-            if (!help || adapter.connection) return help;
-            return html`<details data-access-help><summary>Required access</summary>${help}</details>`;
+            return html`${!help || adapter.connection ? help : html`<details data-access-help><summary>Required access</summary>${help}</details>`}
+              ${suggestions}`;
           }
-          return html`<h3>${connection.name}</h3>${V.connections.identitySummary(connection)}<p>${V.connections.address(connection, adapterFor(v))}</p>
-            <p>Environment ${environment(connection.environment)}</p>`;
-        }),
+          return html`<h3>${connection.name}</h3>${V.connections.identitySummary(connection)}<p>${V.connections.address(connection, adapter)}</p>
+            <p>Environment ${environment(connection.environment)}</p>${suggestions}`;
+        },
         redrawOn: ['adapter', 'connectionMode', 'config_credential_kind', 'connectionProfileId'],
         discardSecretsOn: ['adapter', 'connectionMode', 'config_credential_kind'],
         clearSecrets: true,
@@ -1286,6 +1364,67 @@
   const linuxBindingKinds = new Set(['pem_files', 'pkcs12_file', 'pkcs12_unit', 'nginx', 'apache', 'haproxy', 'generic_unit', 'openclaw_gateway']);
   const serviceAllowed = (kind, pkcs12, openclaw) =>
     kind === 'openclaw_gateway' ? openclaw.length > 0 : kind !== 'pkcs12_unit' || pkcs12.length > 0;
+  const allowedUnits = (linux, key) => linux?.[key]?.filter(unit => linux.units?.includes(unit)) || [];
+  function serviceSuggestions(adapter, host) {
+    if (!adapter?.binding_kinds?.length) return '';
+    const worker = adapter.capabilities.async_external_actor;
+    if (worker && !host) return html`<p>Choose an enrolled host to see service suggestions.</p>`;
+    const linux = worker && host.linux;
+    const agentPlatform = linux ? 'linux' : worker && host.agent_version ? 'windows' : '';
+    if (worker && !agentPlatform) return html`<p>Service suggestions will appear once the agent reports its operating system.</p>`;
+    const pkcs12 = allowedUnits(linux, 'pkcs12_units');
+    const gateways = allowedUnits(linux, 'openclaw_units');
+    const kinds = model.bindingKinds({ agentPlatform }, adapter).filter(k => !worker ||
+      (serviceAllowed(k.kind, pkcs12, gateways) && (!linux || !k.params?.includes('unit') || linux.units?.length)));
+    if (!kinds.length) return '';
+    return html`<h3>Services to consider</h3>
+      <p>These are options for ${worker ? host.hostname : adapter.display_name}. Confirm the service is installed. Saving this consumer adds no bindings.</p>
+      <ul class="spaced-list">${kinds.map(k => html`<li class="break">${model.placeLabel(k)}${k.affects_control_channel && html` <strong>Changes the management connection.</strong>`}</li>`)}</ul>
+      <p>Choose a binding after saving. Review its scope and any required approval before delivery.</p>`;
+  }
+
+  // A reported unit is a suggestion only. The agent checks its exact profile
+  // and local permissions at delivery. Never infer either from the unit name.
+  function pemTemplates(kind, scope) {
+    if (!scope?.paths?.length || kind.agent_platform !== 'linux' || kind.endpoint_optional || kind.read_back_only || kind.endpoint_from_target) return [];
+    return (kind.pem_templates || []).filter(t => scope.units?.includes(t.unit) && ['root', 'service'].includes(t.key_owner) &&
+      !scope.pkcs12_units?.includes(t.unit) && !scope.openclaw_units?.includes(t.unit));
+  }
+
+  // Keep each template's draft separate from manual selectors and other units.
+  // Paths must come from the operator, never from a guessed installation layout.
+  function pemSetup(template, scope, values) {
+    const prefix = 'pem.' + template.unit + '.';
+    const pathProblem = (value) => {
+      if (!/^\/[a-zA-Z0-9._/-]{1,252}$/.test(value) || value.slice(1).split('/').some(part => !part || part === '.' || part === '..') ||
+          !/\.(pem|crt|cer|cert|key)$/i.test(value)) return 'Enter an absolute file path ending in .pem, .crt, .cer, .cert or .key. Avoid empty, . and .. path segments.';
+      const root = scope.paths.filter(dir => value.startsWith(dir + '/')).sort((a, b) => b.length - a.length)[0];
+      if (!root || (scope.direct_paths?.includes(root) && value.slice(root.length + 1).includes('/')))
+        return 'Choose a file in a directory allowed by this host. Check the directory scope in Hosts.';
+      return '';
+    };
+    const fields = [
+      { name: prefix + 'fullchain_path', label: 'Full chain path', type: 'text', required: true,
+        hint: 'Enter the file the service reads for the certificate and its intermediates.', validate: pathProblem },
+      { name: prefix + 'key_path', label: 'Private key path', type: 'text', required: true,
+        hint: template.key_owner === 'service' ? 'The service account will own this file with mode 0600.' : 'Only root can read this file (mode 0600).',
+        validate: (value, all) => pathProblem(value) || (value === all[prefix + 'fullchain_path'] ? 'Use a separate file for the private key.' : '') },
+    ];
+    if (template.key_owner === 'service') fields.push({
+      name: prefix + 'key_uid', label: 'Service account UID', type: 'text', required: true,
+      hint: 'Enter the numeric UID of the dedicated service account allowed on this host.',
+      validate: value => /^[1-9][0-9]*$/.test(value) && Number(value) <= 2147483647 ? '' : 'Enter a positive service UID up to 2147483647.',
+    });
+    const params = { unit: template.unit, fullchain_path: values[prefix + 'fullchain_path'], key_path: values[prefix + 'key_path'] };
+    if (template.key_owner === 'service') params.key_uid = values[prefix + 'key_uid'];
+    fields.push({ name: prefix + 'endpoints', label: 'Endpoints to check', type: 'endpoints', required: true,
+      value: [{ host: '', port: template.port }],
+      hint: `Enter the host that serves TLS directly on port ${template.port}. Only a live check by VERNIMP can verify this binding.`,
+      validate: rows => rows.some(row => Number(row.port) !== template.port)
+        ? `Use direct TLS on port ${template.port} for this template.` : '' });
+    return { fields, params, endpoints: values[prefix + 'endpoints'] };
+  }
+
   const linuxFileRoles = { certificate: 'Certificate', fullchain: 'Full chain', combined: 'Combined PEM', chain: 'Chain', key: 'Private key', pkcs12: 'PKCS#12 file' };
   const linuxBindingField = (param) => {
     if (param === 'unit') return { label: 'Systemd unit', hint: 'Use a unit allowed on the host, such as nginx.service.' };
@@ -1404,6 +1543,7 @@
       }
       let serviceUnits = [];
       let gatewayUnits = [];
+      let pemScope = null;
       let host = null;
       let agent = null;
       let inspection = null;
@@ -1413,8 +1553,9 @@
         const active = hosts.find((h) => h.state === 'active' && h.connection_profile_id === consumer.connectionProfileId);
         // The host that receives the key, by name, for the pair approval of any place on it (the store included).
         if (active?.hostname) agent = { id: active.id, hostname: active.hostname };
-        serviceUnits = active?.linux?.pkcs12_units?.filter((unit) => active.linux.units.includes(unit)) || [];
-        gatewayUnits = active?.linux?.openclaw_units?.filter((unit) => active.linux.units.includes(unit)) || [];
+        pemScope = active?.linux || null;
+        serviceUnits = allowedUnits(active?.linux, 'pkcs12_units');
+        gatewayUnits = allowedUnits(active?.linux, 'openclaw_units');
         // Windows services are offered from the inspection of the host that actually serves this consumer.
         const windowsKinds = model.bindingKinds(consumer, adapter).some((k) => k.agent_platform === 'windows' && !model.isStore(k));
         const windows = consumer.agentPlatform ? consumer.agentPlatform === 'windows' : !!active?.agent_version && !active.linux;
@@ -1432,7 +1573,7 @@
       const matches = draft?.mode === 'adapter' && serviceAllowed(draft.kind, serviceUnits, gatewayUnits) && draft.consumerId === consumer.id &&
         observed.id === sighting && observed.claim.certificateId === certificate && certificates.some((c) => c.id === certificate) &&
         model.bindingKinds(consumer, adapter).some(k => k.kind === draft.kind);
-      return { consumer, certificates, ...adapters, serviceUnits, gatewayUnits, host, agent, inspection, hostMissing, draft: matches ? draft : null };
+      return { consumer, certificates, ...adapters, serviceUnits, gatewayUnits, pemScope, host, agent, inspection, hostMissing, draft: matches ? draft : null };
     },
     render: (data, { sighting, certificate, kind, place, requested } = {}) => {
       const { consumer, certificates, adapters, draft, local } = data;
@@ -1560,6 +1701,8 @@
         const params = creating ? [] : kind?.params || [];
         const linux = linuxBindingKinds.has(kind?.kind);
         const gateway = kind?.kind === 'openclaw_gateway';
+        const templates = kind && !creating && !draft ? pemTemplates(kind, data.pemScope) : [];
+        const template = templates.find(t => t.unit === values.pemTemplate);
         const additional = linux && !creating ? params.filter((param) => !linuxBindingField(param)) : [];
         if (linuxValues) put(linuxValues, additional.length ? html`<dl class="definition">${additional.map((param) =>
           html`<div><dt><code class="break">${param}</code></dt><dd>${kind === prefill ? prefillParams.get(param) || 'No value supplied' : 'No value supplied'}</dd></div>`)}</dl>` : '');
@@ -1579,15 +1722,21 @@
           options: kinds.map((k) => ({ value: k.kind, label: optionLabel(k) })),
           hint: creating ? 'You can choose this now. It is kept while you define the certificate.'
             : model.isStore(kind) ? storeHint(certificateId)
+            : template ? 'Confirm the generic_unit profile on the host. The host checks the configuration before reload or restart. A restart can interrupt connections.'
             : gateway ? 'Use the two PEM files configured in OpenClaw. The gateway normally picks up changes automatically. A restart configured on the host briefly disconnects clients.'
             : kind?.endpoint_from_target && kind.affects_control_channel && !kind.read_back_only
               ? 'This changes the management certificate. VERNIMP checks the HTTPS endpoint from the connection after delivery.'
             : kind ? html`${description}${presenceHint(kind)}${kind.affects_control_channel ? html` <strong>This changes the certificate of the connection VERNIMP uses to manage the system.</strong>` : ''}${kind.read_back_only ? ' VERNIMP reads back the selection after delivery.' : ''}${kind.kind === 'pkcs12_unit' ? ' The agent checks the new file and activates the approved service. A restart can interrupt connections.' : linux && kind.kind !== 'pkcs12_file' ? ' Enter at least one certificate, full chain, or combined PEM path.' : ''}` : agentHint };
         // Nothing about a service is asked before the service is chosen.
         if (creating || !kind) return [certificateField, kindField];
+        const setup = templates.length ? [{ name: 'pemTemplate', type: 'select', label: 'Service template', placeholder: 'Enter settings manually',
+          options: templates.map(t => ({ value: t.unit, label: `${t.label} (${t.unit})` })),
+          hint: template ? template.guidance : 'These units appear in the host’s last report. Confirm the generic_unit profile and configuration test on the host.' }] : [];
+        if (template) return [certificateField, kindField, ...setup, ...pemSetup(template, data.pemScope, values).fields];
         return [
           certificateField,
           kindField,
+          ...setup,
           ...params.filter((param) => !additional.includes(param)).map((p) => {
             const required = !kind.optional_params?.includes(p);
             if ((kind.kind === 'pkcs12_unit' || gateway) && p === 'unit') {
@@ -1620,7 +1769,7 @@
         submit: 'Create binding',
         cancel: onCancel ? undefined : { href: draft ? '#discovery/sightings/' + encodeURIComponent(route.sighting) : `#consumers/${consumer.id}` },
         onCancel,
-        redrawOn: ['kind', 'certificateId'],
+        redrawOn: ['kind', 'certificateId', 'pemTemplate'],
         fields: (values) => {
           const fields = fieldsFor(values);
           form.submit = fields[0].value === NEW_CERTIFICATE ? 'Continue to New certificate' : 'Create binding';
@@ -1636,13 +1785,19 @@
           if (!kind) throw new api.ApiError('Choose an available service on this host.');
           if (model.isStore(kind) && stored.some((b) => b.certificateId === v.certificateId))
             throw new api.ApiError('This certificate is already in the Windows Certificate Store on this host. Open its binding to deliver or review it.');
-          const params = {};
-          const optional = kind.optional_params || [];
-          for (const [k, val] of Object.entries(v)) if (k.startsWith('param.') && (val || !optional.includes(k.slice(6)))) params[k.slice(6)] = val;
-          for (const opt of kind.options || []) if (v[choiceField(opt)]) params[opt.name] = v[choiceField(opt)];
-          const body = { certificateId: v.certificateId, kind: v.kind, params, endpoints: (v.endpoints || []).map((e) => ({ host: e.host, port: Number(e.port), ...(e.sni ? { sni: e.sni } : {}) })) };
+          const template = v.pemTemplate && !draft && pemTemplates(kind, data.pemScope).find(t => t.unit === v.pemTemplate);
+          if (v.pemTemplate && !template) throw new api.ApiError('This service template is unavailable. Check the host and choose a service again.');
+          const setup = template && pemSetup(template, data.pemScope, v);
+          const params = setup ? setup.params : {};
+          if (!setup) {
+            const optional = kind.optional_params || [];
+            for (const [k, val] of Object.entries(v)) if (k.startsWith('param.') && (val || !optional.includes(k.slice(6)))) params[k.slice(6)] = val;
+            for (const opt of kind.options || []) if (v[choiceField(opt)]) params[opt.name] = v[choiceField(opt)];
+          }
+          const endpoints = setup ? setup.endpoints : v.endpoints || [];
+          const body = { certificateId: v.certificateId, kind: v.kind, params, endpoints: endpoints.map((e) => ({ host: e.host, port: Number(e.port), ...(e.sni ? { sni: e.sni } : {}) })) };
           const certificate = certificates.find((c) => c.id === v.certificateId);
-          return pairBinding(certificate, consumer, model.placeLabel(kind) || v.kind, body, { host: data.agent });
+          return pairBinding(certificate, consumer, template?.label || model.placeLabel(kind) || v.kind, body, { host: data.agent });
         },
         onSuccess: (r, values) => {
           const certificate = certificates.find((c) => c.id === values.certificateId);
@@ -2025,6 +2180,34 @@
   const rollbackReceipts = (root) => Object.fromEntries([...root.querySelectorAll('[data-lossy-rollback]:checked')]
     .map((input) => [input.dataset.lossyRollback, input.value]));
 
+  function coverageReview(coverage, consumer) {
+    if (!coverage?.objects?.length) return '';
+    const label = (key) => {
+      const [kind, query] = key.split('?');
+      const manifestKind = consumer.manifest?.binding_kinds?.find(k => k.kind === kind);
+      if (!manifestKind) return key;
+      const params = [...new URLSearchParams(query)].map(([name, value]) => `${name} = ${value}`);
+      return [model.placeLabel(manifestKind), ...params].join(' · ');
+    };
+    const limits = {
+      unavailable: 'No usage report was available for this object.',
+      limited: `The device review reached its limit of ${coverage.reportLimit} usage reports before this object.`,
+      incomplete: 'The usage report was incomplete or differed from the selections or reference count. Check remaining uses on the device.',
+    };
+    return html`<h4>What may still use another certificate</h4>
+      <p>Only the planned changes above are included. Check the device before removing any certificate. Its reports can omit uses or identify only a table and field.</p>
+      ${coverage.partialSelectors && html`<p class="notice">Some selections were missing, ambiguous or changed during preview. Check them on the device.</p>`}
+      ${coverage.truncated && html`<p class="notice">Only part of this review fits here. Check the full inventory on the device.</p>`}
+      ${coverage.objects.map(o => html`<p class="break"><strong>${o.object}</strong> · ${o.replaced ? 'Replaced at the planned locations' : 'Another stored version'}</p>
+        ${o.bindings?.length > 0 && html`<p>Supported selections that stay in place</p>
+          <ul class="spaced-list">${o.bindings.map(key => html`<li class="break">${label(key)}</li>`)}</ul>
+          <p>Check existing bindings before adding one. A list can keep other certificates even when one entry changes.</p>`}
+        ${o.other?.length > 0 && html`<p>Unsupported or unrecognized uses</p>
+          <ul class="spaced-list">${o.other.map(note => html`<li class="break">${note}</li>`)}</ul>`}
+        ${o.report === 'read' && !coverage.partialSelectors && !coverage.truncated && !o.bindings?.length && !o.other?.length && html`<p>No other uses were reported in these reads.</p>`}
+        ${o.report !== 'read' && html`<p class="notice">${limits[o.report] || limits.unavailable}</p>`}`)}`;
+  }
+
   function deliveryDetails({ consumer, binding, version }) {
     return async () => {
       const number = typeof version === 'function' ? version() : version;
@@ -2036,10 +2219,13 @@
       const newest = binding.versions.find((v) => v.number === number);
       const kind = consumer.manifest?.binding_kinds?.find(k => k.kind === binding.kind);
       const receipts = Object.entries(p.lossyRollbackAcknowledgements || {});
+      const shown = new Set(p.coverage?.objects?.flatMap(o => o.other || []));
+      const notes = p.notes.filter(note => !shown.has(note));
       const notice = rollbackNotice(consumer);
       return html`<h4>What will change on ${consumer.name}</h4>
         ${p.observedAt && html`<p>Host inspection from ${when(p.observedAt)}. The agent checks again before writing.</p>`}
         ${changesTable(p, consumer)}
+        ${coverageReview(p.coverage, consumer)}
         <h4>Details for ${binding.label}</h4>
         <dl class="definition approval-change">
           <div><dt>Place</dt><dd><code>${binding.kind}</code>${Object.keys(binding.params || {}).length ? html` · ${Object.entries(binding.params).map(([k, v]) => `${k}: ${v}`).join(', ')}` : ''}</dd></div>
@@ -2058,7 +2244,7 @@
           <input type="checkbox" required id="rollback-${id}-${receipt}" data-lossy-rollback="${id}" value="${receipt}" />
           <span>I accept this rollback for ${consumer.bindings.find((b) => b.id === id)?.label || id}.</span>
         </label>`)}
-        ${p.notes.length > 0 && html`<ul class="plain spaced">${p.notes.map((n) => html`<li>${n}</li>`)}</ul>`}`;
+        ${notes.length > 0 && html`<ul class="plain spaced">${notes.map((n) => html`<li>${n}</li>`)}</ul>`}`;
     };
   }
 

@@ -29,6 +29,14 @@
 }
 .destination > summary::marker { color: var(--ink); }
 .destination[open] > summary { padding-bottom: 0.4rem; }
+@media (max-width: 800px) {
+  [aria-labelledby="panel-certificate-dependencies"] :is(button, summary, td a) {
+    min-height: 44px;
+  }
+  [aria-labelledby="panel-certificate-dependencies"] td a {
+    display: block;
+  }
+}
 :root {
   font-family: var(--font-ui);
   font-size: 87.5%;

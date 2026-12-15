@@ -1,0 +1,38 @@
+groups:
+  - name: vernimp
+    interval: 1m
+    rules:
+      - alert: VernimpScrapeUnavailable
+        expr: |
+          up{job="vernimp"} == 0
+          or (up{job="vernimp"} unless on (job, instance) vernimp_build_info{job="vernimp"})
+          or absent(up{job="vernimp"})
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Check the VERNIMP scrape target, TLS trust and metrics token.
+
+      - alert: VernimpCertificateExpiry
+        expr: min by (job, instance, id) (vernimp_certificate_expiry_days{job="vernimp"}) <= 7
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: A VERNIMP certificate expires within seven days or has expired.
+
+      - alert: VernimpOpenAlerts
+        expr: sum by (job, instance) (vernimp_open_alerts{job="vernimp"}) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Review open conditions in VERNIMP Alerts.
+
+      - alert: VernimpWorkerPollOverdue
+        expr: vernimp_worker_last_poll_age_seconds{job="vernimp"} > 600
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: A VERNIMP worker has gone more than ten minutes without polling.

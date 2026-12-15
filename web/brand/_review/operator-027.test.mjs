@@ -52,6 +52,224 @@ test('reported certificate details: missing, empty and malformed are told apart 
   assert.equal(d({ details: { more_dns_names: true } }).more, false, 'no "+ more" without names');
 });
 
+
+function certificateReview(role = 'admin') {
+  const V = consoleFor(role, ['model', 'pieces', 'causes', 'views-hosts']);
+  const fingerprint = 'ab'.repeat(32);
+  V.ui.clock.now = () => Date.parse('2026-12-13T12:00:00Z');
+  const route = { id: 'host-7', inspection: 'inspect-4', fingerprint };
+  const leaf = { fingerprint, details: { common_name: 'lab.example.test' } };
+  const discovery = { coverage: { personal_store: 'read', iis: 'read', http_sys: 'partial', ldaps: 'unavailable' },
+    uses: [{ provider: 'iis', place: '<site one>', fingerprint: fingerprint.toUpperCase() },
+      { provider: 'iis', place: 'site two', fingerprint }, { provider: 'http_sys', place: 'shared address', fingerprint, shared: true },
+      { provider: 'iis', place: 'another fingerprint', fingerprint: 'f'.repeat(64) }, { provider: 'iis', place: 'unidentified' }] };
+  const host = { id: route.id, state: 'active', hostname: 'server.example.test', mode: 'inspect', connection_profile_id: 'p',
+    certificateMatches: { [fingerprint]: ['r'] }, observations: { host_id: route.id, bindings: [], inventory: {
+      job_id: route.inspection, observed_at: '2026-12-13T08:00:00Z', result: { certificates: [leaf], discovery } } } };
+  const job = { id: route.inspection, kind: 'inspect_host', subjectId: host.id, subjectType: 'worker_host', state: 'succeeded' };
+  const adapter = { type: 'agent', capabilities: { async_external_actor: true },
+    binding_kinds: ['windows_store', 'iis', 'pkcs12_unit', 'pem_files'].map((kind, i) => ({ kind, agent_platform: i > 1 ? 'linux' : 'windows' })) };
+  const service = { id: 'local', name: 'Local service', adapterType: 'agent', connectionProfileId: 'p', agentPlatform: 'windows',
+    bindings: [{ id: 'b', label: 'Binding B', kind: 'iis', params: { site: 'exact', 'option.iis_ssl_mode': 'Auto', port: '443' },
+      certificateId: 'different', certificateName: 'Planned replacement',
+      deployment: { mode: 'deploy', state: 'succeeded', bindings: [{ bindingId: 'b', state: 'verified', verifiable: true }] },
+      endpoints: [{ bindingId: 'b', host: 'server.example.test', port: 443,
+        servedFingerprint: fingerprint, checkedAt: '2026-12-13T09:00:00Z' }] }] };
+  const other = { ...service, id: 'remote', connectionProfileId: 'p2', name: 'Remote service',
+    bindings: [{ id: 'b2', label: 'Shared record', certificateId: 'r', certificateName: 'Managed wildcard' }] };
+  const record = { id: 'r', name: 'Managed wildcard', totalBindings: 1, caProfile: 'Lab issuer', currentVersion: 2,
+    versions: [{ number: 1, fingerprint }, { number: 2, fingerprint: '1'.repeat(64) }], destinations: [other] };
+  const replies = { hostCertificateReview: host, adapters: { adapters: [adapter] }, job,
+    connectionProfiles: { connectionProfiles: [{ id: 'p', adapter: 'agent' }] }, consumers: { consumers: [service, other] },
+    certificateWithDestinations: record, consumer: service };
+  const calls = [];
+  V.api.call = async (op, opts) => {
+    calls.push([op, opts?.params?.id]);
+    assert.ok(Object.hasOwn(replies, op), op);
+    if (replies[op] instanceof Error) throw replies[op];
+    return replies[op];
+  };
+  const view = V.views['host-certificate'];
+  const page = async () => view.render(await view.load(route)).text;
+  return { V, route, host, leaf, job, service, discovery, record, replies, calls, page };
+}
+
+test('certificate review follows an exact version across hosts, keeping service text out of setup', async () => {
+  const { V, route, host, page, calls } = certificateReview();
+  host.observations.bindings.push({ job_id: route.inspection, kind: 'read_binding',
+    binding: { kind: 'iis', params: { port: '443', site: 'exact' } }, result: { fingerprint: route.fingerprint } });
+  const html = await page();
+  assert.match(html, /&lt;site one&gt;[\s\S]*site two[\s\S]*shared address[\s\S]*Shared registration/);
+  assert.match(html, /Incomplete coverage[\s\S]*LDAPS \(unavailable\)/);
+  assert.match(html, /References without a fingerprint · 1/);
+  assert.match(html, /Version 1 · Earlier[\s\S]*Lab issuer/);
+  assert.match(html, /#consumers\/remote\?binding=b2[\s\S]*Other destination/);
+  assert.equal(html.match(/#consumers\/local\?binding=b"/g).length, 1);
+  assert.match(html, /Planned replacement[\s\S]*Same selector and fingerprint[\s\S]*Served/);
+  assert.match(html, /inspect only/);
+  assert.match(html, /#consumers\/local\/bind\?kind=iis&amp;place=iis/);
+  assert.match(html, /#certificates\/new\?consumer=local&amp;kind=iis/);
+  assert.match(html, /#certificates\/manual\/new\?consumer=local&amp;kind=iis/);
+  assert.doesNotMatch(html, /<site one>|another fingerprint|kind=http_sys|certificate=r|href="[^"]*(?:site|remote\/bind)/);
+  assert.deepEqual(calls, [['hostCertificateReview', 'host-7'], ['job', 'inspect-4'], ['connectionProfiles', undefined],
+    ['consumers', undefined], ['adapters', undefined], ['certificateWithDestinations', 'r'], ['consumer', 'local']]);
+  const list = V.views.host.render({ host, alerts: [], connectionProfiles: [], consumers: [] }).text;
+  assert.ok(list.includes(`#hosts/host-7/certificates/${route.fingerprint}?inspection=inspect-4`));
+});
+
+function reviewAfterRollback() {
+  const review = certificateReview('viewer');
+  const binding = review.service.bindings[0];
+  const deploy = binding.endpoints[0];
+  const replacement = 'cd'.repeat(32);
+  deploy.servedFingerprint = replacement;
+  deploy.configuredReadAt = '2026-12-13T10:00:00Z';
+  const restored = { ...deploy, sni: deploy.host, checkedAt: '2026-12-13T10:01:00Z',
+    servedFingerprint: review.leaf.fingerprint.toUpperCase(), fingerprintMatch: false };
+  Object.assign(binding.deployment, { state: 'rolled_back', rollbackEndpoints: [restored] });
+  return { ...review, binding, deploy, restored, replacement };
+}
+
+test('host review finds a leaf seen only after rollback, paired with a different certificate', async () => {
+  const { page, binding, restored } = reviewAfterRollback();
+  binding.deployment.rollbackEndpoints.unshift({ ...restored, sni: 'other.example.test', error: 'wrong service' });
+  const html = await page();
+  assert.match(html, /#consumers\/local\?binding=b"[\s\S]*Planned replacement[\s\S]*Observed after rollback/);
+  assert.ok(html.includes(restored.checkedAt));
+  assert.doesNotMatch(html, / · Served | · Historical check |wrong service|Verified by fingerprint/);
+});
+
+test('host review never borrows a rollback check from another endpoint or a failed attempt', async () => {
+  for (const change of [
+    { bindingId: 'other' }, { host: 'other.example.test' }, { port: 8443 }, { sni: 'other.example.test' },
+    { checkedAt: 'bad' }, { checkedAt: '2026-12-13T13:00:00Z' }, { error: 'untrusted diagnostic' }, { chainResult: 'unreachable' },
+  ]) {
+    const { page, restored } = reviewAfterRollback();
+    Object.assign(restored, change);
+    assert.doesNotMatch(await page(), /#consumers\/local\?binding=b|untrusted diagnostic|Observed after rollback/, JSON.stringify(change));
+  }
+  const { page, restored, binding } = reviewAfterRollback();
+  binding.deployment.rollbackEndpoints.push({ ...restored });
+  assert.doesNotMatch(await page(), /#consumers\/local\?binding=b|Observed after rollback/);
+});
+
+test('host review labels pre-rollback use and stale probes as historical and keeps independent evidence', async () => {
+  for (const change of [
+    (f) => { f.restored.servedFingerprint = f.replacement; },
+    (f) => { f.restored.error = 'untrusted diagnostic'; },
+    (f) => { f.binding.deployment.rollbackEndpoints = []; },
+    (f) => { f.binding.deployment.bindings[0].state = 'restoring'; f.binding.deployment.state = 'needs_attention'; },
+    (f) => { f.binding.deployment.supersededBy = 'later'; },
+    (f) => { f.binding.deployment.bindings[0].bindingId = 'another'; },
+  ]) {
+    const f = reviewAfterRollback();
+    f.deploy.servedFingerprint = f.leaf.fingerprint;
+    change(f);
+    const html = await f.page();
+    assert.match(html, /Planned replacement[\s\S]* · Historical check /);
+    assert.ok(html.includes(f.deploy.checkedAt));
+    assert.doesNotMatch(html, / · Served |Observed after rollback|untrusted diagnostic/);
+  }
+  const stale = reviewAfterRollback();
+  stale.restored.checkedAt = '2026-12-13T09:59:00Z';
+  delete stale.restored.configuredReadAt;
+  assert.match(await stale.page(), / · Historical check [\s\S]*Check predates read-back/);
+  const f = certificateReview();
+  const e = f.service.bindings[0].endpoints[0];
+  e.configuredReadAt = '2026-12-13T10:00:00Z';
+  assert.match(await f.page(), / · Historical check [\s\S]*Check predates read-back/);
+  e.configuredFingerprint = 'cd'.repeat(32);
+  delete e.configuredReadAt;
+  assert.match(await f.page(), / · Historical check [\s\S]*Read-back time unknown/);
+  e.configuredReadAt = '2026-12-13T10:00:00Z';
+  e.error = 'untrusted diagnostic';
+  assert.doesNotMatch(await f.page(), /#consumers\/local\?binding=b|untrusted diagnostic/);
+  e.configuredFingerprint = f.leaf.fingerprint;
+  const configured = await f.page();
+  assert.match(configured, /Planned replacement[\s\S]* · Configured /);
+  assert.doesNotMatch(configured, / · Served | · Historical check |untrusted diagnostic/);
+});
+
+test('review does not promote stale, incomplete, duplicate, or unreadable evidence to setup', async () => {
+  for (const change of [
+    (f) => { f.route.inspection = 'old'; }, (f) => { f.route.fingerprint = 'c'.repeat(64); },
+    (f) => { f.host.observations.inventory.result.certificates.push(f.leaf); },
+  ]) {
+    const f = certificateReview();
+    change(f);
+    assert.match(await f.page(), /Choose the certificate again/);
+    assert.equal(f.calls.length, 1);
+  }
+  for (const change of [
+    (f) => { f.job.state = 'failed'; }, (f) => { f.job.subjectId = 'wrong-host'; },
+    (f) => { delete f.host.certificateMatches; }, (f) => { f.replies.consumer = new Error('inaccessible'); },
+    (f) => { f.record.totalBindings = 2; }, (f) => { f.record.archived = true; },
+    (f) => { f.record.versions = []; }, (f) => { f.replies.consumer = { ...f.service, connectionProfileId: 'other' }; },
+  ]) {
+    const f = certificateReview();
+    change(f);
+    const html = await f.page();
+    assert.match(html, /couldn’t load all dependencies|hasn’t completed successfully/i);
+    assert.doesNotMatch(html, /\/bind\?|#certificates\/new|No active certificate record|inaccessible/);
+  }
+});
+
+test('host review is read only for operators and viewers and offers no lookup to team or requester roles', async () => {
+  for (const role of ['viewer', 'operator', 'scoped', 'requester']) {
+    const { page, calls } = certificateReview(role);
+    const html = await page();
+    assert.doesNotMatch(html, /Plan delivery|\/bind\?|#certificates\/new|#certificates\/manual/);
+    if (['viewer', 'operator'].includes(role)) assert.match(html, /Shared record/);
+    else assert.equal(calls.length, 0);
+  }
+  const f = certificateReview();
+  f.host.certificateMatches = {};
+  f.replies.consumers.consumers = [];
+  const html = await f.page();
+  assert.match(html, /No active certificate record/);
+  assert.match(html, /#consumers\/new\?connection=p&amp;kind=iis/);
+  assert.doesNotMatch(html, /#certificates\/new/);
+  assert.ok(!f.calls.some(([op]) => op === 'certificateWithDestinations'));
+});
+
+test('certificate review limits setup to supported and available service destinations', async () => {
+  const f = certificateReview();
+  f.host.windows_role_report = 'blocked';
+  const blocked = await f.page();
+  assert.match(blocked, /Blocked on this computer/);
+  assert.doesNotMatch(blocked, /kind=iis/);
+  assert.match(blocked, /kind=windows_store/);
+  f.service.paused = true;
+  assert.doesNotMatch(await f.page(), /\/bind\?|#certificates\/new/);
+  f.service.paused = false;
+  delete f.host.windows_role_report;
+  f.replies.adapters.adapters[0].binding_kinds = [];
+  assert.doesNotMatch(await f.page(), /\/bind\?|#certificates\/new/);
+  f.host.state = 'suspended';
+  assert.doesNotMatch(await f.page(), /\/bind\?|#certificates\/new/);
+});
+
+test('Linux review requires the same inspection, public path and fingerprint, and an allowed unit for Tomcat setup', async () => {
+  const { host, leaf, discovery, route, service, page } = certificateReview();
+  service.agentPlatform = 'linux';
+  service.bindings = [];
+  host.linux = { units: ['allowed.service'], pkcs12_units: ['other.service'] };
+  leaf.paths = ['/srv/cert.pem'];
+  discovery.coverage = { tomcat: 'read' };
+  discovery.uses = [{ provider: 'tomcat', place: 'Tomcat snapshot', fingerprint: leaf.fingerprint }];
+  host.observations.bindings = ['valid', 'older', 'wrong'].map((unit) => ({
+    job_id: unit === 'older' ? 'old' : route.inspection, kind: 'read_binding', result: { fingerprint: leaf.fingerprint },
+    binding: { kind: 'generic_unit', params: { unit: unit + '.service', certificate_path: unit === 'wrong' ? '/other' : '/srv/cert.pem',
+      key_path: 'private-path', password_ref: 'private-reference' } },
+  }));
+  const html = await page();
+  assert.match(html, /valid\.service/);
+  assert.match(html, /Excluded binding reads[^<]*2/);
+  assert.doesNotMatch(html, /wrong\.service|older\.service|private-path|private-reference|kind=pkcs12_unit/);
+  host.linux.pkcs12_units.push('allowed.service');
+  assert.match(await page(), /kind=pkcs12_unit/);
+});
+
 test('the installed-certificate filter matches words, and fingerprints typed with colons or spaces', () => {
   const V = consoleFor('operator', ['model', 'pieces', 'causes', 'views-hosts']);
   const { inventoryMatch: m } = V.hostInventory;
@@ -265,6 +483,36 @@ test('an undone first LDAPS setup that does not read as before offers no retry a
   assert.match(CODES.binding_ldaps_initialize_pending.step().text, /Clear-WorkerHold\.ps1 -LdapsSetup/);
 });
 
+test('reviewing service roles lists direct and shared bindings and keeps the editor open', () => {
+  const V = consoleFor('admin', ['model', 'pieces']);
+  let open = true;
+  V.ui.$ = selector => open && selector.includes('#host-service-roles[open]');
+  vm.runInNewContext(readFileSync(new URL('../../static/views-hosts.js', import.meta.url), 'utf8'), { window: { Vernimp: V } });
+  assert.equal(V.views.host.holdRefresh(), true);
+  open = false;
+  assert.equal(V.views.host.holdRefresh(), false);
+  V.current.data = {
+    host: { id: 'one', hostname: 'gateway.example.test', mode: 'deliver', windows_role_report: 'local:iis+ldaps+rdp_listener+rds_role+sstp' },
+    services: [{ name: 'Gateway <test>', bindings: [
+      { kind: 'iis', label: 'Site' }, { kind: 'ldaps', label: 'Directory' },
+      { kind: 'rds_role', label: 'Remote apps', params: { role: 'RDWebAccess' } },
+      { kind: 'rds_role', label: 'Broker', params: { role: 'RDRedirector' } },
+      { kind: 'sstp', label: 'VPN shared', params: { 'option.sstp_owner': 'IIS wildcard' } },
+      { kind: 'sstp', label: 'VPN alone', params: { 'option.sstp_owner': 'SSTP only' } },
+    ] }],
+  };
+  let text;
+  V.approvals = { perform: (v) => { text = v.body.text; } };
+  const review = (...items) => V.actions.run('review-host-roles', {
+    dataset: { id: 'one' }, closest: () => ({ querySelectorAll: () => items.map(value => ({ value })) }),
+  });
+  review('ldaps', 'rds_role', 'sstp');
+  for (const label of ['Gateway &lt;test&gt;', 'Site', 'Remote apps', 'Broker', 'VPN shared', 'rollbacks']) assert.ok(text.includes(label), label);
+  assert.doesNotMatch(text, /Directory|VPN alone|Gateway <test>/);
+  review('iis', 'ldaps', 'rdp_listener', 'rds_role', 'sstp', 'rdgw');
+  assert.doesNotMatch(text, /Removing|Broker/);
+});
+
 test('Windows service changes distinguish the last report from a saved policy and require review', () => {
   const V = consoleFor('admin', ['model', 'pieces', 'views-hosts']);
   const host = { id: 'one', hostname: 'gateway.example.test', state: 'active', mode: 'deliver', agent_version: '0.1.32',
@@ -282,6 +530,7 @@ test('Windows service changes distinguish the last report from a saved policy an
   assert.equal(review.question.workerHostId, host.id);
   assert.equal(review.request()[1].body.roles, 'ldaps');
   assert.equal(review.request()[1].body.report, host.windows_role_report);
+  assert.match(review.body.text, /Older agents did not distinguish a local refusal/);
   host.windows_roles = 'ldaps';
   assert.match(render(), /Waiting for the agent/);
   host.windows_role_report = 'managed:ldaps';
@@ -293,6 +542,7 @@ test('Windows service changes distinguish the last report from a saved policy an
   V.actions.run('review-host-roles', { dataset: { id: 'one', revoke: 'all' } });
   assert.equal(review.request()[1].body.roles, '-');
   assert.equal(review.request()[1].body.report, 'blocked');
+  assert.doesNotMatch(review.body.text, /Older agents/);
   assert.doesNotMatch(render(), /Edit service roles/);
   host.windows_role_report = '';
   assert.match(render(), /Roles not reported/);

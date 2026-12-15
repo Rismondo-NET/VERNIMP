@@ -1244,7 +1244,14 @@ async function main() {
       const response = await fetch(link.href);
       return response.ok && response.headers.get('Content-Disposition')?.startsWith('attachment;');
     }))`);
-    check('reports: a viewer can download the inventory and calendar', reportDownloads.length === 3 && reportDownloads.every(Boolean));
+    check('reports: a viewer can download inventory, compliance and calendar files', reportDownloads.length === 4 && reportDownloads.every(Boolean));
+    check('reports: a viewer can open the printable compliance report', await page.eval(`(async () => {
+      const link = document.querySelector('.report-downloads a[href*="view=compliance"][target="_blank"]');
+      if (!link || link.hasAttribute('download')) return false;
+      const response = await fetch(link.href);
+      return response.ok && response.headers.get('Content-Type')?.startsWith('text/html') &&
+        (await response.text()).includes('<h1>Certificate compliance</h1>');
+    })()`));
     const refused = await (async () => {
       const v = dev.client();
       await v.call('POST', '/api/v1/session', VIEWER);

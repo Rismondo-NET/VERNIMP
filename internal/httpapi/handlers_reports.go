@@ -43,10 +43,12 @@ func (s *Server) download(c *call, filename, contentType string, write func(io.W
 var errReport = errors.New("the report could not be exported")
 
 func (s *Server) inventory(c *call, now time.Time) ([]reports.Certificate, error) {
-	return reports.Inventory(c.r.Context(), s.db(), now, func(ctx context.Context, cert store.Certificate, version store.Version, at time.Time) (time.Time, string, error) {
-		plan, err := s.Service.RenewalPlanForReport(ctx, cert, version, at)
-		return plan.OrderAt(), plan.Source, err
-	})
+	return reports.Inventory(c.r.Context(), s.db(), now, s.reportRenewal)
+}
+
+func (s *Server) reportRenewal(ctx context.Context, cert store.Certificate, version store.Version, at time.Time) (time.Time, string, error) {
+	plan, err := s.Service.RenewalPlanForReport(ctx, cert, version, at)
+	return plan.OrderAt(), plan.Source, err
 }
 
 func reportExport(c *call, name, format string, bounds *reports.Range) audit.Event {
@@ -58,7 +60,15 @@ func reportExport(c *call, name, format string, bounds *reports.Range) audit.Eve
 }
 
 func (s *Server) reportCertificates(c *call) (int, any, error) {
-	format := c.r.URL.Query().Get("format")
+	query := c.r.URL.Query()
+	format := query.Get("format")
+	switch query.Get("view") {
+	case "compliance":
+		return s.reportCompliance(c, format)
+	case "", "inventory":
+	default:
+		return failed(fmt.Errorf("%w: view must be inventory or compliance", errBadRequest))
+	}
 	if format == "" {
 		format = "json"
 	}

@@ -1327,9 +1327,10 @@ func CreateObservation(ctx context.Context, q Querier, o Observation) error {
 	return err
 }
 
-// ListObservations lists a deployment's observations, oldest first.
+// ListObservations lists probes in recording order. An adjustment to the clock
+// must not hide a later recorded failure behind an older successful probe.
 func ListObservations(ctx context.Context, q Querier, deploymentID string) ([]Observation, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+obsCols+` FROM observations WHERE deployment_id=? ORDER BY checked_ms, rowid`, deploymentID)
+	rows, err := q.QueryContext(ctx, `SELECT `+obsCols+` FROM observations WHERE deployment_id=? ORDER BY rowid`, deploymentID)
 	if err != nil {
 		return nil, err
 	}

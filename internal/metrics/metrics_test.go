@@ -199,6 +199,7 @@ func TestOperationalMetricsIncludeStoredOutcomesAgesAndExpiry(t *testing.T) {
 	if strings.Contains(string(data), `name="Example"`) {
 		t.Fatal("default scrape exposed the certificate display name")
 	}
+	checkPrometheusExamples(t, data)
 	if err := s.SetCertificateNames(ctx, "admin", true); err != nil {
 		t.Fatal(err)
 	}

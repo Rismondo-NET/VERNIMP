@@ -7,6 +7,7 @@ func init() {
 		"BackUp":              authz.Manage,
 		"CreateBackup":        authz.Manage,
 		"ConsoleBackupStatus": authz.Manage,
+		"MaintenanceStatus":   authz.Manage,
 		"Restore":             authz.Manage,
 		"AcknowledgeRestore":  authz.Manage,
 	})

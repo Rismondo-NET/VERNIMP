@@ -11,11 +11,12 @@ import (
 )
 
 type AccessChange struct {
-	HostID   string `json:"hostId,omitempty"`
-	Choice   string `json:"choice,omitempty"`
-	Feature  string `json:"feature"`
-	Enabled  *bool  `json:"enabled,omitempty"`
-	Revision int64  `json:"revision"`
+	Group    *WindowsDestinationGroup `json:"group,omitempty"`
+	HostID   string                   `json:"hostId,omitempty"`
+	Choice   string                   `json:"choice,omitempty"`
+	Feature  string                   `json:"feature"`
+	Enabled  *bool                    `json:"enabled,omitempty"`
+	Revision int64                    `json:"revision"`
 }
 
 type AccessOption struct {
@@ -24,13 +25,15 @@ type AccessOption struct {
 }
 
 type AccessPolicyView struct {
-	WindowsDestinations AccessOption `json:"windowsDestinations"`
-	Revision            int64        `json:"revision"`
-	Requests            AccessOption `json:"requests"`
-	Preauthorization    AccessOption `json:"preauthorization"`
-	Adoption            AccessOption `json:"adoption"`
-	Unassigned          AccessOption `json:"unassigned"`
-	RuleCount           int          `json:"ruleCount"`
+	WindowsGroups       []WindowsDestinationGroup `json:"windowsGroups"`
+	WindowsHosts        []WindowsDestinationHost  `json:"windowsHosts"`
+	WindowsDestinations AccessOption              `json:"windowsDestinations"`
+	Revision            int64                     `json:"revision"`
+	Requests            AccessOption              `json:"requests"`
+	Preauthorization    AccessOption              `json:"preauthorization"`
+	Adoption            AccessOption              `json:"adoption"`
+	Unassigned          AccessOption              `json:"unassigned"`
+	RuleCount           int                       `json:"ruleCount"`
 }
 
 func (s *Service) accessView(p store.AccessPolicy) AccessPolicyView {
@@ -59,13 +62,23 @@ func (s *Service) accessPolicy(ctx context.Context, q store.Querier, change *Acc
 	}
 	view := s.accessView(p)
 	if change == nil {
-		return view, p, nil
+		err := view.loadWindowsGroups(ctx, q, s.Clock.Now())
+		return view, p, err
 	}
 	if change.Revision <= 0 {
 		return view, p, invalid("provide the policy revision")
 	}
 	if change.Revision != view.Revision {
 		return view, p, conflictf("the policy changed. Refresh the page before changing it again")
+	}
+	if change.Feature == "windowsGroup" || change.Feature == "removeWindowsGroup" {
+		if err := view.loadWindowsGroups(ctx, q, s.Clock.Now()); err != nil {
+			return view, p, err
+		}
+		return view, p, view.validateWindowsGroup(change)
+	}
+	if change.Group != nil {
+		return view, p, invalid("provide a group only for a Windows host group change")
 	}
 	if change.Feature == "hostDestination" {
 		if change.HostID == "" || change.Enabled != nil || (change.Choice != "inherit" && change.Choice != "admin" && change.Choice != "host") {
@@ -122,7 +135,12 @@ func (a Acting) AccessPolicy(ctx context.Context, change *AccessChange) (AccessP
 	if err := a.allow(authz.Manage); err != nil {
 		return AccessPolicyView{}, err
 	}
-	v, _, err := a.s.accessPolicy(ctx, a.s.DB.SQL(), change)
+	var v AccessPolicyView
+	err := a.s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		v, _, err = a.s.accessPolicy(ctx, tx, change)
+		return err
+	})
 	return v, err
 }
 
@@ -155,7 +173,7 @@ func (a Acting) ChangeAccessPolicy(ctx context.Context, change AccessChange, ses
 		if actor.Disabled || actor.Role != string(authz.Admin) {
 			return authz.ErrRole
 		}
-		_, p, err := a.s.accessPolicy(ctx, tx, &change)
+		before, p, err := a.s.accessPolicy(ctx, tx, &change)
 		if err != nil {
 			return err
 		}
@@ -166,14 +184,23 @@ func (a Acting) ChangeAccessPolicy(ctx context.Context, change AccessChange, ses
 			return err
 		}
 		result = a.s.accessView(p)
-		if change.Feature == "hostDestination" {
+		if change.Group != nil {
+			if err := a.saveWindowsGroup(ctx, tx, before, change); err != nil {
+				return err
+			}
+		} else if change.Feature == "hostDestination" {
 			if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET request_destination_choice=? WHERE id=?`, change.Choice, change.HostID); err != nil {
 				return err
 			}
-			return a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "access.configure", ObjectType: "worker_host", ObjectID: change.HostID,
+			err = a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "access.configure", ObjectType: "worker_host", ObjectID: change.HostID,
 				Detail: map[string]any{"feature": change.Feature, "choice": change.Choice, "revision": p.Revision}})
+		} else {
+			err = a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "access.configure", ObjectType: "access_policy", ObjectID: change.Feature, Detail: map[string]any{"enabled": *change.Enabled, "revision": p.Revision}})
 		}
-		return a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "access.configure", ObjectType: "access_policy", ObjectID: change.Feature, Detail: map[string]any{"enabled": *change.Enabled, "revision": p.Revision}})
+		if err != nil {
+			return err
+		}
+		return result.loadWindowsGroups(ctx, tx, a.s.Clock.Now())
 	})
 	return result, err
 }

@@ -1925,6 +1925,9 @@ func (d *Deployer) Retrying(ctx context.Context, tx *sql.Tx, job engine.Job) ([]
 
 // Preview is a read-only look at what delivering a version would change.
 type Preview struct {
+	// OtherVersionObjects is for the administrator's read-only coverage
+	// review, including when every planned place is already up to date.
+	OtherVersionObjects           []string           `json:"-"`
 	Plan                          adapters.Plan      `json:"plan"`
 	Inventory                     adapters.Inventory `json:"inventory"`
 	ObservedAt                    time.Time          `json:"observed_at,omitzero"`
@@ -2008,6 +2011,19 @@ func (d *Deployer) Preview(ctx context.Context, actor, consumerID, versionID str
 	}
 	if err == nil && !fromInspection {
 		out.Plan, err = s.adapter.Plan(ctx, t, req, wanted)
+	}
+	if err == nil && out.Inventory.Review != nil {
+		other := map[string]bool{}
+		for _, fp := range req.Supersedes {
+			if fp != "" && fp != req.Fingerprint {
+				other[fp] = true
+			}
+		}
+		for _, o := range out.Inventory.Objects {
+			if o.Name != "" && o.Name != out.Plan.ObjectName && other[o.Fingerprint] {
+				out.OtherVersionObjects = append(out.OtherVersionObjects, o.Name)
+			}
+		}
 	}
 	if _, atomic := s.adapter.(adapters.AtomicBindingAdapter); err == nil && atomic {
 		var versions []store.Version

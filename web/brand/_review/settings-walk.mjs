@@ -36,6 +36,11 @@ export async function settingsWalk(page, url, capture) {
   const worker = { id: 'active', hostname: 'gateway.lab.example', state: 'active', environment: 'production',
     address: '10.0.1.11', mode: 'deliver', fingerprint: 'a'.repeat(64), agent_version: '1.2.3', agent_update_supported: true,
     agent_update_policy: 'automatic', agent_updates: { available_version: '1.2.3', available_sha256: 'b'.repeat(64) } };
+  const windowsPolicy = { revision: 3, requests: { enabled: true }, windowsDestinations: { enabled: true },
+    windowsGroups: [{ id: 'existing', name: 'Existing group', choice: 'admin', hostIds: ['existing'] }],
+    windowsHosts: ['existing', 'active', 'exception'].map(id => ({
+      id, hostname: id + '.lab.example', environment: 'lab', choice: id === 'exception' ? 'host' : 'inherit', eligible: true,
+    })) };
   let renewal = false, standing = false;
   const grant = { certificateId: cert.id, certificateName: cert.name, certificateNames: cert.names, caProfileName: cert.caProfile,
     environment: cert.environment, scopeHash: 'a'.repeat(64), bindings: [], actions: ['renew'] };
@@ -60,6 +65,7 @@ export async function settingsWalk(page, url, capture) {
       rule('GET', 'deployments', { deployments: [] }), rule('GET', 'discovery/summary', { total: 0, byFinding: {} }),
       rule('GET', 'backup-status', { lastBackup: null }), rule('GET', 'notification-channels', { channels: [] }),
       rule('GET', 'settings/production-agent-updates', null, 404),
+      rule('GET', 'settings/access-policy', windowsPolicy), rule('PUT', 'settings/access-policy', windowsPolicy),
       rule('GET', 'updates', updates), rule('POST', 'updates/install', {}, 202),
       rule('GET', 'settings/console-address', config), rule('PUT', 'settings/console-address', saved),
       rule('GET', 'consumers/proxy', proxy),
@@ -449,4 +455,32 @@ export async function settingsWalk(page, url, capture) {
   assert.equal(await page.eval("document.querySelector('#confirm-form-ownPassword').autocomplete"), 'current-password');
   await page.key('Escape', 27);
   await close();
+
+  await page.goto(url + '/?fixture=windows-groups#settings/users');
+  await wait('[data-action=windows-group]');
+  const addGroup = '[data-action=windows-group]:not([data-id])';
+  await page.click(addGroup);
+  await wait('#windows-group-form-name');
+  assert.equal(await page.exists('#windows-group-form input[value="existing"]'), false, 'a host in another group cannot be selected');
+  assert.equal(await page.eval('document.querySelector("#windows-group-form input[name=choice]:checked").value'), 'admin');
+  await page.fill('#windows-group-form-name', 'West');
+  await page.check('#windows-group-form input[value=active]');
+  await page.check('#windows-group-form input[value=exception]');
+  for (const width of [1280, 390]) {
+    await page.size(width, 900);
+    assert.ok(await page.eval('document.querySelector("#modal").scrollWidth <= document.querySelector("#modal").clientWidth'), 'group form fits at ' + width);
+  }
+  await page.click('#windows-group-form-submit');
+  await wait('#confirm-form-ownPassword');
+  assert.match(await page.text('#modal-body'), /Individual setting retained/);
+  assert.match(await page.text('#modal-body'), /active.lab.example/);
+  assert.ok(!latest('PUT', 'settings/access-policy'), 'review does not save the group');
+  await page.eval("document.querySelector('#confirm-form-ownPassword').value = crypto.randomUUID()");
+  await page.click('#confirm-form-submit');
+  await close();
+  const sent = JSON.parse(latest('PUT', 'settings/access-policy').body);
+  assert.equal(sent.feature, 'windowsGroup');
+  assert.equal(sent.revision, 3);
+  assert.deepEqual(sent.group, { name: 'West', choice: 'admin', hostIds: ['active', 'exception'] });
+  await page.size(1280, 900);
 }

@@ -118,8 +118,13 @@ test('Windows suggestions use the shared confirmation and revision for the defau
   assert.deepEqual(JSON.parse(JSON.stringify(sent)), ['changeAccessPolicy',
     { feature: 'hostDestination', hostId: 'one', choice: 'admin', revision: 4, reauthId: 'confirmation' }]);
   assert.equal(dialog.change.policy.hostId, host.id);
+  Object.assign(host.destinationPolicy, { groupName: 'West', groupId: 'west', groupChoice: 'admin' });
+  assert.match(render(), /Certificate requests · Console administrator chooses/);
+  assert.match(render(), /Use group default · West/);
+  host.destinationPolicy.groupChoice = 'host';
   host.destinationPolicy.choice = 'admin';
   assert.match(render(), /Certificate requests · Console administrator chooses/);
+  assert.match(render(), /individual host setting takes precedence/);
   host.destinationPolicy.locked = true;
   assert.match(render(), /Certificate requests · Paused/);
   assert.doesNotMatch(render(), /data-action="host-destination-policy"/);
@@ -129,6 +134,81 @@ test('Windows suggestions use the shared confirmation and revision for the defau
   V.app.session.user.role = 'admin';
   host.linux = { arch: 'amd64', paths: [], units: [] };
   assert.doesNotMatch(render(), /host-request-policy/);
+});
+
+test('Windows groups distinguish equal hostnames in the same environment through review and confirmation', async () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'views-settings']);
+  const ids = ['wrk_1234567890abcdef0001', 'wrk_1234567890abcdef0002'];
+  const policy = { revision: 3, requests: { enabled: true }, windowsDestinations: { enabled: false },
+    windowsGroups: [{ id: 'group', name: 'West', choice: 'admin', hostIds: ids }],
+    windowsHosts: ids.map(id => ({ id, hostname: 'same.example.test', environment: 'lab', choice: 'inherit', eligible: true })) };
+  V.current.data = { users: [], policy };
+  const list = V.views['settings-users'].render(V.current.data).text;
+  for (const id of ids) assert.ok(list.includes(`href="#hosts/${id}"`));
+  policy.windowsGroups = [];
+  let editor, dialog;
+  V.ui.openModal = () => ({ querySelector: () => ({ querySelector: () => null }) });
+  V.forms = { mount: (_, spec) => { editor = spec; } };
+  V.confirm.dialog = spec => { dialog = spec; };
+  V.actions.run('windows-group', { dataset: {} });
+  const choices = editor.fields.find(f => f.name === 'hostIds').options;
+  for (const id of ids) {
+    const option = choices.find(o => o.value === id);
+    assert.ok((option.hint.text || option.hint).includes(id));
+    editor.onSuccess(await editor.onSubmit({ name: 'East', choice: 'host', hostIds: [id] }));
+    assert.ok(dialog.body.text.includes(id));
+    assert.ok(!dialog.body.text.includes(ids.find(other => other !== id)));
+    assert.deepEqual(Array.from(dialog.change.policy.group.hostIds), [id]);
+  }
+});
+
+test('Windows group membership is exclusive and changing or deleting a group requires the current confirmed revision', async () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'views-settings']);
+  const policy = { revision: 8, requests: { enabled: true }, windowsDestinations: { enabled: true },
+    windowsGroups: [{ id: 'a', name: 'West', choice: 'host', hostIds: ['one'] },
+      { id: 'b', name: 'East', choice: 'admin', hostIds: ['two'] }, { id: 'c', name: 'Other', choice: 'admin', hostIds: [] }],
+    windowsHosts: ['one', 'two', 'three', 'four'].map(id => ({ id, hostname: id + '.example.test', environment: 'lab',
+      eligible: id !== 'one' && id !== 'four', choice: 'inherit' })) };
+  V.current.data = { users: [], policy };
+  const render = () => V.views['settings-users'].render(V.current.data).text;
+  assert.match(render(), /Windows host groups/);
+  assert.equal((render().match(/data-action="delete-windows-group"/g) || []).length, 1);
+  let editor, dialog, sent;
+  V.confirm.dialog = spec => { dialog = spec; };
+  V.ui.openModal = () => ({ querySelector: () => ({ querySelector: () => null }) });
+  V.forms = { mount: (_, spec) => { editor = spec; } };
+  V.api.call = (op, opts) => { sent = [op, opts.body]; };
+  const run = (action, id) => V.actions.run(action, { dataset: { id } });
+  run('delete-windows-group', 'a');
+  assert.equal(dialog, undefined);
+  run('windows-group', 'a');
+  const hosts = editor.fields.find(f => f.name === 'hostIds');
+  assert.deepEqual(Array.from(hosts.options, o => o.value), ['one', 'three']);
+  assert.deepEqual(hosts.value, ['one']);
+  assert.match(hosts.options[0].hint.text, /Enrollment ID one · Inactive/);
+  editor.onSuccess(await editor.onSubmit({ name: 'West 2', choice: 'admin', hostIds: ['three'] }));
+  assert.match(dialog.body.text, /Leaving/);
+  assert.match(dialog.body.text, /Enrollment ID one · Inactive/);
+  assert.match(dialog.body.text, /Joining/);
+  assert.equal(sent, undefined);
+  dialog.send({ reauthId: 'proof' });
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), ['changeAccessPolicy', { feature: 'windowsGroup', revision: 8,
+    group: { id: 'a', name: 'West 2', choice: 'admin', hostIds: ['three'] }, reauthId: 'proof' }]);
+  run('delete-windows-group', 'c');
+  assert.deepEqual(JSON.parse(JSON.stringify(dialog.change)), { action: 'access.configure', policy: {
+    feature: 'removeWindowsGroup', group: { id: 'c' }, revision: 8 } });
+  dialog = editor = undefined;
+  policy.requests.enabled = false;
+  assert.doesNotMatch(render(), /data-action="windows-group"/);
+  run('windows-group', 'a');
+  run('delete-windows-group', 'c');
+  assert.equal(dialog, undefined);
+  assert.equal(editor, undefined);
+  policy.requests.enabled = true;
+  V.app.session.user.role = 'operator';
+  assert.doesNotMatch(render(), /Windows host groups/);
+  run('windows-group', 'a');
+  assert.equal(editor, undefined);
 });
 
 test('the DNS wait names its condition and its unit', () => {

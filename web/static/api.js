@@ -193,6 +193,7 @@
     claimDiscovery: ['POST', '/api/v1/discovery/sightings/{id}/claim'],
     importDiscoveryKey: ['POST', '/api/v1/discovery/sightings/{id}/import-key'],
     host: ['GET', '/api/v1/hosts/{id}'],
+    hostCertificateReview: ['GET', '/api/v1/hosts/{id}?include=certificate_matches'],
     hostInventory: ['GET', '/api/v1/hosts/{id}/inventory'],
     inspectHost: ['POST', '/api/v1/hosts/{id}/inspect'],
     renameHost: ['PUT', '/api/v1/hosts/{id}/display-name'],

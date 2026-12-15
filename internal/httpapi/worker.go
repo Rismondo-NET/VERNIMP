@@ -153,14 +153,41 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 		}
 		destination = &policy
 	}
+	var matches *map[string][]string
+	if c.r.URL.Query().Get("include") == "certificate_matches" {
+		// Only fingerprints already reported for this authorized host enter
+		// the lookup. An empty map distinguishes no matches from an older API.
+		byFingerprint := map[string][]string{}
+		matches = &byFingerprint
+		if v.Inventory != nil {
+			var inventory workerchan.InventoryResult
+			if err := json.Unmarshal(v.Inventory.Result, &inventory); err != nil {
+				return failed(err)
+			}
+			fingerprints := make([]string, 0, len(inventory.Certificates))
+			for _, cert := range inventory.Certificates {
+				fingerprints = append(fingerprints, cert.Fingerprint)
+			}
+			versions, err := store.InstalledVersions(c.r.Context(), s.db(), fingerprints)
+			if err != nil {
+				return failed(err)
+			}
+			for _, match := range versions {
+				if authz.VisibleOwner(c.r.Context(), match.OwnerTeamID) {
+					byFingerprint[match.Fingerprint] = append(byFingerprint[match.Fingerprint], match.CertificateID)
+				}
+			}
+		}
+	}
 	return ok(struct {
 		consoleWorkerHost
+		CertificateMatches         *map[string][]string            `json:"certificateMatches,omitempty"`
 		Destination                *store.WindowsDestinationPolicy `json:"destinationPolicy,omitempty"`
 		Observations               workerchan.InspectionView       `json:"observations"`
 		Update                     workerchan.AgentUpdateStatus    `json:"agent_updates"`
 		AdoptionDisabled           bool                            `json:"adoptionDisabled,omitempty"`
 		UnassignedAdoptionDisabled bool                            `json:"unassignedAdoptionDisabled,omitempty"`
-	}{consoleWorker(h), destination, v, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
+	}{consoleWorker(h), matches, destination, v, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
 }
 
 func (s *Server) workerInventory(c *call) (int, any, error) {

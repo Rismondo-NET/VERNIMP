@@ -276,7 +276,8 @@
         // A timestamp tie can't establish order from this response.
         const rollback = d.rollbackEndpoints?.some((r) => r.bindingId === e.bindingId && r.host === e.host &&
           r.port === e.port && r.sni === e.sni && Date.parse(r.checkedAt) >= Date.parse(e.checkedAt));
-        const unavailable = d.state === 'rolling_back' || d.state === 'rolled_back' || p.state === 'restored' || rollback
+        const unavailable = d.retired || d.consumerRemoved ? 'Historical delivery'
+          : d.state === 'rolling_back' || d.state === 'rolled_back' || p.state === 'restoring' || p.state === 'restored' || rollback
           ? 'Rollback · review delivery'
           : !validTime(e.checkedAt) ? 'Awaiting probe'
           : !V.model.afterReadBack(e) ? 'Check predates read-back'
@@ -479,6 +480,14 @@
           </div>
         </div>
         <div class="report-download-row">
+          <div><h3>Certificate compliance</h3><p>Review expiry, renewal, outdated versions and chain trust for all visible certificates. Print the full report from your browser.</p></div>
+          <div class="report-download-actions">
+            ${sample ? html`<button disabled>Print view</button>`
+              : html`<a class="button" href="/api/v1/reports/certificates?view=compliance&amp;format=html" target="_blank" rel="noopener" aria-label="Open certificate compliance print view in a new tab">Print view</a>`}
+            ${link('CSV', 'certificate compliance', '/api/v1/reports/certificates?view=compliance&format=csv')}
+          </div>
+        </div>
+        <div class="report-download-row">
           <div><h3>Expiry calendar</h3><p>Import the next 90 days of certificate expiries, renewal starts, and CSR dates.</p></div>
           <div class="report-download-actions">
             ${link('iCalendar', 'expiry calendar', '/api/v1/reports/expiry.ics')}
@@ -515,22 +524,94 @@
     }
   }
 
+  async function reportData(trustOnly) {
+    if (V.ui.role() === 'scoped' && !(await V.teamAccess()).teams.length) return { noAccess: true };
+    const [certificates, alerts, endpoints] = await Promise.all([
+      trustOnly ? optionalList('reportCertificates', 'certificates') : V.api.call('reportCertificates').then((r) => r.certificates),
+      trustOnly ? undefined : optionalList('alerts', 'alerts'),
+      may('read') && !V.api.isSample() ? optionalList('monitorEndpoints', 'endpoints') : undefined,
+    ]);
+    const inventory = new Map((certificates || []).map((c) => [c.id, c]));
+    const deployments = certificates?.some((c) => c.totalBindings) ? await optionalList('deployments', 'deployments') : [];
+    // Refresh time-based filters on the shell's poll even when the API data is unchanged.
+    return { certificates, alerts, minute: Math.floor(clock.now() / 60000),
+      probes: certificates && deployments && deliveryProbes(deployments, inventory),
+      monitors: endpoints && monitorRows(endpoints, inventory) };
+  }
+
+  function trustEvidence(row) {
+    const { e, deliveryId, status } = row;
+    const checked = deliveryId ? e.checkedAt : e.lastCheckedAt;
+    const missing = deliveryId ? row.unavailable : e.paused || e.lastStatus !== 'observed' ? status
+      : !validTime(checked) || !e.lastTrust ? 'Probe details unavailable' : '';
+    const result = deliveryId ? e.chainResult : e.lastTrust?.chainResult;
+    const chain = !missing && Object.hasOwn(V.pieces.CHAIN, result) && result !== 'unreachable' ? result : null;
+    return { row, checked, missing, chain };
+  }
+
+  function trustCells({ row, checked, missing, chain }, now) {
+    const { e, c, deliveryId, consumer, version, conflict } = row;
+    const service = deliveryId
+      ? html`<a href="#deployments/${encodeURIComponent(deliveryId)}"><strong>${V.model.addressOf(e)}</strong></a>
+          <small>${consumer} · Version ${version}</small>`
+      : html`<a href="#discovery/monitored-endpoints/${encodeURIComponent(e.id)}"><strong>${e.name}</strong></a>
+          <small>${e.address} · ${e.protocol}</small>`;
+    const issuer = deliveryId ? e.servedIssuer : e.lastTrust?.issuer;
+    const roots = !deliveryId && e.lastTrust?.trustRoots;
+    const name = deliveryId ? e.nameMatch : e.lastTrust?.nameMatches;
+    const comparison = !deliveryId ? (e.certificateId ? 'See endpoint' : 'No linked certificate')
+      : missing ? 'Unknown' : conflict ? chip('warning', 'Conflicting evidence')
+      : V.pieces.leafCheck(e, e.fingerprintMatch, `Matches v${version}`, `Differs from v${version}`);
+    return [
+      html`${service}${e.sni && e.sni !== e.host && html`<small>TLS name ${e.sni}</small>`}
+        ${missing && html`<small>${chip('neutral', missing)}</small>`}
+        ${validTime(checked) && html`<small>Checked ${when(checked)}</small>`}`,
+      html`<span class="break">${missing || !issuer ? 'Unknown' : issuer}</span>
+        ${c?.caProfile && html`<small>Configured CA · ${c.caProfile}</small>`}`,
+      missing ? 'Unknown' : observedExpiry(row.expiry, now),
+      missing ? 'Unknown' : html`${chain ? chip(...V.pieces.CHAIN[chain]) : 'Unknown'}
+        ${roots?.length > 0 && html`<small>Root sets checked · ${roots.map((r) => r.replaceAll('_', ' ')).join(', ')}</small>`}`,
+      missing || typeof name !== 'boolean' ? 'Unknown' : name ? 'Matches' : chip('error', 'Mismatch'),
+      comparison,
+    ];
+  }
+
+  function trustPanel(heading, rows, description, emptyText, now) {
+    if (!rows) return panel(heading, html`<p role="status">Results unavailable. ${V.ui.button('Try again', { action: 'reload-view' })}</p>`);
+    if (!rows.length) return panel(heading, html`<p>${emptyText}</p>`);
+    const evidence = rows.map(trustEvidence);
+    const trusted = evidence.filter((x) => x.chain === 'trusted').length;
+    const unknown = evidence.filter((x) => !x.chain).length;
+    return panel(heading, html`<p class="muted report-description">${description}</p>
+      <p><strong>Chain checks</strong> · ${trusted} trusted · ${rows.length - trusted - unknown} failed · ${unknown} unknown</p>
+      ${table(['Service', 'Observed issuer', 'Served expiry', 'Chain at check', 'TLS name', 'Fingerprint'],
+        evidence.map((item) => trustCells(item, now)), heading + ' · VERNIMP probe results')}`, { count: rows.length });
+  }
+
+  V.views['service-trust'] = {
+    section: 'reports',
+    parent: ['reports', 'Reports'],
+    title: 'Service trust',
+    load: () => reportData(true),
+    render({ noAccess, probes, monitors }) {
+      if (noAccess) return title('Service trust', 'You need read access to a team to see its services.');
+      const now = V.current?.loadedAt || clock.now();
+      return html`<div class="reports-page service-trust">${title('Service trust',
+        'Each result describes what VERNIMP saw at the time of the check. Trust on other machines, browsers and applications is unknown.')}
+        ${trustPanel('Delivery endpoints', probes,
+          'Addresses come from the latest delivery plan for each current binding and may have changed since. The issuer comes from a stored leaf with the observed fingerprint. A match alone does not establish trust.',
+          'No delivery probes to show. A binding without a live check has no observed trust result.', now)}
+        ${monitors !== undefined && trustPanel('Monitored endpoints', monitors,
+          'The issuer comes from the served leaf. Open a service to review the chain and any linked fingerprint comparison.',
+          html`No monitored endpoints. <a href="#discovery/monitored-endpoints">Review monitoring</a>`, now)}
+      </div>`;
+    },
+  };
+
   V.views.reports = {
     section: 'reports',
     title: 'Reports',
-    async load() {
-      if (V.ui.role() === 'scoped' && !(await V.teamAccess()).teams.length) return { noAccess: true };
-      const [{ certificates }, alerts, endpoints] = await Promise.all([
-        V.api.call('reportCertificates'), optionalList('alerts', 'alerts'),
-        may('read') && !V.api.isSample() ? optionalList('monitorEndpoints', 'endpoints') : undefined,
-      ]);
-      const inventory = new Map(certificates.map((c) => [c.id, c]));
-      const deployments = certificates.some((c) => c.totalBindings) ? await optionalList('deployments', 'deployments') : [];
-      // Refresh time-based filters on the shell's poll even when the API data is unchanged.
-      return { certificates, alerts, minute: Math.floor(clock.now() / 60000),
-        probes: deployments && deliveryProbes(deployments, inventory),
-        monitors: endpoints && monitorRows(endpoints, inventory) };
-    },
+    load: () => reportData(false),
     render(data, params = {}) {
       if (data.noAccess) return title('Reports', 'You need read access to a team to see its certificates and reports.');
       const { certificates, alerts } = data;
@@ -542,7 +623,8 @@
       const weeks = scheduledWeeks(certificates, from, until);
       return html`<div class="reports-page">${title('Reports',
         html`${!may('read') && 'Your teams · '}${count(certificates.length, 'certificate')} · ${count(bindings.total, 'binding')} · As of ${when(new Date(from).toISOString())}`,
-        html`<button type="button" data-jump="report-agenda">90-day agenda</button>
+        html`${V.ui.linkButton('Service trust', '#reports/trust')}
+          <button type="button" data-jump="report-agenda">90-day agenda</button>
           <button type="button" data-jump="report-downloads">Downloads</button>`)}
         ${!alerts && html`<div class="report-warning" role="status">Alert details are unavailable. Certificate dates are still shown.
           <button type="button" data-report-retry>Try again</button></div>`}

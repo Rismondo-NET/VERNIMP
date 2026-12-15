@@ -2,6 +2,16 @@
 
 [Operations](operations/README.md) · [Installation](installation/README.md) · [Host agents](agents/README.md)
 
+## Review certificate compliance
+
+Open **Reports → Downloads → Certificate compliance**. Choose **Print view** and use the browser’s Print command to print or save a PDF. Choose **CSV** for a spreadsheet. Each request reads the current inventory, including rows outside the dashboard filter. A later download can reflect newer evidence. Treat both files as internal inventory. Each export records `report.export.requested` for `compliance` before returning data.
+
+- Global readers see all non-archived certificates. Team readers see their readable certificates and only bindings to consumers they can read. **No visible binding** also covers certificates with no bindings. Endpoint numbers follow the saved delivery plan, starting at 1 per binding. A certificate can appear in several rows.
+- **Latest expiry** and **Renewal** use the certificate inventory and its renewal plan. Times are UTC. A planned date can remain visible during a pause. For manual certificates it is the CSR preparation date. For **On hold**, review the CA subscription and profile if the last renewal failed to extend expiry. Check **Approvals** and **Jobs** for outstanding work. A due date alone does not establish that renewal ran.
+- **Configured** uses the last recorded configuration read-back. **None selected** means that read found no selected leaf. **Served** uses the last usable server probe for that endpoint. **Latest** matches the newest stored leaf. **Outdated** matches an older leaf for this certificate. **Other** matches no stored version of this certificate. Compare both columns and the served expiry before deciding whether to redeploy an existing version.
+- **Chain and probe** describes trust at the recorded check time. A trusted chain can belong to an outdated leaf. **Unknown** means evidence is unavailable. Check the delivery when a probe failed, predates a read-back or was superseded by rollback. A binding without a live probe can still have configuration evidence. The report never probes a target, changes verification or starts renewal.
+- Import the CSV as comma-delimited UTF-8 with text columns to preserve identifiers. Formula-like values carry a leading apostrophe. A failed export is incomplete. Refresh and retry, then check the server and audit log if it fails again.
+
 ## Change a password or remove local access
 
 For your own local account, select **Change password** beside **Sign out**. Enter the current password and the new password twice. Use at least 12 characters. Sign in again with the new password. All sessions and MCP tokens for that account end. Create replacement tokens only where still needed.
@@ -30,6 +40,19 @@ Open **Settings → Users → Requests and host enrollment** as a global adminis
 - **Enrollment without a code** controls both new and pending adoptions. **Hosts outside known networks** also requires enrollment without a code to be on. These settings leave existing enrolled agents and code-based enrollment alone.
 
 Turn the same setting back on to restore access. Reopening a parent restores its previous subordinate choice within server limits. The console cannot override `request_policy.disabled`, `disable_worker_adoption`, `disable_unassigned_worker_adoption` or a disabled worker listener. Exact requester, reviewer, team, template, destination and name rules remain in server configuration. Production approvals always apply separately.
+
+## Check machine TLS enrollment
+
+Open **Settings → Certificate authorities**. Select a VERNIMP CA and read **Machine TLS certificates**. This read-only check uses the CA policy, active generation, expiry, CRL status and ACME profiles for that CA. It makes no contact with a device or external CA. **Directory configured** describes the saved URL only. It does not confirm reachability, a valid account or grant, an allowed request, trust or a successful TLS connection. If the profile list cannot be read, retry under **Settings → ACME enrollment**. Manual signing is independent of that list.
+
+1. Start with a dedicated staging VERNIMP CA. Choose **TLS client** under **Issued certificate use**, allow digital signatures and restrict the DNS names to the intended machines. **TLS server and client** permits both uses. **TLS server** alone cannot issue a client certificate through these paths. Manual signing and inbound ACME use the CA defaults. Selecting a named certificate template elsewhere cannot change them. Check the active generation, the whole chain’s remaining lifetime and the published revocation list.
+2. Generate a separate key on each machine and keep it there. Independently confirm the machine’s identity and the exact DNS name it may use, such as `node01.lab.example.test`. A CSR signature or an ACME challenge alone cannot establish that the machine belongs to your fleet.
+3. Choose one enrollment path.
+   - **Manual signing** — Have an administrator open **Certificates → Sign a CSR**, choose this CA and submit the PEM request with the exact DNS subject alternative name. Omit the subject or use that name as the common name. Review the names, key type and validity before signing. Download the PEM chain and install it with the original key on the machine. Plan a fresh CSR before expiry. Production signing needs single-use approval for that request.
+   - **ACME client renewal** — Open a linked profile. Check the environment, directory URL, allowed identifiers, key types, validity and challenge methods. For example, a machine with an EAB-capable ACME client can request its exact staging DNS name using DNS-01 if it can complete the challenge. An explicit CA DNS allowlist excludes IP addresses even when the profile enables them. Register with a dedicated External Account Binding credential using a protected handoff. The client handles installation and renewal. For production, profile activation and creation of a standing enrollment grant require single-use approvals. Check the account and grant before each rollout. A grant lasts at most 90 days.
+4. Configure the receiving service to trust the intended issuer and authorize the exact machine identity. Check the issued Client Authentication usage, chain and revocation status. Test mutual TLS in staging with the intended machine, confirm rejection of an unauthorized identity and rehearse renewal. If a check fails, stop rollout and review the CA and profile before replacing any working identity.
+
+VERNIMP has no supported SCEP, EST or Intune enrollment endpoint. The isolated SCEP lab is separate from the server. Agent enrollment codes are for the VERNIMP worker channel. For devices limited to those enrollment protocols, keep the existing external enrollment service. On Microsoft AD CS profiles, **Allow client authentication** only permits that additional usage when the Windows template supplies it. VERNIMP still requires Server Authentication on that path.
 
 ## A DNS profile has the wrong zones
 
@@ -110,23 +133,42 @@ Choose **Hosts → the computer → Windows service roles**. On a delivering Win
 
 The host must be active. Wait for writes to finish. A global administrator saves the selection under the same production approval as enabling delivery for the named host. Changing roles does not grant pairing or delivery approvals. Previously approved work may run at the next contact. Switching to inspect only stops deliveries and keeps the selected roles.
 
-Switch to **Inspect only** before downgrading an agent. If an agent already reported a local block, a poll from an older agent cannot clear it. A block never reported to the server is unknown to older agents.
+When removing roles, check the list of affected bindings in **Review changes**. It reflects the host page when you opened it. Reload before editing if another administrator changed bindings. A removed role can block a future renewal delivery or rollback, including a rollback of an LDAPS change completed earlier. Restore the required role and wait for confirmation before retrying.
+
+Switch to **Inspect only** before downgrading an agent. If an agent already reported a local block, a poll from an older agent cannot clear it. A block never reported to the server is unknown to older agents. Before reverting the server, switch managed agents to inspection mode. A server without role management sends no role list, so local permissions apply again. Check them before enabling delivery.
 
 For SSTP with an IIS wildcard or RD Web Access, select IIS too. For RD Redirector, also select RDP listener. The server and the agent check both roles. Scheduled tasks cannot receive role changes from the console.
 
 If delivery is blocked locally or the Windows agent no longer reports roles, the saved selection remains visible and will apply again when the agent accepts it. Choose **Revoke saved roles** to withdraw all previously saved service grants before reconnecting. This leaves local restrictions intact.
 
-Refresh the host after it contacts VERNIMP. **Agent confirmed** shows the last reported selection. A pending change has no confirmation yet. A local block takes precedence. An older Windows service needs an agent update. A scheduled task does not accept a console role policy. For a controller already serving a certificate, return to **Check LDAPS setup…** after LDAPS is confirmed. First activation on an empty listener still requires local consent.
+Refresh the host after it contacts VERNIMP. **Agent confirmed** shows the last reported selection. A pending change has no confirmation yet. A local block set with worker 1.1.35 or later takes precedence. Older workers removed the permission without recording a refusal. Before the first console assignment on an upgraded host, check with its administrator whether that permission was withdrawn. The first save can grant a previously unavailable role. To keep the restriction, have the local administrator apply `-ReadOnly` with the updated service installer before assigning roles. An older Windows service needs an agent update. A scheduled task does not accept a console role policy. For a controller already serving a certificate, return to **Check LDAPS setup…** after LDAPS is confirmed. First activation on an empty listener still requires local consent.
 
 Choose **Inspect host** to read current service references. Use **Review** for a possible matching binding or **Set up delivery…** to open the binding editor. When no consumer exists, **Add a consumer** starts with this connection. Review the exact service and certificate. A shared certificate can appear in more than one place. Only a separate live check verifies what clients receive.
 
+## Review an installed certificate for adoption
+
+1. Open **Hosts**, choose the enrolled host and run **Inspect host**. After the job finishes, choose **Review adoption…** beside an installed certificate. Viewers and operators can choose **See dependencies**. This review needs an inspection, so it is available after enrollment, outside the setup guide.
+2. Check the host, time and full SHA-256. A saved link identifies one inspection. If the inventory has changed, select the certificate again. A failed or incomplete job cannot start setup from this review.
+3. Review each reported location, including shared registrations. The same fingerprint can appear on several services. A binding read and a service reference can describe the same use. A Linux unit needs a matching public certificate path and fingerprint from the same inspection. Confirm Tomcat aliases independently. Check incomplete sources and unidentified references on the host. A missing reference never proves that removal is safe.
+4. Check **Managed certificates** for current and earlier versions of visible, unarchived records. **Affected bindings** includes their destinations across consumers, including paused consumers. It also shows local bindings with matching inspection selectors or saved endpoint fingerprints, even when paired with a different certificate. After a rollback, **Observed after rollback** requires a successful check of the same binding, host, port and TLS name at or after the configuration read-back. **Historical check** shows earlier use only. Use **Check live** separately to confirm the served certificate and check trust.
+5. Administrators can use **Plan delivery**. If necessary, add a consumer on this connection. For each supported service, choose a managed certificate, request a new one through the configured issuer workflow or create a manual CSR. Review the exact names, service selector and destination in the editor. Service descriptions only identify candidates. A file or store copy alone does not switch a service. Review unsupported assignments separately.
+
+Opening the review only reads saved information. It does not retrieve the installed private key, import a certificate, order a replacement, change a service or grant approval. Host mode, service permissions, issuer policy, production approvals and binding checks still apply. If dependencies cannot be loaded, refresh the review before proceeding.
+
 ## Windows request destinations
 
-1. As a global administrator, open **Settings → Users → Requests and host enrollment**. Turn **Windows tray suggestions** on to let members of the local Windows Administrators group suggest a destination in the tray. Turn it off to leave the choice to the console administrator. Confirm the change. Explicit host choices take precedence over this default in both directions.
-2. To make an exception, open **Hosts**, choose an active Windows computer and expand **This host → Certificate requests**. Choose **Console administrator chooses** or **Local Windows administrator can suggest a destination**. To remove an exception, choose **Use system default**. Check the displayed default, choose **Review setting…**, confirm your identity and choose **Save setting**. If the control is missing, check the host's first Windows check-in and your administrator role. If requests are paused, the saved choice resumes when requests reopen.
-3. At the next successful check-in, a compatible tray offers the Windows certificate store and services the latest inspection could read. Use **Inspect host** to refresh that list. A stale selection can be refused, so check the current setting and inspection before trying again. A Windows browser code always leaves the destination to the console administrator. Linux scope and signed-in console permissions are unchanged.
+An explicit host choice takes precedence over its group. The group takes precedence over the system default. Pausing certificate requests suspends all three settings. Resuming restores the saved choices.
 
-Changing the setting leaves pending requests, service roles and delivery permissions intact. To withdraw suggestions everywhere, turn the default off and reset any host exceptions that allow suggestions. Changes appear in the audit log as `access.configure`. For a downgrade across migration 0080, restore the matching pre-upgrade backup and keys.
+1. As a global administrator, open **Settings → Users → Requests and host enrollment**. Turn **Windows tray suggestions** on to let local Windows administrators suggest a destination in the tray. Turn it off to leave the choice to the console administrator. Confirm the change.
+2. To set a default for several computers, go to **Windows host groups** on the same page. Choose **Add group…**, enter a unique name, choose who selects the destination and select the computers. Choose **Review group…** and compare the enrollment IDs and individual exceptions. Even in the same environment, two computers can have the same hostname. Confirm your identity and choose **Save group**. Groups are configured after setup and have no connection to user teams.
+3. To make an exception, open **Hosts**, choose an active Windows computer and expand **This host → Certificate requests**. Choose **Console administrator chooses** or **Local Windows administrator can suggest a destination**. To remove an exception, choose **Use group default** or **Use system default**. Check the displayed default, choose **Review setting…**, confirm your identity and choose **Save setting**.
+4. At the next successful check-in, a compatible tray offers the Windows certificate store and services the latest inspection could read. Use **Inspect host** to refresh that list. A stale selection can be refused, so check the current setting and inspection before trying again. A Windows browser code always leaves the destination to the console administrator. Linux scope and signed-in console permissions are unchanged.
+
+Only active Windows hosts that have checked in and whose enrollment is still valid can join. The server checks again when you save. After a restore, review and reinstate a suspended host before adding it. If a member becomes suspended, revoked or expired, it stays listed as **Inactive** so you can remove it. Expand a group's host list and follow the hostname link to review that enrollment.
+
+Choose **Edit…** to rename a group, change its default or update membership. A host can belong to one group. To move it, first remove it from the old group and save. In between, a host set to inherit uses the system default. To avoid a temporary change, set an explicit host choice before moving it. Delete a group only after removing all members. Membership follows the enrollment ID. A new enrollment with the same hostname starts without a group.
+
+Changing the setting leaves pending requests, service roles and delivery permissions intact. To withdraw suggestions everywhere, turn the system default off and reset all group and host exceptions that allow suggestions. Changes appear in the audit log as `access.configure`. Migration 0082 creates no groups or memberships. For a downgrade across migration 0082 or 0080, restore the matching pre-upgrade backup and keys.
 
 ## A host needs a certificate
 
@@ -226,6 +268,25 @@ Do not widen a list beyond the addresses you reviewed.
 
 Open **Discovery → Managed certificates** to review the newest version of each active certificate. Entries with findings appear first. Open the certificate to see its destinations. To find out what clients actually receive, check the service live.
 
+## Review service trust
+
+Open **Reports → Service trust** (`#reports/trust`). This read-only view uses stored results. It starts no probes and installs no roots. Team users can open the direct link for their accessible delivery data. Global readers also see monitored endpoints. The same service can have separate delivery and monitoring checks with different times and root sets.
+
+1. Find the service by address and TLS name. Check the timestamp and confirm that the delivery plan still names the intended endpoint. The totals count chain checks only. **Trusted** describes the VERNIMP server's result at that time. A browser, app or other machine can use different roots. Confirm its trust separately on that client.
+2. Compare **Observed issuer** with **Configured CA**. The first is the issuer name in the served leaf. For deliveries VERNIMP resolves it by exact fingerprint against public versions of that certificate. An unknown leaf keeps its issuer unknown, even when a CA profile is configured. A monitored endpoint reports the observed issuer directly. Root sets are the inputs to the check and do not identify which anchor completed the chain.
+3. Check **Served expiry**, **Chain at check**, **TLS name** and **Fingerprint** separately. A leaf can match the delivery version and still fail trust or name checks. A previously trusted leaf can expire after the probe. Open a delivery for the comparison with its intended version or a monitored endpoint for its linked certificate and chain history.
+4. **Unknown** means evidence is missing or unusable. Review paused, unreachable or pending endpoints, rollbacks and checks older than the configuration read-back. The newest delivery plan for each current binding supplies its probe endpoints. Bindings without probes provide no trust evidence. After a failed monitor check the last known certificate remains available on the endpoint detail page. If an entire source is unavailable, choose **Try again** to reload stored results.
+
+## Check certificate dependencies before renewal
+
+Open **Certificates**, choose a managed certificate and expand **Compare** under **Certificate dependencies**. Each row shows a visible consumer and service, with a separate row for each endpoint. Counts refer to bindings, even when several endpoints serve different versions. A binding can have both an older version and missing evidence. If the list is incomplete, reload before planning a change.
+
+Compare **Intended** (the version requested for this binding) with **Configured** (the last selection read back, sometimes inferred from the system's identifier) and **Live check** (the server's observation). An import alone selects no service. **Nothing selected** is a confirmed empty selection. A missing read-back, failed check or check before the read-back leaves a gap. Read-back-only bindings have no live verification. Check the name and chain separately from the fingerprint.
+
+**Older version** identifies a configured or served SHA-256 fingerprint matching a version before the current one. The plan alone cannot establish that an old copy is still used. After rollback, the live column uses only a rollback check for the same binding, host, port and server name. This view cannot rule out unmanaged uses or references outside your access.
+
+Select the consumer and service to review the binding and use **Check live** where available. To send an existing version again, review delivery under **Where it is delivered**. Certificate managers can choose **Review renewal options** to check the schedule or consider a new order. Opening the comparison starts no check, order or delivery.
+
 ## Find the certificate a service uses
 
 Open **Hosts**, choose the computer and look at **Agent diagnostics**. On Windows choose **Certificates and bindings** in the agent's **Status** window or **Diagnostics: certificates and bindings…** in the tray menu. This opens the signed-in host view. If the name matches more than one enrollment, choose the correct computer from Hosts.
@@ -235,6 +296,12 @@ Open **Hosts**, choose the computer and look at **Agent diagnostics**. On Window
 On the consumer or delivery, compare **Intended**, **Configured on the system** and **Served on the wire**. The first is the requested version, the second is the last selection read back, and the third is the certificate the server actually saw. **Check live** refreshes the third column. The common name and DNS SANs come from the corresponding certificate. Up to 16 DNS names are recorded by a live check. Windows can supply a friendly name and up to four DNS names from the last inspection. A Windows friendly name is local metadata. A name marked **VERNIMP** is the inventory label.
 
 Compare SHA-256 if two names look alike. A missing name on an old check stays unknown unless the same leaf is already identified. The new observation fields require schema 73. To return to an earlier server version, restore the backup taken before the upgrade.
+
+### Check a Caddy or Dovecot binding
+
+- **Template missing.** Open **Consumers → Add a binding → Other systemd service (PEM files)**. Check that the active Linux host has reported a directory and the exact unit in [the template requirements](agents/README.md#caddy-https-and-dovecot-imaps-on-linux). Confirm the local `generic_unit` grant, then wait for the next poll and reopen the form. A template only guides creation. The saved binding remains `generic_unit`.
+- **Configuration test failed.** The agent attempts to restore the previous files before activation. Check the local test, active configuration, both paths and key owner. Never publish validator output. For `linux_activation_unknown`, stop and reconcile the files and running service using [Linux recovery](agents/README.md#roll-back-safely) before another write.
+- **Wrong certificate or failed live check.** Compare the service's configured files with the binding. Check whether Caddy reread the files and whether Dovecot serves implicit TLS. Verify the address and server name from the console's network, then choose **Check live**. Only a live probe verifies delivery. Keep STARTTLS and TLS-terminating proxies out of this check. Use the existing version for retry or approved rollback.
 
 ### Check a Linux download while the host is offline
 
@@ -307,6 +374,20 @@ Open **Settings → Console address → Server settings** as a global administra
 - If the agent listener is **Off**, follow [the agent listener steps](installation/README.md#6-set-the-address-device-ranges-and-agent-listener). Use a separate private address and port, restart in a maintenance window and check service health. Keep the service account restricted. For startup failures, check `journalctl -u vernimpd.service -n 50 --no-pager` on the server.
 - In **Hosts**, open the computer and expand **Local setup and removal**. Check [Linux directory, unit and release grants](agents/README.md#local-delivery-scope) or [Windows domain controller consent](agents/README.md#active-directory-ldaps) locally. Removing a host revokes its identity. Follow [Remove the agent](agents/README.md#remove-the-agent) separately.
 
+## Recover a missing metrics scrape
+
+Open **Settings → Monitoring → Prometheus metrics**. Compare the displayed scrape URL and token change time with the [collector configuration](operations/prometheus/README.md). Check the target's last error before changing credentials.
+
+| Observation | Next step |
+| --- | --- |
+| No target or a redirect | Check that the job is loaded and points directly to the console's HTTPS host, port and `/metrics`. Check the certificate name and trusted CA if TLS fails. |
+| HTTP 401 or 429 | Stop repeated failed requests. Respect the retry delay. Verify the scraper can read its token file and uses one bearer header. A rotation invalidates the previous token immediately. |
+| HTTP 404 | Check the path and whether metrics are enabled. Restore disables scraping. Coordinate a new token with the administrator and all scrapers before resuming. |
+| HTTP 503 | Check server health and storage. A failed collection returns no partial results. Treat the monitored state as unknown. |
+| HTTP 200 without `vernimp_build_info` | Check the destination and filtering. A healthy proxy or a different exporter can respond successfully. |
+
+Confirm `up{job="vernimp"} == 1` and `vernimp_build_info{job="vernimp"} == 1` for the same instance. Check active conditions again after collection recovers. A missing series during an outage cannot confirm recovery.
+
 ## Change the update source
 
 In **Settings → Platform updates**, expand **Technical details and update policy** to check the release source. If no source is configured, **Set a release source** explains the host steps. Finish recovery or resolve an outstanding preparation first. On a managed host, use `/opt/vernimp/current/vernimp-installer reconfigure` as root to keep the repository and installer record consistent. Enter the approved GitHub `owner/repository`, retain unrelated settings and review the restart. Leave publisher trust unchanged. Refresh status and check the new repository before configuring its access in **Edit update policy**. A token for the previous source cannot authorize the new one.
@@ -340,6 +421,22 @@ A managed update holds new work, drains active operations, stops the server, tak
 API clients read `manualBackup.revision` from `GET /api/v1/backup-status` when its state is `ready`. Send only that revision to `POST /api/v1/backups` with the session CSRF header. The server rechecks the active global administrator when recording the request. Each admitted attempt consumes its revision and runs alone among console requests. A restart invalidates old revisions. After publication, `recent` indicates recorded success and `unconfirmed` indicates uncertainty during the one-minute wait. Once `ready`, check `manualBackup.lastResult` for the outcome (`created`, `failed` or `unconfirmed`), audit time and optional basename. After a lost response or HTTP 409, always read status before starting another backup. An unconfirmed attempt never resets the backup age warning.
 
 An open audit-chain alert blocks console backups. Preserve the existing anchor and compare **History** with independent records. If the chain itself fails verification, restore a trusted archive. Only after an independent investigation can the host administrator decide whether to accept a verified head with the server stopped. The console cannot make that decision.
+
+## Planned maintenance and recovery
+
+VERNIMP has one active server. Plan an outage. A second installation cannot take over automatically. For a managed release change, use **Platform updates** and its own hold and drain procedure. For a host move or a recovery rehearsal, use the following checks.
+
+1. Agree who can stop and restart the service, the maximum outage and how much work may be lost. Name one person to control the handover. Record the version, instance ID, CA fingerprint and audit head independently. Check renewal deadlines and obtain the required named approvals before any production action.
+2. As a global administrator, open **Settings → Backup → Planned maintenance**. Choose **Refresh status** under **Manual backup**. The timestamp comes from the server. An unavailable check, an active restore, an unresolved manual backup or an update hold needs investigation before handover. Keep quarantine in place until the [restore review](#restore-an-archive) is complete.
+3. Review **Jobs**. The counts cover all queued jobs (including delayed retries) and jobs recorded as running. Local engine work can overlap with these counts. Do not add them. Let work finish. If a job is blocked, investigate before rescheduling the window. **Other operations** shows the first outstanding host lease or unknown outcome, agent update in progress or notification being sent, using the platform update check. Follow the job link when present. Read back the external result before retrying. Refresh to see the next blocker.
+4. [Create and check a backup](#create-and-check-a-backup). Missing, unauthenticated or old archives require a fresh authenticated copy. If age warnings are off, check the time against the agreed recovery point yourself. Confirm the off-host copy, configuration and separate original key and version are accessible. Require a successful isolated rehearsal with the matching release. Archive metadata alone cannot prove any of these.
+5. Freeze incoming change requests and external automation using the site's approved controls. Refresh again. These reads are separate observations. They neither drain nor block new work and cannot detect every client, external job, in-flight request or other server. Finish any update recovery first. Stop the managed writers as in [After a restore or storage move](#after-a-restore-or-storage-move), step 2. Verify shutdown and prevent automatic restart. Account for work admitted after the last check.
+6. For a move, with the old daemon stopped, take the final application backup using the [scheduled backup service](installation/README.md#8-back-up-the-data-and-the-key) once. Require a new verified archive and successful service exit. Confirm the service has stopped again. Protect the exact archive off-host and record the cutoff. Never share a live SQLite directory between hosts. Isolate the source from storage, clients, agents and targets and verify it cannot restart as a writer. If isolation is uncertain, **do not start the replacement**.
+7. [Restore an archive](#restore-an-archive) on the isolated replacement. Check audit continuity up to the saved head and the recorded restore fork. Reconcile all work since the snapshot with the CA, agents and live systems, including unknown outcomes and revocations. Change routing only with the source still isolated. Verify one writer, expected identity, health, agent reports, served fingerprints and trust separately. Confirm the next backup and record elapsed downtime and the actual recovery point.
+
+**Abort or return.** Before the replacement can affect external systems, isolate and stop it, verify the original data and identity are intact and resume only the original managed services. Once either side may have made changes, keep the old host isolated. Preserve both histories and reconcile external effects before selecting a single authoritative recovery point. Treat a return as another planned recovery. Never merge databases, replay uncertain writes or resume an old scheduler on stale state.
+
+The administrator's `GET /api/v1/backup-status` response includes `maintenance` when the work check succeeds. An omitted object means unknown for an administrator. The console uses the existing age policy, manual result and restore indicators alongside this observation. No setup setting is required. See the [future HA and isolation design](operations/HA-AND-ISOLATION.md) for what remains unimplemented.
 
 ## Restore an archive
 
@@ -379,9 +476,15 @@ Use this procedure only when the managed installer reports that it cannot identi
 
 ### Check renewal coverage
 
+In **Add consumer**, choose the system and connection. **Services to consider** lists options from the installed adapter. For an enrolled host, wait for the agent to report its platform. Linux service suggestions use the reported unit scope. These are suggestions. Confirm installation, paths and access when adding a binding. Saving the consumer alone creates no binding or delivery approval.
+
 Open a consumer with multiple supported service types and expand **Which services can receive a renewal?**. Counts include all configured bindings on this consumer. Check which certificate each one uses. Use **Preview** to check a planned replacement for references outside those bindings.
 
 FortiGate supports the administrative HTTPS listener, the authentication portal and its shared IKE SAML port, individual SAML service-provider entries, and individual SSL/SSH inspection profiles. The inventory can report other references. A renewal does not configure them. Check unsupported uses such as IPsec phase-1 interface certificates separately.
+
+As an administrator, open the delivery preview and look for **What may still use another certificate**. It compares all planned selections with inventory for the objects being replaced and for objects whose fingerprint matches another stored version of this certificate. This can reveal uses even after the planned locations have switched. Check existing bindings before adding a supported selection. A selection can belong to another delivery, and a list may retain several certificates. Investigate unsupported or unrecognized uses on the device. This additional device-wide review is omitted from operator, team and MCP responses.
+
+FortiGate omits some uses from its usage report, including the management listener. VERNIMP reads supported selections separately. It requests up to 64 usage reports per inventory for objects with a reported reference count. A missing count or zero can leave a report unavailable. A table and field can explain a reference without identifying its exact entry. Check missing or inconsistent results, unfamiliar names and truncated lists directly on the device. The preview shows up to 128 objects and use rows combined. An empty list cannot establish that removal is safe. Preview neither changes delivery scope nor replaces retirement checks.
 
 ### Rename a host, connection or consumer
 
@@ -399,6 +502,6 @@ An inventory match identifies a certificate. An IP check separately tests whethe
 
 On **Discovery → CT watches**, choose **New CT source** for crt.sh or Cert Spotter. An administrator selects a saved **Primary CT source** for each domain. **Fallback CT source** defaults to **Off**, including on existing watches. To allow automatic fallback, save a second source, check its HTTPS endpoint and select it on that watch. Only choose providers authorized to receive the domain. This choice belongs to the individual watch after setup because every additional recipient needs authorization.
 
-Each new poll starts with the primary. After a request timeout or HTTP 429, 500, 502, 503 or 504, the next retry uses the selected fallback for the rest of that job. The normal retry limit, backoff, per-host pacing and provider pauses still apply. The fallback uses its own credentials, trust roots, cached results and cursor. Authentication failures, refused addresses or certificates, redirects, malformed responses, partial results and interrupted jobs do not trigger a switch. Pausing the watch or changing the watch or either source invalidates queued attempts. Review the current settings before starting a new poll.
+Each new poll starts with the primary. After a request timeout or HTTP 429, 500, 502, 503 or 504, the next retry uses the selected fallback for the rest of that job. The normal retry limit, backoff, per-host pacing and provider pauses still apply. If the primary returns HTTP 429 with a Retry-After delay, this job waits out that delay before asking the fallback. The fallback uses its own credentials, trust roots, cached results and cursor. Authentication failures, refused addresses or certificates, redirects, malformed responses, partial results and interrupted jobs do not trigger a switch. Pausing the watch or changing the watch or either source invalidates queued attempts. Review the current settings before starting a new poll.
 
 **Last poll** distinguishes a fallback selected for retry from a completed poll and explains the primary failure. **View issuances** shows reporting sources. The watch counts a certificate found by both sources once and retains each source’s sightings. A full snapshot replaces only that source’s results. Check the job and poll alert if attempts run out. To stop sharing with the second provider, edit the watch and choose **Off**. This removes its findings from the active watch and resets its cursor. Historical sightings remain. An already sent request cannot be withdrawn.

@@ -25,6 +25,9 @@ setting:PUT /api/v1/settings/access-policy#enabled
 setting:PUT /api/v1/settings/access-policy#hostId
 setting:PUT /api/v1/settings/access-policy#choice
 `},
+	{step: "excluded", reason: "Windows tray groups are configured in Settings > Users after the Windows hosts have enrolled and checked in.", items: `
+setting:PUT /api/v1/settings/access-policy#group
+`},
 	{step: "excluded", reason: "The access editor supplies the revision to reject a stale choice.", items: `
 setting:PUT /api/v1/settings/access-policy#revision
 `},

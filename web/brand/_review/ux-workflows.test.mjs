@@ -293,7 +293,7 @@ test('a host names its installed certificates, marks the expired one, and says w
   assert.match(page, /<a href="#certificates\/cert">← Back to Intranet<\/a>/);
   assert.match(page, /<th[^>]*>Certificate<\/th><th[^>]*>Used by<\/th>/);
   assert.match(page, /VERNIMP certificate: <a href="#certificates\/cert">Intranet<\/a>, version 2<\/small>/);
-  assert.match(page, /Not a VERNIMP certificate version/);
+  assert.match(page, /No matching version in this host’s bindings/);
   assert.match(page, /status-chip error">Expired</);
   assert.match(page, /IIS[^<]* · IIS Default Web Site \*:443<\/span>/);
   assert.doesNotMatch(page, /\*:443:</, 'no stray colon after the port');

@@ -54,6 +54,8 @@ Automatic retries are bounded. After a job stops for attention, resolve the caus
 
 **Clear all** in Alerts hides the currently displayed occurrences for your account. Other operators, monitoring and notifications still see the condition. Open **Cleared by you** to review them. A changed or reopened alert comes back.
 
+Use the [Prometheus scrape job and alert rules](prometheus/README.md) to monitor scrape failures, certificate expiry, open conditions and overdue worker polls. The same read-only endpoint works with other Prometheus-compatible collectors.
+
 ## Platform updates
 
 Fresh installations use the public [VERNIMP releases](https://github.com/Rismondo-NET/VERNIMP/releases). An explicit empty `update_repository` disables discovery. Upgrades keep the recorded selection. Use `vernimp-installer reconfigure` to change it.

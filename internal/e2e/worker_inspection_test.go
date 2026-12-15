@@ -44,6 +44,11 @@ func TestWorkerInspectionIsIndependentOfDelivery(t *testing.T) {
 	out := viewer.must(200, "GET", path+"/inventory", nil)
 	inv := out["inventory"].(map[string]any)
 	w.expect(inv, "job_id", j)
+	job := viewer.must(200, "GET", "/api/v1/jobs/"+j, nil)
+	w.expect(job, "kind", "inspect_host")
+	w.expect(job, "subjectType", "worker_host")
+	w.expect(job, "subjectId", w.worker.ID)
+	w.expect(job, "state", "succeeded")
 	if len(objects(inv["result"].(map[string]any)["certificates"])) != 1 {
 		t.Fatalf("expected configured host leaf in inventory: %v", out)
 	}
@@ -90,6 +95,17 @@ func TestWorkerDeliveryPreviewUsesInspection(t *testing.T) {
 	inspected := admin.must(200, "GET", host+"/inventory", nil)
 	inv := inspected["inventory"].(map[string]any)
 	binding := objects(inspected["bindings"])[0]["result"].(map[string]any)
+	viewer := w.user("viewer")
+	if _, included := viewer.must(200, "GET", host, nil)["certificateMatches"]; included {
+		t.Fatal("ordinary host read included the optional adoption lookup")
+	}
+	review := func() map[string]any {
+		t.Helper()
+		return viewer.must(200, "GET", host+"?include=certificate_matches", nil)["certificateMatches"].(map[string]any)
+	}
+	if len(review()) != 0 {
+		t.Fatal("uninstalled managed leaf matched by name")
+	}
 	admin.must(200, "POST", host+"/mode", map[string]string{"mode": "deliver"})
 	counts := func() [2]int {
 		t.Helper()
@@ -116,6 +132,24 @@ func TestWorkerDeliveryPreviewUsesInspection(t *testing.T) {
 		t.Fatalf("delivery after preview: %s\n%s", dep.State, w.jobs())
 	}
 	inspect()
+	before = counts()
+	matches := review()
+	if len(matches) != 1 {
+		t.Fatalf("expected one installed fingerprint, got %d", len(matches))
+	}
+	owners := matches[w.fingerprint()].([]any)
+	if len(owners) != 1 || owners[0] != w.certID {
+		t.Fatal("the inspection did not identify its managed certificate")
+	}
+	record := viewer.must(200, "GET", "/api/v1/certificates/"+w.certID+"?include=destinations", nil)
+	destinations := objects(record["destinations"])
+	if len(destinations) != 1 || destinations[0]["id"] != w.consumer || len(objects(destinations[0]["bindings"])) != 1 {
+		t.Fatal("missing destination for the installed certificate")
+	}
+	w.expect(objects(record["versions"])[0], "fingerprint", w.fingerprint())
+	if counts() != before {
+		t.Fatal("reading certificate matches scheduled work")
+	}
 	alreadySelected := admin.must(200, "POST", preview, body)
 	w.expect(alreadySelected, "objectExists", true)
 	w.expect(alreadySelected, "change", nil)

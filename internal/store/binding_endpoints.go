@@ -20,7 +20,7 @@ const LatestEndpointObservationSQL = `SELECT observed.rowid FROM observations ob
 	AND observed.host=json_extract(ep.value, '$.host') AND observed.port=json_extract(ep.value, '$.port')
 	AND observed.sni IN (json_extract(ep.value, '$.sni'),
 		COALESCE(NULLIF(json_extract(ep.value, '$.sni'), ''), json_extract(ep.value, '$.host')))
-	ORDER BY observed.checked_ms DESC, observed.rowid DESC LIMIT 1`
+	ORDER BY observed.rowid DESC LIMIT 1`
 
 // SetBindingEndpoints stores where a binding is verified from now on. An empty
 // list is stored as one: the binding is not probed.

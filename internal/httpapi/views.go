@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/x509"
 	"net"
 	"slices"
 	"strconv"
@@ -74,6 +75,7 @@ type endpointView struct {
 	ConfiguredReadAt      *string          `json:"configuredReadAt"`
 	ServedFingerprint     *string          `json:"servedFingerprint"`
 	ServedNames           *leafnames.Names `json:"servedNames,omitempty"`
+	ServedIssuer          string           `json:"servedIssuer,omitempty"`
 	ServedNotAfter        *string          `json:"servedNotAfter,omitempty"`
 	CheckedAt             *string          `json:"checkedAt"`
 	FingerprintMatch      *bool            `json:"fingerprintMatch"`
@@ -260,8 +262,9 @@ type snapshot struct {
 	certificates map[string]store.Certificate
 	consumers    map[string]store.Consumer
 	versions     map[string][]store.Version // per certificate, newest first
-	revoked      map[string]bool            // by leaf fingerprint
-	deployments  []store.Deployment         // newest first
+	issuers      map[issuerKey]string
+	revoked      map[string]bool    // by leaf fingerprint
+	deployments  []store.Deployment // newest first
 	places       map[string][]store.DeploymentBinding
 	alerts       []store.Alert
 }
@@ -329,12 +332,52 @@ func (s *Server) snapshot(ctx context.Context) (*snapshot, error) {
 
 // Only decode the public leaf on this version. Never infer its subject
 // from the request or join to a certificate outside the caller's scope.
-func versionNames(v store.Version) *leafnames.Names {
+func versionLeaf(v store.Version) *x509.Certificate {
 	leaves, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM))
 	if err != nil || len(leaves) != 1 || pki.Fingerprint(leaves[0]) != v.Fingerprint {
 		return nil
 	}
-	return leafnames.FromCertificate(leaves[0])
+	return leaves[0]
+}
+
+func versionNames(v store.Version) *leafnames.Names {
+	if leaf := versionLeaf(v); leaf != nil {
+		return leafnames.FromCertificate(leaf)
+	}
+	return nil
+}
+
+type issuerKey struct {
+	certificateID, fingerprint string
+}
+
+// Delivery probes store a fingerprint, not a chain. Resolve only exact leaf
+// identities within this certificate. A different served version may be known.
+func (sn *snapshot) servedIssuers(certificateID string, endpoints []endpointView) {
+	for i := range endpoints {
+		e := &endpoints[i]
+		if e.CheckedAt == nil || e.Error != "" || e.ServedFingerprint == nil || *e.ServedFingerprint == "" {
+			continue
+		}
+		if sn.issuers == nil {
+			sn.issuers = make(map[issuerKey]string)
+		}
+		key := issuerKey{certificateID, *e.ServedFingerprint}
+		if issuer, known := sn.issuers[key]; known {
+			e.ServedIssuer = issuer
+			continue
+		}
+		for _, v := range sn.versions[certificateID] {
+			if v.Fingerprint != key.fingerprint {
+				continue
+			}
+			if leaf := versionLeaf(v); leaf != nil {
+				e.ServedIssuer = leaf.Issuer.String()
+			}
+			break
+		}
+		sn.issuers[key] = e.ServedIssuer
+	}
 }
 
 func (sn *snapshot) versionViews(certificateID string) []versionView {
@@ -442,6 +485,8 @@ func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deplo
 		v.Endpoints = append(v.Endpoints, endpoints(p.BindingID, p.Endpoints, observations, "deploy", &p)...)
 		v.RollbackEndpoints = append(v.RollbackEndpoints, rolledBack(endpoints(p.BindingID, p.Endpoints, observations, "rollback", &p))...)
 	}
+	sn.servedIssuers(d.CertificateID, v.Endpoints)
+	sn.servedIssuers(d.CertificateID, v.RollbackEndpoints)
 	if len(places) == 0 && !d.Retired {
 		// Not planned yet: show what is configured.
 		bindings, err := store.ListBindings(ctx, q, d.ConsumerID, d.CertificateID)

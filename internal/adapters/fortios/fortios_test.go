@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"slices"
@@ -299,6 +301,95 @@ func TestInventory(t *testing.T) {
 	}
 	if !slices.Equal(inv.Unmanaged, []adapters.Reference{{Object: "factory-default", Path: "vpn.ipsec.phase1-interface", Entry: "branch office", Field: "certificate"}}) {
 		t.Errorf("unmanaged references: %+v", inv.Unmanaged)
+	}
+}
+
+// An in-memory inventory where q_ref and currently_using always agree.
+// The selector tables can nevertheless explain fewer uses than reported.
+type coverageRead struct {
+	saml, profiles, using string
+}
+
+func (r coverageRead) RoundTrip(req *http.Request) (*http.Response, error) {
+	results := map[string]string{
+		localPath:                               `[{"name":"old"}]`,
+		availablePath:                           `[{"name":"old","q_ref":2}]`,
+		"/api/v2/cmdb/system/global":            `{"admin-server-cert":"different"}`,
+		"/api/v2/cmdb/user/setting":             `{"auth-cert":"different"}`,
+		"/api/v2/cmdb/user/saml":                r.saml,
+		"/api/v2/cmdb/firewall/ssl-ssh-profile": r.profiles,
+		usagePath:                               `{"currently_using":[` + r.using + `]}`,
+	}
+	data, ok := results[req.URL.Path]
+	if req.Method != http.MethodGet || !ok {
+		return nil, fmt.Errorf("unexpected inventory read")
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
+		`{"status":"success","results":` + data + `}`))}, nil
+}
+
+func TestInventoryCountsDistinctSelectorsForEachUsageKind(t *testing.T) {
+	const saml = `{"path":"user","name":"saml","attribute":"name","mkey":"opaque"}`
+	const profile = `{"path":"firewall","name":"ssl-ssh-profile","attribute":"server-cert","mkey":"opaque"}`
+	const one = `[{"name":"first","cert":"old"}]`
+	const list = `[{"name":"inspect","server-cert":[{"name":"old"},{"name":"old"}]}]`
+	for _, tc := range []struct {
+		name string
+		read coverageRead
+		want adapters.ReportStatus
+	}{
+		{"one SAML entry and two reports", coverageRead{one, "[]", saml + "," + saml}, adapters.ReportIncomplete},
+		{"two entries despite identical usage keys", coverageRead{`[{"name":"first","cert":"old"},{"name":"second","cert":"old"}]`, "[]", saml + "," + saml}, adapters.ReportRead},
+		{"repeated selector row", coverageRead{`[{"name":"first","cert":"old"},{"name":"first","cert":"old"}]`, "[]", saml + "," + saml}, adapters.ReportIncomplete},
+		{"another kind cannot cover surplus", coverageRead{one, list, saml + "," + saml}, adapters.ReportIncomplete},
+		{"repeated name in one selection list", coverageRead{"[]", list, profile + "," + profile}, adapters.ReportIncomplete},
+		{"separate supported kinds", coverageRead{one, list, profile + "," + saml}, adapters.ReportRead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tg := adapters.Target{BaseURL: "https://device.invalid", HTTP: &http.Client{Transport: tc.read}}
+			inv, err := New().Inventory(t.Context(), tg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status := inv.Review.Reports["old"]; status != tc.want || len(inv.Unmanaged) != 0 {
+				t.Fatalf("report %q, want %q without attributing a usage key, got %+v", status, tc.want, inv.Unmanaged)
+			}
+		})
+	}
+}
+
+func TestInventoryReviewLimits(t *testing.T) {
+	d := fortiosdouble.Start(t)
+	for i := range maxUsageQueries {
+		name := fmt.Sprintf("object-%03d", i)
+		d.AddForeignObject(t, name)
+		d.AddUnmanagedReference(name, "unrecognized", "table", "field", "entry")
+	}
+	tg := target(t, d, d.Token, d.FactoryPin())
+	tg.HTTP.Transport = incompleteSelectionRead{tg.HTTP.Transport, "name|cert", `[{"name":"branch"}]`}
+	inv, err := New().Inventory(t.Context(), tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[adapters.ReportStatus]int{}
+	for _, status := range inv.Review.Reports {
+		counts[status]++
+	}
+	// The double counts the admin listener but omits it from the report.
+	if !inv.Review.PartialSelectors || inv.Review.Limit != maxUsageQueries ||
+		counts[adapters.ReportRead] != maxUsageQueries-1 || counts[adapters.ReportLimited] != 1 ||
+		inv.Review.Reports[fortiosdouble.FactoryName] != adapters.ReportIncomplete {
+		t.Fatalf("review limits %d, counts %v", inv.Review.Limit, counts)
+	}
+}
+
+func TestUsageReportCannotEchoNestedKeys(t *testing.T) {
+	d := fortiosdouble.Start(t)
+	tg := target(t, d, d.Token, d.FactoryPin())
+	tg.HTTP.Transport = incompleteSelectionRead{tg.HTTP.Transport, "", `{"currently_using":[{"path":"other","name":"table","attribute":"field","mkey":{"nested":"hidden"}}]}`}
+	refs, status, err := New().unmanaged(t.Context(), tg, "test", nil, 1)
+	if err != nil || status != adapters.ReportIncomplete || len(refs) != 1 || refs[0].Entry != "" {
+		t.Fatalf("unexpected report %v %v %v", refs, status, err)
 	}
 }
 

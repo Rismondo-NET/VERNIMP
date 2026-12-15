@@ -105,6 +105,41 @@
     if (d.bindings?.length || d.state === 'succeeded') return placeOf(d, binding.id) ? d : null;
     return d;
   }
+  // Dependency reviews must compare the same endpoint and the same phase.
+  // The consumer response keeps deploy and rollback probes separately.
+  function dependencyEvidence(b, now) {
+    const d = bindingDelivery(b);
+    const place = d?.mode === 'deploy' && placeOf(d, b.id);
+    const superseded = d?.supersededBy || d?.state === 'superseded' || place?.supersededBy;
+    const checks = d?.rollbackEndpoints?.filter((e) => e.bindingId === b.id) || [];
+    const rollback = place && (d.state === 'rolled_back' || d.state === 'rolling_back' ||
+      place.state === 'restoring' || place.state === 'restored' || checks.length > 0);
+    const recorded = (at) => Number.isFinite(Date.parse(at)) && Date.parse(at) <= now;
+
+    function liveCheck(e) {
+      if (!e || (e.bindingId && e.bindingId !== b.id)) return { problem: 'No endpoint reported' };
+      if (superseded) return { problem: 'Delivery superseded' };
+      if (!place) return { problem: 'No matching delivery plan' };
+      if (d.state === 'rolling_back' || place.state === 'restoring') return { problem: 'Review rollback' };
+      let probe = e;
+      if (rollback) {
+        const matches = checks.filter((r) => r.host === e.host && r.port === e.port && (r.sni || r.host) === (e.sni || e.host));
+        if (matches.length !== 1) return { problem: 'No check after rollback' };
+        probe = matches[0];
+      }
+      if (!recorded(probe.checkedAt)) return { problem: 'No live check recorded' };
+      if (probe.error || !probe.servedFingerprint || probe.chainResult === 'unreachable') return { problem: 'Live check failed', probe };
+      if (rollback && Date.parse(e.checkedAt) > Date.parse(probe.checkedAt)) return { problem: 'Review check order', probe };
+      for (const read of [place, e, probe]) {
+        if (read.configuredFingerprint == null && !read.configuredReadAt) continue;
+        if (!recorded(read.configuredReadAt)) return { problem: 'Read-back time unknown', probe };
+        if (Date.parse(probe.checkedAt) < Date.parse(read.configuredReadAt)) return { problem: 'Check predates read-back', probe };
+      }
+      return { probe };
+    }
+    return { d, place, superseded, rollback, recorded, liveCheck };
+  }
+
   const isActive = (d) => !!d && ACTIVE.includes(d.state);
   const isParked = (d) => !!d && !d.retired && PARKED.includes(d.state);
   // The delivery retains its original endpoints. A binding can now name a
@@ -484,5 +519,5 @@
     return { steps, done: next === -1, doneCount: steps.filter((s) => s.done).length, next: next === -1 ? null : steps[next] };
   }
 
-  V.model = { noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
+  V.model = { noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
 })();

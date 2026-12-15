@@ -1,0 +1,62 @@
+package e2e_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters/fortios"
+)
+
+func TestPreviewReviewsRemainingUsesBeforeAndAfterDelivery(t *testing.T) {
+	w := newWorldWith(t, worldOptions{loopback: true})
+	w.configure(options{})
+	w.issue()
+	w.drive()
+	first := w.dev.Bound()
+	w.dev.AddSAMLEntry("branch office", first)
+	w.dev.AddSAMLEntry("unsupported/entry", first)
+	w.dev.AddUnmanagedReference(first, "vpn.ipsec", "phase1-interface", "certificate", "test-tunnel")
+	w.renew()
+	preview := func(c *client) map[string]any {
+		t.Helper()
+		before := len(w.dev.Writes())
+		p := c.must(200, "POST", "/api/v1/consumers/"+w.consumerID+"/preview", map[string]any{"bindingId": w.bindingID})
+		if len(w.dev.Writes()) != before {
+			t.Fatal("preview changed the device")
+		}
+		return p
+	}
+	check := func(replaced bool) {
+		t.Helper()
+		p := preview(w.admin())
+		coverage, ok := p["coverage"].(map[string]any)
+		uses := objects(coverage["objects"])
+		// The usage report omits the admin listener from the first object
+		// until the listener switches and its reference count drops.
+		report := "read"
+		if replaced {
+			report = "incomplete"
+		}
+		if !ok || len(uses) != 1 || uses[0]["object"] != first || uses[0]["replaced"] != replaced || uses[0]["report"] != report ||
+			coverage["truncated"] != false || coverage["partialSelectors"] != false {
+			t.Fatalf("unexpected coverage %v", coverage)
+		}
+		if got := fmt.Sprint(uses[0]["bindings"]); got != "["+fortios.KindSAMLCert+"?entry=branch+office]" {
+			t.Fatalf("should only suggest the supported SAML entry: %s", got)
+		}
+		other := fmt.Sprint(uses[0]["other"])
+		if !strings.Contains(other, "unsupported%2Fentry") || !strings.Contains(other, "test-tunnel") || strings.Contains(other, fortios.KindAdminServerCert) {
+			t.Fatalf("unexplained references %s", other)
+		}
+	}
+	check(true)
+	if p := preview(w.user("operator")); p["coverage"] != nil || strings.Contains(fmt.Sprint(p), "branch+office") {
+		t.Fatal("device-wide coverage was exposed outside administrator preview")
+	}
+	w.drive()
+	if w.dev.Bound() == first || w.dev.SAMLCert("branch office") != first {
+		t.Fatal("renewal must change only the configured admin listener")
+	}
+	check(false)
+}

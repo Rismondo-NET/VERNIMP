@@ -60,19 +60,30 @@ type EndpointInput struct {
 
 type Endpoint struct {
 	EndpointInput
-	ID            string       `json:"id"`
-	Host          string       `json:"host"`
-	Port          int          `json:"port"`
-	NextProbeAt   *time.Time   `json:"nextProbeAt"`
-	SightingID    string       `json:"sightingId,omitempty"`
-	CertificateID string       `json:"certificateId,omitempty"`
-	Latest        *Observation `json:"latest,omitempty"`
-	LastServed    *Observation `json:"lastServed,omitempty"`
-	LastStatus    string       `json:"lastStatus,omitempty"`
-	LastExpiry    string       `json:"lastExpiry,omitempty"`
+	ID            string        `json:"id"`
+	Host          string        `json:"host"`
+	Port          int           `json:"port"`
+	NextProbeAt   *time.Time    `json:"nextProbeAt"`
+	SightingID    string        `json:"sightingId,omitempty"`
+	CertificateID string        `json:"certificateId,omitempty"`
+	Latest        *Observation  `json:"latest,omitempty"`
+	LastServed    *Observation  `json:"lastServed,omitempty"`
+	LastStatus    string        `json:"lastStatus,omitempty"`
+	LastExpiry    string        `json:"lastExpiry,omitempty"`
+	LastCheckedAt *time.Time    `json:"lastCheckedAt,omitempty"`
+	LastTrust     *TrustSummary `json:"lastTrust,omitempty"`
 	revision      int
 	next          int64
 	failures      int
+}
+
+// TrustSummary is a projection of the latest successful live check only when
+// it is also the latest attempt. It never includes a chain or verification flag.
+type TrustSummary struct {
+	Issuer      string   `json:"issuer"`
+	ChainResult string   `json:"chainResult"`
+	TrustRoots  []string `json:"trustRoots,omitempty"`
+	NameMatches *bool    `json:"nameMatches"`
 }
 
 type Observation struct {
@@ -140,7 +151,7 @@ func normalizeEndpoint(in EndpointInput) (Endpoint, error) {
 	return Endpoint{EndpointInput: in, Host: host, Port: port}, err
 }
 
-const endpointCols = `id,name,host,port,protocol,sni,interval_seconds,thresholds,paused,revision,next_probe_ms,
+const endpointCols = `id,name,host,port,protocol,sni,interval_seconds,thresholds,paused,e.revision,next_probe_ms,
  failures,COALESCE(sighting_id,''),COALESCE(certificate_id,'')`
 
 type scanner interface{ Scan(...any) error }
@@ -154,14 +165,25 @@ func readEndpointSummary(row scanner, summary bool) (Endpoint, error) {
 	var thresholds string
 	fields := []any{&e.ID, &e.Name, &e.Host, &e.Port, &e.Protocol, &e.SNI, &e.IntervalSeconds, &thresholds,
 		&e.Paused, &e.revision, &e.next, &e.failures, &e.SightingID, &e.CertificateID}
+	var checked sql.NullInt64
+	var facts string
 	if summary {
-		fields = append(fields, &e.LastStatus, &e.LastExpiry)
+		fields = append(fields, &e.LastStatus, &e.LastExpiry, &checked, &facts)
 	}
 	if err := row.Scan(fields...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = store.ErrNotFound
 		}
 		return e, err
+	}
+	if checked.Valid {
+		at := store.T(checked.Int64)
+		e.LastCheckedAt = &at
+		if e.LastStatus == "observed" {
+			if err := json.Unmarshal([]byte(facts), &e.LastTrust); err != nil {
+				return e, err
+			}
+		}
 	}
 	if err := json.Unmarshal([]byte(thresholds), &e.ExpiryDays); err != nil {
 		return e, err
@@ -175,16 +197,19 @@ func readEndpointSummary(row scanner, summary bool) (Endpoint, error) {
 }
 
 func getEndpoint(ctx context.Context, q store.Querier, id string) (Endpoint, error) {
-	return readEndpoint(q.QueryRowContext(ctx, `SELECT `+endpointCols+` FROM monitored_endpoints WHERE id=?`, id))
+	return readEndpoint(q.QueryRowContext(ctx, `SELECT `+endpointCols+` FROM monitored_endpoints e WHERE id=?`, id))
 }
 
 func (s *Service) List(ctx context.Context) ([]Endpoint, error) {
 	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT `+endpointCols+`,
- COALESCE((SELECT status FROM monitor_observations WHERE endpoint_id=e.id AND revision=e.revision
-  ORDER BY observation_id DESC LIMIT 1),''),
+ COALESCE(o.status,''),
  COALESCE((SELECT json_extract(facts,'$.notAfter') FROM monitor_observations WHERE endpoint_id=e.id AND revision=e.revision AND status='observed'
-  ORDER BY observation_id DESC LIMIT 1),'')
- FROM monitored_endpoints e ORDER BY name,id`)
+  ORDER BY observation_id DESC LIMIT 1),''),
+ o.checked_ms,COALESCE(o.facts,'{}')
+ FROM monitored_endpoints e LEFT JOIN monitor_observations o ON o.observation_id=(
+  SELECT observation_id FROM monitor_observations WHERE endpoint_id=e.id AND revision=e.revision
+  ORDER BY observation_id DESC LIMIT 1)
+ ORDER BY name,id`)
 	if err != nil {
 		return nil, err
 	}

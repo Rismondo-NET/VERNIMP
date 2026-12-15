@@ -48,7 +48,7 @@ func (*Adapter) Manifest() adapters.Manifest {
 		{linuxbinding.Nginx, "Linux nginx certificate files and reload"},
 		{linuxbinding.Apache, "Linux Apache certificate files and reload"},
 		{linuxbinding.HAProxy, "Linux HAProxy certificate files and reload"},
-		{linuxbinding.Generic, "Linux systemd service certificate files and reload"},
+		{linuxbinding.Generic, "Linux systemd service with a local configuration test and reload or restart"},
 		{linuxbinding.OpenClaw, "OpenClaw Gateway TLS (Linux)"},
 	} {
 		fields := linuxbinding.Fields(profile.kind)
@@ -65,6 +65,14 @@ func (*Adapter) Manifest() adapters.Manifest {
 	}
 	for i := range kinds {
 		kinds[i].AgentPlatform = bindingPlatform(kinds[i].Kind)
+		if kinds[i].Kind == linuxbinding.Generic {
+			kinds[i].PEMTemplates = []adapters.PEMTemplate{
+				{Label: "Caddy HTTPS", Unit: "caddy.service", Port: 443, KeyOwner: "service",
+					Guidance: "Use a site that loads both PEM files explicitly. Confirm that the local test validates the active Caddyfile and that reload rereads the files. Exclude certificates managed by Caddy."},
+				{Label: "Dovecot IMAPS", Unit: "dovecot.service", Port: 993, KeyOwner: "root",
+					Guidance: "Use a Dovecot master that reads both PEM files as root. Confirm that the local test checks the active configuration. IMAP with STARTTLS is unsupported."},
+			}
+		}
 	}
 	return adapters.Manifest{Type: Type, DisplayName: "Host agent", BindingKinds: kinds, Capabilities: adapters.Capabilities{AsyncExternalActor: true, ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true}}
 }

@@ -302,7 +302,7 @@ The host must be **active**. A request can be made while it is in **Inspect only
 
 ### Ask from the computer
 
-- **Windows.** Right-click the VERNIMP tray icon and choose **Request certificate…**. Check **This computer**. A console administrator chooses the destination by default. If [Windows tray suggestions](../RUNBOOK.md#windows-request-destinations) are allowed, a local Windows administrator can suggest the store or a service from the latest inspection. Choose **Send request** to submit. The agent uses this computer’s enrolled identity. You need no code, browser, console address or sign-in. An administrator decides whether to continue and where the certificate goes. Opening the page sends nothing.
+- **Windows.** Right-click the VERNIMP tray icon and choose **Request certificate…**. Check **This computer**. A console administrator chooses the destination by default. If [Windows tray suggestions](../RUNBOOK.md#windows-request-destinations) are allowed, a local Windows administrator can suggest the store or a service from the latest inspection. The console applies the computer's own setting first, then its Windows host group, then the system default. Choose **Send request** to submit. The agent uses this computer’s enrolled identity. You need no code, browser, console address or sign-in. An administrator decides whether to continue and where the certificate goes. Opening the page sends nothing.
 - **Windows with a browser.** Choose **Open in browser** to use a code or a console account. A code identifies only the computer, so a console administrator always chooses the destination for a Windows code request. The tray shows a one-use code when available. You can enter the code in the browser or sign in. The link needs an HTTPS address in **Settings → Console address** and a reported host name.
 - **Linux with a browser.** Run `sudo vernimp-agent request` in a terminal. It prints a link to open in a trusted browser on any computer and, when one is available, the request code. Redirected output contains only the link, never the code.
 - **Linux without a browser.** Run `sudo vernimp-agent request --submit`. The agent sends the request with its enrolled identity, so no code or browser is needed. To suggest a destination, add `--destination nginx`, `tomcat`, `openclaw` or `files`. Without the option, the administrator chooses. Windows has no `--submit`; use the tray.
@@ -405,7 +405,7 @@ A stopped or starting NTDS service gives `binding_ldaps_dc_unavailable`. That on
 
 #### Service roles on Windows
 
-Windows service worker 1.1.35 reports its service roles. A global administrator can change them in **Hosts → Windows service roles → Edit service roles**. [Review the scope and confirmation](../RUNBOOK.md#change-windows-service-roles). A local administrator can block service changes with the service installer’s `-ReadOnly`. The local `-EnableDelivery` choice removes that block. An existing console selection still limits which services the agent can change.
+Windows service worker 1.1.35 reports its service roles. A global administrator can change them in **Hosts → Windows service roles → Edit service roles**. [Review the scope and confirmation](../RUNBOOK.md#change-windows-service-roles). From worker 1.1.35 a local administrator can block service changes with the service installer’s `-ReadOnly`. A refusal on an older worker left no block marker. Reapply that restriction using the updated installer before anyone assigns console roles to this host. The local `-EnableDelivery` choice removes that block. An existing console selection still limits which services the agent can change.
 
 #### First LDAPS setup
 
@@ -468,6 +468,22 @@ ssl_certificate_key /etc/web-tls/server.key;
 5. Preview, approve and deliver.
 
 The agent writes each file to a temporary file in the same directory, then renames it into place. It then runs `/usr/sbin/nginx -t` in a sandboxed test unit and reloads nginx only if the test passes. If the test fails, the agent restores the previous files and reports `linux_config_test_failed`.
+
+### Caddy HTTPS and Dovecot IMAPS on Linux
+
+These are setup templates for an existing `generic_unit` grant. They help you pair a certificate with an already configured service. They cannot install a service, change its configuration, grant access, or send a command to the host.
+
+| Template | Required local setup | Direct TLS check |
+| --- | --- | --- |
+| Caddy HTTPS | `caddy.service` uses a dedicated static account and an explicit certificate and key in its Caddyfile. The approved activation must reread the files even if the configuration text has not changed. Exclude automatic certificate management for this site. | HTTPS on TCP 443 |
+| Dovecot IMAPS | `dovecot.service` runs a master that reads the full chain and separate key as root, then serves implicit TLS to IMAP clients. | IMAPS on TCP 993 |
+
+1. Check the [local delivery scope](#local-delivery-scope) with the host administrator. Use a dedicated root-owned directory for each service, with two distinct, regular PEM files. Keep the existing working pair for the first preview. Confirm the service accepts the agent's PKCS#8 key format and that no other process rotates these files.
+2. Verify the unit's **local** configuration test against the same trusted configuration the service loads. For example, a host administrator might have pinned `/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile` or `/usr/bin/doveconf -n -c /etc/dovecot/dovecot.conf`. Check the installed paths and version locally. The test runs as root under the agent's test unit with a limited environment. Only use trusted binaries, modules and configuration files. Keep test output private. A configuration parse alone cannot prove that the service account can read the key or that the listener serves it.
+3. After the next poll, open **Consumers → Add a binding → Other systemd service (PEM files) → Service template**. A matching unit and at least one directory must appear in the active host's report. The report cannot confirm a generic unit's exact profile, test or activation action. Check these on the host. A restart can interrupt clients.
+4. Enter the actual **Full chain path** and **Private key path**. For Caddy, enter the dedicated account's numeric **Service account UID**. The key uses that UID for Caddy or root for Dovecot, group 0 and mode `0600`. The chain uses root and mode `0644`. Check that directory traversal and local ownership rules permit this layout. Use manual settings for other supported layouts.
+5. Under **Endpoints to check**, enter the service's own address and TLS server name. Keep the port shown above. The server must reach the TLS listener directly. A proxy that terminates TLS needs its own binding. A discovery check using STARTTLS cannot verify delivery to an IMAP or SMTP STARTTLS listener.
+6. [Inspect and preview before allowing delivery](#inspect-and-confirm-before-delivery). After delivery, compare the live fingerprint, name and trust results. See [recovery for these templates](../RUNBOOK.md#check-a-caddy-or-dovecot-binding) if the live result differs.
 
 ### OpenClaw Gateway on Linux
 

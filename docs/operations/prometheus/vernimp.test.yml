@@ -1,0 +1,100 @@
+rule_files:
+  - vernimp.rules.yml
+evaluation_interval: 1m
+tests:
+  - name: Scrape failed or returned unrelated metrics
+    interval: 1m
+    input_series:
+      - series: 'up{job="vernimp",instance="offline"}'
+        values: '0 0 0 1'
+      - series: 'vernimp_build_info{job="vernimp",instance="offline",version="test"}'
+        values: '_ _ _ 1'
+      - series: 'up{job="vernimp",instance="wrong"}'
+        values: '1 1 1 1'
+      - series: 'vernimp_build_info{job="vernimp",instance="wrong",version="test"}'
+        values: '_ _ _ 1'
+      - series: 'up{job="other",instance="offline"}'
+        values: '0 0 0 0'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: VernimpScrapeUnavailable
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: VernimpScrapeUnavailable
+        exp_alerts:
+          - exp_labels: {job: vernimp, instance: offline, severity: critical}
+            exp_annotations:
+              summary: Check the VERNIMP scrape target, TLS trust and metrics token.
+          - exp_labels: {job: vernimp, instance: wrong, severity: critical}
+            exp_annotations:
+              summary: Check the VERNIMP scrape target, TLS trust and metrics token.
+      - eval_time: 3m
+        alertname: VernimpScrapeUnavailable
+        exp_alerts: []
+
+  - name: No VERNIMP target configured
+    interval: 1m
+    input_series:
+      - series: 'up{job="other",instance="lab"}'
+        values: '1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: VernimpScrapeUnavailable
+        exp_alerts:
+          - exp_labels: {job: vernimp, severity: critical}
+            exp_annotations:
+              summary: Check the VERNIMP scrape target, TLS trust and metrics token.
+
+  - name: Boundary values, pending alerts, firing and recovery
+    interval: 1m
+    input_series:
+      - series: 'up{job="vernimp",instance="lab"}'
+        values: '1 1 1 1 1'
+      - series: 'vernimp_build_info{job="vernimp",instance="lab",version="test"}'
+        values: '1 1 1 1 1'
+      - series: 'vernimp_certificate_expiry_days{job="vernimp",instance="lab",id="crt",name="Example"}'
+        values: '8 7 6 -1 90'
+      - series: 'vernimp_worker_last_poll_age_seconds{job="vernimp",instance="lab",id="host"}'
+        values: '600 601 660 720 10'
+      - series: 'vernimp_open_alerts{job="vernimp",instance="lab",condition="deploy_failed"}'
+        values: '_ 2 2 1 stale'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: VernimpCertificateExpiry
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: VernimpWorkerPollOverdue
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: VernimpOpenAlerts
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: VernimpScrapeUnavailable
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: VernimpCertificateExpiry
+        exp_alerts:
+          - exp_labels: {job: vernimp, instance: lab, id: crt, severity: warning}
+            exp_annotations:
+              summary: A VERNIMP certificate expires within seven days or has expired.
+      - eval_time: 3m
+        alertname: VernimpWorkerPollOverdue
+        exp_alerts:
+          - exp_labels: {job: vernimp, instance: lab, id: host, severity: warning}
+            exp_annotations:
+              summary: A VERNIMP worker has gone more than ten minutes without polling.
+      - eval_time: 3m
+        alertname: VernimpOpenAlerts
+        exp_alerts:
+          - exp_labels: {job: vernimp, instance: lab, severity: warning}
+            exp_annotations:
+              summary: Review open conditions in VERNIMP Alerts.
+      - eval_time: 4m
+        alertname: VernimpCertificateExpiry
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: VernimpWorkerPollOverdue
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: VernimpOpenAlerts
+        exp_alerts: []

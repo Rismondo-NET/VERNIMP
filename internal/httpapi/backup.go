@@ -15,12 +15,18 @@ func (s *Server) backupStatus(c *call) (int, any, error) {
 		clk = clock.Real()
 	}
 	var manual *lifecycle.ConsoleBackupStatus
+	var maintenance *lifecycle.MaintenanceStatus
 	if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
 		view, err := s.as(c).ConsoleBackupStatus(c.r.Context())
 		if err != nil {
 			return failed(err)
 		}
 		manual = &view
+		// A failed work check must not suppress backup history or restore review.
+		// Omission means unknown, never an empty queue.
+		if snapshot, err := s.as(c).MaintenanceStatus(c.r.Context()); err == nil {
+			maintenance = snapshot
+		}
 	}
 	status, err := backup.ReadStatus(c.r.Context(), s.db(), clk)
 	if err != nil {
@@ -29,8 +35,9 @@ func (s *Server) backupStatus(c *call) (int, any, error) {
 	status.HookAvailable = externalBackupHookAvailable()
 	return ok(struct {
 		backup.Status
-		Manual *lifecycle.ConsoleBackupStatus `json:"manualBackup,omitempty"`
-	}{status, manual})
+		Manual      *lifecycle.ConsoleBackupStatus `json:"manualBackup,omitempty"`
+		Maintenance *lifecycle.MaintenanceStatus   `json:"maintenance,omitempty"`
+	}{status, manual, maintenance})
 }
 
 func (s *Server) createBackup(c *call) (int, any, error) {

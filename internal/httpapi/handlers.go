@@ -1732,9 +1732,10 @@ type changeView struct {
 }
 
 type previewView struct {
-	ObjectName   string  `json:"objectName"`
-	ObjectExists bool    `json:"objectExists"`
-	ObservedAt   *string `json:"observedAt,omitempty"`
+	Coverage     *coverageView `json:"coverage,omitempty"`
+	ObjectName   string        `json:"objectName"`
+	ObjectExists bool          `json:"objectExists"`
+	ObservedAt   *string       `json:"observedAt,omitempty"`
 	// Change is what the delivery changes on the asked-for binding; null when
 	// that binding already selects the version. Changes lists every place.
 	Change  *changeView  `json:"change"`
@@ -1805,8 +1806,12 @@ func (s *Server) preview(c *call) (int, any, error) {
 	}
 	for _, ref := range p.Inventory.Unmanaged {
 		if replaced[ref.Object] {
-			out.Notes = append(out.Notes, fmt.Sprintf("Not managed here and left as it is: %s %q field %s still uses %s.", ref.Path, ref.Entry, ref.Field, ref.Object))
+			out.Notes = append(out.Notes, referenceNote(ref))
 		}
+	}
+	// Other selectors and version names can cross team boundaries.
+	if c.user.Role == string(authz.Admin) && !approval.IsMCP(c.r.Context()) {
+		out.Coverage = previewCoverage(p)
 	}
 	if len(places) > 1 {
 		out.Notes = append(out.Notes, fmt.Sprintf("A delivery covers all %d bindings of this certificate on this system, not only this one.", len(places)))

@@ -81,6 +81,55 @@
     }
   });
 
+  function recoveryCopy(status, policy) {
+    if (!status) return 'Backup status is unknown. Read status again.';
+    const archive = status.lastBackup;
+    if (!archive) return 'No archive recorded. Create and check a backup first.';
+    if (!archive.authenticated) return 'Archive not authenticated. Obtain an authenticated backup first.';
+    const age = status.ageSeconds;
+    const days = policy?.backupMaxAgeDays;
+    if (!Number.isSafeInteger(age) || age < 0 || !Number.isInteger(days) || days < 0) {
+      return 'Backup age or policy unknown. Check the archive time and policy.';
+    }
+    if (Date.parse(archive.createdAt) > Date.parse(status.maintenance?.checkedAt)) {
+      return 'Archive time is ahead of the work check. Check the server clock and refresh status.';
+    }
+    if (days === 0) return 'Age warning off. Check the archive time against your recovery plan.';
+    if (age > days * 86400) return 'Backup older than policy allows. Create and check a new backup.';
+    return '';
+  }
+
+  function maintenance(status, policy, review) {
+    if (!may('manage') || api.isSample()) return '';
+    const m = status?.maintenance;
+    const known = m && Number.isFinite(Date.parse(m.checkedAt)) && typeof m.quarantined === 'boolean'
+      && [m.running, m.queued, m.inProcess].every((n) => Number.isSafeInteger(n) && n >= 0);
+    const manual = status?.manualBackup;
+    const held = review?.open || m?.quarantined || manual?.state === 'restore' || status?.revocationReconciliationRequired;
+    const copy = recoveryCopy(status, policy);
+    const checkManual = !['ready', 'recent'].includes(manual?.state)
+      || ['failed', 'unconfirmed'].includes(manual?.lastResult?.outcome);
+    const wait = held || !known || m.blocker || m.running || m.queued || m.inProcess || copy || checkManual;
+    return panel('Planned maintenance', html`
+      <p><strong>${wait ? 'Postpone the handover.' : 'Complete the manual checks before handover.'}</strong>
+        ${known && html`Work checked ${when(m.checkedAt)}.`}</p>
+      <dl class="definition">
+        <div><dt>Restore quarantine</dt><dd>${held ? 'Active. Finish the restore review first.'
+          : known ? 'No open quarantine reported.' : 'Unknown. Refresh status before proceeding.'}
+          ${status?.revocationReconciliationRequired && 'Reconcile missing revocations before acknowledgement.'}</dd></div>
+        <div><dt>Background jobs</dt><dd>${known ? html`${m.running} running · ${m.queued} queued · ${m.inProcess} active in this process. Counts can overlap.
+          ${(m.running || m.queued || m.inProcess) > 0 && html`<a href="#jobs">Review jobs</a> and wait for work to finish.`}`
+          : 'Work status unknown. Refresh status and check the server.'}</dd></div>
+        ${known && html`<div><dt>Other operations</dt><dd>${m.blocker
+          ? html`${m.blocker.reason || 'Unresolved work. Refresh status.'} ${m.blocker.jobId && html`<a href="#jobs/${m.blocker.jobId}">Review the blocking job</a>`}`
+          : 'The update check reports no blocking host operation, agent update or notification.'}</dd></div>`}
+        <div><dt>Recovery copy</dt><dd>${copy || 'Authenticated archive recorded within the age limit.'}
+          ${status && checkManual && 'Check Manual backup before proceeding.'}</dd></div>
+      </dl>
+      <p>This snapshot does not pause work. Verify the off-host copy, separate key and restore rehearsal.
+        VERNIMP has no automatic failover. Isolate the original writer before starting a replacement.</p>`);
+  }
+
   function backupSummary(status, policy) {
     const b = status?.lastBackup;
     return html`${!status ? html`<div class="notice" id="backup-status-unread" role="alert"><p><strong>Backup status could not be read.</strong> The last verified backup is unknown. Reading it again changes nothing on the server.</p>
@@ -141,6 +190,7 @@
             reason: may('manage') ? 'Backup status could not be read, so the revocation check is unknown. Read the status again before acknowledging.' : roleReason('manage') })}
         </section>`, { tone: review.open ? 'warning' : '' })}
         ${backupControls(status, review)}
+        ${maintenance(status, policy, review)}
         ${panel('Backup history', backupSummary(status, policy))}
         ${panel('External backup', html`<p><strong>Store the key separately.</strong> Exclude the key-encryption key from the external backup job. Save it once in a separately controlled secret store or on protected offline media.</p>
           ${status?.hookAvailable ? html`<p>For the standard data directory, have the server administrator run <code class="break">/bin/sh /opt/vernimp/current/deploy/backup-hook.sh</code> as root before the external job. Stop the job if the hook fails. With a custom data directory, check the hook’s output location first.</p>`

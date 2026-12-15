@@ -1,0 +1,20 @@
+# Availability and tenant isolation roadmap
+
+This is a proposal. Today [planned recovery](../RUNBOOK.md#planned-maintenance-and-recovery) requires an outage, one operator-controlled writer, an authenticated archive, a separately protected key and reconciliation. The local process lock, team grants and an empty job queue cannot establish cross-host exclusion or separate tenants.
+
+## One writer through a host failure
+
+1. **Measure recovery first.** Rehearse a cold restore on an isolated replacement. Record snapshot age at failure, restore and reconciliation time, downtime and the last externally confirmed action. Set recovery point and recovery time targets from those results. Keep a versioned archive, configuration and matching verified release outside the failure domain, with key recovery under separate control.
+2. **Add a durable maintenance hold.** Require administrator authorization, named production approval, audited intent and an idempotency key. Persist the hold across restarts. Stop new side effects from all entry points, schedulers, agent leasing and update automation. Keep outcome reporting and read-only review available. Drain in-process work, reconcile unknown calls and require explicit, audited release. A timeout leaves the hold in place.
+3. **Prove exclusion before promotion.** Start with a passive host and manual promotion. Require independent confirmation that the old host is fenced from storage and external side effects, including outstanding agent work. Retain the hold through restore, audit fork checks and reconciliation. Never use a shared writable SQLite file, a DNS switch or a missed heartbeat as a lock. Fail closed if the source cannot be isolated.
+4. **Only then evaluate shorter outages.** If the measured recovery point is insufficient, evaluate a replicated transactional store with quorum ownership, monotonically increasing fencing epochs checked on job claims and commits, and a single ordered audit stream. Carry epochs through dispatcher and agent leases. External CAs and targets may ignore epochs, so isolate the old dispatcher and read back uncertain effects before retry. Require independent approval and a tested rollback path for storage migration.
+
+Acceptance tests must cover network partition, delayed reports, loss of quorum, restart during drain, failure after a remote write but before its outcome is saved, a stale primary returning, and a bad archive or key. Assert at most one effective writer, no duplicate order or delivery, and intact intent and audit history. Rehearse failback with the same checks.
+
+## Tenant boundaries
+
+Start with one installation per tenant. Separate service identities, network policy, storage, encryption keys, trust roots, worker enrollment, CA and DNS credentials, approvals, audit chains and backup destinations. Restore each tenant only into its own isolated environment. Keep any shared fleet inventory read-only and free of keys or certificate payloads. Team access within an installation remains an organizational permission.
+
+If shared hosting becomes necessary, introduce a required tenant scope derived from authenticated membership at every entry point. Backfill existing rows to one explicit tenant with an append-only migration. Use tenant-qualified keys, joins, references, uniqueness and idempotency constraints. Scope asynchronous jobs, leases, caches, approvals, MCP, exports, alerts and audit records as strictly as API reads. Partition keys, signing authorities and backup/restore paths. Reject missing or ambiguous scope before accessing data. Keep platform administration separate from tenant content access.
+
+Test two tenants with identical names and overlapping object identifiers. Prove that list, detail, search, retry, approval, agent, audit, export and recovery operations cannot cross the boundary, including through stale memberships and concurrent jobs. Demonstrate a one-tenant restore without rolling back another tenant or its audit history before offering shared hosting.

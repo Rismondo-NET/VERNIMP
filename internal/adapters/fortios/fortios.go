@@ -427,18 +427,27 @@ func (a *Adapter) inventory(ctx context.Context, t adapters.Target, requireCompl
 		return out, err
 	}
 	out.Objects = objects
-	// selecting records, per binding kind, which certificate objects some place of
-	// that kind selects: what the usage report is held against below.
-	selecting := map[string]map[string]bool{}
+	review := &adapters.ReferenceReview{
+		Limit: maxUsageQueries, Reports: map[string]adapters.ReportStatus{}, UnsupportedKeys: map[string]bool{},
+	}
+	out.Review = review
+	// Each distinct selector can explain at most one usage row per object.
+	// Repeated table entries and repeated names in a list add no capacity.
+	selecting := map[string]map[string]int{}
 	for _, k := range bindingKinds {
 		found, err := a.entries(ctx, t, k, k.table, k.entry)
 		if err != nil {
 			return out, err
 		}
-		if requireComplete && (found == nil || !k.entry && len(found) != 1) {
-			return out, held()
+		if found == nil || !k.entry && len(found) != 1 {
+			review.PartialSelectors = true
+			if requireComplete {
+				return out, held()
+			}
 		}
-		selecting[k.kind] = map[string]bool{}
+		selecting[k.kind] = map[string]int{}
+		type selection struct{ key, object string }
+		seen := map[selection]bool{}
 		for _, e := range found {
 			names, err := selected(k, e)
 			// A table row can explicitly select no certificate. Keep its key
@@ -447,10 +456,15 @@ func (a *Adapter) inventory(ctx context.Context, t adapters.Target, requireCompl
 			if requireComplete && k.entry && k.shape == stringValue && string(e[k.field]) == `""` {
 				names = nil
 			}
-			if requireComplete && (err != nil || string(e[k.field]) == "null" || slices.ContainsFunc(names, func(n string) bool {
+			if err != nil || string(e[k.field]) == "null" || slices.ContainsFunc(names, func(n string) bool {
 				return n == "" || n != strings.TrimSpace(n)
-			})) {
-				return out, held()
+			}) {
+				if requireComplete {
+					return out, held()
+				}
+				if !k.entry || string(e[k.field]) != `""` {
+					review.PartialSelectors = true
+				}
 			}
 			if err != nil {
 				if k.entry {
@@ -462,6 +476,9 @@ func (a *Adapter) inventory(ctx context.Context, t adapters.Target, requireCompl
 			if k.entry {
 				var name string
 				err := json.Unmarshal(e["name"], &name)
+				if err != nil || strings.TrimSpace(name) == "" {
+					review.PartialSelectors = true
+				}
 				if requireComplete && (err != nil || strings.TrimSpace(name) == "") {
 					return out, held()
 				}
@@ -471,35 +488,50 @@ func (a *Adapter) inventory(ctx context.Context, t adapters.Target, requireCompl
 				b.Params = map[string]string{ParamEntry: name}
 			}
 			key := b.Key()
-			if _, duplicate := out.Bindings[key]; requireComplete && duplicate {
-				return out, held()
+			if k.entry && !validEntry(b.Params[ParamEntry]) {
+				review.UnsupportedKeys[key] = true
+			}
+			if _, duplicate := out.Bindings[key]; duplicate {
+				if requireComplete {
+					return out, held()
+				}
+				review.PartialSelectors = true
+				review.UnsupportedKeys[key] = true
 			}
 			out.Bindings[key] = names
 			for _, n := range names {
-				selecting[k.kind][n] = true
+				s := selection{key, n}
+				if !seen[s] {
+					seen[s] = true
+					selecting[k.kind][n]++
+				}
 			}
 		}
 	}
 	queries := 0
 	for _, o := range objects {
-		if references[o.Name] == 0 || queries == maxUsageQueries {
+		if references[o.Name] == 0 {
+			continue
+		}
+		if queries == maxUsageQueries {
+			review.Reports[o.Name] = adapters.ReportLimited
 			continue
 		}
 		queries++
-		unmanaged, err := a.unmanaged(ctx, t, o.Name, selecting)
+		unmanaged, status, err := a.unmanaged(ctx, t, o.Name, selecting, references[o.Name])
 		if err != nil {
 			return out, err
 		}
+		review.Reports[o.Name] = status
 		out.Unmanaged = append(out.Unmanaged, unmanaged...)
 	}
 	return out, nil
 }
 
-// unmanaged lists the references to an object that no binding kind explains. A
-// reference is explained when it names the table and the attribute of a kind
-// and a place of that kind does select the object; the entry key is not relied
-// on, since what it holds for a table entry is UNVERIFIED.
-func (a *Adapter) unmanaged(ctx context.Context, t adapters.Target, name string, selecting map[string]map[string]bool) ([]adapters.Reference, error) {
+// unmanaged lists references that no binding kind explains. A surplus
+// within a matched table and attribute leaves the report incomplete. We
+// cannot tell which row is extra because the entry key is UNVERIFIED.
+func (a *Adapter) unmanaged(ctx context.Context, t adapters.Target, name string, selecting map[string]map[string]int, expected int) ([]adapters.Reference, adapters.ReportStatus, error) {
 	var usage struct {
 		Using []struct {
 			Path      string          `json:"path"`
@@ -510,30 +542,51 @@ func (a *Adapter) unmanaged(ctx context.Context, t adapters.Target, name string,
 	}
 	query := url.Values{"q_path": {"vpn.certificate"}, "q_name": {"local"}, "mkey": {name}}
 	if err := call(ctx, t, http.MethodGet, usagePath, query, nil, &usage, "read references"); err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	status := adapters.ReportRead
+	if expected != len(usage.Using) {
+		status = adapters.ReportIncomplete
 	}
 	var out []adapters.Reference
+	reported := map[string]int{}
 	for _, u := range usage.Using {
+		if u.Path == "" || u.Name == "" || u.Attribute == "" {
+			status = adapters.ReportIncomplete
+		}
 		// References are named in the dotted form (user.setting), the URL of the
 		// same table is cmdb/user/setting.
 		path := strings.Trim(u.Path+"."+u.Name, ".")
 		cmdb := "/api/v2/cmdb/" + u.Path + "/" + u.Name
-		covered := slices.ContainsFunc(bindingKinds, func(k bindingKind) bool {
-			return k.table == cmdb && k.usage() == u.Attribute && selecting[k.kind][name]
+		i := slices.IndexFunc(bindingKinds, func(k bindingKind) bool {
+			return k.table == cmdb && k.usage() == u.Attribute
 		})
-		if covered {
-			continue
+		if i >= 0 {
+			kind := bindingKinds[i].kind
+			count := selecting[kind][name]
+			reported[kind]++
+			if reported[kind] > count {
+				status = adapters.ReportIncomplete
+			}
+			if count > 0 {
+				continue
+			}
 		}
 		var entry string
 		if json.Unmarshal(u.Key, &entry) != nil {
-			entry = string(u.Key) // a numeric key
+			// A numeric key is also possible. Never echo nested device data.
+			if _, err := strconv.ParseInt(string(u.Key), 10, 64); err == nil {
+				entry = string(u.Key)
+			} else {
+				status = adapters.ReportIncomplete
+			}
 		}
 		out = append(out, adapters.Reference{Object: name, Path: path, Entry: entry, Field: u.Attribute})
 	}
 	slices.SortFunc(out, func(x, y adapters.Reference) int {
 		return cmp.Or(cmp.Compare(x.Path, y.Path), cmp.Compare(x.Entry, y.Entry), cmp.Compare(x.Field, y.Field))
 	})
-	return out, nil
+	return out, status, nil
 }
 
 // ReadBack implements adapters.Adapter.

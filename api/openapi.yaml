@@ -2518,9 +2518,13 @@ paths:
       description: >-
         Fresh administrator confirmation and the current revision are required. Server limits always apply.
         windowsDestinations enables Windows tray suggestions by default for local administrators. Initially off.
-        hostDestination sets an active Windows host to inherit that default, require a console administrator
-        (admin), or allow suggestions (host). Both settings share the access policy revision. Read back the
-        host override from GET /api/v1/hosts/{id}. Neither setting authorizes issuance or delivery.
+        windowsGroup creates a group or replaces the named group's choice and complete membership by ID.
+        Only active, unsuspended hosts with an unexpired enrollment and a Windows check-in can join.
+        Eligibility is checked again on save. A host can belong to one group.
+        removeWindowsGroup needs only the ID of an empty group. hostDestination sets one active Windows
+        host to inherit its group's choice or the system default, require a console administrator (admin),
+        or allow suggestions (host). All share the access policy revision. Read back the host override
+        from GET /api/v1/hosts/{id}. These settings never authorize issuance or delivery.
       x-role: admin
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -2540,14 +2544,17 @@ paths:
                     anyOf:
                       - required: [hostId]
                       - required: [choice]
+                      - required: [group]
                 - required: [hostId, choice]
                   properties:
                     feature: {enum: [hostDestination]}
-                  not: {required: [enabled]}
+                  not: {anyOf: [{required: [enabled]}, {required: [group]}]}
+                - $ref: '#/components/schemas/WindowsGroupChange'
               properties:
                 ownPassword: {type: string, writeOnly: true}
                 reauthId: {type: string}
-                feature: {type: string, enum: [requests, preauthorization, adoption, unassigned, windowsDestinations, hostDestination]}
+                feature: {type: string, enum: [requests, preauthorization, adoption, unassigned, windowsDestinations, hostDestination, windowsGroup, removeWindowsGroup]}
+                group: {type: object}
                 hostId: {$ref: '#/components/schemas/WorkerID'}
                 choice: {type: string, enum: [inherit, admin, host]}
                 enabled: {type: boolean}
@@ -6950,16 +6957,40 @@ paths:
   # M14-NR: reports
   /api/v1/reports/certificates:
     get:
-      summary: Download the certificate inventory
+      summary: Export the certificate inventory or review certificate compliance
       operationId: export_certificate_inventory
       x-role: viewer
+      description: |
+        Global readers and scoped readers see only non-archived certificates they can read.
+        A binding also requires read access to its consumer. Each successful request records
+        report.export.requested before output. Inventory defaults to JSON and also supports CSV.
+        Compliance requires an explicit html or csv format. Invalid combinations return 400.
+        Compliance uses stored evidence only, with one row per endpoint of the newest applicable
+        delivery plan, or a placeholder for a visible binding without endpoints or certificate
+        without visible bindings. Endpoint numbers start at 1 within each binding.
+        Configured and served fingerprints are independently classified as Latest, Outdated
+        (older version of the same certificate), Other (unrecognized leaf) or Unknown.
+        An explicit empty configuration read-back is shown as None selected.
+        Chain trust is a separate observation. Superseded, rollback, failed or pre-read-back
+        probe evidence cannot establish a current served version or chain result.
       parameters:
         - in: query
+          name: view
+          schema: {type: string, enum: [inventory, compliance], default: inventory}
+        - in: query
           name: format
-          schema: {type: string, enum: [csv, json], default: json}
+          description: Omit only for inventory, which defaults to json.
+          schema: {type: string, enum: [csv, json, html]}
       responses:
         '200':
-          description: Audited attachment with one entry per managed certificate. Lifecycle state and renewal dates use the same calculation as the certificate list, detail, and expiry calendar. CSV prefixes formula-like cells with an apostrophe.
+          description: |
+            Inventory is an attachment with one entry per managed certificate. Compliance returns
+            printable inline HTML or a CSV attachment. Both views use the same lifecycle and renewal
+            calculation. CSV prefixes formula-like cells with an apostrophe. Compliance columns are
+            as_of, certificate_id, certificate, environment, not_after, state, renewal, renewal_source,
+            renewal_start, consumer, binding_id, endpoint_number, configured_version, read_at,
+            served_version, served_not_after, chain, evidence, checked_at. Dates use RFC 3339 UTC.
+            Blank dates mean no applicable timestamp.
           content:
             application/json:
               schema:
@@ -6970,6 +7001,8 @@ paths:
                     type: array
                     items: {$ref: '#/components/schemas/CertificateReportRow'}
             text/csv: {}
+            text/html:
+              schema: {type: string}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/reports/expiry.ics:
     get:
@@ -7234,7 +7267,7 @@ paths:
   # M4 backup and restore
   /api/v1/backup-status:
     get:
-      summary: Read recorded backup history and administrator console backup status
+      summary: Read backup history and administrator backup and maintenance status
       operationId: get_backup_status
       x-role: viewer
       responses:
@@ -7461,7 +7494,12 @@ paths:
     get:
       summary: Read the host, mode and latest reported observations
       x-role: viewer
-      parameters: [{$ref: '#/components/parameters/WorkerHostID'}]
+      parameters:
+      - $ref: '#/components/parameters/WorkerHostID'
+      - name: include
+        in: query
+        description: Match installed SHA-256 fingerprints to all versions of visible active certificate records. This read does not contact the host, authorize a change or confirm live service use.
+        schema: {type: string, enum: [certificate_matches]}
       responses:
         '200':
           description: Host detail with observations (not live endpoint verification)
@@ -7473,6 +7511,12 @@ paths:
                 - type: object
                   required: [observations]
                   properties:
+                    certificateMatches:
+                      type: object
+                      description: When requested, maps matching fingerprints in this inspection to certificate IDs. An empty map means no active record matched. An older version can match.
+                      additionalProperties:
+                        type: array
+                        items: {type: string}
                     observations: {$ref: '#/components/schemas/WorkerObservations'}
                     agent_updates: {$ref: '#/components/schemas/AgentUpdateStatus'}
         default: {$ref: '#/components/responses/Error'}
@@ -10816,15 +10860,59 @@ components:
       properties:
         enabled: {type: boolean}
         locked: {type: boolean}
+    WindowsDestinationGroup:
+      type: object
+      additionalProperties: false
+      required: [name, choice, hostIds]
+      properties:
+        id: {type: string, minLength: 1, description: Omit to create a new group.}
+        name: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,63}$', description: Unique without regard to case. No trailing spaces.}
+        choice: {type: string, enum: [admin, host]}
+        hostIds: {type: array, uniqueItems: true, items: {$ref: '#/components/schemas/WorkerID'}}
+    WindowsGroupChange:
+      type: object
+      required: [feature, group]
+      not: {anyOf: [{required: [enabled]}, {required: [choice]}, {required: [hostId]}]}
+      oneOf:
+        - properties:
+            feature: {enum: [windowsGroup]}
+            group: {$ref: '#/components/schemas/WindowsDestinationGroup'}
+        - properties:
+            feature: {enum: [removeWindowsGroup]}
+            group:
+              type: object
+              additionalProperties: false
+              required: [id]
+              properties:
+                id: {type: string, minLength: 1}
     AccessPolicy:
       type: object
       additionalProperties: false
-      required: [revision, requests, windowsDestinations, preauthorization, adoption, unassigned, ruleCount]
+      required: [revision, requests, windowsDestinations, windowsGroups, windowsHosts, preauthorization, adoption, unassigned, ruleCount]
       properties:
         revision: {type: integer, format: int64}
         ruleCount: {type: integer}
         requests: {$ref: '#/components/schemas/AccessOption'}
         windowsDestinations: {$ref: '#/components/schemas/AccessOption'}
+        windowsGroups:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/WindowsDestinationGroup'
+              - required: [id]
+        windowsHosts:
+          type: array
+          description: Eligible computers and existing members retained for removal. Use the enrollment ID to distinguish identical hostnames. Membership is independent of user teams.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, hostname, environment, eligible, choice]
+            properties:
+              id: {$ref: '#/components/schemas/WorkerID'}
+              hostname: {type: string}
+              environment: {type: string}
+              eligible: {type: boolean}
+              choice: {type: string, enum: [inherit, admin, host]}
         preauthorization: {$ref: '#/components/schemas/AccessOption'}
         adoption: {$ref: '#/components/schemas/AccessOption'}
         unassigned: {$ref: '#/components/schemas/AccessOption'}
@@ -10846,13 +10934,16 @@ components:
                 anyOf:
                   - required: [hostId]
                   - required: [choice]
+                  - required: [group]
             - required: [hostId, choice]
               properties:
                 feature: {enum: [hostDestination]}
-              not: {required: [enabled]}
+              not: {anyOf: [{required: [enabled]}, {required: [group]}]}
+            - $ref: '#/components/schemas/WindowsGroupChange'
           additionalProperties: false
           properties:
-            feature: {type: string, enum: [requests, preauthorization, adoption, unassigned, windowsDestinations, hostDestination]}
+            feature: {type: string, enum: [requests, preauthorization, adoption, unassigned, windowsDestinations, hostDestination, windowsGroup, removeWindowsGroup]}
+            group: {type: object}
             hostId: {$ref: '#/components/schemas/WorkerID'}
             choice: {type: string, enum: [inherit, admin, host]}
             enabled: {type: boolean}
@@ -11018,6 +11109,9 @@ components:
           properties:
             revision: {type: integer, format: int64}
             default: {type: string, enum: [admin, host]}
+            groupId: {type: string}
+            groupName: {type: string}
+            groupChoice: {type: string, enum: [admin, host], description: Replaces the system default for a host set to inherit.}
             choice: {type: string, enum: [inherit, admin, host]}
             locked: {type: boolean}
         windows_roles: {type: string, description: 'Configured service roles separated by + or - for none. Omitted while using local settings.'}
@@ -11616,6 +11710,28 @@ components:
       properties:
         revocationReconciliationRequired: {type: boolean, description: Compare issuing CA revocations against independent records before leaving quarantine.}
         hookAvailable: {type: boolean, description: Whether the active release contains the external backup hook.}
+        maintenance:
+          type: object
+          description: >-
+            Global console administrators only. Omitted if the work check is unavailable.
+            Separate observations can overlap or change between reads. No hold, fencing,
+            failover or off-host verification. Absence of blockers is not clearance to stop.
+          additionalProperties: false
+          required: [checkedAt, queued, running, inProcess, quarantined]
+          properties:
+            checkedAt: {type: string, format: date-time, description: Server time at the end of the work check.}
+            queued: {type: integer, minimum: 0, description: All queued jobs including delayed retries.}
+            running: {type: integer, minimum: 0, description: All jobs recorded as running.}
+            inProcess: {type: integer, minimum: 0, description: Local engine passes. Can overlap with running jobs.}
+            quarantined: {type: boolean, description: Restore quarantine was open.}
+            blocker:
+              type: object
+              description: One outstanding host operation, agent update or notification from the update preflight.
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: {type: string}
+                jobId: {type: string, description: Associated host operation job when available.}
         manualBackup:
           type: object
           additionalProperties: false
@@ -12415,7 +12531,26 @@ components:
         sightingId: {type: string}
         certificateId: {type: string}
         lastStatus: {type: string}
-        lastExpiry: {type: string, format: date-time}
+        lastExpiry:
+          type: string
+          format: date-time
+          description: Expiry from the last successful observation of this revision. Historical when the latest attempt failed.
+        lastCheckedAt:
+          type: string
+          format: date-time
+          description: Time of the latest attempt for this endpoint revision, including failures. List only.
+        lastTrust:
+          type: object
+          description: List only. VERNIMP probe evidence when the latest attempt for this revision observed a leaf. Unlike lastExpiry, absent after a failed attempt. No client trust or fingerprint comparison is implied.
+          required: [issuer, chainResult, nameMatches]
+          properties:
+            issuer: {type: string}
+            chainResult: {type: string}
+            nameMatches: {type: boolean, nullable: true}
+            trustRoots:
+              type: array
+              description: Root sets considered by the probe, not the identity of a particular trust anchor.
+              items: {type: string}
         latest:
           $ref: '#/components/schemas/MonitorObservation'
         lastServed:
@@ -12941,6 +13076,23 @@ components:
               optional_params:
                 type: array
                 items: {type: string}
+              pem_templates:
+                type: array
+                description: >-
+                  Setup suggestions for generic_unit only. Each uses separate fullchain_path and
+                  key_path files and a mandatory direct TLS endpoint. The service owner choice
+                  requires the operator to supply key_uid. The template is never sent as a binding
+                  parameter and grants no host permissions. The host chooses the test and activation.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [label, unit, port, key_owner, guidance]
+                  properties:
+                    label: {type: string}
+                    unit: {type: string}
+                    port: {type: integer, minimum: 1, maximum: 65535}
+                    key_owner: {type: string, enum: [root, service]}
+                    guidance: {type: string}
               options:
                 type: array
                 description: Optional delivery settings stored in the binding params map.
@@ -13234,6 +13386,9 @@ components:
           nullable: true
           description: When that read-back was made.
         servedNames: {$ref: '#/components/schemas/LeafNames'}
+        servedIssuer:
+          type: string
+          description: Issuer DN from a public leaf of this deployment's certificate whose SHA-256 fingerprint equals the one observed on the wire. Omitted if unresolved. Does not imply chain trust or a match to the intended version.
         servedNotAfter:
           type: string
           format: date-time
@@ -14994,6 +15149,47 @@ components:
       type: object
       additionalProperties: false
       properties:
+        coverage:
+          type: object
+          additionalProperties: false
+          description: Administrator preview only, outside MCP. Optional advisory inventory for replaced objects and objects matching other versions of this certificate. FortiGate may omit references. An empty set of reported uses never authorizes removal.
+          required: [reportLimit, partialSelectors, truncated, objects]
+          properties:
+            reportLimit:
+              type: integer
+              description: Maximum usage reports read across the device inventory.
+            partialSelectors:
+              type: boolean
+              description: Some selections were ambiguous, missing or different between inventory and planning.
+            truncated:
+              type: boolean
+              description: More than 128 objects and use rows combined. Check the device directly.
+            objects:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [object, replaced, report]
+                properties:
+                  object:
+                    type: string
+                  replaced:
+                    type: boolean
+                    description: At least one planned selection replaces this object.
+                  report:
+                    type: string
+                    enum: [read, limited, incomplete, unavailable]
+                    description: Usage report read, query limit reached, inconsistent report or no report requested. The device may omit uses even when read.
+                  bindings:
+                    type: array
+                    description: Supported selector keys retaining this object, independent of configured binding ownership.
+                    items:
+                      type: string
+                  other:
+                    type: array
+                    description: Unsupported selectors or references the adapter cannot explain. Notes for replaced objects may repeat these references.
+                    items:
+                      type: string
         objectName:
           type: string
         objectExists:
