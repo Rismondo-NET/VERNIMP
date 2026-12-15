@@ -29,10 +29,12 @@ type DNSTestStep struct {
 
 // DNSTestResult is what a DNS profile test did, step by step.
 type DNSTestResult struct {
-	Zone   string
-	Record string
-	OK     bool
-	Steps  []DNSTestStep
+	Zone           string
+	Record         string
+	OK             bool
+	Steps          []DNSTestStep
+	CleanupPending bool
+	value          string // unique public test value, also links the two audit events
 }
 
 // doTestDNSProfile writes one TXT record under _acme-challenge of a zone of the
@@ -73,6 +75,7 @@ func (s *Service) doTestDNSProfile(ctx context.Context, actor, id, zone string) 
 	// 17 + 26 characters: as long as the value of a DNS-01 challenge, which is the
 	// only length some providers (acme-dns) accept.
 	value := "vernimp-dns-test-" + hex.EncodeToString(raw[:])
+	out.value = value
 	record := "_acme-challenge." + zone + "."
 	// A provider that answers only through a CNAME of its own writes at the name
 	// the CNAME points to; the test says so, and checks the CNAME.
@@ -115,6 +118,9 @@ func (s *Service) doTestDNSProfile(ctx context.Context, actor, id, zone string) 
 		if err != nil {
 			return err
 		}
+		if !slices.Equal(current.Zones, p.Zones) {
+			return conflictf("the zones changed before the test started. Refresh DNS providers and choose a zone again")
+		}
 		if current.CredentialSecretID != p.CredentialSecretID || current.Status == store.StatusCredentialRejected {
 			return conflictf("the DNS credential changed or was refused before the test started. Refresh the profile and check the credential")
 		}
@@ -122,7 +128,7 @@ func (s *Service) doTestDNSProfile(ctx context.Context, actor, id, zone string) 
 			return err
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "dns_profile.test.started", ObjectType: "dns_profile", ObjectID: p.ID,
-			Detail: map[string]any{"zone": zone, "record": strings.TrimSuffix(writeAt, "."), "value": value}})
+			Detail: map[string]any{"zone": zone, "record": strings.TrimSuffix(writeAt, "."), "value": value, "cleanupPending": true}})
 	})
 	if err != nil {
 		return out, err
@@ -151,15 +157,16 @@ func (s *Service) doTestDNSProfile(ctx context.Context, actor, id, zone string) 
 			if r, ok := prov.(dnsprovider.Retaining); ok {
 				step("remove record", true, "not removed: "+r.Retains())
 			} else if e, ok := remote.As(err); ok && e.RetryAfter > 0 {
+				out.CleanupPending = true
 				step("remove record", false, "Cleanup deferred. "+checkTestRecord(writeAt, value))
 			} else {
-				s.cleanUp(ctx, p, prov, writeAt, value, step, false)
+				out.CleanupPending = !s.cleanUp(ctx, p, prov, writeAt, value, step, false)
 			}
 		}
 	} else {
 		step("create record", true, "a TXT record with a test value was written at "+strings.TrimSuffix(writeAt, "."))
 		s.lookFor(ctx, prov, p, writeAt, value, step)
-		s.cleanUp(ctx, p, prov, writeAt, value, step, true)
+		out.CleanupPending = !s.cleanUp(ctx, p, prov, writeAt, value, step, true)
 	}
 	return s.finishDNSTest(ctx, actor, p, out), nil
 }
@@ -173,7 +180,7 @@ const cleanUpLimit = 30 * time.Second
 
 // cleanUp removes the test record on a context that survives the cancellation of
 // the request, with a bound of its own.
-func (s *Service) cleanUp(request context.Context, p store.DNSProfile, prov dnsprovider.Provider, record, value string, step func(string, bool, string), report bool) {
+func (s *Service) cleanUp(request context.Context, p store.DNSProfile, prov dnsprovider.Provider, record, value string, step func(string, bool, string), report bool) bool {
 	ctx, cancel := clock.WithTimeout(context.WithoutCancel(request), cleanUpLimit)
 	defer cancel()
 	err := prov.CleanUp(ctx, record, value)
@@ -187,6 +194,7 @@ func (s *Service) cleanUp(request context.Context, p store.DNSProfile, prov dnsp
 			step("remove record", true, "the test record was removed")
 		}
 	}
+	return err == nil
 }
 
 func errText(err error) string {
@@ -266,11 +274,11 @@ func (s *Service) finishDNSTest(ctx context.Context, actor string, p store.DNSPr
 			outcome = audit.OutcomeFailed
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "dns_profile.test.finished", ObjectType: "dns_profile", ObjectID: p.ID, Outcome: outcome,
-			Detail: map[string]any{"zone": out.Zone, "steps": len(out.Steps)}})
+			Detail: map[string]any{"zone": out.Zone, "steps": len(out.Steps), "value": out.value, "cleanupPending": out.CleanupPending}})
 	})
 	if err != nil {
 		out.OK = false
-		out.Steps = append(out.Steps, DNSTestStep{Name: "record result", Detail: "Could not confirm and save the test result. Check History and run the test again."})
+		out.Steps = append(out.Steps, DNSTestStep{Name: "record result", Detail: "The test result could not be saved. Check the record in History. Profile changes stay blocked until the interrupted test is investigated."})
 		s.Log.Warn("could not audit a DNS profile test", "profile", p.ID, "error", err.Error())
 	}
 	return out

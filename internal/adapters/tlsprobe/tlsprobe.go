@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/leafnames"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 )
@@ -41,6 +42,7 @@ type Result struct {
 	SubjectCN             string `json:"-"`
 	IssuerCN              string `json:"-"`
 	ServedLeafFingerprint string
+	ServedNames           *leafnames.Names `json:"-"`
 	ServedNotAfter        time.Time
 	ServedLeafSPKI        string
 	FingerprintMatch      bool
@@ -90,6 +92,7 @@ func (p *Prober) Probe(ctx context.Context, d *netguard.Dialer, r Request) Resul
 		SubjectCN:             leaf.Subject.CommonName,
 		IssuerCN:              leaf.Issuer.CommonName,
 		ServedLeafFingerprint: pki.Fingerprint(leaf),
+		ServedNames:           leafnames.FromCertificate(leaf),
 		ServedNotAfter:        leaf.NotAfter,
 		ServedLeafSPKI:        pki.SPKIFingerprint(leaf),
 		PresentedCerts:        len(certs),

@@ -427,6 +427,29 @@ func TestUnclearOrRefusingPreflightsOfferNothing(t *testing.T) {
 	}
 }
 
+func TestPreflightRequiresTheNTDSKeyLinkBeforeRotation(t *testing.T) {
+	t.Parallel()
+	f := newInitFixture(t)
+	facts := adoptFacts()
+	facts.NTDS = workerchan.NTDSStoreFacts{State: workerchan.StoreRead, Count: 1,
+		Entries: []workerchan.NTDSEntry{{Fingerprint: initServed, HasKey: false}}}
+	v := f.preflight("ver_served", &facts)
+	if v.Status != PreflightObserved || v.Offer != nil || v.Assessment.State != workerchan.PreflightRefused ||
+		v.Assessment.Reason != workerchan.ReasonNTDSKeyMissing || !strings.Contains(v.Assessment.Sentence, "NTDS Personal") ||
+		v.Facts.NTDS.Entries[0].HasKey || !v.Facts.Served.KeyUsable {
+		t.Fatalf("the matching certificate still needs its NTDS key link: %+v", v.Assessment)
+	}
+	in := BindingInitializationInput{Preflight: v.Preflight, VersionID: v.VersionID, Mode: approval.InitializeAdoptServed, Baseline: initServed}
+	if _, err := f.admin().StartBindingInitialization(f.confirmed(t.Context()), "cons", "bind", start(in, "k")); err == nil {
+		t.Fatal("a missing NTDS key link allowed a new adoption")
+	}
+	facts.NTDS.Entries[0].HasKey = true
+	again := f.preflight("ver_served", &facts)
+	if again.Assessment.State != workerchan.PreflightRotation || again.Offer != nil || len(f.approvals()) != 0 || f.jobs() != 0 {
+		t.Fatal("only a rotation should be indicated after the read-only recheck")
+	}
+}
+
 func TestTheStartRevalidatesEverythingAndLeavesNoApproval(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {

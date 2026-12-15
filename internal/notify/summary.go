@@ -154,7 +154,7 @@ func (s *Service) digest(ctx context.Context, q store.Querier, r Rule, from, due
 	if err != nil {
 		return d, err
 	}
-	d.Deliveries, err = section("deployment", `SELECT d.id,c.name||' on '||u.name,'Verified on the wire',d.verified_ms
+	d.Deliveries, err = section("deployment", `SELECT d.id,c.name||' on '||coalesce(u.removed_name,u.name),'Verified on the wire',d.verified_ms
   FROM deployments d JOIN certificates c ON c.id=d.certificate_id JOIN consumers u ON u.id=d.consumer_id
   WHERE d.stage='verified' AND d.verified_ms>=? AND d.verified_ms<?`+allow+`ORDER BY d.verified_ms,d.id`, fromMS, dueMS, scope, scope)
 	if err != nil {

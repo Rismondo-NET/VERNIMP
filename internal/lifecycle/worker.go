@@ -214,8 +214,16 @@ func (s *Service) WorkerSourceAllowed(environment, address, reviewed string) err
 		}
 	}
 	envs := s.Environments
-	err = envs.DevicePolicy(environment, environment == store.EnvLab).
-		CheckReviewed(addr.String(), addr, exact, &envs.LabDevices, &envs.StagingDevices, &envs.ProductionDevices)
+	policy := envs.DevicePolicy(environment, environment == store.EnvLab)
+	var reserved netguard.AddressList
+	if envs.LiveDevices != nil {
+		// A grant (even a withdrawn one) owns the address. A host's
+		// old reviewed exception must never restore or relabel it.
+		current := envs.LiveDevices.Snapshot()
+		policy.Within = current.Addresses[environment]
+		reserved = current.Reserved
+	}
+	err = policy.CheckReviewed(addr.String(), addr, exact, &envs.LabDevices, &envs.StagingDevices, &envs.ProductionDevices, &reserved)
 	if err == nil {
 		return nil
 	}
@@ -391,7 +399,9 @@ func (a Acting) WorkerRequest(ctx context.Context, action, address string, leaf 
 			return nil, err
 		}
 		out := WorkerPoll{Lease: lease}
-		if !a.s.RequestPolicy.Disabled {
+		// Code issuance is optional. A failed policy read must not lose a
+		// work lease already committed by PollBinary.
+		if policy, err := a.s.effectiveRequestPolicy(ctx, a.s.DB.SQL()); err == nil && !policy.Disabled {
 			out.RequestCode = a.s.deviceCodes.issue(a.s.Clock.Now(), leaf.Subject.CommonName, peer)
 		}
 		return out, nil

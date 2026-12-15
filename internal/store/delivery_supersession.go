@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 )
 
 // PlaceTakeover identifies the terminal delivery whose read-back replaced a
@@ -26,6 +29,7 @@ func DeliveryTakeovers(ctx context.Context, q Querier, laterID string) ([]PlaceT
 		JOIN deployment_bindings observed ON observed.deployment_id=later.id
 			AND observed.binding_id=prior.binding_id AND observed.binding_key=prior.binding_key AND observed.superseded_by=''
 		WHERE older.mode='deploy' AND older.state IN ('needs_attention','failed')
+			AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=older.id)
 			AND later.mode='deploy' AND later.state IN ('succeeded','rolled_back')
 			AND (observed.state IN ('bound','verified','restored')
 				OR (later.state='rolled_back' AND observed.state='planned' AND json_array_length(observed.previous)>0))
@@ -82,27 +86,61 @@ const newerFinishedDelivery = `SELECT 1 FROM deployments later
 		AND (later.created_ms,later.rowid)>(d.created_ms,d.rowid)
 		AND later.state IN ('succeeded','rolled_back')`
 
+// Only the latest completed outcome can still represent a rollback alert.
+// Match rollback.Finished: a compensating rollback still reports the failure,
+// while a requested rollback only needs attention for an unproved restore.
+func unresolvedRollbackID(ctx context.Context, q Querier, consumerID, certificateID string) (string, error) {
+	var id, code string
+	err := q.QueryRowContext(ctx, `SELECT d.id,d.failure_code FROM deployments d
+		WHERE d.consumer_id=? AND d.certificate_id=? AND d.state='rolled_back'
+			AND d.superseded_by='' AND NOT EXISTS (`+newerFinishedDelivery+`)`, consumerID, certificateID).Scan(&id, &code)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if code == cause.RolledBackByAdmin {
+		places, err := ListDeploymentBindings(ctx, q, id)
+		if err != nil {
+			return "", err
+		}
+		if !slices.ContainsFunc(places, DeploymentBinding.RestoredUnverified) {
+			return "", nil
+		}
+	}
+	return id, nil
+}
+
 // LatestUnresolvedDeliveryFailure returns the failure still represented by the
 // shared alert. Older failures only remain relevant while they hold a changed
 // place. Newer failures can need attention before any write, unless their job
 // was cancelled: a retired delivery changed nothing and will not run again.
 func LatestUnresolvedDeliveryFailure(ctx context.Context, q Querier, consumerID, certificateID string) (string, bool, error) {
+	rollbackID, err := unresolvedRollbackID(ctx, q, consumerID, certificateID)
+	if err != nil {
+		return "", false, err
+	}
 	var message string
 	// Older deployments stored the bare failure. Use the matching job outcome
 	// to recover its step when refreshing one of those alerts.
-	err := q.QueryRowContext(ctx, `SELECT COALESCE((
+	err = q.QueryRowContext(ctx, `SELECT COALESCE((
 		SELECT 'step ' || json_extract(a.detail,'$.step') || ': ' || d.last_error FROM audit_log a
-		WHERE a.object_type='job' AND a.object_id=d.job_id AND a.action IN ('job.needs_attention','job.failed')
+		WHERE d.state<>'rolled_back' AND a.object_type='job' AND a.object_id=d.job_id AND a.action IN ('job.needs_attention','job.failed')
 			AND json_extract(a.detail,'$.error')=d.last_error
 		ORDER BY a.seq DESC LIMIT 1
 	), d.last_error) FROM deployments d
-		WHERE d.consumer_id=? AND d.certificate_id=? AND d.state IN ('needs_attention','failed')
-		AND (EXISTS (SELECT 1 FROM deployment_bindings p
-			WHERE p.deployment_id=d.id AND p.state<>'planned' AND p.superseded_by=''
-				AND NOT EXISTS (SELECT 1 FROM json_each(p.previous) WHERE value=d.object_name))
-			OR (NOT EXISTS (`+newerFinishedDelivery+`)
-				AND NOT EXISTS (SELECT 1 FROM jobs WHERE id=d.job_id AND state='cancelled')))
-		ORDER BY d.updated_ms DESC, d.rowid DESC LIMIT 1`, consumerID, certificateID).Scan(&message)
+		WHERE d.consumer_id=? AND d.certificate_id=? AND (
+			(d.state='rolled_back' AND d.id=NULLIF(?, ''))
+			OR (d.state IN ('needs_attention','failed') AND (
+				EXISTS (SELECT 1 FROM deployment_bindings p
+					WHERE p.deployment_id=d.id AND p.state<>'planned' AND p.superseded_by=''
+						AND NOT EXISTS (SELECT 1 FROM json_each(p.previous) WHERE value=d.object_name))
+				OR (NOT EXISTS (`+newerFinishedDelivery+`)
+					AND NOT EXISTS (SELECT 1 FROM jobs WHERE id=d.job_id AND state='cancelled'))
+			))
+		)
+		ORDER BY d.updated_ms DESC, d.rowid DESC LIMIT 1`, consumerID, certificateID, rollbackID).Scan(&message)
 	if err == sql.ErrNoRows {
 		return "", false, nil
 	}
@@ -158,6 +196,7 @@ func NewerPlaceConflict(ctx context.Context, q Querier, deploymentID, bindingKey
 		SELECT later.id FROM deployments older JOIN deployments later ON later.consumer_id=older.consumer_id
 		JOIN deployment_bindings p ON p.deployment_id=later.id AND p.binding_key=?
 		WHERE older.id=? AND (later.created_ms, later.rowid)>(older.created_ms, older.rowid)
+			AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=later.id)
 			AND later.mode='deploy' AND (
 				later.state IN ('needs_attention','failed','pending','running','rolling_back')
 				OR (p.state<>'planned' AND NOT EXISTS (

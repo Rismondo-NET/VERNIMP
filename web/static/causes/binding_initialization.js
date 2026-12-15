@@ -21,6 +21,8 @@
     // What the check found on the host and why it allows no first setup.
     binding_ldaps_machine_store_unavailable: settled('alert', 'the agent could not read Local Computer Personal',
       'Nothing was decided. Check that the agent can read the Local Computer Personal store on the host, then check again.'),
+    binding_ldaps_ntds_key_missing: settled('key', 'the NTDS certificate has no private key link',
+      'Check the link to the existing private key in NTDS Personal on the domain controller, then check LDAPS setup again.'),
     binding_ldaps_served_not_local: settled('devices', 'the served certificate is not in Local Computer Personal',
       'VERNIMP can adopt only a certificate the domain controller holds in Local Computer Personal. Find where the served certificate comes from on the host and settle it there, then check again.'),
     binding_ldaps_served_key_unusable: settled('key', 'the served certificate has no usable private key',

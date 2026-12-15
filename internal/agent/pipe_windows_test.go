@@ -410,7 +410,7 @@ func TestTrayStatusWindowLifecycle(t *testing.T) {
 			}
 			return ok != 0
 		}
-		if read(w.panel.values[0]) != "win.lab.example" || enabled(w.panel.open) || enabled(w.panel.request) || !enabled(w.panel.setup) {
+		if read(w.panel.values[0]) != "win.lab.example" || enabled(w.panel.diagnostics) || enabled(w.panel.open) || enabled(w.panel.request) || !enabled(w.panel.setup) {
 			t.Fatal("unexpected initial status")
 		}
 		user32.NewProc("SetFocus").Call(w.panel.setup)
@@ -427,9 +427,24 @@ func TestTrayStatusWindowLifecycle(t *testing.T) {
 		if read(w.panel.summary) != "Delivery allowed" || !enabled(w.panel.open) || !enabled(w.panel.request) || enabled(w.panel.setup) {
 			t.Fatal("native controls did not refresh")
 		}
+		if !enabled(w.panel.diagnostics) || read(w.panel.diagnostics) != "Certificates and bindings" {
+			t.Fatal("status needs a direct link to this host's report")
+		}
+		user32.NewProc("SetFocus").Call(w.panel.diagnostics)
+		w.status.Hostname = "bad host?"
+		w.updateStatus()
+		focus, _, _ = user32.NewProc("GetFocus").Call()
+		if enabled(w.panel.diagnostics) || focus != w.panel.nav[statusOverview] {
+			t.Fatal("invalid host left a report action or stranded focus")
+		}
+		w.status.Hostname = "win.lab.example"
+		w.updateStatus()
 		h := w.panel.hwnd
 		for i, title := range []string{"Connected", "Connection", "Certificate requests", "Agent software"} {
 			traySend.Call(w.panel.nav[i], 0xf5, 0, 0) // BM_CLICK
+			if enabled(w.panel.diagnostics) != (i == statusOverview) {
+				t.Fatalf("page %d: unexpected diagnostics visibility", i)
+			}
 			if w.panel.page != i || read(w.panel.heading) != title || read(w.panel.nav[i]) != statusPages[i]+", selected" {
 				t.Fatalf("page %d: heading %q", i, read(w.panel.heading))
 			}

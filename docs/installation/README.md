@@ -156,7 +156,9 @@ Production issuance and writes to production devices always require an approval 
 
 ## 8. Back up the data and the key
 
-A daily timer writes a verified archive and keeps the newest 14. To create one now and check the result:
+A daily timer writes a verified archive and keeps the newest 14. In **Settings → Backup**, choose **Back up now** as a global administrator. Read **Manual backup** and match its filename with the [recorded archive and audit position](../RUNBOOK.md#create-and-check-a-backup). If the result is unconfirmed, check the server folder and audit history before starting another backup. The next scheduled retention pass includes this archive.
+
+To check the scheduled backup service itself, run these commands on the server as root.
 
 ```bash
 systemctl start vernimpd-backup.service
@@ -165,7 +167,7 @@ journalctl -u vernimpd-backup.service -b -n 20 --no-pager
 
 Require a successful run and a new `Verified archive published` entry. Then protect three things, each in its own place.
 
-- **Archives.** Copy the `.vbackup` files from `backups/` in the data directory to versioned or immutable off-host storage. For an external backup tool, run `/bin/sh /opt/vernimp/current/deploy/backup-hook.sh` as root before each job and treat a nonzero exit as failure.
+- **Archives.** Copy the `.vbackup` files from `backups/` in the data directory to versioned or immutable off-host storage. For the standard data directory, run `/bin/sh /opt/vernimp/current/deploy/backup-hook.sh` as root before each external job and treat a nonzero exit as failure. The supplied hook writes to `/var/lib/vernimp/backups`. With a custom data directory, verify which folder the external job captures and check for the new archive there.
 - **Key-encryption key.** `/etc/vernimp/kek` unlocks every stored private key and credential, and the archives are useless without it. Record it once, with its version (`kek_version` in the configuration), in a secret store or on offline media. Keep it apart from the archives and never include it in the backup job.
 - **Host configuration.** Keep `/etc/vernimp/vernimpd.json` and, if you configured them, the release key files `/etc/vernimp/release-keys.json` and `/etc/vernimp/release-rotation.json`.
 

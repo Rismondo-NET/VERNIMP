@@ -20,6 +20,12 @@
     saveSetupGuide: ['PUT', '/api/v1/setup-guide'],
     finishSetupGuide: ['POST', '/api/v1/setup-guide/finish'],
     users: ['GET', '/api/v1/users'],
+    accessPolicy: ['GET', '/api/v1/settings/access-policy'],
+    changeAccessPolicy: ['PUT', '/api/v1/settings/access-policy'],
+    changePassword: ['POST', '/api/v1/session/password'],
+    resetPassword: ['POST', '/api/v1/users/{id}/reset-password'],
+    changeRole: ['POST', '/api/v1/users/{id}/role'],
+    retireUser: ['POST', '/api/v1/users/{id}/retire'],
     teams: ['GET', '/api/v1/teams'],
     teamAccess: ['GET', '/api/v1/team-access'],
     portalOptions: ['GET', '/api/v1/requests/options'],
@@ -40,6 +46,10 @@
     authOptions: ['GET', '/api/v1/auth/options?problem={problem}'],
     reauthAdministration: ['POST', '/api/v1/auth/reauth'],
     consoleAddress: ['GET', '/api/v1/settings/console-address'],
+    deviceAddresses: ['GET', '/api/v1/settings/device-addresses'],
+    checkDeviceAddress: ['POST', '/api/v1/settings/device-addresses/check'],
+    reauthDeviceAddresses: ['POST', '/api/v1/settings/device-addresses/reauth'],
+    changeDeviceAddresses: ['PUT', '/api/v1/settings/device-addresses'],
     consoleNames: ['GET', '/api/v1/console/names'],
     setConsoleAddress: ['PUT', '/api/v1/settings/console-address'],
     mcpSettings: ['GET', '/api/v1/settings/mcp'],
@@ -64,9 +74,13 @@
     activateSignIn: ['POST', '/api/v1/auth/entra/credential/activate'],
     deactivateSignIn: ['POST', '/api/v1/auth/entra/deactivate'],
     caProfiles: ['GET', '/api/v1/ca-profiles'],
+    deleteCaProfile: ['DELETE', '/api/v1/ca-profiles/{id}'],
+    issuanceSettings: ['GET', '/api/v1/settings/issuance'],
+    saveIssuanceSettings: ['PUT', '/api/v1/settings/issuance'],
     certificateTemplates: ['GET', '/api/v1/ca-profiles/{id}/templates'],
     createCertificateTemplate: ['POST', '/api/v1/ca-profiles/{id}/templates'],
     updateCertificateTemplate: ['PUT', '/api/v1/ca-profiles/{id}/templates/{templateId}'],
+    deleteCertificateTemplate: ['DELETE', '/api/v1/ca-profiles/{id}/templates/{templateId}'],
     assignCertificateTemplates: ['POST', '/api/v1/ca-profiles/{id}/template-assignments'],
     createAdcsProfile: ['POST', '/api/v1/ca-profiles/adcs'],
     updateAdcsProfile: ['PUT', '/api/v1/ca-profiles/{id}/adcs'],
@@ -100,8 +114,11 @@
     csrRequest: ['GET', '/api/v1/csr-requests/{id}'],
     signCSR: ['POST', '/api/v1/csr-requests/{id}/sign'],
     dnsProfiles: ['GET', '/api/v1/dns-profiles'],
+    setDnsZones: ['PUT', '/api/v1/dns-profiles/{id}/zones'],
+    deleteDnsProfile: ['DELETE', '/api/v1/dns-profiles/{id}'],
     dnsProviders: ['GET', '/api/v1/dns-providers'],
     testDnsProfile: ['POST', '/api/v1/dns-profiles/{id}/test'],
+    acknowledgeDnsTestCleanup: ['POST', '/api/v1/dns-profiles/{id}/test-cleanup'],
     createDnsProfile: ['POST', '/api/v1/dns-profiles'],
     setDnsCredential: ['PUT', '/api/v1/dns-profiles/{id}/credential'],
     connectionProfiles: ['GET', '/api/v1/connection-profiles'],
@@ -116,6 +133,7 @@
     certificates: ['GET', '/api/v1/certificates'],
     certificateInventory: ['GET', '/api/v1/certificates?include=archived'],
     archiveCertificate: ['PUT', '/api/v1/certificates/{id}/archived'],
+    replaceCertificateNames: ['POST', '/api/v1/certificates/{id}/replacement'],
     reportCertificates: ['GET', '/api/v1/certificates?include=binding_ids'],
     createCertificate: ['POST', '/api/v1/certificates'],
     certificate: ['GET', '/api/v1/certificates/{id}'],
@@ -132,6 +150,7 @@
     refreshCAA: ['POST', '/api/v1/certificates/{id}/dns-plan/caa'],
     previewDnsPlan: ['POST', '/api/v1/dns-plan'],
     backupStatus: ['GET', '/api/v1/backup-status'],
+    createBackup: ['POST', '/api/v1/backups'],
     monitoringStatus: ['GET', '/api/v1/settings/monitoring'],
     setHeartbeat: ['PUT', '/api/v1/settings/heartbeat'],
     setMetricsSettings: ['PUT', '/api/v1/settings/metrics'],
@@ -141,6 +160,7 @@
     hosts: ['GET', '/api/v1/hosts'],
     discoverySources: ['GET', '/api/v1/discovery/sources'],
     setDiscoveryNetworks: ['PUT', '/api/v1/discovery/networks'],
+    discoveryManaged: ['GET', '/api/v1/discovery/managed'],
     discoverySummary: ['GET', '/api/v1/discovery/summary'],
     discoverySightings: ['GET', '/api/v1/discovery/sightings?match={match}&finding={finding}&expiresBy={expiresBy}&offset={offset}&limit={limit}'],
     discoverySighting: ['GET', '/api/v1/discovery/sightings/{id}'],
@@ -223,7 +243,9 @@
     pauseCertificate: ['PUT', '/api/v1/certificates/{id}/paused'],
     consumers: ['GET', '/api/v1/consumers'],
     removeConsumer: ['DELETE', '/api/v1/consumers/{id}'],
+    archiveConsumer: ['POST', '/api/v1/consumers/{id}/archive'],
     renameConsumer: ['PUT', '/api/v1/consumers/{id}/name'],
+    moveConsumer: ['POST', '/api/v1/consumers/{id}/move'],
     deviceRequestOptions: ['POST', '/api/v1/device-requests/options'],
     deviceRequests: ['GET', '/api/v1/device-requests'],
     submitDeviceRequest: ['POST', '/api/v1/device-requests'],
@@ -231,6 +253,7 @@
     createConsumer: ['POST', '/api/v1/consumers'],
     consumer: ['GET', '/api/v1/consumers/{id}'],
     probeBinding: ['POST', '/api/v1/consumers/{id}/bindings/{bindingId}/probe'],
+    setBindingEndpoints: ['PUT', '/api/v1/consumers/{id}/bindings/{bindingId}/endpoints'],
     // The first setup of one binding (ui-contract.md): a read-only check on the host, its result, a
     // read-only review of the start, and the start itself with a fresh confirmation.
     bindingPreflight: ['POST', '/api/v1/consumers/{id}/bindings/{bindingId}/preflights'],
@@ -261,6 +284,7 @@
     retryDeployment: ['POST', '/api/v1/deployments/{id}/retry'],
     rollbackDeployment: ['POST', '/api/v1/deployments/{id}/rollback'],
     retireDeployment: ['POST', '/api/v1/deployments/{id}/retire'],
+    stopDeployment: ['POST', '/api/v1/deployments/{id}/stop'],
     resolveUpload: ['POST', '/api/v1/deployments/{id}/upload-resolution'],
     jobs: ['GET', '/api/v1/jobs'],
     job: ['GET', '/api/v1/jobs/{id}'],
@@ -300,6 +324,11 @@
       this.sample = isSample;
       this.cause = cause;
       this.updateHold = updateHold;
+    }
+
+    // A success status with an unreadable or unexpected reply cannot confirm a write.
+    get outcomeUnknown() {
+      return this.unreachable || (this.status >= 200 && this.status < 300) || (this.status >= 500 && !this.updateHold);
     }
   }
 
@@ -379,7 +408,7 @@ ${JSON.stringify(body)}`);
         credentials: 'same-origin',
         cache: 'no-store',
         redirect: 'error',
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+        signal: AbortSignal.timeout(name === 'createBackup' ? 60000 : TIMEOUT_MS),
       });
       if (BINARY.has(name) && response.ok && response.headers.get('Content-Type')?.split(';')[0] === 'application/pkix-cert')
         return await response.arrayBuffer();
@@ -403,6 +432,10 @@ ${JSON.stringify(body)}`);
     let data = null;
     if (response.status === 503 && HOLD_TEXT.test(text))
       throw new ApiError(HOLD_WORDS, { status: 503, updateHold: true, retryAfter: retryAfterSeconds(response.headers.get('Retry-After')) });
+    if (response.ok && response.status !== 204 && (name === 'deleteCertificateTemplate' || name === 'setBindingEndpoints'))
+      throw new ApiError('The server did not confirm the change. Reload the item to check its state.', { status: response.status });
+    if (response.ok && response.status !== 200 && (name === 'stopDeployment' || name === 'retireDeployment'))
+      throw new ApiError('The server did not confirm the delivery and job.', { status: response.status });
     if (text) {
       try {
         data = JSON.parse(text);

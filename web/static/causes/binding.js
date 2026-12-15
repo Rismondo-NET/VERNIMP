@@ -5,6 +5,8 @@
   const checkUpload = 'Retry delivery reads the system again. An administrator can open the delivery and check the upload before confirming that it was not applied.';
 
   register({
+    binding_review_changed: { ...plain('alert', 'the bindings changed after review',
+      'Nothing was written. Check LDAPS again and review all destinations before resuming delivery.', '#consumers', 'Open consumers'), retry: false },
     binding_endpoint_changed: plain('swap', 'the published address is not what was expected', 'Nothing was written. Check the application and its published address.'),
     binding_upload_not_observed: plain('alert', 'the upload was not observed', 'The configured certificate must be read before another upload. Retry reads it first.', undefined),
     binding_prior_upload_unresolved: {

@@ -75,6 +75,41 @@ test('the certificate page says that allowing delivery can start the ready versi
   assert.doesNotMatch(page, /Allow delivery on the host before delivering/);
 });
 
+test('a delivery stays readable without job details and restores actions only after a successful reload', async () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-teams', 'views-ops']);
+  const available = { allowed: true };
+  const answers = {
+    deployment: { id: 'd', certificateId: 'cert', certificateName: 'Portal', consumerId: 'web', consumerName: 'App',
+      jobId: 'j', mode: 'deploy', state: 'needs_attention', stage: 'issued', versionNumber: 1,
+      bindings: [{ bindingId: 'site', binding: 'Portal login', state: 'binding', kind: 'app' }], endpoints: [],
+      observations: [{ host: 'login.example.test', port: 443, fingerprintMatch: false, chainResult: 'trusted' }],
+      actions: { stop: available, checkUpload: available } },
+    certificate: { versions: [] }, consumer: { id: 'web', adapterType: 'cloud' },
+    adapters: { adapters: [{ type: 'cloud', capabilities: { verification_propagation_delay_ns: 1 } }] },
+    job: { id: 'j', state: 'needs_attention' },
+  };
+  let status = 500;
+  V.api.call = async (name) => {
+    assert.ok(Object.hasOwn(answers, name), name);
+    if (name === 'job' && status) throw Object.assign(new V.api.ApiError('raw error'), { status });
+    return answers[name];
+  };
+  const view = V.views.deployment;
+  const page = async () => view.render(await view.load({ id: 'd' })).text;
+  const history = await page();
+  assert.match(history, /Job details are unavailable/);
+  assert.match(history, /Portal login/);
+  assert.match(history, /login\.example\.test:443/);
+  assert.match(history, /data-action="reload-view"/);
+  assert.doesNotMatch(history, /#jobs\/j|raw error|retry-delivery|retire-delivery|rollback-delivery|stop-delivery|check-parked-upload/);
+  for (status of [401, 403, 404, 409, 503]) await assert.rejects(page, (err) => err.status === status);
+  status = 0;
+  const restored = await page();
+  assert.match(restored, /#jobs\/j/);
+  assert.match(restored, /data-action="stop-delivery"/);
+  assert.doesNotMatch(restored, /Job details are unavailable/);
+});
+
 // ---- a delivery to a certificate store ------------------------------------------------------------
 function deploymentPage(places, { state = 'succeeded', stage = 'bound', observations = [] } = {}) {
   const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-ops'], { hash: '#deployments/d' });

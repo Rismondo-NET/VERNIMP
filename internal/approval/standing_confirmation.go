@@ -39,12 +39,12 @@ func (s *Service) standingConfirmation(ctx context.Context, q store.Querier, id 
 			return a, expected, invalid("this approval already has no end date")
 		}
 	} else {
-		giver, err := store.GetUser(ctx, q, a.approver())
+		active, err := isActiveGlobalAdmin(ctx, q, a.approver())
 		if err != nil {
 			return a, expected, err
 		}
-		if !giver.Disabled {
-			return a, expected, invalid("the administrator who confirmed this approval is still active")
+		if active {
+			return a, expected, invalid("the person responsible for this approval still has global administrator access")
 		}
 	}
 	c, err := store.GetCertificate(ctx, q, a.CertificateID)
@@ -88,11 +88,11 @@ func (s *Service) ConfirmStanding(ctx context.Context, actor string, expected St
 		if err := CheckConfirmation(ctx, tx); err != nil {
 			return err
 		}
-		user, err := store.GetUser(ctx, tx, actor)
+		active, err := isActiveGlobalAdmin(ctx, tx, actor)
 		if err != nil {
 			return err
 		}
-		if user.Disabled || !authz.Allow(authz.Role(user.Role), authz.Manage) {
+		if !active {
 			return authz.ErrRole
 		}
 		a, current, err := s.standingConfirmation(ctx, tx, expected.ApprovalID, expected.RemoveEndDate)

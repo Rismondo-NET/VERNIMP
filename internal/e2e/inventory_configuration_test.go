@@ -16,6 +16,15 @@ func init() {
 			"certificateIds": []string{w.certID}, "templateId": "default",
 		})
 		c.must(204, "PUT", "/api/v1/ca-profiles/"+spareCA+"/eab", map[string]any{"eabKid": "spare-kid", "eabHmacKey": newEABKey(w.t)})
+		c.must(204, "DELETE", "/api/v1/ca-profiles/"+spareCA, map[string]any{"confirmName": "spare ca"})
+		spareDNS := "/api/v1/dns-profiles/" + w.labDNS("spare dns", "old.example.test")
+		c.must(204, "PUT", spareDNS+"/zones", map[string]any{"expectedZones": []string{"old.example.test"}, "zones": []string{"new.example.test"}})
+		c.must(204, "DELETE", spareDNS, map[string]any{"confirmName": "spare dns"})
+		const issuance = "/api/v1/settings/issuance"
+		view := c.must(200, "GET", issuance, nil)
+		selection := view["current"].(map[string]any)
+		selection["revision"], selection["grantWarningDays"] = view["revision"], 21
+		c.must(204, "PUT", issuance, selection)
 		c.must(200, "POST", "/api/v1/dns-profiles/"+w.dnsID+"/test", map[string]any{})
 		plan := c.must(200, "GET", "/api/v1/certificates/"+w.certID+"/dns-plan", nil)
 		if plan["problem"] != "" || len(objects(plan["domains"])) != 1 {

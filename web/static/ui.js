@@ -136,6 +136,35 @@
       : html`<span class="muted">${none}</span>`;
   const shortFp = (value) => (value ? String(value).slice(0, 16) : '');
 
+  const sameLeaf = (a, b) => typeof a === 'string' && typeof b === 'string' && /^[a-f0-9]{64}$/i.test(a) && a.toLowerCase() === b.toLowerCase();
+  const namedVersion = (versions, fp) => versions?.find((v) => sameLeaf(fp, v.fingerprint));
+  function leafIdentity(fp, versions, endpoint, worker, none, intended) {
+    if (!fp) return fingerprint(fp, none);
+    const text = (s) => typeof s === 'string' ? s.trim() : '';
+    const v = namedVersion(versions, fp);
+    const observed = sameLeaf(fp, endpoint?.servedFingerprint) && endpoint?.servedNames;
+    const leaf = observed || v?.leafNames;
+    const inventory = worker?.observations?.inventory?.result?.certificates;
+    const host = Array.isArray(inventory) && inventory.find((item) => sameLeaf(fp, item.fingerprint))?.details;
+    const friendly = text(host?.friendly_name);
+    const cn = text(leaf?.commonName) || text(host?.common_name);
+    const subject = !cn && text(host?.name);
+    const dns = leaf?.dnsNames || host?.dns_names;
+    const names = Array.isArray(dns) ? dns.map(text).filter(Boolean) : [];
+    const more = leaf?.dnsNames ? leaf.moreDNSNames : host?.more_dns_names;
+    const managed = v || sameLeaf(fp, intended?.versionFingerprint) ? text(intended?.certificateName) : '';
+    const title = friendly || managed;
+    return html`<div class="leaf-identity break">
+      ${title && html`<div><strong>${title}</strong> <span class="muted">${friendly ? '· Windows friendly name' : '· VERNIMP'}</span></div>`}
+      ${(cn || subject) && html`<div><span class="muted">${cn ? 'CN' : 'Subject'}</span> ${cn || subject}</div>`}
+      ${names.length > 0 && html`<div><span class="muted">DNS SAN</span> ${names.slice(0, 3).join(', ')}
+        ${names.length > 3 && html`<details><summary>${names.length - 3} more</summary>${names.slice(3).join(', ')}</details>`}
+        ${more === true && html`<span class="muted"> (partial list)</span>`}</div>`}
+      ${!title && !cn && !subject && !names.length && html`<span class="muted">Name not recorded</span>`}
+      ${!leaf && (cn || subject || names.length > 0) && html`<small>Names from the last host inspection</small>`}
+    </div>${fingerprint(fp, none)}`;
+  }
+
   const title = (heading, description, actions) =>
     html`<div class="page-title">
       <div>
@@ -422,7 +451,7 @@
   V.ui = {
     $, html, put, escape, Markup, nextId, clock, day, span, durationWords, date, dateTime, utcText, when, ago, agoText, chip, environment,
     ENVIRONMENTS, CERTIFICATE_STATES, certificateStatus, pausedNearExpiry, certificateSchedule,
-    expiryState, expiryInner, expiry, fingerprint, shortFp, title, empty, facts, panel, table, fit, slug,
+    expiryState, expiryInner, expiry, fingerprint, shortFp, namedVersion, leafIdentity, title, empty, facts, panel, table, fit, slug,
     may, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
   };
 })();

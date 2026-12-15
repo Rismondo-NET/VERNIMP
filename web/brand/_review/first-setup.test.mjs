@@ -19,7 +19,7 @@ function consoleFor(role, scripts = SCRIPTS, { hash = '' } = {}) {
     actions: { register: (key, fn) => handlers.set(key, fn), run: (key, el) => handlers.get(key)?.(el) },
     app: { session: { user: { role } }, reload() {} }, settingsTitle: () => '', handlers,
   };
-  const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test', hash }, URL, URLSearchParams, Intl, history: { replaceState() {} } });
+  const ctx = vm.createContext({ window: { Vernimp: V }, document: { querySelector: () => null }, location: { origin: 'https://console.example.test', hash }, URL, URLSearchParams, Intl, history: { replaceState() {} } });
   for (const script of ['ui', ...scripts]) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   V.ui.clock.now = () => Date.parse('2026-12-14T09:00:00Z');
   return V;
@@ -68,6 +68,10 @@ const observed = (assessment, facts = {}, extra = {}) => ({ jobId: 'job_prefligh
   versionId: 'ver_newest000001', assessment: { needsImport: false, localConsent: true, ...assessment },
   facts: { probe: { outcome: 'closed_without_certificate' }, ntds: { state: 'read', count: 0 }, machine: { state: 'read', count: 0 }, consent: true, ...facts }, ...extra });
 const offer = (mode, baseline = '') => ({ offer: { preflight: 'op_preflight0001', mode, baseline, target: baseline || fp('c'), versionId: baseline ? 'ver_served000001' : 'ver_newest000001' } });
+const selection = (entry = { fingerprint: fp('b'), has_key: true }) => ({
+  probe: { outcome: 'certificate', fingerprint: fp('b') }, ntds: { state: 'read', count: 1, entries: [entry] },
+});
+const localLeaf = { present: true, fingerprint: fp('f'), has_key: true, key_usable: true, names_dc: true, valid_now: true, usage: 'server_auth', managed: false };
 
 function decision(V, view) {
   const flow = V.firstSetup.newFlow(consumer(ldaps()), ldaps());
@@ -109,16 +113,119 @@ test('without an offer, local consent or a recent check, the result never offers
   assert.match(superseded.text, /Later work on dc01\.lab\.example\.test replaced what this check read/);
   const noOffer = decision(V, observed({ state: 'first_activation' }));
   assert.equal(noOffer.primary, '', 'no offer from the server: nothing to review');
-  const rotation = decision(V, observed({ state: 'rotation', baseline: fp('b') }, { probe: { outcome: 'certificate', fingerprint: fp('b') }, ntds: { state: 'read', count: 1 } }));
-  assert.match(rotation.text, /no first setup is needed/);
-  assert.match(rotation.text, /Ordinary delivery renews this binding/);
+  const rotation = decision(V, observed({ state: 'rotation', baseline: fp('b') }, selection(),
+    { target: fp('c'), consumerId: consumer(ldaps()).id, bindingId: ldaps().id }));
+  assert.match(rotation.text, /No first setup is needed/);
+  assert.match(rotation.text, /private key/i);
+  assert.match(rotation.delivery.text, /data-action="deliver".*data-version="3"/);
   assert.equal(rotation.primary, '');
+});
+
+test('only a current selection for this exact delivery can lead back to its review', () => {
+  const V = consoleFor('admin');
+  const d = { id: 'dep_sample', jobId: 'job_sample', mode: 'deploy', state: 'needs_attention', versionId: versions[0].id,
+    versionNumber: 3, versionFingerprint: fp('c'), failure: { code: 'binding_ldaps_store_empty' } };
+  const view = observed({ state: 'rotation', baseline: fp('b') }, selection(),
+    { consumerId: consumer(ldaps()).id, bindingId: ldaps().id, target: fp('c') });
+  const run = (changes, report = {}, context = {}) => {
+    const b = ldaps({ deployment: { ...d, ...changes } });
+    const flow = V.firstSetup.newFlow({ ...consumer(b), ...context }, b);
+    return V.firstSetup.decide(flow, { ...view, ...report }).delivery?.text || '';
+  };
+  assert.match(run({}), /data-action="retry-delivery".*data-deployment="dep_sample"/);
+  for (const change of [{ supersededBy: 'dep_replacement' }, { retired: true }, { state: 'running' }, { versionId: 'different' },
+    { versionFingerprint: fp('e') }, { versionNumber: 2 }, { failure: { code: 'binding_previous_mismatch' } },
+    { failure: { ...d.failure, evidence: { rollbackCode: 'held' } } }]) assert.equal(run(change), '');
+  for (const change of [{ stale: true }, { superseded: true }, { bindingId: 'other' }, { target: fp('f') }, { versionId: 'different' }])
+    assert.equal(run({}, change), '');
+  assert.equal(run({}, {}, { worker: { ...host, mode: 'inspect' } }), '');
+  for (const entry of [{ fingerprint: fp('b'), has_key: false }, { fingerprint: fp('b') },
+    { fingerprint: fp('b'), has_key: 'true' }, { fingerprint: fp('a'), has_key: true }])
+    assert.equal(run({}, { facts: selection(entry) }), '', 'a retry needs a matching entry and a confirmed key association');
+  assert.equal(run({}, { assessment: { state: 'rotation', baseline: fp('a') } }), '');
+  assert.equal(run({}, { facts: { ...selection(), ntds: { state: 'read', count: 1 } } }), '');
+});
+
+test('a matching fingerprint alone never leads to delivery, even with an older rotation assessment', () => {
+  const V = consoleFor('admin');
+  const b = ldaps(), flow = V.firstSetup.newFlow(consumer(b), b);
+  for (const assessment of [{ state: 'refused', reason: 'binding_ldaps_ntds_key_missing' }, { state: 'rotation', baseline: fp('b') }]) {
+    const view = observed(assessment, { ...selection({ fingerprint: fp('b'), has_key: false }),
+      served: { ...localLeaf, fingerprint: fp('b') } }, { consumerId: consumer(b).id, bindingId: b.id, target: fp('c') });
+    const d = decision(V, view);
+    assert.match(d.text, /fingerprint matches/i);
+    assert.match(d.text, /private key/i);
+    assert.match(d.text, /MMC/);
+    assert.match(V.firstSetup.observedFacts(flow, view).text, /NTDS private key<\/dt><dd>Not linked/);
+    assert.equal(d.primary, 'Check NTDS selection');
+    assert.ok(!d.delivery && !d.link && !d.secondary);
+    assert.notEqual(d.tone, 'success');
+    assert.doesNotMatch(d.text, /Review delivery|No first setup is needed|Copy only|Import-Pfx|Remove-Item|verified/i);
+  }
+  assert.match(V.firstSetup.observedFacts(flow, observed({ state: 'rotation' }, selection())).text, /NTDS private key<\/dt><dd>Linked/);
+});
+
+test('an unmanaged leaf with an older worker has a lookup using only the actual digest', () => {
+  const V = consoleFor('admin');
+  const facts = { probe: { outcome: 'certificate', fingerprint: fp('f') }, served: localLeaf,
+    machine: { state: 'read', count: 2 }, consent: false };
+  const a = { state: 'refused', reason: 'binding_ldaps_served_not_target' };
+  const d = decision(V, observed(a, facts));
+  assert.equal(d.primary, 'Check NTDS selection');
+  assert.match(d.text, /Find the Windows thumbprint/);
+  assert.ok(d.text.includes(fp('f')) && !d.text.includes(fp('c')));
+  assert.match(d.text, /FriendlyName, Subject, DnsNameList/);
+  assert.doesNotMatch(d.text, /Review adoption|Remove-Item|Import-Pfx|Local consent/);
+  for (const changed of [{ probe: { outcome: 'unknown' } }, { served: { present: false } }, { ntds: { state: 'read', count: 1 } }])
+    assert.doesNotMatch(decision(V, observed(a, { ...facts, ...changed })).text, /Copy only|Find the Windows thumbprint/);
+});
+
+test('a missing NTDS store allows scoped MMC guidance and a read-only recheck, an unreadable store does not', async () => {
+  const V = consoleFor('admin');
+  const b = ldaps(), flow = V.firstSetup.newFlow(consumer(b), b);
+  const facts = { probe: { outcome: 'certificate', fingerprint: fp('f') }, served: localLeaf,
+    ntds: { state: 'absent', count: 0 }, consent: false, served_names: { windows_thumbprint: 'D'.repeat(40) } };
+  const a = { state: 'refused', reason: 'binding_ldaps_served_not_target' };
+  const view = observed(a, facts, { versionId: versions[1].id, target: fp('b') });
+  const calls = [];
+  V.api.call = async (name, { params, body }) => { calls.push([name, params.id, params.bindingId, body.versionId]); return view; };
+  const d = V.firstSetup.decide(flow, view);
+  assert.match(d.body.text, /NTDS Personal does not exist/);
+  assert.match(d.body.text, /Local Computer → Personal/);
+  assert.match(d.body.text, /Active Directory Domain Services/);
+  assert.match(d.body.text, /Copy only that certificate/);
+  assert.match(d.body.text, /NTDS → Personal/);
+  assert.match(d.body.text, /key association/);
+  assert.ok(d.body.text.includes('D'.repeat(40)));
+  assert.doesNotMatch(d.body.text, /Review|Import-Pfx|Remove-Item|adopt|consent|Install|retry/i);
+  assert.ok(!d.delivery && !d.link && !d.secondary);
+  assert.equal(d.primary.label, 'Check NTDS selection');
+  assert.deepEqual(calls, [], 'reading the decision has no side effects');
+  await d.primary.run();
+  assert.deepEqual(calls, [['bindingPreflight', flow.consumerId, b.id, versions[1].id]]);
+  const look = decision(V, observed({ state: 'adopt_served', baseline: fp('f') }, facts, { versionId: '' }));
+  assert.equal(look.primary, 'Check NTDS selection');
+  assert.doesNotMatch(look.text, /Review adoption|Local consent/);
+  for (const change of [{ ntds: { state: 'unavailable', count: 0 } }, { ntds: { state: 'absent', count: 1 } },
+    { ntds: { state: 'read', count: 0, entries: [{ fingerprint: fp('f') }] } }, { machine: { state: 'unavailable' } },
+    { served: { ...localLeaf, fingerprint: fp('d') } }, { served: { ...localLeaf, has_key: false } },
+    { served: { ...localLeaf, key_usable: false } }, { served: { ...localLeaf, names_dc: false } },
+    { served: { ...localLeaf, valid_now: false } }, { served: { ...localLeaf, usage: 'any' } }, { pending: { phase: 'written' } }]) {
+    const blocked = decision(V, observed(a, { ...facts, ...change }));
+    assert.doesNotMatch(blocked.text, /Copy only|Compare fingerprints|NTDS → Personal/);
+    assert.ok(!blocked.delivery);
+  }
+  const unavailable = decision(V, observed({ state: 'unknown', reason: 'binding_ldaps_store_unavailable' },
+    { ...facts, ntds: { state: 'unavailable', count: 0 } }));
+  assert.equal(unavailable.primary, 'Check again');
+  assert.doesNotMatch(unavailable.text, /Copy only|Compare fingerprints|Review delivery/);
 });
 
 test('a settled refusal names what to change on the host and offers no loop; a transient one may be checked again', () => {
   const V = consoleFor('admin');
   const settled = decision(V, observed({ state: 'refused', reason: 'binding_ldaps_candidates_present', sentence: 'Local Computer Personal holds certificates…' }));
-  assert.match(settled.text, /Next step\.<\/strong> Remove from Local Computer Personal/);
+  assert.match(settled.text, /Next step\.<\/strong> Windows has a certificate it can use/);
+  assert.doesNotMatch(settled.text, /Remove from Local Computer Personal/);
   assert.equal(settled.primary, '', 'asking again gets the same answer: no primary Check Again');
   assert.equal(settled.secondary, 'Check again after the change');
   // A timeout concludes nothing: the probe that did not finish is not read as "LDAPS off".
@@ -166,14 +273,14 @@ test('every first-setup cause has words; settled ones offer no Retry and lead to
   const V = consoleFor('admin');
   const codes = ['binding_ldaps_initialize_pending', 'binding_ldaps_initialize_reverted', 'binding_ldaps_initialize_recovery_unproven', 'binding_ldaps_initialize_write_failed',
     'binding_initialize_prestate_changed', 'binding_initialize_target_unusable', 'worker_initialize_consent_required', 'binding_ldaps_machine_store_unavailable',
-    'binding_ldaps_served_not_local', 'binding_ldaps_served_key_unusable', 'binding_ldaps_served_not_eligible', 'binding_ldaps_candidates_present', 'binding_ldaps_served_not_target',
+    'binding_ldaps_ntds_key_missing', 'binding_ldaps_served_not_local', 'binding_ldaps_served_key_unusable', 'binding_ldaps_served_not_eligible', 'binding_ldaps_candidates_present', 'binding_ldaps_served_not_target',
     'binding_initialize_kind_unsupported', 'binding_initialize_agent_unsupported', 'binding_initialize_leaf_usage', 'binding_initialize_adopt_other_leaf',
     'binding_initialize_already_selected', 'binding_initialize_state_changed', 'binding_initialize_no_rollback', 'binding_initialize_not_confirmed'];
   for (const code of codes) assert.ok(V.causes.known(code), code);
   for (const code of codes.filter((c) => c !== 'binding_ldaps_initialize_write_failed')) assert.notEqual(V.causes.retryRestriction({ code }), '', code + ' offers no Retry');
   assert.equal(V.causes.retryRestriction({ code: 'binding_ldaps_initialize_write_failed' }), '', 'an unfinished write is retried: the job reads back first');
   const setupHref = '#consumers/cns?binding=bnd&setup=1';
-  for (const code of ['binding_initialize_state_changed', 'worker_initialize_consent_required', 'binding_ldaps_store_empty', 'binding_ldaps_selection_uncertain']) {
+  for (const code of ['binding_initialize_state_changed', 'worker_initialize_consent_required', 'binding_ldaps_store_empty', 'binding_ldaps_selection_uncertain', 'binding_ldaps_ntds_key_missing']) {
     const box = V.causes.block({ code, summary: 'Server sentence.', severity: 'warning', evidence: { binding: 'bnd_ldaps0000001', baseline: fp('b') } }, { setupHref }).text;
     assert.match(box, /href="#consumers\/cns\?binding=bnd&amp;setup=1">Check LDAPS setup</, code);
     assert.doesNotMatch(box, /bnd_ldaps0000001/, code + ': the binding ID is not shown');
@@ -308,4 +415,169 @@ test('a first setup stopped on a fact of the host keeps the way back to the chec
   // A delivery that stopped for another reason is not wrapped in a first setup.
   const other = ldaps({ deployment: { id: 'dep', mode: 'deploy', state: 'needs_attention', versionNumber: 3, bindings: [{ bindingId: 'bnd_ldaps0000001' }], failure: { code: 'endpoint_not_observable' } } });
   assert.equal(s.section(consumer(other), other), '');
+});
+
+test('completed work can leave inventory without deleting history', () => {
+  const data = { actions: { archive: { allowed: true }, remove: { allowed: false, reason: 'Recorded delivery' } } };
+  const page = consumerPage('admin', data);
+  assert.match(page, /data-action="archive-consumer"/);
+  assert.match(page, /Delivery history and installed certificates stay in place/);
+  assert.doesNotMatch(page, /data-action="remove-consumer"|Cannot remove/);
+  assert.doesNotMatch(consumerPage('operator', data), /data-action="archive-consumer"/);
+  assert.doesNotMatch(consumerPage('admin', { ...data, systemManaged: true }), /data-action="archive-consumer"/);
+});
+
+function setupReview(canCheck = true, mode = 'deliver') {
+  const V = consoleFor('admin', [...SCRIPTS, 'views-certs', 'views-ops']);
+  const b = ldaps({ reviewToken: fp('d') });
+  const c = { ...consumer(b), environment: 'lab', adapterType: 'hostagent', capabilities: [],
+    worker: { ...host, mode, supportsBindingInitialization: canCheck } };
+  V.connections = { identitySummary: () => '', panel: () => '' };
+  V.monitor = { versionTrust: () => '' };
+  V.templates = { certificateTemplateDetail: () => '' };
+  V.approvals = { certificatePanel: () => '' };
+  V.current.data = c;
+  return { V, b, c };
+}
+
+test('LDAPS offers the read first on an inspect-only host and preserves ordinary delivery on older agents', () => {
+  const { V, b, c } = setupReview(true, 'inspect');
+  const certificate = { id: b.certificateId, name: b.certificateName, currentVersion: 3, versions, names: [host.hostname],
+    rows: [{ binding: b, consumer: c, next: V.model.nextStep(b, c) }], state: 'valid', actions: {}, dnsProfiles: [], environment: 'lab' };
+  const page = V.views.certificate.render(certificate).text;
+  assert.match(page, /data-action="first-setup-check"/);
+  assert.doesNotMatch(page, /data-action="host-mode"/);
+  c.worker = { ...host, supportsBindingInitialization: false, windows_payload_version: '1.1.30' };
+  assert.equal(V.model.nextStep(b, c).kind, 'deliver');
+  const older = V.views.consumer.render(c, { id: c.id, binding: b.id }).text;
+  assert.match(older, /Update the Windows agent/);
+  assert.match(older, /data-action="preview"/);
+  assert.match(older, /data-action="deliver"/);
+  assert.doesNotMatch(older, /data-action="first-setup-check"/);
+});
+
+test('a live check supplied by the target is distinct from a service without a probe', async () => {
+  const { V, b, c } = setupReview();
+  Object.assign(b, { verification: 'probe', endpoints: [] });
+  let spec;
+  V.approvals.perform = (v) => { spec = v; };
+  const button = { dataset: { consumer: c.id, binding: b.id, version: '3' } };
+  V.actions.run('deliver', button);
+  assert.match(spec.body.text, /checks the endpoints live/);
+  assert.match(spec.body.text, /dc01.lab.example.test:636/);
+  assert.doesNotMatch(spec.body.text, /no live|Readback only/i);
+  V.api.call = async (op) => op === 'policy' ? {} : { changes: [], notes: [], objectName: 'planned' };
+  const details = await spec.details();
+  assert.match(details.text, /Checked afterwards<.*dc01.lab.example.test:636/s);
+  assert.doesNotMatch(details.text, /this place names no endpoint/);
+  Object.assign(b, { kind: 'rds_role', label: 'Remote Desktop deployment role', verification: 'none', params: { role: 'RDPublishing' } });
+  V.actions.run('deliver', button);
+  assert.match(spec.body.text, /RDPublishing/);
+  assert.match(spec.body.text, /no live check configured/);
+  assert.doesNotMatch(spec.body.text, /LocalMachine/);
+});
+
+test('new checks use the new plan and a mixed delivery describes all services', async () => {
+  const { V, b, c } = setupReview();
+  c.manifest.binding_kinds.push({ kind: 'service', endpoint_from_target: true });
+  Object.assign(b, { kind: 'service', label: 'Management', params: {}, verification: 'probe', endpoints: [{ host: 'old.example.test', port: 444 }] });
+  let spec;
+  V.approvals.perform = (v) => { spec = v; };
+  V.api.call = async (op) => op === 'policy' ? {} : { changes: [], notes: [], objectName: 'planned' };
+  const button = { dataset: { consumer: c.id, binding: b.id, version: '3' } };
+  V.actions.run('deliver', button);
+  for (const html of [spec.body.text, (await spec.details()).text]) {
+    assert.match(html, /target supplies the address/);
+    assert.doesNotMatch(html, /old.example.test/);
+  }
+  c.bindings.push(ldaps({ id: 'dc', verification: 'probe', endpoints: [] }));
+  Object.assign(b, { kind: 'windows_store', label: 'Windows Certificate Store', verification: 'none', endpoints: [] });
+  V.actions.run('deliver', button);
+  assert.match(spec.body.text, /Windows Certificate Store/);
+  assert.match(spec.body.text, /dc01.lab.example.test:636/);
+  assert.doesNotMatch(spec.body.text, /No service is changed/);
+});
+
+test('resuming a stopped LDAPS delivery names every current destination before a plan exists', async () => {
+  const { V, b, c } = setupReview();
+  const d = b.deployment = { id: 'dep_sample', jobId: 'job_sample', mode: 'deploy', state: 'needs_attention', stage: 'issued',
+    consumerId: c.id, consumerName: c.name, certificateId: b.certificateId, certificateName: b.certificateName,
+    versionNumber: 3, versionId: versions[0].id, versionFingerprint: versions[0].fingerprint,
+    failure: { code: 'binding_ldaps_store_empty' }, bindings: [], endpoints: [] };
+  Object.assign(b, { verification: 'probe', endpoints: [] });
+  const extra = { ...b, id: 'other', reviewToken: fp('e'), kind: 'iis', params: { site: 'Payroll' }, label: 'Payroll <HTTPS>', endpoints: [{ host: 'web.example.test', port: 443 }] };
+  const role = (name, token) => ({ ...b, id: name, kind: 'rds_role', label: 'Remote Desktop deployment role: RDWebAccess, RDRedirector, or RDPublishing',
+    params: { role: name }, verification: 'none', reviewToken: fp(token) });
+  let live = { ...c, bindings: [b, extra, role('RDWebAccess', '1'), role('RDPublishing', '2'), { ...extra, id: 'unrelated', certificateId: 'other', label: 'Different certificate' }] };
+  V.api.call = async (name, { params }) => { assert.equal(name, 'consumer'); assert.equal(params.id, c.id); return live; };
+  let spec;
+  V.approvals.perform = (request) => { spec = request; };
+  const trigger = { dataset: { consumer: c.id, binding: b.id, deployment: d.id, version: '3', checked: 'rotation' } };
+  await V.actions.run('retry-delivery', trigger);
+  assert.match(spec.body.text, /LDAPS/);
+  assert.match(spec.body.text, /dc01.lab.example.test:636/);
+  assert.doesNotMatch(spec.body.text, /No live endpoint/);
+  assert.match(spec.body.text, /<strong>RDWebAccess<.strong>/);
+  assert.match(spec.body.text, /<strong>RDPublishing<.strong>/);
+  assert.match(spec.body.text, /All 4 bindings are included/);
+  assert.match(spec.body.text, /Payroll &lt;HTTPS&gt;/);
+  assert.match(spec.body.text, /web.example.test:443/);
+  assert.doesNotMatch(spec.body.text, /Different certificate/);
+  assert.equal(spec.question.jobId, d.jobId);
+  assert.equal(spec.request()[0], 'retryDeployment');
+  live.bindings.push({ ...extra, id: 'after-review', reviewToken: fp('f') });
+  assert.deepEqual([...spec.request()[1].body.reviewedBindings], [fp('d'), fp('e'), fp('1'), fp('2')]);
+  spec = null;
+  live = { ...live, bindings: [extra] };
+  await V.actions.run('retry-delivery', trigger);
+  assert.equal(spec, null, 'a removed binding cannot be resumed from stale data');
+});
+
+function heldReview(capable, code) {
+  const { V, b, c } = setupReview(capable, capable ? 'deliver' : 'inspect');
+  const d = b.deployment = { id: 'dep_sample', jobId: 'job_sample', mode: 'deploy', state: 'needs_attention', stage: 'issued',
+    consumerId: c.id, consumerName: c.name, certificateId: b.certificateId, certificateName: b.certificateName,
+    versionNumber: 3, versionId: versions[0].id, versionFingerprint: versions[0].fingerprint,
+    failure: { code }, bindings: [], endpoints: [], observations: [], actions: {} };
+  return { V, b, c, d };
+}
+
+test('unsupported agents lead to the host update from every waiting delivery entry, including Inspect only', () => {
+  for (const code of ['binding_ldaps_store_empty', 'binding_review_changed']) {
+    const { V, b, c, d } = heldReview(false, code);
+    const next = V.model.nextStep(b, c);
+    assert.equal(next.retry, false);
+    const certificate = { id: b.certificateId, name: b.certificateName, currentVersion: 3, versions, names: [host.hostname],
+      rows: [{ binding: b, consumer: c, next }], state: 'valid', actions: {}, dnsProfiles: [], environment: 'lab' };
+    const pages = [V.views.certificate.render(certificate), V.views.consumer.render(c, { binding: b.id, setup: '1' }),
+      V.views.deployment.render({ ...d, setupConsumer: c, worker: c.worker, versions })];
+    for (const page of pages) {
+      assert.match(page.text, /href="#hosts\/wrk_0123456789abcdef[^"]*"[^>]*>Update the Windows agent/);
+      assert.doesNotMatch(page.text, /You can check LDAPS now|data-action="(?:first-setup-check|retry-delivery|redeploy|deliver|host-mode)"/);
+    }
+    V.actions.run('first-setup-check', { dataset: { consumer: c.id, binding: b.id } });
+  }
+});
+
+test('a failed destination read keeps the check open and offers another read before any confirmation', async () => {
+  const { V, b, c, d } = heldReview(true, 'binding_review_changed');
+  const slot = {};
+  const trigger = { dataset: { consumer: c.id, binding: b.id, deployment: d.id, version: '3', checked: 'rotation' },
+    closest: () => ({ querySelector: () => slot }) };
+  let spec, reads = 0;
+  V.approvals.perform = request => { spec = request; };
+  V.api.call = async name => {
+    assert.equal(name, 'consumer');
+    if (++reads === 1) throw Error('untrusted failure');
+    return c;
+  };
+  await V.actions.run('retry-delivery', trigger);
+  assert.equal(spec, undefined);
+  assert.equal(trigger.disabled, false);
+  assert.equal(trigger.textContent, 'Review delivery again…');
+  assert.match(slot.innerHTML, /role="alert".*Delivery is still on hold/);
+  assert.doesNotMatch(slot.innerHTML, /untrusted failure/);
+  await V.actions.run('retry-delivery', trigger);
+  assert.equal(reads, 2);
+  assert.deepEqual([...spec.request()[1].body.reviewedBindings], [fp('d')]);
 });

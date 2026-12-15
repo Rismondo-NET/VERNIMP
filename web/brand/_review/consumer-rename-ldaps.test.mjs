@@ -114,7 +114,7 @@ test('a certificate without the exact controller name is marked and refused; a w
   assert.match(field.validate('wildcard'), /does not contain the exact name dc01\.corp\.example\.test.*A wildcard name alone is not enough/);
   // The reason is said once, by the field's error; the hint carries the way forward instead of repeating it.
   assert.doesNotMatch(textOf(field.hint), /does not contain the exact name|wildcard name alone/);
-  assert.match(field.hint.text, /href="#certificates\/new\?consumer=dc&amp;kind=ldaps&amp;place=ldaps">Create a certificate for dc01\.corp\.example\.test</);
+  assert.match(field.hint.text, /href="#certificates\/new\?consumer=dc&amp;kind=ldaps&amp;host=dc01\.corp\.example\.test&amp;place=ldaps">Create a certificate for dc01\.corp\.example\.test</);
   assert.equal(field.validate('both'), '');
   assert.equal(field.validate('+new'), '', 'a new certificate is checked when it is paired');
   assert.equal(fields({ kind: 'ldaps', certificateId: 'both' }).certificateId.validate('both'), '');

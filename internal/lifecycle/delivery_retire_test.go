@@ -20,7 +20,7 @@ import (
 )
 
 func init() {
-	registerActionRoles(map[string]authz.Action{"RetireDelivery": authz.Manage})
+	registerActionRoles(map[string]authz.Action{"RetireDelivery": authz.Manage, "StopDelivery": authz.Manage})
 }
 
 // orphan is a wholly synthetic copy of what 0.1.26 left behind on a host-agent
@@ -340,7 +340,90 @@ func TestAnOrphanIsNotRetiredWhileAnythingMayBeLive(t *testing.T) {
 			o := newOrphan(t)
 			c.mutate(o)
 			o.refused(o.admin(), ErrConflict, c.why)
+			if c.name != "pairing left" {
+				o.refuseStop()
+			}
 		})
+	}
+}
+
+func (o *orphan) refuseStop() {
+	o.t.Helper()
+	ctx := o.t.Context()
+	before := o.snapshot()
+	d, err := store.GetDeployment(ctx, o.db.SQL(), orphanDelivery)
+	o.must(err)
+	why, err := o.s.DeliveryStopReason(ctx, d)
+	o.must(err)
+	if _, err := o.admin().StopDelivery(ctx, orphanDelivery); !errors.Is(err, ErrConflict) || why == "" || !strings.Contains(err.Error(), why) {
+		o.t.Fatalf("stop preview %q, action %v", why, err)
+	}
+	if after := o.snapshot(); before != after || !o.alertOpen() || len(o.audited("job.cancelled"))+len(o.audited("deployment.retired")) != 0 {
+		o.t.Fatal("refusal changed evidence, alerts or cancellation history")
+	}
+}
+
+func TestStopDeliveryRechecksJobAndReadOutcome(t *testing.T) {
+	t.Parallel()
+	for name, query := range map[string]string{
+		"running job":           "UPDATE jobs SET state='running'",
+		"other delivery":        "UPDATE jobs SET subject_id='another'",
+		"other job kind":        "UPDATE jobs SET kind='rollback'",
+		"open plan":             "UPDATE steps SET state='unknown' WHERE name='plan'",
+		"unexpected step":       "UPDATE steps SET name='other' WHERE name='plan'",
+		"unmatched intent":      "INSERT INTO journal(job_id,step,attempt,event,at_ms) SELECT id,'other',1,'intent',0 FROM jobs",
+		"stage evidence":        "UPDATE deployments SET staged_ms=1",
+		"missing read identity": "UPDATE worker_operations SET delivery_id=NULL WHERE id='wop_never'",
+		"missing plan":          "DELETE FROM steps WHERE name='plan'",
+		"invalid read digest":   "UPDATE worker_operations SET call_key=call_key||'x' WHERE id='wop_never'",
+		"read with artifact":    "UPDATE worker_operations SET artifact_digest='synthetic' WHERE id='wop_read1'",
+		"import":                "UPDATE deployments SET mode='import'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newOrphan(t)
+			o.exec(query)
+			o.refuseStop()
+		})
+	}
+}
+
+func TestStopDeliveryWithPairingAndOnlyCompletedReads(t *testing.T) {
+	t.Parallel()
+	o := newOrphan(t)
+	ctx := t.Context()
+	o.exec(`INSERT INTO bindings(id,consumer_id,connection_profile_id,certificate_id,kind,created_ms) VALUES('bnd_left',?,'connection',?,'service',0)`, orphanConsumer, orphanCert)
+	scoped := o.s.As(Actor{ID: "usr_manager", Role: authz.Scoped, Teams: []store.TeamGrant{{TeamID: "team", Access: authz.TeamManage}}})
+	if _, err := scoped.StopDelivery(ctx, orphanDelivery); !errors.Is(err, authz.ErrRole) {
+		t.Fatalf("stop without global administration: %v", err)
+	}
+	before := o.snapshot()
+	out, err := o.admin().StopDelivery(ctx, orphanDelivery)
+	o.must(err)
+	if after := o.snapshot(); before != after || !out.AlertClosed || o.alertOpen() {
+		t.Fatal("evidence changed or alert not settled")
+	}
+	if d, j := o.state(); d != deploy.StateFailed || j != engine.JobCancelled {
+		t.Fatalf("stop left deployment %s and job %s", d, j)
+	}
+	_, err = consumerBinding(ctx, o.db.SQL(), orphanConsumer, "bnd_left")
+	o.must(err)
+	if _, err := o.admin().StopDelivery(ctx, orphanDelivery); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stopped twice: %v", err)
+	}
+}
+
+func TestStopDeliveryAuditFailureRollsBackCancellation(t *testing.T) {
+	t.Parallel()
+	o := newOrphan(t)
+	before := o.snapshot()
+	o.exec(`CREATE TRIGGER refuse_stop BEFORE INSERT ON audit_log WHEN NEW.action='deployment.retired'
+		BEGIN SELECT RAISE(ABORT,'audit storage unavailable'); END`)
+	if _, err := o.admin().StopDelivery(t.Context(), orphanDelivery); err == nil {
+		t.Fatal("stop succeeded without the audit trail")
+	}
+	if d, j := o.state(); d != deploy.StateNeedsAttention || j != engine.JobNeedsAttention ||
+		before != o.snapshot() || !o.alertOpen() || len(o.audited("job.cancelled")) != 0 {
+		t.Fatal("audit failure did not roll back stop")
 	}
 }
 

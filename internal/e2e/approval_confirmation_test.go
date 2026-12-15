@@ -79,7 +79,7 @@ func TestNonApprovalConfirmationDoesNotOpenApprovalWindow(t *testing.T) {
 }
 
 func TestStandingReplacementRequiresFreshAuthentication(t *testing.T) {
-	for _, scenario := range []string{"dated approval", "disabled approver"} {
+	for _, scenario := range []string{"dated approval", "disabled approver", "demoted approver"} {
 		t.Run(scenario, func(t *testing.T) {
 			w := productionWorld(t, options{noBinding: true})
 			c := w.newClient()
@@ -96,9 +96,14 @@ func TestStandingReplacementRequiresFreshAuthentication(t *testing.T) {
 			} else {
 				other := w.user("admin")
 				previous = id(w, other.must(201, "POST", approvals, with(request, "password", userPassword)))
-				beforeDisable := with(request, "scopeHash", w.standingScopeHash(c, w.certID))
-				c.must(200, "POST", users+"/"+w.userID("admin-user")+"/disable", confirmed(nil))
-				c.must(409, "POST", approvals, with(beforeDisable, "confirmWithSession", true))
+				beforeChange := with(request, "scopeHash", w.standingScopeHash(c, w.certID))
+				path := users + "/" + w.userID("admin-user")
+				if scenario == "demoted approver" {
+					c.must(200, "POST", path+"/role", confirmed(map[string]any{"role": "operator"}))
+				} else {
+					c.must(200, "POST", path+"/disable", confirmed(nil))
+				}
+				c.must(409, "POST", approvals, with(beforeChange, "confirmWithSession", true))
 				w.singleUse(c, "force_renew", [2]string{"certificate", w.certID})
 			}
 			if c.must(200, "GET", "/api/v1/session", nil)["recentConfirmation"] == nil {
@@ -108,7 +113,7 @@ func TestStandingReplacementRequiresFreshAuthentication(t *testing.T) {
 			// A preview taken before the prior grant existed cannot replace it.
 			c.must(409, "POST", approvals, request)
 			preview := c.must(200, "POST", approvals+"/preview", map[string]any{"action": "standing", "certificateId": w.certID})
-			if scenario == "disabled approver" {
+			if scenario != "dated approval" {
 				w.expect(preview["previous"].(map[string]any), "approverDisabled", true)
 			}
 			request["scopeHash"] = preview["scopeHash"]
@@ -118,6 +123,9 @@ func TestStandingReplacementRequiresFreshAuthentication(t *testing.T) {
 			replacement := c.must(201, "POST", approvals, with(request, "password", adminPassword))
 			w.expect(replacement, "expiresAt", nil)
 			w.expect(w.approvals(c)[previous], "supersededBy", replacement["id"])
+			if w.approverAlerts()[previous] != nil {
+				t.Fatal("replacement left the prior grant's alert open")
+			}
 			if n := w.count(`SELECT COUNT(*) FROM audit_log WHERE action='approval.created' AND object_id=?
 				AND json_extract(detail,'$.authentication')='password' AND json_extract(detail,'$.authentication_reused')=0`, id(w, replacement)); n != 1 {
 				t.Fatal("the replacement approval did not record fresh authentication")

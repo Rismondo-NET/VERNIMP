@@ -163,6 +163,27 @@ function New-WorkerClock {
 '@)
     }
 
+    It 'runs standalone diagnostics without entering the service loop, changing state or emitting identity data' {
+        $journalHash = Get-WorkerFileHash (Join-Path $state 'journal.jsonl')
+        $holdHash = Get-WorkerFileHash (Join-Path $state 'holds.json')
+        [IO.File]::AppendAllText((Join-Path $code 'Agent.ps1'), @'
+
+function Get-WorkerCertificates { return ,@() }
+function Read-WorkerBindingDiscovery {
+    return @{ coverage = @{ personal_store = 'read'; iis = 'unavailable' }; uses = @() }
+}
+function Invoke-WorkerRequest { throw 'not a service poll' }
+'@)
+        $output = & $powershell -NoLogo -NoProfile -NonInteractive -File (Join-Path $code 'Binary-Worker.ps1') -Diagnostics
+        $LASTEXITCODE | Should -Be 0
+        $output | Should -Not -Match 'VernimpWorker|https:|receipt|worker_1|client|public_key'
+        $report = ConvertFrom-Json -InputObject $output
+        $report.certificates.Count | Should -Be 0
+        $report.discovery.coverage.iis | Should -BeExactly 'unavailable'
+        Get-WorkerFileHash (Join-Path $state 'journal.jsonl') | Should -BeExactly $journalHash
+        Get-WorkerFileHash (Join-Path $state 'holds.json') | Should -BeExactly $holdHash
+    }
+
     It 'dispatches prepare, waits for the running task lock, and keeps the existing journal and holds' {
         $journalHash = Get-WorkerFileHash (Join-Path $state 'journal.jsonl')
         $holdHash = Get-WorkerFileHash (Join-Path $state 'holds.json')

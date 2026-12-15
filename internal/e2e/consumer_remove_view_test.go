@@ -110,3 +110,64 @@ func TestUnusedConsumerRemovableBesideAnUnrelatedStandingApproval(t *testing.T) 
 		}
 	}
 }
+
+func TestArchiveOnlyAfterSettledDelivery(t *testing.T) {
+	w := newWorld(t)
+	w.configure(options{})
+	w.issue()
+	w.drive()
+	d := w.deployment()
+	w.expect(d, "state", "succeeded")
+	c := w.admin()
+	path := "/api/v1/consumers/" + w.consumerID
+	before := w.get(path)
+	body := map[string]any{"name": before["name"]}
+	c.must(409, "POST", path+"/archive", body)
+	c.must(204, "DELETE", path+"/bindings/"+w.bindingID, nil)
+	ca, device := w.outbound()
+	w.user("operator").must(403, "POST", path+"/archive", body)
+	c.must(409, "POST", path+"/archive", map[string]any{"name": "stale"})
+	view := w.get(path)
+	archive, _ := view["actions"].(map[string]any)["archive"].(map[string]any)
+	w.expect(archive, "allowed", true)
+	w.consumerRemovalRefused(c, "a delivery to it is recorded")
+
+	// A stale preview cannot authorize discarding the connection when a
+	// late operation has an uncertain outcome. Even a successful job is
+	// insufficient evidence until the operation itself is accounted for.
+	planReads(w, d)
+	w.exec(`UPDATE worker_operations SET operation='{"kind":"bind"}',lease='lease_pending',expires_ms=1
+		WHERE id='op_unleased_read'`)
+	c.must(409, "POST", path+"/archive", body)
+	w.expect(w.get(path), "name", before["name"])
+	// The same narrow rule as platform updates permits a plan read
+	// invalidated before it was ever leased. A malformed key still blocks.
+	w.exec(`UPDATE worker_operations SET operation='{"kind":"inventory"}',lease='',expires_ms=0
+		WHERE id='op_unleased_read'`)
+	c.must(409, "POST", path+"/archive", body)
+	w.exec(`UPDATE worker_operations SET call_key=? WHERE id='op_unleased_read'`, d["jobId"].(string)+"/1/plan/5/false/0/"+strings.Repeat("a", 64))
+	w.exec(`CREATE TRIGGER refuse_archive_audit BEFORE INSERT ON audit_log WHEN NEW.action='consumer.archived'
+		BEGIN SELECT RAISE(ABORT,'audit storage unavailable'); END`)
+	c.must(500, "POST", path+"/archive", body)
+	w.expect(w.get(path), "name", before["name"])
+	w.exec(`DROP TRIGGER refuse_archive_audit`)
+	c.must(204, "POST", path+"/archive", body)
+	c.must(404, "GET", path, nil)
+	c.must(404, "POST", path+"/archive", body)
+	history := w.get("/api/v1/deployments/" + id(w, d))
+	w.expect(history, "consumerRemoved", true)
+	w.expect(history, "consumerName", before["name"])
+	w.expect(history, "state", "succeeded")
+	var protected int
+	if err := w.app.DB.SQL().QueryRowContext(w.ctx, `SELECT count(*) FROM archived_consumer_holds h
+		JOIN versions v ON v.fingerprint=h.fingerprint JOIN deployments d ON d.version_id=v.id
+		WHERE d.consumer_id=? AND h.connection_id=?`, w.consumerID, before["connectionProfileId"]).Scan(&protected); err != nil || protected != 1 {
+		t.Fatalf("shared certificate cleanup lost its hold: %d, %v", protected, err)
+	}
+	if w.auditActions()["consumer.archived"] != 1 {
+		t.Fatal("missing archive event")
+	}
+	if x, y := w.outbound(); ca != x || device != y {
+		t.Fatal("archive reached an external system")
+	}
+}

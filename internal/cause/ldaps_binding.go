@@ -3,6 +3,8 @@ package cause
 // The server refuses an LDAPS pairing whose names cannot work before anything
 // is sent to the host: no private key, no import and no selection change.
 const (
+	// BindingReviewChanged stops a resumed delivery before writing a new plan.
+	BindingReviewChanged = "binding_review_changed"
 	// LDAPSHostMismatch: the binding names a domain controller other than
 	// the enrolled host of its consumer. Evidence: dcFqdn, enrolledHost.
 	LDAPSHostMismatch = "binding_ldaps_host_mismatch"
@@ -16,6 +18,9 @@ const (
 
 func init() {
 	registerSentences(map[string]func(Cause, bool) string{
+		BindingReviewChanged: func(Cause, bool) string {
+			return "The bindings changed after review. Nothing was written. Check LDAPS again and review all destinations before resuming delivery."
+		},
 		LDAPSHostMismatch: func(c Cause, _ bool) string {
 			return "This LDAPS binding names the domain controller " + text(c.Evidence, "dcFqdn") + ", but its consumer delivers to the enrolled host " +
 				text(c.Evidence, "enrolledHost") + ". A domain controller can only receive its own LDAPS certificate, so nothing was sent to the host. " +

@@ -130,7 +130,7 @@ var setupAreas = []string{
 	"settings", "health", "internal-ca", "console", "bootstrap", "users", "auth", "teams",
 	"ca-catalogue", "ca-profiles", "issuing-cas", "acme-profiles", "csr-requests", "dns-providers", "dns-profiles",
 	"adapters", "connection-profiles", "consumers", "hosts", "discovery", "mcp",
-	"policy", "retention", "approvals", "updates", "backup-status", "restore", "setup-guide",
+	"policy", "retention", "approvals", "updates", "backup-status", "backups", "restore", "setup-guide",
 	"notification-channel-kinds", "notification-channels", "notification-outbox", "notification-rules",
 }
 
@@ -145,7 +145,7 @@ var notSettings = map[string]string{
 	"dns-plan":        "A diagnostic preview for the names and providers in a draft certificate.",
 	"jobs":            "Running work, its results and retries.",
 	"reports":         "Read-only exports of current state and history.",
-	"session":         "Sign-in and sign-out for the current browser session.",
+	"session":         "Sign-in, sign-out and personal password changes belong to the current session.",
 }
 
 // Inspect the rendering function for each step and the helpers it calls. For

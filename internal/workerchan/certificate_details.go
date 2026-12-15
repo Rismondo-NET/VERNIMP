@@ -2,10 +2,10 @@ package workerchan
 
 import (
 	"encoding/json"
-	"regexp"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
+	"github.com/Rismondo-NET/VERNIMP/internal/leafnames"
 )
 
 // WorkerFeatures is the feature list every worker response advertises.
@@ -24,9 +24,12 @@ const CertificateDetailsFeature = "certificate-details"
 func (l Lease) Features() string {
 	features := WorkerFeatures
 	if l.CertificateDetails {
-		features += ", " + CertificateDetailsFeature
+		features += ", certificate-labels, " + CertificateDetailsFeature
 	}
 	if l.BindingInitialization {
+		if l.LDAPSServedNames && l.Operation.Kind == PreflightBinding {
+			features += ", " + LDAPSNamesFeature
+		}
 		features += ", " + BindingInitializationFeature
 	}
 	return features
@@ -47,22 +50,16 @@ const (
 // the agent looked and found nothing it may show; no details means none were
 // supplied (an older agent, no request, or the report's size budget).
 type CertificateDetails struct {
+	FriendlyName string   `json:"friendly_name,omitempty"`
+	CommonName   string   `json:"common_name,omitempty"`
 	Name         string   `json:"name,omitempty"`
 	Issuer       string   `json:"issuer,omitempty"`
 	DNSNames     []string `json:"dns_names,omitempty"`
 	MoreDNSNames bool     `json:"more_dns_names,omitempty"`
 }
 
-// Latin letters (ASCII, Latin-1 and Latin Extended-A), digits and a few
-// separators; no '@', '=', quotes, '<', '>' or '&'. The Windows agent uses the
-// same class, so a name it sends is always accepted here. 64 is the X.520
-// upper bound for a common name.
-const displayNameChars = `A-Za-z0-9\x{00C0}-\x{00D6}\x{00D8}-\x{00F6}\x{00F8}-\x{017F}`
-
-var displayName = regexp.MustCompile(`^[` + displayNameChars + `*][` + displayNameChars + ` ._*(),:/+-]{0,63}$`)
-
 func validDisplayName(s string) bool {
-	return s == "" || (displayName.MatchString(s) && strings.TrimSpace(s) == s)
+	return leafnames.ValidLabel(s)
 }
 
 func validDetailDNSName(s string) bool {
@@ -76,7 +73,8 @@ func validDetailDNSName(s string) bool {
 }
 
 func (d *CertificateDetails) valid() bool {
-	if !validDisplayName(d.Name) || !validDisplayName(d.Issuer) || len(d.DNSNames) > MaxDetailDNSNames ||
+	if !validDisplayName(d.FriendlyName) || !validDisplayName(d.CommonName) ||
+		!validDisplayName(d.Name) || !validDisplayName(d.Issuer) || len(d.DNSNames) > MaxDetailDNSNames ||
 		(d.MoreDNSNames && len(d.DNSNames) != MaxDetailDNSNames) {
 		return false
 	}
@@ -94,6 +92,13 @@ func (d *CertificateDetails) valid() bool {
 // details: an explicit inspection's inventory, never a delivery read-back.
 func certificateDetails(r record, o Operation) bool {
 	return r.delivery == "" && o.Kind == Inventory && o.Enrollment == nil && o.Fingerprint == "" && len(o.Bindings) == 0
+}
+
+// authorize checks a delivery-free preflight against preflightOperation at
+// lease and report time. A delivery's own read uses the same operation kind
+// and target, but has no reason to collect display names.
+func ldapsServedNames(r record, o Operation) bool {
+	return r.delivery == "" && o.Kind == PreflightBinding
 }
 
 func validCertificateDetails(certificates []Installed, allowed bool) bool {

@@ -81,7 +81,9 @@ These three actions answer different needs. None of them writes anything to the 
 
 Only a global administrator can remove a consumer, and only an administrator's view of the consumer says what holds it; others see that an administrator removes consumers. The consumer's page and the removal itself use the same check, so **Remove consumer…** is not offered while DELETE would refuse. That includes a preauthorized request rule in `request_policy` (a server administrator removes it from the configuration), an active approval stored in a form the server cannot read (revoke it in **Approvals** or let it expire), and a platform update or a restore that holds changes for now.
 
-**Pause.** A consumer with a recorded delivery other than a retired attempt stays in inventory. Choose **Pause scheduling** instead. New versions are then not delivered there automatically, and what the system serves now stays. A paused consumer can still show a failed or unverified binding.
+**Remove from inventory.** When all that remains is a record of successful deliveries or imports and any retired attempts, choose **Remove from inventory…**. Previous deliveries still show the original name and team. VERNIMP frees the name and leaves the certificates on the host. Adding the same name later creates a separate consumer. To deliver there again, set up new bindings.
+
+**Pause.** If the consumer is still in use, choose **Pause scheduling** to stop automatic delivery. New versions are then not delivered there automatically, and what the system serves now stays. A paused consumer can still show a failed or unverified binding.
 
 The console's own consumer, under **Settings → Console address**, can be neither renamed nor removed.
 

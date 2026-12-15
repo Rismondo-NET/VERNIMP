@@ -40,7 +40,7 @@ function consoleViews(overrides = {}) {
       },
     },
   };
-  const context = vm.createContext({ window: { Vernimp: V }, URL });
+  const context = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test' }, URL });
   for (const script of ['ui', 'model', 'views-discovery', 'views-setup']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), context);
   }
@@ -48,6 +48,20 @@ function consoleViews(overrides = {}) {
   const guide = V.views['settings-setup'];
   return { model: V.model, calls, review: async () => guide.render(await guide.load()).text };
 }
+
+test('setup directs the administrator to reconcile an unconfirmed manual backup before creating another', async () => {
+  const backupStatus = {
+    manualBackup: { state: 'ready', lastResult: { outcome: 'unconfirmed' } },
+    lastBackup: { authenticated: true, createdAt: '2026-01-02T09:00:00Z' },
+  };
+  for (const step of ['platform', 'review']) {
+    const view = consoleViews({ setupGuide: { step, steps: {} }, backupStatus });
+    const result = await view.review();
+    assert.match(result, /Last manual backup unconfirmed/);
+    assert.match(result, /href="#settings\/backup"/);
+    assert.doesNotMatch(result, /Verified backup|Backup recorded|Back up now/);
+  }
+});
 
 test('Targets describes installed services and their proof before a connection is created', async () => {
   const setupGuide = { step: 'targets', steps: {} };

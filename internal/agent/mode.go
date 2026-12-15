@@ -37,6 +37,16 @@ func RequestURL(status Status) (string, error) {
 	return strings.TrimSuffix(origin, "/") + "/#requests?host=" + url.QueryEscape(status.Hostname), nil
 }
 
+// diagnosticsURL opens the authenticated host view. The hostname is only a
+// selection hint. Opening the link cannot dispatch an inspection.
+func diagnosticsURL(status Status) (string, error) {
+	origin := consoleOrigin(status.ConsoleURL)
+	if origin == "" || !requestHost.MatchString(status.Hostname) {
+		return "", errors.New("agent diagnostics need a console address and hostname")
+	}
+	return strings.TrimSuffix(origin, "/") + "/#hosts?diagnostics=" + url.QueryEscape(status.Hostname), nil
+}
+
 // The tray passes only an HTTPS origin to the default browser. In particular,
 // a path, userinfo, escapes, or a query never reaches the shell or status pipe.
 func consoleOrigin(raw string) string {

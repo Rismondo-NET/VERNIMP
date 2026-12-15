@@ -213,6 +213,13 @@ func (a Acting) DeviceDestinations(ctx context.Context, hostname string, code va
 	if err := s.checkRestore(ctx); err != nil {
 		return nil, err
 	}
+	policy, err := s.effectiveRequestPolicy(ctx, s.DB.SQL())
+	if err != nil {
+		return nil, err
+	}
+	if policy.Disabled {
+		return nil, authz.ErrRole
+	}
 	return s.requestDestinations(ctx, h)
 }
 
@@ -295,10 +302,14 @@ func (s *Service) submitDeviceRequest(ctx context.Context, peer workerchan.Peer,
 // recordDeviceRequest is submitDeviceRequest with the host resolved by
 // resolve inside the transaction.
 func (s *Service) recordDeviceRequest(ctx context.Context, resolve func(store.Querier) (workerchan.Host, error), hostname, destination, address string, use *deviceCodeUse) error {
-	if s.RequestPolicy.Disabled {
-		return authz.ErrRole
-	}
 	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		policy, err := s.effectiveRequestPolicy(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if policy.Disabled {
+			return authz.ErrRole
+		}
 		h, err := resolve(tx)
 		method := "agent"
 		if use != nil {
@@ -402,8 +413,17 @@ func (a Acting) DecideDeviceRequest(ctx context.Context, id, decision string) er
 		if err != nil {
 			return err
 		}
-		if decision == "approve" && (state != "active" || a.s.RequestPolicy.Disabled) {
-			return conflictf("Check the agent status and request policy before approving this request.")
+		if decision == "approve" {
+			policy, err := a.s.effectiveRequestPolicy(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if policy.Disabled {
+				return conflictf("Certificate requests are paused. You can still decline this request.")
+			}
+			if state != "active" {
+				return conflictf("This host is inactive. Check its status in Hosts before approving, or decline the request.")
+			}
 		}
 		if _, err = tx.ExecContext(ctx, "UPDATE device_requests SET decision=?,decided_ms=?,decided_by=? WHERE id=?", decision, store.Ms(a.s.Clock.Now()), a.who.ID, id); err != nil {
 			return err

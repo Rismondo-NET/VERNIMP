@@ -1,0 +1,270 @@
+package lifecycle
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/acme"
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+func profileZones(input []string) ([]string, error) {
+	if len(input) == 0 {
+		return nil, invalid("at least one zone is required")
+	}
+	zones := make([]string, 0, len(input))
+	seen := map[string]bool{}
+	for i, raw := range input {
+		z := strings.TrimSuffix(strings.TrimSpace(raw), ".")
+		_, ipErr := netip.ParseAddr(z)
+		if !validHostName(z) || !strings.Contains(z, ".") || strings.HasSuffix(z, ".") || ipErr == nil {
+			return nil, invalid("zone %d is not a domain name. Enter a name such as example.org without a wildcard", i+1)
+		}
+		z = strings.ToLower(z)
+		if seen[z] {
+			return nil, invalid("zone %d appears twice. Enter each zone once", i+1)
+		}
+		seen[z] = true
+		zones = append(zones, z)
+	}
+	return zones, nil
+}
+
+// These checks and the mutation share one immediate transaction. In particular,
+// an ON DELETE CASCADE must never silently remove a team's access restriction.
+func (s *Service) unusedProfile(ctx context.Context, tx *sql.Tx, typ, id string) error {
+	if err := s.checkRestoreIn(ctx, tx); err != nil {
+		return err
+	}
+	type check struct{ query, reason string }
+	checks := []check{
+		{`SELECT 1 FROM jobs WHERE state IN ('queued','running','needs_attention') AND (subject_id=?1 OR instr(params,?1)>0)`, "review the unfinished job for this profile in Activity"},
+		{`SELECT 1 FROM certificate_requests WHERE state IN ('submitted','approved','running') AND
+			(json_extract(input,'$.caProfileId')=?1 OR EXISTS(SELECT 1 FROM json_each(input,'$.dnsProfileIds') WHERE value=?1))`, "finish or decline the pending certificate request first"},
+	}
+	if typ == "dns_profile" {
+		pending, unfinished, err := store.DNSProfileTestHold(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if unfinished {
+			return conflictf("a DNS test has no recorded result. Wait for cleanup and check History before changing this profile")
+		}
+		if pending != nil {
+			return conflictf("a DNS test needs a cleanup check. Open Settings → DNS providers → Review cleanup and check the indicated TXT value")
+		}
+		checks = append(checks,
+			check{`SELECT 1 FROM certificates c,json_each(c.dns_profile_ids) d WHERE d.value=?`, "a certificate still uses this DNS profile. Keep it for renewal and create a separate profile for other zones"},
+			check{`SELECT 1 FROM team_dns_profiles WHERE dns_profile_id=?`, "review this DNS profile in Settings → Teams and remove its assignment first"},
+			check{`SELECT 1 FROM dns_records WHERE dns_profile_id=?`, "DNS challenge history needs this profile. Keep it and create a separate profile"},
+		)
+	} else {
+		for _, grant := range s.RequestPolicy.Preauthorized {
+			if grant.CAProfileID == id {
+				return conflictf("a server request rule names this CA. Review the rule before removing the profile")
+			}
+		}
+		checks = append(checks,
+			check{`SELECT 1 FROM certificates WHERE ca_profile_id=?`, "a certificate still uses this CA. Keep its profile for renewal and history"},
+			check{`SELECT 1 FROM team_ca_profiles WHERE ca_profile_id=?`, "review this CA in Settings → Teams and remove its assignment first"},
+			check{`SELECT 1 FROM certificate_templates WHERE ca_profile_id=?`, "review the templates on this CA and remove unused templates first"},
+			check{`SELECT 1 FROM acme_orders WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM adcs_requests WHERE ca_profile_id=?1`, "order history needs this CA. Keep its profile"},
+			check{`SELECT 1 FROM secrets WHERE object_id=? AND purpose='acme-account-key'`, "this CA has an account key. Keep the profile to retain access to its account"},
+		)
+	}
+	for _, c := range checks {
+		var found bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS("+c.query+")", id).Scan(&found); err != nil {
+			return err
+		}
+		if found {
+			return conflictf("%s", c.reason)
+		}
+	}
+	held, err := store.ProfileApproval(ctx, tx, typ, id, s.Clock.Now())
+	if err != nil {
+		return err
+	}
+	if held {
+		return conflictf("review active approvals first. Revoke the approval that names this profile or wait for it to expire")
+	}
+	return nil
+}
+
+// AcknowledgeDNSTestCleanup records a human check of one finished test. It
+// neither contacts the provider nor authorizes a DNS write.
+func (a Acting) AcknowledgeDNSTestCleanup(ctx context.Context, id string, checked store.DNSTestCleanup, confirmedAbsent bool) error {
+	if err := a.allow(authz.Manage); err != nil {
+		return err
+	}
+	if approval.IsMCP(ctx) {
+		return authz.ErrRole
+	}
+	if !confirmedAbsent || checked.Record == "" || checked.Value == "" {
+		return invalid("check the indicated TXT record at the provider and confirm the test value is absent")
+	}
+	s := a.s
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := requireGlobalAdministrator(ctx, tx, a.who.ID); err != nil {
+			return err
+		}
+		if err := s.checkRestoreIn(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := store.GetDNSProfile(ctx, tx, id); err != nil {
+			return err
+		}
+		pending, _, err := store.DNSProfileTestHold(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if pending == nil || *pending != checked {
+			return conflictf("this test value is no longer awaiting review. Refresh DNS providers and check the current record")
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "dns_profile.test.cleanup_acknowledged", ObjectType: "dns_profile", ObjectID: id,
+			Detail: map[string]any{"record": pending.Record, "value": pending.Value}})
+	})
+}
+
+// SetDNSZones changes only an unused profile. No DNS call, test or approval
+// is implied. Check the existing credential locally against the new scope.
+func (a Acting) SetDNSZones(ctx context.Context, id string, expected, requested []string) error {
+	if approval.IsMCP(ctx) {
+		return authz.ErrRole
+	}
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
+		return err
+	}
+	zones, err := profileZones(requested)
+	if err != nil {
+		return err
+	}
+	s := a.s
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := requireGlobalAdministrator(ctx, tx, a.who.ID); err != nil {
+			return err
+		}
+		p, err := store.GetDNSProfile(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(p.Zones, expected) {
+			return conflictf("the zones changed. Refresh DNS providers and review the current list")
+		}
+		if err := s.unusedProfile(ctx, tx, "dns_profile", id); err != nil {
+			return err
+		}
+		def, err := s.DNS.Lookup(p.Provider)
+		if err != nil {
+			return conflictf("this provider is unavailable. Restore the provider before editing its zones")
+		}
+		if err := s.Environments.CheckDNS(p.Environment, def.LabOnly, zones); err != nil {
+			return fmt.Errorf("%w. Create a separate profile for that environment", err)
+		}
+		credential, err := s.Keys.Get(ctx, tx, p.CredentialSecretID, id, keystore.PurposeDNSCredential)
+		if err != nil {
+			return err
+		}
+		defer credential.Zero()
+		before := p.Zones
+		p.Zones = zones
+		if err := s.checkDNSCredential(ctx, tx, p, credential); err != nil {
+			return invalid("the stored credential or DNS agent cannot serve these zones. Check the provider settings or create a separate profile")
+		}
+		if err := store.SetDNSZones(ctx, tx, id, zones); err != nil {
+			return err
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "dns_profile.zones_changed", ObjectType: "dns_profile", ObjectID: id,
+			Detail: map[string]any{"previousZones": before, "zones": zones, "environment": p.Environment}})
+	})
+}
+
+func (a Acting) DeleteDNSProfile(ctx context.Context, id, confirmName string) error {
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
+		return err
+	}
+	return a.deleteProfile(ctx, "dns_profile", id, confirmName)
+}
+
+func (a Acting) DeleteCAProfile(ctx context.Context, id, confirmName string) error {
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
+		return err
+	}
+	return a.deleteProfile(ctx, "ca_profile", id, confirmName)
+}
+
+func (a Acting) deleteProfile(ctx context.Context, typ, id, confirmName string) error {
+	if approval.IsMCP(ctx) {
+		return authz.ErrRole
+	}
+	s := a.s
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := requireGlobalAdministrator(ctx, tx, a.who.ID); err != nil {
+			return err
+		}
+		var name, environment string
+		if typ == "dns_profile" {
+			p, err := store.GetDNSProfile(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			name, environment = p.Name, p.Environment
+		} else {
+			p, err := store.GetCAProfile(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if p.Source != store.CASourceACME && p.Source != store.CASourceADCS {
+				return conflictf("keep this CA for signing and history. Manage VERNIMP CAs on the CA details page")
+			}
+			if p.AccountURL != "" || p.AccountKeySecretID != "" || p.AbandonedOrders != 0 {
+				return conflictf("an ACME account or order needs this profile. Keep it to retain account access and history")
+			}
+			name, environment = p.Name, p.Environment
+		}
+		if name == "" || confirmName != name {
+			return conflictf("type the current profile name exactly as shown")
+		}
+		if err := s.unusedProfile(ctx, tx, typ, id); err != nil {
+			return err
+		}
+		if err := s.Audit.CloseAlertWithReason(ctx, tx, typ, id, store.StatusCredentialRejected, "profile deleted"); err != nil {
+			return err
+		}
+		var err error
+		if typ == "dns_profile" {
+			err = store.DeleteUnusedDNSProfile(ctx, tx, id, keystore.PurposeDNSCredential)
+		} else {
+			err = store.DeleteUnusedCAProfile(ctx, tx, id, acme.PurposeEABKey)
+		}
+		if err != nil {
+			return err
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: typ + ".deleted", ObjectType: typ, ObjectID: id,
+			Detail: map[string]any{"name": name, "environment": environment}})
+	})
+}
+
+// Planning can wait for DNS outside a transaction. A concurrent admin may
+// have changed or removed an unused profile before the certificate is saved.
+func checkPlannedZones(ctx context.Context, tx *sql.Tx, original map[string][]string) error {
+	for id, zones := range original {
+		p, err := store.GetDNSProfile(ctx, tx, id)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && !slices.Equal(p.Zones, zones)) {
+			return conflictf("a DNS profile changed during planning. Review the zones and check the DNS plan again")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

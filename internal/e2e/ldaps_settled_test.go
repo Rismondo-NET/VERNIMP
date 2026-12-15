@@ -6,6 +6,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -81,8 +82,47 @@ func TestLDAPSEmptyStoreParksAfterOneReadWithoutWrites(t *testing.T) {
 	}
 	w.expectCause(view["failure"], "binding_ldaps_store_empty", "error")
 
+	// No plan was saved. The old agent cannot check setup, and neither
+	// retry route can silently accept a changed list of destinations.
+	retry := "/api/v1/deployments/" + d.ID + "/retry"
+	operator := w.user("operator")
+	review := func() map[string]any {
+		var tokens []string
+		for _, b := range objects(w.get("/api/v1/consumers/" + w.consumer)["bindings"]) {
+			tokens = append(tokens, str(b["reviewToken"]))
+		}
+		return map[string]any{"reviewedBindings": tokens}
+	}
+	one := review()
+	operator.must(409, "POST", retry, one)
+	w.worker.PayloadVersion = "1.1.31"
+	_, status, err := w.worker.Poll(w.ctx)
+	wantWorkerStatus(t, 204, status, err)
+	operator.must(409, "POST", "/api/v1/jobs/"+d.JobID+"/retry", nil)
+	operator.must(409, "POST", retry, nil)
+	add := func() {
+		backupOK(t, store.CreateBinding(w.ctx, w.app.DB.SQL(), store.Binding{ID: "bnd_extra", ConsumerID: w.consumer,
+			ConnectionProfileID: w.connection, CertificateID: w.certID, Kind: heldIIS.Kind, Params: heldIIS.Params, Created: w.clk.Now()}))
+	}
+	add()
+	operator.must(409, "POST", retry, one)
+	two := review()
+	backupOK(t, store.DeleteBinding(w.ctx, w.app.DB.SQL(), "bnd_extra"))
+	operator.must(409, "POST", retry, two)
+	operator.must(202, "POST", retry, one)
+	// Admission succeeded. A later pairing before the planner runs
+	// must park the same job without any inventory read or write.
+	add()
 	from = len(w.worker.Trace)
-	w.retry()
+	w.run(w.ended)
+	if stopped := w.dep(); stopped.ID != d.ID || stopped.FailureCode != cause.BindingReviewChanged || len(w.worker.Trace) != from {
+		t.Fatalf("changed scope reached the agent or was not parked: %s %s", stopped.State, stopped.FailureCode)
+	}
+	wantNoWrites(t, w)
+	operator.must(409, "POST", retry, one)
+	backupOK(t, store.DeleteBinding(w.ctx, w.app.DB.SQL(), "bnd_extra"))
+	from = len(w.worker.Trace)
+	operator.must(202, "POST", retry, review())
 	w.run(w.ended)
 	if n := countKind(w, from, workerchan.Inventory); n != 1 {
 		t.Fatalf("a retry read %d times, want once: %v", n, w.worker.Trace[from:])

@@ -891,7 +891,7 @@
             ${current.reason && html`<div><dt>Reason</dt><dd>${current.reason}</dd></div>`}
           </dl></details>
           ${expiryWarning && html`<p class="notice" id="standing-renewal-warning">${expiryWarning} Edit the approval to extend or remove its end date.</p>`}
-          ${current.approverDisabled && html`<p class="notice">The administrator responsible for this approval is disabled. An active administrator can re-confirm it.</p>`}
+          ${current.approverDisabled && html`<p class="notice">The approver no longer has global administrator access. Another global administrator can re-confirm this approval without changing its scope or end date.</p>`}
           ${!expiryWarning && html`<p class="muted">Anything outside this scope still needs a single-use approval.</p>`}`
       : html`<p class="approval-state" id="standing-state"><strong>${awaiting ? 'Approved once. Waiting for the scheduler to resume this renewal.' : admitted ? 'This order used a one-time approval. Future renewals still need approval.' : 'No standing approval. Unattended renewals and deliveries may wait for approval.'}</strong></p>
           <p class="muted">A standing approval lets VERNIMP renew this certificate and deliver it to the bindings you choose without an administrator present.</p>`;
@@ -1118,7 +1118,7 @@
             validate: (v) => Date.parse(v) > clock.now() && new Date(v).getFullYear() <= 9999 ? '' : 'Choose a future end date and time.' },
           { name: 'reason', label: 'Reason', type: 'text', value: review?.reason, hint: 'Optional. Shown on the Approvals screen and kept in the history.' },
           ...(!V.confirm.microsoft() && (previous?.expiresAt || needsPassword({})) ? [{ name: 'password', label: `${V.confirm.passwordName()}, to approve it`, type: 'secret', required: true, showWhen: needsPassword,
-            hint: previous?.approverDisabled ? 'Replacing an approval from a disabled account requires a fresh confirmation.' : previous?.expiresAt
+            hint: previous?.approverDisabled ? 'The approver no longer has global administrator access. Confirm again to replace this approval.' : previous?.expiresAt
               ? 'Removing the end date requires a fresh confirmation.' : 'Next time, select “Unattended renewal and delivery approvals” when signing in to confirm with that session.' }] : []),
         ],
         async onSubmit(v, { keyFor }) {
@@ -1428,6 +1428,6 @@
   };
 
   V.approvals = {
-    pendingRenewal, admittedRenewal, awaitingRenewal, renewalButton, loadPeople, perform, lookup, need: (question) => api.call('approvalPreview', { body: question }), certificatePanel, standingDialog, standingOf, soon, ACTION_WORDS, LIMITS, objectsOf, objectList, approvalFailure, sessionChoiceFor };
+    pendingRenewal, admittedRenewal, awaitingRenewal, renewalButton, loadPeople, perform, lookup, whatItNames, need: (question) => api.call('approvalPreview', { body: question }), certificatePanel, standingDialog, standingOf, soon, ACTION_WORDS, LIMITS, objectsOf, objectList, approvalFailure, sessionChoiceFor };
   void ago; void linkButton; void may; void model;
 })();

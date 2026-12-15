@@ -103,7 +103,7 @@
   /** Why there is no step to take, where one would be expected. */
   const whyNot = (s) => {
     if (s.hold?.active || s.state === 'Recovery required' || UNDER_WAY[s.state]) return '';
-    if (!s.repository) return 'No release source is configured on the server, so there is nothing to check.';
+    if (!s.repository) return 'No release source is configured. Ask the server administrator to set one in the installer, then refresh status.';
     return may('manage') ? '' : roleReason('manage');
   };
 
@@ -206,9 +206,10 @@
       </div>`];
     } else if (s.state === 'Recovery required') {
       [heading, body] = ['Recovery required', html`<div id="update-recovery">
-        <p><strong>The updater could not confirm that the previous release was restored.</strong> It keeps the daemon stopped until someone decides how the update ends.</p>
-        <p><strong>Recovery is a command on the server, not a console action.</strong> As root on the host, run the command below: it shows what can be done. This console does not start, finish or undo a recovery.</p>
-        <pre class="update-command">vernimp-updater recover status</pre>
+        <p><strong>The updater could not confirm a safe release.</strong> Keep the hold, both releases and the backup in place. Leave the service stopped.</p>
+        <p>Recovery requires root access on the server. It is not a console action. Start with this read-only check.</p>
+        <pre class="update-command">/opt/vernimp/vernimp-updater recover status</pre>
+        <p>Match the release to its database backup and review the updater journal before choosing a recovery option. Refresh status here afterwards.</p>
       </div>`];
     }
     const running = UNDER_WAY[s.state] || s.hold?.active;
@@ -238,10 +239,10 @@
     if (!may('manage')) return roleReason('manage');
     if (typeof s?.policyRevision !== 'string' || !s.policyRevision || typeof s.daily !== 'boolean' || typeof s.tokenConfigured !== 'boolean' || typeof s.hold?.active !== 'boolean')
       return 'Update policy is unavailable. Refresh status.';
-    if (!s.repository) return 'Set the release source update_repository to owner/repository on the server. On a managed installation, use vernimp-installer reconfigure.';
     if (s.state === 'Recovery required') return 'Finish recovery on the server first.';
     if (s.hold.active || UNDER_WAY[s.state]) return 'A platform update is in progress. Wait for it to finish.';
     if (s.state === 'Ready to install') return 'Install or cancel the prepared release first.';
+    if (!s.repository) return 'Set the release source on the server before editing the update policy.';
     return '';
   }
 
@@ -253,6 +254,14 @@
   // The server marks its public release source. Reads are anonymous there, so the
   // console offers no token and only lets an administrator remove one left from earlier.
   const publicSource = (s) => s?.publicSource === true;
+
+  const sourceHelp = (s) => may('manage') && !api.isSample() && html`<details class="destination">
+    <summary>${s.repository ? 'Change the release source' : 'Set a release source'}</summary>
+    ${s.hold?.active || UNDER_WAY[s.state] || s.state === 'Recovery required' || s.state === 'Ready to install'
+      ? html`<p>Finish recovery or complete the current update first. You can cancel a prepared release before installation.</p>`
+      : html`<p>On a managed server, ask the host administrator to run <code class="break">/opt/vernimp/current/vernimp-installer reconfigure</code> as root. Enter the approved GitHub repository as <code>owner/repository</code>. Keep unrelated settings and review the changes before the service restarts.</p>
+        <p>Leave publisher trust in place. Refresh status here and check the repository name. For a private source, review the release token in the update policy before checking for updates.</p>`}
+  </details>`;
 
   const technical = (s) => html`<details class="update-technical" data-detail="update-technical">
     <summary>Technical details and update policy</summary>
@@ -277,6 +286,7 @@
             : html`Not signed: no signing keys are configured on this server. Download & verify checks GitHub's digest and the tag commit.`}</dd></div>`}`}
       ${s.requestId && html`<div><dt>Request</dt><dd><code>${s.requestId}</code></dd></div>`}
     </dl>
+    ${s.repository && sourceHelp(s)}
     <div class="actions">${policyButton(s)}</div>
   </details>`;
 
@@ -632,6 +642,7 @@
           ${s.developmentTrust && s.checkCauseCode !== DEVELOPMENT_TRUST && s.causeCode !== DEVELOPMENT_TRUST &&
             html`<p class="notice">This server trusts development builds.</p>`}
           ${layout(s, alerts)}
+          ${!s.repository && !s.hold?.active && s.state !== 'Recovery required' && sourceHelp(s)}
           ${technical(s)}
           ${agentRollout && productionAgentPanel(agentRollout)}
           ${open.length > 0 && panel('Open update alerts', html`${V.alertList(open, [], {})}`, { count: open.length, flush: true })}

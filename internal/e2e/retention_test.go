@@ -96,6 +96,16 @@ func TestRetentionAfterRenewal(t *testing.T) {
 	if items := objects(report["items"]); len(items) != 3 || items[0]["state"] != "current" || items[1]["state"] != "rollback" || items[2]["state"] != "grace" {
 		t.Fatalf("API returned %+v", items)
 	}
+	// An archive protects the same import on a shared device only.
+	w.exec("INSERT INTO archived_consumer_holds VALUES (?,?)", "other", initial[0].Fingerprint)
+	if i := read(w.clk.Now())[2]; i.State != "grace" {
+		t.Fatalf("unrelated connection: %+v", i)
+	}
+	w.exec("INSERT INTO archived_consumer_holds VALUES (?,?)", w.connID, initial[0].Fingerprint)
+	if i := read(w.clk.Now())[2]; i.State != "unknown" || i.ReviewAfter != nil || !strings.Contains(i.Reason, "removed consumer") {
+		t.Fatalf("unprotected copy: %+v", i)
+	}
+	w.exec("DELETE FROM archived_consumer_holds WHERE connection_id=?", w.connID)
 	// Older installations have no receipts. Neither the object name nor a
 	// successful read-back is enough to reconstruct historical ownership.
 	if _, err := w.app.DB.SQL().Exec("UPDATE deployments SET import_origin='unknown' WHERE version_id=?", initial[0].VersionID); err != nil {

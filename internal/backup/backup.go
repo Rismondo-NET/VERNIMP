@@ -36,11 +36,14 @@ func (s Step) say(msg string) {
 // CreateOptions describes an online backup. Zero Keep disables pruning.
 type CreateOptions struct {
 	Database, Out, ServerVersion string
-	KEKFile                      string
-	KEKVersion                   uint32
-	Keep                         int
-	Clock                        clock.Clock
-	Progress                     Step
+	// Actor identifies the administrator for an on-demand console backup.
+	// Filesystem-authorized commands retain their existing audit identity.
+	Actor      string
+	KEKFile    string
+	KEKVersion uint32
+	Keep       int
+	Clock      clock.Clock
+	Progress   Step
 }
 
 // Record is the immutable history of one verified backup created by this instance.
@@ -145,7 +148,11 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 		return out, fileError(err)
 	}
 	opt.Progress.say("Verified archive published: " + name)
-	err = audit.New(live, opt.Clock).Append(ctx, audit.Event{Actor: "cli", Action: createdAction, ObjectType: "instance", ObjectID: m.InstanceID,
+	actor := opt.Actor
+	if actor == "" {
+		actor = "cli"
+	}
+	err = audit.New(live, opt.Clock).Append(ctx, audit.Event{Actor: actor, Action: createdAction, ObjectType: "instance", ObjectID: m.InstanceID,
 		Detail: map[string]any{"name": name, "size_bytes": st.Size(), "created_at": m.CreatedAt, "head_seq": m.ChainHead.Seq, "head_hash": m.ChainHead.Hash, "head_rows": m.ChainHead.Rows, "authenticated": true}})
 	if err != nil {
 		return out, wrap("backup_audit_failed", "the verified archive exists, but its success could not be recorded in the live audit log", err)

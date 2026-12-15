@@ -131,6 +131,8 @@ async function adminAgentWalk({ page, check, hash, host, OVERFLOW, CONTRAST }) {
   await page.rules([{ match(url, method) {
     if (method === 'GET' || !url.includes('/api/v1/') || url.endsWith('/api/v1/dns-plan')) return false;
     writes.push(method + ' ' + new URL(url).pathname);
+    // The competing decision also removes this request from the pending list.
+    if (url.endsWith('/device-requests/drq/decision')) answers['device-requests'].items = [];
     return true;
   }, fulfill: { code: 409, body: { error: 'conflict: device request drq is not pending' } } }, ...Object.entries(answers).map(([path, body]) => ({
     match: (url, method) => method === 'GET' && new URL(url).pathname === '/api/v1/' + path, fulfill: { code: 200, body },

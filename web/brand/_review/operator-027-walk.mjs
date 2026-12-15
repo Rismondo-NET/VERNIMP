@@ -168,12 +168,15 @@ export async function operator027Walk(page, url, capture) {
   const service = { id: 'site', name: 'Intranet site', connectionProfileId: 'p', adapterType: 'hostagent', environment: 'lab', capabilities: [], bindings: [
     { id: 'bind', label: 'IIS site', kind: 'iis', certificateId: 'cert', certificateName: 'Intranet', endpoints: [], versions: [{ number: 3, fingerprint: fp('a'), notAfter: '2026-12-11T00:00:00Z' }] }] };
   await given(session, [
-    rule('GET', 'hosts/web', inventoryHost), rule('GET', 'consumers/site', service),
+    rule('GET', 'hosts', { hosts: [inventoryHost] }), rule('GET', 'hosts/web', inventoryHost), rule('GET', 'consumers/site', service),
     rule('GET', 'consumers', { consumers: [service] }),
     rule('GET', 'connection-profiles', { connectionProfiles: [{ id: 'p', adapter: 'hostagent', host: 'web01.lab.example', port: 443, name: 'web01' }] }),
   ]);
-  await page.goto(url + '/?fixture=inventory#hosts/web');
+  const beforeDiagnostics = page.requests.length;
+  await page.goto(url + '/?fixture=inventory#hosts?diagnostics=web01.lab.example');
   await wait('#installed-certificates');
+  assert.match(await page.text('section[aria-labelledby="agent-diagnostics"]'), /IIS Default Web Site/);
+  assert.equal(page.requests.slice(beforeDiagnostics).some(r => r.method === 'POST'), false, 'the tray link cannot start an inspection');
   assert.equal(await page.eval('window.__injected === undefined && !document.querySelector("#installed-certificates img")'), true, 'reported text never becomes markup');
   const first = await page.text('#installed-certificates tbody tr:first-child');
   assert.match(first, /Intranet <img src=x onerror="window.__injected=1">/, 'the reported name is shown as text');

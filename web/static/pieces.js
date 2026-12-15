@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const V = (window.Vernimp = window.Vernimp || {});
-  const { html, put, chip, when, ago, fingerprint, shortFp } = V.ui;
+  const { html, put, chip, when, ago, fingerprint, shortFp, namedVersion, leafIdentity } = V.ui;
   const { model, api } = V;
 
   // ---- actions --------------------------------------------------------------------------------
@@ -165,8 +165,21 @@
   const servedExpiry = (o) => o.servedFingerprint && o.servedNotAfter
     ? html`<small>Leaf expires ${when(o.servedNotAfter, { utc: true })}</small>` : '';
 
-  function endpointBlock(endpoint, d, versions) {
-    const number = (fp) => versions?.find((v) => v.fingerprint === fp)?.number;
+  // Only reuse an already authorized host inspection. Viewing a binding
+  // never asks a host to inspect itself and never starts a live probe.
+  async function inspectedWorker(worker) {
+    if (!worker?.id || worker.observations || V.ui.role() === 'scoped') return worker;
+    try {
+      const host = await api.call('host', { params: { id: worker.id } });
+      if (host.id === worker.id && host.observations?.inventory &&
+          (!host.connection_profile_id || host.connection_profile_id === worker.connection_profile_id))
+        return { ...worker, observations: { inventory: host.observations.inventory } };
+    } catch { /* Optional labels must not hide a delivery. */ }
+    return worker;
+  }
+
+  function endpointBlock(endpoint, d, versions, worker) {
+    const number = (fp) => namedVersion(versions, fp)?.number;
     const label = (fp) => (number(fp) ? `Version ${number(fp)}. ` : '');
     const emptySelection = endpoint.configuredFingerprint === '';
     const binding = d.bindings?.find((p) => p.bindingId === endpoint.bindingId);
@@ -183,12 +196,12 @@
       <dl class="endpoint-facts">
         <div>
           <dt>Intended</dt>
-          <dd>${fingerprint(d.versionFingerprint)}<small>Version ${d.versionNumber}, the certificate this delivery is meant to serve.</small></dd>
+          <dd>${leafIdentity(d.versionFingerprint, versions, endpoint, worker, undefined, d)}<small>Version ${d.versionNumber}, the certificate this delivery is meant to serve.</small></dd>
         </div>
         <div>
           <dt>Configured on the system</dt>
           <dd>
-            ${fingerprint(endpoint.configuredFingerprint, emptySelection ? emptySelectionLabel(binding?.kind) : 'Not reported')}
+            ${leafIdentity(endpoint.configuredFingerprint, versions, endpoint, worker, emptySelection ? emptySelectionLabel(binding?.kind) : 'Not reported', d)}
             ${emptySelection
               ? html`<small>Read back ${when(endpoint.configuredReadAt)}.</small>`
               : html`<small>${label(endpoint.configuredFingerprint)}${endpoint.configuredReadAt ? html`Read back ${ago(endpoint.configuredReadAt)}. The fingerprint may be inferred from the selected certificate identifier.` : 'The server does not report what it read back from the system.'}</small>`}
@@ -197,7 +210,7 @@
         <div>
           <dt>Served on the wire</dt>
           <dd>
-            ${fingerprint(endpoint.servedFingerprint, 'Not observed')}${servedExpiry(endpoint)}
+            ${leafIdentity(endpoint.servedFingerprint, versions, endpoint, worker, 'Not observed', d)}${servedExpiry(endpoint)}
             <small>${label(endpoint.servedFingerprint)}${endpoint.checkedAt ? html`${endpoint.servedFingerprint ? 'Seen by this server' : 'Check attempted'} ${when(endpoint.checkedAt, { utc: true })}` : 'No live check has run yet.'}</small>
           </dd>
         </div>
@@ -226,7 +239,7 @@
     return html`${proofChain(d, place, { worker, propagation, job, waiting })}
     ${worker && html`<p class="muted">Last host contact: ${when(worker.last_seen, { none: 'Not reported' })}.</p>`}
     ${cause && (d.failure || d.error || d.cause) && d.state !== 'succeeded' && V.causes.block(d.failure, { wide: true, text: d.error || d.cause, queued: job?.state === 'queued', tone: d.state === 'rolled_back' ? 'warning' : 'error', retry, key: `${d.id}-${place?.bindingId || 'all'}`, certificateHref: `#certificates/${d.certificateId}`, consumerHref: `#consumers/${d.consumerId}`, setupHref: setupHref(d, place) })}
-    ${list.map((e) => endpointBlock(e, d, versions))}
+    ${list.map((e) => endpointBlock(e, d, versions, worker))}
     ${!list.length && place?.configuredFingerprint === '' && html`<p class="muted">${storePlace(place) ? 'Not found in the store' : emptySelectionLabel(place.kind)}. Read back ${when(place.configuredReadAt)}.</p>`}
     ${after.length
       ? html`<h3 class="subheading">After the rollback</h3>
@@ -235,7 +248,7 @@
               html`<div class="endpoint">
                 <h4>${e.host}:${e.port} <span class="muted">server name ${e.sni}</span></h4>
                 <dl class="endpoint-facts">
-                  <div><dt>Served on the wire</dt><dd>${fingerprint(e.servedFingerprint)}${servedExpiry(e)}<small>${e.checkedAt ? when(e.checkedAt, { utc: true }) : ''}</small></dd></div>
+                  <div><dt>Served on the wire</dt><dd>${leafIdentity(e.servedFingerprint, versions, e, worker, undefined, d)}${servedExpiry(e)}<small>${e.checkedAt ? when(e.checkedAt, { utc: true }) : ''}</small></dd></div>
                 </dl>
                 <dl class="endpoint-results">
                   <div><dt>Chain</dt><dd>${chip(...(CHAIN[e.chainResult] || ['neutral', 'Not checked']))}</dd></div>
@@ -256,6 +269,6 @@
    */
   const confirmAction = (spec) => V.approvals.perform(spec);
 
-  V.pieces = { storePlace, STEP_WORDS, CHAIN, leafCheck, nameCheck, deliveryChip, deliveryAccess, proofChain, endpointBlock, servedExpiry, deliveryBody, confirmAction, stageEvidence };
+  V.pieces = { storePlace, STEP_WORDS, CHAIN, leafCheck, nameCheck, deliveryChip, deliveryAccess, proofChain, endpointBlock, inspectedWorker, servedExpiry, deliveryBody, confirmAction, stageEvidence };
   void put;
 })();

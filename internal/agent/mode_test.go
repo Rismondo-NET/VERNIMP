@@ -9,6 +9,19 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 )
 
+func TestDiagnosticsLinkCarriesOnlyAnExactHostHint(t *testing.T) {
+	t.Parallel()
+	s := Status{ConsoleURL: "https://console.example.test:8443/", Hostname: "DC01.example.test", Server: "private"}
+	if link, err := diagnosticsURL(s); err != nil || link != "https://console.example.test:8443/#hosts?diagnostics=DC01.example.test" {
+		t.Fatal(link, err)
+	}
+	for _, bad := range []Status{{Hostname: "dc", ConsoleURL: "http://example.test"}, {Hostname: "dc&op=inspect", ConsoleURL: s.ConsoleURL}, {Hostname: "dc", ConsoleURL: "https://example.test/?x=1"}, {ConsoleURL: s.ConsoleURL}} {
+		if link, err := diagnosticsURL(bad); err == nil || link != "" {
+			t.Fatal("unsafe link")
+		}
+	}
+}
+
 func TestLeaseUsesOnlyTheModeFromItsPoll(t *testing.T) {
 	t.Parallel()
 	c := clock.NewFake(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))

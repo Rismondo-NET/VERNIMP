@@ -17,7 +17,7 @@ import (
 )
 
 func init() {
-	registerActionRoles(map[string]authz.Action{"RemoveConsumer": authz.Manage, "ConsumerRemoval": authz.Manage})
+	registerActionRoles(map[string]authz.Action{"RemoveConsumer": authz.Manage, "ArchiveConsumer": authz.Manage, "ConsumerRemoval": authz.Manage})
 }
 
 type consumerTestAdapter struct{ adapters.Adapter }

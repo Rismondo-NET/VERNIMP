@@ -10,13 +10,14 @@
   };
   const options = (items) => items.map(({ id, name }) => ({ value: id, label: name }));
   const requestPath = (id) => `/api/v1/requests/${encodeURIComponent(id)}/certificate-chain`;
+  const paused = 'Certificate requests are paused.';
 
   // What the empty list of one's own requests offers next: the request itself, or who can open the way to one.
   function noRequests({ available, disabled, host, issuerMissing, admin }) {
     if (available) return empty('No requests yet', host
       ? 'Request a certificate for this server. An administrator or your team reviews it before anything is issued.'
       : 'Request a certificate for a service your team owns. An administrator or your team reviews it before anything is issued.');
-    if (disabled) return empty('No requests yet', 'New requests are turned off by server policy. Ask an administrator if you need a certificate.');
+    if (disabled) return empty('No requests yet', 'New requests can be submitted when an administrator resumes them.');
     if (admin) return empty('No requests yet', 'Requests from enrolled computers and from team members appear here for review. Create a team to let its members request certificates.',
       linkButton('Open Teams', '#settings/teams'));
     return empty('No requests yet', issuerMissing
@@ -416,15 +417,17 @@
   V.actions.register('review-device-request', (trigger) => {
     const d = V.current.data?.devices?.find(d => d.id === trigger.dataset.id);
     if (!d || !ui.may('manage')) return;
+    const disabled = V.current.data.disabled;
     const root = openModal(html`<h2 id="modal-title">Certificate for ${d.hostname}</h2>
       <p>Requested: <strong>${destinationName(d.destination)}</strong> · ${environment(d.environment)}</p>
       <p>This request identifies the computer only. On shared Windows hosts, any signed-in user can ask. Confirm who needs the certificate before approving.</p>
-      <p>Approval closes this request and opens the certificate choices. Nothing is issued or installed until you complete those steps.</p>
+      ${disabled ? html`<p class="notice">${paused} You can still decline this request.</p>`
+        : html`<p data-approval-info>Approval closes this request and opens the certificate choices. Nothing is issued or installed until you complete those steps.</p>`}
       <p id="decision-error" tabindex="-1" role="alert" hidden></p>
       <div class="dialog-footer">
         <button type="button" data-cancel>Cancel</button>
         <button type="button" data-decision="decline">Decline</button>
-        <button type="button" class="primary" data-decision="approve">Approve and continue</button>
+        ${!disabled && html`<button type="button" class="primary" data-decision="approve">Approve and continue</button>`}
       </div>`);
     $('[data-cancel]', root).onclick = closeModal;
     for (const control of root.querySelectorAll('[data-decision]')) control.onclick = async () => {
@@ -443,17 +446,25 @@
         }
       } catch (problem) {
         const error = $('#decision-error', root);
-        if (!error) return;
+        if (!error || !control.isConnected) return;
         if (problem.status === 409) {
-          // Someone else decided, or it expired: deciding again cannot work. Say so and offer the fresh list.
-          error.textContent = 'This request is no longer waiting for review. Reload the list to see its current status.';
-          error.hidden = false;
-          const footer = $('.dialog-footer', root);
-          ui.put(footer, html`<button type="button" class="primary" data-refresh-requests>Close and refresh</button>`);
-          const refresh = $('[data-refresh-requests]', root);
-          refresh.onclick = async () => { closeModal(); await V.app.reload(); };
-          refresh.focus();
-          return;
+          // A pause or an inactive host can prevent approval without deciding the request.
+          const pending = await api.call('deviceRequests').catch(() => null);
+          if (!control.isConnected) return;
+          if (pending && !pending.items.some(item => item.id === d.id)) {
+            error.textContent = 'This request is no longer waiting for review. Reload the list to see its current status.';
+            error.hidden = false;
+            const footer = $('.dialog-footer', root);
+            ui.put(footer, html`<button type="button" class="primary" data-refresh-requests>Close and refresh</button>`);
+            const refresh = $('[data-refresh-requests]', root);
+            refresh.onclick = async () => { closeModal(); await V.app.reload(); };
+            refresh.focus();
+            return;
+          }
+          if (pending && decision === 'approve') {
+            control.remove();
+            $('[data-approval-info]', root)?.remove();
+          }
         }
         error.textContent = V.forms.explain(problem);
         error.hidden = false;
@@ -504,7 +515,7 @@
       const review = requests.filter((r) => !r.mine);
       const available = !disabled && (destinations || teams).length > 0;
       const manager = ui.may('manage');
-      const reason = disabled ? 'New requests are disabled by server policy.' : issuerMissing
+      const reason = disabled ? paused : issuerMissing
         ? 'Your team needs a certificate authority and allowed DNS names for this environment.' : 'Ask an administrator for team access to this destination.';
       const roleName = ui.roleNames[ui.role()] || 'this role';
       // An administrator reviews; a disabled “ask an administrator” button would point them at themselves.
@@ -513,11 +524,12 @@
       const reviewing = manager && !host;
       const quietTeam = reviewing && !mine.length && (devices.length > 0 || review.length > 0);
       return html`${title(manager ? 'Requests' : 'My requests', host && html`Requested server · <strong class="break">${host}</strong> · <a href="#requests">Show all destinations</a>`, newRequest)}
+        ${disabled && html`<p class="notice" role="status">${paused} New submissions and approvals are on hold. ${manager && html`<a href="#settings/users">Review request settings</a>`}</p>`}
         ${pendingDevices(devices, devicesUnavailable)}
         ${host && !disabled && !issuerMissing && html`<p class="notice">${available ? 'Confirm the server and team before submitting. The link only filters your authorized choices.'
           : `Your account (${roleName}) doesn’t have team access to request certificates for ${host}. You can still send a request with the code shown by the host’s agent.`}</p>`}
         ${review.length > 0 && panel('Review requests', rows(review, 'Review requests'), { count: review.length })}
-        ${quietTeam ? panel(manager ? 'Team requests' : 'My requests', html`<p class="muted">No team requests yet. ${ui.may('manage') ? html`Create a team in <a href="#settings/teams">Settings → Teams</a> to let its members request certificates.` : ''}</p>`, { count: 0 })
+        ${quietTeam ? panel(manager ? 'Team requests' : 'My requests', html`<p class="muted">No team requests yet. ${!disabled && ui.may('manage') ? html`Create a team in <a href="#settings/teams">Settings → Teams</a> to let its members request certificates.` : ''}</p>`, { count: 0 })
           : html`<section class="panel">${rows(mine, 'My requests', { available, disabled, host, issuerMissing, admin: manager })}</section>`}`;
     },
   };
@@ -615,8 +627,12 @@
       if (error.status === 401 || error.updateHold) throw error;
       return unreadable(trigger, error);
     }
-    const options = V.current.data;
-    const approve = !req.production || options.productionReview;
+    showPortalRequest(req, V.current.data);
+  });
+
+  function showPortalRequest(req, options, draft = '') {
+    const params = { id: req.id };
+    const approve = !options.disabled && (!req.production || options.productionReview);
     const unavailable = 'Production review requires a VERNIMP administrator.';
     const scope = html`<dl class="definition">
       <div><dt>Team</dt><dd>${options.teams.find((t) => t.id === req.teamId)?.name || req.teamId}</dd></div>
@@ -644,34 +660,49 @@
         ${req.state === 'done' && req.consumerId && req.certificateId && ui.may('manage') && html`<a href="#consumers/${encodeURIComponent(req.consumerId)}/bind?certificate=${encodeURIComponent(req.certificateId)}">Choose the service binding</a>`}</p>`}
       ${req.canDownload && html`<p><a class="button primary" href="${requestPath(req.id)}" download>Download certificate and chain</a></p>`}
       ${req.canReview && html`<form id="review-request" aria-labelledby="modal-title">
+        ${options.disabled && html`<p class="notice" role="status" tabindex="-1">${paused} You can still reject this request.</p>`}
         <div class="field"><label for="request-reason">Rejection reason</label>
-        <textarea id="request-reason" maxlength="1000" aria-describedby="request-reason-help"></textarea>
+        <textarea id="request-reason" maxlength="1000" aria-describedby="request-reason-help">${draft}</textarea>
         <p id="request-reason-help" class="hint">Required when rejecting. The requester can see it.</p></div>
         <p id="review-request-error" class="error-text" role="alert" tabindex="-1"></p>
         <div class="dialog-footer">
           <button type="button" data-close-request>Cancel</button>
           <button type="submit" name="reject">Reject</button>
-          ${button('Approve', { type: 'submit', tone: 'primary', allowed: approve, reason: unavailable })}
+          ${!options.disabled && button('Approve', { type: 'submit', tone: 'primary', allowed: approve, reason: unavailable })}
         </div></form>`}
       ${!req.canReview && html`<div class="dialog-footer"><button type="button" data-close-request>Close</button></div>`}`);
     $('[data-close-request]', root).onclick = closeModal;
-    $('#review-request', root)?.addEventListener('submit', async (event) => {
+    const form = $('#review-request', root);
+    if (!form) return;
+    const reason = $('#request-reason', form);
+    const error = $('#review-request-error', form);
+    const refreshReview = (latest, request = req) => {
+      showPortalRequest(request, latest, reason.value);
+      ($('#review-request .notice', root) || $('[data-close-request]', root)).focus();
+    };
+    // A pause or another review can race either dialog. Check both the policy
+    // and the request before offering a decision again. Never repeat the write.
+    async function sendDecision(body, reject = false) {
+      const current = $('#confirm-form', root) || form;
+      try {
+        return await api.call(reject ? 'rejectPortalRequest' : 'approvePortalRequest', { params, body });
+      } catch (problem) {
+        if (problem.status === 403 || problem.status === 409) {
+          const [latest, request] = await Promise.all([
+            api.call('portalOptions'), api.call('portalRequest', { params }),
+          ]).catch(() => []);
+          if (current.isConnected && request && (!request.canReview || (!reject && latest.disabled))) {
+            refreshReview(latest, request);
+            return V.forms.CANCELLED;
+          }
+        }
+        throw problem;
+      }
+    }
+    form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const reject = event.submitter?.name === 'reject';
       if (!reject && !approve) return;
-      if (!reject && req.production) {
-        return V.confirm.dialog({
-          heading: `Approve production request · ${types[req.type]}`,
-          body: html`<p>${req.requesterName} requested ${req.name} for ${req.names.join(', ')}.</p>${scope}`,
-          confirm: 'Approve production request',
-          allowOrderInstall: ['new_certificate', 'renew'].includes(req.type),
-          change: { action: 'approve_certificate_request', requestId: req.id },
-          send: (body) => api.call('approvePortalRequest', { params, body }),
-          done() { toast('Request approved.', { tone: 'success' }); V.app.reload(); },
-        });
-      }
-      const reason = $('#request-reason', root);
-      const error = $('#review-request-error', root);
       if (reject && !reason.value.trim()) {
         error.textContent = 'Enter a rejection reason.';
         reason.focus();
@@ -680,16 +711,32 @@
       const controls = [...event.currentTarget.querySelectorAll('button:not([disabled])')];
       controls.forEach((control) => { control.disabled = true; });
       try {
-        await api.call(reject ? 'rejectPortalRequest' : 'approvePortalRequest', { params, body: reject ? { reason: reason.value.trim() } : {} });
+        if (!reject && req.production) {
+          const latest = await api.call('portalOptions');
+          if (!form.isConnected) return;
+          if (latest.disabled) return refreshReview(latest);
+          if (!latest.productionReview) throw new api.ApiError(unavailable);
+          return V.confirm.dialog({
+            heading: `Approve production request · ${types[req.type]}`,
+            body: html`<p>${req.requesterName} requested ${req.name} for ${req.names.join(', ')}.</p>${scope}`,
+            confirm: 'Approve production request',
+            allowOrderInstall: ['new_certificate', 'renew'].includes(req.type),
+            change: { action: 'approve_certificate_request', requestId: req.id },
+            send: sendDecision,
+            done() { toast('Request approved.', { tone: 'success' }); V.app.reload(); },
+          });
+        }
+        if (await sendDecision(reject ? { reason: reason.value.trim() } : {}, reject) === V.forms.CANCELLED) return;
+        if (!form.isConnected) return;
         closeModal();
         toast(reject ? 'Request rejected.' : 'Request approved.', { tone: reject ? 'info' : 'success' });
         await V.app.reload();
       } catch (problem) {
-        error.textContent = V.forms.explain(problem);
+        error.textContent = V.forms.explain(problem, { write: reject || !req.production });
         error.focus();
       } finally {
         controls.forEach((control) => { control.disabled = false; });
       }
     });
-  });
+  }
 })();

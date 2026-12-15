@@ -77,6 +77,7 @@
     ? { ...values.notificationKinds, ...values.notificationChannels, ...values.notificationRules, ...values.notificationOutbox, certificates: values.certificates?.certificates || [] }
     : null;
   const dnsState = (profile, results) => {
+    if (profile.testCleanup || results.get(profile.id)?.cleanupPending) return html`${chip('warning', 'Check test record')} <a href="#settings/dns">Review cleanup in DNS providers</a>`;
     if (profile.status && profile.status !== 'ok') return chip('warning', profile.statusDetail || 'Needs attention');
     return results.has(profile.id) ? V.dnsTestStatus(results.get(profile.id)) : 'No test result in this guide session';
   };
@@ -143,9 +144,9 @@
           ${binding.endpoints?.length > 0 && html`<details><summary>Endpoint evidence (${binding.endpoints.length})</summary>
             ${binding.endpoints.map((e) => html`<p class="break"><strong>${e.host}:${e.port}</strong> · TLS name ${e.sni || e.host}</p>
               ${definitions([
-                ['Intended leaf', ui.fingerprint(binding.versions?.find((v) => v.number === c.currentVersion)?.fingerprint)],
-                ['Configured leaf', html`${ui.fingerprint(e.configuredFingerprint)}<small>Read ${checkedAt(e.configuredReadAt)}</small>`],
-                ['Served leaf', html`${ui.fingerprint(e.servedFingerprint)}<small>Checked ${checkedAt(e.checkedAt)}</small>`],
+                ['Intended leaf', ui.leafIdentity(binding.versions?.find((v) => v.number === c.currentVersion)?.fingerprint, binding.versions, e)],
+                ['Configured leaf', html`${ui.leafIdentity(e.configuredFingerprint, binding.versions, e)}<small>Read ${checkedAt(e.configuredReadAt)}</small>`],
+                ['Served leaf', html`${ui.leafIdentity(e.servedFingerprint, binding.versions, e)}<small>Checked ${checkedAt(e.checkedAt)}</small>`],
                 ['Chain', e.chainResult?.replaceAll('_', ' ') || 'Not checked'],
                 ['TLS name', e.nameMatch == null ? 'Not checked' : e.nameMatch ? 'Matches' : 'Mismatch'],
               ])}`)}
@@ -244,6 +245,7 @@
 
   function platform({ health, backupStatus, monitoringStatus }) {
     const backup = backupStatus?.lastBackup;
+    const manual = backupStatus?.manualBackup;
     const offset = health?.clockOffset;
     return html`<p>Check that this host is ready to run VERNIMP and that you can recover the installation.</p>
       <div class="setup-checks">
@@ -253,7 +255,9 @@
           ['Server clock', html`${checkedAt(health?.serverTime)}<small>${offset
             ? `Recorded difference from a CA: ${offset.seconds} s. Check that the host reports time synchronisation.`
             : 'No CA clock comparison is recorded. Check time synchronisation on the host.'} Run <code>timedatectl show -p NTPSynchronized</code>.</small>`],
-          ['Backup archive', html`${backup ? html`${backup.authenticated ? 'Verified backup' : 'Recorded backup'} at ${checkedAt(backup.createdAt)}` : backupStatus ? 'No backup recorded' : 'Backup status unavailable'}<small>Run the verified backup hook before the external job. Include the archives and configuration. Store the key separately as described in the runbook.</small>`],
+          ['Backup archive', manual?.lastResult?.outcome === 'unconfirmed'
+            ? html`<strong>Last manual backup unconfirmed.</strong><small>Choose Open Backup to check the archive and audit history before starting another backup.</small>`
+            : html`${backup ? html`${backup.authenticated ? 'Verified backup' : 'Recorded backup'} at ${checkedAt(backup.createdAt)}` : backupStatus ? 'No backup recorded' : 'Backup status unavailable'}<small>${manual?.state === 'ready' && 'Choose Open Backup, then Back up now to create a local archive. '}Copy the archives and configuration off the host. Store the key separately as described in the runbook.</small>`],
           ['External heartbeat', enabled(monitoringStatus?.heartbeat.enabled)],
           ['Prometheus metrics', enabled(monitoringStatus?.metrics.enabled)],
         ])}</div>
@@ -380,6 +384,7 @@
             ${actionButton('Add a host…', { action: 'add-host' })}${linkButton('Open Hosts', '#hosts')}</div>
           ${listHost('hosts', hostList(values))}
           <h4>Appliance or cloud API</h4>
+            ${links(['Device addresses', '#settings/devices'])}
           <p>Use an existing connection or add one. Confirm its TLS identity and register any required public credential before testing.</p>
           ${adapters.some((a) => !a.capabilities.async_external_actor) && editor('connection', 'Add a target connection')}${listHost('connections', connectionList(values))}
           ${values.connectionProfiles?.connectionProfiles.length > 0 && links(['Manage connections', '#consumers/connections'])}`)}
@@ -429,7 +434,8 @@
     const deferred = steps.filter((step) => state.steps[step.id] === 'deferred');
     const details = {
       administrator: 'Administrator access',
-      platform: values.backupStatus ? (values.backupStatus.lastBackup ? 'Backup recorded' : 'No backup recorded') : 'Backup status unavailable',
+      platform: values.backupStatus?.manualBackup?.lastResult?.outcome === 'unconfirmed' ? 'Last manual backup unconfirmed'
+        : values.backupStatus ? (values.backupStatus.lastBackup ? 'Backup recorded' : 'No backup recorded') : 'Backup status unavailable',
       signin: signInOrigin(values.signInConfig) || 'Sign-in address unavailable',
       sources: inventory(values.caProfiles?.caProfiles),
       dns: inventory(values.dnsProfiles?.dnsProfiles),
@@ -606,7 +612,7 @@
       tested(id, result) {
         data.dnsResults.set(id, result);
         const output = $(`[data-dns-result="${CSS.escape(id)}"]`, layout);
-        if (output) put(output, dnsState({ id }, data.dnsResults));
+        if (output) put(output, dnsState(data.values?.dnsProfiles?.dnsProfiles?.find((p) => p.id === id) || { id }, data.dnsResults));
       },
       scanned(id, path) {
         scanRuns.set(id, path);

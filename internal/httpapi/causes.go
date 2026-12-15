@@ -197,7 +197,7 @@ func (s *Server) alertCause(ctx context.Context, sn *snapshot, a store.Alert) (c
 	case "not_serving":
 		// An import-only job never changed which certificate the listener serves.
 		for _, d := range sn.deployments {
-			if d.ConsumerID != a.ObjectID || d.CertificateID != rest || d.Mode == deploy.ModeImport {
+			if d.Retired || d.ConsumerID != a.ObjectID || d.CertificateID != rest || d.Mode == deploy.ModeImport {
 				continue
 			}
 			if observations, err := store.ListObservations(ctx, s.Service.DB.SQL(), d.ID); err == nil {
@@ -288,7 +288,7 @@ func (s *Server) alertCause(ctx context.Context, sn *snapshot, a store.Alert) (c
 	case "connection_certificate_expiry":
 		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{"connectionProfileId": a.ObjectID}}, "warning", "Connection certificate needs renewal"
 	case approval.ConditionApproverDisabled:
-		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", "The approver of a standing approval is disabled"
+		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", "The approver no longer has global administrator access"
 	case "sign_in_certificate_expiry":
 		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", "Sign-in certificate needs renewal"
 	case "notification_failed":

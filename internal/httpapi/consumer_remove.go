@@ -20,6 +20,19 @@ func (s *Server) removeConsumer(c *call) (int, any, error) {
 	return nothing()
 }
 
+func (s *Server) archiveConsumer(c *call) (int, any, error) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if err := s.as(c).ArchiveConsumer(c.r.Context(), c.id(), in.Name); err != nil {
+		return failed(err)
+	}
+	return nothing()
+}
+
 // consumerRemoval says, on the detail of one consumer, whether removing it
 // would be refused and what holds it. It reads the service's own check
 // (lifecycle ConsumerRemoval), the one DELETE makes: preauthorized request
@@ -29,7 +42,7 @@ func (s *Server) removeConsumer(c *call) (int, any, error) {
 // and only for a global administrator: nobody else may remove a consumer, so
 // nobody else is told what holds it. It shows counts and kinds; DELETE still
 // decides, and its refusal names each dependency and how to resolve it.
-func (s *Server) consumerRemoval(c *call, consumer store.Consumer) (allowedView, string, error) {
+func (s *Server) consumerRemoval(c *call, consumer store.Consumer, actions map[string]allowedView) (allowedView, string, error) {
 	ctx := c.r.Context()
 	const adminOnly = "Only an administrator can remove a consumer."
 	// Removal takes a global administrator; a team grant does not cover it.
@@ -51,6 +64,12 @@ func (s *Server) consumerRemoval(c *call, consumer store.Consumer) (allowedView,
 	case check.Managed:
 		return allowed(false, "The console manages this consumer and it cannot be removed."), "", nil
 	case !check.Removable:
+		if check.Archivable {
+			if held, err := s.workHeld(c, "Remove the consumer from inventory"); err != nil || held != "" {
+				return allowed(false, held), "", err
+			}
+			actions["archive"] = allowed(true, "")
+		}
 		if check.RetireDeliveryID != "" {
 			if held, err := s.workHeld(c, "Retire the delivery"); err != nil || held != "" {
 				return allowed(false, held), "", err

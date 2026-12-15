@@ -125,6 +125,20 @@ func managedPortal(w *world) (*client, *client, *client, map[string]any) {
 	}
 }
 
+func TestPortalPauseKeepsPendingRequestOpenForRejection(t *testing.T) {
+	w := newWorld(t)
+	admin, reviewer, requester, body := managedPortal(w)
+	path := "/api/v1/requests/" + id(w, requester.must(201, "POST", "/api/v1/requests", body))
+	changeOption(admin, "requests", false, 200)
+	w.expect(reviewer.must(200, "GET", "/api/v1/requests/options", nil), "disabled", true)
+	reviewer.must(403, "POST", path+"/approve", nil)
+	pending := reviewer.must(200, "GET", path, nil)
+	w.expect(pending, "state", "submitted")
+	w.expect(pending, "canReview", true)
+	reviewer.must(200, "POST", path+"/reject", map[string]any{"reason": "No longer needed."})
+	w.expect(requester.must(200, "GET", path, nil), "state", "rejected")
+}
+
 func TestPortalManagedRequestKeepsKeyAndSeparatesDelivery(t *testing.T) {
 	w := newWorld(t)
 	_, reviewer, requester, body := managedPortal(w)
@@ -172,6 +186,12 @@ func TestPortalManagedRequestScopeAndPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.app.Service.RequestPolicy = p
+	changeOption(admin, "preauthorization", false, 200)
+	manual := requester.must(201, "POST", "/api/v1/requests", with(body, "name", "Manual review"))
+	if manual["state"] != "submitted" {
+		t.Fatal("console restriction did not suspend automatic review")
+	}
+	changeOption(admin, "preauthorization", true, 200)
 	other := requester.must(201, "POST", "/api/v1/requests", with(body, "names", []string{"other.lab.example.test"}))
 	if other["state"] != "submitted" {
 		t.Fatal("rule covered an unrelated name")

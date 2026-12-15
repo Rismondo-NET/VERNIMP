@@ -354,10 +354,10 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 		code = cause.DeviceIdentityChanged
 	case "approver_disabled":
 		sev = "warning"
-		summary = "The administrator responsible for a standing approval has been disabled. The approval stays in force."
-		m.NextAction = "Have an active administrator re-confirm or revoke the approval."
-		if id := stringField(detail, "certificate"); id != "" {
-			m.CertificateIDs = []string{id}
+		summary = "The approver no longer has global administrator access. The standing approval stays in force."
+		m.NextAction = "Ask a global administrator to replace or revoke the grant."
+		if cert != "" {
+			m.NextAction = "Ask a global administrator to re-confirm, replace or revoke the renewal approval."
 		}
 	case "issuance_failed":
 		summary = "The certificate could not be issued."
@@ -369,7 +369,9 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 		}
 	case "deploy_failed", "not_serving":
 		var deployment, state, typed string
-		err := q.QueryRowContext(ctx, `SELECT id,state,failure_code,failure_evidence FROM deployments WHERE consumer_id=? AND certificate_id=? ORDER BY created_ms DESC,rowid DESC LIMIT 1`, id, cert).Scan(&deployment, &state, &typed, newEvidence{&ev})
+		err := q.QueryRowContext(ctx, `SELECT id,state,failure_code,failure_evidence FROM deployments d WHERE consumer_id=? AND certificate_id=?
+			AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=d.id)
+			ORDER BY created_ms DESC,rowid DESC LIMIT 1`, id, cert).Scan(&deployment, &state, &typed, newEvidence{&ev})
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return m, err
 		}

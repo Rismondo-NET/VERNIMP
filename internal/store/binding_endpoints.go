@@ -9,6 +9,7 @@ import (
 const LatestBindingPlanSQL = `SELECT place.rowid FROM deployments recent JOIN deployment_bindings place ON place.deployment_id=recent.id
 	WHERE recent.consumer_id=b.consumer_id AND recent.certificate_id=b.certificate_id
 	AND recent.mode<>? AND place.binding_id=b.id
+	AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=recent.id)
 	ORDER BY recent.created_ms DESC, recent.rowid DESC LIMIT 1`
 
 // LatestEndpointObservationSQL selects the last result, including failures and
@@ -39,6 +40,21 @@ func SetDeploymentBindingEndpoints(ctx context.Context, q Querier, deploymentID,
 	}
 	_, err := q.ExecContext(ctx, `UPDATE deployment_bindings SET endpoints=? WHERE deployment_id=? AND binding_id=? AND state<>?`,
 		jsonString(orNoEndpoint(endpoints)), deploymentID, bindingID, keep)
+	return err
+}
+
+// RefreshExposedBindingEndpoints updates just the earlier plan that became
+// current for each still-paired place. Restored places keep their probe evidence.
+func RefreshExposedBindingEndpoints(ctx context.Context, q Querier, retiredID string, editableKinds []string) error {
+	_, err := q.ExecContext(ctx, `UPDATE deployment_bindings AS p SET endpoints=b.endpoints
+		FROM bindings b JOIN deployments retired ON retired.consumer_id=b.consumer_id AND retired.certificate_id=b.certificate_id
+		JOIN deployment_bindings stopped ON stopped.deployment_id=retired.id AND stopped.binding_id=b.id
+		JOIN deployments prior ON prior.consumer_id=b.consumer_id AND prior.certificate_id=b.certificate_id
+			AND (prior.created_ms,prior.rowid)<(retired.created_ms,retired.rowid)
+		WHERE retired.id=? AND b.kind IN (SELECT value FROM json_each(?))
+			AND p.rowid=(`+LatestBindingPlanSQL+`) AND p.deployment_id=prior.id
+			AND p.kind=b.kind AND p.state<>? AND p.superseded_by='' AND p.endpoints<>b.endpoints`,
+		retiredID, jsonString(editableKinds), "import", BindRestored)
 	return err
 }
 

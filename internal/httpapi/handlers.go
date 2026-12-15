@@ -24,6 +24,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsplan"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/leafnames"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
@@ -121,7 +122,8 @@ type userView struct {
 	Role     string `json:"role"`
 	Disabled bool   `json:"disabled"`
 	// Source is how the user signs in: local, or through the directory.
-	Source string `json:"source"`
+	Source  string `json:"source"`
+	Retired bool   `json:"retired,omitempty"`
 }
 
 type sessionView struct {
@@ -146,7 +148,7 @@ type recentConfirmationView struct {
 }
 
 func viewUser(u store.User) userView {
-	return userView{ID: u.ID, Name: u.Name(), Role: u.Role, Disabled: u.Disabled, Source: authn.UserSource(u)}
+	return userView{ID: u.ID, Name: u.Name(), Role: u.Role, Disabled: u.Disabled, Source: authn.UserSource(u), Retired: u.Retired}
 }
 
 func (s *Server) sessionView(u store.User, token string) sessionView {
@@ -365,14 +367,15 @@ func (s *Server) largestClockOffset(ctx context.Context) (*clockOffsetView, erro
 }
 
 type dnsProfileView struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Provider      string   `json:"provider"`
-	Environment   string   `json:"environment"`
-	Zones         []string `json:"zones"`
-	AllowLoopback bool     `json:"allowLoopback"`
-	Status        string   `json:"status"`
-	StatusDetail  string   `json:"statusDetail,omitempty"`
+	TestCleanup   *store.DNSTestCleanup `json:"testCleanup,omitempty"`
+	ID            string                `json:"id"`
+	Name          string                `json:"name"`
+	Provider      string                `json:"provider"`
+	Environment   string                `json:"environment"`
+	Zones         []string              `json:"zones"`
+	AllowLoopback bool                  `json:"allowLoopback"`
+	Status        string                `json:"status"`
+	StatusDetail  string                `json:"statusDetail,omitempty"`
 }
 
 type connectionProfileView struct {
@@ -511,7 +514,14 @@ func (s *Server) listDNSProfiles(c *call) (int, any, error) {
 	}
 	out := []dnsProfileView{}
 	for _, p := range all {
-		out = append(out, dnsProfileView{ID: p.ID, Name: p.Name, Provider: p.Provider, Environment: p.Environment, Zones: list(p.Zones),
+		var pending *store.DNSTestCleanup
+		if authz.Allow(authz.Role(c.user.Role), authz.Manage) && !approval.IsMCP(c.r.Context()) {
+			pending, _, err = store.DNSProfileTestHold(c.r.Context(), s.db(), p.ID)
+			if err != nil {
+				return failed(err)
+			}
+		}
+		out = append(out, dnsProfileView{ID: p.ID, Name: p.Name, Provider: p.Provider, Environment: p.Environment, Zones: list(p.Zones), TestCleanup: pending,
 			AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail})
 	}
 	return ok(map[string]any{"dnsProfiles": out})
@@ -618,10 +628,11 @@ func (s *Server) listDNSProviders(c *call) (int, any, error) {
 }
 
 type dnsTestView struct {
-	OK     bool              `json:"ok"`
-	Zone   string            `json:"zone"`
-	Record string            `json:"record"`
-	Steps  []dnsTestStepView `json:"steps"`
+	CleanupPending bool              `json:"cleanupPending"`
+	OK             bool              `json:"ok"`
+	Zone           string            `json:"zone"`
+	Record         string            `json:"record"`
+	Steps          []dnsTestStepView `json:"steps"`
 }
 
 type dnsTestStepView struct {
@@ -643,11 +654,25 @@ func (s *Server) testDNSProfile(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	out := dnsTestView{OK: res.OK, Zone: res.Zone, Record: res.Record, Steps: []dnsTestStepView{}}
+	out := dnsTestView{OK: res.OK, Zone: res.Zone, Record: res.Record, Steps: []dnsTestStepView{}, CleanupPending: res.CleanupPending}
 	for _, st := range res.Steps {
 		out.Steps = append(out.Steps, dnsTestStepView{Name: st.Name, OK: st.OK, Detail: st.Detail})
 	}
 	return ok(out)
+}
+
+func (s *Server) acknowledgeDNSTestCleanup(c *call) (int, any, error) {
+	var in struct {
+		store.DNSTestCleanup
+		ConfirmedAbsent bool `json:"confirmedAbsent"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if err := s.as(c).AcknowledgeDNSTestCleanup(c.r.Context(), c.id(), in.DNSTestCleanup, in.ConfirmedAbsent); err != nil {
+		return failed(err)
+	}
+	return nothing()
 }
 
 func (s *Server) listConnectionProfiles(c *call) (int, any, error) {
@@ -816,10 +841,17 @@ func (s *Server) deleteConnectionProfile(c *call) (int, any, error) {
 
 func (s *Server) setConnectionCredential(c *call) (int, any, error) {
 	var in struct {
-		Token secretField `json:"token"`
+		PortChange *lifecycle.DevicePortChange `json:"portChange"`
+		Token      secretField                 `json:"token"`
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
+	}
+	if in.PortChange != nil {
+		if err := s.as(c).ChangeDevicePort(c.r.Context(), c.id(), *in.PortChange, in.Token.value); err != nil {
+			return failed(err)
+		}
+		return nothing()
 	}
 	if err := s.as(c).SetConnectionCredential(c.r.Context(), c.id(), in.Token.value); err != nil {
 		return failed(err)
@@ -1320,8 +1352,21 @@ func (s *Server) getConsumer(c *call) (int, any, error) {
 	}
 	// Only the detail of one consumer says whether it can be removed: the
 	// lists that reuse describeConsumer do not run this check for every row.
-	if out.Actions["remove"], out.RetireDeliveryID, err = s.consumerRemoval(c, consumer); err != nil {
+	if out.Actions["remove"], out.RetireDeliveryID, err = s.consumerRemoval(c, consumer, out.Actions); err != nil {
 		return failed(err)
+	}
+	// A move keeps the ID. Even a retired attempt must stay associated
+	// with its original connection, unlike an unused consumer's removal.
+	if authz.Allow(authz.Role(c.user.Role), authz.Manage) && authz.VisibleOwner(ctx, "") {
+		direct := out.Actions["remove"].Allowed
+		if direct {
+			history, err := store.ConsumerHasDeliveryHistory(ctx, s.db(), consumer.ID)
+			if err != nil {
+				return failed(err)
+			}
+			direct = !history
+		}
+		out.Actions["move"] = allowed(direct, "Keep this consumer on its original connection. Prepare a replacement for another destination.")
 	}
 	return ok(out)
 }
@@ -1374,9 +1419,10 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 			continue
 		}
 		bv := bindingView{ID: b.ID, Kind: b.Kind, Label: b.Kind, CertificateID: b.CertificateID, CertificateName: sn.certificates[b.CertificateID].Name,
-			Versions:   []versionView{},
-			ForceRenew: allowed(authz.Allow(role, authz.ForceRenew), "Only an administrator can force a renewal."),
-			Rollback:   allowed(false, rollbackReason(role))}
+			ReviewToken: deploy.BindingReview(b),
+			Versions:    []versionView{},
+			ForceRenew:  allowed(authz.Allow(role, authz.ForceRenew), "Only an administrator can force a renewal."),
+			Rollback:    allowed(false, rollbackReason(role))}
 		kind, known := adapter.Manifest().BindingKind(b.Kind)
 		if known {
 			bv.Label = kind.Description
@@ -1928,18 +1974,19 @@ func (s *Server) listDeployments(c *call) (int, any, error) {
 }
 
 type observationView struct {
-	BindingID        string  `json:"bindingId"`
-	Host             string  `json:"host"`
-	Port             int     `json:"port"`
-	SNI              string  `json:"sni"`
-	CheckedAt        *string `json:"checkedAt"`
-	ServedLeaf       string  `json:"servedFingerprint"`
-	ServedNotAfter   *string `json:"servedNotAfter,omitempty"`
-	FingerprintMatch bool    `json:"fingerprintMatch"`
-	ChainResult      string  `json:"chainResult"`
-	NameMatch        bool    `json:"nameMatch"`
-	PresentedCerts   int     `json:"presentedCerts"`
-	Error            string  `json:"error,omitempty"`
+	BindingID        string           `json:"bindingId"`
+	Host             string           `json:"host"`
+	Port             int              `json:"port"`
+	SNI              string           `json:"sni"`
+	CheckedAt        *string          `json:"checkedAt"`
+	ServedLeaf       string           `json:"servedFingerprint"`
+	ServedNames      *leafnames.Names `json:"servedNames,omitempty"`
+	ServedNotAfter   *string          `json:"servedNotAfter,omitempty"`
+	FingerprintMatch bool             `json:"fingerprintMatch"`
+	ChainResult      string           `json:"chainResult"`
+	NameMatch        bool             `json:"nameMatch"`
+	PresentedCerts   int              `json:"presentedCerts"`
+	Error            string           `json:"error,omitempty"`
 }
 
 func (s *Server) getDeployment(c *call) (int, any, error) {
@@ -1966,7 +2013,7 @@ func (s *Server) getDeployment(c *call) (int, any, error) {
 	history := []observationView{}
 	for _, o := range obs {
 		history = append(history, observationView{BindingID: o.BindingID, Host: o.Host, Port: o.Port, SNI: o.SNI, CheckedAt: stamp(o.Checked),
-			ServedLeaf: o.ServedLeafFP, ServedNotAfter: stamp(o.ServedNotAfter), FingerprintMatch: o.FingerprintMatch, ChainResult: o.ChainResult, NameMatch: o.NameMatch,
+			ServedLeaf: o.ServedLeafFP, ServedNames: o.ServedNames, ServedNotAfter: stamp(o.ServedNotAfter), FingerprintMatch: o.FingerprintMatch, ChainResult: o.ChainResult, NameMatch: o.NameMatch,
 			PresentedCerts: o.PresentedCerts, Error: o.Error})
 	}
 	canCheckUpload := false
@@ -1980,6 +2027,19 @@ func (s *Server) getDeployment(c *call) (int, any, error) {
 	// Retire is offered only where its route (global Manage, no team grant)
 	// and the service's action allow it, holds on outbound work included.
 	retire := allowed(false, "An administrator can retire a stopped delivery whose places were all removed before it changed anything.")
+	stop := allowed(false, "Open the job and ask an administrator to review the next steps.")
+	if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
+		reason, err := s.Service.DeliveryStopReason(ctx, d)
+		if err == nil && reason == "" {
+			reason, err = s.workHeld(c, "Stop the delivery")
+		}
+		if err != nil {
+			// A failed preview must leave the history readable and the action unavailable.
+			s.Log.Warn("cannot check delivery stop availability", "deployment", d.ID)
+			reason = "VERNIMP could not check whether this delivery can be stopped. Review the recorded delivery and its checks before trying again."
+		}
+		stop = allowed(reason == "", reason)
+	}
 	if authz.Allow(authz.Role(c.user.Role), authz.Manage) && s.Service.DeliveryRetireAvailable(ctx, d) {
 		held, err := s.workHeld(c, "Retire the delivery")
 		if err != nil {
@@ -1996,6 +2056,7 @@ func (s *Server) getDeployment(c *call) (int, any, error) {
 			"An administrator can roll back a failed delivery while it still holds places it changed."),
 		"checkUpload": allowed(canCheckUpload, "An administrator can check the previous selection of a parked upload."),
 		"retire":      retire,
+		"stop":        stop,
 	}})
 }
 
@@ -2004,6 +2065,19 @@ func (s *Server) getDeployment(c *call) (int, any, error) {
 func (s *Server) retireDeployment(c *call) (int, any, error) {
 	out, err := s.as(c).RetireDelivery(c.r.Context(), c.id())
 	if err != nil {
+		return failed(err)
+	}
+	return ok(out)
+}
+
+func (s *Server) stopDeployment(c *call) (int, any, error) {
+	out, err := s.as(c).StopDelivery(c.r.Context(), c.id())
+	if err != nil {
+		if errors.Is(err, lifecycle.ErrConflict) {
+			if reason, checkErr := s.workHeld(c, "Stop the delivery"); checkErr == nil && reason != "" {
+				return failed(fmt.Errorf("%w: %s", lifecycle.ErrConflict, reason))
+			}
+		}
 		return failed(err)
 	}
 	return ok(out)
@@ -2030,11 +2104,19 @@ func (s *Server) rollbackDeployment(c *call) (int, any, error) {
 }
 
 func (s *Server) retryDeployment(c *call) (int, any, error) {
+	var in struct {
+		ReviewedBindings []string `json:"reviewedBindings"`
+	}
+	if c.r.ContentLength != 0 {
+		if err := decode(c, &in); err != nil {
+			return failed(err)
+		}
+	}
 	d, err := store.GetDeployment(c.r.Context(), s.db(), c.id())
 	if err != nil {
 		return failed(err)
 	}
-	j, err := s.as(c).Retry(c.r.Context(), d.JobID)
+	j, err := s.as(c).Retry(c.r.Context(), d.JobID, lifecycle.RetryOptions{ReviewedBindings: in.ReviewedBindings})
 	if err != nil {
 		return failed(err)
 	}
@@ -2169,7 +2251,7 @@ func (s *Server) retryJob(c *call) (int, any, error) {
 		}
 		return failed(fmt.Errorf("%w: could not read request body", errBadRequest))
 	}
-	var resolution []deploy.ApplyResolution
+	var options lifecycle.RetryOptions
 	if len(body) != 0 {
 		var input map[string]string
 		if err := json.Unmarshal(body, &input); err != nil || input == nil {
@@ -2185,10 +2267,10 @@ func (s *Server) retryJob(c *call) (int, any, error) {
 					return failed(fmt.Errorf("%w: unexpected service-apply field", errBadRequest))
 				}
 			}
-			resolution = append(resolution, deploy.ApplyResolution{Intent: intent, Decision: decision, Reason: input["reason"]})
+			options.Resolution = &deploy.ApplyResolution{Intent: intent, Decision: decision, Reason: input["reason"]}
 		}
 	}
-	j, err := s.as(c).Retry(c.r.Context(), c.id(), resolution...)
+	j, err := s.as(c).Retry(c.r.Context(), c.id(), options)
 	if err != nil {
 		return failed(err)
 	}

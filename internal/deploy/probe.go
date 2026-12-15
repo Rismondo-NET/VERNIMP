@@ -29,7 +29,7 @@ import (
 func CurrentPlace(all []store.Deployment, consumerID, certificateID, bindingID string,
 	placesOf func(deploymentID string) ([]store.DeploymentBinding, error)) (store.Deployment, store.DeploymentBinding, bool, error) {
 	for _, dep := range all {
-		if dep.ConsumerID != consumerID || dep.CertificateID != certificateID || dep.Mode == ModeImport {
+		if dep.Retired || dep.ConsumerID != consumerID || dep.CertificateID != certificateID || dep.Mode == ModeImport {
 			continue
 		}
 		places, err := placesOf(dep.ID)
@@ -68,7 +68,7 @@ type BindingProbe struct {
 // nothing was put back: only then does a probe on demand change what is
 // recorded.
 func ProbeCanSettle(dep store.Deployment) bool {
-	return dep.State == StateSucceeded || dep.State == StateFailed || dep.State == StateNeedsAttention
+	return !dep.Retired && (dep.State == StateSucceeded || dep.State == StateFailed || dep.State == StateNeedsAttention)
 }
 
 func bound(state string) bool { return state == store.BindBound || state == store.BindVerified }
@@ -270,7 +270,9 @@ func (d *Deployer) settleLatest(ctx context.Context, tx *sql.Tx, consumer, certi
 	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(all, func(o store.Deployment) bool { return o.CertificateID == certificate && o.Mode != ModeImport })
+	i := slices.IndexFunc(all, func(o store.Deployment) bool {
+		return !o.Retired && o.CertificateID == certificate && o.Mode != ModeImport
+	})
 	if i < 0 || deploymentID != "" && all[i].ID != deploymentID || !ProbeCanSettle(all[i]) {
 		return nil
 	}

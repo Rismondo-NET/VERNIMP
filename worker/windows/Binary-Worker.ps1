@@ -1,4 +1,5 @@
 #Requires -Version 5.1
+param([switch] $Diagnostics)
 # The binary verifies all embedded files before it starts this entry point.
 # Stdin is a private control stream. stdout carries only the typed replies.
 $ErrorActionPreference = 'Stop'
@@ -187,6 +188,22 @@ function Save-BinaryWorkerProof($Context, $Lease, [int] $Budget, [string] $Direc
 # The binary extracts this entry point just below the protected state root.
 # The child's filtered environment need not resolve CommonApplicationData.
 $directory = ([IO.Directory]::GetParent($PSScriptRoot)).FullName
+if ($Diagnostics) {
+    # Separate local entry point, never a request on the service pipe.
+    $localIdentity = $null
+    try {
+        Assert-WorkerAdmin
+        Assert-WorkerRuntime
+        Initialize-WorkerTls
+        $localIdentity = Read-WorkerIdentityState $directory
+        $snapshot = Get-WorkerLocalDiagnostics $directory (New-WorkerClock) $localIdentity.key
+        $bytes = $script:WorkerUtf8.GetBytes((ConvertTo-Json -InputObject $snapshot -Compress -Depth 12))
+        if ($bytes.Length -gt 131072) { exit 1 }
+        [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)
+    } catch { exit 1 }
+    finally { if ($null -ne $localIdentity) { Clear-WorkerSecrets $localIdentity } }
+    exit 0
+}
 $legacyMarker = Join-Path $directory 'agent-legacy-mode-sent'
 $context = $null; $identity = $null; $journal = $null; $lease = $null
 $lock = $null; $operationLock = $null; $root = $null; $report = $null
@@ -376,7 +393,9 @@ try {
                                 $context.BindingDiscovery = $answer['BindingDiscovery'] -eq $true
                                 $context.ExtendedDiscovery = $answer['ExtendedDiscovery'] -eq $true
                                 $context.CertificateDetails = $answer['CertificateDetails'] -eq $true
+                                $context.CertificateLabels = $answer['CertificateLabels'] -eq $true
                                 $context.BindingInitialization = $answer['BindingInitialization'] -eq $true
+                                $context.LdapsServedNames = $answer['LdapsServedNames'] -eq $true
                                 $context.FailureReason = $answer.FailureReason
                                 $context.FailureDetail = $answer.FailureDetail
                                 $leaseEnd = $sent + $lease.lease_seconds - 2

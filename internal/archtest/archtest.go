@@ -79,6 +79,7 @@ var handlerReads = map[string][]string{
 	// retired; it runs the same SELECTs as the refusal of RetireDelivery
 	// (lifecycle.retireBlocker, store.GetDeliveryRetireFacts) and writes nothing.
 	"DeliveryRetireAvailable": nil,
+	"DeliveryStopReason":      nil, // Same read-only checks, with the stop policy.
 	"Adapters":                {"Get", "Manifests"}, "DNS": {"Definitions"}, "Engine": {"Job", "Jobs", "Steps"},
 	// Refused writes the audit row of a request an approval was missing for; it
 	// changes no object.

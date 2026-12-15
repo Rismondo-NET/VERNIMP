@@ -1902,6 +1902,11 @@ func TestLinuxAgentClaimsAndInspectsThroughRealWorkerListener(t *testing.T) {
 			if obs.Inventory == nil || !bytes.Contains(obs.Inventory.Result, []byte(`"/certs/leaf.pem"`)) {
 				t.Fatal("worker report did not contain the observed file")
 			}
+			var inventory workerchan.InventoryResult
+			check(json.Unmarshal(obs.Inventory.Result, &inventory))
+			if len(inventory.Certificates) != 1 || inventory.Certificates[0].Details == nil {
+				t.Fatal("explicit inspection did not negotiate and store Linux certificate details")
+			}
 			return
 		}
 		c.Advance(2 * time.Second)
@@ -3995,4 +4000,371 @@ func linuxTreeDigest(t *testing.T, dir string) string {
 		b.WriteString(entry.Name() + ":" + linuxDigest(raw) + ";")
 	}
 	return b.String()
+}
+
+func linuxDiagnosticFixture(t *testing.T) (linuxDelivery, linuxLease, workerchan.Binding) {
+	t.Helper()
+	d := testLinuxDelivery(t)
+	d.files.state = t.TempDir()
+	var kek [vault.KeySize]byte
+	defer clear(kek[:])
+	if _, err := rand.Read(kek[:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.files.state, "cache.key"), kek[:], 0600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(1, kek[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.vault = v
+	signer, issuer := testLinuxLeaf(t, d.clock, true, nil, nil)
+	key, template := testLinuxLeaf(t, d.clock, false, nil, nil)
+	template.DNSNames = []string{"Portal.LAB", "portal.lab", "*.example.test", "alt.lab", "other.lab", "last.lab"}
+	template.EmailAddresses = []string{"hidden@example.test"}
+	der, err := x509.CreateCertificate(rand.Reader, template, issuer, key.Public(), signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, d := testLinuxImport(t, d, key, pki.Bundle{Leaf: leaf})
+	if err := d.importPFX(t.Context(), lease); err != nil {
+		t.Fatal(err)
+	}
+	d.units = map[string]linuxUnit{"web.service": {Profile: linuxbinding.Nginx, Action: "reload"}}
+	d.files.units = d.units
+	d.files.run = func(context.Context, []string) error { return nil }
+	b := workerchan.Binding{Kind: linuxbinding.Nginx, Params: map[string]string{
+		"unit": "web.service", "fullchain_path": "/certs/chain.pem", "key_path": "/certs/leaf.key",
+		"fullchain_uid": strconv.Itoa(os.Getuid()), "fullchain_gid": strconv.Itoa(os.Getgid()),
+		"key_uid": strconv.Itoa(os.Getuid()), "key_gid": strconv.Itoa(os.Getgid()),
+	}}
+	return d, lease, b
+}
+
+func readLinuxDiagnostics(t *testing.T, d linuxDelivery) string {
+	t.Helper()
+	var output strings.Builder
+	if err := linuxDiagnostics(t.Context(), d.clock, d.files, &output); err != nil {
+		t.Fatal(err)
+	}
+	text := output.String()
+	if len(text) > inventoryLimit || strings.ContainsAny(text, "\x1b\r\u202e") {
+		t.Fatal("unsafe or excessive diagnostic output")
+	}
+	for _, secret := range []string{"PRIVATE KEY", "BEGIN CERTIFICATE", "hidden@example.test", "test-fixture-password", "sec_private", "forbidden", "cache.key"} {
+		if strings.Contains(text, secret) {
+			t.Fatal("diagnostics exposed protected or untrusted data")
+		}
+	}
+	return text
+}
+
+func TestLinuxDiagnosticsFetchInstallAndDrift(t *testing.T) {
+	t.Parallel()
+	d, lease, binding := linuxDiagnosticFixture(t)
+	fp := lease.Operation.Fingerprint
+	if err := linuxWriteJSON(filepath.Join(d.files.state, "status.json"), Status{Condition: "disconnected", Server: "forbidden"}); err != nil {
+		t.Fatal(err)
+	}
+	text := readLinuxDiagnostics(t, d)
+	for _, want := range []string{"Staged", "No delivery receipts", "fixture.lab", "fixture issuer", "portal.lab, *.example.test, alt.lab, other.lab", "partial list", "2026-01-01T01:00:00Z", fp, "live check", "lost connection"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if strings.Contains(text, "Installed locally") || strings.Contains(text, "last.lab") {
+		t.Fatal("cache claimed an installation or exceeded the DNS display limit")
+	}
+	from := ""
+	if err := d.bind(t.Context(), workerchan.Operation{Kind: workerchan.Bind, Binding: &binding, Fingerprint: fp, Previous: &from}, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, files := linuxTreeDigest(t, d.files.state), filepath.Join(d.files.scope.root, "certs")
+	beforeFiles := linuxTreeDigest(t, files)
+	text = readLinuxDiagnostics(t, d)
+	for _, want := range []string{"Fetched and installed locally", "Installed locally", "web.service", "/certs/chain.pem", fp} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if before != linuxTreeDigest(t, d.files.state) || beforeFiles != linuxTreeDigest(t, files) {
+		t.Fatal("diagnostics changed the cache, receipts or delivered files")
+	}
+	d.clock.(*clock.Fake).Advance(2 * time.Hour)
+	if got := readLinuxDiagnostics(t, d); strings.Count(got, "(expired)") != 2 || strings.Contains(got, "Staged") || strings.Contains(got, "Fetched and installed") {
+		t.Fatal("expired cache must remain identifiable but unusable")
+	}
+	if err := os.Remove(d.cachePath(fp)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLinuxDiagnostics(t, d); !strings.Contains(got, "Installed locally") || !strings.Contains(got, "(expired)") || !strings.Contains(got, fp) {
+		t.Fatal("cache cleanup hid the installed expired leaf")
+	}
+	if err := os.WriteFile(filepath.Join(files, "leaf.key"), []byte("forbidden"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLinuxDiagnostics(t, d); strings.Contains(got, "Installed locally") || !strings.Contains(got, "File set changed") {
+		t.Fatal("companion drift ignored")
+	}
+	_, other := testLinuxLeaf(t, d.clock, false, nil, nil)
+	path := filepath.Join(files, "chain.pem")
+	if err := os.WriteFile(path, pki.EncodeCertificatesPEM(other), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLinuxDiagnostics(t, d); !strings.Contains(got, pki.Fingerprint(other)) || !strings.Contains(got, "Recorded SHA-256  "+fp) || strings.Contains(got, "Installed locally") {
+		t.Fatal("current certificate and recorded certificate confused")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(readLinuxDiagnostics(t, d), "No certificate file") {
+		t.Fatal("missing certificate file not reported")
+	}
+	if err := os.Symlink(filepath.Join(d.files.state, "cache.key"), path); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(readLinuxDiagnostics(t, d), "File unavailable") {
+		t.Fatal("link accepted")
+	}
+}
+
+func TestLinuxDiagnosticRollbackNeedsAllSelectedFiles(t *testing.T) {
+	for _, companion := range []bool{false, true} {
+		t.Run("key-required-"+strconv.FormatBool(companion), func(t *testing.T) {
+			d, lease, _ := linuxDiagnosticFixture(t)
+			_, original := testLinuxLeaf(t, d.clock, false, nil, nil)
+			path := filepath.Join(d.files.scope.root, "certs", "leaf.pem")
+			if err := os.WriteFile(path, pki.EncodeCertificatesPEM(original), 0600); err != nil {
+				t.Fatal(err)
+			}
+			b := workerchan.Binding{Kind: linuxbinding.PEM, Params: map[string]string{
+				"certificate_path": "/certs/leaf.pem", "certificate_uid": strconv.Itoa(os.Getuid()), "certificate_gid": strconv.Itoa(os.Getgid()),
+			}}
+			if companion {
+				b.Params["key_path"] = "/certs/leaf.key"
+				b.Params["key_uid"], b.Params["key_gid"] = strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())
+			}
+			change := func(from, to string) {
+				t.Helper()
+				if err := d.bind(t.Context(), workerchan.Operation{Kind: workerchan.Bind, Binding: &b, Fingerprint: to, Previous: &from}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, newer := pki.Fingerprint(original), lease.Operation.Fingerprint
+			change(a, newer)
+			if !strings.Contains(readLinuxDiagnostics(t, d), "Installed locally") {
+				t.Fatal("complete installation was not recognized")
+			}
+			change(newer, a)
+			got := readLinuxDiagnostics(t, d)
+			if !strings.Contains(got, a) || strings.Contains(got, "Installed locally") == companion ||
+				strings.Contains(got, "Incomplete file set") != companion {
+				t.Fatal("rollback must show the restored leaf and report missing companion files")
+			}
+		})
+	}
+}
+
+func TestLinuxDiagnosticsPendingAndRevokedScope(t *testing.T) {
+	t.Parallel()
+	d, lease, binding := linuxDiagnosticFixture(t)
+	from := ""
+	if err := d.bind(t.Context(), workerchan.Operation{Kind: workerchan.Bind, Binding: &binding, Fingerprint: lease.Operation.Fingerprint, Previous: &from}, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := linuxReadTransaction(d.files.receipt(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.zero()
+	for phase, want := range map[string]string{"writing": "File change unfinished", "activating": "Service activation unconfirmed", "applied": "Waiting for the agent"} {
+		tx.Phase = phase
+		if err := linuxWriteJSON(d.files.pending(), tx); err != nil {
+			t.Fatal(err)
+		}
+		before := linuxTreeDigest(t, d.files.state)
+		got := readLinuxDiagnostics(t, d)
+		if !strings.Contains(got, want) || !strings.Contains(got, "Intended SHA-256") || strings.Contains(got, "Installed locally") || before != linuxTreeDigest(t, d.files.state) {
+			t.Fatalf("misrepresented or changed pending %s", phase)
+		}
+	}
+	tx.To = "forbidden\x1b[2J"
+	if err := linuxWriteJSON(d.files.pending(), tx); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLinuxDiagnostics(t, d); !strings.Contains(got, "Pending change unavailable") || strings.Contains(got, "Installed locally") {
+		t.Fatal("invalid pending journal trusted")
+	}
+	if err := os.Remove(d.files.pending()); err != nil {
+		t.Fatal(err)
+	}
+	for _, revoke := range []func(*linuxFiles){
+		func(f *linuxFiles) { f.units = nil },
+		func(f *linuxFiles) { f.scope.paths = []string{"/other"} },
+		func(f *linuxFiles) {
+			f.scope.rules = map[string]linuxPathRule{"/certs": {UIDs: []int{os.Getuid() + 1}}}
+		},
+	} {
+		local := d
+		revoke(&local.files)
+		got := readLinuxDiagnostics(t, local)
+		if strings.Contains(got, "web.service") || strings.Contains(got, "chain.pem") || strings.Contains(got, "Installed locally") || !strings.Contains(got, "Staged") {
+			t.Fatal("withdrawn grant exposed a binding or hid the independent cache")
+		}
+	}
+}
+
+func TestLinuxDiagnosticsPKCS12AndUnavailableState(t *testing.T) {
+	t.Parallel()
+	d, lease, _ := linuxDiagnosticFixture(t)
+	b := workerchan.Binding{Kind: linuxbinding.PFX, Params: map[string]string{
+		"pkcs12_path": "/certs/site.p12", "password_secret_id": "sec_private",
+		"pkcs12_uid": strconv.Itoa(os.Getuid()), "pkcs12_gid": strconv.Itoa(os.Getgid()),
+	}}
+	from := ""
+	if err := d.bind(t.Context(), workerchan.Operation{Kind: workerchan.Bind, Binding: &b, Fingerprint: lease.Operation.Fingerprint, Previous: &from}, map[string]string{"sec_private": lease.Operation.Password}); err != nil {
+		t.Fatal(err)
+	}
+	got := readLinuxDiagnostics(t, d)
+	if !strings.Contains(got, "PKCS#12 file matches") || !strings.Contains(got, "Cannot confirm") || strings.Contains(got, "Installed locally") {
+		t.Fatal("PKCS#12 receipt mistaken for a leaf read")
+	}
+	if err := os.WriteFile(d.cachePath(lease.Operation.Fingerprint), []byte("forbidden"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(readLinuxDiagnostics(t, d), "Cache entry unavailable") {
+		t.Fatal("damaged cache accepted")
+	}
+	if err := os.Remove(filepath.Join(d.files.state, "cache.key")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(d.files.receipt("bad")+linuxReceiptQuarantineSuffix, []byte("forbidden"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := linuxTreeDigest(t, d.files.state)
+	if got := readLinuxDiagnostics(t, d); !strings.Contains(got, "Cache unavailable") || !strings.Contains(got, "quarantined") || before != linuxTreeDigest(t, d.files.state) {
+		t.Fatal("missing key or quarantined receipt was hidden or rewritten")
+	}
+}
+
+func TestLinuxInspectionCertificateDetails(t *testing.T) {
+	t.Parallel()
+	d, lease, binding := linuxDiagnosticFixture(t)
+	from := ""
+	if err := d.bind(t.Context(), workerchan.Operation{Kind: workerchan.Bind, Binding: &binding, Fingerprint: lease.Operation.Fingerprint, Previous: &from}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		offer bool
+		op    workerchan.Operation
+		want  bool
+	}{
+		{true, workerchan.Operation{Kind: workerchan.Inventory}, true},
+		{false, workerchan.Operation{Kind: workerchan.Inventory}, false},
+		{true, workerchan.Operation{Kind: workerchan.Inventory, Fingerprint: lease.Operation.Fingerprint}, false},
+		{true, workerchan.Operation{Kind: workerchan.Inventory, Bindings: []workerchan.Binding{binding}}, false},
+	} {
+		request := linuxLease{certificateDetails: tt.offer, extendedDiscovery: true}
+		request.Operation.Operation = tt.op
+		report := d.execute(t.Context(), modeInspect, request)
+		var inv workerchan.InventoryResult
+		if report.Status != "ok" || json.Unmarshal(report.Result, &inv) != nil || len(inv.Certificates) != 1 || bytes.Contains(report.Result, []byte("hidden@example.test")) {
+			t.Fatal("unexpected inventory contents")
+		}
+		item := inv.Certificates[0]
+		if (item.Details != nil) != tt.want || item.Fingerprint != lease.Operation.Fingerprint {
+			t.Fatal("inspection details escaped their lease")
+		}
+		if tt.want && (item.Details.Name != "fixture.lab" || item.Details.Issuer != "fixture issuer" || !item.Details.MoreDNSNames ||
+			!slices.Equal(item.Details.DNSNames, []string{"portal.lab", "*.example.test", "alt.lab", "other.lab"}) ||
+			!slices.Equal(item.Paths, []string{"/certs/chain.pem"}) || inv.Discovery == nil) {
+			t.Fatal("lost public identity, path or discovery")
+		}
+	}
+}
+
+func TestLinuxDiagnosticBoundsAndUntrustedNames(t *testing.T) {
+	t.Parallel()
+	d := testLinuxDelivery(t)
+	if got := readLinuxDiagnostics(t, d); !strings.Contains(got, "No contact status") || !strings.Contains(got, "No cached certificates") {
+		t.Fatal("empty state missing from diagnostics")
+	}
+	if _, err := os.Lstat(filepath.Join(d.files.state, "cache.key")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("diagnostics created a cache key")
+	}
+	status := Status{Condition: "connected", Mode: modeInspect, LastContact: d.clock.Now(), ConsoleURL: "forbidden"}
+	if err := linuxWriteJSON(filepath.Join(d.files.state, "status.json"), status); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLinuxDiagnostics(t, d); !strings.Contains(got, "At last contact") || !strings.Contains(got, "Inspect only") || !strings.Contains(got, "2026-01-01T00:00:00Z") {
+		t.Fatal("missing last contact and reason for waiting")
+	}
+	_, cert := testLinuxLeaf(t, d.clock, false, nil, nil)
+	cert.Subject.CommonName = "forbidden\x1b[2J"
+	cert.Issuer.CommonName = "forbidden\u202e"
+	cert.DNSNames = []string{"hidden@example.test", "forbidden\nname", "<forbidden>", "safe.example.test"}
+	var b strings.Builder
+	linuxDiagnosticLeaf(&b, cert, d.clock.Now())
+	if strings.Contains(b.String(), "forbidden") || strings.Contains(b.String(), "hidden") || !strings.Contains(b.String(), "safe.example.test") {
+		t.Fatal("unsafe certificate labels reached the terminal")
+	}
+	for i := range 65 {
+		if err := os.WriteFile(d.cachePath(linuxDigest([]byte(strconv.Itoa(i)))), []byte("forbidden"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := readLinuxDiagnostics(t, d); !strings.Contains(got, "Partial report") {
+		t.Fatal("silent truncation")
+	}
+	large := strings.Repeat("a", 60)
+	dns := strings.Repeat(large+".", 3) + large
+	path := "/" + strings.Repeat(large, 4)
+	var details []workerchan.CertificateDetails
+	inv := workerchan.InventoryResult{Bindings: []workerchan.Selection{}}
+	for i := range 64 {
+		inv.Certificates = append(inv.Certificates, workerchan.Installed{Fingerprint: linuxDigest([]byte(strconv.Itoa(i))),
+			NotAfter: cert.NotAfter, Paths: []string{path + ".pem", path + ".crt", path + ".cer", path + ".cert"}})
+		details = append(details, workerchan.CertificateDetails{Name: large, Issuer: large, DNSNames: []string{"a." + dns, "b." + dns, "c." + dns, "d." + dns}})
+	}
+	linuxAddDetails(inv, details)
+	raw, err := json.Marshal(inv)
+	if err != nil || len(raw) > workerchan.MaxReport-256 || inv.Certificates[0].Details == nil || inv.Certificates[63].Details != nil {
+		t.Fatal("inspection detail budget failed")
+	}
+	total := 0
+	for _, item := range inv.Certificates {
+		if item.Details != nil {
+			encoded, err := json.Marshal(item.Details)
+			if err != nil {
+				t.Fatal(err)
+			}
+			total += len(encoded)
+		}
+	}
+	if total > workerchan.MaxCertificateDetailsBytes {
+		t.Fatal("inspection exceeded details limit")
+	}
+	for i := range inv.Certificates {
+		inv.Certificates[i].Details = nil
+	}
+	inv.Discovery = &workerchan.Discovery{Coverage: map[string]string{"tomcat": "read"}}
+	for i := range 64 {
+		inv.Discovery.Uses = append(inv.Discovery.Uses, workerchan.CertificateUse{
+			Provider: "tomcat", Place: "Tomcat " + strconv.Itoa(i) + strings.Repeat("x", 300), Fingerprint: inv.Certificates[i].Fingerprint,
+		})
+	}
+	linuxAddDetails(inv, details)
+	raw, err = json.Marshal(inv)
+	if err != nil || len(raw) > workerchan.MaxReport-256 || inv.Certificates[0].Details == nil || inv.Certificates[32].Details != nil {
+		t.Fatal("optional names crowded out discovery or paths")
+	}
 }

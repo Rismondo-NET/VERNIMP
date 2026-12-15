@@ -14,15 +14,17 @@ import (
 // with a name conflict when the first answer was lost. With an Idempotency-Key
 // the repeat gets the first answer.
 var idempotentCreates = map[string]bool{
-	"POST /api/v1/requests":                true,
-	"POST /api/v1/ca-profiles":             true,
-	"POST /api/v1/issuing-cas":             true,
-	"POST /api/v1/issuing-cas/subordinate": true,
-	"POST /api/v1/dns-profiles":            true,
-	"POST /api/v1/connection-profiles":     true,
-	"POST /api/v1/certificates":            true,
-	"POST /api/v1/consumers":               true,
-	"POST /api/v1/consumers/{id}/bindings": true,
+	"POST /api/v1/requests":                      true,
+	"POST /api/v1/ca-profiles":                   true,
+	"POST /api/v1/issuing-cas":                   true,
+	"POST /api/v1/issuing-cas/subordinate":       true,
+	"POST /api/v1/dns-profiles":                  true,
+	"POST /api/v1/connection-profiles":           true,
+	"POST /api/v1/certificates":                  true,
+	"POST /api/v1/consumers":                     true,
+	"POST /api/v1/consumers/{id}/bindings":       true,
+	"POST /api/v1/consumers/{id}/move":           true,
+	"POST /api/v1/certificates/{id}/replacement": true,
 
 	"POST /api/v1/ca-profiles/{id}/templates": true,
 }

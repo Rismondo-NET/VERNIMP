@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -141,6 +142,14 @@ type Config struct {
 	RequestPolicy    lifecycle.RequestPolicy `json:"request_policy,omitempty"`
 }
 
+func (c Config) tickInterval() time.Duration {
+	interval := time.Duration(c.TickSeconds) * time.Second
+	if interval <= 0 {
+		return 2 * time.Second
+	}
+	return interval
+}
+
 // LoadConfig reads a configuration file. Relative paths are relative to it.
 func LoadConfig(path string) (Config, error) {
 	var c Config
@@ -242,11 +251,35 @@ type App struct {
 	updateGate *updateGate
 }
 
+// Keep the first occurrence in each installed list. Resolver order matters,
+// and the same address may be trusted separately for different purposes.
+func distinctResolvers(installed []string) []string {
+	seen := make(map[string]bool, len(installed))
+	servers := make([]string, 0, len(installed))
+	for _, address := range installed {
+		if !seen[address] {
+			seen[address] = true
+			servers = append(servers, address)
+		}
+	}
+	return servers
+}
+
 // New opens the database and wires the components. Close releases them.
 func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 	if err := cfg.RequestPolicy.Validate(); err != nil {
 		return nil, err
 	}
+	pins, err := dnscheck.CanonicalZoneServers(cfg.DNSZoneServers)
+	if err != nil {
+		return nil, fmt.Errorf("config: dns_zone_servers: %w", err)
+	}
+	for zone, servers := range pins {
+		pins[zone] = distinctResolvers(servers)
+	}
+	cfg.DNSZoneServers = pins
+	cfg.DNSResolvers = distinctResolvers(cfg.DNSResolvers)
+	cfg.ACMEValidationResolvers = distinctResolvers(cfg.ACMEValidationResolvers)
 	defaultURL, err := notify.PublicURL(cfg.PublicURL)
 	if err != nil {
 		return nil, err
@@ -336,6 +369,7 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 		opt.Adapters = opt.Adapters.With(list...)
 	}
 	guard := &netguard.Guard{LoopbackForTests: opt.LoopbackForTests}
+	envs.LiveDevices = &authz.DeviceNetworks{}
 	eng := engine.New(db, clk, aud, log)
 	eng.CanRun = func(ctx context.Context) (bool, error) {
 		paused, err := backup.Quarantined(ctx, db.SQL())
@@ -364,6 +398,11 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 	svc := &lifecycle.Service{DB: db, Clock: clk, Keys: keys, Engine: eng, Issuer: issuer, Deployer: deployer, Adapters: opt.Adapters,
 		DNS: opt.DNS, Guard: guard, Audit: aud, Log: log, Environments: envs, Approvals: approvals, Resolver: resolver}
 	svc.Initializations = deployer.Initializations()
+	if err := svc.ConfigureIssuance(ctx, cfg.ACMEValidationResolvers, cfg.ACMEGrantWarningDays); err != nil {
+		db.Close()
+		lock.Release()
+		return nil, fmt.Errorf("read issuance settings: %w", err)
+	}
 	svc.Discovery = &discovery.Service{DB: db, Clock: clk, Audit: aud, Engine: eng, Guard: guard, Keys: keys, Allowlist: scanAllowlist}
 	eng.Register(discovery.ScanKind, svc.Discovery)
 	eng.Register(discovery.CTKind, svc.Discovery.CTHandler())
@@ -391,6 +430,13 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 	a.API = &httpapi.Server{Auth: auth, Service: svc, Audit: aud, Log: log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, RequestDigest: requestDigest,
 		Static: dirFS(cfg.StaticDir), Brand: dirFS(cfg.BrandDir), Clock: clk, PublicURL: publicURL, ConsoleNames: a.ConsoleNames}
 	svc.ConsoleDefaultURL, svc.ConsolePublicURL, svc.AgentConsoleOptions = defaultURL, publicURL, a.agentConsoleOptions
+	svc.HostSettings = &lifecycle.HostSettings{
+		ConsoleListen: cfg.Listen, AgentListen: cfg.WorkerListen, AllowedHosts: append([]string{}, cfg.AllowedHosts...),
+		PublicAllowed: cfg.AllowPublicListen, FileTLS: cfg.TLSCert != "", TickSeconds: int(cfg.tickInterval() / time.Second),
+	}
+	// Keep the read-only projection stable without reordering installer data.
+	slices.Sort(svc.HostSettings.AllowedHosts)
+	svc.ConsoleBackup = lifecycle.NewConsoleBackup(cfg.Database, cfg.KEKFile, cfg.KEKVersion, opt.Version, a.chainAlert.Load)
 	reload := make(chan struct{}, 1)
 	a.consoleAddressReload = reload
 	svc.ReloadConsoleAddress = func() {
@@ -467,6 +513,11 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 		db.Close()
 		lock.Release()
 		return nil, fmt.Errorf("audit anchor: %w", err)
+	}
+	if err := svc.LoadDeviceAddresses(ctx); err != nil {
+		db.Close()
+		lock.Release()
+		return nil, fmt.Errorf("device addresses: %w", err)
 	}
 	if err := a.backfillDestinationAddresses(ctx); err != nil {
 		db.Close()
@@ -628,10 +679,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	if err != nil {
 		return false, fmt.Errorf("worker listener: %w", err)
 	}
-	interval := time.Duration(a.Config.TickSeconds) * time.Second
-	if interval <= 0 {
-		interval = 2 * time.Second
-	}
+	interval := a.Config.tickInterval()
 	process := ctx
 	ctx, cancel := context.WithCancel(process)
 	if tcp, ok := l.(*net.TCPListener); ok {

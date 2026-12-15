@@ -361,7 +361,7 @@ func linuxPublishClaim(path string, status *Status, reply Reply, log func(string
 	return linuxWriteJSON(path, status)
 }
 
-var errLinuxUsage = errors.New("usage: vernimp-agent install|uninstall|allow|enroll|status|request")
+var errLinuxUsage = errors.New("usage: vernimp-agent install|uninstall|allow|enroll|status|diagnostics|request")
 
 // LinuxMain is the root-only entry point used by the Linux command and service.
 func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string, input *os.File, out io.Writer) error {
@@ -415,6 +415,9 @@ func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string
 		return linuxAllow(ctx, c, args[1:], out)
 	case "recover-files":
 		return linuxRecoverFiles(ctx, c, out)
+	case "diagnostics":
+		files := linuxFiles{scope: config.scope(), state: linuxState, units: config.Units}
+		return linuxDiagnostics(ctx, c, files, out)
 	case "status", "request":
 		scope := config.advertise(runtime.GOARCH)
 		var status Status

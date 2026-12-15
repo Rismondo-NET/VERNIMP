@@ -1,0 +1,29 @@
+package agent
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestLocalDiagnosticsLinksBindingsAndRejectsOtherOutput(t *testing.T) {
+	fp := strings.Repeat("a", 64)
+	raw := strings.ReplaceAll(`{"certificates":[{"fingerprint":"fp","not_after":"2030-01-02T03:04:05Z","details":{"friendly_name":"Gateway","common_name":"web.example.test","dns_names":["a.example.test"],"more_dns_names":true}}],"bindings":[],"discovery":{"coverage":{"personal_store":"read","rdgw":"partial"},"uses":[{"provider":"rdgw","place":"HTTPS 443","fingerprint":"fp","shared":true},{"provider":"iis","place":"Web","fingerprint":""}]}}`, `"fp"`, `"`+fp+`"`)
+	result, err := localReport([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Gateway", "web.example.test", "a.example.test", "partial list", "certificate [1] (shared)", "partial", "no leaf identified", fp} {
+		if !strings.Contains(result, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	for _, s := range []string{"", "PowerShell error", "{}", raw + raw, strings.Replace(raw, `"details":`, `"private":"unexpected","details":`, 1), strings.Replace(raw, `"bindings":[]`, `"bindings":[{}]`, 1)} {
+		if report, err := localReport([]byte(s)); err == nil || report != "" {
+			t.Fatal("untrusted output was printed")
+		}
+	}
+	var buf diagnosticBuffer
+	if _, err := buf.Write(make([]byte, inventoryLimit+1)); err == nil || buf.buf.Len() != 0 {
+		t.Fatal("oversized output accepted")
+	}
+}

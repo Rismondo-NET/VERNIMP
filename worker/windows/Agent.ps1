@@ -3,6 +3,19 @@
 function New-WorkerContext([string] $Directory, $Origin, $Root, $Clock) {
     return @{ Directory = $Directory; Origin = $Origin; Root = $Root; Clock = $Clock; Client = $null; OwnKey = ''; NextRenew = 0; OnHold = $false; Authenticated = $false; ReadOnly = $true; ModeFromDisk = $false; SharedBinding = $false; BindingInitialization = $false; FailureReason = $false; FailureDetail = $false; AgentVersion = $script:WorkerV1.Agent }
 }
+# A local administrator can read the same inventory while the console is
+# unavailable. No server, worker lease, request code, journal or write path.
+function Get-WorkerLocalDiagnostics($Directory, $Clock, [string] $OwnKey) {
+    $context = New-WorkerContext $Directory $null $null $Clock
+    $context.OwnKey = $OwnKey
+    $context.BindingDiscovery = $true
+    $context.ExtendedDiscovery = $true
+    $context.CertificateDetails = $true
+    $context.CertificateLabels = $true
+    $local = @{ id = ''; lease = ''; operation = @{ kind = 'inventory' } }
+    return Invoke-WorkerOperation $context $local 90 @{} @{}
+}
+
 function Get-WorkerIdleDelay {
     return ($script:WorkerV1.Idle + (Get-Random -Minimum 0 -Maximum ($script:WorkerV1.IdleJitter + 1)))
 }
@@ -55,13 +68,14 @@ function Get-WorkerReportSize($Lease, $Result) {
 # Display names are the only optional part of an inventory. They are added last, in leaf order,
 # into what both limits leave free and within 32768 bytes in all; the first that does not fit ends
 # them. Fingerprints, expiry, bindings and discovery are never shed for them.
-function Add-WorkerInventoryDetails($Lease, $Result, $Leaves, $Clock, [double] $Deadline) {
+function Add-WorkerInventoryDetails($Lease, $Result, $Leaves, $Clock, [double] $Deadline, [switch] $IncludeLabels) {
     $free = Get-WorkerReportSize $Lease $Result
     $budget = 32768
     $added = [Collections.Generic.List[object]]::new()
     foreach ($entry in @($Result.certificates)) {
         if ((& $Clock.Elapsed) + 15 -ge $Deadline) { break }
         $details = Get-WorkerCertificateDetails $Leaves[$entry.fingerprint]
+        if ($IncludeLabels) { Add-WorkerCertificateLabels $details $Leaves[$entry.fingerprint] }
         $json = ConvertTo-Json -InputObject $details -Compress
         $size = $script:WorkerUtf8.GetByteCount($json)
         # What the entry grows by, in the body and in the row alike: ,"details":{...}
@@ -140,7 +154,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
         if (!$Context['BindingInitialization']) { throw 'operation_refused' }
         $mayRead = { if ((& $clock.Elapsed) -ge $Deadline) { throw 'lease_expired' } }.GetNewClosure()
         $target = if ($op.Contains('fingerprint')) { $op.fingerprint } else { '' }
-        return (Read-WorkerLdapsPreflight $op.binding.params.dc_fqdn $target $Journal (& $clock.Utc) $Context.Directory $mayRead)
+        return (Read-WorkerLdapsPreflight $op.binding.params.dc_fqdn $target $Journal (& $clock.Utc) $Context.Directory $mayRead -IncludeNames:($Context['LdapsServedNames'] -eq $true))
     }
     if ($op.kind -ceq 'initialize_binding') { return (Invoke-WorkerLdapsInitialization $Context $op $Journal $Lease.id $mayWrite) }
     $certs = Get-WorkerCertificates
@@ -184,7 +198,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                         $result.certificates = $found[0..255]
                     }
                 } elseif ($found.Count -gt 256) { throw 'inventory_limit' }
-                if ($wantDetails) { Add-WorkerInventoryDetails $Lease $result $leaves $clock $Deadline }
+                if ($wantDetails) { Add-WorkerInventoryDetails $Lease $result $leaves $clock $Deadline -IncludeLabels:($Context['CertificateLabels'] -eq $true) }
                 return $result
             }
             'read_binding' { return (Read-WorkerBindingResult $Context $op.binding $certs $Journal) }
@@ -596,7 +610,9 @@ function Invoke-WorkerCycle($Context, $Identity, $Journal) {
     $Context.BindingDiscovery = $lease['BindingDiscovery'] -eq $true
     $Context.ExtendedDiscovery = $lease['ExtendedDiscovery'] -eq $true
     $Context.CertificateDetails = $lease['CertificateDetails'] -eq $true
+    $Context.CertificateLabels = $lease['CertificateLabels'] -eq $true
     $Context.BindingInitialization = $lease['BindingInitialization'] -eq $true
+    $Context.LdapsServedNames = $lease['LdapsServedNames'] -eq $true
     $Context.FailureReason = $lease['FailureReason'] -eq $true
     $Context.FailureDetail = $lease['FailureDetail'] -eq $true
     if ($lease.Status -in @(401,403)) { throw 'worker_auth' }

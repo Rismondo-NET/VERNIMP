@@ -48,6 +48,9 @@ type Policy struct {
 	// Within, when set, is the configured address list of the environment the
 	// object belongs to. Nothing outside it is reached, loopback included.
 	Within *AddressList
+	// CurrentWithin lets a device dialer refuse an outdated configuration,
+	// including when it already pinned an answer before a withdrawal.
+	CurrentWithin func() *AddressList
 }
 
 // Always forbidden, whatever the policy: cloud metadata and platform
@@ -125,7 +128,7 @@ func (p Policy) Check(host string, addr netip.Addr) error {
 		return refuse("is not the configured destination address")
 	}
 	if p.Within != nil {
-		if !p.Within.Allows(host, a) {
+		if !p.Within.Allows(host, addr) {
 			return refuse("is outside the address list of its environment")
 		}
 		if len(p.Hosts) != 0 && !p.allowsHost(host) {
@@ -227,6 +230,9 @@ func (g *Guard) Dialer(p Policy) *Dialer {
 func (d *Dialer) resolve(ctx context.Context, host string) (netip.Addr, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.policy.CurrentWithin != nil && d.policy.CurrentWithin() != d.policy.Within {
+		return netip.Addr{}, fmt.Errorf("%w: device addresses changed. Check the destination again", ErrRefused)
+	}
 	if a, ok := d.pinned[host]; ok {
 		return a, nil
 	}
@@ -241,6 +247,9 @@ func (d *Dialer) resolve(ctx context.Context, host string) (netip.Addr, error) {
 	}
 	if len(addrs) == 0 {
 		return netip.Addr{}, fmt.Errorf("netguard: %s has no address", host)
+	}
+	if d.policy.CurrentWithin != nil && d.policy.CurrentWithin() != d.policy.Within {
+		return netip.Addr{}, fmt.Errorf("%w: device addresses changed during lookup. Check the destination again", ErrRefused)
 	}
 	// Every returned address must be acceptable: a name that also points at a
 	// forbidden address is refused rather than partly used.

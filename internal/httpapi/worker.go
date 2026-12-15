@@ -21,6 +21,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
 )
@@ -75,6 +76,17 @@ func workerAdminStatus(err error) (int, any, error) {
 	return 0, nil, err
 }
 
+// Use the same capability for the console and the preflight operation.
+// Hosts without a preflight may still rotate an existing selection.
+type consoleWorkerHost struct {
+	workerchan.Host
+	SupportsInitialization bool `json:"supportsBindingInitialization"`
+}
+
+func consoleWorker(h workerchan.Host) consoleWorkerHost {
+	return consoleWorkerHost{h, h.SupportsBindingInitialization()}
+}
+
 func (s *Server) workerHosts(c *call) (int, any, error) {
 	if !authz.VisibleOwner(c.r.Context(), "") {
 		return s.teamHosts(c)
@@ -91,8 +103,17 @@ func (s *Server) workerHosts(c *call) (int, any, error) {
 	if s.WorkerNames != nil && authz.Allow(authz.Role(c.user.Role), authz.Manage) {
 		names = s.WorkerNames()
 	}
+	hosts := make([]consoleWorkerHost, len(h))
+	for i := range h {
+		hosts[i] = consoleWorker(h[i])
+	}
+	p, err := store.GetAccessPolicy(c.r.Context(), s.db())
+	if err != nil {
+		return failed(err)
+	}
+	disabled := s.WorkerAdoptionDisabled || p.AdoptionDisabled
 	return http.StatusOK, struct {
-		Hosts            []workerchan.Host            `json:"hosts"`
+		Hosts            []consoleWorkerHost          `json:"hosts"`
 		Update           workerchan.AgentUpdateStatus `json:"agent_updates"`
 		Packages         []agentPackageInfo           `json:"agent_packages,omitempty"`
 		WorkerPort       string                       `json:"worker_port,omitempty"`
@@ -101,7 +122,7 @@ func (s *Server) workerHosts(c *call) (int, any, error) {
 		// UnassignedAdoptionDisabled: requests from networks in no configured
 		// environment are refused, and pending ones cannot be adopted.
 		UnassignedAdoptionDisabled bool `json:"unassignedAdoptionDisabled,omitempty"`
-	}{h, update, s.availablePackages(c), s.WorkerPort, names, s.WorkerAdoptionDisabled, s.WorkerUnassignedAdoptionDisabled}, nil
+	}{hosts, update, s.availablePackages(c), s.WorkerPort, names, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled}, nil
 }
 
 func (s *Server) workerHost(c *call) (int, any, error) {
@@ -117,13 +138,18 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 	if err != nil {
 		return workerAdminStatus(err)
 	}
+	p, err := store.GetAccessPolicy(c.r.Context(), s.db())
+	if err != nil {
+		return failed(err)
+	}
+	disabled := s.WorkerAdoptionDisabled || p.AdoptionDisabled
 	return ok(struct {
-		workerchan.Host
+		consoleWorkerHost
 		Observations               workerchan.InspectionView    `json:"observations"`
 		Update                     workerchan.AgentUpdateStatus `json:"agent_updates"`
 		AdoptionDisabled           bool                         `json:"adoptionDisabled,omitempty"`
 		UnassignedAdoptionDisabled bool                         `json:"unassignedAdoptionDisabled,omitempty"`
-	}{h, v, update, s.WorkerAdoptionDisabled, s.WorkerUnassignedAdoptionDisabled})
+	}{consoleWorker(h), v, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
 }
 
 func (s *Server) workerInventory(c *call) (int, any, error) {

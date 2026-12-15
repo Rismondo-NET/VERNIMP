@@ -7,6 +7,24 @@
   const { html, $, panel, button, openModal, closeModal, toast, may } = ui;
   const admin = () => may('manage') && !api.isSample();
   const address = value => value ? html`<code class="break">${value}</code>` : 'Not set';
+  const serviceSettings = (settings) => settings && admin() && panel('Server settings', html`<dl class="definition">
+    <div><dt>Console listener</dt><dd>${address(settings.consoleListen)}
+      <small>${settings.publicAllowed ? 'The server permits a public listen address.' : 'Restricted to private or loopback addresses.'}</small></dd></div>
+    <div><dt>Allowed host names</dt><dd>${settings.allowedHosts.map(name => html`<div>${address(name)}</div>`)}</dd></div>
+    <div><dt>Agent listener</dt><dd>${settings.agentListen ? address(settings.agentListen) : 'Off'}
+      <small>${settings.agentListen ? 'Agents use the internal CA. Confirm that each computer can reach this address.' : 'Enable a private listener on the server before enrolling a host.'}</small></dd></div>
+    <div><dt>Fallback certificate</dt><dd>${settings.fileTLS ? 'Certificate file on the server' : 'Internal CA'}</dd></div>
+    <div><dt>Scheduler interval</dt><dd>${settings.tickSeconds === 1 ? '1 second' : `${settings.tickSeconds} seconds`}</dd></div>
+  </dl>
+  <details class="destination"><summary>Change host names or enable the agent listener</summary>
+    <p>These are the settings loaded at startup. Changing the link address above leaves both listeners in place.</p>
+    <p>On a managed server, ask the host administrator to run <code class="break">/opt/vernimp/current/vernimp-installer reconfigure</code> as root for host names or the default address. Keep the listen IP first and review the changes before the restart. The console listener and data directory are fixed at installation.</p>
+    <p>For agents, set <code>worker_listen</code> to a separate private address and port in the server configuration. Use an allowed DNS name that resolves to it. Restart the service, check its health and return to <a href="#hosts">Hosts</a> to download the agent.</p>
+  </details>
+  <details class="destination"><summary>Check the service on the server</summary>
+    <p>From a trusted administrator terminal, check the installed version and service state with <code class="break">/opt/vernimp/current/vernimp-installer status</code>. Review recent errors with <code class="break">journalctl -u vernimpd.service -n 50 --no-pager</code>.</p>
+    <p>The host administrator maintains the service account, scheduler interval and application files. Keep the service account restricted and check for <a href="#settings/updates">updates in progress</a> before maintenance.</p>
+  </details>`);
   // One explanation for both panels when no address can be chosen: the fix is the console
   // certificate panel at the top of this page, so the notice leads there.
   const noEligible = () => html`<p class="notice" id="no-eligible-address">No address can be chosen yet. An address needs an allowed host name
@@ -40,7 +58,8 @@
           ${serverUrl && serverUrl !== publicUrl && html`<p class="notice">Saved address ${address(serverUrl)} is not active. Review the current installation defaults and eligible names.</p>`}
           <p class="hint">${defaultUrl ? html`Installation default ${address(defaultUrl)}. ` : 'No installation default. '}Saving an address change briefly reloads VERNIMP.</p>
           ${blockedIn === 'server' && !serverUrl && noEligible()}`,
-          { actions: admin() && (options.some(value => value !== defaultUrl) || serverUrl) && button(publicUrl ? 'Change server address…' : 'Set server address…', { action: 'edit-server-url' }) })}`;
+          { actions: admin() && (options.some(value => value !== defaultUrl) || serverUrl) && button(publicUrl ? 'Change server address…' : 'Set server address…', { action: 'edit-server-url' }) })}
+        ${serviceSettings(data.hostSettings)}`;
     },
   };
 

@@ -1377,7 +1377,7 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 				}
 				if confirmed.proof.Reused && previous != nil {
 					if previous.ApproverDisabled {
-						return invalid("confirm again to replace an approval from a disabled administrator")
+						return invalid("confirm again to replace this approval because the previous approver no longer has global administrator access")
 					}
 					if previous.ExpiresAt != nil && a.Expires.IsZero() {
 						return invalid("confirm again to remove the existing approval's end date")

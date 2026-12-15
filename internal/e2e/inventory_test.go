@@ -62,6 +62,26 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	orphan.admin().must(200, "POST", "/api/v1/deployments/"+dep2["id"].(string)+"/retire", nil)
 	const retireRoute = "POST /api/v1/deployments/{id}/retire"
 	w.exercised[retireRoute] = orphan.exercised[retireRoute]
+	// Archive needs a completed delivery, unlike retirement.
+	archived := newWorld(t)
+	archived.configure(options{})
+	archived.issue()
+	archived.drive()
+	ac := archived.admin()
+	target := "/api/v1/consumers/" + archived.consumerID
+	name := archived.get(target)["name"]
+	ac.must(204, "DELETE", target+"/bindings/"+archived.bindingID, nil)
+	ac.must(204, "POST", target+"/archive", map[string]any{"name": name})
+	const archiveRoute = "POST /api/v1/consumers/{id}/archive"
+	w.exercised[archiveRoute] = archived.exercised[archiveRoute]
+	stopped, paired := approvalParkedAfterPlanning(t)
+	stopped.admin().must(200, "POST", "/api/v1/deployments/"+paired["id"].(string)+"/stop", nil)
+	const stopRoute = "POST /api/v1/deployments/{id}/stop"
+	w.exercised[stopRoute] = stopped.exercised[stopRoute]
+	// A separate DNS double simulates an uncertain removal and its later review.
+	cleanup := exerciseDNSCleanup(t)
+	const cleanupRoute = "POST /api/v1/dns-profiles/{id}/test-cleanup"
+	w.exercised[cleanupRoute] = cleanup.exercised[cleanupRoute]
 	// The first setup of a binding needs an agent that runs it, in its own world.
 	ldaps := exerciseLDAPSInitialization(t)
 	for _, key := range ldapsInitializationRoutes {

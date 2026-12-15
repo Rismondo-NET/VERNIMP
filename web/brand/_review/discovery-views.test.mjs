@@ -313,3 +313,23 @@ test('a monitor draft still needs a scheduled check and a candidate is not a ver
   assert.match(detail(views, [{ ...service, id: 'm', name: 'Site', paused: true }], x), /Paused/);
   assert.doesNotMatch(detail(views, [], x), /\/bind\?/);
 });
+
+test('current managed versions list findings separately from live sightings', async () => {
+  const views = discoveryViews('viewer', async (name) => {
+    assert.equal(name, 'discoveryManaged');
+    return { items: [
+      { certificateId: 'first', names: ['valid.example.test'], notAfter: time, fingerprint: 'b'.repeat(64), findings: [] },
+      { certificateId: 'second', names: ['<expired>'], issuer: '<issuer>', notAfter: time, fingerprint: 'a'.repeat(64),
+        findings: [{ code: 'discovery_expired' }, { code: 'discovery_key_reused' }] },
+    ] };
+  });
+  const screen = views['discovery-managed'];
+  const page = screen.render(await screen.load()).text;
+  assert.ok(page.indexOf('#certificates/second') < page.indexOf('#certificates/first'));
+  assert.match(page, /&lt;expired&gt;/);
+  assert.match(page, /&lt;issuer&gt;/);
+  assert.match(page, /Expired/);
+  assert.match(page, /Public key reused/);
+  assert.doesNotMatch(page, /Verified|<issuer>/);
+  assert.match(screen.render({ items: [] }).text, /No managed versions/);
+});

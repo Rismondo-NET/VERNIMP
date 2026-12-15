@@ -1,0 +1,109 @@
+package agent
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+)
+
+const inventoryLimit = 131072
+
+type diagnosticBuffer struct{ buf bytes.Buffer }
+
+func (b *diagnosticBuffer) Write(p []byte) (int, error) {
+	if len(p) > inventoryLimit-b.buf.Len() {
+		return 0, errors.New("inspection exceeds the report limit")
+	}
+	return b.buf.Write(p)
+}
+
+// Accept only an inventory. Never print raw PowerShell errors, wire data
+// or fields from the worker's state. Quote all text from the machine.
+func localReport(raw []byte) (string, error) {
+	var r struct {
+		Certificates []struct {
+			Fingerprint string
+			Expires     time.Time `json:"not_after"`
+			Details     struct {
+				Name, Issuer string
+				Friendly     string   `json:"friendly_name"`
+				CN           string   `json:"common_name"`
+				DNS          []string `json:"dns_names"`
+				More         bool     `json:"more_dns_names"`
+			}
+		}
+		Bindings  []struct{}
+		Discovery struct {
+			Coverage map[string]string
+			Uses     []struct {
+				Provider, Place, Fingerprint string
+				Shared                       bool
+			}
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if len(raw) > inventoryLimit || dec.Decode(&r) != nil || dec.Decode(new(any)) != io.EOF || r.Certificates == nil || len(r.Bindings) != 0 || r.Discovery.Coverage["personal_store"] == "" || r.Discovery.Uses == nil {
+		return "", errors.New("the inspection did not return a valid local inventory")
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "\nInstalled certificates (%d) · local inspection only\n", len(r.Certificates))
+	leaf := make(map[string]int)
+	for i, cert := range r.Certificates {
+		d := cert.Details
+		if cert.Fingerprint != "" {
+			leaf[cert.Fingerprint] = i + 1
+		}
+		fmt.Fprintf(&out, "\n[%d] SHA-256 %q\n", i+1, cert.Fingerprint)
+		if d.Friendly != "" {
+			fmt.Fprintf(&out, "    Friendly name  %q\n", d.Friendly)
+		}
+		if d.CN != "" {
+			fmt.Fprintf(&out, "    CN             %q\n", d.CN)
+		} else if d.Name != "" {
+			fmt.Fprintf(&out, "    Subject        %q\n", d.Name)
+		}
+		if len(d.DNS) > 0 {
+			fmt.Fprintf(&out, "    DNS SAN        %q", strings.Join(d.DNS, ", "))
+			if d.More {
+				out.WriteString(" (partial list)")
+			}
+			out.WriteByte('\n')
+		}
+		if d.Issuer != "" {
+			fmt.Fprintf(&out, "    Issuer         %q\n", d.Issuer)
+		}
+		fmt.Fprintf(&out, "    Expires        %s\n", cert.Expires.UTC().Format(time.RFC3339))
+	}
+	fmt.Fprintf(&out, "\nBindings and local observations (%d)\n", len(r.Discovery.Uses))
+	for _, use := range r.Discovery.Uses {
+		fmt.Fprintf(&out, "  %q  %q  ", use.Provider, use.Place)
+		if id := leaf[use.Fingerprint]; id != 0 {
+			fmt.Fprintf(&out, "certificate [%d]", id)
+		} else if use.Fingerprint != "" {
+			fmt.Fprintf(&out, "SHA-256 %q", use.Fingerprint)
+		} else {
+			out.WriteString("no leaf identified")
+		}
+		if use.Shared {
+			out.WriteString(" (shared)")
+		}
+		out.WriteByte('\n')
+	}
+	out.WriteString("\nInspection coverage\n")
+	keys := make([]string, 0, len(r.Discovery.Coverage))
+	for key := range r.Discovery.Coverage {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		fmt.Fprintf(&out, "  %q  %q\n", key, r.Discovery.Coverage[key])
+	}
+	out.WriteString("Only the server's live check verifies what a remote client sees.\n")
+	return out.String(), nil
+}

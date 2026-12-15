@@ -16,12 +16,22 @@ type coverageGroup struct {
 var coverage = []coverageGroup{
 	{step: "administrator", mode: "linked", evidence: "['Open Users', '#settings/users']", items: `
 api:GET /api/v1/users
+api:GET /api/v1/settings/access-policy
+api:PUT /api/v1/settings/access-policy
+setting:PUT /api/v1/settings/access-policy#feature
+setting:PUT /api/v1/settings/access-policy#enabled
+`},
+	{step: "excluded", reason: "The access editor supplies the revision to reject a stale choice.", items: `
+setting:PUT /api/v1/settings/access-policy#revision
 `},
 	{step: "excluded", reason: "First-administrator bootstrap finishes before the guide is available.", items: `
 api:POST /api/v1/bootstrap
 `},
-	{step: "excluded", reason: "The guide displays readiness and backup observations. Console trust material, external backup jobs and the server health checks have no setup editor.", items: `
+	{step: "platform", mode: "linked", evidence: "['Open Backup', '#settings/backup']", items: `
 api:GET /api/v1/backup-status
+api:POST /api/v1/backups
+`},
+	{step: "excluded", reason: "The guide displays readiness observations. Console trust material, external backup jobs and the server health checks have no setup editor.", items: `
 api:GET /api/v1/console/names
 api:GET /api/v1/health
 api:GET /api/v1/internal-ca
@@ -225,6 +235,9 @@ dns:windows-dns
 	{step: "dns", mode: "embedded", evidence: "action: 'test-dns'", items: `
 api:POST /api/v1/dns-profiles/{id}/test
 `},
+	{step: "dns", mode: "linked", evidence: "Review cleanup", items: `
+api:POST /api/v1/dns-profiles/{id}/test-cleanup
+`},
 	{step: "dns", mode: "linked", evidence: "['Replace DNS provider credentials', '#settings/dns']", items: `
 api:PUT /api/v1/dns-profiles/{id}/credential
 `},
@@ -242,9 +255,15 @@ api:DELETE /api/v1/hosts/enrollment-codes/{id}/record
 `},
 	{step: "excluded", reason: "Deleting an unused consumer is inventory maintenance after setup.", items: `
 api:DELETE /api/v1/consumers/{id}
+api:POST /api/v1/consumers/{id}/archive
 `},
 	{step: "excluded", reason: "Renaming a consumer changes only its label and is inventory maintenance after setup.", items: `
 api:PUT /api/v1/consumers/{id}/name
+`},
+	// Certificate name replacements fall under the certificate lifecycle
+	// exclusion in setupAPISurface. Consumers are classified individually.
+	{step: "excluded", reason: "Moving an existing consumer is inventory maintenance after setup.", items: `
+api:POST /api/v1/consumers/{id}/move
 `},
 	{step: "targets", mode: "linked", evidence: "linkButton('Add a binding'", items: `
 worker-binding:windows_store
@@ -286,6 +305,19 @@ api:GET /api/v1/adapters
 api:GET /api/v1/connection-profiles
 api:POST /api/v1/connection-profiles
 api:POST /api/v1/connection-profiles/inspect-certificate
+api:POST /api/v1/settings/device-addresses/check
+setting:POST /api/v1/settings/device-addresses/check#environment
+setting:POST /api/v1/settings/device-addresses/check#host
+setting:POST /api/v1/settings/device-addresses/check#allowLoopback
+`},
+	{step: "targets", mode: "linked", evidence: "links(['Device addresses', '#settings/devices'])", items: `
+api:GET /api/v1/settings/device-addresses
+api:PUT /api/v1/settings/device-addresses
+api:POST /api/v1/settings/device-addresses/reauth
+setting:PUT /api/v1/settings/device-addresses#revision
+setting:PUT /api/v1/settings/device-addresses#environment
+setting:PUT /api/v1/settings/device-addresses#action
+setting:PUT /api/v1/settings/device-addresses#addresses
 `},
 	{step: "targets", mode: "linked", evidence: "links(['Manage connections', '#consumers/connections'])", items: `
 api:PATCH /api/v1/connection-profiles/{id}
@@ -369,7 +401,7 @@ api:DELETE /api/v1/notification-rules/{id}
 api:GET /api/v1/notification-channels/{id}
 api:GET /api/v1/notification-rules/{id}
 `},
-	{step: "excluded", reason: "Request policy is restricted to server configuration. An administrator must name the requester, reviewer, template and destination outside the setup session.", items: `
+	{step: "excluded", reason: "The server sets request limits and exact preauthorization rules. Administrators can restrict those settings further in the console.", items: `
 host-config:request_policy
 `},
 	{step: "policies", mode: "linked", evidence: "['Certificate retention', '#consumers/retention']", items: `
@@ -440,6 +472,9 @@ api:GET /api/v1/users/{id}/approvals
 api:POST /api/v1/users
 api:POST /api/v1/users/{id}/disable
 api:POST /api/v1/users/{id}/enable
+api:POST /api/v1/users/{id}/reset-password
+api:POST /api/v1/users/{id}/role
+api:POST /api/v1/users/{id}/retire
 `},
 	{step: "excluded", reason: "Sign-in and confirmation protocol endpoints are driven by the existing sign-in flow.", items: `
 api:GET /api/v1/auth/entra/start
@@ -448,9 +483,12 @@ api:GET /api/v1/auth/options
 api:POST /api/v1/auth/entra/callback
 api:POST /api/v1/auth/reauth
 `},
+	{step: "excluded", reason: "Inspect an enrolled host in Hosts. Linux download and file diagnostics require local root access and have no setup setting.", items: `
+api:GET /api/v1/hosts/{id}/inventory
+api:POST /api/v1/hosts/{id}/inspect
+`},
 	{step: "excluded", reason: "Maintenance of existing certificates, bindings, hosts and CA state follows its own review or recovery procedure.", items: `
 api:DELETE /api/v1/consumers/{id}/bindings/{bindingId}
-api:GET /api/v1/hosts/{id}/inventory
 api:GET /api/v1/issuing-cas/{id}/publications/{file}
 api:GET /api/v1/issuing-cas/{id}/revocations
 api:POST /api/v1/ca-profiles/{id}/reset
@@ -462,14 +500,12 @@ api:POST /api/v1/consumers/{id}/redeploy
 api:POST /api/v1/consumers/{id}/rollback
 api:POST /api/v1/hosts/{id}/agent-update
 api:POST /api/v1/hosts/{id}/agent-update-policy
-api:POST /api/v1/hosts/{id}/inspect
 api:POST /api/v1/hosts/{id}/reinstate
 api:POST /api/v1/hosts/{id}/reject
 api:POST /api/v1/hosts/{id}/revoke
 api:POST /api/v1/issuing-cas/{id}/renewal
 api:POST /api/v1/issuing-cas/{id}/retry-crl
 api:POST /api/v1/issuing-cas/{id}/revocations
-api:PUT /api/v1/consumers/{id}/bindings/{bindingId}/endpoints
 api:POST /api/v1/settings/production-agent-updates/clear-halt
 api:POST /api/v1/settings/production-agent-updates/release-slot
 api:PUT /api/v1/consumers/{id}/paused
@@ -478,7 +514,7 @@ setting:POST /api/v1/settings/production-agent-updates/clear-halt#version
 setting:POST /api/v1/settings/production-agent-updates/release-slot#reason
 setting:POST /api/v1/settings/production-agent-updates/release-slot#update_id
 `},
-	{step: "excluded", reason: "The first setup of a service binding is an administrator action on one existing binding once its host delivers: a read-only preflight, a preview, a Microsoft re-sign-in that confirms exactly that first setup where the account signs in through Microsoft, and a start under its own fresh single-use approval. Setup creates no binding that it could set up, so it is not part of setup.", items: `
+	{step: "excluded", reason: "Setup creates no service binding. On an existing LDAPS binding a global administrator can check the NTDS selection and private key link even in Inspect only mode. Any manual selection happens on the host. First setup requires separate review, confirmation (Microsoft re-sign-in where applicable), delivery mode and a fresh single-use approval.", items: `
 api:GET /api/v1/consumers/{id}/bindings/{bindingId}/preflights/{jobId}
 api:POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization
 api:POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/preview
@@ -537,7 +573,6 @@ api:GET /api/v1/ca-profiles/{id}/templates
 api:POST /api/v1/ca-profiles/{id}/templates
 api:GET /api/v1/ca-profiles/{id}/templates/{templateId}
 api:PUT /api/v1/ca-profiles/{id}/templates/{templateId}
-api:DELETE /api/v1/ca-profiles/{id}/templates/{templateId}
 api:POST /api/v1/ca-profiles/{id}/template-assignments
 api:POST /api/v1/issuing-cas/{id}/template-logon
 setting:POST /api/v1/ca-profiles/{id}/templates#name
@@ -564,6 +599,10 @@ setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#subjectFields
 setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#sanTypes
 setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#acmeProfile
 setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#adcsTemplate
+`},
+	{step: "excluded", reason: "These actions maintain existing objects after setup. Edit verification endpoints on the binding under Consumers, or delete an unused template from its CA profile.", items: `
+api:PUT /api/v1/consumers/{id}/bindings/{bindingId}/endpoints
+api:DELETE /api/v1/ca-profiles/{id}/templates/{templateId}
 `},
 	{step: "excluded", reason: "The editor supplies the version it opened to detect concurrent template saves after setup.", items: `
 setting:POST /api/v1/ca-profiles/{id}/templates#expectedVersionId
@@ -622,7 +661,19 @@ host-config:staging_directories
 host-config:private_acme_directories
 host-config:staging_zones
 `},
-	{step: "excluded", reason: "The production grant-expiry warning is a host setting for optional inbound enrollment. Set it in the server configuration when enabling enrollment.", items: `
+	{step: "excluded", reason: "Correcting or removing unused profiles is maintenance after setup. Use Settings → DNS providers or Certificate authorities.", items: `
+api:PUT /api/v1/dns-profiles/{id}/zones
+api:DELETE /api/v1/dns-profiles/{id}
+api:DELETE /api/v1/ca-profiles/{id}
+`},
+	{step: "excluded", reason: "Resolver preferences and grant reminders tune an existing installation. Use DNS and issuance settings under DNS providers or Certificate authorities after setup.", items: `
+api:GET /api/v1/settings/issuance
+api:PUT /api/v1/settings/issuance
+setting:PUT /api/v1/settings/issuance#revision
+setting:PUT /api/v1/settings/issuance#recursive
+setting:PUT /api/v1/settings/issuance#validation
+setting:PUT /api/v1/settings/issuance#zoneServers
+setting:PUT /api/v1/settings/issuance#grantWarningDays
 host-config:acme_grant_warning_days
 `},
 	{step: "excluded", reason: "The guide displays the console origin. Change public_url with the host installer reconfigure command.", items: `

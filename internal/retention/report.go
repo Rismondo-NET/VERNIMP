@@ -87,7 +87,9 @@ SELECT d.id, coalesce(j.id,''),coalesce(j.state,''), c.connection_profile_id, c.
    AND l.purpose='deploy' AND l.expected_fp=v.fingerprint AND l.fingerprint_match=1 AND l.served_leaf_fp=v.fingerprint
    AND l.name_match=1 AND l.chain_result='trusted' AND l.error=''),
  d.state IN ('pending','running','rolling_back') OR EXISTS (
-  SELECT 1 FROM jobs WHERE id IN (d.job_id,d.rollback_job_id) AND state IN ('queued','running'))
+  SELECT 1 FROM jobs WHERE id IN (d.job_id,d.rollback_job_id) AND state IN ('queued','running')),
+ EXISTS (SELECT 1 FROM archived_consumer_holds a
+  WHERE a.connection_id=c.connection_profile_id AND a.fingerprint=v.fingerprint)
 FROM deployments d
 LEFT JOIN jobs j ON j.idempotency_key='retire_import:'||d.id
 JOIN versions_numbered v ON v.id=d.version_id
@@ -276,8 +278,9 @@ func read(ctx context.Context, q store.Querier, now time.Time, registry *adapter
 		var r record
 		var kind string
 		var configuredEndpoints int
+		var archivedUse bool
 		if err := rows.Scan(&r.LatestID, &r.JobID, &r.JobState, &r.connection, &r.ConsumerID, &r.ConsumerName, &r.Adapter, &r.CertificateID, &r.CertificateName, &r.VersionID, &r.VersionNumber,
-			&r.Fingerprint, &r.ObjectName, &r.Ownership, &r.state, &r.mode, &r.bound, &r.imported, &r.expected, &r.binding, &r.selection, &r.configured, &r.read, &r.previous, &r.paired, &r.endpoints, &r.endpointsChanged, &kind, &configuredEndpoints, &r.matched, &r.pending); err != nil {
+			&r.Fingerprint, &r.ObjectName, &r.Ownership, &r.state, &r.mode, &r.bound, &r.imported, &r.expected, &r.binding, &r.selection, &r.configured, &r.read, &r.previous, &r.paired, &r.endpoints, &r.endpointsChanged, &kind, &configuredEndpoints, &r.matched, &r.pending, &archivedUse); err != nil {
 			return Report{}, err
 		}
 		_, newer := indices[version{r.ConsumerID, r.VersionID}]
@@ -298,6 +301,9 @@ func read(ctx context.Context, q store.Querier, now time.Time, registry *adapter
 		}
 		r.refresh = refresh
 		s.observe(r, now)
+		if archivedUse {
+			s.evidence(r.connection, r.Fingerprint).hold = "A removed consumer used this certificate on the same connection. Keep the copy on the target."
+		}
 		k := version{r.ConsumerID, r.VersionID}
 		if n, ok := indices[k]; ok {
 			item := &out.Items[n]

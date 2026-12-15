@@ -10,6 +10,7 @@ import { deviceRequestWalk } from './device-request-walk.mjs';
 import { settingsWalk } from './settings-walk.mjs';
 import { consoleTLSWalk } from './console-tls-walk.mjs';
 import { operator027Walk } from './operator-027-walk.mjs';
+import { deliveryMaintenanceWalk } from './delivery-maintenance-walk.mjs';
 import { firstSetupWalk } from './first-setup-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
 import { startDevServer } from './devserver.mjs';
@@ -726,6 +727,7 @@ try {
   await settingsWalk(page, dev.info.url, capture);
   await consoleTLSWalk(page, dev.info.url, capture);
   await operator027Walk(page, dev.info.url, capture);
+  await deliveryMaintenanceWalk(page, dev.info.url);
   await firstSetupWalk(page, dev.info.url, capture);
   console.log('ok first setup (simulated server answers)');
   await page.rules([]);

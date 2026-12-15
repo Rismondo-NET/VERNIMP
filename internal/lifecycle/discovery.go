@@ -87,12 +87,15 @@ func (s *Service) doClaimDiscovery(ctx context.Context, actor, id string, in Dis
 	if err != nil {
 		return discovery.Claim{}, err
 	}
+	plannedZones := make(map[string][]string)
 	for _, id := range c.DNSProfileIDs {
-		if _, err := store.GetDNSProfile(ctx, db, id); errors.Is(err, store.ErrNotFound) {
+		profile, err := store.GetDNSProfile(ctx, db, id)
+		if errors.Is(err, store.ErrNotFound) {
 			return discovery.Claim{}, invalid("unknown DNS profile %q", id)
 		} else if err != nil {
 			return discovery.Claim{}, err
 		}
+		plannedZones[id] = profile.Zones
 	}
 	c.ID, c.Name, c.Environment = store.NewID("crt"), in.Name, in.Environment
 	c.KeyPolicy, c.Created = in.KeyPolicy, s.Clock.Now()
@@ -108,6 +111,9 @@ func (s *Service) doClaimDiscovery(ctx context.Context, actor, id string, in Dis
 	err = s.created(ctx, actor, "certificate", c.ID, map[string]any{
 		"name": c.Name, "names": c.Names, "environment": c.Environment, "dns_profiles": c.DNSProfileIDs, "dns_plan": planDetail(plan), "sighting": id,
 	}, func(tx *sql.Tx) error {
+		if err := checkPlannedZones(ctx, tx, plannedZones); err != nil {
+			return err
+		}
 		match, err := discovery.MatchSighting(ctx, tx, x)
 		if err != nil {
 			return err

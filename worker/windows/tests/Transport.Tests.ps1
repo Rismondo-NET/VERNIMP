@@ -153,6 +153,7 @@ Describe 'Loopback worker channel with actual Go server code' {
                 $request.CreateSelfSigned($now.AddDays(-1), $now.AddDays(30))
             } finally { $rsa.Dispose() }
         }
+        $script:dcLeaf.FriendlyName = 'Directory certificate'
         $script:dcPrint = Get-WorkerSha256 $script:dcLeaf.RawData
         # Runs the agent's own cycle for a queued preflight. Every reader of the controller is a
         # test double: the probe, the NTDS store (refuses to open for writing), the service and
@@ -344,6 +345,7 @@ Describe 'Loopback worker channel with actual Go server code' {
         $idle.Count | Should -BeGreaterThan 0
         foreach ($p in $idle) {
             $p.Answer.CertificateDetails | Should -BeFalse
+            $p.Answer.CertificateLabels | Should -BeFalse
             $p.Answer.RequestCode | Should -MatchExactly $codePattern
         }
         # The real server names the feature on the inspection lease, and the agent drops it on the next poll.
@@ -356,6 +358,7 @@ Describe 'Loopback worker channel with actual Go server code' {
         @($stored | ForEach-Object fingerprint | Sort-Object) | Should -Be @($script:leafPrints | Sort-Object)
         $web = @($stored | Where-Object fingerprint -CEQ $script:leafPrints[0])[0]
         $web.details.name | Should -BeExactly 'web.example.test'
+        $web.details.common_name | Should -BeExactly 'web.example.test'
         @($web.details.dns_names) | Should -Be @('web.example.test', 'www.example.test')
         $person = @($stored | Where-Object fingerprint -CEQ $script:leafPrints[1])[0]
         @($person.details.PSObject.Properties).Count | Should -Be 0
@@ -547,6 +550,10 @@ function Get-WorkerCertificates {
         $view.facts.ntds.count | Should -Be 0
         $view.facts.machine.count | Should -Be 1
         $view.facts.served.fingerprint | Should -BeExactly $script:dcPrint
+        $view.facts.served_names.friendly_name | Should -BeExactly 'Directory certificate'
+        $view.facts.served_names.windows_thumbprint | Should -BeExactly $script:dcLeaf.Thumbprint
+        $view.facts.served_names.common_name | Should -BeExactly $script:dcName
+        @($view.facts.served_names.dns_names) | Should -Contain $script:dcName
         $view.facts.consent | Should -BeFalse -Because 'no local consent was given in this test'
         $view.assessment.state | Should -BeExactly 'adopt_served'
         $view.PSObject.Properties['offer'] | Should -BeNullOrEmpty -Because 'the served leaf is no version VERNIMP knows'

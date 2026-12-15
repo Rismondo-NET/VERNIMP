@@ -49,6 +49,7 @@
     (t.extendedKeyUsages || []).map((usage) => ekuOptions.find((o) => o.value === usage)?.label || usage).join(', ');
   const usageCount = (n) => `${n} certificate${n === 1 ? '' : 's'}`;
   const templateLabel = (t) => t.version ? `${t.name}, version ${t.version}` : t.name;
+  const canDelete = (t) => !!t?.id && t.id !== 'default' && t.assignedCount === 0 && may('manage') && !api.isSample();
   const templateNotice = (ca, fallback) => ca.source !== 'vernimp' ? '' : html`
     <p class="muted">CA defaults accepts ${fallback.sanTypes.includes('ip') ? 'DNS and IP SANs' : 'DNS SANs'} within the CA’s name policy.
       Manual CSR signing and ACME server enrollment follow their CA profile policy.</p>`;
@@ -72,6 +73,7 @@
       }
       if (target?.matches('[data-add-template]')) openTemplateEditor(ca);
       if (target?.matches('[data-edit-template]')) openTemplateEditor(ca, templates.find((t) => t.id === target.dataset.editTemplate));
+      if (target?.matches('[data-delete-template]')) deleteTemplate(ca, templates.find((t) => t.id === target.dataset.deleteTemplate));
       if (target?.matches('[data-apply-template]')) applyToAssigned(ca, templates.find((t) => t.id === target.dataset.applyTemplate), target);
       if (target?.matches('[data-enable-template-logon]')) enableLogon(ca);
     });
@@ -94,6 +96,7 @@
             t.id === 'default' ? chip('neutral', 'Built in') : t.disabled ? chip('neutral', 'Disabled') : chip('success', 'Enabled'),
             editable && t.id !== 'default' && html`<div class="actions">
               <button type="button" data-edit-template="${t.id}" aria-label="Edit ${t.name}">Edit…</button>
+              ${canDelete(t) && html`<button type="button" data-delete-template="${t.id}" aria-label="Delete ${t.name}">Delete…</button>`}
               ${t.outdatedCount > 0 && html`<button type="button" data-apply-template="${t.id}">Apply to ${t.outdatedCount > 100 ? '100 of ' : ''}${usageCount(t.outdatedCount)}…</button>`}
             </div>`,
           ]), 'Certificate templates')}
@@ -116,6 +119,42 @@
     }
     focusHeading(root);
     await fill();
+  }
+
+  function deleteTemplate(ca, template) {
+    if (!canDelete(template)) return;
+    const root = openModal(html`<h2 id="modal-title">Delete this template?</h2>
+      <p>Delete <strong class="break">${template.name}</strong> and all its versions from <strong class="break">${ca.name}</strong>? No certificate uses it. You can’t undo this.</p>
+      <p role="alert" id="delete-template-error" tabindex="-1"></p>
+      <div class="dialog-footer">
+        <button type="button" id="delete-template-cancel">Cancel</button>
+        <button type="button" class="danger" id="delete-template-submit">Delete template</button>
+      </div>`);
+    const back = $('#delete-template-cancel', root);
+    const submit = $('#delete-template-submit', root);
+    const error = $('#delete-template-error', root);
+    back.onclick = () => openTemplateList(ca);
+    back.focus();
+    submit.onclick = async () => {
+      if (submit.disabled) return;
+      back.disabled = submit.disabled = true;
+      try {
+        await api.call('deleteCertificateTemplate', { params: { id: ca.id, templateId: template.id } });
+      } catch (failure) {
+        if (!error.isConnected) return;
+        error.textContent = failure.outcomeUnknown
+          ? 'The deletion could not be confirmed. Reload templates to see whether it was deleted.'
+          : V.forms.explain(failure);
+        submit.hidden = true;
+        back.disabled = false;
+        back.textContent = 'Reload templates';
+        error.focus();
+        return;
+      }
+      if (!error.isConnected) return;
+      toast(`Deleted ${template.name} from ${ca.name}.`, { tone: 'success' });
+      await openTemplateList(ca);
+    };
   }
 
   function enableLogon(ca) {
@@ -413,5 +452,5 @@
     };
   }
 
-  V.templates = { templateButton, renderTemplatePanel, renderCertificateNameFields, certificateTemplateDetail };
+  V.templates = { templateButton, renderTemplatePanel, renderCertificateNameFields, certificateTemplateDetail, dnsProblem };
 })();

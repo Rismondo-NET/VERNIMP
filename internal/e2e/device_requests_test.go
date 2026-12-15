@@ -776,6 +776,35 @@ func TestOldAgentAndRequestPortalUnaffectedByDeviceRequests(t *testing.T) {
 	}
 }
 
+func TestDeviceRequestsConsoleRestriction(t *testing.T) {
+	w := newWorld(t)
+	enableWorkers(w)
+	d := activeDevice(t, w, workerServer(t, w), "pause.lab.test")
+	admin := w.admin()
+	code := pollCode(t, w, d)
+	changeOption(admin, "requests", false, 200)
+	fresh, status, err := d.PollRequestCode(w.ctx)
+	wantWorkerStatus(t, http.StatusNoContent, status, err)
+	if fresh != "" {
+		t.Fatal("request code offered while paused")
+	}
+	status, _, err = d.RequestCertificate(w.ctx, "auto")
+	wantWorkerStatus(t, http.StatusForbidden, status, err)
+	guestRefused(t, w, "paused requests", deviceBody(d.Name, code, "auto"), nil, "", http.StatusForbidden, d)
+	wantNoPending(t, w)
+	changeOption(admin, "requests", true, 200)
+	guestAccepted(t, w, d, pollCode(t, w, d), "auto")
+	pending := onlyPending(t, w, d, "auto")
+	changeOption(admin, "requests", false, 200)
+	if decide(w, admin, pending, "approve") != http.StatusConflict || onlyPending(t, w, d, "auto") != pending {
+		t.Fatal("a paused device request must remain pending after a refused approval")
+	}
+	if decide(w, admin, pending, "decline") != http.StatusNoContent {
+		t.Fatal("could not decline a pending device request during the pause")
+	}
+	wantNoPending(t, w)
+}
+
 func TestDeviceRequestsOffSwitch(t *testing.T) {
 	w := newWorld(t)
 	w.cfg.RequestPolicy.Disabled = true

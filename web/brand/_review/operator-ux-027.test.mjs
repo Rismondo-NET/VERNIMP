@@ -86,7 +86,8 @@ test('empty NTDS before the first setup: one instruction, one primary button, no
   const page = render(V, c, { id: c.id, binding: b.id });
   assert.deepEqual(primaries(page), ['Check LDAPS setup…'], 'exactly one primary action');
   assert.equal((page.match(/class="next-step"/g) || []).length, 1, 'one next-step instruction');
-  assert.match(page, /LDAPS is not set up on dc01\.lab\.example\.test yet/);
+  assert.match(page, /NTDS Personal is empty on dc01\.lab\.example\.test\. Check which certificate port 636 serves/);
+  assert.doesNotMatch(page, /LDAPS is not set up/);
   assert.doesNotMatch(page, /Review the delivery before choosing rollback/);
   for (const action of ['redeploy', 'rollback', 'preview', 'retry-delivery', 'import']) assert.doesNotMatch(page, new RegExp(`data-action="${action}"`), action);
   assert.doesNotMatch(page, /class="is-failed"/, 'no red failed stage for the expected first-run state');

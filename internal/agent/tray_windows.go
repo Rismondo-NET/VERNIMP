@@ -28,6 +28,7 @@ const (
 	trayExit        = 103
 	trayRequest     = 104
 	traySetup       = 105
+	trayDiagnostics = 106
 )
 
 var (
@@ -295,7 +296,7 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 			switch id {
 			case 2:
 				w.closeStatus()
-			case trayOpen, trayRequest:
+			case trayOpen, trayRequest, trayDiagnostics:
 				w.launch(uintptr(uint16(wParam)))
 			case traySetup:
 				w.panel.selectPage(statusConnection)
@@ -394,6 +395,9 @@ func (w *trayWindow) menu(x, y int32) {
 		appendTrayMenu.Call(menu, 0, traySetup, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(statusSetup+"…"))))
 	} else {
 		appendTrayMenu.Call(menu, 0, trayOpen, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Open VERNIMP console"))))
+		if _, err := diagnosticsURL(status); err == nil {
+			appendTrayMenu.Call(menu, 0, trayDiagnostics, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Diagnostics: certificates and bindings…"))))
+		}
 		if _, err := RequestURL(status); err == nil {
 			appendTrayMenu.Call(menu, 0, trayRequest, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(statusRequest))))
 		}
@@ -408,7 +412,7 @@ func (w *trayWindow) menu(x, y int32) {
 	action, _, _ := trackTrayMenu.Call(menu, 0x100|0x2, uintptr(x), uintptr(y), 0, uintptr(w.hwnd), 0)
 	postTrayMessage.Call(uintptr(w.hwnd), 0, 0, 0)
 	switch action {
-	case trayOpen, trayRequest:
+	case trayOpen, trayRequest, trayDiagnostics:
 		w.launch(action)
 	case trayDetails:
 		w.showStatus()
@@ -441,6 +445,13 @@ func (w *trayWindow) menuAnchor() (int32, int32) {
 func (w *trayWindow) launch(action uintptr) {
 	s := w.snapshot()
 	url := consoleOrigin(s.ConsoleURL)
+	if action == trayDiagnostics {
+		var err error
+		url, err = diagnosticsURL(s)
+		if err != nil {
+			return
+		}
+	}
 	if action == trayRequest {
 		var err error
 		url, err = RequestURL(s)
@@ -551,28 +562,29 @@ var (
 )
 
 const (
-	statusWidth   = 656
-	statusHeight  = 364
-	statusNav     = 201
-	statusOpen    = "Open console"
-	statusRequest = "Request certificate…"
-	statusSetup   = "Console setup"
+	statusWidth       = 718
+	statusHeight      = 390
+	statusNav         = 201
+	statusOpen        = "Open console"
+	statusRequest     = "Request certificate…"
+	statusSetup       = "Console setup"
+	statusDiagnostics = "Certificates and bindings"
 )
 
 type statusWindow struct {
-	width, height                                int32
-	compact                                      bool
-	hwnd, heading, summary, setup, open, request uintptr
-	font, headline, label, brand                 uintptr
-	labels, values, nav                          [4]uintptr
-	icon                                         windows.Handle
-	code, validity                               string
-	page                                         int
-	contrast                                     bool
-	last                                         trayView
-	origin                                       string
-	canRequest                                   bool
-	background                                   []uint32
+	width, height                                             int32
+	compact                                                   bool
+	hwnd, heading, summary, setup, open, request, diagnostics uintptr
+	font, headline, label, brand                              uintptr
+	labels, values, nav                                       [4]uintptr
+	icon                                                      windows.Handle
+	code, validity                                            string
+	page                                                      int
+	contrast                                                  bool
+	last                                                      trayView
+	origin                                                    string
+	canRequest, canInspect                                    bool
+	background                                                []uint32
 }
 
 func (w *trayWindow) closeStatus() {
@@ -668,23 +680,29 @@ func (w *trayWindow) buildStatusForArea(area trayRect) uintptr {
 		y, h := p.navBounds(i)
 		p.nav[i] = control(title, 0, y, 124, h, p.label, statusNav+uintptr(i))
 	}
-	var shift, gap uintptr
+	var shift uintptr
+	rowHeight := 34
 	if p.compact {
-		shift, gap = 10, 4
+		shift, rowHeight = 10, 26
 	}
 	control("VERNIMP", 196, 19-shift, 93, 26, p.brand, 0)
 	control("Windows agent", 296, 22-shift, 190, 26, p.font, 0)
 	p.heading = control("", 154, 58-shift, uintptr(p.width)-184, 40, p.headline, 0)
 	p.summary = control("", 154, 101-shift, uintptr(p.width)-184, 48, p.font, 0)
 	for i := range p.values {
-		y := uintptr(169+i*30) - shift - uintptr(i)*gap
+		y := uintptr(169+i*rowHeight) - shift
 		p.labels[i] = control("", 154, y, 135, 26, p.font, 0)
 		p.values[i] = control("", 298, y, uintptr(p.width)-328, 26, p.font, 0)
 	}
 	actionY := uintptr(p.height) - 61
-	p.setup = control(statusSetup, 154, actionY, 151, 42, p.label, traySetup)
-	p.open = control(statusOpen, 154, actionY, 151, 42, p.label, trayOpen)
-	p.request = control(statusRequest, 318, actionY, 194, 42, p.label, trayRequest)
+	// The overview uses two detail rows. Its host report fills the space
+	// reserved for rows three and four on the other pages.
+	contentWidth := uintptr(p.width) - 184
+	buttonWidth := (contentWidth - 12) / 2
+	p.diagnostics = control(statusDiagnostics, 154, actionY-54, contentWidth, 42, p.label, trayDiagnostics)
+	p.setup = control(statusSetup, 154, actionY, buttonWidth, 42, p.label, traySetup)
+	p.open = control(statusOpen, 154, actionY, buttonWidth, 42, p.label, trayOpen)
+	p.request = control(statusRequest, 166+buttonWidth, actionY, buttonWidth, 42, p.label, trayRequest)
 	closeButton := control("Close", uintptr(p.width)-44, 4, 40, 40, p.font, 2)
 	if !complete {
 		w.closeStatus()
@@ -705,8 +723,9 @@ func (w *trayWindow) updateStatus() {
 	contrast := trayHighContrast()
 	origin := consoleOrigin(s.ConsoleURL)
 	_, err := RequestURL(s)
+	_, inspectErr := diagnosticsURL(s)
 	code, validity := w.requestCodeView()
-	if p.background != nil && p.last == v && p.contrast == contrast && p.origin == origin && p.canRequest == (err == nil) &&
+	if p.background != nil && p.last == v && p.contrast == contrast && p.origin == origin && p.canRequest == (err == nil) && p.canInspect == (inspectErr == nil) &&
 		p.code == code && p.validity == validity {
 		return
 	}
@@ -720,6 +739,7 @@ func (w *trayWindow) updateStatus() {
 		p.background = statusArtwork(v.glyph, contrast)
 	}
 	p.last, p.contrast, p.origin, p.canRequest = v, contrast, origin, err == nil
+	p.canInspect = inspectErr == nil
 	p.code, p.validity = code, validity
 	p.selectPage(p.page)
 }
@@ -756,6 +776,11 @@ func (p *statusWindow) selectPage(page int) {
 		trayEnable.Call(h, 0)
 		user32.NewProc("ShowWindow").Call(h, 0)
 	}
+	for i := 2; i < len(p.labels); i++ {
+		show(p.labels[i], page != statusOverview)
+		show(p.values[i], page != statusOverview)
+	}
+	show(p.diagnostics, page == statusOverview && p.canInspect)
 	show(p.setup, p.origin == "" && (page == statusOverview || page == statusRequests))
 	show(p.open, p.origin != "")
 	show(p.request, p.canRequest)
@@ -893,16 +918,27 @@ func (p *statusWindow) drawButton(d *statusDrawItem) {
 	text := ""
 	label := r
 	switch d.id {
-	case trayOpen, trayRequest, traySetup:
+	case trayOpen, trayRequest, traySetup, trayDiagnostics:
 		text = statusOpen
 		if d.id == trayRequest {
 			text = statusRequest
 		} else if d.id == traySetup {
 			text = statusSetup
 		}
-		primary := (d.id == trayRequest) == (p.page == statusRequests && p.canRequest)
+		if d.id == trayDiagnostics {
+			text = statusDiagnostics
+		}
+		primary := uint32(trayOpen)
+		switch {
+		case p.origin == "":
+			primary = traySetup
+		case p.page == statusOverview && p.canInspect:
+			primary = trayDiagnostics
+		case p.page == statusRequests && p.canRequest:
+			primary = trayRequest
+		}
 		fill := t.secondary
-		if primary {
+		if d.id == primary {
 			fill, ink = t.accent, t.onAccent
 		}
 		if disabled {

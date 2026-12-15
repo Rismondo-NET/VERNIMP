@@ -65,6 +65,7 @@ func conflictf(format string, args ...any) error {
 
 // Service is the application service.
 type Service struct {
+	issuanceSettings *issuancePolicy
 	approvalSchedule approvalSchedule
 	deviceCodes      deviceCodeCache
 
@@ -93,11 +94,13 @@ type Service struct {
 	Updates       *updates.Service
 	UpdateHold    func() (bool, error)
 	UpdateWork    func() (func(), bool)
+	ConsoleBackup *ConsoleBackup
 	Heartbeat     *heartbeat.Service
 	Metrics       *metrics.Service
 	// Agent links use the configured public URL or a separate explicit choice
 	// among the names the console can currently serve over HTTPS.
 	ConsoleDefaultURL    string
+	HostSettings         *HostSettings
 	ReloadConsoleAddress func()
 	ConsolePublicURL     string
 	AgentConsoleOptions  func(context.Context) []string
@@ -417,16 +420,11 @@ func (s *Service) doCreateDNSProfile(ctx context.Context, actor string, in DNSPr
 			return p, err
 		}
 	}
-	if len(in.Zones) == 0 {
-		return p, invalid("at least one zone is required")
+	zones, err := profileZones(in.Zones)
+	if err != nil {
+		return p, err
 	}
-	for i, z := range in.Zones {
-		z = strings.TrimSuffix(z, ".")
-		if !validHostName(z) || !strings.Contains(z, ".") {
-			return p, invalid("zone %q is not a domain name", z)
-		}
-		in.Zones[i] = strings.ToLower(z)
-	}
+	in.Zones = zones
 	// The environment follows from the provider and the zones, not from the
 	// label: a label that says otherwise is refused with the reason.
 	def, err := s.DNS.Lookup(in.Provider)
@@ -552,7 +550,8 @@ func (s *Service) doCreateConnectionProfile(ctx context.Context, actor string, i
 		return p, invalid("port must be between 1 and 65535")
 	}
 	in.Host = normalHost(in.Host)
-	if err := s.Environments.CheckDevice(ctx, s.Guard, in.Environment, in.Host, in.AllowLoopback); err != nil {
+	answers, err := s.Environments.ResolveDevice(ctx, s.Guard, in.Environment, in.Host, in.AllowLoopback)
+	if err != nil {
 		return p, err
 	}
 	if err := s.checkOneProfilePerDevice(ctx, in.Adapter, in.Host, in.Port); err != nil {
@@ -574,6 +573,10 @@ func (s *Service) doCreateConnectionProfile(ctx context.Context, actor string, i
 		TrustedRootsPEM: in.TrustedRootsPEM, Environment: in.Environment, AllowLoopback: in.AllowLoopback, Status: store.StatusOK, Created: s.Clock.Now()}
 	err = s.created(ctx, actor, "connection_profile", p.ID, map[string]any{"name": p.Name, "adapter": p.Adapter, "host": p.Host, "port": p.Port, "environment": p.Environment},
 		func(tx *sql.Tx) error {
+			// A withdrawal may have committed between lookup and this write.
+			if err := s.Environments.CheckDevice(ctx, &netguard.Guard{Resolver: checkedAnswer(answers)}, in.Environment, in.Host, in.AllowLoopback); err != nil {
+				return err
+			}
 			id, err := s.Keys.Put(ctx, tx, p.ID, keystore.PurposeDeviceToken, in.Token)
 			if err != nil {
 				return err
@@ -847,6 +850,7 @@ type CertificateInput struct {
 	RenewBeforeDays       int
 	externalID            string
 	externalCSR           []byte
+	replacementOf         *store.Certificate
 }
 
 // maxDNSProfiles bounds the profiles one certificate may use.
@@ -980,7 +984,7 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		if err != nil {
 			return err
 		}
-		if actingTeam != "" || len(in.externalCSR) != 0 {
+		if actingTeam != "" || len(in.externalCSR) != 0 || in.replacementOf != nil {
 			if err := authz.CheckTeamNames(owner, c.Names); err != nil {
 				return invalid("%v", err)
 			}
@@ -1015,12 +1019,14 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 	}
 	minimum := max(0, slices.Index(environmentOrder, ca.Environment))
 	var dnsIDs []string
+	plannedZones := make(map[string][]string)
 	for _, id := range in.DNSProfileIDs {
 		profile, err := store.GetDNSProfile(ctx, s.DB.SQL(), id)
 		if err != nil {
 			return c, invalid("unknown DNS profile %q", id)
 		}
 		minimum = max(minimum, slices.Index(environmentOrder, profile.Environment))
+		plannedZones[id] = profile.Zones
 		if !slices.Contains(dnsIDs, id) {
 			dnsIDs = append(dnsIDs, id)
 		}
@@ -1059,6 +1065,12 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 	if err := certificateIdentity(in, ca, &c); err != nil {
 		return c, err
 	}
+	if in.replacementOf != nil {
+		c.Paused = true
+		if err := checkReplacement(ctx, s.DB.SQL(), *in.replacementOf, c); err != nil {
+			return c, err
+		}
+	}
 	if err := checkTeam(s.DB.SQL()); err != nil {
 		return c, err
 	}
@@ -1077,6 +1089,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		return c, err
 	}
 	detail := map[string]any{"name": c.Name, "names": c.Names, "environment": c.Environment, "dns_profiles": dnsIDs, "dns_plan": planDetail(plan)}
+	if in.replacementOf != nil {
+		detail["replaces"], detail["paused"] = in.replacementOf.ID, true
+	}
 	if c.ACMEPreauthorizedOnly {
 		detail["acmePreauthorizedOnly"] = true
 	}
@@ -1091,6 +1106,17 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		detail["actingTeamId"] = actingTeam
 	}
 	err = save(ctx, actor, "certificate", c.ID, detail, func(tx *sql.Tx) error {
+		if in.replacementOf != nil {
+			if err := requireGlobalAdministrator(ctx, tx, actor); err != nil {
+				return err
+			}
+			if err := checkReplacement(ctx, tx, *in.replacementOf, c); err != nil {
+				return err
+			}
+		}
+		if err := checkPlannedZones(ctx, tx, plannedZones); err != nil {
+			return err
+		}
 		if err := checkTeam(tx); err != nil {
 			return err
 		}
@@ -1309,6 +1335,15 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 	}
 	err = s.created(ctx, actor, "binding", b.ID, map[string]any{"consumer": consumer.ID, "certificate": cert.ID, "kind": b.Kind, "params": b.Params, "receives_private_key": scope.ForcePair},
 		func(tx *sql.Tx) error {
+			// The consumer may have moved during endpoint or target checks.
+			// Never spend an approval or pair a place checked on another device.
+			current, err := store.GetConsumer(ctx, tx, consumer.ID)
+			if err != nil {
+				return err
+			}
+			if current.ConnectionProfileID != consumer.ConnectionProfileID || current.Environment != consumer.Environment || current.OwnerTeamID != consumer.OwnerTeamID {
+				return conflictf("the consumer changed. Reload it and review the destination before adding this binding")
+			}
 			if err := requireUnarchived(ctx, tx, cert.ID); err != nil {
 				return err
 			}

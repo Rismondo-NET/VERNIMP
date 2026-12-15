@@ -45,6 +45,17 @@ func TestImportAcceptedButOldCertificateStillServed(t *testing.T) {
 	e := w.endpointOn(dep, w.dev.ServicePort)
 	w.expect(e, "fingerprintMatch", false)
 	w.expect(e, "servedFingerprint", factory)
+	// No held version has the default leaf. Its names must come from the
+	// actual TLS exchange, not SNI or the newly imported version.
+	names := e["servedNames"].(map[string]any)
+	w.expect(names, "commonName", "127.0.0.1")
+	if got := names["dnsNames"].([]any); len(got) != 1 || got[0] != "fortigate.factory.test" {
+		t.Fatal("wrong DNS names for the mismatching leaf")
+	}
+	held := objects(w.get("/api/v1/certificates/" + w.certID)["versions"])[0]
+	if got := held["leafNames"].(map[string]any)["dnsNames"].([]any); len(got) == 0 || got[0] == "fortigate.factory.test" {
+		t.Fatal("the intended leaf must keep its own DNS names")
+	}
 	// One alert per condition, however often the check was repeated.
 	if got := w.openAlerts(); !slices.Equal(got, []string{"backup_stale", "deploy_failed", "not_serving"}) {
 		t.Errorf("open alerts: %v", got)

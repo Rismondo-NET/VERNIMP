@@ -14,7 +14,7 @@
 
   // ---- routes ---------------------------------------------------------------------------------
   const TOP = ['overview', 'certificates', 'consumers', 'hosts', 'deployments', 'jobs', 'alerts', 'approvals', 'history', 'requests'];
-  const SETTINGS = ['ca', 'acme', 'dns', 'policy', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'address', 'updates', 'mcp'];
+  const SETTINGS = ['ca', 'acme', 'dns', 'policy', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'address', 'devices', 'updates', 'mcp'];
 
   // A prerequisite editor may only return to one of the two certificate forms.
   function resumeCertificate(selected) {
@@ -57,7 +57,7 @@
     const editor = (name, dialog, params = {}) => ({ name, dialog, params: {}, editorParams: params });
     if (a === 'settings') {
       if (!b) return { name: 'settings', params: {} };
-      if (b === 'address' && (!V.ui.may('manage') || api.isSample())) return { name: 'settings', params: {}, redirect: '#settings' };
+      if (['address', 'devices'].includes(b) && (!V.ui.may('manage') || api.isSample())) return { name: 'settings', params: {}, redirect: '#settings' };
       if (b === 'address' && c === 'certificate') {
         const params = { name: selected.get('name') || '', certificate: selected.get('certificate') || '', consumer: selected.get('consumer') || '' };
         if (d === 'new' && parts.length === 4) return { ...editor('console-certificate', 'console-certificate-new', params), params };
@@ -110,6 +110,8 @@
         ...(/^[A-Za-z0-9_.-]{1,128}$/.test(selected.get('check') || '') ? { check: selected.get('check') } : {}) } };
     if (a === 'requests' && !b && selected.has('host')) return { name: 'requests', params: { host: selected.get('host').slice(0, 253),
       device: selected.get('device') || '', destination: selected.get('destination') || '' } };
+    if (a === 'hosts' && !b && selected.get('diagnostics'))
+      return { name: 'host', params: { diagnostics: selected.get('diagnostics').slice(0, 253) } };
     if (a === 'hosts' && !b && selected.get('show') === 'downloads' && V.ui.may('manage') && !api.isSample())
       return { name: 'hosts', params: {}, redirect: '#hosts', showDownloads: true };
     if (a === 'consumers' && b && c === 'bind') return { name: 'binding-new', params: { ...pairing(), id: b, certificate, sighting: selected.get('sighting') || '' } };
@@ -119,7 +121,7 @@
       if (b === 'monitored-endpoints' && !d) return c
         ? { name: 'monitored-endpoint', params: { id: c, before: selected.get('before') || '' } }
         : { name: 'monitored-endpoints', params: {} };
-      if (!c && ['scan-jobs', 'ct-watches', 'sources'].includes(b)) return { name: `discovery-${b}`, params: {} };
+      if (!c && ['managed', 'scan-jobs', 'ct-watches', 'sources'].includes(b)) return { name: `discovery-${b}`, params: {} };
       if (c && !d && b === 'ct-watches') return { name: 'discovery-ct-watch', params: { id: c, class: selected.get('class') || '' } };
       if (c && !d && b === 'sightings') return { name: 'discovery-sighting', params: { ...filter, id: c } };
       if (c && !d && b === 'scan-runs') return { name: 'discovery-scan-run', params: { id: c } };
@@ -207,6 +209,7 @@
       if (!api.isSample()) tasks.push(
         ['Remove a certificate', 'Choose Remove to archive it. This does not delete keys or revoke issued copies.', '#certificates'],
         ['Console address', 'HTTPS certificate, MCP, Windows agent links, sign-in and public_url', '#settings/address'],
+        ['Device addresses', 'Allowed IP addresses for devices, checks and agents', '#settings/devices'],
         ['Network ranges', 'Review allowed addresses for Discovery', '#discovery/sources'],
         ['Setup guide', 'Configure certificate issuance and delivery', '#settings/setup'],
         ['Review old certificates', 'Import retention, cleanup and rollback protection', '#consumers/retention'],
@@ -1015,6 +1018,7 @@
     $('#operator-access').title = access.source ? `${access.roleName}, signed in with ${access.source}` : access.roleName;
     $('#mode-chip').hidden = app.mode !== 'sample';
     $('#sign-out').hidden = app.mode !== 'live';
+    $('#change-password').hidden = app.mode !== 'live' || session.user.source !== 'local';
     // The role is said once, next to the name; the footer keeps the version.
     const who = app.mode === 'sample' ? 'Sample data' : `Version ${session.version || 'unknown'}`;
     $('#sidebar-status').textContent = who;
@@ -1031,6 +1035,16 @@
     alertCount();
     await navigate({ focus: false });
   }
+
+  function signedOut(options) {
+    api.forgetSession();
+    V.ui.clearEditorDraft();
+    app.session = null;
+    put($('#main'), '');
+    current.data = null;
+    return showSignIn(options);
+  }
+  app.passwordChanged = (username) => signedOut({ username, source: 'local', message: 'Password changed. Sign in with your new password.' });
 
   function expire() {
     if (app.expired || $('#shell').hidden) return;
@@ -1154,12 +1168,7 @@
     $('#sign-out').addEventListener('click', async () => {
       try {
         await api.call('signOut');
-        api.forgetSession();
-        V.ui.clearEditorDraft();
-        app.session = null;
-        put($('#main'), '');
-        current.data = null;
-        showSignIn();
+        signedOut();
       } catch (error) {
         toast(`Sign out failed. ${V.forms.explain(error, { write: false })} You are still signed in.`, { tone: 'error' });
       }

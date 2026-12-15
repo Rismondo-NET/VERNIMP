@@ -385,18 +385,25 @@ func (a Acting) Preview(ctx context.Context, consumerID, versionID string) (depl
 	return preview, serviceApplyConflict(err)
 }
 
+// RetryOptions supplies the reviewed destinations of a stopped delivery or
+// the operator's decision about a service restart.
+type RetryOptions struct {
+	Resolution       *deploy.ApplyResolution
+	ReviewedBindings []string
+}
+
 // Retry resumes a failed or parked job. What a retry is follows from the job:
 // the retry of a forced renewal is a forced renewal, of a rollback a rollback,
 // of an import an administrator action. The role is checked against that, so
 // that no route to a retry can leave it out.
-func (a Acting) Retry(ctx context.Context, jobID string, resolution ...deploy.ApplyResolution) (engine.Job, error) {
-	var decision *deploy.ApplyResolution
-	if len(resolution) == 1 {
-		decision = &resolution[0]
-	} else if len(resolution) > 1 {
-		return engine.Job{}, invalid("one service restart decision is allowed")
+func (a Acting) Retry(ctx context.Context, jobID string, options ...RetryOptions) (engine.Job, error) {
+	var in RetryOptions
+	if len(options) == 1 {
+		in = options[0]
+	} else if len(options) > 1 {
+		return engine.Job{}, invalid("one retry decision is allowed")
 	}
-	return a.s.doRetry(ctx, a.who.ID, a.teamScope(), jobID, decision)
+	return a.s.doRetry(ctx, a.who.ID, a.teamScope(), jobID, in)
 }
 
 // ---- objects and settings ----

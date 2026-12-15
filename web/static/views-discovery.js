@@ -54,7 +54,7 @@
   const EXPIRY = [['', 'Any expiry'], ['0', 'Already expired'], ['7', 'Within 7 days'],
     ['30', 'Within 30 days'], ['90', 'Within 90 days']];
   const TABS = [
-    ['', 'Inventory'], ['monitored-endpoints', 'Monitored endpoints'], ['scan-jobs', 'Scan jobs'], ['ct-watches', 'Certificate Transparency'], ['sources', 'Sources'],
+    ['', 'Inventory'], ['managed', 'Managed certificates'], ['monitored-endpoints', 'Monitored endpoints'], ['scan-jobs', 'Scan jobs'], ['ct-watches', 'Certificate Transparency'], ['sources', 'Sources'],
   ];
 
   function heading(active, description, actions) {
@@ -117,6 +117,24 @@
           </li>`)}
         </ul>`}` : html`<p>Discovery counts could not be loaded.</p>`,
       { actions: linkButton('Open inventory', inventoryHref({ match: 'outside' })) }),
+  };
+
+  views['discovery-managed'] = {
+    section: 'discovery',
+    title: 'Managed certificates',
+    load: () => list('discoveryManaged', {}),
+    render({ items }) {
+      const current = [...items].sort((a, b) => Number(!!b.findings?.length) - Number(!!a.findings?.length));
+      return html`${heading('managed', 'Findings for the newest version of each active certificate. Check a binding to see what the service is using.')}
+        ${current.length ? table(['Certificate', 'Issuer', fit('Expires'), 'Findings'], current.map(x => [
+          html`<a class="break" href="${certPath(x.certificateId)}"><strong>${x.names?.[0] || 'Open certificate'}</strong></a>
+            ${x.names?.length > 1 && html`<small class="break">${x.names.slice(1).join(', ')}</small>`}
+            <details><summary>SHA-256</summary>${fingerprint(x.fingerprint)}</details>`,
+          html`<span class="break">${x.issuer || 'Unknown'}</span>`, date(x.notAfter),
+          x.findings?.length ? html`<ul class="plain">${x.findings.map(f => html`<li>${findingName(f.code)}</li>`)}</ul>` : 'None',
+        ]), 'Latest managed certificate versions, findings first')
+          : empty('No managed versions', 'Certificates appear here after their first version is issued.', linkButton('Open certificates', '#certificates'))}`;
+    },
   };
 
   views.discovery = {

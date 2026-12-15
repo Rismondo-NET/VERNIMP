@@ -293,6 +293,10 @@ func markRestore(ctx context.Context, clk clock.Clock, path string, m Manifest) 
 		if err != nil {
 			return err
 		}
+		addressesHeld, err := store.ResetRestoredDeviceAddresses(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if err := resetRestoredMonitoring(ctx, tx, aud, actor, clk.Now(), true); err != nil {
 			return err
 		}
@@ -310,7 +314,7 @@ func markRestore(ctx context.Context, clk clock.Clock, path string, m Manifest) 
 		if err := aud.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "backup.restored", ObjectType: "instance", ObjectID: m.InstanceID,
 			Detail: map[string]any{"fork_head_seq": m.ChainHead.Seq, "fork_head_hash": m.ChainHead.Hash, "approvals_ended": ended,
 				"authenticated": m.FormatVersion == formatVersion, "backup_created_at": m.CreatedAt.UTC().Format(time.RFC3339Nano),
-				"mcp_disabled": true, "mcp_tokens_revoked": mcpRevoked, "mcp_approval_modes_reset": true}}); err != nil {
+				"device_addresses_held": addressesHeld, "mcp_disabled": true, "mcp_tokens_revoked": mcpRevoked, "mcp_approval_modes_reset": true}}); err != nil {
 			return err
 		}
 		if err := aud.RaiseAlert(ctx, tx, "system", restoreID, ConditionRestored, cause.Sentence(cause.Cause{Code: ConditionRestored}, false)); err != nil {

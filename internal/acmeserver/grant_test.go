@@ -48,6 +48,38 @@ func productionDraft(t *testing.T, f fixture, name string) Profile {
 	return p
 }
 
+func TestIssuanceGrantWarningChangesWithoutExtendingGrant(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	f := setup(t, clk, nil)
+	p := authorizeACMEProfile(t, f, productionDraft(t, f, "Warning interval"))
+	approveACME(t, f, approval.ActionACMEEAB, p.ID)
+	eab, secret, err := f.server.CreateEABWithDuration(f.ctx, "admin", p.ID, "Test", 21)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secret.Zero()
+	client := f.core(t, p, newKey(t, elliptic.P256()))
+	if _, err := client.Accounts.NewEAB(acme.Account{}, eab.ID, encoding.EncodeToString(secret.Reveal())); err != nil {
+		t.Fatal(err)
+	}
+	days := 14
+	f.server.opts.CurrentGrantWarningDays = func() int { return days }
+	for _, days = range []int{14, 21, 21, 7} {
+		if err := f.server.Sweep(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		var open bool
+		if err := f.server.db().QueryRowContext(f.ctx, "SELECT EXISTS(SELECT 1 FROM alerts WHERE condition=? AND state='open')", grantExpiryCondition).Scan(&open); err != nil || open != (days >= 21) {
+			t.Fatalf("warning for %d days: open=%v, error=%v", days, open, err)
+		}
+	}
+	grant, err := f.server.ca.Approvals.Get(f.ctx, f.server.db(), eab.GrantID)
+	if err != nil || grant.Expires.Sub(grant.Created) != 21*24*time.Hour {
+		t.Fatal("warning changed the grant")
+	}
+}
+
 func TestACMEProductionProfileRequiresApproval(t *testing.T) {
 	t.Parallel()
 	f := setup(t, clock.Real(), nil)

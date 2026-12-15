@@ -150,6 +150,18 @@ Exit codes 10 to 16 change nothing on the host.
 
 ### Check the Windows agent
 
+Open the agent's **Status** window and choose **Certificates and bindings**. You can also right-click the tray icon and choose **Diagnostics: certificates and bindings…**. The console opens the host's last report. Choose **Inspect host** for a fresh read. It shows local service references, installed certificates and the result for each discovery source. A partial result can omit bindings. The console never starts a delivery from this link.
+
+If the console is offline, run the following in an administrator PowerShell window on the computer with the updated Windows agent.
+
+```powershell
+& "$env:ProgramFiles\VERNIMP Agent\tray\vernimp-agent.exe" diagnostics
+```
+
+The command reads the local service status and starts a separate read-only inventory. Match the certificate numbers in the binding list to the names, expiry dates and SHA-256 values above it. A reference can have only a fingerprint when its certificate is outside the reported store. The inspection lists the sources it could not read. It does not submit a job or send a report to the console. Keep the output private because it can identify internal services.
+
+For just the agent version and connection status, use the commands below.
+
 From an ordinary PowerShell session:
 
 ```powershell
@@ -216,6 +228,27 @@ journalctl -u vernimp-agent.service
 ```
 
 `status` prints the connection, mode, last contact and the local delivery scope as JSON.
+
+### See which certificates the Linux agent downloaded
+
+Run this on the host, even if the agent is stopped or the server is unreachable.
+
+```sh
+sudo vernimp-agent diagnostics
+```
+
+The command reads local state and the files named by delivery receipts. It makes no network requests, changes no files and runs no service commands. Compare the full SHA-256 across the two sections. When available, each certificate includes its common name, up to four DNS SANs, issuer and expiry in UTC.
+
+| What you see | What it means |
+| --- | --- |
+| **Staged** | The agent has a usable copy in its encrypted cache. It could be waiting for a binding or left over from an earlier delivery. Check the delivery in VERNIMP for queued work. |
+| **Installed locally** | The current PEM certificate and the complete file set match a recorded change. The path and systemd unit identify the binding. **Files only** means the binding has no unit. |
+| **Pending change** | The agent has an unfinished file change, an uncertain service activation or a change still waiting to be recorded. The intended SHA-256 describes the requested result. |
+| **Unconfirmed** or **unavailable** | The agent cannot establish the installation. Compare the current and recorded SHA-256, check the other files and review the local scope. A PKCS#12 file can match its receipt even though the agent has no offline password to read the certificate. |
+
+This is a snapshot. Expired downloads can disappear from the cache while the file remains installed. The command checks up to 64 cached entries and 64 receipts, marks partial output and omits unsafe display names. It does not search for unrelated certificates.
+
+To see other certificates in allowed PEM files, use **Hosts → Inspect host**. The report can include files installed by someone else. The server sees neither the local download list nor pending changes through that inspection. Only **Check live** on the binding shows what a client receives.
 
 ### Local delivery scope
 
@@ -362,7 +395,11 @@ A stopped or starting NTDS service gives `binding_ldaps_dc_unavailable`. That on
 
 #### First LDAPS setup
 
-When `NTDS\My` is empty, a global administrator can set up the binding once from the console, and the host administrator allows it on the domain controller. The procedure is in the [runbook](../RUNBOOK.md#set-up-ldaps-on-a-domain-controller-for-the-first-time). In short:
+When `NTDS\My` is empty, choose **Check LDAPS setup…**. The [runbook](../RUNBOOK.md#set-up-ldaps-on-a-domain-controller-for-the-first-time) covers an existing Windows certificate, adoption and first activation.
+
+On a server that requests `ldaps-served-names`, Windows payload 1.1.32 or later can identify the certificate on port 636 by its Windows friendly name, subject CN, issuer and up to four DNS SANs. The agent reports these only for the matching local certificate during the explicit check. Names outside the display rules are omitted. Use a descriptive friendly name without sensitive information. The Windows thumbprint helps locate the entry in MMC. SHA-256 still identifies the leaf. An older agent can show a subject and DNS names from the last inspection when its fingerprint matches.
+
+If Windows already serves an unmanaged certificate, select that same entry in the empty service store as described in the runbook. Once **Check NTDS selection** confirms the match, use regular delivery. Local consent below applies only to first activation or adoption through VERNIMP.
 
 - **Check LDAPS setup…** only reads. If one certificate is already selected in `NTDS\My` and port 636 serves it, no first setup is needed: ordinary delivery rotates it.
 - **Adoption** pins the certificate port 636 already serves. Nothing is imported. **First activation** is offered only when port 636 serves nothing and Windows has no other certificate it could select; only then is the version imported with its private key.

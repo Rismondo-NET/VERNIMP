@@ -21,6 +21,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 )
@@ -48,6 +49,9 @@ type Resolver struct {
 	// ZoneServers pins the authoritative servers (host:port) of a zone, for zones
 	// whose name servers are not reachable through public DNS.
 	ZoneServers map[string][]string
+	// Selection returns the current operator selection. An empty zone
+	// identifies recursive DNS. The installation defaults stay immutable.
+	Selection func(zone string, defaults []string) []string
 	// Timeout bounds one query; zero means five seconds.
 	Timeout time.Duration
 }
@@ -62,8 +66,12 @@ func (r *Resolver) resolvers() []string {
 	if r == nil {
 		return nil
 	}
-	if len(r.Recursive) > 0 {
-		return r.Recursive
+	servers := r.Recursive
+	if r.Selection != nil {
+		servers = r.Selection("", servers)
+	}
+	if len(servers) > 0 {
+		return servers
 	}
 	if r.HostResolvers != nil {
 		return r.HostResolvers()
@@ -71,12 +79,40 @@ func (r *Resolver) resolvers() []string {
 	return nil
 }
 
+func zoneKey(zone string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(zone)), ".")
+}
+
+// CanonicalZoneServers indexes pins by the same keys that lookups use.
+// Never choose between two sets of trusted destinations by map iteration.
+func CanonicalZoneServers(pins map[string][]string) (map[string][]string, error) {
+	out := make(map[string][]string, len(pins))
+	for zone, servers := range pins {
+		key := zoneKey(zone)
+		if !namepolicy.ASCII(zone) || key == "" || strings.HasSuffix(key, ".") {
+			return nil, errors.New("use a non-empty ASCII zone name with at most one trailing dot")
+		}
+		if _, ok := out[key]; ok {
+			return nil, errors.New("list each zone only once, ignoring case and a trailing dot")
+		}
+		out[key] = servers
+	}
+	return out, nil
+}
+
 // Pinned says whether the operator named the servers of the zone.
 func (r *Resolver) Pinned(zone string) bool {
 	if r == nil {
 		return false
 	}
-	return len(r.ZoneServers[strings.TrimSuffix(strings.ToLower(zone), ".")]) > 0
+	return len(r.zoneServers(zoneKey(zone))) > 0
+}
+
+func (r *Resolver) zoneServers(zone string) []string {
+	if zone != "" && r.Selection != nil {
+		return r.Selection(zone, r.ZoneServers[zone])
+	}
+	return r.ZoneServers[zone]
 }
 
 // SystemResolvers returns the resolvers of the host as host:port: the
@@ -217,8 +253,8 @@ type Server struct {
 // public-only policy, so DNS cannot lead the manager to an address inside the
 // network.
 func (r *Resolver) Nameservers(ctx context.Context, zone string) ([]Server, error) {
-	z := strings.TrimSuffix(strings.ToLower(zone), ".")
-	if pinned, ok := r.ZoneServers[z]; ok && len(pinned) > 0 {
+	z := zoneKey(zone)
+	if pinned := r.zoneServers(z); len(pinned) > 0 {
 		out := make([]Server, 0, len(pinned))
 		for _, s := range pinned {
 			out = append(out, Server{Name: s, Address: s, Policy: trusted(pinned)})

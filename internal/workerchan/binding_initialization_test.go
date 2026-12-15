@@ -68,8 +68,8 @@ func leaf(fp string, managed bool) *LeafFacts {
 
 func absent(fp string) *LeafFacts { return &LeafFacts{Fingerprint: fp} }
 
-// The same cases are in the agent's tests (LdapsInitialization.Tests.ps1,
-// "state rule"): keep them in step.
+// The agent's first-setup cases live in LdapsInitialization.Tests.ps1.
+// The server additionally checks the NTDS key link for a rotation.
 func TestAssessRule(t *testing.T) {
 	t.Parallel()
 	empty := NTDSStoreFacts{State: StoreRead}
@@ -102,6 +102,10 @@ func TestAssessRule(t *testing.T) {
 	}{
 		{"healthy single baseline", "", PreflightResult{Probe: served(fpA), NTDS: one(fpA), Machine: candidates(leaf(fpA, false)), Served: leaf(fpA, false)},
 			PreflightRotation, "", fpA, false, ""},
+		{"matching NTDS fingerprint without its own key association", fpB, PreflightResult{Probe: served(fpA),
+			NTDS:    NTDSStoreFacts{State: StoreRead, Count: 1, Entries: []NTDSEntry{{Fingerprint: fpA, HasKey: false}}},
+			Machine: candidates(leaf(fpA, false)), Served: leaf(fpA, false), Target: absent(fpB), Consent: true},
+			PreflightRefused, ReasonNTDSKeyMissing, "", false, ""},
 		{"single entry, other served", "", PreflightResult{Probe: served(fpB), NTDS: one(fpA), Machine: none, Served: absent(fpB)},
 			PreflightRefused, ReasonSelectionUncertain, "", false, ""},
 		{"single entry, probe unknown", "", PreflightResult{Probe: unknown, NTDS: one(fpA), Machine: none},
@@ -169,7 +173,35 @@ func TestPreflightReportIsStrict(t *testing.T) {
 	if err != nil || Assess(p, fpB).Reason != ReasonServedNotTarget || Assess(p, "").State != PreflightAdoptServed || !p.Consent {
 		t.Fatalf("stored %s: %+v %v", stored, p, err)
 	}
+	withNames := func(details string) string {
+		return strings.Replace(good, `"served":`, `"served_names":`+details+`,"served":`, 1)
+	}
+	named := withNames(`{"friendly_name":"Directory service","common_name":"dc.example.test","issuer":"Test CA","dns_names":["dc.example.test"]}`)
+	if _, err := resultFor(op, Report{Status: "ok", Result: json.RawMessage(named)}); !errors.Is(err, ErrInvalid) {
+		t.Fatal("served names accepted without the feature")
+	}
+	raw, err := resultForLease(op, Report{Status: "ok", Result: json.RawMessage(named)}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParsePreflightResult(raw, op)
+	if err != nil || got.ServedNames == nil || got.ServedNames.FriendlyName != "Directory service" ||
+		got.ServedNames.CommonName != "dc.example.test" || Assess(got, fpB) != Assess(p, fpB) {
+		t.Fatal("display names must survive the round trip without changing eligibility")
+	}
+	got.Served = absent(fpA)
+	if got.valid(op) {
+		t.Fatal("a missing local leaf cannot supply a friendly name")
+	}
 	for name, bad := range map[string]string{
+		"embedded newline":       withNames(`{"friendly_name":"bad\nname"}`),
+		"invalid thumbprint":     withNames(`{"windows_thumbprint":"not-a-thumbprint"}`),
+		"private field":          withNames(`{"subject":"OU=Unknown"}`),
+		"case variant":           withNames(`{"Friendly_Name":"Directory service"}`),
+		"duplicate display key":  withNames(`{"friendly_name":"one","friendly_name":"two"}`),
+		"duplicate key claim":    strings.Replace(good, `"has_key":true`, `"has_key":false,"has_key":true`, 1),
+		"mail SAN":               withNames(`{"dns_names":["user@example.test"]}`),
+		"long CN":                withNames(`{"common_name":"` + strings.Repeat("x", 65) + `"}`),
 		"unknown field":          strings.Replace(good, `"consent":true`, `"consent":true,"verified":true`, 1),
 		"served without probe":   strings.Replace(good, `"outcome":"certificate","fingerprint":"`+fpA+`"`, `"outcome":"unknown"`, 1),
 		"served is another leaf": strings.Replace(good, `"served":{"fingerprint":"`+fpA, `"served":{"fingerprint":"`+fpC, 1),
@@ -184,7 +216,7 @@ func TestPreflightReportIsStrict(t *testing.T) {
 		"pending phase":          strings.Replace(good, `"consent":true`, `"consent":true,"pending":{"mode":"first_activation","fingerprint":"`+fpB+`","phase":"done"}`, 1),
 		"trailing data":          good + `{}`,
 	} {
-		if _, err := resultFor(op, Report{Status: "ok", Result: json.RawMessage(bad)}); !errors.Is(err, ErrInvalid) {
+		if _, err := resultForLease(op, Report{Status: "ok", Result: json.RawMessage(bad)}, true); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: accepted (%v)", name, err)
 		}
 	}
@@ -234,7 +266,7 @@ func TestBindingInitializationSupportAndFeature(t *testing.T) {
 		}
 	}
 	if (Lease{}).Features() != WorkerFeatures || (Lease{BindingInitialization: true}).Features() != WorkerFeatures+", binding-initialization" ||
-		(Lease{CertificateDetails: true, BindingInitialization: true}).Features() != WorkerFeatures+", certificate-details, binding-initialization" {
+		(Lease{CertificateDetails: true, BindingInitialization: true}).Features() != WorkerFeatures+", certificate-labels, certificate-details, binding-initialization" {
 		t.Fatal("features")
 	}
 	for code, settled := range map[string]bool{
@@ -320,7 +352,7 @@ func TestPreflightJobLeasesReportsAndReadsBack(t *testing.T) {
 	}
 	poll := AgentPoll{Supported: true, WindowsPayloadVersion: "1.1.31"}
 	lease, err := c.PollBinary(ctx, p, "1.0.0", "", poll)
-	if err != nil || lease.Operation.Kind != PreflightBinding || !lease.BindingInitialization || !strings.HasSuffix(lease.Features(), ", binding-initialization") {
+	if err != nil || lease.Operation.Kind != PreflightBinding || !lease.BindingInitialization || !strings.HasSuffix(lease.Features(), ", ldaps-served-names, binding-initialization") {
 		t.Fatalf("preflight lease %+v: %v", lease, err)
 	}
 	if wire, _ := json.Marshal(lease.Operation); string(wire) != `{"kind":"preflight_binding","fingerprint":"`+fpA+`","binding":{"kind":"ldaps","params":{"dc_fqdn":"dc.lab.example"}}}` {

@@ -53,15 +53,37 @@ test('every refusal the server can send has words, a field and a next step, and 
   assert.equal(V.connections.addressRefusal({ cause: cause('device_name_unresolved') }).field, 'host');
 });
 
-test('the next step names the configuration that holds the device addresses of each environment', () => {
+test('the next step names the exact environment and device address settings', () => {
   const V = consoleWithCauses();
   const step = (environment) => V.connections.addressRefusal({ cause: cause('device_address_outside_environment', environment) }).step;
-  assert.match(step('production'), /vernimp-installer reconfigure/);
-  assert.match(step('lab'), /lab_networks/);
-  assert.match(step('staging'), /staging_device_networks/);
+  for (const env of ['Production', 'Lab', 'Staging']) {
+    assert.ok(step(env.toLowerCase()).includes(env));
+    assert.match(step(env.toLowerCase()), /Settings → Device addresses/);
+  }
   assert.match(V.connections.addressRefusal({ cause: cause('device_addresses_not_configured', 'production') }).words, /Production/);
   assert.match(V.connections.addressRefusal({ cause: cause('device_address_loopback', 'lab') }).step, /Allow a loopback address/);
   assert.doesNotMatch(V.connections.addressRefusal({ cause: cause('device_address_loopback', 'production') }).step, /turn on/i);
+});
+
+test('device addresses separate installation defaults, grants, held entries and uses for global admins', () => {
+  const V = consoleWithCauses();
+  const empty = { installed: [], allowed: [], held: [], uses: [] };
+  const view = { limit: 256, environments: {
+    production: { installed: ['10.0.10.0/24'], allowed: ['10.22.1.1'], held: ['10.33.1.1'],
+      uses: [{ kind: 'agent', name: '<test>', host: '10.22.1.1' }] },
+    lab: empty, staging: empty,
+  } };
+  const markup = V.views['settings-devices'].render(view).text;
+  assert.match(markup, /Installation defaults · Read only/);
+  assert.ok(markup.includes('10.0.10.0/24'));
+  assert.ok(!markup.includes('data-remove-address="10.0.10.0'));
+  assert.ok(markup.includes('data-remove-address="10.22.1.1"'));
+  assert.ok(markup.includes('data-allow-address="10.33.1.1"'));
+  assert.match(markup, /&lt;test&gt;/);
+  assert.equal((markup.match(/data-enter-address/g) || []).length, 3);
+  assert.ok(V.views.settings.render().text.includes('href="#settings/devices"'));
+  V.app.session.user.role = 'operator';
+  assert.ok(!V.views.settings.render().text.includes('href="#settings/devices"'));
 });
 
 test('a refused save puts the short words at the field and the sentence with its next step above the form', () => {

@@ -23,7 +23,19 @@ func (a Acting) RemoveConsumer(ctx context.Context, id string) error {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return err
 	}
-	return a.s.doRemoveConsumer(ctx, a.who.ID, id)
+	return a.s.doRemoveConsumer(ctx, a.who.ID, id, "")
+}
+
+// ArchiveConsumer removes an inactive target from inventory without deleting
+// completed deliveries. The name binds the action to the consumer reviewed.
+func (a Acting) ArchiveConsumer(ctx context.Context, id, name string) error {
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
+		return err
+	}
+	if name == "" {
+		return invalid("supply the current name of the consumer")
+	}
+	return a.s.doRemoveConsumer(ctx, a.who.ID, id, name)
 }
 
 // ConsumerRemoval says whether RemoveConsumer would remove the consumer now
@@ -32,7 +44,8 @@ func (a Acting) RemoveConsumer(ctx context.Context, id string) error {
 // changes nothing. Only a global administrator may remove a consumer, so only
 // one asks.
 type ConsumerRemoval struct {
-	Removable bool
+	Removable  bool
+	Archivable bool
 	// Managed: the console manages the consumer; it is never removed.
 	Managed bool
 	// RetireDeliveryID names a stopped attempt the administrator can retire.
@@ -95,13 +108,19 @@ func (s *Service) consumerRemoval(ctx context.Context, q store.Querier, c store.
 	}
 	r.Reasons = append(r.Reasons, consumerInUse(use, r.RequestRules)...)
 	r.Removable = len(r.Reasons) == 0
+	if use.Deliveries > 0 && r.RequestRules == 0 && use == (store.ConsumerUse{Deliveries: use.Deliveries}) {
+		r.Archivable, err = store.ClosedDeliveryHistory(ctx, q, c.ID, invalidatedPlanRead)
+		if err != nil {
+			return ConsumerRemoval{}, err
+		}
+	}
 	if r.Reasons == nil {
 		r.Reasons = []string{}
 	}
 	return r, nil
 }
 
-func (s *Service) doRemoveConsumer(ctx context.Context, actor, id string) error {
+func (s *Service) doRemoveConsumer(ctx context.Context, actor, id, archiveName string) error {
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		c, err := store.GetConsumer(ctx, tx, id)
 		if err != nil {
@@ -114,7 +133,27 @@ func (s *Service) doRemoveConsumer(ctx context.Context, actor, id string) error 
 		if check.Managed {
 			return conflictf("the console manages this consumer and it cannot be removed")
 		}
-		if !check.Removable {
+		action := "consumer.deleted"
+		remove := store.DeleteConsumer
+		if archiveName != "" {
+			if err := s.checkRestoreIn(ctx, tx); err != nil {
+				return err
+			}
+			admin, err := store.GetUser(ctx, tx, actor)
+			if err != nil {
+				return err
+			}
+			if admin.Disabled || !authz.Allow(authz.Role(admin.Role), authz.Manage) {
+				return authz.ErrRole
+			}
+			if archiveName != c.Name || !check.Archivable {
+				return conflictf("the consumer changed or still has work to finish. Refresh the consumer to review it")
+			}
+			action = "consumer.archived"
+			remove = func(ctx context.Context, q store.Querier, id string) error {
+				return store.ArchiveConsumer(ctx, q, id, invalidatedPlanRead)
+			}
+		} else if !check.Removable {
 			return conflictf("consumer %q is still in use and was not removed: %s", c.Name, strings.Join(check.Reasons, "; "))
 		}
 		conditions, err := store.OpenConsumerAlerts(ctx, tx, c.ID)
@@ -122,11 +161,11 @@ func (s *Service) doRemoveConsumer(ctx context.Context, actor, id string) error 
 			return err
 		}
 		for _, condition := range conditions {
-			if err := s.Audit.CloseAlertWithReason(ctx, tx, "consumer", c.ID, condition, "consumer deleted"); err != nil {
+			if err := s.Audit.CloseAlertWithReason(ctx, tx, "consumer", c.ID, condition, strings.Replace(action, ".", " ", 1)); err != nil {
 				return err
 			}
 		}
-		if err := store.DeleteConsumer(ctx, tx, c.ID); err != nil {
+		if err := remove(ctx, tx, c.ID); err != nil {
 			return err
 		}
 		detail := map[string]any{"name": c.Name, "adapter": c.Adapter, "connection_profile": c.ConnectionProfileID,
@@ -134,7 +173,7 @@ func (s *Service) doRemoveConsumer(ctx context.Context, actor, id string) error 
 		if c.OwnerTeamID != "" {
 			detail["ownerTeamId"] = c.OwnerTeamID
 		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "consumer.deleted", ObjectType: "consumer", ObjectID: c.ID, Detail: detail})
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: action, ObjectType: "consumer", ObjectID: c.ID, Detail: detail})
 	})
 }
 

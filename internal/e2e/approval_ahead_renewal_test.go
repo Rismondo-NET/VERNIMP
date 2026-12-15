@@ -222,8 +222,33 @@ func TestApprovalAheadSupersededGrantFinishesAdmittedRenewalButAdmitsNothingNew(
 	w.refusedFor(c, "POST", "/api/v1/consumers/"+w.consumerID+"/deploy", map[string]any{"bindingId": adminBinding}, "deliver")
 }
 
+func credentialApprovalWorld(t *testing.T) *world {
+	t.Helper()
+	return newWorldWith(t, worldOptions{loopback: true, labNetworks: []string{"10.0.0.0/8"}, productionDevices: []string{"127.0.0.0/8"}})
+}
+
+func TestApprovalAheadPortChangeRequiresTheExistingCredentialApproval(t *testing.T) {
+	w := credentialApprovalWorld(t)
+	c := w.admin()
+	id := id(w, c.must(201, "POST", "/api/v1/connection-profiles", map[string]any{"name": "test listener", "adapter": fortios.Type, "host": w.dev.Host, "port": 2, "environment": "production", "pins": []string{w.dev.FactoryPin()}, "token": w.dev.Token}))
+	w.exec("UPDATE connection_profiles SET device_identity=? WHERE id=?", fortios.Type+":"+w.dev.Serial(), id)
+	path := "/api/v1/connection-profiles/" + id + "/credential"
+	body := map[string]any{"token": w.dev.Token, "portChange": map[string]any{"host": w.dev.Host, "current": 2, "port": w.dev.Port}}
+	before := w.dev.Calls("")
+	w.refusedFor(c, "PUT", path, body, "credential_replace")
+	if w.dev.Calls("") != before {
+		t.Fatal("contacted device without approval")
+	}
+	grant := w.singleUse(c, "credential_replace", [2]string{"connection_profile", id})
+	c.must(204, "PUT", path, body)
+	w.expect(w.approvals(c)[grant["id"].(string)], "state", "used")
+	if len(w.dev.Writes()) != 0 || w.profile(id).Port != w.dev.Port {
+		t.Fatal("unexpected effect of port change")
+	}
+}
+
 func TestApprovalAheadProductionCredentialReplacementRequiresExactSingleUse(t *testing.T) {
-	w := newWorldWith(t, worldOptions{loopback: true, labNetworks: []string{"10.0.0.0/8"}, productionDevices: []string{"127.0.0.0/8"}})
+	w := credentialApprovalWorld(t)
 	c := w.admin()
 	conn := id(w, c.must(201, "POST", "/api/v1/connection-profiles", map[string]any{"name": "production profile", "adapter": fortios.Type,
 		"host": w.dev.Host, "port": w.dev.Port, "environment": "production", "pins": []string{w.dev.FactoryPin()}, "token": w.dev.Token}))

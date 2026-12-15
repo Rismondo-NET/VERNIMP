@@ -107,7 +107,7 @@ paths:
   /api/v1/device-requests/{id}/decision:
     post:
       summary: Record an administrator's decision about a device request
-      description: The administrator still chooses the certificate and completes the standard issuance, pairing and delivery approvals separately.
+      description: The administrator still chooses the certificate and completes the standard issuance, pairing and delivery approvals separately. A pause or inactive host prevents approval but still allows decline. After a conflict check the pending list before reporting a decision.
       operationId: decideDeviceRequest
       x-role: admin
       parameters:
@@ -215,7 +215,7 @@ paths:
       - {name: id, in: path, required: true, schema: {type: string}}
     post:
       summary: Approve a submitted request
-      description: A team manager may approve lab and staging requests for that team. An administrator may review production. The submitter cannot approve the request.
+      description: A team manager may approve lab and staging requests for that team. An administrator may review production. The submitter cannot approve the request. While requests are paused, approval is forbidden and a pending request can still be rejected.
       operationId: approve_certificate_request
       x-role: requester
       parameters:
@@ -1770,6 +1770,124 @@ paths:
           description: MCP is disabled.
         default:
           $ref: '#/components/responses/Error'
+  /api/v1/settings/device-addresses:
+    get:
+      operationId: getDeviceAddresses
+      x-role: admin
+      summary: Review the installed networks, console grants and possible users of each list
+      responses:
+        '200':
+          description: Current review and revision
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DeviceAddresses'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: changeDeviceAddresses
+      x-role: admin
+      summary: Allow or remove private device IPs in one environment
+      description: >-
+        Requires a fresh password or directory sign-in for this exact change. Up to 256 active console
+        addresses per environment. No networks, hostnames, blocked or loopback addresses. The installed
+        networks are read-only. Replaying the latest identical confirmed change is a no-op. On conflict,
+        read the current revision and review affected uses again.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, environment, action, addresses]
+              properties:
+                revision: {type: string}
+                environment: {type: string, enum: [production, lab, staging]}
+                action: {type: string, enum: [allow, remove]}
+                addresses: {type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: {type: string}}
+                ownPassword: {type: string, format: password, writeOnly: true}
+                reauthId: {type: string}
+      responses:
+        '200':
+          description: Current lists after the requested change
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DeviceAddresses'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/settings/device-addresses/check:
+    post:
+      operationId: checkDeviceAddress
+      x-role: admin
+      summary: Check the management host from this server without contacting the device
+      description: Returns up to 32 answers to a global administrator only. An available address requires explicit selection and confirmation. Every answer must be allowed before connecting.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [environment, host]
+              properties:
+                environment: {type: string, enum: [production, lab, staging]}
+                host: {type: string}
+                allowLoopback: {type: boolean}
+      responses:
+        '200':
+          description: Address review and individual decisions
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/DeviceAddresses'
+                - type: object
+                  required: [answers]
+                  properties:
+                    answers:
+                      type: array
+                      items:
+                        type: object
+                        required: [address, status]
+                        properties:
+                          address: {type: string}
+                          status: {type: string, enum: [allowed, available, blocked]}
+                          reason: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/settings/device-addresses/reauth:
+    post:
+      operationId: reauthDeviceAddresses
+      x-role: admin
+      summary: Begin fresh directory confirmation for a device address change
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, environment, action, addresses]
+              properties:
+                revision: {type: string}
+                environment: {type: string, enum: [production, lab, staging]}
+                action: {type: string, enum: [allow, remove]}
+                addresses: {type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: {type: string}}
+      responses:
+        '200':
+          description: Directory confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reauthId, url]
+                properties:
+                  reauthId: {type: string}
+                  url: {type: string}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/settings/console-address:
     get:
       operationId: get_console_address
@@ -2272,6 +2390,165 @@ paths:
         '429':
           $ref: '#/components/responses/Error'
         '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/session/password:
+    post:
+      summary: Change your local password
+      operationId: post_session_password
+      description: Requires the current local password. Ends all your sessions, clears the cookie and revokes your MCP tokens.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ownPassword, password]
+              properties:
+                ownPassword: {type: string, writeOnly: true}
+                password: {type: string, writeOnly: true}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/users/{id}/reset-password:
+    post:
+      summary: Reset another local account’s password
+      operationId: post_users_id_reset_password
+      description: Fresh administrator confirmation required. Signs the account out and revokes its MCP tokens. The last active local administrator is protected.
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                ownPassword: {type: string, writeOnly: true}
+                reauthId: {type: string}
+                password: {type: string, writeOnly: true}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/users/{id}/role:
+    post:
+      summary: Change another local account’s global role
+      operationId: post_users_id_role
+      description: Fresh administrator confirmation required. Ends sessions and revokes MCP tokens. Removing administrator access revokes unused single-use approvals and flags standing approvals for review. Team grants remain separate.
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [role]
+              properties:
+                ownPassword: {type: string, writeOnly: true}
+                reauthId: {type: string}
+                role: {type: string, enum: [admin, operator, viewer, scoped, requester]}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/users/{id}/retire:
+    post:
+      summary: Permanently retire another local account
+      operationId: post_users_id_retire
+      description: Fresh administrator confirmation required. Disables the account, erases its password hash, revokes sessions, tokens and unspent single-use approvals and preserves history. The name stays reserved. Standing approvals remain active with alerts.
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                ownPassword: {type: string, writeOnly: true}
+                reauthId: {type: string}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/settings/access-policy:
+    put:
+      summary: Change one request or adoption setting
+      operationId: put_settings_access_policy
+      description: Fresh administrator confirmation required. Provide the current revision. Server limits apply even after later configuration changes.
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [feature, enabled, revision]
+              properties:
+                ownPassword: {type: string, writeOnly: true}
+                reauthId: {type: string}
+                feature: {type: string, enum: [requests, preauthorization, adoption, unassigned]}
+                enabled: {type: boolean}
+                revision: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessPolicy'
+        default:
+          $ref: '#/components/responses/Error'
+    get:
+      summary: Read effective request and adoption settings
+      operationId: get_settings_access_policy
+      x-role: admin
+      responses:
+        '200':
+          description: Effective settings with locks from the server or parent setting.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessPolicy'
+        default:
           $ref: '#/components/responses/Error'
   /api/v1/users:
     get:
@@ -3287,6 +3564,8 @@ paths:
                   description: 'Optional. The environment of a DNS profile is derived, never chosen: lab when its provider is a lab provider, staging when every zone is inside a zone of the server''s staging_zones, production otherwise. A label that says something else is refused (403) with the reason.'
                 zones:
                   type: array
+                  minItems: 1
+                  description: Enter each DNS zone once. Case and a single trailing dot are normalized. IP addresses and wildcards are refused.
                   items:
                     type: string
                 credential:
@@ -3364,6 +3643,7 @@ paths:
       description: |
         Reports each step. A production profile needs a single-use dns_test approval naming the profile. A journaledOnly provider uses a certificate issuance job for its test.
         A provider pause returns 409 before approval consumption. A credential replaced during the test gives ok=false with a check credential step. Inspect the lookup step separately for authoritative visibility.
+        A failed, uncertain or deferred removal sets cleanupPending for this test. Review the oldest unresolved value in the profile's testCleanup field. A later successful test does not clear it.
       operationId: post_dns_profiles_id_test
       x-role: admin
       parameters:
@@ -3411,6 +3691,159 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/dns-profiles/{id}/test-cleanup:
+    post:
+      operationId: post_dns_profiles_id_test_cleanup
+      summary: Record a global administrator's check of one DNS test value
+      x-role: admin
+      description: |
+        Check the exact TXT record at the provider. Only after confirming the test value is absent, submit the current testCleanup pair from GET /api/v1/dns-profiles with confirmedAbsent set to true.
+        This appends an acknowledgement to History without contacting DNS or granting an approval. Refresh the list for any remaining values. Stale pairs and unfinished tests cannot be acknowledged.
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [record, value, confirmedAbsent]
+              properties:
+                record: {type: string}
+                value: {type: string}
+                confirmedAbsent: {type: boolean, enum: [true]}
+      responses:
+        '204': {description: Check recorded for this test value}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/ca-profiles/{id}:
+    delete:
+      operationId: delete_ca_profiles_id
+      summary: Remove an unused CA profile and its saved credentials
+      x-role: admin
+      description: Only unused AD CS profiles and ACME profiles without accounts or order history are eligible. Templates, team assignments, requests and live approvals block removal. Confirm the current name exactly. No external operation or history deletion occurs.
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirmName]
+              properties:
+                confirmName: {type: string}
+      responses:
+        '204': {description: Profile removed}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/dns-profiles/{id}:
+    delete:
+      operationId: delete_dns_profiles_id
+      summary: Remove an unused DNS profile and its saved credentials
+      x-role: admin
+      description: Refuses certificates, team assignments, unfinished tests, unresolved test cleanup, challenge history, requests and live approvals. Confirm the current name exactly. No external operation or history deletion occurs.
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirmName]
+              properties:
+                confirmName: {type: string}
+      responses:
+        '204': {description: Profile removed}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/dns-profiles/{id}/zones:
+    put:
+      operationId: put_dns_profiles_id_zones
+      summary: Correct the zones on an unused DNS profile
+      description: Supply the previous list in order and the full new list. Checks the stored credential locally. Refuses changes of environment, stale edits, profile use, unfinished tests, unresolved test cleanup and active approvals. No DNS test is started.
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedZones, zones]
+              properties:
+                expectedZones: {type: array, items: {type: string}}
+                zones: {type: array, minItems: 1, items: {type: string}}
+      responses:
+        '204': {description: Zones saved}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/settings/issuance:
+    get:
+      operationId: get_issuance_settings
+      summary: Review resolver choices, grant warning and installation trust boundaries
+      x-role: admin
+      responses:
+        '200':
+          description: Zone keys are lowercase without a trailing dot. Each installed list keeps the first occurrence of each address in order. When the installation changes, each list keeps selected addresses still allowed for that purpose or falls back to its installed defaults if none remain.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [revision, installed, current, installationChanged, stagingZones, stagingDirectories, privateDirectories, trustAnchors]
+                properties:
+                  revision: {type: string}
+                  installed: {$ref: '#/components/schemas/IssuanceSelection'}
+                  current: {$ref: '#/components/schemas/IssuanceSelection'}
+                  installationChanged: {type: boolean}
+                  stagingZones: {type: array, items: {type: string}}
+                  stagingDirectories: {type: array, items: {type: string}}
+                  privateDirectories: {type: object, additionalProperties: {type: string}}
+                  trustAnchors:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      lab: {type: array, items: {type: string}}
+                      staging: {type: array, items: {type: string}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: put_issuance_settings
+      summary: Select installed DNS servers and set the enrollment grant warning
+      description: Submit the current revision and complete selection. Keep at least one entry from each populated installation list, without duplicates. Do not mix zones or purposes. Supplying the installed values restores the defaults. Changes apply to subsequent lookups and alert sweeps.
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, recursive, validation, zoneServers, grantWarningDays]
+              properties:
+                revision: {type: string}
+                recursive: {type: array, items: {type: string}}
+                validation: {type: array, items: {type: string}}
+                zoneServers: {type: object, additionalProperties: {type: array, items: {type: string}}}
+                grantWarningDays: {type: integer, minimum: 1, maximum: 90}
+      responses:
+        '204': {description: Selection applied}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/dns-profiles/{id}/credential:
     put:
       summary: Replace a DNS credential
@@ -3727,10 +4160,25 @@ paths:
             schema:
               type: object
               additionalProperties: false
+              anyOf:
+              - required: [token]
+                properties:
+                  token: {type: string, minLength: 1}
+              - not:
+                  required: [portChange]
               properties:
                 token:
                   type: string
                   writeOnly: true
+                portChange:
+                  description: For an identified device only. Verify the same host, trust and device identity with the supplied token on the new management port before changing the port and credential together. All consumers keep the connection. Explicit check addresses stay the same. A new delivery can derive its check address from the updated management port.
+                  type: object
+                  additionalProperties: false
+                  required: [host, current, port]
+                  properties:
+                    host: {type: string}
+                    current: {type: integer, minimum: 1, maximum: 65535}
+                    port: {type: integer, minimum: 1, maximum: 65535}
       responses:
         '204':
           description: Success
@@ -3741,6 +4189,8 @@ paths:
         '403':
           $ref: '#/components/responses/Error'
         '404':
+          $ref: '#/components/responses/Error'
+        '409':
           $ref: '#/components/responses/Error'
         '413':
           $ref: '#/components/responses/Error'
@@ -4359,6 +4809,45 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/certificates/{id}/replacement:
+    post:
+      operationId: replaceCertificateNames
+      x-role: admin
+      summary: Prepare a paused certificate with corrected DNS names
+      description: >-
+        A global administrator creates a new definition using the original owner, environment,
+        CA, DNS profiles, key policy, renewal timing, template version, subject and IP names.
+        The normal name, template, team and DNS checks apply. No order, key, version,
+        binding or approval transfers. The original and its schedule stay unchanged.
+        Restore archived entries first. Manual signing, external CSRs, client enrollment
+        and certificates restricted to existing CA authorizations need their own creation flow.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ownerTeamId, name, names]
+              properties:
+                ownerTeamId: {type: string, description: Current owner team ID or an empty string for no team.}
+                name: {type: string, minLength: 1, maxLength: 64, description: Unique inventory name for the replacement.}
+                names: {type: array, minItems: 1, maxItems: 100, items: {type: string}, description: Complete new DNS name list.}
+                commonName: {type: string, description: Required for typed identities only. Supply a SAN or an empty string.}
+      responses:
+        '201':
+          description: The new paused definition. No order was placed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Created'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/certificates/{id}/archived:
     put:
       summary: Remove an unbound certificate from active inventory or restore it paused
@@ -4588,6 +5077,79 @@ paths:
         - $ref: '#/components/parameters/CSRF'
       responses:
         '204': {description: Removed.}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/consumers/{id}/archive:
+    post:
+      summary: Remove an inactive consumer from inventory and keep completed delivery history
+      description: >-
+        Available only to global administrators for a consumer with completed deliveries.
+        Refuses active bindings, unresolved work, approvals, pending requests, configuration rules,
+        changed names and console-managed targets. Preserves the name and owner on past deliveries,
+        releases the connection and frees the name for reuse. Never contacts the device.
+      operationId: archiveConsumer
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {type: string, description: Current name shown to the administrator.}
+      responses:
+        '204': {description: Removed from inventory.}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/consumers/{id}/move:
+    post:
+      operationId: moveConsumer
+      x-role: admin
+      summary: Change an unused consumer's connection or prepare a separate replacement
+      description: >-
+        A global administrator selects a different existing connection of the same type,
+        environment and owner team access. Agents require an active destination on the same
+        platform. The console itself cannot move. Without replacementName, references, approvals,
+        preauthorized requests and delivery history prevent changing the connection.
+        With replacementName, creates a paused consumer with no bindings or approvals.
+        All existing consumers, connections, schedules and history then remain unchanged.
+        Neither operation contacts the target or changes credentials.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [currentConnectionProfileId, connectionProfileId, environment, ownerTeamId]
+              properties:
+                currentConnectionProfileId: {type: string, minLength: 1}
+                connectionProfileId: {type: string, minLength: 1}
+                environment: {type: string, enum: [lab, staging, production]}
+                ownerTeamId: {type: string, description: Current owner team ID or an empty string for no team.}
+                replacementName: {type: string, minLength: 1, maxLength: 64, description: Create a separate consumer with this name.}
+      responses:
+        '200':
+          description: The unused consumer kept its ID.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Created'}
+        '201':
+          description: A separate paused consumer was created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Created'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/consumers/{id}/name:
@@ -5575,6 +6137,13 @@ paths:
   /api/v1/deployments/{id}/retry:
     post:
       summary: Resume a failed delivery
+      description: >-
+        After binding_ldaps_store_empty or binding_review_changed with no saved plan,
+        send every reviewToken for this certificate from the same consumer read used to
+        display the destinations. Missing or changed bindings and agents that cannot
+        check LDAPS setup return 409. Changes after acceptance park the job with
+        binding_review_changed before the plan is saved.
+        Review tokens do not grant approval. Other retries can omit the body.
       operationId: post_deployments_id_retry
       x-role: operator
       parameters:
@@ -5584,6 +6153,19 @@ paths:
         schema:
           type: string
       - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reviewedBindings:
+                  type: array
+                  uniqueItems: true
+                  items:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
       responses:
         '202':
           description: Success
@@ -5591,6 +6173,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Accepted'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '403':
@@ -5643,6 +6227,49 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/deployments/{id}/stop:
+    post:
+      summary: Stop a single delivery before it writes to the target
+      description: >-
+        Cancels one queued pending, failed or parked delivery job. Keeps its bindings, plan, journal, failure evidence
+        and approvals. An earlier unresolved rollback warning or error keeps the shared alert open. Any previous
+        plan that becomes current uses the binding's current operator-supplied endpoints for future checks.
+        Future versions can still be delivered. The job cannot be retried. This action neither issues
+        a certificate nor contacts the target. Returns 409 with a next step if running, already ended, import only,
+        rolling back, held for a restore or update, or if a write may have begun, an agent operation remains open or a
+        step has an unknown outcome. Rechecks in the cancellation transaction. Records job.cancelled and deployment.retired.
+      operationId: post_deployments_id_stop
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: The delivery is retained as retired and its job is cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetiredDelivery'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/v1/deployments/{id}/retire:
     post:
       summary: Retire a stopped delivery that has nothing left to do
@@ -5670,25 +6297,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: false
-                properties:
-                  deploymentId:
-                    type: string
-                  jobId:
-                    type: string
-                  state:
-                    type: string
-                    enum:
-                    - failed
-                  alertClosed:
-                    type: boolean
-                    description: True when the consumer's delivery-failure alert for the certificate was closed.
-                required:
-                - deploymentId
-                - jobId
-                - state
-                - alertClosed
+                $ref: '#/components/schemas/RetiredDelivery'
         '401':
           $ref: '#/components/responses/Error'
         '403':
@@ -5830,7 +6439,7 @@ paths:
   /api/v1/jobs/{id}/retry:
     post:
       summary: Resume a failed job
-      description: An ACME retry after finalization resumes the original order. A closed order or an attempt that conflicts with another active or uncollected order returns 409. Review issueRecovery before requesting a retry.
+      description: An ACME retry after finalization resumes the original order. A closed order or an attempt that conflicts with another active or uncollected order returns 409. Review issueRecovery before requesting a retry. A delivery awaiting binding review also returns 409. Use the deployment retry endpoint with reviewedBindings.
       operationId: post_jobs_id_retry
       x-role: operator
       parameters:
@@ -5977,7 +6586,7 @@ paths:
       summary: Give an approval from the administrator's interactive session
       operationId: post_approvals
       x-role: admin
-      description: Confirm with the local or LDAP password, a request-bound Microsoft confirmation, or a recent confirmation in this session where the action allows it. Administrators may opt in at sign-in to confirmWithSession separately for single-use certificate orders, for standing certificate approvals and for single-use host adoption (confirm_worker). Standing approvals require the scopeHash from the preview and fresh authentication unless the renewalConfirm preference applies. If the scope has changed, the request returns 409. For reissue_deliver, copy the exact named objects from the preview. Replacing a disabled approver or removing an existing end date requires fresh confirmation.
+      description: Confirm with the local or LDAP password, a request-bound Microsoft confirmation, or a recent confirmation in this session where the action allows it. Administrators may opt in at sign-in to confirmWithSession separately for single-use certificate orders, for standing certificate approvals and for single-use host adoption (confirm_worker). Standing approvals require the scopeHash from the preview and fresh authentication unless the renewalConfirm preference applies. A change to the scope or the prior approver's eligibility invalidates the preview and returns 409. For reissue_deliver, copy the exact named objects from the preview. Fresh confirmation is required to remove an existing end date or replace an approval whose approver no longer has global administrator access.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       requestBody:
@@ -6105,10 +6714,10 @@ paths:
           $ref: '#/components/responses/Error'
   /api/v1/approvals/{id}/confirm:
     post:
-      summary: Re-confirm an active standing approval or remove its end date
+      summary: Re-confirm an active standing certificate renewal approval or remove its end date
       operationId: post_approvals_id_confirm
       x-role: admin
-      description: Requires an interactive administrator session and fresh confirmation. Records the old and new end dates in the audit log and keeps the existing scope. Omitting removeEndDate re-confirms the approval of a disabled administrator and retains the end date.
+      description: Requires a global administrator's interactive session and fresh confirmation. Records the old and new end dates in the audit log and keeps the existing scope. With removeEndDate omitted or false, the responsible account must have lost global administrator access. The end date stays unchanged. ACME enrollment grants cannot be re-confirmed or made open-ended.
       parameters:
       - name: id
         in: path
@@ -6590,7 +7199,7 @@ paths:
   # M4 backup and restore
   /api/v1/backup-status:
     get:
-      summary: Read the last verified backup this instance recorded
+      summary: Read recorded backup history and administrator console backup status
       operationId: get_backup_status
       x-role: viewer
       responses:
@@ -6603,6 +7212,56 @@ paths:
         '401':
           $ref: '#/components/responses/Error'
         '403':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/backups:
+    post:
+      summary: Create and verify a local backup
+      description: >-
+        A global administrator can start one backup using the revision from GET /api/v1/backup-status.
+        The server chooses its own database, service credential and backups directory. No download,
+        key export, off-host copy or pruning is performed. Read status after a lost response before
+        requesting another archive. Replaying a consumed revision cannot create another one.
+        The server rechecks the active global administrator when recording the request. A 409 can
+        occur after publication. Check manualBackup.lastResult and the archive on the server
+        before requesting another backup. Only a recorded success updates lastBackup.
+      operationId: post_backups
+      x-role: admin
+      parameters:
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision]
+              properties:
+                revision: {type: string, minLength: 1, description: Current manualBackup.revision.}
+      responses:
+        '201':
+          description: The authenticated archive was verified and recorded on the server
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupRecord'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
           $ref: '#/components/responses/Error'
         '421':
           $ref: '#/components/responses/Error'
@@ -6785,6 +7444,7 @@ paths:
   /api/v1/hosts/{id}/inventory:
     get:
       summary: Read the latest successful inventory and each binding's latest successful read
+      description: On Linux the inventory lists certificates observed in locally allowed PEM files. Binding reads have their own timestamps. The download cache and pending file changes stay on the host. Only a separate server probe verifies the certificate served by an endpoint.
       x-role: viewer
       parameters: [{$ref: '#/components/parameters/WorkerHostID'}]
       responses:
@@ -7534,8 +8194,8 @@ paths:
       summary: 'What is in force of the approvals a user gave'
       operationId: get_users_id_approvals
       description: >-
-        What disabling the user would do, to be shown before it is done: the unspent single-use approvals are
-        revoked, the standing ones stay in force.
+        Preview the effects of disabling or retiring this user. Unspent single-use approvals are revoked.
+        Standing approvals stay in force. ACME enrollment grants name a profile in objects instead of a certificate.
       x-role: admin
       parameters:
       - name: id
@@ -7571,8 +8231,9 @@ paths:
         Applies to local, LDAP and Microsoft accounts. Disabling an account ends its sessions and blocks sign-in. The last
         enabled local administrator cannot be disabled. Confirmed like an approval.
         The user's unspent single-use approvals are revoked. Active standing approvals the user is responsible for
-        stay in force. The answer lists them and opens one approver_disabled alert for each. An active administrator
-        can re-confirm, replace or revoke the approval. Enabling the account closes any remaining alerts for that user.
+        stay in force. The answer lists them and opens one approver_disabled alert for each. A global administrator
+        can replace or revoke a grant or re-confirm a certificate renewal approval. Restoring global administrator
+        access closes any remaining alerts for that user.
       x-role: admin
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -8999,6 +9660,15 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/WorkerIdentity'}
   schemas:
+    IssuanceSelection:
+      type: object
+      additionalProperties: false
+      required: [recursive, validation, zoneServers, grantWarningDays]
+      properties:
+        recursive: {type: array, items: {type: string}}
+        validation: {type: array, items: {type: string}}
+        zoneServers: {type: object, additionalProperties: {type: array, items: {type: string}}}
+        grantWarningDays: {type: integer, minimum: 1, maximum: 90}
     DeviceDestination:
       type: string
       enum: [auto, windows_store, windows_ldaps, iis, rdp_listener, rdgw, winrm_https, sstp, rds_role, nginx, tomcat, openclaw, files]
@@ -9716,6 +10386,35 @@ components:
       required: [expiringDays]
       properties:
         expiringDays: {type: integer, minimum: 1, maximum: 365, default: 14}
+    DeviceAddresses:
+      type: object
+      required: [revision, environments, limit]
+      properties:
+        revision: {type: string}
+        limit: {type: integer}
+        environments:
+          type: object
+          required: [production, staging, lab]
+          properties:
+            production: {$ref: '#/components/schemas/DeviceAddressGroup'}
+            staging: {$ref: '#/components/schemas/DeviceAddressGroup'}
+            lab: {$ref: '#/components/schemas/DeviceAddressGroup'}
+    DeviceAddressGroup:
+      type: object
+      required: [installed, allowed, held, uses]
+      properties:
+        installed: {type: array, items: {type: string}}
+        allowed: {type: array, items: {type: string}}
+        held: {type: array, items: {type: string}}
+        uses:
+          type: array
+          items:
+            type: object
+            required: [kind, name, host]
+            properties:
+              kind: {type: string}
+              name: {type: string}
+              host: {type: string}
     ConsoleAddress:
       type: object
       additionalProperties: false
@@ -9730,6 +10429,19 @@ components:
           items: {type: string, format: uri}
         selectedUrl: {type: string, description: Saved agent preference even when unavailable.}
         agentUrl: {type: string, description: Effective agent link or empty.}
+        hostSettings:
+          type: object
+          additionalProperties: false
+          readOnly: true
+          description: Server startup settings for administrators. Addresses do not establish reachability.
+          required: [consoleListen, agentListen, allowedHosts, publicAllowed, fileTLS, tickSeconds]
+          properties:
+            consoleListen: {type: string, description: Configured console listener address and port.}
+            agentListen: {type: string, description: Configured agent listener address and port or empty when disabled.}
+            allowedHosts: {type: array, items: {type: string}}
+            publicAllowed: {type: boolean, description: Whether the configuration permits a public console listener.}
+            fileTLS: {type: boolean, description: Whether the fallback console certificate comes from a host file.}
+            tickSeconds: {type: integer, minimum: 1, description: Effective scheduler interval in seconds.}
         tlsEndpoint:
           type: object
           additionalProperties: false
@@ -9978,17 +10690,43 @@ components:
       properties:
         ownPassword: {type: string, writeOnly: true}
         reauthId: {type: string}
+    AccessOption:
+      type: object
+      additionalProperties: false
+      required: [enabled, locked]
+      properties:
+        enabled: {type: boolean}
+        locked: {type: boolean}
+    AccessPolicy:
+      type: object
+      additionalProperties: false
+      required: [revision, requests, preauthorization, adoption, unassigned, ruleCount]
+      properties:
+        revision: {type: integer, format: int64}
+        ruleCount: {type: integer}
+        requests: {$ref: '#/components/schemas/AccessOption'}
+        preauthorization: {$ref: '#/components/schemas/AccessOption'}
+        adoption: {$ref: '#/components/schemas/AccessOption'}
+        unassigned: {$ref: '#/components/schemas/AccessOption'}
     Administration:
       type: object
       additionalProperties: false
       description: The change to be confirmed; only the fields of its action count.
       required: [action]
       properties:
-        action: {type: string, enum: [user.create, user.disable, user.enable, sign_in.configure, sign_in.prepare, sign_in.activate, sign_in.deactivate, ldap.configure, ldap.activate, ldap.deactivate, approve_certificate_request]}
+        action: {type: string, enum: [user.create, user.disable, user.enable, user.change_role, user.reset_password, user.retire, access.configure, sign_in.configure, sign_in.prepare, sign_in.activate, sign_in.deactivate, ldap.configure, ldap.activate, ldap.deactivate, approve_certificate_request]}
+        policy:
+          type: object
+          required: [feature, enabled, revision]
+          additionalProperties: false
+          properties:
+            feature: {type: string, enum: [requests, preauthorization, adoption, unassigned]}
+            enabled: {type: boolean}
+            revision: {type: integer, format: int64, minimum: 1}
         requestId: {type: string, description: Required when confirming a production certificate request.}
-        userId: {type: string, description: 'user.disable, user.enable'}
+        userId: {type: string, description: 'user.disable, user.enable, user.change_role, user.reset_password, user.retire'}
         username: {type: string, description: user.create}
-        role: {type: string, description: user.create}
+        role: {type: string, description: 'user.create, user.change_role'}
         protocol: {type: string, enum: [oidc, saml], description: 'sign_in.configure; omitted means oidc'}
         loginLabel: {type: string, maxLength: 48, description: sign_in.configure}
         tenantId: {type: string, description: sign_in.configure}
@@ -10136,6 +10874,7 @@ components:
         last_seen: {type: string, format: date-time}
         not_after: {type: string, format: date-time}
         agent_version: {type: string}
+        supportsBindingInitialization: {type: boolean, description: Whether the reported agent can check an initial service selection. Ordinary delivery has its own checks.}
         windows_payload_version: {type: string, description: Last PowerShell worker payload version advertised by the Windows host.}
         agent_update_policy: {$ref: '#/components/schemas/AgentUpdatePolicy'}
         agent_update_policy_source: {type: string, enum: [default, override], description: Source of the effective production policy.}
@@ -10266,6 +11005,8 @@ components:
       additionalProperties: false
       description: Optional display text an agent added to an explicit host inspection after the poll response offered the certificate-details feature. It never selects, matches, verifies or authorizes anything; the fingerprint identifies the leaf. Absent from older agents, delivery read-backs and targeted inventories. An empty object means the agent found nothing it may show.
       properties:
+        friendly_name: {type: string, maxLength: 64, description: Optional Windows display label from an explicit inspection.}
+        common_name: {type: string, maxLength: 64, description: Common name read from the subject when available.}
         name: {type: string, maxLength: 64, description: 'One simple subject name, normally the common name; never a distinguished name.'}
         issuer: {type: string, maxLength: 64, description: 'One simple issuer name, normally the common name.'}
         dns_names: {type: array, maxItems: 4, items: {type: string, maxLength: 253}, description: 'Subject alternative DNS names only; never e-mail, UPN, URI, IP or directory names.'}
@@ -10300,12 +11041,12 @@ components:
                     properties:
                       fingerprint: {$ref: '#/components/schemas/WorkerFingerprint'}
                       not_after: {type: string, format: date-time}
-                      paths: {type: array, maxItems: 4, items: {type: string, maxLength: 253}, description: Linux files in which the host found the leaf.}
+                      paths: {type: array, maxItems: 4, items: {type: string, maxLength: 253}, description: Linux files in which the host found the leaf. A path alone does not establish who installed it or which service uses it.}
                       details: {$ref: '#/components/schemas/WorkerCertificateDetails'}
                 bindings: {type: array, maxItems: 0, items: {type: object}}
                 discovery:
                   type: object
-                  description: Optional Windows service observations independent of configured bindings. These cannot authorize removal or prove live service.
+                  description: Optional Windows service observations or Linux Tomcat snapshot independent of configured bindings. These cannot authorize removal or prove live service.
                   required: [coverage, uses]
                   properties:
                     coverage:
@@ -10689,6 +11430,38 @@ components:
         summary: {$ref: '#/components/schemas/NotificationDigest'}
         expiry_window: {$ref: '#/components/schemas/NotificationExpiryWindow'}
     # M4 backup and restore
+    BackupRecord:
+      type: object
+      additionalProperties: false
+      required: [createdAt, name, sizeBytes, chainHead, authenticated]
+      properties:
+        # M4-F archive authentication
+        authenticated:
+          type: boolean
+          description: Whether the archive was authenticated with the installation key when created. False for legacy backups.
+        createdAt:
+          type: string
+          format: date-time
+        name:
+          type: string
+          description: Archive basename only; never its filesystem path.
+        sizeBytes:
+          type: integer
+          format: int64
+          minimum: 1
+        chainHead:
+          type: object
+          additionalProperties: false
+          required: [seq, hash, rows]
+          properties:
+            seq:
+              type: integer
+              format: int64
+            hash:
+              type: string
+              pattern: '^[a-f0-9]{64}$'
+            rows:
+              type: integer
     BackupStatus:
       type: object
       additionalProperties: false
@@ -10696,39 +11469,38 @@ components:
       properties:
         revocationReconciliationRequired: {type: boolean, description: Compare issuing CA revocations against independent records before leaving quarantine.}
         hookAvailable: {type: boolean, description: Whether the active release contains the external backup hook.}
+        manualBackup:
+          type: object
+          additionalProperties: false
+          description: Console backup availability and latest manual attempt for global administrators only.
+          required: [state]
+          properties:
+            state:
+              type: string
+              enum: [ready, running, recent, unconfirmed, update, restore, audit, storage, unavailable]
+              description: >-
+                During the one-minute wait, recent means recorded success and unconfirmed means
+                no confirmed result. A ready state allows a new request regardless of the previous result.
+            revision: {type: string, description: Offered only when ready. Changes after each admitted attempt or server restart.}
+            lastResult:
+              type: object
+              additionalProperties: false
+              required: [outcome, recordedAt]
+              description: >-
+                Latest console attempt since restore, recovered from the audit log across restarts.
+                Omitted while running or when no result is available. Scheduled backups do not
+                replace it. An unconfirmed attempt may have published an archive and is not proof
+                of success. Neither failed nor unconfirmed attempts update lastBackup or ageSeconds.
+              properties:
+                outcome: {type: string, enum: [created, failed, unconfirmed]}
+                recordedAt: {type: string, format: date-time, description: Time of the outcome or of the request if no outcome was recorded.}
+                name: {type: string, description: Generated archive basename only. Omitted if unknown.}
         lastBackup:
           type: object
           nullable: true
-          additionalProperties: false
-          required: [createdAt, name, sizeBytes, chainHead, authenticated]
-          properties:
-            # M4-F archive authentication
-            authenticated:
-              type: boolean
-              description: Whether the archive was authenticated with the installation key when created. False for legacy backups.
-            createdAt:
-              type: string
-              format: date-time
-            name:
-              type: string
-              description: Archive basename only; never its filesystem path.
-            sizeBytes:
-              type: integer
-              format: int64
-              minimum: 1
-            chainHead:
-              type: object
-              additionalProperties: false
-              required: [seq, hash, rows]
-              properties:
-                seq:
-                  type: integer
-                  format: int64
-                hash:
-                  type: string
-                  pattern: '^[a-f0-9]{64}$'
-                rows:
-                  type: integer
+          description: Last recorded backup from any source. It may belong to a different attempt than manualBackup.lastResult.
+          allOf:
+            - $ref: '#/components/schemas/BackupRecord'
         ageSeconds:
           type: integer
           format: int64
@@ -10819,7 +11591,7 @@ components:
             bindingIds: {type: array, items: {type: string}}
             expiresAt: {type: string, format: date-time}
             scopeChanged: {type: boolean}
-            approverDisabled: {type: boolean, description: Replacing this approval requires a fresh confirmation.}
+            approverDisabled: {type: boolean, description: The responsible account lacks global administrator access. Replacing this approval requires fresh confirmation.}
         certificateId: {type: string}
         certificateName: {type: string}
         certificateNames:
@@ -10978,6 +11750,10 @@ components:
     PreflightAssessment:
       type: object
       additionalProperties: false
+      description: >-
+        Rotation requires exactly one NTDS entry matching the fingerprint on port 636 and a private key link on that entry.
+        A matching entry without the link returns refused with reason binding_ldaps_ntds_key_missing.
+        Check the link on the host and request a new preflight. A rotation assessment grants no delivery approval or live verification.
       required: [state, needsImport, localConsent]
       properties:
         state: {type: string, enum: [unknown, refused, pending, rotation, adopt_served, first_activation, no_certificate]}
@@ -11004,7 +11780,7 @@ components:
           additionalProperties: false
           required: [state, count]
           properties:
-            state: {type: string, enum: [read, absent, unavailable]}
+            state: {type: string, enum: [read, absent, unavailable], description: An absent store does not exist and has no selection. An unavailable store could not be read and must be checked again before proceeding.}
             count: {type: integer}
             entries:
               type: array
@@ -11014,7 +11790,7 @@ components:
                 required: [fingerprint, has_key]
                 properties:
                   fingerprint: {type: string}
-                  has_key: {type: boolean}
+                  has_key: {type: boolean, description: Windows reports a private key link on this NTDS entry. Key usability in Local Computer Personal is reported separately.}
         machine:
           type: object
           additionalProperties: false
@@ -11026,6 +11802,20 @@ components:
               type: array
               items: {$ref: '#/components/schemas/PreflightLeaf'}
         served: {$ref: '#/components/schemas/PreflightLeaf'}
+        served_names:
+          type: object
+          additionalProperties: false
+          description: >-
+            Optional display names of the exact leaf served on port 636 and found in Local Computer Personal.
+            Only a standalone preflight job without a delivery offers ldaps-served-names and accepts these fields.
+            Internal delivery checks reject them. Names have no effect on selection, verification or authorization.
+          properties:
+            friendly_name: {type: string, maxLength: 64, description: Windows friendly name if set and suitable for display.}
+            windows_thumbprint: {type: string, pattern: '^[0-9A-Fa-f]{40}$', description: Thumbprint for comparison in Windows MMC only. SHA-256 remains the identity.}
+            common_name: {type: string, maxLength: 64, description: Subject common name if present and suitable for display.}
+            issuer: {type: string, maxLength: 64, description: Simple name of the issuer.}
+            dns_names: {type: array, maxItems: 4, items: {type: string, maxLength: 253}, description: Subject alternative DNS names only.}
+            more_dns_names: {type: boolean, description: The certificate has additional DNS names.}
         target: {$ref: '#/components/schemas/PreflightLeaf'}
         pending:
           type: object
@@ -11258,6 +12048,9 @@ components:
           - requester
         disabled:
           type: boolean
+        retired:
+          type: boolean
+          description: Retired local accounts remain disabled permanently.
         source:
           type: string
           description: How the user signs in.
@@ -11858,6 +12651,14 @@ components:
       type: object
       additionalProperties: false
       properties:
+        testCleanup:
+          description: Oldest outstanding check of a finished test, for global administrators only. The value is a public test TXT.
+          type: object
+          additionalProperties: false
+          required: [record, value]
+          properties:
+            record: {type: string}
+            value: {type: string}
         id:
           type: string
         name:
@@ -12216,10 +13017,19 @@ components:
                     type: boolean
                   cause:
                     $ref: '#/components/schemas/Cause'
+    LeafNames:
+      type: object
+      additionalProperties: false
+      description: Display names read from this exact public leaf. They never decide identity or verification.
+      properties:
+        commonName: {type: string, maxLength: 64}
+        dnsNames: {type: array, maxItems: 16, items: {type: string, maxLength: 253}}
+        moreDNSNames: {type: boolean, description: More DNS names are present than shown.}
     Version:
       type: object
       additionalProperties: false
       properties:
+        leafNames: {$ref: '#/components/schemas/LeafNames'}
         importRestriction: {type: string, enum: [below_policy, expired]}
         importBindingId: {type: string, description: The only binding eligible for delivery of a restricted import.}
         id:
@@ -12270,6 +13080,7 @@ components:
           format: date-time
           nullable: true
           description: When that read-back was made.
+        servedNames: {$ref: '#/components/schemas/LeafNames'}
         servedNotAfter:
           type: string
           format: date-time
@@ -12545,6 +13356,7 @@ components:
         checkedAt:
           type: string
           format: date-time
+        servedNames: {$ref: '#/components/schemas/LeafNames'}
         servedNotAfter:
           type: string
           format: date-time
@@ -12683,6 +13495,7 @@ components:
           items:
             $ref: '#/components/schemas/Observation'
         actions:
+          description: Stop cancels only this delivery while retaining pairings. Retire requires all planned pairings to be gone. The stop reason explains what to check when stopping is blocked.
           type: object
           additionalProperties:
             $ref: '#/components/schemas/Allowed'
@@ -12712,6 +13525,21 @@ components:
       - endpoints
       - observations
       - actions
+    RetiredDelivery:
+      type: object
+      additionalProperties: false
+      properties:
+        deploymentId:
+          type: string
+        jobId:
+          type: string
+        state:
+          type: string
+          enum: [failed]
+        alertClosed:
+          type: boolean
+          description: True when the consumer's delivery-failure alert for the certificate was closed.
+      required: [deploymentId, jobId, state, alertClosed]
     CertificateSAN:
       type: object
       additionalProperties: false
@@ -13183,6 +14011,10 @@ components:
       properties:
         id:
           type: string
+        reviewToken:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: Identifies this binding, its selection and its configured endpoints for reviewedBindings. Probe observations do not affect it.
         label:
           type: string
         kind:
@@ -13345,7 +14177,7 @@ components:
             $ref: '#/components/schemas/Binding'
         actions:
           type: object
-          description: 'preview, deploy, redeploy, retry and rollback. GET /api/v1/consumers/{id} alone adds remove. For administrators it explains whether a stopped delivery can be retired first or which dependencies still prevent removal, including preauthorized request rules. Retired attempts do not count as active dependencies. DELETE checks again in its transaction.'
+          description: 'preview, deploy, redeploy, retry and rollback. GET /api/v1/consumers/{id} alone adds remove and, when only completed history remains, archive. For administrators it explains whether a stopped delivery can be retired first or which dependencies still prevent removal, including preauthorized request rules. Retired attempts do not count as active dependencies. DELETE checks again in its transaction. For global administrators move describes whether the ID can move directly, before checking a specific destination. Even retired attempts prevent a direct move.'
           additionalProperties:
             $ref: '#/components/schemas/Allowed'
       required:
@@ -13450,7 +14282,7 @@ components:
         supersededBy: {type: string}
         confirmedBy: {type: string, description: The most recent administrator to re-confirm the standing approval.}
         confirmedByName: {type: string}
-        approverDisabled: {type: boolean, description: Present when the administrator responsible for an active standing approval is disabled.}
+        approverDisabled: {type: boolean, description: Present when the responsible account (confirmedBy or otherwise createdBy) lacks global administrator access through disablement or loss of the global administrator role.}
       required:
       - id
       - revokeName
@@ -13500,7 +14332,7 @@ components:
           description: For a single_use renew grant, restrict use to this parked scheduled order. Copy the named objects from its preview. A changed or already covered renewal returns 409.
         confirmWithSession:
           type: boolean
-          description: Requires orderInstallConfirm for single_use issue, renew, force_renew or reissue_deliver; hostAdoptionConfirm (never orderInstallConfirm) for single_use confirm_worker (one named host into inspect mode; never enable_worker_delivery or initialize_binding); or renewalConfirm for a standing certificate approval. Cannot be combined with password or reauthId. Excludes ACME enrollment and separate re-confirmation or end-date removal actions. Replacing a disabled approver or removing an existing end date requires fresh confirmation.
+          description: Requires orderInstallConfirm for single_use issue, renew, force_renew or reissue_deliver; hostAdoptionConfirm (never orderInstallConfirm) for single_use confirm_worker (one named host into inspect mode; never enable_worker_delivery or initialize_binding); or renewalConfirm for a standing certificate approval. Cannot be combined with password or reauthId. Excludes ACME enrollment and separate re-confirmation or end-date removal actions. Fresh confirmation is required to remove an existing end date or replace an approval whose approver no longer has global administrator access.
         password:
           type: string
           writeOnly: true
@@ -13773,6 +14605,9 @@ components:
       type: object
       additionalProperties: false
       properties:
+        cleanupPending:
+          type: boolean
+          description: The provider did not confirm cleanup for this test. Intentional retention is separate.
         ok:
           type: boolean
         zone:
@@ -13800,6 +14635,7 @@ components:
       - zone
       - record
       - steps
+      - cleanupPending
     NameRef:
       type: object
       additionalProperties: false

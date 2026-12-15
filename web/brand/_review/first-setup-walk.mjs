@@ -49,6 +49,11 @@ export async function firstSetupWalk(page, url, capture) {
     fixed('GET', 'backup-status', { lastBackup: null }), fixed('GET', 'notification-channels', { channels: [] }), fixed('GET', 'discovery/summary', { total: 0, byFinding: {} }),
     fixed('GET', 'updates', { hold: { active: false }, installedVersion: 'test' }), fixed('GET', 'team-access', { teams: [] }), fixed('GET', 'approvals', { approvals: [] }),
     json('GET', 'hosts', () => ({ code: 200, body: { hosts: [live.host], worker_names: [], worker_port: '9443', agent_packages: [] } })), fixed('GET', 'jobs', { jobs: [] }),
+    fixed('GET', `hosts/${host.id}`, { ...host, observations: { inventory: { result: { certificates: [
+      { fingerprint: fp('a'), details: { name: 'Another eligible certificate', dns_names: [host.hostname] } },
+      { fingerprint: fp('b'), details: { name: 'Existing directory certificate', dns_names: [host.hostname] } },
+      { fingerprint: fp('c'), details: { friendly_name: 'Directory listener', common_name: host.hostname, dns_names: [host.hostname] } },
+    ] } } } }),
     // What a confirmation dialog reads to name its objects, and the server's answer that a lab action needs no approval.
     fixed('GET', 'certificates', { certificates: [{ id: binding.certificateId, name: binding.certificateName, environment: 'lab' }] }),
     fixed('GET', 'consumers', { consumers: [{ id: consumer.id, name: consumer.name, environment: 'lab' }] }),
@@ -348,6 +353,128 @@ export async function firstSetupWalk(page, url, capture) {
   await wait("!document.querySelector('#modal').open", 'Allow delivery closed');
   live.host = host;
   live.consumer = consumer;
+
+  // Walk the interrupted delivery from the certificate without navigating via a job or another inventory.
+  const stopped = { id: 'dep_stopped00001', jobId: 'job_stopped00001', state: 'needs_attention', stage: 'issued', mode: 'deploy',
+    consumerId: consumer.id, consumerName: consumer.name, certificateId: binding.certificateId, certificateName: binding.certificateName,
+    versionId: versions[0].id, versionNumber: 3, versionFingerprint: fp('c'), failure: { code: 'binding_ldaps_store_empty' }, bindings: [], endpoints: [], observations: [] };
+  const dc = { ...consumer, bindings: [{ ...binding, reviewToken: fp('d'), versions: [versions[0]], deployment: stopped }] };
+  const certificate = { id: binding.certificateId, name: binding.certificateName, names: [host.hostname], environment: 'lab', state: 'valid',
+    currentVersion: 3, versions: [versions[0]], destinations: [dc], latestIssueJob: null, notAfter: versions[0].notAfter,
+    dnsProfiles: [], actions: { issue: { allowed: true } } };
+  // A legacy wildcard pairing fails before a plan exists. Walk the way out
+  // from that delivery, including the actual request made on confirmation.
+  const wildcard = { ...stopped, state: 'failed', failure: { code: 'binding_ldaps_certificate_name_missing',
+    severity: 'error', summary: 'The exact DNS name is missing.', evidence: { dcFqdn: host.hostname, wildcardOnly: true } } };
+  live.consumer = { ...dc, bindings: [{ ...binding, deployment: wildcard }] };
+  const beforeRemoval = page.requests.length;
+  await page.rules([fixed('GET', `certificates/${certificate.id}`, { ...certificate, names: ['*.lab.example.test'], destinations: [live.consumer] }),
+    fixed('GET', `deployments/${wildcard.id}`, wildcard),
+    fixed('GET', `jobs/${wildcard.jobId}`, { id: wildcard.jobId, kind: 'deploy', state: 'failed', steps: [] }),
+    json('DELETE', base, () => { live.consumer = { ...dc, bindings: [] }; return { code: 204, text: '' }; }),
+    fixed('GET', 'users', { users: [] }), ...rules()]);
+  await page.goto(`${url}/?fixture=wildcard#deployments/${wildcard.id}`);
+  await wait("document.querySelector('#delivery-next-step')", 'legacy name mismatch');
+  assert.equal(await page.exists('[data-action=retry-delivery]'), false);
+  await page.clickText('Review LDAPS binding');
+  await wait("document.querySelector('[data-action=remove-binding]')", 'the matching binding');
+  assert.equal(await page.eval('location.hash'), `#consumers/${consumer.id}?binding=${binding.id}`);
+  await page.click('[data-action=remove-binding]');
+  await wait("document.querySelector('#modal').open", 'review removal');
+  assert.match(await modalText(), /without retrying/);
+  assert.equal(page.requests.slice(beforeRemoval).some(r => r.method === 'DELETE'), false);
+  await page.clickText('Remove binding', '#modal');
+  await wait("!document.querySelector('#modal').open && /No bindings/.test(document.body.textContent)", 'removed legacy pairing');
+  assert.deepEqual(page.requests.slice(beforeRemoval).filter(r => ['DELETE', 'PUT', 'POST'].includes(r.method)).map(r => [r.method, new URL(r.url).pathname]),
+    [['DELETE', '/api/v1/' + base]], 'remove just this binding without a retry, approval or new order');
+  live.consumer = dc;
+  const foreign = { ...adoptView, offer: null, versionId: versions[0].id, target: fp('c'),
+    assessment: { state: 'refused', reason: 'binding_ldaps_served_not_target' },
+    facts: { ...adoptView.facts, consent: false, ntds: { state: 'absent', count: 0 },
+      served: { ...adoptView.facts.served, key_usable: true, names_dc: true, valid_now: true, usage: 'server_auth', managed: false },
+      machine: { state: 'read', count: 2, candidates: [{ fingerprint: fp('a') }, { fingerprint: fp('b') }] },
+      served_names: { friendly_name: 'Current directory service', common_name: host.hostname, issuer: 'Lab issuer',
+        dns_names: [host.hostname, 'directory.lab.example.test'], windows_thumbprint: 'D'.repeat(40) } } };
+  const selected = (hasKey) => ({ ...foreign,
+    assessment: hasKey ? { state: 'rotation', baseline: fp('b') } : { state: 'refused', reason: 'binding_ldaps_ntds_key_missing' },
+    facts: { ...foreign.facts, served_names: undefined, ntds: { state: 'read', count: 1, entries: [{ fingerprint: fp('b'), has_key: hasKey }] } } });
+  live.preflight = [foreign, selected(false), selected(true)];
+  const before = page.requests.length;
+  let resumed = false;
+  const verified = { ...verifiedBinding, versions: [{ ...versions[0], leafNames: { commonName: host.hostname, dnsNames: [host.hostname] } }],
+    endpoints: [{ ...observed, servedFingerprint: fp('c'), configuredFingerprint: fp('c') }],
+    deployment: { ...stopped, failure: null, stage: 'verified', state: 'succeeded', bindings: verifiedBinding.deployment.bindings.map(p => ({ ...p, binding: 'LDAPS' })),
+      endpoints: [{ ...observed, servedFingerprint: fp('c'), configuredFingerprint: fp('c') }] } };
+  await page.rules([json('GET', `certificates/${certificate.id}`, () => ({ code: 200, body: resumed
+    ? { ...certificate, destinations: [{ ...dc, bindings: [verified] }] } : certificate })),
+    json('POST', `deployments/${stopped.id}/retry`, () => { resumed = true; return { code: 202, body: { id: stopped.jobId } }; }),
+    fixed('GET', `deployments/${stopped.id}`, stopped),
+    fixed('GET', `jobs/${stopped.jobId}`, { id: stopped.jobId, kind: 'deploy', state: 'needs_attention', steps: [] }),
+    fixed('GET', 'users', { users: [] }), ...rules()]);
+  await page.size(1280, 800);
+  const checkButton = '[data-action=first-setup-check]';
+  await page.goto(`${url}/?fixture=setup-delivery#deployments/${stopped.id}`);
+  await wait(`document.querySelector('${checkButton}')`, 'empty store on the delivery');
+  assert.equal(await page.exists('[data-action=retry-delivery]'), false);
+  await page.goto(`${url}/?fixture=setup-certificate#certificates/${certificate.id}`);
+  await wait(`document.querySelector('${checkButton}')`, 'empty store on the certificate');
+  assert.equal(await page.eval(`document.querySelectorAll('${checkButton}').length`), 1);
+  assert.equal(await page.exists('[data-action=retry-delivery]'), false);
+  assert.equal(page.requests.slice(before).some((r) => r.method === 'POST'), false);
+  await page.click(checkButton);
+  await wait("/Check NTDS selection/.test(document.querySelector('#modal-body').textContent)", 'one version goes straight to the agent check');
+  assert.match(await modalText(), /NTDS Personal does not exist/);
+  assert.match(await modalText(), /Copy only that certificate/);
+  for (const word of ['Friendly name', 'Current directory service', 'Common name (CN)', 'DNS names (SAN)', 'directory.lab.example.test', 'Lab issuer'])
+    assert.ok((await modalText()).includes(word), word);
+  assert.doesNotMatch(await modalText(), /Another eligible certificate|Existing directory certificate/);
+  assert.match((await modalText()).replace(/\s/g, ''), new RegExp(fp('b')));
+  assert.doesNotMatch(await modalText(), /adopt|approval|consent|Retry delivery/i);
+  assert.equal(await page.exists('#modal [data-action=retry-delivery]'), false);
+  assert.equal(await fits(), true);
+  if (capture) await page.shot('first-setup-current-selection', { viewport: true });
+  await page.size(390, 844);
+  await page.click('#modal .first-setup-result summary');
+  const identity = await page.text('#modal .first-setup-result details');
+  assert.ok(identity.includes('D'.repeat(40)) && identity.replace(/\s/g, '').includes(fp('b')) && !identity.includes(fp('a')), 'only the served leaf');
+  assert.equal(await page.exists('[data-lookup]'), false, 'no PowerShell needed with a current worker');
+  assert.equal(await fits(), true, 'Windows instructions fit at phone width');
+  await page.click('#modal .first-setup-result summary');
+  await page.size(1280, 800);
+  await page.clickText('Check NTDS selection', '#modal');
+  await wait("/Check the NTDS private key link/.test(document.querySelector('#modal-body').textContent)", 'a matching fingerprint alone is insufficient');
+  assert.match(await modalText(), /fingerprint matches/);
+  assert.doesNotMatch(await modalText(), /Review delivery|Review adoption|Copy only/);
+  assert.equal(await page.exists('#modal [data-action=retry-delivery], #modal [data-action=deliver]'), false);
+  await page.clickText('Check NTDS selection', '#modal');
+  await wait("document.querySelector('#modal [data-action=retry-delivery]')", 'rotation offers the original job');
+  assert.match(await modalText(), /Review delivery of version 3/);
+  await wait("/Existing directory certificate/.test(document.querySelector('#modal-body').textContent)", 'older agent falls back to inventory by digest');
+  assert.doesNotMatch(await modalText(), /Another eligible certificate|Friendly name|Common name \(CN\)/);
+  await page.click('#modal [data-action=retry-delivery]');
+  await wait("/Resume delivery to DC01/.test(document.querySelector('#modal-body').textContent)", 'ordinary retry review');
+  assert.match(await modalText(), /version 3/);
+  assert.doesNotMatch(await modalText(), /NTDS Personal is empty|Check LDAPS setup/);
+  assert.deepEqual(page.requests.slice(before).filter((r) => r.method === 'POST').map((r) => new URL(r.url).pathname),
+    [`/api/v1/${base}/preflights`, `/api/v1/${base}/preflights`, `/api/v1/${base}/preflights`, '/api/v1/approvals/preview'], 'three reads and a review, no write or new approval');
+  await page.clickText('Resume delivery', '#modal');
+  await wait("!document.querySelector('#modal').open && /1 of 1 verified/.test(document.body.textContent)", 'server verified the resumed version');
+  assert.equal(posts(`deployments/${stopped.id}/retry`).length, 1, 'only the existing delivery resumes');
+  assert.deepEqual(body(`deployments/${stopped.id}/retry`), { reviewedBindings: [fp('d')] });
+  assert.equal(await page.exists(checkButton), false, 'no setup loop after live verification');
+
+  live.consumer = { ...dc, bindings: [verified] };
+  await page.goto(`${url}/?fixture=setup-proof#consumers/${consumer.id}`);
+  await wait("document.querySelector('.endpoint-facts')", 'three sources on the resumed binding');
+  const columns = await page.eval("[...document.querySelectorAll('.endpoint-facts > div')].map(e => e.innerText)");
+  assert.equal(columns.length, 3);
+  for (const column of columns) {
+    for (const word of ['Directory listener', 'CN', host.hostname, 'DNS SAN']) assert.ok(column.includes(word), column);
+  }
+  if (capture) await page.shot('binding-certificate-comparison', { viewport: false });
+  await page.size(390, 844);
+  assert.equal(await page.eval('document.documentElement.scrollWidth <= innerWidth'), true, 'three certificate identities fit on a phone');
+  await page.size(1280, 800);
 
   assert.deepEqual(unexpected.filter((p) => !/\/(notifications|reports|teams|users|discovery|acme)/.test(p)), [], 'the walk made no call outside the contract');
   assert.deepEqual(page.problems.filter((p) => !/404|not found/i.test(p)), [], 'no script errors');

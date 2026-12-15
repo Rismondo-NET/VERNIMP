@@ -121,6 +121,10 @@ func (s *Service) UpdateDrained(ctx context.Context) (bool, error) {
 // The channel ends each plan call key with a hex encoded SHA-256 digest.
 var planReadDigest = regexp.MustCompile(`/[0-9a-f]{64}$`)
 
+func invalidatedPlanRead(o store.RetireOperation, planJob string) bool {
+	return deliveryReads.InvalidatedPlanRead(o, planJob) && planReadDigest.MatchString(o.CallKey)
+}
+
 // Take a fresh snapshot at preview, admission and drain, using the same rule.
 // Older servers invalidated unclaimed plan reads as "unknown". They never
 // left the server. Keep their history and never infer safety from age alone.
@@ -150,7 +154,7 @@ func (s *Service) installBlocker(ctx context.Context) (*updates.InstallBlock, er
 		if err := rows.Scan(&o.State, &o.Lease, &o.Expires, &o.JobID, &o.CallKey, &o.Kind, &o.Artifact, &o.Password, &planJob); err != nil {
 			return nil, err
 		}
-		if deliveryReads.InvalidatedPlanRead(o, planJob) && planReadDigest.MatchString(o.CallKey) {
+		if invalidatedPlanRead(o, planJob) {
 			continue
 		}
 		reason := "A host operation is still in progress. Wait for the agent to report, then refresh status."

@@ -230,9 +230,8 @@ func (s *Service) standingDisplay(ctx context.Context, q store.Querier, a *Appro
 }
 
 func (a Approval) approverDisabled(ctx context.Context, q store.Querier) (bool, error) {
-	var disabled bool
-	err := q.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM users WHERE id=? AND disabled=0)`, a.approver()).Scan(&disabled)
-	return disabled, err
+	active, err := isActiveGlobalAdmin(ctx, q, a.approver())
+	return !active, err
 }
 
 func (s *Service) standingCandidates(ctx context.Context, q store.Querier, certificateID string) ([]Approval, error) {

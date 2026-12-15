@@ -41,7 +41,8 @@ test('DNS rows keep Test visible and put the credential change behind a keyboard
   assert.match(visiblePart(refused), /data-action="replace-dns"/, 'a refused credential shows its fix first');
   assert.match(refused, /popover>[^]*data-action="test-dns"/);
   const journal = rowOf(text, 'Journal DNS');
-  assert.doesNotMatch(journal, /popovertarget/);
+  assert.doesNotMatch(journal, /data-action="test-dns"/);
+  assert.match(journal, /popover>[^]*data-action="edit-dns-zones"[^]*data-action="delete-issuer-profile"/);
   assert.match(journal, /Test this DNS profile by issuing[^]*<div class="row-actions">\s*<button[^>]*data-action="replace-dns"/,
     'the help sits with the provider, not in the action column');
 });

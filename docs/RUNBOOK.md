@@ -2,6 +2,66 @@
 
 [Operations](operations/README.md) · [Installation](installation/README.md) · [Host agents](agents/README.md)
 
+## Change a password or remove local access
+
+For your own local account, select **Change password** beside **Sign out**. Enter the current password and the new password twice. Use at least 12 characters. Sign in again with the new password. All sessions and MCP tokens for that account end. Create replacement tokens only where still needed.
+
+For another account, a global administrator opens **Settings → Users**. Confirm each change with your own password or a fresh Microsoft sign-in. A prior approval or a sign-in choice cannot confirm account changes. Keep at least one enabled local administrator with a tested recovery password. Another administrator cannot reset, demote or retire that last account.
+
+- **Reset password** replaces a local password. Give the user a unique password privately and ask them to change it after signing in. The reset does not enable a disabled account.
+- **Change role** replaces global access. Review **Settings → Teams** separately because team memberships stay in place. Both password resets and role changes end all sessions and revoke MCP tokens for this account.
+- **Disable** blocks sign-in until another administrator enables the account. Use this when the person might return or a directory account needs to be blocked here. LDAP and Microsoft passwords belong to the directory. Review their group mappings under **Settings → Sign-in**.
+- **Retire** permanently disables another local account and removes its password hash. The user name stays reserved. History and references remain available. This cannot be undone. Create a different account and explicitly assign its access if needed.
+
+Disabling, retiring or removing global administrator access revokes unused single-use approvals. Standing approvals stay in force. The **Disable** and **Retire** dialogs list what will continue. Cancel to leave the account and approvals unchanged. Review each alert under **Approvals** as a global administrator.
+
+- For unattended certificate renewal, choose **Re-confirm** to take responsibility without changing the certificate, bindings, actions or end date. Re-confirming or replacing an approval after the approver loses access requires fresh confirmation. If you opened an earlier preview, review the new one first.
+- For an **ACME enrollment grant**, check the linked enrollment profile and expiry. Replace the grant through the profile using a new single-use approval or revoke it. The 90-day limit still applies. Re-confirmation and removal of the end date are unavailable.
+
+Restoring global administrator access closes the account's outstanding review alerts. It does not restore revoked approvals, sessions or tokens.
+
+## Pause requests or enrollment without a code
+
+Open **Settings → Users → Requests and host enrollment** as a global administrator. Confirm each change separately. The server applies the restriction immediately and keeps it across restarts. If another administrator changes a setting while you review it, reload Users first.
+
+- **Certificate requests** controls portal and agent submissions, request codes and approvals. While paused, **Requests** still lets you **Decline** a computer request or **Reject** a portal request with a reason. A pause or inactive host can prevent approval while the request stays pending. Check the host in **Hosts** or resume requests and refresh the list before approving.
+- **Automatic review** only permits the exact nonproduction rules already configured in `request_policy.preauthorized`. Turning it off requires a person to review new requests. A previously approved request that loses its required authorization before execution can fail. Check the request status before resubmitting.
+- **Enrollment without a code** controls both new and pending adoptions. **Hosts outside known networks** also requires enrollment without a code to be on. These settings leave existing enrolled agents and code-based enrollment alone.
+
+Turn the same setting back on to restore access. Reopening a parent restores its previous subordinate choice within server limits. The console cannot override `request_policy.disabled`, `disable_worker_adoption`, `disable_unassigned_worker_adoption` or a disabled worker listener. Exact requester, reviewer, team, template, destination and name rules remain in server configuration. Production approvals always apply separately.
+
+## A DNS profile has the wrong zones
+
+As a global administrator, open **Settings → DNS providers → More → Edit zones** on the affected row. Review the entire list, enter one zone per line and choose **Save zones**. The server checks the stored credential format locally. Saving keeps the provider, credential, credential status and environment. It makes no DNS change. Review the DNS plan before issuing. A production DNS test still requires its own single-use approval.
+
+An agent-backed profile uses the agent for the actual challenge. Check its environment and delivery mode if validation fails. A staging profile must stay inside the staging zones. For another environment or an existing certificate, create a separate profile with a credential scoped to the intended zones. If another administrator changed the list, reopen it and compare before saving.
+
+## Check a DNS test record after incomplete cleanup
+
+A DNS provider can decline a removal, delay it or lose the reply. VERNIMP keeps the profile and credential available and blocks zone edits and deletion. Another successful test can remove only its own value. A provider that retains records by design reports that separately.
+
+1. As a global administrator, open **Settings → DNS providers → Review cleanup** on the affected profile. The DNS validation step in setup links here too. Check the environment, record name and exact `vernimp-dns-test-` value. The name can be a delegated destination.
+2. Respect any provider wait time. Inspect the TXT values at the provider once outstanding requests have settled. If the test value remains, have the authorized DNS administrator remove only that value under the normal change policy. Production DNS changes still need named approval. Keep other TXT values, the record set and any CNAME intact.
+3. Check again at the provider. If you cannot establish that the value is absent, leave the hold in place. Otherwise confirm the checkbox and choose **Record check**. This records your check in History without making a DNS call or granting an approval. Repeat for any remaining values. Retry the zone edit or deletion separately.
+
+Earlier failed tests may lack a separate cleanup result. Check each indicated value, including any from overlapping tests whose results cannot be distinguished. If a test has no recorded finish, wait for it to complete. For an interrupted test, find the original record and value in **History** under `dns_profile.test.started`, check the provider as above and investigate the interrupted run. An unfinished test stays blocked and cannot be acknowledged as a finished test. Do not edit History.
+
+## Remove an unused DNS or CA profile
+
+Choose **Delete profile** under **Settings → Certificate authorities**, or **More → Delete profile** under **Settings → DNS providers**. Check the environment and type the current name exactly. This removes the local profile and its saved DNS or EAB credentials, including superseded copies. The provider account and DNS records stay unchanged. History remains available by the original ID. Recreating the profile requires new input and gives it a new ID.
+
+Only unused DNS, AD CS and unregistered ACME profiles qualify. Keep manual and VERNIMP CAs, account keys and order history. Certificates, templates, team access, pending requests, jobs, active approvals and server request rules can block removal. Review each dependency where it is managed. Never remove an assignment solely to bypass this check. For DNS test holds, follow the cleanup steps above.
+
+## DNS checks use the wrong resolver or grant reminders arrive too late
+
+Open **DNS and issuance settings** in **Settings → DNS providers**, **Certificate authorities** or **ACME enrollment**. Select the servers in order, leaving unwanted slots unused. Keep at least one entry in every configured list. Recursive servers answer challenge lookups and public endpoint checks. Without explicit recursive servers, challenge lookups can use host DNS, while public endpoint checks require explicit configuration. Each pinned zone keeps its own authoritative list. Incoming enrollment uses a separate private resolver list. Choose 1 to 90 days for the grant warning. The installation default is 14 days unless configured otherwise. Changing a reminder does not extend an approval.
+
+Saving affects subsequent lookups, new validation attempts and the next alert sweep. To undo a preference, select the values shown under **Server limits and trust** in their installed order and enter the installed warning interval. When these installation settings change, the service keeps selected servers still allowed for each purpose at restart. If none remain for a list, its new installation defaults apply. The warning interval returns to its installation default. Review the notice and save the desired choices again.
+
+Within each installed server list, only the first occurrence of an address counts. Use ASCII zone names with at most one trailing dot. The service treats `Example.Test.` and `example.test` as the same zone and displays `example.test`. If startup reports a duplicate zone in `dns_zone_servers`, review the trusted servers for that zone, keep a single entry with the intended addresses in order and restart the service.
+
+Adding trusted destinations or changing what qualifies as staging requires a host configuration change and service restart. Review `dns_resolvers`, `dns_zone_servers`, `acme_validation_resolvers`, `staging_zones`, `staging_directories`, `private_acme_directories` and `issuing_ca_trust_anchors` under installation change control. Private directory pins and root fingerprints determine trust. The console displays them read-only. For a binary downgrade across migration 0077, restore the matching pre-upgrade backup and keys.
+
 ## A previous destination is no longer available
 
 When replacing a standing approval, compare the current destinations and actions. **Show previous binding IDs** lists old entries that are no longer available to select. Recreating a binding gives it a new ID even when its host and service look the same. The old permission cannot transfer to it. Select the new destination only if you intend to authorize it. If the approval allows delivery, check which systems will receive the private key.
@@ -31,6 +91,14 @@ Under **Hosts → Bulk enrollment codes**, expand the device count to see curren
 
 Going back to an earlier release does not keep this history. An earlier server refuses to open a database that a later release has migrated, so it never shows newer records. To go back, restore the backup taken just before the update, using the release that wrote it. Follow [Restore an archive](#restore-an-archive) and the rollback limits under [A platform update stopped](#a-platform-update-stopped). The restored data knows nothing that happened after the backup: deleted codes, adoptions, device requests, renamed or removed consumers and deliveries are back in their earlier state or missing. A restore revokes every bulk code. Create fresh codes for any installations still to come, and review the hosts and requests before resuming work.
 
+## Remove a consumer and keep its delivery history
+
+Open **Consumers** and choose the system. Remove bindings you no longer want to manage. If a stopped attempt is waiting for review, open it and check what happened before closing it. Finish any open requests or jobs and resolve active approvals.
+
+- Choose **Remove consumer…** if the system was never used or only has retired attempts.
+- Choose **Remove from inventory…** if only completed deliveries or imports and retired attempts remain. The name becomes available again. Past deliveries retain their original identity. VERNIMP leaves the host and its certificates alone.
+- If the system still has unfinished changes, open the delivery to see what happened. **Pause scheduling** prevents future automatic deliveries while you investigate.
+
 ## A host needs a certificate
 
 1. Check **Hosts** for an active enrollment and a recent poll. **Inspect host** refreshes Windows service detection. An absent service is excluded. On a domain controller, look for LDAPS. For a key and certificate without a service change, choose **Windows Certificate Store**.
@@ -38,22 +106,73 @@ Going back to an earlier release does not keep this history. An earlier server r
 3. In **Requests**, review the computer and the intended use. Verify the requester separately. **Approve and continue** records the decision and opens setup. It issues no certificate by itself. A different pending request for the same host must be reviewed before another can be submitted. With `request_policy.disabled` set to `true`, new requests and code offers stop. Administrators can review and decline pending requests while the policy is disabled. Approval requires requests to be enabled.
 4. Choose or create the certificate and pair it. Check the host and every binding on it before **Allow delivery…**: it can deliver a version that is already waiting at once. Follow production approval prompts. Confirm **Bound** for a store import or check the actual service and its live probe. Store imports keep earlier certificates and have no automatic reversal.
 5. To undo an unused consumer, use **Remove consumer…**. If the page offers **Review stopped delivery**, open it and choose **Retire delivery…**. No approval or retry is needed. Choose **Review consumer** to check removal again. Attempts retired before any write remain under **Deliveries → Retired deliveries** and no longer block removal. Other deliveries still keep the consumer in inventory. Use **Pause scheduling** to stop automatic delivery. To give it a clearer name, use **Rename…**. Bindings, schedules, history and permissions stay attached. See [Rename, remove or pause a consumer](consumers/README.md#rename-remove-or-pause-a-consumer).
-6. If a stopped delivery belongs to a binding you no longer want, remove the binding instead of retrying. If the binding is already gone, use **Retire delivery…**. See [When Retry is the wrong answer](consumers/README.md#when-retry-is-the-wrong-answer).
+6. If a stopped delivery belongs to a binding you no longer want, remove the binding instead of retrying. For an LDAPS certificate missing the exact domain controller name, choose **Review LDAPS binding** on the delivery, then **Remove binding…**. This stops future delivery through that binding and leaves the service and its installed certificate in place. If the binding is already gone, use **Retire delivery…** when offered. See [When Retry is the wrong answer](consumers/README.md#when-retry-is-the-wrong-answer).
+
+## Correct a management address or move a consumer
+
+Global administrators can make these changes from the **Connection** panel on a consumer. To change only the label, use **Rename…** instead.
+
+1. If the destination already exists, choose **Move consumer…**. If the same identified device now listens on another management port, choose **Change port…**. Enter the port and its API token. VERNIMP verifies the listener against the existing trust settings and device identity before changing the port and token together. All consumers keep their bindings. Saved check addresses stay the same. Checks that follow the management address use the new port on the next delivery. The normal production credential approval applies. To undo, use the same action with the original port and its token. Use **Connect another device…** for a different system. For a connection that has never identified its device, choose **Change address…** here or under **Consumers → Connections**. Check the new address, compare the certificate fingerprint with the device or enter new trust manually, and enter a fresh token. Changing the address again clears trust and the token. **Save new connection** keeps the original connection and its credentials in place. A shared connection lets you choose one consumer at a time.
+2. Select a connection of the same type and environment. For an enrolled agent, check **Hosts** for an active destination on the same platform. The console manages its own address separately. For a team consumer, review **Settings → Teams → Target connection access** and grant access to the new connection before moving. A consumer without a team uses a connection without team grants.
+3. **Move consumer** changes only the connection of an unused consumer. You can move it back while it remains unused. Bindings, delivery history (including retired attempts), open work, approvals, discovery claims and preauthorized request rules keep the original consumer on its connection. **Create replacement** then creates a paused consumer. Review each service, add its binding and obtain any required approvals. Check delivery before resuming scheduling.
+
+The original schedule continues until you pause it. Check queued work separately. Keep the original target and bindings available for rollback. Neither saving a connection nor moving a consumer installs a certificate.
+
+## Correct DNS names on a managed certificate
+
+Open **Certificates**, choose the certificate and select **Change names…** as a global administrator. Enter the complete DNS name list. For a certificate with an explicit identity, review the common name. The subject, IP addresses, template version, owner, issuer, DNS providers, key policy and renewal timing stay the same. The server checks team permissions, template rules and DNS coverage again. If a template changed, review its current version before creating a new definition.
+
+**Create paused replacement** opens a separate certificate. No order is placed. Review the names and choose **Issue** when ready. Review bindings and approvals for the new certificate separately. Resume renewal when ready. The original keeps its schedule, versions, keys, bindings, approvals and history. Pause it separately if needed. To abandon the change before issuance, remove the unused replacement from inventory.
+
+Restore archived entries first. For manual signing or an external CSR, start a new CSR with the corrected names. For an ACME client enrollment, correct the request in the client. For a certificate limited to existing CA authorizations, choose **New certificate** and review validation for the new names.
+
+## Stop one delivery and keep its bindings
+
+Open **Deliveries**, select the version and consumer, then choose **Stop delivery…**. A global administrator can end a queued, failed or parked delivery before any write starts. The confirmation covers every binding in this attempt. All bindings and approvals stay in place. The service keeps its installed certificate. This job cannot run again, even after a restart. The next certificate version can still be delivered. To deliver the same version later, start a new delivery from the binding.
+
+If work is already running, wait for the job to settle. If the result is uncertain, open the job, check the host and use the offered upload or activation check before deciding on recovery. Review **Roll back delivery** if the target changed. For a first setup, review the binding. **Stop delivery** never cancels a rollback or abandons a worker lease. When the original bindings are already gone, **Retire delivery…** remains available for an attempt that changed nothing.
+
+Look under **Deliveries → Retired deliveries** for the original plan, failure and job history. The delivery alert closes only if no other failure still needs attention. An earlier rollback warning or unverified restore can keep it open. If the console cannot confirm the response, reload the delivery to check the outcome before doing anything else.
+
+If a previous delivery becomes current again, it uses the endpoints you last saved on the binding. A check of an old endpoint cannot verify a new one. Use **Check live** or wait for the next scheduled check.
+
+## Correct verification endpoints
+
+Under **Consumers**, open the binding and choose **Edit endpoints…**. Enter up to eight hosts and ports. Leave the server name blank to use the host. **Save endpoints** changes future checks, including checks during retries and rollbacks. It leaves the service and its installed certificate alone. Use **Check live** after delivery to see what the endpoint serves.
+
+Only optional checks allow an empty list. A control connection needs an endpoint. The target supplies some endpoints, including LDAPS. Those cannot be edited here. Certificate stores and other read-back-only bindings have no live endpoint. If a job is working on the binding, wait for the job to finish and save again.
+
+## Delete an unused certificate template
+
+In **Settings → Certificate authorities**, open **Templates…** on the CA profile. An administrator can choose **Delete…** on an unused named template. Check the template and CA names before confirming. This deletes all versions of that template. The built-in CA defaults remain. If the template is assigned, use **Change template…** on each certificate first and reload the template list.
 
 ## A certificate is missing from a team binding
 
 Check which team owns the consumer. The team binding dialog lists only certificates owned by that team. To add one, open **Certificates** and choose **New certificate** for the same team. If that action is unavailable, ask an administrator to check your team access and the certificate sources granted to the team. Then return to **Consumers** and choose **Add a binding**.
 
+## Manage device addresses
+
+Open **Settings → Device addresses** as a global administrator. Production, Lab and Staging have separate lists. Each shows the installation defaults, individual addresses added here and the connections, delivery checks and agents that could use them. A DNS name can change, so the review includes all potential users in the environment. Unassigned agents are also shown for review.
+
+1. Check the environment with the device owner. Enter one private IPv4 or IPv6 address per line. Choose **Review addresses**. The server accepts up to 32 at once and 256 active console entries per environment. Network ranges, hostnames, loopback and protected destinations cannot be added here.
+2. Review the exact IPs and affected services. Confirm with your own password or a fresh directory sign-in. A change applies immediately to new checks, connections and agent access. It changes no Discovery, DNS or CA policy and grants no permission to issue or deliver certificates.
+3. If another administrator changes the list or its users, refresh and review again. If the save response was lost, check **Device addresses** and **History** before retrying. An identical confirmed retry of the latest change has no additional effect.
+4. To undo a grant, choose **Remove…** and confirm. Existing work may already be connected. Future operations that need the address can fail. The address stays reserved for its original environment, even for an agent adopted from an unassigned network. To undo removal, add it back to the same environment.
+
+The service never edits installation files. For installation-wide network changes use `vernimp-installer reconfigure` for `device_allow_cidrs` and the server configuration for `lab_networks` and `staging_device_networks`. Preserve existing entries and check installer status. After the service restarts with changed defaults or private CA destinations, console grants are paused for review. Restoring a backup also pauses grants. Acknowledging the restore does not reactivate them. Review installation defaults and choose **Allow again…** only for addresses still needed. Remove redundant grants if the installation already covers the IP.
+
 ## Read current certificate is refused for a new connection
 
-**Read current certificate** in a new connection (also inside **Add consumer → New connection**) checks the management host the way saving does, without the API token and before anything is sent to the device. A refusal shows its reason at the field to correct and the next step in **First connection**. In manual trust mode, **Check address again** repeats only the address check and keeps the pins and CA you entered. The console never shows the addresses the name resolved to or the configured networks. The audit record of the refused read holds the reason code. A refused save or environment change is recorded as a denied request, except for a name that does not resolve, which is an input error. Entering pins or a CA manually does not bypass this check: saving checks the address again.
+In **Add consumer → New connection** or **Add connection**, choose **Check address** before entering a token. The server resolves the management host and shows its current answers to a global administrator. No device request or API token is involved. The same review appears when **Read current certificate** finds a missing address. Select only IPs you have independently verified. Confirm the named change in the form. VERNIMP checks again and keeps the connection details, manual pins and CA certificates. A certificate read still requires you to compare the fingerprint before trusting it.
+
+Ordinary refusal responses carry the reason and environment only. The audit records the address check and any change. The server checks every address again on save, including in manual trust mode. A save that actually sends a credential clears that field afterward.
 
 | Reason (code) | Correct it |
 | --- | --- |
 | Name does not resolve (`device_name_unresolved`) | Check the spelling. The name must resolve on the VERNIMP server, not only on your computer; a multicast DNS name such as a `.local` name may not. Or enter the device's IP address. |
-| No device addresses for the environment (`device_addresses_not_configured`) | The list of that environment is empty. If the device belongs there, add its network: production with `vernimp-installer reconfigure` (`device_allow_cidrs`), lab and staging in `lab_networks` and `staging_device_networks` in the server configuration, then restart. Otherwise choose the device's environment. |
-| Outside the device addresses (`device_address_outside_environment`) | Choose the environment the device belongs to, or add its network to that environment's list as above. Approve only the intended network. |
-| One address outside (`device_address_partly_outside`) | Every address of the name must be inside the list, IPv6 included. Remove the stray record from DNS, use a name or address with only listed addresses, or list that network too. |
+| No device addresses for the environment (`device_addresses_not_configured`) | Check the environment and select the verified private IPs in the form. |
+| Outside the device addresses (`device_address_outside_environment`) | Choose the correct environment or allow the missing private IPs there. |
+| One address outside (`device_address_partly_outside`) | Every address of the name must be inside the list, including IPv6. Correct DNS or allow only the confirmed addresses. |
 | Public address in the lab (`device_address_not_private`) | Lab devices must use private addresses. Use the private address or another environment. |
 | Loopback (`device_address_loopback`) | Enter the device's own address. Only a lab connection may use loopback, and it needs both: **Allow a loopback address** on the connection and the loopback network in `lab_networks`. With the box ticked but the network missing, the refusal is `device_address_outside_environment` or `device_addresses_not_configured` for the lab. |
 | Never contacted (`device_address_blocked`) | Link-local, multicast, shared (100.64.0.0/10) and platform addresses cannot be allowed by any list. Use the device's routable address. |
@@ -65,10 +184,32 @@ After a change to the server configuration, read the certificate again. A change
 A host adopted from a network in no environment may use the worker channel from its one reviewed address. That does not let the server check endpoints there. Adding or changing such an endpoint is refused with `endpoint_not_allowed`, which names the address and the network setting. Nothing is written to the host.
 
 1. Keep the binding without an endpoint where its kind allows that, for example the Windows Certificate Store. It ends at **Bound**.
-2. If the endpoint must be checked live, ask the server administrator to add the address to the network list of the host's own environment (`lab_networks`, `staging_device_networks` or `device_allow_cidrs`). That needs a restart. From then on the list decides for the host as well.
+2. If the endpoint must be checked live, a global administrator can add its private IP in **Settings → Device addresses** in the host's own environment. The list then decides for the host as well.
 3. If the address belongs in another environment's list, the host is refused from it after the change. Enroll it again for that environment.
 
 Do not widen a list beyond the addresses you reviewed.
+
+## Findings for certificates in inventory
+
+Open **Discovery → Managed certificates** to review the newest version of each active certificate. Entries with findings appear first. Open the certificate to see its destinations. To find out what clients actually receive, check the service live.
+
+## Find the certificate a service uses
+
+Open **Hosts**, choose the computer and look at **Agent diagnostics**. On Windows choose **Certificates and bindings** in the agent's **Status** window or **Diagnostics: certificates and bindings…** in the tray menu. This opens the signed-in host view. If the name matches more than one enrollment, choose the correct computer from Hosts.
+
+**Inspect host** refreshes the report without delivering anything. Check **Last contact** and **Last inspection** first. A service can be present without a managed binding. Check **Inspection coverage** for a missing service. A partial read, a candidate in a store or an empty result cannot establish what a client receives.
+
+On the consumer or delivery, compare **Intended**, **Configured on the system** and **Served on the wire**. The first is the requested version, the second is the last selection read back, and the third is the certificate the server actually saw. **Check live** refreshes the third column. The common name and DNS SANs come from the corresponding certificate. Up to 16 DNS names are recorded by a live check. Windows can supply a friendly name and up to four DNS names from the last inspection. A Windows friendly name is local metadata. A name marked **VERNIMP** is the inventory label.
+
+Compare SHA-256 if two names look alike. A missing name on an old check stays unknown unless the same leaf is already identified. The new observation fields require schema 73. To return to an earlier server version, restore the backup taken before the upgrade.
+
+### Check a Linux download while the host is offline
+
+1. On a host running Linux agent 0.1.29 or later, run `sudo vernimp-agent diagnostics`. Find the intended SHA-256 under **Certificates fetched by this agent**. A staged copy can be an earlier version. Check the delivery in VERNIMP to see if work is queued.
+2. Under **Local files and service bindings**, compare the path, unit and SHA-256. A changed companion file or a withdrawn grant prevents confirmation. A matching PKCS#12 file still needs a binding read with its password. For an unfinished activation, check the files and the service before following [Linux recovery](agents/README.md#roll-back-safely). Leave the journal and cache in place.
+3. When the host reconnects, run **Inspect host**. **Certificates in allowed PEM files** can include unmanaged certificates. Compare the binding read time with the inspection time. Use **Check live** on the binding to verify the service.
+
+See [Linux certificate diagnostics](agents/README.md#see-which-certificates-the-linux-agent-downloaded) for the limits of each result.
 
 ## An LDAPS binding names the wrong domain controller
 
@@ -85,11 +226,17 @@ An empty `NTDS\My` store on the domain controller does not prove that LDAPS is i
 
 ## Set up LDAPS on a domain controller for the first time
 
-VERNIMP renews LDAPS only from the one certificate selected in `NTDS\My`. When that store is empty, a delivery parks with `binding_ldaps_store_empty`. A first setup fills it once, for one binding, under its own approval. Only a global administrator can do it in the console, and only a host administrator can allow it on the domain controller. See [Active Directory LDAPS](agents/README.md#active-directory-ldaps) for the store rules.
+VERNIMP rotates the certificate selected in `NTDS\My`. When that store is empty, a delivery waits with `binding_ldaps_store_empty`. LDAPS may already be running. Check the selection before retrying or ordering another certificate. See [Active Directory LDAPS](agents/README.md#active-directory-ldaps) for the store rules.
 
-1. **Check.** Open the consumer of the domain controller. In the LDAPS binding, under **LDAPS first setup** (shown before the first delivery and after a delivery stopped for a reason a first setup addresses), choose **Check LDAPS setup…**. The agent only reads: port 636, `NTDS\My`, the certificates in Local Computer Personal that Windows could select on its own, and whether the local consent is in place. Nothing is written.
-2. **Read the result.** It names one of these outcomes:
-   - **Already set up: no first setup is needed.** One certificate is selected in `NTDS\My` and port 636 serves it. Use ordinary delivery; it rotates that selection.
+1. As a global administrator choose **Check LDAPS setup…** on the certificate, the waiting delivery or the LDAPS binding. With one valid version the read starts immediately. With several, choose the version to evaluate. The agent reads port 636 and the local certificate stores. This works in **Inspect only** mode. Keep that mode until you have reviewed the result. If the agent cannot perform the check, choose **Update the Windows agent** and return after it reports the new version. A stopped delivery stays on hold. Ordinary preview and delivery remain available for new bindings on older agents.
+   - Before resuming a delivery that stopped before planning, review every listed service and endpoint. One retry can change several services. If the list fails to load, choose **Review delivery again…**. This only reloads the list.
+   - If the bindings change before the plan is saved, the server refuses the retry or parks it with `binding_review_changed`. Reopen the consumer, check LDAPS again and review the new list before confirming. The generic job retry cannot replace this review.
+2. Follow the result. Only adoption and first activation continue to steps 3–5.
+   - **Select the current LDAPS certificate in Windows.** The controller serves an eligible certificate outside VERNIMP. NTDS Personal may be empty or may not exist yet (`absent`). If the agent cannot read the store (`unavailable`), leave it unchanged. Check AD DS and the agent’s access, then run the check again.
+     1. On the named controller, open MMC and add the Certificates snap-in for Local Computer. In **Local Computer → Personal**, use **Compare fingerprints** to match the served certificate’s Windows thumbprint exactly. Older agents may show **Find the Windows thumbprint** with a read-only lookup. Names and issuer are hints. The agent sends `served_names` only for a standalone preflight. Internal delivery checks reject the field.
+     2. Add Certificates for the Active Directory Domain Services service account on the same host. Open **NTDS → Personal**. Stop if it will not open, already contains an entry, the certificate changed or the match is uncertain. If the match is unique and has its private key, copy only that certificate with its key association. Keep the originals in place. Choose **Check NTDS selection**. This only reads the stores and port 636.
+   - **Check the NTDS private key link.** A matching fingerprint alone is insufficient. If the NTDS copy lacks its own link (`binding_ldaps_ntds_key_missing`), ask the host administrator to check the association with the existing private key in MMC. Leave the original in place. Choose **Check NTDS selection** again after the correction.
+   - **NTDS Personal matches port 636.** The one NTDS entry matches the served fingerprint and Windows reports a private key link. Choose **Review delivery…** when offered. For a stopped delivery, **Resume delivery** continues the same job with the same version. The usual delivery permissions apply. This path needs no first-setup consent, adoption or another certificate order. Only the server’s live endpoint check establishes verification.
    - **Port 636 already serves a certificate that VERNIMP can adopt.** Choose **Review adoption…**. Adoption pins the served certificate in `NTDS\My`. Nothing is imported and no key is sent.
    - **Nothing is served or selected yet: this needs a first activation.** Choose **Review first activation…**. Only a first activation imports the version with its private key into Local Computer Personal before pinning it.
    - **A first setup is not safe here yet**, **The check could not establish enough to decide** or **An earlier first setup is unfinished on the host**: follow the next step shown. No first setup is offered.
@@ -113,6 +260,18 @@ A stopped or starting NTDS service (`binding_ldaps_dc_unavailable`) is retried a
 - **Unfinished on the host** (`binding_ldaps_initialize_pending`). Nothing else is written to LDAPS until the same job is retried. If that job has ended and `NTDS\My` holds no entry of the agent, the host administrator runs `Clear-WorkerHold.ps1 -LdapsSetup` in an elevated console and types `CLEAR`. It checks the store and port 636 again, changes only the agent's journal and withdraws the local consent. It refuses while the agent's entry is in the store, while port 636 does not show the state from before, and while the store cannot be read. Then start again from **Check LDAPS setup…**; a new approval and a new local consent are needed.
 - While a first setup may be open on a host, a queued agent update for it waits, and the Windows installer refuses an older release (`worker_ldaps_initialize_open`).
 
+## Check server settings and agent access
+
+Open **Settings → Console address → Server settings** as a global administrator. Compare the configured console and agent addresses, allowed host names, public listen policy, fallback certificate source and scheduler interval. These are startup settings. Check reachability from the affected computer separately. Changing a link address leaves both listeners unchanged.
+
+- On a managed host, use `/opt/vernimp/current/vernimp-installer status` as root to check for drift. For names or the installation default, use `/opt/vernimp/current/vernimp-installer reconfigure` and keep the listen IP first. Review every proposed change before the restart. The installed console listen address and data directory are fixed.
+- If the agent listener is **Off**, follow [the agent listener steps](installation/README.md#6-set-the-address-device-ranges-and-agent-listener). Use a separate private address and port, restart in a maintenance window and check service health. Keep the service account restricted. For startup failures, check `journalctl -u vernimpd.service -n 50 --no-pager` on the server.
+- In **Hosts**, open the computer and expand **Local setup and removal**. Check [Linux directory, unit and release grants](agents/README.md#local-delivery-scope) or [Windows domain controller consent](agents/README.md#active-directory-ldaps) locally. Removing a host revokes its identity. Follow [Remove the agent](agents/README.md#remove-the-agent) separately.
+
+## Change the update source
+
+In **Settings → Platform updates**, expand **Technical details and update policy** to check the release source. If no source is configured, **Set a release source** explains the host steps. Finish recovery or resolve an outstanding preparation first. On a managed host, use `/opt/vernimp/current/vernimp-installer reconfigure` as root to keep the repository and installer record consistent. Enter the approved GitHub `owner/repository`, retain unrelated settings and review the restart. Leave publisher trust unchanged. Refresh status and check the new repository before configuring its access in **Edit update policy**. A token for the previous source cannot authorize the new one.
+
 ## A platform update stopped
 
 Check the installed version, service state and updater journal from a trusted root terminal on the server.
@@ -130,10 +289,23 @@ A managed update holds new work, drains active operations, stops the server, tak
 - **Recovery required.** Leave the hold and boot protection intact. Confirm which release and data snapshot belong together. Read the recovery options from the matching updater. Preserve both releases and the backup until recovery is complete.
 - **Manual downgrade.** An earlier release refuses a database that a later release has migrated, and the installer refuses to install an older version over newer data. Never try to run the earlier server on the migrated data. Use the backup taken just before the update, its matching key material and the earlier release, and follow [Restore an archive](#restore-an-archive) on an isolated host. Without that backup there is no way back. Everything after the backup is lost, including certificates already ordered and changes already written to targets. Review all external changes since that snapshot.
 
+## Create and check a backup
+
+1. As a global administrator, open **Settings → Backup** and choose **Back up now**. The running service uses its own credential and the same authenticated archive checks as the backup command. The archive stays in `backups/` beside the database. The console never downloads it or its key.
+2. Read **Manual backup** for the result of the latest console request. If the answer is lost, choose **Refresh status**. The server may still be verifying the snapshot. **Backup history** shows the last recorded archive from any source, including a scheduled job. Match the filename before using the time or audit position shown there.
+3. If creation is blocked, finish restore review or update recovery first. For a storage error, check free space and service-account access to the backups directory. Use a real directory. For an audit or credential failure, preserve the original files and investigate on the host. A manual backup never removes earlier archives. The next scheduled retention pass counts manual archives among the newest 14 on a standard installation.
+4. Copy confirmed archives and configuration to protected, versioned storage off the host. Keep the original key-encryption key and its version separate. Archive metadata, inventory and audit history are readable. Confirm the external job and rehearse a restore independently. See [Back up the data and the key](installation/README.md#8-back-up-the-data-and-the-key).
+
+**Last manual backup unconfirmed** means an archive may already exist. Preserve it and compare the displayed filename with the server directory and the administrator’s `backup.requested` and `backup.unconfirmed` events in **History**. A request without an outcome also shows this warning, with no filename. Investigate disk space, directory access and the audit log before asking for a new copy. Only a matching `backup.created` records success. A file alone cannot establish that result. Scheduled jobs, refreshing the page and restarting the server leave the manual result intact. A new console attempt replaces it. Restore starts a new history for manual attempts.
+
+API clients read `manualBackup.revision` from `GET /api/v1/backup-status` when its state is `ready`. Send only that revision to `POST /api/v1/backups` with the session CSRF header. The server rechecks the active global administrator when recording the request. Each admitted attempt consumes its revision and runs alone among console requests. A restart invalidates old revisions. After publication, `recent` indicates recorded success and `unconfirmed` indicates uncertainty during the one-minute wait. Once `ready`, check `manualBackup.lastResult` for the outcome (`created`, `failed` or `unconfirmed`), audit time and optional basename. After a lost response or HTTP 409, always read status before starting another backup. An unconfirmed attempt never resets the backup age warning.
+
+An open audit-chain alert blocks console backups. Preserve the existing anchor and compare **History** with independent records. If the chain itself fails verification, restore a trusted archive. Only after an independent investigation can the host administrator decide whether to accept a verified head with the server stopped. The console cannot make that decision.
+
 ## Restore an archive
 
 1. Retire the original instance or isolate the rehearsal network. Prevent two schedulers from acting on the same inventory.
-2. Collect the verified release, original configuration, encrypted backup, original key-encryption key and its version. Keep keys out of logs, tickets and shell arguments.
+2. Collect the verified release, original configuration, authenticated backup, original key-encryption key and its version. Keep keys out of logs, tickets and shell arguments.
 3. On a replacement host, provision compatible binaries, the matching service account and systemd units from verified media or your host backup. Stop the service, backup timer and all other writers. Check that the selected installation has no pending update. Do not copy transaction markers from a failed host.
 4. Restore the configuration, key version, console TLS files and original key to their configured paths with the original permissions. Keep the managed key source root-owned with mode `0600`. A root restore requires `service_user` to name an existing service account. Use a fresh destination with no database, SQLite sidecars or audit anchor. Preserve the original data separately. Never run `init` on this destination.
 5. From a trusted root terminal, replace the example archive path and run the matching server binary.

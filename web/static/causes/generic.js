@@ -111,9 +111,9 @@
     sign_in_certificate_expiry: plain('expired', 'the sign-in certificate is about to expire', 'Prepare the next certificate, register it on the app registration, test the sign-in and activate it. The old one keeps working until then.', '#settings/signin', 'Open the sign-in settings'),
     approver_disabled: {
       icon: 'approval',
-      short: 'the administrator who approved it is disabled',
+      short: 'the approver no longer has global administrator access',
       step: (c, ctx) => ({
-        text: 'The approval stays in force. An active administrator can re-confirm it or revoke it.',
+        text: 'Review the standing approval and the actions it allows.',
         want: 'link',
         href: ctx.href || '#approvals',
         label: ctx.hrefLabel || 'Open Approvals',

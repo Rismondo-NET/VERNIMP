@@ -20,6 +20,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/leafnames"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -32,11 +33,12 @@ var errLinuxPassword = errors.New("linux_password_unavailable")
 var errLinuxChain = errors.New("linux_chain_not_allowed")
 
 type linuxLease struct {
-	extendedDiscovery bool
-	ID                string `json:"id"`
-	Lease             string `json:"lease"`
-	Seconds           int    `json:"lease_seconds"`
-	Operation         struct {
+	extendedDiscovery  bool
+	certificateDetails bool
+	ID                 string `json:"id"`
+	Lease              string `json:"lease"`
+	Seconds            int    `json:"lease_seconds"`
+	Operation          struct {
 		workerchan.Operation
 		Password         string            `json:"password"`
 		Token            string            `json:"artifact_token"`
@@ -77,10 +79,7 @@ func (d linuxDelivery) operation(ctx context.Context, mode string, lease linuxLe
 	}
 	switch o.Kind {
 	case workerchan.Inventory:
-		inv, err := d.inventory(ctx, o, lease.Operation.BindingPasswords)
-		if err == nil && lease.extendedDiscovery && o.Fingerprint == "" && len(o.Bindings) == 0 {
-			inv.Discovery = tomcatSnapshot(d.files.state, d.clock.Now())
-		}
+		inv, err := d.inventory(ctx, lease)
 		return inv, linuxFailure(err, "operation_failed")
 	case workerchan.ReadBinding:
 		leaf, err := d.read(*o.Binding, lease.Operation.BindingPasswords)
@@ -539,7 +538,45 @@ func (d linuxDelivery) reverse(ctx context.Context, tx linuxTransaction, s linux
 	return d.files.apply(ctx, tx.reverse(), s.Unit, unit)
 }
 
-func (d linuxDelivery) inventory(ctx context.Context, o workerchan.Operation, passwords map[string]string) (workerchan.InventoryResult, error) {
+// Use the same display allowlist locally and on the wire. Never include a
+// distinguished name, email, URI or the contents of a certificate file.
+func linuxCertificateDetails(cert *x509.Certificate) workerchan.CertificateDetails {
+	var details workerchan.CertificateDetails
+	if leafnames.ValidLabel(cert.Issuer.CommonName) {
+		details.Issuer = cert.Issuer.CommonName
+	}
+	if names := leafnames.FromCertificate(cert); names != nil {
+		details.Name = names.CommonName
+		details.MoreDNSNames = len(names.DNSNames) > workerchan.MaxDetailDNSNames
+		details.DNSNames = names.DNSNames[:min(len(names.DNSNames), workerchan.MaxDetailDNSNames)]
+	}
+	return details
+}
+
+// Keep all paths, fingerprints and service observations ahead of optional
+// text. The report envelope has two wire IDs of at most 80 ASCII bytes each.
+func linuxAddDetails(inv workerchan.InventoryResult, details []workerchan.CertificateDetails) {
+	base, err := json.Marshal(inv)
+	if err != nil {
+		return
+	}
+	space := workerchan.MaxReport - 256 - len(base)
+	budget := workerchan.MaxCertificateDetailsBytes
+	for i := range details {
+		raw, err := json.Marshal(details[i])
+		space -= len(`,"details":`) + len(raw)
+		budget -= len(raw)
+		if err != nil || space < 0 || budget < 0 {
+			break
+		}
+		inv.Certificates[i].Details = &details[i]
+	}
+}
+
+func (d linuxDelivery) inventory(ctx context.Context, lease linuxLease) (workerchan.InventoryResult, error) {
+	o := lease.Operation.Operation
+	inspection := o.Fingerprint == "" && len(o.Bindings) == 0 && o.Enrollment == nil
+	var details []workerchan.CertificateDetails
 	r := workerchan.InventoryResult{Certificates: []workerchan.Installed{}, Bindings: []workerchan.Selection{}}
 	seen := map[string]int{}
 	add := func(cert *x509.Certificate, path string) {
@@ -558,10 +595,13 @@ func (d linuxDelivery) inventory(ctx context.Context, o workerchan.Operation, pa
 				item.Paths = []string{path}
 			}
 			r.Certificates = append(r.Certificates, item)
+			if inspection && lease.certificateDetails {
+				details = append(details, linuxCertificateDetails(cert))
+			}
 		}
 	}
 	for _, b := range o.Bindings {
-		cert, err := d.read(b, passwords)
+		cert, err := d.read(b, lease.Operation.BindingPasswords)
 		if err != nil {
 			return r, err
 		}
@@ -619,6 +659,12 @@ func (d linuxDelivery) inventory(ctx context.Context, o workerchan.Operation, pa
 		if err != nil {
 			return r, err
 		}
+	}
+	if inspection && lease.extendedDiscovery {
+		r.Discovery = tomcatSnapshot(d.files.state, d.clock.Now())
+	}
+	if len(details) > 0 {
+		linuxAddDetails(r, details)
 	}
 	return r, ctx.Err()
 }

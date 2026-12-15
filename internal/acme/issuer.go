@@ -367,7 +367,7 @@ func (s *Issuer) recordProfiles(ctx context.Context, orderID string) ([]string, 
 
 func (s *Issuer) endpointPolicy(environment string, loopback bool) netguard.Policy {
 	if environment == store.EnvLab {
-		return netguard.Policy{Within: s.Environments.Devices(environment), AllowLoopback: loopback, PrivateOnly: true}
+		return netguard.Policy{Within: s.Environments.InstalledDevices(environment), AllowLoopback: loopback, PrivateOnly: true}
 	}
 	return netguard.Policy{PublicOnly: true}
 }

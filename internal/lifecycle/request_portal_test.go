@@ -9,5 +9,7 @@ func init() {
 		"CertificateRequest":       authz.Requests,
 		"ReviewCertificateRequest": authz.Requests,
 		"RequestOptions":           authz.Requests,
+		"AccessPolicy":             authz.Manage,
+		"ChangeAccessPolicy":       authz.Manage,
 	})
 }

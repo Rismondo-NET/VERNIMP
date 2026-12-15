@@ -25,7 +25,7 @@ func TestObservationUpgradeLeavesLegacyExpiryUnknown(t *testing.T) {
 	must(db.migrate(ctx))
 	history, err := ListObservations(ctx, q, "d")
 	must(err)
-	if len(history) != 1 || history[0].ServedLeafFP != "unrelated" || !history[0].ServedNotAfter.IsZero() {
+	if len(history) != 1 || history[0].ServedLeafFP != "unrelated" || !history[0].ServedNotAfter.IsZero() || history[0].ServedNames != nil {
 		t.Fatal("an old observation must keep its fingerprint without acquiring an inferred expiry")
 	}
 }

@@ -1,16 +1,20 @@
 package e2e_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/challtestsrv"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/cloudflaredouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
@@ -605,6 +609,7 @@ func TestDNSProfileTestRespectsHostPauses(t *testing.T) {
 			if fault.DeleteStatus == 429 && (w.cf.Records() != 1 || !strings.Contains(fmt.Sprint(steps), "vernimp-dns-test-")) {
 				t.Fatal("no recovery instructions for a throttled removal")
 			}
+			w.expect(result, "cleanupPending", fault.DeleteStatus == 429)
 			if !strings.Contains(fmt.Sprint(steps), "UTC") {
 				t.Errorf("retry time not shown: %v", steps)
 			}
@@ -623,6 +628,188 @@ func TestDNSProfileTestRespectsHostPauses(t *testing.T) {
 			w.expect(w.approvals(c)[a["id"].(string)], "state", "used")
 		})
 	}
+}
+
+func TestDNSProfileTestCleanupBlocksChanges(t *testing.T) {
+	w := dnsWorld(t)
+	p := w.cfDNS("lab", "cf.example.test")
+	w.serveZones("cf.example.test")
+	path := "/api/v1/dns-profiles/" + p
+	change := map[string]any{"expectedZones": []string{"cf.example.test"}, "zones": []string{"other.test"}}
+	remove := map[string]any{"confirmName": "lab"}
+	c := w.admin()
+	blocked := func() {
+		t.Helper()
+		for _, out := range []map[string]any{
+			c.must(409, "PUT", path+"/zones", change),
+			c.must(409, "DELETE", path, remove),
+		} {
+			if !strings.Contains(out["error"].(string), "Review cleanup") {
+				t.Fatalf("no recovery action: %v", out)
+			}
+		}
+	}
+	w.cf.SetFaults(cloudflaredouble.Faults{DeleteStatus: 429})
+	w.expect(c.must(200, "POST", path+"/test", map[string]any{}), "ok", false)
+	name := "_acme-challenge.cf.example.test"
+	txt := w.cf.TXT(name)
+	if len(txt) != 1 || !strings.HasPrefix(txt[0], "vernimp-dns-test-") {
+		t.Fatal("expected one test record after throttled cleanup")
+	}
+	blocked()
+	w.cf.SetFaults(cloudflaredouble.Faults{})
+	w.clk.Advance(time.Minute)
+	w.expect(c.must(200, "POST", path+"/test", map[string]any{}), "ok", true)
+	w.restart()
+	c = w.admin()
+	blocked()
+	pending := w.dnsProfile(p)["testCleanup"].(map[string]any)
+	w.expect(pending, "record", name)
+	w.expect(pending, "value", txt[0])
+	if len(pending) != 2 {
+		t.Fatal("unexpected data in cleanup instructions")
+	}
+	op := w.user("operator")
+	for _, row := range objects(op.must(200, "GET", "/api/v1/dns-profiles", nil)["dnsProfiles"]) {
+		if row["testCleanup"] != nil {
+			t.Fatal("non-admin saw cleanup details")
+		}
+	}
+	ack := path + "/test-cleanup"
+	body := map[string]any{"record": name, "value": txt[0], "confirmedAbsent": true}
+	op.must(403, "POST", ack, body)
+	checked := store.DNSTestCleanup{Record: name, Value: txt[0]}
+	stale := w.app.Service.As(lifecycle.Actor{ID: w.userID("operator-user"), Role: authz.Admin})
+	if err := stale.AcknowledgeDNSTestCleanup(w.ctx, p, checked, true); !errors.Is(err, authz.ErrRole) {
+		t.Fatal("trusted stale admin role")
+	}
+	admin := w.app.Service.As(lifecycle.Actor{ID: w.userID("admin"), Role: authz.Admin})
+	if err := admin.AcknowledgeDNSTestCleanup(approval.WithMCPToken(w.ctx, "test", "admin"), p, checked, true); !errors.Is(err, authz.ErrRole) {
+		t.Fatal("accepted an MCP acknowledgement")
+	}
+	c.must(400, "POST", ack, pending)
+	c.must(409, "POST", ack, map[string]any{"record": name, "value": "another", "confirmedAbsent": true})
+	c.must(409, "POST", ack, map[string]any{"record": "another", "value": txt[0], "confirmedAbsent": true})
+	// Simulate the operator removing exactly that value on the fixture.
+	profile, err := store.GetDNSProfile(w.ctx, w.app.DB.SQL(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := w.app.Issuer.Provider(w.ctx, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.CleanUp(w.ctx, name+".", txt[0]); err != nil || w.cf.Records() != 0 {
+		t.Fatalf("fixture cleanup: %v", err)
+	}
+	calls := w.cf.Calls("")
+	w.exec(`CREATE TRIGGER reject_cleanup_audit BEFORE INSERT ON audit_log WHEN NEW.action='dns_profile.test.cleanup_acknowledged'
+		BEGIN SELECT RAISE(ABORT,'audit storage unavailable'); END`)
+	c.must(500, "POST", ack, body)
+	w.exec("DROP TRIGGER reject_cleanup_audit")
+	blocked()
+	c.must(204, "POST", ack, body)
+	c.must(409, "POST", ack, body)
+	if w.dnsProfile(p)["testCleanup"] != nil || w.auditActions()["dns_profile.test.cleanup_acknowledged"] != 1 {
+		t.Fatal("expected one recorded acknowledgement")
+	}
+	c.must(204, "PUT", path+"/zones", change)
+	c.must(204, "DELETE", path, remove)
+	if w.cf.Calls("") != calls {
+		t.Fatal("acknowledgement or profile changes contacted the provider")
+	}
+	if chain, err := w.app.Audit.Verify(w.ctx); err != nil || !chain.OK {
+		t.Fatalf("audit chain broken after cleanup acknowledgement: %v", err)
+	}
+}
+
+func TestDNSProfileTestUnknownAndDeferredCleanup(t *testing.T) {
+	exerciseDNSCleanup(t)
+}
+
+func exerciseDNSCleanup(t *testing.T) *world {
+	w := dnsWorld(t)
+	p := w.cfDNS("lab", "cf.example.test")
+	w.serveZones("cf.example.test")
+	c := w.admin()
+	path := "/api/v1/dns-profiles/" + p
+	w.cf.SetFaults(cloudflaredouble.Faults{LoseDeleteAnswer: true})
+	w.expect(c.must(200, "POST", path+"/test", map[string]any{}), "cleanupPending", true)
+	first := w.dnsProfile(p)["testCleanup"].(map[string]any)
+	w.cf.SetFaults(cloudflaredouble.Faults{CreateStatus: 202, RetryAfter: "300"})
+	result := c.must(200, "POST", path+"/test", map[string]any{})
+	w.expect(result, "cleanupPending", true)
+	if !strings.Contains(fmt.Sprint(result["steps"]), "Cleanup deferred") || w.cf.Records() != 0 {
+		t.Fatal("expected a deferred cleanup and no remaining test records")
+	}
+	w.clk.Advance(5 * time.Minute)
+	first["confirmedAbsent"] = true
+	c.must(204, "POST", path+"/test-cleanup", first)
+	c.must(409, "POST", path+"/test-cleanup", first)
+	c.must(409, "DELETE", path, map[string]any{"confirmName": "lab"})
+	second := w.dnsProfile(p)["testCleanup"].(map[string]any)
+	if second["value"] == first["value"] || !strings.Contains(fmt.Sprint(result["steps"]), second["value"].(string)) {
+		t.Fatal("one review cleared the wrong test")
+	}
+	second["confirmedAbsent"] = true
+	c.must(204, "POST", path+"/test-cleanup", second)
+	c.must(204, "DELETE", path, map[string]any{"confirmName": "lab"})
+	return w
+}
+
+func TestDNSProfileTestLegacyAndUnfinished(t *testing.T) {
+	w := dnsWorld(t)
+	p := w.cfDNS("lab", "cf.example.test")
+	path := "/api/v1/dns-profiles/" + p
+	c := w.admin()
+	const name = "_acme-challenge.cf.example.test"
+	event := func(action, outcome, value string) {
+		t.Helper()
+		detail := map[string]any{"zone": "cf.example.test"}
+		if value != "" {
+			detail["record"], detail["value"] = name, value
+		}
+		if err := w.app.Audit.Append(w.ctx, audit.Event{Actor: "system", Action: "dns_profile.test." + action,
+			ObjectType: "dns_profile", ObjectID: p, Outcome: outcome, Detail: detail}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	event("started", "ok", "vernimp-dns-test-safe")
+	event("finished", "ok", "")
+	event("started", "ok", "vernimp-dns-test-one")
+	event("started", "ok", "vernimp-dns-test-two")
+	event("finished", "ok", "")
+	event("finished", "failed", "")
+	for _, v := range []string{"vernimp-dns-test-one", "vernimp-dns-test-two"} {
+		c.must(409, "DELETE", path, map[string]any{"confirmName": "lab"})
+		c.must(204, "POST", path+"/test-cleanup", map[string]any{"record": name, "value": v, "confirmedAbsent": true})
+	}
+	event("started", "ok", "vernimp-dns-test-live")
+	c.must(409, "POST", path+"/test-cleanup", map[string]any{"record": name, "value": "vernimp-dns-test-live", "confirmedAbsent": true})
+	c.must(409, "DELETE", path, map[string]any{"confirmName": "lab"})
+	event("finished", "ok", "")
+	c.must(204, "DELETE", path, map[string]any{"confirmName": "lab"})
+}
+
+func TestDNSProfileTestMissingFinishStaysBlocked(t *testing.T) {
+	w := dnsWorld(t)
+	p := w.cfDNS("lab", "cf.example.test")
+	w.serveZones("cf.example.test")
+	c := w.admin()
+	path := "/api/v1/dns-profiles/" + p
+	w.exec(`CREATE TRIGGER reject_test_finish BEFORE INSERT ON audit_log WHEN NEW.action='dns_profile.test.finished'
+		BEGIN SELECT RAISE(ABORT,'audit storage unavailable'); END`)
+	w.expect(c.must(200, "POST", path+"/test", map[string]any{}), "ok", false)
+	w.exec("DROP TRIGGER reject_test_finish")
+	w.expect(c.must(200, "POST", path+"/test", map[string]any{}), "ok", true)
+	var value string
+	if err := w.app.DB.SQL().QueryRowContext(w.ctx, `SELECT json_extract(detail,'$.value') FROM audit_log
+		WHERE action='dns_profile.test.started' AND object_id=? ORDER BY seq LIMIT 1`, p).Scan(&value); err != nil {
+		t.Fatal(err)
+	}
+	c.must(409, "POST", path+"/test-cleanup", map[string]any{"record": "_acme-challenge.cf.example.test", "value": value, "confirmedAbsent": true})
+	c.must(409, "DELETE", path, map[string]any{"confirmName": "lab"})
+	c.must(409, "PUT", path+"/zones", map[string]any{"expectedZones": []string{"cf.example.test"}, "zones": []string{"other.test"}})
 }
 
 func TestADNSProfileCanBeTestedWithoutIssuing(t *testing.T) {

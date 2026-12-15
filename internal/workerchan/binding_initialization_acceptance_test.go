@@ -369,6 +369,44 @@ func TestAcceptanceAdoptNeverImportsAKey(t *testing.T) {
 	}
 }
 
+// Both reads are for the same host, binding and target. Only the standalone
+// preflight may carry names. An unsolicited report must leave the lease intact.
+func TestServedNamesOnlyOnStandalonePreflight(t *testing.T) {
+	t.Parallel()
+	a := newAcc(t)
+	facts := servedX(accX)
+	facts.ServedNames = &LDAPSNames{FriendlyName: "Directory service", DNSNames: []string{"dc.lab.example"}}
+	obs := a.preflight(accX, facts)
+	rec, err := ReadPreflight(a.ctx, a.c.DB.SQL(), obs)
+	if err != nil || rec.Result.ServedNames == nil || rec.Result.ServedNames.FriendlyName != facts.ServedNames.FriendlyName {
+		t.Fatalf("standalone preflight lost display names: %v", err)
+	}
+	job, _ := a.adoptJob()
+	if err := a.offer(job, Operation{Kind: PreflightBinding, Binding: ldaps(), Fingerprint: accX}, "check", 1); err != nil {
+		t.Fatal(err)
+	}
+	l := a.lease()
+	if l.Operation.Kind != PreflightBinding || l.Features() != WorkerFeatures+", "+BindingInitializationFeature {
+		t.Errorf("internal preflight features %q", l.Features())
+	}
+	body, err := json.Marshal(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.c.Report(a.ctx, a.p, Report{ID: l.ID, Lease: l.Lease, Status: "ok", Result: body}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("internal preflight accepted unsolicited names: %v", err)
+	}
+	var state, result string
+	if err := a.c.DB.SQL().QueryRowContext(a.ctx, `SELECT state,result FROM worker_operations WHERE id=? AND delivery_id IS NOT NULL`, l.ID).Scan(&state, &result); err != nil || state != "leased" || result != "" {
+		t.Fatalf("rejected report changed journal state %q or stored a result: %v", state, err)
+	}
+	facts.ServedNames = nil
+	a.report(l, facts)
+	if _, err := a.c.Preflight(a.ctx, a.c.DB.SQL(), l.ID); !errors.Is(err, approval.ErrNoPreflight) {
+		t.Fatalf("internal check must never grant first-setup authority: %v", err)
+	}
+}
+
 // Contract: under the adoption's approval Y is never bound and X never
 // replaced. Selects() says so; the channel must hold the job to it.
 func TestAcceptanceAdoptJobIsNeverLeasedAnOrdinaryBind(t *testing.T) {

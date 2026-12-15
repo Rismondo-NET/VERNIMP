@@ -3,6 +3,7 @@ package workerchan
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -25,8 +27,8 @@ import (
 // not see: a timeout, a refused connection or any other failure of the
 // handshake is "unknown", and a handshake the server closed without
 // presenting a certificate is only one fact among the others. Assess derives
-// the state from those facts; the agent applies the same rule again, to fresh
-// facts, before it writes.
+// the state from those facts. The agent checks the first-setup conditions
+// again against fresh facts before it writes.
 //
 // initialize_binding is a write that no other operation can become. It names
 // its choice explicitly (Operation.Initialize):
@@ -50,6 +52,32 @@ import (
 // BindingInitializationFeature is added to Vernimp-Worker-Features only on the
 // poll response that leases a preflight_binding or initialize_binding.
 const BindingInitializationFeature = "binding-initialization"
+
+// Only an explicit preflight may report bounded display names for the served
+// leaf. Older agents omit them. They are never inputs to an assessment.
+const LDAPSNamesFeature = "ldaps-served-names"
+
+type LDAPSNames struct {
+	WindowsThumbprint string   `json:"windows_thumbprint,omitempty"`
+	FriendlyName      string   `json:"friendly_name,omitempty"`
+	CommonName        string   `json:"common_name,omitempty"`
+	Issuer            string   `json:"issuer,omitempty"`
+	DNSNames          []string `json:"dns_names,omitempty"`
+	MoreDNSNames      bool     `json:"more_dns_names,omitempty"`
+}
+
+func (n LDAPSNames) valid() bool {
+	if n.WindowsThumbprint != "" {
+		if len(n.WindowsThumbprint) != 40 {
+			return false
+		}
+		if _, err := hex.DecodeString(n.WindowsThumbprint); err != nil {
+			return false
+		}
+	}
+	d := CertificateDetails{Name: n.CommonName, Issuer: n.Issuer, DNSNames: n.DNSNames, MoreDNSNames: n.MoreDNSNames}
+	return validDisplayName(n.FriendlyName) && d.valid()
+}
 
 // bindingInitializationPayload is the first Windows payload with both kinds.
 const bindingInitializationPayload = "1.1.31"
@@ -141,7 +169,8 @@ type PreflightResult struct {
 	// Served: the served leaf as found in LocalMachine\My. Present exactly
 	// when the probe saw a certificate and the machine store was read: a store
 	// that could not be read says nothing about what is in it.
-	Served *LeafFacts `json:"served,omitempty"`
+	Served      *LeafFacts  `json:"served,omitempty"`
+	ServedNames *LDAPSNames `json:"served_names,omitempty"`
 	// Target: the leaf the operation named. Present exactly when it named one
 	// and the machine store was read.
 	Target *LeafFacts `json:"target,omitempty"`
@@ -232,6 +261,9 @@ func (l LeafFacts) pinnable() bool {
 }
 
 func (p *PreflightResult) valid(o Operation) bool {
+	if n := p.ServedNames; n != nil && (o.Kind != PreflightBinding || p.Served == nil || !p.Served.Present || !n.valid()) {
+		return false
+	}
 	machineRead := p.Machine.State == StoreRead
 	switch p.Probe.Outcome {
 	case ProbeCertificate:
@@ -308,8 +340,8 @@ const (
 	PreflightUnknown = "unknown" // a fact needed to decide was not observed
 	PreflightRefused = "refused" // observed, and no change is safe
 	PreflightPending = "pending" // an initialization on the host is unfinished
-	// PreflightRotation: one NTDS entry, and it is what port 636 serves. The
-	// binding is rotated by ordinary delivery; nothing is initialized.
+	// PreflightRotation: one NTDS entry with a key association, and it is
+	// what port 636 serves. Nothing is initialized or verified by this read.
 	PreflightRotation        = "rotation"
 	PreflightAdoptServed     = InitializeAdoptServed
 	PreflightFirstActivation = InitializeFirstActivation
@@ -326,6 +358,7 @@ const (
 	ReasonStoreAmbiguous          = "binding_ldaps_store_ambiguous"
 	ReasonProbeUnavailable        = "binding_ldaps_probe_unavailable"
 	ReasonSelectionUncertain      = "binding_ldaps_selection_uncertain"
+	ReasonNTDSKeyMissing          = cause.PreflightNTDSKeyMissing
 	ReasonMachineStoreUnavailable = "binding_ldaps_machine_store_unavailable"
 	ReasonServedNotLocal          = "binding_ldaps_served_not_local"
 	ReasonServedKeyUnusable       = "binding_ldaps_served_key_unusable"
@@ -363,8 +396,9 @@ func (a Assessment) Initialization() (mode, baseline string, ok bool) {
 }
 
 // Assess applies the rule to the facts of one preflight. target is the
-// fingerprint the preflight named, or "" for none. The agent applies the same
-// rule to a fresh read before it writes, with the target required in place.
+// fingerprint the preflight named, or "" for none. The agent checks the
+// target again before it writes. For an existing selection the server also
+// requires a key association on the NTDS entry before reporting rotation.
 func Assess(p PreflightResult, target string) Assessment {
 	a := Assessment{LocalConsent: p.Consent}
 	refuse := func(state, reason string) Assessment { a.State, a.Reason = state, reason; return a }
@@ -382,6 +416,11 @@ func Assess(p PreflightResult, target string) Assessment {
 		case p.Probe.Outcome == ProbeUnknown:
 			return refuse(PreflightUnknown, ReasonProbeUnavailable)
 		case p.Probe.Outcome == ProbeCertificate && len(p.NTDS.Entries) == 1 && p.NTDS.Entries[0].Fingerprint == p.Probe.Fingerprint:
+			// A handshake can still use the machine-store key. It says
+			// nothing about the key association of the NTDS copy.
+			if !p.NTDS.Entries[0].HasKey {
+				return refuse(PreflightRefused, ReasonNTDSKeyMissing)
+			}
 			a.State, a.Baseline = PreflightRotation, p.Probe.Fingerprint
 			return a
 		}
@@ -442,7 +481,9 @@ func ParsePreflightResult(raw string, o Operation) (PreflightResult, error) {
 	if o.Kind != PreflightBinding || o.Validate() != nil {
 		return p, ErrInvalid
 	}
-	normalized, err := resultFor(o, Report{Status: "ok", Result: json.RawMessage(raw)})
+	// Admission has already checked the lease. A stored standalone report
+	// may include names, which must still pass the same strict validation.
+	normalized, err := resultForLease(o, Report{Status: "ok", Result: json.RawMessage(raw)}, true)
 	if err != nil {
 		return p, err
 	}
@@ -628,7 +669,7 @@ func ReadPreflight(ctx context.Context, q store.Querier, operationID string) (Pr
 	var raw, result, status, state, jobKind string
 	var offered, rowid int64
 	err := q.QueryRowContext(ctx, `SELECT o.host_id,o.job_id,o.operation,o.result,o.reported_status,o.state,o.offered_ms,o.rowid,COALESCE(j.kind,'')
-		FROM worker_operations o LEFT JOIN jobs j ON j.id=o.job_id WHERE o.id=?`, operationID).
+		FROM worker_operations o LEFT JOIN jobs j ON j.id=o.job_id WHERE o.id=? AND o.delivery_id IS NULL`, operationID).
 		Scan(&rec.HostID, &rec.JobID, &raw, &result, &status, &state, &offered, &rowid, &jobKind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return rec, ErrPreflightNotFound

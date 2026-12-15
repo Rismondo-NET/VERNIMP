@@ -67,6 +67,21 @@ Describe 'Unpaired Windows certificate usage' {
         }
         Mock Set-WorkerBindingHash { throw 'must never write' }
     }
+    It 'offers the same bounded local diagnostics without contacting the server or performing a write' {
+        Mock Invoke-WorkerRequest { throw 'must not make a request' }
+        Mock Get-WorkerCertificateDetails { [ordered]@{ name = 'gateway.example.test' } }
+        Mock Add-WorkerCertificateLabels { $out.friendly_name = 'Test gateway' }
+        $inventory = Get-WorkerLocalDiagnostics $TestDrive (New-WorkerClock) ''
+        $inventory.certificates.Count | Should -Be 1
+        $inventory.certificates[0].details.friendly_name | Should -BeExactly 'Test gateway'
+        $inventory.discovery.coverage.sstp | Should -BeExactly 'unavailable'
+        $inventory.discovery.coverage.rdgw | Should -BeExactly 'read'
+        @($inventory.discovery.uses | Where-Object { $_.provider -ceq 'rdgw' -and $_.fingerprint -ceq $script:fp }).Count | Should -Be 1
+        (ConvertTo-Json -InputObject $inventory -Depth 12) | Should -Not -Match 'sensitive failure text|RawData|receipt|password|token'
+        Should -Invoke Invoke-WorkerRequest -Times 0 -Exactly
+        Should -Invoke Set-WorkerBindingHash -Times 0 -Exactly
+    }
+
     It 'keeps discovery outside managed selections and correlates shared registrations without a paired selector' {
         $inventory = Invoke-TestInspection
         $inventory.certificates.Count | Should -Be 1

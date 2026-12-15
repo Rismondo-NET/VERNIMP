@@ -25,7 +25,11 @@ func (s *Server) Sweep(ctx context.Context) error {
 
 func (s *Server) sweepGrantAlerts(ctx context.Context, tx *sql.Tx) error {
 	now := s.now()
-	cutoff := now.Add(time.Duration(s.opts.GrantWarningDays) * 24 * time.Hour)
+	days := s.opts.GrantWarningDays
+	if s.opts.CurrentGrantWarningDays != nil {
+		days = s.opts.CurrentGrantWarningDays()
+	}
+	cutoff := now.Add(time.Duration(days) * 24 * time.Hour)
 	rows, err := tx.QueryContext(ctx, `SELECT a.profile_id,a.id,`+grantColumns+`
 		FROM acmes_accounts a JOIN acmes_eab e ON e.id=a.eab_id
 		LEFT JOIN approvals g ON g.id=e.enrollment_approval_id

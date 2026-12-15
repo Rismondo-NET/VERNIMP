@@ -9,13 +9,21 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-// ConditionApproverDisabled is the alert on a standing approval whose giver's
-// account is disabled. The approval stays in force, so that unattended renewal
-// does not stop because somebody left; the alert asks another administrator to
-// re-confirm or revoke it. It closes when the condition clears.
+// ConditionApproverDisabled keeps the original alert code when a responsible
+// account loses global administrator access. The standing grant stays in force.
 const ConditionApproverDisabled = "approver_disabled"
 
 const responsibleApprover = `COALESCE(NULLIF(json_extract(objects,'$.confirmedBy'),''),created_by)`
+
+// Team-only and request-only roles override the stored role. Retirement
+// always disables the account. Use the same rule for alerts and takeovers.
+const activeGlobalAdmin = `disabled=0 AND role='admin' AND team_only=0 AND request_only=0`
+
+func isActiveGlobalAdmin(ctx context.Context, q store.Querier, id string) (bool, error) {
+	var active bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND `+activeGlobalAdmin+`)`, id).Scan(&active)
+	return active, err
+}
 
 // Given is what one user gave that is still in force.
 type Given struct {
@@ -54,7 +62,7 @@ func (s *Service) GivenBy(ctx context.Context, q store.Querier, userID string) (
 	return out, nil
 }
 
-// ApproverChanged is called in the transaction that disables or enables a user.
+// ApproverChanged is called in the transaction that changes account access.
 // Disabling revokes the unspent single-use approvals the user gave: nothing new
 // starts on the word of somebody who may no longer act. It returns what it
 // revoked and what stays in force.
@@ -83,10 +91,11 @@ func (s *Service) ApproverChanged(ctx context.Context, tx *sql.Tx, actor, userID
 
 // checkApprovers brings the approver_disabled alerts in line with what is
 // stored: one is open for each standing approval in force whose giver is
-// disabled, and for no other.
+// disabled or no longer a global administrator, and for no other.
 func (s *Service) checkApprovers(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `SELECT `+cols+` FROM approvals WHERE kind='standing' AND state='active' AND superseded_by='' AND `+liveExpiry+`
-		AND `+responsibleApprover+` IN (SELECT id FROM users WHERE disabled=1) ORDER BY created_ms, id`, store.Ms(s.Clock.Now()))
+		AND NOT EXISTS (SELECT 1 FROM users WHERE users.id=`+responsibleApprover+` AND `+activeGlobalAdmin+`)
+		ORDER BY created_ms, id`, store.Ms(s.Clock.Now()))
 	if err != nil {
 		return err
 	}
@@ -122,11 +131,11 @@ func (s *Service) checkApprovers(ctx context.Context, tx *sql.Tx) error {
 		if !a.hasNoEnd() {
 			lifetime = "It stays in force until " + a.Expires.UTC().Format("2006-01-02") + "."
 		}
-		action := " An active administrator can replace or revoke the approval."
+		action := " A global administrator can replace or revoke the grant."
 		if a.renewalStanding() {
-			action = " Re-confirm the approval as an active administrator or revoke it."
+			action = " Re-confirm the approval as a global administrator or revoke it."
 		}
-		message := "The administrator responsible for this standing approval has been disabled. " + lifetime + action
+		message := "The person responsible for this standing approval no longer has global administrator access. " + lifetime + action
 		previous, exists := open[a.ID]
 		delete(open, a.ID)
 		if exists && previous == message {

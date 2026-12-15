@@ -252,7 +252,24 @@ function Test-WorkerLdapsQuickCandidate($Certificate, [datetime] $Utc) {
     # Cheap filter before the per-leaf checks: a key and valid now.
     return ([bool]$Certificate.HasPrivateKey -and $Utc -ge $Certificate.NotBefore.ToUniversalTime() -and $Utc -lt $Certificate.NotAfter.ToUniversalTime())
 }
-function Read-WorkerLdapsPreflight([string] $Fqdn, [string] $Target, $Journal, [datetime] $Utc, [string] $Directory, [scriptblock] $MayRead = {}) {
+# Display only, on explicit preflights. The subject's simple name can be an
+# organization or e-mail address when no CN exists. Never label that as a CN.
+function Get-WorkerLdapsServedNames($Certificate) {
+    $out = [ordered]@{}
+    # Display in MMC only. Selection and verification still use SHA-256.
+    try {
+        $print = $Certificate.Thumbprint
+        if ($print -match '\A[0-9a-f]{40}\z') { $out.windows_thumbprint = $print }
+    } catch { }
+    Add-WorkerCertificateLabels $out $Certificate
+    $details = Get-WorkerCertificateDetails $Certificate
+    foreach ($key in @('issuer', 'dns_names', 'more_dns_names')) {
+        if ($details.Contains($key)) { $out[$key] = $details[$key] }
+    }
+    return $out
+}
+
+function Read-WorkerLdapsPreflight([string] $Fqdn, [string] $Target, $Journal, [datetime] $Utc, [string] $Directory, [scriptblock] $MayRead = {}, [switch] $IncludeNames) {
     # Read-only. Every field is what was observed now; what could not be read is said to be so.
     Assert-WorkerLocalDc $Fqdn
     $result = [ordered]@{}
@@ -299,6 +316,12 @@ function Read-WorkerLdapsPreflight([string] $Fqdn, [string] $Target, $Journal, [
             if ($result.probe.outcome -ceq 'certificate') {
                 $served = Find-WorkerCertificate $certs $result.probe.fingerprint
                 $result.served = if ($null -eq $served) { Get-WorkerLdapsAbsentLeaf $result.probe.fingerprint } else { Get-WorkerLdapsLeafFacts $served $Fqdn $Utc $Journal }
+                if ($IncludeNames -and $null -ne $served) {
+                    try {
+                        $names = Get-WorkerLdapsServedNames $served
+                        if ($names.Count) { $result.served_names = $names }
+                    } catch { } # Optional display details cannot fail the read.
+                }
             }
             if ($Target -cne '') {
                 $leaf = Find-WorkerCertificate $certs $Target

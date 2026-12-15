@@ -436,14 +436,14 @@ func (s *Service) LoginWithChoices(ctx context.Context, username string, passwor
 }
 
 // openSession records the session of a password sign-in, unless the user was
-// disabled while the password was being checked.
+// disabled or the role or password changed while the password was being checked.
 func (s *Service) openSession(ctx context.Context, out Session, source string) error {
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		u, err := store.GetUser(ctx, tx, out.User.ID)
 		if err != nil {
 			return err
 		}
-		if u.Disabled || (out.choices.any() && (u.Role != out.User.Role || u.External() || u.PasswordHash != out.User.PasswordHash)) {
+		if u.Disabled || u.Role != out.User.Role || u.External() || u.PasswordHash != out.User.PasswordHash {
 			return ErrCredentials
 		}
 		return s.storeSession(ctx, tx, out, map[string]any{"source": source})
@@ -498,6 +498,9 @@ func (s *Service) SetDisabled(ctx context.Context, actor, id string, disabled bo
 
 // mayDisable keeps a way in without the directory.
 func mayDisable(ctx context.Context, q store.Querier, u store.User, disabled bool) error {
+	if u.Retired {
+		return errRetired
+	}
 	if !disabled || u.Disabled || u.External() || u.Role != string(authz.Admin) {
 		return nil
 	}

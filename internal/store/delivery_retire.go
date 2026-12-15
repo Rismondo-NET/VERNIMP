@@ -41,13 +41,15 @@ type DeliveryRetireFacts struct {
 type RetireReads struct {
 	Kinds    []string
 	PlanStep string
+	// Confirm, when set, also requires the read to belong to this plan.
+	Confirm func(RetireOperation) bool
 }
 
 // RetireOperation is one worker operation of a delivery, as retirement sees
 // it. Kind is empty when the operation text is not JSON or names no kind.
 type RetireOperation struct {
-	State, Lease, JobID, CallKey, Kind string
-	Expires                            int64
+	State, Lease, JobID, CallKey, Kind, DeliveryID string
+	Expires                                        int64
 	// Artifact and Password say whether the operation still refers to a
 	// delivery artifact or an artifact password.
 	Artifact, Password bool
@@ -109,6 +111,8 @@ func GetDeliveryRetireFacts(ctx context.Context, q Querier, d Deployment, reads 
 	}
 	for _, o := range ops {
 		switch {
+		case reads.Confirm != nil && !reads.Confirm(o):
+			f.WorkerOperations++
 		case reads.ReportedRead(o):
 		case reads.InvalidatedPlanRead(o, d.JobID):
 			f.InvalidatedReads++
@@ -124,7 +128,7 @@ func deliveryOperations(ctx context.Context, q Querier, d Deployment) ([]RetireO
 	// CASE keeps json_extract away from operations whose text is not JSON.
 	rows, err := q.QueryContext(ctx, `SELECT state,lease,expires_ms,job_id,call_key,
 			COALESCE(CASE WHEN json_valid(operation) THEN json_extract(operation,'$.kind') END,''),
-			artifact_digest IS NOT NULL, password_secret_id IS NOT NULL
+			artifact_digest IS NOT NULL, password_secret_id IS NOT NULL, COALESCE(delivery_id,'')
 		FROM worker_operations WHERE delivery_id=?1 OR (?2<>'' AND job_id=?2)`, d.ID, d.JobID)
 	if err != nil {
 		return nil, err
@@ -134,7 +138,7 @@ func deliveryOperations(ctx context.Context, q Querier, d Deployment) ([]RetireO
 	for rows.Next() {
 		var o RetireOperation
 		var kind sql.NullString
-		if err := rows.Scan(&o.State, &o.Lease, &o.Expires, &o.JobID, &o.CallKey, &kind, &o.Artifact, &o.Password); err != nil {
+		if err := rows.Scan(&o.State, &o.Lease, &o.Expires, &o.JobID, &o.CallKey, &kind, &o.Artifact, &o.Password, &o.DeliveryID); err != nil {
 			return nil, err
 		}
 		o.Kind = kind.String

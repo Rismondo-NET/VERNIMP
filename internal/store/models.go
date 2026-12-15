@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/leafnames"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
@@ -115,7 +116,7 @@ func FirstSecret(ctx context.Context, q Querier, purpose string) (SecretRow, err
 // of a directory, which has none.
 type User struct {
 	ID, Username, PasswordHash, Role string
-	Disabled                         bool
+	Disabled, Retired                bool
 	Created                          time.Time
 	// IDPTenant and IDPSubject identify the directory identity; both empty for a
 	// local account. DisplayName is what the directory called the person at the
@@ -148,13 +149,13 @@ func scanUser(r interface{ Scan(...any) error }) (User, error) {
 	var u User
 	var dis int
 	var c int64
-	err := r.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &dis, &c, &u.IDPTenant, &u.IDPSubject, &u.DisplayName, &u.IDPLogin)
+	err := r.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &dis, &c, &u.IDPTenant, &u.IDPSubject, &u.DisplayName, &u.IDPLogin, &u.Retired)
 	u.Disabled = dis != 0
 	u.Created = T(c)
 	return u, err
 }
 
-const userCols = `id,username,password_hash,CASE WHEN request_only THEN 'requester' WHEN team_only THEN 'scoped' ELSE role END,disabled,created_ms,idp_tenant,idp_subject,display_name,idp_login`
+const userCols = `id,username,password_hash,CASE WHEN request_only THEN 'requester' WHEN team_only THEN 'scoped' ELSE role END,disabled,created_ms,idp_tenant,idp_subject,display_name,idp_login,retired`
 
 // GetUserByName loads a user by username.
 func GetUserByName(ctx context.Context, q Querier, name string) (User, error) {
@@ -844,7 +845,7 @@ type Consumer struct {
 	Config                                              json.RawMessage
 	Created                                             time.Time
 	OwnerTeamID                                         string
-	Removed                                             bool // Only set for the historical identity on a retired delivery.
+	Removed                                             bool // Only set for the historical identity of a removed consumer.
 }
 
 const consCols = `id,name,adapter,connection_profile_id,environment,paused,config,created_ms,owner_team_id`
@@ -1295,6 +1296,7 @@ type Observation struct {
 	SNI                         string
 	Checked                     time.Time
 	ServedLeafFP                string
+	ServedNames                 *leafnames.Names
 	ServedNotAfter              time.Time
 	FingerprintMatch            bool
 	ChainResult                 string
@@ -1305,15 +1307,23 @@ type Observation struct {
 	Purpose, Expected string
 }
 
-const obsCols = `id,deployment_id,binding_id,host,port,sni,checked_ms,served_leaf_fp,fingerprint_match,chain_result,name_match,presented_certs,error,purpose,expected_fp,served_not_after_ms`
+const obsCols = `id,deployment_id,binding_id,host,port,sni,checked_ms,served_leaf_fp,fingerprint_match,chain_result,name_match,presented_certs,error,purpose,expected_fp,served_not_after_ms,served_names`
 
 // CreateObservation inserts an observation.
 func CreateObservation(ctx context.Context, q Querier, o Observation) error {
 	if o.Purpose == "" {
 		o.Purpose = "deploy"
 	}
-	_, err := q.ExecContext(ctx, `INSERT INTO observations(`+obsCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		o.ID, o.DeploymentID, o.BindingID, o.Host, o.Port, o.SNI, Ms(o.Checked), o.ServedLeafFP, b2i(o.FingerprintMatch), o.ChainResult, b2i(o.NameMatch), o.PresentedCerts, o.Error, o.Purpose, o.Expected, NullMs(o.ServedNotAfter))
+	var names string
+	if o.ServedLeafFP != "" && o.ServedNames != nil {
+		raw, err := json.Marshal(o.ServedNames)
+		if err != nil {
+			return err
+		}
+		names = string(raw)
+	}
+	_, err := q.ExecContext(ctx, `INSERT INTO observations(`+obsCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		o.ID, o.DeploymentID, o.BindingID, o.Host, o.Port, o.SNI, Ms(o.Checked), o.ServedLeafFP, b2i(o.FingerprintMatch), o.ChainResult, b2i(o.NameMatch), o.PresentedCerts, o.Error, o.Purpose, o.Expected, NullMs(o.ServedNotAfter), names)
 	return err
 }
 
@@ -1330,8 +1340,14 @@ func ListObservations(ctx context.Context, q Querier, deploymentID string) ([]Ob
 		var fm, nm int
 		var expiry sql.NullInt64
 		var c int64
-		if err := rows.Scan(&o.ID, &o.DeploymentID, &o.BindingID, &o.Host, &o.Port, &o.SNI, &c, &o.ServedLeafFP, &fm, &o.ChainResult, &nm, &o.PresentedCerts, &o.Error, &o.Purpose, &o.Expected, &expiry); err != nil {
+		var names string
+		if err := rows.Scan(&o.ID, &o.DeploymentID, &o.BindingID, &o.Host, &o.Port, &o.SNI, &c, &o.ServedLeafFP, &fm, &o.ChainResult, &nm, &o.PresentedCerts, &o.Error, &o.Purpose, &o.Expected, &expiry, &names); err != nil {
 			return nil, err
+		}
+		if names != "" && o.ServedLeafFP != "" {
+			if err := json.Unmarshal([]byte(names), &o.ServedNames); err != nil {
+				return nil, err
+			}
 		}
 		o.ServedNotAfter = FromNullMs(expiry)
 		o.Checked, o.FingerprintMatch, o.NameMatch = T(c), fm != 0, nm != 0

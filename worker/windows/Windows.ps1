@@ -401,6 +401,25 @@ function Get-WorkerSanDnsNames($Certificate) {
         if ($null -ne $san) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($san) }
     }
 }
+# Use only on leases that request these extra labels. SimpleName may be
+# an organization or email address when the certificate has no CN.
+function Add-WorkerCertificateLabels($out, $Certificate) {
+    try {
+        $friendly = Get-WorkerDisplayName $Certificate.FriendlyName
+        if ($friendly) { $out.friendly_name = $friendly }
+    } catch { }
+    try {
+        $flags = [Security.Cryptography.X509Certificates.X500DistinguishedNameFlags]'UseNewLines'
+        foreach ($line in ($Certificate.SubjectName.Decode($flags) -split "`r?`n")) {
+            if ($line -cmatch '\A(?i:CN)=([^+]+)\z') {
+                $cn = Get-WorkerDisplayName $Matches[1]
+                if ($cn) { $out.common_name = $cn }
+                break
+            }
+        }
+    } catch { }
+}
+
 function Get-WorkerCertificateDetails($Certificate) {
     $details = [ordered]@{}
     $simple = [Security.Cryptography.X509Certificates.X509NameType]::SimpleName

@@ -1,12 +1,17 @@
 package e2e_test
 
 import (
+	"context"
 	"net"
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/hostagent"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/workerdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
@@ -85,5 +90,94 @@ func TestLDAPSFirstSetupResolvesTheEmptyStoreAlert(t *testing.T) {
 	}
 	if l.worker.Writes[workerchan.ImportPFX] != 1 || l.worker.Writes[workerchan.InitializeBinding] != 1 || l.worker.Writes[workerchan.Bind] != 0 {
 		t.Fatalf("unexpected writes: %v", l.worker.Writes)
+	}
+}
+
+// Simulate a pairing added while the adapter was reading the controller.
+type changedRotation struct {
+	*rotationAdapter
+	afterRead func() error
+}
+
+func (a *changedRotation) Plan(ctx context.Context, target adapters.Target, request adapters.Request, bindings []adapters.Binding) (adapters.Plan, error) {
+	plan, err := a.rotationAdapter.Plan(ctx, target, request, bindings)
+	if err == nil {
+		err = a.afterRead()
+	}
+	return plan, err
+}
+
+// Windows may already be serving a different, unmanaged leaf. Recheck the
+// operator's selection and resume the existing job without a first activation.
+func TestLDAPSRetryAfterSelectingExistingLeaf(t *testing.T) {
+	l := ldapsInitSetup(t)
+	c := l.admin()
+	leaf := rotLeaf(t, l.clk.Now(), "served")
+	served, other := pki.Fingerprint(leaf.Leaf), otherFingerprint("also eligible")
+	l.worker.Seed(ldapsFor(ldapsDC), leaf)
+	server, err := l.worker.TLSListener()
+	backupOK(t, err)
+	t.Cleanup(server.Close)
+	rotation := &rotationAdapter{Adapter: hostagent.New(), port: server.Listener.Addr().(*net.TCPAddr).Port}
+	l.app.Deployer.Adapters = adapters.NewRegistry(rotation)
+	l.worker.UpdateLDAPS(func(m *workerdouble.LDAPS) {
+		m.Consent, m.Selected = false, served
+		m.Leaves[served] = workerdouble.EligibleLeaf(served, false)
+		m.Leaves[other] = workerdouble.EligibleLeaf(other, false)
+	})
+	c.must(202, "POST", "/api/v1/consumers/"+l.consumer+"/deploy", map[string]any{"bindingId": l.binding})
+	l.run(l.ended)
+	old := l.dep()
+	if old.FailureCode != "binding_ldaps_store_empty" {
+		t.Fatalf("ordinary delivery: %s (%s)", old.State, old.FailureCode)
+	}
+	first := l.preflight(c, l.version.ID)
+	if first["assessment"].(map[string]any)["reason"] != workerchan.ReasonServedNotTarget || first["offer"] != nil {
+		t.Fatal("expected a refusal to adopt the unmanaged certificate")
+	}
+	facts := first["facts"].(map[string]any)
+	if facts["probe"].(map[string]any)["fingerprint"] != served || len(objects(facts["machine"].(map[string]any)["candidates"])) != 2 {
+		t.Fatal("the check must distinguish the served leaf from the other candidate")
+	}
+	l.wantNothingWritten()
+	l.worker.UpdateLDAPS(func(m *workerdouble.LDAPS) { m.NTDS = []string{served} })
+	again := l.preflight(c, l.version.ID)
+	if again["assessment"].(map[string]any)["state"] != "rotation" || again["offer"] != nil ||
+		again["versionId"] != l.version.ID || again["target"] != l.version.Fingerprint ||
+		again["bindingId"] != l.binding || again["consumerId"] != l.consumer {
+		t.Fatal("the recheck must identify an ordinary rotation for the exact target")
+	}
+	if len(l.initializationApprovals()) != 0 || l.worker.Writes[workerchan.ImportPFX] != 0 || l.binds() != 0 {
+		t.Fatal("a check wrote to the host or created an approval")
+	}
+	resume := func() {
+		token := objects(l.get("/api/v1/consumers/" + l.consumer)["bindings"])[0]["reviewToken"]
+		c.must(202, "POST", "/api/v1/deployments/"+old.ID+"/retry", map[string]any{"reviewedBindings": []any{token}})
+	}
+	l.app.Deployer.Adapters = adapters.NewRegistry(&changedRotation{rotation, func() error {
+		return store.CreateBinding(l.ctx, l.app.DB.SQL(), store.Binding{ID: "bnd_extra", ConsumerID: l.consumer,
+			ConnectionProfileID: l.connection, CertificateID: l.certID, Kind: heldIIS.Kind, Params: heldIIS.Params, Created: l.clk.Now()})
+	}})
+	resume()
+	l.run(l.ended)
+	places, err := store.ListDeploymentBindings(l.ctx, l.app.DB.SQL(), old.ID)
+	backupOK(t, err)
+	if d := l.dep(); d.FailureCode != cause.BindingReviewChanged || d.State != engine.JobNeedsAttention || len(places) != 0 {
+		t.Fatalf("changed during planning: %s %s, %d places recorded", d.State, d.FailureCode, len(places))
+	}
+	wantNoWrites(t, l.workerDelivery)
+	if got := l.worker.LDAPSState().NTDS; len(got) != 1 || got[0] != served {
+		t.Fatal("the operator's existing selection changed before review")
+	}
+	backupOK(t, store.DeleteBinding(l.ctx, l.app.DB.SQL(), "bnd_extra"))
+	l.app.Deployer.Adapters = adapters.NewRegistry(rotation)
+	resume()
+	l.run(l.ended)
+	if d := l.dep(); d.ID != old.ID || d.JobID != old.JobID || d.VersionID != l.version.ID || d.State != engine.JobSucceeded ||
+		l.worker.Writes[workerchan.InitializeBinding] != 0 || l.worker.Writes[workerchan.ImportPFX] != 1 || l.binds() != 1 {
+		t.Fatalf("expected the original job to rotate once, state %s, cause %s, writes %v", d.State, d.FailureCode, l.worker.Writes)
+	}
+	if obs := l.observations(old.ID); len(obs) != 1 || !obs[0].FingerprintMatch {
+		t.Fatal("the server must observe the delivered leaf on the wire")
 	}
 }

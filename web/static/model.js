@@ -224,7 +224,17 @@
 
   function retryRestriction(d) {
     if (superseded(d) || d.failure?.code === 'service_apply_unknown') return 'review';
+    // Retrying always sends the same version. It cannot add the missing DNS name.
+    if (d.mode === 'deploy' && d.failure?.code === 'binding_ldaps_certificate_name_missing') return 'replace';
     return V.causes.retryRestriction(d.failure);
+  }
+
+  function nameBlockedBinding(d, b) {
+    // A job can cover several services, even before a plan has been saved.
+    const dc = d?.failure?.evidence?.dcFqdn;
+    return isParked(d) && retryRestriction(d) === 'replace' && typeof dc === 'string' && dc !== '' &&
+      b.kind === 'ldaps' && typeof b.params?.dc_fqdn === 'string' && b.params.dc_fqdn.toLowerCase() === dc.toLowerCase() && b.certificateId === d.certificateId &&
+      bindingDelivery(b)?.id === d.id;
   }
 
   // The latest AD CS request can predate the current issue job.
@@ -276,7 +286,11 @@
     if (isActive(d)) return { kind: 'wait', note: d.state === 'rolling_back' ? 'Rolling back the selection and checking it. This page updates by itself.' : `Delivering version ${d.versionNumber}. This page updates by itself.` };
     if (isParked(d)) {
       const restriction = retryRestriction(d);
+      if (restriction === 'replace') return { kind: 'review', note: nameBlockedBinding(d, binding)
+        ? 'This version lacks the exact DNS name for LDAPS. Removing this binding stops future deliveries here and leaves the installed certificate in place.'
+        : 'Review the affected LDAPS binding. Retrying this version cannot add the missing DNS name.' };
       const setup = consumer && V.firstSetup?.stoppedFor?.(consumer, binding);
+      if (setup?.update) return { kind: 'setup', label: 'Update the Windows agent', primary: true, retry: false, waiting: true, note: setup.note };
       if (setup) return { kind: 'setup', label: 'Check LDAPS setup…', primary: true, retry: restriction === '', waiting: setup.waiting, note: setup.note };
       if (restriction === 'review') return { kind: 'review', note: `Open the job for version ${d.versionNumber} to review what stopped and how to continue.` };
       if (restriction === 'recover') return { kind: 'recover', note: 'Review the delivery before choosing rollback or previewing a new delivery.' };
@@ -298,6 +312,10 @@
       };
     }
     if (!newest) return { kind: 'none', note: 'No valid version exists. Issue or renew the certificate first.' };
+    if (!binding.deployment && !binding.unresolvedImport && consumer && consumer.worker?.supportsBindingInitialization !== false &&
+        V.firstSetup?.canCheck?.() && V.firstSetup.supported(consumer, binding))
+      return { kind: 'setup', label: 'Check LDAPS setup…', primary: true,
+        note: `Check which certificate port 636 serves before delivering version ${newest.number}.` };
     if (!d && binding.deployment)
       return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number,
         note: 'The latest delivery did not include this binding. Preview all affected bindings before confirming delivery.' };
@@ -466,5 +484,5 @@
     return { steps, done: next === -1, doneCount: steps.filter((s) => s.done).length, next: next === -1 ? null : steps[next] };
   }
 
-  V.model = { noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
+  V.model = { noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
 })();

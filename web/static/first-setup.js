@@ -26,7 +26,7 @@
   // Causes that send a person here from a stopped delivery or job.
   // A first setup that stopped on a fact of the host (something selectable, the served certificate, the
   // consent, the agent's own undo) is answered by checking again here, so the panel keeps that way open.
-  const SETUP_CAUSES = new Set(['binding_ldaps_store_empty', 'binding_ldaps_selection_uncertain', 'binding_initialize_state_changed',
+  const SETUP_CAUSES = new Set(['binding_ldaps_store_empty', 'binding_review_changed', 'binding_ldaps_selection_uncertain', 'binding_ldaps_ntds_key_missing', 'binding_initialize_state_changed',
     'binding_initialize_prestate_changed', 'binding_ldaps_initialize_reverted', 'binding_initialize_not_confirmed', 'binding_initialize_no_rollback',
     'binding_ldaps_initialize_return_unproven', 'binding_ldaps_candidates_present', 'binding_ldaps_machine_store_unavailable',
     'binding_ldaps_served_not_local', 'binding_ldaps_served_key_unusable', 'binding_ldaps_served_not_eligible', 'binding_ldaps_served_not_target',
@@ -37,6 +37,9 @@
   const kindOf = (consumer, b) => consumer?.manifest?.binding_kinds?.find((k) => k.kind === b?.kind);
   /** Whether the server says this binding has a first setup. */
   const supported = (consumer, b) => kindOf(consumer, b)?.initialization === true;
+  const needsUpdate = (consumer) => consumer?.worker?.supportsBindingInitialization === false;
+  const waitingCause = (code) => code === 'binding_ldaps_store_empty' || code === 'binding_review_changed';
+  const canCheck = () => isAdmin() && !api.isSample();
   /** Where the binding's check is, for links from causes, jobs and deliveries. */
   const href = (consumerId, bindingId) => consumerId && bindingId
     ? `#consumers/${encodeURIComponent(consumerId)}?${new URLSearchParams({ binding: bindingId, setup: '1' })}` : '';
@@ -91,8 +94,12 @@
     const d = V.model.bindingDelivery(b);
     const code = d?.failure?.code;
     if (!d || d.state === 'succeeded' || !SETUP_CAUSES.has(code)) return null;
+    if (needsUpdate(consumer))
+      return { waiting: true, update: true, note: `Delivery is on hold. Update the Windows agent on ${hostOf(consumer)} before checking LDAPS.` };
+    if (code === 'binding_review_changed')
+      return { waiting: true, note: 'The bindings changed after review. Nothing was written. Check LDAPS again and review all destinations.' };
     if (code === 'binding_ldaps_store_empty')
-      return { waiting: true, note: `LDAPS is not set up on ${hostOf(consumer)} yet: NTDS Personal is empty, so version ${d.versionNumber} could not be selected. Check LDAPS setup; the check only reads.` };
+      return { waiting: true, note: `NTDS Personal is empty on ${hostOf(consumer)}. Check which certificate port 636 serves before delivering version ${d.versionNumber}.` };
     const short = V.causes.CODES[code]?.short;
     return { waiting: false, note: `The ${code.startsWith('binding_initialize') || code.includes('initialize') ? 'first setup' : 'delivery'} stopped${short ? `: ${short}` : ''}. Check LDAPS setup again before anything else; the check only reads.` };
   }
@@ -105,17 +112,59 @@
   }
   const fpLine = (flow, fp) => html`${fingerprint(fp)}${versionWords(flow, fp) ? html`<small>${versionWords(flow, fp)}</small>` : html`<small>Not a version VERNIMP holds for this certificate</small>`}`;
 
+  // Names identify the certificate to the reader. Only the exact digest joins
+  // an older host inventory to the report, never a similar name or a SAN.
+  function servedNames(details, inventory = false) {
+    if (!details) return '';
+    const text = (value) => typeof value === 'string' ? value.trim() : '';
+    const friendly = text(details.friendly_name);
+    const cn = text(details.common_name);
+    const name = cn || (inventory && text(details.name));
+    const issuer = text(details.issuer);
+    const dns = Array.isArray(details.dns_names) ? details.dns_names.map(text).filter(Boolean) : [];
+    if (!friendly && !name && !issuer && !dns.length) return '';
+    return html`<dl class="cause-facts first-setup-facts">
+      ${friendly && html`<div><dt>Friendly name</dt><dd class="break"><strong>${friendly}</strong></dd></div>`}
+      ${name && html`<div><dt>${cn ? 'Common name (CN)' : 'Subject name'}</dt><dd class="break">${name}</dd></div>`}
+      ${dns.length > 0 && html`<div><dt>DNS names (SAN)</dt><dd class="break">${dns.join(', ')}${details.more_dns_names === true && ' and more'}</dd></div>`}
+      ${issuer && html`<div><dt>Issuer</dt><dd class="break">${issuer}</dd></div>`}
+    </dl>${inventory && html`<small>From the last host inspection</small>`}`;
+  }
+
+  function servedLabel(view) {
+    const f = view.facts;
+    if (f?.probe?.outcome !== 'certificate') return '';
+    const direct = f.served?.present && f.served.fingerprint === f.probe.fingerprint && servedNames(f.served_names);
+    return direct || html`<div data-inventory-names></div>`;
+  }
+
+  async function fillInventoryNames(flow, view, slot) {
+    const digest = view.facts?.probe?.fingerprint;
+    if (!slot || !view.hostId || view.hostId !== flow.host.id || !/^[a-f0-9]{64}$/i.test(digest)) return;
+    try {
+      const host = await api.call('host', { params: { id: view.hostId } });
+      if (!alive(flow) || flow.view !== view || !slot.isConnected || host.id !== view.hostId) return;
+      const leaf = host.observations?.inventory?.result?.certificates?.find((c) => c.fingerprint?.toLowerCase() === digest.toLowerCase());
+      if (leaf) put(slot, servedNames(leaf.details, true));
+    } catch { /* Missing display names never change the result of a preflight. */ }
+  }
+
+  function singleEntry(ntds) {
+    return ntds?.state === 'read' && ntds.count === 1 && ntds.entries?.length === 1 ? ntds.entries[0] : null;
+  }
+
   function observedFacts(flow, view) {
     const f = view.facts || {};
     const probe = f.probe || {};
     const ntds = f.ntds || {};
+    const entry = singleEntry(ntds);
     const machine = f.machine || {};
     const port = probe.outcome === 'certificate' ? html`Serves a certificate${fpLine(flow, probe.fingerprint || f.served?.fingerprint)}`
       : probe.outcome === 'closed_without_certificate' ? 'Answered, then closed the connection without presenting a certificate'
         : html`Not determined<small>The local handshake timed out or failed. Nothing is concluded from that.</small>`;
     const store = ntds.state === 'unavailable' ? 'Could not be read'
       : ntds.state === 'absent' ? 'Does not exist, so it selects nothing'
-        : !ntds.count ? 'Empty' : ntds.count === 1 ? html`One certificate${ntds.entries?.[0]?.fingerprint ? fpLine(flow, ntds.entries[0].fingerprint) : ''}` : `${ntds.count} certificates`;
+        : !ntds.count ? 'Empty' : ntds.count === 1 ? html`One certificate${entry?.fingerprint ? fpLine(flow, entry.fingerprint) : ''}` : `${ntds.count} certificates`;
     const candidates = machine.candidates?.length || 0;
     const local = machine.state !== 'read' ? 'Could not be read'
       : !machine.count ? 'No certificate the domain controller could select'
@@ -123,8 +172,9 @@
     return html`<dl class="cause-facts first-setup-facts">
       <div><dt>Port 636</dt><dd>${port}</dd></div>
       <div><dt>NTDS Personal</dt><dd>${store}</dd></div>
+      ${entry && html`<div><dt>NTDS private key</dt><dd>${entry.has_key === true ? 'Linked' : entry.has_key === false ? 'Not linked' : 'Not determined'}</dd></div>`}
       <div><dt>Local Computer Personal</dt><dd>${local}</dd></div>
-      <div><dt>Local consent on ${flow.hostName}</dt><dd>${f.consent ? 'Given' : 'Not given'}</dd></div>
+      ${['adopt_served', 'first_activation'].includes(view.assessment?.state) && html`<div><dt>Local consent on ${flow.hostName}</dt><dd>${f.consent ? 'Given' : 'Not given'}</dd></div>`}
       ${view.observedAt && html`<div><dt>Read</dt><dd>${when(view.observedAt)}</dd></div>`}
     </dl>`;
   }
@@ -133,7 +183,7 @@
   // settled: the same check gives the same answer until a person changes the host, so "Check again" is
   // offered only as a secondary button, after the change.
   const NEXT = {
-    binding_ldaps_store_unavailable: { text: (f) => `Check that AD DS runs on ${f.hostName}, then check again.` },
+    binding_ldaps_store_unavailable: { text: (f) => `Leave the store unchanged. Check that AD DS runs on ${f.hostName} and the agent can read NTDS Personal, then check again.` },
     binding_ldaps_probe_unavailable: { text: (f) => `The local LDAPS handshake did not finish, so VERNIMP cannot tell what port 636 serves. That does not mean LDAPS is off. Check that AD DS runs on ${f.hostName}, then check again.` },
     binding_ldaps_machine_store_unavailable: { text: () => 'Check that the agent can read Local Computer Personal on the host, then check again.' },
     binding_ldaps_store_ambiguous: { settled: true, text: () => 'Leave exactly one LDAPS certificate in NTDS Personal on the host. Then ordinary delivery can renew it; no first setup is needed.' },
@@ -141,7 +191,7 @@
     binding_ldaps_served_not_local: { settled: true, text: () => 'Find where the served certificate comes from on the host and settle it in Local Computer Personal, then check again.' },
     binding_ldaps_served_key_unusable: { settled: true, text: () => 'Repair the private key of the served certificate on the host, or replace that certificate, then check again.' },
     binding_ldaps_served_not_eligible: { settled: true, text: (f) => `Replace the served certificate with one that names ${f.dcName || 'the domain controller'} exactly (a wildcard alone is not enough), allows server authentication and is valid now. Then check again.` },
-    binding_ldaps_candidates_present: { settled: true, text: () => 'Remove from Local Computer Personal the certificates the domain controller could pick on its own, or let it serve one and adopt that. Then check again.' },
+    binding_ldaps_candidates_present: { settled: true, text: () => 'Windows has a certificate it can use. Check which certificate the domain controller serves on port 636 before changing its selection.' },
     binding_initialize_target_unusable: { settled: true, text: () => 'Remove that copy of the chosen version from Local Computer Personal on the host, then check again. A first activation imports it itself.' },
     binding_ldaps_initialize_pending: { settled: true, jobs: true, text: () => 'Do not start another first setup. Open the job of the earlier one and resume it, or let the agent finish its recovery.' },
     binding_ldaps_served_not_target: { served: true, text: () => 'Only what is served can be adopted. A newer version is delivered afterwards the normal way.' },
@@ -244,7 +294,8 @@
       return follow(flow, view);
     } catch (error) {
       if (!alive(flow)) return;
-      if (trigger?.isConnected) { trigger.disabled = false; trigger.textContent = 'Check now'; }
+      if (!trigger) return intro(flow, problem(flow, error, { during: 'check LDAPS setup' }));
+      if (trigger.isConnected) { trigger.disabled = false; trigger.textContent = 'Check now'; }
       const slot = $('#first-setup-problem');
       if (slot) put(slot, problem(flow, error, { during: 'check LDAPS setup' }));
       else toast(V.forms.explain(error));
@@ -323,6 +374,24 @@
     });
   }
 
+  // MMC shows a different thumbprint. The only variable in the read-only lookup
+  // is a validated SHA-256 digest, never a subject, host name or other free text.
+  function windowsLookup(digest, thumbprint) {
+    if (!/^[a-f0-9]{64}$/i.test(digest)) return '';
+    if (/^[a-f0-9]{40}$/i.test(thumbprint)) {
+      return html`<details><summary>Compare fingerprints</summary>
+        <p>Windows → Details → Thumbprint</p><div class="break"><code>${thumbprint}</code></div>
+        <p>Port 636 · SHA-256</p><div class="break">${fingerprint(digest)}</div></details>`;
+    }
+    const command = `Get-ChildItem Cert:\\LocalMachine\\My | Where-Object {
+  [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($_.RawData)).Replace('-', '') -eq '${digest}'
+} | Format-List FriendlyName, Subject, DnsNameList, Issuer, Thumbprint, NotAfter, HasPrivateKey`;
+    return html`<div class="break">SHA-256 ${fingerprint(digest)}</div><details><summary>Find the Windows thumbprint</summary>
+      <p>Run this read-only PowerShell command on the controller. Match the result to the Thumbprint on the certificate’s Details tab. Continue only with one match that has a private key.</p>
+      <pre class="update-command" data-lookup>${command}</pre>
+      ${button('Copy lookup command', { data: { role: 'copy-lookup' } })}</details>`;
+  }
+
   /** What the result allows, as one decision: title, explanation, primary and secondary actions. */
   function decide(flow, view) {
     const a = view.assessment || {};
@@ -339,6 +408,55 @@
     if (view.superseded || view.stale) return { tone: 'warning', title: 'This check is out of date',
       body: html`<p>${view.superseded ? `Later work on ${flow.hostName} replaced what this check read.` : 'It is more than an hour old.'} A first setup can be approved only on a recent check that nothing has replaced.</p>`,
       primary: again() };
+    // The agent has already established that the served leaf is local, usable and eligible.
+    // Never suggest a choice from the list of candidates, or infer one from a host name.
+    const facts = view.facts;
+    const ntds = facts?.ntds;
+    const probed = facts?.probe?.outcome === 'certificate' && typeof facts.probe.fingerprint === 'string' && /^[a-f0-9]{64}$/i.test(facts.probe.fingerprint);
+    // A saved check can refer to an older version or to no version at all.
+    const recheck = { label: 'Check NTDS selection', tone: 'primary', run: () => runCheck(flow, null, view.versionId || '') };
+    const unmanaged = (a.state === 'refused' && a.reason === 'binding_ldaps_served_not_target') ||
+      (a.state === 'adopt_served' && !view.offer && !view.target);
+    const local = facts?.served;
+    if (view.status === 'observed' && unmanaged && !servedVersion && probed && !facts.pending &&
+        ['read', 'absent'].includes(ntds?.state) && ntds.count === 0 && !ntds.entries?.length && facts.machine?.state === 'read' &&
+        local?.present === true && local.fingerprint === served && local.has_key === true && local.key_usable === true &&
+        local.names_dc === true && local.valid_now === true && local.usage === 'server_auth') {
+      return { tone: 'info', title: 'Select the current LDAPS certificate in Windows', details: true,
+        body: html`<p>${ntds.state === 'absent' ? 'NTDS Personal does not exist yet.' : 'NTDS Personal is empty.'} LDAPS is running. Before you deliver ${flow.certificateName}, select the certificate that port 636 serves now.</p>
+          ${servedLabel(view)}
+          <ol class="spaced-list">
+            <li>On <strong>${flow.hostName}</strong>, open MMC and add Certificates for the local computer. In <strong>Local Computer → Personal</strong>, match the fingerprint and confirm the certificate has a private key.
+              ${windowsLookup(served, facts.served_names?.windows_thumbprint)}</li>
+            <li>Add Certificates for the <strong>Active Directory Domain Services</strong> service account on the same computer. Open <strong>NTDS → Personal</strong>. If you cannot open it, ask the host administrator to check access.</li>
+            <li>Continue only if NTDS Personal is empty and the fingerprint still matches. Otherwise, stop and check again. Copy only that certificate with its key association to NTDS Personal. Leave the originals in place.</li>
+          </ol>`,
+        primary: recheck };
+    }
+    // Older servers can return rotation on a fingerprint match alone. Require
+    // the NTDS entry's own key link, independent of the machine-store key.
+    if (a.state === 'rotation' || a.reason === 'binding_ldaps_ntds_key_missing') {
+      const entry = singleEntry(ntds);
+      if (view.status !== 'observed' || !probed || facts.pending || entry?.fingerprint !== served ||
+          (a.state === 'rotation' && a.baseline !== served)) {
+        return { tone: 'warning', title: 'Check the NTDS selection again',
+          body: html`<p>The report does not confirm one NTDS certificate matching port 636. Leave the store unchanged and check again.</p>`,
+          primary: recheck };
+      }
+      if (entry.has_key !== true || a.reason === 'binding_ldaps_ntds_key_missing') {
+        return { tone: 'warning', title: 'Check the NTDS private key link',
+          body: html`<p>The fingerprint matches the certificate on port 636. ${entry.has_key === false
+            ? 'The NTDS copy has no private key link.' : 'The agent could not confirm the private key link in NTDS Personal.'}</p>
+            <p>On <strong>${flow.hostName}</strong>, open the certificate in MMC under <strong>NTDS → Personal</strong>. Ask the host administrator to check its link to the existing private key, then check the selection again. Leave the original certificate in place.</p>`,
+          primary: recheck };
+      }
+      const delivery = deliveryReview(flow, view, chosen);
+      return { tone: 'success', title: 'NTDS Personal matches port 636', details: true, delivery,
+        body: html`<p>The fingerprint matches the certificate on port 636. The NTDS copy is linked to a private key. No first setup is needed.</p>${servedLabel(view)}
+          ${delivery ? html`<p>Review delivery of version ${chosen.number} to ${flow.hostName}. No new certificate will be ordered.</p>`
+            : html`<p>Open the binding to review its current delivery and check the live endpoint.</p>`}`,
+        link: delivery ? null : ['Open binding', `#consumers/${encodeURIComponent(flow.consumerId)}?binding=${encodeURIComponent(flow.bindingId)}`] };
+    }
     const consentMissing = !view.facts?.consent;
     const consentNote = consentMissing && html`<div class="notice" role="status"><p><strong>Local consent is missing.</strong> A first setup also needs the consent of an administrator on ${flow.hostName}: open the VERNIMP agent there and allow the LDAPS first setup. Then check again.</p></div>`;
     switch (a.state) {
@@ -357,9 +475,6 @@
             <p>A first activation ${a.needsImport ? `imports version ${v?.number ?? ''} with its private key into Local Computer Personal and then pins it` : `pins version ${v?.number ?? ''}`} in NTDS Personal. Once AD DS picks it up, LDAPS clients on port 636 see this certificate.</p>${consentNote}`,
           primary: view.offer && !consentMissing ? { label: 'Review first activation…', tone: 'primary', run: () => review(flow) } : consentMissing ? again('Check again after consent') : null };
       }
-      case 'rotation':
-        return { tone: 'success', title: 'Already set up: no first setup is needed',
-          body: html`<p>NTDS Personal selects exactly the certificate port 636 serves${served ? html` (${fingerprint(served)})` : ''}. Ordinary delivery renews this binding; close this window and deliver the normal way.</p>` };
       case 'no_certificate':
         return { tone: 'info', title: 'Nothing is served or selectable',
           body: html`<p>NTDS Personal is empty, port 636 presented no certificate, and Local Computer Personal holds nothing the domain controller could select. A first activation is possible, but this check named no version to activate.</p>
@@ -385,6 +500,27 @@
     }
   }
 
+  // Use the ordinary delivery review. A preflight never grants permission to write.
+  function deliveryReview(flow, view, chosen) {
+    const { binding, consumer } = flow;
+    const d = V.model.bindingDelivery(binding);
+    if (!chosen || view.status !== 'observed' || view.versionId !== chosen.id || view.target !== chosen.fingerprint ||
+        view.bindingId !== binding.id || view.consumerId !== consumer.id || !isAdmin() || api.isSample() ||
+        needsUpdate(consumer) || binding.unresolvedImport || consumer.paused || V.model.deliveryHold(consumer)) return '';
+    const data = { consumer: consumer.id, binding: binding.id, version: chosen.number, checked: 'rotation' };
+    if (d) {
+      // Only a fresh rotation result resolves the earlier empty-store hold. All other
+      // restrictions, including a superseded plan or a second failure, still apply.
+      const evidence = d.failure?.evidence;
+      if (d.mode !== 'deploy' || !d.jobId || !V.model.isParked(d) || V.model.superseded(d) ||
+          !waitingCause(d.failure?.code) || evidence?.rollbackCode ||
+          (evidence?.hostReason && evidence.hostReason !== d.failure.code) ||
+          d.versionId !== chosen.id || d.versionNumber !== chosen.number || d.versionFingerprint !== chosen.fingerprint) return '';
+      data.deployment = d.id;
+    } else if (binding.deployment || chosen.id !== flow.versions[0]?.id) return '';
+    return button('Review delivery…', { tone: 'primary', action: d ? 'retry-delivery' : 'deliver', data });
+  }
+
   function result(flow) {
     const view = flow.view;
     const d = decide(flow, view);
@@ -393,12 +529,25 @@
         <h3 id="first-setup-result-title">${d.title}</h3>
         ${d.body}
       </section>
-      ${view.status === 'observed' && html`<h3 class="first-setup-subhead">What the agent read</h3>${observedFacts(flow, view)}`}
+      ${view.status === 'observed' && !d.details && servedLabel(view)}
+      ${view.status === 'observed' && (d.details
+        ? html`<details><summary>What the agent read</summary>${observedFacts(flow, view)}</details>`
+        : html`<h3 class="first-setup-subhead">What the agent read</h3>${observedFacts(flow, view)}`)}
       <p class="hint">Observed by the agent, not verified. Only a live check from this server marks a binding verified.</p>
       <div id="first-setup-problem"></div>
-      ${footer(button('Close', {}), d.link && linkButton(d.link[0], d.link[1]), d.secondary && button(d.secondary.label, { data: { role: 'secondary' } }), d.primary && button(d.primary.label, { tone: 'primary', data: { role: 'primary' } }))}`);
+      ${footer(button('Close', {}), d.link && linkButton(d.link[0], d.link[1]), d.secondary && button(d.secondary.label, { data: { role: 'secondary' } }), d.primary && button(d.primary.label, { tone: 'primary', data: { role: 'primary' } }), d.delivery)}`);
     if (!root) return;
     root.querySelector('.dialog-footer button').addEventListener('click', closeModal);
+    if (!view.stale && !view.superseded) void fillInventoryNames(flow, view, root.querySelector('[data-inventory-names]'));
+    on(root, '[data-role="copy-lookup"]', async (e) => {
+      const trigger = e.currentTarget;
+      try {
+        await navigator.clipboard.writeText(root.querySelector('[data-lookup]').textContent);
+        trigger.textContent = 'Command copied';
+      } catch {
+        trigger.textContent = 'Select and copy the command above';
+      }
+    });
     on(root, '[data-role="primary"]', (e) => { e.currentTarget.disabled = true; d.primary.run(); });
     on(root, '[data-role="secondary"]', (e) => { e.currentTarget.disabled = true; d.secondary.run(); });
     (root.querySelector('[data-role="primary"]') || root.querySelector('h3'))?.focus?.();
@@ -651,6 +800,7 @@
 
   // ---- entry points -------------------------------------------------------------------------------
   function openFlow(consumer, b, { jobId = '' } = {}) {
+    if (needsUpdate(consumer)) return;
     const flow = newFlow(consumer, b);
     open = flow;
     openModal(html`<div data-first-setup-sheet></div>`);
@@ -659,6 +809,10 @@
       if (open === flow) open = null;
       V.app?.reload?.();
     }, { once: true });
+    if (!jobId && flow.versions.length === 1) {
+      sheet(flow, html`<h2 id="modal-title">LDAPS setup on ${flow.hostName}</h2><p role="status">Checking port 636 and the certificate stores…</p>`);
+      return runCheck(flow, null);
+    }
     if (!jobId) return intro(flow);
     flow.jobId = jobId;
     sheet(flow, html`<h2 id="modal-title">LDAPS setup on ${flow.hostName}</h2><p class="muted" role="status">Reading the last check…</p><div id="first-setup-problem"></div>`);
@@ -669,10 +823,18 @@
       });
   }
 
+  function control(consumer, b, primary = true) {
+    if (needsUpdate(consumer))
+      return linkButton('Update the Windows agent', `#hosts/${encodeURIComponent(consumer.worker.id)}`, primary ? 'primary' : '');
+    return canCheck() ? button('Check LDAPS setup…', { action: 'first-setup-check',
+      data: { consumer: consumer.id, binding: b.id }, tone: primary ? 'primary' : '' }) : '';
+  }
+
   /** The section on the binding panel. Empty where the binding has no first setup or does not need one. */
   function section(consumer, b, route = {}, { next = null } = {}) {
     if (route.binding === b.id && (route.setup || route.check) && V.model.bindingVerified(b)) Promise.resolve().then(() => forget(b.id));
     if (!supported(consumer, b) || !relevant(b, route)) return '';
+    if (needsUpdate(consumer)) return control(consumer, b, false);
     // The binding's next step already says why (an empty NTDS store, or a stopped first setup): the section then
     // carries only the button, so the reason is said once.
     const said = next?.kind === 'setup';
@@ -688,9 +850,9 @@
     const admin = isAdmin() && !api.isSample();
     return html`<section class="first-setup" id="first-setup-${b.id}" aria-labelledby="first-setup-title-${b.id}" data-first-setup="${b.id}">
       <h3 id="first-setup-title-${b.id}">LDAPS first setup</h3>
-      <p>${said ? '' : `${intro} `}The check only reads. A first setup is a separate step that an administrator reviews and approves.</p>
+      <p>${said ? '' : `${intro} `}The check only reads. It changes nothing on the host.</p>
       <div class="actions">
-        ${admin ? html`${button('Check LDAPS setup…', { action: 'first-setup-check', data: { consumer: consumer.id, binding: b.id }, tone: asked || said ? 'primary' : '' })}
+        ${admin ? html`${control(consumer, b, asked || said)}
           ${lastCheck && button('Show the last check', { action: 'first-setup-show', data: { consumer: consumer.id, binding: b.id, job: lastCheck } })}`
           : html`<p class="muted">${api.isSample() ? 'Sample data: checks are not sent.' : 'A global administrator can check the LDAPS setup and start a first setup.'}</p>`}
       </div>
@@ -699,7 +861,8 @@
 
   const find = (el) => {
     const c = V.current?.data;
-    const consumer = c?.id === el.dataset.consumer ? c : null;
+    const consumer = c?.id === el.dataset.consumer ? c : c?.setupConsumer?.id === el.dataset.consumer
+      ? c.setupConsumer : c?.rows?.find((r) => r.consumer.id === el.dataset.consumer)?.consumer;
     return { consumer, binding: consumer?.bindings?.find((b) => b.id === el.dataset.binding) };
   };
   V.actions?.register('first-setup-check', (el) => {
@@ -713,5 +876,5 @@
     openFlow(consumer, binding, { jobId: el.dataset.job });
   });
 
-  V.firstSetup = { supported, relevant, stoppedFor, askedAfterVerified, forget, section, href, openFlow, decide, observedFacts, named, newFlow, liveOutcome, runningJob, SETUP_CAUSES, NEXT, BLOCKERS, WAIT_MS };
+  V.firstSetup = { supported, canCheck, needsUpdate, waitingCause, relevant, stoppedFor, askedAfterVerified, forget, control, section, href, openFlow, decide, observedFacts, named, newFlow, liveOutcome, runningJob, SETUP_CAUSES, NEXT, BLOCKERS, WAIT_MS };
 })();

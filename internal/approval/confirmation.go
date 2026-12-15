@@ -2,6 +2,7 @@ package approval
 
 import (
 	"context"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -46,6 +47,17 @@ func CheckConfirmation(ctx context.Context, q store.Querier) error {
 		return value.check(ctx, q)
 	}
 	return nil
+}
+
+// CheckFreshConfirmation requires a new interactive proof and rechecks the
+// session inside the transaction that uses it. No session-only shortcut.
+func CheckFreshConfirmation(ctx context.Context, q store.Querier, now time.Time) error {
+	value, ok := ctx.Value(confirmationKey{}).(confirmation)
+	if !ok || value.check == nil || value.proof.Reused || value.proof.At.IsZero() ||
+		value.proof.At.After(now) || now.Sub(value.proof.At) > InitializeConfirmationMaxAge || IsMCP(ctx) {
+		return invalid("confirm this change with a fresh sign-in")
+	}
+	return value.check(ctx, q)
 }
 
 func ConfirmationDetail(ctx context.Context, detail map[string]any) {

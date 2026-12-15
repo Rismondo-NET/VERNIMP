@@ -363,8 +363,8 @@ func resultFor(o Operation, r Report) (string, error) {
 	return resultForLease(o, r, false)
 }
 
-// resultForLease decodes a report strictly. details says whether this lease
-// was offered the certificate-details feature (see certificateDetails).
+// resultForLease decodes a report strictly. details permits only the display
+// fields offered for this operation (inspection inventory or LDAPS preflight).
 func resultForLease(o Operation, r Report, details bool) (string, error) {
 	var into any
 	if r.Status == "failed" {
@@ -378,6 +378,11 @@ func resultForLease(o Operation, r Report, details bool) (string, error) {
 		case ReadBinding:
 			into = &ReadResult{}
 		case PreflightBinding:
+			// Stored reports also pass here, outside the HTTP decoder. Keep
+			// duplicate or case-variant keys from changing the observations.
+			if !ValidReportJSON(r.Result) {
+				return "", ErrInvalid
+			}
 			into = &PreflightResult{}
 		case SubmitCSR, RetrieveRequest:
 			into = &EnrollmentResult{}
@@ -438,7 +443,7 @@ func resultForLease(o Operation, r Report, details bool) (string, error) {
 			return "", ErrInvalid
 		}
 	case *PreflightResult:
-		if !v.valid(o) {
+		if (!details && v.ServedNames != nil) || !v.valid(o) {
 			return "", ErrInvalid
 		}
 	case *ReadResult:

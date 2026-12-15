@@ -183,6 +183,78 @@ func OpenConsumerAlerts(ctx context.Context, q Querier, id string) ([]string, er
 	return out, rows.Err()
 }
 
+// ClosedDeliveryHistory requires a completed delivery, not merely an old
+// attempt. A failed operation can still be waiting for reconciliation. Never
+// let an archive discard the live connection in that case.
+func ClosedDeliveryHistory(ctx context.Context, q Querier, id string, invalidated func(RetireOperation, string) bool) (bool, error) {
+	var count, settled int
+	err := q.QueryRowContext(ctx, `SELECT count(*), count(CASE WHEN
+		d.state='succeeded' AND d.mode IN ('deploy','import') AND d.rollback_job_id=''
+		AND j.state='succeeded' AND j.subject_type='deployment' AND j.subject_id=d.id
+		AND NOT EXISTS (SELECT 1 FROM jobs work
+			WHERE work.subject_type='deployment' AND work.subject_id=d.id
+			AND work.state IN ('queued','running','needs_attention'))
+		AND NOT EXISTS (SELECT 1 FROM service_apply_journal a
+			WHERE a.job_id=j.id AND a.state NOT IN ('confirmed','superseded'))
+		THEN 1 END)
+		FROM deployments d LEFT JOIN jobs j ON j.id=d.job_id
+		WHERE d.consumer_id=? AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=d.id)`, id).
+		Scan(&count, &settled)
+	if err != nil || count == 0 || count != settled {
+		return false, err
+	}
+	rows, err := q.QueryContext(ctx, `SELECT o.state,o.lease,o.expires_ms,o.job_id,o.call_key,
+		COALESCE(CASE WHEN json_valid(o.operation) THEN json_extract(o.operation,'$.kind') END,''),
+		o.artifact_digest IS NOT NULL,o.password_secret_id IS NOT NULL,COALESCE(o.delivery_id,''),
+		CASE WHEN o.delivery_id=d.id AND o.job_id=d.job_id AND j.kind='deploy'
+			AND EXISTS (SELECT 1 FROM steps WHERE job_id=j.id AND seq=0 AND name='plan')
+			THEN j.id ELSE '' END
+		FROM deployments d JOIN jobs j ON j.id=d.job_id
+		JOIN worker_operations o ON o.delivery_id=d.id OR o.job_id=d.job_id
+		WHERE d.consumer_id=? AND d.state='succeeded' AND o.state<>'reported'`, id)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var op RetireOperation
+		var planJob string
+		if err := rows.Scan(&op.State, &op.Lease, &op.Expires, &op.JobID, &op.CallKey, &op.Kind, &op.Artifact, &op.Password, &op.DeliveryID, &planJob); err != nil {
+			return false, err
+		}
+		if invalidated == nil || !invalidated(op, planJob) {
+			return false, nil
+		}
+	}
+	return true, rows.Err()
+}
+
+// ArchiveConsumer releases the name and connection but keeps the original
+// team and identity for all historical views. Call after checking the other
+// dependencies in the same transaction. The hard DELETE contract is unchanged.
+func ArchiveConsumer(ctx context.Context, q Querier, id string, invalidated func(RetireOperation, string) bool) error {
+	ok, err := ClosedDeliveryHistory(ctx, q, id, invalidated)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrConflict
+	}
+	res, err := q.ExecContext(ctx, `UPDATE consumers
+		SET removed_name=name, name='removed:'||id, paused=1, config='{}', connection_profile_id=NULL
+		WHERE id=?1 AND removed_name IS NULL
+		AND NOT EXISTS (SELECT 1 FROM bindings WHERE consumer_id=?1)`, id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+
 // DeleteConsumer keeps only a historical identity if retired deliveries
 // reference the consumer. Its name becomes available again. Run in the same
 // transaction as GetConsumerUse. Bindings and other deliveries still prevent

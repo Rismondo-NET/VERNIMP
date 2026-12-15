@@ -1,11 +1,38 @@
 package approval
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
+
+func TestStandingConfirmationRechecksEffectiveGlobalAccess(t *testing.T) {
+	f := newInitFixture(t)
+	a, err := f.service.Create(f.confirmed(), "admin", CreateInput{Kind: Standing, CertificateID: "cert", Actions: []string{ActionRenew}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec("UPDATE users SET role='admin' WHERE id='operator'")
+	for _, flags := range []struct{ team, request bool }{{true, false}, {false, true}} {
+		// Either restriction takes precedence even if the stored role still says admin.
+		f.exec("UPDATE users SET team_only=?,request_only=? WHERE id='admin'", flags.team, flags.request)
+		expected, err := f.service.CheckStandingConfirmation(f.ctx, f.db.SQL(), a.ID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.service.ConfirmStanding(f.confirmed(), "admin", expected); !errors.Is(err, authz.ErrRole) {
+			t.Fatalf("restricted account could take responsibility: %v", err)
+		}
+		// Restoring the previous approver's access invalidates an in-flight takeover.
+		f.exec("UPDATE users SET team_only=0,request_only=0 WHERE id='admin'")
+		if _, err := f.service.ConfirmStanding(f.confirmed(), "operator", expected); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("accepted stale re-confirmation after access was restored: %v", err)
+		}
+	}
+}
 
 func TestNoEndDateIsOnlyForCertificateRenewal(t *testing.T) {
 	t.Parallel()

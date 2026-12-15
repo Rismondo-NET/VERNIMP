@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/installer"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 )
@@ -111,8 +113,21 @@ func TestFailedForwardStepDoesNotTouchTheHold(t *testing.T) {
 
 // A start that is slow but alive gets a second round on the way back; a dead
 // daemon does not, and the candidate's own wait is never extended.
+// Model the polling interval without counting time the scheduler gives to
+// other processes. A delayed wakeup could otherwise skip the first deadline.
+type readinessClock struct{ *clock.Fake }
+
+func (c readinessClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.Advance(d)
+	return ctx.Err()
+}
+
 func TestReadyWaitExtendsOnlyForALiveDaemonAndOnlyOnTheWayBack(t *testing.T) {
 	h, inst, sys := testHost(t)
+	h.clk = readinessClock{clock.NewFake(time.Unix(0, 0).UTC())}
 	h.timing.Ready, h.timing.RollbackReady = 40*time.Millisecond, 40*time.Millisecond
 	var start time.Time
 	inst.ready = func(string, bool) (bool, error) {
@@ -138,6 +153,11 @@ func TestReadyWaitExtendsOnlyForALiveDaemonAndOnlyOnTheWayBack(t *testing.T) {
 	}
 	if err := try(PhaseReady, "activating"); err == nil {
 		t.Fatal("the candidate's readiness wait was extended")
+	}
+	// A live daemon that never becomes ready gets exactly one extra round.
+	inst.ready = func(string, bool) (bool, error) { return false, errors.New("starting") }
+	if err := try(PhaseUndoReady, "active"); err == nil || h.clk.Now().Sub(start) != 2*h.timing.RollbackReady {
+		t.Fatalf("rollback wait lasted %v, want two rounds and a timeout, got %v", h.clk.Now().Sub(start), err)
 	}
 }
 

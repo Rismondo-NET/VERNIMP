@@ -383,6 +383,8 @@ type Lease struct {
 	// CertificateDetails: this lease is an inspection inventory, so the
 	// response advertises CertificateDetailsFeature (see Lease.Features).
 	CertificateDetails bool
+	// LDAPSServedNames is offered only for a standalone preflight.
+	LDAPSServedNames bool
 	// BindingInitialization: this lease is a preflight_binding or an
 	// initialize_binding, so the response advertises
 	// BindingInitializationFeature (see Lease.Features).
@@ -702,6 +704,7 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		lease := store.NewID("wls")
 		out.ID, out.Lease, out.Seconds, out.Operation = r.id, lease, int(LeaseDuration/time.Second), o
 		out.CertificateDetails = certificateDetails(r, o)
+		out.LDAPSServedNames = ldapsServedNames(r, o)
 		out.BindingInitialization = initializationKind(o.Kind)
 		out.BindingPasswords = c.linuxBindingPasswords(ctx, tx, h, o)
 		var td, sid any
@@ -762,7 +765,7 @@ func (c *Channel) Report(ctx context.Context, p Peer, report Report) (err error)
 		if o.Kind == RemoveOld || (!readOnly(o.Kind) && h.Mode != ModeDeliver) {
 			return ErrLease
 		}
-		result, err := resultForLease(o, report, certificateDetails(r, o))
+		result, err := resultForLease(o, report, certificateDetails(r, o) || ldapsServedNames(r, o))
 		if err != nil {
 			return err
 		}

@@ -41,6 +41,15 @@ func TestConsoleAddressTLSEndpointIsReadOnlyAndAdminOnly(t *testing.T) {
 		w.user(role).must(403, "GET", consoleAddressPath, nil)
 	}
 	view := c.must(200, "GET", consoleAddressPath, nil)
+	settings := view["hostSettings"].(map[string]any)
+	if len(settings) != 6 || settings["consoleListen"] != w.cfg.Listen || settings["agentListen"] != w.cfg.WorkerListen ||
+		settings["fileTLS"] != false || settings["publicAllowed"] != false || settings["tickSeconds"] != float64(2) ||
+		len(settings["allowedHosts"].([]any)) == 0 {
+		t.Fatal("unexpected startup settings projection")
+	}
+	attempt := addressChange(view, "")
+	attempt["hostSettings"] = map[string]any{"consoleListen": "127.0.0.1:1234"}
+	c.must(400, "PUT", consoleAddressPath, attempt)
 	want := map[string]any{"host": "10.12.0.8", "port": float64(8443), "environment": "production", "allowLoopback": false}
 	if !reflect.DeepEqual(view["tlsEndpoint"], want) {
 		t.Fatalf("unexpected console listener %v, want %v", view["tlsEndpoint"], want)

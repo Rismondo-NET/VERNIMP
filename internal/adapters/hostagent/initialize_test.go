@@ -177,6 +177,8 @@ func TestReadInitializationAppliesTheAssessment(t *testing.T) {
 	pending.Pending = &workerchan.PendingInitialization{Mode: adapters.InitializeFirstActivation, Fingerprint: initTarget, Phase: workerchan.PendingWritten}
 	noConsent := servedUnpinned()
 	noConsent.Consent = false
+	noNTDSKey := pinned(initTarget)
+	noNTDSKey.NTDS.Entries[0].HasKey = false
 	probeUnknown := nothingServed()
 	probeUnknown.Probe = workerchan.LDAPSProbe{Outcome: workerchan.ProbeUnknown}
 	candidates := nothingServed()
@@ -197,6 +199,9 @@ func TestReadInitializationAppliesTheAssessment(t *testing.T) {
 		{"first activation needs import", nothingServed(), activateInit, func(f adapters.InitializationFacts) bool { return f.Matches(activateInit) && f.NeedsImport }, false},
 		{"first activation imported", managedTarget, activateInit, func(f adapters.InitializationFacts) bool { return f.Matches(activateInit) && !f.NeedsImport }, false},
 		{"done", pinned(initTarget), activateInit, func(f adapters.InitializationFacts) bool { return f.Done && f.Mode == "" }, false},
+		{"matching leaf without NTDS key link", noNTDSKey, activateInit, func(f adapters.InitializationFacts) bool {
+			return !f.Done && !f.NeedsImport && f.Mode == "" && f.Reason == cause.PreflightNTDSKeyMissing
+		}, true},
 		{"another selection", pinned(initOther), activateInit, func(f adapters.InitializationFacts) bool { return f.Reason == cause.InitializeAlreadySelected }, true},
 		{"pending", pending, activateInit, func(f adapters.InitializationFacts) bool {
 			return f.Pending && f.PendingPins == initTarget && f.PendingMode == adapters.InitializeFirstActivation && f.Reason == cause.InitializePending

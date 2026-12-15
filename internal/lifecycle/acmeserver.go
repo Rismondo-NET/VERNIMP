@@ -11,10 +11,19 @@ import (
 )
 
 func (s *Service) EnableEnrollment(origin string, resolvers []string, grantWarningDays int) *acmeserver.Server {
-	s.Enrollment = acmeserver.New(s.IssuingCA, s.Engine, acmeserver.Options{
+	opts := acmeserver.Options{
 		Origin: origin, Validate: acmeserver.NewNetworkValidator(s.Clock, resolvers, s.DB.SQL()), WorkHeld: s.UpdatePending,
 		Log: s.Log, GrantWarningDays: grantWarningDays,
-	})
+	}
+	if policy := s.issuanceSettings; policy != nil {
+		opts.CurrentGrantWarningDays = func() int { return policy.current.Load().GrantWarningDays }
+		opts.Validate = func(ctx context.Context, p acmeserver.Profile, proof acmeserver.Proof) error {
+			// One immutable resolver set for the entire challenge.
+			selected := policy.current.Load().Validation
+			return acmeserver.NewNetworkValidator(s.Clock, selected, s.DB.SQL())(ctx, p, proof)
+		}
+	}
+	s.Enrollment = acmeserver.New(s.IssuingCA, s.Engine, opts)
 	return s.Enrollment
 }
 

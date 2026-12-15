@@ -681,6 +681,10 @@
         if (cancel) cancel.disabled = true;
         root.dispatchEvent(new CustomEvent('vernimp:form-busy', { bubbles: true, detail: true }));
         try {
+          // A failed credential-free preflight keeps the draft intact.
+          for (const field of enhanced.values()) {
+            if (field?.beforeSubmit && !await field.beforeSubmit()) return;
+          }
           let result;
           try {
             result = await spec.onSubmit(all, { keyFor });
@@ -698,6 +702,7 @@
             }
             reported.textContent = `${failure instanceof api.ApiError ? explain(failure) : 'The console could not send this request.'}${sentPasswords ? ' The registration passwords were cleared. Type them again.' : attemptedSecrets.length ? ' Re-enter the cleared secret fields.' : ''}`;
             if (failure instanceof api.ApiError && failure.field) show(failure.field, failure.fieldMessage || failure.message);
+            for (const field of enhanced.values()) field?.onFailure?.(failure, all);
             if (reported.isConnected) reported.focus();
             return;
           } finally {

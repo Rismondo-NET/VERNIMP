@@ -16,7 +16,7 @@
   const providerLabels = { personal_store: 'Machine personal store', iis: 'IIS', http_sys: 'HTTP.sys', rdgw: 'RD Gateway',
     rdp_listener: 'RDP listener', winrm_https: 'WinRM HTTPS', sstp: 'SSTP', ldaps: 'LDAPS', rds_role: 'RDS deployment roles',
     tomcat: 'Tomcat snapshot', exchange: 'Exchange', adfs: 'AD FS' };
-  function usageReport(discovery) {
+  function usageReport(discovery, h) {
     if (!discovery) return html`<p>Service discovery was not reported. Check the Windows agent version and run Inspect host. Certificates without a reported binding may still be in use.</p>`;
     const coverage = Object.entries(discovery.coverage);
     const scope = {
@@ -27,16 +27,21 @@
       rds_role: 'Role assignments from the local broker snapshot. Check other deployments separately.',
     };
     const incomplete = coverage.filter(([,state]) => !['read', 'absent'].includes(state));
-    const uses = [...discovery.uses].sort((a, b) => a.fingerprint.localeCompare(b.fingerprint) || a.place.localeCompare(b.place));
-    return html`<h3>Discovered certificate usage</h3>
-      <p>The agent reports local bindings, store candidates and local TLS observations. Only a separate server probe verifies the endpoint. A missing reference does not prove that a certificate is unused.</p>
+    const uses = [...discovery.uses].sort((a, b) => a.provider.localeCompare(b.provider) || a.place.localeCompare(b.place));
+    const stateWords = { absent: 'Not installed', unavailable: 'Could not read', partial: 'Partly read', truncated: 'Result limit reached', unsupported: 'Not supported' };
+    const stateText = (k, v) => v === 'read' ? (uses.some((u) => u.provider === k) || k === 'personal_store' ? 'Read' : 'Read · no references') : stateWords[v] || v;
+    const noUses = h?.linux
+      ? discovery.coverage.tomcat === 'read' ? 'No certificate references in the Tomcat snapshot.' : 'The Tomcat snapshot is unavailable or incomplete.'
+      : 'No service references reported.';
+    return html`<h3>${h?.linux ? 'Tomcat snapshot' : 'Bindings and certificate use on this host'}</h3>
+      <p>Only a separate server probe verifies the endpoint. A missing reference does not prove that a certificate is unused.</p>
       ${incomplete.length > 0 && html`<p class="notice">Incomplete inspection · ${incomplete.map(([k, v]) => `${providerLabels[k] || k} (${v})`).join(', ')}</p>`}
       <details><summary>Inspection coverage</summary>
-        ${table(['Source', 'Result', 'Scope'], coverage.map(([k, v]) => [providerLabels[k] || k, v, scope[k] || 'Local configuration']), 'Inspection coverage')}</details>
-      ${uses.length ? table(['Service', 'Location or observation', 'Reported fingerprint'], uses.map((u) => [
+        ${table(['Source', 'Result', 'Scope'], coverage.map(([k, v]) => [providerLabels[k] || k, stateText(k, v), scope[k] || 'Local configuration']), 'Inspection coverage')}</details>
+      ${uses.length ? table(['Service', 'Location or observation', 'Certificate'], uses.map((u) => [
         providerLabels[u.provider] || u.provider, html`<span class="break">${String(u.place).replace(/(:\d+):$/, '$1')}</span>${u.shared && html`<small>Shared registration</small>`}`,
-        u.fingerprint ? ui.fingerprint(u.fingerprint) : 'No leaf identified',
-      ]), 'Discovered service settings') : html`<p>No service references reported.</p>`}`;
+        u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : 'No leaf identified',
+      ]), 'Discovered service settings') : html`<p>${noUses}</p>`}`;
   }
 
   // ---- words ----------------------------------------------------------------------------------
@@ -71,6 +76,10 @@
     return chip(...(STATE[h.state] || ['neutral', h.state]));
   };
   const modeChip = (h) => chip(...(MODE[h.mode] || ['neutral', h.mode || 'Not reported']));
+  // A Linux file may be shared or copied. Associate a unit only with the
+  // same path and SHA-256, and never render the password reference or key.
+  const certificatePath = (p) => p?.certificate_path || p?.fullchain_path || p?.combined_path || p?.pkcs12_path;
+  const linuxBinding = ({ params } = {}) => html`<span class="break">${params?.unit || 'Files only'}</span><small><code class="break">${certificatePath(params) || 'Certificate path unavailable'}</code></small>`;
   const bindingWords = (b) => {
     const params = Object.entries(b?.params || {}).map(([k, v]) => `${k.replace(/_/g, ' ')} ${v}`).join(', ');
     return `${KIND[b?.kind] || b?.kind || 'Binding'}${params ? `: ${params}` : ''}`;
@@ -171,7 +180,7 @@
       ${named && validPort ? html`<p><code class="break">${example}</code><br>Covered by the worker certificate. Confirm the machine can reach it before setup.</p>
         ${names.length > 1 && html`<details><summary>Other names on this certificate</summary>${names.filter((n) => n !== named).map((n) => html`<p><code class="break">https://${n}:${port}</code></p>`)}</details>`}`
         : html`<p>Replace <code class="break">${example}</code> with the private HTTPS address from the server administrator. Its name must match the worker certificate.</p>`}
-      ${!validPort && html`<p class="notice">No worker port was reported. Check that the private worker listener is enabled before creating a code.</p>`}
+      ${!validPort && html`<p class="notice">No worker port was reported. Check that the private worker listener is enabled before creating a code. Open Settings → Console address → Server settings for the address and setup steps.</p>`}
       <h3>2. Prepare the machine</h3>
       <p><a download="vernimp-internal-ca.pem" href="/api/v1/internal-ca">Download the internal root certificate</a>. Compare its SHA-256 through a separate trusted channel. Keep the PEM file for setup.</p>
       ${V.app.internalCaFingerprint && html`<p>Root SHA-256<br><code class="break">${V.app.internalCaFingerprint}</code></p>`}
@@ -401,7 +410,7 @@
         await Promise.all([...['hosts', 'alerts', 'connectionProfiles'].map((n) => api.call(n)), codes]);
       return { hosts: (hosts || []).map(h => ({ ...h, adoptionDisabled, unassignedAdoptionDisabled })), adoptionDisabled, updates: agent_updates, alerts, connectionProfiles, packages: agent_packages || [], workerPort: worker_port, workerNames: worker_names, enrollmentCodes };
     },
-    render({ hosts: allHosts, updates, alerts, connectionProfiles, enrollmentCodes, adoptionDisabled }) {
+    render({ hosts: allHosts, updates, alerts, connectionProfiles, enrollmentCodes, adoptionDisabled, workerPort, workerNames }) {
       const hosts = allHosts.filter(h => h.state !== 'revoked');
       const removed = allHosts.filter(h => h.state === 'revoked');
       const add = adminButton('Add a host…', 'add-host', '', 'primary');
@@ -411,7 +420,10 @@
       const pending = hosts.filter((h) => h.state === 'pending');
       const requests = pending.filter(adoption);
       return html`${title('Hosts', 'Install the agent, enroll the host and inspect its services. A consumer links a service to its certificate.', html`${downloads}${hosts.length ? add : ''}`)}
-        ${may('manage') && !api.isSample() && html`<p class="hint">Windows tray links unavailable? <a href="#settings/address">Choose the console address for agents</a>.</p>`}
+        ${may('manage') && !api.isSample() && (!workerPort
+          ? html`<p class="notice">No agent port was reported. <a href="#settings/address">Check the private agent listener</a> before enrolling computers.</p>`
+          : !workerNames?.length ? html`<p class="notice">No eligible DNS name was reported for the agent certificate. <a href="#settings/address">Review the server names and agent listener</a> before using a configured installer.</p>`
+          : html`<p class="hint">Windows tray links unavailable? <a href="#settings/address">Choose the console address for agents</a>.</p>`)}
         ${suspended.length > 0 && html`<p class="notice" id="hosts-suspended">${suspended.length === 1 ? 'One host is' : `${suspended.length} hosts are`} paused after a restore. Deliveries to ${suspended.length === 1 ? 'it wait' : 'them wait'} until ${restoring ? 'the restore is acknowledged and ' : ''}an administrator has compared the key fingerprint on ${suspended.length === 1 ? 'the host' : 'each host'} and reinstated ${suspended.length === 1 ? 'it' : 'them'}.${restoring ? html` <a href="#settings/backup">Review the restore</a>` : ''}</p>`}
         ${pending.length > 0 && html`<p class="hint" id="hosts-pending">${waiting(pending.length, requests.length)} A pending host gets no work and no keys until an administrator confirms it. It then starts in Inspect only.</p>`}
         ${panel('Enrolled hosts', hosts.length ? table(['Host', fit('Environment'), 'State', fit('Mode'), fit('Last seen'), fit('Agent version'), fit('Update policy'), ''], hosts.map((h) => {
@@ -465,7 +477,9 @@
     return panel('Agent updates', html`<dl class="definition">
       <div><dt>Version in this release</dt><dd>${updates.available_version || 'Unavailable'}
         ${off && updates.update_available && html`<small>A newer release is available.</small>`}</dd></div>
-      ${h.linux && updates.available_sha256 && html`<div><dt>Offered SHA-256</dt><dd><code class="break">${updates.available_sha256}</code><small>On the host, approve only the SHA-256 from the authenticated release’s signed manifest.</small></dd></div>`}
+      ${h.linux && updates.available_sha256 && html`<div><dt>Offered SHA-256</dt><dd><code class="break">${updates.available_sha256}</code>
+        <small>Check the version and SHA-256 against a trusted release record. A root administrator must approve each version on this host.</small>
+        <code class="break">sudo vernimp-agent allow --update-sha256 HEX --update-version VERSION</code></dd></div>`}
       <div><dt>Update policy</dt><dd>${UPDATE_POLICY[h.agent_update_policy] || 'Unavailable'}
         ${production && h.agent_update_policy_source && html`<small>${h.agent_update_policy_source === 'override' ? 'Host override' : 'Server default'}</small>`}
         ${off && html`<small>Updates are off on this host.</small>`}
@@ -498,7 +512,9 @@
     const d = typeof c.details === 'object' && !Array.isArray(c.details) ? c.details : {};
     const dns = Array.isArray(d.dns_names) ? d.dns_names.map(text).filter(Boolean) : [];
     const out = { name: text(d.name), issuer: text(d.issuer), dns, more: d.more_dns_names === true && dns.length > 0 };
-    out.empty = !out.name && !out.issuer && !dns.length;
+    if (text(d.friendly_name)) out.friendly = text(d.friendly_name);
+    if (text(d.common_name)) out.cn = text(d.common_name);
+    out.empty = !out.name && !out.issuer && !dns.length && !out.friendly && !out.cn;
     return out;
   }
   const sameFingerprint = (a, b) => !!a && !!b && String(a).toLowerCase() === String(b).toLowerCase();
@@ -526,23 +542,29 @@
       const expiry = c.not_after ? ui.expiryState(c.not_after) : null;
       // Where the same inspection saw this certificate in use, so nobody compares fingerprints by eye.
       const uses = (discovery?.uses || []).filter((u) => sameFingerprint(u.fingerprint, c.fingerprint));
+      const units = h.linux ? (h.observations?.bindings || []).filter(({ binding, result, job_id }) =>
+        inventory.job_id && job_id === inventory.job_id && binding?.params?.unit && sameFingerprint(result?.fingerprint, c.fingerprint) &&
+        c.paths?.includes(certificatePath(binding.params))) : [];
       const names = d === null
         ? html`<span class="muted">Name not reported</span>`
         : d.empty
           ? html`<span class="muted">No name to show</span><small>The host found no name it may show for this certificate.</small>`
-          : html`${d.name ? html`<strong class="break">${d.name}</strong>` : html`<span class="muted">No subject name</span>`}
+          : html`${d.friendly && html`<strong class="break">${d.friendly}</strong><small>Windows friendly name</small>`}
+            ${d.cn ? html`<div class="break">CN ${d.cn}</div>` : d.name ? html`<strong class="break">${d.name}</strong>` : html`<span class="muted">No subject name</span>`}
             ${d.issuer && html`<small class="break">Issuer: ${d.issuer}</small>`}
             ${d.dns.length > 0 && html`<small class="break">DNS: ${d.dns.join(', ')}${d.more && html` <span title="The certificate has more DNS names than the host reports.">+ more</span>`}</small>`}`;
       const record = known
         ? html`<small class="installed-record">VERNIMP certificate: <a href="#certificates/${encodeURIComponent(known.id)}">${known.name}</a>, version ${known.number}</small>`
-        : html`<small class="installed-record muted">Not a VERNIMP certificate version</small>`;
+        : html`<small class="installed-record muted">${h.linux ? 'No matching version in this host’s bindings' : 'Not a VERNIMP certificate version'}</small>`;
       const paired = known?.bindings?.length > 0 && html`<small class="installed-record">VERNIMP binding: ${known.bindings.map((b, i) =>
         html`${i > 0 && ', '}<a href="#consumers/${encodeURIComponent(b.consumerId)}?binding=${encodeURIComponent(b.bindingId)}">${b.consumer}</a>`)}</small>`;
       return [
         html`<span class="visually-hidden">Reported by the host: </span>${names}${record}
-          <span class="installed-fingerprint"><span class="visually-hidden">Fingerprint </span>${ui.fingerprint(c.fingerprint)}</span>${c.paths?.map((path) => html`<small><code class="break">${path}</code></small>`)}`,
-        html`${uses.length ? uses.map((u) => html`${placeWords(u)}<br>`)
-          : discovery ? html`<span class="muted">Not seen in a service binding</span>` : html`<span class="muted">Not reported</span>`}${paired}`,
+          <span class="installed-fingerprint">${h.linux ? 'SHA-256 ' : html`<span class="visually-hidden">Fingerprint </span>`}${ui.fingerprint(c.fingerprint)}</span>${c.paths?.map((path) => html`<small><code class="break">${path}</code></small>`)}`,
+        html`${units.map((b) => html`<span class="break">${b.binding.params.unit}</span><small>Binding read ${when(b.observed_at)}</small>`)}
+          ${uses.map((u) => html`${placeWords(u)}<br>`)}
+          ${!uses.length && !units.length && (h.linux ? html`<span class="muted">No service reference reported</span>`
+            : discovery ? html`<span class="muted">Not seen in a service binding</span>` : html`<span class="muted">Not reported</span>`)}${paired}`,
         c.not_after ? html`${when(c.not_after)}${expiry && expiry.tone !== 'success' && html` ${chip(expiry.tone, expiry.label === 'Renewal due' ? 'Expiring soon' : expiry.label)}`}`
           : html`<span class="muted">Not reported</span>`,
       ];
@@ -552,11 +574,14 @@
         <input id="installed-filter" type="search" placeholder="Filter by name, issuer, DNS name, or fingerprint" autocomplete="off" spellcheck="false" aria-describedby="installed-filter-count" />
         <span class="muted" id="installed-filter-count" role="status"></span></div>`;
     return html`<p>Read ${when(inventory.observed_at)}.${certs.length > 0 && ` ${certs.length === 1 ? 'One certificate' : `${certs.length} certificates`}, soonest expiry first.`}</p>
-      ${certs.length > 0 && html`<p class="muted" id="installed-note">Name, issuer and DNS names are as the host reported them. The fingerprint identifies each certificate; “VERNIMP certificate” is the version VERNIMP issued with that fingerprint.</p>`}
+      ${certs.length > 0 && html`<p class="muted" id="installed-note">${h.linux
+        ? 'The agent can also find files installed outside VERNIMP. A unit appears here when its binding reported the same path and SHA-256.'
+        : 'Name, issuer and DNS names are as the host reported them. The fingerprint identifies each certificate; “VERNIMP certificate” is the version VERNIMP issued with that fingerprint.'}</p>`}
       ${noneNamed && html`<p class="notice" id="installed-unnamed">Names were not part of this inspection. Inspect the host again: an agent that supports it then reports each certificate’s name, issuer and DNS names. Older agents report fingerprints only.</p>`}
-      ${certs.length ? html`${filter}<div id="installed-certificates">${table(['Certificate', 'Used by', fit('Expires')], rows, 'Certificates the host reported')}</div>
+      ${certs.length ? html`${filter}<div id="installed-certificates">${table(['Certificate', h.linux ? 'Service references' : 'Used by', fit('Expires')], rows, 'Certificates the host reported')}</div>
           <p id="installed-filter-empty" hidden>No installed certificate matches the filter. <button type="button" class="link" id="installed-filter-clear">Clear filter</button></p>`
-        : html`<p>The host reported no certificates.</p>`}`;
+        : h.linux ? html`<p>No certificates were reported in the allowed PEM files. Check the local delivery scope below.</p>`
+          : html`<p>The host reported no certificates.</p>`}`;
   }
 
   /** Filters the installed certificates as people type; the text is kept while the page refreshes. */
@@ -592,10 +617,18 @@
   V.hostInventory = { reportedDetails, inventoryMatch };
 
   V.views.host = {
-    section: 'hosts', parent: ['hosts', 'Hosts'], title: (d) => d.host.hostname,
+    section: 'hosts', parent: ['hosts', 'Hosts'], title: (d) => d.host?.hostname || 'Agent diagnostics',
     bind: (main, data) => bindInventoryFilter(main, data?.host?.id || ''),
     busy: () => inspecting(),
-    async load({ id }) {
+    async load({ id, diagnostics }) {
+      if (diagnostics) {
+        // A tray link is only a hint. Never pick an arbitrary enrollment.
+        const { hosts } = await api.call('hosts');
+        const matches = hosts.filter((h) => ['active', 'suspended'].includes(h.state) &&
+          h.hostname?.toLowerCase() === diagnostics.toLowerCase());
+        if (matches.length !== 1) return { unresolved: diagnostics };
+        id = matches[0].id;
+      }
       await followInspections();
       const [host, { alerts }, { connectionProfiles }, { consumers }] = await Promise.all([api.call('host', { params: { id } }), api.call('alerts'), api.call('connectionProfiles'), api.call('consumers')]);
       const connection = connectionProfiles.find((p) => p.id === host.connection_profile_id);
@@ -613,7 +646,8 @@
       }
       return { host, alerts, connectionProfiles, consumers, services, known: [...known] };
     },
-    render({ host: h, alerts, connectionProfiles, consumers, services = [], known = [] }, route = {}) {
+    render({ host: h, alerts, connectionProfiles, consumers, services = [], known = [], unresolved }, route = {}) {
+      if (unresolved) return empty('Choose the enrolled host', `No unique active or paused host matches ${unresolved}.`, linkButton('View hosts', '#hosts'));
       const obs = h.observations || { inventory: null, bindings: [] };
       const connection = connectionProfiles.find((p) => p.id === h.connection_profile_id);
       const restoring = restoreOpen(alerts);
@@ -632,6 +666,26 @@
       return html`${route.back && html`<p class="back-link"><a href="${route.back}">← Back${route.from ? ` to ${route.from}` : ''}</a></p>`}
         ${title(h.hostname, h.linux ? `Linux agent (${h.linux.arch})` : h.agent_version ? 'Windows agent' : 'Host agent', actions)}
         ${inspectionStatus(h.id)}
+        ${panel('Agent diagnostics', html`<dl class="facts">
+          <div><dt>Agent</dt><dd>${hostState(h, silent)} ${modeChip(h)}<small>${h.agent_version || 'Version unknown'}</small></dd></div>
+          <div><dt>Last contact</dt><dd>${when(h.last_seen, { none: 'Never' })}</dd></div>
+          <div><dt>Last inspection</dt><dd>${when(obs.inventory?.observed_at, { none: 'Never' })}</dd></div>
+          ${obs.inventory && html`<div><dt>Certificates</dt><dd>${certs.length}</dd></div>`}
+          ${obs.inventory?.result.discovery && html`<div><dt>${h.linux ? 'Tomcat references' : 'Service references'}</dt><dd>${h.linux && obs.inventory.result.discovery.coverage.tomcat !== 'read' && !obs.inventory.result.discovery.uses.length ? 'Unknown' : obs.inventory.result.discovery.uses.length}</dd></div>`}
+        </dl>
+        ${h.linux ? html`<p id="host-observed-note">The last inspection is not a live check. Only <strong>Check live</strong> in VERNIMP confirms what a service presents.</p>
+          <p>With Linux agent 0.1.29 or later, check downloads, installed files and pending changes by running <code class="break">sudo vernimp-agent diagnostics</code> on this host. It works offline.</p>`
+          : html`<p class="muted" id="host-observed-note">The last inspection is not a live check. Inspect host reads certificates and service settings without changing them.</p>`}
+        ${obs.inventory ? html`
+          ${!h.linux && usageReport(obs.inventory.result.discovery, h)}
+          <h3>${h.linux ? 'Certificates in allowed PEM files' : 'Installed certificates'}</h3>
+          ${installedCertificates(h, obs.inventory, certs, knownVersions)}
+          ${h.linux && obs.inventory.result.discovery && usageReport(obs.inventory.result.discovery, h)}`
+          : empty('Nothing reported yet', h.state === 'active' ? 'Choose Inspect host to see certificates and bindings.' : 'A host has to be active before it can be inspected.')}
+        ${obs.bindings?.length > 0 && html`<h3>Last successful binding reads</h3><p class="muted">These readings can predate the latest inspection. A removed binding can still appear here.</p>
+          ${table(['Binding', 'Reported selection', fit('Read')], obs.bindings.map((b) => [h.linux ? linuxBinding(b.binding) : bindingWords(b.binding),
+            b.result?.fingerprint ? html`${ui.leafIdentity(b.result.fingerprint, [], null, h)}${b.result.shared && html`<small>The certificate belongs to a shared HTTP.sys address and port.</small>`}` : html`<span class="muted">No certificate reported</span>`,
+            when(b.observed_at)]), 'Most recent successful read for each binding')}`}`, { id: 'agent-diagnostics' })}
         ${connection && panel('Services and certificates', services.length
           ? table(['Consumer', 'Binding', 'Certificate', 'Delivery'], services.flatMap((c) => {
               const link = html`<a href="#consumers/${c.id}">${c.name}</a>`;
@@ -661,11 +715,19 @@
           <div><dt>Last renewed</dt><dd>${observed(h.last_renewed)}${!h.last_renewed && html`<small>The server does not know when this host’s identity was last renewed.</small>`}</dd></div>
           <div><dt>Target connection</dt><dd>${connection ? html`<a href="#consumers/connections/${connection.id}">${connection.name}</a>` : 'None yet'}</dd></div>
           <div><dt>Enrolled</dt><dd>${when(h.created)}</dd></div>
-        </dl>`, { actions: may('manage') && ['active', 'suspended'].includes(h.state) ? adminButton('Remove host…', 'revoke-host', h.id, 'danger') : '' })}
+        </dl>
+        ${may('manage') && html`<details class="destination"><summary>Local setup and removal</summary>
+          ${h.linux ? html`<p>On this computer, run <code class="break">sudo vernimp-agent status</code> to check its connection, mode and local permissions.</p>`
+            : html`<p>On Windows, check the VERNIMP Agent tray and run <code>Status-Worker.ps1</code> as administrator to review local permissions. Approve only the required service roles on the host.</p>
+              <p>For first LDAPS setup on a domain controller, allow LDAPS delivery locally first. Reopen <code>VERNIMP-Setup.exe</code> as administrator and review <strong>First LDAPS setup on this domain controller</strong>. Consent ends after 24 hours or the first completed setup. Then check the binding again.</p>`}
+          <p>Before removal, pause deliveries and let work and updates finish. Resolve any unfinished setup first. Removing the host here revokes its identity. ${h.linux
+            ? html`To uninstall locally, run <code class="break">sudo vernimp-agent uninstall</code>.`
+            : 'To uninstall locally, open Programs and Features and select VERNIMP Agent → Uninstall.'}</p>
+        </details>`}`, { actions: may('manage') && ['active', 'suspended'].includes(h.state) ? adminButton('Remove host…', 'revoke-host', h.id, 'danger') : '' })}
         ${h.linux && panel('Local certificate delivery scope', html`<dl class="definition">
           <div><dt>Allowed directories</dt><dd>${h.linux.paths.length ? h.linux.paths.map((path) => html`<div><code class="break">${path}</code> · ${h.linux.direct_paths?.includes(path) ? 'Direct files only' : 'Includes subdirectories'}</div>`) : 'None reported'}</dd></div>
           <div><dt>Allowed systemd units</dt><dd>${h.linux.units.length ? h.linux.units.map((unit) => html`<div><code>${unit}</code>${h.linux.pkcs12_units?.includes(unit) && ' · PKCS#12 activation allowed'}${h.linux.openclaw_units?.includes(unit) && ' · OpenClaw Gateway TLS allowed'}</div>`) : 'None reported'}</dd></div>
-        </dl><p>A root administrator changes this scope on the host with <code>vernimp-agent allow</code>.</p>`, {
+        </dl><p>On the host, a root administrator grants each directory with <code class="break">vernimp-agent allow --path DIRECTORY</code> and each service separately with <code class="break">vernimp-agent allow --unit UNIT --profile PROFILE</code>. Review the reported scope here after the next check-in.</p>`, {
           actions: h.state === 'active' ? adminButton('Store PKCS#12 password…', 'linux-pfx-password', h.id) : '',
         })}
         ${updatePanel(h, restoring)}
@@ -677,17 +739,7 @@
           ]), 'Holds that failed deliveries reported') : html`<p>No delivery alert currently reports a local hold on this host.</p>`}
           ${holds.length > 0 && html`<p class="muted">While a place is held, the host refuses further IIS writes there.</p>`}
           <details class="destination" ${holds.length ? 'open' : ''}><summary>Check local holds on the host</summary>
-            <p class="muted">The host does not send the server its holds or say when one is released. To see the holds in force, run <code>Status-Worker.ps1</code> in an elevated console on the host; <code>Clear-WorkerHold.ps1</code> releases them, after you have checked the binding.</p></details></div>`, holds.length ? { count: holds.length } : {})}
-        ${panel('What this host reported', html`<p class="muted" id="host-observed-note">Reported by the host the last time it was inspected. This is not a live check by VERNIMP: opening this page does not contact the host.</p>
-          <h3>Installed certificates</h3>
-          ${obs.inventory ? installedCertificates(h, obs.inventory, certs, knownVersions)
-            : empty('Nothing reported yet', h.state === 'active' ? 'Inspect the host to see what is installed. It only reads.' : 'A host has to be active before it can be inspected.',
-              h.state === 'active' && may('deploy') ? button('Inspect host', { action: 'inspect-host', data: { id: h.id } }) : '')}
-          ${obs.inventory && (!h.linux || obs.inventory.result.discovery) && usageReport(obs.inventory.result.discovery)}
-          <h3>Bindings registered in VERNIMP</h3>
-          ${obs.bindings?.length ? table(['Binding', 'Reported selection', fit('Read')], obs.bindings.map((b) => [bindingWords(b.binding),
-            b.result?.fingerprint ? html`${ui.fingerprint(b.result.fingerprint)}${b.result.shared && html`<small>The certificate belongs to a shared HTTP.sys address and port.</small>`}` : html`<span class="muted">No certificate reported</span>`,
-            when(b.observed_at)]), 'Selections reported by the host at the last inspection') : html`<p>No binding has been read yet.</p>`}`)}`;
+            <p class="muted">The host does not send the server its holds or say when one is released. To see the holds in force, run <code>Status-Worker.ps1</code> in an elevated console on the host; <code>Clear-WorkerHold.ps1</code> releases them, after you have checked the binding.</p></details></div>`, holds.length ? { count: holds.length } : {})}`;
     },
   };
 

@@ -36,9 +36,6 @@ type PortalGrantRecorder interface {
 }
 
 func (a Acting) SubmitCertificateRequest(ctx context.Context, in PortalSubmission) (store.CertificateRequest, error) {
-	if a.s.RequestPolicy.Disabled {
-		return store.CertificateRequest{}, authz.ErrRole
-	}
 	if err := a.allow(authz.Requests); err != nil {
 		return store.CertificateRequest{}, err
 	}
@@ -46,6 +43,13 @@ func (a Acting) SubmitCertificateRequest(ctx context.Context, in PortalSubmissio
 		State: store.RequestSubmitted, Environment: in.Environment, Created: a.s.Clock.Now()}
 	req.Updated = req.Created
 	err := a.s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		policy, err := a.s.effectiveRequestPolicy(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if policy.Disabled {
+			return authz.ErrRole
+		}
 		requester, err := store.GetUser(ctx, tx, req.RequesterID)
 		if err != nil {
 			return err
@@ -79,7 +83,7 @@ func (a Acting) SubmitCertificateRequest(ctx context.Context, in PortalSubmissio
 		}
 		req.RequesterName = requester.Name()
 		req.RequesterHasTeamGrant = submitter.teamScope().HasTeamGrant(req.TeamID)
-		reviewer := a.s.RequestPolicy.reviewer(req)
+		reviewer := policy.reviewer(req)
 		req.Input.Preauthorized = reviewer != ""
 		if err := store.InsertCertificateRequest(ctx, tx, req); err != nil {
 			return err

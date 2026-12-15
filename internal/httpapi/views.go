@@ -13,6 +13,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
+	"github.com/Rismondo-NET/VERNIMP/internal/leafnames"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -52,31 +53,33 @@ func allowed(ok bool, reason string) allowedView {
 }
 
 type versionView struct {
-	ID                string  `json:"id"`
-	Number            int     `json:"number"`
-	IssuedAt          *string `json:"issuedAt"`
-	NotBefore         *string `json:"notBefore"`
-	NotAfter          *string `json:"notAfter"`
-	Fingerprint       string  `json:"fingerprint"`
-	Serial            string  `json:"serial"`
-	ImportRestriction string  `json:"importRestriction,omitempty"`
-	ImportBindingID   string  `json:"importBindingId,omitempty"`
+	ID                string           `json:"id"`
+	Number            int              `json:"number"`
+	IssuedAt          *string          `json:"issuedAt"`
+	NotBefore         *string          `json:"notBefore"`
+	NotAfter          *string          `json:"notAfter"`
+	Fingerprint       string           `json:"fingerprint"`
+	LeafNames         *leafnames.Names `json:"leafNames,omitempty"`
+	Serial            string           `json:"serial"`
+	ImportRestriction string           `json:"importRestriction,omitempty"`
+	ImportBindingID   string           `json:"importBindingId,omitempty"`
 }
 
 type endpointView struct {
-	BindingID             string  `json:"bindingId"`
-	Host                  string  `json:"host"`
-	Port                  int     `json:"port"`
-	SNI                   string  `json:"sni"`
-	ConfiguredFingerprint *string `json:"configuredFingerprint"`
-	ConfiguredReadAt      *string `json:"configuredReadAt"`
-	ServedFingerprint     *string `json:"servedFingerprint"`
-	ServedNotAfter        *string `json:"servedNotAfter,omitempty"`
-	CheckedAt             *string `json:"checkedAt"`
-	FingerprintMatch      *bool   `json:"fingerprintMatch"`
-	ChainResult           *string `json:"chainResult"`
-	NameMatch             *bool   `json:"nameMatch"`
-	Error                 string  `json:"error,omitempty"`
+	BindingID             string           `json:"bindingId"`
+	Host                  string           `json:"host"`
+	Port                  int              `json:"port"`
+	SNI                   string           `json:"sni"`
+	ConfiguredFingerprint *string          `json:"configuredFingerprint"`
+	ConfiguredReadAt      *string          `json:"configuredReadAt"`
+	ServedFingerprint     *string          `json:"servedFingerprint"`
+	ServedNames           *leafnames.Names `json:"servedNames,omitempty"`
+	ServedNotAfter        *string          `json:"servedNotAfter,omitempty"`
+	CheckedAt             *string          `json:"checkedAt"`
+	FingerprintMatch      *bool            `json:"fingerprintMatch"`
+	ChainResult           *string          `json:"chainResult"`
+	NameMatch             *bool            `json:"nameMatch"`
+	Error                 string           `json:"error,omitempty"`
 }
 
 type deploymentView struct {
@@ -221,6 +224,7 @@ type consumerView struct {
 }
 
 type bindingView struct {
+	ReviewToken     string            `json:"reviewToken"`
 	ID              string            `json:"id"`
 	Label           string            `json:"label"`
 	Kind            string            `json:"kind"`
@@ -322,12 +326,22 @@ func (s *Server) snapshot(ctx context.Context) (*snapshot, error) {
 	return out, err
 }
 
+// Only decode the public leaf on this version. Never infer its subject
+// from the request or join to a certificate outside the caller's scope.
+func versionNames(v store.Version) *leafnames.Names {
+	leaves, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM))
+	if err != nil || len(leaves) != 1 || pki.Fingerprint(leaves[0]) != v.Fingerprint {
+		return nil
+	}
+	return leafnames.FromCertificate(leaves[0])
+}
+
 func (sn *snapshot) versionViews(certificateID string) []versionView {
 	all := sn.versions[certificateID]
 	out := make([]versionView, 0, len(all))
 	for i, v := range all {
 		out = append(out, versionView{ID: v.ID, Number: len(all) - i, IssuedAt: stamp(v.IssuedAt(sn.now)), NotBefore: stamp(v.NotBefore),
-			NotAfter: stamp(v.NotAfter), Fingerprint: v.Fingerprint, Serial: v.Serial,
+			NotAfter: stamp(v.NotAfter), Fingerprint: v.Fingerprint, Serial: v.Serial, LeafNames: versionNames(v),
 			ImportRestriction: v.ImportRestriction, ImportBindingID: v.ImportBindingID})
 	}
 	return out
@@ -370,6 +384,7 @@ func endpoints(bindingID string, configured []store.Endpoint, observations []sto
 			v.CheckedAt, v.ChainResult, v.Error = stamp(o.Checked), &o.ChainResult, o.Error
 			if o.ServedLeafFP != "" {
 				v.ServedNotAfter = stamp(o.ServedNotAfter)
+				v.ServedNames = o.ServedNames
 				v.ServedFingerprint, v.FingerprintMatch, v.NameMatch = &o.ServedLeafFP, &o.FingerprintMatch, &o.NameMatch
 			}
 			break

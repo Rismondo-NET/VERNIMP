@@ -36,7 +36,7 @@
     load: () => api.isSample() ? { profiles: [] } : load('acmeProfiles'),
     render({ profiles }) {
       const add = may('manage') ? linkButton('New ACME profile', profileHome + '/new', 'primary') : '';
-      return html`${V.settingsTitle('acme', 'Set policy for clients that enroll and renew through ACME.', add)}
+      return html`${V.settingsTitle('acme', 'Set policy for clients that enroll and renew through ACME.', html`${add}${V.issuanceSettingsButton?.()}`)}
         ${panel('Profiles', profiles.length ? table(['Profile', 'Identifiers', fit('Challenges'), fit('Environment')],
           profiles.map((p) => [
             html`<a href="${profileHref(p.id)}"><strong>${p.name}</strong></a>`,

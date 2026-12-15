@@ -195,6 +195,7 @@
         ...base, bindings,
         actions: {
           remove: { allowed: false, reason: 'This consumer has a binding and recorded deliveries. Pause scheduling to stop future deliveries.' },
+          move: { allowed: false, reason: 'Keep this consumer on its original connection. Prepare a replacement for another destination.' },
           preview: { allowed: true }, deploy: { allowed: true }, redeploy: { allowed: true },
           retry: id === 'cns_vpn' ? { allowed: true } : { allowed: false, reason: 'No step has failed.' },
           rollback: { allowed: true },

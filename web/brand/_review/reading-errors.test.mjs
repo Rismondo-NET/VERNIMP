@@ -136,7 +136,12 @@ test('an empty request list names the next step for each role and context', () =
     return f.V.views.requests.render({ requests: [], teams: [], ...data }).text;
   };
   assert.match(render('viewer', { teams: [{ id: 't1' }] }), /No requests yet.*Request a certificate for a service your team owns/s);
-  assert.match(render('viewer', { disabled: true }), /New requests are turned off by server policy/);
+  const paused = render('viewer', { disabled: true, teams: [{ id: 't1' }] });
+  assert.match(paused, /Certificate requests are paused\. New submissions and approvals are on hold\./);
+  assert.match(paused, /No requests yet.*when an administrator resumes them/s);
+  assert.match(paused, /<button[^>]*disabled[^>]*data-action="new-portal-request"/);
+  assert.doesNotMatch(paused, /Review request settings/);
+  assert.match(render('admin', { disabled: true }), /href="#settings\/users">Review request settings/);
   assert.match(render('viewer', {}), /ask an administrator to add you to a team/);
   assert.match(render('admin', {}), /Create a team.*href="#settings\/teams"/s);
   assert.doesNotMatch(render('admin', {}), /You have no requests/);

@@ -216,6 +216,24 @@ Describe 'Preflight and first setup of the local LDAPS binding' {
             # The report passes the server's strict decoder shape: no field beyond the documented ones.
             @($r.Keys) | Should -Be @('probe','ntds','machine','served','target','consent')
         }
+        It 'includes names only for the certificate on port 636 when this lease requests them' {
+            $ctx.LdapsServedNames = $true
+            $served | Add-Member NoteProperty FriendlyName 'Directory service'
+            $served | Add-Member NoteProperty SubjectName ([Security.Cryptography.X509Certificates.X500DistinguishedName]::new("CN=$fqdn"))
+            Mock Get-WorkerSanDnsNames { 'dc.lab.example' }
+            $r = (Invoke-PreflightTest 'op_pre_names' $targetFp).result
+            $r.served_names.friendly_name | Should -BeExactly 'Directory service'
+            $r.served_names.common_name | Should -BeExactly $fqdn
+            @($r.served_names.dns_names) | Should -Contain $fqdn
+            $r.served.fingerprint | Should -BeExactly $servedFp
+            (Get-WorkerLdapsInitializationState $r $targetFp).reason | Should -BeExactly 'binding_ldaps_served_not_target'
+            $served.FriendlyName = 'unsafe@example.test'
+            $r = (Invoke-PreflightTest 'op_pre_unsafe' $targetFp).result
+            $r.served_names.Contains('friendly_name') | Should -BeFalse
+            $script:probeUnknown = $true
+            (Invoke-PreflightTest 'op_pre_no_probe').result.Contains('served_names') | Should -BeFalse
+            Should -Invoke Open-WorkerNtdsStore -Times 0 -Exactly -ParameterFilter { $Write }
+        }
         It 'does not take a failed probe or an unreadable store as "no certificate"' {
             $script:probeUnknown = $true
             $r = (Invoke-PreflightTest 'op_pre_2' $targetFp).result

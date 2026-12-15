@@ -9,7 +9,7 @@
 // anything but the cleared token, and a refused save says that it reached the server. The first check needs
 // no API token, pins and CA entered by hand survive every refusal, and a changed host, port or environment
 // never shows the answer that belonged to the old destination.
-export async function firstConnectionWalk({ page, check, hash, selectLabel, server }) {
+export async function firstConnectionWalk({ page, check, hash, selectLabel, server, ADMIN }) {
   const form = '#consumer-form';
   const token = 'synthetic-first-connection-token-0001';
   const inspections = () => page.requests.filter((r) => r.url.includes('/connection-profiles/inspect-certificate'));
@@ -52,12 +52,11 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   const status = await text(`${form} [data-certificate-status]`);
   check('first connection: the refusal is told at the management host', /outside the device addresses for Production/.test(hostError), hostError);
   check('first connection: the read says what did not happen, how the addresses are corrected and what to do then',
-    /not read\. Nothing was sent to the device, and the API token stayed in this form\./.test(status) && /vernimp-installer reconfigure/.test(status) &&
-    /Then read the certificate again\.$/.test(status) &&
-    await page.eval(`document.querySelector('${form} [data-address-step] code')?.textContent === 'vernimp-installer reconfigure'`), status);
+    /not read\. Nothing was sent to the device, and the API token stayed in this form\./.test(status) && /Settings → Device addresses/.test(status) &&
+    /Then read the certificate again\.$/.test(status), status);
   check('first connection: one message, not a second one under the pins', !(await text(`${form}-pins-error`)), await text(`${form}-pins-error`));
-  check('first connection: no configured address and no raw server words appear',
-    !/203\.0\.113|environment refused|netguard|lookup /.test(await text(form)), await text(form));
+  check('first connection: no raw server words appear',
+    !/environment refused|netguard|lookup /.test(await text(form)), await text(form));
   await page.shot('first-connection-refused-dark-1280');
   await page.scheme('light');
   await page.shot('first-connection-refused-light-1280');
@@ -126,7 +125,7 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   await read('the staging read');
   check('first connection: an environment without device addresses is told at the environment',
     /No device addresses are configured for Staging yet\./.test(await text(`${form}-environment-error`)) &&
-    /staging_device_networks/.test(await text(`${form} [data-certificate-status]`)) && !(await text(`${form}-host-error`)));
+    /Settings → Device addresses/.test(await text(`${form} [data-certificate-status]`)) && !(await text(`${form}-host-error`)));
   await page.fill(`${form}-port`, '8443');
   check('first connection: changing the port clears the environment refusal too', !(await text(`${form}-environment-error`)) && !(await text(`${form} [data-certificate-status]`)));
 
@@ -212,10 +211,22 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   // Manual trust, refused by the server on save: the entered pin and CA stay, only the token is cleared, the
   // refusal is told at the field, and nothing claims that the request did not leave the browser.
   await page.click(`${form} [data-manual-trust]`);
-  await page.fill(`${form}-host`, '192.0.2.12');
+  await page.fill(`${form}-host`, '10.245.71.29');
   await page.fill(`${form}-pins`, pin);
   await page.fill(`${form}-trustedRootsPem`, ca);
   await page.fill(`${form}-token`, token);
+  const checks = () => page.requests.filter(r => r.url.includes('/settings/device-addresses'));
+  const mark = checks().length;
+  await page.click(`${form} [data-check-device]`);
+  await page.wait(`document.querySelector('${form} [data-pick-address]')`, 'a private address to review');
+  check('first connection: a private address needs an explicit choice', await page.eval(`!document.querySelector('${form} [data-pick-address]').checked`));
+  await page.check(`${form} [data-pick-address]`);
+  await page.fill(`${form} [data-address-password]`, ADMIN.password);
+  await page.click(`${form} [data-save-address]`);
+  await page.wait(`/management host was accepted/.test(document.querySelector('${form} [data-certificate-status]').textContent)`, 'address accepted on the same form');
+  check('first connection: granting the one IP sends no token or pin and preserves the draft',
+    await entered() && await page.eval(`document.querySelector('${form}-token').value === '${token}'`) &&
+    checks().slice(mark).length >= 3 && checks().slice(mark).every(r => !r.body?.includes(token) && !r.body?.includes(pin)));
   await page.rules([{ match: (url, method) => isSave(url, method), fulfill: refusal('device_address_outside_environment', 'production', 'environment refused: outside') }]);
   try {
     const before = saves().length;
@@ -229,6 +240,21 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
     await page.rules([]);
   }
 
+  await hash(page, 'settings/devices');
+  const section = '[data-devices="production"]';
+  const remove = `${section} [data-remove-address="10.245.71.29"]`;
+  check('device addresses: the settings page shows the exact grant and keeps installation defaults',
+    await page.visible(remove) && /Installation defaults/.test(await text(section)) &&
+    await page.eval(`document.querySelectorAll('[data-devices]').length === 3`));
+  await page.shot('device-addresses-dark-1280');
+  await page.scheme('light');
+  await page.shot('device-addresses-light-1280');
+  await page.scheme('dark');
+  await page.click(remove);
+  await page.fill(`${section} [data-address-password]`, ADMIN.password);
+  await page.click(`${section} [data-save-address]`);
+  await page.wait(`!document.querySelector('${remove}')`, 'the confirmed removal');
+  check('device addresses: removal leaves the installed list intact', /Installation defaults/.test(await text(section)));
   // Leave the editor so the next walk starts from a plain page; the typed form is discarded.
   await hash(page, 'consumers');
 }

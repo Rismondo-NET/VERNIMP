@@ -26,9 +26,10 @@ BeforeAll {
             return $request.CreateSelfSigned($now.AddDays(-1), $now.AddDays(30))
         } finally { $rsa.Dispose() }
     }
-    function Invoke-TestInventory($Operation, [switch] $Details) {
+    function Invoke-TestInventory($Operation, [switch] $Details, [switch] $Labels) {
         $context = New-WorkerContext $TestDrive $null $null (New-WorkerClock)
         if ($Details) { $context.CertificateDetails = $true }
+        if ($Labels) { $context.CertificateLabels = $true }
         $inventory = Invoke-WorkerOperation $context @{ operation = $Operation } 120 @{ Imported = @{} } @{}
         # Through the wire encoding and back, as the server would read the report.
         $body = ConvertTo-Json -InputObject @{ result = $inventory } -Compress -Depth 12
@@ -52,6 +53,17 @@ Describe 'Certificate details for an explicit inspection' {
         $script:plain = New-TestCertificate ('CN=' + $script:Cyrillic) $null
     }
     AfterAll { foreach ($c in @($script:host1, $script:person, $script:plain, $script:upper)) { if ($c) { $c.Dispose() } } }
+
+    It 'labels the real CN, never a fallback simple name, and keeps only bounded DNS SANs in LDAPS' {
+        $d = Get-WorkerLdapsServedNames $script:host1
+        $d.common_name | Should -BeExactly $script:hostName
+        @($d.dns_names) | Should -Be @('www.example.test', '*.example.test', 'a.example.test', 'b.example.test')
+        $d.more_dns_names | Should -BeTrue
+        (Get-WorkerLdapsServedNames $script:person).Contains('common_name') | Should -BeFalse
+        $org = New-TestCertificate 'O=Organization only' $null
+        try { (Get-WorkerLdapsServedNames $org).Contains('common_name') | Should -BeFalse }
+        finally { $org.Dispose() }
+    }
 
     It 'reads one simple name, the issuer and only valid DNS names, lowercase and bounded' {
         $d = Get-WorkerCertificateDetails $script:host1
@@ -137,6 +149,20 @@ Describe 'Inventory with certificate details' {
         $one[0].details.name | Should -BeExactly 'one.example.test'
         $one[0].details.issuer | Should -BeExactly 'one.example.test'
         @($one[0].details.dns_names) | Should -Be @('one.example.test')
+    }
+    It 'reports the Windows label and real CN only on an explicit inspection with both capabilities' {
+        $script:certs[0].FriendlyName = 'Gateway listener'
+        try {
+            $with = Invoke-TestInventory @{ kind = 'inventory' } -Details -Labels
+            $one = @($with.certificates | Where-Object { $_.fingerprint -ceq (Get-WorkerSha256 $script:certs[0].RawData) })
+            $one.Count | Should -Be 1
+            $one[0].details.friendly_name | Should -BeExactly 'Gateway listener'
+            $one[0].details.common_name | Should -BeExactly 'one.example.test'
+            $legacy = Invoke-TestInventory @{ kind = 'inventory' } -Details
+            (ConvertTo-Json -InputObject $legacy -Depth 12) | Should -Not -Match 'friendly_name|common_name'
+            $plain = Invoke-TestInventory @{ kind = 'inventory' } -Labels
+            (ConvertTo-Json -InputObject $plain -Depth 12) | Should -Not -Match 'details'
+        } finally { $script:certs[0].FriendlyName = '' }
     }
     It 'reports nothing but fingerprint, expiry and the four detail fields' {
         $detailed = Invoke-TestInventory @{ kind = 'inventory' } -Details

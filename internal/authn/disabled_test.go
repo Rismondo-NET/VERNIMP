@@ -45,3 +45,32 @@ func TestTheChangeItselfKeepsTheLastLocalAdministrator(t *testing.T) {
 		t.Errorf("disabling the last local administrator: %v", err)
 	}
 }
+
+func TestPasswordChangeRejectsStaleSignInAndSession(t *testing.T) {
+	t.Parallel()
+	s, _ := newService(t)
+	ctx := context.Background()
+	password := vault.SecretString("old local test password")
+	u, err := s.CreateUser(ctx, "system", "member", password, authz.Requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := s.Login(ctx, u.Username, password, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := s.newSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.User = u
+	if _, err := s.ChangeLocal(ctx, u, session.Token, ChangePassword, u.ID, "", vault.SecretString("changed local test password"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.openSession(ctx, stale, "test"); !errors.Is(err, ErrCredentials) {
+		t.Fatalf("login completed after password change: %v", err)
+	}
+	if err := s.CheckAccountSession(ctx, s.DB.SQL(), u, session.Token); !errors.Is(err, authz.ErrRole) {
+		t.Fatalf("session survived password change: %v", err)
+	}
+}

@@ -4,12 +4,13 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 
 function consoleViews() {
+  const actions = new Map();
   const V = {
-    api: { isSample: () => false }, views: {}, actions: { register() {} }, app: { session: { user: { role: 'admin' } } },
+    api: { isSample: () => false }, views: {}, actions: { register: (name, fn) => actions.set(name, fn), run: (name, el) => actions.get(name)(el) }, app: { session: { user: { role: 'admin' } } },
     settingsTitle() {},
   };
   const ctx = vm.createContext({ window: { Vernimp: V } });
-  for (const script of ['ui', 'causes', 'causes/agent_update', 'causes/updates', 'views-overview', 'views-hosts', 'views-updates', 'views-backup']) {
+  for (const script of ['ui', 'causes', 'causes/agent_update', 'causes/updates', 'views-overview', 'views-hosts', 'views-updates', 'views-backup', 'views-address']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   }
   return V;
@@ -95,9 +96,141 @@ test('development trust explains the managed update block as information', () =>
 test('the backup page offers the hook only when the server has it', () => {
   const V = consoleViews();
   const render = (hookAvailable) => V.views['settings-backup'].render({ status: { hookAvailable } }).text;
-  assert.match(render(false), /The backup hook arrives with the next update\./);
+  assert.match(render(false), /The backup hook is unavailable on this server\./);
   assert.doesNotMatch(render(false), /\/bin\/sh.*backup-hook\.sh/);
   assert.match(render(true), /\/bin\/sh.*backup-hook\.sh/);
+});
+
+test('only an administrator with a current backup revision can start an archive', () => {
+  const V = consoleViews();
+  const render = (state, revision) => V.views['settings-backup'].render({ status: { manualBackup: { state, revision } } }).text;
+  assert.match(render('ready', 'revision'), /data-action="create-backup">Back up now/);
+  assert.doesNotMatch(render('ready'), /data-action="create-backup"/);
+  for (const state of ['running', 'recent', 'unconfirmed', 'update', 'restore', 'audit', 'storage', 'unavailable']) {
+    const markup = render(state, 'revision');
+    assert.doesNotMatch(markup, /data-action="create-backup"/);
+    assert.match(markup, /Refresh status/);
+  }
+  assert.match(render('update'), /href="#settings\/updates"/);
+  assert.match(render('restore'), /Finish the restore review/);
+  V.app.session.user.role = 'operator';
+  assert.doesNotMatch(render('ready', 'revision'), /data-action="create-backup"/);
+  V.app.session.user.role = 'admin';
+  V.api.isSample = () => true;
+  assert.doesNotMatch(render('ready', 'revision'), /data-action="create-backup"/);
+});
+
+test('a fresh backup view keeps unconfirmed manual attempts separate from recorded history', async () => {
+  const recordedAt = '2026-12-14T12:00:00Z';
+  const lastResult = { outcome: 'unconfirmed', recordedAt, name: 'manual-<unsafe>.vbackup' };
+  const scheduled = { name: 'scheduled.vbackup', createdAt: recordedAt, authenticated: true, sizeBytes: 1024, chainHead: { seq: 10, hash: 'a'.repeat(64) } };
+  for (const state of ['unconfirmed', 'ready', 'audit']) {
+    for (const lastBackup of [null, scheduled]) {
+      const V = consoleViews();
+      const view = V.views['settings-backup'];
+      const status = { lastBackup, manualBackup: { state, lastResult, revision: state === 'ready' ? 'r2' : undefined } };
+      V.api.call = async (name) => {
+        assert.ok(['backupStatus', 'policy', 'alerts'].includes(name));
+        return { backupStatus: status, policy: { backupMaxAgeDays: 7 }, alerts: { alerts: [] } }[name];
+      };
+      const page = view.render(await view.load()).text;
+      const [controls, history] = page.split('aria-labelledby="panel-backup-history"');
+      assert.match(controls, /Last manual backup unconfirmed[^]*2026-12-14T12:00:00Z/);
+      assert.match(controls, /manual-&lt;unsafe&gt;\.vbackup[^]*href="#history"/);
+      assert.doesNotMatch(controls, /scheduled\.vbackup|<unsafe>|last verified backup|created and verified/i);
+      assert.equal(controls.includes('data-action="create-backup"'), state === 'ready');
+      assert.match(history, lastBackup ? /Last verified backup[^]*scheduled\.vbackup/ : /No verified backup has been recorded/);
+      assert.doesNotMatch(history, /manual-/);
+      V.app.session.user.role = 'operator';
+      assert.doesNotMatch(view.render({ status }).text, /manual-|Last manual backup unconfirmed/);
+    }
+  }
+});
+
+test('manual outcomes distinguish missing names, failures and recorded successes', () => {
+  const V = consoleViews();
+  const render = (outcome, name) => V.views['settings-backup'].render({
+    status: { manualBackup: { state: 'ready', revision: 'r2', lastResult: { outcome, name, recordedAt: '2026-12-14T12:00:00Z' } } },
+  }).text;
+  assert.match(render('unconfirmed'), /No archive name was recorded/);
+  assert.match(render('failed'), /Last manual backup failed/);
+  assert.match(render('created', 'manual.vbackup'), /Last manual backup recorded[^]*manual\.vbackup/);
+  assert.doesNotMatch(render('created', 'manual.vbackup'), /unconfirmed|check the last verified backup below/i);
+});
+
+test('Back up now sends one scoped request and never repeats an uncertain result', async () => {
+  for (const outcome of ['verified', 'lost', 'refused', 'unverified', 'unconfirmed']) {
+    const V = consoleViews();
+    const result = { setAttribute(key, value) { this[key] = value; } };
+    const button = {};
+    const events = [];
+    V.current = { token: 1, data: { status: { manualBackup: { state: 'ready', revision: 'r1' } } } };
+    V.ui.$ = () => result;
+    V.ui.toast = () => events.push('toast');
+    V.app.reload = () => events.push('reload');
+    V.api.call = async (name, options) => {
+      events.push([name, JSON.stringify(options)]);
+      if (outcome === 'lost') throw new Error('unreachable');
+      if (outcome === 'refused') throw Object.assign(new Error('conflict: backup status changed. Refresh it'), { status: 409 });
+      if (outcome === 'unconfirmed') throw Object.assign(new Error('conflict: the audit log does not confirm the backup. Check manual.vbackup'), { status: 409 });
+      return { authenticated: outcome === 'verified', name: 'local.vbackup' };
+    };
+    const pending = V.actions.run('create-backup', button);
+    assert.equal(button.disabled, true);
+    assert.match(result.textContent, /Creating and checking/);
+    await V.actions.run('create-backup', button);
+    await pending;
+    assert.deepEqual(events.shift(), ['createBackup', '{"body":{"revision":"r1"}}']);
+    if (outcome === 'verified') {
+      assert.deepEqual(events, ['toast', 'reload']);
+      assert.match(result.textContent, /created and verified/);
+    } else {
+      assert.deepEqual(events, []);
+      assert.equal(result.role, 'alert');
+      assert.match(result.textContent, outcome === 'refused' ? /Backup status changed/ : outcome === 'unconfirmed' ? /The audit log does not confirm[^]*manual\.vbackup/ : /did not confirm/);
+    }
+  }
+});
+
+test('startup settings are escaped, read-only and separate from link preferences', () => {
+  const V = consoleViews();
+  V.consoleTLS = { panel: () => '' };
+  const settings = { consoleListen: '192.0.2.1:8443', agentListen: '', allowedHosts: ['console.example', '<unsafe>'], publicAllowed: false, fileTLS: false, tickSeconds: 2 };
+  const render = () => V.views['settings-address'].render({ options: [], hostSettings: settings }).text;
+  const markup = render();
+  assert.match(markup, /192\.0\.2\.1:8443/);
+  assert.match(markup, /&lt;unsafe&gt;/);
+  assert.match(markup, /Agent listener<\/dt><dd>Off/);
+  assert.match(markup, /Scheduler interval<\/dt><dd>2 seconds/);
+  assert.match(markup, /vernimp-installer reconfigure/);
+  assert.doesNotMatch(markup.split('id="panel-server-settings"').pop(), /data-action=|<input/);
+  settings.agentListen = '192.0.2.1:8444';
+  assert.match(render(), /192\.0\.2\.1:8444/);
+  V.app.session.user.role = 'viewer';
+  assert.doesNotMatch(render(), /192\.0\.2\.1:8444/);
+});
+
+test('release source setup and recovery stay local and offer no root action', () => {
+  const V = consoleViews();
+  const render = (state, repository) => V.views['settings-updates'].render({ status: { state, repository, actions: [], installedVersion: '1.2.3' }, alerts: [] }).text;
+  assert.match(render('Ready to check', ''), /vernimp-installer reconfigure/);
+  assert.match(render('Up to date', 'owner/repo'), /Change the release source/);
+  const recovery = render('Recovery required', 'owner/repo');
+  assert.match(recovery, /\/opt\/vernimp\/vernimp-updater recover status/);
+  assert.doesNotMatch(recovery, /vernimp-installer reconfigure|data-action="update-install"/);
+});
+
+test('host setup guidance keeps consent and directory, unit and release grants on the computer', () => {
+  const V = consoleViews();
+  const host = { id: 'wrk_host', hostname: 'server.test', state: 'active', mode: 'inspect', fingerprint: 'f'.repeat(64),
+    agent_version: '1.2.3', agent_update_supported: true, agent_update_policy: 'manual',
+    agent_updates: { available_version: '1.2.4', available_sha256: 'a'.repeat(64) } };
+  const render = () => V.views.host.render({ host, alerts: [], connectionProfiles: [], consumers: [] }).text;
+  assert.match(render(), /First LDAPS setup on this domain controller/);
+  host.linux = { paths: [], units: [], arch: 'amd64' };
+  const linux = render();
+  for (const word of ['allow --path DIRECTORY', 'allow --unit UNIT', '--update-sha256 HEX', 'sudo vernimp-agent status']) assert.ok(linux.includes(word), word);
+  assert.doesNotMatch(linux, /First LDAPS setup/);
 });
 
 test('the host panel gives the current wait reason without promising automatic updates', () => {

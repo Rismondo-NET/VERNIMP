@@ -1,0 +1,99 @@
+package httpapi
+
+import (
+	"database/sql"
+	"net/http"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+// The route selects the action. The self-service route never accepts a user ID.
+// A password never becomes part of a directory request or an audit detail.
+func (s *Server) localChange(action string) func(*call) (int, any, error) {
+	return func(c *call) (int, any, error) {
+		var in struct {
+			confirmation
+			Password secretField `json:"password"`
+			Role     string      `json:"role"`
+		}
+		defer func() { in.Password.value.Zero(); in.OwnPassword.value.Zero() }()
+		if err := decode(c, &in); err != nil {
+			return failed(err)
+		}
+		id := c.id()
+		ctx := c.r.Context()
+		if c.token == "" {
+			return failed(authz.ErrRole)
+		}
+		if action == authn.ChangePassword {
+			if c.user.External() {
+				return failed(authz.ErrRole)
+			}
+			id = c.user.ID
+		}
+		if action == authn.ResetPassword || action == authn.ChangePassword {
+			if err := authn.CheckPassword(in.Password.value); err != nil {
+				return failed(err)
+			}
+		} else if !in.Password.value.IsZero() {
+			return failed(errBadRequest)
+		}
+		if action != authn.ChangeRole && in.Role != "" {
+			return failed(errBadRequest)
+		}
+		if action == authn.ChangePassword {
+			if err := s.confirmPerson(c, in.OwnPassword, in.ReauthID, authn.PurposeAdministration, nil); err != nil {
+				return failed(err)
+			}
+		} else if err := s.confirmChange(c, in.confirmation, administration{Action: action, UserID: id, Role: in.Role}); err != nil {
+			return failed(err)
+		}
+		u, err := s.Auth.ChangeLocal(ctx, c.user, c.token, action, id, in.Role, in.Password.value, func(tx *sql.Tx, lost bool) error {
+			_, err := s.as(c).ApproverChanged(ctx, tx, id, lost)
+			return err
+		})
+		if err != nil {
+			return failed(err)
+		}
+		if action == authn.ChangePassword {
+			http.SetCookie(c.w, &http.Cookie{Name: CookieName, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+		}
+		return ok(viewUser(u))
+	}
+}
+
+func (s *Server) getAccessPolicy(c *call) (int, any, error) {
+	policy, err := s.as(c).AccessPolicy(c.r.Context(), nil)
+	if err != nil {
+		return failed(err)
+	}
+	return ok(policy)
+}
+
+func (s *Server) setAccessPolicy(c *call) (int, any, error) {
+	var in struct {
+		confirmation
+		lifecycle.AccessChange
+	}
+	defer func() { in.OwnPassword.value.Zero() }()
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if c.token == "" {
+		return failed(authz.ErrRole)
+	}
+	if err := s.confirmChange(c, in.confirmation, administration{Action: changeAccess, Policy: &in.AccessChange}); err != nil {
+		return failed(err)
+	}
+	ctx := c.r.Context()
+	policy, err := s.as(c).ChangeAccessPolicy(ctx, in.AccessChange, func(q store.Querier) error {
+		return s.Auth.CheckAccountSession(ctx, q, c.user, c.token)
+	})
+	if err != nil {
+		return failed(err)
+	}
+	return ok(policy)
+}

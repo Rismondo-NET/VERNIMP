@@ -1213,6 +1213,30 @@ test('a certificate loads only its destinations without requesting individual co
   assert.equal(calls.includes('connectionProfiles'), false);
 });
 
+test('endpoint comparison labels the three exact leaves and keeps the host nickname separate from the TLS name', () => {
+  const V = consoleFor('viewer', ['model', 'pieces']);
+  const [a, b, c] = ['a', 'b', 'c'].map(x => x.repeat(64));
+  const d = { versionFingerprint: a, versionNumber: 3, certificateName: 'Expected gateway', bindings: [] };
+  const versions = [{ fingerprint: a, number: 3, leafNames: { commonName: 'new.example.test', dnsNames: ['www.example.test'] } },
+    { fingerprint: b, number: 2, leafNames: { commonName: 'old.example.test' } }];
+  const worker = { observations: { inventory: { result: { certificates: [
+    { fingerprint: b.toUpperCase(), details: { friendly_name: 'Local listener', common_name: 'old.example.test' } },
+    { fingerprint: a, details: { friendly_name: 'New listener' } }] } } } };
+  const ep = { host: 'www.example.test', port: 443, configuredFingerprint: b, servedFingerprint: c,
+    servedNames: { commonName: 'other.example.test', dnsNames: ['other.example.test', '<script>'] }, fingerprintMatch: false };
+  const render = e => V.pieces.endpointBlock(e, d, versions, worker).text;
+  const sections = render(ep).split(/Intended|Configured on the system|Served on the wire/);
+  assert.match(sections[1], /New listener[\s\S]*new\.example[\s\S]*www\.example/);
+  assert.match(sections[2], /Local listener[\s\S]*old\.example/);
+  assert.match(sections[3], /other\.example[\s\S]*Does not serve version 3/);
+  assert.doesNotMatch(sections[3], /Local listener|New listener|Expected gateway|<script>/);
+  const same = render({ ...ep, configuredFingerprint: a, servedFingerprint: a, servedNames: null, fingerprintMatch: true });
+  assert.equal(same.split('New listener').length - 1, 3);
+  assert.equal(same.split('new.example.test').length - 1, 3);
+  assert.match(render({ ...ep, servedNames: undefined }), /Name not recorded/);
+  assert.doesNotMatch(render({ ...ep, servedFingerprint: null }), /other\.example/);
+});
+
 test('an unreachable listener is distinct from a measured mismatch in delivery history', () => {
   const V = consoleFor('viewer', ['model', 'pieces', 'views-ops']);
   V.ui.clock.now = () => Date.parse('2026-01-02T00:00:00Z');

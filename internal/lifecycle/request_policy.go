@@ -11,7 +11,8 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-// RequestPolicy is loaded only from operator-controlled server configuration.
+// RequestPolicy comes from server configuration. Console restrictions can
+// suspend submissions or require manual review, never add or widen a grant.
 // The default is review by a different person. A rule only covers issuance;
 // pairing, delivery, renewals and production remain separately authorized.
 type RequestPolicy struct {
@@ -79,7 +80,11 @@ func (s *Service) applyRequestPolicy(ctx context.Context, tx *sql.Tx, req *store
 // Validate the submitting grant, selected target and exact profiles again at
 // review and execution. A request is never authority to move to another team.
 func (s *Service) checkRequestInput(ctx context.Context, q store.Querier, r store.CertificateRequest) error {
-	if s.RequestPolicy.Disabled || (r.Input.Preauthorized && (r.ReviewerID == "" || s.RequestPolicy.reviewer(r) != r.ReviewerID)) {
+	policy, err := s.effectiveRequestPolicy(ctx, q)
+	if err != nil {
+		return err
+	}
+	if policy.Disabled || (r.Input.Preauthorized && (r.ReviewerID == "" || policy.reviewer(r) != r.ReviewerID)) {
 		return authz.ErrRole
 	}
 	u, err := store.GetUser(ctx, q, r.RequesterID)

@@ -38,11 +38,12 @@
     ]],
     ['Access', [
       ['signin', 'Sign-in', 'Microsoft Entra ID, callback URL and directory login'],
-      ['users', 'Users', 'Console accounts and roles'],
+      ['users', 'Users', 'Accounts, roles, certificate requests and host enrollment'],
       ['teams', 'Teams', 'Membership, permissions and resource access'],
       ['trust', 'Trust this server', 'Root certificate and fingerprint'],
     ]],
     ['Operations', [
+      ['devices', 'Device addresses', 'Allowed IPs for devices, checks and agents in each environment'],
       ['notifications', 'Notifications', 'Microsoft Teams channels, email, webhooks and alert rules'],
       ['monitoring', 'Monitoring', 'Health checks, heartbeat and metrics'],
       ['backup', 'Backup', 'Backup status, recovery and restore checks'],
@@ -55,7 +56,7 @@
     ]],
   ];
   function visibleSetting([key]) {
-    if (['setup', 'teams', 'address'].includes(key)) return may('manage') && !api.isSample();
+    if (['setup', 'teams', 'address', 'devices'].includes(key)) return may('manage') && !api.isSample();
     if (['users', 'signin'].includes(key)) return may('manage');
     return true;
   }
@@ -130,15 +131,16 @@
     }
   };
 
-  function secretDialog({ heading, intro, fields, submit, done, request }) {
+  function settingsDialog({ id = 'secret-form', heading, intro, fields, summary, submit, done, request }) {
     const root = V.ui.openEditor(heading, { description: intro });
     const host = $('#form-host', root);
     if (host.querySelector('form')) return V.ui.focusEditor(root);
     V.forms.mount(host, {
-      id: 'secret-form',
+      id,
       labelledBy: 'modal-title',
       submit,
       fields,
+      summary,
       onCancel: () => V.ui.requestModalClose(),
       clearSecrets: true,
       async onSubmit(v, { keyFor }) {
@@ -153,6 +155,89 @@
     });
     V.ui.focusEditor(root);
   }
+
+  const profileAdmin = () => may('manage') && !api.isSample();
+  V.issuanceSettingsButton = () => profileAdmin() && button('DNS and issuance settings…', { action: 'issuance-settings' });
+
+  // Keep the installed address and port together. Each purpose and each
+  // pinned zone has its own choices, even when two lists overlap.
+  V.actions.register('issuance-settings', async (el) => {
+    if (!profileAdmin()) return;
+    const data = await load('issuanceSettings');
+    if (!el.isConnected || !profileAdmin()) return;
+    const { installed, current } = data;
+    const fields = [];
+    function servers(key, label, options, selected, emptyHint) {
+      if (options.length < 2) {
+        fields.push({ name: key, type: 'display', flag: false, label, value: selected[0] || emptyHint, mono: !!selected.length });
+        return () => selected;
+      }
+      const names = options.map((_, i) => `${key}_${i}`);
+      names.forEach((name, i) => fields.push({
+        name, type: 'select', label: `${label} · ${i + 1}`, required: i === 0, placeholder: 'Unused',
+        value: selected[i] || '', options: options.map((value) => ({ value, label: value })),
+        validate: (value, all) => names.slice(0, i).some((n) => all[n] === value) && 'Choose each server only once in this list.',
+      }));
+      return (v) => names.map((name) => v[name]).filter(Boolean);
+    }
+    const recursive = servers('recursive', 'Recursive DNS', installed.recursive, current.recursive,
+      'Uses the server’s own DNS when available. Public endpoint checks need an explicit resolver in dns_resolvers.');
+    const zones = Object.keys(installed.zoneServers).sort().map((zone, i) => [
+      zone, servers(`zone${i}`, `Name server for ${zone}`, installed.zoneServers[zone], current.zoneServers[zone], 'No server pinned.'),
+    ]);
+    const validation = servers('validation', 'ACME validation', installed.validation, current.validation,
+      'Enrollment checks need private DNS servers in acme_validation_resolvers on this host.');
+    fields.push({ name: 'grantWarningDays', type: 'number', label: 'Warn before an enrollment grant expires (days)',
+      min: 1, max: 90, required: true, value: current.grantWarningDays,
+      hint: `Choose 1 to 90 days. The installation default is ${installed.grantWarningDays} days. This only changes reminders.` });
+    const list = (items) => items?.length ? items.map((item) => html`<div class="break">${item}</div>`) : 'None';
+    settingsDialog({
+      id: 'issuance-settings', heading: 'DNS and issuance settings',
+      intro: `${data.installationChanged ? 'The installation changed. Review the active choices and warning interval before saving. ' : ''}Choose the servers to use in order. Keep at least one per list. The service checks all selected name servers for each pinned zone.`,
+      fields, submit: 'Save settings', done: 'DNS and issuance settings saved.',
+      summary: html`<details><summary>Server limits and trust</summary>
+        <p>These settings decide where the service can connect and which issuers and zones qualify for staging. Change them in the server configuration and restart the service.</p>
+        <dl class="definition">
+          <div><dt>Recursive DNS (dns_resolvers)</dt><dd>${list(installed.recursive)}</dd></div>
+          <div><dt>Zone pins (dns_zone_servers)</dt><dd>${list(zones.map(([z]) => z + ' → ' + installed.zoneServers[z].join(', ')))}</dd></div>
+          <div><dt>ACME validation (acme_validation_resolvers)</dt><dd>${list(installed.validation)}</dd></div>
+          <div><dt>Staging zones</dt><dd>${list(data.stagingZones)}</dd></div>
+          <div><dt>Staging directories</dt><dd>${list(data.stagingDirectories)}</dd></div>
+          <div><dt>Private production directories</dt><dd>${list(Object.entries(data.privateDirectories).map(([url, ip]) => url + ' → ' + ip))}</dd></div>
+          <div><dt>Lab root fingerprints (SPKI)</dt><dd>${list(data.trustAnchors.lab)}</dd></div>
+          <div><dt>Staging root fingerprints (SPKI)</dt><dd>${list(data.trustAnchors.staging)}</dd></div>
+        </dl></details>`,
+      request: (v) => api.call('saveIssuanceSettings', { body: {
+        revision: data.revision, grantWarningDays: v.grantWarningDays, recursive: recursive(v), validation: validation(v),
+        zoneServers: Object.fromEntries(zones.map(([zone, read]) => [zone, read(v)])),
+      } }),
+    });
+  });
+
+  const removeProfile = (p, kind) => profileAdmin() && button('Delete profile…', { action: 'delete-issuer-profile', data: { id: p.id, kind } });
+  V.actions.register('delete-issuer-profile', (el) => {
+    if (!profileAdmin()) return;
+    const dns = el.dataset.kind === 'dns';
+    const profiles = dns ? V.current.data.dnsProfiles : V.current.data.caProfiles;
+    const p = profiles?.find((profile) => profile.id === el.dataset.id);
+    if (!p) return;
+    return V.pieces.confirmAction({
+      heading: dns ? 'Delete DNS profile' : 'Delete CA profile', confirm: 'Delete profile', tone: 'danger', hasKey: false,
+      body: html`<p>Delete <strong>${p.name}</strong> (${p.environment}) and its saved credentials from this server?
+        ${dns ? 'DNS records stay unchanged.' : 'The issuer stays unchanged.'} History is kept. Only unused profiles can be deleted.</p>
+        <div class="field"><label for="delete-profile-name">Type ${p.name} to confirm</label>
+          <input id="delete-profile-name" autocomplete="off" spellcheck="false" aria-required="true"></div>`,
+      request(root) {
+        const field = $('#delete-profile-name', root);
+        if (field.value !== p.name) {
+          field.focus();
+          throw new api.ApiError('Type the profile name exactly as shown.');
+        }
+        return [dns ? 'deleteDnsProfile' : 'deleteCaProfile', { params: { id: p.id }, body: { confirmName: field.value } }];
+      },
+      done: 'Profile deleted.', after: () => V.app.reload(),
+    });
+  });
 
   // ---- certificate authorities ----------------------------------------------------------------
   // The CAs on offer, and what each asks for, come from the server (/ca-catalogue); the console knows
@@ -170,10 +255,12 @@
     // A private directory can require EAB even when its preset normally does not.
     const fixedWithoutEAB = entry?.directoryUrl && entry.eab === 'none';
     const eab = !p.accountRegistered && !fixedWithoutEAB && (p.eabConfigured || entry?.eab === 'required' || p.status === 'credential_rejected');
-    if (!reset && !eab) return '';
+    const remove = !p.accountRegistered && !p.abandonedOrders && removeProfile(p, 'ca');
+    if (!reset && !eab && !remove) return '';
     return html`<div class="row-actions">
       ${eab && button(p.eabConfigured ? 'Replace EAB credential…' : 'Add EAB credential…', { action: 'set-ca-eab', data: { id: p.id, name: p.name, help: entry?.eabHelp || '' }, allowed: may('manage'), reason: roleReason('manage') })}
       ${reset && button('Reset…', { action: 'reset-ca', data: { id: p.id, name: p.name }, allowed: may('manage'), reason: roleReason('manage') })}
+      ${remove}
     </div>`;
   };
 
@@ -184,7 +271,8 @@
     render({ caProfiles, entries }) {
       const actions = html`${addButton('Add an ACME CA', '#settings/ca/new', caProfiles.length)}
         ${may('manage') && linkButton('Add Microsoft AD CS', '#settings/ca/adcs/new')}
-        ${may('manage') && linkButton('Create VERNIMP CA', '#settings/ca/vernimp/new')}`;
+        ${may('manage') && linkButton('Create VERNIMP CA', '#settings/ca/vernimp/new')}
+        ${V.issuanceSettingsButton()}`;
       return html`${settingsTitle('ca', 'The services that sign certificates. A registered ACME account still needs an issuance and renewal test.', actions)}
         ${panel('Certificate authorities', caProfiles.length
           ? table(['Name', 'Type and directory', fit('Environment'), fit('State'), ''],
@@ -199,7 +287,7 @@
                 html`Microsoft AD CS<small><code class="break">${p.adcs.caConfig}</code> · ${p.adcs.template}</small>`,
                 environment(p.environment),
                 'Windows agent',
-                html`${V.templates.templateButton(p)}${may('manage') && linkButton('Edit', `#settings/ca/adcs/${p.id}`)}`,
+                html`${V.templates.templateButton(p)}${may('manage') && linkButton('Edit', `#settings/ca/adcs/${p.id}`)}${removeProfile(p, 'ca')}`,
               ] : p.source === 'manual' ? [
                 html`<strong>${p.name}</strong>`,
                 'Signed by an external CA',
@@ -362,7 +450,7 @@
   );
 
   V.actions.register('set-ca-eab', (el) =>
-    secretDialog({
+    settingsDialog({
       heading: `EAB credential of ${el.dataset.name}`,
       intro: 'The CA gives a key ID and an HMAC key. They are used once, to register the account. Anything stored before is discarded.',
       fields: eabFields(true, el.dataset.help || 'You find both in your account at the CA.'),
@@ -383,10 +471,15 @@
   const dnsRowActions = (p, provider) => {
     if (!may('manage')) return '';
     const replace = button('Replace credential…', { action: 'replace-dns', data: { id: p.id, name: p.name } });
-    if (provider?.journaledOnly) return replace;
+    const edits = profileAdmin() && html`${button('Edit zones…', { action: 'edit-dns-zones', data: { id: p.id } })}${removeProfile(p, 'dns')}`;
+    if (provider?.journaledOnly) return edits ? rowMenu(`dns-actions-${p.id}`, p.name, replace, edits) : replace;
     const test = button('Test…', { action: 'test-dns', data: { id: p.id, name: p.name, zones: p.zones.join(' ') } });
+    if (p.testCleanup && profileAdmin()) {
+      const review = button('Review cleanup…', { action: 'review-dns-cleanup', data: { id: p.id } });
+      return rowMenu(`dns-actions-${p.id}`, p.name, review, html`${replace}${test}`);
+    }
     const replaceFirst = p.status === 'credential_rejected';
-    return rowMenu(`dns-actions-${p.id}`, p.name, replaceFirst ? replace : test, replaceFirst ? test : replace);
+    return rowMenu(`dns-actions-${p.id}`, p.name, replaceFirst ? replace : test, html`${replaceFirst ? test : replace}${edits}`);
   };
 
   views['settings-dns'] = {
@@ -397,13 +490,14 @@
       return { dnsProfiles, providers };
     },
     render({ dnsProfiles, providers }) {
-      return html`${settingsTitle('dns', 'Where VERNIMP creates the temporary records that prove you own a name.', addButton('Add a DNS provider', '#settings/dns/new', dnsProfiles.length))}
+      const actions = html`${addButton('Add a DNS provider', '#settings/dns/new', dnsProfiles.length)}${V.issuanceSettingsButton()}`;
+      return html`${settingsTitle('dns', 'Where VERNIMP creates the temporary records that prove you own a name.', actions)}
         ${panel('DNS providers', dnsProfiles.length
           ? table(['Name', 'Provider', 'Zones', fit('Environment'), fit('State'), ''],
               dnsProfiles.map((p) => [
                 html`<strong>${p.name}</strong>`,
                 html`${providerName(providers, p.provider)}${providers.find((x) => x.id === p.provider)?.labOnly && html`<small>Lab only</small>`}${providers.find((x) => x.id === p.provider)?.journaledOnly && html`<small>${dnsTestHelp}</small>`}`,
-                p.zones.join(', '), environment(p.environment), statusChip(p, ['neutral', 'Configured']),
+                p.zones.join(', '), environment(p.environment), html`${p.testCleanup && chip('warning', 'Check test record')}${(!p.testCleanup || p.status !== 'ok') && statusChip(p, ['neutral', 'Configured'])}`,
                 html`<div class="row-actions">${dnsRowActions(p, providers.find((x) => x.id === p.provider))}</div>`,
               ]), 'DNS providers')
           : empty('No DNS provider yet', 'ACME uses a DNS provider to verify names. AD CS and the built-in CA can issue without one.', addButton('Add a DNS provider', '#settings/dns/new')), { count: dnsProfiles.length })}`;
@@ -495,13 +589,47 @@
     },
   };
 
+  V.actions.register('review-dns-cleanup', (el) => {
+    if (!profileAdmin()) return;
+    const p = V.current.data.dnsProfiles.find((profile) => profile.id === el.dataset.id);
+    if (!p?.testCleanup) return toast('Refresh DNS providers to check the latest result.');
+    const { record, value } = p.testCleanup;
+    return V.pieces.confirmAction({
+      heading: `Review cleanup for ${p.name}`, confirm: 'Record check', tone: 'primary', hasKey: false,
+      body: html`<p>Check this TXT record at the DNS provider (${p.environment}). Zone edits and deletion are paused until cleanup is confirmed.</p>
+        <p><strong>Record</strong><br><code class="break">${record}</code></p>
+        <p><strong>Test value</strong><br><code class="break">${value}</code></p>
+        <p>If it’s still there, have an authorized DNS administrator remove only this value. Leave other values in place.</p>
+        <p>Recording your check adds an entry to History. DNS stays unchanged.</p>`,
+      acknowledge: 'I checked the provider and this test value is absent.',
+      request: (root) => ['acknowledgeDnsTestCleanup', { params: { id: p.id }, body: {
+        record, value, confirmedAbsent: $('#acknowledge', root).checked,
+      } }],
+      done: 'Cleanup check recorded.', after: () => V.app.reload(),
+    });
+  });
+
+  V.actions.register('edit-dns-zones', (el) => {
+    if (!profileAdmin()) return;
+    const p = V.current.data.dnsProfiles.find((profile) => profile.id === el.dataset.id);
+    if (!p) return;
+    settingsDialog({
+      id: 'edit-dns-zones', heading: `Edit zones for ${p.name}`,
+      intro: `Only unused profiles can change zones. This profile must stay in ${p.environment}. Saving replaces its zone list and keeps the stored credential. No DNS records change.`,
+      fields: [{ name: 'zones', label: 'Zones', type: 'list', value: p.zones, rows: 4, required: true,
+        hint: 'Enter one zone per line, such as example.org. The credential can be used for names in these zones. For a different environment, add a separate profile.' }],
+      submit: 'Save zones', done: 'Zones saved. Check the DNS plan before issuing a certificate.',
+      request: (v) => api.call('setDnsZones', { params: { id: p.id }, body: { expectedZones: p.zones, zones: v.zones } }),
+    });
+  });
+
   V.actions.register('replace-dns', (el) => {
     if (!may('manage')) return;
     const { dnsProfiles, providers } = V.current.data;
     const profile = dnsProfiles.find((p) => p.id === el.dataset.id);
     const provider = providers.find((p) => p.id === profile?.provider);
     if (!profile || !provider?.fields?.length) return toast('Provider settings unavailable. Refresh DNS providers and try again.');
-    secretDialog({
+    settingsDialog({
       heading: `Replace credential for ${profile.name}`,
       intro: `${provider.displayName} · ${profile.zones.join(', ')}. Enter all credential settings again. Saving replaces the stored settings for every certificate using this profile.`,
       fields: dnsFields(provider),
@@ -516,6 +644,7 @@
   V.dnsTestStatus = (result) => {
     const step = (name) => result.steps.find((s) => s.name === name);
     if (step('check credential')?.ok === false) return html`${step('remove record')?.ok === false && chip('error', 'Cleanup incomplete')}${chip('warning', 'Credential changed')}`;
+    if (result.cleanupPending) return chip('error', 'Cleanup incomplete');
     if (!result.ok) return chip('error', 'Test failed');
     const lookup = step('look for record');
     const visibility = !lookup || /^not checked:/.test(lookup.detail) ? 'Visibility unchecked'
@@ -539,8 +668,12 @@
       confirmObject: { type: 'dns_profile', id: el.dataset.id },
       request: (root) => ['testDnsProfile', { params: { id: el.dataset.id }, body: { zone: $('#test-zone', root)?.value || zones[0] } }],
       hasKey: false,
-      after: (result) => context?.tested(el.dataset.id, result),
+      after(result) {
+        if (context) return context.tested(el.dataset.id, result);
+        if (result.cleanupPending) $('#modal').addEventListener('close', () => V.app.reload(), { once: true });
+      },
       showResult: (r) => html`<p id="dns-test-summary" role="status">${V.dnsTestStatus(r)} Zone <code>${r.zone}</code>, record <code class="break">${r.record}</code></p>
+        ${r.cleanupPending && html`<p>Check the test value at the provider, then choose <strong>Review cleanup</strong> in Settings → DNS providers.</p>`}
         <ol class="test-steps" id="dns-test-steps">${r.steps.map((st) => {
           const expectation = { connect: 'Set up the provider with its stored credential', 'check CNAME': 'Check that the CNAME points to the provider', 'create record': 'Write a temporary TXT record', 'look for record': 'Check whether the record is served yet', 'remove record': 'Clean up the test value', 'check credential': 'Confirm the credential is current', 'record result': 'Save the result in History' };
           const label = st.name === 'look for record' && !st.ok ? chip('info', 'Not observed')
@@ -597,7 +730,7 @@
   const pinsCell = (p, adapter) => adapter?.connection ? 'Uses system trust' : adapter?.capabilities.async_external_actor ? 'Managed through host enrollment' : adapter?.capabilities.in_process ? 'Local to this server'
     : p.pins.length ? html`<ul class="plain">${p.pins.map((pin) => html`<li><code class="break">${pin}</code></li>`)}</ul>` : 'Uses a trusted chain';
 
-  function connectionPanel(p, adapter, host) {
+  function connectionPanel(p, adapter, host, consumer) {
     return panel('Connection', html`<dl class="definition">
       <div><dt>Name</dt><dd>${p.name}${identitySummary(p)}</dd></div>
       <div><dt>Address</dt><dd>${host?.address && html`<code>${host.address}</code> `}${connectionAddress(p, adapter)}</dd></div>
@@ -605,7 +738,7 @@
       <div><dt>Pinned keys</dt><dd>${pinsCell(p, adapter)}</dd></div>
       <div><dt>Environment</dt><dd>${environment(p.environment)}</dd></div>
       <div><dt>State</dt><dd>${connectionState(p, adapter)}</dd></div>
-    </dl><div class="actions">${connectionActions(p, adapter, host)}</div>`);
+    </dl><div class="actions">${V.replacements?.connectionActions(p, adapter, consumer)}${connectionActions(p, adapter, host)}</div>`);
   }
 
   views.connections = {
@@ -701,8 +834,7 @@
   });
 
   // The server's causes for a refused management host. Each names a rule, and
-  // the field that corrects it; the addresses the name resolved to never reach
-  // the console.
+  // the field that corrects it. Only a separate administrator review returns IPs.
   const ADDRESS_WORDS = {
     device_name_unresolved: () => 'This name does not resolve on the VERNIMP server.',
     device_addresses_not_configured: (env) => `No device addresses are configured for ${env} yet.`,
@@ -755,6 +887,162 @@
     return error;
   }
 
+  // A grant belongs to one environment and exact addresses. Keep this editor
+  // inside the current page or connection form. Opening another dialog would
+  // replace the connection, including its unsaved pins and credential.
+  const deviceAdmin = () => may('manage') && !api.isSample();
+  const deviceIPs = (values) => values.length ? html`<code class="break">${values.join(', ')}</code>` : 'None';
+  function deviceUses(group) {
+    return group.uses.length ? html`<details><summary>Connections, checks and agents (${group.uses.length})</summary>
+      <p class="hint">These use this environment or await assignment. DNS names can point to different addresses over time.</p>
+      <ul class="plain">${group.uses.map(use => html`<li class="break">${use.name} · ${use.kind} · ${use.host}</li>`)}</ul></details>`
+      : html`<p class="hint">No saved connections, checks or agents in this environment.</p>`;
+  }
+  function reviewDeviceChange(box, view, env, action, addresses, done, current = () => true) {
+    if (!deviceAdmin()) return;
+    const change = { revision: view.revision, environment: env, action, addresses };
+    const label = V.ui.ENVIRONMENTS[env];
+    const allow = action === 'allow';
+    const verb = allow ? 'Allow' : 'Remove';
+    const group = view.environments[env];
+    put(box, html`<div class="notice" data-device-confirm>
+      <strong class="break">${verb} ${addresses.join(', ')} ${allow ? 'in' : 'from'} ${label}?</strong>
+      <p>${allow ? 'All device connections, delivery checks and agents in this environment can use these IPs. Check that they belong here.'
+        : 'Connections, delivery checks and agents that need these IPs may stop working. The addresses stay reserved for this environment.'}</p>
+      ${deviceUses(group)}
+      ${V.confirm.microsoft() ? V.confirm.note() : html`<label>${V.confirm.passwordName()}<input type="password" data-address-password autocomplete="current-password"></label>`}
+      <p role="alert" class="error-text" data-address-error></p>
+      <div class="row-actions">
+        <button type="button" class="primary" data-save-address>${verb} ${addresses.length === 1 ? 'address' : 'addresses'}</button>
+        <button type="button" data-cancel-address>Cancel</button>
+      </div>
+    </div>`);
+    const panel = $('[data-device-confirm]', box);
+    const password = $('[data-address-password]', panel);
+    const save = $('[data-save-address]', panel);
+    const cancel = $('[data-cancel-address]', panel);
+    const error = $('[data-address-error]', panel);
+    const active = () => panel.isConnected && current() && deviceAdmin();
+    cancel.onclick = () => {
+      for (const pick of box.parentElement.querySelectorAll('[data-pick-address]')) pick.checked = false;
+      box.replaceChildren();
+    };
+    if (password) password.onkeydown = event => {
+      if (event.key === 'Enter') { event.preventDefault(); save.click(); }
+    };
+    save.onclick = async () => {
+      if (!active() || save.disabled) return;
+      if (password && !password.value) {
+        error.textContent = 'Enter your sign-in password to confirm this change.';
+        password.focus();
+        return;
+      }
+      save.disabled = cancel.disabled = true;
+      error.textContent = '';
+      try {
+        const values = { ownPassword: password?.value };
+        if (password) password.value = '';
+        const proof = await V.confirm.proof({ values, route: 'reauthDeviceAddresses', body: change, host: panel });
+        if (proof === V.forms.CANCELLED || !active()) return;
+        const result = await api.call('changeDeviceAddresses', { body: { ...change, ...proof } });
+        if (!active()) return;
+        box.replaceChildren();
+        toast(allow ? 'Device addresses allowed.' : 'Device addresses removed.');
+        done(result);
+      } catch (e) {
+        if (!active()) return;
+        error.textContent = V.forms.explain(e);
+        password?.focus();
+      } finally {
+        save.disabled = cancel.disabled = false;
+      }
+    };
+    (password || save).focus();
+  }
+
+  views['settings-devices'] = {
+    section: 'settings', title: 'Device addresses',
+    holdRefresh: () => !!$('[data-device-confirm]') || [...document.querySelectorAll('[data-enter-address]')].some(i => i.value),
+    load: () => load('deviceAddresses'),
+    render(view) {
+      return html`${settingsTitle('devices', 'Allow specific private IPs for management connections, delivery checks and agents. Discovery scans have separate settings.')}
+        ${['production', 'lab', 'staging'].map(env => {
+          const group = view.environments[env];
+          const label = V.ui.ENVIRONMENTS[env];
+          return panel(label, html`<div data-devices="${env}">
+            <p>Installation defaults · Read only</p>
+            <p>${deviceIPs(group.installed)}</p>
+            <h3>Added here</h3>
+            ${group.allowed.length ? group.allowed.map(ip => html`<div class="row-actions">
+              <code class="break">${ip}</code><button type="button" data-remove-address="${ip}" aria-label="Remove ${ip} from ${label}">Remove…</button>
+            </div>`) : html`<p>None</p>`}
+            ${group.held.length > 0 && html`<p class="notice">These grants were paused after a restore or a change to installation defaults. Review each address before allowing it again.</p>
+              ${group.held.map(ip => html`<div class="row-actions"><code class="break">${ip}</code>
+                <button type="button" data-allow-address="${ip}">Allow again…</button>
+                <button type="button" data-remove-address="${ip}">Remove…</button></div>`)}`}
+            ${deviceUses(group)}
+            <label>Private IPs to add to ${label}<textarea rows="2" data-enter-address spellcheck="false" autocomplete="off"></textarea></label>
+            <p class="hint">One IP per line, up to 32 at once. ${group.allowed.length} of ${view.limit} addresses in use. Existing entries stay in place.</p>
+            <div class="row-actions"><button type="button" data-add-address>Review addresses</button></div>
+            <div data-address-change></div>
+          </div>`);
+        })}`;
+    },
+    bind(main, view) {
+      for (const section of main.querySelectorAll('[data-devices]')) {
+        const env = section.dataset.devices;
+        const input = $('[data-enter-address]', section);
+        const box = $('[data-address-change]', section);
+        const review = (action, addresses) => reviewDeviceChange(box, view, env, action, addresses, () => V.app.reload());
+        input.oninput = () => box.replaceChildren();
+        $('[data-add-address]', section).onclick = () => {
+          const addresses = input.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+          if (!addresses.length || addresses.length > 32 || addresses.some(ip => ip.includes('/')) || V.forms.validatePrivateAddresses(addresses)) {
+            put(box, html`<p role="alert" class="error-text">Enter 1 to 32 private IP addresses, one per line. Leave out names and network ranges.</p>`);
+            input.focus();
+            return;
+          }
+          review('allow', addresses);
+        };
+        for (const b of section.querySelectorAll('[data-remove-address]')) b.onclick = () => review('remove', [b.dataset.removeAddress]);
+        for (const b of section.querySelectorAll('[data-allow-address]')) b.onclick = () => review('allow', [b.dataset.allowAddress]);
+      }
+    },
+  };
+
+  async function reviewDeviceHost(box, target, recheck, current) {
+    if (!deviceAdmin()) return;
+    const { environment: env, host, allowLoopback } = target;
+    const label = V.ui.ENVIRONMENTS[env];
+    const active = () => box.isConnected && current();
+    box.textContent = 'Checking the server’s current addresses…';
+    try {
+      const view = await api.call('checkDeviceAddress', { body: { environment: env, host, allowLoopback } });
+      if (!active()) return;
+      const group = view.environments[env];
+      const available = view.answers.some(a => a.status === 'available');
+      const blocked = view.answers.some(a => a.status === 'blocked');
+      put(box, html`<p><strong class="break">${host} · ${label}</strong></p>
+        <p>Every address returned by the server must be allowed.</p>
+        ${view.answers.map(a => a.status === 'available' && !blocked
+          ? html`<label class="check"><input type="checkbox" data-pick-address value="${a.address}"><span class="break">Allow ${a.address}</span></label>`
+          : html`<p class="break">${a.address} · ${a.status === 'allowed' ? 'Allowed' : a.reason || 'Outside this environment'}</p>`)}
+        ${blocked && html`<p>Check the host and environment or correct DNS before continuing.</p>`}
+        <details><summary>Current addresses in ${label}</summary><p>${deviceIPs([...group.installed, ...group.allowed])}</p></details>
+        ${available && !blocked && html`<div data-review-selected></div>`}`);
+      const review = $('[data-review-selected]', box);
+      for (const pick of box.querySelectorAll('[data-pick-address]')) pick.onchange = () => {
+        const addresses = [...box.querySelectorAll('[data-pick-address]:checked')].map(i => i.value);
+        if (!addresses.length) { review.replaceChildren(); return; }
+        reviewDeviceChange(review, view, env, 'allow', addresses, recheck, active);
+      };
+      return view;
+    } catch (e) {
+      if (active()) box.textContent = V.forms.explain(e, { write: false });
+    }
+  }
+
+
   function deviceTrust(wrap, form, show, showFor) {
     const input = $('textarea', wrap);
     const roots = $('[data-field=trustedRootsPem]', form);
@@ -762,9 +1050,11 @@
     panel.className = 'device-trust';
     put(panel, html`<div class="row-actions">
         <button type="button" data-inspect-certificate>Read current certificate</button>
+        ${deviceAdmin() && html`<button type="button" data-check-device>Check address</button>`}
         <button type="button" data-manual-trust>Enter pins or CA manually</button>
       </div>
       <div role="status" data-certificate-status></div>
+      <div data-server-addresses></div>
       <div data-certificate-review></div>`);
     // Keep the text area first for the normal field reader and error label.
     input.after(panel);
@@ -772,6 +1062,8 @@
     const manualButton = $('[data-manual-trust]', panel);
     const status = $('[data-certificate-status]', panel);
     const review = $('[data-certificate-review]', panel);
+    const server = $('[data-server-addresses]', panel);
+    const addressButton = $('[data-check-device]', panel);
     const target = () => ({
       adapter: form.elements.adapter.value, environment: form.elements.environment.value,
       host: form.elements.host.value.trim(), port: Number(form.elements.port.value),
@@ -798,16 +1090,22 @@
         ${manual && html`<div class="row-actions"><button type="button" data-address-recheck>Check address again</button></div>`}`);
       const again = $('[data-address-recheck]', status);
       if (again) again.onclick = () => check();
+      if (deviceAdmin() && ['device_addresses_not_configured', 'device_address_outside_environment', 'device_address_partly_outside'].includes(r.code)) {
+        const request = revision;
+        reviewDeviceHost(server, target(), () => manual ? checkAddress() : check(), () => request === revision && r === refusal());
+      }
     }
     function clearRefusal() {
       if (!refused) return;
       const field = refused.field;
       refused = null;
+      server.replaceChildren();
       status.textContent = '';
       showFor(field, '');
     }
     function reset(message = '') {
       revision++;
+      server.replaceChildren();
       candidate = null;
       review.replaceChildren();
       inspect.disabled = false;
@@ -834,6 +1132,8 @@
     };
     const invalidate = (event) => {
       if (!['adapter', 'host', 'port', 'environment', 'allowLoopback'].includes(event.target.name)) return;
+      revision++;
+      server.replaceChildren();
       // A result belongs to the destination it was read for, whichever way trust is entered.
       if (refused && !refusal()) clearRefusal();
       if (manual) {
@@ -922,7 +1222,43 @@
       }
     }
     inspect.onclick = () => check();
+    // This check is DNS-only. In particular a manual first save can be
+    // refused before any token or user-entered trust material leaves the form.
+    async function checkAddress(beforeSave = false) {
+      if (!deviceAdmin()) return true;
+      const body = target();
+      if (!body.host) {
+        showFor('host', 'Enter a management host first.');
+        form.elements.host.focus();
+        return false;
+      }
+      clearRefusal();
+      reset();
+      const request = revision;
+      const address = here();
+      const active = () => revision === request && panel.isConnected && address === here();
+      const result = await reviewDeviceHost(server, body, () => manual ? checkAddress() : check(), active);
+      if (!active() || !result) return false;
+      if (!result.answers.length || result.answers.some(a => a.status !== 'allowed')) {
+        showFor('host', 'Review the addresses below before continuing.');
+        if (beforeSave) ($('[data-pick-address]', server) || addressButton)?.focus();
+        return false;
+      }
+      showFor('host', '');
+      status.textContent = manual ? 'The management host was accepted. The pins and CA certificates entered here are kept.' : 'Address allowed. Read the current certificate to continue.';
+      return true;
+    }
+    if (addressButton) addressButton.onclick = () => checkAddress();
     return {
+      beforeSubmit: () => !manual || checkAddress(true),
+      onFailure(error, attempted) {
+        const r = addressRefusal(error);
+        const body = target();
+        if (!r || body.host !== attempted.host || body.environment !== attempted.environment || body.port !== attempted.port) return;
+        const request = revision;
+        const address = here();
+        if (r.code !== 'device_name_unresolved') reviewDeviceHost(server, body, () => manual ? checkAddress() : check(), () => request === revision && address === here());
+      },
       read: () => manual ? input.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : confirmed() ? [candidate.pin] : [],
       // While the destination stands refused, the field to correct carries the
       // refusal and nothing here offers manual pins as a way around it.
@@ -1040,7 +1376,8 @@
   V.actions.register('replace-connection', async (el) => {
     el.closest('[popover]')?.hidePopover();
     const { id, name, format } = el.dataset;
-    const heading = `Replace the ${format === 'json' ? 'credential' : 'API token'} of ${name}`;
+    const portChange = el.dataset.port ? { host: el.dataset.host, current: Number(el.dataset.port) } : null;
+    const heading = portChange ? `Change the management port for ${name}` : `Replace the ${format === 'json' ? 'credential' : 'API token'} of ${name}`;
     const question = { action: 'credential_replace', connectionProfileId: id };
     const root = V.ui.openEditor(heading, { owner: null });
     const host = $('#form-host', root);
@@ -1058,15 +1395,19 @@
     const productionIds = (need.productionObjects || []).filter((s) => s.startsWith('consumer ')).map((s) => s.slice('consumer '.length));
     const names = productionIds.map((id) => consumers.find((c) => c.id === id)?.name || id);
     const why = names.length ? `Production uses this connection: ${names.join(', ')}.` : 'This is a production connection.';
-    const done = 'The credential was replaced. It is stored encrypted and cannot be read back.';
+    const done = portChange ? 'Device identity confirmed. The port and API token were updated for all consumers using this connection.' : 'The credential was replaced. It is stored encrypted and cannot be read back.';
     V.forms.mount(host, {
       id: 'secret-form',
       labelledBy: 'modal-title',
       intro: html`${needsApproval && html`<p><strong>This needs a single-use approval.</strong> ${why} Review the approval on the next step.</p>`}
-        <p>Saving replaces the stored credential. VERNIMP stores the new credential encrypted.</p>`,
-      submit: needsApproval ? 'Continue to approval' : 'Replace credential',
+        ${portChange ? html`<p>Current address <strong>${V.model.addressOf({ host: portChange.host, port: portChange.current })}</strong></p>
+          <p>Enter the token for the new port. VERNIMP checks the certificate and device identity before saving. All consumers keep their bindings. Saved check addresses stay the same. Checks that use the management address follow the new port on the next delivery.</p>`
+          : html`<p>Saving replaces the stored credential. VERNIMP stores the new credential encrypted.</p>`}`,
+      submit: needsApproval ? 'Continue to approval' : portChange ? 'Check and save port' : 'Replace credential',
       onCancel: () => V.ui.requestModalClose(),
-      fields: [{ name: 'secret', label: format === 'json' ? 'New credential' : 'New API token', type: 'secret', required: true,
+      fields: [...(portChange ? [{ name: 'port', label: 'New management port', type: 'number', required: true, min: 1, max: 65535,
+        validate: (v) => Number(v) === portChange.current ? 'Enter a different port.' : '' }] : []),
+        { name: 'secret', label: format === 'json' ? 'New credential' : portChange ? 'API token for the new port' : 'New API token', type: 'secret', required: true,
         hint: format === 'json' ? 'Enter the credential value or JSON object required by this service.' : 'Use a token scoped to certificate management.' }],
       async onSubmit(v) {
         let token = format === 'json' ? parseCredential(v.secret) : v.secret;
@@ -1075,14 +1416,16 @@
         const discard = () => { token = ''; };
         const request = () => {
           const body = { token };
+          if (portChange) body.portChange = { ...portChange, port: Number(v.port) };
           discard();
           return ['setConnectionCredential', { params: { id }, body }];
         };
         if (needsApproval) {
           await V.approvals.perform({
             heading, question,
-            body: html`<p>${why} The console sends the new credential after approval.</p>`,
-            confirm: 'Replace credential', done,
+            body: html`<p>${why} The console sends the new credential after approval.</p>
+              ${portChange && html`<p>Check ${portChange.host} and change its port from ${portChange.current} to ${v.port} for all linked consumers.</p>`}`,
+            confirm: portChange ? 'Check and save port' : 'Replace credential', done,
             subjects: [{ type: 'connection_profile', id, name }],
             confirmObject: { type: 'connection_profile', id },
             request, discard, hasKey: false, after: () => V.app.reload(),
@@ -1315,11 +1658,13 @@
   const count = (n, one) => `${n === 0 ? 'no' : n} ${one}${n === 1 ? '' : 's'}`;
 
   /** What disabling does to the approvals the person gave, said before it is done. */
-  async function whatDisablingDoes(id, name) {
+  async function whatDisablingDoes(id, name, retire = false) {
     const [{ singleUse, standing }, map] = await Promise.all([api.call('userApprovals', { params: { id } }), V.approvals.lookup()]);
     const nameOf = (type, object) => map.get(type + ':' + object)?.name || object;
     const words = (action) => V.approvals.ACTION_WORDS[action] || action;
-    return html`<p>${name} is signed out at once and cannot sign in until enabled again.</p>
+    return html`<p>${retire
+      ? `${name} cannot sign in again. This permanently removes the password, ends all sessions and revokes MCP tokens. The name stays reserved and the account history stays available.`
+      : `${name} is signed out at once, loses all MCP tokens and cannot sign in until enabled again.`}</p>
       ${id === V.app.session.user.id && html`<p class="notice">This is your own account: you are signed out as soon as you confirm, and another administrator has to enable it again.</p>`}
       <h4>Single-use approvals that are revoked</h4>
       ${singleUse.length
@@ -1330,9 +1675,12 @@
       <h4>Standing approvals that stay in force</h4>
       ${standing.length
         ? html`<ul class="plain spaced stacked" id="disable-standing">${standing.map(
-              (a) => html`<li><strong>Unattended renewal of <a href="#certificates/${a.certificateId}">${nameOf('certificate', a.certificateId)}</a></strong><small>${a.expiresAt ? `Ends ${V.ui.dateTime(a.expiresAt)}` : 'No end date'}</small></li>`,
+              (a) => html`<li>${a.action ? V.approvals.whatItNames(a, map)
+                : html`<strong>Unattended renewal of <a href="#certificates/${encodeURIComponent(a.certificateId)}">${nameOf('certificate', a.certificateId)}</a></strong>`}
+                <small>${a.expiresAt ? `Ends ${V.ui.dateTime(a.expiresAt)}` : 'No end date'}</small>
+                <small>${a.action ? 'Replace or revoke this grant.' : 'Re-confirm, replace or revoke this renewal approval.'}</small></li>`,
             )}</ul>
-            <p>Renewals continue under these approvals. An alert asks an active administrator to re-confirm or revoke each approval.</p>`
+            <p>Each standing approval raises an alert for a global administrator to review.</p>`
         : html`<p class="muted" id="disable-standing">None.</p>`}`;
   }
 
@@ -1367,27 +1715,154 @@
     });
   });
 
+  function accountEditor(user, mode) {
+    const self = mode === 'self';
+    const role = mode === 'role';
+    const action = self ? 'Change password' : role ? 'Change role' : 'Reset password';
+    const title = self ? 'Change your password' : `${action} for ${user.name}`;
+    const hint = role
+      ? html`<p>Current role · <strong>${ROLE_WORDS[user.role]}</strong>. Team memberships stay the same. Administrator gives full control of this installation.</p>
+          ${user.role === 'admin' && html`<p>Removing administrator access revokes unused single-use approvals. Standing approvals stay active and raise alerts for review.</p>`}`
+      : self ? html`<p>Sign in again as <strong>${user.name}</strong> with your new password after the change.</p>`
+        : html`<p>Share the new password privately with ${user.name}. Ask them to change it after signing in.${user.disabled === 'true' && ' This account stays disabled.'}</p>`;
+    const root = V.ui.openModal(html`<h2 id="modal-title">${title}</h2>${hint}
+      <p class="muted">${self ? 'All your sessions end and your MCP tokens are revoked.' : 'All sessions for this account end and its MCP tokens are revoked.'}</p>
+      ${V.confirm.note()}<div id="confirm-host"></div>`);
+    const host = $('#confirm-host', root);
+    const own = V.confirm.passwordFields(self ? 'Current password' : undefined).map(f => ({ ...f, currentPassword: true }));
+    const passwordFields = [
+      { name: 'password', label: 'New password', type: 'secret', required: true, hint: 'Use at least 12 characters.',
+        validate: (v, all) => v.length < 12 ? 'Use at least 12 characters.' : v === all.ownPassword ? 'Choose a password different from your current password.' : '' },
+      { name: 'repeat', label: 'Repeat new password', type: 'secret', required: true, validate: (v, all) => v === all.password ? '' : 'The passwords differ. Enter the new password again.' },
+    ];
+    const roleField = { name: 'role', label: 'New global role', type: 'select', required: true,
+      options: Object.entries(ROLE_WORDS).filter(([value]) => value !== user.role).map(([value, label]) => ({ value, label })) };
+    V.forms.mount(host, {
+      id: 'account-form', labelledBy: 'modal-title', submit: action, onCancel: closeModal,
+      clearSecrets: true, clearAfterAttempt: ['ownPassword'],
+      fields: self ? [...own, ...passwordFields] : [...(role ? [roleField] : passwordFields), ...own],
+      async onSubmit(values) {
+        if (self) return api.call('changePassword', { body: { ownPassword: values.ownPassword, password: values.password } });
+        const change = { action: role ? 'user.change_role' : 'user.reset_password', userId: user.id };
+        if (role) change.role = values.role;
+        const proof = await V.confirm.proof({ values, body: change, host });
+        if (proof === V.forms.CANCELLED) return proof;
+        const fields = role ? { role: values.role } : { password: values.password };
+        return api.call(role ? 'changeRole' : 'resetPassword', { params: { id: user.id }, body: { ...fields, ...proof } });
+      },
+      onSuccess() {
+        closeModal();
+        if (self) return V.app.passwordChanged(user.name);
+        toast(role ? `Global role changed for ${user.name}.` : `Password reset for ${user.name}.`);
+        return V.app.reload();
+      },
+    });
+    $('input, select', host)?.focus();
+  }
+
+  V.actions.register('change-password', () => accountEditor(V.app.session.user, 'self'));
+  V.actions.register('reset-password', (el) => accountEditor(el.dataset, 'reset'));
+  V.actions.register('change-role', (el) => accountEditor(el.dataset, 'role'));
+
+  V.actions.register('retire-user', (el) => {
+    const { id, name } = el.dataset;
+    return V.confirm.dialog({
+      heading: `Retire ${name} permanently?`,
+      body: whatDisablingDoes(id, name, true),
+      confirm: 'Retire account',
+      danger: true,
+      change: { action: 'user.retire', userId: id },
+      send: (proof) => api.call('retireUser', { params: { id }, body: proof }),
+      done() {
+        toast(`${name} is retired. The account history is still available.`);
+        V.app.reload();
+      },
+    });
+  });
+
+  function userActions(user) {
+    if (user.retired || api.isSample()) return '';
+    const data = { id: user.id, name: user.name, role: user.role, disabled: String(user.disabled) };
+    const local = user.source === 'local';
+    const me = user.id === V.app.session.user.id;
+    return html`<div class="row-actions">
+      ${local && me && button('Change password…', { action: 'change-password' })}
+      ${local && !me && button('Change role…', { action: 'change-role', data })}
+      ${local && !me && button('Reset password…', { action: 'reset-password', data })}
+      ${user.disabled ? button('Enable…', { action: 'enable-user', data }) : button('Disable…', { action: 'disable-user', data })}
+      ${local && !me && button('Retire…', { action: 'retire-user', data })}
+    </div>`;
+  }
+
+  const accessSettings = {
+    requests: ['Certificate requests', 'Allow requests from the portal and enrolled agents. Turning this off blocks new submissions and approvals.'],
+    preauthorization: ['Automatic review', 'Use exact server rules for eligible nonproduction requests. Turning this off requires a person to review new requests.'],
+    adoption: ['Enrollment without a code', 'Allow hosts to ask to join without a code. An administrator must still approve each host. Turning this off also blocks pending adoptions.'],
+    unassigned: ['Hosts outside known networks', 'Allow code-free requests from addresses outside the configured environments. Review the address and choose an environment before adoption.'],
+  };
+
+  function accessPanel(policy) {
+    if (!policy) return '';
+    return panel('Requests and host enrollment', table(['Setting', fit('State'), ''], Object.entries(accessSettings).map(([feature, [label, hint]]) => {
+      const { enabled, locked } = policy[feature];
+      const reason = feature === 'unassigned' && !policy.adoption.enabled ? 'Enrollment without a code is off.'
+        : feature === 'preauthorization' ? (!policy.requests.enabled ? 'Certificate requests are off.' : 'No rules configured on this server.')
+          : 'Disabled by this server.';
+      return [html`<strong>${label}</strong><small>${hint}</small>
+        ${feature === 'preauthorization' && policy.ruleCount > 0 && html`<small>${count(policy.ruleCount, 'server rule')}</small>`}`,
+        chip(enabled ? 'success' : 'neutral', enabled ? 'On' : 'Off'),
+        locked ? html`<span class="muted">${reason}</span>` : button(enabled ? 'Turn off…' : 'Turn on…', {
+          action: 'access-setting', data: { feature, revision: policy.revision, enabled: String(!enabled) },
+        })];
+    }), 'Request and host enrollment settings'));
+  }
+
+  V.actions.register('access-setting', (el) => {
+    const { feature, revision, enabled } = el.dataset;
+    const [label, hint] = accessSettings[feature];
+    const policy = { feature, revision: Number(revision), enabled: enabled === 'true' };
+    const action = policy.enabled ? 'Turn on' : 'Turn off';
+    return V.confirm.dialog({
+      heading: `${action} ${label.toLowerCase()}?`,
+      body: html`<p>${hint}</p>
+        ${!policy.enabled && ['requests', 'preauthorization'].includes(feature) && html`<p>Approved requests that lose permission before work starts can fail. Check their status in Requests.</p>`}
+        ${['requests', 'adoption'].includes(feature) && html`<p>Turning this back on restores the previous choice for ${feature === 'requests' ? 'automatic review' : 'hosts outside known networks'} within this server’s limits.</p>`}`,
+      confirm: action,
+      change: { action: 'access.configure', policy },
+      send: (proof) => api.call('changeAccessPolicy', { body: { ...policy, ...proof } }),
+      done() {
+        toast(`${label} turned ${policy.enabled ? 'on' : 'off'}.`);
+        V.app.reload();
+      },
+    });
+  });
+
   views['settings-users'] = {
     section: 'settings',
     title: 'Users',
-    load: () => (may('manage') ? load('users') : Promise.resolve(null)),
+    async load() {
+      if (!may('manage')) return null;
+      const [users, policy] = await Promise.all([load('users'), api.isSample() ? null : load('accessPolicy')]);
+      return { ...users, policy };
+    },
     render(data) {
       if (!data) return html`${settingsTitle('users', 'Who can sign in, and what each role may do.')}${panel('Users', html`<p>${roleReason('manage')}</p>`)}`;
       const users = data.users;
       return html`${settingsTitle('users', 'Who can sign in, and what each role may do.', addButton('Add a user', '#settings/users/new', true))}
-        ${panel('Users', table(['Name', 'Role', fit('Signs in with'), fit('State'), ''],
+        ${panel('Users', table(['Name', 'Global role', fit('Signs in with'), fit('State'), 'Actions'],
           users.map((u) => [
             html`<strong>${u.name}</strong>`,
             html`${ROLE_WORDS[u.role] || u.role}${u.source !== 'local' && html`<small>Assigned at directory sign-in</small>`}`,
             V.ui.accessWords(u).source,
-            u.disabled ? chip('neutral', 'Disabled') : chip('success', 'Active'),
-            u.disabled
-              ? button('Enable…', { action: 'enable-user', data: { id: u.id, name: u.name } })
-              : button('Disable…', { action: 'disable-user', data: { id: u.id, name: u.name } }),
+            u.retired ? chip('neutral', 'Retired') : u.disabled ? chip('neutral', 'Disabled') : chip('success', 'Active'),
+            userActions(u),
           ]), 'Users'), { count: users.length })}
-        <p class="muted">Directory users appear after their first sign-in. Manage their role sources and group mappings under Sign-in.</p>
+        <p class="muted">Directory users appear after their first sign-in. Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>. Manage team access under <a href="#settings/teams">Teams</a>.</p>
+        ${accessPanel(data.policy)}
         ${panel('What the roles may do', html`<ul class="plain spaced">
-          <li><strong>Viewer</strong> reads everything and changes nothing.</li>
+          <li><strong>Requester</strong> uses the request portal.</li>
+          <li><strong>Team access only</strong> works within assigned teams.</li>
+          <li><strong>Viewer</strong> reads across the installation.</li>
           <li><strong>Operator</strong> also delivers, redelivers, previews and retries.</li>
           <li><strong>Administrator</strong> also issues, force-renews, rolls back, imports, creates and changes settings and users.</li></ul>`)}`;
     },

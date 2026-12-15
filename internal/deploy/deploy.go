@@ -122,10 +122,11 @@ type Deployer struct {
 	// Approvals is the production gate, checked again before every step.
 	Approvals *approval.Service
 	// Jobs submits the rollback of a deployment that failed.
-	Jobs       Submitter
-	Workers    *workerchan.Channel
-	FixedTests *FixedTestNetwork
-	PublicDNS  []string // explicitly configured recursive resolvers for public endpoints
+	Jobs            Submitter
+	Workers         *workerchan.Channel
+	FixedTests      *FixedTestNetwork
+	PublicDNS       []string // explicitly configured recursive resolvers for public endpoints
+	SelectPublicDNS func([]string) []string
 	// Local is this server's own handle, given to the adapters whose manifest
 	// says InProcess. It is never a network client.
 	Local any
@@ -331,6 +332,21 @@ func (d *Deployer) target(ctx context.Context, connectionID string) (adapters.Ta
 	if err != nil {
 		return adapters.Target{}, remote.New(remote.Terminal, "open device credential", err)
 	}
+	t, err := d.deviceTarget(conn, token)
+	if err != nil {
+		return adapters.Target{}, err
+	}
+	// Check identity before allowing further operations through the target.
+	if err := d.checkIdentity(ctx, conn, t); err != nil {
+		return adapters.Target{}, err
+	}
+	if err := backup.MarkContacted(ctx, d.DB, d.Audit, conn.ID); err != nil {
+		return adapters.Target{}, err
+	}
+	return t, nil
+}
+
+func (d *Deployer) deviceTarget(conn store.ConnectionProfile, token vault.Secret) (adapters.Target, error) {
 	tlsCfg, err := netguard.DeviceTLS(conn.Host, conn.Pins, conn.TrustedRootsPEM, d.Clock.Now)
 	if err != nil {
 		return adapters.Target{}, remote.New(remote.Terminal, "device TLS", err)
@@ -342,15 +358,25 @@ func (d *Deployer) target(ctx context.Context, connectionID string) (adapters.Ta
 		Now:     d.Clock.Now,
 		Sleep:   d.Clock.Sleep,
 	}
-	// Before anything is read or written through the target: is this the device
-	// the profile is for?
-	if err := d.checkIdentity(ctx, conn, t); err != nil {
-		return adapters.Target{}, err
-	}
-	if err := backup.MarkContacted(ctx, d.DB, d.Audit, conn.ID); err != nil {
-		return adapters.Target{}, err
-	}
 	return t, nil
+}
+
+// CheckDevicePort only reads the proposed listener. No identity is claimed,
+// no alert is changed and the stored credential is never sent to a new port.
+func (d *Deployer) CheckDevicePort(ctx context.Context, conn store.ConnectionProfile, token vault.Secret) (bool, error) {
+	a, err := d.Adapters.Get(conn.Adapter)
+	if err != nil {
+		return false, err
+	}
+	t, err := d.deviceTarget(conn, token)
+	if err != nil {
+		return false, err
+	}
+	identity, err := a.Identity(ctx, t)
+	if err != nil {
+		return false, err
+	}
+	return identity != "" && conn.Adapter+":"+identity == conn.DeviceIdentity, nil
 }
 
 // ConditionDeviceIdentity is the alert of a profile whose address now answers as
@@ -492,6 +518,11 @@ func (d *Deployer) gate(ctx context.Context, job engine.Job, s subject) error {
 	bindings, err := store.ListBindings(ctx, d.DB.SQL(), s.consumer.ID, s.cert.ID)
 	if err != nil {
 		return err
+	}
+	if len(s.places) == 0 {
+		if err := checkBindingReview(job.Params[reviewedBindingsParam], bindings); err != nil {
+			return err
+		}
 	}
 	scope := approval.Scope{Certificate: s.cert.ID, CAProfile: s.ca.ID, Consumer: s.consumer.ID, Connection: s.conn.ID}
 	for _, b := range bindings {
@@ -663,10 +694,13 @@ func (d *Deployer) supersedes(ctx context.Context, ver store.Version) ([]string,
 
 // pairing returns the bindings to deliver to, after checking each against the
 // adapter.
-func (d *Deployer) pairing(ctx context.Context, s subject) ([]store.Binding, []adapters.Binding, error) {
+func (d *Deployer) pairing(ctx context.Context, s subject, review string) ([]store.Binding, []adapters.Binding, error) {
 	bindings, err := store.ListBindings(ctx, d.DB.SQL(), s.consumer.ID, s.cert.ID)
 	if err != nil {
 		return nil, nil, remote.New(remote.Retryable, "load bindings", err)
+	}
+	if err := checkBindingReview(review, bindings); err != nil {
+		return nil, nil, err
 	}
 	if len(bindings) == 0 {
 		return nil, nil, remote.Errorf(remote.Terminal, "consumer %s has no binding for this certificate", s.consumer.Name)
@@ -714,7 +748,8 @@ func (d *Deployer) plan(ctx context.Context, job engine.Job) error {
 		_, err = s.adapter.Plan(ctx, t, req, selections(s.places))
 		return err
 	}
-	bindings, wanted, err := d.pairing(ctx, s)
+	review := job.Params[reviewedBindingsParam]
+	bindings, wanted, err := d.pairing(ctx, s, review)
 	if err != nil {
 		return err
 	}
@@ -805,6 +840,17 @@ func (d *Deployer) plan(ctx context.Context, job engine.Job) error {
 		pinBefore = res.ServedLeafSPKI
 	}
 	return d.DB.Tx(ctx, func(tx *sql.Tx) error {
+		// The adapter read can span many polls. Check again in the transaction
+		// that freezes the plan, before even the first place is recorded.
+		if review != "" {
+			current, err := store.ListBindings(ctx, tx, s.consumer.ID, s.cert.ID)
+			if err != nil {
+				return err
+			}
+			if err := checkBindingReview(review, current); err != nil {
+				return err
+			}
+		}
 		for _, r := range records {
 			if err := store.CreateDeploymentBinding(ctx, tx, r); err != nil {
 				return err
@@ -1001,7 +1047,11 @@ func (d *Deployer) probe(ctx context.Context, s subject, ep store.Endpoint, expe
 	guard := d.Guard
 	if binding.PublicEndpoint {
 		policy = netguard.Policy{Hosts: []string{host}, PublicOnly: true}
-		guard = &netguard.Guard{Resolver: publicDNSResolver(d.PublicDNS, d.Guard)}
+		servers := d.PublicDNS
+		if d.SelectPublicDNS != nil {
+			servers = d.SelectPublicDNS(servers)
+		}
+		guard = &netguard.Guard{Resolver: publicDNSResolver(servers, d.Guard)}
 		if d.FixedTests != nil {
 			addr, p, err := net.SplitHostPort(d.FixedTests.Endpoints[host])
 			ip := net.ParseIP(addr)
@@ -1436,6 +1486,7 @@ func (d *Deployer) record(ctx context.Context, s subject, bindingID string, ep s
 	o := store.Observation{
 		ID: store.NewID("obs"), DeploymentID: s.dep.ID, BindingID: bindingID, Host: ep.Host, Port: ep.Port, SNI: ep.SNI,
 		Checked: d.Clock.Now(), ServedLeafFP: res.ServedLeafFingerprint, ServedNotAfter: res.ServedNotAfter,
+		ServedNames:      res.ServedNames,
 		FingerprintMatch: res.FingerprintMatch,
 		ChainResult:      res.ChainResult, NameMatch: res.NameMatch, PresentedCerts: res.PresentedCerts, Error: res.Error,
 		Purpose: purpose, Expected: expected,
@@ -1905,7 +1956,7 @@ func (d *Deployer) Preview(ctx context.Context, actor, consumerID, versionID str
 	if err := d.checkImportPlacement(ctx, s); err != nil {
 		return out, err
 	}
-	bindings, wanted, err := d.pairing(ctx, s)
+	bindings, wanted, err := d.pairing(ctx, s, "")
 	if err != nil {
 		return out, err
 	}

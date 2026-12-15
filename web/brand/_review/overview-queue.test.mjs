@@ -173,6 +173,9 @@ test('backup and notifications share one shape, and a missing channel is signall
   assert.match(card(draw({ notificationChannels: channels, alerts: [failing] }), 'notifications'), /status-chip warning">Check channel[^]*1 of 2 channels cannot deliver alerts/);
   const verified = draw({ backup: { lastBackup: { authenticated: true, createdAt: '2026-12-12T10:00:00Z' } } });
   assert.match(card(verified, 'backup'), /status-chip success">Verified[^]*Last verified backup <span class="overview-date"><time datetime="2026-12-12T10:00:00Z"[^>]*>24 h 0 min ago<\/time><small>12 Dec 2026/);
+  const uncertain = draw({ backup: { lastBackup: { authenticated: true, createdAt: '2026-12-12T10:00:00Z' }, manualBackup: { state: 'ready', lastResult: { outcome: 'unconfirmed' } } } });
+  assert.match(card(uncertain, 'backup'), /status-chip warning">Unconfirmed[^]*last manual backup[^]*href="#settings\/backup"/);
+  assert.doesNotMatch(card(uncertain, 'backup'), /Verified/);
   assert.match(card(draw({ backup: { lastBackup: { authenticated: false, createdAt: '2026-12-12T10:00:00Z' } } }), 'backup'), /status-chip warning">Unverified[^]*Last recorded backup/);
   // A viewer cannot read the channels and is not shown a card about them.
   assert.equal(card(render('viewer', { certificates }), 'notifications'), '');

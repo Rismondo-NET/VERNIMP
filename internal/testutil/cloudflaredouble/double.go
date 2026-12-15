@@ -312,6 +312,9 @@ func (d *Double) records_(w http.ResponseWriter, r *http.Request, parts []string
 			return
 		}
 		if d.faults.CreateStatus != 0 {
+			if d.faults.RetryAfter != "" {
+				w.Header().Set("Retry-After", d.faults.RetryAfter)
+			}
 			replyCode(w, d.faults.CreateStatus, nil, d.faults.CreateCode, nil, "fault")
 			return
 		}

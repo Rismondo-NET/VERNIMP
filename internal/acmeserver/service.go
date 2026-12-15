@@ -34,11 +34,12 @@ var (
 // Options are set at wiring time. The validation transport is built
 // separately so tests can point fixed ports at in-process doubles.
 type Options struct {
-	Origin           string
-	Validate         Validator
-	WorkHeld         func() (bool, error)
-	Log              *slog.Logger
-	GrantWarningDays int
+	Origin                  string
+	Validate                Validator
+	WorkHeld                func() (bool, error)
+	Log                     *slog.Logger
+	GrantWarningDays        int
+	CurrentGrantWarningDays func() int
 }
 
 type Server struct {

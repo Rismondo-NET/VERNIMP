@@ -33,6 +33,13 @@ func CountLocalAdmins(ctx context.Context, q Querier) (int, error) {
 	return n, err
 }
 
+// SetLocalRole updates the global role and its scoped discriminators together.
+func SetLocalRole(ctx context.Context, tx *sql.Tx, id, role string) error {
+	role, teamOnly, requestOnly := storedUserRole(role)
+	_, err := tx.ExecContext(ctx, `UPDATE users SET role=?,team_only=?,request_only=? WHERE id=? AND idp_subject='' AND retired=0`, role, teamOnly, requestOnly, id)
+	return err
+}
+
 // SetUserDisabled disables or enables a user.
 func SetUserDisabled(ctx context.Context, q Querier, id string, disabled bool) error {
 	_, err := q.ExecContext(ctx, `UPDATE users SET disabled=? WHERE id=?`, b2i(disabled), id)

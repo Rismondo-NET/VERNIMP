@@ -37,8 +37,9 @@ func (s *Service) dueManagedChecks(ctx context.Context) ([]managedCheck, error) 
 			AND o.chain_result=? AND o.name_match=1 THEN ? ELSE ? END,0)) AS due
 		FROM bindings b JOIN consumers c ON c.id=b.consumer_id
 		JOIN certificates cert ON cert.id=b.certificate_id
-		JOIN deployments d ON d.id=(SELECT id FROM deployments
+		JOIN deployments d ON d.id=(SELECT id FROM deployments recent
 			WHERE consumer_id=b.consumer_id AND certificate_id=b.certificate_id AND mode<>?
+			AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=recent.id)
 			ORDER BY created_ms DESC,rowid DESC LIMIT 1)
 		JOIN deployment_bindings p ON p.deployment_id=d.id AND p.binding_id=b.id
 		JOIN json_each(p.endpoints) ep ON ep.type='object'

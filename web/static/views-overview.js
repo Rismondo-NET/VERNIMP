@@ -505,6 +505,9 @@
     const stale = open.some((a) => a.condition === 'backup_stale');
     const link = linkButton('Open backup', '#settings/backup');
     if (!backup) return serviceCard('Backup', ['neutral', 'Unavailable'], 'Backup status unavailable.', link);
+    if (backup.manualBackup?.lastResult?.outcome === 'unconfirmed') {
+      return serviceCard('Backup', ['warning', stale ? 'Overdue' : 'Unconfirmed'], 'The last manual backup is unconfirmed. Check the archive and audit history.', link);
+    }
     if (!last) return serviceCard('Backup', ['warning', 'No backup'], 'No verified backup recorded.', link);
     const verified = last.authenticated;
     return serviceCard('Backup', stale ? ['warning', 'Overdue'] : verified ? ['success', 'Verified'] : ['warning', 'Unverified'],

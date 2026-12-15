@@ -297,6 +297,9 @@ func (c *Channel) CreateEnrolment(ctx context.Context, actor, hostname, address,
 			return err
 		}
 		until = now.Add(CodeValidity)
+		if c.CheckAddress != nil && c.CheckAddress(environment, address) != nil {
+			return ErrSource
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM worker_enrolments WHERE expires_ms<=?`, store.Ms(now)); err != nil {
 			return err
 		}
@@ -408,6 +411,9 @@ func (c *Channel) Claim(ctx context.Context, address string, receipt vault.Secre
 	if !h.active(now) {
 		return Certificate{}, ErrAuth
 	}
+	if !c.addressAllowed(h.Host) {
+		return Certificate{}, ErrSource
+	}
 	return h.answer(), nil
 }
 
@@ -454,6 +460,15 @@ func (c *Channel) Confirm(ctx context.Context, actor, id, fingerprint, adapter, 
 		if h.State != "pending" || h.Fingerprint != fingerprint || !now.Before(h.Created.Add(ClaimValidity)) || (h.EnrollmentMethod == "adoption" && c.DisableAdoption) ||
 			(h.Unassigned && c.DisableUnassignedAdoption) {
 			return ErrConflict
+		}
+		if h.EnrollmentMethod == "adoption" {
+			policy, err := store.GetAccessPolicy(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if policy.AdoptionDisabled || (h.Unassigned && policy.UnassignedDisabled) {
+				return ErrConflict
+			}
 		}
 		if h.Unassigned != (assign != "") {
 			return ErrConflict

@@ -216,6 +216,13 @@ const (
 func (c *Channel) enrollmentFor(ctx context.Context, tx *sql.Tx, hostname, address, hash string, adopt bool, now time.Time) (enrollment, error) {
 	var e enrollment
 	if adopt {
+		policy, err := store.GetAccessPolicy(ctx, tx)
+		if err != nil {
+			return e, err
+		}
+		if c.DisableAdoption || policy.AdoptionDisabled {
+			return e, ErrAuth
+		}
 		// Config rejects overlapping networks. Also refuse ambiguous results
 		// from any replacement policy at the channel boundary.
 		env, err := c.knownEnvironment(address)
@@ -224,7 +231,7 @@ func (c *Channel) enrollmentFor(ctx context.Context, tx *sql.Tx, hostname, addre
 		}
 		e.method, e.environment = "adoption", env
 		if e.environment == "" {
-			if c.DisableUnassignedAdoption || !c.unassignedSource(address) {
+			if c.DisableUnassignedAdoption || policy.UnassignedDisabled || !c.unassignedSource(address) {
 				return e, ErrSource
 			}
 			e.method, e.environment, e.unassigned = "adoption", store.EnvProduction, true
@@ -245,7 +252,7 @@ func (c *Channel) enrollmentFor(ctx context.Context, tx *sql.Tx, hostname, addre
 	var expected string
 	err := tx.QueryRowContext(ctx, `SELECT address,environment FROM worker_enrolments WHERE digest=? AND hostname=? AND expires_ms>?`, hash, hostname, store.Ms(now)).Scan(&expected, &e.environment)
 	if err == nil {
-		if address != expected {
+		if address != expected || (c.CheckAddress != nil && c.CheckAddress(e.environment, address) != nil) {
 			return e, ErrSource
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM worker_enrolments WHERE digest=?`, hash)

@@ -39,6 +39,7 @@
     <script src="views-certs.js" defer></script>
     <script src="views-ops.js" defer></script>
     <script src="views-settings.js" defer></script>
+  <script src="views-replacements.js" defer></script>
     <script src="views-console-tls.js" defer></script>
     <script src="views-address.js" defer></script>
     <script src="views-teams.js" defer></script>
@@ -192,6 +193,7 @@
           <!-- Below 700px the console moves the appearance switch and the signed-in account here (app.js, placeHeaderParts). -->
           <section class="menu-account" id="menu-account" aria-label="Account and appearance" hidden></section>
           <span class="status-dot" aria-hidden="true"></span><span id="sidebar-status"></span>
+          <button id="change-password" type="button" data-action="change-password" hidden>Change password…</button>
           <button id="sign-out" type="button" hidden>Sign out</button>
         </footer>
       </aside>

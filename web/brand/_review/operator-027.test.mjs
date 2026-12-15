@@ -64,6 +64,32 @@ test('the installed-certificate filter matches words, and fingerprints typed wit
   assert.equal(m(row, 'cd:34:cd:34'), false);
 });
 
+test('tray diagnostics resolves exactly one active host, reports partial discovery and never starts a scan', async () => {
+  const V = consoleFor('operator', ['model', 'pieces', 'causes', 'views-hosts']);
+  const host = { id: 'one', hostname: 'gateway.example.test', state: 'active', mode: 'inspect', agent_version: '1.2.3',
+    observations: { bindings: [], inventory: { observed_at: '2026-12-13T08:00:00Z', result: {
+      certificates: [{ fingerprint: 'a'.repeat(64), details: { friendly_name: 'Local HTTPS', common_name: 'gw.example.test', dns_names: ['gateway.example.test'] } }],
+      discovery: { coverage: { rdgw: 'read', iis: 'partial', ldaps: 'unavailable' },
+        uses: [{ provider: 'rdgw', place: 'Listener', fingerprint: 'a'.repeat(64) }] } } } } };
+  const hosts = [host, { ...host, state: 'revoked' }];
+  const calls = [];
+  V.api.call = async (op, opts) => {
+    calls.push(op);
+    if (op === 'host') assert.equal(opts.params.id, host.id);
+    return { hosts: { hosts }, host, alerts: { alerts: [] }, consumers: { consumers: [] }, connectionProfiles: { connectionProfiles: [] } }[op];
+  };
+  const route = { diagnostics: host.hostname.toUpperCase() };
+  const page = V.views.host.render(await V.views.host.load(route), route).text;
+  assert.match(page, /Agent diagnostics[\s\S]*RD Gateway[\s\S]*Local HTTPS[\s\S]*gw\.example\.test/);
+  assert.match(page, /Could not read/);
+  assert.ok(page.indexOf('Installed certificates') < page.indexOf('This host'));
+  assert.ok(!calls.includes('inspectHost'));
+  calls.length = 0;
+  hosts.push({ ...host, id: 'two' });
+  assert.equal((await V.views.host.load(route)).unresolved, route.diagnostics);
+  assert.deepEqual(calls, ['hosts']);
+});
+
 test('a host renders reported names as text, separate from the VERNIMP record, and sorts by expiry', () => {
   const V = consoleFor('operator', ['model', 'pieces', 'causes', 'views-hosts']);
   V.ui.clock.now = () => Date.parse('2026-12-14T00:00:00Z');
@@ -90,9 +116,57 @@ test('a host renders reported names as text, separate from the VERNIMP record, a
   assert.doesNotMatch(page, /id="installed-unnamed"/);
 });
 
+test('Linux diagnostics distinguish scoped observations, downloads and live checks', () => {
+  const V = consoleFor('operator', ['model', 'pieces', 'causes', 'views-hosts']);
+  const path = '/etc/web-tls/chain.pem', fingerprint = 'a'.repeat(64), observed_at = '2026-12-13T08:00:00Z';
+  const host = { id: 'h1', hostname: 'web.example.test', state: 'active', mode: 'inspect',
+    linux: { arch: 'amd64', paths: ['/etc/web-tls'], units: ['web.service'] } };
+  const render = () => V.views.host.render({ host, alerts: [], connectionProfiles: [], consumers: [] }).text;
+  assert.match(render(), /sudo vernimp-agent diagnostics.*works offline/);
+  const binding = (unit, fullchain_path, fp) => ({ observed_at, job_id: 'current', result: { fingerprint: fp },
+    binding: { kind: 'nginx', params: { unit, fullchain_path, key_path: '/etc/web-tls/private.key' } } });
+  host.observations = { inventory: { observed_at, job_id: 'current', result: { certificates: [], discovery: { coverage: { tomcat: 'unsupported' }, uses: [] } } }, bindings: [] };
+  assert.match(render(), /No certificates were reported in the allowed PEM files/);
+  host.observations.inventory.result.certificates.push({ fingerprint, paths: [path], not_after: '2027-07-01T00:00:00Z',
+    details: { name: 'public.example.test', issuer: 'Lab CA', dns_names: ['one.example.test', '*.example.test'] } });
+  host.observations.bindings.push(binding('web.service', path, fingerprint),
+    { ...binding('last-month.service', path, fingerprint), job_id: 'older' },
+    binding('old.service', path, 'b'.repeat(64)), binding('copy.service', '/etc/web-tls/copy.pem', fingerprint),
+    { observed_at, result: { fingerprint }, binding: { kind: 'pkcs12_file', params: { pkcs12_path: '/etc/web-tls/keystore.p12', password_secret_id: 'sec_hidden' } } });
+  const page = render();
+  assert.match(page, /Only <strong>Check live<\/strong> in VERNIMP/);
+  assert.doesNotMatch(page, /private\.key|sec_hidden|password secret|Windows agent version/);
+  assert.match(page, /Files only[\s\S]*keystore\.p12/);
+  const rows = page.split('id="installed-certificates"')[1].split('</table>')[0];
+  for (const text of ['public.example.test', 'Lab CA', 'one.example.test, *.example.test', path, 'SHA-256', fingerprint, 'web.service', 'Binding read', '2027-07-01']) {
+    assert.ok(rows.includes(text), text);
+  }
+  assert.doesNotMatch(rows, /old\.service|copy\.service|last-month\.service|Verified|Used by/);
+  assert.match(page, /Last successful binding reads[\s\S]*last-month\.service/);
+  assert.match(page, /Linux agent 0\.1\.29 or later/);
+  assert.match(page, /Tomcat snapshot is unavailable/);
+  assert.doesNotMatch(page, /No service references reported|<dt>Service references<\/dt><dd>0/);
+});
+
 const delivery = (retire) => ({ id: 'dep', certificateId: 'cert', certificateName: 'Intranet', consumerId: 'site', consumerName: 'Site',
   versionNumber: 3, mode: 'deploy', state: 'needs_attention', stage: 'issued', jobId: 'job', objectName: '', bindings: [], endpoints: [],
   observations: [], updatedAt: '2026-12-14T00:00:00Z', failure: null, actions: { rollback: { allowed: false }, checkUpload: { allowed: false }, retire } });
+
+test('a stopped wildcard delivery links only to its own LDAPS binding and never retries the wrong leaf', () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'causes/binding', 'views-ops']);
+  const attempt = { ...delivery({ allowed: false }), failure: { code: 'binding_ldaps_certificate_name_missing',
+    evidence: { dcFqdn: 'dc01.lab.example' }, summary: 'The exact DNS name is missing.' } };
+  const binding = { id: 'existing', certificateId: 'cert', kind: 'ldaps', params: { dc_fqdn: 'DC01.lab.example' }, deployment: attempt };
+  const view = (bindings) => V.views.deployment.render({ ...attempt, setupConsumer: { bindings } }).text;
+  assert.match(view([binding]), /#consumers\/site\?binding=existing/);
+  assert.doesNotMatch(view([binding]), /retry-delivery|retire-delivery|data-action="remove-binding"/);
+  assert.equal(V.model.nextStep(binding).kind, 'review');
+  for (const other of [[], [binding, { ...binding, id: 'second' }], [{ ...binding, kind: 'iis' }],
+    [{ ...binding, certificateId: 'other' }], [{ ...binding, deployment: { ...attempt, id: 'later' } }],
+    [{ ...binding, params: { dc_fqdn: 'other.lab.example' } }]]) {
+    assert.doesNotMatch(view(other), /Review LDAPS binding|Remove binding…|retry-delivery/);
+  }
+});
 
 test('Retire is offered exactly where the server says this person may, and replaces Retry there', () => {
   const admin = consoleFor('admin', ['model', 'pieces', 'causes', 'views-ops']);
@@ -138,6 +212,22 @@ test('retirement supersedes approval guidance and preserves the original deliver
   assert.match(list, /<summary>Retired deliveries \(1\)<\/summary>/);
   assert.equal((list.match(/#deployments\/dep/g) || []).length, 1);
   assert.doesNotMatch(list, /#consumers\/site/);
+});
+
+test('successful deliveries remain readable after the consumer leaves inventory', async () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-ops']);
+  V.api.call = async (endpoint) => {
+    assert.equal(endpoint, 'deployment');
+    return { ...delivery(), consumerRemoved: true, state: 'succeeded', stage: 'verified',
+      objectName: 'saved-object', bindings: [{ bindingId: 'old', binding: 'Previous listener', state: 'verified' }],
+      actions: { rollback: { allowed: true } } };
+  };
+  const page = V.views.deployment.render(await V.views.deployment.load({ id: 'dep' })).text;
+  assert.match(page, /Site .*\(removed\)/);
+  assert.match(page, /Previous listener/);
+  assert.match(page, /saved-object/);
+  assert.match(page, /#jobs\/job/);
+  assert.doesNotMatch(page, /Delivery retired|#consumers\/|Open binding|Retry delivery|Roll back delivery|Check upload|Stop delivery/);
 });
 
 test('an undone first LDAPS setup that does not read as before offers no retry and says what to check', () => {

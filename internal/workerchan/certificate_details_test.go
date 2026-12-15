@@ -73,7 +73,7 @@ func TestReportsWithoutCertificateDetailsKeepTheirShape(t *testing.T) {
 	if (Lease{}).Features() != WorkerFeatures || strings.Contains(WorkerFeatures, CertificateDetailsFeature) {
 		t.Fatal("a poll without an inspection inventory must keep the 0.1.26 feature list")
 	}
-	if f := (Lease{CertificateDetails: true}).Features(); f != WorkerFeatures+", certificate-details" {
+	if f := (Lease{CertificateDetails: true}).Features(); f != WorkerFeatures+", certificate-labels, certificate-details" {
 		t.Fatalf("inspection lease features %q", f)
 	}
 	if !certificateDetails(record{}, Operation{Kind: Inventory}) {
@@ -100,6 +100,8 @@ func TestCertificateDetailsBounds(t *testing.T) {
 	inspection := Operation{Kind: Inventory}
 	four := []string{"a.test", "b.test", "c.test", "d.test"}
 	for name, d := range map[string]*CertificateDetails{
+		"friendly markup":   {FriendlyName: "<img>"},
+		"common email":      {CommonName: "person@example.test"},
 		"long name":         {Name: strings.Repeat("a", 65)},
 		"e-mail name":       {Name: "someone@example.test"},
 		"distinguished":     {Name: "CN=host,O=Org"},

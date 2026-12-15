@@ -62,9 +62,9 @@
     title: (d) => `${d.certificateName} on ${d.consumerName}`,
     async load({ id }) {
       const d = await load('deployment', { id });
-      // Retired attempts are self-contained history. The consumer may have
+      // Retired attempts and archived deliveries have self-contained history. The consumer may have
       // since left inventory or its name may now belong to a different ID.
-      if (d.retired) return d;
+      if (d.retired || d.consumerRemoved) return d;
       const [certificate, consumer, { adapters }, { teams }] = await Promise.all([
         load('certificate', { id: d.certificateId }), load('consumer', { id: d.consumerId }), load('adapters'), V.teamAccess(),
       ]);
@@ -73,8 +73,14 @@
       const hasWorker = manifest?.capabilities.async_external_actor;
       const showWorker = hasWorker && V.ui.role() !== 'scoped';
       const successorIds = [...new Set([d.supersededBy, ...d.bindings.map((p) => p.supersededBy)].filter(Boolean))];
+      // A broken job record must not hide the delivery's own observations.
+      // Keep session, permission and maintenance errors on the normal error path.
+      const needsJob = (propagation || hasWorker) && d.jobId;
       const [job, profiles, workers, successorNames] = await Promise.all([
-        (propagation || hasWorker) && d.jobId ? load('job', { id: d.jobId }) : null,
+        needsJob ? load('job', { id: d.jobId }).catch((error) => {
+          if (error instanceof api.ApiError && error.status === 500) return null;
+          throw error;
+        }) : null,
         showWorker ? load('connectionProfiles') : null, showWorker ? load('hosts') : null,
         Promise.all(successorIds.map(async (id) => {
           const successor = await load('deployment', { id }).catch(() => null);
@@ -82,9 +88,11 @@
         })),
       ]);
       const profile = profiles && model.connectionFor(consumer, manifest, profiles.connectionProfiles);
-      const worker = profile && workers.hosts.find((h) => h.connection_profile_id === profile.id);
+      const host = profile && workers.hosts.find((h) => h.connection_profile_id === profile.id);
+      const worker = host && (d.endpoints?.length || d.observations?.length || d.rollbackEndpoints?.length) ? await pieces.inspectedWorker(host) : host;
       const teamManaged = certificate.ownerTeamId === consumer.ownerTeamId && V.teamCanManageConsumer(teams, consumer);
-      return { ...d, versions: certificate.versions, propagation, job, teamManaged, successorNames: Object.fromEntries(successorNames), worker };
+      const setupConsumer = { ...consumer, manifest, worker, teamManaged };
+      return { ...d, versions: certificate.versions, propagation, job, jobUnavailable: !!needsJob && !job, teamManaged, successorNames: Object.fromEntries(successorNames), worker, setupConsumer };
     },
     busy: (d) => model.isActive(d),
     render(d) {
@@ -106,49 +114,75 @@
       // changed anything. Then a retry has nowhere to deliver, so Retire takes its place. Who may retire is
       // the server's answer for this person (a global administrator, or a team manager it admits): the
       // console adds no role check of its own and infers nothing from the delivery's state.
-      const retirable = d.actions?.retire?.allowed === true;
+      const readOnly = d.consumerRemoved || d.jobUnavailable;
+      const retirable = !readOnly && d.actions?.retire?.allowed === true;
       const retireButton = retirable ? button('Retire delivery…', { action: 'retire-delivery', data: { deployment: d.id }, tone: 'primary' }) : '';
-      const retry = model.isParked(d) && d.mode && !model.retryRestriction(d) && !retirable;
+      const stop = !readOnly && !retirable && (model.isActive(d) || model.isParked(d)) && d.actions?.stop;
+      const stopButton = stop?.allowed === true ? button('Stop delivery…', { action: 'stop-delivery', data: { deployment: d.id } }) : '';
+      const waiting = !readOnly && !retirable && model.isParked(d) && !model.superseded(d) && V.firstSetup?.waitingCause(d.failure?.code);
+      const matches = waiting && d.setupConsumer?.bindings?.filter((b) => b.certificateId === d.certificateId &&
+        model.bindingDelivery(b)?.id === d.id && V.firstSetup?.stoppedFor(d.setupConsumer, b)?.waiting);
+      const setup = matches?.length === 1 && matches[0];
+      const restriction = model.isParked(d) && model.retryRestriction(d);
+      const replace = !retirable && restriction === 'replace';
+      const affected = replace && d.setupConsumer?.bindings?.filter((b) => model.nameBlockedBinding(d, b));
+      const pairing = affected?.length === 1 && affected[0];
+      const retry = !readOnly && model.isParked(d) && d.mode && !restriction && !retirable && !waiting;
       const retryButton = retry ? button('Retry delivery', { action: 'retry-delivery', data: { consumer: d.consumerId, deployment: d.id }, tone: 'primary', ...pieces.deliveryAccess(d.mode, d.teamManaged) }) : '';
-      const rollbackButton = may('manage') && d.actions?.rollback?.allowed && !d.actions?.checkUpload?.allowed
+      const rollbackButton = !readOnly && may('manage') && d.actions?.rollback?.allowed && !d.actions?.checkUpload?.allowed
         ? button('Roll back delivery', { action: 'rollback-delivery' }) : '';
       const withCause = V.causes.wants(d.failure) === 'retry';
-      const primary = withCause ? '' : retryButton;
+      const primary = readOnly ? '' : replace
+        ? pairing ? linkButton('Review LDAPS binding', `#consumers/${d.consumerId}?binding=${encodeURIComponent(pairing.id)}`, 'primary')
+          : linkButton('Review bindings', `#consumers/${d.consumerId}`, 'primary')
+        : waiting
+        ? (setup && V.firstSetup.control(d.setupConsumer, setup)) || linkButton('Open consumer', `#consumers/${d.consumerId}`, 'primary')
+        : withCause ? '' : retryButton;
       const places = d.bindings.length ? d.bindings : [null];
       const successorLink = (id) => html`<a href="#deployments/${id}">${d.successorNames?.[id] || 'Open superseding delivery'}</a>`;
       return html`${title(`${d.certificateName} on ${d.consumerName}`, `Version ${d.versionNumber}, ${modeWords(d)}`,
-        (primary || rollbackButton || retireButton) && html`${primary}${rollbackButton}${retireButton}`)}
+        (primary || rollbackButton || retireButton || stopButton) && html`${primary}${rollbackButton}${retireButton}${stopButton}`)}
         ${facts([
           ['State', pieces.deliveryChip(d, d.bindings.length === 1 ? d.bindings[0] : null)],
+          ...(stop ? [['Stop delivery', stop.allowed
+            ? 'No write has started. Stopping ends this attempt and keeps all bindings.'
+            : stop.reason]] : []),
           ...(d.supersededBy ? [['Superseded by', successorLink(d.supersededBy)]] : []),
           ['Certificate object on the system', html`<code>${d.objectName}</code>`],
           ['Certificate', html`<a href="#certificates/${d.certificateId}">${d.certificateName}</a>`, `Version ${d.versionNumber}`],
-          ['Consumer', html`<a href="#consumers/${d.consumerId}">${d.consumerName}</a>`],
+          ['Consumer', consumerLink(d)],
           ...(d.worker ? [['Host', html`<a href="#hosts/${d.worker.id}">${d.worker.hostname}</a>`]] : []),
-          ['Job', html`<a href="#jobs/${d.jobId}">Open the job and its steps</a>`, d.rollbackJobId ? html`Rollback job: <a href="#jobs/${d.rollbackJobId}">open</a>` : ''],
+          ['Job', d.jobUnavailable ? 'Details unavailable' : html`<a href="#jobs/${d.jobId}">Open the job and its steps</a>`, d.rollbackJobId ? html`Rollback job: <a href="#jobs/${d.rollbackJobId}">open</a>` : ''],
           ['Last change', when(d.updatedAt, { utc: true })],
         ])}
         ${model.isActive(d) && html`<p class="next-step" role="status"><strong>In progress.</strong> This page updates by itself.</p>`}
-        ${model.isParked(d) && html`<p class="next-step" role="status" id="delivery-next-step">${retirable
+        ${d.jobUnavailable && html`<div class="next-step" role="status"><strong>Job details are unavailable.</strong>
+          You can still review the recorded delivery and its checks. Reload to check whether actions are available again.
+          ${button('Reload delivery', { action: 'reload-view' })}</div>`}
+        ${!d.jobUnavailable && model.isParked(d) && html`<p class="next-step" role="status" id="delivery-next-step">${retirable
           ? html`<strong>Nothing is left to deliver.</strong> Retire this attempt to close the job. No approval or retry is needed. The history stays and nothing is sent to the target.`
+          : waiting ? setup ? V.firstSetup.stoppedFor(d.setupConsumer, setup).note : 'Open the consumer to check the LDAPS binding before delivery.'
+          : replace ? pairing && (may('manage') || d.teamManaged)
+            ? html`To stop delivering this certificate, choose <strong>Remove binding…</strong> on the LDAPS binding. The service keeps its installed certificate.`
+            : 'Review the LDAPS binding with its owner. Retrying this version cannot add the missing DNS name.'
           : d.failure?.code === 'service_apply_unknown'
           ? html`<a href="#jobs/${d.jobId}">Review activation in the job</a> before starting another delivery.`
           : retry ? html`Retry resumes this job with version ${d.versionNumber}. It never orders a certificate. ${d.bindings.length > 1 && `This job covers ${d.bindings.length} bindings.`}`
             : 'Review the job and the affected bindings before starting another delivery.'}
-          ${!may('manage') && ' An administrator must grant any missing production approval.'}</p>`}
+          ${!may('manage') && !waiting && !replace && ' An administrator must grant any missing production approval.'}</p>`}
         ${places.map((p, i) =>
           panel(p ? (pieces.storePlace(p) ? model.placeLabel({ kind: p.kind }) : p.binding) : 'Delivery', html`${p?.supersededBy && p.supersededBy !== d.supersededBy && html`<p>Superseded by ${successorLink(p.supersededBy)}.</p>`}
-            ${pieces.deliveryBody(d, { retry: withCause ? retryButton : '', cause: i === 0 && !retirable, place: p, versions: d.versions, worker: d.worker, propagation: d.propagation, job: d.job, endpoints: p ? d.endpoints.filter((e) => e.bindingId === p.bindingId) : d.endpoints })}
-            ${d.actions?.checkUpload?.allowed && p?.state === 'binding' && !p.supersededBy &&
+            ${pieces.deliveryBody(d, { retry: withCause ? retryButton : '', cause: !d.jobUnavailable && i === 0 && !retirable && !waiting, waiting, place: p, versions: d.versions, worker: d.worker, propagation: d.propagation, job: d.job, endpoints: p ? d.endpoints.filter((e) => e.bindingId === p.bindingId) : d.endpoints })}
+            ${!readOnly && d.actions?.checkUpload?.allowed && p?.state === 'binding' && !p.supersededBy &&
               button('Check upload', { action: 'check-parked-upload', data: { binding: p.bindingId } })}`,
-            { id: 'place-' + (p ? p.bindingId : 'none'), actions: p && !retirable && linkButton('Open binding', `#consumers/${d.consumerId}?binding=${encodeURIComponent(p.bindingId)}`) }),
+            { id: 'place-' + (p ? p.bindingId : 'none'), actions: p && !d.consumerRemoved && !retirable && linkButton('Open binding', `#consumers/${d.consumerId}?binding=${encodeURIComponent(p.bindingId)}`) }),
         )}
         ${panel('Every check made', d.observations.length
           ? table([fit('Time'), 'Endpoint', 'Served on the wire', fit('Fingerprint'), fit('Chain'), fit('Name')],
               d.observations.map((o) => [
                 when(o.checkedAt, { utc: true }),
                 html`<code>${o.host}:${o.port}</code>`,
-                html`${V.ui.fingerprint(o.servedFingerprint, 'Not observed')}${pieces.servedExpiry(o)}`,
+                html`${V.ui.leafIdentity(o.servedFingerprint, d.versions, o, d.worker, 'Not observed', d)}${pieces.servedExpiry(o)}`,
                 pieces.leafCheck(o, o.fingerprintMatch, 'Matches', 'Differs'),
                 pieces.CHAIN[o.chainResult] ? chip(...pieces.CHAIN[o.chainResult]) : chip('neutral', o.chainResult || 'Not checked'),
                 pieces.nameCheck(o),
@@ -157,8 +191,8 @@
     },
   };
 
-  // ---- retiring a stopped delivery that has nothing left to do -----------------------------------
-  // Offered only where the server's delivery view says it may (actions.retire). Shown once: the server
+  // ---- ending one delivery before a write -------------------------------------------------------
+  // Offered only where the server's delivery view says it may. Shown once: the server
   // checks everything again, a refusal says why and is not offered again, and when no answer came the
   // delivery is read back before anything else is tried.
   const retireKey = api.keyed();
@@ -167,22 +201,27 @@
     const reason = V.forms.plain(String(failure?.message || '').replace(/^(conflict:\s*)?delivery \S+ was not retired:\s*/i, ''));
     return reason || 'The server refused without a reason.';
   };
-  V.actions.register('retire-delivery', (el) => {
+  V.actions.register('retire-delivery', (el) => confirmClosure(el, 'retire'));
+  V.actions.register('stop-delivery', (el) => confirmClosure(el, 'stop'));
+  function confirmClosure(el, action) {
     const d = V.current?.data;
-    if (!d || d.id !== el.dataset.deployment || d.actions?.retire?.allowed !== true) return;
+    if (!d || d.retired || d.id !== el.dataset.deployment || d.actions?.[action]?.allowed !== true) return;
+    const stop = action === 'stop';
+    const label = stop ? 'Stop delivery' : 'Retire delivery';
     const { openModal, closeModal, toast } = V.ui;
-    const root = openModal(html`<h2 id="modal-title">Retire this delivery?</h2>
-      <p>Delivery of <strong class="break">${d.certificateName}</strong>, version ${d.versionNumber}, to <strong class="break">${d.consumerName}</strong>. It stopped, and every place it planned was removed before it changed anything.</p>
+    const root = openModal(html`<h2 id="modal-title">${stop ? 'Stop this delivery?' : 'Retire this delivery?'}</h2>
+      <p>Delivery of <strong class="break">${d.certificateName}</strong>, version ${d.versionNumber}, to <strong class="break">${d.consumerName}</strong>. ${stop ? 'No write has started.' : 'It stopped, and every place it planned was removed before it changed anything.'}</p>
       <ul class="spaced-list" id="retire-effects">
+        ${stop && html`<li>This stops the entire attempt${d.bindings.length > 1 && ` across ${d.bindings.length} bindings`}. All bindings stay in place for future deliveries.</li>`}
         <li>Its record, plan and history stay in Deliveries and History.</li>
-        <li>It is not retried: its job is cancelled.</li>
+        <li>${stop ? 'The job is cancelled. You can’t retry it.' : 'It is not retried. Its job is cancelled.'}</li>
         <li>Nothing is sent to ${d.consumerName} and nothing on it changes.</li>
         <li>The delivery alert for this certificate on ${d.consumerName} closes if no other unresolved failure stands behind it.</li>
       </ul>
       <div id="retire-outcome" role="alert" tabindex="-1"></div>
       <div class="dialog-footer" id="retire-footer">
         <button type="button" id="retire-cancel">Cancel</button>
-        <button type="button" class="primary" id="retire-submit">Retire delivery</button>
+        <button type="button" class="${stop ? 'danger' : 'primary'}" id="retire-submit">${label}</button>
       </div>`);
     const outcome = $('#retire-outcome', root);
     const footer = $('#retire-footer', root);
@@ -198,39 +237,48 @@
       };
       outcome.focus();
     };
+    const unknown = (reason) => settleWith(html`<div class="notice"><p><strong>The outcome is unknown.</strong> ${reason}</p>
+      <p>The delivery may or may not have been ${stop ? 'stopped' : 'retired'}. Reload it to see its state before trying again.</p></div>`, 'Reload delivery');
     let sent = false;
     submit.onclick = async () => {
       if (sent) return;
       sent = true;
       submit.disabled = true;
-      submit.textContent = 'Retiring…';
+      submit.textContent = stop ? 'Stopping…' : 'Retiring…';
       const params = { id: d.id };
+      $('#retire-cancel', root).disabled = true;
       let result;
       try {
-        result = await api.call('retireDeployment', { params, idempotencyKey: retireKey(params, 'retire') });
+        result = await api.call(stop ? 'stopDeployment' : 'retireDeployment', { params, idempotencyKey: retireKey(params, action) });
       } catch (failure) {
+        if (!submit.isConnected) return;
         if (failure?.status === 401) {
           // The shell asks for the sign-in; nothing was done, so the same request may be sent again.
           sent = false;
           submit.disabled = false;
-          submit.textContent = 'Retire delivery';
+          $('#retire-cancel', root).disabled = false;
+          submit.textContent = label;
           return;
         }
-        if (failure?.unreachable || (failure?.status >= 500 && !failure.updateHold)) {
-          return settleWith(html`<div class="notice"><p><strong>The outcome is unknown.</strong> ${failure?.unreachable ? 'No answer came from the server.' : V.forms.plain(failure.message)}</p>
-            <p>The delivery may or may not have been retired. Reload it to see its state before trying again.</p></div>`, 'Reload delivery');
-        }
-        return settleWith(html`<div class="notice"><p><strong>The delivery was not retired.</strong> ${retireRefusal(failure)}</p>
+        if (failure?.outcomeUnknown)
+          return unknown(failure.unreachable ? 'No answer came from the server.' : V.forms.plain(failure.message));
+        return settleWith(html`<div class="notice"><p><strong>The delivery was not ${stop ? 'stopped' : 'retired'}.</strong> ${retireRefusal(failure)}</p>
           <p>Nothing was changed. Reload the delivery to see what the server offers now.</p></div>`, 'Reload delivery');
       }
-      retireKey.forget(params, 'retire');
+      if (!d.jobId || result?.deploymentId !== d.id || result.jobId !== d.jobId ||
+          result.state !== 'failed' || typeof result.alertClosed !== 'boolean') {
+        if (submit.isConnected) unknown('The reply did not confirm this delivery and job.');
+        return;
+      }
+      retireKey.forget(params, action);
+      if (!submit.isConnected) return;
       closeModal();
-      toast(`Delivery retired. Its history is kept and nothing was sent to ${d.consumerName}.${result?.alertClosed === true ? ' Its delivery alert was closed.' : ''}`, { tone: 'success' });
+      toast(`${stop ? 'Delivery stopped. All bindings stay in place.' : 'Delivery retired.'} Its history is kept and nothing was sent to ${d.consumerName}.${result?.alertClosed === true ? ' Its delivery alert was closed.' : ''}`, { tone: 'success' });
       V.app.refreshAlerts?.();
       V.app.reload();
     };
     $('#retire-cancel', root).focus();
-  });
+  }
 
   // ---- jobs -----------------------------------------------------------------------------------
   const KIND_WORDS = { discovery_ct_poll: 'Check public certificate logs', discovery_scan: 'Scan for certificates', retire_import: 'Remove a superseded certificate import', issue: 'Order a certificate', deploy: 'Deliver a certificate', initialize_binding: 'Set up a binding for the first time', preflight_binding: 'Check a binding before its first setup', rollback: 'Roll back a delivery', read_back_delivery: 'Read the selected certificate', inspect_host: 'Inspect a host', windows_dns_cleanup: 'Remove a Windows DNS challenge' };
@@ -356,7 +404,9 @@
   function setupHref(j) {
     const d = j.delivery?.deployment;
     const places = d?.bindings || [];
-    return d && places.length === 1 && V.firstSetup ? V.firstSetup.href(d.consumerId, places[0].bindingId) : '';
+    if (!d || d.retired || model.superseded(d)) return '';
+    if (places.length === 1 && V.firstSetup) return V.firstSetup.href(d.consumerId, places[0].bindingId);
+    return d.consumerId ? `#consumers/${encodeURIComponent(d.consumerId)}` : '';
   }
 
   views.job = {
@@ -389,7 +439,7 @@
       const observeOnly = applyIntent && j.cause.evidence.observeOnly;
       const canStopWaiting = observeOnly && (resolve || j.state === 'queued');
       const waiting = V.model.PARKED.includes(j.state) && (!!j.approvalQuestion || /^needs approval/i.test(j.error || ''));
-      const showRetry = model.canRetryJob(j, j.delivery?.deployment, j.adcsRequest);
+      const showRetry = !V.firstSetup?.waitingCause(j.cause?.code) && model.canRetryJob(j, j.delivery?.deployment, j.adcsRequest);
       const retryLabel = firstSetup ? 'Resume first setup' : j.approvalQuestion?.action === 'standing' ? 'Approve unattended renewal…'
         : waiting && may('manage') ? 'Approve and retry…' : recovery === 'collect' ? 'Retry original order' : j.delivery?.mode === 'import' ? 'Retry import' : 'Retry job';
       const retryButton = showRetry ? button(retryLabel, { action: 'retry-job', data: { job: j.id, kind: j.kind, mode: j.delivery?.mode || '', label: `${KIND_WORDS[j.kind] || j.kind}: ${(j.names.get(j.subjectType + j.subjectId) || {}).name || j.subjectId}` }, tone: 'primary', allowed: retryAllowed, reason: retryReason }) : '';
@@ -397,7 +447,7 @@
       const act = once ? html`${once}${retryButton}` : retryButton;
       // With a cause from the server, the cause, the next step and its button are one block; without, the old three lines.
       const pendingPoll = ctWaiting(j);
-      const stopped = discoveryRun(j) && j.state === 'cancelled';
+      const stopped = (discoveryRun(j) || j.delivery?.deployment?.retired) && j.state === 'cancelled';
       const joined = !!j.cause && !pendingPoll && !stopped;
       const inBlock = !recovery && joined && ['retry', 'approve'].includes(V.causes.wants(j.cause, { approve: act }));
       return html`${title(KIND_WORDS[j.kind] || j.kind,
@@ -434,13 +484,13 @@
         ${panel('Steps', j.steps.length
           ? table(['Step', 'State', fit('Attempts'), fit('Started'), fit('Finished')],
               j.steps.map((s) => {
-                const [tone, text] = discoveryRun(j) && stopped && ['unknown', 'retry', 'waiting', 'pending'].includes(s.state)
+                const [tone, text] = stopped && ['unknown', 'retry', 'waiting', 'pending'].includes(s.state)
                   ? ['neutral', 'Cancelled'] : j.kind === 'discovery_ct_poll' && ['unknown', 'retry'].includes(s.state)
                   ? ['warning', j.state === 'queued' ? 'Check incomplete · retry scheduled' : 'Check incomplete']
                   : s.outcome === 'observed' && ['waiting', 'failed_terminal'].includes(s.state)
                   ? ['info', 'Selection read back']
                   : STEP_STATE[s.state] || ['neutral', s.state];
-                return [j.kind === 'discovery_ct_poll' && s.name === 'poll' ? 'Check log provider' : html`<code>${s.name}</code>`, html`${chip(tone, text)}${s.error && !stopped && !pendingPoll && !ctScheduled(j) && html`<small>${s.error}</small>`}`, s.attempts, when(s.intentAt, { none: 'Not yet' }), when(s.finishedAt, { none: 'Not yet' })];
+                return [j.kind === 'discovery_ct_poll' && s.name === 'poll' ? 'Check log provider' : html`<code>${s.name}</code>`, html`${chip(tone, text)}${s.error && (!stopped || j.delivery?.deployment?.retired) && !pendingPoll && !ctScheduled(j) && html`<small>${s.error}</small>`}`, s.attempts, when(s.intentAt, { none: 'Not yet' }), when(s.finishedAt, { none: 'Not yet' })];
               }), 'Steps of this job')
           : empty('No step has started', 'The job has not run yet.'), { count: j.steps.length })}`;
     },

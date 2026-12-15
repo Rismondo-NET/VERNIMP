@@ -1849,7 +1849,7 @@ body:has(#stale-banner) .update-connection.is-live {
 }
 .endpoint-facts {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 2fr) minmax(0, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-4);
   margin: 0;
 }
@@ -1861,6 +1861,16 @@ body:has(#stale-banner) .update-connection.is-live {
   margin-top: var(--space-1);
   color: var(--muted);
   font-size: var(--type-metadata);
+}
+.leaf-identity {
+  display: grid;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+  font-size: var(--type-supporting);
+  overflow-wrap: anywhere;
+}
+.leaf-identity + .fingerprint {
+  color: var(--muted);
 }
 .endpoint-results {
   display: flex;

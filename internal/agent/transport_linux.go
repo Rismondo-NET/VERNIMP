@@ -233,8 +233,11 @@ func (t *linuxTransport) poll(ctx context.Context, req Request) (Reply, error) {
 				answer.Update = &target
 			}
 			for _, feature := range strings.Split(r.header.Get("Vernimp-Worker-Features"), ",") {
-				if strings.TrimSpace(feature) == "extended-discovery" {
+				switch strings.TrimSpace(feature) {
+				case "extended-discovery":
 					lease.extendedDiscovery = true
+				case workerchan.CertificateDetailsFeature:
+					lease.certificateDetails = true
 				}
 			}
 			answer.LeaseSeconds, t.lease = lease.Seconds, lease

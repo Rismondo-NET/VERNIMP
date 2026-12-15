@@ -16,7 +16,7 @@ import (
 
 var version = "0.0.0-dev"
 
-const usage = "usage: vernimp-agent.exe service|tray|install|uninstall|uninstall-interactive|status|request"
+const usage = "usage: vernimp-agent.exe service|tray|install|uninstall|uninstall-interactive|status|diagnostics|request"
 
 func main() {
 	// Installed apps runs this. It reports in dialogs and by exit code only.
@@ -60,6 +60,8 @@ func run(args []string) error {
 			fmt.Println("Windows removes the remaining agent files at the next restart.")
 		}
 		return nil
+	case "diagnostics":
+		return agent.LocalDiagnostics(os.Stdout, c)
 	case "status", "request":
 		status, err := agent.ReadStatus(context.Background(), c)
 		if err != nil {

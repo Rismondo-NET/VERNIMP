@@ -16,6 +16,7 @@ const (
 
 	// Reasons of a preflight assessment that allows no first setup.
 	PreflightMachineStoreUnavailable = "binding_ldaps_machine_store_unavailable"
+	PreflightNTDSKeyMissing          = "binding_ldaps_ntds_key_missing"
 	PreflightServedNotLocal          = "binding_ldaps_served_not_local"
 	PreflightServedKeyUnusable       = "binding_ldaps_served_key_unusable"
 	PreflightServedNotEligible       = "binding_ldaps_served_not_eligible"
@@ -53,6 +54,7 @@ const (
 func init() {
 	registerFixedSentences(map[string]string{
 		PreflightMachineStoreUnavailable: "The agent could not read Local Computer Personal. Check access to the store on the domain controller, then run the check again.",
+		PreflightNTDSKeyMissing:          "The NTDS fingerprint matches port 636, but the agent found no private key link in NTDS Personal. Check the link on the domain controller and run the check again.",
 		PreflightServedNotLocal:          "Port 636 serves a certificate that is not in Local Computer Personal, so it cannot be adopted.",
 		PreflightServedKeyUnusable:       "The certificate served on port 636 has no working private key in Local Computer Personal, so it cannot be adopted.",
 		PreflightServedNotEligible:       "The certificate served on port 636 lacks the controller’s exact DNS name, explicit server authentication or a current validity period, so it cannot be adopted.",

@@ -516,6 +516,7 @@ const (
 	createAccount      = "user.create"
 	disableAccount     = "user.disable"
 	enableAccount      = "user.enable"
+	changeAccess       = "access.configure"
 	configureSignIn    = "sign_in.configure"
 	prepareCredential  = "sign_in.prepare"
 	activateCredential = "sign_in.activate"
@@ -533,19 +534,20 @@ type confirmation struct {
 // exactly this.
 type administration struct {
 	authn.EntraOptions
-	Action                string            `json:"action"`
-	RequestID             string            `json:"requestId,omitempty"`
-	UserID                string            `json:"userId"`
-	Username              string            `json:"username"`
-	Role                  string            `json:"role"`
-	TenantID              string            `json:"tenantId"`
-	ClientID              string            `json:"clientId"`
-	LocalSignIn           string            `json:"localSignIn"`
-	SessionMinutes        int               `json:"directorySessionMinutes"`
-	RoleSources           *store.EntraRoles `json:"roleSources,omitempty"`
-	LDAPDirectory         *ldap.Config      `json:"ldapDirectory,omitempty"`
-	LDAPVersion           int64             `json:"ldapVersion,omitempty"`
-	ReplaceBindCredential bool              `json:"replaceBindCredential,omitempty"`
+	Action                string                  `json:"action"`
+	RequestID             string                  `json:"requestId,omitempty"`
+	UserID                string                  `json:"userId"`
+	Username              string                  `json:"username"`
+	Role                  string                  `json:"role"`
+	Policy                *lifecycle.AccessChange `json:"policy,omitempty"`
+	TenantID              string                  `json:"tenantId"`
+	ClientID              string                  `json:"clientId"`
+	LocalSignIn           string                  `json:"localSignIn"`
+	SessionMinutes        int                     `json:"directorySessionMinutes"`
+	RoleSources           *store.EntraRoles       `json:"roleSources,omitempty"`
+	LDAPDirectory         *ldap.Config            `json:"ldapDirectory,omitempty"`
+	LDAPVersion           int64                   `json:"ldapVersion,omitempty"`
+	ReplaceBindCredential bool                    `json:"replaceBindCredential,omitempty"`
 }
 
 // canonical keeps what the action is about, in one form.
@@ -561,6 +563,15 @@ func (a administration) canonical() (administration, bool) {
 		out.Username, out.Role = a.Username, a.Role
 	case disableAccount, enableAccount:
 		out.UserID = a.UserID
+	case authn.ResetPassword, authn.RetireAccount:
+		out.UserID = a.UserID
+	case authn.ChangeRole:
+		out.UserID, out.Role = a.UserID, a.Role
+	case changeAccess:
+		if a.Policy == nil {
+			return out, false
+		}
+		out.Policy = a.Policy
 	case configureSignIn:
 		out.EntraOptions = a.EntraOptions
 		out.TenantID, out.ClientID = strings.ToLower(strings.TrimSpace(a.TenantID)), strings.ToLower(strings.TrimSpace(a.ClientID))
@@ -580,8 +591,15 @@ func (a administration) canonical() (administration, bool) {
 // confirms it, here and before the person is sent to the directory, so that a
 // mistake costs neither the password nor a sign-in there. The change itself
 // checks again when it is made.
-func (s *Server) refused(ctx context.Context, change administration) error {
+func (s *Server) refused(c *call, change administration) error {
+	ctx := c.r.Context()
 	switch change.Action {
+	case authn.ResetPassword, authn.ChangeRole, authn.RetireAccount:
+		_, err := authn.CheckLocalChange(ctx, s.db(), c.user, change.Action, change.UserID, change.Role)
+		return err
+	case changeAccess:
+		_, err := s.as(c).AccessPolicy(ctx, change.Policy)
+		return err
 	case approveCertificateRequest:
 		req, err := store.GetCertificateRequest(ctx, s.db(), change.RequestID)
 		if err != nil {
@@ -624,7 +642,7 @@ func (s *Server) confirmChange(c *call, by confirmation, change administration) 
 		by.OwnPassword.value.Zero()
 		return fmt.Errorf("%w: unknown action", errBadRequest)
 	}
-	if err := s.refused(c.r.Context(), request); err != nil {
+	if err := s.refused(c, request); err != nil {
 		by.OwnPassword.value.Zero()
 		return err
 	}
@@ -647,7 +665,7 @@ func (s *Server) reauthAdministration(c *call) (int, any, error) {
 	if err := s.atRegisteredAddress(c); err != nil {
 		return failed(err)
 	}
-	if err := s.refused(c.r.Context(), request); err != nil {
+	if err := s.refused(c, request); err != nil {
 		return failed(err)
 	}
 	departure, err := f.StartConfirmation(c.r.Context(), authn.PurposeAdministration, c.user, c.token, request)

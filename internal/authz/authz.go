@@ -114,6 +114,9 @@ type Environments struct {
 	// configuration, never derived from the label and never wholesale private
 	// ranges; an empty list allows nothing.
 	LabDevices, StagingDevices, ProductionDevices netguard.AddressList
+	// LiveDevices is shared by every copy of the validated configuration.
+	// The CA and DNS boundaries above remain installation settings.
+	LiveDevices *DeviceNetworks
 	// StagingZones are the only DNS zones a staging DNS profile may write: a
 	// profile is staging only if every one of its zones is one of these or inside
 	// one. Nothing else is: a zone nobody listed is production.
@@ -153,6 +156,16 @@ func (p Environments) Validated() (Environments, error) {
 
 // Devices returns the address list of an environment.
 func (p Environments) Devices(environment string) *netguard.AddressList {
+	if p.LiveDevices != nil {
+		if addresses := p.LiveDevices.Snapshot().Addresses[environment]; addresses != nil {
+			return addresses
+		}
+		return &netguard.AddressList{}
+	}
+	return p.InstalledDevices(environment)
+}
+
+func (p Environments) InstalledDevices(environment string) *netguard.AddressList {
 	switch environment {
 	case store.EnvLab:
 		return &p.LabDevices
@@ -165,7 +178,11 @@ func (p Environments) Devices(environment string) *netguard.AddressList {
 // DevicePolicy is what a device of the environment may reach. The creation
 // check and every connection at run time use this same policy.
 func (p Environments) DevicePolicy(environment string, allowLoopback bool) netguard.Policy {
-	return netguard.Policy{Within: p.Devices(environment), AllowLoopback: allowLoopback || p.LoopbackForTests, PrivateOnly: environment == store.EnvLab}
+	policy := netguard.Policy{Within: p.Devices(environment), AllowLoopback: allowLoopback || p.LoopbackForTests, PrivateOnly: environment == store.EnvLab}
+	if p.LiveDevices != nil {
+		policy.CurrentWithin = func() *netguard.AddressList { return p.Devices(environment) }
+	}
+	return policy
 }
 
 // ClassifyDNS says which environment a DNS profile belongs to, and why. A
@@ -229,7 +246,7 @@ func (p Environments) ResolveDevice(ctx context.Context, g *netguard.Guard, envi
 // helps: an address that no list can allow first, then the list itself.
 func (p Environments) checkDeviceAddresses(environment, host string, addrs []netip.Addr, allowLoopback bool) error {
 	policy := p.DevicePolicy(environment, allowLoopback)
-	list := p.Devices(environment)
+	list := policy.Within
 	var loopback, blocked, outside, public, other bool
 	inside := false
 	for _, a := range addrs {
@@ -255,7 +272,7 @@ func (p Environments) checkDeviceAddresses(environment, host string, addrs []net
 		return deviceRefusal(cause.DeviceAddressLoopback, environment, "the management host resolves to this server itself")
 	case blocked:
 		return deviceRefusal(cause.DeviceAddressBlocked, environment, "the management host resolves to an address that is never contacted")
-	case outside && len(list.Prefixes) == 0:
+	case outside && len(list.Prefixes) == 0 && len(list.Exact) == 0:
 		return deviceRefusal(cause.DeviceAddressesNotConfigured, environment, "no device addresses are configured for the "+environment+" environment")
 	case outside && inside:
 		return deviceRefusal(cause.DeviceAddressPartlyOutside, environment, "an address of the management host is outside the configured "+environment+" device addresses")

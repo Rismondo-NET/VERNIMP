@@ -482,7 +482,7 @@ func (w *world) newClient() *client {
 func (c *client) do(method, path string, body any, headers map[string]string) (int, map[string]any) {
 	t := c.w.t
 	t.Helper()
-	sensitive := method == "POST" && (path == mcpTokensPath || path == metricsTokenPath)
+	sensitive := method == "POST" && (path == mcpTokensPath || path == metricsTokenPath || path == "/api/v1/session/password" || strings.HasSuffix(path, "/reset-password"))
 	var raw []byte
 	if body != nil {
 		var err error

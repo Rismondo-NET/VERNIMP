@@ -14,17 +14,29 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
+// HostSettings is deliberately a small projection, never the configuration
+// file. Listener addresses describe configuration, not reachability.
+type HostSettings struct {
+	ConsoleListen string   `json:"consoleListen"`
+	AgentListen   string   `json:"agentListen"`
+	AllowedHosts  []string `json:"allowedHosts"`
+	PublicAllowed bool     `json:"publicAllowed"`
+	FileTLS       bool     `json:"fileTLS"`
+	TickSeconds   int      `json:"tickSeconds"`
+}
+
 // ConsoleAddress keeps the agent preference separate from the server identity.
 // SelectedURL remains visible when its port, allowed name or TLS coverage changes.
 type ConsoleAddress struct {
-	DefaultURL  string                     `json:"defaultUrl"`
-	ServerURL   string                     `json:"serverUrl"`
-	PublicURL   string                     `json:"publicUrl"`
-	Options     []string                   `json:"options"`
-	AgentURL    string                     `json:"agentUrl"`
-	SelectedURL string                     `json:"selectedUrl"`
-	Revision    string                     `json:"revision"`
-	TLSEndpoint *deploy.ConsoleTLSEndpoint `json:"tlsEndpoint,omitempty"`
+	DefaultURL   string                     `json:"defaultUrl"`
+	ServerURL    string                     `json:"serverUrl"`
+	PublicURL    string                     `json:"publicUrl"`
+	Options      []string                   `json:"options"`
+	AgentURL     string                     `json:"agentUrl"`
+	SelectedURL  string                     `json:"selectedUrl"`
+	Revision     string                     `json:"revision"`
+	TLSEndpoint  *deploy.ConsoleTLSEndpoint `json:"tlsEndpoint,omitempty"`
+	HostSettings *HostSettings              `json:"hostSettings,omitempty"`
 }
 
 func (v *ConsoleAddress) apply(selected string, version int64) {
@@ -49,7 +61,7 @@ func (s *Service) consoleAddress(ctx context.Context, q store.Querier) (ConsoleA
 		return ConsoleAddress{}, err
 	}
 	view := ConsoleAddress{PublicURL: s.ConsolePublicURL, DefaultURL: s.ConsoleDefaultURL, ServerURL: server,
-		Options: []string{}, TLSEndpoint: s.Deployer.ConsoleTLSEndpoint()}
+		Options: []string{}, TLSEndpoint: s.Deployer.ConsoleTLSEndpoint(), HostSettings: s.HostSettings}
 	if s.AgentConsoleOptions != nil {
 		view.Options = append(view.Options, s.AgentConsoleOptions(ctx)...)
 		slices.Sort(view.Options)

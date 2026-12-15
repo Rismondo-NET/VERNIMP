@@ -55,6 +55,9 @@ func (l AddressList) Strings() []string {
 			out = append(out, p.String())
 		}
 	}
+	for _, ip := range l.Exact {
+		out = append(out, ip.String())
+	}
 	return out
 }
 

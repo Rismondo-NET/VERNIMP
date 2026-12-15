@@ -53,7 +53,8 @@ func (d *Deployer) consoleTarget(ap netip.AddrPort) (*ConsoleTLSEndpoint, netgua
 	}
 	endpoint := &ConsoleTLSEndpoint{Host: ip.String(), Port: int(ap.Port()), AllowLoopback: ip.IsLoopback()}
 	for _, env := range []string{store.EnvLab, store.EnvStaging, store.EnvProduction} {
-		if !d.Environments.Devices(env).Allows(endpoint.Host, ip) {
+		// Console grants for devices never downgrade the console itself.
+		if !d.Environments.InstalledDevices(env).Allows(endpoint.Host, ip) {
 			continue
 		}
 		if ip.IsLoopback() && env != store.EnvLab || d.Environments.DevicePolicy(env, ip.IsLoopback()).Check(endpoint.Host, ip) != nil {
@@ -110,7 +111,7 @@ func (d *Deployer) BindingProbePolicy(c store.ConnectionProfile, a adapters.Adap
 		}
 	}
 	// With no device list, don't even resolve an alternative hostname.
-	if len(ordinary.Within.Prefixes) == 0 {
+	if len(ordinary.Within.Prefixes) == 0 && len(ordinary.Within.Exact) == 0 {
 		return netguard.Policy{}, errors.New("the probe must match the running console address, port and binding name")
 	}
 	return ordinary, nil

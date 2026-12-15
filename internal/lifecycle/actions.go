@@ -859,7 +859,10 @@ func (s *Service) jobScope(ctx context.Context, j engine.Job) (approval.Scope, e
 // retry puts a job back in the queue. A production job that still runs under an
 // approval that covers it needs nothing more; one whose approval is gone needs a
 // standing approval that allows retrying it, or a single-use one for this retry.
-func (s *Service) retry(ctx context.Context, actor string, j engine.Job, resolution *deploy.ApplyResolution) (engine.Job, error) {
+func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options *RetryOptions) (engine.Job, error) {
+	if options == nil {
+		options = &RetryOptions{}
+	}
 	scope, err := s.jobScope(ctx, j)
 	if err != nil {
 		return j, err
@@ -919,12 +922,15 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, resolut
 				return "", err
 			}
 		}
-		if err := s.Deployer.ResolveServiceApply(ctx, tx, job, actor, resolution); err != nil {
+		if err := s.Deployer.ResolveServiceApply(ctx, tx, job, actor, options.Resolution); err != nil {
 			return "", err
 		}
 		// A delivery that is taken up again verifies where the bindings are
 		// verified now, also at places a rollback had put back.
 		if job.Kind == deploy.Kind {
+			if err := deploy.PinRetryBindings(ctx, tx, job, options.ReviewedBindings); err != nil {
+				return "", err
+			}
 			if err := s.refreshEndpoints(ctx, tx, job.Params[deploy.ParamDeployment]); err != nil {
 				return "", err
 			}
@@ -995,7 +1001,8 @@ func (s *Service) admitRetry(ctx context.Context, tx *sql.Tx, job engine.Job, sc
 // doRetry resumes a failed or parked job on what it already has. Retrying is
 // the action that started the job again, not a weaker one: the role is checked
 // here, against the job itself, so that no route to a retry can leave it out.
-func (s *Service) doRetry(ctx context.Context, actor string, scope authz.Scope, jobID string, resolution *deploy.ApplyResolution) (engine.Job, error) {
+func (s *Service) doRetry(ctx context.Context, actor string, scope authz.Scope, jobID string, options RetryOptions) (engine.Job, error) {
+	resolution := options.Resolution
 	j, err := s.Engine.Job(ctx, jobID)
 	if err != nil {
 		return j, err
@@ -1027,6 +1034,9 @@ func (s *Service) doRetry(ctx context.Context, actor string, scope authz.Scope, 
 	if err := s.checkRestore(ctx); err != nil {
 		return j, err
 	}
+	if options.ReviewedBindings != nil && (j.Kind != deploy.Kind || resolution != nil) {
+		return j, invalid("only a delivery retry takes a binding review")
+	}
 	if resolution != nil && resolution.Decision == deploy.StopWaitingForActivation {
 		if _, err := scope.AuthorizeResources(ctx, s.DB.SQL(), authz.Manage, resource); err != nil {
 			return j, err
@@ -1044,7 +1054,7 @@ func (s *Service) doRetry(ctx context.Context, actor string, scope authz.Scope, 
 		}
 		return s.Engine.Job(ctx, j.ID)
 	}
-	out, err := s.retry(ctx, actor, j, resolution)
+	out, err := s.retry(ctx, actor, j, &options)
 	if initializationJob(j) && errors.Is(err, authz.ErrRole) {
 		// The account no longer acts as an administrator: a refusal of the
 		// role, not a conflict.

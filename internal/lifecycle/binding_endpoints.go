@@ -192,7 +192,7 @@ func setDeliveryEndpoints(ctx context.Context, tx *sql.Tx, b store.Binding, endp
 	}
 	current, target := false, false
 	for _, d := range all { // newest first
-		if d.CertificateID != b.CertificateID || d.Mode == deploy.ModeImport {
+		if d.Retired || d.CertificateID != b.CertificateID || d.Mode == deploy.ModeImport {
 			continue
 		}
 		places, err := store.ListDeploymentBindings(ctx, tx, d.ID)

@@ -261,6 +261,7 @@ func TestAcmeDNSProfileTestReportsEachStepAndTheCNAME(t *testing.T) {
 	out := c.must(200, "POST", "/api/v1/dns-profiles/"+a.profile+"/test", map[string]any{})
 	a.expect(out, "ok", true)
 	a.expect(out, "record", "_acme-challenge."+adZone)
+	a.expect(out, "cleanupPending", false)
 	var names []string
 	for _, s := range objects(out["steps"]) {
 		names = append(names, fmt.Sprintf("%v:%v", s["name"], s["ok"]))
@@ -286,6 +287,7 @@ func TestAcmeDNSProfileTestReportsEachStepAndTheCNAME(t *testing.T) {
 	b := adWorldWith(t, false, func(a acmednsdouble.Account) string { return a.Password })
 	out = b.admin().must(200, "POST", "/api/v1/dns-profiles/"+b.profile+"/test", map[string]any{})
 	b.expect(out, "ok", false)
+	b.expect(out, "cleanupPending", false)
 	steps = objects(out["steps"])
 	if len(steps) < 3 || steps[1]["name"] != "check CNAME" || steps[1]["ok"] != false || !strings.Contains(steps[1]["detail"].(string), "create the DNS record "+b.cname()) {
 		t.Fatalf("steps %v", steps)

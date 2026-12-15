@@ -389,7 +389,12 @@ func TestDeploymentViewSurvivesUploadEligibilityError(t *testing.T) {
 	w, c, _, dep := parkedEntraUpload(t, false)
 	execUploadFixture(t, w, "UPDATE jobs SET params='{' WHERE id=?", dep.JobID)
 	view := c.must(200, "GET", "/api/v1/deployments/"+dep.ID, nil)
-	w.expect(view["actions"].(map[string]any)["checkUpload"].(map[string]any), "allowed", false)
+	actions := view["actions"].(map[string]any)
+	w.expect(actions["checkUpload"].(map[string]any), "allowed", false)
+	w.expect(actions["retire"].(map[string]any), "allowed", false)
+	stop := actions["stop"].(map[string]any)
+	w.expect(stop, "allowed", false)
+	w.expect(stop, "reason", "VERNIMP could not check whether this delivery can be stopped. Review the recorded delivery and its checks before trying again.")
 	if !slices.ContainsFunc(strings.Split(w.logs.String(), "\n"), func(line string) bool {
 		return strings.Contains(line, "cannot check upload action availability") && strings.Contains(line, dep.ID)
 	}) {

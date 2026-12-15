@@ -1097,6 +1097,7 @@ func exerciseSignInRoutes(w *world, c *client) {
 	c.download(signInCert)
 	external, _ := w.directorySignIn(d, entradouble.Admin)
 	external.must(200, "POST", "/api/v1/approvals/reauth", map[string]any{"kind": "single_use", "action": "force_renew", "objects": []map[string]any{{"type": "certificate", "id": w.certID}}})
+	external.must(200, "POST", deviceAddressPath+"/reauth", deviceEdit(external.must(200, "GET", deviceAddressPath, nil), "staging", "allow", "10.19.28.1"))
 	standing := w.standingFor(c, 60, nil, "renew")
 	confirmPath := approvals + "/" + id(w, standing) + "/confirm"
 	change := map[string]any{"removeEndDate": true}

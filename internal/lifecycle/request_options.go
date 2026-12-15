@@ -76,8 +76,9 @@ func (a Acting) RequestOptions(ctx context.Context) (PortalOptions, error) {
 		out.Teams = []PortalTeamOptions{}
 	}
 	out.ProductionReview = a.s.PortalGrants != nil && authz.Allow(a.who.Role, authz.Manage)
-	out.Disabled = a.s.RequestPolicy.Disabled
-	return out, nil
+	policy, err := a.s.effectiveRequestPolicy(ctx, q)
+	out.Disabled = policy.Disabled
+	return out, err
 }
 
 func portalRevocable(ctx context.Context, q store.Querier, c store.Certificate, v store.Version, now time.Time) (bool, error) {
