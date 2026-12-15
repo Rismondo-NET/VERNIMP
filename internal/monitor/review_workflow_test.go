@@ -17,6 +17,7 @@ import (
 )
 
 func TestStandingDeliveryRechecksManualVersionTrust(t *testing.T) {
+	t.Parallel()
 	for _, environment := range []string{store.EnvProduction, store.EnvLab} {
 		t.Run(environment, func(t *testing.T) {
 			s, _ := testService(t)
@@ -94,6 +95,7 @@ func TestStandingDeliveryRechecksManualVersionTrust(t *testing.T) {
 }
 
 func TestCancelStaleCSRDeletesItsVaultKeyAndStopsTheCurrentReminder(t *testing.T) {
+	t.Parallel()
 	s, _ := testService(t)
 	ctx, now := t.Context(), s.Clock.Now()
 	c, csr := createRequest(t, s, "cancel.example", store.EnvLab, "")
@@ -147,6 +149,7 @@ func TestCancelStaleCSRDeletesItsVaultKeyAndStopsTheCurrentReminder(t *testing.T
 }
 
 func TestFingerprintAlternationUsesOneFindingAndKeepsFiftyChanges(t *testing.T) {
+	t.Parallel()
 	s, _ := testService(t)
 	ctx := t.Context()
 	e, err := s.Save(ctx, "admin", "", EndpointInput{Address: "127.0.0.1:443"}, "")

@@ -277,6 +277,7 @@ func (w *iscWorld) open(job string) int {
 // Whatever a step asks under the first setup's approval, the agent is never
 // leased an operation the reviewed intent does not cover, on any poll.
 func TestInitializationJobLeasesNothingOutsideItsIntent(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{InitializeAdoptServed, InitializeFirstActivation} {
 		for name, op := range iscForeignFor(mode) {
 			t.Run(mode+"/"+name, func(t *testing.T) {
@@ -301,6 +302,7 @@ func TestInitializationJobLeasesNothingOutsideItsIntent(t *testing.T) {
 }
 
 func TestInitializationJobLeasesExactlyItsIntent(t *testing.T) {
+	t.Parallel()
 	t.Run("adopt_served", func(t *testing.T) {
 		w := newISCWorld(t)
 		job := w.adoptJob()
@@ -354,6 +356,7 @@ func TestInitializationJobLeasesExactlyItsIntent(t *testing.T) {
 // or a step that asked anyway) is never leased: every poll authorizes it
 // again and withdraws it.
 func TestInitializationJobWithdrawsForeignOffersAtEveryPoll(t *testing.T) {
+	t.Parallel()
 	for name, op := range iscForeignFor(InitializeAdoptServed) {
 		t.Run(name, func(t *testing.T) {
 			w := newISCWorld(t)
@@ -387,6 +390,7 @@ func TestInitializationJobWithdrawsForeignOffersAtEveryPoll(t *testing.T) {
 // The shapes initializationScope admits, including an adoption that names
 // another version Y for a later rotation: it pins X over X and nothing else.
 func TestInitializationScopeAdmitsOnlyTheReviewedShapes(t *testing.T) {
+	t.Parallel()
 	place := *ldaps()
 	other := Binding{Kind: LDAPSBinding, Params: map[string]string{"dc_fqdn": "dc2.lab.example"}}
 	adopt := approval.BindingInitialization{Observation: "wop_pre", Mode: InitializeAdoptServed, Baseline: iscX, Target: iscX}

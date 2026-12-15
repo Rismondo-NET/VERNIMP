@@ -88,6 +88,7 @@ func newStoreHost(t *testing.T) (*storeHost, adapters.Target) {
 var storeBinding = adapters.Binding{Kind: workerchan.WindowsStoreBinding, Params: map[string]string{}}
 
 func TestWindowsStoreManifestAndSelector(t *testing.T) {
+	t.Parallel()
 	a := New()
 	kind, ok := a.Manifest().BindingKind(workerchan.WindowsStoreBinding)
 	if !ok || kind.AgentPlatform != "windows" || !kind.ReadBackOnly || !kind.CertificateStore || kind.EndpointOptional ||
@@ -118,6 +119,7 @@ func TestWindowsStoreManifestAndSelector(t *testing.T) {
 }
 
 func TestWindowsStoreTargetCheckFollowsTheHostPlatform(t *testing.T) {
+	t.Parallel()
 	h, target := newStoreHost(t)
 	if err := New().CheckTargetBinding(t.Context(), target, storeBinding); err != nil {
 		t.Fatalf("windows host: %v", err)
@@ -132,6 +134,7 @@ func TestWindowsStoreTargetCheckFollowsTheHostPlatform(t *testing.T) {
 }
 
 func TestWindowsStoreChecksOwnershipEvenWhenIISAlreadyUsesTheLeaf(t *testing.T) {
+	t.Parallel()
 	h, target := newStoreHost(t)
 	fp := strings.Repeat("a", 64)
 	iis := adapters.Binding{Kind: "iis", Params: map[string]string{"site": "Default Web Site", "ip": "*", "port": "443", "hostname": ""}}
@@ -157,6 +160,7 @@ func TestWindowsStoreChecksOwnershipEvenWhenIISAlreadyUsesTheLeaf(t *testing.T) 
 }
 
 func TestWindowsStoreDeliveryUsesImportAndTargetedInventory(t *testing.T) {
+	t.Parallel()
 	h, target := newStoreHost(t)
 	a := New()
 	fp := strings.Repeat("b", 64)
@@ -233,6 +237,7 @@ func TestWindowsStoreDeliveryUsesImportAndTargetedInventory(t *testing.T) {
 }
 
 func TestWindowsStoreUnknownReadsAreNotSuccess(t *testing.T) {
+	t.Parallel()
 	h, target := newStoreHost(t)
 	a := New()
 	fp := strings.Repeat("e", 64)
@@ -261,6 +266,7 @@ func TestWindowsStoreUnknownReadsAreNotSuccess(t *testing.T) {
 }
 
 func TestWindowsStoreRollbackRefusesWithoutWriting(t *testing.T) {
+	t.Parallel()
 	h, target := newStoreHost(t)
 	rdp := adapters.Binding{Kind: "rdp_listener", Params: map[string]string{}}
 	old, current := strings.Repeat("1", 64), strings.Repeat("2", 64)
@@ -278,6 +284,7 @@ func TestWindowsStoreRollbackRefusesWithoutWriting(t *testing.T) {
 }
 
 func TestWindowsStorePreviewNeedsNoBindingObservation(t *testing.T) {
+	t.Parallel()
 	h, target := newStoreHost(t)
 	fp := strings.Repeat("f", 64)
 	raw, _ := json.Marshal(workerchan.InventoryResult{Certificates: []workerchan.Installed{{Fingerprint: fp}}, Bindings: []workerchan.Selection{}})

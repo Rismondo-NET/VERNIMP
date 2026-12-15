@@ -15,6 +15,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 // linuxTestHost is the native host on a temporary tree. The file is compiled on
@@ -54,6 +55,7 @@ func within(t *testing.T, limit time.Duration, what string, f func()) {
 func makeInstanceDatabase(t *testing.T, name, instance string) {
 	t.Helper()
 	ctx := context.Background()
+	dbfixture.Seed(t, name)
 	db, err := store.Open(ctx, name)
 	require(t, err)
 	require(t, store.CreateInstance(ctx, db.SQL(), instance, fakeClock().Now()))
@@ -76,6 +78,7 @@ func scratchNames(t *testing.T, parent string) []string {
 // the service controls: it reads a private copy of the bytes of the descriptor
 // that was checked.
 func TestLinuxDatabaseInstanceReadsTheCheckedDescriptorNotAPath(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		return // the native host exists only on Linux
 	}
@@ -121,6 +124,7 @@ func TestLinuxDatabaseInstanceReadsTheCheckedDescriptorNotAPath(t *testing.T) {
 // the real database aside and puts a link to a database elsewhere in its place.
 // No call may ever report the foreign instance.
 func TestLinuxDatabaseInstanceNeverReadsAForeignFileUnderARace(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		return // the native host exists only on Linux
 	}
@@ -161,6 +165,7 @@ func TestLinuxDatabaseInstanceNeverReadsAForeignFileUnderARace(t *testing.T) {
 // A FIFO (or any non-regular file) at the database name is refused before
 // anything is read from it, so root does not wait for a writer that never comes.
 func TestLinuxDatabaseInstanceRefusesAFIFOWithoutHanging(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		return // the native host exists only on Linux
 	}
@@ -183,6 +188,7 @@ func TestLinuxDatabaseInstanceRefusesAFIFOWithoutHanging(t *testing.T) {
 
 // What root copies is bounded, and the copy never survives, on any path.
 func TestLinuxDatabaseInstanceCopyIsBoundedPrivateAndRemoved(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		return // the native host exists only on Linux
 	}
@@ -261,6 +267,7 @@ func TestLinuxDatabaseInstanceCopyIsBoundedPrivateAndRemoved(t *testing.T) {
 // stopped only by O_EXCL. (With O_EXCL present, O_NOFOLLOW is redundant for a
 // link: open(2) fails a create-exclusive open of any link with EEXIST.)
 func TestLinuxMarkerFallbackRefusesSomethingPlantedAtTheScratchName(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		return // the native host exists only on Linux
 	}
@@ -304,6 +311,7 @@ func TestLinuxMarkerFallbackRefusesSomethingPlantedAtTheScratchName(t *testing.T
 }
 
 func TestLinuxRuntimeDirectory(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		return // the native host exists only on Linux
 	}
@@ -425,6 +433,7 @@ func TestLinuxRuntimeDirectory(t *testing.T) {
 // The production host puts the directory in /dev/shm and demands memory-backed
 // storage, as updates.EnsureRuntime does.
 func TestLinuxRuntimeDirectoryOnTmpfs(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		return // the native host exists only on Linux
 	}

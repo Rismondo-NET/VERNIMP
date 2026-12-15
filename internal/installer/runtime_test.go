@@ -23,6 +23,7 @@ func installedWithUpdater(t *testing.T) (*fakeHost, string) {
 }
 
 func TestInstallCreatesTheUpdateRuntimeDirectoryAndItsBootEntry(t *testing.T) {
+	t.Parallel()
 	h, _ := installedWithUpdater(t)
 	dir := h.files[updates.Runtime]
 	if !dir.mode.IsDir() || chmodBits(dir.mode) != 0o700 || dir.owner != serviceOwner {
@@ -49,6 +50,7 @@ func TestInstallCreatesTheUpdateRuntimeDirectoryAndItsBootEntry(t *testing.T) {
 }
 
 func TestStatusReportsAMissingOrWrongRuntimeEntry(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, want string
 		alter      func(*fakeHost)
@@ -93,6 +95,7 @@ func TestStatusReportsAMissingOrWrongRuntimeEntry(t *testing.T) {
 }
 
 func TestRepairRestoresTheRuntimeEntryAndDirectory(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		alter func(*fakeHost)
@@ -137,6 +140,7 @@ func TestRepairRestoresTheRuntimeEntryAndDirectory(t *testing.T) {
 }
 
 func TestSquattedRuntimeDirectoryIsRefusedNotDeleted(t *testing.T) {
+	t.Parallel()
 	squat := func(h *fakeHost) fakeEntry {
 		e := fakeEntry{fileState: fileState{mode: fs.ModeDir | 0o700, owner: owner{1234, 1234}, dev: 2, ino: 77}}
 		h.files[updates.Runtime] = e
@@ -210,6 +214,7 @@ func TestSquattedRuntimeDirectoryIsRefusedNotDeleted(t *testing.T) {
 }
 
 func TestUninstallAndPurgeLeaveNoRuntimeEntryOrDirectory(t *testing.T) {
+	t.Parallel()
 	for _, purge := range []bool{false, true} {
 		name := "uninstall"
 		if purge {

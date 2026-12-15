@@ -8,6 +8,7 @@ import (
 )
 
 func TestServerConsoleAddressRechecksInstallationAtStartup(t *testing.T) {
+	t.Parallel()
 	const root = "https://proxy.lab.test"
 	const selected = "https://console.lab.test:8443"
 	cfg := Config{Listen: "127.0.0.1:8443", AllowedHosts: []string{"127.0.0.1", "CONSOLE.lab.test", "fd00::7", "127.1", "\u212a.lab.test"}}
@@ -35,12 +36,12 @@ func TestServerConsoleAddressRechecksInstallationAtStartup(t *testing.T) {
 }
 
 func TestServerConsoleAddressReachesServicesWithoutChangingRootConfig(t *testing.T) {
+	t.Parallel()
 	const root = "https://proxy.lab.test"
 	const selected = "https://console.lab.test:8443"
-	s := newSite(t)
+	s := newInitializedSite(t)
 	s.cfg.Listen = "127.0.0.1:8443"
 	s.cfg.PublicURL = root + "/"
-	s.mustInit()
 	a := s.open()
 	if _, err := store.SetServerConsoleAddress(t.Context(), a.DB.SQL(), selected, root); err != nil {
 		t.Fatal(err)

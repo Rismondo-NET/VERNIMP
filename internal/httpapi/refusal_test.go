@@ -15,6 +15,7 @@ import (
 // console's theme; it carries them inline because nothing else is served to a
 // host name that is refused. This keeps the two from drifting apart.
 func TestRefusalPageUsesTheBrandOfTheConsole(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../../web/brand/brand.json")
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +52,7 @@ func TestRefusalPageUsesTheBrandOfTheConsole(t *testing.T) {
 }
 
 func TestRefusalPageIsSelfContained(t *testing.T) {
+	t.Parallel()
 	page := string(httpapi.RefusalPage("https://console.lab.example:8443"))
 	for _, forbidden := range []string{"<script", "<link", "<img", "<iframe", "@import", "url(", "src=", "http://", "/static/", "/brand/"} {
 		if strings.Contains(strings.ToLower(page), forbidden) {
@@ -70,6 +72,7 @@ func TestRefusalPageIsSelfContained(t *testing.T) {
 }
 
 func TestRefusalPageLinksOnlyToAnHTTPSPublicURL(t *testing.T) {
+	t.Parallel()
 	with := string(httpapi.RefusalPage("https://console.lab.example:8443"))
 	if !strings.Contains(with, `href="https://console.lab.example:8443"`) || !strings.Contains(with, "Open the console at https://console.lab.example:8443") {
 		t.Errorf("no link to the public URL:\n%s", with)

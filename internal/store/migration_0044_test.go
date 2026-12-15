@@ -5,6 +5,7 @@ import (
 )
 
 func TestTemplateMigrationPreservesLegacyCertificates(t *testing.T) {
+	t.Parallel()
 	migrations, err := migrationList()
 	if err != nil {
 		t.Fatal(err)
@@ -20,9 +21,11 @@ func TestTemplateMigrationPreservesLegacyCertificates(t *testing.T) {
 	}
 	latest := migrations[len(migrations)-1].version
 	t.Run("upgrade from before templates", func(t *testing.T) {
+		t.Parallel()
 		testTemplateMigration(t, 43, nil, latest)
 	})
 	t.Run("fill gap with AD CS and reports installed", func(t *testing.T) {
+		t.Parallel()
 		testTemplateMigration(t, latest, withoutTemplates, latest)
 	})
 }
@@ -30,9 +33,11 @@ func TestTemplateMigrationPreservesLegacyCertificates(t *testing.T) {
 func testTemplateMigration(t *testing.T, from int, installed map[int]string, latest int) {
 	t.Helper()
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, from, installed)
-	if err != nil {
-		t.Fatal(err)
+	var db *DB
+	if installed == nil {
+		db = openReferenceAt(t, ctx, from)
+	} else {
+		db = openReferenceAtWithGap(t, ctx, 43, from, installed)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	for _, stmt := range []string{

@@ -38,6 +38,7 @@ func countEvent(t *testing.T, s *Service, action, actor string) int {
 }
 
 func TestRetainedReinstallResolvesLegacyPrepare(t *testing.T) {
+	t.Parallel()
 	for _, current := range []string{"0.1.17", "0.1.18", "0.1.18-dev." + "0123456789abcdef0123456789abcdef01234567"} {
 		t.Run(current, func(t *testing.T) {
 			old, clk, dir := holdService(t)
@@ -91,6 +92,7 @@ func TestRetainedReinstallResolvesLegacyPrepare(t *testing.T) {
 }
 
 func TestStatusReadDefersToActiveRootInstall(t *testing.T) {
+	t.Parallel()
 	s, clk, dir := holdService(t)
 	s.Version = "0.1.17"
 	legacyPrepare(t, s, "0.1.17")
@@ -110,6 +112,7 @@ func TestStatusReadDefersToActiveRootInstall(t *testing.T) {
 }
 
 func TestUnansweredPrepareRequiresAnEmptyInboxAndCanBeDismissed(t *testing.T) {
+	t.Parallel()
 	s, clk, dir := holdService(t)
 	s.Version = "0.1.16"
 	inbox := filepath.Join(dir, Inbox)
@@ -151,6 +154,7 @@ func TestUnansweredPrepareRequiresAnEmptyInboxAndCanBeDismissed(t *testing.T) {
 }
 
 func TestCheckingAgainClearsUnconfirmedRequest(t *testing.T) {
+	t.Parallel()
 	s, clk, _ := holdService(t)
 	s.Source = catalogFunc(func(context.Context, string, vault.Secret) (*Candidate, error) { return nil, nil })
 	s.CanCheck = func(context.Context) error { return nil }
@@ -173,6 +177,7 @@ func TestCheckingAgainClearsUnconfirmedRequest(t *testing.T) {
 }
 
 func TestCheckingAgainClearsAcknowledgedFailureAtSameTime(t *testing.T) {
+	t.Parallel()
 	s, clk, dir := holdService(t)
 	s.Source = catalogFunc(func(context.Context, string, vault.Secret) (*Candidate, error) { return nil, nil })
 	s.CanCheck = func(context.Context) error { return nil }
@@ -198,6 +203,7 @@ func TestCheckingAgainClearsAcknowledgedFailureAtSameTime(t *testing.T) {
 }
 
 func TestCheckAuditsRootFailureWithoutConsoleRequest(t *testing.T) {
+	t.Parallel()
 	s, clk, dir := holdService(t)
 	s.Source = catalogFunc(func(context.Context, string, vault.Secret) (*Candidate, error) { return nil, nil })
 	s.CanCheck = func(context.Context) error { return nil }
@@ -215,6 +221,7 @@ func TestCheckAuditsRootFailureWithoutConsoleRequest(t *testing.T) {
 }
 
 func TestCheckRejectsFailureClearThatMatchesNoRows(t *testing.T) {
+	t.Parallel()
 	s, clk, dir := holdService(t)
 	s.CanCheck = func(context.Context) error { return nil }
 	legacyPrepare(t, s, "1.2.3")

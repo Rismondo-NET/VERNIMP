@@ -48,6 +48,7 @@ func rebindOK(t *testing.T, h *fakeHost) string {
 }
 
 func TestRebindAfterInodeChange(t *testing.T) {
+	t.Parallel()
 	h, d := restoredHost(t)
 	old := markerToken(h)
 	if _, err := runHost(h, "", "repair"); !errors.Is(err, errDataIdentity) || !strings.Contains(err.Error(), "repair --rebind-data") {
@@ -80,6 +81,7 @@ func TestRebindAfterInodeChange(t *testing.T) {
 }
 
 func TestRebindMarkerMissingOrUnusable(t *testing.T) {
+	t.Parallel()
 	for _, fault := range []string{"missing", "service-owned", "wrong token"} {
 		t.Run(fault, func(t *testing.T) {
 			h, _ := restoredHost(t)
@@ -121,6 +123,7 @@ func TestRebindMarkerMissingOrUnusable(t *testing.T) {
 }
 
 func TestRebindRefusesWrongDatabase(t *testing.T) {
+	t.Parallel()
 	for _, fault := range []string{"different database, matching marker", "different database, forged marker", "no database", "database without instance"} {
 		t.Run(fault, func(t *testing.T) {
 			h, _ := restoredHost(t)
@@ -154,6 +157,7 @@ func TestRebindRefusesWrongDatabase(t *testing.T) {
 }
 
 func TestRebindRefusals(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, want, in string
 		alter          func(*fakeHost)
@@ -214,6 +218,7 @@ func TestRebindRefusals(t *testing.T) {
 }
 
 func TestRebindNeedsTerminalAndTakesNoArgument(t *testing.T) {
+	t.Parallel()
 	h, _ := restoredHost(t)
 	r, w, err := os.Pipe()
 	require(t, err)
@@ -234,6 +239,7 @@ func TestRebindNeedsTerminalAndTakesNoArgument(t *testing.T) {
 }
 
 func TestRebindIsIdempotentAcrossACrash(t *testing.T) {
+	t.Parallel()
 	baseline, _ := restoredHost(t)
 	offset := len(baseline.writes)
 	rebindOK(t, baseline)
@@ -276,6 +282,7 @@ func TestRebindIsIdempotentAcrossACrash(t *testing.T) {
 }
 
 func TestRebindAbandonsAnAttemptForAChangedDirectory(t *testing.T) {
+	t.Parallel()
 	h, _ := restoredHost(t)
 	h.fail, h.after = len(h.writes)+1, true // the journal entry is written, then the crash
 	_, err := runHost(h, fakeID+"\n", "repair", "--rebind-data")
@@ -295,6 +302,7 @@ func TestRebindAbandonsAnAttemptForAChangedDirectory(t *testing.T) {
 }
 
 func TestRebindIntactDirectoryChangesNothing(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -308,6 +316,7 @@ func TestRebindIntactDirectoryChangesNothing(t *testing.T) {
 }
 
 func TestRebindAfterUninstallAllowsNewerRelease(t *testing.T) {
+	t.Parallel()
 	old, _ := testRelease(t, "amd64")
 	newDir, m := testRelease(t, "amd64")
 	m.Version = "1.2.4"
@@ -332,6 +341,7 @@ func TestRebindAfterUninstallAllowsNewerRelease(t *testing.T) {
 }
 
 func TestPurgeRefusalNamesRebind(t *testing.T) {
+	t.Parallel()
 	h, _ := restoredHost(t)
 	_, err := runHost(h, "", "uninstall")
 	if err == nil {
@@ -344,6 +354,7 @@ func TestPurgeRefusalNamesRebind(t *testing.T) {
 }
 
 func TestUpdaterRefusalNamesRebind(t *testing.T) {
+	t.Parallel()
 	h, _ := restoredHost(t)
 	c := &command{host: h}
 	s, err := c.state()
@@ -360,6 +371,7 @@ func TestUpdaterRefusalNamesRebind(t *testing.T) {
 }
 
 func TestRebindOnlyForAnInstanceWithData(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{pending, removing, purging} {
 		t.Run(phase, func(t *testing.T) {
 			h, _ := restoredHost(t)
@@ -383,6 +395,7 @@ func TestRebindOnlyForAnInstanceWithData(t *testing.T) {
 // of its own (the review of M5-IF3, finding 6).
 
 func TestRebindRefusesEachGuardOnItsOwn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, want string
 		alter      func(*fakeHost)
@@ -412,6 +425,7 @@ func TestRebindRefusesEachGuardOnItsOwn(t *testing.T) {
 // The identity is verified again after the marker is written and before the
 // state is saved: a marker the service swapped in at that moment is not bound.
 func TestRebindChecksTheIdentityAgainBeforeSavingIt(t *testing.T) {
+	t.Parallel()
 	h, _ := restoredHost(t)
 	marker := path.Join(defaultData, dataMarker)
 	h.afterMarker = func() {
@@ -434,6 +448,7 @@ func TestRebindChecksTheIdentityAgainBeforeSavingIt(t *testing.T) {
 }
 
 func TestRebindRecordMustBeRootsPrivateFileWithValidEvents(t *testing.T) {
+	t.Parallel()
 	event := rebindEvent{State: rebindDone, Started: "2026-12-09T00:00:00Z", Instance: fakeID, Inode: 5, Marker: strings.Repeat("a", 32), MarkerBefore: "present"}
 	for _, tc := range []struct {
 		name  string

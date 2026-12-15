@@ -22,6 +22,7 @@ import (
 )
 
 func TestACMEValidationAlertsFollowAccounts(t *testing.T) {
+	t.Parallel()
 	clk := clock.NewFake(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	fail := true
 	f := setup(t, clk, func(context.Context, Profile, Proof) error {
@@ -80,6 +81,7 @@ func TestACMEValidationAlertsFollowAccounts(t *testing.T) {
 }
 
 func TestACMEProblemLoggingOmitsRequestData(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := f.profile(t, "Listener logging", dns01)
 	var logged bytes.Buffer
@@ -112,6 +114,7 @@ func queueDNSOrder(c *lego.Core) (string, error) {
 }
 
 func TestACMEValidationAdmissionIsPerAccount(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), func(context.Context, Profile, Proof) error { return nil })
 	p := f.profile(t, "Validation admission", dns01)
 	first, _ := f.enroll(t, p)
@@ -149,6 +152,7 @@ func TestACMEValidationAdmissionIsPerAccount(t *testing.T) {
 }
 
 func TestACMEStatelessNonceReplayAndRestart(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := f.profile(t, "Stateless nonce", dns01)
 	rawURL := f.server.base(p.ID)
@@ -188,6 +192,7 @@ func TestACMEStatelessNonceReplayAndRestart(t *testing.T) {
 }
 
 func TestACMEUsedNonceCacheFailsClosed(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := f.profile(t, "Bounded replay cache", dns01)
 	first, err := f.server.createNonce(f.ctx, p.ID)
@@ -232,6 +237,7 @@ func TestACMEUsedNonceCacheFailsClosed(t *testing.T) {
 }
 
 func TestCSRRequestsGroupByNamesAndRequester(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	sign := func(actor string, names ...string) (CSRPreview, CSRPreview) {
 		t.Helper()
@@ -266,6 +272,7 @@ func TestCSRRequestsGroupByNamesAndRequester(t *testing.T) {
 }
 
 func TestCSRUnsignedRequestExpires(t *testing.T) {
+	t.Parallel()
 	clk := clock.NewFake(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	f := setup(t, clk, nil)
 	draft, err := f.server.PrepareCSR(f.ctx, "requester", CSRInput{CAID: f.caID, ValidityDays: 30,

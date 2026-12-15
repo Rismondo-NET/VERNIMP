@@ -9,6 +9,7 @@ import (
 // A refusal names what the host said now. What it said to an earlier attempt,
 // about this place or another one of the same delivery, stays out.
 func TestRefusedEvidenceLeavesOutEarlierReports(t *testing.T) {
+	t.Parallel()
 	now := workerchan.BindOutcome{Failed: true, Current: true, FailureReason: workerchan.FailureReason{Reason: "binding_iis_other_changed"}}
 	before := workerchan.BindOutcome{Failed: true, FailureReason: workerchan.FailureReason{Reason: "binding_iis_write_held", Also: []string{"binding_iis_other_unverified"}, Held: true}}
 

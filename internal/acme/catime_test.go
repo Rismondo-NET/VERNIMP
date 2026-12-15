@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 func TestEstimateClock(t *testing.T) {
+	t.Parallel()
 	date := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	at := func(sent, received time.Duration) store.CATimeObservation {
 		return store.CATimeObservation{Sent: date.Add(sent), Received: date.Add(received), Date: date}
@@ -57,6 +59,7 @@ func TestEstimateClock(t *testing.T) {
 }
 
 func TestClockToleranceAndWording(t *testing.T) {
+	t.Parallel()
 	day := 24 * time.Hour
 	if ClockTolerance(6*day) != 7*time.Hour+12*time.Minute || ClockTolerance(90*day) != 4*day+12*time.Hour || ClockTolerance(day) != 2*time.Hour {
 		t.Error("tolerance")
@@ -73,8 +76,11 @@ func TestClockToleranceAndWording(t *testing.T) {
 // A response served again by a cache says nothing about the present, and only
 // the newest observations of a CA are kept.
 func TestObservationsAreBoundedAndCachedResponsesIgnored(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "db"))
+	dbPath := filepath.Join(t.TempDir(), "db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

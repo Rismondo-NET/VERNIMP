@@ -14,6 +14,7 @@ import (
 )
 
 func TestACMERenewalInventory(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), func(context.Context, Profile, Proof) error { return nil })
 	createProfile := func(name string) Profile {
 		t.Helper()

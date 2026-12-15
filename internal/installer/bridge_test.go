@@ -20,6 +20,7 @@ import (
 )
 
 func TestV0117BridgeManifest(t *testing.T) {
+	t.Parallel()
 	dir, m := testRelease(t, "amd64")
 	pe := make([]byte, 128)
 	copy(pe, "MZ")
@@ -76,6 +77,7 @@ func TestV0117BridgeManifest(t *testing.T) {
 }
 
 func TestV0117BridgeRequiresLegacyFiles(t *testing.T) {
+	t.Parallel()
 	dir, _ := testRelease(t, "amd64")
 	b, err := VerifyRelease(dir, "amd64")
 	require(t, err)
@@ -87,6 +89,7 @@ func TestV0117BridgeRequiresLegacyFiles(t *testing.T) {
 }
 
 func TestPackagerBridgeFlagEnforcesLegacyGate(t *testing.T) {
+	t.Parallel()
 	dir, m := testRelease(t, "amd64")
 	const extra = "deploy/backup-hook.sh"
 	data := []byte("#!/bin/sh\n")
@@ -109,6 +112,7 @@ func TestPackagerBridgeFlagEnforcesLegacyGate(t *testing.T) {
 }
 
 func TestV0117BridgeInventoryUsesTaggedAllowlist(t *testing.T) {
+	t.Parallel()
 	dir, m := testRelease(t, "amd64")
 	const legal = "web/static/legal/THIRD-PARTY-NOTICES"
 	const extra = "deploy/backup-hook.sh"
@@ -159,6 +163,7 @@ func TestV0117BridgeInventoryUsesTaggedAllowlist(t *testing.T) {
 }
 
 func TestManifestSchemaSeparatesInertExtensionsFromInstallRules(t *testing.T) {
+	t.Parallel()
 	dir, m := testRelease(t, "amd64")
 	raw := jsonFile(m)
 	v1 := bytes.Replace(raw, []byte("{"), []byte(`{"schema":1,"extra":{"install":"outside","files":{"unexpected":"untrusted"}},`), 1)

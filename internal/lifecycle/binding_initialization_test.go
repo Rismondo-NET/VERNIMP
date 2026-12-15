@@ -319,6 +319,7 @@ func start(in BindingInitializationInput, key string) BindingInitializationStart
 }
 
 func TestAnAdoptionRunsFromPreflightToOneSpentApproval(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	ctx := t.Context()
 	v := f.preflight("ver_served", ptr(adoptFacts()))
@@ -354,6 +355,7 @@ func TestAnAdoptionRunsFromPreflightToOneSpentApproval(t *testing.T) {
 }
 
 func TestAFirstActivationNeedsTheImportAndTheExplicitMode(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	ctx := t.Context()
 	v := f.preflight("ver_new", ptr(activationFacts()))
@@ -378,6 +380,7 @@ func TestAFirstActivationNeedsTheImportAndTheExplicitMode(t *testing.T) {
 }
 
 func TestUnclearOrRefusingPreflightsOfferNothing(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(*workerchan.PreflightResult){
 		// An empty NTDS store and a timeout: nothing is known about what is served.
 		"timeout": func(p *workerchan.PreflightResult) {
@@ -425,6 +428,7 @@ func TestUnclearOrRefusingPreflightsOfferNothing(t *testing.T) {
 }
 
 func TestTheStartRevalidatesEverythingAndLeavesNoApproval(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		change func(*initFixture, *BindingInitializationStart, context.Context) context.Context
 		want   func(error) bool
@@ -508,6 +512,7 @@ func TestTheStartRevalidatesEverythingAndLeavesNoApproval(t *testing.T) {
 }
 
 func TestOnlyAGlobalAdministratorStarts(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	v := f.preflight("ver_served", ptr(adoptFacts()))
 	teamAdmin := f.s.As(Actor{ID: "admin2", Role: authz.Scoped, Teams: []store.TeamGrant{{TeamID: "team", Access: authz.TeamManage}}})
@@ -572,6 +577,7 @@ func (f *initFixture) verifiedAudit() {
 // one transaction that does not commit. Nothing is left to revoke, and the
 // next start of the place is not blocked.
 func TestAFailedStartLeavesNoApprovalAndNoAuditRow(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		set  func(*initFixture)
 		want func(error) bool
@@ -670,6 +676,7 @@ func TestAFailedStartLeavesNoApprovalAndNoAuditRow(t *testing.T) {
 }
 
 func TestConcurrentStartsSpendOneApproval(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	v := f.preflight("ver_served", ptr(adoptFacts()))
 	prior := f.auditActions()
@@ -705,6 +712,7 @@ func TestConcurrentStartsSpendOneApproval(t *testing.T) {
 }
 
 func TestAReviewedAddressGivesNoRightToProbe(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	// Adopted from a network in no configured environment.
 	f.host("10.99.0.7", "10.99.0.7")
@@ -720,6 +728,7 @@ func TestAReviewedAddressGivesNoRightToProbe(t *testing.T) {
 }
 
 func TestAnAgentWithoutTheFirstSetupIsRefusedBeforeAnythingIsQueued(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	f.exec(`UPDATE worker_hosts SET windows_payload_version='1.1.30'`)
 	_, err := f.admin().PreflightBinding(t.Context(), "cons", "bind", BindingPreflightInput{})
@@ -739,6 +748,7 @@ func (f *initFixture) startedJob() engine.Job {
 }
 
 func TestAFirstSetupResumesOnlyUnderItsOwnApproval(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	ctx := t.Context()
 	job := f.startedJob()
@@ -778,6 +788,7 @@ func TestAFirstSetupResumesOnlyUnderItsOwnApproval(t *testing.T) {
 }
 
 func TestAFirstSetupIsNeverTheTargetOfARollback(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	job := f.startedJob()
 	dep, err := store.GetDeployment(t.Context(), f.db.SQL(), job.SubjectID)
@@ -811,6 +822,7 @@ func TestAFirstSetupIsNeverTheTargetOfARollback(t *testing.T) {
 }
 
 func TestAPreflightOfAnotherBindingIsNotReadHere(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	v := f.preflight("", nil)
 	f.must(store.CreateBinding(t.Context(), f.db.SQL(), store.Binding{ID: "bind2", ConsumerID: "cons", ConnectionProfileID: "conn", CertificateID: "cert",

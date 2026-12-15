@@ -9,10 +9,13 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 func TestBackupStatusReportsHookAvailability(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "backup.db"))
+	dbPath := filepath.Join(t.TempDir(), "backup.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(t.Context(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

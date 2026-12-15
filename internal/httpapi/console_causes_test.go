@@ -8,6 +8,7 @@ import (
 )
 
 func TestConsoleCauseBundleUsesStaticScriptHeaders(t *testing.T) {
+	t.Parallel()
 	s := &Server{AllowedHosts: []string{"console.example.test"}, Static: fstest.MapFS{
 		"causes.js":       {Data: []byte("/* ordinary script */"), ModTime: causeBundleModified},
 		"causes/decoy.js": {Data: []byte("/* not embedded */")},

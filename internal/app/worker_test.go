@@ -21,18 +21,18 @@ import (
 )
 
 func TestWorkerListenerUsesInternalCAWhenConsoleUsesAnotherCertificate(t *testing.T) {
-	t.Run("worker identity available", func(t *testing.T) { workerListenerWithConfiguredConsole(t, false) })
-	t.Run("worker identity unavailable", func(t *testing.T) { workerListenerWithConfiguredConsole(t, true) })
+	t.Parallel()
+	t.Run("worker identity available", func(t *testing.T) { t.Parallel(); workerListenerWithConfiguredConsole(t, false) })
+	t.Run("worker identity unavailable", func(t *testing.T) { t.Parallel(); workerListenerWithConfiguredConsole(t, true) })
 }
 
 func workerListenerWithConfiguredConsole(t *testing.T, failInternal bool) {
 	t.Helper()
-	s := newSite(t)
-	s.mustInit()
+	s := newInitializedSite(t)
 	if failInternal {
 		s.cfg.AllowedHosts = append(s.cfg.AllowedHosts, "not a host name")
 	}
-	other := newSite(t)
+	other := newSeededSite(t)
 	other.mustInit()
 	otherApp := other.open()
 	issued, err := otherApp.CA.IssueServer([]string{"127.0.0.1"}, s.clk.Now(), 24*time.Hour)

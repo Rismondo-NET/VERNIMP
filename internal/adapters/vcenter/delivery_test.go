@@ -22,6 +22,7 @@ import (
 )
 
 func TestVCenterReplacementGuards(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		fault   vcenterdouble.Faults
@@ -64,6 +65,7 @@ func TestVCenterReplacementGuards(t *testing.T) {
 }
 
 func TestVCenterRootInstallationAndActivationReadBack(t *testing.T) {
+	t.Parallel()
 	d, target, req := vcenterDelivery(t)
 	change := adapters.Change{From: d.Served(), To: req.Fingerprint}
 	a, b := New(), adapters.Binding{Kind: KindMachineSSL}
@@ -103,6 +105,7 @@ func TestVCenterRootInstallationAndActivationReadBack(t *testing.T) {
 }
 
 func TestVCenterRejectsInvalidIdentity(t *testing.T) {
+	t.Parallel()
 	d, target, _ := vcenterDelivery(t)
 	for _, fault := range []vcenterdouble.Faults{{InvalidIdentity: true}, {HostAgent: true}} {
 		d.SetFaults(fault)
@@ -113,6 +116,7 @@ func TestVCenterRejectsInvalidIdentity(t *testing.T) {
 }
 
 func TestVCenterPreviewRefusesWrongManagementHostname(t *testing.T) {
+	t.Parallel()
 	d, target, req := vcenterDelivery(t)
 	req.Bundle.Leaf.IPAddresses = nil
 	if _, err := New().Plan(t.Context(), target, req, []adapters.Binding{{Kind: KindMachineSSL}}); cause.Of(err).Code != cause.VCenterNamesMissing {
@@ -124,6 +128,7 @@ func TestVCenterPreviewRefusesWrongManagementHostname(t *testing.T) {
 }
 
 func TestVCenterApplyRefusesChangedVECS(t *testing.T) {
+	t.Parallel()
 	d, target, req := vcenterDelivery(t)
 	a, b := New(), adapters.Binding{Kind: KindMachineSSL}
 	change := adapters.Change{From: d.Served(), To: req.Fingerprint}
@@ -138,6 +143,7 @@ func TestVCenterApplyRefusesChangedVECS(t *testing.T) {
 }
 
 func TestVCenterAcceptsBothTrustedRootEncodings(t *testing.T) {
+	t.Parallel()
 	for _, pem := range []bool{false, true} {
 		t.Run(fmt.Sprint(pem), func(t *testing.T) {
 			d, target, req := vcenterDelivery(t)
@@ -152,6 +158,7 @@ func TestVCenterAcceptsBothTrustedRootEncodings(t *testing.T) {
 }
 
 func TestVCenterTransportRefusesUnexpectedPUT(t *testing.T) {
+	t.Parallel()
 	d, target, _ := vcenterDelivery(t)
 	c, err := connect(target)
 	if err != nil {
@@ -167,6 +174,7 @@ func TestVCenterTransportRefusesUnexpectedPUT(t *testing.T) {
 }
 
 func TestVCenterMissingBindingPlan(t *testing.T) {
+	t.Parallel()
 	d, target, req := vcenterDelivery(t)
 	d.SetFaults(vcenterdouble.Faults{Missing: true})
 	_, err := New().Plan(t.Context(), target, req, []adapters.Binding{{Kind: KindMachineSSL}})

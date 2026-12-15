@@ -10,6 +10,7 @@ import (
 // intent does not cover is refused when a step asks for it: terminal, and
 // nothing is journaled for any poll to find.
 func TestInitializationJobOffersNothingOutsideItsIntent(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{InitializeAdoptServed, InitializeFirstActivation} {
 		for name, op := range iscForeignFor(mode) {
 			t.Run(mode+"/"+name, func(t *testing.T) {

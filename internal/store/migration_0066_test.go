@@ -3,11 +3,9 @@ package store
 import "testing"
 
 func TestAlertClearanceUpgradeAndEvidenceChanges(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, 65, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 65)
 	defer db.Close()
 	migrationFixtures(t, db, `
 		INSERT INTO users(id,username,password_hash,role,created_ms) VALUES('u','reader','','viewer',1);

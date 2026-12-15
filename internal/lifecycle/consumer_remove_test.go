@@ -13,6 +13,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 func init() {
@@ -32,7 +33,9 @@ type consumerRemoval struct {
 
 func newConsumerRemoval(t *testing.T) consumerRemoval {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "consumers.db"))
+	dbPath := filepath.Join(t.TempDir(), "consumers.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(t.Context(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +99,7 @@ func (r consumerRemoval) unchanged() {
 // Deleting a consumer is a global administrator's decision: neither a lower
 // role nor a manage grant of the team that owns it is enough.
 func TestRemoveConsumerNeedsTheGlobalAdministratorRole(t *testing.T) {
+	t.Parallel()
 	r := newConsumerRemoval(t)
 	for _, who := range []Acting{
 		r.as(authz.Viewer), r.as(authz.Operator),
@@ -111,6 +115,7 @@ func TestRemoveConsumerNeedsTheGlobalAdministratorRole(t *testing.T) {
 // An unused consumer goes on its own: the connection stays, its open alerts
 // are closed with the reason, and the audit log records what it was.
 func TestRemoveConsumerDeletesAnUnusedConsumerAndRecordsIt(t *testing.T) {
+	t.Parallel()
 	r := newConsumerRemoval(t)
 	ctx := t.Context()
 	r.must(r.as(authz.Admin).RemoveConsumer(ctx, "cns"))
@@ -152,6 +157,7 @@ func TestRemoveConsumerDeletesAnUnusedConsumerAndRecordsIt(t *testing.T) {
 // A refusal names every dependency, says how to resolve it, and changes
 // nothing: no alert is closed and nothing is audited as done.
 func TestRemoveConsumerRefusesWhileAnythingDependsOnIt(t *testing.T) {
+	t.Parallel()
 	r := newConsumerRemoval(t)
 	ctx := t.Context()
 	q := r.db.SQL()
@@ -193,6 +199,7 @@ func TestRemoveConsumerRefusesWhileAnythingDependsOnIt(t *testing.T) {
 
 // Plural counts read as such.
 func TestConsumerInUseCountsInPlural(t *testing.T) {
+	t.Parallel()
 	got := strings.Join(consumerInUse(store.ConsumerUse{Bindings: 2, Deliveries: 3, OpenJobs: 4, OpenRequests: 5, DiscoveryDrafts: 6}, 0), "; ")
 	for _, want := range []string{"it has 2 bindings (remove them", "3 deliveries to it are recorded", "(pause the consumer instead)",
 		"4 jobs for it", "5 open certificate requests", "6 discovery claims"} {
@@ -208,6 +215,7 @@ func TestConsumerInUseCountsInPlural(t *testing.T) {
 // While a platform update holds outbound work, or a restore is not yet
 // acknowledged, nothing is removed.
 func TestRemoveConsumerWaitsForAnUpdateHold(t *testing.T) {
+	t.Parallel()
 	r := newConsumerRemoval(t)
 	r.s.UpdateHold = func() (bool, error) { return true, nil }
 	if err := r.as(authz.Admin).RemoveConsumer(t.Context(), "cns"); !errors.Is(err, ErrConflict) {
@@ -223,6 +231,7 @@ func TestRemoveConsumerWaitsForAnUpdateHold(t *testing.T) {
 // exactly what the removal decides, the request rules of the configuration
 // included.
 func TestConsumerRemovalReadsStandingApprovalsAsTheRemovalDoes(t *testing.T) {
+	t.Parallel()
 	r := newConsumerRemoval(t)
 	ctx := t.Context()
 	q := r.db.SQL()

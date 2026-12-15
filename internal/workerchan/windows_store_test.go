@@ -12,6 +12,7 @@ import (
 )
 
 func TestWindowsStorePlaceNeverReachesTheWire(t *testing.T) {
+	t.Parallel()
 	place := Binding{Kind: WindowsStoreBinding, Params: map[string]string{}}
 	if !StorePlace(place.Kind) || StorePlace("rdp_listener") {
 		t.Fatal("store place classification is wrong")
@@ -41,6 +42,7 @@ func TestWindowsStorePlaceNeverReachesTheWire(t *testing.T) {
 }
 
 func TestInspectionSkipsTheCertificateStorePlace(t *testing.T) {
+	t.Parallel()
 	c, clk, p := newTestChannel(t)
 	ctx := t.Context()
 	q := c.DB.SQL()

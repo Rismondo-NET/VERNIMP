@@ -7,11 +7,9 @@ import (
 )
 
 func TestSignInSubjectUpgradePreservesActiveAndPreparedCredentials(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, 62, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 62)
 	defer db.Close()
 	migrationFixtures(t, db, `
 		INSERT INTO sign_in_settings(id,version,tenant_id,client_id,local_sign_in,active,secret_id,certificate_pem,
@@ -48,6 +46,7 @@ func TestSignInSubjectUpgradePreservesActiveAndPreparedCredentials(t *testing.T)
 // A confirmation is spent once, and only by what it was given for: each of the
 // conditions is checked on its own, whatever else would also refuse it.
 func TestAConfirmationIsSpentOnceAndOnlyByWhatItWasGivenFor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db := open(t)
 	q := db.SQL()

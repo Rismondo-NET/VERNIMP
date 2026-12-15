@@ -13,6 +13,7 @@ import (
 )
 
 func TestVerifierEnforcesConsoleNameConstraintsIndependentlyOfIssuer(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := t.Context()
 	ca, _, err := r.auth.Ensure(ctx, store.NewID("inst"))

@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const fastMode = () => process.env.VERNIMP_LOCAL_QA_FAST === '1';
 
 /**
  * The debugging port and path Edge writes to DevToolsActivePort. Edge may still hold the file open while
@@ -88,11 +89,15 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
   // A failed start is an 'error' event, not an exception: without a listener it would end this process.
   let startError = null;
   child.once('error', (error) => { startError = error; });
+  const exited = new Promise((done) => child.once('exit', done));
   // Until the connection stands, a failure stops what was started here and removes its profile, so no
   // Edge is left running headless and no profile is left behind.
   let socket;
   try {
-    const { port, path } = await readActivePort(join(profile, 'DevToolsActivePort'), { failed: () => startError });
+    const portOpts = fastMode()
+      ? { wait: 25, attempts: 600, failed: () => startError }
+      : { failed: () => startError };
+    const { port, path } = await readActivePort(join(profile, 'DevToolsActivePort'), portOpts);
     socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
     await new Promise((done, fail) => ((socket.onopen = done), (socket.onerror = () => fail(new Error('the DevTools connection to Edge failed')))));
   } catch (error) {
@@ -126,8 +131,10 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
   const newContext = async () => (await send('Target.createBrowserContext')).browserContextId;
   const disposeContext = (browserContextId) => send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
 
-  async function newPage({ width = 1280, height = 900, scheme = 'dark', context } = {}) {
-    const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId: context });
+  async function newPage({ width = 1280, height = 900, scheme = 'dark', context, newWindow = false } = {}) {
+    const params = { url: 'about:blank', browserContextId: context };
+    if (newWindow) params.newWindow = true;
+    const { targetId } = await send('Target.createTarget', params);
     return attach(targetId, { width, height, scheme });
   }
 
@@ -158,6 +165,8 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const cdp = (method, params) => send(method, params, sessionId);
     const state = { problems: [], requests: [], rules: [], origin: '' };
+    const inFlight = new Set();
+    const heldIds = new Set();
     let intercepting = false;
     const onMessage = (message) => {
       if (message.sessionId !== sessionId) return;
@@ -165,7 +174,14 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       if (message.method === 'Runtime.exceptionThrown') state.problems.push(p.exceptionDetails.exception?.description || p.exceptionDetails.text);
       if (message.method === 'Runtime.consoleAPICalled' && p.type === 'error') state.problems.push(p.args.map((a) => a.value ?? a.description).join(' '));
       if (message.method === 'Log.entryAdded' && ['security', 'javascript', 'violation'].includes(p.entry.source)) state.problems.push(`${p.entry.source}: ${p.entry.text}`);
-      if (message.method === 'Network.requestWillBeSent') state.requests.push({ url: p.request.url, method: p.request.method, headers: p.request.headers, body: p.request.postData });
+      if (message.method === 'Network.requestWillBeSent') {
+        inFlight.add(p.requestId);
+        state.requests.push({ url: p.request.url, method: p.request.method, headers: p.request.headers, body: p.request.postData });
+      }
+      if (message.method === 'Network.loadingFinished' || message.method === 'Network.loadingFailed') {
+        inFlight.delete(p.requestId);
+        heldIds.delete(p.requestId);
+      }
       if (message.method === 'Fetch.requestPaused') handlePaused(p).catch((e) => state.problems.push('interception: ' + e.message));
     };
     listeners.add(onMessage);
@@ -179,7 +195,12 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       const rule = state.rules.find((r) => r.match(url, p.request.method) && (r.rewrite || r.holdResponse ? response : !response));
       if (!rule) return cdp(response ? 'Fetch.continueResponse' : 'Fetch.continueRequest', { requestId: p.requestId });
       if (rule.holdResponse) {
-        await rule.holdResponse;
+        if (p.networkId) heldIds.add(p.networkId);
+        try {
+          await rule.holdResponse;
+        } finally {
+          if (p.networkId) heldIds.delete(p.networkId);
+        }
         return cdp('Fetch.continueResponse', { requestId: p.requestId });
       }
       // Sends the request on with some of its headers replaced: { requestHeaders: { Name: value } }.
@@ -226,6 +247,14 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
         await page.settle();
       },
       async settle() {
+        if (fastMode()) {
+          for (let i = 0; i < 333; i++) {
+            if ((await page.eval('document.readyState')) === 'complete') break;
+            await sleep(15);
+          }
+          await settleFast();
+          return;
+        }
         for (let i = 0; i < 100; i++) {
           if ((await page.eval('document.readyState')) === 'complete') break;
           await sleep(50);
@@ -240,6 +269,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       /** Waits for an expression to become truthy; says what it waited for when it does not. */
       async wait(expression, what, timeout = 30000) {
         const until = Date.now() + timeout;
+        const pollMs = fastMode() ? 15 : 120;
         let last;
         while (Date.now() < until) {
           try {
@@ -248,7 +278,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
           } catch (error) {
             last = error.message;
           }
-          await sleep(120);
+          await sleep(pollMs);
         }
         const seen = await page.eval(`(document.querySelector('#gate')?.hidden===false ? '[gate] '+document.querySelector('#gate-body').innerText : (document.querySelector('#main')?.innerText||'')).replace(/\\s+/g,' ').slice(0,700)`).catch(() => '');
         throw new Error(`timed out waiting for ${what} (last: ${JSON.stringify(last)?.slice(0, 200)}). The page said: ${seen}`);
@@ -258,12 +288,12 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       visible: (selector) => page.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return !!e && !e.closest('[hidden]') && e.getClientRects().length>0})()`),
       async click(selector) {
         await page.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}); if(!e) throw new Error('no element ${selector.replace(/'/g, '')}'); e.click()})()`);
-        await sleep(120);
+        if (fastMode()) await settleFast(); else await sleep(120);
       },
       /** Clicks the visible button or link in `root` whose text is exactly `label`. */
       async clickText(label, root = 'body') {
         await page.eval(`(()=>{const e=[...document.querySelector(${JSON.stringify(root)}).querySelectorAll('button,a')].find(b=>b.textContent.replace(/\\s+/g,' ').trim()===${JSON.stringify(label)} && b.getClientRects().length>0); if(!e) throw new Error('no button ${label.replace(/'/g, '')} in ${root}'); e.click()})()`);
-        await sleep(120);
+        if (fastMode()) await settleFast(); else await sleep(120);
       },
       /** Types into a field the way a person does: value, then input and change events. */
       async fill(selector, value) {
@@ -275,15 +305,15 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       async key(name, code, text) {
         await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: name, code: name, windowsVirtualKeyCode: code, text });
         await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: name, windowsVirtualKeyCode: code });
-        await sleep(150);
+        if (fastMode()) await settleFast(); else await sleep(150);
       },
       async scheme(value) {
         await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
-        await sleep(150);
+        if (fastMode()) await waitFrames(); else await sleep(150);
       },
       async size(width, height) {
         await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-        await sleep(150);
+        if (fastMode()) await waitFrames(); else await sleep(150);
       },
       async shot(name, { viewport = false } = {}) {
         if (viewport) {
@@ -309,14 +339,40 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
         await send('Target.closeTarget', { targetId }).catch(() => {});
       },
     };
+    async function waitFrames() {
+      await page.eval('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+    }
+    async function settleFast() {
+      await page.eval('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0))))');
+      const limit = Date.now() + 2000;
+      let waited = false;
+      while (Date.now() < limit) {
+        let active = 0;
+        for (const id of inFlight) if (!heldIds.has(id)) active++;
+        if (active === 0) break;
+        waited = true;
+        await sleep(10);
+      }
+      if (waited) {
+        await page.eval('new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)))');
+      }
+    }
     return page;
   }
 
   async function close() {
     await Promise.race([send('Browser.close').catch(() => {}), sleep(3000)]);
-    await sleep(1200);
-    stopTree(child); // only the process started above, with the processes it started
-    await sleep(300);
+    if (fastMode()) {
+      await Promise.race([exited, sleep(1200)]);
+      if (child.exitCode === null) {
+        stopTree(child); // only the process started above, with the processes it started
+        await Promise.race([exited, sleep(300)]);
+      }
+    } else {
+      await sleep(1200);
+      stopTree(child); // only the process started above, with the processes it started
+      await sleep(300);
+    }
     removeProfile(profile);
   }
   return { newPage, newContext, disposeContext, popup, pages, close, pid: child.pid };

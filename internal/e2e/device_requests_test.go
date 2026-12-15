@@ -35,8 +35,7 @@ const deviceRequestsPath = "/api/v1/device-requests"
 // deviceWorld is a lab world with the worker listener.
 func deviceWorld(t *testing.T) (*world, *httptest.Server) {
 	t.Helper()
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	return w, workerServer(t, w)
 }
 

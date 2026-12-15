@@ -31,8 +31,7 @@ func (r destinationResolver) LookupNetIP(ctx context.Context, _, host string) ([
 
 func openDestinationTest(t *testing.T) *App {
 	t.Helper()
-	s := newSite(t)
-	s.mustInit()
+	s := newInitializedSite(t)
 	a := s.open()
 	t.Cleanup(func() { requireDestination(t, a.Close()) })
 	return a
@@ -64,6 +63,7 @@ func configureDestinationHeartbeat(t *testing.T, a *App, addresses []string, pen
 }
 
 func TestDestinationLookupRetriesAndHoldsPendingSends(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	a := openDestinationTest(t)
 	insertDestination(t, a, "Relay", "relay.example.test", true)
@@ -135,6 +135,7 @@ func TestDestinationLookupRetriesAndHoldsPendingSends(t *testing.T) {
 }
 
 func TestDestinationBackfillSelectsOnlyPendingChannels(t *testing.T) {
+	t.Parallel()
 	a := openDestinationTest(t)
 	insertDestination(t, a, "Saved", "saved.example.test", false)
 	called := make(chan string, 1)
@@ -149,6 +150,7 @@ func TestDestinationBackfillSelectsOnlyPendingChannels(t *testing.T) {
 }
 
 func TestDestinationRetryUsesClockAndRecovers(t *testing.T) {
+	t.Parallel()
 	a := openDestinationTest(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	clk := a.Service.Clock.(*clock.Fake)
@@ -180,6 +182,7 @@ func TestDestinationRetryUsesClockAndRecovers(t *testing.T) {
 }
 
 func TestDestinationBackfillRespectsRestoreQuarantine(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	a := openDestinationTest(t)
 	insertDestination(t, a, "Relay", "relay.example.test", true)
@@ -202,6 +205,7 @@ func TestDestinationBackfillRespectsRestoreQuarantine(t *testing.T) {
 }
 
 func TestDestinationRetryWaitNeverExceedsTwoMinutes(t *testing.T) {
+	t.Parallel()
 	a := openDestinationTest(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	clk := a.Service.Clock.(*clock.Fake)
@@ -226,6 +230,7 @@ func TestDestinationRetryWaitNeverExceedsTwoMinutes(t *testing.T) {
 }
 
 func TestSlowDestinationsDoNotExhaustOtherLookupBudgets(t *testing.T) {
+	t.Parallel()
 	a := openDestinationTest(t)
 	for i := range 7 {
 		insertDestination(t, a, fmt.Sprintf("slow-%02d", i), "slow.example.test", true)
@@ -255,6 +260,7 @@ func TestSlowDestinationsDoNotExhaustOtherLookupBudgets(t *testing.T) {
 }
 
 func TestUnusableNotificationDestinationsNeedAnEdit(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	a := openDestinationTest(t)
 	insertDestination(t, a, "Invalid", "-invalid host", true)
@@ -318,8 +324,10 @@ func TestUnusableNotificationDestinationsNeedAnEdit(t *testing.T) {
 }
 
 func TestDestinationBackfillPreservesConcurrentSettings(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"channel", "heartbeat"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			a := openDestinationTest(t)
 			if kind == "channel" {
@@ -385,6 +393,7 @@ func TestDestinationBackfillPreservesConcurrentSettings(t *testing.T) {
 }
 
 func TestUpgradeSnapshotsPrivateNotificationAndHeartbeatAddressesOnce(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := newSite(t)
 	must := func(err error) {

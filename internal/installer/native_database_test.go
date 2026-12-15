@@ -22,6 +22,7 @@ type databaseCopier interface {
 // directory that no other local user can enter. The modes are checked on the copy
 // itself, right after it is made.
 func TestLinuxDatabaseCopyIsAPrivateFileInAPrivateDirectory(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		return // the native host exists only on Linux
 	}
@@ -66,6 +67,7 @@ func TestLinuxDatabaseCopyIsAPrivateFileInAPrivateDirectory(t *testing.T) {
 // file between the check and the copy: the truncated first gigabyte of such a
 // file would otherwise be read as if it were the database.
 func TestLinuxDatabaseInstanceSizeCapIsCheckedBeforeAndAfterTheCopy(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		return // the native host exists only on Linux
 	}

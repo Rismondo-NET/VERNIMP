@@ -12,6 +12,7 @@ import (
 )
 
 func TestFinishedAgentUpdateClosesStalledSlotAlert(t *testing.T) {
+	t.Parallel()
 	for _, rollback := range []bool{false, true} {
 		name, version := "committed", "1.2.3"
 		if rollback {
@@ -41,6 +42,7 @@ func TestFinishedAgentUpdateClosesStalledSlotAlert(t *testing.T) {
 }
 
 func TestSuccessfulAgentDownloadClosesExhaustedRetryAlert(t *testing.T) {
+	t.Parallel()
 	c, _, template := newTestChannel(t)
 	installAgentFixture(t, c)
 	p := addProductionRolloutHost(t, c, 2, template)
@@ -51,6 +53,7 @@ func TestSuccessfulAgentDownloadClosesExhaustedRetryAlert(t *testing.T) {
 }
 
 func TestAgentOfferRetryDelayUsesBoundedJitter(t *testing.T) {
+	t.Parallel()
 	for i, base := range []time.Duration{5 * time.Minute, 15 * time.Minute, 45 * time.Minute} {
 		below, above := false, false
 		for _, id := range []string{"wau_a", "wau_b", "wau_c", "wau_d", "wau_e", "wau_f", "wau_g", "wau_h"} {
@@ -67,6 +70,7 @@ func TestAgentOfferRetryDelayUsesBoundedJitter(t *testing.T) {
 }
 
 func TestChangingAgentPolicyClosesExhaustedRetryAlertWithReason(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"manual", "off"} {
 		t.Run(mode, func(t *testing.T) {
 			c, _, template := newTestChannel(t)
@@ -102,6 +106,7 @@ func TestChangingAgentPolicyClosesExhaustedRetryAlertWithReason(t *testing.T) {
 }
 
 func TestAgentRollbackRefusalPreventsRetries(t *testing.T) {
+	t.Parallel()
 	for _, before := range []bool{false, true} {
 		name := "after_sweep"
 		if before {
@@ -148,6 +153,7 @@ func TestAgentRollbackRefusalPreventsRetries(t *testing.T) {
 }
 
 func TestAgentRollbackRefusalAppliesOnlyToOfferingHostAndBeforeDownloadRequest(t *testing.T) {
+	t.Parallel()
 	c, _, other := newTestChannel(t)
 	installAgentFixture(t, c)
 	p := addProductionRolloutHost(t, c, 2, other)
@@ -177,6 +183,7 @@ func TestAgentRollbackRefusalAppliesOnlyToOfferingHostAndBeforeDownloadRequest(t
 }
 
 func TestMigratedUnknownTrialAlertsOnNextSweep(t *testing.T) {
+	t.Parallel()
 	c, clk, template := newTestChannel(t)
 	p := addProductionRolloutHost(t, c, 2, template)
 	addPriorUnknownTrial(t, c, p.id, clk.Now())
@@ -191,6 +198,7 @@ func TestMigratedUnknownTrialAlertsOnNextSweep(t *testing.T) {
 }
 
 func TestProductionHostUnknownBlocksItsOwnNewOffer(t *testing.T) {
+	t.Parallel()
 	c, clk, template := newTestChannel(t)
 	installAgentFixture(t, c)
 	p := addProductionRolloutHost(t, c, 2, template)
@@ -207,6 +215,7 @@ func TestProductionHostUnknownBlocksItsOwnNewOffer(t *testing.T) {
 }
 
 func TestProductionUnknownBlocksApprovedManualQueue(t *testing.T) {
+	t.Parallel()
 	c, clk, template := newTestChannel(t)
 	installAgentFixture(t, c)
 	p := addProductionRolloutHost(t, c, 2, template)

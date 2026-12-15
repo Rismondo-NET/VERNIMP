@@ -21,6 +21,7 @@ func (s *testDrainServer) Close() error {
 }
 
 func TestReloadDrainsRequestsWithoutProcessStopDeadline(t *testing.T) {
+	t.Parallel()
 	process, stop := context.WithCancel(t.Context())
 	defer stop()
 	// No wall-clock delay. Check which cancellation signal the listener
@@ -37,6 +38,7 @@ func TestReloadDrainsRequestsWithoutProcessStopDeadline(t *testing.T) {
 }
 
 func TestProcessStopBoundsDrainEvenDuringReload(t *testing.T) {
+	t.Parallel()
 	for _, reload := range []bool{false, true} {
 		process, stop := context.WithCancel(t.Context())
 		stop()
@@ -60,6 +62,7 @@ func TestProcessStopBoundsDrainEvenDuringReload(t *testing.T) {
 }
 
 func TestReloadReportsListenerFailure(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("listener failed to close")
 	srv := &testDrainServer{shutdown: func(context.Context) error { return failure }}
 	if err := drainListener(t.Context(), true, srv); !errors.Is(err, failure) {

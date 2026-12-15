@@ -15,6 +15,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 type holdResolver struct{ ready bool }
@@ -42,6 +43,7 @@ func (r *holdRecorder) send(_ context.Context, _ transport, _ profile, m Message
 }
 
 func TestAddressHoldExpiresAndReleasesOutboxInOrder(t *testing.T) {
+	t.Parallel()
 	for _, release := range []string{"DNS", "settings"} {
 		t.Run(release, func(t *testing.T) {
 			ctx := t.Context()
@@ -51,7 +53,9 @@ func TestAddressHoldExpiresAndReleasesOutboxInOrder(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			db, err := store.Open(ctx, filepath.Join(t.TempDir(), "notify.db"))
+			dbPath := filepath.Join(t.TempDir(), "notify.db")
+			dbfixture.Seed(t, dbPath)
+			db, err := store.Open(ctx, dbPath)
 			must(err)
 			defer db.Close()
 			clk := clock.NewFake(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))

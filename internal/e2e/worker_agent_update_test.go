@@ -41,8 +41,7 @@ func selectAgentReleaseFixture(t *testing.T, w *world, version string, binary []
 }
 
 func TestWorkerAgentApprovalRefusesStanding(t *testing.T) {
-	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true})
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true, workers: true, noDev: true})
 	d := pendingWorker(t, w, workerServer(t, w), "standing-update.example.test", "production")
 	response := w.admin().must(400, "POST", "/api/v1/approvals", map[string]any{
 		"kind": "standing", "action": approval.ActionAgentUpdate, "scopeHash": strings.Repeat("0", 64),
@@ -54,8 +53,7 @@ func TestWorkerAgentApprovalRefusesStanding(t *testing.T) {
 }
 
 func TestWorkerAgentUpdateRefusesAChangedApprovedRelease(t *testing.T) {
-	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true})
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true, workers: true, noDev: true})
 	d := pendingWorker(t, w, workerServer(t, w), "changed-agent.example.test", "production")
 	admin := w.admin()
 	w.singleUse(admin, approval.ActionConfirmWorker, [2]string{"worker_host", d.ID})
@@ -93,9 +91,8 @@ func TestWorkerAgentUpdateRefusesAChangedApprovedRelease(t *testing.T) {
 
 func TestWorkerAgentUpdateUsesSeparateProductionApprovalsAndReadback(t *testing.T) {
 	w := newWorldWith(t, worldOptions{
-		labNetworks: []string{"127.0.0.1/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true,
+		labNetworks: []string{"127.0.0.1/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true, workers: true, noDev: true,
 	})
-	enableWorkers(w)
 	s := workerServer(t, w)
 	d := pendingWorker(t, w, s, "update.example.test", "production")
 	admin := w.admin()
@@ -277,8 +274,7 @@ func TestWorkerAgentUpdateUsesSeparateProductionApprovalsAndReadback(t *testing.
 
 func TestWorkerAgentOffRefusesApprovalPreviewAndCreation(t *testing.T) {
 	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, stagingDevices: []string{"127.0.0.3/32"},
-		productionDevices: []string{"127.0.0.2/32"}, loopback: true})
-	enableWorkers(w)
+		productionDevices: []string{"127.0.0.2/32"}, loopback: true, workers: true, noDev: true})
 	s := workerServer(t, w)
 	admin := w.admin()
 	_, hash := installAgentReleaseFixture(t, w)

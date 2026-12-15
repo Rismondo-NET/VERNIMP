@@ -38,14 +38,13 @@ func (w *workerDelivery) storePair(cn, cert string) string {
 // stays in inspect mode unless deliver is set.
 func storeSetup(t *testing.T, production, deliver bool) *workerDelivery {
 	t.Helper()
-	o := worldOptions{}
+	o := worldOptions{workers: true, noDev: true}
 	if production {
 		o.labNetworks = []string{"127.0.0.1/32"}
 		o.productionDevices = []string{"127.0.0.2/32"}
 		o.loopback = true
 	}
 	w := newWorldWith(t, o)
-	enableWorkers(w)
 	s := workerServer(t, w)
 	env := "lab"
 	if production {

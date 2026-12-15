@@ -20,6 +20,7 @@ func dirtyRelease(t *testing.T, base string) string {
 }
 
 func TestManifestKeepsVersionFlagAndDigestOfUncommittedChangesTogether(t *testing.T) {
+	t.Parallel()
 	good := dirtyRelease(t, "1.2.4")
 	b, err := VerifyRelease(good, "amd64")
 	require(t, err)
@@ -63,6 +64,7 @@ func TestManifestKeepsVersionFlagAndDigestOfUncommittedChangesTogether(t *testin
 }
 
 func TestVerifyReleaseShowsADirtyBuild(t *testing.T) {
+	t.Parallel()
 	d := dirtyRelease(t, "1.2.4")
 	archive, sum := testArchive(t, d, "amd64")
 	clean, _ := testRelease(t, "amd64")
@@ -88,6 +90,7 @@ func TestVerifyReleaseShowsADirtyBuild(t *testing.T) {
 }
 
 func TestOnlyALabInstallationTakesADirtyRelease(t *testing.T) {
+	t.Parallel()
 	dirty := dirtyRelease(t, "1.2.4")
 	t.Run("fresh install needs the declaration", func(t *testing.T) {
 		h := fresh(t)

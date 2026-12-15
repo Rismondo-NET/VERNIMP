@@ -34,8 +34,7 @@ func TestMCPBodyLimit(t *testing.T) {
 }
 
 func TestMCPMutationRequiresIntentAudit(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	admin := w.admin()
 	setMCP(admin, true)
 	token, tokenID := createMCPToken(t, admin, map[string]any{})

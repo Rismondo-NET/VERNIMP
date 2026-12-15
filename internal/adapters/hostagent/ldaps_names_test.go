@@ -30,6 +30,7 @@ func parkedCode(t *testing.T, err error) (string, map[string]any) {
 }
 
 func TestLDAPSNamesOnlyTheEnrolledDomainController(t *testing.T) {
+	t.Parallel()
 	a := New()
 	for _, tc := range []struct {
 		name, target, want string
@@ -57,6 +58,7 @@ func TestLDAPSNamesOnlyTheEnrolledDomainController(t *testing.T) {
 }
 
 func TestLDAPSCertificateNeedsTheExactControllerName(t *testing.T) {
+	t.Parallel()
 	a := New()
 	for _, tc := range []struct {
 		name     string
@@ -89,6 +91,7 @@ func TestLDAPSCertificateNeedsTheExactControllerName(t *testing.T) {
 }
 
 func TestPlaceNamesLeaveOtherKindsAlone(t *testing.T) {
+	t.Parallel()
 	a := New()
 	for _, b := range []adapters.Binding{
 		{Kind: "iis", Params: map[string]string{"site": "Default Web Site", "ip": "*", "port": "443", "hostname": "other.example"}},
@@ -103,6 +106,7 @@ func TestPlaceNamesLeaveOtherKindsAlone(t *testing.T) {
 }
 
 func TestLeafNamesFollowsWindowsNameSelection(t *testing.T) {
+	t.Parallel()
 	withSAN := &x509.Certificate{Subject: pkix.Name{CommonName: "cn.corp.example"}, DNSNames: []string{"*.corp.example", "dc01.corp.example"}}
 	if got := adapters.LeafNames(withSAN); !reflect.DeepEqual(got, withSAN.DNSNames) {
 		t.Fatalf("with DNS names: %v", got)
@@ -135,6 +139,7 @@ func (h *countingHost) OutboundHost(context.Context, string) (workerchan.Host, e
 // A refused LDAPS pairing stops before the inventory: the host is not asked
 // anything, and no import that carries the private key can follow.
 func TestPlanRefusesAMismatchedLDAPSPairingBeforeAskingTheHost(t *testing.T) {
+	t.Parallel()
 	leaf := func(names ...string) adapters.Request {
 		return adapters.Request{Fingerprint: "ab", Bundle: pki.Bundle{Leaf: &x509.Certificate{DNSNames: names}}}
 	}

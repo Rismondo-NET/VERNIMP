@@ -11,9 +11,11 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 func TestResolveServiceApplyObserveOnlyDecisions(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		observe    bool
@@ -30,7 +32,9 @@ func TestResolveServiceApplyObserveOnlyDecisions(t *testing.T) {
 		{name: "active restart cannot check again", resolution: &ApplyResolution{Intent: "intent", Decision: "check_again"}},
 	}
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "apply.db"))
+	dbPath := filepath.Join(t.TempDir(), "apply.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,8 +76,11 @@ func TestResolveServiceApplyObserveOnlyDecisions(t *testing.T) {
 }
 
 func TestReleaseServiceApplyRecordsOnlyObservedConfiguration(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "apply-readback.db"))
+	dbPath := filepath.Join(t.TempDir(), "apply-readback.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +151,7 @@ func (bindingApplyMode) ApplyObserveOnly(b adapters.Binding) bool {
 }
 
 func TestServiceApplyEvidenceUsesManifestAndBindingMode(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name    string
 		adapter adapters.BindingApplyAdapter

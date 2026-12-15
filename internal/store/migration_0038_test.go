@@ -7,6 +7,7 @@ import (
 )
 
 func TestADCSAndMonitorMigrationsPreservePopulatedSchemas(t *testing.T) {
+	t.Parallel()
 	migrations, err := migrationList()
 	if err != nil {
 		t.Fatal(err)
@@ -20,6 +21,7 @@ func TestADCSAndMonitorMigrationsPreservePopulatedSchemas(t *testing.T) {
 		{"fill 0037 after 0038 and 0044", 37},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			installed := make(map[int]string)
 			for _, m := range migrations {
@@ -29,10 +31,7 @@ func TestADCSAndMonitorMigrationsPreservePopulatedSchemas(t *testing.T) {
 			}
 			// Compare the missing migration in isolation, including the case
 			// where a database already has certificate template assignments.
-			ref, err := OpenMigrationReference(ctx, latest, installed)
-			if err != nil {
-				t.Fatal(err)
-			}
+			ref := openReferenceAtWithGap(t, ctx, 36, latest, installed)
 			t.Cleanup(func() { _ = ref.Close() })
 
 			for _, source := range []string{CASourceACME, CASourceVernimp, CASourceManual, CASourceADCS} {

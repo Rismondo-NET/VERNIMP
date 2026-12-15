@@ -22,6 +22,7 @@ func (s freshScript) Retrying(context.Context, *sql.Tx, Job) ([]string, error) {
 // A terminal failure of a later step is known. The handler
 // names the earlier, succeeded step as one to run again.
 func TestRetryRedoesStepsTheHandlerNames(t *testing.T) {
+	t.Parallel()
 	for _, fresh := range [][]string{{"order"}, {"order", "validate"}} {
 		t.Run(strings.Join(fresh, "+"), func(t *testing.T) {
 			testRetryAfterKnownFailure(t, fresh)
@@ -59,6 +60,7 @@ func testRetryAfterKnownFailure(t *testing.T, fresh []string) {
 }
 
 func TestRetryKeepsEarlierSuccessOnlyBeforeUnknownStepsLeftInPlace(t *testing.T) {
+	t.Parallel()
 	for _, redo := range []bool{false, true} {
 		name, fresh := "preserve", []string{"verify"}
 		wantChecks, wantReads := 1, 1
@@ -97,6 +99,7 @@ func TestRetryKeepsEarlierSuccessOnlyBeforeUnknownStepsLeftInPlace(t *testing.T)
 }
 
 func TestRetryVerificationFailureLeavesUnreconciledControlBindParked(t *testing.T) {
+	t.Parallel()
 	verifications, binds, reads := 0, 0, 0
 	h := freshScript{script: &script{steps: []Step{
 		{Name: "verify", Do: func(context.Context, Job) error {

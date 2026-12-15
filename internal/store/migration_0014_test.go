@@ -5,11 +5,9 @@ import "testing"
 // Migration 0014 keeps the sign-in settings of a server that has them, gives
 // directory sessions an hour and lets changes of accounts be confirmed.
 func TestMigration0014KeepsTheSignInSettings(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, 13, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 13)
 	t.Cleanup(func() { _ = db.Close() })
 	exec := func(q string) {
 		t.Helper()

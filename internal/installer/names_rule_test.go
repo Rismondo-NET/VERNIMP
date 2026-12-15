@@ -20,6 +20,7 @@ func scanner(in string) *bufio.Scanner { return bufio.NewScanner(strings.NewRead
 func configText(h *fakeHost) string { return string(h.files[configPath].data) }
 
 func TestReconfigureKeepsTheListenAddressFirst(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		answers string
 		flag    bool
@@ -57,6 +58,7 @@ func TestReconfigureKeepsTheListenAddressFirst(t *testing.T) {
 }
 
 func TestReconfigureOnATerminalNeedsTheFlagAndTheConfirmation(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	typed := "console.example.net,127.0.0.1\n\n\n\n"
 	writes := len(h.writes)
@@ -84,6 +86,7 @@ func TestReconfigureOnATerminalNeedsTheFlagAndTheConfirmation(t *testing.T) {
 }
 
 func TestAdoptKeepsTheListenAddressFirst(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		hosts string
 		flag  bool
@@ -123,6 +126,7 @@ func TestAdoptKeepsTheListenAddressFirst(t *testing.T) {
 }
 
 func TestInstallAppliesTheNameRuleToItsAnswers(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	for name, answers := range map[string]string{"address dropped": noAddress, "name first": nameFirst} {
 		for _, command := range []string{"install", "preflight"} {
@@ -160,6 +164,7 @@ func TestInstallAppliesTheNameRuleToItsAnswers(t *testing.T) {
 }
 
 func TestInstallOnATerminalAsksAboutANameFirst(t *testing.T) {
+	t.Parallel()
 	a := Answers{Listen: "127.0.0.1:8443", AllowedHosts: []string{newName, "127.0.0.1"}}
 	judge := func(in string, answers Answers, ask bool) (string, error) {
 		var buf bytes.Buffer
@@ -188,6 +193,7 @@ func TestInstallOnATerminalAsksAboutANameFirst(t *testing.T) {
 }
 
 func TestUpdaterDoesNotStartBesideAnUnfinishedReconfigure(t *testing.T) {
+	t.Parallel()
 	open := func(h *fakeHost) error {
 		u, err := openUpdateHost(t.Context(), fakeClock(), h)
 		if err == nil {
@@ -233,6 +239,7 @@ func TestUpdaterDoesNotStartBesideAnUnfinishedReconfigure(t *testing.T) {
 }
 
 func TestUnfinishedReconfigureIsFinishedOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	interrupted(t, h)
 	writes := len(h.writes)
@@ -274,6 +281,7 @@ func journal(t *testing.T, h *fakeHost, to consoleNames) {
 }
 
 func TestUnfinishedReconfigureFollowsTheNameRule(t *testing.T) {
+	t.Parallel()
 	t.Run("name first needs the flag again", func(t *testing.T) {
 		h := namedHost(t)
 		journal(t, h, consoleNames{AllowedHosts: []string{newName, "127.0.0.1"}})
@@ -317,6 +325,7 @@ func TestUnfinishedReconfigureFollowsTheNameRule(t *testing.T) {
 // was opened: here a file that looks right from its path is another one when
 // opened.
 func TestRootJudgesTheFileItOpened(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	swap := func(h *fakeHost, name string, change func(*fakeEntry)) {
 		f := h.files[name]
@@ -386,6 +395,7 @@ func TestRootJudgesTheFileItOpened(t *testing.T) {
 // No input is known to make the splice wrong; the check behind it is shown with
 // an encoder that does.
 func TestSetNamesDoesNotWriteAWrongEdit(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{"allowed_hosts":["x"],"public_url":"","listen":"l"}`)
 	two := consoleNames{AllowedHosts: []string{"a.example.net"}, PublicURL: ""}
 	for name, wrong := range map[string]string{
@@ -403,6 +413,7 @@ func TestSetNamesDoesNotWriteAWrongEdit(t *testing.T) {
 // Repair mends units, modes, owners and the current link, not the console's
 // names: neither status nor reconfigure sends the operator to it for them.
 func TestNamesDriftDoesNotPointAtRepair(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	handEdit(t, h)
 	_, err := runHost(h, "", "status")

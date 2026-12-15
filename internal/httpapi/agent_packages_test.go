@@ -9,6 +9,7 @@ import (
 )
 
 func TestWindowsKitBindsExactAgent(t *testing.T) {
+	t.Parallel()
 	hash := strings.Repeat("a", 64)
 	name := "installers/" + hash + ".exe"
 	files := fstest.MapFS{name: &fstest.MapFile{Data: []byte("MZ synthetic test")}}

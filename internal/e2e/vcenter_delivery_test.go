@@ -90,8 +90,11 @@ func m21AssertNoSecrets(w *world, credential string, keyMarkers []string) {
 
 func issueVCenterCert(w *world, keyPolicy string, names ...string) {
 	w.t.Helper()
-	w.configure(options{noBinding: true, keyPolicy: keyPolicy})
-	w.certID = id(w, w.admin().must(201, "POST", "/api/v1/certificates", map[string]any{
+	w.ensureCA()
+	c := w.admin()
+	w.caID = id(w, c.must(201, "POST", "/api/v1/ca-profiles", w.caBody("lab ca", nil)))
+	w.dnsID = w.labDNS("lab dns", "example.test")
+	w.certID = id(w, c.must(201, "POST", "/api/v1/certificates", map[string]any{
 		"name": "vCenter Machine SSL", "names": names, "caProfileId": w.caID, "dnsProfileId": w.dnsID,
 		"environment": "lab", "keyPolicy": keyPolicy,
 	}))

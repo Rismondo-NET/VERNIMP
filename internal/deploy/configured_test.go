@@ -8,11 +8,15 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 func TestRecordConfiguredKeepsUnreportedSelections(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "readback.db"))
+	dbPath := filepath.Join(t.TempDir(), "readback.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

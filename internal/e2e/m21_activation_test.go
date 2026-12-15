@@ -57,7 +57,7 @@ func vCenterActivationDevice(t *testing.T, w *world) m21ActivationDevice {
 }
 
 func redfishActivationDevice(t *testing.T, w *world) m21ActivationDevice {
-	w.configure(options{noBinding: true})
+	w.configureCA(options{noBinding: true})
 	w.issue()
 	w.drive()
 	d := redfishdouble.Start(t, w.clk, false)
@@ -112,7 +112,7 @@ func testM21ActivationWindow(t *testing.T, rsa bool, window time.Duration, devic
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			w := newWorldWith(t, worldOptions{caRSA: rsa})
+			w := newWorldWith(t, worldOptions{caRSA: rsa, noDev: true})
 			d := device(t, w)
 			m21Deliver(w, 1, true)
 			w.drive()

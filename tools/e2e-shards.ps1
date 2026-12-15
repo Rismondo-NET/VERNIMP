@@ -152,24 +152,73 @@ $selected = @($workers | Where-Object { !$ShardIndex -or $_.Index -eq $ShardInde
 $expected = if ($ShardIndex) { $WorkersPerShard } else { $workerCount }
 if ($selected.Count -ne $expected) { throw "Expected $expected workers, selected $($selected.Count)." }
 $throttle = if ($Parallel) { $workerCount } else { $WorkersPerShard }
-$results = @($selected | ForEach-Object -ThrottleLimit $throttle -Parallel {
-    $ErrorActionPreference = 'Stop'
-    $PSNativeCommandUseErrorActionPreference = $false
-    Set-Location -LiteralPath $using:root
-    $shard = $_
-    $totalShards = $using:ShardCount
-    $flags = $using:goFlags
-    $label = "E2E shard $($shard.Index)/$totalShards, worker $($shard.Worker) ($($shard.Names.Count) tests)"
-    $names = $shard.Names | ForEach-Object { [regex]::Escape($_) }
-    $pattern = '^(' + ($names -join '|') + ')$'
-    Write-Host "== $label"
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    go test @flags -count=1 -timeout $using:timeout -run $pattern $using:package 2>&1 |
-        ForEach-Object { Write-Host $_ }
-    $code = $LASTEXITCODE
-    Write-Host ('   {0} finished in {1:n1} s (exit {2})' -f $label, $watch.Elapsed.TotalSeconds, $code)
-    $code
-})
+# One fresh binary per invocation. Compiling separately in every worker
+# needlessly competes with the running tests for memory and CPU.
+$buildDir = $null
+$binary = $null
+try {
+    if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
+        $buildDir = [IO.Directory]::CreateTempSubdirectory('vernimp-e2e-')
+        $binary = Join-Path $buildDir.FullName 'e2e.test.exe'
+        go -C $root test -c @goFlags -o $binary $package
+        if ($LASTEXITCODE -ne 0) { throw 'Could not build the e2e test binary.' }
+    }
+    $results = @($selected | ForEach-Object -ThrottleLimit $throttle -Parallel {
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $false
+        Set-Location -LiteralPath $using:root
+        $shard = $_
+        $totalShards = $using:ShardCount
+        $flags = $using:goFlags
+        $label = "E2E shard $($shard.Index)/$totalShards, worker $($shard.Worker) ($($shard.Names.Count) tests)"
+        $names = $shard.Names | ForEach-Object { [regex]::Escape($_) }
+        $pattern = '^(' + ($names -join '|') + ')$'
+        Write-Host "== $label"
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        if ($using:binary) {
+            # Match go test's working directory. Count top-level pass events from
+            # the Go test protocol, including examples and fuzz seed tests.
+            Set-Location -LiteralPath (Join-Path $using:root 'internal/e2e')
+            $pending = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($name in $shard.Names) { $null = $pending.Add($name) }
+            $invalid = $false
+            $passed = $false
+            $diagnostics = [Collections.Generic.Queue[string]]::new()
+            go tool test2json -t $using:binary '-test.v=test2json' '-test.paniconexit0' '-test.count=1' "-test.timeout=$using:timeout" "-test.run=$pattern" |
+                ForEach-Object {
+                    $event = $_ | ConvertFrom-Json -AsHashtable
+                    if ($event.Action -in 'fail', 'skip') { $invalid = $true }
+                    if ($event.Action -eq 'pass') {
+                        if (!$event.Test) { $passed = $true }
+                        elseif ($event.Test -notlike '*/*' -and !$pending.Remove($event.Test)) {
+                            Write-Host "Unexpected or repeated test: $($event.Test)"
+                            $invalid = $true
+                        }
+                    }
+                    if ($event.Output -and $event.Output -cnotmatch '^(=== |\s*--- PASS:|PASS$)') {
+                        if ($diagnostics.Count -ge 200) { $null = $diagnostics.Dequeue() }
+                        $diagnostics.Enqueue($event.Output.TrimEnd())
+                    }
+                }
+            $code = $LASTEXITCODE
+            if ($code -ne 0 -or !$passed -or $invalid -or $pending.Count) {
+                foreach ($line in $diagnostics) { Write-Host $line }
+                Write-Host "$label incomplete or invalid. Missing: $($pending -join ', ')"
+                $code = 1
+            }
+        }
+        else {
+            go test @flags -count=1 -timeout $using:timeout -run $pattern $using:package 2>&1 |
+                ForEach-Object { Write-Host $_ }
+            $code = $LASTEXITCODE
+        }
+        Write-Host ('   {0} finished in {1:n1} s (exit {2})' -f $label, $watch.Elapsed.TotalSeconds, $code)
+        $code
+    })
+}
+finally {
+    if ($buildDir) { $buildDir.Delete($true) }
+}
 if ($results.Count -ne @($selected).Count -or @($results | Where-Object { $_ -ne 0 }).Count -gt 0) {
     throw 'One or more e2e shards failed.'
 }

@@ -8,6 +8,7 @@ import (
 )
 
 func TestSupersedeRequiresLaterTerminalEvidenceForTheSamePlace(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		change func(*Deployment, *Deployment, *DeploymentBinding)
@@ -41,6 +42,7 @@ func TestSupersedeRequiresLaterTerminalEvidenceForTheSamePlace(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			db := open(t)
 			ctx, q := context.Background(), db.SQL()
 			must := func(err error) {

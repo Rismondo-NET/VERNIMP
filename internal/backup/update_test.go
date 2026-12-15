@@ -9,8 +9,9 @@ import (
 )
 
 func TestUpdateRollbackRestoresOnlyMatchingInstanceWithoutQuarantine(t *testing.T) {
+	limitBackup(t)
 	f := newFixture(t, "")
-	_, archive, _ := f.make(t, 0)
+	_, archive := f.pack(t)
 	dst := filepath.Join(t.TempDir(), "replacement.db")
 	opt := RestoreOptions{Database: dst, From: archive, KEKFile: f.keyPath, Clock: f.clk}
 	if _, err := RestoreUpdate(f.ctx, opt, "different", "test"); err == nil {
@@ -34,6 +35,7 @@ func TestUpdateRollbackRestoresOnlyMatchingInstanceWithoutQuarantine(t *testing.
 }
 
 func TestUpdateRollbackResetsMCP(t *testing.T) {
+	limitBackup(t)
 	f := newFixture(t, "")
 	q, now := f.db.SQL(), f.clk.Now()
 	must(t, store.PutMCPSettings(f.ctx, q, store.MCPSettings{Enabled: true, DirectoryVerificationDays: 7}))
@@ -46,7 +48,7 @@ func TestUpdateRollbackResetsMCP(t *testing.T) {
 	must(t, store.CreateMCPToken(f.ctx, q, token, digest))
 	_, err = store.ActiveMCPToken(f.ctx, q, digest, now)
 	must(t, err)
-	_, archive, _ := f.make(t, 0)
+	_, archive := f.pack(t)
 	dst := filepath.Join(t.TempDir(), "replacement.db")
 	_, err = RestoreUpdate(f.ctx, RestoreOptions{Database: dst, From: archive, KEKFile: f.keyPath, Clock: f.clk}, f.id, "test")
 	must(t, err)

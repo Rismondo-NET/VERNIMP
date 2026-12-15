@@ -17,6 +17,7 @@ func (r receiverAnswers) LookupNetIP(context.Context, string, string) ([]netip.A
 }
 
 func TestNotificationPrivateAnswerNeedsExplicitRange(t *testing.T) {
+	t.Parallel()
 	// The only possible socket destination is loopback, and cancellation
 	// stops I/O even when running this assertion on older code.
 	ctx, cancel := context.WithCancel(t.Context())
@@ -54,6 +55,7 @@ func TestNotificationPrivateAnswerNeedsExplicitRange(t *testing.T) {
 }
 
 func TestNotificationBlockedAddressHasDistinctCause(t *testing.T) {
+	t.Parallel()
 	wire := transport{clk: clock.Real(), guard: &netguard.Guard{}}
 	got := wire.post(t.Context(), profile{}, "test", "https://169.254.169.254", nil, map[string][]string{}, "not_required")
 	if got.State != Parked || got.Cause == nil || got.Cause.Code != "notification_address_blocked" {

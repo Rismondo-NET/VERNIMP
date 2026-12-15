@@ -6,6 +6,7 @@ import (
 )
 
 func TestVersionIssuedAtIsNeverInTheFuture(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }
 	ahead := func(d time.Duration) time.Time { return now.Add(d) }

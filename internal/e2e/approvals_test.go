@@ -42,7 +42,15 @@ func (w *world) standing(c *client, minutes int, actions ...string) map[string]a
 }
 
 // outbound is what has reached the doubles so far.
-func (w *world) outbound() (ca, device int) { return w.ca.Requests(""), w.dev.Calls("") }
+func (w *world) outbound() (ca, device int) {
+	if w.ca != nil {
+		ca = w.ca.Requests("")
+	}
+	if w.dev != nil {
+		device = w.dev.Calls("")
+	}
+	return ca, device
+}
 
 // refusedFor expects a 403 that says an approval is missing, and nothing sent.
 func (w *world) refusedFor(c *client, method, path string, body any, contains string) {

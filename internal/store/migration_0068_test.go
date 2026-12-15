@@ -6,11 +6,9 @@ import "testing"
 // host as it was, and the table holds one pending request per host whose
 // decision, time and decider are recorded together.
 func TestDeviceRequestMigrationKeepsHostsAndConstrainsRequests(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, 67, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 67)
 	defer db.Close()
 	migrationFixtures(t, db, `INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr,enrollment_method)
 		VALUES('h','host.example.test','192.0.2.1','lab','original','active',1,X'FF',''),

@@ -7,6 +7,7 @@ import (
 )
 
 func TestM14SyslogEscaping(t *testing.T) {
+	t.Parallel()
 	m := Message{ID: "message", Event: "failure", OccurredAt: time.Unix(0, 0), Subject: "Failure | \\",
 		Object: &Object{Name: "edge]=\\\""}, Cause: &MessageCause{Severity: "error", Summary: "some=detail\r\nwith \\ and |"},
 		URL: "https://console.example.test/#certificates/item"}

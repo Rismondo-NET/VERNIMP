@@ -16,9 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -32,12 +34,32 @@ const (
 	adcsAgentRelease = "1.1.22"
 )
 
+func newADCSWorld(t *testing.T) (*world, testCA, testCA, workerchan.Peer, map[string]any, *workerdouble.Double) {
+	t.Helper()
+	root, intermediate := newTestCAChainAt(t, clock.Real().Now().Add(time.Hour), 2)
+	w := newWorldWith(t, worldOptions{
+		workers: true, noCA: true, noDev: true,
+		configure: func(cfg *app.Config) {
+			cfg.IssuingCAAnchors.Lab = []string{pki.SPKIFingerprint(root.cert)}
+		},
+	})
+	peer, settings, d := adcsFinishFixture(w, root)
+	return w, root, intermediate, peer, settings, d
+}
+
 func adcsFixture(w *world) (testCA, testCA, workerchan.Peer, map[string]any, *workerdouble.Double) {
 	t := w.t
 	t.Helper()
 	root, intermediate := newTestCAChain(w, 2)
 	w.cfg.IssuingCAAnchors.Lab = []string{pki.SPKIFingerprint(root.cert)}
 	enableWorkers(w)
+	peer, settings, d := adcsFinishFixture(w, root)
+	return root, intermediate, peer, settings, d
+}
+
+func adcsFinishFixture(w *world, root testCA) (workerchan.Peer, map[string]any, *workerdouble.Double) {
+	t := w.t
+	t.Helper()
 	d := pendingWorker(t, w, workerServer(t, w), "enroller.lab.test", "lab")
 	activateWorker(t, w, d)
 	_, status, err := d.Poll(w.ctx)
@@ -47,7 +69,7 @@ func adcsFixture(w *world) (testCA, testCA, workerchan.Peer, map[string]any, *wo
 	if err != nil {
 		t.Fatal(err)
 	}
-	return root, intermediate, peer, map[string]any{
+	return peer, map[string]any{
 		"name": "Lab AD CS", "hostId": d.ID, "environment": "lab",
 		"caConfig": "ca.lab.test\\Lab CA", "template": "VernimpLabTLS",
 		"allowedNames": []string{"svc.lab.test"}, "allowedSuffixes": []string{"svc.lab.test"},
@@ -104,8 +126,7 @@ func adcsReport(w *world, peer workerchan.Peer, l workerchan.Lease, report worke
 }
 
 func TestADCSProfileRequiresWindowsPoll(t *testing.T) {
-	w := newWorld(t)
-	_, _, _, settings, windows := adcsFixture(w)
+	w, _, _, _, settings, windows := newADCSWorld(t)
 	c := w.admin()
 	other := pendingWorker(t, w, workerServer(t, w), "other.lab.test", "lab")
 	activateWorker(t, w, other)
@@ -127,8 +148,7 @@ func TestADCSProfileRequiresWindowsPoll(t *testing.T) {
 }
 
 func TestADCSInspectBeforeLeaseReoffersSameCSR(t *testing.T) {
-	w := newWorld(t)
-	_, _, peer, settings, d := adcsFixture(w)
+	w, _, _, peer, settings, d := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := createADCSCertificate(w, profile, "inspect.svc.lab.test")
@@ -157,8 +177,7 @@ func TestADCSInspectBeforeLeaseReoffersSameCSR(t *testing.T) {
 func TestADCSNeverLeasedOfferCanResumeAfterJobParkOrLeaseRefusal(t *testing.T) {
 	for _, invalidation := range []string{"job park", "lease authorization"} {
 		t.Run(invalidation, func(t *testing.T) {
-			w := newWorld(t)
-			_, _, peer, settings, d := adcsFixture(w)
+			w, _, _, peer, settings, d := newADCSWorld(t)
 			c := w.admin()
 			profile := id(w, c.must(201, "POST", adcsPath, settings))
 			path := createADCSCertificate(w, profile, "unleased.svc.lab.test")
@@ -200,8 +219,7 @@ func TestADCSNeverLeasedOfferCanResumeAfterJobParkOrLeaseRefusal(t *testing.T) {
 func TestADCSUnavailableBeforeOfferStaysSubmitting(t *testing.T) {
 	for _, state := range []string{"inspect", "suspended", "revoked", "pending"} {
 		t.Run(state, func(t *testing.T) {
-			w := newWorld(t)
-			_, _, _, settings, d := adcsFixture(w)
+			w, _, _, _, settings, d := newADCSWorld(t)
 			c := w.admin()
 			profile := id(w, c.must(201, "POST", adcsPath, settings))
 			path := createADCSCertificate(w, profile, "before.svc.lab.test")
@@ -234,8 +252,7 @@ func TestADCSUnavailableBeforeOfferStaysSubmitting(t *testing.T) {
 }
 
 func TestADCSReenrollmentInvalidatesAnUnleasedOffer(t *testing.T) {
-	w := newWorld(t)
-	_, _, _, settings, d := adcsFixture(w)
+	w, _, _, _, settings, d := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := createADCSCertificate(w, profile, "reenroll.svc.lab.test")
@@ -265,8 +282,7 @@ func TestADCSReenrollmentInvalidatesAnUnleasedOffer(t *testing.T) {
 }
 
 func TestADCSRestoredOfferIsReconciledBeforeAnySubmit(t *testing.T) {
-	w := newWorld(t)
-	_, _, peer, settings, _ := adcsFixture(w)
+	w, _, _, peer, settings, _ := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := createADCSCertificate(w, profile, "restored.svc.lab.test")
@@ -285,8 +301,7 @@ func TestADCSRestoredOfferIsReconciledBeforeAnySubmit(t *testing.T) {
 }
 
 func TestADCSRevokedOfferNeverBecomesAmbiguous(t *testing.T) {
-	w := newWorld(t)
-	_, _, _, settings, d := adcsFixture(w)
+	w, _, _, _, settings, d := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := createADCSCertificate(w, profile, "revoked.svc.lab.test")
@@ -339,8 +354,7 @@ func adcsAssertUnsent(w *world, job string, offers int) {
 }
 
 func TestADCSLostSubmitAndPendingApprovalResumeWithoutReissue(t *testing.T) {
-	w := newWorld(t)
-	_, intermediate, peer, settings, _ := adcsFixture(w)
+	w, _, intermediate, peer, settings, _ := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := createADCSCertificate(w, profile, "api.svc.lab.test")
@@ -450,8 +464,7 @@ func TestADCSLostSubmitAndPendingApprovalResumeWithoutReissue(t *testing.T) {
 }
 
 func TestADCSRefusesForeignNamesAndRequiresProductionApproval(t *testing.T) {
-	w := newWorld(t)
-	_, _, peer, settings, _ := adcsFixture(w)
+	w, _, _, peer, settings, _ := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := createADCSCertificate(w, profile, "not-svc.lab.test")
@@ -480,8 +493,7 @@ func TestADCSRefusesForeignNamesAndRequiresProductionApproval(t *testing.T) {
 }
 
 func TestADCSDenialEndsTheRequest(t *testing.T) {
-	w := newWorld(t)
-	_, _, peer, settings, _ := adcsFixture(w)
+	w, _, _, peer, settings, _ := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := createADCSCertificate(w, profile, "denied.svc.lab.test")
@@ -505,8 +517,7 @@ func TestADCSDenialEndsTheRequest(t *testing.T) {
 func TestADCSRecoversAnAmbiguousRequest(t *testing.T) {
 	for _, decision := range []string{"read_back", "resubmit"} {
 		t.Run(decision, func(t *testing.T) {
-			w := newWorld(t)
-			root, intermediate, peer, settings, d := adcsFixture(w)
+			w, root, intermediate, peer, settings, d := newADCSWorld(t)
 			c := w.admin()
 			profile := id(w, c.must(201, "POST", adcsPath, settings))
 			path := createADCSCertificate(w, profile, "recover.svc.lab.test")
@@ -602,8 +613,7 @@ func adcsLeafTemplate(w *world, csr *x509.CertificateRequest) *x509.Certificate 
 }
 
 func TestADCSRejectsAnIssuedCertificateOutsideItsCSRAndUsagePolicy(t *testing.T) {
-	w := newWorld(t)
-	_, intermediate, peer, settings, _ := adcsFixture(w)
+	w, _, intermediate, peer, settings, _ := newADCSWorld(t)
 	foreign, _ := newTestCAChain(w, 2)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
@@ -684,8 +694,7 @@ func TestADCSRejectsAnIssuedCertificateOutsideItsCSRAndUsagePolicy(t *testing.T)
 }
 
 func TestADCSOptInAllowsClientAuthAndProfileIsLockedDuringEnrollment(t *testing.T) {
-	w := newWorld(t)
-	_, intermediate, peer, settings, _ := adcsFixture(w)
+	w, _, intermediate, peer, settings, _ := newADCSWorld(t)
 	c := w.admin()
 	settings["allowClientAuth"] = true
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
@@ -714,8 +723,7 @@ func TestADCSOptInAllowsClientAuthAndProfileIsLockedDuringEnrollment(t *testing.
 func TestADCSRefusedSubmitAndReadBack(t *testing.T) {
 	for _, step := range []string{workerchan.SubmitCSR, workerchan.RetrieveRequest} {
 		t.Run(step, func(t *testing.T) {
-			w := newWorld(t)
-			_, _, peer, settings, _ := adcsFixture(w)
+			w, _, _, peer, settings, _ := newADCSWorld(t)
 			c := w.admin()
 			profile := id(w, c.must(201, "POST", adcsPath, settings))
 			path := createADCSCertificate(w, profile, "refused.svc.lab.test")
@@ -753,8 +761,7 @@ func TestADCSRefusedSubmitAndReadBack(t *testing.T) {
 }
 
 func TestADCSScheduledRenewalResumesAnUnleasedSubmit(t *testing.T) {
-	w := newWorld(t)
-	_, intermediate, peer, settings, d := adcsFixture(w)
+	w, _, intermediate, peer, settings, d := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := createADCSCertificate(w, profile, "renew.svc.lab.test")
@@ -815,8 +822,7 @@ func TestADCSScheduledRenewalResumesAnUnleasedSubmit(t *testing.T) {
 }
 
 func TestADCSLargeCSRUsesEnrollmentPollLimit(t *testing.T) {
-	w := newWorld(t)
-	_, _, _, settings, agent := adcsFixture(w)
+	w, _, _, _, settings, agent := newADCSWorld(t)
 	c := w.admin()
 	caID := id(w, c.must(201, "POST", adcsPath, settings))
 	names := make([]string, 100)

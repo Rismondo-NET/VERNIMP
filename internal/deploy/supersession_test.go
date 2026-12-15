@@ -11,11 +11,15 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 func TestSupersedeAuditFailureLeavesTheWriteHoldIntact(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "supersession.db"))
+	dbPath := filepath.Join(t.TempDir(), "supersession.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

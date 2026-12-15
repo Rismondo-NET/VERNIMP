@@ -36,7 +36,7 @@ func (c *client) passwordSignIn(name, password string) int {
 }
 
 func TestDisablingAUserEndsItsSessionsAtOnce(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	d := activateDirectory(w)
 	admin := w.admin()
 	admin.must(200, "PUT", signInConfig, confirmed(map[string]any{"tenantId": entradouble.Tenant, "clientId": entradouble.Client, "localSignIn": "all"}))
@@ -87,7 +87,7 @@ func TestDisablingAUserEndsItsSessionsAtOnce(t *testing.T) {
 }
 
 func TestTheLastLocalAdministratorStaysEnabled(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	d := activateDirectory(w)
 	admin := w.admin()
 	first := w.userID("admin")
@@ -123,7 +123,7 @@ func TestTheLastLocalAdministratorStaysEnabled(t *testing.T) {
 }
 
 func TestChangesOfAccountsAndSignInNeedThePersonAtTheSession(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	d := pointAtDirectory(w)
 	admin := w.admin()
 	w.user("viewer")
@@ -282,7 +282,7 @@ func TestARefusedApprovalCostsNoConfirmation(t *testing.T) {
 }
 
 func TestDirectorySessionsAreShort(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	d := activateDirectory(w)
 	admin := w.admin()
 	if got := admin.must(200, "GET", signInConfig, nil)["directorySessionMinutes"]; got != float64(60) {
@@ -369,7 +369,7 @@ func TestAConfirmationDoesNotDependOnTheServerClock(t *testing.T) {
 }
 
 func TestASigningKeyUnder2048BitsIsRefused(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	d := activateDirectory(w)
 	weak, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
@@ -389,7 +389,7 @@ func TestASigningKeyUnder2048BitsIsRefused(t *testing.T) {
 }
 
 func TestTwoBindingCookiesAreRefused(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	d := activateDirectory(w)
 	c := w.newClient()
 	_, authorize, cookies := c.navigate("GET", signInStart, nil)

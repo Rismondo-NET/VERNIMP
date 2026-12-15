@@ -84,6 +84,7 @@ func (p testPublisher) proof(t *testing.T, version, digest string, key ed25519.P
 }
 
 func TestPublisherGateWithoutPinsIsTheUnpinnedMode(t *testing.T) {
+	t.Parallel()
 	gate, err := newPublisherGate(nil, nil)
 	if err != nil || gate.required() {
 		t.Fatalf("absent records: required=%t, %v", gate.required(), err)
@@ -106,6 +107,7 @@ func TestPublisherGateWithoutPinsIsTheUnpinnedMode(t *testing.T) {
 }
 
 func TestPublisherGateVerifiesVersionDigestAndRefusesDowngrade(t *testing.T) {
+	t.Parallel()
 	p := newTestPublisher(t)
 	gate, err := newPublisherGate(p.pins, nil)
 	if err != nil || !gate.required() {
@@ -140,6 +142,7 @@ func TestPublisherGateVerifiesVersionDigestAndRefusesDowngrade(t *testing.T) {
 }
 
 func TestPublisherGateRecordsRotationAndRevokesTheOldPublisher(t *testing.T) {
+	t.Parallel()
 	p := newTestPublisher(t)
 	gate, err := newPublisherGate(p.pins, nil)
 	if err != nil {

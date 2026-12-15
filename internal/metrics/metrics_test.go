@@ -11,12 +11,16 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 func TestScrapeTokenIsOnceOnlyRotatableRevocableAndAudited(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "metrics.db"))
+	dbPath := filepath.Join(t.TempDir(), "metrics.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,16 +134,20 @@ func TestScrapeTokenIsOnceOnlyRotatableRevocableAndAudited(t *testing.T) {
 }
 
 func TestPrometheusLabelEscaping(t *testing.T) {
+	t.Parallel()
 	if got := label("name\\with\"quote\nand newline"); got != `"name\\with\"quote\nand newline"` {
 		t.Fatalf("bad label %s", got)
 	}
 }
 
 func TestOperationalMetricsIncludeStoredOutcomesAgesAndExpiry(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	clk := clock.NewFake(now)
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "samples.db"))
+	dbPath := filepath.Join(t.TempDir(), "samples.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

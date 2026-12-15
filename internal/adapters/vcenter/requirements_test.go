@@ -14,6 +14,7 @@ import (
 )
 
 func TestVCenterStageRejectsEachUnsuitableRSAKey(t *testing.T) {
+	t.Parallel()
 	_, target, request := vcenterDelivery(t)
 	ec, err := pki.GenerateKey(pki.ECDSAP256)
 	if err != nil {
@@ -42,6 +43,7 @@ func TestVCenterStageRejectsEachUnsuitableRSAKey(t *testing.T) {
 }
 
 func TestVCenterRejectsNonRSARootHeldInVECS(t *testing.T) {
+	t.Parallel()
 	d, target, req := vcenterDelivery(t)
 	key, err := pki.GenerateKey(pki.ECDSAP256)
 	if err != nil {
@@ -78,6 +80,7 @@ func TestVCenterRejectsNonRSARootHeldInVECS(t *testing.T) {
 }
 
 func TestVCenterUploadRechecksNames(t *testing.T) {
+	t.Parallel()
 	d, target, req := vcenterDelivery(t)
 	a, b := New(), adapters.Binding{Kind: KindMachineSSL}
 	if _, err := a.Plan(t.Context(), target, req, []adapters.Binding{b}); err != nil {
@@ -92,6 +95,7 @@ func TestVCenterUploadRechecksNames(t *testing.T) {
 }
 
 func TestVCenterPreservesServedIPSANs(t *testing.T) {
+	t.Parallel()
 	leaf := &x509.Certificate{DNSNames: []string{"vc.example.test"}, IPAddresses: []net.IP{net.ParseIP("192.0.2.1")}}
 	served := &x509.Certificate{DNSNames: leaf.DNSNames, IPAddresses: []net.IP{net.ParseIP("192.0.2.2")}}
 	if err := checkNames(leaf, served, "vc.example.test"); cause.Of(err).Code != cause.VCenterNamesMissing {

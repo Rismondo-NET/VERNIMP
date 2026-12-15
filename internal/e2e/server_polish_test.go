@@ -74,8 +74,7 @@ func TestSystemAlertsHaveTitlesAndSummaries(t *testing.T) {
 // confirm_worker can be previewed like the other gated actions, and the
 // preview names the host it would be about.
 func TestApprovalPreviewKnowsConfirmWorker(t *testing.T) {
-	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true})
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true, workers: true, noCA: true, noDev: true})
 	s := workerServer(t, w)
 	d := pendingWorker(t, w, s, "preview.lab.test", "production")
 	c := w.admin()
@@ -95,8 +94,7 @@ func TestApprovalPreviewKnowsConfirmWorker(t *testing.T) {
 // A host connection is named by the host name; a second one of that name is
 // numbered, and no id appears in it.
 func TestHostConnectionNameHasNoID(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	s := workerServer(t, w)
 	name := func(connection string) string {
 		t.Helper()

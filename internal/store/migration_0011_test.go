@@ -12,11 +12,9 @@ import (
 // Every other host falls to inspect, the safe direction. Each case removes
 // exactly one of those conditions.
 func TestMigration0011ClassifiesHostsOnVerifiedDeliveryEvidenceOnly(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	ref, err := OpenMigrationReference(ctx, 10, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ref := openReferenceAt(t, ctx, 10)
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, err := ref.SQL().ExecContext(ctx, q, args...); err != nil {

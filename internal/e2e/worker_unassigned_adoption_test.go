@@ -17,9 +17,7 @@ const unassignedSource = "127.0.0.4"
 
 func unassignedWorld(t *testing.T) *world {
 	t.Helper()
-	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, stagingDevices: []string{"127.0.0.3/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true})
-	enableWorkers(w)
-	return w
+	return newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, stagingDevices: []string{"127.0.0.3/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true, workers: true, noCA: true, noDev: true})
 }
 
 func TestUnassignedAdoptionNamesHostAndEnvironment(t *testing.T) {

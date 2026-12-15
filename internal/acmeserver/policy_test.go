@@ -9,6 +9,7 @@ import (
 )
 
 func TestIdentifierPolicy(t *testing.T) {
+	t.Parallel()
 	p := Profile{Identifiers: []string{"example.test", "*.zone.test", "10.0.0.1"}}
 	for _, test := range []struct {
 		kind, value string
@@ -35,6 +36,7 @@ func TestIdentifierPolicy(t *testing.T) {
 }
 
 func TestCSRMatchesIdentifiersAndKeyPolicy(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name  string
 		curve elliptic.Curve

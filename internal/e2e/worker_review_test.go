@@ -192,8 +192,7 @@ func TestWorkerBootstrapAndSignInLimitsAreIndependent(t *testing.T) {
 			name = "worker flood first"
 		}
 		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
-			enableWorkers(w)
+			w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 			w.app.API.Limits = httpapi.Limits{SignInBurst: 3}
 			s := workerServer(t, w)
 			d, err := workerdouble.New(s.URL, "limit.lab.test", w.app.CA.Certificate(), w.clk.Now)
@@ -233,8 +232,7 @@ func TestWorkerBootstrapAndSignInLimitsAreIndependent(t *testing.T) {
 }
 
 func TestWorkerCertificateRejectedByConsoleHandler(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	d := pendingWorker(t, w, workerServer(t, w), "console.lab.test", "lab")
 	activateWorker(t, w, d)
 	r := httptest.NewRequest(http.MethodGet, "https://127.0.0.1/api/v1/health", nil)

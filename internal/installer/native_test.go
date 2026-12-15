@@ -20,10 +20,12 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 func TestNativePlatformBoundary(t *testing.T) {
+	t.Parallel()
 	prod := newHost()
 	if runtime.GOOS == "windows" {
 		if prod.info(context.Background()).root {
@@ -138,6 +140,7 @@ func testLinuxSafeFilesAndAtomicReplacement(t *testing.T) {
 }
 
 func TestLinuxSystemdAndAccountRecordedText(t *testing.T) {
+	t.Parallel()
 	commandErr := errors.New("systemctl failed")
 	for _, tc := range []struct {
 		output string
@@ -178,6 +181,7 @@ func TestLinuxSystemdAndAccountRecordedText(t *testing.T) {
 }
 
 func TestLinuxNativeCommandAllowlistAndEnvironment(t *testing.T) {
+	t.Parallel()
 	for _, prg := range []string{"systemctl", "/bin/sh", "/tmp/systemctl"} {
 		if _, err := hostCommandEnvironment(prg, []string{"show"}); err == nil || !strings.Contains(err.Error(), "unapproved") {
 			t.Fatal("command not refused", err)
@@ -332,6 +336,7 @@ type secretInitError struct{ value vault.Secret }
 func (e secretInitError) Error() string { return string(e.value.Reveal()) }
 
 func TestLinuxInitDiagnosticWithholdsSecret(t *testing.T) {
+	t.Parallel()
 	raw := make([]byte, 32)
 	_, err := rand.Read(raw)
 	require(t, err)
@@ -348,6 +353,7 @@ func TestLinuxInitDiagnosticWithholdsSecret(t *testing.T) {
 }
 
 func TestInstallShellForwardsArguments(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "release with spaces")
 	require(t, os.MkdirAll(filepath.Join(dir, "deploy"), 0o700))
 	shell, err := os.ReadFile(filepath.Join("..", "..", "deploy", "install.sh"))
@@ -375,6 +381,7 @@ func TestInstallShellForwardsArguments(t *testing.T) {
 }
 
 func TestUsableMarkerRules(t *testing.T) {
+	t.Parallel()
 	good := fileState{mode: 0o600, owner: owner{7, 7}, links: 1}
 	if !usableMarker(good, 7) {
 		t.Fatal("a private single-link file of the trusted uid was refused")
@@ -500,7 +507,9 @@ func testLinuxDatabaseInstance(t *testing.T) {
 	dir := filepath.Join(root, "data")
 	require(t, os.Mkdir(dir, 0o700))
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(dir, dbName))
+	dbPath := filepath.Join(dir, dbName)
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	require(t, err)
 	require(t, store.CreateInstance(ctx, db.SQL(), "inst_00112233", fakeClock().Now()))
 	require(t, db.Close())
@@ -535,6 +544,7 @@ func testLinuxDatabaseInstance(t *testing.T) {
 		"hardlink": func() { require(t, os.Link(database+".real", database)) },
 		"missing":  func() {},
 		"invalid instance": func() {
+			dbfixture.Seed(t, database)
 			other, err := store.Open(ctx, database)
 			require(t, err)
 			require(t, store.CreateInstance(ctx, other.SQL(), "bogus", fakeClock().Now()))

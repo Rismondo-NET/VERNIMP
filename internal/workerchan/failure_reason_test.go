@@ -24,6 +24,7 @@ func bindOperation(kind string) Operation {
 // A failed report is the empty object or a bounded set of codes with the detail
 // the agent's log carries for them.
 func TestFailedReportAcceptsOnlyReasonCodes(t *testing.T) {
+	t.Parallel()
 	for _, ok := range []string{
 		`{}`,
 		`{"reason":"binding_failed"}`,
@@ -68,6 +69,7 @@ func TestFailedReportAcceptsOnlyReasonCodes(t *testing.T) {
 // What is not in the list is kept as "unknown", and a detail that is not what
 // its code allows is dropped. Neither is ever stored as sent.
 func TestFailedReportNeverKeepsWhatItDoesNotKnow(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("a", 300)
 	for sent, stored := range map[string]string{
 		`{"reason":"Free text SECRET"}`:                                                  `{"reason":"unknown"}`,
@@ -92,6 +94,7 @@ func TestFailedReportNeverKeepsWhatItDoesNotKnow(t *testing.T) {
 }
 
 func TestReportedReadFailureRetainsItsCause(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ report, code, words string }{
 		{`{"reason":"binding_site_missing"}`, "binding_site_missing", "IIS site"},
 		{`{"reason":"operation_failed","detail":"System.UnauthorizedAccessException"}`, "operation_failed", "System.UnauthorizedAccessException"},
@@ -108,6 +111,7 @@ func TestReportedReadFailureRetainsItsCause(t *testing.T) {
 
 // The server's list is the agent's: every code the agent can send, and no other.
 func TestReasonListIsTheAgents(t *testing.T) {
+	t.Parallel()
 	script, err := os.ReadFile("../../worker/windows/State.ps1")
 	if err != nil {
 		t.Fatal(err)

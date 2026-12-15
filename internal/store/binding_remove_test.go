@@ -6,6 +6,7 @@ import (
 )
 
 func TestUnfinishedPlacesKeepsOnlyFailedDeliveriesThatChangedSelection(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	q := open(t).SQL()
 	at := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)

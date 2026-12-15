@@ -9,6 +9,7 @@ import (
 )
 
 func TestCSRLeafIPConstraints(t *testing.T) {
+	t.Parallel()
 	_, permitted, err := net.ParseCIDR("10.0.0.0/8")
 	if err != nil {
 		t.Fatal(err)
@@ -35,6 +36,7 @@ func TestCSRLeafIPConstraints(t *testing.T) {
 }
 
 func TestCSRLeafValidityWindow(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	end := now.Add(8 * day)
 	tooLate := now.Add(9 * day)

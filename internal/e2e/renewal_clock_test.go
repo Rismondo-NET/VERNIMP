@@ -44,9 +44,9 @@ func TestClockAheadOfTheCAHoldsEveryOffset(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%dd-ahead%.3f-wait%.3f", tc.days, tc.ahead, tc.wait), func(t *testing.T) {
 			validity := time.Duration(tc.days) * renewalDay
-			w := newWorldWith(t, worldOptions{caValidity: validity})
+			w := newWorldWith(t, worldOptions{caValidity: validity, noDev: true})
 			w.ca.DisableARI()
-			w.configure(options{noBinding: true})
+			w.configureCA(options{noBinding: true})
 			w.clk.Advance(time.Duration(float64(validity) * tc.ahead))
 			w.issue()
 			if err := w.driveUntil(func() bool { return w.versionCount() == 1 }); err != nil {
@@ -110,9 +110,9 @@ func TestRenewalIsNeverPlannedPastTheBoundWhenTheCorrectionIsNotSeen(t *testing.
 		for _, mode := range []string{"restart", "paused", "quarantine"} {
 			t.Run(fmt.Sprintf("%dd-%s", days, mode), func(t *testing.T) {
 				validity := time.Duration(days) * renewalDay
-				w := newWorldWith(t, worldOptions{caValidity: validity})
+				w := newWorldWith(t, worldOptions{caValidity: validity, noDev: true})
 				w.ca.DisableARI()
-				w.configure(options{noBinding: true})
+				w.configureCA(options{noBinding: true})
 				start := w.clk.Now()
 				w.clk.Advance(validity * 7 / 10)
 				w.issue()
@@ -182,9 +182,9 @@ func TestRememberedSetBackReleasesTheHoldBeyondTwoThirds(t *testing.T) {
 	for _, days := range []int{90, 6} {
 		t.Run(fmt.Sprintf("%dd", days), func(t *testing.T) {
 			validity := time.Duration(days) * renewalDay
-			w := newWorldWith(t, worldOptions{caValidity: validity})
+			w := newWorldWith(t, worldOptions{caValidity: validity, noDev: true})
 			w.ca.DisableARI()
-			w.configure(options{noBinding: true})
+			w.configureCA(options{noBinding: true})
 			w.issue()
 			w.drive()
 			start := w.clk.Now()
@@ -220,9 +220,9 @@ func TestSmallClockStepBackDoesNotOpenClockSkew(t *testing.T) {
 		{5*time.Minute + time.Second, true}, {time.Hour, true},
 	} {
 		t.Run(tc.below.String(), func(t *testing.T) {
-			w := newWorld(t)
+			w := newWorldWith(t, worldOptions{noDev: true})
 			w.ca.DisableARI()
-			w.configure(options{noBinding: true})
+			w.configureCA(options{noBinding: true})
 			w.issue()
 			w.drive()
 			v := renewalVersion(w)
@@ -243,9 +243,9 @@ func TestSmallClockStepBackDoesNotOpenClockSkew(t *testing.T) {
 // the CA dated it, also after the corrected clock has passed the receipt time
 // (review of M5-S2, nit 8: the console showed "issued" a lifetime fraction too late).
 func TestIssuedAtOfAVersionReceivedOnAFastClockIsTheCAsDate(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noDev: true})
 	w.ca.DisableARI()
-	w.configure(options{noBinding: true})
+	w.configureCA(options{noBinding: true})
 	w.issue()
 	w.drive()
 	first := renewalVersion(w)
@@ -274,9 +274,9 @@ func TestIssuedAtOfAVersionReceivedOnAFastClockIsTheCAsDate(t *testing.T) {
 // one unattended order, a twelfth of a lifetime after the first, then a pause.
 func TestClockFarAheadDoesNotChainOrders(t *testing.T) {
 	validity := 90 * renewalDay
-	w := newWorldWith(t, worldOptions{caValidity: validity})
+	w := newWorldWith(t, worldOptions{caValidity: validity, noDev: true})
 	w.ca.DisableARI()
-	w.configure(options{noBinding: true})
+	w.configureCA(options{noBinding: true})
 	w.clk.Advance(validity * 9 / 10)
 	w.issue()
 	if err := w.driveUntil(func() bool { return w.versionCount() == 1 }); err != nil {
@@ -285,7 +285,11 @@ func TestClockFarAheadDoesNotChainOrders(t *testing.T) {
 	for range 40 * 4 { // forty days in passes six hours apart
 		w.clk.Advance(6 * time.Hour)
 		scheduleRenewal(w)
-		w.drive()
+		if active, err := w.app.Engine.Active(w.ctx); err != nil {
+			t.Fatal(err)
+		} else if len(active) > 0 {
+			w.drive()
+		}
 	}
 	if n := w.versionCount(); n != 2 || w.ca.Requests(pebbletest.PathNewOrder) != 2 {
 		t.Fatalf("%d versions in forty days on a clock 81 days ahead; want one renewal and a pause\n%s", n, w.jobs())

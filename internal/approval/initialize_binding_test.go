@@ -250,6 +250,7 @@ func (f *initFixture) manage(binding, job string) {
 }
 
 func TestInitializeBindingFirstActivationIsApprovedSpentOnceAndGated(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	obs := f.nothingServed()
 	sc := firstActivation(obs)
@@ -298,6 +299,7 @@ func TestInitializeBindingFirstActivationIsApprovedSpentOnceAndGated(t *testing.
 }
 
 func TestInitializeBindingAdoptsExactlyTheServedBaseline(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	sc := adoption(f.served())
 	a, err := f.give(sc)
@@ -324,6 +326,7 @@ func TestInitializeBindingAdoptsExactlyTheServedBaseline(t *testing.T) {
 // would show that version as delivered. The shape itself never selects that
 // version either.
 func TestInitializeBindingAdoptionNeverSelectsItsStagedVersion(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	init := BindingInitialization{Observation: f.preflight(PreflightEvidence{Target: targetFP, Mode: InitializeAdoptServed, Baseline: servedFP}),
 		Mode: InitializeAdoptServed, Baseline: servedFP, Target: targetFP}
@@ -349,6 +352,7 @@ func TestInitializeBindingAdoptionNeverSelectsItsStagedVersion(t *testing.T) {
 }
 
 func TestInitializeBindingRefusesWhatIsNotOneConsistentFirstSetup(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		setup func(f *initFixture) Scope
@@ -551,6 +555,7 @@ func TestInitializeBindingRefusesWhatIsNotOneConsistentFirstSetup(t *testing.T) 
 }
 
 func TestInitializeBindingApprovalNeedsAFreshConsoleAdministrator(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	sc := firstActivation(f.nothingServed())
 	if _, err := f.service.CreateInitializeBinding(f.ctx, "admin", "", 0, sc); !errors.Is(err, ErrInvalid) {
@@ -642,6 +647,7 @@ func TestInitializeBindingApprovalNeedsAFreshConsoleAdministrator(t *testing.T) 
 }
 
 func TestGenericApprovalsNeitherCreateNorCoverAFirstSetup(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	f.exec(`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES('inspect','worker_inspection','inspect','worker_host','host','succeeded',0,0,0)`)
 	sc := firstActivation(f.nothingServed())
@@ -709,6 +715,7 @@ func mustActive(t *testing.T, f *initFixture) []Approval {
 }
 
 func TestFirstSetupApprovalAllowsNothingElse(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	f.exec(`UPDATE consumers SET environment='production' WHERE id='cons'`)
 	sc := firstActivation(f.nothingServed())
@@ -746,6 +753,7 @@ func TestFirstSetupApprovalAllowsNothingElse(t *testing.T) {
 // The approval is required in every environment; production is flagged when
 // any involved object is production, including the device of the binding.
 func TestFirstSetupIsGatedInEveryEnvironment(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name       string
 		change     string
@@ -796,6 +804,7 @@ func TestFirstSetupIsGatedInEveryEnvironment(t *testing.T) {
 }
 
 func TestFirstSetupAdmissionRechecksTheState(t *testing.T) {
+	t.Parallel()
 	for _, change := range []struct {
 		name string
 		do   func(f *initFixture, obs string)
@@ -835,6 +844,7 @@ func TestFirstSetupAdmissionRechecksTheState(t *testing.T) {
 // After admission the job's own work changes the place; the gate still
 // refuses what another job, a restore or a changed pairing did.
 func TestFirstSetupRunGateResumesItsOwnJobOnly(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		do   func(f *initFixture)
@@ -885,6 +895,7 @@ func TestFirstSetupRunGateResumesItsOwnJobOnly(t *testing.T) {
 // finished counts, so does its place under a recreated binding, and a finished
 // job releases it.
 func TestCompetingFirstSetupsOfOnePlace(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	sc := firstActivation(f.nothingServed())
 	a, err := f.give(sc)
@@ -944,6 +955,7 @@ func TestCompetingFirstSetupsOfOnePlace(t *testing.T) {
 }
 
 func TestSimultaneousFirstSetupsOfOnePlace(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	sc := firstActivation(f.nothingServed())
 	const n = 8
@@ -994,6 +1006,7 @@ func TestSimultaneousFirstSetupsOfOnePlace(t *testing.T) {
 // place with a proven baseline is still rotated under the standing grant that
 // covers it, while a first setup of it is refused.
 func TestOrdinaryRotationOfAManagedPlaceIsUnchanged(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	f.manage("bind", "")
 	standing, err := f.service.Create(f.ctx, "admin", CreateInput{Kind: Standing, CertificateID: "cert", BindingIDs: []string{"bind"},
@@ -1020,6 +1033,7 @@ func TestOrdinaryRotationOfAManagedPlaceIsUnchanged(t *testing.T) {
 }
 
 func TestAdoptionEnvironmentOnlyStandsInForAnUnassignedHost(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	f.exec(`UPDATE worker_hosts SET environment='production' WHERE id='host'`)
 	confirm := Scope{Action: ActionConfirmWorker, WorkerHost: "host", AdoptionEnvironment: store.EnvLab, RequireSingleUse: true}
@@ -1083,6 +1097,7 @@ func TestAdoptionEnvironmentOnlyStandsInForAnUnassignedHost(t *testing.T) {
 }
 
 func TestParseBindingInitializationIsStrict(t *testing.T) {
+	t.Parallel()
 	good := BindingInitialization{Observation: "wop_0001", Mode: InitializeAdoptServed, Baseline: servedFP, Target: servedFP}
 	if got, ok := ParseBindingInitialization(good.Ref().ID); !ok || got != good {
 		t.Fatalf("canonical form refused: %v", ok)
@@ -1115,6 +1130,7 @@ func TestParseBindingInitializationIsStrict(t *testing.T) {
 // spends it there: until the caller commits, nobody else sees it, and a
 // rollback leaves neither the approval nor an audit row of it.
 func TestAnInitializationApprovalGivenInATransactionIsGoneWithItsRollback(t *testing.T) {
+	t.Parallel()
 	f := newInitFixture(t)
 	sc := firstActivation(f.nothingServed())
 	auditRows := func() int {

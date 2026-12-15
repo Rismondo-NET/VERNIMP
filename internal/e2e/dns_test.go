@@ -24,6 +24,8 @@ func dnsWorld(t *testing.T) *world { return dnsWorldWith(t, worldOptions{}) }
 
 func dnsWorldWith(t *testing.T, o worldOptions) *world {
 	t.Helper()
+	o.cloudflare = true
+	o.noDev = true
 	w := newWorldWith(t, o)
 	c := w.admin()
 	w.caID = id(w, c.must(201, "POST", "/api/v1/ca-profiles", map[string]any{"name": "lab ca", "directoryUrl": w.ca.DirectoryURL,

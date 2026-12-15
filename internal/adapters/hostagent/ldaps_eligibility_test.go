@@ -102,6 +102,7 @@ var transient = []string{"binding_ldaps_probe_unavailable", "binding_ldaps_store
 // plan on the first report, with the agent's reason as the stable code and a
 // fixed sentence. Nothing but the one inventory read reaches the host.
 func TestPlanParksSettledLDAPSRefusalOnTheFirstReport(t *testing.T) {
+	t.Parallel()
 	for _, reason := range deterministic {
 		t.Run(reason, func(t *testing.T) {
 			h := &scriptedDC{readErr: hostReport(reason)}
@@ -124,6 +125,7 @@ func TestPlanParksSettledLDAPSRefusalOnTheFirstReport(t *testing.T) {
 // plan returns the channel's error unchanged, so the engine keeps its bounded
 // retry and the cause the host gave.
 func TestPlanKeepsTransientLDAPSReadsRetryable(t *testing.T) {
+	t.Parallel()
 	for _, reason := range transient {
 		t.Run(reason, func(t *testing.T) {
 			sent := hostReport(reason)
@@ -140,6 +142,7 @@ func TestPlanKeepsTransientLDAPSReadsRetryable(t *testing.T) {
 // Only a reported LDAPS reason parks. A wait, another reason and an error
 // without a host report are returned as they are.
 func TestSettledReadLeavesOtherErrorsAlone(t *testing.T) {
+	t.Parallel()
 	wait := &engine.Wait{Reason: "waiting for the worker operation report"}
 	other := hostReport("binding_site_missing")
 	plain := remote.Errorf(remote.Unknown, "the worker lease outcome is unknown; read back before repeating a change")
@@ -152,6 +155,7 @@ func TestSettledReadLeavesOtherErrorsAlone(t *testing.T) {
 }
 
 func TestEmptyNTDSStoreSentenceDoesNotClaimLDAPSIsOff(t *testing.T) {
+	t.Parallel()
 	s := cause.Sentence(cause.Cause{Code: "binding_ldaps_store_empty"}, false)
 	for _, claim := range []string{"initial", "not configured", "no LDAPS", "LDAPS is off.", "Configure"} {
 		if strings.Contains(s, claim) {
@@ -181,6 +185,7 @@ func plannedFrom(bindings []adapters.Binding, replaces string) []adapters.Place 
 }
 
 func TestLiveSelectionsBeforeImport(t *testing.T) {
+	t.Parallel()
 	mixed := []adapters.Binding{ldaps(testDC), storeOnly(), iisSite()}
 	for _, tc := range []struct {
 		name     string
@@ -336,6 +341,7 @@ func runRotation(t *testing.T, h *scriptedDC) (engine.Job, *rotationJob, int) {
 // Through the engine: a settled refusal ends the job on its first pass with
 // the agent's reason, after one read and without any import or bind.
 func TestEngineParksSettledLDAPSRefusalWithoutImport(t *testing.T) {
+	t.Parallel()
 	for _, reason := range deterministic {
 		t.Run(reason, func(t *testing.T) {
 			h := &scriptedDC{readErr: hostReport(reason)}
@@ -354,6 +360,7 @@ func TestEngineParksSettledLDAPSRefusalWithoutImport(t *testing.T) {
 // to the engine's limit, then parks with the host's cause, and still no
 // import or bind is offered.
 func TestEngineRetriesTransientLDAPSReadThenParks(t *testing.T) {
+	t.Parallel()
 	for _, reason := range transient {
 		t.Run(reason, func(t *testing.T) {
 			h := &scriptedDC{readErr: hostReport(reason)}
@@ -372,6 +379,7 @@ func TestEngineRetriesTransientLDAPSReadThenParks(t *testing.T) {
 // The ordinary rotation is unchanged apart from the one read before the
 // import: plan read, live read, import, bind.
 func TestEngineRotationSucceedsWithTheLiveReadBeforeImport(t *testing.T) {
+	t.Parallel()
 	h := &scriptedDC{served: servedLeaf}
 	got, job, _ := runRotation(t, h)
 	want := []string{workerchan.Inventory, workerchan.Inventory, workerchan.ImportPFX, workerchan.Bind}
@@ -388,6 +396,7 @@ func TestEngineRotationSucceedsWithTheLiveReadBeforeImport(t *testing.T) {
 // NTDS store emptied (a resumed or older job) parks at the live read: the
 // private key is never offered.
 func TestEngineImportStopsWhenTheControllerChangedAfterThePlan(t *testing.T) {
+	t.Parallel()
 	for _, reason := range deterministic {
 		t.Run(reason, func(t *testing.T) {
 			h := &scriptedDC{served: servedLeaf, readErr: hostReport(reason), failFrom: 1}
@@ -411,6 +420,7 @@ func TestEngineImportStopsWhenTheControllerChangedAfterThePlan(t *testing.T) {
 // Rollback binds the previous leaf back and reads nothing first: the live
 // check belongs to the import only.
 func TestRollbackIsNotHeldByTheLiveCheck(t *testing.T) {
+	t.Parallel()
 	h := &scriptedDC{readErr: hostReport("binding_ldaps_store_empty")}
 	b := ldaps(testDC)
 	err := New().Rollback(t.Context(), adapters.Target{ConnectionID: "con", External: h}, []adapters.Binding{b},

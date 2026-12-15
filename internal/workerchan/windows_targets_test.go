@@ -3,6 +3,7 @@ package workerchan
 import "testing"
 
 func TestWindowsTargetSelectors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		kind   string
 		params map[string]string
@@ -34,6 +35,7 @@ func TestWindowsTargetSelectors(t *testing.T) {
 }
 
 func TestWindowsInventoryDoesNotReadOneSSTPPlaceTwice(t *testing.T) {
+	t.Parallel()
 	o := Operation{Kind: Inventory, Bindings: []Binding{
 		{Kind: "sstp", Params: map[string]string{}},
 		{Kind: "sstp", Params: map[string]string{"option.sstp_owner": "IIS wildcard"}},

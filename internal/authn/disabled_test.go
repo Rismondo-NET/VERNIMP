@@ -11,6 +11,7 @@ import (
 
 // A password check takes a while. A user disabled during it gets no session.
 func TestNoSessionForAUserDisabledWhileThePasswordWasChecked(t *testing.T) {
+	t.Parallel()
 	s, _ := newService(t)
 	ctx := context.Background()
 	u, err := s.CreateUser(ctx, "system", "operator", vault.NewSecret([]byte("a long enough password")), authz.Operator)
@@ -33,6 +34,7 @@ func TestNoSessionForAUserDisabledWhileThePasswordWasChecked(t *testing.T) {
 // Callers ask beforehand whether a disable would be refused. The change keeps
 // the rule itself, because the other administrator can be gone by then.
 func TestTheChangeItselfKeepsTheLastLocalAdministrator(t *testing.T) {
+	t.Parallel()
 	s, _ := newService(t)
 	ctx := context.Background()
 	u, err := s.CreateUser(ctx, "system", "keeper", vault.NewSecret([]byte("a long enough password")), authz.Admin)

@@ -34,12 +34,14 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 func testService(t *testing.T) (*Service, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "monitor.db")
+	dbfixture.Seed(t, path)
 	db, err := store.Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
@@ -148,6 +150,7 @@ func checkFindings(t *testing.T, s *Service, id string, want ...string) {
 }
 
 func TestMonitorLiveFindingsRecoverAndRetainFingerprintHistory(t *testing.T) {
+	t.Parallel()
 	s, _ := testService(t)
 	ctx, now := t.Context(), s.Clock.Now()
 	root, rootKey := caCert(t, now, 1, nil, nil)
@@ -220,6 +223,7 @@ func TestMonitorLiveFindingsRecoverAndRetainFingerprintHistory(t *testing.T) {
 }
 
 func TestMonitoredSTARTTLSRefusalRetriesThenParks(t *testing.T) {
+	t.Parallel()
 	s, _ := testService(t)
 	ctx := t.Context()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -294,6 +298,7 @@ func createRequest(t *testing.T, s *Service, name, environment, endpoint string)
 }
 
 func TestManualIssuerReturnsSeparateOrUnorderedCertificates(t *testing.T) {
+	t.Parallel()
 	s, _ := testService(t)
 	now := s.Clock.Now()
 	req, csr := createRequest(t, s, "manual.example", store.EnvProduction, "")
@@ -322,6 +327,7 @@ func TestManualIssuerReturnsSeparateOrUnorderedCertificates(t *testing.T) {
 }
 
 func TestManualUploadValidatesNamesKeyAndRefreshesCSR(t *testing.T) {
+	t.Parallel()
 	s, _ := testService(t)
 	ctx, now := t.Context(), s.Clock.Now()
 	c, csr := createRequest(t, s, "manual.example", store.EnvProduction, "")
@@ -374,6 +380,7 @@ func TestManualUploadValidatesNamesKeyAndRefreshesCSR(t *testing.T) {
 }
 
 func TestExportKeyRequiresExactUnusedSingleUseApprovalAndRefusesMCP(t *testing.T) {
+	t.Parallel()
 	s, _ := testService(t)
 	ctx, now := t.Context(), s.Clock.Now()
 	c, csr := createRequest(t, s, "export.example", store.EnvProduction, "")
@@ -444,6 +451,7 @@ func TestExportKeyRequiresExactUnusedSingleUseApprovalAndRefusesMCP(t *testing.T
 }
 
 func TestLabPFXPasswordIsEphemeralAndConfirmationIsRequired(t *testing.T) {
+	t.Parallel()
 	s, path := testService(t)
 	ctx, now := t.Context(), s.Clock.Now()
 	c, csr := createRequest(t, s, "pfx.example", store.EnvLab, "")

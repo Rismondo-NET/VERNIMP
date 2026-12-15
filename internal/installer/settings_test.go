@@ -44,6 +44,7 @@ func wantSettings(t *testing.T, h *fakeHost, want serverSettings) {
 var bothSettings = serverSettings{UpdateRepository: repository, DeviceAllowCIDRs: []string{deviceAddress}}
 
 func TestInstallAnswersSetTheServerSettings(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	giveAnswers(h, installSettings)
@@ -89,6 +90,7 @@ func purgeFake(t *testing.T, h *fakeHost) {
 }
 
 func TestInstallRefusesSettingsTheServerWouldRefuse(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	for name, test := range map[string]struct{ answers, want string }{
 		"host name":  {`{"device_allow_cidrs":["firewall.example.net"]}`, "host name"},
@@ -111,6 +113,7 @@ func TestInstallRefusesSettingsTheServerWouldRefuse(t *testing.T) {
 // An install stopped after any write is finished without --answers and still
 // has the settings.
 func TestInterruptedInstallKeepsTheSettings(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	done := fresh(t)
 	giveAnswers(done, installSettings)
@@ -146,6 +149,7 @@ func TestInterruptedInstallKeepsTheSettings(t *testing.T) {
 }
 
 func TestReconfigureSetsAndClearsTheServerSettings(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	out, err := applyAnswers(h, settingsAnswer)
 	require(t, err)
@@ -179,6 +183,7 @@ func TestReconfigureSetsAndClearsTheServerSettings(t *testing.T) {
 }
 
 func TestReconfigureOnATerminalAsksForTheServerSettings(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	terminal := reconfigureRequest{terminal: true}
 	_, err := reconfigureHost(h, "\n\n"+repository+"\n10.20.0.1/32, 10.30.0.0/16\nyes\n", terminal)
@@ -192,6 +197,7 @@ func TestReconfigureOnATerminalAsksForTheServerSettings(t *testing.T) {
 // A change of the settings alone does not ask a first name that was accepted at
 // install to be accepted again.
 func TestSettingsChangeDoesNotJudgeRecordedNames(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	giveAnswers(h, nameFirst)
@@ -203,6 +209,7 @@ func TestSettingsChangeDoesNotJudgeRecordedNames(t *testing.T) {
 }
 
 func TestReconfigureRefusesServerSettingsWithoutWriting(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		answers string
 		prepare func(*testing.T, *fakeHost)
@@ -236,6 +243,7 @@ func TestReconfigureRefusesServerSettingsWithoutWriting(t *testing.T) {
 }
 
 func TestStatusReportsServerSettingsDriftAndAdoptRecordsIt(t *testing.T) {
+	t.Parallel()
 	// Drift is judged against an installation without an update repository.
 	h := updatesOffHost(t)
 	editConfig(t, h, noDevices, `"device_allow_cidrs": ["10.20.0.1/32"], "update_repository": "Example-Org/Product"`)
@@ -284,6 +292,7 @@ func TestStatusReportsServerSettingsDriftAndAdoptRecordsIt(t *testing.T) {
 // Every write of a change of both kinds is interrupted before and after it.
 // Running the same command again finishes it.
 func TestSettingsChangeCrashAtEveryWriteIsFinishedByRunningAgain(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	const both = `{"allowed_hosts":["127.0.0.1","console.example.net"],"update_repository":"Example-Org/Product","device_allow_cidrs":["10.20.0.1/32"]}`
 	prepare := func() *fakeHost {
@@ -322,6 +331,7 @@ func TestSettingsChangeCrashAtEveryWriteIsFinishedByRunningAgain(t *testing.T) {
 }
 
 func TestUnfinishedSettingsChangeIsReportedAndNotGuessed(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	h.fail, h.after, h.dies = len(h.writes)+1, true, true
 	if _, err := applyAnswers(h, settingsAnswer); err == nil {
@@ -354,6 +364,7 @@ func TestUnfinishedSettingsChangeIsReportedAndNotGuessed(t *testing.T) {
 
 // A change of names alone is journalled as earlier releases read it.
 func TestNamesOnlyJournalKeepsItsShape(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	interrupted(t, h)
 	if strings.Contains(string(h.files[namesPath].data), "settings") {

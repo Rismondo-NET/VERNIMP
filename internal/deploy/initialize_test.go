@@ -553,6 +553,7 @@ func wantVerified(t *testing.T, w *initWorld, dep store.Deployment, places []sto
 // Adoption pins exactly the leaf that is served now: no import, one write,
 // then the place is read back and probed by this server.
 func TestInitializationAdoptsTheServedLeafWithoutImport(t *testing.T) {
+	t.Parallel()
 	w := newInitWorld(t)
 	w.place.unpinned = w.fp["served"]
 	dep, job, err := w.submit(w.approve(approval.InitializeAdoptServed, "served"))
@@ -577,6 +578,7 @@ func TestInitializationAdoptsTheServedLeafWithoutImport(t *testing.T) {
 // A first activation imports the target, then pins it over nothing, then
 // this server observes it served.
 func TestInitializationFirstActivationImportsThenPins(t *testing.T) {
+	t.Parallel()
 	w := newInitWorld(t)
 	dep, job, err := w.submit(w.approve(approval.InitializeFirstActivation, "target"))
 	w.must(err)
@@ -608,6 +610,7 @@ func TestInitializationFirstActivationImportsThenPins(t *testing.T) {
 // returns the same job, another request for the place is refused and no second
 // job exists.
 func TestInitializationIsAdmittedOnceAndIdempotent(t *testing.T) {
+	t.Parallel()
 	w := newInitWorld(t)
 	r := w.approve(approval.InitializeFirstActivation, "target")
 	dep, job, err := w.submit(r)
@@ -647,6 +650,7 @@ func TestInitializationIsAdmittedOnceAndIdempotent(t *testing.T) {
 // A place that changed since the approval is not written: the key does not
 // leave, and nothing is pinned.
 func TestInitializationRefusesAChangedPlaceBeforeAnyWrite(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(w *initWorld)
@@ -680,6 +684,7 @@ func TestInitializationRefusesAChangedPlaceBeforeAnyWrite(t *testing.T) {
 // write. A target that started serving the imported leaf on its own is not
 // pinned under a first activation's approval.
 func TestInitializationRereadsBetweenImportAndWrite(t *testing.T) {
+	t.Parallel()
 	w := newInitWorld(t)
 	w.place.autoServe = true
 	_, job, err := w.submit(w.approve(approval.InitializeFirstActivation, "target"))
@@ -694,6 +699,7 @@ func TestInitializationRereadsBetweenImportAndWrite(t *testing.T) {
 // A read that cannot observe the place is not "nothing there": it waits for
 // the bounded retry and then succeeds without a second write.
 func TestInitializationRetriesAnUnobservedRead(t *testing.T) {
+	t.Parallel()
 	w := newInitWorld(t)
 	unobserved := cause.With(remote.Errorf(remote.Retryable, "the worker could not complete the preflight"), "binding_ldaps_dc_unavailable", nil)
 	w.place.readErrs = []error{unobserved, unobserved}
@@ -709,6 +715,7 @@ func TestInitializationRetriesAnUnobservedRead(t *testing.T) {
 
 // Unknown outcomes are read back before anything is sent again.
 func TestInitializationReconcilesUnknownOutcomes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		script      []string
@@ -766,6 +773,7 @@ func TestInitializationReconcilesUnknownOutcomes(t *testing.T) {
 // recorded as restored, nothing is pinned, and nothing is sent again, not even
 // after an operator retry of the same job.
 func TestInitializationParksAReturnItCannotProve(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{approval.InitializeFirstActivation, approval.InitializeAdoptServed} {
 		for _, step := range []string{"return-same", "return-changed"} {
 			t.Run(mode+"/"+step, func(t *testing.T) {
@@ -824,6 +832,7 @@ func TestInitializationParksAReturnItCannotProve(t *testing.T) {
 // After an unproven recovery an operator retry of the same job, under its own
 // approval, resumes exactly that recovery on the target; it never pins anew.
 func TestInitializationRetryResumesAnUnprovenRecovery(t *testing.T) {
+	t.Parallel()
 	w := newInitWorld(t)
 	w.place.script = []string{"unproven"}
 	_, job, err := w.submit(w.approve(approval.InitializeFirstActivation, "target"))
@@ -850,6 +859,7 @@ func TestInitializationRetryResumesAnUnprovenRecovery(t *testing.T) {
 // that stopped delivering, a revoked version or a changed pairing stops the
 // job before anything is sent.
 func TestInitializationGateStopsBeforeContact(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(w *initWorld)
@@ -894,6 +904,7 @@ func TestInitializationGateStopsBeforeContact(t *testing.T) {
 // binding's certificate and consumer, and the approval is spent with exactly
 // that scope by a job that then runs as any other first setup.
 func TestInitializationsByScope(t *testing.T) {
+	t.Parallel()
 	w := newInitWorld(t)
 	w.place.unpinned = w.fp["served"]
 	r := w.approve(approval.InitializeAdoptServed, "served")

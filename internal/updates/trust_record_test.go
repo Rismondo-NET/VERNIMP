@@ -8,6 +8,7 @@ import (
 )
 
 func TestTrustRecordRejectsShortRead(t *testing.T) {
+	t.Parallel()
 	name := filepath.Join(t.TempDir(), "pins")
 	if err := os.WriteFile(name, []byte("pins"), 0600); err != nil {
 		t.Fatal(err)
@@ -23,6 +24,7 @@ func TestTrustRecordRejectsShortRead(t *testing.T) {
 }
 
 func TestTrustRecordMetadata(t *testing.T) {
+	t.Parallel()
 	if !validTrustRecord(0, 0644, 1, SignatureLimit, true) {
 		t.Fatal("refused bounded single-link root-owned regular file")
 	}

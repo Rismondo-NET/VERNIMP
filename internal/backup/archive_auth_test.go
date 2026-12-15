@@ -21,8 +21,9 @@ func writeTestArchive(t *testing.T, f fixture, m Manifest, snapshot string, anch
 }
 
 func TestRestoreRejectsRehashedArchiveWithOriginalTag(t *testing.T) {
+	limitBackup(t)
 	f := newFixture(t, "")
-	_, path, _ := f.make(t, 0)
+	_, path := f.pack(t)
 	original, err := os.ReadFile(path)
 	must(t, err)
 	snapshot := filepath.Join(t.TempDir(), databaseName)
@@ -48,8 +49,9 @@ func TestRestoreRejectsRehashedArchiveWithOriginalTag(t *testing.T) {
 }
 
 func TestRestoreRejectsUnexpectedSchemaEvenWithValidTag(t *testing.T) {
+	limitBackup(t)
 	f := newFixture(t, "")
-	_, path, _ := f.make(t, 0)
+	_, path := f.pack(t)
 	snapshot := filepath.Join(t.TempDir(), databaseName)
 	m, anchor, err := unpack(f.ctx, path, snapshot, f.vault, false)
 	must(t, err)
@@ -66,8 +68,9 @@ func TestRestoreRejectsUnexpectedSchemaEvenWithValidTag(t *testing.T) {
 }
 
 func TestLegacyRestoreRequiresOptInAndRecordsNoAuthentication(t *testing.T) {
+	limitBackup(t)
 	f := newFixture(t, "")
-	_, path, _ := f.make(t, 0)
+	_, path := f.pack(t)
 	snapshot := filepath.Join(t.TempDir(), databaseName)
 	m, anchor, err := unpack(f.ctx, path, snapshot, f.vault, false)
 	must(t, err)

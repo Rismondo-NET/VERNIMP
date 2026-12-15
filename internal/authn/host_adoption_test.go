@@ -83,6 +83,7 @@ func storedAdoption(t *testing.T, q store.Querier, token string) bool {
 // Every combination is stored and reported exactly as chosen; no choice
 // implies another, and the audit of the sign-in names each one.
 func TestHostAdoptionChoiceIsIndependentOfOtherChoices(t *testing.T) {
+	t.Parallel()
 	s, clk := newService(t)
 	ctx := t.Context()
 	u, password := adoptionAccount(t, s, authz.Admin)
@@ -118,6 +119,7 @@ func TestHostAdoptionChoiceIsIndependentOfOtherChoices(t *testing.T) {
 // Callers that predate the flag (old clients, the two-boolean sign-in, the
 // plain sign-in) never obtain host adoption, whatever else they chose.
 func TestHostAdoptionNeverComesFromOrderInstallOrOldSignIns(t *testing.T) {
+	t.Parallel()
 	s, clk := newService(t)
 	ctx := t.Context()
 	u, password := adoptionAccount(t, s, authz.Admin)
@@ -144,6 +146,7 @@ func TestHostAdoptionNeverComesFromOrderInstallOrOldSignIns(t *testing.T) {
 // Only a local or mapped LDAP administrator can hold the choice, and only for
 // the user, role and identity that signed in.
 func TestHostAdoptionChoiceIsForTheSigningAdminOnly(t *testing.T) {
+	t.Parallel()
 	s, _ := newService(t)
 	ctx := t.Context()
 	adoptOnly := LoginChoices{HostAdoption: true}
@@ -187,6 +190,7 @@ func TestHostAdoptionChoiceIsForTheSigningAdminOnly(t *testing.T) {
 // The choice lasts no longer than the session: idle, expired, logged out or
 // observed with a clock that went backwards, it is gone.
 func TestHostAdoptionChoiceRequiresLiveSession(t *testing.T) {
+	t.Parallel()
 	s, clk := newService(t)
 	ctx := t.Context()
 	u, password := adoptionAccount(t, s, authz.Admin)
@@ -224,6 +228,7 @@ func TestHostAdoptionChoiceRequiresLiveSession(t *testing.T) {
 // Any change to who the user is clears the choice for good, and restoring the
 // old value does not bring it back. Unrelated users and columns keep theirs.
 func TestHostAdoptionChoiceClearsOnUserChange(t *testing.T) {
+	t.Parallel()
 	s, clk := newService(t)
 	ctx := t.Context()
 	bystander, bystanderPassword := adoptionAccount(t, s, authz.Admin)
@@ -289,6 +294,7 @@ func TestHostAdoptionChoiceClearsOnUserChange(t *testing.T) {
 
 // Exercise the session transaction with synthetic results of a verified bind.
 func TestHostAdoptionLDAPChoiceFollowsDirectoryRoleAndPolicy(t *testing.T) {
+	t.Parallel()
 	s, clk := newService(t)
 	ctx := t.Context()
 	f := Federation{Service: s}
@@ -332,6 +338,7 @@ func TestHostAdoptionLDAPChoiceFollowsDirectoryRoleAndPolicy(t *testing.T) {
 // Sessions from before migration 0071 keep exactly the choices they made and
 // gain no host adoption; the column refuses anything but 0 or 1.
 func TestHostAdoptionUpgradePreservesOnlyPreviousChoices(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	old, err := store.OpenMigrationReference(ctx, 70, nil)
 	if err != nil {

@@ -8,11 +8,9 @@ import "testing"
 // adoption request in the fail-closed production placeholder, and a reviewed
 // address that is not the host's own address of an adopted host.
 func TestUnassignedAdoptionMigrationKeepsHostsAndConstrainsTheMarkers(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, 69, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 69)
 	defer db.Close()
 	migrationFixtures(t, db, `INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr,enrollment_method,mode)
 		VALUES('code','code.example.test','192.0.2.1','lab','fp1','active',1,X'01','','deliver'),

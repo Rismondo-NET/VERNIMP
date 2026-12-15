@@ -59,8 +59,8 @@ func ensure(t *testing.T, a *App) (time.Time, bool) {
 }
 
 func TestWorkerNamesUseCurrentInternalListenerCertificate(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	a := s.open()
 	defer a.Close()
 	ensure(t, a)
@@ -75,8 +75,8 @@ func TestWorkerNamesUseCurrentInternalListenerCertificate(t *testing.T) {
 }
 
 func TestConsoleCertificateIsRenewedThirtyDaysBeforeExpiry(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	a := s.open()
 	defer a.Close()
 	start := s.clk.Now()
@@ -138,8 +138,8 @@ func TestConsoleCertificateIsRenewedThirtyDaysBeforeExpiry(t *testing.T) {
 // A changed allowed_hosts gets a certificate that names the new hosts at the
 // next start, not at the next renewal.
 func TestConsoleCertificateFollowsAllowedHosts(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	a := s.open()
 	ensure(t, a)
 	serial := current(t, a).SerialNumber.String()
@@ -165,8 +165,8 @@ func TestConsoleCertificateFollowsAllowedHosts(t *testing.T) {
 // thirty days before the end, the certificate stays in use, and the alert closes
 // when a renewal works.
 func TestAFailedRenewalOpensAnAlertWellBeforeExpiry(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	a := s.open()
 	defer a.Close()
 	ctx := context.Background()
@@ -212,8 +212,8 @@ func TestAFailedRenewalOpensAnAlertWellBeforeExpiry(t *testing.T) {
 // A CA that ends within sixty days is an alert of its own, and does not make
 // the server renew in a loop.
 func TestCAThatEndsSoonIsAnAlertNotALoop(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	a := s.open()
 	defer a.Close()
 	s.clk.Set(a.CA.Certificate().NotAfter.Add(-20 * 24 * time.Hour))
@@ -246,8 +246,8 @@ func (s *site) dial(addr, serverName string, roots *x509.CertPool) (*x509.Certif
 // takes a renewed one into use without a restart, and the whole thing is
 // driven by the injected clock.
 func TestServerServesTheInternalCAsCertificateAndReloadsItWithoutARestart(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	a := s.open()
 	ctx, cancel := context.WithCancel(context.Background())
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -318,8 +318,8 @@ func TestServerServesTheInternalCAsCertificateAndReloadsItWithoutARestart(t *tes
 // Without init and without tls_cert there is nothing to serve; the server says
 // what to do.
 func TestServerWithoutACertificateAndWithoutACAStopsWithAnInstruction(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	// A configured certificate wins; an installation without CA and without
 	// tls_cert does not start.
 	a := s.open()
@@ -340,7 +340,8 @@ func TestServerWithoutACertificateAndWithoutACAStopsWithAnInstruction(t *testing
 }
 
 func TestConfiguredCertificateWinsOverTheInternalOne(t *testing.T) {
-	s := newSite(t)
+	t.Parallel()
+	s := newSeededSite(t)
 	s.cfg.TLSCert, s.cfg.TLSKey = s.dir+"/tls.crt", s.dir+"/tls.key"
 	out := s.mustInit()
 	if !strings.Contains(out, "not needed") {

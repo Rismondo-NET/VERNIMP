@@ -6,6 +6,7 @@ import (
 )
 
 func TestAgentConsoleHostIsUnambiguousInABrowser(t *testing.T) {
+	t.Parallel()
 	for _, host := range []string{"console.example.test", "console", "10.1.2.3", "fd00::7", "service-1.lab"} {
 		if !agentConsoleHost(host) {
 			t.Errorf("refused %q", host)
@@ -25,7 +26,8 @@ func TestAgentConsoleHostIsUnambiguousInABrowser(t *testing.T) {
 }
 
 func TestAgentConsoleOptionsUseCoveredNamesAndConsolePort(t *testing.T) {
-	s := newSite(t)
+	t.Parallel()
+	s := newSeededSite(t)
 	s.cfg.AllowedHosts = append(s.cfg.AllowedHosts, "fd00::7")
 	s.mustInit()
 	s.cfg.AllowedHosts = append(s.cfg.AllowedHosts, "uncovered.example.test")

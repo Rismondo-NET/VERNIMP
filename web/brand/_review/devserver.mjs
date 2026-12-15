@@ -2,24 +2,33 @@
 // and gives the behaviour check a small client for its control port and for the API.
 // Nothing here leaves the machine. Only the process id started here is ever stopped.
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync } from 'node:fs';
 import { request } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-/** Builds the development server into `outDir` and starts it. */
-export async function startDevServer({ root, outDir, args = [], go }) {
-  const exe = join(outDir, process.platform === 'win32' ? 'vernimp-devserver.exe' : 'vernimp-devserver');
+async function buildDevServerBinary({ root, go, exe }) {
+  if (process.env.VERNIMP_LOCAL_QA_FAST === '1' && process.env.VERNIMP_TEST_SERVER) {
+    copyFileSync(process.env.VERNIMP_TEST_SERVER, exe);
+    return;
+  }
   const build = spawn(go, ['build', '-o', exe, './cmd/vernimp-devserver'], { cwd: root, stdio: 'inherit' });
   const code = await new Promise((done) => build.on('exit', done));
   if (code !== 0) throw new Error('go build of the development server failed');
+}
+
+/** Builds the development server into `outDir` and starts it. */
+export async function startDevServer({ root, outDir, args = [], go }) {
+  const exe = join(outDir, process.platform === 'win32' ? 'vernimp-devserver.exe' : 'vernimp-devserver');
+  await buildDevServerBinary({ root, go, exe });
   const child = spawn(
     exe,
     ['-static', process.env.VERNIMP_CHECK_STATIC || join(root, 'web', 'static'), '-brand', join(root, 'web', 'brand'), ...args],
     { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] },
   );
+  const exited = new Promise((done) => child.once('exit', done));
   let output = '';
   let errors = '';
   child.stderr.on('data', (chunk) => (errors += chunk));
@@ -90,7 +99,7 @@ export async function startDevServer({ root, outDir, args = [], go }) {
     } catch {
       /* already gone */
     }
-    for (let i = 0; i < 100 && child.exitCode === null; i++) await sleep(100);
+    if (child.exitCode === null) await Promise.race([exited, sleep(10000)]);
     if (child.exitCode === null) child.kill(); // only the process started above
     return child.exitCode;
   };

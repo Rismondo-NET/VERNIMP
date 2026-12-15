@@ -82,6 +82,7 @@ func testRelease(t *testing.T, arch string) (string, manifest) {
 }
 
 func TestReleaseAcceptsTheExternalBackupHook(t *testing.T) {
+	t.Parallel()
 	dir, manifest := testRelease(t, "amd64")
 	const asset = "deploy/backup-hook.sh"
 	data, err := os.ReadFile(filepath.Join("..", "..", asset))
@@ -109,6 +110,7 @@ func testDirectoryLink(t *testing.T, link, target string) {
 }
 
 func TestReleaseRejectsChangedExtraLinkedUnsafeAndWrongArchitecture(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, want string
 		alter      func(*testing.T, string, manifest)
@@ -157,6 +159,7 @@ func TestReleaseRejectsChangedExtraLinkedUnsafeAndWrongArchitecture(t *testing.T
 }
 
 func TestRehashesReleaseBeforeCopy(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	b, err := VerifyRelease(d, "amd64")
 	require(t, err)
@@ -168,6 +171,7 @@ func TestRehashesReleaseBeforeCopy(t *testing.T) {
 }
 
 func TestArchivePortableModesAndRoundTrip(t *testing.T) {
+	t.Parallel()
 	for _, arch := range []string{"amd64", "arm64"} {
 		t.Run(arch, func(t *testing.T) {
 			d, m := testRelease(t, arch)
@@ -228,6 +232,7 @@ func TestArchivePortableModesAndRoundTrip(t *testing.T) {
 }
 
 func TestNoSiteDefaults(t *testing.T) {
+	t.Parallel()
 	// Go imports and the existing documentation URL must use the canonical
 	// repository namespace. Strip just that literal, not other substrings.
 	namespace := "github.com/" + "Rism" + "ondo-NET/VERNIMP"
@@ -254,6 +259,7 @@ func TestNoSiteDefaults(t *testing.T) {
 }
 
 func TestAnswersRejectSecretAndPublicListen(t *testing.T) {
+	t.Parallel()
 	var a Answers
 	if err := decode([]byte(`{"password":"do-not-echo"}`), &a); err == nil {
 		t.Fatal("unknown answers key accepted")

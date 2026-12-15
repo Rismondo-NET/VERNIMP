@@ -63,8 +63,7 @@ func (r *dcResolver) LookupNetIP(ctx context.Context, network, host string) ([]n
 // store is empty, nothing is served on 636 and the local consent is given.
 func ldapsInitSetup(t *testing.T) *ldapsInit {
 	t.Helper()
-	w := newWorldWith(t, worldOptions{})
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noDev: true})
 	s := workerServer(t, w)
 	d := pendingWorker(t, w, s, ldapsDC, "lab")
 	conn := activateWorker(t, w, d)

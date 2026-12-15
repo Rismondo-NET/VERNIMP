@@ -49,7 +49,7 @@ func expectNetworks(t *testing.T, view map[string]any, field string, want ...str
 }
 
 func TestDiscoveryNetworksPersistenceAndAuthorization(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	c := w.admin()
 	initial := c.must(200, "GET", inventorySources, nil)
 	expectNetworks(t, initial, "scanAllowlist")
@@ -103,7 +103,7 @@ func TestDiscoveryNetworksPersistenceAndAuthorization(t *testing.T) {
 }
 
 func TestDiscoveryNetworksRejectAmbiguousAndUnsafeEdits(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	c := w.admin()
 	initial := c.must(200, "GET", inventorySources, nil)
 	rev := initial["networkRevision"]
@@ -147,7 +147,7 @@ func TestDiscoveryNetworksRejectAmbiguousAndUnsafeEdits(t *testing.T) {
 }
 
 func TestDiscoveryNetworksInstallationLimitsAndChanges(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	c := setScanAllowlist(w, "192.168.218.0/24", "fd01::/64")
 	initial := c.must(200, "GET", inventorySources, nil)
 	expectNetworks(t, initial, "networkDefaults", "192.168.218.0/24", "fd01::/64")
@@ -213,7 +213,7 @@ func TestDiscoveryNetworksExplicitEmptyBlocksBothConsumers(t *testing.T) {
 }
 
 func TestDiscoveryNetworksHoldsAndAuditRollback(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	c := w.admin()
 	initial := c.must(200, "GET", inventorySources, nil)
 	input := editNetworks(initial, []string{"10.0.0.1"})
@@ -234,7 +234,7 @@ func TestDiscoveryNetworksHoldsAndAuditRollback(t *testing.T) {
 }
 
 func TestDiscoveryNetworksConcurrentEditsUseOneRevision(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	initial := w.get(inventorySources)
 	user, err := store.GetUserByName(w.ctx, w.app.DB.SQL(), "admin")
 	backupOK(t, err)

@@ -3,6 +3,7 @@ package app
 import "testing"
 
 func TestIssuingPKIOriginUsesTheHTTPSConsolePort(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct{ console, want string }{
 		{"https://console.example.test", "http://console.example.test:443"},
 		{"https://[::1]", "http://[::1]:443"},

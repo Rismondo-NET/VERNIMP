@@ -12,7 +12,7 @@ import (
 )
 
 func TestLDAPBindCredentialScopeAndMandatoryCA(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	admin := w.admin()
 	d, original := setUpLDAP(w, admin)
 	other := ldapdouble.Start(t, w.clk, ldapdouble.Options{})
@@ -41,7 +41,7 @@ func TestLDAPBindCredentialScopeAndMandatoryCA(t *testing.T) {
 }
 
 func TestLDAPSettingsAuditRecordsPublicConfiguration(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	admin := w.admin()
 	d, cfg := setUpLDAPWith(w, admin, func(d *ldapdouble.Server, in map[string]any) {
 		in["directory"].(map[string]any)["servers"] = []string{" " + strings.ToUpper(d.Address) + " "}
@@ -83,7 +83,7 @@ func TestLDAPSettingsAuditRecordsPublicConfiguration(t *testing.T) {
 }
 
 func TestLDAPRateLimitAndAuditAggregation(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	w.app.API.Limits = httpapi.Limits{SignInBurst: 3, SignInEvery: 6 * time.Second}
 	admin := w.admin()
 	d, _ := setUpLDAP(w, admin)
@@ -108,7 +108,7 @@ func TestLDAPRateLimitAndAuditAggregation(t *testing.T) {
 }
 
 func TestLDAPRoutesRequireAdmin(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	for _, role := range []string{"viewer", "operator"} {
 		c := w.user(role)
 		c.must(403, "GET", ldapPath+"/config", nil)
@@ -120,7 +120,7 @@ func TestLDAPRoutesRequireAdmin(t *testing.T) {
 }
 
 func TestLDAPRecreatedGroupGrantsNoRole(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	admin := w.admin()
 	d, _ := setUpLDAP(w, admin)
 	ldapLogin(w.newClient(), 200, ldapdouble.Password)
@@ -139,7 +139,7 @@ func TestLDAPRecreatedGroupGrantsNoRole(t *testing.T) {
 }
 
 func TestLDAPDemotionRefusesPrivilegedConfirmation(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	admin := w.admin()
 	d, _ := setUpLDAPWith(w, admin, func(_ *ldapdouble.Server, in map[string]any) {
 		dir := in["directory"].(map[string]any)

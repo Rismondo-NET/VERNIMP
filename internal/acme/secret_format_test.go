@@ -8,6 +8,7 @@ import (
 )
 
 func TestExternalAccountFormatting(t *testing.T) {
+	t.Parallel()
 	const canary = "eab-format-canary"
 	key := vault.SecretString(canary)
 	defer key.Zero()

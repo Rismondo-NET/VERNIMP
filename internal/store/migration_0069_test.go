@@ -3,11 +3,9 @@ package store
 import "testing"
 
 func TestBulkCodeDeletionMigrationKeepsExistingDevices(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, 68, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 68)
 	defer db.Close()
 	migrationFixtures(t, db, `
 		INSERT INTO worker_bulk_codes(id,name,environment,created_ms,digest,revoked_ms,uses) VALUES

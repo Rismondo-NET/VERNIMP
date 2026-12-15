@@ -13,6 +13,7 @@ import (
 )
 
 func TestUpdateResumesEachInterruptedTransition(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(100, 0)
 	old, next := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	for _, rollback := range []bool{false, true} {
@@ -86,6 +87,7 @@ func TestUpdateResumesEachInterruptedTransition(t *testing.T) {
 }
 
 func TestUpdateLeavesUnexpectedExecutableAlone(t *testing.T) {
+	t.Parallel()
 	images := map[updateSlot]string{updateActive: "foreign", updateNext: "new"}
 	before := map[updateSlot]string{updateActive: "foreign", updateNext: "new"}
 	machine := updateMachine{
@@ -99,6 +101,7 @@ func TestUpdateLeavesUnexpectedExecutableAlone(t *testing.T) {
 }
 
 func TestWatchdogNeverInstallsAnImageWithWrongDigest(t *testing.T) {
+	t.Parallel()
 	m := updateMachine{
 		digest: func(slot updateSlot) (string, error) {
 			if slot == updateActive {
@@ -132,6 +135,7 @@ func (u *testUpdater) acknowledge(p updatePoll) error {
 }
 
 func TestUpdateLeaseUsesPolicySeparatelyFromCertificateMode(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(100, 0)
 	target := updateTarget{ID: "wau_test", Version: "1.2.3", SHA256: strings.Repeat("a", 64)}
 	for _, tt := range []struct {
@@ -174,6 +178,7 @@ func TestUpdateLeaseUsesPolicySeparatelyFromCertificateMode(t *testing.T) {
 }
 
 func TestUpdateTrialPollIgnoresUnmatchedAcknowledgement(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(100, 0)
 	u := &testUpdater{pending: updatePoll{ID: "wau_test"}}
 	acks := []string{"wau_other", "wau_test"}

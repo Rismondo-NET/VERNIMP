@@ -3,11 +3,9 @@ package store
 import "testing"
 
 func TestCertificateArchiveUpgradePreservesExistingSchedules(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, 60, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 60)
 	defer db.Close()
 	migrationFixtures(t, db, `
 		INSERT INTO ca_profiles(id,name,source,directory_url,environment,created_ms) VALUES('ca','Lab CA','vernimp','','lab',0);

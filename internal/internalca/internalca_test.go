@@ -26,6 +26,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
@@ -45,6 +46,7 @@ func newRig(t *testing.T) *rig {
 	if _, err := rand.Read(r.kek); err != nil {
 		t.Fatal(err)
 	}
+	dbfixture.Seed(t, r.path)
 	r.open(r.kek)
 	return r
 }
@@ -81,6 +83,7 @@ func verify(t *testing.T, ca *internalca.CA, leafPEM []byte, name string, now ti
 }
 
 func TestEnsureCreatesOnceAndReloadsTheSameCA(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := context.Background()
 	if _, err := r.auth.Load(ctx); !errors.Is(err, internalca.ErrNotFound) {
@@ -141,6 +144,7 @@ func TestEnsureCreatesOnceAndReloadsTheSameCA(t *testing.T) {
 }
 
 func TestTheKeyIsSealedAndNeverInTheDatabaseOrAuditRows(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := context.Background()
 	ca, _, err := r.auth.Ensure(ctx, "inst_aaaaaaaaaaaaaaaaaaaaaaaa")
@@ -177,6 +181,7 @@ func TestTheKeyIsSealedAndNeverInTheDatabaseOrAuditRows(t *testing.T) {
 }
 
 func TestListenerCertificateVerifiesForItsNamesAndNothingElse(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := context.Background()
 	ca, _, err := r.auth.Ensure(ctx, "inst_bbbbbbbbbbbbbbbbbbbbbbbb")
@@ -245,6 +250,7 @@ func TestListenerCertificateVerifiesForItsNamesAndNothingElse(t *testing.T) {
 }
 
 func TestIPOnlyServerCertificateHasNoCommonName(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ca, _, err := r.auth.Ensure(context.Background(), "inst_bbbbbbbbbbbbbbbbbbbbbbbb")
 	if err != nil {
@@ -281,6 +287,7 @@ func mustLeaf(t *testing.T, certPEM []byte) *x509.Certificate {
 // way to a signature is IssueServer, what it returns is not a CA and cannot act
 // as one, and the requests it refuses are the ones that would widen it.
 func TestTheCAcannotIssueACA(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := context.Background()
 	ca, _, err := r.auth.Ensure(ctx, "inst_dddddddddddddddddddddddd")
@@ -380,6 +387,7 @@ func TestTheCAcannotIssueACA(t *testing.T) {
 // nothing else: the limit is in the CA certificate itself, marked critical, so
 // that a client refuses anything else even from someone who holds the key.
 func TestTheCAIsLimitedToTheConsoleNamesAndLocalAddresses(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := context.Background()
 	ca, _, err := r.auth.Ensure(ctx, "inst_eeeeeeeeeeeeeeeeeeeeeeee")

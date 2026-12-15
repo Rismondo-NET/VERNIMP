@@ -133,8 +133,7 @@ func wantPendingWithoutCertificate(t *testing.T, w *world, d *workerdouble.Doubl
 }
 
 func TestBulkEnrollmentCodeLifecycle(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	s := workerServer(t, w)
 	admin := w.admin()
 
@@ -218,8 +217,7 @@ func TestBulkEnrollmentCodeLifecycle(t *testing.T) {
 }
 
 func TestBulkEnrollmentCodeExpiresAtItsDeadline(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	s := workerServer(t, w)
 	admin := w.admin()
 
@@ -268,8 +266,7 @@ func TestBulkEnrollmentCodeExpiresAtItsDeadline(t *testing.T) {
 }
 
 func TestBulkEnrollmentCodesAreForAdministrators(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	admin, operator, viewer := w.admin(), w.user("operator"), w.user("viewer")
 
 	view, code := createEnrollmentCode(t, admin, map[string]any{"name": strings.Repeat("n", 64), "environment": "lab"})
@@ -304,8 +301,7 @@ func TestBulkEnrollmentCodesAreForAdministrators(t *testing.T) {
 }
 
 func TestCodeFreeAdoptionNeedsEnvironmentAtConfirmation(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	s := workerServer(t, w)
 	admin, operator := w.admin(), w.user("operator")
 
@@ -383,8 +379,7 @@ func TestAdoptionRejectsUnassignedSourceWhenSwitchedOffWithoutCreatingAHost(t *t
 }
 
 func TestBulkDevicesShowApprovalAndIdentityDeadlines(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	s := workerServer(t, w)
 	admin := w.admin()
 	item, code := createEnrollmentCode(t, admin, map[string]any{"name": "Temporary fleet", "environment": "lab"})
@@ -407,8 +402,7 @@ func TestBulkDevicesShowApprovalAndIdentityDeadlines(t *testing.T) {
 }
 
 func TestAdoptionRequiresTheProductionHostApproval(t *testing.T) {
-	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true})
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, productionDevices: []string{"127.0.0.2/32"}, loopback: true, workers: true, noCA: true, noDev: true})
 	s := workerServer(t, w)
 	c := w.admin()
 	d := newWorkerDouble(t, w, s, "adoption.example.test")
@@ -430,8 +424,7 @@ func TestAdoptionRequiresTheProductionHostApproval(t *testing.T) {
 }
 
 func TestRestoreDiscardsBulkEnrollmentCodes(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	c := w.admin()
 	item, code := createEnrollmentCode(t, c, map[string]any{"name": "Fleet", "environment": "lab"})
 	_, archive := w.copyBackup()
@@ -517,8 +510,7 @@ func wantDevices(t *testing.T, what string, item map[string]any, want map[string
 }
 
 func TestDeletingBulkEnrollmentCodeKeepsEnrolledDevices(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	s := workerServer(t, w)
 	admin := w.admin()
 
@@ -648,8 +640,7 @@ func TestDeletingBulkEnrollmentCodeKeepsEnrolledDevices(t *testing.T) {
 }
 
 func TestRestoreKeepsDeletedBulkEnrollmentCodeDeleted(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	s := workerServer(t, w)
 	c := w.admin()
 	item, code := createEnrollmentCode(t, c, map[string]any{"name": "Fleet", "environment": "lab"})

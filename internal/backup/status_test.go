@@ -7,6 +7,7 @@ import (
 )
 
 func TestBackupHookAvailability(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	hook := filepath.Join(dir, "backup-hook.sh")
 	if hookAvailable(hook) || hookAvailable(dir) {

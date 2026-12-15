@@ -32,6 +32,14 @@ type clockSim struct {
 
 func newClockSim(t *testing.T, validity time.Duration) *clockSim {
 	t.Helper()
+	w := newWorldWith(t, worldOptions{caValidity: validity, noDev: true})
+	w.ca.DisableARI()
+	w.configureCA(options{noBinding: true})
+	return &clockSim{world: w, validity: validity, backdate: time.Hour, dated: map[string]bool{}}
+}
+
+func newClockSimWithDevice(t *testing.T, validity time.Duration) *clockSim {
+	t.Helper()
 	w := newWorldWith(t, worldOptions{caValidity: validity})
 	w.ca.DisableARI()
 	w.configure(options{noBinding: true})
@@ -55,23 +63,41 @@ func (s *clockSim) setAhead(d time.Duration) {
 // dates the versions it produced: no pass may see Pebble's own dates.
 func (s *clockSim) work() {
 	s.t.Helper()
+	ran := false
 	for range 600 {
+		if !ran {
+			active, err := s.app.Engine.Active(s.ctx)
+			if err != nil {
+				s.t.Fatal(err)
+			}
+			if len(active) == 0 {
+				if len(s.dated) == 0 {
+					s.date()
+				}
+				return
+			}
+		}
 		n, err := s.app.Engine.Tick(s.ctx)
 		if err != nil {
 			s.t.Fatalf("tick: %v", err)
+		}
+		if n > 0 {
+			ran = true
 		}
 		active, err := s.app.Engine.Active(s.ctx)
 		if err != nil {
 			s.t.Fatal(err)
 		}
 		if len(active) == 0 {
-			s.date()
+			if ran || len(s.dated) == 0 {
+				s.date()
+			}
 			return
 		}
-		if next, ok, err := s.app.Engine.NextDue(s.ctx); err != nil {
-			s.t.Fatal(err)
-		} else if n == 0 && ok && next.After(s.clk.Now()) {
-			s.clk.Set(next)
+		if n == 0 && s.app.Engine.Running() == 0 {
+			if next, ok := nextDueFrom(active); ok && next.After(s.clk.Now()) {
+				s.clk.Set(next)
+			}
 		}
 		_ = clock.Real().Sleep(s.ctx, 5*time.Millisecond)
 	}
@@ -487,9 +513,9 @@ func TestClockFarAheadWithoutADateHeaderDoesNotChain(t *testing.T) {
 func newProductionClockSim(t *testing.T) (*clockSim, func(action string) string) {
 	t.Helper()
 	validity := 6 * renewalDay
-	w := newWorldWith(t, worldOptions{caValidity: validity})
+	w := newWorldWith(t, worldOptions{caValidity: validity, noDev: true})
 	w.ca.DisableARI()
-	w.configure(options{noBinding: true, certEnvironment: "production"})
+	w.configureCA(options{noBinding: true, certEnvironment: "production"})
 	s := &clockSim{world: w, validity: validity, backdate: time.Hour, dated: map[string]bool{}}
 	approve := func(action string) string {
 		t.Helper()

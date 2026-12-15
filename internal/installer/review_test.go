@@ -8,6 +8,7 @@ import (
 )
 
 func TestRecordedReleaseAnswersAndUninstallBlockInstall(t *testing.T) {
+	t.Parallel()
 	d, m := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -49,6 +50,7 @@ func TestRecordedReleaseAnswersAndUninstallBlockInstall(t *testing.T) {
 }
 
 func TestForeignUnitAndLockedLayoutAreRefused(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	h.atLock = func() { h.files[optDir] = fakeEntry{} }
@@ -68,6 +70,7 @@ func TestForeignUnitAndLockedLayoutAreRefused(t *testing.T) {
 }
 
 func TestUninstallLeavesUnmanagedReleaseContent(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -91,6 +94,7 @@ func TestUninstallLeavesUnmanagedReleaseContent(t *testing.T) {
 }
 
 func TestUninstallRecoversLegacyInventoryBeforeDeleting(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -108,6 +112,7 @@ func TestUninstallRecoversLegacyInventoryBeforeDeleting(t *testing.T) {
 }
 
 func TestStatusReportsPartialStateWhileRepairRefuses(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -124,6 +129,7 @@ func TestStatusReportsPartialStateWhileRepairRefuses(t *testing.T) {
 }
 
 func TestRetainedAdministratorAndCommandFlagDiagnostic(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -141,6 +147,7 @@ func TestRetainedAdministratorAndCommandFlagDiagnostic(t *testing.T) {
 }
 
 func TestForcedUnsupportedMarkerAndCustomAccountHome(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	for _, force := range []bool{false, true} {
 		h := fresh(t)

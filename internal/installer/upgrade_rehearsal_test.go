@@ -849,6 +849,7 @@ func phases(t *testing.T, got, want []string) {
 // state starts in the shape the first updater wrote and is migrated on the
 // way. Retention keeps the installed and two previous releases.
 func TestRehearsalUpgradesAcrossManifestShapes(t *testing.T) {
+	t.Parallel()
 	r16 := buildRelease(t, "0.1.16", eraOriginal)
 	w := newWorld(t, r16)
 	r17, r24, r25 := buildRelease(t, "0.1.17", eraV0117), buildRelease(t, "0.1.24", eraSchema1), buildRelease(t, "0.1.25", eraExtension)
@@ -933,6 +934,7 @@ func TestRehearsalUpgradesAcrossManifestShapes(t *testing.T) {
 // pre-update bytes (the previous release would refuse the migrated schema),
 // and nothing of the failed release is left in the installer inventory.
 func TestRehearsalFailedUpdateRestoresExactVersionAndData(t *testing.T) {
+	t.Parallel()
 	for _, prev := range []struct{ version, era string }{{"0.1.16", eraOriginal}, {"0.1.17", eraV0117}, {"0.1.24", eraSchema1}} {
 		t.Run(prev.era, func(t *testing.T) {
 			old := buildRelease(t, prev.version, prev.era)
@@ -1001,6 +1003,7 @@ func TestRehearsalFailedUpdateRestoresExactVersionAndData(t *testing.T) {
 // release never started, so the previous one starts on the untouched database
 // without any restore.
 func TestRehearsalSwitchRefusesAChangedStagedRelease(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"changed file", "other consistent release"} {
 		t.Run(change, func(t *testing.T) {
 			old := buildRelease(t, "0.1.24", eraSchema1)
@@ -1052,6 +1055,7 @@ func TestRehearsalSwitchRefusesAChangedStagedRelease(t *testing.T) {
 // on: through the switch, the commit (the one allowed skew between journal and
 // inventory), and through the rollback's link and data restore.
 func TestRehearsalResumesAfterACrashAtEachTransition(t *testing.T) {
+	t.Parallel()
 	type scenario struct {
 		phase  string
 		broken bool
@@ -1146,6 +1150,7 @@ func boolInt(b bool) int {
 // release has migrated: the journal says Recovery required, the hold stays and
 // boot stays blocked. The operator's rollback then restores the exact bytes.
 func TestRehearsalFailedRestoreWaitsForTheOperator(t *testing.T) {
+	t.Parallel()
 	old := buildRelease(t, "0.1.24", eraSchema1)
 	w := newWorld(t, old)
 	next := buildRelease(t, "0.1.25", eraExtension)
@@ -1192,6 +1197,7 @@ func TestRehearsalFailedRestoreWaitsForTheOperator(t *testing.T) {
 // the cause the console shows, and change nothing on the host but the journal
 // and the status: no staged tree, no inventory, link, data or unit change.
 func TestRehearsalRefusesIncompatibleReleasesWithoutChangingTheHost(t *testing.T) {
+	t.Parallel()
 	old := buildRelease(t, "0.1.24", eraSchema1)
 	for _, tc := range []struct{ era, cause string }{
 		{eraSchema2, updates.ManifestSchema},
@@ -1242,6 +1248,7 @@ func TestRehearsalRefusesIncompatibleReleasesWithoutChangingTheHost(t *testing.T
 // Only a strictly newer release is taken: the same version, even with another
 // manifest, and older ones are refused before anything is journalled.
 func TestRehearsalRefusesSameAndOlderVersions(t *testing.T) {
+	t.Parallel()
 	cur := buildRelease(t, "0.1.24", eraSchema1)
 	w := newWorld(t, cur)
 	for _, r := range []*release{buildRelease(t, "0.1.17", eraV0117), buildRelease(t, "0.1.16", eraOriginal)} {

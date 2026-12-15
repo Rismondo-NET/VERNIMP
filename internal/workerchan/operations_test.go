@@ -102,6 +102,7 @@ func assertErased(t *testing.T, c *Channel, sid, state string) {
 }
 
 func TestWorkerLeaseExpiryErasesCredentials(t *testing.T) {
+	t.Parallel()
 	c, clk, p := newTestChannel(t)
 	token, sid := seedLease(t, c, Operation{Kind: ImportPFX, Fingerprint: p.fingerprint}, clk.Now().Add(LeaseDuration))
 	defer token.Zero()
@@ -116,6 +117,7 @@ func TestWorkerLeaseExpiryErasesCredentials(t *testing.T) {
 }
 
 func TestWorkerAlreadyInstalledReportDoesNotNeedFetchAndErasesCredentials(t *testing.T) {
+	t.Parallel()
 	c, clk, p := newTestChannel(t)
 	token, sid := seedLease(t, c, Operation{Kind: ImportPFX, Fingerprint: p.fingerprint}, clk.Now().Add(LeaseDuration))
 	defer token.Zero()
@@ -132,6 +134,7 @@ func TestWorkerAlreadyInstalledReportDoesNotNeedFetchAndErasesCredentials(t *tes
 }
 
 func TestInspectModeDeniesStaleWriteAtChannelBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{ImportPFX, Bind} {
 		t.Run(kind, func(t *testing.T) {
 			c, clk, p := newTestChannel(t)
@@ -166,6 +169,7 @@ func TestInspectModeDeniesStaleWriteAtChannelBoundaries(t *testing.T) {
 }
 
 func TestWorkerRemoveOldCannotBeOfferedOrReported(t *testing.T) {
+	t.Parallel()
 	c, clk, p := newTestChannel(t)
 	previous := ""
 	o := Operation{Kind: RemoveOld, Binding: &Binding{Kind: "rdgw", Params: map[string]string{}}, Fingerprint: p.fingerprint, Current: strings.Repeat("b", 64), Previous: &previous}
@@ -202,6 +206,7 @@ func (h workerRecoveryFixture) Steps(engine.Job) []engine.Step               { r
 func (workerRecoveryFixture) Gate(context.Context, engine.Job, string) error { return nil }
 
 func TestRecoveryOffersReadUnderOriginalAttemptAndReconcileKey(t *testing.T) {
+	t.Parallel()
 	c, clk, _ := newTestChannel(t)
 	ctx := t.Context()
 	e := engine.New(c.DB, clk, c.Audit, slog.New(slog.NewTextHandler(io.Discard, nil)))

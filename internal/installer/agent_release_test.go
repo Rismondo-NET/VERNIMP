@@ -10,6 +10,7 @@ import (
 )
 
 func TestAgentReleaseIdentityAndExactBytes(t *testing.T) {
+	t.Parallel()
 	dir, m := testRelease(t, "amd64")
 	pe := make([]byte, 128)
 	copy(pe, "MZ")

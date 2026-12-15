@@ -28,6 +28,7 @@ import (
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/gorillamux"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/fortios"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/hostagent"
@@ -95,7 +96,7 @@ type world struct {
 	exercisedMu sync.Mutex
 
 	caID, dnsID, certID, connID, consumerID, bindingID string
-	bootstrapped                                       bool
+	bootstrapOnce                                      sync.Once
 
 	// How the server is wired for this world, see worldOptions.
 	wired worldOptions
@@ -126,6 +127,15 @@ type worldOptions struct {
 	caEAB        map[string]string
 	dnsProviders []dnsprovider.Definition
 	workerDNS    func(*workerchan.Channel, *engine.Engine) dnsprovider.Definition
+	// workers enables the worker listener on the initial open, avoiding a
+	// redundant startup/restart cycle.
+	workers bool
+	// configure mutates app.Config before the initial open.
+	configure func(*app.Config)
+	// cloudflare starts the Cloudflare test double (implied by productionDNS).
+	cloudflare bool
+	// noCA and noDev skip starting Pebble or the FortiOS double when unused.
+	noCA, noDev bool
 }
 
 func init() {
@@ -169,25 +179,20 @@ func newWorld(t *testing.T) *world { return newWorldWith(t, worldOptions{}) }
 
 func newWorldWith(t *testing.T, o worldOptions) *world {
 	t.Helper()
-	ca := func() *pebbletest.Server {
-		if o.caEAB != nil {
-			return pebbletest.StartEAB(t, o.caValidity, o.caEAB)
-		}
-		if o.caRSA {
-			return pebbletest.StartRSA(t, o.caValidity)
-		}
-		if o.reuseAuthorizations {
-			return pebbletest.StartWithAuthorizationReuse(t, o.caValidity)
-		}
-		return pebbletest.StartWithValidity(t, o.caValidity)
-	}()
-	w := &world{wired: o, t: t, ctx: context.Background(), ca: ca, dev: fortiosdouble.Start(t), cf: cloudflaredouble.Start(t), dir: t.TempDir(),
+	w := &world{wired: o, t: t, ctx: context.Background(), dir: t.TempDir(),
 		logs: &syncBuffer{}, spec: loadSpec(t), exercised: map[string]bool{}}
 	// The CA stamps certificates with the real time; the server's clock starts
 	// an hour later and moves only when a test moves it.
 	w.clk = clock.NewFake(clock.Real().Now().Add(time.Hour))
-	// The CA's clock moves with the server's: advancing it is time passing.
-	w.ca.SetDate(func() time.Time { return w.clk.Now().Add(-time.Duration(w.ahead.Load())) })
+	if !o.noCA {
+		w.ensureCA()
+	}
+	if !o.noDev {
+		w.ensureDev()
+	}
+	if o.cloudflare || o.productionDNS {
+		w.cf = cloudflaredouble.Start(t)
+	}
 	kek := make([]byte, 32)
 	if _, err := rand.Read(kek); err != nil {
 		t.Fatal(err)
@@ -204,10 +209,45 @@ func newWorldWith(t *testing.T, o worldOptions) *world {
 		w.cfg.LabNetworks = o.labNetworks
 	}
 	w.cfg.StagingDeviceNetworks, w.cfg.DeviceAllowCIDRs, w.cfg.StagingZones = o.stagingDevices, o.productionDevices, o.stagingZones
+	if o.workers {
+		w.cfg.WorkerListen = "127.0.0.1:0"
+	}
+	if o.configure != nil {
+		o.configure(&w.cfg)
+	}
 	dbfixture.Seed(t, w.cfg.Database)
 	w.open()
 	t.Cleanup(w.close)
 	return w
+}
+
+func (w *world) ensureCA() *pebbletest.Server {
+	w.t.Helper()
+	if w.ca != nil {
+		return w.ca
+	}
+	o := w.wired
+	switch {
+	case o.caEAB != nil:
+		w.ca = pebbletest.StartEAB(w.t, o.caValidity, o.caEAB)
+	case o.caRSA:
+		w.ca = pebbletest.StartRSA(w.t, o.caValidity)
+	case o.reuseAuthorizations:
+		w.ca = pebbletest.StartWithAuthorizationReuse(w.t, o.caValidity)
+	default:
+		w.ca = pebbletest.StartWithValidity(w.t, o.caValidity)
+	}
+	// The CA's clock moves with the server's: advancing it is time passing.
+	w.ca.SetDate(func() time.Time { return w.clk.Now().Add(-time.Duration(w.ahead.Load())) })
+	return w.ca
+}
+
+func (w *world) ensureDev() *fortiosdouble.Double {
+	w.t.Helper()
+	if w.dev == nil {
+		w.dev = fortiosdouble.Start(w.t)
+	}
+	return w.dev
 }
 
 func (w *world) write(name string, data []byte) {
@@ -221,7 +261,11 @@ func (w *world) open() {
 	w.t.Helper()
 	// The Cloudflare double is a lab provider unless a test says that its
 	// profiles are to be classified like the real thing.
-	cf := cloudflare.Definition(w.cf.URL)
+	cfURL := "https://127.0.0.1:1"
+	if w.cf != nil {
+		cfURL = w.cf.URL
+	}
+	cf := cloudflare.Definition(cfURL)
 	cf.LabOnly = !w.wired.productionDNS
 	defs := []dnsprovider.Definition{challtestsrv.Definition(), cf, rfc2136.Definition(), acmedns.Definition()}
 	a, err := app.New(w.ctx, w.cfg, app.Options{
@@ -276,6 +320,31 @@ func (w *world) step() (int, error) {
 	return w.app.Engine.Tick(w.ctx)
 }
 
+func nextDueFrom(active []engine.Job) (time.Time, bool) {
+	var next time.Time
+	taken := map[string]bool{}
+	for _, j := range active {
+		if j.LockKey != "" {
+			if taken[j.LockKey] {
+				continue
+			}
+			taken[j.LockKey] = true
+		}
+		if next.IsZero() || j.NextRun.Before(next) {
+			next = j.NextRun
+		}
+	}
+	return next, !next.IsZero()
+}
+
+func (w *world) hasPendingPortalRequest() bool {
+	var pending bool
+	if err := w.app.DB.SQL().QueryRowContext(w.ctx, `SELECT EXISTS(SELECT 1 FROM certificate_requests WHERE state IN ('approved','running'))`).Scan(&pending); err != nil {
+		return true
+	}
+	return pending
+}
+
 // driveUntil runs, moving the clock to the next due time when idle, until done
 // returns true, nothing is left to do (done == nil), or the engine "crashes".
 func (w *world) driveUntil(done func() bool) error {
@@ -284,11 +353,24 @@ func (w *world) driveUntil(done func() bool) error {
 	// have run before the last job finished. Only a second one in a row, with
 	// nothing started and nothing left, says that there is nothing to do.
 	idle := false
+	needSchedule := true
+	var lastScheduled time.Time
+	prevActive := -1
 	for range 1500 {
 		if done != nil && done() {
 			return nil
 		}
-		n, err := w.step()
+		now := w.clk.Now()
+		scheduledThisPass := false
+		if needSchedule || !now.Equal(lastScheduled) {
+			if err := w.app.Service.Schedule(w.ctx); err != nil {
+				w.t.Fatalf("schedule: %v", err)
+			}
+			lastScheduled = now
+			needSchedule = false
+			scheduledThisPass = true
+		}
+		n, err := w.app.Engine.Tick(w.ctx)
 		if errors.Is(err, engine.ErrCrashed) {
 			return err
 		}
@@ -299,29 +381,58 @@ func (w *world) driveUntil(done func() bool) error {
 		if err != nil {
 			w.t.Fatal(err)
 		}
-		settled := n == 0 && len(active) == 0
-		if settled && !idle {
-			idle = true
-			continue
+		running := w.app.Engine.Running()
+		// A completed pass can make follow-up work due right now, even
+		// when it left the same number of active jobs. Schedule at that
+		// instant before jumping ahead to another job's next run.
+		if n > 0 || running == 0 || len(active) != prevActive {
+			needSchedule = true
 		}
-		idle = settled
-		if n == 0 {
-			if len(active) == 0 {
-				if done != nil && !done() {
-					w.t.Fatalf("nothing left to run but the condition is not met\n%s", w.jobs())
-				}
+		prevActive = len(active)
+
+		settled := n == 0 && len(active) == 0 && running == 0
+		if settled {
+			// When Concurrency == 1, Tick runs synchronously; if Schedule also
+			// ran in this pass, no job could have finished concurrently and no
+			// multi-pass portal request is waiting for another Schedule pass.
+			if scheduledThisPass && w.app.Engine.Concurrency <= 1 && (done == nil || done()) && !w.hasPendingPortalRequest() {
 				return nil
 			}
-			next, ok, err := w.app.Engine.NextDue(w.ctx)
-			if err != nil {
-				w.t.Fatal(err)
+			if !idle || !scheduledThisPass {
+				idle = scheduledThisPass
+				needSchedule = true
+				continue
 			}
-			if ok && next.After(w.clk.Now()) {
+			if done != nil && !done() {
+				w.t.Fatalf("nothing left to run but the condition is not met\n%s", w.jobs())
+			}
+			return nil
+		}
+		idle = false
+
+		if done != nil && done() {
+			return nil
+		}
+		advanced := false
+		if scheduledThisPass && n == 0 && len(active) > 0 && running == 0 {
+			if next, ok := nextDueFrom(active); ok && next.After(w.clk.Now()) {
 				w.clk.Set(next)
+				advanced = true
 			}
 		}
 		// Pebble validates challenges in the background, in real time.
-		_ = clock.Real().Sleep(w.ctx, 5*time.Millisecond)
+		needsRealWait := running > 0 || (len(active) > 0 && !advanced)
+		if !needsRealWait && len(active) > 0 {
+			for _, j := range active {
+				if j.Kind == acme.Kind {
+					needsRealWait = true
+					break
+				}
+			}
+		}
+		if needsRealWait {
+			_ = clock.Real().Sleep(w.ctx, 5*time.Millisecond)
+		}
 	}
 	w.t.Fatalf("the jobs did not settle\n%s", w.jobs())
 	return nil
@@ -479,19 +590,24 @@ func (c *client) signIn(username, password string) {
 	c.csrf, _ = out["csrfToken"].(string)
 }
 
-// admin returns a signed-in administrator, creating it on first use. A new
-// session is made each time because moving the clock expires sessions.
-func (w *world) admin() *client {
+// Each world creates its account once. Clients always own separate sessions.
+func (w *world) bootstrapAdmin(c *client) {
 	w.t.Helper()
-	c := w.newClient()
-	if !w.bootstrapped {
+	w.bootstrapOnce.Do(func() {
 		// Each failed bootstrap costs the source an allowance, so it is made once.
 		status, out := c.do("POST", "/api/v1/bootstrap", map[string]any{"token": bootstrapToken, "username": "admin", "password": adminPassword}, nil)
 		if status != 201 && status != 403 {
 			w.t.Fatalf("bootstrap: %d %v", status, out)
 		}
-		w.bootstrapped = true
-	}
+	})
+}
+
+// admin returns a signed-in administrator, creating it on first use. A new
+// session is made each time because moving the clock expires sessions.
+func (w *world) admin() *client {
+	w.t.Helper()
+	c := w.newClient()
+	w.bootstrapAdmin(c)
 	c.signIn("admin", adminPassword)
 	return c
 }
@@ -529,10 +645,11 @@ type options struct {
 	caExtra map[string]any
 }
 
-// configure creates the profiles, a certificate entry, a consumer and the
-// pairing, all in the lab environment.
-func (w *world) configure(o options) {
+// configureCA creates the CA profile, DNS profile and certificate in the lab
+// environment without starting the FortiOS double or creating a consumer.
+func (w *world) configureCA(o options) *client {
 	w.t.Helper()
+	w.ensureCA()
 	c := w.admin()
 	w.caID = id(w, c.must(201, "POST", "/api/v1/ca-profiles", w.caBody("lab ca", o.caExtra)))
 	w.dnsID = id(w, c.must(201, "POST", "/api/v1/dns-profiles", map[string]any{"name": "lab dns", "provider": challtestsrv.ID,
@@ -547,6 +664,15 @@ func (w *world) configure(o options) {
 	w.certID = id(w, c.must(201, "POST", "/api/v1/certificates", map[string]any{"name": "lab wildcard",
 		"names": []string{"*.lab.example.test", "lab.example.test"}, "caProfileId": w.caID, "dnsProfileId": w.dnsID,
 		"environment": o.certEnvironment, "keyPolicy": o.keyPolicy}))
+	return c
+}
+
+// configure creates the profiles, a certificate entry, a consumer and the
+// pairing, all in the lab environment.
+func (w *world) configure(o options) {
+	w.t.Helper()
+	c := w.configureCA(o)
+	w.ensureDev()
 	conn := map[string]any{"name": "lab fw", "adapter": fortios.Type, "host": w.dev.Host, "port": w.dev.Port, "environment": "lab",
 		"pins": []string{w.dev.FactoryPin()}, "token": w.dev.Token, "allowLoopback": true}
 	if o.rootsOnly {
@@ -557,12 +683,13 @@ func (w *world) configure(o options) {
 	w.consumerID = id(w, c.must(201, "POST", "/api/v1/consumers", map[string]any{"name": "lab fw", "adapter": fortios.Type,
 		"connectionProfileId": w.connID, "environment": "lab"}))
 	if !o.noBinding {
-		w.bind(o.endpoints)
+		w.bindWith(c, o.endpoints)
 	}
 }
 
 // caBody is a lab CA profile for the CA of the world.
 func (w *world) caBody(name string, extra map[string]any) map[string]any {
+	w.ensureCA()
 	body := map[string]any{"name": name, "directoryUrl": w.ca.DirectoryURL,
 		"environment": "lab", "tlsRootsPem": w.ca.TLSRootsPEM, "issuerRootsPem": w.ca.IssuerRootPEM, "allowLoopback": true}
 	for k, v := range extra {
@@ -573,10 +700,20 @@ func (w *world) caBody(name string, extra map[string]any) map[string]any {
 
 func (w *world) bind(eps []endpoint) {
 	w.t.Helper()
+	w.ensureDev()
 	if eps == nil {
 		eps = []endpoint{{w.dev.Port, "fw.lab.example.test"}, {w.dev.ServicePort, "vpn.lab.example.test"}}
 	}
 	w.bindingID = w.bindKind(fortios.KindAdminServerCert, nil, eps)
+}
+
+func (w *world) bindWith(c *client, eps []endpoint) {
+	w.t.Helper()
+	w.ensureDev()
+	if eps == nil {
+		eps = []endpoint{{w.dev.Port, "fw.lab.example.test"}, {w.dev.ServicePort, "vpn.lab.example.test"}}
+	}
+	w.bindingID = w.bindKindWith(c, fortios.KindAdminServerCert, nil, eps)
 }
 
 // approve gives an approval the way an administrator does: in a session, with
@@ -615,15 +752,22 @@ func (w *world) approvePair(c *client, certificateID, consumerID, kind string, p
 // bindKind pairs the certificate with one more place on the consumer.
 func (w *world) bindKind(kind string, params map[string]string, eps []endpoint) string {
 	w.t.Helper()
+	return w.bindKindWith(w.admin(), kind, params, eps)
+}
+
+func (w *world) bindKindWith(c *client, kind string, params map[string]string, eps []endpoint) string {
+	w.t.Helper()
 	list := []map[string]any{}
-	for _, e := range eps {
-		list = append(list, map[string]any{"host": w.dev.Host, "port": e.port, "sni": e.sni})
+	if len(eps) > 0 {
+		w.ensureDev()
+		for _, e := range eps {
+			list = append(list, map[string]any{"host": w.dev.Host, "port": e.port, "sni": e.sni})
+		}
 	}
 	body := map[string]any{"certificateId": w.certID, "kind": kind, "endpoints": list}
 	if params != nil {
 		body["params"] = params
 	}
-	c := w.admin()
 	w.approvePair(c, w.certID, w.consumerID, kind, params)
 	return id(w, c.must(201, "POST", "/api/v1/consumers/"+w.consumerID+"/bindings", body))
 }
@@ -631,6 +775,7 @@ func (w *world) bindKind(kind string, params map[string]string, eps []endpoint) 
 // probe observes a listener of the double the way the server does.
 func (w *world) probe(port int) tlsprobe.Result {
 	w.t.Helper()
+	w.ensureDev()
 	p := &tlsprobe.Prober{Now: clock.Real().Now, Timeout: 5 * time.Second}
 	var guard netguard.Guard
 	return p.Probe(w.ctx, guard.Dialer(netguard.Policy{AllowLoopback: true, PrivateOnly: true}), tlsprobe.Request{Host: w.dev.Host, Port: port})

@@ -20,6 +20,7 @@ import (
 )
 
 func TestAgentUpdateLeaseAllowsDownloadAndExplainsExpiry(t *testing.T) {
+	t.Parallel()
 	c, clk, p := newTestChannel(t)
 	installAgentFixture(t, c)
 	ctx := t.Context()
@@ -60,6 +61,7 @@ func TestAgentUpdateLeaseAllowsDownloadAndExplainsExpiry(t *testing.T) {
 }
 
 func TestAgentUpdateVersionGuards(t *testing.T) {
+	t.Parallel()
 	h := identity{Host: Host{Environment: "lab", AgentUpdatePolicy: "manual"}}
 	if canUpdate(h, "1.3.0", "1.2.99") {
 		t.Error("would offer a downgrade")
@@ -73,6 +75,7 @@ func TestAgentUpdateVersionGuards(t *testing.T) {
 }
 
 func TestAgentDownloadRechecksPolicyAfterReadingArtifact(t *testing.T) {
+	t.Parallel()
 	c, _, p := newTestChannel(t)
 	want := installAgentFixture(t, c)
 	ctx := t.Context()
@@ -104,6 +107,7 @@ func TestAgentDownloadRechecksPolicyAfterReadingArtifact(t *testing.T) {
 }
 
 func TestLegacyInspectNarrowsHostOnceAndCancelsWriteLease(t *testing.T) {
+	t.Parallel()
 	c, clk, p := newTestChannel(t)
 	token, secretID := seedLease(t, c, Operation{Kind: ImportPFX, Fingerprint: strings.Repeat("a", 64)}, clk.Now().Add(LeaseDuration))
 	defer token.Zero()
@@ -145,6 +149,7 @@ func installAgentFixture(t *testing.T, c *Channel) string {
 }
 
 func TestAgentUpdateInInspectAndConfirmedBySuccessPoll(t *testing.T) {
+	t.Parallel()
 	c, _, p := newTestChannel(t)
 	want := installAgentFixture(t, c)
 	ctx := t.Context()
@@ -196,6 +201,7 @@ func agentUpdateState(t *testing.T, c *Channel, id string) (state string, deadli
 }
 
 func TestAgentDownloadRequiresMatchingLeaseAndDigest(t *testing.T) {
+	t.Parallel()
 	c, clk, p := newTestChannel(t)
 	installAgentFixture(t, c)
 	ctx := t.Context()
@@ -262,6 +268,7 @@ func TestAgentDownloadRequiresMatchingLeaseAndDigest(t *testing.T) {
 }
 
 func TestAgentDownloadDeadlineExpiresAtLeaseEnd(t *testing.T) {
+	t.Parallel()
 	c, clk, p := newTestChannel(t)
 	installAgentFixture(t, c)
 	ctx := t.Context()
@@ -290,6 +297,7 @@ func TestAgentDownloadDeadlineExpiresAtLeaseEnd(t *testing.T) {
 }
 
 func TestDisablingHostAgentUpdatesCancelsItsLease(t *testing.T) {
+	t.Parallel()
 	c, _, p := newTestChannel(t)
 	installAgentFixture(t, c)
 	ctx := t.Context()
@@ -321,6 +329,7 @@ func TestDisablingHostAgentUpdatesCancelsItsLease(t *testing.T) {
 }
 
 func TestProductionAgentUpdateSpendsApprovalOnce(t *testing.T) {
+	t.Parallel()
 	c, _, p := newTestChannel(t)
 	digest := installAgentFixture(t, c)
 	release := approval.AgentRelease{Version: "1.2.3", SHA256: digest}.Ref()
@@ -384,6 +393,7 @@ func TestProductionAgentUpdateSpendsApprovalOnce(t *testing.T) {
 }
 
 func TestProductionManualPolicyRefusesAutomaticOfferAndDownload(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"queued", "leased"} {
 		t.Run(stage, func(t *testing.T) {
 			c, clk, p := newTestChannel(t)
@@ -434,6 +444,7 @@ func TestProductionManualPolicyRefusesAutomaticOfferAndDownload(t *testing.T) {
 }
 
 func TestLabAndStagingOfferAutomaticAgentUpdates(t *testing.T) {
+	t.Parallel()
 	for _, env := range []string{"lab", "staging"} {
 		t.Run(env, func(t *testing.T) {
 			c, _, p := newTestChannel(t)

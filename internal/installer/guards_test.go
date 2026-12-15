@@ -96,6 +96,7 @@ func mustRefusePurge(t *testing.T, h *fakeHost, want string) {
 
 // Finding 3: a journal left by an earlier installer's uninstall.
 func TestIdleUpdaterJournalAfterUninstallDoesNotBlockNewerRelease(t *testing.T) {
+	t.Parallel()
 	newer := releaseVersion(t, "1.2.4", "")
 	idle := []byte(`{"phase":"","installed":"1.2.3"}`)
 	t.Run("a second uninstall removes it", func(t *testing.T) {
@@ -141,6 +142,7 @@ func TestIdleUpdaterJournalAfterUninstallDoesNotBlockNewerRelease(t *testing.T) 
 
 // Finding 4.2: install.go checkInstallRelease after uninstall.
 func TestAfterUninstallOnlyAStrictlyNewerReleaseInstalls(t *testing.T) {
+	t.Parallel()
 	commitA, commitB := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	for _, tc := range []struct {
 		name, installed, candidate, commit string
@@ -182,6 +184,7 @@ func TestAfterUninstallOnlyAStrictlyNewerReleaseInstalls(t *testing.T) {
 
 // Finding 4.3: checkRemoved's absence checks.
 func TestNewerReleaseNeedsEverythingFromTheOldOneGone(t *testing.T) {
+	t.Parallel()
 	newer := releaseVersion(t, "1.2.4", "")
 	for _, tc := range []struct {
 		name  string
@@ -223,6 +226,7 @@ func TestNewerReleaseNeedsEverythingFromTheOldOneGone(t *testing.T) {
 
 // Finding 4.4: checkUnrecordedData, the guard against adopting foreign content.
 func TestResumeDoesNotAdoptADirectoryWithForeignContent(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	baseline := fresh(t)
 	installHost(t, baseline, d)
@@ -292,6 +296,7 @@ func TestResumeDoesNotAdoptADirectoryWithForeignContent(t *testing.T) {
 
 // Finding 4.5: finishDataPurge after the data-cleared checkpoint.
 func TestPurgeFinishRequiresTheRecordedEmptyQuarantine(t *testing.T) {
+	t.Parallel()
 	prepare := preparedRemoved(t)
 	for _, tc := range []struct {
 		name  string
@@ -352,6 +357,7 @@ func TestPurgeFinishRequiresTheRecordedEmptyQuarantine(t *testing.T) {
 
 // Finding 4.6 and 4.8: states that would let purge or its abandonment act on data.
 func TestPurgeLayoutAndAbandonGuardsEachStandAlone(t *testing.T) {
+	t.Parallel()
 	prepare := preparedRemoved(t)
 	t.Run("data directory present after the checkpoint", func(t *testing.T) {
 		h := cleared(t, prepare)
@@ -424,6 +430,7 @@ func moveBack(h *fakeHost) {
 
 // Finding 4.1: both quarantine identity checks before clearQuarantine.
 func TestPurgeResumeChecksTheQuarantineBeforeDeleting(t *testing.T) {
+	t.Parallel()
 	prepare := preparedRemoved(t)
 	for _, tc := range []struct {
 		name  string
@@ -458,6 +465,7 @@ func TestPurgeResumeChecksTheQuarantineBeforeDeleting(t *testing.T) {
 
 // Finding 4.7: the identity check on the "already installed" no-op.
 func TestAlreadyInstalledChecksTheDataIdentity(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)

@@ -20,8 +20,9 @@ import (
 )
 
 func TestConsoleMonitoringAndRestore(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	site := newSite(t)
+	site := newSeededSite(t)
 	firstToken := tokenLine.FindStringSubmatch(site.mustInit())[1]
 	a := site.open()
 	defer a.Close()
@@ -125,8 +126,8 @@ func TestConsoleMonitoringAndRestore(t *testing.T) {
 }
 
 func TestMetricsDenialsUseConsoleAnonymousBudgetAndAudit(t *testing.T) {
-	site := newSite(t)
-	site.mustInit()
+	t.Parallel()
+	site := newInitializedSite(t)
 	a := site.open()
 	defer a.Close()
 	ctx := t.Context()
@@ -166,8 +167,8 @@ func TestMetricsDenialsUseConsoleAnonymousBudgetAndAudit(t *testing.T) {
 }
 
 func TestHeartbeatRequiresARecentSchedulerPass(t *testing.T) {
-	site := newSite(t)
-	site.mustInit()
+	t.Parallel()
+	site := newInitializedSite(t)
 	a := site.open()
 	defer a.Close()
 	ctx, cancel := context.WithCancel(t.Context())

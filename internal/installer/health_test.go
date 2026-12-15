@@ -49,6 +49,7 @@ func tlsFixture(t *testing.T, now time.Time, host string) ([]byte, tls.Certifica
 }
 
 func TestTLSReadinessPinsCAHostVersionAndNeverRedirects(t *testing.T) {
+	t.Parallel()
 	clk := fakeClock()
 	const host = "console.example.invalid"
 	ca, cert, print := tlsFixture(t, clk.Now(), host)
@@ -130,6 +131,7 @@ func TestTLSReadinessPinsCAHostVersionAndNeverRedirects(t *testing.T) {
 // A managed certificate of another CA answers for a name paired to it. Readiness
 // still has to be proven under the internal CA, by another allowed name.
 func TestTLSReadinessAsksByANameTheInternalCASigns(t *testing.T) {
+	t.Parallel()
 	clk := fakeClock()
 	const managed, signed = "public.example.invalid", "console.example.invalid"
 	_, foreign, _ := tlsFixture(t, clk.Now(), managed)
@@ -179,6 +181,7 @@ func TestTLSReadinessAsksByANameTheInternalCASigns(t *testing.T) {
 // Only a certificate that does not verify moves readiness to the next name. Any
 // other failure is the answer.
 func TestTLSReadinessStopsAtAFailureThatIsNotTheCertificate(t *testing.T) {
+	t.Parallel()
 	clk := fakeClock()
 	const broken, signed = "broken.example.invalid", "console.example.invalid"
 	ca, internal, print := tlsFixture(t, clk.Now(), signed)
@@ -211,6 +214,7 @@ func TestTLSReadinessStopsAtAFailureThatIsNotTheCertificate(t *testing.T) {
 }
 
 func TestAppInitReturnsPublicIdentityWithoutReissuingToken(t *testing.T) {
+	t.Parallel()
 	d := t.TempDir()
 	cfg := app.Config{Listen: "127.0.0.1:8443", AllowedHosts: []string{"127.0.0.1"}, Database: filepath.Join(d, "init.db"), KEKFile: filepath.Join(d, "kek")}
 	var first, second app.InitIdentity

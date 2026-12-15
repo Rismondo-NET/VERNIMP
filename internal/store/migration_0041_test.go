@@ -7,6 +7,7 @@ import (
 )
 
 func TestRecentConfirmationMigrationFillsGapsBefore0041(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	migrations, err := migrationList()
 	if err != nil {
@@ -18,10 +19,7 @@ func TestRecentConfirmationMigrationFillsGapsBefore0041(t *testing.T) {
 			installed[m.version] = m.name
 		}
 	}
-	ref, err := OpenMigrationReference(ctx, 38, installed)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ref := openReferenceAtWithGap(t, ctx, 30, 38, installed)
 	t.Cleanup(func() { _ = ref.Close() })
 	if version, err := SchemaVersion(ctx, ref.SQL()); err != nil || version != 38 {
 		t.Fatalf("expected the reference to start at schema 0038, got %d: %v", version, err)

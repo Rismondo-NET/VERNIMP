@@ -8,6 +8,7 @@ import (
 )
 
 func TestWindowsInventoryDiscovery(t *testing.T) {
+	t.Parallel()
 	discovery := func() *Discovery {
 		return &Discovery{Coverage: map[string]string{
 			"personal_store": "truncated", "iis": "read", "http_sys": "partial", "rdgw": "absent",
@@ -68,6 +69,7 @@ func TestWindowsInventoryDiscovery(t *testing.T) {
 }
 
 func TestExtendedDiscoveryAndStandaloneTomcat(t *testing.T) {
+	t.Parallel()
 	d := Discovery{
 		Coverage: map[string]string{"tomcat": "partial"},
 		Uses:     []CertificateUse{{Provider: "tomcat", Place: "Tomcat 8443 host example.test alias server", Fingerprint: strings.Repeat("a", 64)}},

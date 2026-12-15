@@ -22,6 +22,7 @@ func (readBindingTransport) OutboundHost(context.Context, string) (workerchan.Ho
 }
 
 func TestReadBackDistinguishesEmptyAndInvalidSelections(t *testing.T) {
+	t.Parallel()
 	binding := adapters.Binding{Kind: "rdp_listener"}
 	key := binding.Key()
 	fp := strings.Repeat("a", 64)
@@ -51,6 +52,7 @@ func TestReadBackDistinguishesEmptyAndInvalidSelections(t *testing.T) {
 }
 
 func TestReadBackReturnsErrorAfterAnEmptySelection(t *testing.T) {
+	t.Parallel()
 	first := adapters.Binding{Kind: "rdp_listener"}
 	second := adapters.Binding{Kind: "rdgw"}
 	failed := errors.New("binding read failed")

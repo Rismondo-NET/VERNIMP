@@ -20,6 +20,7 @@ import (
 )
 
 func TestACMESourceLimitSpansPorts(t *testing.T) {
+	t.Parallel()
 	clk := clock.NewFake(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	f := setup(t, clk, nil)
 	p := f.profile(t, "Source limit", dns01)
@@ -46,6 +47,7 @@ func TestACMESourceLimitSpansPorts(t *testing.T) {
 }
 
 func TestACMEInvalidSignaturesDoNotEnterWriteTransaction(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := f.profile(t, "Signature admission", dns01)
 	accountKey := newKey(t, elliptic.P256())
@@ -105,6 +107,7 @@ func TestACMEInvalidSignaturesDoNotEnterWriteTransaction(t *testing.T) {
 }
 
 func TestACMEMissingResolverNamesInboundSetting(t *testing.T) {
+	t.Parallel()
 	_, err := (proofNetwork{}).query(t.Context(), "node.example.test.", dns.TypeTXT)
 	if err == nil || !strings.Contains(err.Error(), "acme_validation_resolvers") {
 		t.Fatalf("missing inbound resolver message: %v", err)
@@ -112,6 +115,7 @@ func TestACMEMissingResolverNamesInboundSetting(t *testing.T) {
 }
 
 func TestACMESignerIsRecheckedBeforeDispatch(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := f.profile(t, "Signing key recheck", dns01)
 	for _, change := range []string{"rollover", "deactivation"} {

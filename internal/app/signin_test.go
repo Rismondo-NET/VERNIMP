@@ -3,6 +3,7 @@ package app
 import "testing"
 
 func TestSignInRedirectComesFromThePublicOrTheListenAddress(t *testing.T) {
+	t.Parallel()
 	const path = "/api/v1/auth/entra/callback"
 	for _, tc := range []struct {
 		public, listen string

@@ -10,6 +10,7 @@ import (
 )
 
 func TestLeaseUsesOnlyTheModeFromItsPoll(t *testing.T) {
+	t.Parallel()
 	c := clock.NewFake(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
 	modes := []string{"deliver", "inspect", "", "deliver, inspect"}
 	var sent []string
@@ -39,6 +40,7 @@ func TestLeaseUsesOnlyTheModeFromItsPoll(t *testing.T) {
 }
 
 func TestLegacyModeWaitsForSupportAndRetriesAnUncertainPoll(t *testing.T) {
+	t.Parallel()
 	c := clock.NewFake(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
 	polls := []Reply{{Status: 204}, {Status: 204, Mode: "inspect"}, {Status: 503},
 		{Status: 204, Mode: "inspect"}, {Status: 204, Mode: "inspect"}}
@@ -62,6 +64,7 @@ func TestLegacyModeWaitsForSupportAndRetriesAnUncertainPoll(t *testing.T) {
 }
 
 func TestConsoleLinkAcceptsOnlyAnHTTPSOrigin(t *testing.T) {
+	t.Parallel()
 	tests := map[string]string{
 		"https://console.lab:8443":      "https://console.lab:8443",
 		"https://[2001:db8::1]:443/":    "https://[2001:db8::1]:443/",

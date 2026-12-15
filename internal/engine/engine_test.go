@@ -82,6 +82,7 @@ func run(t *testing.T, e *Engine) {
 }
 
 func TestCancelledAfterDueSelectionDoesNotRestart(t *testing.T) {
+	t.Parallel()
 	h := &script{steps: []Step{{Name: "read", Do: func(context.Context, Job) error {
 		t.Fatal("a cancelled job ran")
 		return nil
@@ -105,6 +106,7 @@ func TestCancelledAfterDueSelectionDoesNotRestart(t *testing.T) {
 }
 
 func TestDuplicateSubmissionIsOneJob(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	h := &script{steps: []Step{{Name: "a", Do: func(context.Context, Job) error { calls++; return nil }}}}
 	e, _ := setup(t, h)
@@ -124,6 +126,7 @@ func TestDuplicateSubmissionIsOneJob(t *testing.T) {
 }
 
 func TestUnknownOutcomeIsReconciledBeforeRepeating(t *testing.T) {
+	t.Parallel()
 	var log []string
 	applied := false
 	h := &script{steps: []Step{{
@@ -153,6 +156,7 @@ func TestUnknownOutcomeIsReconciledBeforeRepeating(t *testing.T) {
 }
 
 func TestRetriesAreBoundedAndParkTheJob(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	h := &script{steps: []Step{{Name: "a", Do: func(context.Context, Job) error {
 		calls++
@@ -181,6 +185,7 @@ func TestRetriesAreBoundedAndParkTheJob(t *testing.T) {
 }
 
 func TestBackoffGrowsAndIsCapped(t *testing.T) {
+	t.Parallel()
 	p := Policy{BaseDelay: time.Second, MaxDelay: 10 * time.Second, Jitter: 0.2}
 	if p.Backoff(1, 0.5) != time.Second || p.Backoff(3, 0.5) != 4*time.Second || p.Backoff(30, 0.5) != 10*time.Second {
 		t.Fatal(p.Backoff(1, 0.5), p.Backoff(3, 0.5), p.Backoff(30, 0.5))
@@ -191,6 +196,7 @@ func TestBackoffGrowsAndIsCapped(t *testing.T) {
 }
 
 func TestRateLimitPausesOnlyThatHost(t *testing.T) {
+	t.Parallel()
 	calls := map[string]int{}
 	mk := func(name, host string, fail bool) Step {
 		return Step{Name: name,
@@ -233,6 +239,7 @@ func TestRateLimitPausesOnlyThatHost(t *testing.T) {
 }
 
 func TestUnauthorizedIsTerminalOnFirstSight(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	h := &script{steps: []Step{{Name: "a", Do: func(context.Context, Job) error {
 		calls++
@@ -250,6 +257,7 @@ func TestUnauthorizedIsTerminalOnFirstSight(t *testing.T) {
 }
 
 func TestGateRefusesBeforeTheStepRuns(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	h := &script{gate: remote.Errorf(remote.Terminal, "not allowed"), steps: []Step{{Name: "a", Do: func(context.Context, Job) error { calls++; return nil }}}}
 	e, _ := setup(t, h)
@@ -261,6 +269,7 @@ func TestGateRefusesBeforeTheStepRuns(t *testing.T) {
 }
 
 func TestJobsWithOneLockKeyRunInOrder(t *testing.T) {
+	t.Parallel()
 	var order []string
 	h := &script{}
 	h.steps = []Step{{Name: "a", Do: func(_ context.Context, j Job) error {
@@ -289,6 +298,7 @@ func TestJobsWithOneLockKeyRunInOrder(t *testing.T) {
 }
 
 func TestCrashLeavesIntentAndRecoveryReconciles(t *testing.T) {
+	t.Parallel()
 	effects := 0
 	h := &script{steps: []Step{{Name: "a",
 		Do:        func(context.Context, Job) error { effects++; return nil },
@@ -321,6 +331,7 @@ func TestCrashLeavesIntentAndRecoveryReconciles(t *testing.T) {
 // step (the gate, the host lookup, a paused consumer) fails for the moment.
 // The step must stay unknown and be read back before any second side effect.
 func TestOpenIntentSurvivesATransientRefusalAfterRestart(t *testing.T) {
+	t.Parallel()
 	down := remote.Errorf(remote.Retryable, "database is busy")
 	for name, refuse := range map[string]func(*script, bool){
 		"gate fails": func(h *script, on bool) {
@@ -453,6 +464,7 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 // One slow job does not hold up a pass: the others start, and run to the end
 // while it is still going.
 func TestSlowJobDoesNotHoldUpOthers(t *testing.T) {
+	t.Parallel()
 	g := newGated(false)
 	e, _ := setup(t, g)
 	e.Concurrency = 3
@@ -483,6 +495,7 @@ func TestSlowJobDoesNotHoldUpOthers(t *testing.T) {
 // The number of jobs in flight never exceeds the concurrency, and jobs that
 // share a lock key never run together.
 func TestConcurrencyAndLockKeysBoundTheJobsInFlight(t *testing.T) {
+	t.Parallel()
 	g := newGated(false)
 	e, _ := setup(t, g)
 	e.Concurrency = 2
@@ -533,6 +546,7 @@ func TestConcurrencyAndLockKeysBoundTheJobsInFlight(t *testing.T) {
 
 // A job that fails with an error does not keep the jobs after it from starting.
 func TestFailingPassDoesNotStopTheRestOfTheTick(t *testing.T) {
+	t.Parallel()
 	ran := map[string]bool{}
 	h := &script{steps: []Step{{Name: "a", Do: func(_ context.Context, j Job) error { ran[j.IdempotencyKey] = true; return nil }}}}
 	e, _ := setup(t, h)
@@ -559,6 +573,7 @@ func TestFailingPassDoesNotStopTheRestOfTheTick(t *testing.T) {
 // A panic in a step is the job's failure, with the panic as its cause; the
 // process and the other jobs carry on.
 func TestPanicInAStepParksTheJob(t *testing.T) {
+	t.Parallel()
 	g := newGated(true)
 	g.finished = nil
 	e, _ := setup(t, g)
@@ -590,6 +605,7 @@ func TestPanicInAStepParksTheJob(t *testing.T) {
 // A decision about one subject must see all of its jobs, however many other
 // jobs have come since.
 func TestJobsOfSeesPastTheListingCap(t *testing.T) {
+	t.Parallel()
 	h := &script{steps: []Step{{Name: "a", Do: func(context.Context, Job) error { return nil }}}}
 	e, _ := setup(t, h)
 	ctx := context.Background()
@@ -626,6 +642,7 @@ func (f *finishPanics) Finished(context.Context, Job, string, error) error { pan
 // recovery calls Finished again to record the failure, and that second call
 // must not take the process down.
 func TestPanicInFinishedDoesNotCrashTheProcess(t *testing.T) {
+	t.Parallel()
 	h := &finishPanics{}
 	h.steps = []Step{{Name: "a", Do: func(context.Context, Job) error { return nil }}}
 	e, _ := setup(t, h)

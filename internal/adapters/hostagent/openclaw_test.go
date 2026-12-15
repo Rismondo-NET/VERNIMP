@@ -11,6 +11,7 @@ import (
 )
 
 func TestOpenClawGatewayNeedsLiveEndpointAndExactLocalScope(t *testing.T) {
+	t.Parallel()
 	a := New()
 	b := adapters.Binding{Kind: linuxbinding.OpenClaw, Params: map[string]string{
 		"unit": "openclaw-gateway.service", "fullchain_path": "/etc/openclaw/tls/gateway.pem", "key_path": "/etc/openclaw/tls/gateway.key",

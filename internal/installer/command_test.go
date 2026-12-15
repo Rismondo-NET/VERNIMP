@@ -510,6 +510,7 @@ func installHost(t *testing.T, h *fakeHost, dir string) {
 }
 
 func TestInstallFreshThenNoChangesAndStatus(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -530,6 +531,7 @@ func TestInstallFreshThenNoChangesAndStatus(t *testing.T) {
 }
 
 func TestInstallResumesBeforeAndAfterEveryRecordedMutation(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	baseline := fresh(t)
 	installHost(t, baseline, d)
@@ -553,6 +555,7 @@ func TestInstallResumesBeforeAndAfterEveryRecordedMutation(t *testing.T) {
 }
 
 func TestPreflightFindingsAndForcedRecord(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	for _, tc := range []struct {
 		name, want string
@@ -591,6 +594,7 @@ func TestPreflightFindingsAndForcedRecord(t *testing.T) {
 }
 
 func TestInstallChecksReleaseAndTerminalBeforeAnyMutation(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "arm64")
 	h := fresh(t)
 	if _, err := runHost(h, "", "install", "--release", d); err == nil || len(h.writes) != 0 {
@@ -619,6 +623,7 @@ func TestInstallChecksReleaseAndTerminalBeforeAnyMutation(t *testing.T) {
 }
 
 func TestAnswersCustomDataAndRepairPreservesStateContents(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	a := Answers{Listen: "10.20.30.40:9443", AllowedHosts: []string{"10.20.30.40", "console.example.test"}, DataDir: "/srv/console-data"}
@@ -658,6 +663,7 @@ func TestAnswersCustomDataAndRepairPreservesStateContents(t *testing.T) {
 }
 
 func TestReadinessFailureLeavesTimerUnstartedAndResumesWithoutInit(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	h.probeError = errors.New("not ready")
@@ -673,6 +679,7 @@ func TestReadinessFailureLeavesTimerUnstartedAndResumesWithoutInit(t *testing.T)
 }
 
 func TestUninstallRetainsAndPurgeRefusesRunningWrongIDAndForeignData(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)

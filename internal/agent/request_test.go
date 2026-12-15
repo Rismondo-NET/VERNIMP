@@ -8,6 +8,7 @@ import (
 )
 
 func TestAgentRequestLink(t *testing.T) {
+	t.Parallel()
 	status := Status{ConsoleURL: "https://console.example.test:8443/", Hostname: "srv-01.example.test"}
 	if link, err := RequestURL(status); err != nil || link != "https://console.example.test:8443/#requests?host=srv-01.example.test" {
 		t.Fatalf("unexpected request link %q %v", link, err)
@@ -26,6 +27,7 @@ func TestAgentRequestLink(t *testing.T) {
 }
 
 func TestRequestCodeFormatAndAlphabet(t *testing.T) {
+	t.Parallel()
 	if formatRequestCode("ABCDEFGHJK") != "ABCDE FGHJK" || formatRequestCode("ABCDEFGHJ1") != "" || formatRequestCode("") != "" {
 		t.Fatal("request code display is not two groups of five, or shows an invalid code")
 	}
@@ -45,6 +47,7 @@ func TestRequestCodeFormatAndAlphabet(t *testing.T) {
 }
 
 func TestRequestCodeHolderKeepsTheFirstExpiry(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 	var r requestCodes
 	if !r.observe("ABCDEFGHJK", now) || r.observe("ABCDEFGHJK", now.Add(9*time.Minute)) {
@@ -77,6 +80,7 @@ func TestRequestCodeHolderKeepsTheFirstExpiry(t *testing.T) {
 }
 
 func TestLoopDropsCodesOnRefusalOrHold(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{401, 403, 409} {
 		l, _ := testLoop(t,
 			replyStep{"poll", Reply{Status: 204, Mode: "inspect", RequestCode: "ABCDEFGHJK"}, 0},
@@ -94,6 +98,7 @@ func TestLoopDropsCodesOnRefusalOrHold(t *testing.T) {
 }
 
 func TestLoopHoldsTheRequestCodeOutsideStatus(t *testing.T) {
+	t.Parallel()
 	l, c := testLoop(t,
 		replyStep{"poll", Reply{Status: 204, Mode: "inspect", RequestCode: "ABCDEFGHJK"}, 0},
 		replyStep{"poll", Reply{Status: 503, RequestCode: "23456789ZZ"}, 0},
@@ -127,6 +132,7 @@ func TestLoopHoldsTheRequestCodeOutsideStatus(t *testing.T) {
 }
 
 func TestRequestHostNameIsTheEnrolledName(t *testing.T) {
+	t.Parallel()
 	for host, want := range map[string]string{
 		"srv-01.example.test":    "srv-01.example.test",
 		"":                       "this host",
@@ -144,6 +150,7 @@ func TestRequestHostNameIsTheEnrolledName(t *testing.T) {
 // serving the code it holds until a poll answer brings another one or none;
 // the next code then counts its own lifetime from that answer.
 func TestLoopServesAUsedCodeUntilTheNextPollAnswer(t *testing.T) {
+	t.Parallel()
 	l, c := testLoop(t,
 		replyStep{"poll", Reply{Status: 204, Mode: "inspect", RequestCode: "ABCDEFGHJK"}, 0},
 		// The code was used in the console between polls: nothing reaches the agent.

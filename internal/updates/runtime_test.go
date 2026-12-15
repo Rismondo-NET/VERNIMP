@@ -21,6 +21,7 @@ func onMemory(t *testing.T, dir string) bool {
 }
 
 func TestRuntimeDirectoryMustBeOwnPrivateAndInMemory(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		return // the runtime directory is a Linux host feature; it runs on Linux (CI and WSL)
 	}

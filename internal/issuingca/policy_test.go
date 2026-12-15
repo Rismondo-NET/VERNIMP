@@ -6,6 +6,7 @@ import (
 )
 
 func TestIssuingPolicyRequiresDigitalSignature(t *testing.T) {
+	t.Parallel()
 	p := Policy{KeyUsages: []string{"key_encipherment"}}
 	p.SetDefaults("Lab CA")
 	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "digital_signature") {
@@ -18,6 +19,7 @@ func TestIssuingPolicyRequiresDigitalSignature(t *testing.T) {
 }
 
 func TestIssuingPolicyRefusals(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name string
 		set  func(*Policy)

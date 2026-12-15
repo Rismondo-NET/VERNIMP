@@ -30,6 +30,7 @@ func registerActionRoles(rows map[string]authz.Action) {
 const retried = "Retry"
 
 func TestEveryActionChecksTheRoleItNames(t *testing.T) {
+	t.Parallel()
 	typ := reflect.TypeOf(Acting{})
 	for i := range typ.NumMethod() {
 		m := typ.Method(i)

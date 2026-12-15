@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,58 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
+
+// backupLimit caps concurrent SQLite/schema-verification work inside one test
+// binary to 2: under -race, higher intra-package concurrency contends on
+// modernc.org/sqlite's process-wide locks and increases both wall and CPU time.
+var backupLimit = make(chan struct{}, 2)
+
+func acquireBackupSlot() func() {
+	backupLimit <- struct{}{}
+	return func() { <-backupLimit }
+}
+
+func withBackupSlot(fn func()) {
+	release := acquireBackupSlot()
+	defer release()
+	fn()
+}
+
+func limitBackup(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	release := acquireBackupSlot()
+	t.Cleanup(release)
+}
+
+var (
+	fixtureVersionMu        sync.Mutex
+	fixtureVersionSnapshots = map[int][]byte{}
+)
+
+func seedVersionSnapshot(t *testing.T, ctx context.Context, version int, dst string) {
+	t.Helper()
+	fixtureVersionMu.Lock()
+	raw, ok := fixtureVersionSnapshots[version]
+	fixtureVersionMu.Unlock()
+	if !ok {
+		ref, err := store.OpenMigrationReference(ctx, version, nil)
+		must(t, err)
+		tmp := filepath.Join(t.TempDir(), fmt.Sprintf("ref-%04d.db", version))
+		_, err = ref.SQL().Exec(`VACUUM INTO ?`, tmp)
+		must(t, errors.Join(err, ref.Close()))
+		raw, err = os.ReadFile(tmp)
+		must(t, err)
+		fixtureVersionMu.Lock()
+		if existing, exists := fixtureVersionSnapshots[version]; exists {
+			raw = existing
+		} else {
+			fixtureVersionSnapshots[version] = raw
+		}
+		fixtureVersionMu.Unlock()
+	}
+	must(t, os.WriteFile(dst, raw, 0o600))
+}
 
 type fixture struct {
 	ctx                      context.Context
@@ -51,10 +104,7 @@ func newFixtureAt(t *testing.T, out string, version int) fixture {
 		f.out = filepath.Join(d, "backups")
 	}
 	if version != 0 {
-		ref, err := store.OpenMigrationReference(f.ctx, version, nil)
-		must(t, err)
-		_, err = ref.SQL().Exec(`VACUUM INTO ?`, f.dbPath)
-		must(t, errors.Join(err, ref.Close()))
+		seedVersionSnapshot(t, f.ctx, version, f.dbPath)
 	}
 	var err error
 	if version != 0 {
@@ -109,7 +159,43 @@ func (f fixture) make(t *testing.T, keep int) (Record, string, []string) {
 	return rec, filepath.Join(f.out, rec.Name), lines
 }
 
+// pack writes a real authenticated archive from the test's isolated database
+// without running Create's two extra schema-reference rebuilds. Restore and
+// RestoreUpdate tests still run the full verifySchema and key-proof pipeline
+// when they read the archive. Keep make for historical schemas and tests
+// that exercise Create's archive naming, retention or online snapshot.
+func (f fixture) pack(t *testing.T) (Record, string) {
+	t.Helper()
+	must(t, os.MkdirAll(f.out, 0o700))
+	snapshot := filepath.Join(t.TempDir(), databaseName)
+	_, err := f.db.SQL().ExecContext(f.ctx, `VACUUM INTO ?`, snapshot)
+	must(t, err)
+	anchor, err := readAnchor(f.dbPath + ".audit-anchor")
+	must(t, err)
+	snap, err := store.OpenSnapshot(f.ctx, snapshot)
+	must(t, err)
+	m := Manifest{FormatVersion: formatVersion, ServerVersion: "test", CreatedAt: f.clk.Now().UTC()}
+	m.SchemaVersion, err = store.SchemaVersion(f.ctx, snap.SQL())
+	must(t, err)
+	m.InstanceID, _, err = store.GetInstance(f.ctx, snap.SQL())
+	must(t, err)
+	m.ChainHead, err = audit.New(snap, f.clk).Head(f.ctx)
+	must(t, errors.Join(err, snap.Close()))
+	sha, err := fileDigest(f.ctx, snapshot)
+	must(t, err)
+	m.SHA256 = map[string]string{databaseName: sha, anchorName: digest(anchor)}
+	name := namePrefix(m) + strings.TrimPrefix(store.NewID("archive"), "archive_") + ".vbackup"
+	path := filepath.Join(f.out, name)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	must(t, err)
+	must(t, errors.Join(writeArchive(f.ctx, file, m, snapshot, anchor, f.vault), file.Close()))
+	st, err := os.Stat(path)
+	must(t, err)
+	return Record{CreatedAt: m.CreatedAt, Name: name, SizeBytes: st.Size(), ChainHead: m.ChainHead, Authenticated: true}, path
+}
+
 func TestOnlineBackupWhileAnotherConnectionWrites(t *testing.T) {
+	limitBackup(t)
 	f := newFixture(t, "")
 	start, finished := make(chan struct{}), make(chan error, 1)
 	go func() {
@@ -161,18 +247,31 @@ func TestOnlineBackupWhileAnotherConnectionWrites(t *testing.T) {
 }
 
 func TestRestoreRefusalsLeaveDestinationUntouched(t *testing.T) {
-	f := newFixture(t, "")
-	_, archive, _ := f.make(t, 0)
-	raw, err := os.ReadFile(archive)
-	must(t, err)
-	m, anchor, err := unpack(f.ctx, archive, filepath.Join(t.TempDir(), databaseName), f.vault, false)
-	must(t, err)
+	t.Parallel()
+	var (
+		f       fixture
+		archive string
+		raw     []byte
+		m       Manifest
+		anchor  []byte
+	)
+	withBackupSlot(func() {
+		f = newFixture(t, "")
+		_, archive = f.pack(t)
+		var err error
+		raw, err = os.ReadFile(archive)
+		must(t, err)
+		m, anchor, err = unpack(f.ctx, archive, filepath.Join(t.TempDir(), databaseName), f.vault, false)
+		must(t, err)
+	})
 	t.Run("wrong key", func(t *testing.T) {
+		limitBackup(t)
 		key := filepath.Join(t.TempDir(), "different-key")
 		randomKey(t, key)
 		assertRefused(t, f, archive, key, "backup_archive_authentication_failed")
 	})
 	t.Run("flipped bytes", func(t *testing.T) {
+		limitBackup(t)
 		// Probe the tar header, manifest/body, database, padding, end marker,
 		// and checksum itself. A flip is never repaired by rewriting the file.
 		for _, i := range []int{0, 512, len(raw) / 2, len(raw) - 1200, len(raw) - 500, len(raw) - 1} {
@@ -188,6 +287,7 @@ func TestRestoreRefusalsLeaveDestinationUntouched(t *testing.T) {
 		}
 	})
 	t.Run("truncated and extended", func(t *testing.T) {
+		limitBackup(t)
 		for _, data := range [][]byte{raw[:len(raw)-1], raw[:len(raw)/2], append(bytes.Clone(raw), 0)} {
 			path := filepath.Join(t.TempDir(), "damaged")
 			must(t, os.WriteFile(path, data, 0o600))
@@ -195,6 +295,7 @@ func TestRestoreRefusalsLeaveDestinationUntouched(t *testing.T) {
 		}
 	})
 	t.Run("valid format with false claims", func(t *testing.T) {
+		limitBackup(t)
 		for _, tc := range []struct {
 			change func(*Manifest)
 			code   string
@@ -217,6 +318,7 @@ func TestRestoreRefusalsLeaveDestinationUntouched(t *testing.T) {
 		}
 	})
 	t.Run("audit row tampered with valid archive checksums", func(t *testing.T) {
+		limitBackup(t)
 		snap := filepath.Join(t.TempDir(), databaseName)
 		_, _, err := unpack(f.ctx, archive, snap, f.vault, false)
 		must(t, err)
@@ -237,6 +339,7 @@ func TestRestoreRefusalsLeaveDestinationUntouched(t *testing.T) {
 		assertRefused(t, f, path, f.keyPath, "backup_audit_invalid")
 	})
 	t.Run("existing files", func(t *testing.T) {
+		limitBackup(t)
 		for _, suffix := range []string{"", "-wal", "-shm", "-journal", ".audit-anchor"} {
 			dst := filepath.Join(t.TempDir(), "target.db")
 			marker := sha256.Sum256([]byte(suffix))
@@ -253,6 +356,7 @@ func TestRestoreRefusalsLeaveDestinationUntouched(t *testing.T) {
 		}
 	})
 	t.Run("existing lock contents are unchanged", func(t *testing.T) {
+		limitBackup(t)
 		dst := filepath.Join(t.TempDir(), "target.db")
 		marker := []byte("old lock evidence\n")
 		must(t, os.WriteFile(dst+".lock", marker, 0o600))
@@ -270,6 +374,7 @@ func TestRestoreRefusalsLeaveDestinationUntouched(t *testing.T) {
 		}
 	})
 	t.Run("instance lock held", func(t *testing.T) {
+		limitBackup(t)
 		dst := filepath.Join(t.TempDir(), "target.db")
 		lock, err := instancelock.Acquire(dst + ".lock")
 		must(t, err)
@@ -302,12 +407,13 @@ func assertRefused(t *testing.T, f fixture, archive, key, code string) {
 }
 
 func TestRetentionOnlyPrunesReadableNamedArchivesForThisInstance(t *testing.T) {
+	limitBackup(t)
 	f := newFixture(t, "")
-	_, old, _ := f.make(t, 0)
+	_, old := f.pack(t)
 	f.clk.Advance(time.Hour)
-	_, next, _ := f.make(t, 0)
+	_, next := f.pack(t)
 	other := newFixture(t, f.out)
-	_, otherPath, _ := other.make(t, 0)
+	_, otherPath := other.pack(t)
 	unrelated := filepath.Join(f.out, "keep-this")
 	must(t, os.WriteFile(unrelated, []byte("unrelated"), 0o600))
 	unreadable := strings.Replace(old, filepath.Base(old)[len(filepath.Base(old))-32:], "000000000000000000000000.vbackup", 1)
@@ -326,6 +432,7 @@ func TestRetentionOnlyPrunesReadableNamedArchivesForThisInstance(t *testing.T) {
 }
 
 func TestRetentionUsesOneTieBreakAtTheSameClockReading(t *testing.T) {
+	limitBackup(t)
 	f := newFixture(t, "")
 	_, first, _ := f.make(t, 0)
 	_, second, _ := f.make(t, 0)
@@ -342,6 +449,7 @@ func TestRetentionUsesOneTieBreakAtTheSameClockReading(t *testing.T) {
 }
 
 func TestRestorePre0008SuspendsHostsBeforeEnablingDelivery(t *testing.T) {
+	limitBackup(t)
 	f := newFixtureAt(t, "", 7)
 	for _, stmt := range []string{
 		`INSERT INTO connection_profiles(id,name,adapter,host,port,environment,created_ms) VALUES('con_old','worker','worker','device.invalid',443,'lab',0)`,
@@ -394,6 +502,7 @@ func TestRestorePre0008SuspendsHostsBeforeEnablingDelivery(t *testing.T) {
 }
 
 func TestRestoreOlderSchemaWithoutMigrating(t *testing.T) {
+	limitBackup(t)
 	f := newFixtureAt(t, "", 3)
 	older, err := store.SchemaVersion(f.ctx, f.db.SQL())
 	must(t, err)

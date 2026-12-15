@@ -18,6 +18,7 @@ import (
 )
 
 func TestLinuxPollAuditsReceiptPruningAndQuarantineOnce(t *testing.T) {
+	t.Parallel()
 	c, _, peer := newTestChannel(t)
 	ctx := t.Context()
 	binding := Binding{Kind: linuxbinding.PEM, Params: map[string]string{"certificate_path": "/etc/web-tls/current.pem"}}
@@ -60,6 +61,7 @@ func TestLinuxPollAuditsReceiptPruningAndQuarantineOnce(t *testing.T) {
 }
 
 func TestWorkerRefusesOtherPlatformBindings(t *testing.T) {
+	t.Parallel()
 	linux := identity{Host: Host{Linux: &linuxbinding.HostScope{Arch: "amd64"}}}
 	windows := identity{}
 	for _, probe := range []struct {
@@ -77,6 +79,7 @@ func TestWorkerRefusesOtherPlatformBindings(t *testing.T) {
 }
 
 func TestPKCS12PasswordOnlyOpensForTheOwningLinuxHost(t *testing.T) {
+	t.Parallel()
 	c, _, p := newTestChannel(t)
 	scope := &linuxbinding.HostScope{Arch: "arm64", Paths: []string{"/etc/tls"}, Units: []string{"app.service"}, PKCS12Units: []string{"app.service"}}
 	if _, err := c.PollBinary(t.Context(), p, "1.2.3", "", AgentPoll{Linux: scope}); err != nil {
@@ -113,6 +116,7 @@ func TestPKCS12PasswordOnlyOpensForTheOwningLinuxHost(t *testing.T) {
 }
 
 func TestOpenClawOperationsRequireCurrentServiceAndBothPaths(t *testing.T) {
+	t.Parallel()
 	b := Binding{Kind: linuxbinding.OpenClaw, Params: map[string]string{
 		"unit": "gateway.service", "fullchain_path": "/etc/tls/gateway.pem", "key_path": "/etc/keys/gateway.key",
 	}}
@@ -136,6 +140,7 @@ func TestOpenClawOperationsRequireCurrentServiceAndBothPaths(t *testing.T) {
 }
 
 func TestPKCS12UnitRequiresExplicitHostAdvertisement(t *testing.T) {
+	t.Parallel()
 	b := Binding{Kind: linuxbinding.PFXUnit, Params: map[string]string{
 		"unit": "app.service", "pkcs12_path": "/etc/tls/app.p12", "password_secret_id": "sec_app",
 	}}
@@ -155,6 +160,7 @@ func TestPKCS12UnitRequiresExplicitHostAdvertisement(t *testing.T) {
 }
 
 func TestPKCS12ImportRechecksEveryPlannedGrant(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"before lease", "before download"} {
 		t.Run(step, func(t *testing.T) {
 			ctx := t.Context()

@@ -10,6 +10,7 @@ import (
 // The payload's reply names an unfinished first LDAPS setup; the status keeps
 // only the phases the payload records, and clears it when a reply says none.
 func TestStatusCarriesAnUnfinishedLdapsSetup(t *testing.T) {
+	t.Parallel()
 	l, _ := testLoop(t,
 		replyStep{"poll", Reply{Status: 204, Mode: "deliver", LdapsInitialize: "written"}, 0},
 		replyStep{"poll", Reply{Status: 204, Mode: "deliver", LdapsInitialize: "elsewhere"}, 0},
@@ -32,6 +33,7 @@ func TestStatusCarriesAnUnfinishedLdapsSetup(t *testing.T) {
 // The tray says what waits and where to settle it, and the System page says
 // why no agent update is fetched.
 func TestTrayNamesAnUnfinishedLdapsSetup(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	v := describeTray(Status{Condition: "connected", Mode: "deliver", LastContact: now, LdapsSetup: "intent"}, now)
 	if v.glyph != trayAttention || v.title != "Needs attention" || !strings.Contains(v.summary, "first LDAPS setup") || !strings.Contains(v.summary, "VERNIMP console") {

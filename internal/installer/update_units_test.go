@@ -23,6 +23,7 @@ func updateHostOn(t *testing.T) (*fakeHost, *UpdateHost) {
 const goodShow = "LoadState=loaded\nActiveState=inactive\nResult=success\nFragmentPath=/etc/systemd/system/vernimp-update-backup.service\nConditionResult=yes\nInvocationID=0123456789abcdef0123456789abcdef\nExecMainStatus=0\n"
 
 func TestUnitStatusIsParsedFromEveryRequiredProperty(t *testing.T) {
+	t.Parallel()
 	got, err := parseUnitStatus(goodShow)
 	if err != nil || got != (UnitStatus{Load: "loaded", Active: "inactive", Result: "success", Fragment: "/etc/systemd/system/vernimp-update-backup.service", Condition: "yes", Invocation: "0123456789abcdef0123456789abcdef"}) {
 		t.Fatalf("%+v %v", got, err)
@@ -55,6 +56,7 @@ func TestUnitStatusIsParsedFromEveryRequiredProperty(t *testing.T) {
 }
 
 func TestUpdateHostReportsOnlyManagedUnits(t *testing.T) {
+	t.Parallel()
 	h, u := updateHostOn(t)
 	ctx := context.Background()
 	for _, name := range units {
@@ -78,6 +80,7 @@ func TestUpdateHostReportsOnlyManagedUnits(t *testing.T) {
 }
 
 func TestOnlyTheUpdateHelpersStartWithoutWaiting(t *testing.T) {
+	t.Parallel()
 	h, u := updateHostOn(t)
 	ctx := context.Background()
 	before := len(h.writes)
@@ -109,6 +112,7 @@ func TestOnlyTheUpdateHelpersStartWithoutWaiting(t *testing.T) {
 // never started that way any more. Stopping them, and starting the daemon, stay
 // as they were.
 func TestControlNoLongerStartsAnUpdateHelperAndKeepsTheRest(t *testing.T) {
+	t.Parallel()
 	h, u := updateHostOn(t)
 	ctx := context.Background()
 	for _, name := range []string{UpdateBackup, UpdateRestore} {
@@ -127,6 +131,7 @@ func TestControlNoLongerStartsAnUpdateHelperAndKeepsTheRest(t *testing.T) {
 }
 
 func TestReloadUnitsAsksSystemdToReadTheUnitsAgain(t *testing.T) {
+	t.Parallel()
 	h, u := updateHostOn(t)
 	before := len(h.writes)
 	require(t, u.ReloadUnits(context.Background()))
@@ -140,6 +145,7 @@ func TestReloadUnitsAsksSystemdToReadTheUnitsAgain(t *testing.T) {
 }
 
 func TestRenderUnitIsTheOneRenderingForInstallerAndUpdater(t *testing.T) {
+	t.Parallel()
 	data := []byte("[Service]\nWorkingDirectory=/var/lib/vernimp\nStateDirectory=vernimp\nStateDirectoryMode=0750\nExecStart=/opt/vernimp/current/vernimpd-backup -out /var/lib/vernimp/backups x\n")
 	got, err := RenderUnit("vernimpd-backup.service", data, "/srv/vernimp")
 	if err != nil || !strings.Contains(string(got), "WorkingDirectory=/srv/vernimp\n") || !strings.Contains(string(got), "ReadWritePaths=/srv/vernimp\n") || !strings.Contains(string(got), "-out /srv/vernimp/backups ") {
@@ -152,6 +158,7 @@ func TestRenderUnitIsTheOneRenderingForInstallerAndUpdater(t *testing.T) {
 }
 
 func TestUninstallRemovesTheUpdateStagingTreeAndAJournalAtRest(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -179,6 +186,7 @@ func TestUninstallRemovesTheUpdateStagingTreeAndAJournalAtRest(t *testing.T) {
 // update has no staging tree; uninstall retired the empty /opt/vernimp and
 // then failed removing the absent staging tree, leaving the phase "removing".
 func TestUninstallWithoutAStagingTreeFinishesAndAllowsANewerRelease(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -198,6 +206,7 @@ func TestUninstallWithoutAStagingTreeFinishesAndAllowsANewerRelease(t *testing.T
 }
 
 func TestUninstallRefusesWhileAnUpdateIsInFlightAndKeepsItsFiles(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)

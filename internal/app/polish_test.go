@@ -61,8 +61,8 @@ func eventually(t *testing.T, what string, done func() bool) {
 // A name covered only by a managed certificate has a certificate from the first
 // moment of a start: console_names does not open and close again.
 func TestARestartDoesNotReopenTheConsoleNamesAlert(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	// The internal CA of this installation may not sign this name.
 	s.cfg.AllowedHosts = append(s.cfg.AllowedHosts, "console.example.org")
 	history := func(a *App) (rows, occurrences, open int) {
@@ -99,8 +99,8 @@ func TestARestartDoesNotReopenTheConsoleNamesAlert(t *testing.T) {
 // The running server notices the backup another process records, as the backup
 // unit does, and closes backup_stale.
 func TestARecordedBackupClosesTheStaleAlert(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	a, _ := start(t, s)
 	stale := func(want bool) {
 		t.Helper()

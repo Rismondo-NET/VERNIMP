@@ -44,6 +44,7 @@ func testLoop(t *testing.T, steps ...replyStep) (*Loop, *clock.Fake) {
 }
 
 func TestExpiredPollLeaseDoesNotReachOperations(t *testing.T) {
+	t.Parallel()
 	l, c := testLoop(t,
 		replyStep{"poll", Reply{Status: 200, LeaseSeconds: 12, Mode: "inspect"}, 10 * time.Second},
 		replyStep{"finish", Reply{}, 0},
@@ -58,6 +59,7 @@ func TestExpiredPollLeaseDoesNotReachOperations(t *testing.T) {
 }
 
 func TestReportFailureDoesNotRepeatOperation(t *testing.T) {
+	t.Parallel()
 	l, _ := testLoop(t,
 		replyStep{"poll", Reply{Status: 200, LeaseSeconds: 12}, 0},
 		replyStep{"execute", Reply{HasReport: true, Failed: true}, 0},
@@ -73,6 +75,7 @@ func TestReportFailureDoesNotRepeatOperation(t *testing.T) {
 }
 
 func TestOperationOverrunningLeaseFinishesWithoutReport(t *testing.T) {
+	t.Parallel()
 	l, _ := testLoop(t,
 		replyStep{"poll", Reply{Status: 200, LeaseSeconds: 12}, 0},
 		replyStep{"execute", Reply{HasReport: true}, 11 * time.Second},
@@ -84,6 +87,7 @@ func TestOperationOverrunningLeaseFinishesWithoutReport(t *testing.T) {
 }
 
 func TestPollAuthRefusalPreservesLastContact(t *testing.T) {
+	t.Parallel()
 	l, c := testLoop(t,
 		replyStep{"poll", Reply{Status: 204, Mode: "inspect"}, 0},
 		replyStep{"poll", Reply{Status: 403}, 40 * time.Second},
@@ -102,6 +106,7 @@ func TestPollAuthRefusalPreservesLastContact(t *testing.T) {
 }
 
 func TestBridgeFailureStopsLoop(t *testing.T) {
+	t.Parallel()
 	c := clock.NewFake(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
 	l := NewLoop(c, func(Request, time.Duration) (Reply, error) {
 		return Reply{}, errors.New("bridge stopped")
@@ -112,6 +117,7 @@ func TestBridgeFailureStopsLoop(t *testing.T) {
 }
 
 func TestStatusJSONUsesOnlyPublicMetadata(t *testing.T) {
+	t.Parallel()
 	l, _ := testLoop(t, replyStep{"poll", Reply{Status: 204, Mode: "inspect"}, 0})
 	if _, err := l.cycle(context.Background()); err != nil {
 		t.Fatal(err)

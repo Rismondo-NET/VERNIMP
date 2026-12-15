@@ -82,6 +82,7 @@ func handEdit(t *testing.T, h *fakeHost) {
 }
 
 func TestReconfigureChangesOnlyTheTwoValuesAndRestarts(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	editConfig(t, h, noDevices, `"device_allow_cidrs":    [ "10.1.2.0/24" ]`)
 	f := h.files[configPath]
@@ -130,6 +131,7 @@ func TestReconfigureChangesOnlyTheTwoValuesAndRestarts(t *testing.T) {
 }
 
 func TestReconfigureAbsentKeyKeepsTheValueAndWarns(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	_, err := applyAnswers(h, newAnswers)
 	require(t, err)
@@ -150,6 +152,7 @@ func TestReconfigureAbsentKeyKeepsTheValueAndWarns(t *testing.T) {
 }
 
 func TestReconfigureStoppedServiceIsNotStarted(t *testing.T) {
+	t.Parallel()
 	for _, active := range []string{"inactive", "failed"} {
 		t.Run(active, func(t *testing.T) {
 			h := namedHost(t)
@@ -172,6 +175,7 @@ func TestReconfigureStoppedServiceIsNotStarted(t *testing.T) {
 }
 
 func TestReconfigureRefusesWithoutWriting(t *testing.T) {
+	t.Parallel()
 	many := make([]string, 33)
 	for i := range many {
 		many[i] = `"h` + strings.Repeat("a", i+1) + `.example.net"`
@@ -267,6 +271,7 @@ func TestReconfigureRefusesWithoutWriting(t *testing.T) {
 }
 
 func TestReconfigureCommandGates(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	giveAnswers(h, newAnswers)
 	writes := len(h.writes)
@@ -295,6 +300,7 @@ func TestReconfigureCommandGates(t *testing.T) {
 }
 
 func TestReconfigureOnATerminalAsksAndConfirms(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	writes := len(h.writes)
 	terminal := reconfigureRequest{terminal: true}
@@ -328,6 +334,7 @@ func TestReconfigureOnATerminalAsksAndConfirms(t *testing.T) {
 // Every write of a change, the restart included, is interrupted before and after
 // it, as a crash. Running the same command again must finish it.
 func TestReconfigureCrashAtEveryWriteIsFinishedByRunningAgain(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	prepare := func() *fakeHost {
 		h := fresh(t)
@@ -380,6 +387,7 @@ func interrupted(t *testing.T, h *fakeHost) {
 }
 
 func TestUnfinishedReconfigureIsReportedAndGuardsOthers(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -403,6 +411,7 @@ func TestUnfinishedReconfigureIsReportedAndGuardsOthers(t *testing.T) {
 }
 
 func TestUnfinishedReconfigureDoesNotOverwriteALaterEdit(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	interrupted(t, h)
 	editConfig(t, h, installedHosts, `"allowed_hosts": ["127.0.0.1", "third.example.net"]`)
@@ -423,6 +432,7 @@ func TestUnfinishedReconfigureDoesNotOverwriteALaterEdit(t *testing.T) {
 }
 
 func TestReconfigureRefusesAnInvalidJournal(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	interrupted(t, h)
 	f := h.files[namesPath]
@@ -435,6 +445,7 @@ func TestReconfigureRefusesAnInvalidJournal(t *testing.T) {
 }
 
 func TestRestartFailureIsReportedAndCanBeUndone(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	h.fail = len(h.writes) + 4 // the restart
 	if _, err := applyAnswers(h, newAnswers); err == nil || !strings.Contains(err.Error(), "could not be restarted") {
@@ -449,6 +460,7 @@ func TestRestartFailureIsReportedAndCanBeUndone(t *testing.T) {
 }
 
 func TestReadinessFailureAfterRestartSaysSo(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	h.probeError = errInterrupt
 	if _, err := applyAnswers(h, newAnswers); err == nil || !strings.Contains(err.Error(), "readiness could not be verified") || !strings.Contains(err.Error(), "restore the previous settings") {
@@ -460,6 +472,7 @@ func TestReadinessFailureAfterRestartSaysSo(t *testing.T) {
 }
 
 func TestStatusReportsAHandEditAndAdoptRecordsIt(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	handEdit(t, h)
 	edited := h.files[configPath]
@@ -501,6 +514,7 @@ func TestStatusReportsAHandEditAndAdoptRecordsIt(t *testing.T) {
 }
 
 func TestStatusDoesNotPrintCredentialsFromTheFile(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	editConfig(t, h, noPublicURL, `"public_url": "https://user:hunter2@127.0.0.1"`)
 	out, err := runHost(h, "", "status")
@@ -514,6 +528,7 @@ func TestStatusDoesNotPrintCredentialsFromTheFile(t *testing.T) {
 }
 
 func TestAdoptRefusesWithoutRecording(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		old, new, want string
 	}{
@@ -540,6 +555,7 @@ func TestAdoptRefusesWithoutRecording(t *testing.T) {
 }
 
 func TestAdoptCrashAtEveryWriteIsFinishedByRunningAgain(t *testing.T) {
+	t.Parallel()
 	for i := range 2 {
 		for _, after := range []bool{false, true} {
 			h := namedHost(t)
@@ -558,6 +574,7 @@ func TestAdoptCrashAtEveryWriteIsFinishedByRunningAgain(t *testing.T) {
 }
 
 func TestReconfigureRecordsAHandEditItKeeps(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	handEdit(t, h)
 	// The same values as in the file: nothing to write there, only to record,
@@ -577,6 +594,7 @@ func TestReconfigureRecordsAHandEditItKeeps(t *testing.T) {
 }
 
 func TestNewerReleaseInstallsOnRetainedDataAfterReconfigureAndAdopt(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(*testing.T, *fakeHost){
 		"reconfigure": func(t *testing.T, h *fakeHost) { _, err := applyAnswers(h, newAnswers); require(t, err) },
 		"adopt": func(t *testing.T, h *fakeHost) {
@@ -619,6 +637,7 @@ func TestNewerReleaseInstallsOnRetainedDataAfterReconfigureAndAdopt(t *testing.T
 }
 
 func TestPurgeRemovesTheNamesRecord(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	_, err := applyAnswers(h, newAnswers)
 	require(t, err)
@@ -632,6 +651,7 @@ func TestPurgeRemovesTheNamesRecord(t *testing.T) {
 }
 
 func TestSetNames(t *testing.T) {
+	t.Parallel()
 	two := consoleNames{AllowedHosts: []string{"a.example.net", "::1"}, PublicURL: "https://a.example.net"}
 	for name, test := range map[string]struct{ in, want string }{
 		"one line": {
@@ -670,6 +690,7 @@ func TestSetNames(t *testing.T) {
 }
 
 func TestReinstallRefusesAnEditedIdentity(t *testing.T) {
+	t.Parallel()
 	for name, edit := range map[string][]string{
 		"listen":   {`"listen": "127.0.0.1:8443"`, `"listen": "127.0.0.1:9443"`},
 		"database": {`/var/lib/vernimp/vernimp.db`, `/var/lib/vernimp/other.db`},

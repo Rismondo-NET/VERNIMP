@@ -8,11 +8,9 @@ import (
 // Migration 0064 keeps an existing OpenID Connect configuration as it is and
 // marks it as OIDC, with no SAML values and no login label.
 func TestSignInProtocolUpgradeKeepsTheOIDCConfiguration(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, 63, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 63)
 	defer db.Close()
 	migrationFixtures(t, db, `
 		INSERT INTO sign_in_settings(id,version,tenant_id,client_id,local_sign_in,active,secret_id,certificate_pem,
@@ -54,6 +52,7 @@ func TestSignInProtocolUpgradeKeepsTheOIDCConfiguration(t *testing.T) {
 // SAML settings round-trip, an empty protocol is written as OIDC, and a SAML
 // flow can carry its own synthetic credential identifier.
 func TestSignInSettingsStoreTheProtocolAndSAMLValues(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db := open(t)
 	q := db.SQL()

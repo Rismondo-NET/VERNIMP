@@ -17,7 +17,7 @@ BeforeAll {
     # Runs $Body while the current user may not read a key the suite itself made under HKCU, then
     # takes the rule off again (the owner may always do that).
     function Invoke-WithUnreadableKey([string] $Path, [scriptblock] $Body) {
-        if ($Path -notlike 'HKCU:\Software\Classes\VernimpTest-*') { throw 'test_key_only' }
+        if ($Path -notlike 'HKCU:\VernimpTest-*') { throw 'test_key_only' }
         $open = { [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Path.Substring(6), [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Security.AccessControl.RegistryRights]'ChangePermissions') }
         $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
         try { $rule = [Security.AccessControl.RegistryAccessRule]::new($identity.User, [Security.AccessControl.RegistryRights]'QueryValues,EnumerateSubKeys', 'Deny') }
@@ -37,13 +37,15 @@ BeforeAll {
         $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
         return @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $true))
     }
-    # Stand-ins for HKLM and HKCU policy keys, under a per-run key of the current user's own classes.
-    $registryRoot = 'HKCU:\Software\Classes\VernimpTest-' + [Guid]::NewGuid().ToString('N')
-    $userRegistryRoot = 'HKCU:\Software\Classes\VernimpTest-user-' + [Guid]::NewGuid().ToString('N')
+    # Stand-ins for HKLM and HKCU policy keys, under a per-run key directly in HKCU
+    # (avoiding Software\Classes, where PowerShell's RegistryProvider enumerates thousands of
+    # class keys on every missing-key lookup).
+    $registryRoot = 'HKCU:\VernimpTest-' + [Guid]::NewGuid().ToString('N')
+    $userRegistryRoot = 'HKCU:\VernimpTest-user-' + [Guid]::NewGuid().ToString('N')
 }
 AfterAll {
     foreach ($root in @($registryRoot, $userRegistryRoot)) {
-        if ($root -and $root -like 'HKCU:\Software\Classes\VernimpTest-*' -and (Test-Path -LiteralPath $root)) { Remove-Item -LiteralPath $root -Recurse }
+        if ($root -and $root -like 'HKCU:\VernimpTest-*' -and (Test-Path -LiteralPath $root)) { Remove-Item -LiteralPath $root -Recurse }
     }
 }
 Describe 'Read-only is the default and delivery needs the typed word' {

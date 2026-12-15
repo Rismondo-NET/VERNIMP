@@ -26,6 +26,7 @@ func (l *testConsoleListener) ConsoleListener() (netip.AddrPort, bool) {
 func (*testConsoleListener) Serves(name string) bool { return name == "console.example.test" }
 
 func TestConsoleTLSEndpointUsesOnlyDirectDeviceAddresses(t *testing.T) {
+	t.Parallel()
 	list := func(entries ...string) netguard.AddressList {
 		t.Helper()
 		l, err := netguard.ParseAddressList(entries)
@@ -68,6 +69,7 @@ func TestConsoleTLSEndpointUsesOnlyDirectDeviceAddresses(t *testing.T) {
 }
 
 func TestDirectConsoleProbeDoesNotGrantDeviceAccess(t *testing.T) {
+	t.Parallel()
 	l := &testConsoleListener{listen: "10.3.0.5:8443", active: true}
 	d := Deployer{Local: l}
 	a := vernimpconsole.New()

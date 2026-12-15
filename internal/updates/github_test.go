@@ -30,6 +30,7 @@ type routeLocal struct {
 }
 
 func TestGitHubSignatureFailureOpensAlertForRelease(t *testing.T) {
+	t.Parallel()
 	s, _, _ := holdService(t)
 	s.CanCheck = func(context.Context) error { return nil }
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -62,6 +63,7 @@ func TestGitHubSignatureFailureOpensAlertForRelease(t *testing.T) {
 }
 
 func TestGitHubOffersUnsignedReleaseOnlyWithoutTrust(t *testing.T) {
+	t.Parallel()
 	commit := strings.Repeat("c", 40)
 	archive := githubdouble.Asset{ID: 2, Name: AssetName("1.2.3"), Size: 512, State: "uploaded", Digest: "sha256:" + strings.Repeat("a", 64)}
 	sidecar := githubdouble.Asset{ID: 3, Name: SignatureName("1.2.3")}
@@ -143,6 +145,7 @@ func testReleasePins(t *testing.T) Pins {
 }
 
 func TestV0117ReleaseFilterNeedsAnArchiveOnlyBridge(t *testing.T) {
+	t.Parallel()
 	archive := releaseAsset{ID: 2, Name: "vernimp-0.1.18.tar.gz", Size: 512, State: "uploaded", Digest: "sha256:" + strings.Repeat("a", 64)}
 	bridge := release{ID: 1, Tag: "v0.1.18", Assets: []releaseAsset{archive}}
 	// Qualification from the v0.1.17 tag. The other rules are unchanged by
@@ -176,6 +179,7 @@ func (r routeLocal) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func TestGitHubChecksReleaseAndAsset(t *testing.T) {
+	t.Parallel()
 	body := []byte("release media")
 	hash := fmt.Sprintf("sha256:%x", sha256.Sum256(body))
 	commit := strings.Repeat("e", 40)
@@ -382,6 +386,7 @@ func TestGitHubChecksReleaseAndAsset(t *testing.T) {
 }
 
 func TestGitHubRefusesUnapprovedRedirectAndBoundsBody(t *testing.T) {
+	t.Parallel()
 	c := Candidate{Version: "1.2.3", ReleaseID: 1, AssetID: 2, Size: 16, Digest: strings.Repeat("0", 64), Commit: strings.Repeat("a", 40)}
 	for _, stall := range []bool{false, true} {
 		t.Run(fmt.Sprint(stall), func(t *testing.T) {

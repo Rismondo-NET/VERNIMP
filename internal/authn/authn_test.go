@@ -10,11 +10,14 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 func newService(t *testing.T) (*Service, *clock.Fake) {
 	t.Helper()
-	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "v.db"))
+	dbPath := filepath.Join(t.TempDir(), "v.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(context.Background(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,6 +29,7 @@ func newService(t *testing.T) (*Service, *clock.Fake) {
 // Naming many accounts must not make the server forget that one account is
 // being attacked.
 func TestSprayingNamesDoesNotResetTheSlowdownOfAnAccount(t *testing.T) {
+	t.Parallel()
 	s, clk := newService(t)
 	for i := 0; i < freeAttempts+2; i++ {
 		s.count(false, "user:victim", "source:198.51.100.1")
@@ -67,6 +71,7 @@ func TestSprayingNamesDoesNotResetTheSlowdownOfAnAccount(t *testing.T) {
 }
 
 func TestFailuresAreForgottenAfterAQuietHour(t *testing.T) {
+	t.Parallel()
 	s, clk := newService(t)
 	for i := 0; i < freeAttempts+3; i++ {
 		s.count(false, "user:a")

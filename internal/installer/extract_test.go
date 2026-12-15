@@ -9,6 +9,7 @@ import (
 )
 
 func TestExtractReleaseReusesInstallerVerifier(t *testing.T) {
+	t.Parallel()
 	dir, _ := testRelease(t, "amd64")
 	b, err := VerifyRelease(dir, "amd64")
 	require(t, err)
@@ -24,6 +25,7 @@ func TestExtractReleaseReusesInstallerVerifier(t *testing.T) {
 }
 
 func TestExtractReleaseRefusesLinkedAndEscapingEntries(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		kind byte

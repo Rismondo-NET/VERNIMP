@@ -90,6 +90,9 @@ func newApp(ctx context.Context, dir string, clk clock.Clock, probePort int) *ap
 		Log: logging.New(io.Discard, slog.LevelError), Version: "windows-worker-test",
 	})
 	check(err)
+	// Commands drive the fake clock. Complete each pass before reporting
+	// success so the next command never races the previous database write.
+	a.Engine.Concurrency = 1
 	check(a.EnsureInternalCA(ctx))
 	return a
 }

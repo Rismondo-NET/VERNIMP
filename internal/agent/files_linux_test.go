@@ -53,6 +53,7 @@ import (
 )
 
 func TestLinuxFreshInstallRejectsRetainedState(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(t.TempDir(), "10-local-scope.conf")
 	files := []string{path}
@@ -81,6 +82,7 @@ func TestLinuxFreshInstallRejectsRetainedState(t *testing.T) {
 }
 
 func TestLinuxConfigMustFitOnRestart(t *testing.T) {
+	t.Parallel()
 	config := linuxConfig{Server: "https://worker.lab.test", Hostname: "host.lab.test",
 		InstalledDigest: linuxDigest([]byte("old")), InstalledVersion: "1.2.3",
 		Units: map[string]linuxUnit{"web.service": {Profile: linuxbinding.Generic, Action: "reload", Test: []string{"/usr/bin/check", "ok"}}}}
@@ -102,6 +104,7 @@ func TestLinuxConfigMustFitOnRestart(t *testing.T) {
 }
 
 func TestLinuxUpdateRefusesUntrustedDigestBeforeDownloading(t *testing.T) {
+	t.Parallel()
 	u, target := linuxStageFixture(t, "1.2.3", "1.2.4", true)
 	target.SHA256 = linuxDigest([]byte("untrusted"))
 	if err := u.stage(target, u.clock.Now().Add(time.Minute)); err == nil {
@@ -110,14 +113,17 @@ func TestLinuxUpdateRefusesUntrustedDigestBeforeDownloading(t *testing.T) {
 }
 
 func TestLinuxStageRequiresCommittedRunningVersion(t *testing.T) {
+	t.Parallel()
 	testLinuxStageWithTrust(t, "1.2.2", "1.2.4", true)
 }
 
 func TestLinuxStageProductionTrustRefusesUnapprovedDigest(t *testing.T) {
+	t.Parallel()
 	testLinuxStageWithTrust(t, "1.2.3", "1.2.4", false)
 }
 
 func TestLinuxStageRefusesVersionOutsideLocalTrust(t *testing.T) {
+	t.Parallel()
 	testLinuxStageWithTrust(t, "1.2.3", "1.2.5", true)
 }
 
@@ -154,6 +160,7 @@ func linuxStageFixture(t *testing.T, installed, approvedVersion string, approve 
 }
 
 func TestLinuxStageRequiresTrustedRollbackImage(t *testing.T) {
+	t.Parallel()
 	for _, when := range []string{"before", "during"} {
 		t.Run(when, func(t *testing.T) {
 			u, target := linuxStageFixture(t, "1.2.3", "1.2.4", true)
@@ -186,6 +193,7 @@ func TestLinuxStageRequiresTrustedRollbackImage(t *testing.T) {
 }
 
 func TestLinuxCopyRejectsSubstitutedImage(t *testing.T) {
+	t.Parallel()
 	u := linuxUpdater{state: t.TempDir()}
 	p := updatePlan{ID: "wau_test", NewSHA256: linuxDigest([]byte("approved"))}
 	if err := linuxAtomic(u.image(p, updateNext), []byte("substituted"), 0700); err != nil {
@@ -197,6 +205,7 @@ func TestLinuxCopyRejectsSubstitutedImage(t *testing.T) {
 }
 
 func TestLinuxPublishRejectsSubstitutedImage(t *testing.T) {
+	t.Parallel()
 	p := updatePlan{NewSHA256: linuxDigest([]byte("approved")), NextVersion: "1.2.4"}
 	dir := t.TempDir()
 	paths := linuxInstalledImages{config: filepath.Join(dir, "config.json"), cli: filepath.Join(dir, "cli"), watchdog: filepath.Join(dir, "watchdog")}
@@ -237,6 +246,7 @@ func testLinuxWatchPlan(t *testing.T, phase string, approved bool) (linuxUpdater
 }
 
 func TestLinuxTrialAcknowledgementDeadline(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		beforeDeadline time.Duration
@@ -274,6 +284,7 @@ func TestLinuxTrialAcknowledgementDeadline(t *testing.T) {
 }
 
 func TestLinuxWatchChecksRestoredImageAfterRestart(t *testing.T) {
+	t.Parallel()
 	u, p, _ := testLinuxWatchPlan(t, updateRolledBack, true)
 	if err := linuxAtomic(u.path("update-ready"), nil, 0600); err != nil {
 		t.Fatal(err)
@@ -296,6 +307,7 @@ func TestLinuxWatchChecksRestoredImageAfterRestart(t *testing.T) {
 }
 
 func TestLinuxWatchRejectsDifferentInstalledRelease(t *testing.T) {
+	t.Parallel()
 	u, p, _ := testLinuxWatchPlan(t, updateCommitted, true)
 	p.OldSHA256 = linuxDigest([]byte("unexpected"))
 	if err := u.save(p); err != nil {
@@ -307,6 +319,7 @@ func TestLinuxWatchRejectsDifferentInstalledRelease(t *testing.T) {
 }
 
 func TestLinuxWatchRejectsUnapprovedCommit(t *testing.T) {
+	t.Parallel()
 	u, _, _ := testLinuxWatchPlan(t, updateCommitted, false)
 	if _, err := u.watchStep(); err == nil || !strings.Contains(err.Error(), "outside local trust") {
 		t.Fatalf("watchdog accepted an unapproved commit: %v", err)
@@ -314,6 +327,7 @@ func TestLinuxWatchRejectsUnapprovedCommit(t *testing.T) {
 }
 
 func TestLinuxWatchRollsBackUnapprovedTrial(t *testing.T) {
+	t.Parallel()
 	u, p, _ := testLinuxWatchPlan(t, updateTrial, false)
 	if _, err := u.watchStep(); err != nil {
 		t.Fatal(err)
@@ -328,6 +342,7 @@ func TestLinuxWatchRollsBackUnapprovedTrial(t *testing.T) {
 }
 
 func TestLinuxWatchRejectsForgedVersion(t *testing.T) {
+	t.Parallel()
 	u, p, _ := testLinuxWatchPlan(t, updateCommitted, true)
 	p.NextVersion = "999999999.0.0"
 	if err := u.save(p); err != nil {
@@ -343,6 +358,7 @@ func TestLinuxWatchRejectsForgedVersion(t *testing.T) {
 }
 
 func TestLinuxConfigRejectsRuleOutsideScope(t *testing.T) {
+	t.Parallel()
 	config := linuxConfig{Server: "https://worker.lab.test", Hostname: "host.lab.test", Paths: []string{"/etc/web-tls"},
 		PathRules: map[string]linuxPathRule{"/etc/other-tls": {Recursive: true}}}
 	if err := config.validate(); !errors.Is(err, errLinuxPath) {
@@ -351,6 +367,7 @@ func TestLinuxConfigRejectsRuleOutsideScope(t *testing.T) {
 }
 
 func TestLinuxConfigTransfersRulesToScope(t *testing.T) {
+	t.Parallel()
 	config := linuxConfig{Server: "https://worker.lab.test", Hostname: "host.lab.test", Paths: []string{"/etc/web-tls"},
 		PathRules: map[string]linuxPathRule{"/etc/web-tls": {Recursive: true, UIDs: []int{123}, GIDs: []int{456}}}}
 	if err := config.validate(); err != nil {
@@ -367,6 +384,7 @@ func TestLinuxConfigTransfersRulesToScope(t *testing.T) {
 }
 
 func TestLinuxApplyRejectsPendingAndUnapprovedOwner(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	tx := linuxTransaction{Binding: "test", Changes: []linuxChange{{Path: "/certs/leaf.pem", After: linuxTestSnapshot("leaf")}}}
 	if err := os.WriteFile(s.pending(), []byte("{}"), 0600); err != nil {
@@ -385,6 +403,7 @@ func TestLinuxApplyRejectsPendingAndUnapprovedOwner(t *testing.T) {
 }
 
 func TestLinuxApplyRefusesUnapprovedExistingOwner(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	before := linuxTestSnapshot("previous")
 	after := linuxTestSnapshot("replacement")
@@ -404,6 +423,7 @@ func TestLinuxApplyRefusesUnapprovedExistingOwner(t *testing.T) {
 }
 
 func TestLinuxRestoreRefusesUnapprovedPriorOwner(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	previous := linuxTestSnapshot("previous")
 	current := linuxTestSnapshot("current")
@@ -430,6 +450,7 @@ func TestLinuxRestoreRefusesUnapprovedPriorOwner(t *testing.T) {
 }
 
 func TestLinuxUnrelatedReceiptQuarantineDoesNotHoldDelivery(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	bad := s.receipt("unrelated")
 	if err := os.WriteFile(bad, []byte("{}"), 0600); err != nil {
@@ -505,6 +526,7 @@ func testLinuxImport(t *testing.T, d linuxDelivery, key crypto.Signer, bundle pk
 }
 
 func TestLinuxBindRefusesUnrelatedExistingCompanion(t *testing.T) {
+	t.Parallel()
 	d := testLinuxDelivery(t)
 	_, prev := testLinuxLeaf(t, d.clock, false, nil, nil)
 	key, next := testLinuxLeaf(t, d.clock, false, nil, nil)
@@ -535,6 +557,7 @@ func TestLinuxBindRefusesUnrelatedExistingCompanion(t *testing.T) {
 }
 
 func TestLinuxBindRejectsUnapprovedOwnerBeforeImportLookup(t *testing.T) {
+	t.Parallel()
 	d := testLinuxDelivery(t)
 	b := workerchan.Binding{Kind: linuxbinding.PEM, Params: map[string]string{
 		"certificate_path": "/certs/leaf.pem", "certificate_uid": strconv.Itoa(os.Getuid() + 1),
@@ -547,6 +570,7 @@ func TestLinuxBindRejectsUnapprovedOwnerBeforeImportLookup(t *testing.T) {
 }
 
 func TestLinuxBindingRequiresLocallyConfiguredUnitProfile(t *testing.T) {
+	t.Parallel()
 	const service = "web.service"
 	binding := workerchan.Binding{Kind: linuxbinding.Nginx, Params: map[string]string{
 		"unit": service, "certificate_path": "/certs/leaf.pem", "key_path": "/certs/leaf.key",
@@ -566,6 +590,7 @@ func TestLinuxBindingRequiresLocallyConfiguredUnitProfile(t *testing.T) {
 }
 
 func TestLinuxImportRejectsRootInArtifact(t *testing.T) {
+	t.Parallel()
 	d := testLinuxDelivery(t)
 	rootKey, root := testLinuxLeaf(t, d.clock, true, nil, nil)
 	key, leaf := testLinuxLeaf(t, d.clock, false, rootKey, root)
@@ -576,6 +601,7 @@ func TestLinuxImportRejectsRootInArtifact(t *testing.T) {
 }
 
 func TestLinuxImportedRejectsRootInCachedArtifact(t *testing.T) {
+	t.Parallel()
 	d := testLinuxDelivery(t)
 	rootKey, root := testLinuxLeaf(t, d.clock, true, nil, nil)
 	key, leaf := testLinuxLeaf(t, d.clock, false, rootKey, root)
@@ -605,6 +631,7 @@ func TestLinuxImportedRejectsRootInCachedArtifact(t *testing.T) {
 }
 
 func TestLinuxReadRejectsCAAsPreviousLeaf(t *testing.T) {
+	t.Parallel()
 	d := testLinuxDelivery(t)
 	_, root := testLinuxLeaf(t, d.clock, true, nil, nil)
 	if err := os.WriteFile(filepath.Join(d.files.state, "certs", "leaf.pem"), pki.EncodeCertificatesPEM(root), 0600); err != nil {
@@ -617,6 +644,7 @@ func TestLinuxReadRejectsCAAsPreviousLeaf(t *testing.T) {
 }
 
 func TestLinuxPrunePreservesCurrentlyDeployedReceipt(t *testing.T) {
+	t.Parallel()
 	d := testLinuxDelivery(t)
 	_, leaf := testLinuxLeaf(t, d.clock, false, nil, nil)
 	b := workerchan.Binding{Kind: linuxbinding.PEM, Params: map[string]string{"certificate_path": "/certs/leaf.pem"}}
@@ -654,6 +682,7 @@ func TestLinuxPrunePreservesCurrentlyDeployedReceipt(t *testing.T) {
 }
 
 func TestLinuxCLISelfCheckRequiresProtectedTrustedImage(t *testing.T) {
+	t.Parallel()
 	image := []byte("installed executable")
 	path := filepath.Join(t.TempDir(), "cli")
 	if err := os.WriteFile(path, image, 0755); err != nil {
@@ -675,6 +704,7 @@ func TestLinuxCLISelfCheckRequiresProtectedTrustedImage(t *testing.T) {
 }
 
 func TestLinuxUnitAccountsAndNumericOverrides(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, unit string
 		show       []string
@@ -708,6 +738,7 @@ func TestLinuxUnitAccountsAndNumericOverrides(t *testing.T) {
 }
 
 func TestLinuxParseIDsCanonicalAndBounded(t *testing.T) {
+	t.Parallel()
 	if got, err := linuxParseIDs("8,0,8,2147483647"); err != nil || !slices.Equal(got, []int{0, 8, 2147483647}) {
 		t.Fatalf("parsed IDs: %v, %v", got, err)
 	}
@@ -719,6 +750,7 @@ func TestLinuxParseIDsCanonicalAndBounded(t *testing.T) {
 }
 
 func TestLinuxRecoverAppliedRestartsForReconciliation(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	change := linuxChange{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}
 	if err := linuxWriteJSON(s.pending(), linuxTransaction{Binding: "test", Phase: "applied", Changes: []linuxChange{change}}); err != nil {
@@ -742,6 +774,7 @@ func TestLinuxRecoverAppliedRestartsForReconciliation(t *testing.T) {
 }
 
 func TestLinuxRecoverFilesRestoresHoldWithoutActivation(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	target := filepath.Join(s.state, "certs", "leaf.pem")
 	change := linuxChange{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}
@@ -768,6 +801,7 @@ func TestLinuxRecoverFilesRestoresHoldWithoutActivation(t *testing.T) {
 }
 
 func TestLinuxStateTempCleanup(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -795,6 +829,7 @@ func TestLinuxStateTempCleanup(t *testing.T) {
 }
 
 func TestLinuxFileOperationsIgnoreDirectoryLocks(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	dir := filepath.Join(s.state, "certs")
 	handle, err := os.Open(dir)
@@ -841,6 +876,7 @@ func (c linuxLockTestClock) Sleep(ctx context.Context, delay time.Duration) erro
 }
 
 func TestLinuxAdminWaitsForUpdateLock(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "admin.lock")
 	unlock, err := linuxTryLock(path)
 	if err != nil {
@@ -858,6 +894,7 @@ func TestLinuxAdminWaitsForUpdateLock(t *testing.T) {
 }
 
 func TestLinuxConfigTestTemplateUsesHostDNS(t *testing.T) {
+	t.Parallel()
 	data, err := deploy.AgentUnits.ReadFile(linuxConfigTestPrefix + ".service")
 	if err != nil {
 		t.Fatal(err)
@@ -895,6 +932,7 @@ func TestLinuxConfigTestTemplateUsesHostDNS(t *testing.T) {
 }
 
 func TestLinuxConfigTestOnlyRunsLocalProfile(t *testing.T) {
+	t.Parallel()
 	const service = "nginx.service"
 	c := linuxConfig{Units: map[string]linuxUnit{service: {Profile: linuxbinding.Nginx}}}
 	instance := linuxConfigTestInstance(service)
@@ -935,6 +973,7 @@ func TestLinuxConfigTestOnlyRunsLocalProfile(t *testing.T) {
 }
 
 func TestLinuxPathGuardRefusesHardLinks(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	file := filepath.Join(s.state, "certs", "leaf.pem")
 	if err := os.WriteFile(file, []byte("previous"), 0600); err != nil {
@@ -952,6 +991,7 @@ func TestLinuxPathGuardRefusesHardLinks(t *testing.T) {
 }
 
 func TestLinuxPathGuardRefusesForeignOwnedDirectory(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	s.scope.uid++
 	target, err := s.scope.open("/certs/leaf.pem")
@@ -964,6 +1004,7 @@ func TestLinuxPathGuardRefusesForeignOwnedDirectory(t *testing.T) {
 }
 
 func TestLinuxPathGuardRefusesNonRegularDestination(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	if err := unix.Mkfifo(filepath.Join(s.state, "certs", "leaf.pem"), 0600); err != nil {
 		t.Fatal(err)
@@ -989,6 +1030,7 @@ func linuxNamedReadACL() []byte {
 }
 
 func TestLinuxFileReadRefusesNamedACL(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	name := filepath.Join(s.state, "certs", "leaf.pem")
 	if err := os.WriteFile(name, []byte("previous"), 0600); err != nil {
@@ -1003,6 +1045,7 @@ func TestLinuxFileReadRefusesNamedACL(t *testing.T) {
 }
 
 func TestLinuxReplacementStripsInheritedACL(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	dir := filepath.Join(s.state, "certs")
 	if err := unix.Setxattr(dir, "system.posix_acl_default", linuxNamedReadACL(), 0); err != nil {
@@ -1049,6 +1092,7 @@ func linuxTestSnapshot(text string) linuxSnapshot {
 }
 
 func TestLinuxWriteRefusesChangedPreviousBytes(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	p := filepath.Join(s.state, "certs", "leaf.pem")
 	if err := os.WriteFile(p, []byte("edited"), 0600); err != nil {
@@ -1064,6 +1108,7 @@ func TestLinuxWriteRefusesChangedPreviousBytes(t *testing.T) {
 }
 
 func TestLinuxReconciliationAfterCrash(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"writing", "activating", "applied"} {
 		t.Run(phase, func(t *testing.T) {
 			s := newLinuxFileTest(t)
@@ -1100,6 +1145,7 @@ func TestLinuxReconciliationAfterCrash(t *testing.T) {
 }
 
 func TestLinuxActivationFailureKeepsHold(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	p := filepath.Join(s.state, "certs", "leaf.pem")
 	if err := os.WriteFile(p, []byte("old"), 0600); err != nil {
@@ -1124,6 +1170,7 @@ func TestLinuxActivationFailureKeepsHold(t *testing.T) {
 }
 
 func TestLinuxRestoreChecksEveryFileBeforeWriting(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	var changes []linuxChange
 	for _, name := range []string{"a.pem", "b.pem"} {
@@ -1146,6 +1193,7 @@ func TestLinuxRestoreChecksEveryFileBeforeWriting(t *testing.T) {
 }
 
 func TestLinuxScopeRefusesUnsafePaths(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for _, dir := range []string{"certs", "certs-evil", "certs/open"} {
 		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
@@ -1180,6 +1228,7 @@ func TestLinuxScopeRefusesUnsafePaths(t *testing.T) {
 }
 
 func TestLinuxInspectRefusesWritesBeforeArtifactRequest(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"inspect", "", "unexpected"} {
 		d := linuxDelivery{fetch: func(context.Context, linuxLease) ([]byte, error) {
 			t.Fatal("inspect requested artifact")
@@ -1195,6 +1244,7 @@ func TestLinuxInspectRefusesWritesBeforeArtifactRequest(t *testing.T) {
 }
 
 func TestLinuxUpdateDigestMismatchDoesNotStage(t *testing.T) {
+	t.Parallel()
 	u, target := linuxStageFixture(t, "1.2.3", "1.2.4", true)
 	u.download = func(context.Context, updateTarget) ([]byte, error) { return []byte("wrong executable"), nil }
 	err := u.stage(target, u.clock.Now().Add(time.Minute))
@@ -1208,6 +1258,7 @@ func TestLinuxUpdateDigestMismatchDoesNotStage(t *testing.T) {
 }
 
 func TestLinuxProfilesUseFixedArguments(t *testing.T) {
+	t.Parallel()
 	for profile, want := range map[string][]string{
 		linuxbinding.Nginx:   {"/usr/sbin/nginx", "-t"},
 		linuxbinding.Apache:  {"/usr/sbin/apachectl", "configtest"},
@@ -1225,6 +1276,7 @@ func TestLinuxProfilesUseFixedArguments(t *testing.T) {
 }
 
 func TestLinuxFileRollbackRestoresBytesAndMetadata(t *testing.T) {
+	t.Parallel()
 	for _, failTest := range []bool{false, true} {
 		root := t.TempDir()
 		if err := os.Mkdir(filepath.Join(root, "certs"), 0700); err != nil {
@@ -1281,6 +1333,7 @@ func TestLinuxFileRollbackRestoresBytesAndMetadata(t *testing.T) {
 }
 
 func TestLinuxPKCS12DeliveryReadsLeafAndRestoresExactPreviousFile(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"file", "service", "failed test", "uncertain restart"} {
 		t.Run(scenario, func(t *testing.T) { testLinuxPKCS12Delivery(t, scenario) })
 	}
@@ -1477,6 +1530,7 @@ func testLinuxWorkerListener(t *testing.T) (*app.App, *clock.Fake, string, []byt
 }
 
 func TestLinuxRefusedClaimStatus(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	responses := make(chan int, 6)
@@ -1522,6 +1576,7 @@ func TestLinuxRefusedClaimStatus(t *testing.T) {
 }
 
 func TestLinuxRecoverEnrolmentReceipt(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"before transmission", "expired pending", "expired but active", "claim during stop"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
@@ -1661,6 +1716,7 @@ func TestLinuxRecoverEnrolmentReceipt(t *testing.T) {
 }
 
 func TestLinuxAgentClaimsAndInspectsThroughRealWorkerListener(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	check := func(err error) {
 		t.Helper()
@@ -1855,6 +1911,7 @@ func TestLinuxAgentClaimsAndInspectsThroughRealWorkerListener(t *testing.T) {
 }
 
 func TestLinuxConfigRefusesReservedScope(t *testing.T) {
+	t.Parallel()
 	config := linuxConfig{Server: "https://worker.lab.test", Hostname: "host.lab.test"}
 	paths := []string{"/", "/etc", "/etc/ssl", "/etc/ssl/certs", "/etc/pki/tls", "/etc/ca-certificates",
 		"/etc/ca-trust", "/usr", "/usr/local", "/usr/local/share", "/usr/local/share/ca-certificates", "/usr/share/ca-certificates",
@@ -1873,6 +1930,7 @@ func TestLinuxConfigRefusesReservedScope(t *testing.T) {
 }
 
 func TestLinuxConfigRefusesReservedUnits(t *testing.T) {
+	t.Parallel()
 	unit := linuxUnit{Profile: linuxbinding.Nginx, Action: "reload"}
 	cfg := linuxConfig{Server: "https://worker.lab.test", Hostname: "host.lab.test", Units: map[string]linuxUnit{"web.service": unit}}
 	if err := cfg.validate(); err != nil {
@@ -1889,6 +1947,7 @@ func TestLinuxConfigRefusesReservedUnits(t *testing.T) {
 }
 
 func TestLinuxScopesAndOwners(t *testing.T) {
+	t.Parallel()
 	files := newLinuxFileTest(t)
 	scope := files.scope
 	unit := linuxUnit{UID: 777, GID: 778}
@@ -1928,6 +1987,7 @@ func TestLinuxScopesAndOwners(t *testing.T) {
 }
 
 func TestLinuxProvesCompanionFilesAndRejectsRoots(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	type issued struct {
 		cert *x509.Certificate
@@ -2038,6 +2098,7 @@ func TestLinuxProvesCompanionFilesAndRejectsRoots(t *testing.T) {
 }
 
 func TestLinuxReceiptRetainsOnePreviousSetPerPath(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	for binding, path := range map[string]string{"first": "/certs/leaf.pem", "unrelated": "/certs/other.pem"} {
 		if err := s.commit(linuxTransaction{Binding: binding, Phase: "applied", Changes: []linuxChange{
@@ -2061,6 +2122,7 @@ func TestLinuxReceiptRetainsOnePreviousSetPerPath(t *testing.T) {
 }
 
 func TestLinuxRemovesOnlyStaleDeliveryTemps(t *testing.T) {
+	t.Parallel()
 	s := newLinuxFileTest(t)
 	tmp := filepath.Join(s.state, "certs", ".vernimp-00000000000000000000000000000000")
 	other := filepath.Join(s.state, "certs", ".vernimp-not-a-temp")
@@ -2092,6 +2154,7 @@ func TestLinuxRemovesOnlyStaleDeliveryTemps(t *testing.T) {
 }
 
 func TestLinuxWatchdogPublishesOrRestoresProtectedImages(t *testing.T) {
+	t.Parallel()
 	for _, acknowledge := range []bool{false, true} {
 		t.Run(strconv.FormatBool(acknowledge), func(t *testing.T) {
 			c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -2199,6 +2262,7 @@ func TestLinuxWatchdogPublishesOrRestoresProtectedImages(t *testing.T) {
 }
 
 func TestTomcatSnapshot(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "tomcat-inventory.json")
 	now := time.Unix(1800000000, 0).UTC()
@@ -2248,6 +2312,7 @@ func openClawConfig(unit linuxUnit) linuxConfig {
 }
 
 func TestLinuxOpenClawLocalActions(t *testing.T) {
+	t.Parallel()
 	show := func(context.Context, []string) ([]byte, error) {
 		return []byte("LoadState=loaded\nDynamicUser=yes"), nil
 	}
@@ -2289,6 +2354,7 @@ func TestLinuxOpenClawLocalActions(t *testing.T) {
 }
 
 func TestLinuxOpenClawRotatesAndRestoresPair(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"watch", "restart", "restart unresolved", "mismatched key", "unreadable"} {
 		t.Run(scenario, func(t *testing.T) {
 			d := testLinuxDelivery(t)
@@ -2383,6 +2449,7 @@ func TestLinuxOpenClawRotatesAndRestoresPair(t *testing.T) {
 }
 
 func TestLinuxOpenClawBindingRequiresLocalProfile(t *testing.T) {
+	t.Parallel()
 	binding := workerchan.Binding{Kind: linuxbinding.OpenClaw, Params: map[string]string{
 		"unit": openClawFixtureUnit, "fullchain_path": "/certs/gateway.pem", "key_path": "/certs/gateway.key",
 	}}
@@ -2453,6 +2520,7 @@ func setupJSON(t *testing.T, fields map[string]any) string {
 }
 
 func TestLinuxReadSetupAcceptsConsoleFile(t *testing.T) {
+	t.Parallel()
 	cert, rootPEM := setupTestRoot(t)
 	path := writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": "https://worker.example.test:8444", "rootPem": rootPEM, "rootSha256": pki.Fingerprint(cert)}))
 	setup, err := linuxReadSetup(path)
@@ -2465,6 +2533,7 @@ func TestLinuxReadSetupAcceptsConsoleFile(t *testing.T) {
 }
 
 func TestLinuxReadSetupRejectsInvalidFiles(t *testing.T) {
+	t.Parallel()
 	cert, rootPEM := setupTestRoot(t)
 	other, otherPEM := setupTestRoot(t)
 	digest := pki.Fingerprint(cert)
@@ -2536,6 +2605,7 @@ func TestLinuxReadSetupRejectsInvalidFiles(t *testing.T) {
 }
 
 func TestLinuxReadSetupRejectsSpecialFiles(t *testing.T) {
+	t.Parallel()
 	cert, rootPEM := setupTestRoot(t)
 	target := writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": "https://worker.example.test:8444", "rootPem": rootPEM, "rootSha256": pki.Fingerprint(cert)}))
 	dir := t.TempDir()
@@ -2555,6 +2625,7 @@ func TestLinuxReadSetupRejectsSpecialFiles(t *testing.T) {
 }
 
 func TestLinuxDefaultHostname(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string]string{"web01.lab": "web01.lab", "Web01.Example.Test.": "web01.example.test"} {
 		got, err := linuxDefaultHostname(func() (string, error) { return raw, nil })
 		if err != nil || got != want {
@@ -2572,6 +2643,7 @@ func TestLinuxDefaultHostname(t *testing.T) {
 }
 
 func TestLinuxConfirmSetupRequiresYes(t *testing.T) {
+	t.Parallel()
 	setup := linuxSetup{server: "https://worker.example.test:8444", sha256: strings.Repeat("ab", 32)}
 	for _, input := range []string{"yes\n", "yes", "  yes \r\n"} {
 		var out bytes.Buffer
@@ -2592,6 +2664,7 @@ func TestLinuxConfirmSetupRequiresYes(t *testing.T) {
 }
 
 func TestLinuxInstallRejectsMixedArguments(t *testing.T) {
+	t.Parallel()
 	// Each case fails during argument parsing, before any file or input is read.
 	for _, args := range [][]string{
 		{},
@@ -2700,6 +2773,7 @@ func writeCodeFile(t *testing.T, code string, mode os.FileMode) string {
 }
 
 func TestLinuxParseInstallOptions(t *testing.T) {
+	t.Parallel()
 	pin := strings.Repeat("ab", 32)
 	for _, args := range [][]string{
 		{"--setup", "a.json"},
@@ -2732,6 +2806,7 @@ func TestLinuxParseInstallOptions(t *testing.T) {
 }
 
 func TestLinuxParseEnrolOptions(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{}, {"--new-code"}, {"--adopt"}, {"--code-file", "/root/code"}, {"--new-code", "--adopt"}, {"--new-code", "--code-file", "/root/code"}} {
 		if _, err := linuxParseEnrol(args); err != nil {
 			t.Fatalf("%v: %v", args, err)
@@ -2745,6 +2820,7 @@ func TestLinuxParseEnrolOptions(t *testing.T) {
 }
 
 func TestLinuxReadCodeFile(t *testing.T) {
+	t.Parallel()
 	code := testLinuxCode(t)
 	for _, mode := range []os.FileMode{0600, 0400} {
 		got, err := linuxReadCodeFile(writeCodeFile(t, code, mode))
@@ -2796,6 +2872,7 @@ func TestLinuxReadCodeFile(t *testing.T) {
 }
 
 func TestLinuxSilentInstallRefusesMismatchedPinBeforeWriting(t *testing.T) {
+	t.Parallel()
 	cert, rootPEM := setupTestRoot(t)
 	setup := writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": "https://worker.lab.test:9443", "rootPem": rootPEM, "rootSha256": pki.Fingerprint(cert)}))
 	other, _ := setupTestRoot(t)
@@ -2836,10 +2913,12 @@ func TestLinuxSilentInstallRefusesMismatchedPinBeforeWriting(t *testing.T) {
 }
 
 func TestLinuxSilentInstallEnrollsWithCodeFile(t *testing.T) {
+	t.Parallel()
 	testLinuxSilentEnrollment(t, false)
 }
 
 func TestLinuxSilentAdoptionWithWorkerListener(t *testing.T) {
+	t.Parallel()
 	testLinuxSilentEnrollment(t, true)
 }
 
@@ -2962,6 +3041,7 @@ func (d *adoptionDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestLinuxSilentInstallRequestsAdoption(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{http.StatusAccepted, http.StatusBadRequest, http.StatusForbidden} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			ctx := t.Context()
@@ -3132,6 +3212,7 @@ func checkAttached(t *testing.T, h linuxHost) {
 }
 
 func TestLinuxUninstallDetachesOnlyOwnedFiles(t *testing.T) {
+	t.Parallel()
 	var systemd systemdLog
 	h, kept := installedHost(t, &systemd)
 	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -3172,6 +3253,7 @@ func TestLinuxUninstallDetachesOnlyOwnedFiles(t *testing.T) {
 }
 
 func TestLinuxUninstallPreservesInFlightWork(t *testing.T) {
+	t.Parallel()
 	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	for _, name := range linuxInFlight {
 		t.Run("before stop "+name, func(t *testing.T) {
@@ -3320,6 +3402,7 @@ func linuxStaged(t *testing.T, u linuxUpdater) bool {
 }
 
 func TestLinuxStageVerifiesPublisherProofBeforeDownloading(t *testing.T) {
+	t.Parallel()
 	p := newTestPublisher(t)
 	u, target, calls, logs := linuxPublisherFixture(t, p)
 	u.proof = func(_ context.Context, got updateTarget) ([]byte, error) {
@@ -3341,6 +3424,7 @@ func TestLinuxStageVerifiesPublisherProofBeforeDownloading(t *testing.T) {
 }
 
 func TestLinuxStageFailsClosedWithPublisherPins(t *testing.T) {
+	t.Parallel()
 	p := newTestPublisher(t)
 	other := newTestPublisher(t)
 	for name, c := range map[string]struct {
@@ -3379,6 +3463,7 @@ func TestLinuxStageFailsClosedWithPublisherPins(t *testing.T) {
 }
 
 func TestLinuxStageRefusesUnprotectedOrBrokenPins(t *testing.T) {
+	t.Parallel()
 	p := newTestPublisher(t)
 	for name, prepare := range map[string]func(u linuxUpdater) error{
 		"readable by others": func(u linuxUpdater) error { return os.Chmod(u.pinsPath, 0644) },
@@ -3411,6 +3496,7 @@ func TestLinuxStageRefusesUnprotectedOrBrokenPins(t *testing.T) {
 }
 
 func TestLinuxStageWithoutPinsKeepsTheUnpinnedMode(t *testing.T) {
+	t.Parallel()
 	u, target, calls, logs := linuxPublisherFixture(t, testPublisher{})
 	u.proof = func(context.Context, updateTarget) ([]byte, error) {
 		t.Fatal("unpinned agent requested a proof")
@@ -3425,6 +3511,7 @@ func TestLinuxStageWithoutPinsKeepsTheUnpinnedMode(t *testing.T) {
 }
 
 func TestLinuxStageRecordsRotationBeforeStaging(t *testing.T) {
+	t.Parallel()
 	p := newTestPublisher(t)
 	u, target, _, logs := linuxPublisherFixture(t, p)
 	replacementPublic, replacement, err := ed25519.GenerateKey(nil)
@@ -3457,6 +3544,7 @@ func TestLinuxStageRecordsRotationBeforeStaging(t *testing.T) {
 }
 
 func TestLinuxTransportFetchesProofWithTheLease(t *testing.T) {
+	t.Parallel()
 	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/worker/v1/agent-proof/1.2.4" || r.Header.Get("Vernimp-Agent-Lease") != "lease-secret" {
@@ -3483,6 +3571,7 @@ func TestLinuxTransportFetchesProofWithTheLease(t *testing.T) {
 }
 
 func TestLinuxPollReadsOnlyAWellFormedRequestCode(t *testing.T) {
+	t.Parallel()
 	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	var status int
 	var values []string
@@ -3524,6 +3613,7 @@ func TestLinuxPollReadsOnlyAWellFormedRequestCode(t *testing.T) {
 }
 
 func TestLinuxRequestCodeFileFollowsTheServer(t *testing.T) {
+	t.Parallel()
 	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	dir := t.TempDir()
 	path := linuxRequestCodePath(dir)
@@ -3592,6 +3682,7 @@ func TestLinuxRequestCodeFileFollowsTheServer(t *testing.T) {
 }
 
 func TestLinuxRequestCodeReaderRefusesUnsafeOrStaleFiles(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
 	path := linuxRequestCodePath(dir)
@@ -3620,6 +3711,7 @@ func TestLinuxRequestCodeReaderRefusesUnsafeOrStaleFiles(t *testing.T) {
 }
 
 func TestLinuxRequestCommandShowsTheCodeOnlyOnATerminal(t *testing.T) {
+	t.Parallel()
 	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	status := Status{ConsoleURL: "https://console.lab.test", Hostname: "linux.lab.test"}
 	link := "https://console.lab.test/#requests?host=linux.lab.test"
@@ -3719,6 +3811,7 @@ func linuxNoPromises(t *testing.T, text string) {
 }
 
 func TestLinuxRequestSubmitNamesAHostOnlyWhenItIsValid(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	if err := linuxSubmitOutcome(&out, linuxResponse{status: http.StatusAccepted}, "", "this host"); err != nil ||
 		!strings.HasPrefix(out.String(), "Certificate request sent for this host.") {
@@ -3737,6 +3830,7 @@ func TestLinuxRequestSubmitNamesAHostOnlyWhenItIsValid(t *testing.T) {
 }
 
 func TestLinuxRequestSubmitSendsOnlyTheDestination(t *testing.T) {
+	t.Parallel()
 	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	var reply int
 	var bodies []string
@@ -3806,6 +3900,7 @@ func TestLinuxRequestSubmitSendsOnlyTheDestination(t *testing.T) {
 }
 
 func TestLinuxRequestSubmitUsesTheEnrolledIdentityWithoutChangingState(t *testing.T) {
+	t.Parallel()
 	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	check := func(err error) {
 		t.Helper()

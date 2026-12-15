@@ -65,8 +65,7 @@ func TestMCPEnrolmentUsesCurrentPolicy(t *testing.T) {
 		{"directory-verification-lost", "UPDATE users SET directory_verified_ms=NULL WHERE id=NEW.actor", true},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			w := newWorld(t)
-			enableWorkers(w)
+			w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 			admin := w.admin()
 			setMCP(admin, true)
 			fields := map[string]any{}

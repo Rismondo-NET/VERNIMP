@@ -3,11 +3,9 @@ package store
 import "testing"
 
 func TestAgentConsoleAddressUpgradeStartsEmptyAndPreservesSelection(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, 57, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 57)
 	defer db.Close()
 	const selected = "https://console.example.test:8443"
 	for version, want := range []string{"", selected} {

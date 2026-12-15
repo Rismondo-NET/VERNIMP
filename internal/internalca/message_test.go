@@ -12,6 +12,7 @@ import (
 // The refusal of a name outside the CA's limits says what the CA may sign, also
 // when that is no host name at all.
 func TestTheRefusalNamesWhatTheCAMaySign(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		hosts []string
 		want  string

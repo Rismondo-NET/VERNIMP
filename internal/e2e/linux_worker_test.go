@@ -58,8 +58,7 @@ func TestLinuxWorkerBindingFailureAndRecovery(t *testing.T) {
 }
 
 func TestLinuxWorkerReadsModeAndPlatformSpecificRelease(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	d := pendingWorker(t, w, workerServer(t, w), "release-linux.lab.test", "lab")
 	activateWorker(t, w, d)
 	d.Linux = &linuxbinding.HostScope{Arch: "arm64", Paths: []string{"/etc/web-tls"}, Units: []string{"nginx.service"}}

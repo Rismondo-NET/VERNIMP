@@ -14,13 +14,16 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 // Keep the visible list fixed while growing the delivery history behind it.
 func certificateListServer(t testing.TB, deployments int) *Server {
 	t.Helper()
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "list.db"))
+	dbPath := filepath.Join(t.TempDir(), "list.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +79,7 @@ func certificateListCall(ctx context.Context) *call {
 }
 
 func TestCertificateListScopeAndHistory(t *testing.T) {
+	t.Parallel()
 	s := certificateListServer(t, 80)
 	for _, tc := range []struct {
 		name string

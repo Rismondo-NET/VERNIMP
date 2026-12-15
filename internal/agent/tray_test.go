@@ -8,6 +8,7 @@ import (
 )
 
 func TestTrayPageGuidance(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
 	s := Status{Condition: "connected", Hostname: "win.lab.example", Mode: "inspect", LastContact: now}
 	v := describeTray(s, now)
@@ -37,6 +38,7 @@ func TestTrayPageGuidance(t *testing.T) {
 }
 
 func TestTrayStatusUsesDistinctShapesAndWords(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	cases := []struct {
 		status Status
@@ -61,6 +63,7 @@ func TestTrayStatusUsesDistinctShapesAndWords(t *testing.T) {
 }
 
 func TestTrayTooltipFitsShellAndDetailsKeepFullValues(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	s := Status{Hostname: strings.Repeat("long-host.", 22) + "lab", Server: strings.Repeat("worker.", 21) + "lab:8444",
 		Version: "0.0.0-development.abcd1234", Condition: "connected", Mode: "deliver", LastContact: now}
@@ -81,6 +84,7 @@ func TestTrayTooltipFitsShellAndDetailsKeepFullValues(t *testing.T) {
 }
 
 func TestTrayRequestPageWithCode(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
 	v := describeTray(Status{Condition: "connected", Hostname: "win.lab.example", Mode: "inspect", LastContact: now}, now)
 	plain := v.content(statusRequests, "https://console.lab.example", true)
@@ -109,6 +113,7 @@ func TestTrayRequestPageWithCode(t *testing.T) {
 // Acceptance 0.1.27: a code requester has no view of the decision. The tray
 // must not send people to track it, or promise issuance, approval or a retry.
 func TestTrayRequestPageMakesNoPromisesItCannotKeep(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
 	v := describeTray(Status{Condition: "connected", Hostname: "win.lab.example", Mode: "inspect", LastContact: now}, now)
 	pages := []statusContent{

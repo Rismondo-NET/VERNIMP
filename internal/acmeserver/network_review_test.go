@@ -14,6 +14,7 @@ import (
 )
 
 func TestACMEHTTPRedirectTrust(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	const host = "node.example.test"
 	key := newKey(t, elliptic.P256())

@@ -14,6 +14,7 @@ import (
 // The document and the route table name exactly the same endpoints. Request and
 // response shapes are checked against it by the end-to-end tests.
 func TestOpenAPIDescribesExactlyTheRoutes(t *testing.T) {
+	t.Parallel()
 	doc, err := openapi3.NewLoader().LoadFromFile("../../api/openapi.yaml")
 	if err != nil {
 		t.Fatal(err)

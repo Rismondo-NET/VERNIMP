@@ -13,6 +13,7 @@ func denied(source string) Event {
 }
 
 func TestRepeatedRefusalsFromOneSourceAreOneRowAndACount(t *testing.T) {
+	t.Parallel()
 	w, _ := newWriter(t)
 	clk := w.clk.(*clock.Fake)
 	ctx := context.Background()
@@ -69,6 +70,7 @@ func TestRepeatedRefusalsFromOneSourceAreOneRowAndACount(t *testing.T) {
 }
 
 func TestAggregationMemoryIsBounded(t *testing.T) {
+	t.Parallel()
 	w, _ := newWriter(t)
 	ctx := context.Background()
 	for i := 0; i < maxAggregates+500; i++ {
@@ -83,6 +85,7 @@ func TestAggregationMemoryIsBounded(t *testing.T) {
 // sources share one entry. Its summary must not name the first source for all of
 // them, and the user names that were tried after the first one are recorded.
 func TestOverflowSummaryNamesNoSingleSourceAndKeepsUserNames(t *testing.T) {
+	t.Parallel()
 	w, _ := newWriter(t)
 	clk := w.clk.(*clock.Fake)
 	ctx := context.Background()

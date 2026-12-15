@@ -5,11 +5,9 @@ import "testing"
 // Migration 0065 leaves existing certificates unrestricted, and the
 // pre-authorized-only flag is accepted only on entries without DNS profiles.
 func TestACMEPreauthorizedOnlyUpgradeAndRoundTrip(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, 64, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 64)
 	defer db.Close()
 	migrationFixtures(t, db, `
 		INSERT INTO ca_profiles(id,name,source,directory_url,environment,created_ms) VALUES('ca','Lab CA','vernimp','','lab',0);

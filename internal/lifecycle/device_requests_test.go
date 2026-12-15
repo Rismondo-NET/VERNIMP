@@ -14,6 +14,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
@@ -23,6 +24,7 @@ func init() {
 }
 
 func TestDeviceRequestCodeLifetimeAndAtomicConsumption(t *testing.T) {
+	t.Parallel()
 	var cache deviceCodeCache
 	now := time.Unix(1000, 0)
 	code := cache.issue(now, "test", workerchan.Peer{})
@@ -66,7 +68,9 @@ const guestHost = "device.lab.example.test"
 
 func newGuest(t *testing.T) *guest {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "guest.db"))
+	dbPath := filepath.Join(t.TempDir(), "guest.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(t.Context(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,6 +121,7 @@ func (g *guest) stored() int { return g.count(`SELECT count(*) FROM device_reque
 // A caller without a valid code learns nothing, not even that an update or a
 // restore holds the console; the holder of a valid code for the host does.
 func TestABadGuestCodeDoesNotRevealAHoldOrARestore(t *testing.T) {
+	t.Parallel()
 	for _, hold := range []string{"update", "restore"} {
 		t.Run(hold, func(t *testing.T) {
 			g := newGuest(t)
@@ -153,6 +158,7 @@ func TestABadGuestCodeDoesNotRevealAHoldOrARestore(t *testing.T) {
 // A valid code whose identity is not the named host is spent at once, even
 // though nothing is stored, and says nothing about a hold either.
 func TestAGuestCodeTriedForAnotherHostIsSpent(t *testing.T) {
+	t.Parallel()
 	g := newGuest(t)
 	g.held = true
 	if err := g.request("other.lab.example.test", "auto"); !errors.Is(err, authz.ErrRole) {
@@ -175,6 +181,7 @@ func TestAGuestCodeTriedForAnotherHostIsSpent(t *testing.T) {
 
 // A destination that is unknown or not offered leaves the code valid.
 func TestADestinationRefusalKeepsTheGuestCode(t *testing.T) {
+	t.Parallel()
 	g := newGuest(t)
 	if err := g.request(guestHost, "bogus"); !errors.Is(err, workerchan.ErrInvalid) {
 		t.Fatalf("unknown destination: %v", err)
@@ -196,6 +203,7 @@ func TestADestinationRefusalKeepsTheGuestCode(t *testing.T) {
 // A request whose write is rolled back, in the request table or the audit
 // log, leaves the code valid; the next attempt stores it and spends the code.
 func TestARolledBackGuestRequestKeepsTheCode(t *testing.T) {
+	t.Parallel()
 	for _, table := range []string{"device_requests", "audit_log"} {
 		t.Run(table, func(t *testing.T) {
 			g := newGuest(t)
@@ -226,6 +234,7 @@ func TestARolledBackGuestRequestKeepsTheCode(t *testing.T) {
 // Concurrent attempts with one code store one request; the others are
 // refused, and the code is spent.
 func TestConcurrentGuestRequestsWithOneCodeStoreOne(t *testing.T) {
+	t.Parallel()
 	g := newGuest(t)
 	var accepted atomic.Int32
 	var wg sync.WaitGroup
@@ -247,6 +256,7 @@ func TestConcurrentGuestRequestsWithOneCodeStoreOne(t *testing.T) {
 // While one request with a code is being written, a replay is refused; a
 // rollback frees the code again and a commit spends it.
 func TestAReservedGuestCodeRefusesAReplay(t *testing.T) {
+	t.Parallel()
 	var cache deviceCodeCache
 	now := time.Unix(1000, 0)
 	code := cache.issue(now, "host", workerchan.Peer{})

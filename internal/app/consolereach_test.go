@@ -43,9 +43,9 @@ func get(a *App, target, host, accept, method string) *httptest.ResponseRecorder
 }
 
 func TestAnUnlistedHostGivesABrowserTheBrandedPageAndAnAPIClientJSON(t *testing.T) {
-	s := newSite(t)
+	t.Parallel()
+	s := newInitializedSite(t)
 	s.cfg.PublicURL = "https://console.lab.test:8443"
-	s.mustInit()
 	a := s.open()
 	defer a.Close()
 
@@ -98,8 +98,8 @@ func TestAnUnlistedHostGivesABrowserTheBrandedPageAndAnAPIClientJSON(t *testing.
 }
 
 func TestARefusedHostIsAuditedWhateverTheClientAccepts(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	a := s.open()
 	defer a.Close()
 	get(a, "https://evil-name.example/page", "evil-name.example", "text/html", "GET")
@@ -123,8 +123,8 @@ func TestARefusedHostIsAuditedWhateverTheClientAccepts(t *testing.T) {
 }
 
 func TestWithoutAPublicURLThePageHasNoLink(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	a := s.open()
 	defer a.Close()
 	body := get(a, "https://x.example/", "x.example", "text/html", "GET").Body.String()
@@ -197,8 +197,9 @@ func (r *running) plain(t *testing.T, request string) (status int, header http.H
 }
 
 func TestPlainHTTPIsRedirectedToHTTPSOnTheSamePort(t *testing.T) {
-	s := newSite(t)
-	r := serve(t, func() *site { s.mustInit(); return s }())
+	t.Parallel()
+	s := newInitializedSite(t)
+	r := serve(t, s)
 
 	status, h, _ := r.plain(t, "GET /certificates/42?filter=a%20b&x=1 HTTP/1.1\r\nHost: console.lab.test:"+r.port+"\r\n\r\n")
 	if status != http.StatusPermanentRedirect || h.Get("Location") != "https://console.lab.test:"+r.port+"/certificates/42?filter=a%20b&x=1" {
@@ -228,9 +229,9 @@ func TestPlainHTTPIsRedirectedToHTTPSOnTheSamePort(t *testing.T) {
 }
 
 func TestPlainHTTPToAnUnlistedHostGetsTheBrandedRefusalAndNoLocation(t *testing.T) {
-	s := newSite(t)
+	t.Parallel()
+	s := newInitializedSite(t)
 	s.cfg.PublicURL = "https://console.lab.test:8443"
-	s.mustInit()
 	r := serve(t, s)
 	for name, request := range map[string]string{
 		"unlisted":         "GET /secret?token=abc HTTP/1.1\r\nHost: evil-name.example\r\nAccept: text/html\r\n\r\n",
@@ -262,8 +263,9 @@ func TestPlainHTTPToAnUnlistedHostGetsTheBrandedRefusalAndNoLocation(t *testing.
 }
 
 func TestPlainHTTPCannotBeUsedToLeaveTheHost(t *testing.T) {
-	s := newSite(t)
-	r := serve(t, func() *site { s.mustInit(); return s }())
+	t.Parallel()
+	s := newInitializedSite(t)
+	r := serve(t, s)
 	for _, path := range []string{"//evil.example/", "///evil.example/", "/\\evil.example/", "//evil.example/%2e%2e/", "/@evil.example/", "/%0d%0aSet-Cookie:%20x=1"} {
 		status, h, _ := r.plain(t, "GET "+path+" HTTP/1.1\r\nHost: console.lab.test\r\n\r\n")
 		loc := h.Get("Location")
@@ -289,8 +291,8 @@ func TestPlainHTTPCannotBeUsedToLeaveTheHost(t *testing.T) {
 }
 
 func TestPlainHTTPWithAnOversizedOrBrokenHeadIsRefused(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	r := serve(t, s)
 	const prefix = "GET / HTTP/1.1\r\nHost: console.lab.test\r\nX-Pad: "
 	const end = "\r\n\r\n"
@@ -341,8 +343,8 @@ func TestPlainHTTPWithAnOversizedOrBrokenHeadIsRefused(t *testing.T) {
 }
 
 func TestASilentOrSlowPlainClientDoesNotBlockTLSClients(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	r := serve(t, s)
 	roots := x509.NewCertPool()
 	roots.AddCert(r.a.CA.Certificate())
@@ -376,6 +378,7 @@ func TestASilentOrSlowPlainClientDoesNotBlockTLSClients(t *testing.T) {
 
 // What a TLS client sends reaches the TLS layer unchanged, however it is read.
 func TestTLSBytesPassThroughTheSniffingConnectionUnchanged(t *testing.T) {
+	t.Parallel()
 	record := append([]byte{0x16, 0x03, 0x01, 0x00, 0x20}, bytes.Repeat([]byte{0xAB, 0xCD, 0x01}, 11)...)
 	for _, chunk := range []int{1, 2, 5, 7, len(record)} {
 		client, server := net.Pipe()
@@ -404,8 +407,8 @@ func TestTLSBytesPassThroughTheSniffingConnectionUnchanged(t *testing.T) {
 }
 
 func TestTLSClientsAreServedAsBefore(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	r := serve(t, s)
 	roots := x509.NewCertPool()
 	roots.AddCert(r.a.CA.Certificate())
@@ -510,8 +513,8 @@ func served(t *testing.T, addr, sni string) *x509.Certificate {
 }
 
 func TestTheConsolePresentsAManagedCertificateBySNIAndTheInternalCAOtherwise(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	// A name added after the CA was made: the internal CA cannot sign it.
 	s.cfg.AllowedHosts = append(s.cfg.AllowedHosts, "console.example.org", "other.example.org")
 	r := serve(t, s)
@@ -589,8 +592,8 @@ func TestTheConsolePresentsAManagedCertificateBySNIAndTheInternalCAOtherwise(t *
 }
 
 func TestAManagedCertificateOutsideItsValidityIsNotServed(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	s.cfg.AllowedHosts = append(s.cfg.AllowedHosts, "console.example.org")
 	r := serve(t, s)
 	a := r.a
@@ -627,8 +630,8 @@ func TestAManagedCertificateOutsideItsValidityIsNotServed(t *testing.T) {
 }
 
 func TestAnEmptySelectionReturnsTheNameToTheInternalCA(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	s.cfg.AllowedHosts = append(s.cfg.AllowedHosts, "sub.console.lab.test")
 	r := serve(t, s)
 	a := r.a
@@ -661,8 +664,8 @@ func TestAnEmptySelectionReturnsTheNameToTheInternalCA(t *testing.T) {
 // A name the internal CA cannot sign does not fail the renewal of the others,
 // and is reported by name, with the next step, until a certificate covers it.
 func TestANameTheInternalCACannotSignDoesNotFailTheRenewalOfTheOthers(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	a0 := s.open()
 	first, _ := ensure(t, a0)
 	serial := current(t, a0).SerialNumber.String()
@@ -731,8 +734,8 @@ func TestANameTheInternalCACannotSignDoesNotFailTheRenewalOfTheOthers(t *testing
 }
 
 func TestStartupSaysWhichNamesHaveNoCertificate(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	s.cfg.AllowedHosts = append(s.cfg.AllowedHosts, "console.example.org", "second.example.org")
 	serve(t, s)
 	logs := s.logs.String()
@@ -742,6 +745,7 @@ func TestStartupSaysWhichNamesHaveNoCertificate(t *testing.T) {
 }
 
 func TestCAPermitsReadsNameConstraintsLikeAVerifier(t *testing.T) {
+	t.Parallel()
 	_, local, _ := net.ParseCIDR("192.168.0.0/16")
 	ca := &x509.Certificate{PermittedDNSDomains: []string{"vernimp.invalid", "console.lab.test", ".only-below.test"}, PermittedIPRanges: []*net.IPNet{local}}
 	for host, want := range map[string]bool{
@@ -761,8 +765,8 @@ func TestCAPermitsReadsNameConstraintsLikeAVerifier(t *testing.T) {
 // The worker listener belongs to the workers' identity, not to browsers: it
 // keeps the internal CA's certificate for every name, managed one or not.
 func TestTheWorkerListenerNeverPresentsAManagedCertificate(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	s.cfg.AllowedHosts = append(s.cfg.AllowedHosts, "console.example.org")
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

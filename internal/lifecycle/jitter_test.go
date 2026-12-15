@@ -9,6 +9,7 @@ import (
 // 2): never shorter than the policy, never more than a quarter longer, the same
 // for the same attempt, and different between certificates.
 func TestRenewalSpacingIsJitteredAndNeverShorter(t *testing.T) {
+	t.Parallel()
 	base := 120 * time.Minute
 	distinct := map[time.Duration]bool{}
 	for i := 0; i < 200; i++ {

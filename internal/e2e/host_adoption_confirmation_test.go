@@ -19,10 +19,8 @@ const sessionPath = "/api/v1/session"
 // with the session view of the sign-in.
 func choiceLogin(w *world, directory bool, choices map[string]any) (*client, map[string]any) {
 	w.t.Helper()
-	if !w.bootstrapped {
-		w.admin()
-	}
 	c := w.newClient()
+	w.bootstrapAdmin(c)
 	input := map[string]any{"username": "admin", "password": adminPassword}
 	if directory {
 		input = map[string]any{"source": "ldap", "username": ldapdouble.Login, "password": ldapdouble.Password}

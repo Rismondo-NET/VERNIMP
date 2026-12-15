@@ -16,6 +16,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 func init() {
@@ -45,7 +46,9 @@ const (
 
 func newOrphan(t *testing.T) *orphan {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "retire.db"))
+	dbPath := filepath.Join(t.TempDir(), "retire.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(t.Context(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,6 +209,7 @@ func (o *orphan) refused(who Acting, want error, contains string) {
 // Before the fix the invalidated, never-leased inventory offer counted as a
 // worker operation of unknown outcome, so the record could never be retired.
 func TestAnOrphanedPlanWithAnInvalidatedNeverLeasedReadIsRetired(t *testing.T) {
+	t.Parallel()
 	o := newOrphan(t)
 	ctx := t.Context()
 	d, err := store.GetDeployment(ctx, o.db.SQL(), orphanDelivery)
@@ -253,6 +257,7 @@ func TestAnOrphanedPlanWithAnInvalidatedNeverLeasedReadIsRetired(t *testing.T) {
 // Only an administrator, or a manager of the team that owns it, retires a
 // delivery. A lower role or another team's grant changes nothing.
 func TestRetiringAnOrphanNeedsTheRole(t *testing.T) {
+	t.Parallel()
 	o := newOrphan(t)
 	o.refused(o.s.As(Actor{ID: "usr_viewer", Role: authz.Viewer}), authz.ErrRole, "")
 	o.refused(o.s.As(Actor{ID: "usr_operator", Role: authz.Operator}), authz.ErrRole, "")
@@ -265,6 +270,7 @@ func TestRetiringAnOrphanNeedsTheRole(t *testing.T) {
 // is not the plan's, a step past the plan, a journal entry past the plan, a
 // service apply, a rollback, a pairing and a changed place.
 func TestAnOrphanIsNotRetiredWhileAnythingMayBeLive(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, why string
 		mutate    func(o *orphan)
@@ -341,6 +347,7 @@ func TestAnOrphanIsNotRetiredWhileAnythingMayBeLive(t *testing.T) {
 // The shared alert stays open while another failure of the same certificate
 // and consumer still needs attention: retiring one delivery resolves only it.
 func TestRetiringAnOrphanKeepsTheAlertOfAnotherOpenFailure(t *testing.T) {
+	t.Parallel()
 	o := newOrphan(t)
 	ctx := t.Context()
 	other, _, err := o.s.Engine.Submit(ctx, engine.JobSpec{Kind: "deploy", IdempotencyKey: "deploy:dep_other", SubjectType: "deployment", SubjectID: "dep_other"})

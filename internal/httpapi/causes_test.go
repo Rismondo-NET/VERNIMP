@@ -8,6 +8,7 @@ import (
 )
 
 func TestServingCauseUsesLatestNamedLeaf(t *testing.T) {
+	t.Parallel()
 	first := store.Endpoint{Host: "host.test", Port: 443, SNI: "one.test"}
 	other := first
 	other.SNI = "two.test"

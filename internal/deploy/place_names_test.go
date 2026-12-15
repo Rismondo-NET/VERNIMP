@@ -40,6 +40,7 @@ func (a *namedPlaces) CheckPlaceNames(b adapters.Binding, _ string, names []stri
 // A job that was planned before the adapter could tell, and resumes at the
 // import, is asked again before the private key leaves.
 func TestImportChecksEveryPlannedPlaceFirst(t *testing.T) {
+	t.Parallel()
 	req := func(names ...string) adapters.Request {
 		return adapters.Request{Bundle: pki.Bundle{Leaf: &x509.Certificate{DNSNames: names}}}
 	}

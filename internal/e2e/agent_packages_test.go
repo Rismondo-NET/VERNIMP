@@ -16,8 +16,7 @@ import (
 )
 
 func TestAgentPackages(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	admin := w.admin()
 	const path = "/api/v1/agent-packages/windows-amd64"
 	admin.must(404, "GET", path, nil)

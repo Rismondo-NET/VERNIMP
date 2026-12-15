@@ -10,6 +10,7 @@ import (
 )
 
 func TestTemplateUsageBounds(t *testing.T) {
+	t.Parallel()
 	policy := Policy{EKUTemplate: "tls_both", KeyUsages: []string{"digital_signature", "key_encipherment"}}
 	leafPolicy := templates.Policy{ExtendedKeyUsages: []string{"server_auth", "rdp"}, KeyUsages: []string{"digital_signature"}}
 	serverOnly := &x509.Certificate{ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}

@@ -148,8 +148,7 @@ func exerciseWorkerAdminRoutes(t *testing.T, w *world) {
 }
 
 func TestWorkerIdentity(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	s := workerServer(t, w)
 	d := pendingWorker(t, w, s, "name.outside.example", "lab")
 	status, err := d.Claim(w.ctx)
@@ -237,14 +236,13 @@ func workerSetupBinding(t *testing.T, production bool, binding adapters.Binding)
 
 func workerInspectSetup(t *testing.T, production bool, binding adapters.Binding) *workerDelivery {
 	t.Helper()
-	o := worldOptions{}
+	o := worldOptions{workers: true, noDev: true}
 	if production {
 		o.labNetworks = []string{"127.0.0.1/32"}
 		o.productionDevices = []string{"127.0.0.2/32"}
 		o.loopback = true
 	}
 	w := newWorldWith(t, o)
-	enableWorkers(w)
 	s := workerServer(t, w)
 	env := "lab"
 	if production {
@@ -539,8 +537,7 @@ func TestWorkerResumesAfterCrashAtDeliveryBoundaries(t *testing.T) {
 
 // Ensure the worker port rejects requests carrying a valid console session.
 func TestWorkerListenerRefusesConsoleSession(t *testing.T) {
-	w := newWorld(t)
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	s := workerServer(t, w)
 	c := w.admin()
 	var cookie []*http.Cookie

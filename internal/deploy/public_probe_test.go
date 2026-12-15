@@ -24,6 +24,7 @@ func (f internalView) LookupNetIP(ctx context.Context, network, host string) ([]
 }
 
 func TestPublicProbeUsesExplicitDNSAndRefusesPrivateAnswers(t *testing.T) {
+	t.Parallel()
 	const host = "split.example.test"
 	ctx := context.Background()
 	localCalls := 0

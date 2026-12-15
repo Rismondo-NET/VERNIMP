@@ -77,6 +77,7 @@ const (
 )
 
 func TestServiceUnitHasTheSandboxAndNoSecret(t *testing.T) {
+	t.Parallel()
 	u := parseUnit(t, unitPath)
 	// The directives the design verified together in the lab container.
 	for key, want := range map[string]string{
@@ -162,6 +163,7 @@ func TestServiceUnitHasTheSandboxAndNoSecret(t *testing.T) {
 }
 
 func TestBackupTimerUsesSameSandboxAndKeyWithoutNetwork(t *testing.T) {
+	t.Parallel()
 	main := parseUnit(t, unitPath)
 	u := parseUnit(t, "../../deploy/vernimpd-backup.service")
 	for _, key := range []string{"User", "Group", "UMask", "WorkingDirectory", "StateDirectory", "StateDirectoryMode", "ProtectSystem", "ProtectHome", "PrivateTmp", "NoNewPrivileges", "CapabilityBoundingSet", "AmbientCapabilities", "LockPersonality", "MemoryDenyWriteExecute", "RestrictRealtime", "RestrictSUIDSGID", "RestrictNamespaces", "SystemCallArchitectures", "SystemCallFilter", "SystemCallErrorNumber"} {
@@ -189,6 +191,7 @@ func TestBackupTimerUsesSameSandboxAndKeyWithoutNetwork(t *testing.T) {
 }
 
 func TestExternalBackupHookUsesScheduledBackupSandbox(t *testing.T) {
+	t.Parallel()
 	unit := parseUnit(t, "../../deploy/vernimpd-backup.service")
 	data, err := os.ReadFile("../../deploy/backup-hook.sh")
 	if err != nil {
@@ -212,6 +215,7 @@ func TestExternalBackupHookUsesScheduledBackupSandbox(t *testing.T) {
 }
 
 func TestHardeningDropInOnlyTightens(t *testing.T) {
+	t.Parallel()
 	d := parseUnit(t, hardeningPath)
 	if len(d) != 1 || len(d["Service"]) == 0 {
 		t.Fatalf("a drop-in with only a [Service] section expected: %v", d)
@@ -247,6 +251,7 @@ func loadExample(t *testing.T) Config {
 }
 
 func TestExampleConfigurationLoadsHasEveryKeyAndNoSecret(t *testing.T) {
+	t.Parallel()
 	cfg := loadExample(t)
 	raw, err := os.ReadFile(examplePath)
 	if err != nil {
@@ -265,7 +270,7 @@ func TestExampleConfigurationLoadsHasEveryKeyAndNoSecret(t *testing.T) {
 	if err := CheckListenAddress(cfg.Listen, false); err != nil {
 		t.Error(err)
 	}
-	s := newSite(t)
+	s := newSeededSite(t)
 	s.cfg = cfg
 	s.cfg.Database = filepath.Join(s.dir, "state", "vernimp.db")
 	s.cfg.KEKFile = filepath.Join(s.dir, "etc", "kek")
@@ -292,6 +297,7 @@ func TestExampleConfigurationLoadsHasEveryKeyAndNoSecret(t *testing.T) {
 }
 
 func TestACMEValidationResolverConfigurationIsSeparate(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(examplePath)
 	if err != nil {
 		t.Fatal(err)

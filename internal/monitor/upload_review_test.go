@@ -18,6 +18,7 @@ import (
 )
 
 func TestLabUploadRequiresTheConfiguredLabRoot(t *testing.T) {
+	t.Parallel()
 	s, _ := testService(t)
 	ctx, now := t.Context(), s.Clock.Now()
 	c, csr := createRequest(t, s, "lab-anchor.example", store.EnvLab, "")
@@ -50,6 +51,7 @@ func TestLabUploadRequiresTheConfiguredLabRoot(t *testing.T) {
 }
 
 func TestManualExportReclassifiesTheStoredRoot(t *testing.T) {
+	t.Parallel()
 	s, _ := testService(t)
 	ctx, now := t.Context(), s.Clock.Now()
 	c, csr := createRequest(t, s, "reclassify.example", store.EnvLab, "")
@@ -69,6 +71,7 @@ func TestManualExportReclassifiesTheStoredRoot(t *testing.T) {
 }
 
 func TestProductionUploadRejectsNonproductionRootsAndInvalidServerLeaves(t *testing.T) {
+	t.Parallel()
 	s, _ := testService(t)
 	ctx, now := t.Context(), s.Clock.Now()
 	c, csr := createRequest(t, s, "production-anchor.example", store.EnvProduction, "")
@@ -136,6 +139,7 @@ func TestProductionUploadRejectsNonproductionRootsAndInvalidServerLeaves(t *test
 }
 
 func TestPFXRejectsShortSuppliedPassword(t *testing.T) {
+	t.Parallel()
 	s, _ := testService(t)
 	for _, value := range []string{"short", "ééééééééééééééé"} {
 		password := vault.SecretString(value)

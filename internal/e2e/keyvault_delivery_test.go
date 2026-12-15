@@ -39,8 +39,8 @@ func TestKeyVaultDeliveryWithProbeVerifiesOnTheWire(t *testing.T) {
 
 func cloudWorld(t *testing.T) *world {
 	t.Helper()
-	w := newWorldWith(t, worldOptions{loopback: true, productionDevices: []string{"203.0.113.0/24"}})
-	w.configure(options{noBinding: true})
+	w := newWorldWith(t, worldOptions{loopback: true, productionDevices: []string{"203.0.113.0/24"}, noDev: true})
+	w.configureCA(options{noBinding: true})
 	w.issue()
 	w.drive()
 	return w

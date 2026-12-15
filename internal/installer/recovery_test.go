@@ -22,6 +22,7 @@ func recordedState(t *testing.T, h *fakeHost) installState {
 }
 
 func TestDataIdentitySurvivesDeviceRenumbering(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	for _, cmd := range []string{"repair", "resume", "purge"} {
 		t.Run(cmd, func(t *testing.T) {
@@ -68,6 +69,7 @@ func TestDataIdentitySurvivesDeviceRenumbering(t *testing.T) {
 }
 
 func TestDataIdentityRefusesReplacementAndUnsafeMarker(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -107,6 +109,7 @@ func TestDataIdentityRefusesReplacementAndUnsafeMarker(t *testing.T) {
 }
 
 func TestLegacyDataIdentityUpgradesOnlyAfterMatching(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	for _, args := range [][]string{{"repair"}, {"install", "--release", d}} {
 		t.Run(args[0], func(t *testing.T) {
@@ -136,6 +139,7 @@ func TestLegacyDataIdentityUpgradesOnlyAfterMatching(t *testing.T) {
 }
 
 func TestRemovedAndAbandonedPendingCanInstallNewerRelease(t *testing.T) {
+	t.Parallel()
 	old, _ := testRelease(t, "amd64")
 	newDir, m := testRelease(t, "amd64")
 	m.Version = "1.2.4"
@@ -199,6 +203,7 @@ func TestRemovedAndAbandonedPendingCanInstallNewerRelease(t *testing.T) {
 }
 
 func TestFailedPurgeCanBeAbandonedOnlyBeforeRename(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	for _, after := range []bool{false, true} {
 		h := fresh(t)
@@ -225,6 +230,7 @@ func TestFailedPurgeCanBeAbandonedOnlyBeforeRename(t *testing.T) {
 }
 
 func TestPurgeResumesThroughMarkerRemoval(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	prepare := func(t *testing.T) *fakeHost {
 		h := fresh(t)
@@ -259,6 +265,7 @@ func TestPurgeResumesThroughMarkerRemoval(t *testing.T) {
 }
 
 func TestStatusReportsRepairableDriftWithoutWriting(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -289,6 +296,7 @@ func TestStatusReportsRepairableDriftWithoutWriting(t *testing.T) {
 }
 
 func TestPurgeRejectsPipedConfirmationBeforeWriting(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)

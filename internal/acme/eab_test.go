@@ -17,6 +17,7 @@ import (
 // Which refusals of a registration are about the EAB credential, and that the
 // text the CA sends back cannot carry the key into logs.
 func TestRefusedRegistrationIsClassified(t *testing.T) {
+	t.Parallel()
 	// A fixed, test-only value: it only has to be long and recognisable.
 	secret := base64.RawURLEncoding.EncodeToString([]byte("test-only-hmac-key-0123456789abc"))
 	c := &client{host: "ca.example.test", now: clock.Real().Now}
@@ -90,6 +91,7 @@ func TestRefusedRegistrationIsClassified(t *testing.T) {
 }
 
 func TestValidEABKey(t *testing.T) {
+	t.Parallel()
 	for text, want := range map[string]bool{"AAECAwQ": true, "AAECAwQ=": true, "ab-_12": true, "": false, "ab+/12": false, "not a key": false} {
 		if got := ValidEABKey(vault.SecretString(text)); got != want {
 			t.Errorf("%q: %v", text, got)

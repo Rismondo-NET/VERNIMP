@@ -22,6 +22,7 @@ import (
 )
 
 func TestACMEProfileAndNonceGuards(t *testing.T) {
+	t.Parallel()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	f := setup(t, clk, nil)
 	p := f.profile(t, "Original", dns01)
@@ -48,6 +49,7 @@ func TestACMEProfileAndNonceGuards(t *testing.T) {
 }
 
 func TestACMEOrderAndValidationLimits(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"orders", "validations"} {
 		t.Run(kind, func(t *testing.T) {
 			clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -97,6 +99,7 @@ func TestACMEOrderAndValidationLimits(t *testing.T) {
 }
 
 func TestACMEKeyRollover(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := f.profile(t, "Rollover", dns01)
 	oldKey := newKey(t, elliptic.P256())
@@ -140,6 +143,7 @@ func TestACMEKeyRollover(t *testing.T) {
 }
 
 func TestACMEProductionRevocationNeedsNamedApproval(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), func(context.Context, Profile, Proof) error { return nil })
 	caID := newRoot(t, f.server.ca, f.ctx, "Test production-labelled CA", store.EnvProduction)
 	p, err := f.server.CreateProfile(f.ctx, "admin", testProfile("Production proof", caID, dns01))
@@ -190,6 +194,7 @@ func TestACMEProductionRevocationNeedsNamedApproval(t *testing.T) {
 }
 
 func TestACMEHTTPRedirectPolicy(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		dst       string
 		hops      int

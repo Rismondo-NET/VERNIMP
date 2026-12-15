@@ -12,13 +12,16 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 func testAuthority(t *testing.T) (*Authority, context.Context) {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "authority.sqlite"))
+	dbPath := filepath.Join(t.TempDir(), "authority.sqlite")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +71,7 @@ func testRoot(t *testing.T, a *Authority, ctx context.Context) (store.IssuingCAG
 }
 
 func TestIssuingSignerRefusesAMismatchedSealedKey(t *testing.T) {
+	t.Parallel()
 	a, ctx := testAuthority(t)
 	g, cert := testRoot(t, a, ctx)
 	p := Policy{}
@@ -87,6 +91,7 @@ func TestIssuingSignerRefusesAMismatchedSealedKey(t *testing.T) {
 }
 
 func TestIssuingCRLNumberFollowsTheSigningKey(t *testing.T) {
+	t.Parallel()
 	a, ctx := testAuthority(t)
 	g, cert := testRoot(t, a, ctx)
 	now := a.Clock.Now()

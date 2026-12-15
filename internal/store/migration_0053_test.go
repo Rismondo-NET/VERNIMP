@@ -3,11 +3,9 @@ package store
 import "testing"
 
 func TestObservationUpgradeLeavesLegacyExpiryUnknown(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, 52, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 52)
 	defer db.Close()
 	cert, at := seedCert(t, db)
 	q := db.SQL()
@@ -21,7 +19,7 @@ func TestObservationUpgradeLeavesLegacyExpiryUnknown(t *testing.T) {
 	must(CreateConnectionProfile(ctx, q, ConnectionProfile{ID: "p", Name: "p", Adapter: "test", Host: "lab.test", Port: 443, Environment: EnvLab}))
 	must(CreateConsumer(ctx, q, Consumer{ID: "c", Name: "c", Adapter: "test", ConnectionProfileID: "p", Environment: EnvLab}))
 	must(CreateDeployment(ctx, q, Deployment{ID: "d", VersionID: "v", ConsumerID: "c", CertificateID: cert.ID, Mode: "deploy", Stage: "bound", State: "succeeded"}))
-	_, err = q.ExecContext(ctx, `INSERT INTO observations(id,deployment_id,binding_id,host,port,sni,checked_ms,served_leaf_fp)
+	_, err := q.ExecContext(ctx, `INSERT INTO observations(id,deployment_id,binding_id,host,port,sni,checked_ms,served_leaf_fp)
 		VALUES('o','d','b','lab.test',443,'lab.test',1234,'unrelated')`)
 	must(err)
 	must(db.migrate(ctx))

@@ -15,6 +15,7 @@ import (
 )
 
 func TestDNSOperationScope(t *testing.T) {
+	t.Parallel()
 	record := DNSRecord{Zone: "example.test", Name: "_acme-challenge.host", Value: strings.Repeat("x", 43), Action: DNSPresent}
 	o := Operation{Kind: DNSChallenge, DNS: &record}
 	if err := o.Validate(); err != nil {
@@ -51,6 +52,7 @@ func TestDNSOperationScope(t *testing.T) {
 }
 
 func TestDNSLeaseAuthorization(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, edit string
 		cleanup    bool
@@ -94,6 +96,7 @@ func TestDNSLeaseAuthorization(t *testing.T) {
 }
 
 func TestPendingDNSAgentChangeIsPerProfile(t *testing.T) {
+	t.Parallel()
 	c, _, h, _ := dnsLeaseFixture(t, true)
 	ctx := t.Context()
 	err := c.DB.Tx(ctx, func(tx *sql.Tx) error {

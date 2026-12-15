@@ -56,8 +56,7 @@ func signedAgentReleaseFixture(t *testing.T, w *world, binary []byte, signed boo
 }
 
 func TestWorkerAgentProofIsRelayedBeforeDownloadOrCancelsAnUnsignedRelease(t *testing.T) {
-	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, loopback: true})
-	enableWorkers(w)
+	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, loopback: true, workers: true, noDev: true})
 	s := workerServer(t, w)
 	admin := w.admin()
 	signedHost := pendingWorker(t, w, s, "signed-update.lab.test", "lab")

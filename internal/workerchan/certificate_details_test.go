@@ -27,6 +27,7 @@ func detailedLeaf(n int, d *CertificateDetails) Installed {
 }
 
 func TestCertificateDetailsAreAcceptedOnlyForTheInspectionLease(t *testing.T) {
+	t.Parallel()
 	inspection := Operation{Kind: Inventory}
 	d := &CertificateDetails{Name: "*.Example Österreich (2026)", Issuer: "Example Issuing CA 01",
 		DNSNames: []string{"*.example.test", "example.test", "a.example.test", "b"}, MoreDNSNames: true}
@@ -59,6 +60,7 @@ func TestCertificateDetailsAreAcceptedOnlyForTheInspectionLease(t *testing.T) {
 }
 
 func TestReportsWithoutCertificateDetailsKeepTheirShape(t *testing.T) {
+	t.Parallel()
 	// An older agent's report, byte for byte as 0.1.26 stored it, whether or
 	// not this lease offered the feature.
 	old := `{"certificates":[{"fingerprint":"` + strings.Repeat("a", 64) + `","not_after":"2030-01-02T03:04:05Z"}],"bindings":[]}`
@@ -94,6 +96,7 @@ func TestReportsWithoutCertificateDetailsKeepTheirShape(t *testing.T) {
 }
 
 func TestCertificateDetailsBounds(t *testing.T) {
+	t.Parallel()
 	inspection := Operation{Kind: Inventory}
 	four := []string{"a.test", "b.test", "c.test", "d.test"}
 	for name, d := range map[string]*CertificateDetails{
@@ -166,6 +169,7 @@ func TestCertificateDetailsBounds(t *testing.T) {
 }
 
 func TestInspectionLeaseOffersAndStoresCertificateDetails(t *testing.T) {
+	t.Parallel()
 	c, clk, p := newTestChannel(t)
 	ctx := t.Context()
 	eng := engine.New(c.DB, clk, c.Audit, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -208,6 +212,7 @@ func TestInspectionLeaseOffersAndStoresCertificateDetails(t *testing.T) {
 }
 
 func TestDeliveryInventoryRefusesCertificateDetails(t *testing.T) {
+	t.Parallel()
 	c, clk, p := newTestChannel(t)
 	token, _ := seedLease(t, c, Operation{Kind: Inventory}, clk.Now().Add(LeaseDuration))
 	defer token.Zero()

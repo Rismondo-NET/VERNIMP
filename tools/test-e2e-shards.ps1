@@ -11,7 +11,15 @@ try {
     $tests = 1..13 | ForEach-Object { "func TestCase$_(t *testing.T) { mark(t) }" }
     $source = @'
 package e2e
-import ("os"; "testing")
+import ("os"; "testing"; "strings")
+func TestMain(m *testing.M) {
+    if _, err := os.Stat("empty-run"); err == nil {
+        for _, arg := range os.Args {
+            if strings.HasPrefix(arg, "-test.run") { os.Exit(0) }
+        }
+    }
+    os.Exit(m.Run())
+}
 func mark(t *testing.T) {
     if err := os.Mkdir(t.Name(), 0700); err != nil { t.Fatal(err) }
 }
@@ -38,21 +46,38 @@ func mark(t *testing.T) {
             throw 'The longest test was not assigned first.'
         }
     }
-    foreach ($i in 1..13) {
-        if (!(Test-Path -LiteralPath "$pkg/TestCase$i" -PathType Container)) {
-            throw "TestCase$i was not run."
+    function Assert-WorkerCoverage([hashtable] $Run) {
+        # A duplicate fails Mkdir. A missing test leaves no marker.
+        foreach ($i in 1..13) {
+            if (!(Test-Path -LiteralPath "$pkg/TestCase$i" -PathType Container)) {
+                throw "TestCase$i was not run."
+            }
         }
+        # Leave one marker and verify that one failed worker fails the run.
+        foreach ($i in 2..13) { [IO.Directory]::Delete("$pkg/TestCase$i") }
+        $failed = $false
+        try { & $script @Run 6>$null }
+        catch {
+            if ($_.Exception.Message -ne 'One or more e2e shards failed.') { throw }
+            $failed = $true
+        }
+        if (!$failed) { throw 'An e2e worker failure was ignored.' }
+        foreach ($i in 1..13) { [IO.Directory]::Delete("$pkg/TestCase$i") }
     }
-    # Leave only one marker. Exactly one process will encounter a duplicate.
-    # Keep the expected failure out of the parent job's test annotations.
-    foreach ($i in 2..13) { [IO.Directory]::Delete("$pkg/TestCase$i") }
-    $failed = $false
-    try { & $script -ShardCount 1 -ShardIndex 1 -WorkersPerShard 2 6>$null }
-    catch {
-        if ($_.Exception.Message -ne 'One or more e2e shards failed.') { throw }
-        $failed = $true
+    Assert-WorkerCoverage @{ ShardCount = 1; ShardIndex = 1; WorkersPerShard = 2 }
+    & $script -Parallel @argsForPlan
+    Assert-WorkerCoverage ($argsForPlan + @{ Parallel = $true })
+    if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
+        # A zero exit without pass events must not count as coverage.
+        Set-Content -LiteralPath "$pkg/empty-run" -Value 'test'
+        $rejected = $false
+        try { & $script -Parallel @argsForPlan 6>$null }
+        catch {
+            if ($_.Exception.Message -ne 'One or more e2e shards failed.') { throw }
+            $rejected = $true
+        }
+        if (!$rejected) { throw 'An empty test run was accepted.' }
     }
-    if (!$failed) { throw 'An e2e worker failure was ignored.' }
 }
 finally {
     [IO.Directory]::Delete($root, $true)

@@ -252,6 +252,7 @@ func initOp(mode, fp, previous string) Operation {
 // establishes that, so no approval with X != Y can be given, and an approval
 // for X == X needs X to be a version of the binding's certificate.
 func TestAcceptanceAdoptWithOtherTargetHasNoPositivePath(t *testing.T) {
+	t.Parallel()
 	a := newAcc(t)
 	// Preflight asked about Y while X is served.
 	obsY := a.preflight(accY, servedX(accY))
@@ -321,6 +322,7 @@ func (a *acc) adoptJob() (string, approval.Scope) {
 }
 
 func TestAcceptanceAdoptLeasesOnlyThePinOfTheBaseline(t *testing.T) {
+	t.Parallel()
 	a := newAcc(t)
 	job, _ := a.adoptJob()
 	// The one write the intent allows: pin X over X.
@@ -339,6 +341,7 @@ func TestAcceptanceAdoptLeasesOnlyThePinOfTheBaseline(t *testing.T) {
 }
 
 func TestAcceptanceAdoptNeverImportsAKey(t *testing.T) {
+	t.Parallel()
 	a := newAcc(t)
 	job, _ := a.adoptJob()
 	// Even right after a current in-job preflight of the place for the target.
@@ -369,6 +372,7 @@ func TestAcceptanceAdoptNeverImportsAKey(t *testing.T) {
 // Contract: under the adoption's approval Y is never bound and X never
 // replaced. Selects() says so; the channel must hold the job to it.
 func TestAcceptanceAdoptJobIsNeverLeasedAnOrdinaryBind(t *testing.T) {
+	t.Parallel()
 	for name, op := range map[string]Operation{
 		"bind Y over X": bindOp(accY, accX),
 		"bind X over X": bindOp(accX, accX),
@@ -405,6 +409,7 @@ func (a *acc) activationJob() (string, approval.Scope) {
 }
 
 func TestAcceptanceFirstActivationOnlyTheApprovedTarget(t *testing.T) {
+	t.Parallel()
 	a := newAcc(t)
 	// Another version on the same evidence is refused.
 	{
@@ -469,6 +474,7 @@ func TestAcceptanceFirstActivationOnlyTheApprovedTarget(t *testing.T) {
 // 4. Which preflights an approval accepts.
 
 func TestAcceptancePreflightKinds(t *testing.T) {
+	t.Parallel()
 	adopt := func(obs string) approval.Scope {
 		return accScope("ver_x", approval.BindingInitialization{Observation: obs, Mode: approval.InitializeAdoptServed, Baseline: accX, Target: accX})
 	}
@@ -550,6 +556,7 @@ func TestAcceptancePreflightKinds(t *testing.T) {
 // 5. A unique, live-confirmed NTDS selection is an ordinary rotation.
 
 func TestAcceptanceUniqueNTDSSelectionStaysOrdinaryRotation(t *testing.T) {
+	t.Parallel()
 	a := newAcc(t)
 	obs := a.preflight(accX, uniqueNTDS(accX))
 	rec, err := ReadPreflight(a.ctx, a.c.DB.SQL(), obs)
@@ -586,6 +593,7 @@ func TestAcceptanceUniqueNTDSSelectionStaysOrdinaryRotation(t *testing.T) {
 // 6. Authorization and audit of the approval.
 
 func TestAcceptanceAuthorizationAndAudit(t *testing.T) {
+	t.Parallel()
 	a := newAcc(t)
 	obs := a.preflight(accX, servedX(accX))
 	sc := accScope("ver_x", approval.BindingInitialization{Observation: obs, Mode: approval.InitializeAdoptServed, Baseline: accX, Target: accX})
@@ -621,6 +629,7 @@ func TestAcceptanceAuthorizationAndAudit(t *testing.T) {
 // The same contract for a first activation: Y is selected only by its
 // initialize_binding, never by an ordinary bind under the same approval.
 func TestAcceptanceActivationJobIsNeverLeasedAnOrdinaryBind(t *testing.T) {
+	t.Parallel()
 	a := newAcc(t)
 	job, _ := a.activationJob()
 	_ = a.offer(job, bindOp(accY, ""), "initialize", 1)

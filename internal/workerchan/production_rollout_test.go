@@ -41,6 +41,7 @@ func rolloutDownload(t *testing.T, c *Channel, p Peer, l Lease) {
 }
 
 func TestProductionDefaultOffersAndCommitsAgentRelease(t *testing.T) {
+	t.Parallel()
 	c, _, p := newTestChannel(t)
 	digest := installAgentFixture(t, c)
 	ctx := t.Context()
@@ -70,6 +71,7 @@ func TestProductionDefaultOffersAndCommitsAgentRelease(t *testing.T) {
 }
 
 func TestProductionManualOverrideNeedsExactSingleUseApproval(t *testing.T) {
+	t.Parallel()
 	c, _, original := newTestChannel(t)
 	digest := installAgentFixture(t, c)
 	p := addProductionRolloutHost(t, c, 2, original)
@@ -96,6 +98,7 @@ func TestProductionManualOverrideNeedsExactSingleUseApproval(t *testing.T) {
 }
 
 func TestProductionPolicyChangesCancelWaitingAutomaticOffersAndAudit(t *testing.T) {
+	t.Parallel()
 	c, _, original := newTestChannel(t)
 	digest := installAgentFixture(t, c)
 	inherited := addProductionRolloutHost(t, c, 2, original)
@@ -137,6 +140,7 @@ func TestProductionPolicyChangesCancelWaitingAutomaticOffersAndAudit(t *testing.
 }
 
 func TestProductionAgentBrakeLimitsConcurrentTrials(t *testing.T) {
+	t.Parallel()
 	c, _, original := newTestChannel(t)
 	installAgentFixture(t, c)
 	first := addProductionRolloutHost(t, c, 2, original)
@@ -153,6 +157,7 @@ func TestProductionAgentBrakeLimitsConcurrentTrials(t *testing.T) {
 }
 
 func TestProductionRollbackHaltsReleaseUntilAdministratorClearsIt(t *testing.T) {
+	t.Parallel()
 	c, _, original := newTestChannel(t)
 	digest := installAgentFixture(t, c)
 	first := addProductionRolloutHost(t, c, 2, original)

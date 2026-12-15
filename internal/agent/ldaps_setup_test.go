@@ -8,6 +8,7 @@ import (
 )
 
 func TestOpenLdapsSetupFollowsTheJournal(t *testing.T) {
+	t.Parallel()
 	fp := strings.Repeat("ab", 32)
 	row := func(phase string) string {
 		if phase == "init_done" {
@@ -76,6 +77,7 @@ func TestOpenLdapsSetupFollowsTheJournal(t *testing.T) {
 }
 
 func TestLdapsNoticeNeedsTheWholeJournal(t *testing.T) {
+	t.Parallel()
 	fp := strings.Repeat("cd", 32)
 	row := func(id, phase string) string {
 		extra := ""

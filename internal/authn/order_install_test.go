@@ -43,6 +43,7 @@ func checkLoginConfirmations(t *testing.T, s *Service, session Session, at time.
 }
 
 func TestOrderInstallChoiceIsPerAdminSessionOnly(t *testing.T) {
+	t.Parallel()
 	s, clk := newService(t)
 	ctx := t.Context()
 	u, password := orderInstallAccount(t, s, authz.Admin)
@@ -93,6 +94,7 @@ func TestOrderInstallChoiceIsPerAdminSessionOnly(t *testing.T) {
 }
 
 func TestOrderInstallChoiceRequiresLiveSession(t *testing.T) {
+	t.Parallel()
 	s, clk := newService(t)
 	ctx := t.Context()
 	u, password := orderInstallAccount(t, s, authz.Admin)
@@ -121,6 +123,7 @@ func TestOrderInstallChoiceRequiresLiveSession(t *testing.T) {
 
 // Exercise the session transaction with synthetic results of a verified bind.
 func TestOrderInstallLDAPChoiceFollowsCurrentDirectoryRoleAndPolicy(t *testing.T) {
+	t.Parallel()
 	s, clk := newService(t)
 	ctx := t.Context()
 	f := Federation{Service: s}
@@ -178,6 +181,7 @@ func TestOrderInstallLDAPChoiceFollowsCurrentDirectoryRoleAndPolicy(t *testing.T
 }
 
 func TestOrderInstallFailedSignInLeavesNoSession(t *testing.T) {
+	t.Parallel()
 	s, _ := newService(t)
 	ctx := t.Context()
 	u, password := orderInstallAccount(t, s, authz.Admin)
@@ -197,6 +201,7 @@ func TestOrderInstallFailedSignInLeavesNoSession(t *testing.T) {
 }
 
 func TestRenewalConfirmationClearsOnIdentityChange(t *testing.T) {
+	t.Parallel()
 	s, clk := newService(t)
 	ctx := t.Context()
 	u, password := orderInstallAccount(t, s, authz.Admin)
@@ -227,6 +232,7 @@ func TestRenewalConfirmationClearsOnIdentityChange(t *testing.T) {
 }
 
 func TestRenewalConfirmationUpgradePreservesOnlyExplicitChoices(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	old, err := store.OpenMigrationReference(ctx, 60, nil)
 	if err != nil {

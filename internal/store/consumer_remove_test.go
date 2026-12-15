@@ -9,6 +9,7 @@ import (
 // Each kind of dependency is counted for the consumer it names and for no
 // other; what is finished, revoked or expired no longer holds the consumer.
 func TestConsumerUseCountsEachDependencyOfThatConsumerOnly(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	q := open(t).SQL()
 	at := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
@@ -103,6 +104,7 @@ func TestConsumerUseCountsEachDependencyOfThatConsumerOnly(t *testing.T) {
 }
 
 func TestDeleteConsumerRemovesOnlyTheConsumerRow(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	q := open(t).SQL()
 	at := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
@@ -132,6 +134,7 @@ func TestDeleteConsumerRemovesOnlyTheConsumerRow(t *testing.T) {
 // lists, and only while it is live. Text in no form the approval service
 // writes holds every consumer, since it might name any.
 func TestConsumerUseReadsEveryFormOfApproval(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	q := open(t).SQL()
 	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)

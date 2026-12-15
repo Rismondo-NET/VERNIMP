@@ -49,6 +49,7 @@ func scan(t *testing.T, dir string, needle []byte) []string {
 }
 
 func TestInitFromNothingMakesAFirstStartPossible(t *testing.T) {
+	t.Parallel()
 	s := newSite(t)
 	out := s.mustInit()
 
@@ -211,6 +212,7 @@ func (s *site) stateOf() string {
 }
 
 func TestInitTwiceChangesNothingAndSaysWhatExists(t *testing.T) {
+	t.Parallel()
 	s := newSite(t)
 	first := s.mustInit()
 	token := tokenLine.FindStringSubmatch(first)[1]
@@ -261,6 +263,7 @@ func TestInitTwiceChangesNothingAndSaysWhatExists(t *testing.T) {
 }
 
 func TestInitWithATokenThatRanOutIssuesAnotherOnNextRun(t *testing.T) {
+	t.Parallel()
 	s := newSite(t)
 	first := s.mustInit()
 	s.clk.Advance(InitTokenLifetime + time.Minute)
@@ -273,7 +276,9 @@ func TestInitWithATokenThatRanOutIssuesAnotherOnNextRun(t *testing.T) {
 // A database without its key, or a key without its database, is never repaired
 // by making the missing half.
 func TestInitStopsWhenOnlyOneOfDatabaseAndKeyExists(t *testing.T) {
+	t.Parallel()
 	t.Run("database without key", func(t *testing.T) {
+		t.Parallel()
 		s := newSite(t)
 		s.mustInit()
 		before := fileHash(t, s.cfg.Database)
@@ -295,6 +300,7 @@ func TestInitStopsWhenOnlyOneOfDatabaseAndKeyExists(t *testing.T) {
 		}
 	})
 	t.Run("key without database", func(t *testing.T) {
+		t.Parallel()
 		s := newSite(t)
 		if err := os.MkdirAll(filepath.Dir(s.cfg.KEKFile), 0o700); err != nil {
 			t.Fatal(err)
@@ -314,6 +320,7 @@ func TestInitStopsWhenOnlyOneOfDatabaseAndKeyExists(t *testing.T) {
 		}
 	})
 	t.Run("a different key than the database was made with", func(t *testing.T) {
+		t.Parallel()
 		s := newSite(t)
 		s.mustInit()
 		before := fileHash(t, s.cfg.KEKFile)
@@ -330,6 +337,7 @@ func TestInitStopsWhenOnlyOneOfDatabaseAndKeyExists(t *testing.T) {
 }
 
 func TestInitNeverWritesAKeyIntoAnExistingFileOrACredentialPath(t *testing.T) {
+	t.Parallel()
 	s := newSite(t)
 	s.cfg.KEKFile = "/run/credentials/vernimpd.service/kek"
 	if out, err := s.init(nil); err == nil || !strings.Contains(err.Error(), "kek_source_file") {
@@ -350,6 +358,7 @@ func TestInitNeverWritesAKeyIntoAnExistingFileOrACredentialPath(t *testing.T) {
 }
 
 func TestInitRefusesAPublicListenAddressUnlessAllowed(t *testing.T) {
+	t.Parallel()
 	for _, listen := range []string{":8443", "0.0.0.0:8443", "[::]:8443", "203.0.113.5:8443", "[2001:db8::1]:8443", "100.64.1.2:8443", "console.example.org:8443"} {
 		s := newSite(t)
 		s.cfg.Listen = listen
@@ -384,6 +393,7 @@ func TestInitRefusesAPublicListenAddressUnlessAllowed(t *testing.T) {
 }
 
 func TestInitRefusesToPrintSecretsIntoAFile(t *testing.T) {
+	t.Parallel()
 	s := newSite(t)
 	f, err := os.Create(filepath.Join(t.TempDir(), "out.txt"))
 	if err != nil {
@@ -400,6 +410,7 @@ func TestInitRefusesToPrintSecretsIntoAFile(t *testing.T) {
 
 // Run as root, init hands what it made to the service user and keeps the key.
 func TestInitHandsTheDatabaseFilesToTheServiceUser(t *testing.T) {
+	t.Parallel()
 	s := newSite(t)
 	s.cfg.ServiceUser = "nobody-at-all"
 	if _, err := s.init(func(o *InitOptions) {
@@ -461,6 +472,7 @@ func (s *site) mustInitWith(opt func(*InitOptions)) string {
 // A request for the CA certificate needs no session, and what it gives is the
 // certificate of the CA that signs the console.
 func TestInternalCAEndpointGivesTheCertificateToEveryone(t *testing.T) {
+	t.Parallel()
 	s := newSite(t)
 	s.mustInit()
 	a := s.open()

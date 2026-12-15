@@ -10,6 +10,7 @@ import (
 )
 
 func TestVerifyRequiresRecoveryAuthorizationAndMatchingGeneration(t *testing.T) {
+	t.Parallel()
 	r := releaseproof.NewRotations(t)
 	trust, err := r.Pins.Trust()
 	if err != nil {

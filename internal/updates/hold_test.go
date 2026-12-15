@@ -10,12 +10,15 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 func holdService(t *testing.T) (*Service, *clock.Fake, string) {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := store.Open(t.Context(), filepath.Join(dir, "test.db"))
+	dbPath := filepath.Join(dir, "test.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(t.Context(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +59,7 @@ func openAlerts(t *testing.T, s *Service) map[string]int {
 }
 
 func TestTheHoldIsVisibleInTheViewWithItsAgeAndEffects(t *testing.T) {
+	t.Parallel()
 	s, clk, dir := holdService(t)
 	v, err := s.View(t.Context())
 	if err != nil || v.Hold.Active || len(v.Hold.Effects) != 0 {
@@ -106,6 +110,7 @@ func TestTheHoldIsVisibleInTheViewWithItsAgeAndEffects(t *testing.T) {
 }
 
 func TestAHoldLongerThanAnHourRaisesAnAlertAndClosesWithIt(t *testing.T) {
+	t.Parallel()
 	s, clk, dir := holdService(t)
 	ctx := t.Context()
 	hold := filepath.Join(dir, HoldFile)
@@ -140,6 +145,7 @@ func TestAHoldLongerThanAnHourRaisesAnAlertAndClosesWithIt(t *testing.T) {
 }
 
 func TestAForwardRetryRaisesItsAlertWhateverTheHoldAge(t *testing.T) {
+	t.Parallel()
 	s, _, dir := holdService(t)
 	ctx := t.Context()
 	if err := os.WriteFile(filepath.Join(dir, HoldFile), nil, 0o644); err != nil {
@@ -159,6 +165,7 @@ func TestAForwardRetryRaisesItsAlertWhateverTheHoldAge(t *testing.T) {
 }
 
 func TestObservingWithoutAnUpdaterDirectoryDoesNothing(t *testing.T) {
+	t.Parallel()
 	s, _, _ := holdService(t)
 	s.Dir = ""
 	if err := s.ObserveHold(t.Context()); err != nil || len(openAlerts(t, s)) != 0 {

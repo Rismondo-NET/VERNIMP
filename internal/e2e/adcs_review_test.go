@@ -16,8 +16,7 @@ import (
 func TestADCSConfirmedFinalDispositionsAllowReplacement(t *testing.T) {
 	for _, code := range []string{cause.ADCSCAError, cause.ADCSIssuedOutOfBand, cause.ADCSRevoked} {
 		t.Run(code, func(t *testing.T) {
-			w := newWorld(t)
-			_, _, peer, settings, _ := adcsFixture(w)
+			w, _, _, peer, settings, _ := newADCSWorld(t)
 			c := w.admin()
 			production := code == cause.ADCSCAError
 			if production {
@@ -73,8 +72,7 @@ func TestADCSConfirmedFinalDispositionsAllowReplacement(t *testing.T) {
 }
 
 func TestADCSClientAuthFailureUnlocksProfileAndStartsFreshRequest(t *testing.T) {
-	w := newWorld(t)
-	_, intermediate, peer, settings, _ := adcsFixture(w)
+	w, _, intermediate, peer, settings, _ := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := createADCSCertificate(w, profile, "client-usage.svc.lab.test")
@@ -113,8 +111,7 @@ func TestADCSClientAuthFailureUnlocksProfileAndStartsFreshRequest(t *testing.T) 
 }
 
 func TestADCSScheduledRenewalStartsNewRequestAfterConfirmedFailure(t *testing.T) {
-	w := newWorld(t)
-	_, intermediate, peer, settings, _ := adcsFixture(w)
+	w, _, intermediate, peer, settings, _ := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := createADCSCertificate(w, profile, "renew-terminal.svc.lab.test")
@@ -148,8 +145,7 @@ func TestADCSScheduledRenewalStartsNewRequestAfterConfirmedFailure(t *testing.T)
 func TestADCSRecoveryUsesProductionRetryWindow(t *testing.T) {
 	for _, decision := range []string{"read_back", "resubmit"} {
 		t.Run(decision, func(t *testing.T) {
-			w := newWorld(t)
-			_, _, peer, settings, d := adcsFixture(w)
+			w, _, _, peer, settings, d := newADCSWorld(t)
 			c := w.admin()
 			settings["environment"] = "production"
 			profile := id(w, c.must(201, "POST", adcsPath, settings))
@@ -181,8 +177,7 @@ func TestADCSRecoveryUsesProductionRetryWindow(t *testing.T) {
 }
 
 func TestADCSUnknownOfferWithoutLeaseReadsBack(t *testing.T) {
-	w := newWorld(t)
-	_, _, peer, settings, _ := adcsFixture(w)
+	w, _, _, peer, settings, _ := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := createADCSCertificate(w, profile, "unknown-offer.svc.lab.test")
@@ -200,8 +195,7 @@ func TestADCSUnknownOfferWithoutLeaseReadsBack(t *testing.T) {
 func TestADCSLeaseRechecksResubmitApprovalAndOperation(t *testing.T) {
 	for _, changed := range []string{"approval action", "approval objects", "operation flag"} {
 		t.Run(changed, func(t *testing.T) {
-			w := newWorld(t)
-			_, _, peer, settings, d := adcsFixture(w)
+			w, _, _, peer, settings, d := newADCSWorld(t)
 			c := w.admin()
 			profile := id(w, c.must(201, "POST", adcsPath, settings))
 			path := createADCSCertificate(w, profile, "lease-recheck.svc.lab.test")
@@ -236,8 +230,7 @@ func TestADCSLeaseRechecksResubmitApprovalAndOperation(t *testing.T) {
 }
 
 func TestADCSSpentResubmitApprovalCannotAuthorizeAnotherSubmit(t *testing.T) {
-	w := newWorld(t)
-	_, _, peer, settings, d := adcsFixture(w)
+	w, _, _, peer, settings, d := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := createADCSCertificate(w, profile, "single-resubmit.svc.lab.test")

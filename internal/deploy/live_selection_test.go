@@ -26,6 +26,7 @@ func (a *liveFixture) CheckLiveSelections(_ context.Context, _ adapters.Target, 
 }
 
 func TestImportAsksForLiveSelectionsWithThePlan(t *testing.T) {
+	t.Parallel()
 	places := []store.DeploymentBinding{
 		{Key: "ldaps?dc_fqdn=dc01.corp.example", Kind: "ldaps", Params: map[string]string{"dc_fqdn": "dc01.corp.example"},
 			Previous: []string{"old"}, Replaces: "old", ReplacesFingerprint: "old"},

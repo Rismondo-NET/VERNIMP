@@ -14,6 +14,7 @@ import (
 )
 
 func TestProductionUnknownKeepsSlotAfterPlainPoll(t *testing.T) {
+	t.Parallel()
 	c, clk, original := newTestChannel(t)
 	installAgentFixture(t, c)
 	first := addProductionRolloutHost(t, c, 2, original)
@@ -39,6 +40,7 @@ func TestProductionUnknownKeepsSlotAfterPlainPoll(t *testing.T) {
 }
 
 func TestProductionManualOfferMustTakeSlot(t *testing.T) {
+	t.Parallel()
 	c, _, original := newTestChannel(t)
 	digest := installAgentFixture(t, c)
 	first := addProductionRolloutHost(t, c, 2, original)
@@ -64,6 +66,7 @@ func TestProductionManualOfferMustTakeSlot(t *testing.T) {
 }
 
 func TestProductionLimitCanFallBelowInFlight(t *testing.T) {
+	t.Parallel()
 	c, _, original := newTestChannel(t)
 	installAgentFixture(t, c)
 	p1 := addProductionRolloutHost(t, c, 2, original)
@@ -94,6 +97,7 @@ func TestProductionLimitCanFallBelowInFlight(t *testing.T) {
 }
 
 func TestProductionHaltRefusesAlreadyLeasedDownload(t *testing.T) {
+	t.Parallel()
 	c, _, original := newTestChannel(t)
 	digest := installAgentFixture(t, c)
 	p := addProductionRolloutHost(t, c, 2, original)
@@ -111,6 +115,7 @@ func TestProductionHaltRefusesAlreadyLeasedDownload(t *testing.T) {
 }
 
 func TestProductionHaltPreservesLabLeaseAndAuditsEachTransition(t *testing.T) {
+	t.Parallel()
 	c, _, lab := newTestChannel(t)
 	digest := installAgentFixture(t, c)
 	p := addProductionRolloutHost(t, c, 2, lab)
@@ -141,6 +146,7 @@ func TestProductionHaltPreservesLabLeaseAndAuditsEachTransition(t *testing.T) {
 }
 
 func TestClearMissingProductionHaltDoesNotAudit(t *testing.T) {
+	t.Parallel()
 	c, _, _ := newTestChannel(t)
 	err := c.ClearProductionAgentReleaseHalt(t.Context(), "admin", AgentUpdateTarget{Version: "1.2.3", SHA256: strings.Repeat("a", 64)})
 	if !errors.Is(err, store.ErrNotFound) {
@@ -154,6 +160,7 @@ func TestClearMissingProductionHaltDoesNotAudit(t *testing.T) {
 }
 
 func TestProductionAutomaticOffersRetryBeforeAnyDownload(t *testing.T) {
+	t.Parallel()
 	for _, refused := range []bool{false, true} {
 		name, expected := "expired", "agent_update_lease_expired"
 		if refused {
@@ -210,6 +217,7 @@ func TestProductionAutomaticOffersRetryBeforeAnyDownload(t *testing.T) {
 }
 
 func TestProductionSlotsShowWaitingAndAuditReleaseAfterUnknown(t *testing.T) {
+	t.Parallel()
 	c, clk, original := newTestChannel(t)
 	installAgentFixture(t, c)
 	holder := addProductionRolloutHost(t, c, 2, original)
@@ -287,6 +295,7 @@ func TestProductionSlotsShowWaitingAndAuditReleaseAfterUnknown(t *testing.T) {
 }
 
 func TestProductionSettingsIdentifyMostRecentRestore(t *testing.T) {
+	t.Parallel()
 	c, _, _ := newTestChannel(t)
 	ctx := t.Context()
 	if err := c.Audit.Append(ctx, audit.Event{Actor: "system:restore", Action: "worker.production_agent_update_policy_set", ObjectType: "system", ObjectID: "settings"}); err != nil {
@@ -309,6 +318,7 @@ func TestProductionSettingsIdentifyMostRecentRestore(t *testing.T) {
 }
 
 func TestProductionDefaultOffBlocksWaitingOfferAndRemainsVisible(t *testing.T) {
+	t.Parallel()
 	c, _, original := newTestChannel(t)
 	digest := installAgentFixture(t, c)
 	p := addProductionRolloutHost(t, c, 2, original)
@@ -339,6 +349,7 @@ func TestProductionDefaultOffBlocksWaitingOfferAndRemainsVisible(t *testing.T) {
 }
 
 func TestAgentDownloadRechecksOffWithoutRelyingOnCancellation(t *testing.T) {
+	t.Parallel()
 	c, _, p := newTestChannel(t)
 	digest := installAgentFixture(t, c)
 	ctx := t.Context()
@@ -364,6 +375,7 @@ func TestAgentDownloadRechecksOffWithoutRelyingOnCancellation(t *testing.T) {
 }
 
 func TestDownloadRequestedBeforeDeadlineKeepsRefusalCause(t *testing.T) {
+	t.Parallel()
 	c, clk, original := newTestChannel(t)
 	installAgentFixture(t, c)
 	p := addProductionRolloutHost(t, c, 2, original)
@@ -384,6 +396,7 @@ func TestDownloadRequestedBeforeDeadlineKeepsRefusalCause(t *testing.T) {
 }
 
 func TestProductionDefaultOffCancelsAutomaticAndManualOffersAndAudits(t *testing.T) {
+	t.Parallel()
 	c, _, original := newTestChannel(t)
 	installAgentFixture(t, c)
 	first := addProductionRolloutHost(t, c, 2, original)
@@ -415,6 +428,7 @@ func TestProductionDefaultOffCancelsAutomaticAndManualOffersAndAudits(t *testing
 }
 
 func TestProductionSlotsCountHostsWithMultipleLegacyUnknownUpdates(t *testing.T) {
+	t.Parallel()
 	c, _, original := newTestChannel(t)
 	digest := installAgentFixture(t, c)
 	holder := addProductionRolloutHost(t, c, 2, original)

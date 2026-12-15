@@ -14,6 +14,7 @@ import (
 )
 
 func TestLDAPSignInUsesCanonicalAccountSlowdown(t *testing.T) {
+	t.Parallel()
 	s, _ := newService(t)
 	f := &Federation{Service: s}
 	const source = "192.0.2.1"

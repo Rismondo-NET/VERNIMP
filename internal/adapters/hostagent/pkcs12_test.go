@@ -20,6 +20,7 @@ func (s serviceTransport) OutboundHost(context.Context, string) (workerchan.Host
 }
 
 func TestPKCS12ServiceNeedsALiveEndpointAndLocalConsent(t *testing.T) {
+	t.Parallel()
 	a := New()
 	b := adapters.Binding{Kind: linuxbinding.PFXUnit, Params: map[string]string{
 		"unit": "app.service", "pkcs12_path": "/tls/app.pfx", "password_secret_id": "sec_app",

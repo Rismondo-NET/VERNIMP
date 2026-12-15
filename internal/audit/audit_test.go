@@ -9,12 +9,15 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 func newWriter(t *testing.T) (*Writer, *store.DB) {
 	t.Helper()
-	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "v.db"))
+	dbPath := filepath.Join(t.TempDir(), "v.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(context.Background(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,6 +26,7 @@ func newWriter(t *testing.T) (*Writer, *store.DB) {
 }
 
 func TestChainAppendsAndVerifies(t *testing.T) {
+	t.Parallel()
 	w, _ := newWriter(t)
 	ctx := context.Background()
 	for i := 0; i < 5; i++ {
@@ -41,6 +45,7 @@ func TestChainAppendsAndVerifies(t *testing.T) {
 }
 
 func TestAuditRejectsSecrets(t *testing.T) {
+	t.Parallel()
 	w, db := newWriter(t)
 	const canary = "CANARY-audit-5521"
 	err := w.Append(context.Background(), Event{Actor: "u", Action: "a", Detail: map[string]any{"token": vault.SecretString(canary)}})
@@ -59,6 +64,7 @@ func TestAuditRejectsSecrets(t *testing.T) {
 }
 
 func TestAuditIsAppendOnlyAndTamperEvident(t *testing.T) {
+	t.Parallel()
 	w, db := newWriter(t)
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
@@ -104,6 +110,7 @@ func dropGuards(t *testing.T, db *store.DB) {
 }
 
 func TestHeadVerifiesTheWholeChainAndNamesItsEnd(t *testing.T) {
+	t.Parallel()
 	w, _ := fiveRows(t)
 	h, err := w.Head(context.Background())
 	if err != nil || h.Seq != 5 || h.Rows != 5 || len(h.Hash) != 64 || h.Hash == GenesisHash {
@@ -120,6 +127,7 @@ func TestHeadVerifiesTheWholeChainAndNamesItsEnd(t *testing.T) {
 }
 
 func TestModifiedRowIsDetected(t *testing.T) {
+	t.Parallel()
 	w, db := fiveRows(t)
 	dropGuards(t, db)
 	if _, err := db.SQL().Exec(`UPDATE audit_log SET detail='{"i":99}' WHERE seq=3`); err != nil {
@@ -135,6 +143,7 @@ func TestModifiedRowIsDetected(t *testing.T) {
 }
 
 func TestRemovedMiddleRowIsDetected(t *testing.T) {
+	t.Parallel()
 	w, db := fiveRows(t)
 	dropGuards(t, db)
 	if _, err := db.SQL().Exec(`DELETE FROM audit_log WHERE seq=3`); err != nil {
@@ -151,6 +160,7 @@ func TestRemovedMiddleRowIsDetected(t *testing.T) {
 // Removing the newest rows leaves a chain that verifies; only a head kept
 // elsewhere shows it.
 func TestRemovedNewestRowsAreDetectedAgainstAnEarlierHead(t *testing.T) {
+	t.Parallel()
 	w, db := fiveRows(t)
 	ctx := context.Background()
 	h, err := w.Head(ctx)

@@ -11,6 +11,7 @@ import (
 )
 
 func TestACMEIssuanceProblemClassification(t *testing.T) {
+	t.Parallel()
 	c := &client{host: "issuer.example.test", caProfileID: "ca-test", now: clock.Real().Now}
 	for _, tc := range []struct {
 		problem string

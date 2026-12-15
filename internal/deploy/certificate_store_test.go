@@ -14,6 +14,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 type certificateStoreFixture struct{ adapters.Adapter }
@@ -37,6 +38,7 @@ func storePlaces() []store.DeploymentBinding {
 }
 
 func TestRestorablePlacesLeaveCertificateStoresAlone(t *testing.T) {
+	t.Parallel()
 	m := certificateStoreFixture{}.Manifest()
 	dep := store.Deployment{ObjectName: "new"}
 	places := storePlaces()
@@ -56,6 +58,7 @@ func TestRestorablePlacesLeaveCertificateStoresAlone(t *testing.T) {
 }
 
 func TestCompensationNeverTargetsACertificateStore(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		places       []store.DeploymentBinding
@@ -66,7 +69,9 @@ func TestCompensationNeverTargetsACertificateStore(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			db, err := store.Open(ctx, filepath.Join(t.TempDir(), "deploy.db"))
+			dbPath := filepath.Join(t.TempDir(), "deploy.db")
+			dbfixture.Seed(t, dbPath)
+			db, err := store.Open(ctx, dbPath)
 			if err != nil {
 				t.Fatal(err)
 			}

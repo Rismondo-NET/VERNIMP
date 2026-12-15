@@ -14,8 +14,7 @@ import (
 func TestADCSScheduledRenewalStopsAfterCAIssuedUnusableCertificate(t *testing.T) {
 	for _, code := range []string{cause.ADCSInvalidCertificate, cause.ADCSIssuedOutOfBand} {
 		t.Run(code, func(t *testing.T) {
-			w := newWorld(t)
-			_, intermediate, peer, settings, _ := adcsFixture(w)
+			w, _, intermediate, peer, settings, _ := newADCSWorld(t)
 			c := w.admin()
 			profile := id(w, c.must(201, "POST", adcsPath, settings))
 			path := createADCSCertificate(w, profile, "repeat.svc.lab.test")
@@ -92,8 +91,7 @@ func TestADCSScheduledRenewalStopsAfterCAIssuedUnusableCertificate(t *testing.T)
 }
 
 func TestADCSExhaustedFailureKeepsOneAlertAndAllowsProfileEdit(t *testing.T) {
-	w := newWorld(t)
-	_, intermediate, peer, settings, _ := adcsFixture(w)
+	w, _, intermediate, peer, settings, _ := newADCSWorld(t)
 	c := w.admin()
 	profile := id(w, c.must(201, "POST", adcsPath, settings))
 	path := createADCSCertificate(w, profile, "exhausted.svc.lab.test")
@@ -117,8 +115,7 @@ func TestADCSExhaustedFailureKeepsOneAlertAndAllowsProfileEdit(t *testing.T) {
 }
 
 func TestADCSScheduledRenewalResumesAfterTrustAnchorEdit(t *testing.T) {
-	w := newWorld(t)
-	originalRoot, intermediate, peer, settings, _ := adcsFixture(w)
+	w, originalRoot, intermediate, peer, settings, _ := newADCSWorld(t)
 	newRoot, newIntermediate := newTestCAChain(w, 2)
 	w.cfg.IssuingCAAnchors.Lab = append(w.cfg.IssuingCAAnchors.Lab, pki.SPKIFingerprint(newRoot.cert))
 	w.restart()

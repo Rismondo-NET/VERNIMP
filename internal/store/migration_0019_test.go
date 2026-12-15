@@ -6,6 +6,7 @@ import (
 )
 
 func TestDiscoveryMigrationFillsGapInMainSchema(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	const mainVersion = 25
 	migrations, err := migrationList()
@@ -18,10 +19,7 @@ func TestDiscoveryMigrationFillsGapInMainSchema(t *testing.T) {
 			installed[m.version] = m.name
 		}
 	}
-	ref, err := OpenMigrationReference(ctx, mainVersion, installed)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ref := openReferenceAtWithGap(t, ctx, 18, mainVersion, installed)
 	t.Cleanup(func() { _ = ref.Close() })
 	path := filepath.Join(t.TempDir(), "main.db")
 	if _, err := ref.SQL().ExecContext(ctx, "VACUUM INTO ?", path); err != nil {

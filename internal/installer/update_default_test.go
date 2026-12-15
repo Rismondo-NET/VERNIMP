@@ -56,6 +56,7 @@ func sourceLine(t *testing.T, out string) string {
 }
 
 func TestNewInstallDefaultsToThePublicRepository(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	public := serverSettings{UpdateRepository: updates.PublicRepository}
 	want := "INFO: New installation: update_repository " + showRepository(updates.PublicRepository) + "."
@@ -123,6 +124,7 @@ func TestNewInstallDefaultsToThePublicRepository(t *testing.T) {
 // An installation that has no repository keeps none: a newer installer does
 // not give it the default when it resumes, reinstalls or reconfigures.
 func TestUnsetUpdateRepositoryStaysOff(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := updatesOffHost(t)
 	_, err := runHost(h, "", "install", "--release", d)
@@ -149,6 +151,7 @@ func TestUnsetUpdateRepositoryStaysOff(t *testing.T) {
 // An install stopped after its intent resumes with the recorded source, and
 // its preflight says which one.
 func TestResumedInstallKeepsTheRecordedSource(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	for name, test := range map[string]struct {
 		answers string
@@ -194,6 +197,7 @@ func TestResumedInstallKeepsTheRecordedSource(t *testing.T) {
 // The public repository is read without a token, so changing to it does not
 // ask for one.
 func TestTokenNoteOnlyForOtherRepositories(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	out, err := applyAnswers(h, `{"update_repository":"Example-Org/Product"}`)
 	require(t, err)

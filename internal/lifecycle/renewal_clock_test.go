@@ -18,6 +18,7 @@ var testNotBefore = time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 // passed on the clock that ordered the version (or the latest time, if that
 // is earlier).
 func TestOrderAtStaysWithinTheBoundForEveryOffsetAndLifetime(t *testing.T) {
+	t.Parallel()
 	lifetimes := []time.Duration{4 * testDay, 6 * testDay, 9 * testDay, 10 * testDay, 17 * testDay, 18 * testDay, 30 * testDay, 90 * testDay, 200 * testDay}
 	checked := 0
 	for _, validity := range lifetimes {
@@ -76,6 +77,7 @@ func TestOrderAtStaysWithinTheBoundForEveryOffsetAndLifetime(t *testing.T) {
 
 // A hold never applies to an early replacement the CA asked for.
 func TestEarlyReplacementIsNotHeld(t *testing.T) {
+	t.Parallel()
 	validity := 90 * testDay
 	notAfter := testNotBefore.Add(validity)
 	ordered := testNotBefore.Add(validity * 6 / 10)
@@ -93,6 +95,7 @@ func TestEarlyReplacementIsNotHeld(t *testing.T) {
 // but never later than the ceiling of the CA's dates. For lifetimes whose
 // bounds cross, the floor of the CA's dates wins over the order-based one.
 func TestOrderBasedFloorIsClampedToTheCeiling(t *testing.T) {
+	t.Parallel()
 	validity := 4 * testDay // ceiling (NotAfter-3d) lies before the CA-dated floor (NotBefore+32h)
 	notAfter := testNotBefore.Add(validity)
 	ordered := testNotBefore.Add(time.Hour) // ordinary backdating: the clocks agree
@@ -113,6 +116,7 @@ func TestOrderBasedFloorIsClampedToTheCeiling(t *testing.T) {
 }
 
 func TestClockDisagreementBoundary(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		validity time.Duration
 		off      time.Duration

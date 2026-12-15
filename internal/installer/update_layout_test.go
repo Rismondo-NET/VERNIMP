@@ -11,6 +11,7 @@ import (
 )
 
 func TestUpdaterMigratesOldCommitVersionRecordWithoutLogin(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -53,6 +54,7 @@ func TestUpdaterMigratesOldCommitVersionRecordWithoutLogin(t *testing.T) {
 }
 
 func TestUpdaterDoesNotLetDeletedMarkerBlockJournalRecovery(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -91,6 +93,7 @@ func TestUpdaterDoesNotLetDeletedMarkerBlockJournalRecovery(t *testing.T) {
 }
 
 func TestRemovedInstallDoesNotAdoptQueuedUpdateRequest(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)

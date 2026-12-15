@@ -71,7 +71,9 @@ Describe 'An IIS HTTPS certificate write' {
         $prior = Get-WorkerSha256 $script:oldIisLeaf.RawData
         $wanted = $script:newIisLeaf
         $next = Get-WorkerSha256 $wanted.RawData
-        $dir = [IO.Directory]::CreateDirectory((Join-Path $TestDrive ([Guid]::NewGuid().ToString('N')))).FullName
+        # Leave room for iis-created-<digest>.json.new under a long TEMP.
+        # The directory must be fresh even if a random name collides.
+        $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive ([IO.Path]::GetRandomFileName())) -ErrorAction Stop).FullName
         $ctx = New-WorkerContext $dir $null $null (New-WorkerClock)
         $ctx.FailureReason = $true
         $ctx.ReadOnly = $false

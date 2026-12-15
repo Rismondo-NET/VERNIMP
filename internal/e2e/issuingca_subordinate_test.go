@@ -50,16 +50,21 @@ func signTestCertificate(t *testing.T, template, parent *x509.Certificate, key c
 
 func newTestCAChain(w *world, rootPathLength int) (root, intermediate testCA) {
 	w.t.Helper()
+	return newTestCAChainAt(w.t, w.clk.Now(), rootPathLength)
+}
+
+func newTestCAChainAt(t *testing.T, now time.Time, rootPathLength int) (root, intermediate testCA) {
+	t.Helper()
 	newCA := func(name string, serial int64, path int, parent testCA) testCA {
-		out := testCA{key: testSigningKey(w.t)}
+		out := testCA{key: testSigningKey(t)}
 		template := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: name},
-			NotBefore: w.clk.Now().Add(-time.Hour), NotAfter: w.clk.Now().Add(365 * 24 * time.Hour),
+			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(365 * 24 * time.Hour),
 			IsCA: true, BasicConstraintsValid: true, MaxPathLen: path, MaxPathLenZero: path == 0,
 			KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
 		if parent.cert == nil {
 			parent = testCA{template, out.key}
 		}
-		out.cert = signTestCertificate(w.t, template, parent.cert, parent.key, out.key.Public())
+		out.cert = signTestCertificate(t, template, parent.cert, parent.key, out.key.Public())
 		return out
 	}
 	root = newCA("Offline lab root", 1, rootPathLength, testCA{})

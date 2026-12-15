@@ -16,8 +16,8 @@ import (
 )
 
 func TestUpdatePendingRefusesRenewalDeliveryNotificationsAndWorkerRequests(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	a := s.open()
 	defer a.Close()
 	// Use the real app wiring but replace its marker read with a temporary
@@ -68,8 +68,8 @@ func TestUpdatePendingRefusesRenewalDeliveryNotificationsAndWorkerRequests(t *te
 // health check answer, everything else is refused, and the hold-stuck message
 // is the one notification that goes out.
 func TestTheHoldStaysVisibleAndItsStuckAlertGoesOut(t *testing.T) {
-	s := newSite(t)
-	s.mustInit()
+	t.Parallel()
+	s := newInitializedSite(t)
 	a := s.open()
 	defer a.Close()
 	if err := a.wireUpdates(Options{Clock: s.clk, ManagedUpdates: true}, &netguard.Guard{}); err != nil {

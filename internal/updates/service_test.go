@@ -17,10 +17,12 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 func TestCachedUnsignedOfferAndPreparationRequireNoTrust(t *testing.T) {
+	t.Parallel()
 	s, _, dir := holdService(t)
 	var trust Trust
 	var trustErr error
@@ -81,6 +83,7 @@ func (f catalogFunc) Latest(ctx context.Context, v string, token vault.Secret) (
 }
 
 func TestSignatureAlertsStayScopedAndDoNotCloseCheckFailure(t *testing.T) {
+	t.Parallel()
 	s, clk, dir := holdService(t)
 	ctx := t.Context()
 	s.CanCheck = func(context.Context) error { return nil }
@@ -156,9 +159,12 @@ func TestSignatureAlertsStayScopedAndDoNotCloseCheckFailure(t *testing.T) {
 }
 
 func TestCheckPreservesCandidateOnRateLimitAndDoesNotRepeatAlert(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
-	db, err := store.Open(ctx, filepath.Join(dir, "test.db"))
+	dbPath := filepath.Join(dir, "test.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

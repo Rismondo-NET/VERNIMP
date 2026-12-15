@@ -9,6 +9,7 @@ import (
 )
 
 func TestConsoleAddressEditRejectsAmbiguousValues(t *testing.T) {
+	t.Parallel()
 	for _, body := range []string{
 		`{"revision":"r","serverUrl":"https://console.lab.test","serverUrl":""}`,
 		`{"revision":"r","selectedUrl":"","selectedUrl":"https://console.lab.test"}`,
@@ -33,6 +34,7 @@ func TestConsoleAddressEditRejectsAmbiguousValues(t *testing.T) {
 }
 
 func TestConsoleAddressEditAcceptsExplicitClears(t *testing.T) {
+	t.Parallel()
 	for body, server := range map[string]bool{
 		`{"revision":"r","serverUrl":""}`:   true,
 		`{"selectedUrl":"","revision":"r"}`: false,

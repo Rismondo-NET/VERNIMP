@@ -7,6 +7,7 @@ import (
 )
 
 func TestEndpointDefaultsAndThresholds(t *testing.T) {
+	t.Parallel()
 	in := EndpointInput{Address: "[::1]:5432", Protocol: "postgresql_starttls"}
 	got, err := normalizeEndpoint(in)
 	if err != nil {

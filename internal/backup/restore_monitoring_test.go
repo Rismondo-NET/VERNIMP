@@ -9,6 +9,7 @@ import (
 )
 
 func TestRollbackRevokesMetricsAndKeepsHeartbeat(t *testing.T) {
+	limitBackup(t)
 	f := newFixture(t, "")
 	q := f.db.SQL()
 	var digest [32]byte
@@ -18,7 +19,7 @@ func TestRollbackRevokesMetricsAndKeepsHeartbeat(t *testing.T) {
 	must(t, err)
 	_, err = q.ExecContext(f.ctx, `UPDATE heartbeat_settings SET enabled=1,url_secret_id=(SELECT id FROM secrets LIMIT 1),interval_minutes=9 WHERE id=1`)
 	must(t, err)
-	_, archive, _ := f.make(t, 0)
+	_, archive := f.pack(t)
 	dst := filepath.Join(t.TempDir(), "rollback.db")
 	_, err = RestoreUpdate(f.ctx, RestoreOptions{Database: dst, From: archive, KEKFile: f.keyPath, Clock: f.clk}, f.id, "test")
 	must(t, err)
@@ -38,6 +39,7 @@ func TestRollbackRevokesMetricsAndKeepsHeartbeat(t *testing.T) {
 }
 
 func TestRestoreArchiveBeforeMonitoringMigration(t *testing.T) {
+	limitBackup(t)
 	f := newFixtureAt(t, "", 33)
 	_, archive, _ := f.make(t, 0)
 	dst := filepath.Join(t.TempDir(), "restored.db")

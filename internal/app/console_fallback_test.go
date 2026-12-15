@@ -11,14 +11,15 @@ import (
 )
 
 func TestConsoleStartupServesStoredPairWhenRenewalFails(t *testing.T) {
+	t.Parallel()
 	for _, expired := range []bool{false, true} {
 		label := "host outside constraints"
 		if expired {
 			label = "expired issuing CA and console pair"
 		}
 		t.Run(label, func(t *testing.T) {
-			s := newSite(t)
-			s.mustInit()
+			t.Parallel()
+			s := newInitializedSite(t)
 			original := s.open()
 			ensure(t, original)
 			cert := current(t, original)

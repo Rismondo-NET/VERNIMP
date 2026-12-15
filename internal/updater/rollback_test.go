@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,9 +18,20 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
-	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
+
+// rollbackLimit caps concurrent SQLite/backup tests in one test binary to 2:
+// under -race, higher intra-package concurrency contends on modernc.org/sqlite's
+// process-wide allocator/mutex locks and slows both wall time and CPU time.
+var rollbackLimit = make(chan struct{}, 2)
+
+func limitRollback(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	rollbackLimit <- struct{}{}
+	t.Cleanup(func() { <-rollbackLimit })
+}
 
 // lab is a real database with its audit anchor, its key file and the pre-update
 // archive of one transaction, in a temporary data directory.
@@ -34,36 +46,137 @@ type lab struct {
 	aud               *audit.Writer
 }
 
+type labSeed struct {
+	instance string
+	key      []byte
+	emptyDB  []byte
+	db       []byte
+	anchor   []byte
+	archive  []byte
+}
+
+// labTemplate builds one clean pre-update database, audit anchor, test KEK and
+// authenticated archive once per test binary. Each test copies those bytes into
+// its own isolated t.TempDir and opens an independent database handle, so every
+// rollback/inspect assertion runs for real without repeating backup.Create's
+// schema-reference rebuilds on every setup.
+var labTemplate = sync.OnceValues(func() (labSeed, error) {
+	ctx := context.Background()
+	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	dir, err := os.MkdirTemp("", "vernimp-updater-lab-")
+	if err != nil {
+		return labSeed{}, err
+	}
+	defer os.RemoveAll(dir)
+	dbPath, keyPath := filepath.Join(dir, "vernimp.db"), filepath.Join(dir, "kek")
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return labSeed{}, err
+	}
+	keyBytes := fmt.Appendf(nil, "%x", raw)
+	if err := os.WriteFile(keyPath, keyBytes, 0o600); err != nil {
+		return labSeed{}, err
+	}
+	db, err := store.Open(ctx, dbPath)
+	if err != nil {
+		return labSeed{}, err
+	}
+	if err := db.Close(); err != nil {
+		return labSeed{}, err
+	}
+	emptyDB, err := os.ReadFile(dbPath)
+	if err != nil {
+		return labSeed{}, err
+	}
+	db, err = store.Open(ctx, dbPath)
+	if err != nil {
+		return labSeed{}, err
+	}
+	v, err := vault.Load(keyPath, 1)
+	if err != nil {
+		_ = db.Close()
+		return labSeed{}, err
+	}
+	ks := &keystore.Keystore{Vault: v, Clock: clk}
+	if err := ks.CheckKEK(ctx, db); err != nil {
+		_ = db.Close()
+		return labSeed{}, err
+	}
+	instance := store.NewID("inst")
+	if err := store.CreateInstance(ctx, db.SQL(), instance, clk.Now()); err != nil {
+		_ = db.Close()
+		return labSeed{}, err
+	}
+	aud := audit.New(db, clk)
+	if err := aud.Append(ctx, audit.Event{Actor: "system", Action: "instance.created", ObjectType: "instance", ObjectID: instance}); err != nil {
+		_ = db.Close()
+		return labSeed{}, err
+	}
+	head, err := aud.Head(ctx)
+	if err != nil {
+		_ = db.Close()
+		return labSeed{}, err
+	}
+	anchorBytes := fmt.Appendf(nil, "%d %s %d\n", head.Seq, head.Hash, clk.Now().Unix())
+	if err := os.WriteFile(dbPath+".audit-anchor", anchorBytes, 0o600); err != nil {
+		_ = db.Close()
+		return labSeed{}, err
+	}
+	txDir := filepath.Join(dir, "update_abc")
+	if err := os.Mkdir(txDir, 0o700); err != nil {
+		_ = db.Close()
+		return labSeed{}, err
+	}
+	rec, err := backup.Create(ctx, backup.CreateOptions{Database: dbPath, Out: txDir, ServerVersion: "1.0.0", KEKFile: keyPath, KEKVersion: 1, Clock: clk})
+	if err != nil {
+		_ = db.Close()
+		return labSeed{}, err
+	}
+	if err := db.Close(); err != nil {
+		return labSeed{}, err
+	}
+	dbBytes, err := os.ReadFile(dbPath)
+	if err != nil {
+		return labSeed{}, err
+	}
+	archiveBytes, err := os.ReadFile(filepath.Join(txDir, rec.Name))
+	if err != nil {
+		return labSeed{}, err
+	}
+	return labSeed{
+		instance: instance,
+		key:      keyBytes,
+		emptyDB:  emptyDB,
+		db:       dbBytes,
+		anchor:   anchorBytes,
+		archive:  archiveBytes,
+	}, nil
+})
+
 func newLab(t *testing.T) *lab {
 	t.Helper()
 	ctx := t.Context()
-	l := &lab{clk: clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))}
+	seed, err := labTemplate()
+	must(t, err)
+	l := &lab{
+		clk:      clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		instance: seed.instance,
+	}
 	l.data = t.TempDir()
 	l.dbPath, l.key = filepath.Join(l.data, "vernimp.db"), filepath.Join(l.data, "kek")
-	raw := make([]byte, 32)
-	_, _ = rand.Read(raw)
-	must(t, os.WriteFile(l.key, []byte(fmt.Sprintf("%x", raw)), 0o600))
-	dbfixture.Seed(t, l.dbPath)
+	must(t, os.WriteFile(l.key, seed.key, 0o600))
+	must(t, os.WriteFile(l.dbPath, seed.db, 0o600))
+	must(t, os.WriteFile(l.dbPath+".audit-anchor", seed.anchor, 0o600))
 	db, err := store.Open(ctx, l.dbPath)
 	must(t, err)
 	l.db = db
 	t.Cleanup(func() { _ = l.db.Close() })
-	v, err := vault.Load(l.key, 1)
-	must(t, err)
-	ks := &keystore.Keystore{Vault: v, Clock: l.clk}
-	must(t, ks.CheckKEK(ctx, db))
-	l.instance = store.NewID("inst")
-	must(t, store.CreateInstance(ctx, db.SQL(), l.instance, l.clk.Now()))
 	l.aud = audit.New(db, l.clk)
-	must(t, l.aud.Append(ctx, audit.Event{Actor: "system", Action: "instance.created", ObjectType: "instance", ObjectID: l.instance}))
-	l.anchor(t)
 	l.tx = transaction{ID: "update_abc", Instance: l.instance, Version: "1.0.0", Action: actionRestore}
 	l.dir = filepath.Join(l.data, l.tx.ID)
 	must(t, os.Mkdir(l.dir, 0o700))
-	rec, err := backup.Create(ctx, backup.CreateOptions{Database: l.dbPath, Out: l.dir, ServerVersion: "1.0.0", KEKFile: l.key, KEKVersion: 1, Clock: l.clk})
-	must(t, err)
 	l.archive = filepath.Join(l.dir, "before.vbackup")
-	must(t, os.Rename(filepath.Join(l.dir, rec.Name), l.archive))
+	must(t, os.WriteFile(l.archive, seed.archive, 0o600))
 	l.cfg = app.Config{Database: l.dbPath, KEKVersion: 1}
 	return l
 }
@@ -78,13 +191,6 @@ func (l *lab) stage(t *testing.T) string {
 		t.Fatal("no restore-ready receipt")
 	}
 	return filepath.Join(l.dir, rec.Stage)
-}
-
-func (l *lab) anchor(t *testing.T) {
-	t.Helper()
-	h, err := l.aud.Head(t.Context())
-	must(t, err)
-	must(t, os.WriteFile(l.dbPath+".audit-anchor", fmt.Appendf(nil, "%d %s %d\n", h.Seq, h.Hash, l.clk.Now().Unix()), 0o600))
 }
 
 // candidateWrites is what the new version does after the backup.
@@ -106,6 +212,7 @@ func auditCount(t *testing.T, ctx context.Context, path, action string) int {
 }
 
 func TestRollbackFilesRestoresTheBackupAndKeepsTheFailedDatabase(t *testing.T) {
+	limitRollback(t)
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}
@@ -131,6 +238,7 @@ func TestRollbackFilesRestoresTheBackupAndKeepsTheFailedDatabase(t *testing.T) {
 
 // Re-entering after the rollback completed changes nothing.
 func TestRollbackFilesReEntryAfterCompletionIsANoOp(t *testing.T) {
+	limitRollback(t)
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}
@@ -156,6 +264,7 @@ func TestRollbackFilesReEntryAfterCompletionIsANoOp(t *testing.T) {
 // A crash after the live database was moved aside but before the restored one
 // was published: the live files are gone and the staged restore is complete.
 func TestRollbackFilesResumesAfterTheLiveDatabaseWasMovedAside(t *testing.T) {
+	limitRollback(t)
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}
@@ -183,6 +292,7 @@ func TestRollbackFilesResumesAfterTheLiveDatabaseWasMovedAside(t *testing.T) {
 // After the restored anchor was published, a re-entry must not take it for an
 // original and move it away.
 func TestRollbackFilesReEntryKeepsARestoredFileThatHadNoOriginal(t *testing.T) {
+	limitRollback(t)
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}
@@ -211,6 +321,7 @@ func TestRollbackFilesReEntryKeepsARestoredFileThatHadNoOriginal(t *testing.T) {
 // the restore had been published (a daemon started by hand, say). The restore
 // is made again as a new generation; what was there is kept, not overwritten.
 func TestRollbackFilesSetsAsideALiveFileThatIsNotTheRestoreAndRestoresAgain(t *testing.T) {
+	limitRollback(t)
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}
@@ -232,6 +343,7 @@ func TestRollbackFilesSetsAsideALiveFileThatIsNotTheRestoreAndRestoresAgain(t *t
 }
 
 func TestRollbackFilesRefusesAnArchiveOfAnotherInstanceOrVersion(t *testing.T) {
+	limitRollback(t)
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}
@@ -261,6 +373,7 @@ func inspect(t *testing.T, l *lab) *Facts {
 }
 
 func TestInspectClassifiesTheDatabaseFilesAgainstTheArchive(t *testing.T) {
+	limitRollback(t)
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}
@@ -292,6 +405,7 @@ func TestInspectClassifiesTheDatabaseFilesAgainstTheArchive(t *testing.T) {
 }
 
 func TestInspectDoesNotTrustADatabaseOfAnotherInstanceOrAnUnusableArchive(t *testing.T) {
+	limitRollback(t)
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}
@@ -299,6 +413,9 @@ func TestInspectDoesNotTrustADatabaseOfAnotherInstanceOrAnUnusableArchive(t *tes
 	l := newLab(t)
 	must(t, l.db.Close())
 	must(t, os.Rename(l.dbPath, filepath.Join(l.data, "real.db")))
+	seed, err := labTemplate()
+	must(t, err)
+	must(t, os.WriteFile(l.dbPath, seed.emptyDB, 0o600))
 	db, err := store.Open(ctx, l.dbPath)
 	must(t, err)
 	must(t, store.CreateInstance(ctx, db.SQL(), "inst_another", l.clk.Now()))
@@ -320,6 +437,7 @@ func TestInspectDoesNotTrustADatabaseOfAnotherInstanceOrAnUnusableArchive(t *tes
 }
 
 func TestPruneTransactionsKeepsOnlyWhatTheTransactionNames(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}
@@ -350,6 +468,7 @@ func TestPruneTransactionsKeepsOnlyWhatTheTransactionNames(t *testing.T) {
 // The second restore must restore, not report success and leave the candidate's
 // database live.
 func TestReviewSecondRollbackInTheSameTransactionRestores(t *testing.T) {
+	limitRollback(t)
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}
@@ -387,6 +506,7 @@ func TestReviewSecondRollbackInTheSameTransactionRestores(t *testing.T) {
 // A restore whose result does not match the archive is an error, not a success:
 // the staged copy that the receipt names is not what the archive says.
 func TestRollbackFilesProvesItsResult(t *testing.T) {
+	limitRollback(t)
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}
@@ -426,6 +546,7 @@ func candidateRunsAgain(t *testing.T, l *lab, action string) {
 // crash inside the second, must still find the receipt of the newest, not of the
 // first.
 func TestRollbackFilesFollowsTheNewestGenerationThroughSeveralCycles(t *testing.T) {
+	limitRollback(t)
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}
@@ -475,6 +596,7 @@ func TestRollbackFilesFollowsTheNewestGenerationThroughSeveralCycles(t *testing.
 // completed (an operator, or a crash). A later rollback restores again as a new
 // generation instead of failing for ever.
 func TestRollbackFilesRestoresAgainWhenTheLiveDatabaseIsGoneAfterAnEarlierRestore(t *testing.T) {
+	limitRollback(t)
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}
@@ -497,6 +619,7 @@ func TestRollbackFilesRestoresAgainWhenTheLiveDatabaseIsGoneAfterAnEarlierRestor
 // failed.db. After a later forward and a failure, the restore must still be made
 // again.
 func TestRollbackFilesRestoresAgainAfterAGenerationThatHadNothingToSetAside(t *testing.T) {
+	limitRollback(t)
 	if runtime.GOOS != "linux" {
 		return // root-side file handling; it runs on Linux (CI and WSL)
 	}

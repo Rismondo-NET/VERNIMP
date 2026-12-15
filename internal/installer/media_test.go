@@ -61,6 +61,7 @@ func testArchive(t *testing.T, dir, arch string) (string, string) {
 }
 
 func TestInstallWithDevelopmentPinsRequiresRecordedLab(t *testing.T) {
+	t.Parallel()
 	version := "2.0.0-dev." + dirtyCommit
 	dir := releaseVersion(t, version, dirtyCommit)
 	archive, sum := testArchive(t, dir, "amd64")
@@ -121,6 +122,7 @@ func TestInstallWithDevelopmentPinsRequiresRecordedLab(t *testing.T) {
 }
 
 func TestOfflineVerifyReleaseRejectsWrongRecoverySignerAndGeneration(t *testing.T) {
+	t.Parallel()
 	dir, m := testRelease(t, "amd64")
 	archive, sum := testArchive(t, dir, "amd64")
 	id, manifest, err := InspectSigningArchive(archive, sum, m.Version, m.Commit)
@@ -170,6 +172,7 @@ func TestOfflineVerifyReleaseRejectsWrongRecoverySignerAndGeneration(t *testing.
 }
 
 func TestOfflineVerifyReleaseUsesRotation(t *testing.T) {
+	t.Parallel()
 	dir, m := testRelease(t, "amd64")
 	archive, sum := testArchive(t, dir, "amd64")
 	identity, manifest, err := InspectSigningArchive(archive, sum, m.Version, m.Commit)
@@ -201,6 +204,7 @@ func TestOfflineVerifyReleaseUsesRotation(t *testing.T) {
 }
 
 func TestInstallerSignatureAndTransition(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	a, sum := testArchive(t, d, "amd64")
 	h := fresh(t)
@@ -249,6 +253,7 @@ func TestInstallerSignatureAndTransition(t *testing.T) {
 // Only clean, unsigned development media on an unpinned host names the lab
 // switch; the refusal itself and its sentinel stay as they were.
 func TestUnsignedDevelopmentRefusalNamesTheLabSwitchOnlyWhereItApplies(t *testing.T) {
+	t.Parallel()
 	stableDir, _ := testRelease(t, "amd64")
 	stable, stableSum := testArchive(t, stableDir, "amd64")
 	cleanCommit := strings.Repeat("e", 40)
@@ -302,6 +307,7 @@ func TestUnsignedDevelopmentRefusalNamesTheLabSwitchOnlyWhereItApplies(t *testin
 }
 
 func TestInstallStableUnsignedMediaRequiresNoTrust(t *testing.T) {
+	t.Parallel()
 	d, m := testRelease(t, "amd64")
 	a, sum := testArchive(t, d, "amd64")
 	args := []string{"install", "--release", d, "--archive", a, "--expect-sha256", sum}
@@ -321,6 +327,7 @@ func TestInstallStableUnsignedMediaRequiresNoTrust(t *testing.T) {
 }
 
 func TestSigningArchiveChecksEveryFileAndSourceIdentity(t *testing.T) {
+	t.Parallel()
 	d, m := testRelease(t, "amd64")
 	// Tests for the signing tool use the production extractor with archive
 	// bytes made by the production packager.
@@ -366,6 +373,7 @@ func TestSigningArchiveChecksEveryFileAndSourceIdentity(t *testing.T) {
 }
 
 func TestOfflineVerifyReleaseAcceptsSignedDevelopmentMedia(t *testing.T) {
+	t.Parallel()
 	dev := dirtyRelease(t, "2.0.0")
 	b, err := VerifyRelease(dev, "amd64")
 	require(t, err)
@@ -396,6 +404,7 @@ func TestOfflineVerifyReleaseAcceptsSignedDevelopmentMedia(t *testing.T) {
 }
 
 func TestManifestRejectsAmbiguousIdentityAndInventory(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		`{"version":"1.0.0","version":"2.0.0"}`,
 		`{"Version":"1.0.0"}`,
@@ -409,6 +418,7 @@ func TestManifestRejectsAmbiguousIdentityAndInventory(t *testing.T) {
 }
 
 func TestArchiveDigestGatePrecedesDecodingAndHostWrites(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	archive := filepath.Join(t.TempDir(), "not gzip")
@@ -435,6 +445,7 @@ func TestArchiveDigestGatePrecedesDecodingAndHostWrites(t *testing.T) {
 }
 
 func TestArchiveBindsUnpackedManifestBeforeJSON(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	a, sum := testArchive(t, d, "amd64")
 	h := fresh(t)
@@ -456,6 +467,7 @@ func TestArchiveBindsUnpackedManifestBeforeJSON(t *testing.T) {
 }
 
 func TestVerifyRequiresArchiveFirstAndFullDigest(t *testing.T) {
+	t.Parallel()
 	h := fresh(t)
 	if _, err := runHost(h, "", "verify-release"); err == nil || !strings.Contains(err.Error(), "original release archive with --archive") {
 		t.Fatal("missing archive not diagnosed first", err)
@@ -468,6 +480,7 @@ func TestVerifyRequiresArchiveFirstAndFullDigest(t *testing.T) {
 }
 
 func TestPrivilegedCommandRejectsUnsafeEntrypoints(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	a, sum := testArchive(t, d, "amd64")
 	for _, tc := range []struct {
@@ -505,6 +518,7 @@ func TestPrivilegedCommandRejectsUnsafeEntrypoints(t *testing.T) {
 // Root keeps the signature it verified beside the release so the server can
 // relay it to agents, and ordinary uninstall removes it with the release.
 func TestInstallRecordsTheVerifiedReleaseSignatureForAgents(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -541,6 +555,7 @@ func TestInstallRecordsTheVerifiedReleaseSignatureForAgents(t *testing.T) {
 }
 
 func TestLegacyRemovalKeepsSignatureWithUntrackedRelease(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -554,6 +569,7 @@ func TestLegacyRemovalKeepsSignatureWithUntrackedRelease(t *testing.T) {
 // Producers check a signature against the exact manifest bytes agents will
 // be shown, read from the archive only after its digest matched.
 func TestArchiveManifestReturnsTheSignedManifestBytes(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	name, sum := testArchive(t, d, "amd64")
 	doc, err := ArchiveManifest(name, sum)

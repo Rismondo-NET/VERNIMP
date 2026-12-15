@@ -16,6 +16,7 @@ func prepareRequest(token vault.Secret) Request {
 }
 
 func TestTheTokenTravelsInTheRuntimeDirectoryAndNeverInTheRequest(t *testing.T) {
+	t.Parallel()
 	dir, run := t.TempDir(), t.TempDir()
 	secret := vault.SecretString(testToken)
 	if !ValidToken(secret) {
@@ -42,6 +43,7 @@ func TestTheTokenTravelsInTheRuntimeDirectoryAndNeverInTheRequest(t *testing.T) 
 }
 
 func TestAPrepareWithoutATokenAndOtherActionsCarryNoTokenFile(t *testing.T) {
+	t.Parallel()
 	dir, run := t.TempDir(), t.TempDir()
 	if err := Queue(dir, run, prepareRequest(vault.Secret{})); err != nil {
 		t.Fatal(err)
@@ -60,6 +62,7 @@ func TestAPrepareWithoutATokenAndOtherActionsCarryNoTokenFile(t *testing.T) {
 }
 
 func TestATokenWithoutARuntimeDirectoryIsRefusedAndNothingIsQueued(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	secret := vault.SecretString(testToken)
 	if !ValidToken(secret) {
@@ -74,6 +77,7 @@ func TestATokenWithoutARuntimeDirectoryIsRefusedAndNothingIsQueued(t *testing.T)
 }
 
 func TestARefusedSecondRequestLeavesTheWaitingOnesTokenAlone(t *testing.T) {
+	t.Parallel()
 	dir, run := t.TempDir(), t.TempDir()
 	secret := vault.SecretString(testToken)
 	if !ValidToken(secret) {

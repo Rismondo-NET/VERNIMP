@@ -49,6 +49,7 @@ func productionDraft(t *testing.T, f fixture, name string) Profile {
 }
 
 func TestACMEProductionProfileRequiresApproval(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := productionDraft(t, f, "Production draft")
 	if !p.ActivationPending || p.Directory != "" {
@@ -82,6 +83,7 @@ func TestACMEProductionProfileRequiresApproval(t *testing.T) {
 }
 
 func TestACMEApprovalsAreActionSpecific(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := productionDraft(t, f, "Action scope")
 	eabApproval := approveACME(t, f, approval.ActionACMEEAB, p.ID)
@@ -99,6 +101,7 @@ func TestACMEApprovalsAreActionSpecific(t *testing.T) {
 }
 
 func TestACMEEnrollmentApprovalDraftsRequireConsole(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := productionDraft(t, f, "Draft session")
 	ctx := approval.WithMCPToken(f.ctx, "test-token", "admin")
@@ -115,6 +118,7 @@ func TestACMEEnrollmentApprovalDraftsRequireConsole(t *testing.T) {
 }
 
 func TestACMEGrantCreationRequiresConsole(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := authorizeACMEProfile(t, f, productionDraft(t, f, "Grant session"))
 	apv := approveACME(t, f, approval.ActionACMEEAB, p.ID)
@@ -133,6 +137,7 @@ func TestACMEGrantCreationRequiresConsole(t *testing.T) {
 }
 
 func TestACMERenewalRejectsInactiveEnrollment(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := authorizeACMEProfile(t, f, productionDraft(t, f, "Inactive enrollment"))
 	for _, reason := range []string{"deactivated_account", "revoked_credential"} {
@@ -174,6 +179,7 @@ func TestACMERenewalRejectsInactiveEnrollment(t *testing.T) {
 }
 
 func TestACMEProductionEnrollmentGrants(t *testing.T) {
+	t.Parallel()
 	clk := clock.NewFake(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	f := setup(t, clk, func(context.Context, Profile, Proof) error { return nil })
 	p := authorizeACMEProfile(t, f, productionDraft(t, f, "Standing grant"))

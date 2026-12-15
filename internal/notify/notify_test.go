@@ -7,6 +7,7 @@ import (
 )
 
 func TestNotificationLinksToTheConnectionDetail(t *testing.T) {
+	t.Parallel()
 	s := &Service{publicURL: "https://console.example.test"}
 	got := s.link(Object{Type: "connection_profile", ID: "con_123"})
 	if want := "https://console.example.test/#consumers/connections/con_123"; got != want {
@@ -15,6 +16,7 @@ func TestNotificationLinksToTheConnectionDetail(t *testing.T) {
 }
 
 func TestNotificationRejectsUnsafeHeadersAndConsoleURL(t *testing.T) {
+	t.Parallel()
 	m := Message{ID: "nmsg_abc", Subject: "Subject\r\nBcc: outsider@example.test"}
 	a := &mail.Address{Address: "sender@example.test"}
 	if _, err := mailBytes(m, a, []*mail.Address{a}, time.Unix(0, 0)); err == nil {
@@ -31,6 +33,7 @@ func TestNotificationRejectsUnsafeHeadersAndConsoleURL(t *testing.T) {
 }
 
 func TestNotificationCalendarHandlesMonthGapAndRepeat(t *testing.T) {
+	t.Parallel()
 	sunday, day := 0, 28
 	tests := []struct {
 		schedule    Schedule

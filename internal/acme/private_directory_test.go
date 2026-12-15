@@ -21,6 +21,7 @@ import (
 )
 
 func TestPrivateACMEIssuedChain(t *testing.T) {
+	t.Parallel()
 	now := clock.Real().Now()
 	makeKey := func() crypto.Signer {
 		k, err := pki.GenerateKey(pki.ECDSAP256)
@@ -81,6 +82,7 @@ func (s *syntheticDirectory) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 func TestPrivateACMEOrigin(t *testing.T) {
+	t.Parallel()
 	base := new(syntheticDirectory)
 	transport := privateCAOrigin{host: "ca.example.test:8443", base: base}
 	for _, target := range []string{"https://ca.example.test:8443/newOrder", "http://ca.example.test:8443/newOrder", "https://ca.example.test/order", "https://other.example.test:8443/order", "https://user@ca.example.test:8443/order"} {
@@ -103,6 +105,7 @@ func TestPrivateACMEOrigin(t *testing.T) {
 }
 
 func TestPrivateACMEProfileNeverChangesNetworkClass(t *testing.T) {
+	t.Parallel()
 	const directory = "https://ca.example.test:8443/directory"
 	// Static mixed answers ensure no test ever contacts a private address.
 	guard := &netguard.Guard{Resolver: labAnswers{netip.MustParseAddr("10.227.45.17"), netip.MustParseAddr("10.227.45.18")}}

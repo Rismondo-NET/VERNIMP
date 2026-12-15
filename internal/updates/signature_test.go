@@ -10,6 +10,7 @@ import (
 )
 
 func TestUnpinnedVerificationRequiresACompleteStableIdentity(t *testing.T) {
+	t.Parallel()
 	stable := ReleaseIdentity{Version: "2.0.0", Commit: strings.Repeat("a", 40), Archive: strings.Repeat("b", 64), Size: 100}
 	manifest := strings.Repeat("c", 64)
 	if err := (Trust{}).Verify(stable, manifest, nil); err != nil {
@@ -31,6 +32,7 @@ func TestUnpinnedVerificationRequiresACompleteStableIdentity(t *testing.T) {
 }
 
 func TestPublisherProofAndRecovery(t *testing.T) {
+	t.Parallel()
 	initial, old, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +109,7 @@ func TestPublisherProofAndRecovery(t *testing.T) {
 }
 
 func TestRotationRejectsOlderAndConflictingGenerations(t *testing.T) {
+	t.Parallel()
 	publisher, _, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -146,6 +149,7 @@ func TestRotationRejectsOlderAndConflictingGenerations(t *testing.T) {
 }
 
 func TestSignatureRequiresCanonicalJSONAndObservedManifest(t *testing.T) {
+	t.Parallel()
 	public, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -177,6 +181,7 @@ func TestSignatureRequiresCanonicalJSONAndObservedManifest(t *testing.T) {
 }
 
 func TestDevelopmentSignatureRequiresSeparateDevelopmentPins(t *testing.T) {
+	t.Parallel()
 	public, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)

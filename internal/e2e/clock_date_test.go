@@ -433,7 +433,7 @@ func TestAnExpiredVersionIsNotDelivered(t *testing.T) {
 		{"ended by this server's clock", -5 * renewalDay, 7 * renewalDay},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newClockSim(t, 6*renewalDay)
+			s := newClockSimWithDevice(t, 6*renewalDay)
 			s.bind(nil)
 			s.issueFirst()
 			before := s.dev.ServedFingerprint()

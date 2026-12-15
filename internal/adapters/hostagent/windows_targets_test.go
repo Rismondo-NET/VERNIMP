@@ -8,6 +8,7 @@ import (
 )
 
 func TestWindowsTargetManifestMatchesWorkerSelectors(t *testing.T) {
+	t.Parallel()
 	a := New()
 	for _, b := range []adapters.Binding{
 		{Kind: workerchan.LDAPSBinding, Params: map[string]string{"dc_fqdn": "dc.lab.example"}},
@@ -43,6 +44,7 @@ func TestWindowsTargetManifestMatchesWorkerSelectors(t *testing.T) {
 }
 
 func TestWindowsHTTPWildcardPlaceAliases(t *testing.T) {
+	t.Parallel()
 	a := New()
 	webAccess := adapters.Binding{Kind: workerchan.RDSRoleBinding, Params: map[string]string{"role": "RDWebAccess"}}
 	for _, tc := range []struct{ ip, want string }{
@@ -64,6 +66,7 @@ func TestWindowsHTTPWildcardPlaceAliases(t *testing.T) {
 }
 
 func TestWindowsIISModeSelection(t *testing.T) {
+	t.Parallel()
 	a := New()
 	sstp := adapters.Binding{Kind: workerchan.SSTPBinding, Params: map[string]string{workerchan.SSTPOwnerOption: workerchan.SSTPOwnerShared}}
 	for _, tc := range []struct {

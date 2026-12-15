@@ -8,6 +8,7 @@ import (
 )
 
 func TestMachineSSLWriteAllowlist(t *testing.T) {
+	t.Parallel()
 	if !allowedWrite(http.MethodPut, tlsPath) {
 		t.Fatal("documented Machine SSL operation was refused")
 	}
@@ -22,6 +23,7 @@ func TestMachineSSLWriteAllowlist(t *testing.T) {
 }
 
 func TestMachineSSLBinding(t *testing.T) {
+	t.Parallel()
 	a := New()
 	if err := a.CheckBinding(adapters.Binding{Kind: KindMachineSSL}); err != nil {
 		t.Fatal(err)

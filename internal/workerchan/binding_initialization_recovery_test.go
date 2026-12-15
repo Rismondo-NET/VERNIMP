@@ -17,6 +17,7 @@ import (
 // ordinary bind, a removal, read_binding or any other inventory is never one of
 // them, even for the same leaf.
 func TestInitializationScopeAdmitsOnlyThePlacesOwnOperations(t *testing.T) {
+	t.Parallel()
 	first := approval.BindingInitialization{Observation: "wop_pre", Mode: InitializeFirstActivation, Target: fpA}
 	adopt := approval.BindingInitialization{Observation: "wop_pre", Mode: InitializeAdoptServed, Baseline: fpB, Target: fpB}
 	job := func(i approval.BindingInitialization) engine.Job {
@@ -75,6 +76,7 @@ func TestInitializationScopeAdmitsOnlyThePlacesOwnOperations(t *testing.T) {
 // Windows could select, and is reported as such; it is never pinnable, and a
 // first activation is refused while one is in the machine store.
 func TestCommonNameOnlyLeafIsACandidateNeverAPin(t *testing.T) {
+	t.Parallel()
 	cn := LeafFacts{Fingerprint: fpC, Present: true, HasKey: true, KeyUsable: true, CNNamesDC: true, ValidNow: true, Usage: UsageServerAuth}
 	if !cn.valid() || !cn.candidate() || cn.pinnable() {
 		t.Fatalf("cn-only leaf: valid %v candidate %v pinnable %v", cn.valid(), cn.candidate(), cn.pinnable())
@@ -122,6 +124,7 @@ func containsKey(raw []byte, key string) bool {
 // The undo of a first setup that could not show the place back as before is
 // its own reason, with "changed" or "unknown" as its only details.
 func TestReturnUnprovenCarriesOnlyItsPlaceWord(t *testing.T) {
+	t.Parallel()
 	op := Operation{Kind: InitializeBinding, Binding: ldaps(), Fingerprint: fpA, Previous: str(""), Initialize: InitializeFirstActivation}
 	for _, detail := range []string{"changed", "unknown"} {
 		want := `{"reason":"binding_ldaps_initialize_return_unproven","detail":"` + detail + `"}`
@@ -142,6 +145,7 @@ func TestReturnUnprovenCarriesOnlyItsPlaceWord(t *testing.T) {
 // would come back on every idle poll. A preflight that shows none open, or an
 // initialize_binding that was reported done or closed, lets it through again.
 func TestAgentUpdateWaitsForAnOpenFirstSetup(t *testing.T) {
+	t.Parallel()
 	c, _, p := newTestChannel(t)
 	installAgentFixture(t, c)
 	ctx := t.Context()

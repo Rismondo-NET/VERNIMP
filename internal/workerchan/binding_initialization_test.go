@@ -27,6 +27,7 @@ func ldaps() *Binding {
 func str(s string) *string { return &s }
 
 func TestInitializationOperationShapes(t *testing.T) {
+	t.Parallel()
 	iis := &Binding{Kind: "iis", Params: map[string]string{"site": "Default", "ip": "*", "port": "443", "hostname": ""}}
 	for _, tc := range []struct {
 		name string
@@ -70,6 +71,7 @@ func absent(fp string) *LeafFacts { return &LeafFacts{Fingerprint: fp} }
 // The same cases are in the agent's tests (LdapsInitialization.Tests.ps1,
 // "state rule"): keep them in step.
 func TestAssessRule(t *testing.T) {
+	t.Parallel()
 	empty := NTDSStoreFacts{State: StoreRead}
 	one := func(fp string) NTDSStoreFacts {
 		return NTDSStoreFacts{State: StoreRead, Count: 1, Entries: []NTDSEntry{{Fingerprint: fp, HasKey: true}}}
@@ -153,6 +155,7 @@ func TestAssessRule(t *testing.T) {
 }
 
 func TestPreflightReportIsStrict(t *testing.T) {
+	t.Parallel()
 	op := Operation{Kind: PreflightBinding, Binding: ldaps(), Fingerprint: fpB}
 	good := `{"probe":{"outcome":"certificate","fingerprint":"` + fpA + `"},"ntds":{"state":"read","count":0,"entries":[]},` +
 		`"machine":{"state":"read","count":1,"candidates":[{"fingerprint":"` + fpA + `","present":true,"has_key":true,"key_usable":true,"names_dc":true,"valid_now":true,"usage":"server_auth","managed":false}]},` +
@@ -212,6 +215,7 @@ func TestPreflightReportIsStrict(t *testing.T) {
 }
 
 func TestBindingInitializationSupportAndFeature(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		h  Host
 		ok bool
@@ -244,6 +248,7 @@ func TestBindingInitializationSupportAndFeature(t *testing.T) {
 }
 
 func TestInitializationScopeFollowsTheReviewedIntent(t *testing.T) {
+	t.Parallel()
 	init := approval.BindingInitialization{Observation: "wop_pre", Mode: InitializeFirstActivation, Target: fpA}
 	adopt := approval.BindingInitialization{Observation: "wop_pre", Mode: InitializeAdoptServed, Baseline: fpB, Target: fpB}
 	job := func(i approval.BindingInitialization) engine.Job {
@@ -294,6 +299,7 @@ func supportingHost(t *testing.T, c *Channel, version string) {
 }
 
 func TestPreflightJobLeasesReportsAndReadsBack(t *testing.T) {
+	t.Parallel()
 	c, clk, p := newTestChannel(t)
 	ctx := t.Context()
 	supportingHost(t, c, "1.1.31")
@@ -369,6 +375,7 @@ func TestPreflightJobLeasesReportsAndReadsBack(t *testing.T) {
 }
 
 func TestPreflightIsNotOfferedToAnOlderAgent(t *testing.T) {
+	t.Parallel()
 	c, clk, p := newTestChannel(t)
 	ctx := t.Context()
 	supportingHost(t, c, "1.1.30")
@@ -399,6 +406,7 @@ func TestPreflightIsNotOfferedToAnOlderAgent(t *testing.T) {
 }
 
 func TestInitializeBindingNeedsItsOwnJob(t *testing.T) {
+	t.Parallel()
 	c, _, _ := newTestChannel(t)
 	ctx := t.Context()
 	supportingHost(t, c, "1.1.31")
@@ -430,6 +438,7 @@ func TestInitializeBindingNeedsItsOwnJob(t *testing.T) {
 }
 
 func TestAddressAllowedWrapsTheReviewedPredicate(t *testing.T) {
+	t.Parallel()
 	c := &Channel{}
 	h := Host{Environment: store.EnvLab, Address: "192.0.2.10"}
 	if !c.AddressAllowed(h) {

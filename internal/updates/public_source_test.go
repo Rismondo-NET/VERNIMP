@@ -27,6 +27,7 @@ import (
 )
 
 func TestIsPublicRepositoryMatchesOnlyTheCanonicalRepositoryInAnyCase(t *testing.T) {
+	t.Parallel()
 	for _, repo := range []string{PublicRepository, "rismondo-net/vernimp", "RISMONDO-NET/VERNIMP", "Rismondo-Net/Vernimp"} {
 		if !IsPublicRepository(repo) {
 			t.Errorf("%q is the public repository", repo)
@@ -78,6 +79,7 @@ func publicDouble(t *testing.T, repo, bearer string) (*GitHub, *atomic.Int32, []
 }
 
 func TestThePublicRepositoryIsReadAnonymouslyEvenWhenGivenAToken(t *testing.T) {
+	t.Parallel()
 	token := vault.SecretString(testToken)
 	defer token.Zero()
 	for _, repo := range []string{PublicRepository, "rismondo-net/vernimp"} {
@@ -112,6 +114,7 @@ func TestThePublicRepositoryIsReadAnonymouslyEvenWhenGivenAToken(t *testing.T) {
 }
 
 func TestAPrivateForkStillSendsItsReadToken(t *testing.T) {
+	t.Parallel()
 	token := vault.SecretString(testToken)
 	defer token.Zero()
 	g, authorized, _ := publicDouble(t, "Rismondo-NET/VERNIMP-fork", testToken)
@@ -141,6 +144,7 @@ func testKeystore(t *testing.T, s *Service) {
 }
 
 func TestALegacyTokenIsNeitherUsedNorHandedOnForThePublicRepository(t *testing.T) {
+	t.Parallel()
 	s, _, dir := holdService(t)
 	ctx := t.Context()
 	s.CanCheck = func(context.Context) error { return nil }
@@ -206,6 +210,7 @@ func TestALegacyTokenIsNeitherUsedNorHandedOnForThePublicRepository(t *testing.T
 }
 
 func TestThePublicRepositoryRefusesANewTokenAndRemovesAStoredOne(t *testing.T) {
+	t.Parallel()
 	s, _, _ := holdService(t)
 	ctx := t.Context()
 	s.Source = catalogFunc(func(context.Context, string, vault.Secret) (*Candidate, error) { return nil, nil })
@@ -255,6 +260,7 @@ func TestThePublicRepositoryRefusesANewTokenAndRemovesAStoredOne(t *testing.T) {
 }
 
 func TestAPrivateRepositoryViewIsUnchangedAndOmitsPublicSource(t *testing.T) {
+	t.Parallel()
 	s, _, _ := holdService(t)
 	s.Source = catalogFunc(func(context.Context, string, vault.Secret) (*Candidate, error) { return nil, nil })
 	v, err := s.View(t.Context())

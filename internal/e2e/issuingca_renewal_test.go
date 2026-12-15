@@ -37,7 +37,7 @@ func issueFromCA(w *world, caID, name string) (store.Version, *x509.Certificate)
 }
 
 func TestIssuingSubordinateRenewsWithTheSameOrANewKey(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	c := w.admin()
 	caID, csr := createSubordinate(w, c, "lab")
 	root, intermediate := newTestCAChain(w, 2)
@@ -149,7 +149,7 @@ func TestIssuingSubordinateRenewsWithTheSameOrANewKey(t *testing.T) {
 }
 
 func TestIssuingRootRotationKeepsOldArtifactsThroughLeafExpiry(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +221,7 @@ func TestIssuingRootRotationKeepsOldArtifactsThroughLeafExpiry(t *testing.T) {
 }
 
 func TestIssuingRootRotationRequiresProductionApproval(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	c := w.admin()
 	caID := id(w, c.must(201, "POST", issuingCAsPath, map[string]any{"name": "Production rotation test", "environment": "production"}))
 	path := issuingCAsPath + "/" + caID

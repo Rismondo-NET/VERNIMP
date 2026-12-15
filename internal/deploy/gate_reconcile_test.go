@@ -14,6 +14,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 type rollbackCapableFixture struct{ adapters.Adapter }
@@ -23,6 +24,7 @@ func (rollbackCapableFixture) Manifest() adapters.Manifest {
 }
 
 func TestCompensationWaitsForWriteReadBack(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, journalStep, journalState, failedStep string
 		wantRollback                                bool
@@ -35,7 +37,9 @@ func TestCompensationWaitsForWriteReadBack(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			db, err := store.Open(ctx, filepath.Join(t.TempDir(), "deploy.db"))
+			dbPath := filepath.Join(t.TempDir(), "deploy.db")
+			dbfixture.Seed(t, dbPath)
+			db, err := store.Open(ctx, dbPath)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -93,8 +97,11 @@ func TestCompensationWaitsForWriteReadBack(t *testing.T) {
 }
 
 func TestRejectedConnectionStopsContactAndAuditsOnce(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "credentials.db"))
+	dbPath := filepath.Join(t.TempDir(), "credentials.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +132,7 @@ func TestRejectedConnectionStopsContactAndAuditsOnce(t *testing.T) {
 }
 
 func TestObservedSelectionsRequireAuthoritativeReadBack(t *testing.T) {
+	t.Parallel()
 	places := []store.DeploymentBinding{{Key: "selected"}, {Key: "empty"}}
 	observed := adapters.State{Bindings: map[string][]string{"selected": {"object"}, "empty": {""}}}
 	if observedSelections(adapters.Capabilities{}, places, observed, "object") {
@@ -157,8 +165,11 @@ func (asyncBindFixture) Manifest() adapters.Manifest {
 }
 
 func TestWorkerBindHasNoFinalReadOnExhaustion(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "worker-bind.db"))
+	dbPath := filepath.Join(t.TempDir(), "worker-bind.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,9 +4,14 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 )
+
+var checkedRepository = sync.OnceValues(func() ([]Violation, error) {
+	return Check(os.DirFS("../.."))
+})
 
 func rules(t *testing.T, found []Violation, rule string) []string {
 	t.Helper()
@@ -22,7 +27,7 @@ func rules(t *testing.T, found []Violation, rule string) []string {
 
 func repository(t *testing.T) []Violation {
 	t.Helper()
-	found, err := Check(os.DirFS("../.."))
+	found, err := checkedRepository()
 	if err != nil {
 		t.Fatal(err)
 	}

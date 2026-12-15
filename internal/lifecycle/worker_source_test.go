@@ -33,6 +33,7 @@ func sourceService(t *testing.T, loopbackForTests bool) *Service {
 // a network: another host from the same address, or the same host from
 // another address, is refused.
 func TestAReviewedAddressHoldsOnlyForItsHostAndAddress(t *testing.T) {
+	t.Parallel()
 	s := sourceService(t, false)
 	reviewed := workerchan.Host{ID: "wh_a", Environment: store.EnvLab, Address: "10.99.0.5", ReviewedAddress: "10.99.0.5"}
 	if err := s.workerAddressAllowed(reviewed); err != nil {
@@ -64,6 +65,7 @@ func TestAReviewedAddressHoldsOnlyForItsHostAndAddress(t *testing.T) {
 
 // Once a configured network holds the address, that network decides.
 func TestAReviewedAddressYieldsToAConfiguredNetwork(t *testing.T) {
+	t.Parallel()
 	s := sourceService(t, false)
 	err := s.WorkerSourceAllowed(store.EnvLab, "10.30.0.5", "10.30.0.5")
 	if !errors.Is(err, authz.ErrEnvironment) || !strings.Contains(err.Error(), "now belongs to the configured production device addresses, not to lab") {
@@ -77,6 +79,7 @@ func TestAReviewedAddressYieldsToAConfiguredNetwork(t *testing.T) {
 // Loopback is reached through the injected test allowance, the same one every
 // other device check uses, never through the review.
 func TestAReviewedLoopbackAddressNeedsTheInjectedTestAllowance(t *testing.T) {
+	t.Parallel()
 	if err := sourceService(t, false).WorkerSourceAllowed(store.EnvStaging, "127.0.0.2", "127.0.0.2"); !errors.Is(err, authz.ErrEnvironment) {
 		t.Fatalf("without the allowance: %v", err)
 	}

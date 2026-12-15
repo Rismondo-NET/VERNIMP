@@ -9,6 +9,7 @@ import (
 )
 
 func TestWorkerWriteFailureUsesCurrentHostReason(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, fallback, reason, want, words string
 		restore, current                    bool

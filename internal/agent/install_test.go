@@ -11,6 +11,7 @@ import (
 )
 
 func TestTakeoverKeepsLegacyTaskUntilServiceIsReady(t *testing.T) {
+	t.Parallel()
 	var actions []string
 	stage := func(name string) func() error {
 		return func() error { actions = append(actions, name); return nil }
@@ -28,6 +29,7 @@ func TestTakeoverKeepsLegacyTaskUntilServiceIsReady(t *testing.T) {
 }
 
 func TestTakeoverRollsBackBeforeRetirement(t *testing.T) {
+	t.Parallel()
 	startup := errors.New("SCM could not start service")
 	restored, retired := false, false
 	ops := takeover{
@@ -44,6 +46,7 @@ func TestTakeoverRollsBackBeforeRetirement(t *testing.T) {
 }
 
 func TestTakeoverKeepsServiceWhenTaskRetirementIsUnknown(t *testing.T) {
+	t.Parallel()
 	lostReply := errors.New("task retirement outcome unknown")
 	restored, active := false, false
 	ops := takeover{
@@ -59,6 +62,7 @@ func TestTakeoverKeepsServiceWhenTaskRetirementIsUnknown(t *testing.T) {
 }
 
 func TestTaskOutcomeCodesAndProtectedLog(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	for _, step := range []struct {

@@ -15,10 +15,12 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 func TestActionConfirmationRefusesEmptySessionBeforeCheckingProof(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	c := &call{r: httptest.NewRequest(http.MethodPost, "/api/v1/approvals", nil),
 		user: store.User{IDPTenant: "fixture", IDPSubject: "fixture"}}
@@ -32,8 +34,11 @@ func TestActionConfirmationRefusesEmptySessionBeforeCheckingProof(t *testing.T) 
 }
 
 func TestExportConfirmationRechecksSessionInWriteTransaction(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.sqlite"))
+	dbPath := filepath.Join(t.TempDir(), "state.sqlite")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

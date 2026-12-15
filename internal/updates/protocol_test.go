@@ -9,6 +9,7 @@ import (
 )
 
 func TestRequestRejectsUntrustedFieldsAndCannotOverwrite(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	r := Request{ID: "update_first", Action: "prepare", Version: "1.2.3", ReleaseID: 1}
 	if err := Queue(dir, "", r); err != nil {

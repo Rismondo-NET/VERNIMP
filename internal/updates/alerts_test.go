@@ -26,6 +26,7 @@ func writeOutcome(t *testing.T, dir string, st Status) {
 }
 
 func TestInvalidPreparedReleaseRaisesSignatureAlert(t *testing.T) {
+	t.Parallel()
 	s, _, dir := holdService(t)
 	s.Source = &GitHub{trust: func() (Trust, error) { return Trust{}, ErrTrust }}
 	c := &Candidate{Version: "1.2.3", ReleaseID: 7}
@@ -40,6 +41,7 @@ func TestInvalidPreparedReleaseRaisesSignatureAlert(t *testing.T) {
 }
 
 func TestInstallSignatureRecheckRaisesBothAlerts(t *testing.T) {
+	t.Parallel()
 	s, _, dir := holdService(t)
 	c := &Candidate{Version: "1.2.3", ReleaseID: 7}
 	writeOutcome(t, dir, Status{State: Failed, RequestID: "update_install", Candidate: c, Cause: SignatureInvalid})
@@ -55,6 +57,7 @@ func TestInstallSignatureRecheckRaisesBothAlerts(t *testing.T) {
 }
 
 func TestAnUpdateThatDidNotCompleteRaisesAnAlertUntilOneDoes(t *testing.T) {
+	t.Parallel()
 	s, _, dir := holdService(t)
 	record := func(state, causeCode, request string) {
 		t.Helper()
@@ -105,6 +108,7 @@ func TestAnUpdateThatDidNotCompleteRaisesAnAlertUntilOneDoes(t *testing.T) {
 }
 
 func TestALaterSuccessfulCheckClosesTheCheckAlert(t *testing.T) {
+	t.Parallel()
 	s, clk, _ := holdService(t)
 	var fail error
 	s.Source = catalogFunc(releaseSource(&fail))
@@ -131,6 +135,7 @@ func TestALaterSuccessfulCheckClosesTheCheckAlert(t *testing.T) {
 }
 
 func TestUnsetTimesAreNotInTheView(t *testing.T) {
+	t.Parallel()
 	s, _, dir := holdService(t)
 	encoded := func() string {
 		t.Helper()

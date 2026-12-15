@@ -12,6 +12,7 @@ import (
 )
 
 func TestTerminalGateAllowsReadBackOfUnknownWrite(t *testing.T) {
+	t.Parallel()
 	refusal := remote.Errorf(remote.Terminal, "the deployed version expired")
 	for _, point := range []CrashPoint{BeforeOutcome, ""} {
 		t.Run(string(point)+"-recover", func(t *testing.T) {
@@ -54,6 +55,7 @@ func TestTerminalGateAllowsReadBackOfUnknownWrite(t *testing.T) {
 }
 
 func TestRefusedGateParksUnresolvedWrite(t *testing.T) {
+	t.Parallel()
 	refusals := map[string]error{
 		"terminal":            cause.With(remote.Errorf(remote.Terminal, "version expired"), cause.VersionExpired, nil),
 		"conflict":            remote.Errorf(remote.Conflict, "the binding changed"),
@@ -127,6 +129,7 @@ func TestRefusedGateParksUnresolvedWrite(t *testing.T) {
 }
 
 func TestTerminalReadFailurePreservesUnknownWrite(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	h := &script{steps: []Step{{
 		Name: "write",
@@ -152,6 +155,7 @@ func TestTerminalReadFailurePreservesUnknownWrite(t *testing.T) {
 // A rate-limit pause also holds read-only reconciliation. If the recovery
 // cannot run while Gate refuses, its cause is kept for the operator.
 func TestRecoveryRespectsHostPause(t *testing.T) {
+	t.Parallel()
 	for _, blocked := range []bool{false, true} {
 		name := "gate allows"
 		if blocked {
@@ -200,6 +204,7 @@ func TestRecoveryRespectsHostPause(t *testing.T) {
 }
 
 func TestTerminalFailureParksJobWithLaterUnknownStep(t *testing.T) {
+	t.Parallel()
 	for _, journalState := range []string{StepIntended, StepUnknown} {
 		t.Run(journalState, func(t *testing.T) {
 			h := &script{
@@ -221,6 +226,7 @@ func TestTerminalFailureParksJobWithLaterUnknownStep(t *testing.T) {
 }
 
 func TestRefusedGateKeepsParkedReadBackEvidence(t *testing.T) {
+	t.Parallel()
 	h := &script{steps: []Step{{
 		Name: "write",
 		Do:   func(context.Context, Job) error { return remote.Errorf(remote.Unknown, "write answer lost") },
@@ -244,6 +250,7 @@ func TestRefusedGateKeepsParkedReadBackEvidence(t *testing.T) {
 }
 
 func TestRefusedGateKeepsItsCauseWhenHostsCannotBeLoaded(t *testing.T) {
+	t.Parallel()
 	lookupFails := false
 	h := &script{steps: []Step{{
 		Name: "write",
@@ -273,6 +280,7 @@ func TestRefusedGateKeepsItsCauseWhenHostsCannotBeLoaded(t *testing.T) {
 }
 
 func TestRefusedGateRecordsReadFailureAndHostRateLimit(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []remote.Kind{remote.Unknown, remote.Retryable, remote.RateLimited} {
 		t.Run(kind.String(), func(t *testing.T) {
 			const host = "device.test:443"
@@ -309,6 +317,7 @@ func TestRefusedGateRecordsReadFailureAndHostRateLimit(t *testing.T) {
 }
 
 func TestFinalReadBackDoesNotRunAnotherWrite(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		done      bool
@@ -366,6 +375,7 @@ func TestFinalReadBackDoesNotRunAnotherWrite(t *testing.T) {
 }
 
 func TestPendingReadBackIsNotReportedAsAFailure(t *testing.T) {
+	t.Parallel()
 	gate := &Parked{Code: cause.ApprovalMissing, Reason: "approval required"}
 	if got := withReadBackEvidence(gate, &Wait{Free: true, Reason: "waiting for the host"}); got != gate {
 		t.Fatalf("the pending read added failure evidence to %v", cause.Of(got))

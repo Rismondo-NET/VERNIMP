@@ -14,6 +14,7 @@ import (
 // 0.1.19 used schema 52. Exercise normal recovery and the updater's fallback
 // from one pre-upgrade archive without modifying the original instance.
 func TestRestoreAndRollbackFromSchema52(t *testing.T) {
+	limitBackup(t)
 	f := newFixtureAt(t, "", 52)
 	const directory = "https://issuer.example.test/acme"
 	must(t, store.CreateCAProfile(f.ctx, f.db.SQL(), store.CAProfile{
@@ -79,6 +80,7 @@ func TestRestoreAndRollbackFromSchema52(t *testing.T) {
 }
 
 func TestRestoreSchema21KeepsAgentUpdateCancellationCause(t *testing.T) {
+	limitBackup(t)
 	f := newFixtureAt(t, "", 21)
 	_, err := f.db.SQL().Exec(`INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr)
 		VALUES('wrk_restore','restore.lab','192.0.2.7','lab','restore-fp','active',0,X'')`)
@@ -118,11 +120,12 @@ func TestRestoreSchema21KeepsAgentUpdateCancellationCause(t *testing.T) {
 }
 
 func TestRestorePausesProductionRolloutIncludingAutomaticOverrides(t *testing.T) {
+	limitBackup(t)
 	f := newFixture(t, "")
 	_, err := f.db.SQL().Exec(`INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr,production_agent_update_override)
 		VALUES('wrk_restore','restore.prod','192.0.2.7','production','restore-fp','active',0,X'','automatic')`)
 	must(t, err)
-	_, archive, _ := f.make(t, 0)
+	_, archive := f.pack(t)
 	dst := filepath.Join(t.TempDir(), "restored.db")
 	_, err = Restore(f.ctx, RestoreOptions{Database: dst, From: archive, KEKFile: f.keyPath, Clock: f.clk})
 	must(t, err)
@@ -144,6 +147,7 @@ func TestRestorePausesProductionRolloutIncludingAutomaticOverrides(t *testing.T)
 }
 
 func TestM4MigrationRekeysUnfinishedDeviceJobs(t *testing.T) {
+	limitBackup(t)
 	ctx := t.Context()
 	ref, err := store.OpenMigrationReference(ctx, 4, nil)
 	must(t, err)
@@ -172,6 +176,7 @@ func TestM4MigrationRekeysUnfinishedDeviceJobs(t *testing.T) {
 }
 
 func TestMigration30HaltsPreviouslyRolledBackProductionReleases(t *testing.T) {
+	limitBackup(t)
 	f := newFixtureAt(t, "", 29)
 	for _, environment := range []string{"production", "lab"} {
 		_, err := f.db.SQL().Exec(`INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr)
@@ -215,6 +220,7 @@ func TestMigration30HaltsPreviouslyRolledBackProductionReleases(t *testing.T) {
 }
 
 func TestMigration30AndRestorePreserveExplicitOff(t *testing.T) {
+	limitBackup(t)
 	f := newFixtureAt(t, "", 29)
 	_, err := f.db.SQL().Exec(`INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr,agent_update_policy)
 		VALUES('wrk_off','off.prod','192.0.2.7','production','off-fp','active',0,X'','off')`)
@@ -239,18 +245,25 @@ func TestMigration30AndRestorePreserveExplicitOff(t *testing.T) {
 }
 
 func TestMigration30OnlyHonorsRestoreAfterAgentUpdates(t *testing.T) {
-	f := newFixtureAt(t, "", 28)
-	rows, err := f.db.SQL().Query(`SELECT version,name FROM schema_migrations WHERE version NOT IN (17,21,22)`)
-	must(t, err)
-	installed := map[int]string{}
-	for rows.Next() {
-		var version int
-		var name string
-		must(t, rows.Scan(&version, &name))
-		installed[version] = name
-	}
-	must(t, rows.Err())
-	must(t, rows.Close())
+	t.Parallel()
+	var (
+		f         fixture
+		installed map[int]string
+	)
+	withBackupSlot(func() {
+		f = newFixtureAt(t, "", 28)
+		rows, err := f.db.SQL().Query(`SELECT version,name FROM schema_migrations WHERE version NOT IN (17,21,22)`)
+		must(t, err)
+		installed = map[int]string{}
+		for rows.Next() {
+			var version int
+			var name string
+			must(t, rows.Scan(&version, &name))
+			installed[version] = name
+		}
+		must(t, rows.Err())
+		must(t, rows.Close())
+	})
 	const update = "worker.agent_update_queued"
 	const restore = "backup.restored"
 	for _, tc := range []struct {
@@ -262,6 +275,7 @@ func TestMigration30OnlyHonorsRestoreAfterAgentUpdates(t *testing.T) {
 		{"restore_after_agent_updates", "manual", []string{update, restore}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			limitBackup(t)
 			ctx := t.Context()
 			ref, err := store.OpenMigrationReference(ctx, 28, installed)
 			must(t, err)
@@ -290,12 +304,13 @@ func TestMigration30OnlyHonorsRestoreAfterAgentUpdates(t *testing.T) {
 }
 
 func TestRestorePreservesOffDefaultAndHostOverride(t *testing.T) {
+	limitBackup(t)
 	f := newFixture(t, "")
 	_, err := f.db.SQL().Exec(`UPDATE worker_agent_update_policy SET production_default='off';
 		INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr,production_agent_update_override)
 		VALUES('wrk_off','off.prod','192.0.2.7','production','off-fp','active',0,X'','off')`)
 	must(t, err)
-	_, archive, _ := f.make(t, 0)
+	_, archive := f.pack(t)
 	dst := filepath.Join(t.TempDir(), "restored.db")
 	_, err = Restore(f.ctx, RestoreOptions{Database: dst, From: archive, KEKFile: f.keyPath, Clock: f.clk})
 	must(t, err)

@@ -13,6 +13,7 @@ import (
 )
 
 func TestDiscoveryImportKeyPolicy(t *testing.T) {
+	t.Parallel()
 	// Public key shapes only. The import path separately checks the actual pair.
 	rsaBits := func(bits int) *rsa.PublicKey {
 		return &rsa.PublicKey{N: new(big.Int).Lsh(big.NewInt(1), uint(bits-1)), E: 65537}

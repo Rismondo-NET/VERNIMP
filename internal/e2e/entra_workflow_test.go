@@ -9,7 +9,7 @@ import (
 )
 
 func TestEntraRoleMappingEdits(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	d := pointAtDirectory(w)
 	local := w.admin()
 	prepareDirectory(w, local, d)
@@ -67,7 +67,7 @@ func TestEntraRoleMappingEdits(t *testing.T) {
 }
 
 func TestEntraActivationNeedsAnEnabledAdministrator(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	d := activateDirectory(w)
 	_, who := w.directorySignIn(d, entradouble.Admin)
 	_, other := w.directorySignIn(d, entradouble.Operator)
@@ -101,7 +101,7 @@ func TestEntraActivationNeedsAnEnabledAdministrator(t *testing.T) {
 }
 
 func TestEntraActivationFollowsObservedAdminRole(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	d := activateDirectory(w)
 	local := w.admin()
 	other := entradouble.Operator
@@ -129,7 +129,7 @@ func TestEntraActivationFollowsObservedAdminRole(t *testing.T) {
 }
 
 func TestEntraReplacementTestOutlivesSetupSession(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	d := activateDirectory(w)
 	local := w.admin()
 	local.must(200, "POST", signInCert+"/prepare", confirmed(nil))
@@ -177,7 +177,7 @@ func TestEntraReplacementTestOutlivesSetupSession(t *testing.T) {
 }
 
 func TestEntraThrottlingAndRecovery(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	d := activateDirectory(w)
 	anonymous := w.newClient()
 	d.Set(entradouble.Faults{TokenStatus: 429})
@@ -195,7 +195,7 @@ func TestEntraThrottlingAndRecovery(t *testing.T) {
 }
 
 func TestEntraActivationWindowEndsWithCertificate(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	d := pointAtDirectory(w)
 	local := w.admin()
 	prepareDirectory(w, local, d)

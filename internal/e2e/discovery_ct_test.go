@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,8 +81,13 @@ func drivePacedDiscovery(w *world, jobID string) engine.Job {
 		w.t.Fatal(err)
 	}
 	for w.app.Engine.Running() != 0 {
+		if ctx.Err() != nil {
+			w.t.Fatalf("discovery run did not settle: %s", w.jobs())
+		}
 		if w.clk.Waiters() != 0 {
 			w.clk.Advance(time.Second)
+			runtime.Gosched()
+			continue
 		}
 		if err := clock.Real().Sleep(ctx, time.Millisecond); err != nil {
 			w.t.Fatalf("discovery run did not settle: %s", w.jobs())
@@ -399,7 +405,7 @@ func TestDiscoveryCTIssuerSerialCollision(t *testing.T) {
 }
 
 func TestDiscoveryCTLargeWatchFoldsIssuances(t *testing.T) {
-	w := newWorldWith(t, worldOptions{loopback: true})
+	w := newWorldWith(t, worldOptions{loopback: true, noCA: true, noDev: true})
 	now := w.clk.Now()
 	key, err := pki.GenerateKey(pki.ECDSAP256)
 	backupOK(t, err)

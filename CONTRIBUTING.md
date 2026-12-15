@@ -14,6 +14,14 @@ pwsh -NoProfile -File ./tools/check.ps1
 
 Run the full checks for the platforms your change affects. Keep all tests enabled. Use loopback services, generated keys, temporary directories and the injected clock. Never run a test against a real CA, DNS zone or device.
 
+### Running the parallel checks
+
+Set `VERNIMP_LOCAL_QA_FAST=1` before running the checks. On Linux, up to three independent tests run concurrently per package. The E2E test runner builds one race-enabled binary for the selected workers and checks every assigned test name against the results.
+
+On Windows, the console tests share a fresh development server build. Each test file starts its own server. Both PowerShell editions split the worker tests into groups with separate temporary directories. New files run in the group that handles host state until reviewed.
+
+Unset the variable to disable these runner options. In both modes, tests can copy a freshly initialized database or archive into their own temporary directories. Each run executes the tests again.
+
 ## What to include
 
 - Describe the operator-visible result and how to reproduce it. Add a regression test that fails before the change.

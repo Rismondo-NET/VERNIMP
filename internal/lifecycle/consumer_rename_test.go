@@ -38,6 +38,7 @@ func (r consumerRemoval) named(want string) store.Consumer {
 // Renaming is a global administrator's decision: neither a lower role nor a
 // manage grant of the owning team is enough.
 func TestRenameConsumerNeedsTheGlobalAdministratorRole(t *testing.T) {
+	t.Parallel()
 	r := newConsumerRemoval(t)
 	for _, who := range []Acting{
 		r.as(authz.Viewer), r.as(authz.Operator),
@@ -56,6 +57,7 @@ func TestRenameConsumerNeedsTheGlobalAdministratorRole(t *testing.T) {
 // The label changes and everything attached to the consumer stays: the
 // binding, its alert and the id that approvals and history name.
 func TestRenameConsumerKeepsEverythingAttached(t *testing.T) {
+	t.Parallel()
 	r := newConsumerRemoval(t)
 	ctx := t.Context()
 	q := r.db.SQL()
@@ -100,6 +102,7 @@ func TestRenameConsumerKeepsEverythingAttached(t *testing.T) {
 // What the administrator saw is checked: a rename made by someone else in the
 // meantime is not overwritten, and a taken or badly formed name is refused.
 func TestRenameConsumerRefusesStaleDuplicateAndBadNames(t *testing.T) {
+	t.Parallel()
 	r := newConsumerRemoval(t)
 	ctx := t.Context()
 	q := r.db.SQL()
@@ -130,6 +133,7 @@ func TestRenameConsumerRefusesStaleDuplicateAndBadNames(t *testing.T) {
 
 // A consumer the console manages itself keeps its name.
 func TestRenameConsumerRespectsAManagedTarget(t *testing.T) {
+	t.Parallel()
 	r := newConsumerRemoval(t)
 	ctx := t.Context()
 	r.s.Adapters = adapters.NewRegistry(consumerTestAdapter{}, consoleTestAdapter{})

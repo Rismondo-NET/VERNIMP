@@ -25,7 +25,7 @@ func init() {
 }
 
 func TestSetupGuideAdministratorOnly(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	admin := w.admin()
 	w.newClient().must(401, http.MethodGet, setupGuidePath, nil)
 	for _, role := range []string{"viewer", "operator"} {
@@ -46,7 +46,7 @@ func TestSetupGuideAdministratorOnly(t *testing.T) {
 }
 
 func TestSetupGuideConflictReturnsCurrentState(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	first, second := w.admin(), w.newClient()
 	first.must(201, http.MethodPost, "/api/v1/users", map[string]any{
 		"username": "setup-second", "role": "admin", "password": adminPassword, "ownPassword": adminPassword,
@@ -71,7 +71,7 @@ func TestSetupGuideConflictReturnsCurrentState(t *testing.T) {
 }
 
 func TestSetupGuideAutoOpenOnce(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	first, second := w.admin(), w.admin()
 	initial := first.must(200, http.MethodGet, setupGuidePath, nil)
 	if initial["autoOpen"] != true {
@@ -91,7 +91,7 @@ func TestSetupGuideAutoOpenOnce(t *testing.T) {
 }
 
 func TestSetupGuideSaveDeferResumeAndFinish(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	admin := w.admin()
 	admin.must(204, http.MethodPut, "/api/v1/policy", map[string]any{
 		"autoRollback": false, "renewalAttempts": 4, "renewalSpacingMinutes": 60,
@@ -147,7 +147,7 @@ func TestSetupGuideSaveDeferResumeAndFinish(t *testing.T) {
 }
 
 func TestSetupGuideAuditsEveryChange(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	admin := w.admin()
 	state := admin.must(200, http.MethodGet, setupGuidePath, nil)
 	for _, action := range []string{"continue", "save", "continue", "defer", "back", "pause"} {
@@ -168,7 +168,7 @@ func assertSetupAudit(t *testing.T, w *world, action string, state map[string]an
 }
 
 func TestSetupGuideAuditFailureRollsBackProgress(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	admin := w.admin()
 	before := admin.must(200, http.MethodGet, setupGuidePath, nil)
 	_, err := w.app.Service.DB.SQL().ExecContext(w.ctx, `CREATE TRIGGER refuse_setup_audit
@@ -184,7 +184,7 @@ func TestSetupGuideAuditFailureRollsBackProgress(t *testing.T) {
 }
 
 func TestSetupGuideUpgradeRemainsOptIn(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	w.admin()
 	w.close()
 	db, err := store.OpenExisting(w.ctx, w.cfg.Database)

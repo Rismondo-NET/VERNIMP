@@ -18,6 +18,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
@@ -28,6 +29,7 @@ func (r labAnswers) LookupNetIP(context.Context, string, string) ([]netip.Addr, 
 }
 
 func TestLabCADirectoryRefusesAddressOutsideLab(t *testing.T) {
+	t.Parallel()
 	// If a policy accepts the mixed answer, only the first (local) address
 	// can be dialled. Use a plain local listener to stop before ACME traffic.
 	listener := httptest.NewServer(http.NotFoundHandler())
@@ -55,8 +57,11 @@ func TestLabCADirectoryRefusesAddressOutsideLab(t *testing.T) {
 }
 
 func TestLabDNSProviderUsesLabAddressList(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

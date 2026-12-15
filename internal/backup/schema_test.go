@@ -9,6 +9,7 @@ import (
 )
 
 func TestAuthenticatedBackupRestoresAcrossKnownMigrationGaps(t *testing.T) {
+	limitBackup(t)
 	// Build an older subset as a package branch would: migration 3 is absent
 	// but 4 has already run. No migration or schema SQL is edited in the test.
 	ref, err := store.OpenMigrationReference(t.Context(), 4, map[int]string{1: "0001_init.sql", 2: "0002_notify.sql", 4: "0004_backup.sql"})

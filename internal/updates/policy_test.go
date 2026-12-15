@@ -13,6 +13,7 @@ import (
 )
 
 func TestTokenEditDoesNotTurnAFailedCheckIntoSuccess(t *testing.T) {
+	t.Parallel()
 	s, _, _ := holdService(t)
 	ctx := t.Context()
 	s.CanCheck = func(context.Context) error { return nil }
@@ -47,6 +48,7 @@ func TestTokenEditDoesNotTurnAFailedCheckIntoSuccess(t *testing.T) {
 }
 
 func TestPreparedReleaseAndTokenStayWithTheirSource(t *testing.T) {
+	t.Parallel()
 	s, _, dir := holdService(t)
 	ctx := t.Context()
 	s.CanCheck = func(context.Context) error { return nil }
@@ -89,6 +91,7 @@ func TestPreparedReleaseAndTokenStayWithTheirSource(t *testing.T) {
 }
 
 func TestChangedReleaseSourceRequiresIndependentCheck(t *testing.T) {
+	t.Parallel()
 	s, _, _ := holdService(t)
 	ctx := t.Context()
 	s.CanCheck = func(context.Context) error { return nil }
@@ -116,6 +119,7 @@ func TestChangedReleaseSourceRequiresIndependentCheck(t *testing.T) {
 }
 
 func TestUpdatePolicyRevisionBindsRepository(t *testing.T) {
+	t.Parallel()
 	s, _, _ := holdService(t)
 	ctx := t.Context()
 	s.Source = catalogFunc(func(context.Context, string, vault.Secret) (*Candidate, error) { return nil, nil })
@@ -140,6 +144,7 @@ func TestUpdatePolicyRevisionBindsRepository(t *testing.T) {
 }
 
 func TestUpdatePolicyComparesRevisionAtWrite(t *testing.T) {
+	t.Parallel()
 	s, _, _ := holdService(t)
 	ctx := t.Context()
 	s.CanCheck = func(context.Context) error { return nil }
@@ -171,6 +176,7 @@ func TestUpdatePolicyComparesRevisionAtWrite(t *testing.T) {
 }
 
 func TestCheckRejectsSupersededPolicy(t *testing.T) {
+	t.Parallel()
 	s, _, _ := holdService(t)
 	ctx := t.Context()
 	s.CanCheck = func(context.Context) error { return nil }

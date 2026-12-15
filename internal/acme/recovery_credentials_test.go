@@ -11,9 +11,11 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 func TestRejectedCredentialStopsIssuerContact(t *testing.T) {
+	t.Parallel()
 	s := &Issuer{DNS: dnsprovider.NewRegistry()}
 	for _, tc := range []struct {
 		name string
@@ -37,8 +39,11 @@ func TestRejectedCredentialStopsIssuerContact(t *testing.T) {
 }
 
 func TestCredentialRejectionIsAuditedOncePerProfile(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "credentials.db"))
+	dbPath := filepath.Join(t.TempDir(), "credentials.db")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

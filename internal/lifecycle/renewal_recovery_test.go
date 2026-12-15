@@ -69,6 +69,7 @@ func recoveryRenewalWithHold(t *testing.T, hold *engine.Parked) (*Service, *cloc
 }
 
 func TestRenewalReplacesConfirmedInvalidOrder(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, clk, j := recoveryRenewal(t)
 	q := s.DB.SQL()
@@ -97,6 +98,7 @@ func TestRenewalReplacesConfirmedInvalidOrder(t *testing.T) {
 }
 
 func TestRenewalCollectsDespiteLegacyParkedOpenOrder(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, _, j := recoveryRenewal(t)
 	q := s.DB.SQL()
@@ -128,6 +130,7 @@ func TestRenewalCollectsDespiteLegacyParkedOpenOrder(t *testing.T) {
 }
 
 func TestRenewalIgnoresSupersededPlan(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, clk, job := recoveryRenewal(t)
 	q := s.DB.SQL()
@@ -149,6 +152,7 @@ func TestRenewalIgnoresSupersededPlan(t *testing.T) {
 }
 
 func TestRenewalCanCollectOneOfTwoEarlierFailedDownloads(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, _, job := recoveryRenewal(t)
 	q := s.DB.SQL()
@@ -208,6 +212,7 @@ func TestRenewalCanCollectOneOfTwoEarlierFailedDownloads(t *testing.T) {
 }
 
 func TestRenewalDoesNotReleaseStaleHold(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"pause", "replace"} {
 		t.Run(action, func(t *testing.T) {
 			ctx := t.Context()
@@ -232,6 +237,7 @@ func TestRenewalDoesNotReleaseStaleHold(t *testing.T) {
 }
 
 func TestRenewalReplacementRollsBackOnAdmissionFailure(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, clk, job := recoveryRenewal(t)
 	q := s.DB.SQL()
@@ -271,6 +277,7 @@ func TestRenewalReplacementRollsBackOnAdmissionFailure(t *testing.T) {
 }
 
 func TestRenewalAdmissionHoldLeavesBothAttemptsAvailable(t *testing.T) {
+	t.Parallel()
 	for _, code := range []string{cause.ApprovalMissing, cause.ClockOffset} {
 		t.Run(code, func(t *testing.T) {
 			ctx := t.Context()
@@ -314,6 +321,7 @@ func TestRenewalAdmissionHoldLeavesBothAttemptsAvailable(t *testing.T) {
 }
 
 func TestRenewalResumesRefusedCADownloadWithUnrelatedDNSRefusal(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, clk, job := recoveryRenewal(t)
 	q := s.DB.SQL()
@@ -356,6 +364,7 @@ func TestRenewalResumesRefusedCADownloadWithUnrelatedDNSRefusal(t *testing.T) {
 }
 
 func TestRenewalResumesFailedDownloadAndKeepsLastCause(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, clk, job := recoveryRenewal(t)
 	q := s.DB.SQL()
@@ -397,6 +406,7 @@ func TestRenewalResumesFailedDownloadAndKeepsLastCause(t *testing.T) {
 }
 
 func TestRenewalWaitsForBothDNSAndCARepair(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, clk, job := recoveryRenewal(t)
 	q := s.DB.SQL()
@@ -431,6 +441,7 @@ func TestRenewalWaitsForBothDNSAndCARepair(t *testing.T) {
 }
 
 func TestRenewalWaitsForRefusedDNSCredentialWithoutAbandoningOrder(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, clk, job := recoveryRenewal(t)
 	q := s.DB.SQL()

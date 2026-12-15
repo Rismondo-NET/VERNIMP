@@ -30,6 +30,7 @@ func (c steppingAgentClock) Sleep(ctx context.Context, d time.Duration) error {
 }
 
 func TestWatchdogStopsOnlyPinnedServiceAfterBudget(t *testing.T) {
+	t.Parallel()
 	for _, changed := range []bool{false, true} {
 		start := time.Unix(100, 0)
 		clk := steppingAgentClock{clock.NewFake(start)}
@@ -57,6 +58,7 @@ func TestWatchdogStopsOnlyPinnedServiceAfterBudget(t *testing.T) {
 }
 
 func TestAgentPathGuardsUseProtectedDirectoriesAndFiles(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Clean(t.TempDir())
 	p := agentPaths{state: filepath.Join(dir, "state")}
 	if err := os.MkdirAll(p.code(), 0700); err != nil {
@@ -119,6 +121,7 @@ func TestAgentPathGuardsUseProtectedDirectoriesAndFiles(t *testing.T) {
 }
 
 func TestAgentUpdaterVerifiesDownloadAndReconcilesTrialFiles(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := clock.NewFake(time.Unix(100, 0))
 	u := windowsUpdater{paths: agentPaths{state: dir, program: dir}, clock: c, version: "1.2.3",
@@ -211,6 +214,7 @@ func TestAgentUpdaterVerifiesDownloadAndReconcilesTrialFiles(t *testing.T) {
 }
 
 func TestBridgeCannotRunBeforeJobAssignmentAndDiesWithJob(t *testing.T) {
+	t.Parallel()
 	const childArg = "vernimp-test-contained-bridge"
 	if os.Args[len(os.Args)-1] == childArg {
 		fmt.Println("ready")
@@ -285,6 +289,7 @@ func TestBridgeCannotRunBeforeJobAssignmentAndDiesWithJob(t *testing.T) {
 }
 
 func TestAgentUpdateRestartsCurrentImageOnSharingViolation(t *testing.T) {
+	t.Parallel()
 	for _, locked := range []updateSlot{updateActive, updateNext} {
 		t.Run(string(locked)+"_locked", func(t *testing.T) {
 			dir := t.TempDir()
@@ -331,6 +336,7 @@ func TestAgentUpdateRestartsCurrentImageOnSharingViolation(t *testing.T) {
 }
 
 func TestAgentUpdateRenamesImageUsedByTray(t *testing.T) {
+	t.Parallel()
 	// The child holds an image mapping as an interactive tray would. No
 	// actual service or notification icon is started.
 	const childArg = "vernimp-test-mapped-image"
@@ -393,6 +399,7 @@ func TestAgentUpdateRenamesImageUsedByTray(t *testing.T) {
 }
 
 func TestTrayLaunchOnlyHidesConsole(t *testing.T) {
+	t.Parallel()
 	p := agentPaths{program: filepath.Join(t.TempDir(), "VERNIMP Agent")}
 	cmd := p.trayCommand()
 	if cmd.Path != p.trayExecutable() || cmd.Dir != p.trayDir() || len(cmd.Args) != 2 || cmd.Args[1] != "tray" {
@@ -407,6 +414,7 @@ func TestTrayLaunchOnlyHidesConsole(t *testing.T) {
 }
 
 func TestTrayReloadWaitsForInstalledImage(t *testing.T) {
+	t.Parallel()
 	p := agentPaths{program: t.TempDir()}
 	if err := os.Mkdir(p.trayDir(), 0700); err != nil {
 		t.Fatal(err)
@@ -453,6 +461,7 @@ func TestTrayReloadWaitsForInstalledImage(t *testing.T) {
 }
 
 func TestTrayHandoffFailureKeepsOriginal(t *testing.T) {
+	t.Parallel()
 	i := trayInstance{name: fmt.Sprintf(`Local\VERNIMPTrayFailure-%d`, os.Getpid())}
 	if err := i.claim(); err != nil {
 		t.Fatal(err)
@@ -483,6 +492,7 @@ func TestTrayHandoffFailureKeepsOriginal(t *testing.T) {
 }
 
 func TestTrayHandoffBetweenProcesses(t *testing.T) {
+	t.Parallel()
 	const childArg = "vernimp-test-tray-replacement"
 	if os.Args[len(os.Args)-1] == childArg {
 		child := trayInstance{name: os.Args[len(os.Args)-2]}
@@ -557,6 +567,7 @@ func (f *renameTestFiles) machine() updateMachine {
 }
 
 func TestAgentUpdateRenameFailureStartsOnlyVerifiedImage(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		fail      [2]updateSlot
@@ -592,6 +603,7 @@ func TestAgentUpdateRenameFailureStartsOnlyVerifiedImage(t *testing.T) {
 }
 
 func TestAgentRollbackDoesNotRestoreChangedImage(t *testing.T) {
+	t.Parallel()
 	f := &renameTestFiles{files: map[updateSlot]string{updateActive: "new", updatePrevious: "old"},
 		failMove:        map[[2]updateSlot]bool{{updatePrevious, updateActive}: true},
 		afterFailedMove: func(f *renameTestFiles) { f.files[updateRejected] = "foreign" }}
@@ -601,6 +613,7 @@ func TestAgentRollbackDoesNotRestoreChangedImage(t *testing.T) {
 }
 
 func TestWatchdogStopHandlesSCMChanges(t *testing.T) {
+	t.Parallel()
 	type step func(n int, s *svc.Status) error
 	run := func(t *testing.T, ctx context.Context, q step) (bool, error) {
 		clk := steppingAgentClock{clock.NewFake(time.Unix(100, 0))}
@@ -678,6 +691,7 @@ func TestWatchdogStopHandlesSCMChanges(t *testing.T) {
 }
 
 func TestAgentPathDescriptorRejectsUnsafePermissions(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		sddl                           string
 		protected, interactive, accept bool
@@ -704,6 +718,7 @@ func TestAgentPathDescriptorRejectsUnsafePermissions(t *testing.T) {
 }
 
 func TestRolledBackDigestSurvivesPlanCleanup(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	c := clock.NewFake(time.Unix(100, 0))
 	u := windowsUpdater{paths: agentPaths{state: dir, program: dir}, clock: c, version: "1.2.2",
@@ -753,6 +768,7 @@ func TestRolledBackDigestSurvivesPlanCleanup(t *testing.T) {
 }
 
 func TestRollbackMarkerWithUnsafeDACLRefusesStaging(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Clean(t.TempDir())
 	c := clock.NewFake(time.Unix(100, 0))
 	u := windowsUpdater{paths: agentPaths{state: dir, program: dir}, clock: c, version: "1.2.2"}
@@ -849,6 +865,7 @@ func (f *windowsPublisherFixture) log(t *testing.T) string {
 }
 
 func TestWindowsFetchVerifiesPublisherProofBeforeDownloading(t *testing.T) {
+	t.Parallel()
 	p := newTestPublisher(t)
 	f := newWindowsPublisherFixture(t, p.pins)
 	f.proof = func() ([]byte, int) { return p.proof(t, f.target.Version, f.target.SHA256, p.private, nil), 200 }
@@ -865,6 +882,7 @@ func TestWindowsFetchVerifiesPublisherProofBeforeDownloading(t *testing.T) {
 }
 
 func TestWindowsFetchFailsClosedWithPublisherPins(t *testing.T) {
+	t.Parallel()
 	p := newTestPublisher(t)
 	other := newTestPublisher(t)
 	for name, c := range map[string]struct {
@@ -907,6 +925,7 @@ func TestWindowsFetchFailsClosedWithPublisherPins(t *testing.T) {
 }
 
 func TestWindowsFetchRefusesUnprotectedOrBrokenPins(t *testing.T) {
+	t.Parallel()
 	p := newTestPublisher(t)
 	for name, prepare := range map[string]func(f *windowsPublisherFixture) error{
 		"unexpected owner": func(f *windowsPublisherFixture) error { f.unsafe[publisherPinsFile] = true; return nil },
@@ -933,6 +952,7 @@ func TestWindowsFetchRefusesUnprotectedOrBrokenPins(t *testing.T) {
 }
 
 func TestWindowsFetchWithoutPinsKeepsTheUnpinnedMode(t *testing.T) {
+	t.Parallel()
 	f := newWindowsPublisherFixture(t, nil)
 	next, rotation, _, err := f.u.fetch(f.target, f.clock.Now().Add(5*time.Minute))
 	if err != nil || string(next) != "next" || rotation != nil {
@@ -949,6 +969,7 @@ func TestWindowsFetchWithoutPinsKeepsTheUnpinnedMode(t *testing.T) {
 }
 
 func TestEmbeddedBridgeKnowsTheAgentProofAction(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := extractWorkerFiles(dir); err != nil {
 		t.Fatal(err)

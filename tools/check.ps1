@@ -92,6 +92,11 @@ if ($LASTEXITCODE -ne 0) { throw "Could not list Go packages (exit $LASTEXITCODE
 if (@($packages -clike '*/internal/e2e').Count -ne 1) {
     throw 'Expected exactly one internal/e2e package.'
 }
+if ($IsLinux -and $env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
+    # Six package processes share one host. Bound concurrent fixtures per
+    # process without changing the Go scheduler or the package time limit.
+    $goFlags += '-parallel=3'
+}
 $testArgs = @('test', '-count=1', '-timeout', '10m') + $goFlags + $suiteFlags + ($packages -cnotlike '*/internal/e2e')
 $suiteWatch = [System.Diagnostics.Stopwatch]::StartNew()
 Invoke-Step $suite { go @testArgs }

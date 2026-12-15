@@ -10,6 +10,7 @@ import (
 )
 
 func TestMatchCodeIsTheGroupedPrefixOfTheFullFingerprint(t *testing.T) {
+	t.Parallel()
 	fp := "3f9a21c477de0b12" + strings.Repeat("e", 48)
 	if got := MatchCode(fp); got != "3F9A 21C4 77DE 0B12" {
 		t.Fatalf("MatchCode = %q", got)
@@ -22,6 +23,7 @@ func TestMatchCodeIsTheGroupedPrefixOfTheFullFingerprint(t *testing.T) {
 }
 
 func TestUnassignedSourceNamesOneMachine(t *testing.T) {
+	t.Parallel()
 	c := Channel{CheckSource: func(env, address, reviewed string) error {
 		lab := env == store.EnvLab
 		p := netguard.Policy{Within: &netguard.AddressList{}, AllowLoopback: lab, PrivateOnly: lab}

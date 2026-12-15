@@ -4,17 +4,153 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 )
 
+var emptySchemaBytes = sync.OnceValues(func() ([]byte, error) {
+	snaps, err := referenceSnapshots()
+	if err != nil {
+		return nil, err
+	}
+	latest, err := LatestSchemaVersion()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "vernimp-store-schema-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "empty.db")
+	if raw, ok := snaps[latest]; ok {
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	db, err := Open(context.Background(), path)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
+// referenceSnapshots builds one sequential migration chain once per test binary
+// and snapshots clean empty database bytes at the pre-migration schema versions
+// needed by migration tests. Each test copies its snapshot to an isolated file
+// and executes its target migration and all subsequent migrations for real.
+var referenceSnapshots = sync.OnceValues(func() (map[int][]byte, error) {
+	ctx := context.Background()
+	latest, err := LatestSchemaVersion()
+	if err != nil {
+		return nil, err
+	}
+	want := []int{10, 13, 15, 18, 30, 36, 41, 43, 52, 53, 57, 60, 62, 63, 64, 65, 66, 67, 68, 69}
+	if latest > want[len(want)-1] {
+		want = append(want, latest)
+	}
+	dir, err := os.MkdirTemp("", "vernimp-store-refs-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	h, err := sql.Open("sqlite", "file::memory:?_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	h.SetMaxOpenConns(1)
+	db := &DB{sql: h}
+	out := make(map[int][]byte, len(want))
+	for _, v := range want {
+		if err := db.migrateThrough(ctx, v, nil); err != nil {
+			return nil, err
+		}
+		snap := filepath.Join(dir, fmt.Sprintf("v%04d.db", v))
+		if _, err := db.SQL().ExecContext(ctx, `VACUUM INTO ?`, snap); err != nil {
+			return nil, err
+		}
+		raw, err := os.ReadFile(snap)
+		if err != nil {
+			return nil, err
+		}
+		out[v] = raw
+	}
+	return out, nil
+})
+
+func seedReferenceFile(t *testing.T, version int, path string) {
+	t.Helper()
+	snaps, err := referenceSnapshots()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := snaps[version]
+	if !ok {
+		t.Fatalf("no cached reference snapshot for version %d", version)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func openReferenceAt(t *testing.T, ctx context.Context, version int) *DB {
+	t.Helper()
+	snaps, err := referenceSnapshots()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := snaps[version]
+	if !ok {
+		db, err := OpenMigrationReference(ctx, version, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	path := filepath.Join(t.TempDir(), fmt.Sprintf("ref-%04d.db", version))
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openSQLite(ctx, path, url.Values{"_pragma": {"foreign_keys(1)", "journal_mode(MEMORY)", "synchronous(OFF)"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.sql.SetMaxOpenConns(1)
+	return db
+}
+
+func openReferenceAtWithGap(t *testing.T, ctx context.Context, baseVersion, through int, installed map[int]string) *DB {
+	t.Helper()
+	db := openReferenceAt(t, ctx, baseVersion)
+	if err := db.migrateThrough(ctx, through, installed); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	return db
+}
+
 func open(t *testing.T) *DB {
 	t.Helper()
-	db, err := Open(context.Background(), filepath.Join(t.TempDir(), "v.db"))
+	data, err := emptySchemaBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "v.db")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,6 +159,7 @@ func open(t *testing.T) *DB {
 }
 
 func TestMigrationsAreIdempotentAcrossReopen(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "v.db")
 	db, err := Open(ctx, path)
@@ -60,8 +197,10 @@ func TestMigrationsAreIdempotentAcrossReopen(t *testing.T) {
 }
 
 func TestUpgradeThrough0041PreservesExistingObjectsWhenAddingTeamsAndRequests(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "pre-teams.db")
+	seedReferenceFile(t, 41, path)
 	before, err := openSQLite(ctx, path, url.Values{
 		"_pragma": {"foreign_keys(1)", "journal_mode(WAL)"}, "_txlock": {"immediate"},
 	})
@@ -69,9 +208,6 @@ func TestUpgradeThrough0041PreservesExistingObjectsWhenAddingTeamsAndRequests(t 
 		t.Fatal(err)
 	}
 	defer before.Close()
-	if err := before.migrateThrough(ctx, 41, nil); err != nil {
-		t.Fatal(err)
-	}
 	fixtures := []string{
 		`INSERT INTO users(id,username,password_hash,role,created_ms) VALUES('usr_admin','operator','test-hash','admin',1)`,
 		`INSERT INTO ca_profiles(id,name,directory_url,environment,created_ms) VALUES('ca_existing','Lab CA','https://ca.example.test/directory','lab',1)`,
@@ -128,6 +264,7 @@ func TestUpgradeThrough0041PreservesExistingObjectsWhenAddingTeamsAndRequests(t 
 }
 
 func TestOpenFillsACMEMigrationGapAfterMonitoring(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "pre-acme.db")
 	migrations, err := migrationList()
@@ -147,6 +284,7 @@ func TestOpenFillsACMEMigrationGapAfterMonitoring(t *testing.T) {
 	}
 
 	// Reproduce a file-backed main database before M19 was installed.
+	seedReferenceFile(t, 30, path)
 	before, err := openSQLite(ctx, path, url.Values{
 		"_pragma": {"foreign_keys(1)", "journal_mode(WAL)"},
 		"_txlock": {"immediate"},
@@ -198,6 +336,7 @@ func TestOpenFillsACMEMigrationGapAfterMonitoring(t *testing.T) {
 }
 
 func TestRenewalMigrationClearsOnlyTheLegacyDefault(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "upgrade.db")
 	h, err := sql.Open("sqlite", path)
@@ -272,6 +411,7 @@ func insertLegacyCertificate(ctx context.Context, q Querier, c Certificate) erro
 }
 
 func TestOneOpenOrderPerCertificate(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	ctx := context.Background()
 	c, now := seedCert(t, db)
@@ -298,6 +438,7 @@ func TestOneOpenOrderPerCertificate(t *testing.T) {
 }
 
 func TestAlertsOpenOnceAndUpdateInPlace(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	ctx := context.Background()
 	now := clock.Real().Now()
@@ -326,6 +467,7 @@ func TestAlertsOpenOnceAndUpdateInPlace(t *testing.T) {
 }
 
 func TestBootstrapTokenIsSingleUse(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	ctx := context.Background()
 	now := clock.Real().Now()
@@ -347,6 +489,7 @@ func TestBootstrapTokenIsSingleUse(t *testing.T) {
 }
 
 func TestNotFoundAndConflict(t *testing.T) {
+	t.Parallel()
 	db := open(t)
 	ctx := context.Background()
 	if _, err := GetCertificate(ctx, db.SQL(), "nope"); !errors.Is(err, ErrNotFound) {
@@ -366,11 +509,9 @@ func TestNotFoundAndConflict(t *testing.T) {
 // Migration 0016 leaves the profiles that existed without a catalogue entry and
 // without an External Account Binding credential, and otherwise as they were.
 func TestMigration0016LeavesExistingProfilesAlone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	db, err := OpenMigrationReference(ctx, 15, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 15)
 	t.Cleanup(func() { _ = db.Close() })
 	if _, err := db.SQL().ExecContext(ctx, `INSERT INTO ca_profiles(id,name,directory_url,environment,account_url,account_key_secret_id,created_ms)
 		VALUES('ca_old','old','https://ca.example.test/dir','production','https://ca.example.test/acct/1','sec_k',5)`); err != nil {

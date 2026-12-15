@@ -6,11 +6,9 @@ import (
 )
 
 func TestUpdatePolicyUpgradePreservesExistingEvidence(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, 53, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 53)
 	defer db.Close()
 	migrationFixtures(t, db, `
 		INSERT INTO secrets(id,object_id,purpose,key_version,wrapped_dek,ciphertext,created_ms)

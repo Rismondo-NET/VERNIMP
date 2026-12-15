@@ -9,6 +9,7 @@ import (
 )
 
 func TestCauseViewsAlwaysSerializeEvidenceObject(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	check := func(v *causeView, wantFields int) {
 		t.Helper()

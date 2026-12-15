@@ -122,6 +122,7 @@ func wantParked(t *testing.T, err error, code string) {
 // old, a leaf without explicit server authentication or without the
 // controller's exact name, a controller other than the enrolled one.
 func TestCheckInitializationRefusesBeforeTheHostIsAsked(t *testing.T) {
+	t.Parallel()
 	a := New()
 	serverAuth := x509.ExtKeyUsageServerAuth
 	cases := []struct {
@@ -170,6 +171,7 @@ func TestCheckInitializationRefusesBeforeTheHostIsAsked(t *testing.T) {
 // The fresh read is an explicit preflight with the approved target, and the
 // rule of workerchan.Assess decides what it allows.
 func TestReadInitializationAppliesTheAssessment(t *testing.T) {
+	t.Parallel()
 	a := New()
 	pending := nothingServed()
 	pending.Pending = &workerchan.PendingInitialization{Mode: adapters.InitializeFirstActivation, Fingerprint: initTarget, Phase: workerchan.PendingWritten}
@@ -229,6 +231,7 @@ func TestReadInitializationAppliesTheAssessment(t *testing.T) {
 // A preflight the host refused for a reason a repeat cannot change parks; a
 // stopped NTDS service or an unreadable store keeps the bounded retry.
 func TestReadInitializationClassifiesRefusedReads(t *testing.T) {
+	t.Parallel()
 	a := New()
 	for reason, settled := range map[string]bool{
 		"binding_ldaps_initialize_pending": true, "binding_ldaps_store_ambiguous": true,
@@ -257,6 +260,7 @@ func TestReadInitializationClassifiesRefusedReads(t *testing.T) {
 // the served leaf over itself when adopting, the target over nothing when
 // activating.
 func TestInitializeSendsExactlyTheApprovedWrite(t *testing.T) {
+	t.Parallel()
 	a := New()
 	for _, tc := range []struct {
 		init           adapters.Initialization
@@ -291,6 +295,7 @@ func TestInitializeSendsExactlyTheApprovedWrite(t *testing.T) {
 // The endpoint a first setup verifies comes from the place alone and is the
 // one ordinary deliveries to the place verify.
 func TestInitializationEndpointIsTheControllersLDAPSPort(t *testing.T) {
+	t.Parallel()
 	a := New()
 	if e, ok := a.InitializationEndpoint(ldaps(testDC)); !ok || e != (adapters.Endpoint{Host: testDC, Port: 636, SNI: testDC}) {
 		t.Fatalf("endpoint %+v %v", e, ok)
@@ -306,6 +311,7 @@ func TestInitializationEndpointIsTheControllersLDAPSPort(t *testing.T) {
 // The console offers a first setup exactly where the manifest says, and the
 // manifest says it for LDAPS only.
 func TestManifestNamesTheKindsWithAFirstSetup(t *testing.T) {
+	t.Parallel()
 	a := New()
 	for _, k := range a.Manifest().BindingKinds {
 		b := adapters.Binding{Kind: k.Kind, Params: map[string]string{}}

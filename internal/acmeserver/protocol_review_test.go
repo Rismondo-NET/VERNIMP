@@ -19,6 +19,7 @@ import (
 
 // EAB whose MAC covers a different public key than the outer JWS.
 func TestACMEReviewEABBoundToOuterKey(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := f.profile(t, "Probe EAB", dns01)
 	id, secret := f.eab(t, p)
@@ -49,6 +50,7 @@ func TestACMEReviewEABBoundToOuterKey(t *testing.T) {
 
 // A registered account key presented as jwk on a kid-only route.
 func TestACMEReviewJWKRefusedOnNewOrder(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := f.profile(t, "Probe JWK", dns01)
 	key := newKey(t, elliptic.P256())
@@ -72,6 +74,7 @@ func TestACMEReviewJWKRefusedOnNewOrder(t *testing.T) {
 }
 
 func TestACMEReviewDeactivatedAccount(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := f.profile(t, "Deactivated account", dns01)
 	key := newKey(t, elliptic.P256())
@@ -102,6 +105,7 @@ func TestACMEReviewDeactivatedAccount(t *testing.T) {
 }
 
 func TestACMEReviewEABHeader(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	p := f.profile(t, "EAB header", dns01)
 	id, encoded := f.eab(t, p)
@@ -157,6 +161,7 @@ func TestACMEReviewEABHeader(t *testing.T) {
 }
 
 func TestACMEReviewKeyAuthorization(t *testing.T) {
+	t.Parallel()
 	called := false
 	f := setup(t, clock.Real(), func(context.Context, Profile, Proof) error {
 		called = true
@@ -186,6 +191,7 @@ func TestACMEReviewKeyAuthorization(t *testing.T) {
 
 // Wildcard identifiers in a profile that also offers HTTP-01.
 func TestACMEReviewWildcardOnlyDNS01(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	pr := testProfile("Probe wildcard", f.caID, dns01)
 	pr.Identifiers = []string{"*.zone.example.test"}
@@ -217,6 +223,7 @@ func TestACMEReviewWildcardOnlyDNS01(t *testing.T) {
 
 // An order validated in time but finalized after it expired.
 func TestACMEReviewExpiredOrderNotFinalized(t *testing.T) {
+	t.Parallel()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	f := setup(t, clk, func(context.Context, Profile, Proof) error { return nil })
 	p := f.profile(t, "Probe expiry", dns01)

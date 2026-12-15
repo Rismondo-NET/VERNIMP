@@ -17,10 +17,12 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 func TestWorkerProtocolDocumentMatchesServer(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile("../../docs/WORKER-PROTOCOL.md")
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +74,7 @@ func TestWorkerProtocolDocumentMatchesServer(t *testing.T) {
 }
 
 func TestWorkerCSRRequiresCanonicalStandardBase64(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		encoded string
 		valid   bool
@@ -87,8 +90,11 @@ func TestWorkerCSRRequiresCanonicalStandardBase64(t *testing.T) {
 }
 
 func TestWorkerHandlerChecksRouteMethodHostVersionLimitSizeAndMediaInOrder(t *testing.T) {
+	t.Parallel()
 	clk := clock.NewFake(clock.Real().Now())
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "state.sqlite"))
+	dbPath := filepath.Join(t.TempDir(), "state.sqlite")
+	dbfixture.Seed(t, dbPath)
+	db, err := store.Open(t.Context(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

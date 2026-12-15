@@ -13,6 +13,7 @@ import (
 )
 
 func TestManualCSRRequiresConsoleSession(t *testing.T) {
+	t.Parallel()
 	s := &Server{Service: &lifecycle.Service{}}
 	for _, tc := range []struct {
 		name, path string

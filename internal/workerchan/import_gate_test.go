@@ -175,6 +175,7 @@ func (f *gateFixture) currentRun(attempt int) Lease {
 }
 
 func TestLegacyImportOfferIsNotLeasedBeforeTheFirstEnginePass(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, *ldaps())
 	f.legacyImport("offered", "", time.Time{}, "", "")
 	// Poll first: the oldest offer is the old import, and no read admits it.
@@ -191,6 +192,7 @@ func TestLegacyImportOfferIsNotLeasedBeforeTheFirstEnginePass(t *testing.T) {
 }
 
 func TestLegacyImportOfferIsNotLeasedAfterTheEngineOffersTheRead(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, *ldaps())
 	f.legacyImport("offered", "", time.Time{}, "", "")
 	// Engine first: the read is offered under the same step attempt, so the
@@ -210,6 +212,7 @@ func TestLegacyImportOfferIsNotLeasedAfterTheEngineOffersTheRead(t *testing.T) {
 }
 
 func TestLegacyImportOutcomeStandsAtItsNewPosition(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		state, status, result string
 		expires               time.Duration
@@ -238,6 +241,7 @@ func TestLegacyImportOutcomeStandsAtItsNewPosition(t *testing.T) {
 }
 
 func TestRunningLegacyImportLeaseIsKeptAndNotRepeated(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, *ldaps())
 	f.legacyImport("leased", "lease_old", f.clk.Now().Add(LeaseDuration), "", "")
 	// The read waits for the running lease; nothing is offered beside it.
@@ -259,6 +263,7 @@ func TestRunningLegacyImportLeaseIsKeptAndNotRepeated(t *testing.T) {
 }
 
 func TestGatedImportIsNotOfferedWithoutARead(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, *ldaps())
 	f.wantRetryable(1, 1, gateImport)
 	// A read that failed, or one of another leaf, admits nothing either.
@@ -282,6 +287,7 @@ func TestGatedImportIsNotOfferedWithoutARead(t *testing.T) {
 }
 
 func TestReplayedReadKeepsTheImportItAdmitted(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, *ldaps())
 	f.wantWait(1, 1, gateCheck)
 	f.reportServed(f.wantLease(Inventory), fpB)
@@ -301,6 +307,7 @@ func TestReplayedReadKeepsTheImportItAdmitted(t *testing.T) {
 }
 
 func TestImportOfferedBeforeASilenceReadsAgain(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, *ldaps())
 	f.wantWait(1, 1, gateCheck)
 	f.reportServed(f.wantLease(Inventory), fpB)
@@ -329,6 +336,7 @@ func TestImportOfferedBeforeASilenceReadsAgain(t *testing.T) {
 }
 
 func TestImportLeaseRechecksPlanWritesAndRestore(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T) *gateFixture {
 		f := newGateFixture(t, *ldaps())
 		f.wantWait(1, 1, gateCheck)
@@ -386,6 +394,7 @@ func TestImportLeaseRechecksPlanWritesAndRestore(t *testing.T) {
 }
 
 func TestArtifactRequestRechecksTheRead(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, *ldaps())
 	l := f.currentRun(1)
 	// The gate admits the request; the empty fixture leaf stops it later.
@@ -402,6 +411,7 @@ func TestArtifactRequestRechecksTheRead(t *testing.T) {
 }
 
 func TestConcurrentPollsLeaseTheAdmittedImportOnce(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, *ldaps())
 	f.wantWait(1, 1, gateCheck)
 	f.reportServed(f.wantLease(Inventory), fpB)
@@ -430,6 +440,7 @@ func TestConcurrentPollsLeaseTheAdmittedImportOnce(t *testing.T) {
 }
 
 func TestImportWithoutAnLDAPSPlaceIsUnchanged(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, Binding{Kind: "rdgw", Params: map[string]string{}})
 	// Call 1 is the import, as in every release; nothing reads first.
 	f.wantWait(1, 1, gateImport)
@@ -441,6 +452,7 @@ func TestImportWithoutAnLDAPSPlaceIsUnchanged(t *testing.T) {
 }
 
 func TestNarrowingToInspectionKeepsPreflights(t *testing.T) {
+	t.Parallel()
 	f := newGateFixture(t, *ldaps())
 	for id, o := range map[string]Operation{"wop_pre": {Kind: PreflightBinding, Binding: ldaps()}, "wop_inv": gateCheck, "wop_imp": gateImport} {
 		raw, _ := json.Marshal(o)
@@ -470,6 +482,7 @@ func firstActivationFacts(served bool) string {
 }
 
 func TestFirstSetupImportNeedsACurrentFirstActivationPreflight(t *testing.T) {
+	t.Parallel()
 	pre := Operation{Kind: PreflightBinding, Binding: ldaps(), Fingerprint: fpA}
 	first := approval.BindingInitialization{Observation: "wop_explicit", Mode: InitializeFirstActivation, Target: fpA}
 	adopt := approval.BindingInitialization{Observation: "wop_explicit", Mode: InitializeAdoptServed, Baseline: fpA, Target: fpA}

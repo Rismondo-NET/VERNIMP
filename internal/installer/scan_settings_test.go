@@ -30,6 +30,7 @@ func checkScan(t *testing.T, h *fakeHost, want ...string) {
 }
 
 func TestInventoryInstallAndResume(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	giveAnswers(h, inventoryAnswer)
@@ -85,6 +86,7 @@ func TestInventoryInstallAndResume(t *testing.T) {
 }
 
 func TestInventoryConfigurationPreservesDeviceAccessAndOtherBytes(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	_, err := applyAnswers(h, settingsAnswer)
 	require(t, err)
@@ -126,6 +128,7 @@ func TestInventoryConfigurationPreservesDeviceAccessAndOtherBytes(t *testing.T) 
 }
 
 func TestLegacyInventoryStaysUnchangedUntilRecorded(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	h := fresh(t)
 	installHost(t, h, d)
@@ -167,6 +170,7 @@ func TestLegacyInventoryStaysUnchangedUntilRecorded(t *testing.T) {
 }
 
 func TestInventoryRejectsInvalidOrUnsafeSettingsBeforeWrites(t *testing.T) {
+	t.Parallel()
 	d, _ := testRelease(t, "amd64")
 	for _, answer := range []string{
 		`{"scan_allow_cidrs":["example.org"]}`, `{"scan_allow_cidrs":["https://invalid:DO_NOT_ECHO"]}`,
@@ -204,6 +208,7 @@ func TestInventoryRejectsInvalidOrUnsafeSettingsBeforeWrites(t *testing.T) {
 }
 
 func TestInventoryChangeInterruptedOrRestartFailed(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	writes := len(h.writes)
 	_, err := applyAnswers(h, inventoryAnswer)
@@ -240,6 +245,7 @@ func TestInventoryChangeInterruptedOrRestartFailed(t *testing.T) {
 }
 
 func TestPendingInventoryRequiresSameAnswersAndNoLaterEdit(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	h.fail, h.after, h.dies = len(h.writes)+1, true, true
 	if _, err := applyAnswers(h, inventoryAnswer); err == nil {
@@ -262,6 +268,7 @@ func TestPendingInventoryRequiresSameAnswersAndNoLaterEdit(t *testing.T) {
 }
 
 func TestInventoryRetryCannotFinishOmittedSettings(t *testing.T) {
+	t.Parallel()
 	const scan = `{"scan_allow_cidrs":["192.0.2.10"]}`
 	for name, tc := range map[string]struct {
 		original, retry string
@@ -300,6 +307,7 @@ func TestInventoryRetryCannotFinishOmittedSettings(t *testing.T) {
 }
 
 func TestInventoryRejectsZones(t *testing.T) {
+	t.Parallel()
 	entries := []string{"fd01::1%test-only"}
 	if _, err := normalizedScan(entries); err == nil || strings.Contains(err.Error(), "test-only") || strings.Contains(showScan(entries), "test-only") {
 		t.Fatal("expected a refusal without displaying the zone")
@@ -307,6 +315,7 @@ func TestInventoryRejectsZones(t *testing.T) {
 }
 
 func TestInventoryWithExplicitlyAdoptedAddress(t *testing.T) {
+	t.Parallel()
 	const answer = `{"public_url":"https://127.0.0.1:8443","scan_allow_cidrs":["192.0.2.10"]}`
 	for _, step := range []int{0, 1, 2} {
 		h := namedHost(t)
@@ -331,6 +340,7 @@ func TestInventoryWithExplicitlyAdoptedAddress(t *testing.T) {
 }
 
 func TestInventoryAnswersNeverAdoptUnrelatedManualEdits(t *testing.T) {
+	t.Parallel()
 	h := namedHost(t)
 	const rawURL = `"public_url": "https://127.0.0.1:8443/"`
 	const devices = `"device_allow_cidrs": [ "192.0.2.55" ]`

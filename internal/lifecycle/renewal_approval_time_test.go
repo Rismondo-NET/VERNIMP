@@ -18,6 +18,7 @@ import (
 // order (OrderAt), not at the CA-dated Starts. The grant here ends between
 // the two, so the answer depends only on which of them is checked.
 func TestRenewalApprovalIsJudgedAtOrderAt(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "approval-time.db")
 	dbfixture.Seed(t, path)

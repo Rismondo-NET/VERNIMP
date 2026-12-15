@@ -264,6 +264,7 @@ func (f fixture) tick(t *testing.T) {
 }
 
 func TestLegoLoopbackEnrollment(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{http01, dns01, tlsALPN01} {
 		t.Run(kind, func(t *testing.T) {
 			var want atomic.Pointer[string]
@@ -353,6 +354,7 @@ func testResolver(t *testing.T, want *atomic.Pointer[string]) string {
 }
 
 func TestACMEAccessGuards(t *testing.T) {
+	t.Parallel()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	f := setup(t, clk, func(context.Context, Profile, Proof) error { return nil })
 	p := f.profile(t, "A", dns01)
@@ -463,6 +465,7 @@ func sendJWS(t *testing.T, f fixture, url, signed string) error {
 }
 
 func TestValidationFailureAndIntent(t *testing.T) {
+	t.Parallel()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	var s *Server
 	var calls int
@@ -506,6 +509,7 @@ func TestValidationFailureAndIntent(t *testing.T) {
 }
 
 func TestACMEValidationReconcilesCommittedProof(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	f := setup(t, clock.Real(), func(context.Context, Profile, Proof) error {
 		calls++
@@ -539,6 +543,7 @@ func TestACMEValidationReconcilesCommittedProof(t *testing.T) {
 }
 
 func TestACMEValidationDiscardsProofAfterRevocation(t *testing.T) {
+	t.Parallel()
 	var s *Server
 	var profile, credential string
 	f := setup(t, clock.Real(), func(ctx context.Context, _ Profile, _ Proof) error {
@@ -575,6 +580,7 @@ func TestACMEValidationDiscardsProofAfterRevocation(t *testing.T) {
 }
 
 func TestManualCSRKeyless(t *testing.T) {
+	t.Parallel()
 	f := setup(t, clock.Real(), nil)
 	request := CSRInput{CAID: f.caID, ValidityDays: 7, PEM: string(pem.EncodeToMemory(&pem.Block{
 		Type: "CERTIFICATE REQUEST", Bytes: csrDER(t, newKey(t, elliptic.P256()), "node.example.test"),
