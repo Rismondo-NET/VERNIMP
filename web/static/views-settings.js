@@ -1149,25 +1149,33 @@
       if (!active()) return;
       const group = view.environments[env];
       const available = view.answers.some(a => a.status === 'available');
-      const moves = view.answers.filter(a => a.moveFrom);
+      // One reviewed change per source environment, including reserved IPs.
+      const moves = new Map();
+      for (const a of view.answers) {
+        if (!a.moveFrom) continue;
+        if (!moves.has(a.moveFrom)) moves.set(a.moveFrom, []);
+        const ips = moves.get(a.moveFrom);
+        if (!ips.includes(a.address)) ips.push(a.address);
+      }
       const blocked = view.answers.some(a => a.status === 'blocked' && !a.moveFrom);
       put(box, html`<p><strong class="break">${host} · ${label}</strong></p>
         <p>Every address returned by the server must be allowed.</p>
-        ${view.answers.map(a => a.moveFrom && !blocked
-          ? html`<div class="row-actions">
-            <span class="break">${a.address} belongs to ${V.ui.ENVIRONMENTS[a.moveFrom]}.</span>
-            <button type="button" data-move-ip="${a.address}">Move to ${label}…</button></div>`
-          : a.status === 'available' && !blocked
+        ${!blocked && [...moves].map(([from, ips]) => html`<div class="row-actions">
+          <span class="break">${V.ui.ENVIRONMENTS[from]} · ${deviceIPs(ips)}</span>
+          <button type="button" data-move-ip="${from}">${ips.length === 1 ? 'Move' : 'Move all ' + ips.length + ' addresses'} to ${label}…</button>
+        </div>`)}
+        ${view.answers.filter(a => blocked || !a.moveFrom).map(a => a.status === 'available' && !blocked
           ? html`<label class="check"><input type="checkbox" data-pick-address value="${a.address}"><span class="break">Allow ${a.address}</span></label>`
           : html`<p class="break">${a.address} · ${a.status === 'allowed' ? 'Allowed' : a.reason || 'Outside this environment'}</p>`)}
         ${blocked && html`<p>Resolve the blocked addresses above, then check again.</p>`}
         <details><summary>Current addresses in ${label}</summary><p>${deviceIPs([...group.installed, ...group.allowed])}</p></details>
-        ${(available || moves.length) && !blocked && html`<div data-review-selected></div>`}`);
+        ${(available || moves.size) && !blocked && html`<div data-review-selected></div>`}`);
       const review = $('[data-review-selected]', box);
       for (const button of box.querySelectorAll('[data-move-ip]')) button.onclick = () => {
         for (const p of box.querySelectorAll('[data-pick-address]')) p.checked = false;
-        const answer = moves.find(a => a.address === button.dataset.moveIp);
-        reviewDeviceChange(review, view, env, 'move', [answer.address], recheck, active, answer.moveFrom, () => button.focus());
+        const from = button.dataset.moveIp;
+        const addresses = moves.get(from);
+        if (addresses?.length) reviewDeviceChange(review, view, env, 'move', addresses, recheck, active, from, () => button.focus());
       };
       for (const pick of box.querySelectorAll('[data-pick-address]')) pick.onchange = () => {
         const addresses = [...box.querySelectorAll('[data-pick-address]:checked')].map(i => i.value);
@@ -1379,8 +1387,8 @@
       const result = await reviewDeviceHost(server, body, () => manual ? checkAddress() : check(), active);
       if (!active() || !result) return false;
       if (!result.answers.length || result.answers.some(a => a.status !== 'allowed')) {
-        showFor('host', result.answers.some(a => a.moveFrom) ? 'Review the environment for this IP under First connection.' : 'Review the addresses below before continuing.');
-        if (beforeSave) ($('[data-pick-address]', server) || addressButton)?.focus();
+        showFor('host', 'Review the addresses under First connection.');
+        if (beforeSave) ($('[data-move-ip], [data-pick-address]', server) || addressButton)?.focus();
         return false;
       }
       showFor('host', '');

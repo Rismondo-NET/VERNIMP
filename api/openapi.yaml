@@ -5520,7 +5520,7 @@ paths:
       description: >-
         Runs every check of the start and reads only: holds (restore, paused consumer or certificate, archived certificate), the
         version, the host (active, delivering, agent support, address), the preflight (this place, this version, the newest, not
-        superseded, not older than an hour, local consent on the host, exactly the reviewed intent), the delivery side and the
+        superseded, not older than an hour, host permission for this action, exactly the reviewed intent), the delivery side and the
         approval. Whatever stands in the way is a blocker with its cause code; a blocker is never an error. ready is true only when
         nothing blocks. Missing preflight, version or mode, adopt_served or pin_current without the served fingerprint,
         pin_current with the intended version as baseline and first_activation with a baseline are refused with 400.
@@ -5564,7 +5564,7 @@ paths:
         is asked to confirm. adopt_served requires the intended version to be the certificate served now.
         first_activation imports the approved version only when the host does not hold it and pins it into the empty binding.
         pin_current names a different intended version and authorizes only the current served fingerprint in NTDS Personal.
-        The agent checks local consent, the empty store and the usable local key again. This preparation sends no key, creates
+        The agent checks LDAPS delivery permission, the empty store and the usable local key again. This preparation sends no key, creates
         no deployment, leaves any parked delivery unchanged and performs no server verification. Check again and review
         ordinary delivery separately. Only the server's live probe can mark the binding verified.
         A stopped job resumes only through POST /api/v1/jobs/{id}/retry, under this same approval.
@@ -11773,7 +11773,8 @@ components:
         Check the link on the host and request a new preflight. A rotation assessment grants no delivery approval or live verification.
         pin_current requires empty or absent NTDS Personal and a different eligible certificate served on port 636,
         found in Local Computer Personal with a working private key, the controller DNS name and explicit server authentication.
-        An offer can be reviewed without local consent. Starting requires consent and delivery mode.
+        Starting requires delivery mode and host permission. For a certificate already served on port 636,
+        can_select_served permits selection under the LDAPS role. First activation still requires local consent.
       required: [state, needsImport, localConsent]
       properties:
         state: {type: string, enum: [unknown, refused, pending, rotation, adopt_served, first_activation, pin_current, no_certificate]}
@@ -11846,6 +11847,7 @@ components:
             fingerprint: {type: string}
             phase: {type: string, enum: [intent, written, recovering]}
         consent: {type: boolean, description: "The host administrator's local consent to a first setup is in place."}
+        can_select_served: {type: boolean, description: "The LDAPS role allows selecting the current certificate. This does not allow first activation."}
     PreflightLeaf:
       type: object
       additionalProperties: false
@@ -11900,6 +11902,7 @@ components:
         pins: {type: string, description: The only fingerprint authorized for selection. For pin_current it equals baseline and differs from target.}
         needsImport: {type: boolean}
         localConsent: {type: boolean}
+        canSelectServed: {type: boolean, description: "The agent permits selecting the certificate currently served on port 636 under its LDAPS role."}
         observedAt: {type: string, format: date-time}
         endpoints:
           type: array

@@ -414,6 +414,7 @@ try {
                                 $context.CertificateLabels = $answer['CertificateLabels'] -eq $true
                                 $context.BindingInitialization = $answer['BindingInitialization'] -eq $true
                                 $context.LdapsServedNames = $answer['LdapsServedNames'] -eq $true
+                                $context.LdapsSelectServed = $answer['LdapsSelectServed'] -eq $true
                                 $context.FailureReason = $answer.FailureReason
                                 $context.FailureDetail = $answer.FailureDetail
                                 $leaseEnd = $sent + $lease.lease_seconds - 2

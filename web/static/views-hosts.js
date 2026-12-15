@@ -719,7 +719,7 @@
         ${may('manage') && html`<details class="destination"><summary>Local setup and removal</summary>
           ${h.linux ? html`<p>On this computer, run <code class="break">sudo vernimp-agent status</code> to check its connection, mode and local permissions.</p>`
             : html`<p>On Windows, check the VERNIMP Agent tray and run <code>Status-Worker.ps1</code> as administrator to review local permissions. Approve only the required service roles on the host.</p>
-              <p>For first LDAPS setup on a domain controller, allow LDAPS delivery locally first. Reopen <code>VERNIMP-Setup.exe</code> as administrator and review <strong>First LDAPS setup on this domain controller</strong>. Consent ends after 24 hours or the first completed setup. Then check the binding again.</p>`}
+              <p>If LDAPS already serves a certificate and delivery is allowed, choose <strong>Check LDAPS setup…</strong> on the binding to select it in the console. For first activation or older agents, reopen <code>VERNIMP-Setup.exe</code> as administrator and review <strong>First LDAPS setup on this domain controller</strong>. Consent ends after 24 hours or the first completed setup. Then check the binding again.</p>`}
           <p>Before removal, pause deliveries and let work and updates finish. Resolve any unfinished setup first. Removing the host here revokes its identity. ${h.linux
             ? html`To uninstall locally, run <code class="break">sudo vernimp-agent uninstall</code>.`
             : 'To uninstall locally, open Programs and Features and select VERNIMP Agent → Uninstall.'}</p>

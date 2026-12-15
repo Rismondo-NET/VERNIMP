@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.33'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.34'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 
@@ -333,7 +333,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             $retry = [int]$delay
         }
         $sharedBinding = $false; $failureReason = $false; $failureDetail = $false; $bindingDiscovery = $false; $extendedDiscovery = $false
-        $certificateDetails = $false; $certificateLabels = $false; $bindingInitialization = $false; $ldapsServedNames = $false
+        $certificateDetails = $false; $certificateLabels = $false; $bindingInitialization = $false; $ldapsServedNames = $false; $ldapsSelectServed = $false
         if ($Route -ceq 'poll' -and $response.Headers.Contains('Vernimp-Worker-Features')) {
             foreach ($features in $response.Headers.GetValues('Vernimp-Worker-Features')) {
                 $names = @($features.Split(',') | ForEach-Object { $_.Trim() })
@@ -346,13 +346,14 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
                 # Offered only with the lease of a preflight_binding or initialize_binding.
                 if ('binding-initialization' -cin $names) { $bindingInitialization = $true }
                 if ('ldaps-served-names' -cin $names) { $ldapsServedNames = $true }
+                if ('ldaps-select-served' -cin $names) { $ldapsSelectServed = $true }
                 if ('failure-reason' -cin $names) { $failureReason = $true }
                 if ('failure-detail' -cin $names) { $failureDetail = $true }
             }
         }
         $answer = @{ Status = $status; RetryAfter = $retry; Value = $null; SharedBinding = $sharedBinding; FailureReason = $failureReason; FailureDetail = $failureDetail
             BindingDiscovery = $bindingDiscovery; ExtendedDiscovery = $extendedDiscovery; CertificateDetails = $certificateDetails; BindingInitialization = $bindingInitialization; Mode = ''; ConsoleUrl = ''; UpdatePolicy = ''; UpdateAck = ''; AgentSha256 = ''; RollbackOverrideSha256 = ''
-            CertificateLabels = $certificateLabels; LdapsServedNames = $ldapsServedNames; RequestCode = '' }
+            CertificateLabels = $certificateLabels; LdapsServedNames = $ldapsServedNames; LdapsSelectServed = $ldapsSelectServed; RequestCode = '' }
         if ($Route -ceq 'poll' -and $status -in @(200,204)) {
             if ($response.Headers.Contains('Vernimp-Worker-Mode')) {
                 $modes = @($response.Headers.GetValues('Vernimp-Worker-Mode'))

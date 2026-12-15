@@ -154,7 +154,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
         if (!$Context['BindingInitialization']) { throw 'operation_refused' }
         $mayRead = { if ((& $clock.Elapsed) -ge $Deadline) { throw 'lease_expired' } }.GetNewClosure()
         $target = if ($op.Contains('fingerprint')) { $op.fingerprint } else { '' }
-        return (Read-WorkerLdapsPreflight $op.binding.params.dc_fqdn $target $Journal (& $clock.Utc) $Context.Directory $mayRead -IncludeNames:($Context['LdapsServedNames'] -eq $true))
+        return (Read-WorkerLdapsPreflight $op.binding.params.dc_fqdn $target $Journal (& $clock.Utc) $Context.Directory $mayRead -IncludeNames:($Context['LdapsServedNames'] -eq $true) -SelectServed:($Context['LdapsSelectServed'] -eq $true))
     }
     if ($op.kind -ceq 'initialize_binding') { return (Invoke-WorkerLdapsInitialization $Context $op $Journal $Lease.id $mayWrite) }
     $certs = Get-WorkerCertificates
@@ -613,6 +613,7 @@ function Invoke-WorkerCycle($Context, $Identity, $Journal) {
     $Context.CertificateLabels = $lease['CertificateLabels'] -eq $true
     $Context.BindingInitialization = $lease['BindingInitialization'] -eq $true
     $Context.LdapsServedNames = $lease['LdapsServedNames'] -eq $true
+    $Context.LdapsSelectServed = $lease['LdapsSelectServed'] -eq $true
     $Context.FailureReason = $lease['FailureReason'] -eq $true
     $Context.FailureDetail = $lease['FailureDetail'] -eq $true
     if ($lease.Status -in @(401,403)) { throw 'worker_auth' }

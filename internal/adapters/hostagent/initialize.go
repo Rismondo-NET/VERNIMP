@@ -152,9 +152,9 @@ func initializationFacts(p workerchan.PreflightResult, b adapters.Binding, i ada
 		return f
 	case workerchan.PreflightAdoptServed, workerchan.PreflightFirstActivation, workerchan.PreflightPinCurrent:
 		f.Mode, f.Baseline, f.NeedsImport = a.State, a.Baseline, a.NeedsImport
-		if !a.LocalConsent {
-			// The agent asks for it again before it writes; nothing leaves for
-			// the host, the key included, before the administrator agreed.
+		if !p.SetupAllowed(a.State) {
+			// The agent rechecks the LDAPS role before writing. A first
+			// activation also requires the separate host permission.
 			f.Mode, f.Baseline, f.NeedsImport = "", "", false
 			f.Reason, f.Settled = cause.InitializeConsentRequired, true
 		}

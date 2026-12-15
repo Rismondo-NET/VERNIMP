@@ -92,6 +92,26 @@ function decision(V, view) {
   return { ...d, text: [d.title, d.body?.text || ''].join(' '), primary: d.primary?.label || '', secondary: d.secondary?.label || '' };
 }
 
+test('the LDAPS role permits selecting the served leaf from the console without local activation', () => {
+  const view = pinCurrent();
+  view.assessment.localConsent = false;
+  view.facts.consent = false;
+  view.facts.can_select_served = true;
+  const d = decision(consoleFor('admin'), view);
+  assert.equal(d.primary, 'Review selection…');
+  assert.doesNotMatch(d.text, /INITIALIZE|VERNIMP-Setup|Local consent|Allow for 24 hours/);
+  assert.equal(d.delivery, undefined);
+});
+
+test('a missing LDAPS role has priority over old setup consent', () => {
+  const view = pinCurrent();
+  view.facts.can_select_served = false;
+  const d = decision(consoleFor('admin'), view);
+  assert.match(d.text, /LDAPS delivery permission/);
+  assert.doesNotMatch(d.text, /INITIALIZE|Allow for 24 hours/);
+  assert.doesNotMatch(d.primary, /Review/);
+});
+
 test('preparation clearly separates the served leaf from the intended version and asks for local permission only if missing', () => {
   const V = consoleFor('admin');
   const view = pinCurrent();

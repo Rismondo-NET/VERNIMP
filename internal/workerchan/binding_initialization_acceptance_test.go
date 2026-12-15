@@ -384,7 +384,7 @@ func TestServedNamesOnlyOnStandalonePreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := a.lease()
-	if l.Operation.Kind != PreflightBinding || l.Features() != WorkerFeatures+", "+BindingInitializationFeature {
+	if l.Operation.Kind != PreflightBinding || l.Features() != WorkerFeatures+", "+LDAPSSelectServedFeature+", "+BindingInitializationFeature {
 		t.Errorf("internal preflight features %q", l.Features())
 	}
 	body, err := json.Marshal(facts)
@@ -671,5 +671,25 @@ func TestAcceptanceActivationJobIsNeverLeasedAnOrdinaryBind(t *testing.T) {
 	_ = a.offer(job, bindOp(accY, ""), "initialize", 1)
 	if l := a.lease(); l.ID != "" && l.Operation.Kind == Bind {
 		t.Fatalf("the channel leased bind (%s over %q) under the activation's single-use approval", l.Operation.Fingerprint[:2], *l.Operation.Previous)
+	}
+}
+
+func TestLDAPSRoleOnlySelectsServedCertificate(t *testing.T) {
+	granted := true
+	p := PreflightResult{Probe: LDAPSProbe{Outcome: ProbeCertificate}, CanSelectServed: &granted}
+	if !p.SetupAllowed(PreflightPinCurrent) || !p.SetupAllowed(PreflightAdoptServed) || p.SetupAllowed(PreflightFirstActivation) {
+		t.Fatal("selection must be limited to the currently served leaf")
+	}
+	granted, p.Consent = false, true
+	if p.SetupAllowed(PreflightPinCurrent) || p.SetupAllowed(PreflightAdoptServed) {
+		t.Fatal("local setup consent cannot override a missing LDAPS role")
+	}
+	p.CanSelectServed = nil
+	if !p.SetupAllowed(PreflightPinCurrent) {
+		t.Fatal("legacy consent was lost")
+	}
+	p.Consent = false
+	if p.SetupAllowed(PreflightPinCurrent) {
+		t.Fatal("old agents still require local consent")
 	}
 }

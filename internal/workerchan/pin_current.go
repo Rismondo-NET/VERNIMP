@@ -113,7 +113,7 @@ func (c *Channel) checkPinRead(ctx context.Context, tx *sql.Tx, j engine.Job, sc
 		return ErrConflict
 	}
 	a := AssessSetup(p, read.Fingerprint)
-	if !a.LocalConsent || a.State != PreflightPinCurrent || a.Baseline != o.Fingerprint {
+	if a.State != PreflightPinCurrent || !p.SetupAllowed(a.State) || a.Baseline != o.Fingerprint {
 		return ErrConflict
 	}
 	return nil

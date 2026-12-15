@@ -142,10 +142,15 @@ func TestLDAPSRetryAfterSelectingExistingLeaf(t *testing.T) {
 		t.Fatal("the check must distinguish the served leaf from the other candidate")
 	}
 	l.wantNothingWritten()
-	l.worker.UpdateLDAPS(func(m *workerdouble.LDAPS) { m.Consent = true })
+	// The LDAPS role admits only selection of the leaf already on the wire.
+	// There is no separate activation consent on this host.
+	l.worker.UpdateLDAPS(func(m *workerdouble.LDAPS) { m.CanSelectServed = true })
 	in = offerOf(t, l.preflight(c, l.version.ID))
 	l.wantBlocked(c, with(in, "baseline", other), "")
 	preview := c.must(200, "POST", l.path+"/initialization/preview", in)
+	if preview["localConsent"] != false || preview["canSelectServed"] != true {
+		t.Fatal("review must distinguish selection from first activation consent")
+	}
 	if preview["ready"] != true || preview["pins"] != served || preview["needsImport"] != false ||
 		preview["target"] != l.version.Fingerprint || len(objects(preview["named"])) != 6 {
 		t.Fatalf("wrong preparation review: %v", preview)

@@ -618,6 +618,7 @@ function Set-WorkerLdapsInitEvent($Journal, $Row) {
             $Journal.LdapsInit = $null
             $place = if ($Row.Contains('place')) { $Row.place } else { 'unobserved' }
             $by = if ($Row.Contains('by')) { $Row.by } else { '' }
+            if ($by -ceq 'administrator') { $Journal.ClosedLdapsOperations[$Row.id] = $true }
             $Journal['LdapsInitLast'] = @{ phase = 'init_recovered'; mode = $pending.mode; written = $pending.written; place = $place; by = $by }
         }
         'init_abandoned' {
@@ -625,6 +626,7 @@ function Set-WorkerLdapsInitEvent($Journal, $Row) {
             $Journal.LdapsInit = $null
             $others = if ($Row.Contains('others')) { [int]$Row.others } else { 0 }
             $by = if ($Row.Contains('by')) { $Row.by } else { '' }
+            if ($by -ceq 'administrator') { $Journal.ClosedLdapsOperations[$Row.id] = $true }
             $Journal['LdapsInitLast'] = @{ phase = 'init_abandoned'; mode = $pending.mode; written = $pending.written; others = $others; by = $by }
         }
         default { throw 'journal_invalid' }
@@ -771,6 +773,7 @@ function Open-WorkerJournal([string] $Directory) {
         Path = Join-Path $Directory 'journal.jsonl'; Directory = $Directory
         RolePath = Join-Path $Directory 'role-bindings.jsonl'
         InitPath = Join-Path $Directory 'ldaps-initialize.jsonl'; LdapsInit = $null; LdapsInitialized = ''; LdapsInitLast = $null
+        ClosedLdapsOperations = @{}
         Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         Imported = @{}; Previous = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
         Written = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)

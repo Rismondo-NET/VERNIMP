@@ -305,8 +305,15 @@ Describe 'Recovery of the first LDAPS setup with a controller double' {
             $script:journal = Open-Journal
             (Invoke-Init 'adopt_served' $fp $fp).status | Should -BeExactly 'ok'
             Restart-From 1 @() $leaf
+            $closedId = $journal.LdapsInit.id
             Close-Record | Should -BeTrue
             (Get-InitRows)[-1].phase | Should -BeExactly 'init_abandoned'
+            $script:journal = Open-Journal
+            $ctx.LdapsSelectServed = $true
+            $operation = @{binding=$binding; fingerprint=$fp; previous=$fp; initialize='adopt_served'}
+            { Invoke-WorkerLdapsInitialization $ctx $operation $journal $closedId {} } | Should -Throw '*binding_initialize_prestate_changed*'
+            $dc.Writes.Count | Should -Be 0
+            (Invoke-Init 'adopt_served' $fp $fp).status | Should -BeExactly 'ok'
         }
         It 'keeps the record open and writes nothing when <name>' -ForEach @(
             @{ name = 'port 636 still serves the certificate of the setup'; code = 'worker_ldaps_init_place_changed'; setup = { Restart-From 2 @() $script:target } }

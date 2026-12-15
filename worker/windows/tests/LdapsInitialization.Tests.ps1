@@ -143,6 +143,7 @@ Describe 'Preflight and first setup of the local LDAPS binding' {
         $ctx.ReadOnly = $false
         $ctx.FailureReason = $true
         $ctx.BindingInitialization = $true
+        $ctx.LdapsSelectServed = $true
         $journal = Open-WorkerJournal $directory
         $binding = @{ kind = 'ldaps'; params = @{ dc_fqdn = 'dc.lab.example' } }
         $script:served = New-InitLeaf 1   # what the controller picked from LocalMachine\My on its own
@@ -214,7 +215,7 @@ Describe 'Preflight and first setup of the local LDAPS binding' {
             Should -Invoke Open-WorkerNtdsStore -Times 0 -Exactly -ParameterFilter { $Write }
             Should -Invoke Update-WorkerLdapsSelection -Times 0 -Exactly
             # The report passes the server's strict decoder shape: no field beyond the documented ones.
-            @($r.Keys) | Should -Be @('probe','ntds','machine','served','target','consent')
+            @($r.Keys) | Should -Be @('probe','ntds','machine','served','target','consent','can_select_served')
         }
         It 'includes names only for the certificate on port 636 when this lease requests them' {
             $ctx.LdapsServedNames = $true
@@ -256,6 +257,29 @@ Describe 'Preflight and first setup of the local LDAPS binding' {
     }
 
     Context 'adopt the served certificate' {
+        It 'keeps the previous wire format and consent rules when the server does not offer selection' {
+            $ctx.LdapsSelectServed = $false
+            Remove-WorkerInitializeConsent $directory
+            (Invoke-PreflightTest 'op_pre' $servedFp).result.Contains('can_select_served') | Should -BeFalse
+            (Invoke-InitTest 'op_adopt' 'adopt_served' $servedFp $servedFp).result.reason | Should -BeExactly 'worker_initialize_consent_required'
+            Get-NtdsPrints | Should -BeNullOrEmpty
+        }
+        It 'selects the current certificate with the LDAPS role without first activation consent' {
+            Remove-WorkerInitializeConsent $directory
+            $facts = (Invoke-PreflightTest 'op_pre' $servedFp).result
+            $facts.consent | Should -BeFalse
+            $facts.can_select_served | Should -BeTrue
+            (Invoke-InitTest 'op_adopt' 'adopt_served' $servedFp $servedFp).status | Should -BeExactly 'ok'
+            Get-NtdsPrints | Should -Be @($servedFp)
+        }
+        It 'refuses a selection when the LDAPS role was withdrawn after review' {
+            Remove-WorkerInitializeConsent $directory
+            (Invoke-PreflightTest 'op_pre' $servedFp).result.can_select_served | Should -BeTrue
+            [IO.File]::Delete((Join-Path $directory 'delivery-consent.json'))
+            (Invoke-PreflightTest 'op_next' $servedFp).result.can_select_served | Should -BeExactly $false
+            (Invoke-InitTest 'op_adopt' 'adopt_served' $servedFp $servedFp).result.reason | Should -BeExactly 'worker_role_consent_required'
+            Get-NtdsPrints | Should -BeNullOrEmpty
+        }
         It 'pins exactly the served leaf, with no PFX, and reports success once it is served from NTDS' {
             $report = Invoke-InitTest 'op_adopt' 'adopt_served' $servedFp $servedFp
             $report.status | Should -BeExactly 'ok'

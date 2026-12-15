@@ -57,6 +57,10 @@ const BindingInitializationFeature = "binding-initialization"
 // leaf. Older agents omit them. They are never inputs to an assessment.
 const LDAPSNamesFeature = "ldaps-served-names"
 
+// LDAPSSelectServedFeature negotiates use of the LDAPS role for a current
+// certificate on this lease. Older servers require the legacy result shape.
+const LDAPSSelectServedFeature = "ldaps-select-served"
+
 type LDAPSNames struct {
 	WindowsThumbprint string   `json:"windows_thumbprint,omitempty"`
 	FriendlyName      string   `json:"friendly_name,omitempty"`
@@ -179,6 +183,24 @@ type PreflightResult struct {
 	// Consent: the host administrator's local consent to initialization is in
 	// place and current. The agent checks it again before it writes.
 	Consent bool `json:"consent"`
+	// CanSelectServed reports the host's LDAPS delivery permission for an
+	// existing leaf. Absent on older agents. Never authorizes an activation.
+	CanSelectServed *bool `json:"can_select_served,omitempty"`
+}
+
+// SetupAllowed applies only after assessment of the exact operation. It
+// grants no authority to import a key or select a different certificate.
+func (p PreflightResult) SetupAllowed(state string) bool {
+	switch state {
+	case PreflightPinCurrent, PreflightAdoptServed:
+		if p.CanSelectServed != nil {
+			return *p.CanSelectServed && p.Probe.Outcome == ProbeCertificate
+		}
+		return p.Consent
+	case PreflightFirstActivation:
+		return p.Consent
+	}
+	return false
 }
 
 type LDAPSProbe struct {
@@ -261,6 +283,9 @@ func (l LeafFacts) pinnable() bool {
 }
 
 func (p *PreflightResult) valid(o Operation) bool {
+	if p.CanSelectServed != nil && p.Probe.Outcome != ProbeCertificate {
+		return false
+	}
 	if n := p.ServedNames; n != nil && (o.Kind != PreflightBinding || p.Served == nil || !p.Served.Present || !n.valid()) {
 		return false
 	}
@@ -739,7 +764,7 @@ func ReadPreflight(ctx context.Context, q store.Querier, operationID string) (Pr
 // Preflight is the approval.PreflightSource of the worker channel: the
 // evidence of one explicit preflight. Mode is set only when the preflight
 // established that intent for exactly its target. A preparation also needs
-// the local consent, even for callers outside the console.
+// the host permission for this selection, even for callers outside the console.
 func (c *Channel) Preflight(ctx context.Context, q store.Querier, id string) (approval.PreflightEvidence, error) {
 	rec, err := ReadPreflight(ctx, q, id)
 	if errors.Is(err, ErrPreflightNotFound) || errors.Is(err, ErrUnavailable) {
@@ -751,7 +776,7 @@ func (c *Channel) Preflight(ctx context.Context, q store.Querier, id string) (ap
 	e := approval.PreflightEvidence{HostID: rec.HostID, Kind: rec.Binding.Kind, Params: rec.Binding.Params, Target: rec.Target,
 		ObservedAt: rec.OfferedAt, Superseded: rec.Superseded, ReplacesPin: rec.ReplacesPin}
 	if mode, baseline, ok := rec.Assessment.Initialization(); ok && rec.Target != "" &&
-		(mode != InitializeAdoptServed || baseline == rec.Target) && (mode != approval.InitializePinCurrent || rec.Result.Consent) {
+		(mode != InitializeAdoptServed || baseline == rec.Target) && (mode != approval.InitializePinCurrent || rec.Result.SetupAllowed(mode)) {
 		e.Mode, e.Baseline = mode, baseline
 	}
 	return e, nil

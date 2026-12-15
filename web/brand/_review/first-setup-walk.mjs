@@ -480,13 +480,14 @@ export async function firstSetupWalk(page, url, capture) {
 
   // A server that can prepare LDAPS offers the current certificate and keeps
   // the waiting version separate. A second service joins the ordinary review.
-  const pin = { ...foreign, assessment: { state: 'pin_current', baseline: fp('b'), localConsent: true, needsImport: false },
-    facts: { ...foreign.facts, consent: true, target: { present: false, fingerprint: fp('c') } },
+  const pin = { ...foreign, assessment: { state: 'pin_current', baseline: fp('b'), localConsent: false, needsImport: false },
+    facts: { ...foreign.facts, consent: false, can_select_served: true, target: { present: false, fingerprint: fp('c') } },
     offer: { preflight: foreign.preflight, mode: 'pin_current', baseline: fp('b'), target: fp('c'), versionId: versions[0].id } };
-  const noConsent = { ...pin, assessment: { ...pin.assessment, localConsent: false }, facts: { ...pin.facts, consent: false } };
+  const noConsent = { ...pin, facts: { ...pin.facts } };
+  delete noConsent.facts.can_select_served;
   const readBack = { ...selected(true), jobId: 'job_readback0001', preflight: 'op_readback0001' };
   const pinInput = { preflight: pin.preflight, mode: 'pin_current', baseline: fp('b'), versionId: versions[0].id };
-  const pinPreview = { ...preview([]), ...pinInput, pins: fp('b'), target: fp('c'), steps: [
+  const pinPreview = { ...preview([]), ...pinInput, localConsent: false, canSelectServed: true, pins: fp('b'), target: fp('c'), steps: [
     'Cancel stopped preparation job_stopped00001. The agent has no open write for it.',
     `Pin only the certificate currently served (${fp('b')}) using its existing local key. No key is sent.`] };
   const job = { id: 'job_initialize01', kind: 'initialize_binding', subjectId: binding.id, subjectType: 'binding', approvalId: 'apr_fixture00001', state: 'queued' };
@@ -540,6 +541,7 @@ export async function firstSetupWalk(page, url, capture) {
   await page.clickText('Check again after consent', '#modal');
   await wait("/Review selection…/.test(document.querySelector('#modal-body').textContent)", 'selection offered after permission');
   const pair = await modalText();
+  assert.doesNotMatch(pair, /INITIALIZE|VERNIMP-Setup|Local consent|Allow for 24 hours/);
   assert.match(pair, /Current directory service.*Lab issuer.*DC certificate · Version 3/s);
   assert.doesNotMatch(pair, /MMC|Another eligible certificate|first activation|Review delivery|Review adoption/);
   assert.doesNotMatch(pair, IDS);

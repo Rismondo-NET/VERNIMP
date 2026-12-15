@@ -260,6 +260,7 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   const source = '[data-devices="staging"]';
   const first = '10.245.71.30';
   const second = '10.245.71.31';
+  const third = '10.245.71.32';
   const confirm = async (area) => {
     await page.fill(`${area} [data-address-password]`, ADMIN.password);
     await page.click(`${area} [data-save-address]`);
@@ -327,6 +328,11 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   await confirm(section);
   const lab = '[data-devices="lab"]';
   await page.wait(`document.querySelector('${pick(lab, second)}') && !document.querySelector('${pick(section, second)}')`, 'production address reused in Lab');
+  await page.fill(`${source} [data-enter-address]`, third);
+  await page.click(`${source} [data-add-address]`);
+  await page.wait(`document.querySelector('${source} [data-save-address]')`, 'second NAS address in Staging');
+  await confirm(source);
+  await page.wait(`document.querySelector('${pick(source, third)}')`, 'second NAS address saved');
 
   // Use one additional certificate definition backed only by the lab doubles.
   // Never order a certificate or start a delivery from this browser test.
@@ -350,16 +356,39 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   await page.fill(`${form}-port`, '443');
   await page.fill(`${form}-token`, token);
   const begin = checks().length;
+  // Combine two real server answers to simulate a multi-address DNS result
+  // without touching DNS. One address is reserved, the other still active.
+  const answers = await Promise.all([first, third].map(host => api.call('POST',
+    '/api/v1/settings/device-addresses/check', { host, environment: 'production' })));
+  const multi = { ...answers[0].body, answers: answers.flatMap(r => r.body.answers) };
+  await page.rules([{ match: url => url.endsWith('/settings/device-addresses/check'), fulfill: { code: 200, body: multi } }]);
+  await page.click(`${form} [data-check-device]`);
+  await page.wait(`document.querySelector('${form} [data-move-ip]')?.textContent.includes('Move all 2')`, 'one action for both NAS addresses');
+  await page.click(`${form} [data-move-ip]`);
+  const groupReview = await text(`${form} [data-device-confirm]`);
+  check('first connection: both NAS addresses, source and destination are visible together',
+    groupReview.includes(first) && groupReview.includes(third) && groupReview.includes('from Staging to Production'));
+  await page.click(`${form} [data-cancel-address]`);
+  check('first connection: cancel does not submit either address', checks().slice(begin).every(r => r.method !== 'PUT'));
+  await page.rules([]);
   await page.click(`${form} [data-check-device]`);
   await page.wait(`document.querySelector('${form} [data-move-ip]')`, 'inline move for a blocked NAS address');
   await page.click(`${form} [data-move-ip]`);
   await page.shot('nas-address-review');
   check('first connection: review names both environments and the exact IP', (await text(`${form} [data-device-confirm]`)).includes(`${first} from Staging to Production`));
+  await page.click(`${form} [data-cancel-address]`);
+  await page.rules([{ match: url => url.endsWith('/settings/device-addresses/check'), fulfill: { code: 200, body: multi } }]);
+  await page.click(`${form} [data-check-device]`);
+  await page.wait(`document.querySelector('${form} [data-move-ip]')?.textContent.includes('Move all 2')`, 'review both again');
+  await page.click(`${form} [data-move-ip]`);
   await page.rules([{ match: (url) => isInspect(url), fulfill: { code: 200, body: {
     host: first, port: 443, spki: 'a'.repeat(64), fingerprint: 'b'.repeat(64), subject: 'nas', issuer: 'nas', notAfter: '2030-01-01T00:00:00Z', nameMatch: true, chainResult: 'untrusted' } } }]);
   try {
     await confirm(form);
     await page.wait(`document.querySelector('${form} [data-approve-key]')`, 'certificate review after the move');
+    const changes = checks().slice(begin).filter(r => r.method === 'PUT');
+    check('first connection: a single confirmed move sends exactly the two reviewed addresses',
+      changes.length === 1 && JSON.stringify(JSON.parse(changes[0].body).addresses) === JSON.stringify([first, third]));
     check('first connection: the corrected host is no longer marked invalid', !(await text(`${form}-host-error`)) &&
       await page.eval(`!document.querySelector('${form}-host').hasAttribute('aria-invalid')`));
     check('first connection: no NAS credential sent during correction, no auto-trust',

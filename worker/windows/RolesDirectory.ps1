@@ -269,7 +269,7 @@ function Get-WorkerLdapsServedNames($Certificate) {
     return $out
 }
 
-function Read-WorkerLdapsPreflight([string] $Fqdn, [string] $Target, $Journal, [datetime] $Utc, [string] $Directory, [scriptblock] $MayRead = {}, [switch] $IncludeNames) {
+function Read-WorkerLdapsPreflight([string] $Fqdn, [string] $Target, $Journal, [datetime] $Utc, [string] $Directory, [scriptblock] $MayRead = {}, [switch] $IncludeNames, [switch] $SelectServed) {
     # Read-only. Every field is what was observed now; what could not be read is said to be so.
     Assert-WorkerLocalDc $Fqdn
     $result = [ordered]@{}
@@ -340,6 +340,14 @@ function Read-WorkerLdapsPreflight([string] $Fqdn, [string] $Target, $Journal, [
         $result.pending = [ordered]@{ mode = $pending.mode; fingerprint = $pending.written; phase = $pending.Phase }
     }
     $result.consent = Test-WorkerInitializeConsent $Directory $Utc
+    # Keep first activation consent distinct from an already allowed LDAPS
+    # role. A read or a failed role check never grants a host permission.
+    if ($SelectServed -and $result.probe.outcome -ceq 'certificate') {
+        try {
+            Assert-WorkerRoleConsent $Directory 'ldaps'
+            $result.can_select_served = $true
+        } catch { $result.can_select_served = $false }
+    }
     return $result
 }
 function Get-WorkerLdapsInitializationState($Preflight, [string] $Target) {
@@ -535,9 +543,8 @@ function Close-WorkerLdapsInitByAdministrator($Context, [scriptblock] $Confirm) 
     # lock, after reading everything again: the store completely read and empty (or holding only
     # entries of others, which Resolve-WorkerLdapsInitAbsence closes by its own rule), and port 636
     # showing what it showed before that setup. It writes only this agent's journal: nothing in
-    # NTDS or LocalMachine\My, no refresh of the controller's selection. History stays. The local
-    # consent to a first setup is removed, so the old job cannot write again when it is resent, and
-    # a new setup needs a new preflight, a new approval and the administrator's consent again.
+    # NTDS or LocalMachine\My, no refresh of the controller's selection. The
+    # journal prevents replay of this operation even after a service restart.
     # Returns $true when the record was closed, $false when there was none.
     $shown = (Open-WorkerJournal $Context.Directory)['LdapsInit']
     if ($null -eq $shown) { Write-Host 'No unfinished first LDAPS setup is recorded on this host.'; return $false }
@@ -602,6 +609,7 @@ function Invoke-WorkerLdapsInitialization($Context, $Op, $Journal, [string] $Id,
     # The explicit first setup of the local LDAPS binding. Never part of bind, import or a read.
     if (!$Context['BindingInitialization']) { throw 'operation_refused' }
     Assert-WorkerRoleConsent $Context.Directory 'ldaps'
+    if ($Journal['ClosedLdapsOperations'] -and $Journal.ClosedLdapsOperations.ContainsKey($Id)) { throw 'binding_initialize_prestate_changed' }
     $utc = & $Context.Clock.Utc
     $fqdn = $Op.binding.params.dc_fqdn
     Assert-WorkerLocalDc $fqdn
@@ -624,7 +632,11 @@ function Invoke-WorkerLdapsInitialization($Context, $Op, $Journal, [string] $Id,
         $entries = Read-WorkerNtdsFingerprints
         if ($null -ne $entries -and $entries.Count -eq 1 -and $entries[0] -ceq $Op.fingerprint -and (Test-WorkerLdapsInitServed $fqdn $Op.fingerprint)) { return @{} }
     }
-    Assert-WorkerInitializeConsent $Context.Directory $utc
+    # Only selecting the certificate already in use is covered by the LDAPS
+    # delivery role. A first activation still needs explicit local consent.
+    if ($Op.initialize -cne 'adopt_served' -or $Context['LdapsSelectServed'] -ne $true) {
+        Assert-WorkerInitializeConsent $Context.Directory $utc
+    }
     $mayRead = { & $MayWrite }.GetNewClosure()
     $pre = Read-WorkerLdapsPreflight $fqdn $Op.fingerprint $Journal $utc $Context.Directory $mayRead
     $state = Get-WorkerLdapsInitializationState $pre $Op.fingerprint
@@ -641,6 +653,7 @@ function Invoke-WorkerLdapsInitialization($Context, $Op, $Journal, [string] $Id,
         $leaf = Find-WorkerCertificate $certs $Op.fingerprint
         if ($null -eq $leaf) { throw 'binding_initialize_target_unusable' }
         try { Assert-WorkerLdapsName $leaf $fqdn } catch { throw 'binding_initialize_target_unusable' }
+        Assert-WorkerRoleConsent $Context.Directory 'ldaps'
         & $MayWrite
         Add-WorkerLdapsInitEvent $Journal @{ phase = 'init_intent'; id = $Id; binding = $Op.binding; mode = $Op.initialize; written = $Op.fingerprint; baseline = $Op.previous }
         $intent = $Journal.LdapsInit

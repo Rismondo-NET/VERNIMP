@@ -175,6 +175,7 @@ type BindingInitializationPreview struct {
 	Pins              string           `json:"pins"`
 	NeedsImport       bool             `json:"needsImport"`
 	LocalConsent      bool             `json:"localConsent"`
+	CanSelectServed   bool             `json:"canSelectServed,omitempty"`
 	ObservedAt        *time.Time       `json:"observedAt,omitempty"`
 	Endpoints         []store.Endpoint `json:"endpoints"`
 	Production        bool             `json:"production"`
@@ -599,7 +600,7 @@ func (s *Service) reviewInitialization(ctx context.Context, q store.Querier, act
 	}
 
 	// The preflight: this place, this host, this version, the newest, recent,
-	// with the local consent and exactly the reviewed intent.
+	// with the host permission for exactly the reviewed intent.
 	if err := s.reviewPreflight(ctx, q, i, &r, init); err != nil {
 		return r, err
 	}
@@ -654,7 +655,8 @@ func (s *Service) reviewPreflight(ctx context.Context, q store.Querier, i initSu
 	if s.Clock.Now().Sub(observed) > approval.InitializeObservationMaxAge {
 		r.block(conflictf("preflight %s is older than %s; run the preflight again", rec.OperationID, approval.InitializeObservationMaxAge))
 	}
-	if !rec.Result.Consent {
+	p.CanSelectServed = rec.Result.CanSelectServed != nil && *rec.Result.CanSelectServed && (init.Mode == workerchan.PreflightPinCurrent || init.Mode == workerchan.PreflightAdoptServed)
+	if !rec.Result.SetupAllowed(init.Mode) {
 		r.block(refusal(conflictf, causes.InitializeConsentRequired, map[string]any{"binding": i.binding.ID}))
 	}
 	mode, baseline, ok := rec.Assessment.Initialization()

@@ -20,7 +20,8 @@ type LDAPS struct {
 	// DC is the dc_fqdn of the one LDAPS binding on this host.
 	DC string
 	// Consent is the local consent to a first setup.
-	Consent bool
+	Consent         bool
+	CanSelectServed bool
 	// NTDS lists the leaves pinned in the NTDS Personal store.
 	NTDS []string
 	// Selected is what Windows serves from LocalMachine\My while the NTDS
@@ -147,6 +148,10 @@ func (d *Double) preflight(o workerchan.Operation) (workerchan.PreflightResult, 
 		p.Probe.Outcome = workerchan.ProbeClosedWithoutCertificate
 	default:
 		p.Probe = workerchan.LDAPSProbe{Outcome: workerchan.ProbeCertificate, Fingerprint: served}
+		if m.CanSelectServed {
+			allowed := true
+			p.CanSelectServed = &allowed
+		}
 		l := m.leaf(served)
 		p.Served = &l
 	}
@@ -165,7 +170,7 @@ func (d *Double) initialize(o workerchan.Operation) error {
 	if m == nil || o.Binding == nil || o.Previous == nil || o.Binding.Params["dc_fqdn"] != m.DC {
 		return errRefused
 	}
-	if !m.Consent {
+	if !m.Consent && !(m.CanSelectServed && o.Initialize == workerchan.InitializeAdoptServed) {
 		return refusal{reason: "worker_initialize_consent_required"}
 	}
 	if m.FailInitialize != "" {

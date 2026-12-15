@@ -921,7 +921,6 @@ function Get-WorkerCertificates {
         $dir = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'initialize-adopt')).FullName
         $journal = Open-WorkerJournal $dir
         Save-WorkerRoleConsent $dir
-        Save-WorkerInitializeConsent $dir (& $ctx.Clock.Utc) 1
         $script:ntdsDouble = [pscustomobject]@{ Held = [Collections.Generic.List[object]]::new(); Opened = 0; Writes = 0 }
         Set-Fixture 'ldaps-pair'
         $version = Read-Fixture ('ldaps-adopt-version ' + [Convert]::ToBase64String($script:dcLeaf.RawData))
@@ -936,6 +935,8 @@ function Get-WorkerCertificates {
             $run.Preflight = Invoke-TestInitializeCycle $journal $dir 'preflight_binding'
             $view = Read-SettledPreflight $preflight
             $view.assessment.state | Should -BeExactly 'adopt_served'
+            $view.facts.consent | Should -BeFalse
+            $view.facts.can_select_served | Should -BeTrue
             $view.offer.mode | Should -BeExactly 'adopt_served'
             $view.offer.baseline | Should -BeExactly $script:dcPrint
             $job = Read-Fixture ('initialize ' + $preflight)
@@ -970,7 +971,7 @@ function Get-WorkerCertificates {
         Should -Invoke Install-WorkerPfx -Times 0 -Exactly
         $rows = @([IO.File]::ReadAllLines((Open-WorkerJournal $dir).InitPath) | ForEach-Object { (ConvertFrom-Json $_).phase })
         $rows | Should -Be @('init_intent','init_written','init_done')
-        Test-WorkerInitializeConsent $dir (& $ctx.Clock.Utc) | Should -BeFalse -Because 'the completed setup removes the consent'
+        Test-WorkerInitializeConsent $dir (& $ctx.Clock.Utc) | Should -BeFalse -Because 'selection does not grant activation consent'
         # Every operation of the job is one of the two the approval names; no import, read or bind.
         $kinds = @(Read-FixtureList ('operations ' + $job) | ForEach-Object { $_.kind })
         $kinds | Should -Be @('preflight_binding','preflight_binding','initialize_binding','preflight_binding')

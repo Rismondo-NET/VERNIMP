@@ -81,10 +81,10 @@ function Show-SetupTray($Result) {
     $controls.Tray.Visibility = 'Visible'
 }
 
-# A domain controller's first LDAPS setup needs its own local consent, and only later: say when, and how.
+# First activation needs local consent. Selecting the certificate in use can use the LDAPS role.
 function Show-SetupDcNote($Result) {
     if ($Result['DomainController'] -ne $true) { $controls.DcNote.Visibility = 'Collapsed'; return }
-    $controls.DcNoteText.Text = 'Setup doesn''t ask for this consent now. It can take effect only after this computer is adopted, delivery to LDAPS is allowed on it and a first-setup approval is ready in the VERNIMP console, and it lasts 24 hours. When that approval is ready, run this setup again as an administrator to allow it. Renewals don''t need it.'
+    $controls.DcNoteText.Text = 'Once this computer is adopted and delivery to LDAPS is allowed, select the certificate already in use from the VERNIMP console. For first activation, or if an older server asks for local consent, run this setup again as an administrator. Consent lasts up to 24 hours. Renewals don''t need it.'
     $controls.DcNote.Visibility = 'Visible'
 }
 

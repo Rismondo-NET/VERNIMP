@@ -175,7 +175,7 @@
       <div><dt>NTDS Personal</dt><dd>${store}</dd></div>
       ${entry && html`<div><dt>NTDS private key</dt><dd>${entry.has_key === true ? 'Linked' : entry.has_key === false ? 'Not linked' : 'Not determined'}</dd></div>`}
       <div><dt>Local Computer Personal</dt><dd>${local}</dd></div>
-      ${['adopt_served', 'first_activation', 'pin_current'].includes(view.assessment?.state) && html`<div><dt>Local consent on ${flow.hostName}</dt><dd>${f.consent ? 'Given' : 'Not given'}</dd></div>`}
+      ${['adopt_served', 'first_activation', 'pin_current'].includes(view.assessment?.state) && f.can_select_served === undefined && html`<div><dt>Local consent on ${flow.hostName}</dt><dd>${f.consent ? 'Given' : 'Not given'}</dd></div>`}
       ${view.observedAt && html`<div><dt>Read</dt><dd>${when(view.observedAt)}</dd></div>`}
     </dl>`;
   }
@@ -485,6 +485,11 @@
         ['read', 'absent'].includes(ntds?.state) && ntds.count === 0 && !ntds.entries?.length && facts.machine?.state === 'read' &&
         local?.present === true && local.fingerprint === served && local.has_key === true && local.key_usable === true &&
         local.names_dc === true && local.valid_now === true && local.usage === 'server_auth';
+    if (selectable && ['pin_current', 'adopt_served'].includes(a.state) && facts.can_select_served === false) {
+      return { tone: 'warning', title: 'The agent could not confirm LDAPS delivery permission',
+        body: html`<p>On <strong>${flow.hostName}</strong>, check that the Windows agent is allowed to deliver to LDAPS. Then check again here.</p>`,
+        primary: canCheck() ? again() : null };
+    }
     if (a.state === 'pin_current' || view.offer?.mode === 'pin_current') {
       if (!selectable || a.state !== 'pin_current' || a.needsImport !== false || a.baseline !== served ||
           !sameTarget(flow, view, versionOf(flow)) || !matchesSelection(view.offer, view) ||
@@ -503,12 +508,12 @@
           primary: same ? { label: `Check version ${held.number}`, run: () => runCheck(flow, null, held.id) } : null,
           link: !same && ['Open delivery', `#deployments/${encodeURIComponent(delivery.id)}`] };
       }
-      const consent = facts.consent === true && a.localConsent === true;
+      const consent = facts.can_select_served === true || (facts.consent === true && a.localConsent === true);
       return { tone: consent ? 'info' : 'warning', title: consent ? 'Select the current certificate first' : 'Allow first setup on the domain controller',
         details: true,
         body: html`<p>The agent can select the certificate LDAPS uses now in NTDS Personal. Its private key stays on this computer.</p>
           ${certificatePair(flow, view)}
-          <p>Delivery of version ${chosen.number} needs a separate review. Nothing is delivered automatically.</p>
+          <p>The current certificate stays in use during this step. After the check, you can replace it with version ${chosen.number} here.</p>
           ${!consent && html`<p><strong>One-time permission needed.</strong> ${consentInstructions(flow)}</p>`}`,
         primary: consent ? { label: 'Review selection…', tone: 'primary', run: () => review(flow) } : again('Check again after consent') };
     }
@@ -549,7 +554,7 @@
             : html`<p>Open the binding to review its current delivery and check the live endpoint.</p>`}`,
         link: delivery ? null : ['Open binding', `#consumers/${encodeURIComponent(flow.consumerId)}?binding=${encodeURIComponent(flow.bindingId)}`] };
     }
-    const consentMissing = !view.facts?.consent;
+    const consentMissing = !view.facts?.consent && !(a.state === 'adopt_served' && view.facts?.can_select_served === true);
     const consentNote = consentMissing && html`<div class="notice" role="status"><p><strong>Local consent is missing.</strong> A first setup also needs the consent of an administrator on ${flow.hostName}: open the VERNIMP agent there and allow the LDAPS first setup. Then check again.</p></div>`;
     switch (a.state) {
       case 'adopt_served': {
@@ -753,7 +758,7 @@
     if ((offer.mode === 'pin_current' || p?.mode === 'pin_current') &&
         (!p || offer.mode !== 'pin_current' || !sameTarget(flow, p, versionOf(flow)) ||
          !matchesSelection(p, flow.view) || p.certificateId !== flow.certificateId || p.pins !== offer.baseline ||
-         p.needsImport !== false || !Array.isArray(p.blockers) || (!p.blockers.length && (p.ready !== true || p.localConsent !== true)))) {
+         p.needsImport !== false || !Array.isArray(p.blockers) || (!p.blockers.length && (p.ready !== true || !(p.localConsent === true || (p.canSelectServed === true && flow.view.facts?.can_select_served === true)))))) {
       const root = sheet(flow, html`<h2 id="modal-title">Check LDAPS again</h2>
         <p role="alert">This review does not confirm the same selection and delivery version. Nothing was started.</p>
         ${footer(button('Close', {}), button('Check again', { tone: 'primary', data: { role: 'check-again' } }))}`);

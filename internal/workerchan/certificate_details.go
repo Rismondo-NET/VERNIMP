@@ -29,6 +29,9 @@ func (l Lease) Features() string {
 		features += ", certificate-labels, " + CertificateDetailsFeature
 	}
 	if l.BindingInitialization {
+		if l.Operation.Kind == PreflightBinding || (l.Operation.Kind == InitializeBinding && l.Operation.Initialize == InitializeAdoptServed) {
+			features += ", " + LDAPSSelectServedFeature
+		}
 		if l.LDAPSServedNames && l.Operation.Kind == PreflightBinding {
 			features += ", " + LDAPSNamesFeature
 		}
