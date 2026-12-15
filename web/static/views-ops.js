@@ -291,6 +291,28 @@
     cancelled: ['neutral', 'Cancelled'],
   };
   const jobChip = (state) => chip(...(JOB_STATE[state] || ['neutral', state]));
+  const selection = (job) => job.kind === 'initialize_binding' && job.subjectType === 'binding';
+  const jobTitle = (job) => selection(job) ? 'Select the current LDAPS certificate' : KIND_WORDS[job.kind] || job.kind;
+
+  // A preparation has no delivery to link to. Only its spent approval
+  // identifies the consumer, binding and the time allowed for a retry.
+  async function selectionSubjects(names, jobs) {
+    const marked = jobs.filter(selection);
+    if (!marked.length || !V.firstSetup?.canCheck()) return;
+    const { approvals } = await load('approvals').catch(() => ({ approvals: [] }));
+    const byId = new Map(approvals.map((a) => [a.id, a]));
+    for (const job of marked) {
+      const approval = byId.get(job.approvalId);
+      if (approval?.action !== 'initialize_binding' || approval.usedBy !== job.id) continue;
+      const id = (type) => approval.objects?.find(o => o.type === type)?.id;
+      if (id('binding') !== job.subjectId) continue;
+      const consumer = names.get('consumer' + id('consumer'));
+      if (!consumer) continue;
+      const href = V.firstSetup.href(id('consumer'), job.subjectId);
+      names.set('binding' + job.subjectId, { name: `LDAPS on ${consumer.name}`, href });
+      job.retryUntil = Date.parse(approval.usedAt) + 24 * 60 * 60 * 1000;
+    }
+  }
   const STEP_STATE = {
     pending: ['neutral', 'Not started'],
     intended: ['info', 'Started, outcome not recorded yet'],
@@ -379,6 +401,7 @@
     async load(route = {}) {
       const [{ jobs }, names] = await Promise.all([load('jobs'), jobSubjects()]);
       await discoverySubjects(names, jobs, route);
+      await selectionSubjects(names, jobs);
       return { jobs, names };
     },
     busy: ({ jobs }) => jobs.some((j) => ['queued', 'running'].includes(j.state)),
@@ -388,7 +411,7 @@
         ${panel('All jobs', sorted.length
           ? table(['Job', 'Subject', 'State', fit('Started'), fit('Next attempt')],
               sorted.map((j) => [
-                html`<a href="#jobs/${j.id}"><strong>${KIND_WORDS[j.kind] || j.kind}</strong></a>`,
+                html`<a href="#jobs/${j.id}"><strong>${jobTitle(j)}</strong></a>`,
                 subject(names, j),
                 html`${jobChip(j.state)}${ctWaiting(j) ? html`<small>Waiting for the next attempt</small>` : !ctScheduled(j) && (j.cause || j.error) && !(discoveryRun(j) && j.state === 'cancelled') && html`<small>${V.causes.sentence(j.cause, j.error)}</small>`}
                   ${j.issueRecovery && html`<small>${model.issueGuidance[model.issueRecovery(j)]}</small>`}
@@ -402,6 +425,7 @@
 
   /** The check of the one binding a stopped delivery or first setup concerns, for causes that lead there. */
   function setupHref(j) {
+    if (selection(j)) return j.names.get('binding' + j.subjectId)?.href || '';
     const d = j.delivery?.deployment;
     const places = d?.bindings || [];
     if (!d || d.retired || model.superseded(d)) return '';
@@ -412,11 +436,12 @@
   views.job = {
     section: 'jobs',
     parent: ['jobs', 'Jobs'],
-    title: (j) => KIND_WORDS[j.kind] || j.kind,
+    title: jobTitle,
     async load(route) {
       const { id } = route;
       const [job, names, { teams }] = await Promise.all([load('job', { id }), jobSubjects(), V.teamAccess()]);
       await discoverySubjects(names, [job], route);
+      await selectionSubjects(names, [job]);
       const delivery = ['deploy', 'rollback', 'initialize_binding'].includes(job.kind) && job.subjectType === 'deployment' && names.get('deployment' + job.subjectId);
       // The order check includes every destination and connection. Team membership alone cannot prove it.
       const certificate = job.kind === 'issue' && job.subjectType === 'certificate' && model.isParked(job)
@@ -439,18 +464,20 @@
       const observeOnly = applyIntent && j.cause.evidence.observeOnly;
       const canStopWaiting = observeOnly && (resolve || j.state === 'queued');
       const waiting = V.model.PARKED.includes(j.state) && (!!j.approvalQuestion || /^needs approval/i.test(j.error || ''));
-      const showRetry = !V.firstSetup?.waitingCause(j.cause?.code) && model.canRetryJob(j, j.delivery?.deployment, j.adcsRequest);
+      const expired = selection(j) && model.isParked(j) && V.ui.clock.now() >= j.retryUntil;
+      const showRetry = !expired && !V.firstSetup?.waitingCause(j.cause?.code) && model.canRetryJob(j, j.delivery?.deployment, j.adcsRequest);
       const retryLabel = firstSetup ? 'Resume first setup' : j.approvalQuestion?.action === 'standing' ? 'Approve unattended renewal…'
         : waiting && may('manage') ? 'Approve and retry…' : recovery === 'collect' ? 'Retry original order' : j.delivery?.mode === 'import' ? 'Retry import' : 'Retry job';
-      const retryButton = showRetry ? button(retryLabel, { action: 'retry-job', data: { job: j.id, kind: j.kind, mode: j.delivery?.mode || '', label: `${KIND_WORDS[j.kind] || j.kind}: ${(j.names.get(j.subjectType + j.subjectId) || {}).name || j.subjectId}` }, tone: 'primary', allowed: retryAllowed, reason: retryReason }) : '';
+      const retryButton = showRetry ? button(retryLabel, { action: 'retry-job', data: { job: j.id, kind: j.kind, mode: j.delivery?.mode || '', label: `${jobTitle(j)}: ${(j.names.get(j.subjectType + j.subjectId) || {}).name || j.subjectId}` }, tone: 'primary', allowed: retryAllowed, reason: retryReason }) : '';
       const once = showRetry && j.renewalCertificate && V.approvals.renewalButton(j.renewalCertificate, j);
       const act = once ? html`${once}${retryButton}` : retryButton;
       // With a cause from the server, the cause, the next step and its button are one block; without, the old three lines.
       const pendingPoll = ctWaiting(j);
       const stopped = (discoveryRun(j) || j.delivery?.deployment?.retired) && j.state === 'cancelled';
       const joined = !!j.cause && !pendingPoll && !stopped;
-      const inBlock = !recovery && joined && ['retry', 'approve'].includes(V.causes.wants(j.cause, { approve: act }));
-      return html`${title(KIND_WORDS[j.kind] || j.kind,
+      const showNext = !recovery && !expired && !(firstSetup && j.cause?.code === 'approval_missing');
+      const inBlock = showNext && joined && ['retry', 'approve'].includes(V.causes.wants(j.cause, { approve: act }));
+      return html`${title(jobTitle(j),
           j.kind === 'discovery_ct_poll' ? 'Check public logs for certificates issued for this domain and its subdomains. A log entry can’t tell you which certificate a server is using.' : '',
           discoveryRun(j) ? html`${discoveryJobLinks(j)}${inBlock ? '' : act}` : inBlock ? '' : act)}
         ${facts([
@@ -461,11 +488,15 @@
           j.state === 'queued' && j.nextRunAt ? ['Next attempt', when(j.nextRunAt, { utc: true })] : null,
           j.approvalId ? ['Runs under approval', html`<a href="#approvals" title="${j.approvalId}">${j.approvalId.slice(0, 12)}…</a>`, 'Production work runs only under an approval that names it.'] : null,
         ].filter(Boolean))}
+        ${selection(j) && html`<p class="notice" role="status">This job only selects the current certificate.
+          ${j.state === 'succeeded' ? html`Check LDAPS again before reviewing delivery. ${setupHref(j) && html`<a href="${setupHref(j)}">Open binding</a>`}`
+            : expired ? 'The 24-hour retry period has ended. Ask the host administrator to check the agent journal and LDAPS selection before a new review.'
+              : showRetry ? 'You can resume this job for 24 hours after approval. Delivery needs a separate review.' : 'Delivery needs a separate review.'}</p>`}
         ${pendingPoll && html`<p class="notice" role="status">${j.cause?.evidence?.host || 'The log provider'} didn’t complete the last check.
           VERNIMP will try again automatically at ${when(j.nextRunAt)}. Earlier results remain available.</p>`}
         ${stopped && html`<p>${j.error || 'The check was cancelled.'}</p>`}
         ${recovery && html`<p class="notice" role="status">${model.issueGuidance[recovery]} <a href="#certificates/${j.subjectId}">Open certificate</a></p>`}
-        ${joined && V.causes.block(j.cause, { text: j.error, step: !recovery, queued: j.state === 'queued', tone: waiting ? 'warning' : 'error', retry: act, approve: act, key: j.id, certificateHref: j.subjectType === 'certificate' ? `#certificates/${j.subjectId}` : '', consumerHref: j.subjectType === 'consumer' ? `#consumers/${j.subjectId}` : '', setupHref: setupHref(j) })}
+        ${joined && V.causes.block(j.cause, { text: j.error, step: showNext, queued: j.state === 'queued', tone: waiting ? 'warning' : 'error', retry: act, approve: act, key: j.id, certificateHref: j.subjectType === 'certificate' ? `#certificates/${j.subjectId}` : '', consumerHref: j.subjectType === 'consumer' ? `#consumers/${j.subjectId}` : '', setupHref: setupHref(j) })}
         ${canStopWaiting && html`<div class="actions" role="group" aria-label="Certificate activation">
           ${resolve && button('Check again', { action: 'resolve-service-apply', data: { job: j.id, intent: applyIntent, decision: 'check_again', note: j.cause.evidence.observeNote || '' }, allowed: retryAllowed, reason: retryReason })}
           ${button('Stop waiting for activation…', { action: 'resolve-service-apply', data: { job: j.id, intent: applyIntent, decision: 'stop_waiting' }, allowed: may('manage'), reason: roleReason('manage') })}

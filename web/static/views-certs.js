@@ -1210,7 +1210,7 @@
             }] : []),
             ...(adapter && mode === 'new' ? [{ ...V.connections.nameField('connectionName', 'Connection name'), hint: '' },
               ...V.connections.fields(adapter, v).map((f) => f.name === 'environment' && f.type !== 'display'
-                ? { ...f, hint: 'The consumer uses this environment.' } : f)] : []),
+                ? { ...f, hint: 'Use Production for a live device, Staging for a trial run or Lab for isolated tests.' } : f)] : []),
             ...(adapter && mode === 'existing' ? [{
               name: 'connectionProfileId', label: worker ? 'Enrolled host' : 'Connection', type: 'select', required: true,
               value: connection?.id || '', derivedValue: true, placeholder: worker && !usable.length ? 'No enrolled hosts' : undefined,
@@ -1949,6 +1949,8 @@
   // ---- actions on certificates and consumers --------------------------------------------------
   const refresh = () => V.app.reload();
   const find = (button) => {
+    const reviewed = V.firstSetup?.reviewFor?.(button);
+    if (reviewed) return reviewed;
     const c = current();
     const consumer = c?.id === button.dataset.consumer ? c : c?.setupConsumer?.id === button.dataset.consumer
       ? c.setupConsumer : c?.rows?.find((r) => r.consumer.id === button.dataset.consumer)?.consumer;
@@ -2255,11 +2257,14 @@
       rollback: ['Retry the rollback', 'Resumes the rollback to the previous selection and checks what the service presents.'],
       retire_import: ['Retry removal of the old import', 'Rechecks whether the old import is safe to remove. Removing it deletes that copy from the device.'],
       deploy: ['Retry the delivery', 'Resumes the original delivery with the same certificate on all bindings in that job.'],
-      initialize_binding: ['Resume the first setup', 'Resumes the same first setup under the approval it was started with, within that approval’s retry window. The agent reads the binding again first and writes nothing if it changed.'],
+      initialize_binding: ['Resume the first setup', 'The original approval allows a retry for 24 hours after first use. The agent checks the binding again and stops if it changed.'],
     };
     const [heading, detail] = actions[operation] || ['Retry this job', 'Resumes the original job where it stopped.'];
     const job = current()?.id === button.dataset.job ? current() : current()?.issueJob;
-    const question = button.dataset.question || job?.approvalQuestion;
+    // A first setup resumes only on its original grant. Asking for a new
+    // retry grant would fail before the server could check the existing one.
+    const setup = operation === 'initialize_binding';
+    const question = setup ? null : button.dataset.question || job?.approvalQuestion;
     const collect = issue && (button.dataset.recovery || job?.issueRecovery) === 'collect';
     if (question?.action === 'standing' && question.certificateId) return V.approvals.standingDialog(question.certificateId);
     return pieces.confirmAction({
@@ -2269,7 +2274,7 @@
         : html`<p>${detail} Nothing is ordered from the CA.</p>`,
       confirm: 'Retry',
       done: 'Retry started.',
-      question: question?.action === 'retry' ? question : { action: 'retry', jobId: button.dataset.job },
+      question: setup ? null : question?.action === 'retry' ? question : { action: 'retry', jobId: button.dataset.job },
       subjects: subjectsOf({ job: { id: button.dataset.job, name: button.dataset.label || (issue ? 'The order of the certificate' : heading) } }),
       request: () => ['retryJob', { params: { id: button.dataset.job } }],
       after: refresh,

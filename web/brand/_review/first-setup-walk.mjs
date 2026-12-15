@@ -64,7 +64,7 @@ export async function firstSetupWalk(page, url, capture) {
     { match: (target, verb) => {
       const path = new URL(target).pathname;
       if (verb === 'GET' && path === `/api/v1/${base}/preflights/job_preflight01`) { preflightGets++; current = { code: 200, body: pop(live.preflight) }; return true; }
-      if (verb === 'POST' && path === `/api/v1/${base}/preflights`) { current = { code: 202, body: waitingView }; return true; }
+      if (verb === 'POST' && path === `/api/v1/${base}/preflights`) { current = { code: 202, body: live.immediate ? pop(live.preflight) : waitingView }; return true; }
       if (verb === 'POST' && path === `/api/v1/${base}/initialization/preview`) { current = live.previewAnswer || { code: 200, body: live.preview }; return true; }
       if (verb === 'POST' && path === `/api/v1/${base}/initialization`) { current = live.start; return true; }
       if (verb === 'GET' && path === '/api/v1/jobs/job_initialize01') { current = { code: 200, body: pop(live.job) }; return true; }
@@ -81,6 +81,7 @@ export async function firstSetupWalk(page, url, capture) {
   const body = (path) => JSON.parse(posts(path).at(-1)?.body || 'null');
   const wait = (expression, what, timeout = 8000) => page.wait(expression, what, timeout);
   const modalText = () => page.text('#modal-body');
+  const waitForResume = () => wait("document.querySelector('#modal #action-submit:not(:disabled)')?.textContent.trim() === 'Resume delivery'", 'ready to resume after checking the approval');
   const fits = () => page.eval("document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('#modal-body *')].every((e) => e.getBoundingClientRect().right <= innerWidth + 1)");
   const footerVisible = () => page.eval("(() => { const f = document.querySelector('#modal .dialog-footer'); if (!f) return false; const r = f.getBoundingClientRect(); return r.bottom <= innerHeight + 1 && r.top >= 0; })()");
 
@@ -455,6 +456,7 @@ export async function firstSetupWalk(page, url, capture) {
   await wait("/Resume delivery to DC01/.test(document.querySelector('#modal-body').textContent)", 'ordinary retry review');
   assert.match(await modalText(), /version 3/);
   assert.doesNotMatch(await modalText(), /NTDS Personal is empty|Check LDAPS setup/);
+  await waitForResume();
   assert.deepEqual(page.requests.slice(before).filter((r) => r.method === 'POST').map((r) => new URL(r.url).pathname),
     [`/api/v1/${base}/preflights`, `/api/v1/${base}/preflights`, `/api/v1/${base}/preflights`, '/api/v1/approvals/preview'], 'three reads and a review, no write or new approval');
   await page.clickText('Resume delivery', '#modal');
@@ -475,6 +477,222 @@ export async function firstSetupWalk(page, url, capture) {
   await page.size(390, 844);
   assert.equal(await page.eval('document.documentElement.scrollWidth <= innerWidth'), true, 'three certificate identities fit on a phone');
   await page.size(1280, 800);
+
+  // A server that can prepare LDAPS offers the current certificate and keeps
+  // the waiting version separate. A second service joins the ordinary review.
+  const pin = { ...foreign, assessment: { state: 'pin_current', baseline: fp('b'), localConsent: true, needsImport: false },
+    facts: { ...foreign.facts, consent: true, target: { present: false, fingerprint: fp('c') } },
+    offer: { preflight: foreign.preflight, mode: 'pin_current', baseline: fp('b'), target: fp('c'), versionId: versions[0].id } };
+  const noConsent = { ...pin, assessment: { ...pin.assessment, localConsent: false }, facts: { ...pin.facts, consent: false } };
+  const readBack = { ...selected(true), jobId: 'job_readback0001', preflight: 'op_readback0001' };
+  const pinInput = { preflight: pin.preflight, mode: 'pin_current', baseline: fp('b'), versionId: versions[0].id };
+  const pinPreview = { ...preview([]), ...pinInput, pins: fp('b'), target: fp('c'), steps: [
+    'Cancel stopped preparation job_stopped00001. The agent has no open write for it.',
+    `Pin only the certificate currently served (${fp('b')}) using its existing local key. No key is sent.`] };
+  const job = { id: 'job_initialize01', kind: 'initialize_binding', subjectId: binding.id, subjectType: 'binding', approvalId: 'apr_fixture00001', state: 'queued' };
+  const start = { code: 201, body: { approvalId: job.approvalId, job } };
+  const succeeded = { ...job, state: 'succeeded', steps: ['check', 'initialize'].map(name => ({ name, state: 'succeeded' })) };
+  const first = { ...dc.bindings[0], versions: verified.versions };
+  const second = { ...first, kind: 'windows_store', id: 'bnd_store000001', label: 'Windows Certificate Store', params: {}, endpoints: [], reviewToken: fp('e') };
+  live.consumer = { ...dc, bindings: [first] };
+  live.immediate = true;
+  live.preview = pinPreview;
+  const retryPath = `deployments/${stopped.id}/retry`;
+  const retriesBefore = posts(retryPath).length;
+  await page.rules([fixed('GET', `certificates/${certificate.id}`, certificate),
+    fixed('GET', `deployments/${stopped.id}`, stopped),
+    fixed('GET', `jobs/${stopped.jobId}`, { id: stopped.jobId, kind: 'deploy', state: 'needs_attention', steps: [] }),
+    fixed('POST', retryPath, { id: stopped.jobId }, 202),
+    fixed('GET', 'users', { users: [] }), ...rules()]);
+  await page.goto(`${url}/?fixture=pin-current#deployments/${stopped.id}`);
+  const openPin = async () => {
+    await wait(`document.querySelector('${checkButton}')`, 'the waiting delivery');
+    live.preflight = [pin];
+    await page.click(checkButton);
+    await wait("/Review selection…/.test(document.querySelector('#modal-body').textContent)", 'the current certificate');
+  };
+  const reviewPin = async () => {
+    await page.clickText('Review selection…', '#modal');
+    await wait("document.querySelector('#modal [data-role=start]')", 'review the selection only');
+  };
+  const confirmPin = async () => {
+    await page.click('#modal [data-role=start]');
+    await wait("document.querySelector('#first-setup-start-form-ownPassword')", 'reason and fresh confirmation');
+    assert.equal(await page.text('#first-setup-start-form-submit'), 'Select current certificate');
+    await page.fill('#first-setup-start-form-reason', 'Keep the current certificate for the directory service.');
+    await page.eval("document.querySelector('#first-setup-start-form-ownPassword').value = crypto.randomUUID()");
+    await page.click('#first-setup-start-form-submit');
+  };
+  const exitPin = async () => {
+    await page.key('Escape', 27);
+    await wait("!document.querySelector('#modal').open", 'closed the selection');
+  };
+  const pinBefore = page.requests.length;
+  await wait(`document.querySelector('${checkButton}')`, 'delivery with a capable agent');
+  live.preflight = [noConsent, pin];
+  await page.size(390, 844);
+  await page.click(checkButton);
+  await wait("/Check again after consent/.test(document.querySelector('#modal-body').textContent)", 'one-time Windows permission');
+  assert.match(await modalText(), /VERNIMP-Setup\.exe.*INITIALIZE.*Allow for 24 hours/s);
+  assert.doesNotMatch(await modalText(), /MMC|Review selection|Review delivery|PowerShell/);
+  assert.ok(await fits() && await footerVisible());
+  if (capture) await page.shot('first-setup-pin-permission', { viewport: true });
+  await page.clickText('Check again after consent', '#modal');
+  await wait("/Review selection…/.test(document.querySelector('#modal-body').textContent)", 'selection offered after permission');
+  const pair = await modalText();
+  assert.match(pair, /Current directory service.*Lab issuer.*DC certificate · Version 3/s);
+  assert.doesNotMatch(pair, /MMC|Another eligible certificate|first activation|Review delivery|Review adoption/);
+  assert.doesNotMatch(pair, IDS);
+  await page.click('#modal .first-setup-result summary');
+  const hashes = await page.eval("[...document.querySelectorAll('#modal .first-setup-result details .fingerprint')].map(e => e.textContent.trim())");
+  assert.deepEqual(hashes, [fp('b'), fp('c')]);
+  assert.ok(await fits() && await footerVisible());
+  await page.size(1280, 800);
+  await page.click('#modal .first-setup-result summary');
+  if (capture) await page.shot('first-setup-pin-current', { viewport: true });
+  assert.deepEqual(page.requests.slice(pinBefore).filter(r => r.method === 'POST').map(r => new URL(r.url).pathname),
+    [`/api/v1/${base}/preflights`, `/api/v1/${base}/preflights`]);
+
+  live.preview = { ...pinPreview, pins: fp('c') };
+  await page.clickText('Review selection…', '#modal');
+  await wait("/does not confirm the same selection/.test(document.querySelector('#modal-body').textContent)", 'a changed review blocks the start');
+  assert.equal(await page.exists('#modal [data-role=start]'), false);
+  await exitPin();
+  await openPin();
+  live.preview = { ...pinPreview, ready: false, blockers: [{ message: 'Job job_initialize01 is already setting up this binding.' }] };
+  await reviewPin();
+  assert.ok(await page.exists('#modal a[href="#jobs/job_initialize01"]'));
+  assert.ok(await page.eval("document.querySelector('#modal [data-role=start]').disabled"));
+  await exitPin();
+  await openPin();
+  live.preview = pinPreview;
+  await reviewPin();
+  live.start = { code: 502, body: { error: 'unavailable' } };
+  await confirmPin();
+  await wait("/Check Jobs before starting again/.test(document.querySelector('#modal-body').textContent)", 'lost start result');
+  assert.ok(await page.exists('#modal a[href="#jobs"]'));
+  assert.equal(await page.exists('#modal form'), false);
+  assert.equal(posts(retryPath).length, retriesBefore);
+  await exitPin();
+  await openPin();
+  await reviewPin();
+  live.start = { ...start, body: { ...start.body, job: { ...job, state: 'needs_attention', cause: {
+    code: 'binding_ldaps_initialize_write_failed', summary: 'The write could not be confirmed.', severity: 'warning' } } } };
+  const readsAtFailure = posts(`${base}/preflights`).length;
+  await confirmPin();
+  await wait("/Delivery remains on hold/.test(document.querySelector('#modal-body').textContent)", 'stopped preparation');
+  assert.ok(await page.exists('#modal a[href="#jobs/job_initialize01"]'));
+  assert.equal(await page.exists('#modal [data-action=retry-delivery], #modal [data-action=deliver]'), false);
+  assert.equal(posts(`${base}/preflights`).length, readsAtFailure);
+  await exitPin();
+  await openPin();
+  await reviewPin();
+  live.start = { ...start, body: { ...start.body, job: { ...job, state: 'needs_attention', cause: {
+    code: 'approval_missing', summary: 'The approval no longer applies.', severity: 'warning' } } } };
+  await confirmPin();
+  await wait("/Delivery remains on hold/.test(document.querySelector('#modal-body').textContent)", 'stopped selection after an approval change');
+  assert.doesNotMatch(await modalText(), /An administrator gives the approval/);
+  assert.ok(await page.exists('#modal a[href="#jobs/job_initialize01"]'));
+  await exitPin();
+  await openPin();
+  await reviewPin();
+  live.start = start;
+  live.job = [{ ...job, state: 'running' }];
+  await confirmPin();
+  await wait("/LDAPS selection on/.test(document.querySelector('#modal-title').textContent)", 'watch the running selection');
+  // Advance only this test page's clock past the five-minute observation window.
+  await page.eval('window.realSetupNow = Date.now; Date.now = () => window.realSetupNow() + 301000');
+  try {
+    await wait("/Still running/.test(document.querySelector('#modal-body').textContent)", 'offer the job when the watch ends');
+    assert.doesNotMatch(await modalText(), /Keep this window open/);
+    assert.ok(await page.exists('#modal a[href="#jobs/job_initialize01"]'));
+    assert.equal(posts(retryPath).length, retriesBefore);
+  } finally {
+    await page.eval('Date.now = window.realSetupNow; delete window.realSetupNow');
+  }
+  await exitPin();
+  await openPin();
+  await reviewPin();
+  assert.deepEqual(body(`${base}/initialization/preview`), pinInput);
+  assert.match(await modalText(), /cancels the stopped preparation.*No key is sent/s);
+  assert.doesNotMatch(await modalText(), /first activation|Activate version|Check live|Open delivery/);
+  assert.doesNotMatch(await modalText(), IDS);
+  if (capture) await page.shot('first-setup-pin-review', { viewport: true });
+  live.start = start;
+  live.job = [succeeded];
+  live.consumer = { ...dc, bindings: [first, second] };
+  live.preflight = [{ ...readBack, stale: true }, { ...readBack, preflight: 'op_confirm00001', jobId: 'job_confirm00001' }];
+  const startCount = posts(`${base}/initialization`).length;
+  const checksBefore = posts(`${base}/preflights`).length;
+  const earlierKey = body(`${base}/preflights`).requestKey;
+  await confirmPin();
+  await wait("/LDAPS selection on/.test(document.querySelector('#modal-title').textContent)", 'job in progress');
+  assert.equal(await page.exists('#modal a[href^="#deployments/"]'), false);
+  const sentPin = body(`${base}/initialization`);
+  for (const [k, v] of Object.entries(pinInput)) assert.equal(sentPin[k], v);
+  assert.ok(sentPin.password && sentPin.requestKey && sentPin.reason);
+  assert.deepEqual(Object.keys(sentPin).sort(), ['baseline', 'mode', 'password', 'preflight', 'reason', 'requestKey', 'versionId']);
+  await wait("/out of date/.test(document.querySelector('#modal-body').textContent)", 'fresh read after success refuses stale evidence');
+  assert.equal(posts(`${base}/preflights`).length, checksBefore + 1);
+  assert.equal(body(`${base}/preflights`).versionId, versions[0].id);
+  assert.notEqual(body(`${base}/preflights`).requestKey, earlierKey);
+  assert.equal(await page.exists('#modal [data-action=retry-delivery]'), false);
+  await page.clickText('Check again', '#modal');
+  await wait("document.querySelector('#modal [data-action=retry-delivery]')", 'fresh selection permits the original review');
+  assert.match(await modalText(), /Current certificate selected.*Version 3 still needs delivery/s);
+  assert.doesNotMatch(await modalText(), /\bVerified\b|Open delivery|Check live|Review adoption/);
+  assert.equal(posts(`${base}/initialization`).length, startCount + 1);
+  assert.equal(posts(retryPath).length, retriesBefore);
+  if (capture) await page.shot('first-setup-pin-ready', { viewport: true });
+  await page.clickText('Review delivery…', '#modal');
+  await wait("/Resume delivery to DC01/.test(document.querySelector('#modal-body').textContent)", 'delivery review after selection');
+  await waitForResume();
+  assert.match(await modalText(), /All 2 bindings are included/);
+  assert.equal(posts(retryPath).length, retriesBefore);
+  await page.clickText('Resume delivery', '#modal');
+  await wait("!document.querySelector('#modal').open", 'resume completed');
+  assert.equal(posts(retryPath).length, retriesBefore + 1);
+  assert.deepEqual(body(`deployments/${stopped.id}/retry`), { reviewedBindings: [fp('d'), fp('e')] });
+
+  // With no earlier delivery the same preparation leads to a fresh review
+  // for the original version. Success triggers only an automatic read.
+  live.consumer = { ...dc, bindings: [{ ...first, deployment: null }] };
+  live.start = { ...start, body: { ...start.body, job: succeeded } };
+  await page.goto(`${url}/?fixture=pin-new#consumers/${consumer.id}?binding=${binding.id}&setup=1`);
+  await openPin();
+  live.preview = { ...pinPreview, steps: [] };
+  await reviewPin();
+  live.preflight = [readBack];
+  const beforeSuccess = page.requests.length;
+  await confirmPin();
+  await wait("document.querySelector('#modal [data-action=deliver]')", 'automatic check leads to first delivery review');
+  assert.match(await modalText(), /Current certificate selected.*Current directory service/s);
+  assert.deepEqual(page.requests.slice(beforeSuccess).filter(r => r.method === 'POST').map(r => new URL(r.url).pathname),
+    [`/api/v1/${base}/initialization`, `/api/v1/${base}/preflights`], 'no implicit approval, order or delivery');
+  await exitPin();
+
+  // A stopped setup can only resume on the approval that started it.
+  // Never send a generic retry approval request, even for production.
+  const resumeSetup = `jobs/${job.id}/retry`;
+  live.job = [{ ...job, state: 'needs_attention', steps: [], error: 'The current selection needs checking.',
+    cause: { code: 'approval_missing', severity: 'warning', summary: 'Check the original approval.' } }];
+  await page.rules([
+    fixed('GET', 'approvals', { approvals: [{ id: job.approvalId, action: 'initialize_binding', usedBy: job.id, usedAt: SERVER_TIME,
+      objects: [{ type: 'binding', id: job.subjectId }, { type: 'consumer', id: consumer.id }] }] }),
+    fixed('POST', resumeSetup, { id: job.id }, 202), ...rules()]);
+  await page.goto(`${url}/?fixture=pin-resume#jobs/${job.id}`);
+  await wait("document.querySelector('[data-action=retry-job]')", 'resume the existing setup job');
+  assert.doesNotMatch(await page.text('#main'), /An administrator gives the approval/);
+  const beforeResume = page.requests.length;
+  await page.click('[data-action=retry-job]');
+  await wait("document.querySelector('#modal[open] .dialog-footer .primary:not(:disabled)')", 'confirm the existing job');
+  assert.match(await modalText(), /original approval/);
+  assert.deepEqual(page.requests.slice(beforeResume).filter(r => r.method === 'POST').map(r => new URL(r.url).pathname), []);
+  await page.click('#modal .dialog-footer .primary');
+  await wait("!document.querySelector('#modal').open", 'setup retry accepted');
+  assert.deepEqual(page.requests.slice(beforeResume).filter(r => r.method === 'POST').map(r => new URL(r.url).pathname),
+    [`/api/v1/${resumeSetup}`], 'resume the same job once without a new approval or a delivery');
+
 
   assert.deepEqual(unexpected.filter((p) => !/\/(notifications|reports|teams|users|discovery|acme)/.test(p)), [], 'the walk made no call outside the contract');
   assert.deepEqual(page.problems.filter((p) => !/404|not found/i.test(p)), [], 'no script errors');

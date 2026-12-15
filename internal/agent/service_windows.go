@@ -119,6 +119,10 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 		return errors.New("VERNIMP could not open worker identity or journal")
 	}
 	loop := NewLoop(s.clock, worker.exchange, s.version, initial)
+	allowTray := allowRequestClient(paths.trayExecutable())
+	submissions := make(traySubmissions)
+	loop.idle = submissions.idleWait(loop)
+	loop.publish(func(s *Status) { s.DirectRequests = true })
 	updater := windowsUpdater{paths: paths, clock: s.clock, version: s.version, exchange: worker.exchange}
 	loop.updater, loop.updateLog = &updater, updater.record
 	loop.condition("installing")
@@ -135,11 +139,11 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 		}()
 		defer func() { stopEntry(); <-entryDone }()
 		loop.condition("connecting")
-		return loop.Run(runCtx)
+		return submissions.serve(runCtx, s.clock, allowTray, loop.Run)
 	}
 	// Only the installed tray of an interactive session receives the request code.
 	return withStatusPublisher(ctx, s.clock, startStatusPipe, loop.Status, func(statusCtx context.Context) error {
-		return withRequestPublisher(statusCtx, s.clock, startRequestPipe, allowRequestClient(paths.trayExecutable()), loop.RequestCode, work)
+		return withRequestPublisher(statusCtx, s.clock, startRequestPipe, allowTray, loop.RequestCode, work)
 	})
 }
 

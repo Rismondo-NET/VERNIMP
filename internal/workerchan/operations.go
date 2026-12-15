@@ -279,6 +279,10 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 			if !inspectionOperation(j, h, o) && !preflightOperation(j, h, o) {
 				return ErrInvalid
 			}
+		case "binding":
+			if err := c.authorizePinCurrent(ctx, tx, j, h, o, key); err != nil {
+				return err
+			}
 		case "deployment":
 			// A preflight is its own explicit job, or the read that admits the
 			// import of a first setup; initialize_binding belongs only to a job
@@ -445,6 +449,13 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 		return err
 	}
 	if r.delivery == "" {
+		if j.SubjectType == "binding" {
+			var key string
+			if err := tx.QueryRowContext(ctx, "SELECT call_key FROM worker_operations WHERE id=?", r.id).Scan(&key); err != nil {
+				return err
+			}
+			return c.authorizePinCurrent(ctx, tx, j, h, o, key)
+		}
 		if !inspectionOperation(j, h, o) && !preflightOperation(j, h, o) {
 			return ErrConflict
 		}
@@ -704,7 +715,7 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		lease := store.NewID("wls")
 		out.ID, out.Lease, out.Seconds, out.Operation = r.id, lease, int(LeaseDuration/time.Second), o
 		out.CertificateDetails = certificateDetails(r, o)
-		out.LDAPSServedNames = ldapsServedNames(r, o)
+		out.LDAPSServedNames = ldapsServedNames(ctx, tx, r, o)
 		out.BindingInitialization = initializationKind(o.Kind)
 		out.BindingPasswords = c.linuxBindingPasswords(ctx, tx, h, o)
 		var td, sid any
@@ -765,7 +776,7 @@ func (c *Channel) Report(ctx context.Context, p Peer, report Report) (err error)
 		if o.Kind == RemoveOld || (!readOnly(o.Kind) && h.Mode != ModeDeliver) {
 			return ErrLease
 		}
-		result, err := resultForLease(o, report, certificateDetails(r, o) || ldapsServedNames(r, o))
+		result, err := resultForLease(o, report, certificateDetails(r, o) || ldapsServedNames(ctx, tx, r, o))
 		if err != nil {
 			return err
 		}
@@ -775,7 +786,9 @@ func (c *Channel) Report(ctx context.Context, p Peer, report Report) (err error)
 		if r.state != "leased" || r.expires <= store.Ms(c.Clock.Now()) {
 			return ErrLease
 		}
-		if r.delivery == "" {
+		// Record a write's outcome even if its approval changed after
+		// lease. Only the lease may authorize a side effect.
+		if r.delivery == "" && o.Kind != InitializeBinding {
 			if err := c.authorize(ctx, tx, r, h, o); err != nil {
 				return err
 			}

@@ -111,6 +111,7 @@
       notBefore: at(issuedOffset),
       notAfter: at(issuedOffset + validDays * day),
       fingerprint: fp(`${certificate}-${number}`),
+      leafNames: { dnsNames: [`${certificate === 'prod' ? 'shop' : certificate}.example.test`] },
       serial: fp(`serial-${certificate}-${number}`).slice(0, 32),
     });
     const versions = {
@@ -138,6 +139,7 @@
     const endpoint = (bindingId, host, expected, served, extra = {}) => ({
       bindingId, host, port: 443, sni: host,
       configuredFingerprint: expected, configuredReadAt: at(-2 * hour),
+      servedNames: served ? Object.values(versions).flat().find((v) => v.fingerprint === served)?.leafNames : null,
       servedFingerprint: served, servedNotAfter: served ? Object.values(versions).flat().find((v) => v.fingerprint === served)?.notAfter || null : null, checkedAt: served ? at(-2 * hour + 60e3) : null,
       fingerprintMatch: served ? served === expected : null,
       chainResult: served ? 'trusted' : null,
@@ -174,6 +176,7 @@
     const deployments = [fwDelivery, vpnDelivery];
 
     const bindingView = (id, label, kind, certificate, deliveryView, vs) => ({
+      reviewToken: fp(`binding-${id}`),
       id, label, kind, params: {}, certificateId: certificate, certificateName: certificate === 'crt_fw' ? 'fw.example.test' : 'vpn.example.test',
       endpoints: deliveryView ? deliveryView.endpoints : [endpoint(id, 'host.example.test', '', null)], verification: 'probe',
       deployment: deliveryView || null, forceRenew: { allowed: true }, rollback: { allowed: true }, versions: vs,
@@ -301,7 +304,7 @@
         case 'consumer': return consumerDetail(params.id);
         case 'deployment': {
           const d = deployments.find((d) => d.id === params.id);
-          return { ...d, observations: [], actions: { rollback: { allowed: d?.state === 'needs_attention' }, checkUpload: { allowed: false }, retire: { allowed: false } } };
+          return { ...d, observations: [], actions: { rollback: { allowed: d?.state === 'needs_attention' }, checkUpload: { allowed: false }, retire: { allowed: false }, stop: { allowed: false } } };
         }
         case 'job': {
           const job = jobs.find((j) => j.id === params.id);

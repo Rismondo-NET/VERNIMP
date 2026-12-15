@@ -9,7 +9,7 @@
 // anything but the cleared token, and a refused save says that it reached the server. The first check needs
 // no API token, pins and CA entered by hand survive every refusal, and a changed host, port or environment
 // never shows the answer that belonged to the old destination.
-export async function firstConnectionWalk({ page, check, hash, selectLabel, server, ADMIN }) {
+export async function firstConnectionWalk({ page, check, hash, selectLabel, server, ADMIN, get, api, approve, confirmDialog, dialogGone }) {
   const form = '#consumer-form';
   const token = 'synthetic-first-connection-token-0001';
   const inspections = () => page.requests.filter((r) => r.url.includes('/connection-profiles/inspect-certificate'));
@@ -255,6 +255,136 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   await page.click(`${section} [data-save-address]`);
   await page.wait(`!document.querySelector('${remove}')`, 'the confirmed removal');
   check('device addresses: removal leaves the installed list intact', /Installation defaults/.test(await text(section)));
-  // Leave the editor so the next walk starts from a plain page; the typed form is discarded.
+  // Mistaken Staging choice, followed by removal. Only the TLS inspection is
+  // simulated. Address changes, connection and consumer use the local API.
+  const source = '[data-devices="staging"]';
+  const first = '10.245.71.30';
+  const second = '10.245.71.31';
+  const confirm = async (area) => {
+    await page.fill(`${area} [data-address-password]`, ADMIN.password);
+    await page.click(`${area} [data-save-address]`);
+  };
+  await page.fill(`${source} [data-enter-address]`, [first, second].join('\n'));
+  await page.click(`${source} [data-add-address]`);
+  await confirm(source);
+  const pick = (area, ip) => `${area} [data-device-pick][value="${ip}"]`;
+  await page.wait(`document.querySelector('${pick(source, second)}')`, 'two exact Staging entries');
+  for (const ip of [first, second]) await page.check(pick(source, ip));
+  await page.click(`${source} [data-move-selected]`);
+  await page.click(`${source} [data-cancel-move]`);
+  check('device addresses: cancel before choosing a destination keeps focus and the selected addresses',
+    !(await page.exists(`${source} [data-move-target]`)) &&
+    await page.eval(`document.activeElement.matches('${source} [data-move-selected]') && document.querySelectorAll('${source} [data-device-pick]:checked').length === 2`));
+  await page.click(`${source} [data-move-selected]`);
+  await page.fill(`${source} [data-move-target]`, 'lab');
+  check('device addresses: the bulk move names its destination', await page.visible(`${source} [data-save-address]`) &&
+    (await text(`${source} [data-device-confirm]`)).includes('from Staging to Lab'));
+  await page.check(pick(source, first), false);
+  check('device addresses: no stale move is still armed', !(await page.exists(`${source} [data-save-address]`)));
+  await page.check(`${source} [data-pick-all]`);
+  await page.click(`${source} [data-remove-selected]`);
+  await page.shot('device-bulk-review');
+  const summary = await text(`${source} [data-device-confirm]`);
+  check('device addresses: both selected addresses are named before removal', summary.includes(first) && summary.includes(second));
+  const isChange = (url, method) => method === 'PUT' && url.endsWith('/settings/device-addresses');
+  let release;
+  const holdResponse = new Promise(resolve => { release = resolve; });
+  await page.rules([{ match: isChange, holdResponse }]);
+  try {
+    await confirm(source);
+    await page.wait(`document.querySelector('${source} [data-device-confirm][aria-busy]')`, 'pending batch change');
+    check('device addresses: the batch stays fixed until the server answers',
+      await page.eval(`document.querySelector('${pick(source, first)}').disabled && document.querySelector('${source} [data-remove-selected]').disabled`));
+  } finally {
+    release();
+    await page.rules([]);
+  }
+  await page.wait(`!document.querySelector('${pick(source, first)}') && !document.querySelector('${pick(source, second)}')`, 'both entries removed');
+  await page.fill(`${section} [data-enter-address]`, second);
+  await page.click(`${section} [data-add-address]`);
+  await page.wait(`document.querySelector('${section} [data-save-address]')`, 'recover a removed address');
+  check('device addresses: a removed entry can explicitly change environments', (await text(`${section} [data-device-confirm]`)).includes('from Staging to Production'));
+  await confirm(section);
+  await page.wait(`document.querySelector('${pick(section, second)}')`, 'second moved to Production');
+  await page.click(`${section} [data-move-address="${second}"]`);
+  await page.fill(`${section} [data-move-target]`, 'lab');
+  await page.click(`${section} [data-cancel-address]`);
+  check('device addresses: Cancel closes the destination picker and restores focus', await page.eval(
+    `!document.querySelector('${section} [data-move-target]') && document.activeElement?.dataset.moveAddress === '${second}'`));
+  await page.click(`${section} [data-move-address="${second}"]`);
+  await page.fill(`${section} [data-move-target]`, 'lab');
+  await page.rules([{ match: isChange, fulfill: { code: 502, body: { error: 'No confirmed answer' } } }]);
+  try {
+    await confirm(section);
+    await page.wait(`document.querySelector('${section} [data-address-error]')?.textContent.includes('History')`, 'unconfirmed move');
+    check('device addresses: no second submit after a lost reply', await page.eval(`document.querySelector('${section} [data-save-address]').disabled`));
+    await page.click(`${section} [data-cancel-address]`);
+  } finally {
+    await page.rules([]);
+  }
+  await page.click(`${section} [data-move-address="${second}"]`);
+  await page.fill(`${section} [data-move-target]`, 'lab');
+  await confirm(section);
+  const lab = '[data-devices="lab"]';
+  await page.wait(`document.querySelector('${pick(lab, second)}') && !document.querySelector('${pick(section, second)}')`, 'production address reused in Lab');
+
+  // Use one additional certificate definition backed only by the lab doubles.
+  // Never order a certificate or start a delivery from this browser test.
+  const create = async (path, body) => {
+    const reply = await api.call('POST', '/api/v1/' + path, body);
+    if (reply.status !== 201) throw new Error(`Creating the test ${path} returned ${reply.status}`);
+    return reply.body.id;
+  };
+  const caProfileId = await create('ca-profiles', { name: 'NAS test issuer', directoryUrl: server.ca.directoryUrl, environment: 'lab', tlsRootsPem: server.ca.tlsRootsPem, issuerRootsPem: server.ca.issuerRootsPem, allowLoopback: true });
+  const dnsProfileId = await create('dns-profiles', { name: 'NAS test zone', provider: server.dnsProviderId, environment: 'lab', zones: [server.zone], allowLoopback: true, credential: { management_url: server.dns.managementUrl, dns_address: server.dns.dnsAddress } });
+  const certificateId = await create('certificates', { name: 'NAS HTTPS', names: [`nas.${server.zone}`], caProfileId, dnsProfileId, environment: 'production', keyPolicy: 'ecdsa-p256' });
+
+  await hash(page, 'consumers/new');
+  await selectLabel(page, `${form}-adapter`, 'TrueNAS Community Edition');
+  await page.eval(`document.querySelector('${form} [name=connectionMode][value=new]').click()`);
+  await page.wait(`document.querySelector('${form}-host')`, 'new TrueNAS connection');
+  await page.fill(`${form}-name`, 'NAS after correction');
+  await page.fill(`${form}-connectionName`, 'NAS management');
+  await page.fill(`${form}-environment`, 'production');
+  await page.fill(`${form}-host`, first);
+  await page.fill(`${form}-port`, '443');
+  await page.fill(`${form}-token`, token);
+  const begin = checks().length;
+  await page.click(`${form} [data-check-device]`);
+  await page.wait(`document.querySelector('${form} [data-move-ip]')`, 'inline move for a blocked NAS address');
+  await page.click(`${form} [data-move-ip]`);
+  await page.shot('nas-address-review');
+  check('first connection: review names both environments and the exact IP', (await text(`${form} [data-device-confirm]`)).includes(`${first} from Staging to Production`));
+  await page.rules([{ match: (url) => isInspect(url), fulfill: { code: 200, body: {
+    host: first, port: 443, spki: 'a'.repeat(64), fingerprint: 'b'.repeat(64), subject: 'nas', issuer: 'nas', notAfter: '2030-01-01T00:00:00Z', nameMatch: true, chainResult: 'untrusted' } } }]);
+  try {
+    await confirm(form);
+    await page.wait(`document.querySelector('${form} [data-approve-key]')`, 'certificate review after the move');
+    check('first connection: the corrected host is no longer marked invalid', !(await text(`${form}-host-error`)) &&
+      await page.eval(`!document.querySelector('${form}-host').hasAttribute('aria-invalid')`));
+    check('first connection: no NAS credential sent during correction, no auto-trust',
+      checks().slice(begin).every(r => !r.body?.includes(token)) &&
+      await page.eval(`!document.querySelector('${form} [data-approve-key]').checked && document.querySelector('${form}-token').value === '${token}' && document.querySelector('${form}-host').value === '${first}'`));
+    await page.check(`${form} [data-approve-key]`);
+    const before = saves().length;
+    await page.click(`${form}-submit`);
+    await page.wait(`!document.querySelector('${form}')`, 'saved TrueNAS consumer');
+    check('first connection: one real connection and one consumer created in the loopback server', saves().length === before + 2 && /connection-profiles$/.test(saves()[before].url) && /consumers$/.test(saves()[before+1].url));
+  } finally {
+    await page.rules([]);
+  }
+  await page.wait(`document.querySelector('#binding-form-certificateId')`, 'the NAS binding page');
+  await selectLabel(page, '#binding-form-certificateId', 'NAS HTTPS');
+  check('first connection: the NAS supplies its own verification endpoint', !(await page.visible('#binding-form-endpoints-0-host')));
+  await page.click('#binding-form-submit');
+  await confirmDialog(page, 'Approve: Pair NAS HTTPS');
+  await approve(page);
+  await dialogGone(page);
+  await page.wait(`!document.querySelector('#binding-form')`, 'NAS pairing');
+  const nas = (await get('/api/v1/consumers')).consumers.find(c => c.name === 'NAS after correction');
+  const saved = await get(`/api/v1/consumers/${nas.id}`);
+  check('first connection: the NAS web UI is paired to the selected certificate',
+    saved.bindings.length === 1 && saved.bindings[0].kind === 'web_ui' && saved.bindings[0].certificateId === certificateId);
+  // Leave the editor so the next walk starts from a plain page.
   await hash(page, 'consumers');
 }

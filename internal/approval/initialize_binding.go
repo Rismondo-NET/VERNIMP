@@ -38,15 +38,18 @@ const BindingInitializationType = "binding_initialization"
 // adopt_served takes over a place that serves a certificate now and pins
 // exactly that certificate, the baseline. It never replaces what is served,
 // imports nothing and moves no key. Its target is the baseline itself: an
-// approval that names another version is refused (adopting a foreign leaf as
-// the baseline of a later rotation is not supported in this release). Even
-// such a shape never selects the other version (see Selects).
+// approval that names another version is refused.
+//
+// pin_current prepares a later delivery of a different version. The version
+// is part of the approval, but only the served baseline can be selected.
+// This preparation never creates a deployment.
 //
 // first_activation is the deliberate setup of a place where an explicit
 // preflight positively established that nothing is served and nothing could be
 // selected on its own.
 const (
 	InitializeAdoptServed     = "adopt_served"
+	InitializePinCurrent      = "pin_current"
 	InitializeFirstActivation = "first_activation"
 )
 
@@ -103,12 +106,11 @@ type PreflightEvidence struct {
 	Params map[string]string
 	// Target is the fingerprint the preflight was asked to evaluate, or "".
 	Target string
-	// Mode is InitializeAdoptServed or InitializeFirstActivation when, and only
-	// when, the preflight positively established that this intent is safe for
-	// Target. Every other outcome (unknown, refused, pending, an ordinary
-	// rotation, nothing to activate) is "".
+	// Mode names the proposed setup only when the preflight established
+	// that this intent is safe for Target. Unknown, refused, pending,
+	// ordinary rotations and nothing to activate all leave Mode empty.
 	Mode string
-	// Baseline is the served fingerprint for adopt_served, "" otherwise.
+	// Baseline is the served fingerprint for adopt_served and pin_current.
 	Baseline string
 	// ObservedAt is not later than the observation itself, so an age measured
 	// from it is never shorter than the real one.
@@ -116,6 +118,9 @@ type PreflightEvidence struct {
 	// Superseded: after this preflight the host was given another preflight of
 	// the place or a write. Such a preflight no longer describes the host.
 	Superseded bool
+	// ReplacesPin names only a parked preparation without an outstanding
+	// write, observed again after that job stopped.
+	ReplacesPin string
 }
 
 // PreflightSource reads explicit preflight evidence by its ID, in the
@@ -127,9 +132,8 @@ type PreflightSource interface {
 
 // BindingInitialization is the reviewed preflight and intent of a first setup.
 // Observation is the ID of the explicit preflight. Baseline is the fingerprint
-// the preflight showed as served: required for adopt_served, empty for
-// first_activation. Target is the fingerprint of the approved version: the one
-// a first activation selects, or for adopt_served the baseline itself.
+// the preflight showed as served, empty for first_activation. Target is
+// the managed version, used as context only for pin_current.
 type BindingInitialization struct {
 	Observation string `json:"observation"`
 	Mode        string `json:"mode"`
@@ -152,6 +156,8 @@ func (b BindingInitialization) valid() bool {
 	switch b.Mode {
 	case InitializeAdoptServed:
 		return sha256Hex(b.Baseline)
+	case InitializePinCurrent:
+		return sha256Hex(b.Baseline) && b.Baseline != b.Target
 	case InitializeFirstActivation:
 		return b.Baseline == ""
 	}
@@ -159,9 +165,9 @@ func (b BindingInitialization) valid() bool {
 }
 
 // Pins is the one certificate the first setup selects in the place: the
-// served baseline for adopt_served, the target for first_activation.
+// served baseline for adopt_served or pin_current, the target for first_activation.
 func (b BindingInitialization) Pins() string {
-	if b.Mode == InitializeAdoptServed {
+	if b.Mode == InitializeAdoptServed || b.Mode == InitializePinCurrent {
 		return b.Baseline
 	}
 	return b.Target
@@ -309,8 +315,8 @@ func (s *Service) checkInitialization(ctx context.Context, q store.Querier, sc S
 	if init.Mode == InitializeAdoptServed && init.Baseline != init.Target {
 		// The deployment of a first setup is the delivery of its version: an
 		// adoption that names another version than the one it pins would show
-		// that version as delivered. Not supported in this release.
-		return invalid("an adoption pins exactly the served certificate and names it as its version; adopting it for a later rotation to another version is not supported")
+		// that version as delivered. Preparation is a separate intent.
+		return invalid("an adoption pins exactly the served certificate and names it as its version")
 	}
 	version, err := store.GetVersion(ctx, q, sc.Version)
 	if errors.Is(err, store.ErrNotFound) {
@@ -335,6 +341,11 @@ func (s *Service) checkInitialization(ctx context.Context, q store.Querier, sc S
 	here := place{connection: binding.ConnectionProfileID, kind: binding.Kind, params: binding.Params}
 	if err := checkPlaceDeliveries(ctx, q, binding.ID, here, evidence.ObservedAt, phase, job); err != nil {
 		return err
+	}
+	if phase != initializationRun {
+		// The transaction starting this reviewed setup cancels the prior
+		// preparation. No running job's gate may bypass its reservation.
+		job = evidence.ReplacesPin
 	}
 	return s.checkPlaceReservations(ctx, q, binding.ID, here, phase, job)
 }

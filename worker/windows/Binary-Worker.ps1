@@ -298,7 +298,7 @@ try {
                         }
                     }
                 }
-                { $_ -cin @('claim', 'renew', 'poll', 'execute', 'report', 'finish', 'agent_download', 'agent_proof') } {
+                { $_ -cin @('claim', 'renew', 'poll', 'execute', 'report', 'finish', 'agent_download', 'agent_proof', 'request_certificate') } {
                     if ($null -eq $context) { throw 'control_state' }
                     Assert-WorkerShape $request @('action','budget_ms') @('version','mode','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
                     $maxBudget = if ($request.action -ceq 'agent_download') { 300000 } else { 120000 }
@@ -306,6 +306,24 @@ try {
                         $request.budget_ms -lt 1 -or $request.budget_ms -gt $maxBudget) { throw 'control_budget' }
                     $budget = [int]$request.budget_ms
                     switch -CaseSensitive ($request.action) {
+                        'request_certificate' {
+                            Assert-WorkerShape $request @('action','budget_ms')
+                            if ($budget -gt 10000) { throw 'control_budget' }
+                            if ($null -ne $lease -or $null -ne $operationLock -or $null -ne $report) { throw 'control_state' }
+                            if ($null -eq $context.Client -or $context.Client.NotAfter.ToUniversalTime() -le (& $clock.Utc)) {
+                                $reply.status = 401
+                                break
+                            }
+                            # Local intent and outcome contain no wire data. Never replay a lost reply.
+                            try { Write-WorkerLog $context 'certificate_request_intent' }
+                            catch { $reply.failure = 'local_maintenance'; break }
+                            $answer = Invoke-BinaryWorkerHttp $context 'certificate-requests' $null '' $budget
+                            $reply = New-BinaryWorkerReply $answer
+                            $event = 'certificate_request_unknown'
+                            if ($answer.Status -eq 202) { $event = 'certificate_request_accepted' }
+                            elseif ($answer.Status -in @(400,401,403,404,405,409,429,501)) { $event = 'certificate_request_refused' }
+                            try { Write-WorkerLog $context $event } catch { } # Preserve a known result.
+                        }
                         { $_ -cin @('claim', 'renew') } {
                             $body = @{}
                             if ($request.action -ceq 'claim') {

@@ -4,8 +4,7 @@ import "context"
 
 // Initialization is the reviewed first setup of one binding: the first time
 // this server selects a certificate in a place it has never managed. Mode is
-// the approved intent (approval.InitializeAdoptServed or
-// approval.InitializeFirstActivation, compared as text); Baseline is the
+// the approved intent. Baseline is the
 // fingerprint the preflight showed as served ("" for a first activation);
 // Target is the fingerprint of the approved version.
 type Initialization struct {
@@ -17,13 +16,14 @@ type Initialization struct {
 // Intents of a first setup, the same text as the approval's.
 const (
 	InitializeAdoptServed     = "adopt_served"
+	InitializePinCurrent      = "pin_current"
 	InitializeFirstActivation = "first_activation"
 )
 
 // Pins is the one certificate the first setup leaves selected in the place:
 // the served baseline when adopting, the target when activating.
 func (i Initialization) Pins() string {
-	if i.Mode == InitializeAdoptServed {
+	if i.Mode == InitializeAdoptServed || i.Mode == InitializePinCurrent {
 		return i.Baseline
 	}
 	return i.Target

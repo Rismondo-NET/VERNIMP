@@ -307,6 +307,14 @@ func TestRetryOfASingleUseJobIsLimitedToADayAndToTheOriginalRole(t *testing.T) {
 	// Inside the day the administrator retries under the spent approval.
 	w.clk.Set(spent.Add(approvalRetryWindow - time.Hour))
 	c = w.admin()
+	retry := map[string]any{"action": "retry", "jobId": job["id"]}
+	preview := c.must(200, "POST", "/api/v1/approvals/preview", retry)
+	w.expect(preview, "covered", true)
+	w.expect(preview, "coveredBy", paid["id"])
+	w.expect(preview, "coveredByKind", "single_use")
+	w.expect(c.must(200, "POST", "/api/v1/approvals/preview", map[string]any{
+		"action": "retry", "jobId": job["id"], "mcpPreview": true,
+	}), "covered", false)
 	c.must(202, "POST", jobPath, nil)
 	w.drive()
 	job = w.jobByID(job["id"].(string))
@@ -314,6 +322,7 @@ func TestRetryOfASingleUseJobIsLimitedToADayAndToTheOriginalRole(t *testing.T) {
 	// After the day it needs a new approval, and names the job.
 	w.clk.Set(w.approvalUsedAt(paid["id"].(string)).Add(approvalRetryWindow + time.Hour))
 	c = w.admin()
+	w.expect(c.must(200, "POST", "/api/v1/approvals/preview", retry), "covered", false)
 	w.refusedFor(c, "POST", jobPath, nil, "retry")
 	w.dev.SetFaults(fortiosdouble.Faults{})
 	w.singleUse(c, "retry", [2]string{"job", job["id"].(string)})

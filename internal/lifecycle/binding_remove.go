@@ -7,6 +7,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 // doRemoveBinding ends a pairing. It writes nothing to the target: whatever the
@@ -30,6 +31,20 @@ func (s *Service) doRemoveBinding(ctx context.Context, actor, consumerID, bindin
 		}
 		if err := deploy.CheckServiceApply(ctx, tx, b.ConnectionProfileID, []string{b.ID}, ""); err != nil {
 			return serviceApplyConflict(err)
+		}
+		// A preparation has no delivery row. Keep its approved binding
+		// while it can be leased or is waiting for its read-back.
+		pin, safe, err := workerchan.BindingPreparation(ctx, tx, b.ID)
+		if err != nil {
+			return err
+		}
+		if pin != "" && !safe {
+			return conflictf("finish setup job %s before removing this binding", pin)
+		}
+		if pin != "" {
+			if err := s.Engine.CancelIn(ctx, tx, pin, actor, "binding removed after the preparation stopped"); err != nil {
+				return err
+			}
 		}
 		working, err := store.DeliveryAtWork(ctx, tx, consumer.ID, b.CertificateID)
 		if err != nil {

@@ -63,6 +63,10 @@ func (a *Adapter) CheckInitialization(ctx context.Context, t adapters.Target, b 
 		if i.Baseline != i.Target {
 			return refused(cause.InitializeAdoptOtherLeaf, map[string]any{"binding": b.Key(), "baseline": i.Baseline, "target": i.Target})
 		}
+	case adapters.InitializePinCurrent:
+		if i.Baseline == "" || i.Baseline == i.Target {
+			return remote.Errorf(remote.Terminal, "preparation needs the served certificate and a different intended version")
+		}
 	case adapters.InitializeFirstActivation:
 		if i.Baseline != "" {
 			return remote.Errorf(remote.Terminal, "a first activation replaces nothing")
@@ -122,10 +126,17 @@ func (*Adapter) ReadInitialization(ctx context.Context, t adapters.Target, b ada
 
 // initializationFacts maps one assessed preflight to what the job may do.
 func initializationFacts(p workerchan.PreflightResult, b adapters.Binding, i adapters.Initialization, f adapters.InitializationFacts) adapters.InitializationFacts {
-	a := workerchan.Assess(p, i.Target)
+	assess := workerchan.Assess
+	if i.Mode == adapters.InitializePinCurrent {
+		assess = workerchan.AssessSetup
+	}
+	a := assess(p, i.Target)
 	f.Evidence = map[string]any{"binding": b.Key(), "approved": i.Mode, "observed": a.State}
 	if p.Pending != nil {
 		f.Pending, f.PendingMode, f.PendingPins = true, p.Pending.Mode, p.Pending.Fingerprint
+		if i.Mode == adapters.InitializePinCurrent && f.PendingMode == workerchan.InitializeAdoptServed {
+			f.PendingMode = i.Mode
+		}
 		f.Reason, f.Settled = cause.InitializePending, true
 		f.Evidence["pendingPhase"] = p.Pending.Phase
 		return f
@@ -139,7 +150,7 @@ func initializationFacts(p workerchan.PreflightResult, b adapters.Binding, i ada
 		f.Reason, f.Settled = cause.InitializeAlreadySelected, true
 		f.Evidence["selected"] = a.Baseline
 		return f
-	case workerchan.PreflightAdoptServed, workerchan.PreflightFirstActivation:
+	case workerchan.PreflightAdoptServed, workerchan.PreflightFirstActivation, workerchan.PreflightPinCurrent:
 		f.Mode, f.Baseline, f.NeedsImport = a.State, a.Baseline, a.NeedsImport
 		if !a.LocalConsent {
 			// The agent asks for it again before it writes; nothing leaves for
@@ -188,5 +199,9 @@ func (a *Adapter) Initialize(ctx context.Context, t adapters.Target, b adapters.
 	}
 	p := selection(b)
 	previous := i.Baseline
-	return call(ctx, t, workerchan.Operation{Kind: workerchan.InitializeBinding, Binding: &p, Fingerprint: i.Pins(), Previous: &previous, Initialize: i.Mode}, nil)
+	mode := i.Mode
+	if mode == adapters.InitializePinCurrent {
+		mode = workerchan.InitializeAdoptServed
+	}
+	return call(ctx, t, workerchan.Operation{Kind: workerchan.InitializeBinding, Binding: &p, Fingerprint: i.Pins(), Previous: &previous, Initialize: mode}, nil)
 }

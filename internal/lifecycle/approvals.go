@@ -257,12 +257,18 @@ func (s *Service) WhatApproval(ctx context.Context, q ApprovalQuestion) (approva
 	sc.MCPPreview = q.MCPPreview
 	db := s.DB.SQL()
 	n, err := s.Approvals.Need(ctx, db, sc)
-	if err != nil || job.Kind != deploy.KindRetire || sc.MCPPreview || approval.IsMCP(ctx) || n.Required == "none" {
+	// A combined reissue and delivery has its own recovery rules.
+	delivery := job.Kind == deploy.Kind && job.Params[approval.ReissueDeliveryParam] != approval.ReissueAfter
+	if err != nil || (!delivery && job.Kind != deploy.KindRetire) || sc.MCPPreview || approval.IsMCP(ctx) || n.Required == "none" {
 		return sc, n, err
 	}
 	// As in admitRetry, the job's spent grant takes precedence. If it no
 	// longer covers the retry, Need has already checked for a new grant.
-	id, err := s.Approvals.CheckRetry(ctx, db, job, sc)
+	original := sc
+	if delivery {
+		original.Action, original.JobAction, original.Job = sc.JobAction, "", ""
+	}
+	id, err := s.Approvals.CheckRetry(ctx, db, job, original)
 	var parked *engine.Parked
 	if errors.As(err, &parked) {
 		return sc, n, nil
@@ -274,8 +280,15 @@ func (s *Service) WhatApproval(ctx context.Context, q ApprovalQuestion) (approva
 	if err != nil {
 		return sc, n, err
 	}
+	if a.Kind != approval.SingleUse || a.State != approval.StateUsed {
+		return sc, n, nil
+	}
 	n.Covering = &a
-	n.Message = "Single-use approval " + a.ID + " covers retries of this removal until " + a.Used.Add(approval.RetryWindow).UTC().Format(time.RFC3339) + "."
+	work := "removal"
+	if delivery {
+		work = "job"
+	}
+	n.Message = "Single-use approval " + a.ID + " covers retries of this " + work + " until " + a.Used.Add(approval.RetryWindow).UTC().Format(time.RFC3339) + "."
 	return sc, n, nil
 }
 

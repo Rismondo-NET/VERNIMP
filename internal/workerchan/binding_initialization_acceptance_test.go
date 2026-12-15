@@ -247,21 +247,19 @@ func initOp(mode, fp, previous string) Operation {
 // ---------------------------------------------------------------------------
 // 1. adopt_served with a baseline X other than the requested target Y.
 
-// The contract under review says Baseline X may differ from the requested
-// target Y. With the real worker channel as evidence source no preflight ever
-// establishes that, so no approval with X != Y can be given, and an approval
-// for X == X needs X to be a version of the binding's certificate.
+// A preflight for Y while X is served can only establish preparation.
+// An adoption for X == X needs X to be a version of the certificate.
 func TestAcceptanceAdoptWithOtherTargetHasNoPositivePath(t *testing.T) {
 	t.Parallel()
 	a := newAcc(t)
 	// Preflight asked about Y while X is served.
 	obsY := a.preflight(accY, servedX(accY))
 	rec, err := ReadPreflight(a.ctx, a.c.DB.SQL(), obsY)
-	if err != nil || rec.Assessment.State != PreflightRefused || rec.Assessment.Reason != ReasonServedNotTarget {
+	if err != nil || rec.Assessment.State != PreflightPinCurrent || rec.Assessment.Baseline != accX {
 		t.Fatalf("preflight X served, target Y: %+v %v", rec.Assessment, err)
 	}
 	e, err := a.c.Preflight(a.ctx, a.c.DB.SQL(), obsY)
-	if err != nil || e.Mode != "" || e.Baseline != "" || e.Target != accY {
+	if err != nil || e.Mode != approval.InitializePinCurrent || e.Baseline != accX || e.Target != accY {
 		t.Fatalf("evidence for X served / target Y: %+v %v", e, err)
 	}
 	adoptXY := approval.BindingInitialization{Observation: obsY, Mode: approval.InitializeAdoptServed, Baseline: accX, Target: accY}

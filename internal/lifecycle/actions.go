@@ -897,7 +897,7 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options
 		if err := recheckTeamAuthorization(ctx, tx); err != nil {
 			return "", err
 		}
-		if job.SubjectType == "deployment" && scope.Certificate != "" {
+		if (job.SubjectType == "deployment" || initializationJob(job)) && scope.Certificate != "" {
 			if err := requireUnarchived(ctx, tx, scope.Certificate); err != nil {
 				return "", err
 			}
@@ -966,6 +966,16 @@ func (s *Service) admitRetry(ctx context.Context, tx *sql.Tx, job engine.Job, sc
 		id, err := s.Approvals.CheckRetry(ctx, tx, job, scope)
 		var parked *engine.Parked
 		if errors.As(err, &parked) {
+			if scope.Initialization.Mode == approval.InitializePinCurrent {
+				open, err := workerchan.HasPinLease(ctx, tx, job)
+				if err != nil {
+					return "", err
+				}
+				if open {
+					return "", conflictf("%s. The earlier preparation has an unresolved write. Keep the binding in place and ask the host administrator to check the agent journal and service selection before any further changes",
+						strings.TrimSuffix(parked.Reason, "."))
+				}
+			}
 			return "", conflictf("%s. The first setup of a binding resumes only under the approval it was started with, within %s of starting; run the preflight again and start a new first setup",
 				strings.TrimSuffix(parked.Reason, "."), approval.RetryWindow)
 		}

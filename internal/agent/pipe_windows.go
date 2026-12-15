@@ -135,6 +135,12 @@ func runStatusPipe(ctx context.Context, c clock.Clock, h windows.Handle, snapsho
 }
 
 func runPipeInstances(ctx context.Context, c clock.Clock, h windows.Handle, pipeName, sddl string, serve func(context.Context, windows.Handle) error) error {
+	return runLocalPipe(ctx, c, h, pipeName, sddl, createStatusInstance, 2*time.Second, serve)
+}
+
+func runLocalPipe(ctx context.Context, c clock.Clock, h windows.Handle, pipeName, sddl string,
+	create func(*uint16, *windows.SECURITY_DESCRIPTOR, bool) (windows.Handle, error), timeout time.Duration,
+	serve func(context.Context, windows.Handle) error) error {
 	defer func() { _ = windows.CloseHandle(h) }()
 	name, err := windows.UTF16PtrFromString(pipeName)
 	if err != nil {
@@ -147,8 +153,8 @@ func runPipeInstances(ctx context.Context, c clock.Clock, h windows.Handle, pipe
 	for ctx.Err() == nil {
 		err := connectStatus(ctx, h)
 		if err == nil {
-			writeCtx, cancel := clock.WithTimeout(ctx, 2*time.Second)
-			err = serve(writeCtx, h)
+			clientCtx, cancel := clock.WithTimeout(ctx, timeout)
+			err = serve(clientCtx, h)
 			cancel()
 		}
 		if err != nil && ctx.Err() == nil && !errors.Is(err, windows.ERROR_BROKEN_PIPE) &&
@@ -158,7 +164,7 @@ func runPipeInstances(ctx context.Context, c clock.Clock, h windows.Handle, pipe
 		for ctx.Err() == nil {
 			// Reserve the next instance before releasing this one. The name
 			// remains under the service DACL even during rapid reconnects.
-			next, err := createStatusInstance(name, sd, false)
+			next, err := create(name, sd, false)
 			if err == nil {
 				_ = windows.CloseHandle(h)
 				h = next
@@ -214,20 +220,11 @@ var errPipeOwner = errors.New("VERNIMP agent pipe has an unexpected owner")
 // readPipeMessage reads the one message of an outbound service pipe after
 // checking that the expected account created it. The caller clears the bytes.
 func readPipeMessage(ctx context.Context, name *uint16, ownerSID string, limit int) ([]byte, error) {
-	h, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
+	h, err := openServicePipe(name, ownerSID, windows.GENERIC_READ)
 	if err != nil {
 		return nil, err
 	}
 	defer windows.CloseHandle(h)
-	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-	if err != nil {
-		return nil, err
-	}
-	owner, _, err := sd.Owner()
-	if err != nil || owner == nil || owner.String() != ownerSID {
-		return nil, errPipeOwner
-	}
 	buf := make([]byte, limit)
 	n, err := pipeIO(ctx, h, func(op *windows.Overlapped, n *uint32) error {
 		return windows.ReadFile(h, buf, n, op)
@@ -237,4 +234,22 @@ func readPipeMessage(ctx context.Context, name *uint16, ownerSID string, limit i
 		return nil, err
 	}
 	return buf[:n], nil
+}
+
+func openServicePipe(name *uint16, ownerSID string, access uint32) (windows.Handle, error) {
+	h, err := windows.CreateFile(name, access, 0, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
+	if err != nil {
+		return windows.InvalidHandle, err
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err == nil {
+		owner, _, e := sd.Owner()
+		if e == nil && owner != nil && owner.String() == ownerSID {
+			return h, nil
+		}
+		err = errPipeOwner
+	}
+	_ = windows.CloseHandle(h)
+	return windows.InvalidHandle, err
 }

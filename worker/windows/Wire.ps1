@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.32'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.33'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 
@@ -241,6 +241,12 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
         'enrol'    { 202 }
         'claim'    { 200; 202 }
         'renew'    { 200 }
+        'certificate-requests' {
+            # Only the enrolled identity identifies this host. A 202 has no body.
+            if ($null -ne $Body -or $ReportBody) { throw 'protocol_field' }
+            $Body = @{ destination = 'auto' } # No preference. The administrator chooses.
+            202
+        }
         'poll'     { $limit = 32768; 200; 204 }
         'artifact' { $limit = 2097152; 200 }
         'agent'    { $limit = 33554432; 200 }
@@ -372,7 +378,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
                 if ($acks.Count -eq 1 -and $acks[0] -ceq $UpdateId) { $answer.UpdateAck = $acks[0] }
             }
         }
-        if ($status -ne 204 -and $status -in $success) {
+        if ($Route -cne 'certificate-requests' -and $status -ne 204 -and $status -in $success) {
             $type = $response.Content.Headers.ContentType
             $expected = if ($Route -cin @('artifact','agent')) { 'application/octet-stream' } else { 'application/json' }
             if ($null -eq $type -or $type.MediaType -ine $expected -or ($type.CharSet -and $type.CharSet -ine 'utf-8') -or $response.Content.Headers.ContentEncoding.Count -ne 0) { throw 'protocol_content_type' }

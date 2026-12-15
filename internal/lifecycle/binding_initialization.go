@@ -58,8 +58,8 @@ type BindingInitializations interface {
 	// would refuse before spending the approval, and returns the endpoints this
 	// server probes after the first setup, found without contacting the target.
 	CheckInitialization(ctx context.Context, q store.Querier, sc approval.Scope) ([]store.Endpoint, error)
-	// SubmitInitialization creates, in tx, the deployment and the job of the
-	// first setup that sc names (approval.InitializeBindingScope) and spends
+	// SubmitInitialization creates the job and, except for pin_current, the
+	// deployment that sc names (approval.InitializeBindingScope) and spends
 	// the approval in the job's admission, with exactly sc. The same
 	// requestKey returns the same job.
 	SubmitInitialization(ctx context.Context, tx *sql.Tx, eng *engine.Engine, sc approval.Scope, actor, requestKey string) (store.Deployment, engine.Job, bool, error)
@@ -68,7 +68,7 @@ type BindingInitializations interface {
 // ---- inputs and views ----
 
 // BindingPreflightInput asks for one preflight. VersionID names the version a
-// first setup would put in place; empty only looks.
+// first setup evaluates. A preparation leaves it for a separate delivery.
 type BindingPreflightInput struct {
 	VersionID  string `json:"versionId,omitempty"`
 	RequestKey string `json:"requestKey,omitempty"`
@@ -136,7 +136,7 @@ type BindingPreflightView struct {
 }
 
 // BindingInitializationInput names the first setup an operator reviewed: the
-// preflight, the version, the explicit intent and, for adopt_served, the
+// preflight, the version, the explicit intent and, when there is one, the
 // served fingerprint the preflight showed.
 type BindingInitializationInput struct {
 	Preflight string `json:"preflight"`
@@ -187,10 +187,10 @@ type BindingInitializationPreview struct {
 }
 
 // BindingInitializationStarted is a started first setup: the approval it
-// gave and spent, and the delivery and job that carry it out.
+// gave and spent, its job, and a deployment only when delivering the version.
 type BindingInitializationStarted struct {
 	ApprovalID string           `json:"approvalId"`
-	Deployment store.Deployment `json:"deployment"`
+	Deployment store.Deployment `json:"deployment,omitzero"`
 	Job        engine.Job       `json:"job"`
 }
 
@@ -476,7 +476,7 @@ func (s *Service) preflightView(ctx context.Context, q store.Querier, i initSubj
 		v.Assessment.Sentence = causes.Sentence(causes.Cause{Code: as.Reason}, false)
 	}
 	mode, baseline, ok := as.Initialization()
-	if ok && rec.Target != "" && (mode == approval.InitializeFirstActivation || baseline == rec.Target) && v.VersionID != "" && !v.Superseded && !v.Stale {
+	if ok && rec.Target != "" && (mode != approval.InitializeAdoptServed || baseline == rec.Target) && v.VersionID != "" && !v.Superseded && !v.Stale {
 		v.Offer = &BindingInitializationOffer{Preflight: rec.OperationID, Mode: mode, Baseline: baseline, Target: rec.Target, VersionID: v.VersionID}
 	}
 	return v, nil
@@ -546,11 +546,11 @@ func (s *Service) reviewInitialization(ctx context.Context, q store.Querier, act
 	case in.Preflight == "":
 		return r, invalid("name the preflight the first setup is based on")
 	case in.VersionID == "":
-		return r, invalid("name the version the first setup puts in place")
-	case in.Mode != approval.InitializeAdoptServed && in.Mode != approval.InitializeFirstActivation:
-		return r, invalid("choose adopt_served or first_activation explicitly")
-	case in.Mode == approval.InitializeAdoptServed && in.Baseline == "":
-		return r, invalid("an adoption names the served fingerprint the preflight showed")
+		return r, invalid("name the version the preflight evaluated")
+	case in.Mode != approval.InitializeAdoptServed && in.Mode != approval.InitializeFirstActivation && in.Mode != approval.InitializePinCurrent:
+		return r, invalid("choose adopt_served, pin_current or first_activation explicitly")
+	case in.Mode != approval.InitializeFirstActivation && in.Baseline == "":
+		return r, invalid("name the served fingerprint the preflight showed")
 	case in.Mode == approval.InitializeFirstActivation && in.Baseline != "":
 		return r, invalid("a first activation replaces nothing; it names no served fingerprint")
 	}
@@ -609,6 +609,9 @@ func (s *Service) reviewInitialization(ctx context.Context, q store.Querier, act
 		s.reviewApproval(ctx, q, actor, &r)
 	}
 	p.Steps = initializationSteps(i, r.scope.Initialization, p.NeedsImport, p.Endpoints)
+	if id := r.record.ReplacesPin; id != "" {
+		p.Steps = append([]string{fmt.Sprintf("Cancel stopped preparation %s. The agent has no open write for it.", id)}, p.Steps...)
+	}
 	p.Blockers = r.blockers
 	if p.Blockers == nil {
 		p.Blockers = []InitializationBlocker{}
@@ -711,6 +714,10 @@ func initializationSteps(i initSubject, init approval.BindingInitialization, nee
 	steps := []string{fmt.Sprintf("Give a single-use approval for this first setup of %s and spend it on the job that carries it out.", where),
 		"Read the binding again on the host; if it no longer shows what the preflight showed, stop without writing."}
 	switch init.Mode {
+	case approval.InitializePinCurrent:
+		return append(steps,
+			fmt.Sprintf("Pin only the certificate currently served (%s) using its existing local key. No key is sent.", init.Baseline),
+			fmt.Sprintf("Read the selection and its key link again. Delivery of the intended version (%s) needs a separate review.", init.Target))
 	case approval.InitializeAdoptServed:
 		steps = append(steps, fmt.Sprintf("Pin the certificate that is served now (%s) in the binding. Nothing is imported and no key changes.", init.Baseline))
 	case approval.InitializeFirstActivation:
@@ -792,8 +799,13 @@ func (s *Service) doStartBindingInitialization(ctx context.Context, actor, consu
 		if err := again.first(); err != nil {
 			return err
 		}
-		if !sameInitializationScope(again.scope, r.scope) {
+		if !sameInitializationScope(again.scope, r.scope) || again.record.ReplacesPin != r.record.ReplacesPin {
 			return conflictf("the binding changed while the first setup was being started; review it again")
+		}
+		if id := again.record.ReplacesPin; id != "" {
+			if err := s.Engine.CancelIn(ctx, tx, id, actor, "replaced by a newly reviewed setup of this binding"); err != nil {
+				return err
+			}
 		}
 		// The fresh confirmation, its session check, the account and every
 		// check of giving the approval run here, in this transaction.
@@ -857,6 +869,9 @@ func initializationJob(j engine.Job) bool {
 // with, rebuilt from what the job persisted and never from the pairings as
 // they are now.
 func (s *Service) initializationJobScope(ctx context.Context, q store.Querier, j engine.Job) (approval.Scope, error) {
+	if j.SubjectType == "binding" {
+		return deploy.InitializationScope(ctx, q, j)
+	}
 	if j.SubjectType != "deployment" || (j.Params[deploy.ParamDeployment] != "" && j.Params[deploy.ParamDeployment] != j.SubjectID) {
 		return approval.Scope{}, invalid("job %s is not the job of one first setup", j.ID)
 	}

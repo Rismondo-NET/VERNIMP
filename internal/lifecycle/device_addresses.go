@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -45,10 +46,11 @@ type DeviceAddressUse struct {
 }
 
 type DeviceAddressChange struct {
-	Revision    string   `json:"revision"`
-	Environment string   `json:"environment"`
-	Action      string   `json:"action"`
-	Addresses   []string `json:"addresses"`
+	FromEnvironment string   `json:"fromEnvironment,omitempty"`
+	Revision        string   `json:"revision"`
+	Environment     string   `json:"environment"`
+	Action          string   `json:"action"`
+	Addresses       []string `json:"addresses"`
 }
 
 type DeviceAddressQuery struct {
@@ -58,9 +60,10 @@ type DeviceAddressQuery struct {
 }
 
 type DeviceAddressAnswer struct {
-	Address string `json:"address"`
-	Status  string `json:"status"`
-	Reason  string `json:"reason,omitempty"`
+	MoveFrom string `json:"moveFrom,omitempty"`
+	Address  string `json:"address"`
+	Status   string `json:"status"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 type DeviceAddressCheck struct {
@@ -237,13 +240,23 @@ func (s *Service) deviceRestriction(state deviceState, env string, ip netip.Addr
 	if entry, ok := state.entries[ip.String()]; ok && entry.env != env {
 		return "This address is reserved for " + entry.env + "."
 	}
+	return s.deviceConflict(state, env, ip)
+}
+
+// The empty target for a move checks direct uses on both sides. A machine
+// can change identity when an IP is reused. Never move a saved connection,
+// enrollment, agent, or check along with the address.
+func (s *Service) deviceConflict(state deviceState, env string, ip netip.Addr) string {
 	for _, other := range environmentOrder {
 		if s.Environments.InstalledDevices(other).Allows("", ip) {
 			return "The installation already lists this address in " + other + "."
 		}
 		if other != env {
 			for _, use := range state.view.Environments[other].Uses {
-				if addr, err := netip.ParseAddr(use.Host); err == nil && addr.Unmap() == ip && use.Kind != "unassigned agent" {
+				if addr, err := netip.ParseAddr(use.Host); err == nil && addr.Unmap() == ip && (env == "" || use.Kind != "unassigned agent") {
+					if env == "" {
+						return fmt.Sprintf("The %s %q uses this address in %s. Update it before moving the address.", use.Kind, use.Name, other)
+					}
 					return "An existing " + use.Kind + " uses this address in " + other + "."
 				}
 			}
@@ -255,6 +268,17 @@ func (s *Service) deviceRestriction(state deviceState, env string, ip netip.Addr
 		}
 	}
 	return ""
+}
+
+func (s *Service) moveRestriction(state deviceState, from string, ip netip.Addr) string {
+	entry, found := state.entries[ip.String()]
+	if !found || entry.env != from {
+		return "Only addresses added to the selected source environment in the console can move."
+	}
+	if entry.state != "allowed" && entry.state != "removed" {
+		return "Review this paused address in Device addresses before moving it."
+	}
+	return s.deviceConflict(state, "", ip)
 }
 
 func (a Acting) deviceAdmin(ctx context.Context, q store.Querier) error {
@@ -343,6 +367,15 @@ func (a Acting) CheckDeviceAddress(ctx context.Context, in DeviceAddressQuery) (
 			result.Status = "blocked"
 			if _, err := privateDeviceIP(ip.String()); err != nil {
 				result.Reason = "Only private addresses that pass the server’s safety checks can be added."
+			} else if entry, ok := state.entries[ip.String()]; ok && entry.env != in.Environment {
+				if len(state.view.Environments[in.Environment].Allowed) >= deviceAddressLimit {
+					result.Reason = "Remove unused addresses in the destination before moving this IP."
+				} else if reason := s.moveRestriction(state, entry.env, ip); reason != "" {
+					result.Reason = reason
+				} else {
+					result.MoveFrom = entry.env
+					result.Reason = "This address belongs to " + entry.env + "."
+				}
 			} else if reason := s.deviceRestriction(state, in.Environment, ip); reason != "" {
 				result.Reason = reason
 			} else {
@@ -365,8 +398,20 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 	if err := checkEnvironment(in.Environment); err != nil {
 		return out, err
 	}
-	if in.Action != "allow" && in.Action != "remove" || len(in.Addresses) == 0 || len(in.Addresses) > deviceChangeLimit || len(in.Revision) != 64 {
-		return out, invalid("choose Allow or Remove and 1 to %d addresses from a current review", deviceChangeLimit)
+	if len(in.Addresses) == 0 || len(in.Addresses) > deviceChangeLimit || len(in.Revision) != 64 {
+		return out, invalid("choose 1 to %d addresses from a current review", deviceChangeLimit)
+	}
+	switch in.Action {
+	case "move":
+		if checkEnvironment(in.FromEnvironment) != nil || in.FromEnvironment == in.Environment {
+			return out, invalid("choose two different environments to move addresses")
+		}
+	case "allow", "remove":
+		if in.FromEnvironment != "" {
+			return out, invalid("only a move has a source environment")
+		}
+	default:
+		return out, invalid("choose Allow, Move or Remove")
 	}
 	s := a.s
 	if s.Environments.LiveDevices == nil {
@@ -396,10 +441,10 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 			return conflictf("the device addresses or their uses changed. Review the current list and try again")
 		}
 		group := state.view.Environments[in.Environment]
-		if in.Action == "allow" && len(group.Allowed)+len(in.Addresses) > deviceAddressLimit {
+		if in.Action != "remove" && len(group.Allowed)+len(in.Addresses) > deviceAddressLimit {
 			return invalid("allow at most %d individual addresses in one environment", deviceAddressLimit)
 		}
-		var addresses []string
+		var addresses, reactivated []string
 		for i, value := range in.Addresses {
 			ip, err := privateDeviceIP(value)
 			if err != nil {
@@ -410,6 +455,23 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 				return invalid("address %d is repeated", i+1)
 			}
 			addresses = append(addresses, key)
+			if in.Action == "move" {
+				if reason := s.moveRestriction(state, in.FromEnvironment, ip); reason != "" {
+					return conflictf("%s: %s", key, reason)
+				}
+				if state.entries[key].state == "removed" {
+					reactivated = append(reactivated, key)
+				}
+				res, err := tx.ExecContext(ctx, `UPDATE device_addresses SET environment=?,state='allowed'
+					 WHERE address=? AND environment=? AND state IN ('allowed','removed')`, in.Environment, key, in.FromEnvironment)
+				if err != nil {
+					return err
+				}
+				if count, err := res.RowsAffected(); err != nil || count != 1 {
+					return conflictf("the source address changed. Review the current list and try again")
+				}
+				continue
+			}
 			status := "removed"
 			if in.Action == "allow" {
 				if reason := s.deviceRestriction(state, in.Environment, ip); reason != "" {
@@ -434,6 +496,12 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 			return err
 		}
 		detail := map[string]any{"addresses": addresses, "environment": in.Environment, "revision": in.Revision}
+		if in.Action == "move" {
+			detail["fromEnvironment"] = in.FromEnvironment
+			if len(reactivated) > 0 {
+				detail["previouslyRemoved"] = reactivated
+			}
+		}
 		approval.ConfirmationDetail(ctx, detail)
 		if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "device_addresses." + in.Action, ObjectType: "device_addresses", ObjectID: in.Environment, Detail: detail}); err != nil {
 			return err

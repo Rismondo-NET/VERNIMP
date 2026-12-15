@@ -107,8 +107,8 @@ func (a *changedRotation) Plan(ctx context.Context, target adapters.Target, requ
 	return plan, err
 }
 
-// Windows may already be serving a different, unmanaged leaf. Recheck the
-// operator's selection and resume the existing job without a first activation.
+// Windows may already be serving a different, unmanaged leaf. Pin it under
+// its own approval, recheck, then explicitly resume the parked job.
 func TestLDAPSRetryAfterSelectingExistingLeaf(t *testing.T) {
 	l := ldapsInitSetup(t)
 	c := l.admin()
@@ -132,23 +132,61 @@ func TestLDAPSRetryAfterSelectingExistingLeaf(t *testing.T) {
 		t.Fatalf("ordinary delivery: %s (%s)", old.State, old.FailureCode)
 	}
 	first := l.preflight(c, l.version.ID)
-	if first["assessment"].(map[string]any)["reason"] != workerchan.ReasonServedNotTarget || first["offer"] != nil {
-		t.Fatal("expected a refusal to adopt the unmanaged certificate")
+	in := offerOf(t, first)
+	if in["mode"] != "pin_current" || in["baseline"] != served || in["versionId"] != l.version.ID {
+		t.Fatal("expected preparation for the intended version using only the actual served fingerprint")
 	}
+	l.wantBlocked(c, in, "worker_initialize_consent_required")
 	facts := first["facts"].(map[string]any)
 	if facts["probe"].(map[string]any)["fingerprint"] != served || len(objects(facts["machine"].(map[string]any)["candidates"])) != 2 {
 		t.Fatal("the check must distinguish the served leaf from the other candidate")
 	}
 	l.wantNothingWritten()
-	l.worker.UpdateLDAPS(func(m *workerdouble.LDAPS) { m.NTDS = []string{served} })
+	l.worker.UpdateLDAPS(func(m *workerdouble.LDAPS) { m.Consent = true })
+	in = offerOf(t, l.preflight(c, l.version.ID))
+	l.wantBlocked(c, with(in, "baseline", other), "")
+	preview := c.must(200, "POST", l.path+"/initialization/preview", in)
+	if preview["ready"] != true || preview["pins"] != served || preview["needsImport"] != false ||
+		preview["target"] != l.version.Fingerprint || len(objects(preview["named"])) != 6 {
+		t.Fatalf("wrong preparation review: %v", preview)
+	}
+	l.wantNothingWritten()
+	started := c.must(201, "POST", l.path+"/initialization", startBody(in, "prepare a later delivery"))
+	job := started["job"].(map[string]any)
+	if _, ok := started["deployment"]; ok || job["kind"] != "initialize_binding" || job["approvalId"] != started["approvalId"] {
+		t.Fatalf("invalid preparation job: %v", started)
+	}
+	c.must(409, "DELETE", l.path, nil)
+	c.must(409, "POST", l.path+"/initialization", startBody(in, "duplicate preparation"))
+	l.run(func() bool { return settled(l.jobState(str(job["id"]))) })
+	if l.jobState(str(job["id"])) != engine.JobSucceeded {
+		t.Fatalf("preparation did not succeed: %s", l.jobs())
+	}
+	detail := c.must(200, "GET", "/api/v1/jobs/"+str(job["id"]), nil)
+	steps := objects(detail["steps"])
+	if detail["subjectType"] != "binding" || detail["subjectId"] != l.binding ||
+		len(steps) != 2 || steps[0]["name"] != "check" || steps[1]["name"] != "initialize" {
+		t.Fatal("preparation must be a binding job with only a check and a pin")
+	}
+	if ops := l.initializeOperations(); len(ops) != 1 || ops[0].Initialize != workerchan.InitializeAdoptServed ||
+		ops[0].Fingerprint != served || ops[0].Previous == nil || *ops[0].Previous != served {
+		t.Fatalf("wrong pin: %+v", ops)
+	}
+	if d := l.dep(); d.ID != old.ID || d.JobID != old.JobID || d.State != engine.JobNeedsAttention ||
+		d.FailureCode != old.FailureCode || len(l.observations(d.ID)) != 0 || l.jobState(old.JobID) != engine.JobNeedsAttention {
+		t.Fatal("preparation credited delivery, verified or resumed the waiting job")
+	}
+	if n, _ := openAlerts(l.workerDelivery); n != 1 {
+		t.Fatal("preparation closed the delivery alert")
+	}
 	again := l.preflight(c, l.version.ID)
 	if again["assessment"].(map[string]any)["state"] != "rotation" || again["offer"] != nil ||
 		again["versionId"] != l.version.ID || again["target"] != l.version.Fingerprint ||
 		again["bindingId"] != l.binding || again["consumerId"] != l.consumer {
 		t.Fatal("the recheck must identify an ordinary rotation for the exact target")
 	}
-	if len(l.initializationApprovals()) != 0 || l.worker.Writes[workerchan.ImportPFX] != 0 || l.binds() != 0 {
-		t.Fatal("a check wrote to the host or created an approval")
+	if l.initializationApprovals()["used"] != 1 || l.worker.Writes[workerchan.ImportPFX] != 0 || l.binds() != 0 {
+		t.Fatal("preparation must spend one approval without importing or binding the intended version")
 	}
 	resume := func() {
 		token := objects(l.get("/api/v1/consumers/" + l.consumer)["bindings"])[0]["reviewToken"]
@@ -165,7 +203,9 @@ func TestLDAPSRetryAfterSelectingExistingLeaf(t *testing.T) {
 	if d := l.dep(); d.FailureCode != cause.BindingReviewChanged || d.State != engine.JobNeedsAttention || len(places) != 0 {
 		t.Fatalf("changed during planning: %s %s, %d places recorded", d.State, d.FailureCode, len(places))
 	}
-	wantNoWrites(t, l.workerDelivery)
+	if l.worker.Writes[workerchan.InitializeBinding] != 1 || l.worker.Writes[workerchan.ImportPFX] != 0 || l.binds() != 0 {
+		t.Fatal("review changes must prevent the rotation")
+	}
 	if got := l.worker.LDAPSState().NTDS; len(got) != 1 || got[0] != served {
 		t.Fatal("the operator's existing selection changed before review")
 	}
@@ -174,7 +214,7 @@ func TestLDAPSRetryAfterSelectingExistingLeaf(t *testing.T) {
 	resume()
 	l.run(l.ended)
 	if d := l.dep(); d.ID != old.ID || d.JobID != old.JobID || d.VersionID != l.version.ID || d.State != engine.JobSucceeded ||
-		l.worker.Writes[workerchan.InitializeBinding] != 0 || l.worker.Writes[workerchan.ImportPFX] != 1 || l.binds() != 1 {
+		l.worker.Writes[workerchan.InitializeBinding] != 1 || l.worker.Writes[workerchan.ImportPFX] != 1 || l.binds() != 1 {
 		t.Fatalf("expected the original job to rotate once, state %s, cause %s, writes %v", d.State, d.FailureCode, l.worker.Writes)
 	}
 	if obs := l.observations(old.ID); len(obs) != 1 || !obs[0].FingerprintMatch {

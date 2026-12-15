@@ -158,26 +158,38 @@ func (d *Deployer) load(ctx context.Context, job engine.Job) (subject, error) {
 		}
 		return s, remote.New(kind, "load "+what, err)
 	}
-	if s.dep, err = store.GetDeployment(ctx, q, job.Params[ParamDeployment]); err != nil {
-		return fail("deployment", err)
+	var version, certificate, consumer string
+	if job.Kind == KindInitialize && job.SubjectType == "binding" {
+		sc, err := workerchan.PinCurrentScope(job)
+		if err != nil {
+			return s, remote.New(remote.Terminal, "load preparation", err)
+		}
+		version, certificate, consumer = sc.Version, sc.Certificate, sc.Consumer
+	} else {
+		if s.dep, err = store.GetDeployment(ctx, q, job.Params[ParamDeployment]); err != nil {
+			return fail("deployment", err)
+		}
+		version, certificate, consumer = s.dep.VersionID, s.dep.CertificateID, s.dep.ConsumerID
 	}
-	if s.ver, err = store.GetVersion(ctx, q, s.dep.VersionID); err != nil {
+	if s.ver, err = store.GetVersion(ctx, q, version); err != nil {
 		return fail("version", err)
 	}
-	if s.cert, err = store.GetCertificate(ctx, q, s.dep.CertificateID); err != nil {
+	if s.cert, err = store.GetCertificate(ctx, q, certificate); err != nil {
 		return fail("certificate", err)
 	}
 	if s.ca, err = store.GetCAProfile(ctx, q, s.cert.CAProfileID); err != nil {
 		return fail("CA profile", err)
 	}
-	if s.consumer, err = store.GetConsumer(ctx, q, s.dep.ConsumerID); err != nil {
+	if s.consumer, err = store.GetConsumer(ctx, q, consumer); err != nil {
 		return fail("consumer", err)
 	}
 	if s.conn, err = store.GetConnectionProfile(ctx, q, s.consumer.ConnectionProfileID); err != nil {
 		return fail("connection profile", err)
 	}
-	if s.places, err = store.ListDeploymentBindings(ctx, q, s.dep.ID); err != nil {
-		return fail("bindings", err)
+	if s.dep.ID != "" {
+		if s.places, err = store.ListDeploymentBindings(ctx, q, s.dep.ID); err != nil {
+			return fail("bindings", err)
+		}
 	}
 	if s.adapter, err = d.Adapters.Get(s.consumer.Adapter); err != nil {
 		return s, remote.New(remote.Terminal, "adapter", err)

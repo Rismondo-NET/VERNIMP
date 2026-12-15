@@ -100,7 +100,7 @@ func (v trayView) contentWithCode(page int, origin string, canRequest bool, code
 	case statusRequests:
 		// A code requester never sees the outcome: only administrators list
 		// and decide device requests. Nothing here promises tracking.
-		c.title = "Certificate requests"
+		c.title = "Request in browser"
 		c.summary = "Sign in to VERNIMP to request a certificate for this host. No request code is available right now."
 		c.rows = [4][2]string{host, {"Sign in with", "Your VERNIMP account"}, {"Select", "A consumer in your team"}, {"Approval", "Depends on the request policy"}}
 		if origin == "" {

@@ -353,11 +353,11 @@ func TestLDAPSAdoptServedOverTheAPI(t *testing.T) {
 		m.Selected, m.Leaves[other] = other, workerdouble.EligibleLeaf(other, false)
 	})
 	view := l.preflight(c, l.version.ID)
-	if as, _ := view["assessment"].(map[string]any); as["state"] != "refused" || as["reason"] != workerchan.ReasonServedNotTarget || view["offer"] != nil {
+	if as, _ := view["assessment"].(map[string]any); as["state"] != "pin_current" || offerOf(t, view)["mode"] != "pin_current" {
 		t.Fatalf("a served leaf other than the version: %v", view)
 	}
 	forged := map[string]any{"preflight": view["preflight"], "versionId": l.version.ID, "mode": "adopt_served", "baseline": other}
-	l.wantBlocked(c, forged, workerchan.ReasonServedNotTarget)
+	l.wantBlocked(c, forged, "established pin_current")
 	l.wantBlocked(c, with(forged, "baseline", served), "")
 	c.must(400, "POST", l.path+"/initialization/preview", with(forged, "mode", "first_activation"))
 

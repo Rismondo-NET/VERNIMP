@@ -7,6 +7,9 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
     // CDP key events stay cancelable on some browser builds. Cover the same
     // native close event deterministically on those builds as well.
     await page.eval(`document.querySelector('#modal').close()`);
+    // The open flag clears before the close event parks the non-secret draft.
+    await page.wait(`!document.querySelector('#modal').open && !document.querySelector('#modal-body .editor')`,
+      'the native close handler to finish before reopening the draft');
   };
   const fieldPlacement = async (label, left, right) => {
     const layout = await page.eval(`(() => {
@@ -193,7 +196,8 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
   await page.check('#consumer-form-connectionMode-new');
   await page.fill('#consumer-form-token', server.device.token);
   await nativeClose();
-  await page.wait(`location.hash==='#consumers' && !document.querySelector('#modal').open`, 'the route after a native close');
+  await page.wait(`location.hash==='#consumers' && !document.querySelector('#modal').open &&
+    document.querySelector('#main a[href="#consumers/new"]')`, 'the consumer list after a native close');
   await page.click('#main a[href="#consumers/new"]');
   await page.wait(`document.querySelector('#consumer-form-name')?.value === 'Keep this draft'`, 'the draft after reopening Add consumer');
   check('three Escapes and a native close preserve the draft without its token', await page.eval(`document.querySelector('#consumer-form-token').value === ''`));

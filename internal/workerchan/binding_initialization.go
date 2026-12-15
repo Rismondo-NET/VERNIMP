@@ -82,8 +82,8 @@ func (n LDAPSNames) valid() bool {
 // bindingInitializationPayload is the first Windows payload with both kinds.
 const bindingInitializationPayload = "1.1.31"
 
-// The two explicit choices of initialize_binding. They are the intents of
-// approval.BindingInitialization, with the same text.
+// The two explicit choices on the wire. A pin_current preparation sends only
+// adopt_served for the current fingerprint. Never expose a third worker mode.
 const (
 	InitializeAdoptServed     = approval.InitializeAdoptServed
 	InitializeFirstActivation = approval.InitializeFirstActivation
@@ -344,6 +344,7 @@ const (
 	// what port 636 serves. Nothing is initialized or verified by this read.
 	PreflightRotation        = "rotation"
 	PreflightAdoptServed     = InitializeAdoptServed
+	PreflightPinCurrent      = approval.InitializePinCurrent
 	PreflightFirstActivation = InitializeFirstActivation
 	// PreflightNoCertificate: nothing served and nothing Windows could select,
 	// but no target was named to activate.
@@ -371,7 +372,7 @@ const (
 )
 
 // Assessment is what a preflight allows. Baseline is the served fingerprint
-// for adopt_served and rotation, and empty otherwise.
+// for adopt_served, pin_current and rotation, and empty otherwise.
 type Assessment struct {
 	State    string
 	Reason   string
@@ -389,17 +390,29 @@ func (a Assessment) Initialization() (mode, baseline string, ok bool) {
 	switch a.State {
 	case PreflightAdoptServed:
 		return InitializeAdoptServed, a.Baseline, true
+	case PreflightPinCurrent:
+		return approval.InitializePinCurrent, a.Baseline, true
 	case PreflightFirstActivation:
 		return InitializeFirstActivation, "", true
 	}
 	return "", "", false
 }
 
-// Assess applies the rule to the facts of one preflight. target is the
+// AssessSetup adds the console's preparation option to the worker rule.
+// A worker may still only adopt the fingerprint it actually serves.
+func AssessSetup(p PreflightResult, target string) Assessment {
+	return assess(p, target, true)
+}
+
+// Assess applies the worker rule to the facts of one preflight. target is the
 // fingerprint the preflight named, or "" for none. The agent checks the
 // target again before it writes. For an existing selection the server also
 // requires a key association on the NTDS entry before reporting rotation.
 func Assess(p PreflightResult, target string) Assessment {
+	return assess(p, target, false)
+}
+
+func assess(p PreflightResult, target string, allowPreparation bool) Assessment {
 	a := Assessment{LocalConsent: p.Consent}
 	refuse := func(state, reason string) Assessment { a.State, a.Reason = state, reason; return a }
 	if p.Pending != nil {
@@ -452,6 +465,12 @@ func Assess(p PreflightResult, target string) Assessment {
 		case !s.pinnable():
 			return refuse(PreflightRefused, ReasonServedNotEligible)
 		case target != "" && target != s.Fingerprint:
+			// A fully observed, pinnable local leaf and a different named
+			// version. A separate delivery must select that version later.
+			if allowPreparation {
+				a.State, a.Baseline = PreflightPinCurrent, s.Fingerprint
+				return a
+			}
 			return refuse(PreflightRefused, ReasonServedNotTarget)
 		}
 		a.State, a.Baseline = PreflightAdoptServed, s.Fingerprint
@@ -641,6 +660,7 @@ func (preflight) Retrying(context.Context, *sql.Tx, engine.Job) ([]string, error
 // PreflightRecord is one reported preflight, read back from the operation
 // journal. It is an observation of the host, never a verification.
 type PreflightRecord struct {
+	ReplacesPin string
 	OperationID string
 	HostID      string
 	JobID       string
@@ -686,7 +706,7 @@ func ReadPreflight(ctx context.Context, q store.Querier, operationID string) (Pr
 		return rec, ErrUnavailable
 	}
 	rec.OperationID, rec.Binding, rec.Target, rec.OfferedAt = operationID, *o.Binding, o.Fingerprint, store.T(offered)
-	rec.Assessment = Assess(rec.Result, o.Fingerprint)
+	rec.Assessment = AssessSetup(rec.Result, o.Fingerprint)
 	rows, err := q.QueryContext(ctx, `SELECT operation FROM worker_operations WHERE host_id=? AND rowid>? AND lease<>''
 		AND json_extract(operation,'$.kind') IN (?,?,?,?)`, rec.HostID, rowid, PreflightBinding, ImportPFX, Bind, InitializeBinding)
 	if err != nil {
@@ -707,13 +727,19 @@ func ReadPreflight(ctx context.Context, q store.Querier, operationID string) (Pr
 			rec.Superseded = true
 		}
 	}
-	return rec, rows.Err()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return rec, err
+	}
+	if _, _, ok := rec.Assessment.Initialization(); ok && !rec.Superseded && rec.Target != "" {
+		rec.ReplacesPin, err = replaceablePin(ctx, q, rec)
+	}
+	return rec, err
 }
 
 // Preflight is the approval.PreflightSource of the worker channel: the
 // evidence of one explicit preflight. Mode is set only when the preflight
-// established that intent for exactly its target: adopt_served when the target
-// is the served leaf, first_activation when a target was named.
+// established that intent for exactly its target. A preparation also needs
+// the local consent, even for callers outside the console.
 func (c *Channel) Preflight(ctx context.Context, q store.Querier, id string) (approval.PreflightEvidence, error) {
 	rec, err := ReadPreflight(ctx, q, id)
 	if errors.Is(err, ErrPreflightNotFound) || errors.Is(err, ErrUnavailable) {
@@ -723,9 +749,9 @@ func (c *Channel) Preflight(ctx context.Context, q store.Querier, id string) (ap
 		return approval.PreflightEvidence{}, err
 	}
 	e := approval.PreflightEvidence{HostID: rec.HostID, Kind: rec.Binding.Kind, Params: rec.Binding.Params, Target: rec.Target,
-		ObservedAt: rec.OfferedAt, Superseded: rec.Superseded}
+		ObservedAt: rec.OfferedAt, Superseded: rec.Superseded, ReplacesPin: rec.ReplacesPin}
 	if mode, baseline, ok := rec.Assessment.Initialization(); ok && rec.Target != "" &&
-		(mode == InitializeFirstActivation || baseline == rec.Target) {
+		(mode != InitializeAdoptServed || baseline == rec.Target) && (mode != approval.InitializePinCurrent || rec.Result.Consent) {
 		e.Mode, e.Baseline = mode, baseline
 	}
 	return e, nil
@@ -754,11 +780,9 @@ func initializationScope(j engine.Job, h identity, o Operation, certificate, ver
 	if !ok || !h.Host.SupportsBindingInitialization() {
 		return approval.Scope{}, ErrConflict
 	}
-	// An adoption pins exactly what is served. Adopting it while naming
-	// another version for later cannot be recorded truthfully in this release
-	// (the deployment would show that version as delivered), so nothing of such
-	// a job is offered or leased, whatever approved it.
-	if init.Mode == InitializeAdoptServed && init.Baseline != init.Target {
+	// A deployment can only select the approved version. A preparation
+	// has a binding subject and a different, narrower lease check.
+	if init.Mode == approval.InitializePinCurrent || init.Mode == InitializeAdoptServed && init.Baseline != init.Target {
 		return approval.Scope{}, ErrConflict
 	}
 	i := slices.IndexFunc(bindings, func(b store.Binding) bool { return b.ID == j.Params[InitializationBindingParam] })

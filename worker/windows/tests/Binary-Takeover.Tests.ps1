@@ -304,6 +304,70 @@ function Invoke-WorkerOperation($Context, $Lease, $Deadline, $Journal, $Effect) 
         $restart.legacy_mode | Should -BeNullOrEmpty
     }
 
+    It 'sends one fixed request per explicit command and keeps the response private' {
+        Write-WorkerText (Join-Path $state 'binary-mode-test') 'use the binary fixture'
+        [IO.File]::AppendAllText((Join-Path $code 'Agent.ps1'), @'
+
+function Get-WorkerCertificates {
+    $item = [pscustomobject]@{ NotAfter = [datetime]'2027-01-01T00:00:00Z' }
+    $item | Add-Member ScriptMethod Dispose {}
+    return ,@($item)
+}
+function Find-WorkerCertificate($Certs) { return $Certs[0] }
+function Test-WorkerKeyOwner { return $true }
+$script:asked = 0
+function Invoke-WorkerRequest($Context, $Route, $Body, $ReportBody, $BudgetMs) {
+    if ($Route -ceq 'poll') {
+        return @{ Status = 204; RetryAfter = 0; Mode = 'inspect'; ConsoleUrl = ''; RequestCode = 'ABCDEFGHJK' }
+    }
+    if ($Route -cne 'certificate-requests' -or $null -ne $Body -or $ReportBody -or $BudgetMs -ne 8000) { throw 'unexpected arguments' }
+    $script:asked++
+    if ($script:asked -eq 3) { throw 'ABCDEFGHJK' }
+    return @{ Status = @(202,409,0,403)[$script:asked-1]; RetryAfter = 0; RequestCode = 'ABCDEFGHJK' }
+}
+'@)
+        $send = @{ action = 'request_certificate'; budget_ms = 8000 }
+        $poll = @{ action = 'poll'; version = 'test'; budget_ms = 10000 }
+        $requests = @(@{ action = 'init' }, $poll, $send, $send, $send, $send, $poll)
+        $before = Get-WorkerFileHash (Join-Path $state 'journal.jsonl')
+        $answers = @(Invoke-TestBridge -Action 'send' -Requests $requests -BridgeEnvironment)
+        @($answers[1..6].status) | Should -Be @(204,202,409,0,403,204)
+        foreach ($answer in $answers[2..5]) {
+            @($answer.PSObject.Properties.Name | Sort-Object) | Should -Be @('retry_after','status')
+        }
+        $log = [IO.File]::ReadAllText((Join-Path $state 'worker.log'))
+        $log | Should -Not -Match 'ABCDEFGHJK'
+        @([regex]::Matches($log, 'certificate_request_intent')).Count | Should -Be 4
+        $log | Should -Match 'certificate_request_unknown'
+        Get-WorkerFileHash (Join-Path $state 'journal.jsonl') | Should -BeExactly $before
+        $send.mode = 'deliver'
+        { Invoke-TestBridge -Action 'extra' -Requests @(@{ action = 'init' }, $send) -BridgeEnvironment } | Should -Throw -ExpectedMessage 'bridge request_certificate: operation_state'
+    }
+
+    It 'refuses a certificate request without an identity or during a lease' {
+        Write-WorkerText (Join-Path $state 'binary-mode-test') 'use the binary fixture'
+        $identity = Get-Content -LiteralPath (Join-Path $state 'identity.json') -Raw | ConvertFrom-Json
+        $identity.client = ''
+        Write-WorkerText (Join-Path $state 'identity.json') (ConvertTo-Json -InputObject $identity -Compress)
+        [IO.File]::AppendAllText((Join-Path $code 'Agent.ps1'), @'
+
+function Invoke-WorkerRequest($Context, $Route) {
+    if ($Route -cne 'poll') { throw 'unexpected send' }
+    return @{ Status = 200; RetryAfter = 0; Mode = 'inspect'; ConsoleUrl = ''; SharedBinding = $false
+        FailureReason = $true; FailureDetail = $true
+        Value = [ordered]@{ id = 'op_test'; lease = 'fixture'; lease_seconds = [long]120
+            operation = [ordered]@{ kind = 'inventory' } } }
+}
+'@)
+        $init = @{ action = 'init' }
+        $send = @{ action = 'request_certificate'; budget_ms = 10000 }
+        $poll = @{ action = 'poll'; version = 'test'; budget_ms = 10000 }
+        $answers = @(Invoke-TestBridge -Action 'pending' -Requests @($init,$send) -BridgeEnvironment)
+        $answers[1].status | Should -Be 401
+        { Invoke-TestBridge -Action 'lease' -Requests @($init,$poll,$send) -BridgeEnvironment } | Should -Throw -ExpectedMessage 'bridge request_certificate: control_state'
+        [IO.File]::Exists((Join-Path $state 'worker.log')) | Should -BeFalse
+    }
+
     It 'passes a well-formed request code from a successful poll to the binary only' {
         Write-WorkerText (Join-Path $state 'binary-mode-test') 'use the binary fixture'
         $identity = Get-Content -LiteralPath (Join-Path $state 'identity.json') -Raw | ConvertFrom-Json

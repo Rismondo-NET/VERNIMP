@@ -1,6 +1,8 @@
 package workerchan
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 
@@ -94,11 +96,14 @@ func certificateDetails(r record, o Operation) bool {
 	return r.delivery == "" && o.Kind == Inventory && o.Enrollment == nil && o.Fingerprint == "" && len(o.Bindings) == 0
 }
 
-// authorize checks a delivery-free preflight against preflightOperation at
-// lease and report time. A delivery's own read uses the same operation kind
-// and target, but has no reason to collect display names.
-func ldapsServedNames(r record, o Operation) bool {
-	return r.delivery == "" && o.Kind == PreflightBinding
+// A preparation also reads without a deployment. Only an explicit preflight
+// job may collect display names.
+func ldapsServedNames(ctx context.Context, tx *sql.Tx, r record, o Operation) bool {
+	if r.delivery != "" || o.Kind != PreflightBinding {
+		return false
+	}
+	var kind string
+	return tx.QueryRowContext(ctx, "SELECT kind FROM jobs WHERE id=?", r.job).Scan(&kind) == nil && kind == PreflightJobKind
 }
 
 func validCertificateDetails(certificates []Installed, allowed bool) bool {

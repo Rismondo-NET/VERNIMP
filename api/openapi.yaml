@@ -1785,11 +1785,14 @@ paths:
     put:
       operationId: changeDeviceAddresses
       x-role: admin
-      summary: Allow or remove private device IPs in one environment
+      summary: Allow, move or remove private device IPs
       description: >-
         Requires a fresh password or directory sign-in for this exact change. Up to 256 active console
         addresses per environment. No networks, hostnames, blocked or loopback addresses. The installed
-        networks are read-only. Replaying the latest identical confirmed change is a no-op. On conflict,
+        networks are read-only. A move requires fromEnvironment and a different destination environment.
+        It transfers only the selected active or removed console addresses. Direct uses block a move.
+        Connections, approvals and credentials stay in their original environments. A removed IP remains
+        reserved until explicitly moved. Replaying the latest identical confirmed change is a no-op. On conflict,
         read the current revision and review affected uses again.
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -1804,7 +1807,8 @@ paths:
               properties:
                 revision: {type: string}
                 environment: {type: string, enum: [production, lab, staging]}
-                action: {type: string, enum: [allow, remove]}
+                fromEnvironment: {type: string, enum: [production, lab, staging], description: Required only for move.}
+                action: {type: string, enum: [allow, remove, move]}
                 addresses: {type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: {type: string}}
                 ownPassword: {type: string, format: password, writeOnly: true}
                 reauthId: {type: string}
@@ -1854,6 +1858,7 @@ paths:
                         properties:
                           address: {type: string}
                           status: {type: string, enum: [allowed, available, blocked]}
+                          moveFrom: {type: string, enum: [production, lab, staging], description: Present only for a blocked IP eligible for an explicit move from this environment.}
                           reason: {type: string}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/settings/device-addresses/reauth:
@@ -1874,7 +1879,8 @@ paths:
               properties:
                 revision: {type: string}
                 environment: {type: string, enum: [production, lab, staging]}
-                action: {type: string, enum: [allow, remove]}
+                fromEnvironment: {type: string, enum: [production, lab, staging], description: Required only for move.}
+                action: {type: string, enum: [allow, remove, move]}
                 addresses: {type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: {type: string}}
       responses:
         '200':
@@ -5275,8 +5281,10 @@ paths:
         Ends the pairing of this place with its certificate. Nothing is written to the target: what the place selects there stays
         selected, and VERNIMP stops delivering to it and verifying it. Deliveries keep their own record of the places they changed.
         An administrator or authorized team manager can remove one binding. Refused with 409 while a delivery of the certificate
-        to the consumer is running or an unfinished delivery holds a change to that binding. A place only planned in an idle
-        unfinished delivery is dropped from that plan. A stopped delivery whose last planned place this was, and that changed
+        to the consumer is running, an unfinished delivery holds a change to that binding or a pin_current job is queued, running
+        or has an unresolved write. Removal also cancels a stopped preparation with no outstanding write.
+        A place only planned in an idle unfinished delivery is dropped from that plan.
+        A stopped delivery whose last planned place this was, and that changed
         nothing, is retired in the same transaction (see POST /api/v1/deployments/{id}/retire). An unresolved service restart returns 409 with the blocking job ID. Held while a restore or a platform
         update holds outbound work. Audited as binding.removed, which lists retiredDeliveries.
       operationId: delete_consumers_id_bindings_bindingId
@@ -5479,8 +5487,9 @@ paths:
       description: >-
         status is waiting until the agent reports, observed when it reported facts and failed when it reported a failure or the job
         stopped. Facts are observations of the agent, never a verification. assessment says what they allow; offer is present only when
-        the preflight established adopt_served or first_activation for the named version and is neither superseded (later work on the
-        host) nor stale (older than an hour). Send preflight and the offer's fields back verbatim to the preview and the start.
+        the preflight established adopt_served, pin_current or first_activation for the named version and is neither superseded
+        (later work on the host) nor stale (older than an hour). Send preflight, mode, versionId and baseline from the offer
+        to the preview and the start. The server derives target from versionId.
       operationId: get_consumers_id_bindings_bindingId_preflights_jobId
       x-role: viewer
       parameters:
@@ -5513,8 +5522,9 @@ paths:
         version, the host (active, delivering, agent support, address), the preflight (this place, this version, the newest, not
         superseded, not older than an hour, local consent on the host, exactly the reviewed intent), the delivery side and the
         approval. Whatever stands in the way is a blocker with its cause code; a blocker is never an error. ready is true only when
-        nothing blocks. An input that names no first setup (missing preflight, version or mode, adopt_served without the served
-        fingerprint, first_activation with one) is refused with 400.
+        nothing blocks. Missing preflight, version or mode, adopt_served or pin_current without the served fingerprint,
+        pin_current with the intended version as baseline and first_activation with a baseline are refused with 400.
+        When a new check can replace a stopped preparation, steps names the job that starting will cancel.
       operationId: post_consumers_id_bindings_bindingId_initialization_preview
       x-role: admin
       parameters:
@@ -5551,9 +5561,16 @@ paths:
         reauthId from .../initialization/reauth for a Microsoft user. The session's earlier confirmation is never used
         (confirmWithSession is refused with 400), and an MCP token can never start it. The checks of the preview run first; when
         anything blocks, the answer is 409 with the first blocker as error and cause and every blocker in blockers, before the person
-        is asked to confirm. adopt_served pins exactly the certificate served now and imports nothing; first_activation imports the
-        approved version only when the host does not hold it and pins it into the empty binding. Only the server's probe afterwards
-        marks the binding verified. A stopped job resumes only through POST /api/v1/jobs/{id}/retry, under this same approval.
+        is asked to confirm. adopt_served requires the intended version to be the certificate served now.
+        first_activation imports the approved version only when the host does not hold it and pins it into the empty binding.
+        pin_current names a different intended version and authorizes only the current served fingerprint in NTDS Personal.
+        The agent checks local consent, the empty store and the usable local key again. This preparation sends no key, creates
+        no deployment, leaves any parked delivery unchanged and performs no server verification. Check again and review
+        ordinary delivery separately. Only the server's live probe can mark the binding verified.
+        A stopped job resumes only through POST /api/v1/jobs/{id}/retry, under this same approval.
+        A fresh preflight and approval may replace a parked pin_current job only if the worker never leased the write
+        or reported a closed failure. The new start cancels that preparation in the same transaction. An unresolved
+        write keeps the binding reserved for recovery.
         If the start response is lost, check the binding and Jobs before trying again. A repeated request runs the
         checks again. An unfinished first setup can block the start with 409 and identify the existing job.
       operationId: post_consumers_id_bindings_bindingId_initialization
@@ -5576,7 +5593,7 @@ paths:
               $ref: '#/components/schemas/BindingInitializationStart'
       responses:
         '201':
-          description: The approval given and spent, the delivery and its job
+          description: The spent approval and its job. A deployment is included only for adopt_served and first_activation.
           content:
             application/json:
               schema:
@@ -6625,7 +6642,7 @@ paths:
   /api/v1/approvals/preview:
     post:
       summary: What approval would this action need, and does one cover it
-      description: Team members can check approval status for supported actions on visible objects. The scoped response omits global approval references. A retry preview for a retirement job returns the effective retire_import action and the exact objects required for removal. Use the returned action for single-use approval.
+      description: Team members can check approval status for supported actions on visible objects. The scoped response omits global approval references. A console retry preview for an ordinary delivery or import recognizes the original single-use approval while it still covers this job. The server checks coverage again when resuming. First setup resumes under its own approval without a retry preview. A retry preview for a retirement job returns the effective retire_import action and the exact objects required for removal. Use the returned action for single-use approval.
       operationId: post_approvals_preview
       x-role: viewer
       parameters:
@@ -11684,7 +11701,7 @@ components:
       type: object
       additionalProperties: false
       properties:
-        versionId: {type: string, description: The version a first setup would put in place; empty only looks.}
+        versionId: {type: string, description: The intended managed version. Omit to inspect only.}
         requestKey: {type: string, description: 'Idempotency of the request; the Idempotency-Key header is used when empty.'}
     BindingInitializationInput:
       type: object
@@ -11693,8 +11710,8 @@ components:
       properties:
         preflight: {type: string, description: 'The preflight (worker operation ID) the first setup is based on, as the offer gave it.'}
         versionId: {type: string}
-        mode: {type: string, enum: [adopt_served, first_activation]}
-        baseline: {type: string, description: The served fingerprint for adopt_served; empty for first_activation.}
+        mode: {type: string, enum: [adopt_served, first_activation, pin_current]}
+        baseline: {type: string, description: The served SHA-256 fingerprint for adopt_served and pin_current. Empty for first_activation.}
     BindingInitializationStart:
       type: object
       additionalProperties: false
@@ -11702,7 +11719,7 @@ components:
       properties:
         preflight: {type: string}
         versionId: {type: string}
-        mode: {type: string, enum: [adopt_served, first_activation]}
+        mode: {type: string, enum: [adopt_served, first_activation, pin_current]}
         baseline: {type: string}
         reason: {type: string, maxLength: 500}
         requestKey: {type: string, description: 'Deduplicates job submission. The server uses the Idempotency-Key header when empty. The approval and start response are never replayed.'}
@@ -11716,7 +11733,7 @@ components:
       properties:
         preflight: {type: string}
         versionId: {type: string}
-        mode: {type: string, enum: [adopt_served, first_activation]}
+        mode: {type: string, enum: [adopt_served, first_activation, pin_current]}
         baseline: {type: string}
         reason: {type: string, maxLength: 500}
     BindingPreflight:
@@ -11754,9 +11771,12 @@ components:
         Rotation requires exactly one NTDS entry matching the fingerprint on port 636 and a private key link on that entry.
         A matching entry without the link returns refused with reason binding_ldaps_ntds_key_missing.
         Check the link on the host and request a new preflight. A rotation assessment grants no delivery approval or live verification.
+        pin_current requires empty or absent NTDS Personal and a different eligible certificate served on port 636,
+        found in Local Computer Personal with a working private key, the controller DNS name and explicit server authentication.
+        An offer can be reviewed without local consent. Starting requires consent and delivery mode.
       required: [state, needsImport, localConsent]
       properties:
-        state: {type: string, enum: [unknown, refused, pending, rotation, adopt_served, first_activation, no_certificate]}
+        state: {type: string, enum: [unknown, refused, pending, rotation, adopt_served, first_activation, pin_current, no_certificate]}
         reason: {type: string, description: Cause code of a state that allows no first setup.}
         sentence: {type: string}
         baseline: {type: string}
@@ -11850,9 +11870,9 @@ components:
       required: [preflight, mode, baseline, target, versionId]
       properties:
         preflight: {type: string}
-        mode: {type: string, enum: [adopt_served, first_activation]}
+        mode: {type: string, enum: [adopt_served, first_activation, pin_current]}
         baseline: {type: string}
-        target: {type: string}
+        target: {type: string, description: The SHA-256 fingerprint of the intended managed version.}
         versionId: {type: string}
     InitializationBlocker:
       type: object
@@ -11874,16 +11894,16 @@ components:
         preflight: {type: string}
         versionId: {type: string}
         certificateId: {type: string}
-        mode: {type: string, enum: [adopt_served, first_activation]}
+        mode: {type: string, enum: [adopt_served, first_activation, pin_current]}
         baseline: {type: string}
-        target: {type: string}
-        pins: {type: string, description: The fingerprint the binding is pinned to.}
+        target: {type: string, description: The intended version fingerprint. For pin_current this is only the context for later delivery.}
+        pins: {type: string, description: The only fingerprint authorized for selection. For pin_current it equals baseline and differs from target.}
         needsImport: {type: boolean}
         localConsent: {type: boolean}
         observedAt: {type: string, format: date-time}
         endpoints:
           type: array
-          description: Where this server probes the binding afterwards; only that probe marks it verified.
+          description: Endpoints for server verification. For pin_current they are checked against address policy only.
           items:
             type: object
             additionalProperties: false
@@ -11904,13 +11924,13 @@ components:
     BindingInitializationStarted:
       type: object
       additionalProperties: false
-      required: [approvalId, deployment, job]
+      required: [approvalId, job]
       properties:
         approvalId: {type: string}
         deployment:
           type: object
           additionalProperties: false
-          description: The delivery of the first setup; read it in full with GET /api/v1/deployments/{id}.
+          description: Present only for first_activation and adopt_served. Read it with GET /api/v1/deployments/{id}.
           required: [id, state, stage, mode, certificateId, consumerId, versionId, jobId]
           properties:
             id: {type: string}

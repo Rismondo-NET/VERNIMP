@@ -22,6 +22,7 @@ const (
 	trayCallback    = 0x8001
 	trayRefresh     = 0x8002
 	trayCodeReady   = 0x8003
+	traySendReady   = 0x8004
 	trayIconID      = 1
 	trayOpen        = 101
 	trayDetails     = 102
@@ -29,6 +30,10 @@ const (
 	trayRequest     = 104
 	traySetup       = 105
 	trayDiagnostics = 106
+	traySendRequest = 107
+	trayBrowser     = 108
+	trayBack        = 109
+	trayCodeHelp    = 110
 )
 
 var (
@@ -115,14 +120,15 @@ type trayWindow struct {
 	glyph          trayGlyph
 	highContrast   bool
 	lastTip        string
-	// The request code stays in tray memory only while the Requests page is
+	// The request code stays in tray memory only while the browser option is
 	// open, never past its expiry, and is shown only while the service has
 	// confirmed it recently. stateMu guards these fields.
 	code         string
 	codeExpires  time.Time
 	codeRead     time.Time
 	codeFetching bool
-	codeShow     bool
+	submit       func() sendResult
+	outcome      sendResult
 }
 
 // RunTray runs once per interactive Windows session, on its own message-loop
@@ -144,6 +150,9 @@ func RunTray(c clock.Clock, version string) error {
 	reload := installedTray()
 	host, _ := os.Hostname()
 	w := trayWindow{clock: c, trayVersion: version, status: Status{Hostname: host, Condition: "status_unavailable"}}
+	w.submit = func() sendResult {
+		return sendFromTray(context.Background(), windows.StringToUTF16Ptr(submitPipeName), systemSID)
+	}
 	callback := windows.NewCallback(w.windowProc)
 	module, _, _ := getTrayModule.Call(0)
 	className := windows.StringToUTF16Ptr("VERNIMPAgentTrayWindow")
@@ -284,13 +293,10 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 				return 0
 			}
 			if id >= statusNav && int(id)-statusNav < len(statusPages) {
+				w.panel.browser = false
+				w.forgetRequestCode()
 				w.panel.selectPage(int(id) - statusNav)
-				if int(id)-statusNav == statusRequests {
-					w.fetchCode(false)
-				} else {
-					w.forgetRequestCode()
-					w.updateStatus()
-				}
+				w.updateStatus()
 				return 0
 			}
 			switch id {
@@ -298,6 +304,30 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 				w.closeStatus()
 			case trayOpen, trayRequest, trayDiagnostics:
 				w.launch(uintptr(uint16(wParam)))
+			case traySendRequest:
+				if lParam == w.panel.send {
+					w.beginSend()
+				}
+			case trayBrowser:
+				if lParam == w.panel.browserButton && w.panel.page == statusRequests && !w.panel.browser && w.panel.outcome == sendReady {
+					w.launch(trayBrowser)
+				}
+			case trayCodeHelp:
+				if lParam == w.panel.codeHelp && w.panel.browser {
+					if code, validity := w.requestCodeView(); code != "" {
+						w.dialog(requestCodeDialog(requestHostName(w.snapshot()), code, validity))
+					}
+				}
+			case trayBack:
+				if lParam == w.panel.back && w.panel.page == statusRequests && w.panel.outcome != sendPending {
+					w.panel.browser = false
+					w.forgetRequestCode()
+					w.stateMu.Lock()
+					w.outcome = sendReady
+					w.stateMu.Unlock()
+					w.panel.selectPage(statusRequests)
+					w.updateStatus()
+				}
 			case traySetup:
 				w.panel.selectPage(statusConnection)
 				w.forgetRequestCode()
@@ -313,15 +343,18 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 		postTrayQuit.Call(0)
 		return 0
 	case trayCodeReady:
-		w.codeArrived(wParam != 0)
+		w.codeArrived()
+		return 0
+	case traySendReady:
+		w.updateStatus()
 		return 0
 	case trayRefresh, wmSettingChange:
 		if message == wmSettingChange && w.panel.hwnd != 0 {
 			w.panel.background = nil // A high-contrast palette can change without toggling the mode.
 		}
 		w.refresh(false)
-		if message == trayRefresh && w.panel.hwnd != 0 && w.panel.page == statusRequests {
-			w.fetchCode(false)
+		if message == trayRefresh && w.panel.browser {
+			w.fetchCode()
 		}
 		w.updateStatus()
 		return 0
@@ -398,10 +431,8 @@ func (w *trayWindow) menu(x, y int32) {
 		if _, err := diagnosticsURL(status); err == nil {
 			appendTrayMenu.Call(menu, 0, trayDiagnostics, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Diagnostics: certificates and bindings…"))))
 		}
-		if _, err := RequestURL(status); err == nil {
-			appendTrayMenu.Call(menu, 0, trayRequest, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(statusRequest))))
-		}
 	}
+	appendTrayMenu.Call(menu, 0, trayRequest, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(statusRequest))))
 	appendTrayMenu.Call(menu, 0, trayDetails, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Status…"))))
 	appendTrayMenu.Call(menu, 0x800, 0, 0) // MF_SEPARATOR
 	appendTrayMenu.Call(menu, 0, trayExit, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Exit tray"))))
@@ -443,6 +474,17 @@ func (w *trayWindow) menuAnchor() (int32, int32) {
 }
 
 func (w *trayWindow) launch(action uintptr) {
+	if action == trayRequest {
+		w.showStatus()
+		if p := &w.panel; p.hwnd != 0 {
+			p.browser = false
+			w.forgetRequestCode()
+			p.selectPage(statusRequests)
+			w.updateStatus()
+			user32.NewProc("SetFocus").Call(p.nav[statusRequests])
+		}
+		return
+	}
 	s := w.snapshot()
 	url := consoleOrigin(s.ConsoleURL)
 	if action == trayDiagnostics {
@@ -452,33 +494,112 @@ func (w *trayWindow) launch(action uintptr) {
 			return
 		}
 	}
-	if action == trayRequest {
+	if action == trayBrowser {
 		var err error
 		url, err = RequestURL(s)
 		if err != nil {
 			return
 		}
+		w.panel.browser = true
+		w.panel.selectPage(statusRequests)
+		w.fetchCode()
 	}
 	if url == "" {
 		return
 	}
 	result, _, _ := openConsoleURL.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("open"))),
 		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(url))), 0, 0, 1)
-	if action == trayRequest {
-		// The link stays the same. A code, if the service has one, opens on
-		// the Requests page next to the browser.
-		w.fetchCode(true)
-	}
 	if result <= 32 {
 		w.dialog("The default browser could not open the VERNIMP console.")
 	}
 }
 
-// fetchCode reads the service's request pipe off the UI thread. show asks
-// for the Requests page to open when a code arrives.
-func (w *trayWindow) fetchCode(show bool) {
+// Only an explicit button activation can enter this path. Keep the pending
+// result on the tray when the panel closes or the person leaves the page.
+func (w *trayWindow) beginSend() {
+	p := &w.panel
+	if p.page != statusRequests || p.browser || p.availability != sendReady || p.outcome != sendReady {
+		return
+	}
 	w.stateMu.Lock()
-	w.codeShow = w.codeShow || show
+	if w.outcome != sendReady || sendAvailability(w.status, w.clock.Now()) != sendReady ||
+		p.last.rows[0][1] != w.status.Hostname || p.last.rows[1][1] != trayValue(w.status.Server) {
+		w.stateMu.Unlock()
+		w.updateStatus()
+		return
+	}
+	w.outcome = sendPending
+	w.stateMu.Unlock()
+	w.updateStatus()
+	go func() {
+		result := w.submit()
+		w.stateMu.Lock()
+		w.outcome = result
+		w.stateMu.Unlock()
+		postTrayMessage.Call(uintptr(w.hwnd), traySendReady, 0, 0)
+	}()
+}
+
+func sendAvailability(s Status, now time.Time) sendResult {
+	if !requestHost.MatchString(s.Hostname) || s.LastContact.IsZero() || now.Sub(s.LastContact) > 15*time.Minute {
+		return sendOffline
+	}
+	switch s.Condition {
+	case "connected", "operation_refused", "local_hold", "identity_expiring":
+		if !s.DirectRequests {
+			return sendOlder
+		}
+		return sendReady
+	default:
+		return sendOffline
+	}
+}
+
+func (p *statusWindow) directContent() statusContent {
+	c := statusContent{title: "Certificate requests", rows: [4][2]string{
+		{"This computer", p.last.rows[0][1]},
+		{"Destination", "An administrator chooses"},
+		{"Installation", "Nothing is installed"},
+		{"Decision", "Ask an administrator"},
+	}}
+	state := p.outcome
+	if state == sendReady {
+		state = p.availability
+	}
+	switch state {
+	case sendReady:
+		c.summary = "Request a certificate for this computer without a code or sign-in."
+	case sendPending:
+		c.summary = "Sending your request…"
+	case sendAccepted:
+		c.summary = "Request sent for review. If the same request was already waiting, VERNIMP kept it."
+	case sendBusy:
+		c.summary = "The agent is busy. Nothing was sent. Wait a few seconds, then choose Back and Send request."
+	case sendUnavailable:
+		c.summary = "The service is unavailable. Nothing was sent. Ask an administrator to check the agent."
+	case sendIdentity:
+		c.summary = "VERNIMP couldn’t confirm this computer’s identity. Ask an administrator to check enrollment."
+	case sendRefused:
+		c.summary = "VERNIMP refused the request. Ask an administrator to check whether requests are allowed."
+	case sendUnsupported:
+		c.summary = "This server doesn’t support direct requests. Ask an administrator about an update."
+	case sendConflict:
+		c.summary = "No request was added. Another may be waiting. Check with an administrator."
+	case sendLimited:
+		c.summary = "Too many requests. Nothing was sent for review. Please wait."
+	case sendOffline:
+		c.summary = "The agent needs a connection to VERNIMP. Check the Status page."
+	case sendOlder:
+		c.summary = "Direct requests need a newer agent service. Ask an administrator about an update."
+	default:
+		c.summary = "VERNIMP may have received this request. Ask an administrator before sending another."
+	}
+	return c
+}
+
+// The manual code belongs only to the browser fallback.
+func (w *trayWindow) fetchCode() {
+	w.stateMu.Lock()
 	if w.codeFetching {
 		w.stateMu.Unlock()
 		return
@@ -489,14 +610,8 @@ func (w *trayWindow) fetchCode(show bool) {
 		code, expires := ReadRequestCode(context.Background(), w.clock)
 		w.stateMu.Lock()
 		w.code, w.codeExpires, w.codeRead, w.codeFetching = code, expires, w.clock.Now(), false
-		show := w.codeShow
-		w.codeShow = false
 		w.stateMu.Unlock()
-		var wParam uintptr
-		if show {
-			wParam = 1
-		}
-		postTrayMessage.Call(uintptr(w.hwnd), trayCodeReady, wParam, 0)
+		postTrayMessage.Call(uintptr(w.hwnd), trayCodeReady, 0, 0)
 	}()
 }
 
@@ -527,25 +642,8 @@ func (w *trayWindow) forgetRequestCode() {
 	w.stateMu.Unlock()
 }
 
-func (w *trayWindow) codeArrived(show bool) {
-	code, validity := w.requestCodeView()
-	if show && code != "" {
-		p := &w.panel
-		if p.hwnd == 0 {
-			if w.buildStatus() == 0 {
-				w.forgetRequestCode()
-				w.dialog(requestCodeDialog(requestHostName(w.snapshot()), code, validity))
-				return
-			}
-			user32.NewProc("ShowWindow").Call(p.hwnd, 5)
-		}
-		w.updateStatus()
-		p.selectPage(statusRequests)
-		foregroundTrayWindow.Call(p.hwnd)
-		user32.NewProc("SetFocus").Call(p.nav[statusRequests])
-		return
-	}
-	if w.panel.hwnd == 0 || w.panel.page != statusRequests {
+func (w *trayWindow) codeArrived() {
+	if !w.panel.browser {
 		// A read that finishes after the person left the Requests page.
 		w.forgetRequestCode()
 	}
@@ -569,12 +667,19 @@ const (
 	statusRequest     = "Request certificate…"
 	statusSetup       = "Console setup"
 	statusDiagnostics = "Certificates and bindings"
+	statusSend        = "Send request"
+	statusBrowser     = "Open in browser"
+	statusBack        = "Back"
+	statusCodeHelp    = "About this code…"
 )
 
 type statusWindow struct {
 	width, height                                             int32
 	compact                                                   bool
 	hwnd, heading, summary, setup, open, request, diagnostics uintptr
+	send, browserButton, back, codeHelp                       uintptr
+	browser                                                   bool
+	outcome, availability                                     sendResult
 	font, headline, label, brand                              uintptr
 	labels, values, nav                                       [4]uintptr
 	icon                                                      windows.Handle
@@ -703,6 +808,11 @@ func (w *trayWindow) buildStatusForArea(area trayRect) uintptr {
 	p.setup = control(statusSetup, 154, actionY, buttonWidth, 42, p.label, traySetup)
 	p.open = control(statusOpen, 154, actionY, buttonWidth, 42, p.label, trayOpen)
 	p.request = control(statusRequest, 166+buttonWidth, actionY, buttonWidth, 42, p.label, trayRequest)
+	// Keep Send away from the position of Request certificate and Back.
+	p.send = control(statusSend, 154, actionY, buttonWidth, 42, p.label, traySendRequest)
+	p.browserButton = control(statusBrowser, 166+buttonWidth, actionY, buttonWidth, 42, p.label, trayBrowser)
+	p.back = control(statusBack, 166+buttonWidth, actionY, buttonWidth, 42, p.label, trayBack)
+	p.codeHelp = control(statusCodeHelp, 154, actionY, buttonWidth, 42, p.label, trayCodeHelp)
 	closeButton := control("Close", uintptr(p.width)-44, 4, 40, 40, p.font, 2)
 	if !complete {
 		w.closeStatus()
@@ -724,9 +834,17 @@ func (w *trayWindow) updateStatus() {
 	origin := consoleOrigin(s.ConsoleURL)
 	_, err := RequestURL(s)
 	_, inspectErr := diagnosticsURL(s)
+	w.stateMu.Lock()
+	outcome := w.outcome
+	w.stateMu.Unlock()
+	availability := sendAvailability(s, w.clock.Now())
+	if !p.browser || err != nil {
+		p.browser = false
+		w.forgetRequestCode()
+	}
 	code, validity := w.requestCodeView()
 	if p.background != nil && p.last == v && p.contrast == contrast && p.origin == origin && p.canRequest == (err == nil) && p.canInspect == (inspectErr == nil) &&
-		p.code == code && p.validity == validity {
+		p.code == code && p.validity == validity && p.outcome == outcome && p.availability == availability {
 		return
 	}
 	if p.background == nil || p.icon == 0 || p.last.glyph != v.glyph || p.contrast != contrast {
@@ -740,6 +858,7 @@ func (w *trayWindow) updateStatus() {
 	}
 	p.last, p.contrast, p.origin, p.canRequest = v, contrast, origin, err == nil
 	p.canInspect = inspectErr == nil
+	p.outcome, p.availability = outcome, availability
 	p.code, p.validity = code, validity
 	p.selectPage(p.page)
 }
@@ -747,6 +866,10 @@ func (w *trayWindow) updateStatus() {
 func (p *statusWindow) selectPage(page int) {
 	p.page = page
 	c := p.last.contentWithCode(page, p.origin, p.canRequest, p.code, p.validity)
+	requests := page == statusRequests
+	if requests && !p.browser {
+		c = p.directContent()
+	}
 	set := func(h uintptr, text string) {
 		traySetText.Call(h, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(text))))
 	}
@@ -781,9 +904,14 @@ func (p *statusWindow) selectPage(page int) {
 		show(p.values[i], page != statusOverview)
 	}
 	show(p.diagnostics, page == statusOverview && p.canInspect)
-	show(p.setup, p.origin == "" && (page == statusOverview || page == statusRequests))
-	show(p.open, p.origin != "")
-	show(p.request, p.canRequest)
+	show(p.setup, p.origin == "" && page == statusOverview)
+	show(p.open, p.origin != "" && !requests)
+	show(p.request, !requests && (p.canRequest || p.availability == sendReady))
+	direct := requests && !p.browser && p.outcome == sendReady
+	show(p.send, direct && p.availability == sendReady)
+	show(p.browserButton, direct && p.canRequest)
+	show(p.back, requests && !direct && p.outcome != sendPending)
+	show(p.codeHelp, requests && p.browser && p.code != "")
 	user32.NewProc("RedrawWindow").Call(p.hwnd, 0, 0, 0x85) // invalidate, erase and include children
 }
 
@@ -918,24 +1046,36 @@ func (p *statusWindow) drawButton(d *statusDrawItem) {
 	text := ""
 	label := r
 	switch d.id {
-	case trayOpen, trayRequest, traySetup, trayDiagnostics:
-		text = statusOpen
-		if d.id == trayRequest {
+	case trayOpen, trayRequest, traySetup, trayDiagnostics, traySendRequest, trayBrowser, trayBack, trayCodeHelp:
+		switch d.id {
+		case trayOpen:
+			text = statusOpen
+		case trayRequest:
 			text = statusRequest
-		} else if d.id == traySetup {
+		case traySetup:
 			text = statusSetup
-		}
-		if d.id == trayDiagnostics {
+		case trayDiagnostics:
 			text = statusDiagnostics
+		case traySendRequest:
+			text = statusSend
+		case trayBrowser:
+			text = statusBrowser
+		case trayBack:
+			text = statusBack
+		case trayCodeHelp:
+			text = statusCodeHelp
 		}
 		primary := uint32(trayOpen)
 		switch {
+		case p.page == statusRequests:
+			primary = traySendRequest
+			if p.availability != sendReady {
+				primary = trayBrowser
+			}
 		case p.origin == "":
 			primary = traySetup
 		case p.page == statusOverview && p.canInspect:
 			primary = trayDiagnostics
-		case p.page == statusRequests && p.canRequest:
-			primary = trayRequest
 		}
 		fill := t.secondary
 		if d.id == primary {

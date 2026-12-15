@@ -300,7 +300,8 @@ The host must be **active**. A request can be made while it is in **Inspect only
 
 ### Ask from the computer
 
-- **Windows.** Right-click the VERNIMP tray icon and choose **Request certificate…**. The browser opens the console page for this computer. When the server offers a code, the agent's status window opens on its **Requests** page and shows the code there. The menu item is missing until an administrator sets an HTTPS address in **Settings → Console address** and the agent has reported a full DNS host name. The tray then offers **Console setup…** instead.
+- **Windows.** Right-click the VERNIMP tray icon and choose **Request certificate…**. Check **This computer**, then choose **Send request**. The agent uses this computer’s enrolled identity. You need no code, browser, console address or sign-in. An administrator decides whether to continue and where the certificate goes. Opening the page sends nothing.
+- **Windows with a browser.** Choose **Open in browser** instead if you want to suggest a destination or use a console account. The tray shows a one-use code when available. You can enter the code in the browser or sign in. The link needs an HTTPS address in **Settings → Console address** and a reported host name.
 - **Linux with a browser.** Run `sudo vernimp-agent request` in a terminal. It prints a link to open in a trusted browser on any computer and, when one is available, the request code. Redirected output contains only the link, never the code.
 - **Linux without a browser.** Run `sudo vernimp-agent request --submit`. The agent sends the request with its enrolled identity, so no code or browser is needed. To suggest a destination, add `--destination nginx`, `tomcat`, `openclaw` or `files`. Without the option, the administrator chooses. Windows has no `--submit`; use the tray.
 
@@ -326,7 +327,9 @@ The tray and `sudo vernimp-agent request` show the code from the agent's latest 
 
 ### What the person who asked sees
 
-Nothing after sending. The tray and the Linux command never show whether the request was approved, declined or completed. They say only that an administrator decides. Ask an administrator about the outcome.
+The tray and Linux command show whether VERNIMP accepted the request for review. Only an administrator can see the decision. Sending installs nothing.
+
+On Windows, the service sends at most one direct request between successful check-ins, while it has time before the next one. If it is busy, nothing is queued. Wait a few seconds, choose **Back**, then choose **Send request**. If VERNIMP may have received the request, ask an administrator to check **Requests → From enrolled computers** before sending another. The tray never sends again on its own.
 
 - **Sending the same request again** while it is still waiting keeps the existing one. No second request is created.
 - **A different destination** while one request is waiting is refused (HTTP 409). Ask an administrator to decide the waiting request first. The request code stays valid.
@@ -399,7 +402,9 @@ When `NTDS\My` is empty, choose **Check LDAPS setup…**. The [runbook](../RUNBO
 
 On a server that requests `ldaps-served-names`, Windows payload 1.1.32 or later can identify the certificate on port 636 by its Windows friendly name, subject CN, issuer and up to four DNS SANs. The agent reports these only for the matching local certificate during the explicit check. Names outside the display rules are omitted. Use a descriptive friendly name without sensitive information. The Windows thumbprint helps locate the entry in MMC. SHA-256 still identifies the leaf. An older agent can show a subject and DNS names from the last inspection when its fingerprint matches.
 
-If Windows already serves an unmanaged certificate, select that same entry in the empty service store as described in the runbook. Once **Check NTDS selection** confirms the match, use regular delivery. Local consent below applies only to first activation or adoption through VERNIMP.
+If Windows already serves a certificate outside VERNIMP, start with **Check LDAPS setup…**. When the service store is empty and the agent can use that local certificate, give local consent as described below. Choose **Review selection…** and check the controller and the certificate on port 636. **Select current certificate…** selects that certificate in the service store. It sends no key and leaves the new version on hold.
+
+After the console checks the selection, choose **Review delivery…** to review the intended version and all destinations. **Resume delivery** continues a stopped delivery. If the console directs you to Windows instead, follow the manual steps in the [runbook](../RUNBOOK.md#set-up-ldaps-on-a-domain-controller-for-the-first-time) and choose **Check NTDS selection**.
 
 - **Check LDAPS setup…** only reads. If one certificate is already selected in `NTDS\My` and port 636 serves it, no first setup is needed: ordinary delivery rotates it.
 - **Adoption** pins the certificate port 636 already serves. Nothing is imported. **First activation** is offered only when port 636 serves nothing and Windows has no other certificate it could select; only then is the version imported with its private key.
@@ -548,7 +553,8 @@ To retire a host permanently, also choose **Hosts → Remove host…** in the co
 | Windows exit 22 or 23 | Do not enroll again. Open setup interactively, or check **Hosts**. |
 | Tray shows a grey slash | The agent is waiting, updating or disconnected. A gap of more than 15 minutes counts as disconnected. |
 | Delivery refused with a cause code | Open the delivery in the console. The cause names the check that failed. |
-| No **Request certificate…** in the tray menu | Set an HTTPS address in **Settings → Console address** and check that the host reports its full DNS name. |
+| No **Send request** in the Windows tray | Open **Request certificate…** and check **Status**. The service must be connected and support direct requests. If the agent needs an update, ask an administrator or use **Open in browser** when available. |
+| No **Open in browser** on the request page | Ask an administrator to set an HTTPS address in **Settings → Console address** and check that the host reports its full DNS name. Direct requests work without this setting. |
 | The console refuses the request code | The code was used, expired or withdrawn by a server restart. Wait for the agent's next contact and use the new code. A waiting request for another destination is refused separately, and the code stays valid. See [Enter the request in the console](#enter-the-request-in-the-console). |
 | `request --submit` reports HTTP 409 | A request for another destination is waiting, or the host's state does not allow requests. Ask an administrator. |
 | Deliveries started right after **Allow delivery…** | A version issued while the host was in Inspect only was waiting. See [Inspect and confirm before delivery](#inspect-and-confirm-before-delivery). |

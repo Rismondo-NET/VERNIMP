@@ -163,16 +163,18 @@ func (s *Server) startBindingInitialization(c *call) (int, any, error) {
 	if err != nil {
 		return initializationRefused(err)
 	}
-	d := started.Deployment
-	return made(initializationStarted{ApprovalID: started.ApprovalID, Job: viewJob(started.Job),
-		Deployment: initializationDeployment{ID: d.ID, State: d.State, Stage: d.Stage, Mode: d.Mode, CertificateID: d.CertificateID,
-			ConsumerID: d.ConsumerID, VersionID: d.VersionID, JobID: d.JobID}})
+	out := initializationStarted{ApprovalID: started.ApprovalID, Job: viewJob(started.Job)}
+	if d := started.Deployment; d.ID != "" {
+		out.Deployment = &initializationDeployment{ID: d.ID, State: d.State, Stage: d.Stage, Mode: d.Mode, CertificateID: d.CertificateID,
+			ConsumerID: d.ConsumerID, VersionID: d.VersionID, JobID: d.JobID}
+	}
+	return made(out)
 }
 
 type initializationStarted struct {
-	ApprovalID string                   `json:"approvalId"`
-	Deployment initializationDeployment `json:"deployment"`
-	Job        jobView                  `json:"job"`
+	ApprovalID string                    `json:"approvalId"`
+	Deployment *initializationDeployment `json:"deployment,omitempty"`
+	Job        jobView                   `json:"job"`
 }
 
 // initializationDeployment names the delivery of a started first setup; its

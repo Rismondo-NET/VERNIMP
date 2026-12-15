@@ -11,6 +11,31 @@ export async function deviceRequestWalk(page, url, setAnswers, base) {
   });
   const first = page.requests.length;
   const writes = () => page.requests.slice(first).filter(r => r.method === 'POST');
+  // Filling a collapsed input still works in automation. Check what a person can see.
+  const checkCodeEntry = async () => {
+    await page.fill('#device-code', 'ABCDE FGHJK');
+    const layout = () => page.eval(`(() => {
+      const field = document.querySelector('#device-code');
+      const toggle = document.querySelector('#device-code-reveal');
+      const a = field.getBoundingClientRect(), b = toggle.getBoundingClientRect();
+      return {
+        input: a.width, button: b.width, gap: b.left - a.right,
+        aligned: a.top === b.top && a.bottom === b.bottom,
+        fits: field.scrollWidth <= field.clientWidth && b.right <= innerWidth && a.left >= 0
+      };
+    })()`);
+    const masked = await layout();
+    assert.ok(masked.input > masked.button && masked.button > 0 && masked.gap > 0 &&
+      masked.aligned && masked.fits, `Code field and reveal button: ${JSON.stringify(masked)}`);
+    for (const type of ['text', 'password']) {
+      await page.eval("document.querySelector('#device-code-reveal').focus()");
+      await page.click('#device-code-reveal');
+      assert.equal(await page.eval('document.activeElement.id'), 'device-code');
+      assert.equal(await page.eval('document.activeElement.type'), type);
+      assert.equal(await page.eval('document.activeElement.value'), 'ABCDE FGHJK');
+      assert.deepEqual(await layout(), masked);
+    }
+  };
   await page.size(390, 844);
   await setAnswers({ health: base.health, 'auth/options': {} }, [
     route('GET', 'session', { code: 401, body: { error: 'sign in' } }),
@@ -21,6 +46,10 @@ export async function deviceRequestWalk(page, url, setAnswers, base) {
   const waitForm = () => page.wait("document.querySelector('#device-code')", 'request with a local code', 5000);
   await waitForm();
   assert.match(await page.text('#gate'), /dc\.lab\.example\.test/);
+  for (const width of [730, 320, 390]) {
+    await page.size(width, 844);
+    await checkCodeEntry();
+  }
   assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'));
   await page.click('#device-sign-in');
   await page.wait("document.querySelector('#sign-in-form')", 'optional sign-in', 5000);
@@ -84,6 +113,10 @@ export async function deviceRequestWalk(page, url, setAnswers, base) {
   await page.wait("document.querySelector('[data-action=request-with-code]')", 'no team fallback', 5000);
   await page.click('[data-action=request-with-code]');
   await waitForm();
+  await checkCodeEntry();
+  await page.size(320, 844);
+  await checkCodeEntry();
+  await page.size(1280, 900);
   await page.click('#device-sign-in');
   assert.equal(await page.exists('#device-code'), false);
   assert.equal(writes().length, 3);

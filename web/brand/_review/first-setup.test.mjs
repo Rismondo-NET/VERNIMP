@@ -73,11 +73,121 @@ const selection = (entry = { fingerprint: fp('b'), has_key: true }) => ({
 });
 const localLeaf = { present: true, fingerprint: fp('f'), has_key: true, key_usable: true, names_dc: true, valid_now: true, usage: 'server_auth', managed: false };
 
+function pinCurrent() {
+  const baseline = localLeaf.fingerprint;
+  const target = versions[0].fingerprint;
+  const preflight = 'op_preflight0001';
+  return observed({ state: 'pin_current', baseline }, {
+    probe: { outcome: 'certificate', fingerprint: baseline }, served: { ...localLeaf },
+    served_names: { friendly_name: 'Directory <server>', common_name: host.hostname, dns_names: [host.hostname], issuer: 'Lab issuer' },
+    machine: { state: 'read', count: 2, candidates: [{ fingerprint: fp('a') }, localLeaf] },
+    ntds: { state: 'absent', count: 0 }, target: { present: false, fingerprint: target },
+  }, { consumerId: consumer(ldaps()).id, bindingId: ldaps().id, hostId: host.id, preflight, target,
+    offer: { mode: 'pin_current', baseline, target, versionId: versions[0].id, preflight } });
+}
+
 function decision(V, view) {
   const flow = V.firstSetup.newFlow(consumer(ldaps()), ldaps());
   const d = V.firstSetup.decide(flow, view);
   return { ...d, text: [d.title, d.body?.text || ''].join(' '), primary: d.primary?.label || '', secondary: d.secondary?.label || '' };
 }
+
+test('preparation clearly separates the served leaf from the intended version and asks for local permission only if missing', () => {
+  const V = consoleFor('admin');
+  const view = pinCurrent();
+  const d = decision(V, view);
+  assert.equal(d.primary, 'Review selection…');
+  assert.match(d.text, /In use now on port 636.*Directory &lt;server&gt;.*Lab issuer.*For delivery later.*DC certificate · Version 3/s);
+  assert.match(d.text, /<details.*Certificate details and fingerprints.*f{64}.*c{64}.*<\/details>/s);
+  assert.doesNotMatch(d.text, /MMC|INITIALIZE|Review delivery|adopt|activate|<server>|a{64}/i);
+  assert.doesNotMatch(d.text, IDS);
+  assert.equal(d.delivery, undefined);
+  for (const change of [{ facts: { ...view.facts, consent: false } }, { assessment: { ...view.assessment, localConsent: false } }]) {
+    const result = decision(V, { ...view, ...change });
+    assert.equal(result.primary, 'Check again after consent');
+    assert.match(result.text, /VERNIMP-Setup\.exe.*INITIALIZE.*Allow for 24 hours/s);
+    assert.doesNotMatch(result.text, /MMC|PowerShell|Review selection/);
+  }
+});
+
+test('a preparation needs the exact current check, local key, empty store and distinct offered version', () => {
+  const V = consoleFor('admin');
+  const view = pinCurrent();
+  const bad = [
+    { offer: null }, { status: 'failed' }, { stale: true }, { superseded: true }, { hostId: 'other' },
+    { bindingId: 'other' }, { consumerId: 'other' }, { target: fp('a') }, { versionId: versions[1].id },
+    ...[{ mode: 'first_activation' }, { baseline: fp('a') }, { preflight: 'other' }, { versionId: versions[1].id }, { target: fp('a') }]
+      .map(change => ({ offer: { ...view.offer, ...change } })),
+    ...[{ needsImport: true }, { baseline: fp('a') }, { state: 'adopt_served' }]
+      .map(change => ({ assessment: { ...view.assessment, ...change } })),
+    ...[{ ntds: { state: 'unavailable', count: 0 } }, { ntds: { state: 'read', count: 1 } }, { pending: {} },
+      { machine: { state: 'unavailable' } }, { target: { fingerprint: fp('a') } }, { probe: { outcome: 'unknown' } },
+      ...[{ has_key: false }, { key_usable: false }, { names_dc: false }, { usage: 'any' }, { valid_now: false },
+        { present: false }, { fingerprint: fp('a') }].map(change => ({ served: { ...view.facts.served, ...change } }))]
+      .map(change => ({ facts: { ...view.facts, ...change } })),
+  ];
+  for (const change of bad) {
+    const d = decision(V, { ...view, ...change });
+    assert.doesNotMatch([d.text, d.primary].join(' '), /Review selection|Review delivery|MMC|Review adoption/, JSON.stringify(change));
+    assert.equal(d.delivery, undefined);
+  }
+  for (const role of ['operator', 'scoped', 'viewer']) assert.equal(decision(consoleFor(role), view).primary, '');
+});
+
+test('after preparation only a new read of that selection can return to the original delivery', () => {
+  const V = consoleFor('admin');
+  const prepared = pinCurrent();
+  const target = versions[0];
+  const deployment = { id: 'dep_sample', jobId: 'job_sample', mode: 'deploy', state: 'needs_attention', versionId: target.id,
+    versionNumber: target.number, versionFingerprint: target.fingerprint, failure: { code: 'binding_ldaps_store_empty' } };
+  const binding = ldaps({ deployment });
+  const c = consumer(binding);
+  const flow = { ...V.firstSetup.newFlow(c, binding), prepared: { ...prepared.offer, hostId: host.id, bindingId: binding.id, consumerId: c.id },
+    refreshed: { consumer: c, binding }, jobId: 'job_fresh' };
+  const baseline = prepared.assessment.baseline;
+  const rotation = { ...prepared, offer: undefined, assessment: { state: 'rotation', baseline }, preflight: 'op_new', jobId: flow.jobId,
+    facts: { ...prepared.facts, ntds: { state: 'read', count: 1, entries: [{ fingerprint: baseline, has_key: true }] } } };
+  assert.match(V.firstSetup.decide(flow, rotation).delivery.text, /data-action="retry-delivery".*data-deployment="dep_sample"/);
+  for (const change of [{ preflight: prepared.preflight }, { jobId: 'job_other' }, { hostId: 'other' }, { stale: true }, { superseded: true },
+    { status: 'failed' }, { target: fp('d') }, { versionId: versions[1].id }, { facts: selection() }, { facts: { ...rotation.facts, pending: {} } },
+    { facts: selection(), assessment: { state: 'rotation', baseline: fp('b') } }, prepared]) {
+    const d = V.firstSetup.decide(flow, { ...rotation, ...change });
+    assert.ok(!d.delivery && !/Review/.test(d.primary?.label || ''), JSON.stringify(change));
+  }
+  assert.ok(!V.firstSetup.decide({ ...flow, refreshed: null }, rotation).delivery);
+  const newer = { id: 'newer', number: 4, fingerprint: fp('d') };
+  const another = ldaps({ deployment, versions: [newer, ...versions] });
+  assert.equal(V.firstSetup.newFlow(consumer(another), another).versionId, target.id, 'the waiting version is the default');
+  const other = { ...prepared, versionId: versions[1].id, target: versions[1].fingerprint,
+    facts: { ...prepared.facts, target: { present: false, fingerprint: versions[1].fingerprint } },
+    offer: { ...prepared.offer, versionId: versions[1].id, target: versions[1].fingerprint } };
+  assert.equal(V.firstSetup.decide({ ...V.firstSetup.newFlow(c, binding), versionId: other.versionId }, other).primary.label, 'Check version 3');
+});
+
+test('a selection job links to its binding, never claims delivery, and cannot be resumed after 24 hours', async () => {
+  const V = consoleFor('admin', [...SCRIPTS, 'views-ops']);
+  const b = ldaps(), c = consumer(b);
+  const job = { id: 'job_setup01', kind: 'initialize_binding', subjectId: b.id, subjectType: 'binding', approvalId: 'apr_one', state: 'succeeded', steps: [] };
+  const approval = { id: job.approvalId, action: job.kind, usedBy: job.id, usedAt: '2026-12-13T09:00:00Z',
+    objects: [{ type: 'binding', id: b.id }, { type: 'consumer', id: c.id }] };
+  V.teamAccess = async () => ({ teams: [] });
+  V.api.call = async (name) => ({ job: { ...job }, approvals: { approvals: [approval] }, hosts: { hosts: [host] },
+    consumers: { consumers: [c] }, certificates: { certificates: [] }, deployments: { deployments: [] } })[name];
+  const show = async () => V.views.job.render(await V.views.job.load({ id: job.id })).text;
+  const done = await show();
+  assert.match(done, /Select the current LDAPS certificate/);
+  assert.match(done, /Check LDAPS again before reviewing delivery/);
+  assert.ok(done.includes(V.firstSetup.href(c.id, b.id).replace('&', '&amp;')));
+  assert.doesNotMatch(done, /Verified|Delivered|data-action="retry-job"/);
+  job.state = 'needs_attention';
+  const expired = await show();
+  assert.match(expired, /24-hour retry period has ended/);
+  assert.doesNotMatch(expired, /data-action="retry-job"/);
+  approval.usedAt = '2026-12-13T09:00:01Z';
+  assert.match(await show(), /data-action="retry-job"/);
+  approval.usedBy = 'different';
+  assert.doesNotMatch(await show(), /#consumers\//);
+});
 
 test('an empty NTDS store with a served leaf reads as adoption, a true first setup as first activation, never mixed up', () => {
   const V = consoleFor('admin');
@@ -299,6 +409,8 @@ test('approvals and jobs name a first setup by its intent, never by the canonica
   assert.equal(V.approvals.ACTION_WORDS.initialize_binding, 'Set up one binding for the first time');
   const objects = V.approvals.objectsOf({ named: [{ type: 'binding_initialization', id: JSON.stringify({ observation: 'op_x', mode: 'adopt_served', baseline: fp('b'), target: fp('b') }) }] }, [], new Map());
   assert.equal(objects[0].name, 'Adopt the certificate that is served');
+  const selection = V.approvals.objectsOf({ named: [{ type: 'binding_initialization', id: JSON.stringify(pinCurrent().offer) }] }, [], new Map());
+  assert.equal(selection[0].name, 'Select the current certificate before a separate delivery');
   assert.match(V.approvals.objectList(objects).text, /First setup/);
   assert.doesNotMatch(V.approvals.objectList(objects).text, /observation|op_x/);
 });

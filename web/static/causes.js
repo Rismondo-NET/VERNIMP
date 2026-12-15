@@ -60,6 +60,7 @@
   // ---- evidence --------------------------------------------------------------------------------
   /** Words for the states the server names in evidence (approved, found) where they are not causes themselves. */
   const ENUM_WORDS = {
+    pin_current: 'Select the current certificate before delivery',
     first_activation: 'A first activation', adopt_served: 'Adopting the served certificate', no_certificate: 'Nothing served or selectable',
     closed_without_certificate: 'Closed the connection without a certificate', not_found: 'Not found',
   };

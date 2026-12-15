@@ -309,6 +309,23 @@ Describe 'Loopback worker channel with actual Go server code' {
             if ([IO.File]::Exists($log)) { [IO.File]::ReadAllText($log) | Should -Not -Match $idle.RequestCode }
         }
     }
+    It 'requests a certificate over the enrolled channel with no destination or code' {
+        { Invoke-WorkerRequest $ctx 'certificate-requests' @{destination='iis'} } | Should -Throw -ExpectedMessage 'protocol_field'
+        { Invoke-WorkerRequest $ctx 'certificate-requests' -ReportBody '{}' } | Should -Throw -ExpectedMessage 'protocol_field'
+        $pending = New-WorkerContext $TestDrive $ctx.Origin $root $ctx.Clock
+        { Invoke-WorkerRequest $pending 'certificate-requests' } | Should -Throw -ExpectedMessage 'identity_required'
+        try {
+            Set-Fixture 'code_all'
+            foreach ($attempt in 1..2) {
+                $reply = Invoke-WorkerRequest $ctx 'certificate-requests'
+                $reply.Status | Should -Be 202
+                $reply.Value | Should -BeNullOrEmpty
+                $reply.RequestCode | Should -BeExactly ''
+            }
+            Set-Fixture 'unavailable'
+            (Invoke-WorkerRequest $ctx 'certificate-requests').Status | Should -Be 503
+        } finally { Set-Fixture 'normal' }
+    }
     It 'reads the certificate-details feature from each poll for itself' {
         try {
             Set-Fixture 'details_feature'

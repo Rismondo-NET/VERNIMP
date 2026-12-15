@@ -316,6 +316,7 @@ api:PUT /api/v1/settings/device-addresses
 api:POST /api/v1/settings/device-addresses/reauth
 setting:PUT /api/v1/settings/device-addresses#revision
 setting:PUT /api/v1/settings/device-addresses#environment
+setting:PUT /api/v1/settings/device-addresses#fromEnvironment
 setting:PUT /api/v1/settings/device-addresses#action
 setting:PUT /api/v1/settings/device-addresses#addresses
 `},

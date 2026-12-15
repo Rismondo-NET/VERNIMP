@@ -369,7 +369,7 @@
             ${head}
             <p>${need.coveredByKind === 'standing'
                 ? html`A <strong>standing approval</strong> (<a href="#approvals">${need.coveredBy}</a>) covers this action.`
-                : need.action === 'retire_import' && spec.question?.action === 'retry' && need.message
+                : ['retire_import', 'retry'].includes(need.action) && spec.question?.action === 'retry' && need.message
                   ? html`${need.message} <a href="#approvals">View approvals</a>`
                   : html`A <strong>single-use approval</strong> (<a href="#approvals">${need.coveredBy}</a>) covers this. Starting the action uses it up.`}</p>
             ${objectList(state.objects)}
@@ -1329,6 +1329,7 @@
   function initializationName(id) {
     let mode = '';
     try { mode = JSON.parse(id)?.mode || ''; } catch { /* not readable: say what it is */ }
+    if (mode === 'pin_current') return 'Select the current certificate before a separate delivery';
     return mode === 'adopt_served' ? 'Adopt the certificate that is served' : mode === 'first_activation' ? 'First activation of a version' : 'First setup of a binding';
   }
   function nameOf(map, type, id, templateVersionLabels) {

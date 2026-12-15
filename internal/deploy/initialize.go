@@ -144,7 +144,7 @@ func (d *Deployer) readInitSubject(ctx context.Context, q store.Querier, r Initi
 		return s, initRefused(causes.InitializeAdoptOtherLeaf, map[string]any{"binding": s.binding.ID,
 			"baseline": r.Initialization.Baseline, "target": r.Initialization.Target})
 	}
-	if s.adapter.Manifest().Capabilities.ReceivesPrivateKey && r.Initialization.Mode == approval.InitializeFirstActivation && s.version.KeySecretID == "" {
+	if s.adapter.Manifest().Capabilities.ReceivesPrivateKey && r.Initialization.Mode != approval.InitializeAdoptServed && s.version.KeySecretID == "" {
 		return s, fmt.Errorf("%w: this certificate version uses a private key held outside VERNIMP", approval.ErrInvalid)
 	}
 	if revoked, err := store.IsVersionRevoked(ctx, q, s.version.ID); err != nil || revoked {
@@ -206,21 +206,22 @@ func InitializationDeploymentID(requestKey string) string {
 	return "dep_" + hex.EncodeToString(sum[:12])
 }
 
-// SubmitInitialization creates, in the caller's transaction, the deployment
-// of one first setup and its job, and spends the single-use approval that
-// names exactly this first setup. The place is recorded by the job's first
-// step, after admission. The same request key returns what it created before.
+// SubmitInitialization admits one first setup under its own approval. A
+// preparation has a binding subject and no deployment to credit or verify.
 func (d *Deployer) SubmitInitialization(ctx context.Context, tx *sql.Tx, eng TxSubmitter, r InitializationRequest) (store.Deployment, engine.Job, bool, error) {
 	var job engine.Job
 	if r.RequestKey == "" {
 		return store.Deployment{}, job, false, fmt.Errorf("%w: a first setup needs a request key", approval.ErrInvalid)
 	}
 	id := InitializationDeploymentID(r.RequestKey)
-	if existing, err := store.GetDeployment(ctx, tx, id); err == nil && existing.JobID != "" {
-		j, err := engine.JobIn(ctx, tx, existing.JobID)
-		return existing, j, false, err
-	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return store.Deployment{}, job, false, err
+	pin := r.Initialization.Mode == approval.InitializePinCurrent
+	if !pin {
+		if existing, err := store.GetDeployment(ctx, tx, id); err == nil && existing.JobID != "" {
+			j, err := engine.JobIn(ctx, tx, existing.JobID)
+			return existing, j, false, err
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return store.Deployment{}, job, false, err
+		}
 	}
 	s, err := d.readInitSubject(ctx, tx, r)
 	if err != nil {
@@ -231,39 +232,45 @@ func (d *Deployer) SubmitInitialization(ctx context.Context, tx *sql.Tx, eng TxS
 		// The approval is spent with exactly what the caller reviewed.
 		sc = *r.approved
 	}
-	now := d.Clock.Now()
-	err = store.CreateDeployment(ctx, tx, store.Deployment{ID: id, VersionID: s.version.ID, ConsumerID: s.consumer.ID,
-		CertificateID: s.cert.ID, Created: now, Updated: now})
-	if err != nil && !errors.Is(err, store.ErrConflict) {
-		return store.Deployment{}, job, false, err
-	}
 	lock, err := LockKeyOf(ctx, tx, s.consumer.ConnectionProfileID)
 	if err != nil {
 		return store.Deployment{}, job, false, err
 	}
 	params := map[string]string{
-		ParamDeployment:                       id,
 		"action":                              approval.ActionInitializeBinding,
 		workerchan.InitializationParam:        r.Initialization.Ref().ID,
 		workerchan.InitializationBindingParam: s.binding.ID,
 		ParamWorkerHost:                       r.WorkerHost,
 	}
+	subjectType, subjectID, action := "deployment", id, "deployment.binding_initialization_queued"
+	if pin {
+		subjectType, subjectID, action = "binding", s.binding.ID, "binding.pin_current_queued"
+		params["certificate"], params["version"], params["consumer"] = s.cert.ID, s.version.ID, s.consumer.ID
+	} else {
+		params[ParamDeployment] = id
+		now := d.Clock.Now()
+		err = store.CreateDeployment(ctx, tx, store.Deployment{ID: id, VersionID: s.version.ID, ConsumerID: s.consumer.ID,
+			CertificateID: s.cert.ID, Created: now, Updated: now})
+		if err != nil && !errors.Is(err, store.ErrConflict) {
+			return store.Deployment{}, job, false, err
+		}
+	}
 	job, created, err := eng.SubmitTx(ctx, tx, engine.JobSpec{
-		Kind: KindInitialize, IdempotencyKey: "initialize_binding:" + r.RequestKey, SubjectType: "deployment", SubjectID: id,
+		Kind: KindInitialize, IdempotencyKey: "initialize_binding:" + r.RequestKey, SubjectType: subjectType, SubjectID: subjectID,
 		LockKey: lock, Params: params, Actor: r.Actor,
 		Admit: func(ctx context.Context, tx *sql.Tx, jobID string) (string, error) {
 			apv, err := d.Approvals.Admit(ctx, tx, sc, r.Actor, jobID)
 			if err != nil {
 				return "", err
 			}
-			return apv, d.Audit.AppendTx(ctx, tx, audit.Event{Actor: r.Actor, Action: "deployment.binding_initialization_queued",
-				ObjectType: "deployment", ObjectID: id, Detail: map[string]any{"job": jobID, "binding": s.binding.ID, "version": s.version.ID,
+			return apv, d.Audit.AppendTx(ctx, tx, audit.Event{Actor: r.Actor, Action: action,
+				ObjectType: subjectType, ObjectID: subjectID, Detail: map[string]any{"job": jobID, "binding": s.binding.ID, "version": s.version.ID,
 					"mode": r.Initialization.Mode, "baseline": r.Initialization.Baseline, "target": r.Initialization.Target,
 					"preflight": r.Initialization.Observation, "approval": apv}})
 		},
 	})
-	if err != nil {
-		return store.Deployment{}, job, false, err
+	if err != nil || pin {
+		return store.Deployment{}, job, created, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE deployments SET job_id=? WHERE id=? AND job_id=''`, job.ID, id); err != nil {
 		return store.Deployment{}, job, false, err
@@ -361,6 +368,9 @@ func InitializationScope(ctx context.Context, q store.Querier, job engine.Job) (
 	if err != nil {
 		return approval.Scope{}, err
 	}
+	if j.init.Mode == approval.InitializePinCurrent || job.SubjectType == "binding" {
+		return workerchan.PinCurrentScope(job)
+	}
 	dep, err := store.GetDeployment(ctx, q, job.Params[ParamDeployment])
 	if err != nil {
 		return approval.Scope{}, err
@@ -376,14 +386,16 @@ func (d *Deployer) InitializationHandler() engine.Handler { return initializer{d
 
 type initializer struct{ d *Deployer }
 
-func (h initializer) Steps(engine.Job) []engine.Step {
+func (h initializer) Steps(job engine.Job) []engine.Step {
 	d := h.d
-	return []engine.Step{
-		{Name: stepInitCheck, Do: h.check, Hosts: d.hosts},
-		{Name: stepInitImport, Do: h.importTarget, Reconcile: h.reconcileImport, Hosts: d.hosts},
-		{Name: stepInitialize, Do: h.initialize, Reconcile: h.reconcileInitialize, ReadBackAllowed: d.readBackAllowed, Hosts: d.hosts},
-		{Name: stepInitVerify, Do: h.verify, Hosts: d.hosts},
+	check := engine.Step{Name: stepInitCheck, Do: h.check, Hosts: d.hosts}
+	write := engine.Step{Name: stepInitialize, Do: h.initialize, Reconcile: h.reconcileInitialize, ReadBackAllowed: d.readBackAllowed, Hosts: d.hosts}
+	if job.SubjectType == "binding" {
+		return []engine.Step{check, write}
 	}
+	return []engine.Step{check,
+		{Name: stepInitImport, Do: h.importTarget, Reconcile: h.reconcileImport, Hosts: d.hosts}, write,
+		{Name: stepInitVerify, Do: h.verify, Hosts: d.hosts}}
 }
 
 // Gate is the usual check before anything outbound, with the approval of the
@@ -497,6 +509,29 @@ func (c initContext) placeRecord() (store.DeploymentBinding, bool) {
 	return store.DeploymentBinding{}, false
 }
 
+func (c initContext) preparing() bool { return c.init.Mode == adapters.InitializePinCurrent }
+
+// A preparation has no delivery plan. Its own lease is the durable evidence
+// that a selection or pending write could be ours to reconcile.
+func (h initializer) read(ctx context.Context, c initContext, job engine.Job) (adapters.InitializationFacts, error) {
+	f, err := c.bi.ReadInitialization(ctx, c.t, c.place, c.init)
+	if err == nil && c.preparing() && (f.Done || ownPending(f, c.init)) {
+		own, err := workerchan.HasPinLease(ctx, h.d.DB.SQL(), job)
+		if err != nil {
+			return f, err
+		}
+		if !own {
+			// Preserve the host's failure reason in reconciliation, even
+			// when an independent selection now looks like the desired pin.
+			f.Done, f.PendingMode = false, ""
+			if f.Reason == "" {
+				f.Reason, f.Settled = causes.InitializeAlreadySelected, true
+			}
+		}
+	}
+	return f, err
+}
+
 // stateChanged is the refusal of a place that no longer shows what was
 // approved. Nothing was written for it.
 func stateChanged(f adapters.InitializationFacts, i adapters.Initialization, key string) error {
@@ -534,29 +569,35 @@ func (h initializer) check(ctx context.Context, job engine.Job) error {
 	if err != nil {
 		return err
 	}
-	if err := d.update(ctx, c.s.dep.ID, func(dep *store.Deployment) { dep.State = StateRunning }); err != nil {
-		return err
-	}
-	name, err := c.s.adapter.Stage(ctx, c.t, c.req)
-	if err != nil {
-		return err
+	var name string
+	if !c.preparing() {
+		if err := d.update(ctx, c.s.dep.ID, func(dep *store.Deployment) { dep.State = StateRunning }); err != nil {
+			return err
+		}
+		name, err = c.s.adapter.Stage(ctx, c.t, c.req)
+		if err != nil {
+			return err
+		}
 	}
 	if err := c.bi.CheckInitialization(ctx, c.t, c.place, c.req, c.init); err != nil {
 		return err
 	}
-	f, err := c.bi.ReadInitialization(ctx, c.t, c.place, c.init)
+	f, err := h.read(ctx, c, job)
 	if err != nil {
 		return err
 	}
 	// A retry of this job may find its own setup done or unfinished; the
 	// later steps settle that without writing anything new. A place that is
 	// done without this job having written is not this job's to take.
-	if earlier, ok := c.placeRecord(); f.Done && (!ok || earlier.State == store.BindPlanned) {
+	if earlier, ok := c.placeRecord(); !c.preparing() && f.Done && (!ok || earlier.State == store.BindPlanned) {
 		return stateChanged(adapters.InitializationFacts{Reason: causes.InitializeAlreadySelected, Settled: true,
 			Evidence: map[string]any{"selected": c.init.Pins()}}, c.init, c.place.Key())
 	}
 	if !f.Done && !ownPending(f, c.init) && !f.Matches(c.init) {
 		return stateChanged(f, c.init, c.place.Key())
+	}
+	if c.preparing() {
+		return nil
 	}
 	endpoints := initEndpoints(c.s.adapter, c.bi, c.bind)
 	if len(endpoints) == 0 {
@@ -664,10 +705,10 @@ func (h initializer) initialize(ctx context.Context, job engine.Job) error {
 		return err
 	}
 	p, ok := c.placeRecord()
-	if !ok {
+	if !ok && !c.preparing() {
 		return remote.Errorf(remote.Terminal, "the first setup has no recorded place")
 	}
-	f, err := c.bi.ReadInitialization(ctx, c.t, c.place, c.init)
+	f, err := h.read(ctx, c, job)
 	if err != nil {
 		return err
 	}
@@ -683,11 +724,13 @@ func (h initializer) initialize(ctx context.Context, job engine.Job) error {
 			return stateChanged(adapters.InitializationFacts{Reason: causes.InitializeTargetUnusable, Settled: true, Evidence: f.Evidence}, c.init, c.place.Key())
 		}
 	}
-	if err := d.mark(ctx, []store.DeploymentBinding{p}, store.BindWriting); err != nil {
-		return err
-	}
-	if err := d.update(ctx, c.s.dep.ID, func(dep *store.Deployment) { dep.LastBind = d.Clock.Now() }); err != nil {
-		return err
+	if !c.preparing() {
+		if err := d.mark(ctx, []store.DeploymentBinding{p}, store.BindWriting); err != nil {
+			return err
+		}
+		if err := d.update(ctx, c.s.dep.ID, func(dep *store.Deployment) { dep.LastBind = d.Clock.Now() }); err != nil {
+			return err
+		}
 	}
 	if err := c.bi.Initialize(ctx, c.t, c.place, c.init); err != nil {
 		return err
@@ -710,6 +753,9 @@ func (h initializer) confirm(ctx context.Context, c initContext, p store.Deploym
 
 func (h initializer) bound(ctx context.Context, c initContext, p store.DeploymentBinding) error {
 	d := h.d
+	if c.preparing() {
+		return nil // Only Finished records the outcome of a preparation.
+	}
 	if err := d.mark(ctx, []store.DeploymentBinding{p}, store.BindBound); err != nil {
 		return err
 	}
@@ -774,10 +820,10 @@ func (h initializer) reconcileInitialize(ctx context.Context, job engine.Job) (b
 		return false, err
 	}
 	p, ok := c.placeRecord()
-	if !ok {
+	if !ok && !c.preparing() {
 		return false, remote.Errorf(remote.Terminal, "the first setup has no recorded place")
 	}
-	f, err := c.bi.ReadInitialization(ctx, c.t, c.place, c.init)
+	f, err := h.read(ctx, c, job)
 	if err != nil {
 		return false, err
 	}
@@ -828,19 +874,25 @@ func (h initializer) reconcileInitialize(ctx context.Context, job engine.Job) (b
 		return false, stateChanged(f, c.init, c.place.Key())
 	}
 	// The place shows what was approved: nothing of this setup is in effect.
+	mark := func(state string) error {
+		if c.preparing() {
+			return nil
+		}
+		return d.mark(ctx, []store.DeploymentBinding{p}, state)
+	}
 	switch said.Reason {
 	case causes.InitializeReverted:
-		if err := d.mark(ctx, []store.DeploymentBinding{p}, store.BindRestored); err != nil {
+		if err := mark(store.BindRestored); err != nil {
 			return false, err
 		}
 		return false, stop(causes.InitializeReverted, true)
 	case causes.InitializePrestateChanged, causes.InitializeTargetUnusable, causes.AgentOperationRefused:
-		if err := d.mark(ctx, []store.DeploymentBinding{p}, store.BindPlanned); err != nil {
+		if err := mark(store.BindPlanned); err != nil {
 			return false, err
 		}
 		return false, stop(said.Reason, true)
 	case causes.InitializeConsentRequired:
-		if err := d.mark(ctx, []store.DeploymentBinding{p}, store.BindPlanned); err != nil {
+		if err := mark(store.BindPlanned); err != nil {
 			return false, err
 		}
 		return false, stop(said.Reason, false)
@@ -921,6 +973,17 @@ func (h initializer) Rejected(ctx context.Context, job engine.Job, step string, 
 // rollback.
 func (h initializer) Finished(ctx context.Context, job engine.Job, step string, cause error) error {
 	d := h.d
+	if job.SubjectType == "binding" {
+		sc, err := workerchan.PinCurrentScope(job)
+		if err != nil {
+			return err
+		}
+		return d.DB.Tx(ctx, func(tx *sql.Tx) error {
+			return d.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "binding.pin_current_finished",
+				ObjectType: "binding", ObjectID: job.SubjectID, Detail: map[string]any{"job": job.ID, "state": job.State,
+					"baseline": sc.Initialization.Baseline, "version": sc.Version, "approval": job.ApprovalID}})
+		})
+	}
 	dep, err := store.GetDeployment(ctx, d.DB.SQL(), job.Params[ParamDeployment])
 	if errors.Is(err, store.ErrNotFound) {
 		return nil

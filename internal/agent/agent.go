@@ -76,6 +76,8 @@ type Status struct {
 	Version      string    `json:"version"`
 	LastContact  time.Time `json:"last_contact,omitzero"`
 	Condition    string    `json:"condition"`
+	// Local capability only. It says nothing about the server's request policy.
+	DirectRequests bool `json:"direct_requests,omitempty"`
 	// LdapsSetup: the phase of an unfinished first LDAPS setup on this host,
 	// as the last reply of the Windows payload said; "" for none.
 	LdapsSetup string `json:"ldaps_setup,omitempty"`
@@ -100,6 +102,9 @@ type Loop struct {
 	updater       agentUpdater
 	updateLog     func(string)
 	requests      requestCodes
+	// Optional Windows tray work runs on this goroutine only during the
+	// idle wait after a successful poll with no lease or pending update.
+	idle func(context.Context, time.Duration) (time.Duration, error)
 
 	mu     sync.Mutex
 	status Status
@@ -292,6 +297,9 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 	}
 	if l.expiry.Sub(sent) < renewBefore && !sent.Before(l.renewAt) && ctx.Err() == nil {
 		return l.renew()
+	}
+	if l.idle != nil {
+		return l.idle(ctx, idleDelay())
 	}
 	return idleDelay(), nil
 }

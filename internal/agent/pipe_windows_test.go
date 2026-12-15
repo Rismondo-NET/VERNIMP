@@ -1479,9 +1479,14 @@ func TestTrayRequestPageShowsTheCodeUntilItExpires(t *testing.T) {
 		user32.NewProc("GetWindowTextW").Call(h, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
 		return windows.UTF16ToString(b[:])
 	}
-	// The code arrives after Request certificate: the Requests page opens.
+	// Only the explicit browser fallback needs the code.
+	if w.buildStatus() == 0 {
+		t.Fatal("could not create request window")
+	}
+	w.panel.browser = true
+	w.panel.selectPage(statusRequests)
 	w.code, w.codeExpires, w.codeRead = "ABCDEFGHJK", now.Add(requestCodeLifetime), now
-	w.codeArrived(true)
+	w.codeArrived()
 	if w.panel.hwnd == 0 || w.panel.page != statusRequests {
 		t.Fatal("Request certificate with a code did not open the Requests page")
 	}
@@ -1539,7 +1544,7 @@ func TestTrayRequestPageShowsTheCodeUntilItExpires(t *testing.T) {
 		t.Fatal("expired code is still shown")
 	}
 	// A server without request codes: the page offers sign-in.
-	w.codeArrived(true)
+	w.codeArrived()
 	if read(w.panel.values[1]) != "Your VERNIMP account" {
 		t.Fatal("no code changed the request page")
 	}
@@ -1556,7 +1561,7 @@ func TestTrayRequestPageShowsTheCodeUntilItExpires(t *testing.T) {
 	w.stateMu.Lock()
 	w.code, w.codeExpires, w.codeRead = "ABCDEFGHJK", c.Now().Add(time.Minute), c.Now()
 	w.stateMu.Unlock()
-	w.codeArrived(false)
+	w.codeArrived()
 	if w.code != "" || w.panel.code != "" {
 		t.Fatal("a late read kept the code off the Requests page")
 	}
@@ -1568,7 +1573,7 @@ func TestTrayRequestPageShowsTheCodeUntilItExpires(t *testing.T) {
 	}
 	// A code that arrives for a closed window is dropped, not shown.
 	w.code, w.codeExpires, w.codeRead = "ABCDEFGHJK", c.Now().Add(time.Minute), c.Now()
-	w.codeArrived(false)
+	w.codeArrived()
 	if w.panel.hwnd != 0 || w.code != "" {
 		t.Fatal("a background code fetch opened the window or kept the code")
 	}
@@ -1616,7 +1621,29 @@ func TestTrayRequestPageCopyFitsTheWindow(t *testing.T) {
 		if w.buildStatusForArea(trayRect{right: width, bottom: statusHeight}) == 0 {
 			t.Fatal("could not create native status controls")
 		}
+		for state := sendReady; state <= sendOlder; state++ {
+			w.panel.outcome, w.panel.availability = state, sendReady
+			w.panel.selectPage(statusRequests)
+			content := w.panel.directContent()
+			if height, line := measure(w.panel.summary, content.summary); height > 48 || height > 2*line {
+				t.Errorf("width %d, summary needs %d px: %q", width, height, content.summary)
+			}
+			for i, row := range content.rows {
+				if h, line := measure(w.panel.labels[i], row[0]); h > line {
+					t.Errorf("width %d, label %q wraps", width, row[0])
+				}
+				if h, line := measure(w.panel.values[i], row[1]); h > line {
+					t.Errorf("width %d, value %q wraps", width, row[1])
+				}
+			}
+		}
+		for button, text := range map[uintptr]string{w.panel.send: statusSend, w.panel.browserButton: statusBrowser, w.panel.codeHelp: statusCodeHelp} {
+			if h, line := measure(button, text); h > line {
+				t.Errorf("width %d, button %q wraps", width, text)
+			}
+		}
 		for _, code := range []string{"", "ABCDEFGHJK"} {
+			w.panel.browser = true
 			w.stateMu.Lock()
 			w.code, w.codeExpires, w.codeRead = code, now.Add(requestCodeLifetime), now
 			w.stateMu.Unlock()
@@ -1701,4 +1728,340 @@ func sameTestFile(t *testing.T, path, want string) bool {
 		t.Fatal(err)
 	}
 	return os.SameFile(got, exe)
+}
+
+func TestSubmitPipeDescriptor(t *testing.T) {
+	sd, err := windows.SecurityDescriptorFromString(submitPipeSDDL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner.String() != systemSID || submitPipeName == statusPipeName || submitPipeName == requestPipeName {
+		t.Fatal("send needs a separate SYSTEM-owned pipe")
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil || dacl.AceCount != 3 {
+		t.Fatalf("DACL: %v %v", dacl, err)
+	}
+	for i, want := range []struct {
+		kind byte
+		sid  string
+		mask windows.ACCESS_MASK
+	}{
+		{windows.ACCESS_DENIED_ACE_TYPE, "S-1-5-2", windows.GENERIC_ALL},
+		{windows.ACCESS_ALLOWED_ACE_TYPE, systemSID, windows.GENERIC_ALL},
+		{windows.ACCESS_ALLOWED_ACE_TYPE, "S-1-5-4", windows.GENERIC_READ | windows.FILE_WRITE_DATA},
+	} {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, uint32(i), &ace); err != nil {
+			t.Fatal(err)
+		}
+		if ace.Header.AceType != want.kind || (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String() != want.sid || ace.Mask != want.mask {
+			t.Fatalf("unexpected rights on entry %d", i)
+		}
+	}
+}
+
+// Use a disposable pipe and the current account in place of SYSTEM. The
+// client gets exactly the rights the production pipe grants to IU.
+func testSubmitPipe(t *testing.T) (*uint16, windows.Handle, string) {
+	t.Helper()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := user.User.Sid.String()
+	name := windows.StringToUTF16Ptr(`\\.\pipe\vernimp-test-send-` + filepath.Base(filepath.Dir(t.TempDir())))
+	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;0x80000002;;;" + sid + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := createSubmitInstance(name, sd, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name, h, sid
+}
+
+func TestSubmitPipeNeedsExactlyOneExplicitCommandFromAllowedTray(t *testing.T) {
+	for _, test := range []string{"send", "busy", "connect only", "wrong owner", "wrong client", "short", "wrong", "oversize", "lost reply"} {
+		t.Run(test, func(t *testing.T) {
+			ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			name, h, owner := testSubmitPipe(t)
+			q := make(traySubmissions, 1) // Observe even an unexpected send.
+			allow := func(windows.Handle) error { return nil }
+			if test == "busy" {
+				q = make(traySubmissions)
+			}
+			if test == "wrong client" {
+				allow = allowRequestClient(filepath.Join(t.TempDir(), "other.exe"))
+			}
+			done := make(chan error, 1)
+			connected := make(chan struct{})
+			go func() {
+				defer windows.CloseHandle(h)
+				if err := connectStatus(ctx, h); err != nil {
+					if test == "wrong owner" && errors.Is(err, windows.ERROR_NO_DATA) {
+						err = nil // The client closed as soon as the owner check failed.
+					}
+					done <- err
+					return
+				}
+				close(connected)
+				done <- q.serveOne(ctx, h, allow)
+			}()
+			switch test {
+			case "send", "lost reply":
+				result := make(chan sendResult, 1)
+				go func() { result <- sendFromTray(ctx, name, owner) }()
+				want := sendAccepted
+				select {
+				case answer := <-q:
+					if test == "lost reply" {
+						cancel()
+						want = sendUnknown
+					} else {
+						answer <- sendAccepted
+					}
+				case <-ctx.Done():
+					t.Fatal("explicit send never reached the service")
+				}
+				if got := <-result; got != want {
+					t.Fatalf("result %d, want %d", got, want)
+				}
+			case "busy":
+				if got := sendFromTray(ctx, name, owner); got != sendBusy {
+					t.Fatalf("busy service returned %d", got)
+				}
+			case "wrong owner":
+				if got := sendFromTray(ctx, name, "S-1-5-0"); got != sendUnavailable {
+					t.Fatalf("untrusted owner returned %d", got)
+				}
+			case "wrong client":
+				if got := sendFromTray(ctx, name, owner); got == sendAccepted {
+					t.Fatal("untrusted tray accepted")
+				}
+			default:
+				client, err := openServicePipe(name, owner, windows.GENERIC_READ|windows.FILE_WRITE_DATA)
+				if err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-connected:
+				case <-ctx.Done():
+					t.Fatal("pipe did not connect")
+				}
+				data := map[string]string{"short": "sen", "wrong": "poll", "oversize": "send extra"}[test]
+				if data != "" {
+					_, err = pipeIO(ctx, client, func(op *windows.Overlapped, n *uint32) error {
+						return windows.WriteFile(client, []byte(data), n, op)
+					})
+				}
+				_ = windows.CloseHandle(client)
+				// Closing on ERROR_MORE_DATA can interrupt the oversized write.
+				if err != nil && !(test == "oversize" && errors.Is(err, windows.ERROR_BROKEN_PIPE)) {
+					t.Fatal(err)
+				}
+			}
+			if err := <-done; err != nil && !(test == "lost reply" && errors.Is(err, context.Canceled)) {
+				t.Fatal(err)
+			}
+			if len(q) != 0 {
+				t.Fatal("a command was queued or repeated")
+			}
+		})
+	}
+}
+
+func TestTrayRequestDuringIdlePreservesPollAndNeverRetries(t *testing.T) {
+	for _, status := range []int{202, 409, 403, 429, 503, 0} {
+		c := clock.NewFake(time.Unix(100, 0))
+		var actions []string
+		q := make(traySubmissions)
+		loop := NewLoop(c, func(req Request, timeout time.Duration) (Reply, error) {
+			actions = append(actions, req.Action)
+			switch req.Action {
+			case "poll":
+				return Reply{Status: 204, Mode: "inspect", RequestCode: "ABCDEFGHJK"}, nil
+			case "request_certificate":
+				if req != (Request{Action: "request_certificate", BudgetMS: 10000}) || timeout != 15*time.Second {
+					t.Errorf("unexpected command or budget: %+v %v", req, timeout)
+				}
+				c.Advance(3 * time.Second)
+				return Reply{Status: status}, nil
+			default:
+				t.Errorf("unexpected command %s", req.Action)
+				return Reply{}, errors.New("unexpected command")
+			}
+		}, "test", Reply{Expiry: c.Now().Add(60 * 24 * time.Hour)})
+		loop.idle = q.idleWait(loop)
+		ctx, cancel := clock.WithTimeout(t.Context(), 3*time.Second)
+		result := make(chan sendResult, 1)
+		go func() {
+			select {
+			case q <- result:
+			case <-ctx.Done():
+			}
+		}()
+		delay, err := loop.cycle(ctx)
+		cancel()
+		if err != nil || delay < 27*time.Second || delay > 32*time.Second || len(result) != 1 || <-result != sendOutcome(Reply{Status: status}) {
+			t.Fatalf("status %d yielded delay %v or wrong result: %v", status, delay, err)
+		}
+		if strings.Join(actions, ",") != "poll,request_certificate" || loop.Status().Condition != "connected" || strings.Contains(string(loop.Status().JSON()), "ABCDEFGHJK") {
+			t.Fatalf("unexpected exchange history or poll state for status %d: %v", status, actions)
+		}
+	}
+}
+
+func TestTrayRequestKeepsNextPollDeadline(t *testing.T) {
+	loop, _ := testLoop(t) // No exchange can fit with less than six seconds left.
+	q := make(traySubmissions, 1)
+	result := make(chan sendResult, 1)
+	q <- result
+	delay, err := q.idleWait(loop)(t.Context(), 5900*time.Millisecond)
+	if err != nil || delay != 5900*time.Millisecond || len(result) != 1 || <-result != sendBusy {
+		t.Fatal("late request delayed the poll or did not return busy")
+	}
+	p := statusWindow{outcome: sendBusy}
+	if text := p.directContent().summary; !strings.Contains(text, "Nothing was sent") || !strings.Contains(text, "Back and Send request") {
+		t.Fatal("busy feedback needs an explicit way to send later")
+	}
+}
+
+func TestTrayRequestsStayOutOfLeaseUpdateAndBackoff(t *testing.T) {
+	for _, step := range []string{"lease", "update", "backoff", "pending"} {
+		var steps []replyStep
+		switch step {
+		case "lease":
+			steps = []replyStep{{"poll", Reply{Status: 200, LeaseSeconds: 60}, 0}, {"execute", Reply{HasReport: true}, 0}, {"report", Reply{Status: 204}, 0}, {"finish", Reply{}, 0}}
+		case "backoff":
+			steps = []replyStep{{"poll", Reply{Status: 429, RetryAfter: 30}, 0}}
+		case "pending":
+			steps = []replyStep{{"claim", Reply{Status: 202}, 0}}
+		}
+		l, _ := testLoop(t, steps...)
+		if step == "update" {
+			l.updater = &testUpdater{pending: updatePoll{Paused: true}}
+		}
+		if step == "pending" {
+			l.expiry = time.Time{}
+		}
+		l.idle = func(context.Context, time.Duration) (time.Duration, error) {
+			t.Fatalf("accepted tray work during %s", step)
+			return 0, nil
+		}
+		if _, err := l.cycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSendOutcome(t *testing.T) {
+	for status, want := range map[int]sendResult{202: sendAccepted, 200: sendUnknown, 204: sendUnknown, 0: sendUnknown,
+		401: sendIdentity, 400: sendRefused, 403: sendRefused, 404: sendUnsupported, 405: sendUnsupported, 501: sendUnsupported,
+		409: sendConflict, 429: sendLimited, 500: sendUnknown, 503: sendUnknown} {
+		if got := sendOutcome(Reply{Status: status}); got != want {
+			t.Errorf("%d returned %d", status, got)
+		}
+	}
+	if sendOutcome(Reply{Status: 202, Failure: "transport"}) != sendUnknown || sendOutcome(Reply{Failure: "local_maintenance"}) != sendUnavailable {
+		t.Fatal("a failed request was reported as sent")
+	}
+	if got := sendFromTray(t.Context(), windows.StringToUTF16Ptr(`\\.\pipe\vernimp-no-service-`+filepath.Base(filepath.Dir(t.TempDir()))), systemSID); got != sendUnavailable {
+		t.Fatal("an older service appeared to accept requests")
+	}
+}
+
+func TestDirectTrayRequiresSendButton(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	now := time.Unix(100, 0)
+	w := &trayWindow{clock: clock.NewFake(now), status: Status{Hostname: "win.lab.example", Condition: "connected", Mode: "inspect", LastContact: now, DirectRequests: true}}
+	calls, release := make(chan struct{}, 2), make(chan sendResult, 1)
+	w.submit = func() sendResult { calls <- struct{}{}; return <-release }
+	module, _, _ := getTrayModule.Call(0)
+	name := windows.StringToUTF16Ptr("VERNIMPAgentTrayWindow")
+	class := trayClass{proc: windows.NewCallback(w.windowProc), module: windows.Handle(module), className: name}
+	class.size = uint32(unsafe.Sizeof(class))
+	if ok, _, err := registerTrayClass.Call(uintptr(unsafe.Pointer(&class))); ok == 0 {
+		t.Fatal(err)
+	}
+	defer func() { unregisterTrayClass.Call(uintptr(unsafe.Pointer(name)), module) }()
+	defer w.closeStatus()
+	if w.buildStatus() == 0 {
+		t.Fatal("could not create request window")
+	}
+	p := &w.panel
+	click := func(button uintptr) { traySend.Call(button, 0xf5, 0, 0) }
+	enabled := func(h uintptr) bool { ok, _, _ := user32.NewProc("IsWindowEnabled").Call(h); return ok != 0 }
+	w.launch(trayRequest)
+	if p.page != statusRequests || !enabled(p.send) || enabled(p.browserButton) || p.browser || w.codeFetching {
+		t.Fatal("direct request needs neither a console address nor a code")
+	}
+	click(p.nav[statusOverview])
+	click(p.nav[statusRequests])
+	w.updateStatus()
+	traySend.Call(p.hwnd, 0x111, traySendRequest, 0)
+	traySend.Call(p.hwnd, 0x111, 5<<16|traySendRequest, p.send)
+	if p.outcome != sendReady || len(calls) != 0 || w.codeFetching {
+		t.Fatal("navigation or an unrelated message sent a request")
+	}
+	w.status.ConsoleURL = "https://console.lab.example"
+	w.status.DirectRequests = false
+	w.updateStatus()
+	if enabled(p.send) || !enabled(p.browserButton) || p.availability != sendOlder {
+		t.Fatal("older service fallback")
+	}
+	w.status.DirectRequests = true
+	w.status.Condition = "disconnected"
+	w.updateStatus()
+	if enabled(p.send) || !enabled(p.browserButton) || p.availability != sendOffline {
+		t.Fatal("disconnected service offered Send")
+	}
+	w.status.Condition = "connected"
+	w.updateStatus()
+	if !enabled(p.send) || !enabled(p.browserButton) {
+		t.Fatal("missing request choices")
+	}
+	click(p.send)
+	ctx, cancel := clock.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	select {
+	case <-calls:
+	case <-ctx.Done():
+		t.Fatal("button did not send")
+	}
+	click(p.send)
+	click(p.nav[statusSystem])
+	click(p.nav[statusRequests])
+	if p.outcome != sendPending || enabled(p.send) || enabled(p.browserButton) || len(calls) != 0 {
+		t.Fatal("duplicate send possible while pending")
+	}
+	w.closeStatus()
+	release <- sendAccepted
+	for {
+		w.stateMu.Lock()
+		outcome := w.outcome
+		w.stateMu.Unlock()
+		if outcome == sendAccepted {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("result was lost when the page closed")
+		}
+		runtime.Gosched()
+	}
+	if w.buildStatus() == 0 {
+		t.Fatal("could not reopen request window")
+	}
+	w.launch(trayRequest)
+	if enabled(p.send) || !enabled(p.back) || p.outcome != sendAccepted || len(calls) != 0 || w.codeFetching {
+		t.Fatal("result did not survive closing and reopening")
+	}
+	click(p.back)
+	if !enabled(p.send) || p.outcome != sendReady || len(calls) != 0 {
+		t.Fatal("returning to the request page sent a request")
+	}
 }

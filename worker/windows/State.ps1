@@ -953,6 +953,7 @@ $script:WorkerFailureCodes = @(
 $script:WorkerExceptionType = '(?:System|Microsoft)\.[A-Za-z0-9_.+]{0,170}Exception'
 $script:WorkerLocalEvents = @(
     'ready','pending','auth_stopped','identity_expired_reenrol',
+    'certificate_request_intent','certificate_request_accepted','certificate_request_refused','certificate_request_unknown',
     'auth_suspended_reinstate_in_console','auth_resumed','poll_on_hold','poll_resumed',
     'worker_mode_invalid','worker_mode_no_console','worker_system_path_unavailable','iis_hold_set','iis_hold_cleared',
     'worker_hold_no_console','worker_hold_clear_cancelled','worker_hold_busy','transport_failed',
