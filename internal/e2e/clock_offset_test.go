@@ -216,6 +216,36 @@ func healthOffset(s *clockSim) (float64, bool) {
 	return o["seconds"].(float64), true
 }
 
+// checkOffsetAlert checks the same single open alert at every simulated step.
+// A step exceeds the session idle limit. Cross-check the API on the first
+// and last steps and at every issuance, without signing in for every tick.
+func (s *clockSim) checkOffsetAlert(previous string, checkAPI bool) string {
+	s.t.Helper()
+	alerts, err := store.ListAlertsByState(s.ctx, s.app.DB.SQL(), "open")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	var id string
+	for _, a := range alerts {
+		if a.Condition != "clock_offset" {
+			continue
+		}
+		if id != "" || a.ObjectID != s.caID || a.ID == "" {
+			s.t.Fatalf("unexpected clock alert %q on %q, first %q", a.ID, a.ObjectID, id)
+		}
+		id = a.ID
+	}
+	if id == "" || (previous != "" && id != previous) {
+		s.t.Fatalf("clock alert %q, want one updated in place (previous %q)", id, previous)
+	}
+	if previous == "" || checkAPI {
+		if a := s.clockAlert(); a == nil || a["id"] != id {
+			s.t.Fatalf("API clock alert %v, want %q", a, id)
+		}
+	}
+	return id
+}
+
 // newestOutlives fails when the newest version has expired on the CA's clock.
 func (s *clockSim) newestOutlives() {
 	s.t.Helper()
@@ -272,18 +302,16 @@ func TestAClockThatIsAheadRenewsOnTheCAsTime(t *testing.T) {
 			if tc.renewBefore > 0 {
 				want = validity - time.Duration(tc.renewBefore)*renewalDay
 			}
-			var alertID any
+			var alertID string
 			reads := s.ca.Requests(pebbletest.PathDirectory)
 			total := 3*want + validity/3
-			for range int(total / tc.step) {
+			steps := int(total / tc.step)
+			for i := range steps {
+				before := len(s.issued)
 				s.clk.Advance(tc.step)
 				s.pass()
 				s.newestOutlives()
-				a := s.clockAlert()
-				if a == nil || (alertID != nil && a["id"] != alertID) {
-					t.Fatalf("alert %v, want one that is updated in place", a)
-				}
-				alertID = a["id"]
+				alertID = s.checkOffsetAlert(alertID, i == steps-1 || len(s.issued) != before)
 			}
 			if s.versionCount() != 4 || s.orders() != 4 {
 				t.Errorf("%d versions, %d orders, want 4", s.versionCount(), s.orders())
@@ -351,15 +379,13 @@ func TestAClockFarAheadRenewsEarlyWithinTheBound(t *testing.T) {
 			s := newClockSim(t, validity)
 			s.setAhead(tc.ahead)
 			s.issueFirst()
-			var alertID any
-			for range int(3 * validity / tc.step) {
+			var alertID string
+			steps := int(3 * validity / tc.step)
+			for i := range steps {
+				before := len(s.issued)
 				s.run(tc.step, tc.step)
 				s.newestOutlives()
-				a := s.clockAlert()
-				if a == nil || (alertID != nil && a["id"] != alertID) {
-					t.Fatalf("alert %v, want one that is updated in place", a)
-				}
-				alertID = a["id"]
+				alertID = s.checkOffsetAlert(alertID, i == steps-1 || len(s.issued) != before)
 			}
 			// Two in each half of a lifetime, over six of them.
 			if n := s.orders() - 1; n < 6 || n > 13 {

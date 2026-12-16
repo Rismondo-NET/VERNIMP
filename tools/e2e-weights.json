@@ -1,7 +1,7 @@
 {
   "TestAccountPasswordAndRetirement": 4,
-  "TestAClockFarAheadRenewsEarlyWithinTheBound": 80,
-  "TestAClockThatIsAheadRenewsOnTheCAsTime": 80,
+  "TestAClockFarAheadRenewsEarlyWithinTheBound": 38,
+  "TestAClockThatIsAheadRenewsOnTheCAsTime": 38,
   "TestACMBackupRestoreRecoversOriginalARN": 19,
   "TestACMDeliveryParkedOnUnconfirmedSlotAndThrottling": 5,
   "TestAcmeDNSProfileTestCannotEvictAChallengeAfterRestart": 4,

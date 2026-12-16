@@ -786,9 +786,11 @@ func (w *world) setPolicy(autoRollback bool) {
 	w.admin().must(204, "PUT", "/api/v1/policy", map[string]any{"autoRollback": autoRollback, "renewalAttempts": 5, "renewalSpacingMinutes": 720})
 }
 
-func (w *world) issue() {
+func (w *world) issue() *client {
 	w.t.Helper()
-	w.admin().must(202, "POST", "/api/v1/certificates/"+w.certID+"/issue", nil)
+	c := w.admin()
+	c.must(202, "POST", "/api/v1/certificates/"+w.certID+"/issue", nil)
+	return c
 }
 
 // ---- reading state ----

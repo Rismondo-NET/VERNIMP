@@ -33,17 +33,10 @@ func TestRetirementSharedCurrent(t *testing.T) {
 		"endpoint removed at final gate", "endpoint missing from saved delivery", "other address",
 	} {
 		t.Run(mode, func(t *testing.T) {
-			w := newWorld(t)
-			w.configure(options{})
-			w.issue()
-			w.drive()
-			for range 2 {
-				w.admin().must(202, "POST", "/api/v1/certificates/"+w.certID+"/force-renew", nil)
-				w.drive()
-			}
-			old := objects(w.get(retentionPath)["items"])[2]
+			w, setup := retirementVersions(t)
+			old := objects(setup.must(200, "GET", retentionPath, nil)["items"])[2]
 			owner := w.consumerID
-			peer := id(w, w.admin().must(201, "POST", "/api/v1/consumers", map[string]any{
+			peer := id(w, setup.must(201, "POST", "/api/v1/consumers", map[string]any{
 				"name": "second listener", "adapter": fortios.Type, "connectionProfileId": w.connID, "environment": "lab",
 			}))
 			w.consumerID = peer
@@ -59,16 +52,16 @@ func TestRetirementSharedCurrent(t *testing.T) {
 					}
 				})
 			}
-			binding = w.bindKind(fortios.KindAuthCert, nil,
+			binding = w.bindKindWith(setup, fortios.KindAuthCert, nil,
 				[]endpoint{{port, "saml.lab.example.test"}})
-			w.admin().must(202, "POST", "/api/v1/consumers/"+peer+"/deploy", map[string]string{"bindingId": binding})
+			setup.must(202, "POST", "/api/v1/consumers/"+peer+"/deploy", map[string]string{"bindingId": binding})
 			w.drive()
 			w.consumerID = owner
 			dep := w.deploymentFor(peer)
 			if dep.Stage != "verified" || dep.VersionID != w.deploymentFor(owner).VersionID {
 				t.Fatal("expected peer on the verified current version")
 			}
-			w.admin().must(200, "PUT", retentionPath, map[string]any{"graceDays": 1, "automatic": true})
+			setup.must(200, "PUT", retentionPath, map[string]any{"graceDays": 1, "automatic": true})
 			w.clk.Advance(25 * time.Hour)
 			if mode == "other address" {
 				w.admin().must(204, "PUT", endpointsPath(peer, binding), map[string]any{"endpoints": []map[string]any{

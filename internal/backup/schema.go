@@ -3,7 +3,9 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"maps"
 	"slices"
+	"sync/atomic"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -51,42 +53,7 @@ func verifySchema(ctx context.Context, snapshot store.Querier, version int, auth
 	if err := rows.Err(); err != nil {
 		return wrap("backup_schema_invalid", "the snapshot migration history is unreadable", err)
 	}
-	// A legacy archive must not be able to drop schema objects by claiming a
-	// gap. Authenticated snapshots may preserve a real package-number gap.
-	var selection map[int]string
-	if authenticated {
-		selection = installed
-	}
-	ref, err := store.OpenMigrationReference(ctx, version, selection)
-	if err != nil {
-		return wrap("backup_schema_invalid", "the snapshot migration history does not match this release", err)
-	}
-	defer ref.Close()
-	if !authenticated {
-		refRows, err := ref.SQL().QueryContext(ctx, `SELECT version,name FROM schema_migrations`)
-		if err != nil {
-			return err
-		}
-		defer refRows.Close()
-		for refRows.Next() {
-			var n int
-			var name string
-			if err := refRows.Scan(&n, &name); err != nil {
-				return err
-			}
-			if installed[n] != name {
-				return wrap("backup_schema_invalid", "the legacy snapshot is missing a migration recorded by this release", nil)
-			}
-			delete(installed, n)
-		}
-		if err := refRows.Err(); err != nil {
-			return err
-		}
-		if len(installed) != 0 {
-			return wrap("backup_schema_invalid", "the legacy snapshot includes an unknown migration", nil)
-		}
-	}
-	expected, err := schemaObjects(ctx, ref.SQL())
+	expected, err := references.expected(ctx, version, installed, authenticated)
 	if err != nil {
 		return err
 	}
@@ -95,4 +62,69 @@ func verifySchema(ctx context.Context, snapshot store.Querier, version int, auth
 		return wrap("backup_schema_invalid", "the snapshot schema objects do not match the embedded migrations for its schema version", err)
 	}
 	return nil
+}
+
+// Keep only the most recent embedded reference, never a snapshot or a
+// verification result. Entries are immutable. Concurrent misses may build
+// independently so one caller's cancellation cannot affect another.
+type schemaReference struct {
+	version int
+	history map[int]string
+	objects []schemaObject
+}
+
+type schemaCache struct {
+	last atomic.Pointer[schemaReference]
+}
+
+var references schemaCache
+
+func (c *schemaCache) expected(ctx context.Context, version int, installed map[int]string, authenticated bool) ([]schemaObject, error) {
+	// A legacy archive must not be able to drop schema objects by claiming a
+	// gap. Authenticated snapshots may preserve a real package-number gap.
+	var selection map[int]string
+	if authenticated {
+		if prior := c.last.Load(); prior != nil && prior.version == version && maps.Equal(prior.history, installed) {
+			return prior.objects, nil
+		}
+		selection = installed
+	}
+	ref, err := store.OpenMigrationReference(ctx, version, selection)
+	if err != nil {
+		return nil, wrap("backup_schema_invalid", "the snapshot migration history does not match this release", err)
+	}
+	defer ref.Close()
+	if !authenticated {
+		refRows, err := ref.SQL().QueryContext(ctx, `SELECT version,name FROM schema_migrations`)
+		if err != nil {
+			return nil, err
+		}
+		defer refRows.Close()
+		remaining := len(installed)
+		for refRows.Next() {
+			var n int
+			var name string
+			if err := refRows.Scan(&n, &name); err != nil {
+				return nil, err
+			}
+			if installed[n] != name {
+				return nil, wrap("backup_schema_invalid", "the legacy snapshot is missing a migration recorded by this release", nil)
+			}
+			remaining--
+		}
+		if err := refRows.Err(); err != nil {
+			return nil, err
+		}
+		if remaining != 0 {
+			return nil, wrap("backup_schema_invalid", "the legacy snapshot includes an unknown migration", nil)
+		}
+	}
+	expected, err := schemaObjects(ctx, ref.SQL())
+	if err != nil {
+		return nil, err
+	}
+	if authenticated {
+		c.last.Store(&schemaReference{version: version, history: maps.Clone(installed), objects: expected})
+	}
+	return expected, nil
 }
