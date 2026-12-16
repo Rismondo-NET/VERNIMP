@@ -3172,25 +3172,92 @@ func TestInventoryRequestTrayReviewAndHistory(t *testing.T) {
 	}
 }
 
-func TestProposalReturnChannel(t *testing.T) {
-	id := newTrayTag()
-	h, err := createSelectionPipe(id)
+// Inspect the real tray pipe separately. A service running these tests is
+// neither an interactive user nor necessarily LocalSystem.
+func TestProposalReturnChannelAccess(t *testing.T) {
+	h, err := createSelectionPipe(newTrayTag())
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer windows.CloseHandle(h)
+	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil || dacl.AceCount != 3 {
+		t.Fatalf("selection pipe DACL: %v %v", dacl, err)
+	}
+	// The kernel expands generic file rights when creating a named pipe.
+	const fileAllAccess = 0x1f01ff // FILE_ALL_ACCESS
+	for i, want := range []struct {
+		kind byte
+		sid  string
+		mask windows.ACCESS_MASK
+	}{
+		{windows.ACCESS_DENIED_ACE_TYPE, "S-1-5-2", fileAllAccess},
+		{windows.ACCESS_ALLOWED_ACE_TYPE, systemSID, fileAllAccess},
+		{windows.ACCESS_ALLOWED_ACE_TYPE, "S-1-5-4", windows.FILE_GENERIC_READ | windows.FILE_WRITE_DATA},
+	} {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, uint32(i), &ace); err != nil {
+			t.Fatal(err)
+		}
+		if ace.Header.AceType != want.kind || (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String() != want.sid || ace.Mask != want.mask {
+			t.Errorf("unexpected selection pipe rights on entry %d: type %d mask %#x", i, ace.Header.AceType, ace.Mask)
+		}
+	}
+}
+
+// As in testSubmitPipe, grant just the client rights to the test account
+// on a disposable instance. The real client and receiver exchange the digest.
+func testSelectionPipe(t *testing.T, id string) windows.Handle {
+	t.Helper()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := user.User.Sid.String()
+	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;0x80000002;;;" + sid + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sa := windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(sa))
+	h, err := windows.CreateNamedPipe(windows.StringToUTF16Ptr(selectionPipe+id),
+		windows.PIPE_ACCESS_DUPLEX|windows.FILE_FLAG_FIRST_PIPE_INSTANCE|windows.FILE_FLAG_OVERLAPPED,
+		windows.PIPE_TYPE_MESSAGE|windows.PIPE_READMODE_MESSAGE|windows.PIPE_REJECT_REMOTE_CLIENTS, 1, 1, 64, 0, &sa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestProposalReturnChannel(t *testing.T) {
+	id := newTrayTag()
+	h := testSelectionPipe(t, id)
 	ctx, cancel := clock.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	got := make(chan string, 1)
 	go func() { got <- receiveSelection(ctx, h, windows.CurrentProcess()) }()
 	want := strings.Repeat("a", 64)
-	if returnSelection(id, "bad") || !returnSelection(id, want) || <-got != want || returnSelection(id, want) {
-		t.Fatal("failed single-use digest handoff")
+	if returnSelection(id, "bad") {
+		t.Fatal("accepted a malformed selection")
 	}
-	h, err = createSelectionPipe(newTrayTag())
+	if !returnSelection(id, want) {
+		t.Fatal("the test client did not receive an acknowledgement")
+	}
+	if <-got != want {
+		t.Fatal("the tray did not receive the selected digest")
+	}
+	if returnSelection(id, want) {
+		t.Fatal("accepted a second submission on the same channel")
+	}
+	other, err := createSelectionPipe(newTrayTag())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if receiveSelection(ctx, h, 0) != "" {
+	if receiveSelection(ctx, other, 0) != "" {
 		t.Fatal("unknown process returned a selection")
 	}
 }
