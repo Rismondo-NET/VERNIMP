@@ -8,7 +8,7 @@
   const { api, ui } = V;
   const { html, chip, panel, when, button, table, fit, toast, may, roleReason, openModal, closeModal, $ } = ui;
 
-  // Only the update status is readable here. A missing summary (including an
+  // The counts come with the update status. A missing summary (including an
   // older server) is different from a successful read of zero open warnings.
   V.localWarnings = (hold, compact = false) => {
     const counts = hold?.localWarnings;
@@ -28,6 +28,51 @@
     return html`<strong>${headline}</strong>
       <ul>${kinds.filter(([key]) => counts[key]).map(([key, label]) => html`<li>${label} (${counts[key]})</li>`)}</ul>
       Based on stored data. Review affected services in Alerts when the hold ends.`;
+  };
+
+  // Readers of the whole installation only, like the counts. The drawer itself belongs to the shell.
+  V.heldWarningsButton = () => may('read') && button('Show expiry warnings', { action: 'show-expiry-warnings' });
+
+  // Named by the same words as the alert each row stands for.
+  const HELD_KINDS = {
+    expiring: 'Certificate expires soon',
+    liveExpiring: 'Served certificate near expiry',
+    liveStale: 'Endpoint check out of date',
+    windowExpiry: 'Maintenance window opens too late',
+    windowInvalid: 'Invalid maintenance window',
+  };
+  const OUT_OF_DATE_MS = 5 * 60e3;
+
+  /**
+   * The stored expiry warnings for the Alerts drawer. The server has no list to give outside a hold, and
+   * nothing can be done about a row until the hold ends, so a row is text and not a link.
+   */
+  V.heldWarnings = ({ evaluatedAt, warnings }) => {
+    const old = !evaluatedAt || ui.clock.now() - Date.parse(evaluatedAt) > OUT_OF_DATE_MS;
+    const row = (w) => {
+      const name = w.kind === 'windowInvalid' ? w.consumerName : w.certificateName;
+      const place = w.kind !== 'windowInvalid' && [w.consumerName, w.endpoint].filter(Boolean).join(' · ');
+      const expired = w.expiresAt && Date.parse(w.expiresAt) <= ui.clock.now();
+      return html`<li><div class="alert-item">
+        <svg class="nav-icon alert-warning" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20ZM12 10v4m0 3h.01" /></svg>
+        <span class="alert-summary">
+          <strong>${name || 'Name not recorded'}</strong>
+          <span>${HELD_KINDS[w.kind] || 'Expiry warning'}</span>
+          ${place && html`<span class="muted">${place}</span>`}
+          ${w.kind !== 'windowInvalid' && html`<span>${w.expiresAt ? html`${expired ? 'Expired' : 'Expires'} ${when(w.expiresAt)}` : 'Expiry not known'}</span>
+            <small>${w.lastCheckedAt ? html`Last checked ${when(w.lastCheckedAt)}` : w.kind === 'liveStale' || !w.expiresAt ? 'Never checked' : 'From the stored certificate'}</small>`}
+        </span>
+      </div></li>`;
+    };
+    return html`<section aria-labelledby="held-warnings-heading">
+      <div class="held-warnings-intro">
+        <h3 id="held-warnings-heading">Expiry warnings during the update</h3>
+        <p>Stored data, not a live check. ${evaluatedAt ? html`Last evaluated ${when(evaluatedAt)}.` : 'Not evaluated since the server started.'}</p>
+        ${old && html`<p><strong>These warnings may be out of date.</strong></p>`}
+      </div>
+      ${warnings.length ? html`<ul class="alert-items">${warnings.map(row)}</ul>` : html`<p class="held-warnings-intro">No open expiry warnings recorded.</p>`}
+      <p class="alert-cleared-note">Other alerts return when the update ends.</p>
+    </section>`;
   };
 
   // [tone, words]
@@ -246,6 +291,7 @@
         <p id="update-hold-state"><strong>The hold is in place</strong>${real(s.hold.since) ? html` since ${when(s.hold.since)}` : ''}. The following work is paused.</p>
         <ul>${s.hold.effects.map((e) => html`<li>${e}</li>`)}</ul>
         <div id="update-local-warnings">${V.localWarnings(s.hold)}</div>
+        ${V.heldWarningsButton()}
       </div>`}
       ${running && html`<div class="update-connection update-lost"><strong>Reconnecting to update status</strong>
         <p>A short gap is expected while the server restarts. The steps above show the last confirmed progress; the updater may still be working. This page keeps checking.</p></div>`}

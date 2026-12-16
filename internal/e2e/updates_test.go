@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
@@ -77,6 +78,137 @@ func TestUpdateHoldLocalWarnings(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(admin, `{"expiring":1,"liveExpiring":1,"liveStale":1,"windowExpiry":1,"windowInvalid":1}`)
+}
+
+// During a hold the list names what the counts count, for the same readers. It
+// carries no identifiers, changes nothing, and is empty outside a hold.
+func TestExpiryWarningsStayReadableDuringAnUpdateHold(t *testing.T) {
+	w := newWorld(t)
+	w.configure(options{})
+	w.issue()
+	w.drive()
+	admin, viewer, operator := w.admin(), w.user("viewer"), w.user("operator")
+	scoped, requester := w.user("scoped"), w.user("requester")
+	w.admin().must(201, "POST", "/api/v1/teams", map[string]any{"name": "Operations",
+		"memberSources": []map[string]any{{"source": "local", "principal": w.userID("scoped-user"), "access": "manage"}}})
+	const path = "/api/v1/updates/expiry-warnings"
+	certificate, consumer := w.get("/api/v1/certificates/"+w.certID), w.get("/api/v1/consumers/"+w.consumerID)
+	db := w.app.DB.SQL()
+	for _, row := range [][3]string{
+		{"certificate", w.certID, "expiring"}, {"consumer", w.consumerID, "live_expiring:" + w.bindingID},
+		{"consumer", w.consumerID, "live_stale:" + w.bindingID}, {"consumer", w.consumerID, "delivery_window_expiry:" + w.bindingID},
+		{"consumer", w.consumerID, "delivery_window_invalid"},
+		// Nothing else of Alerts is readable here.
+		{"consumer", w.consumerID, "expiring"}, {"consumer", w.consumerID, "live_stale:"}, {"certificate", w.certID, "approval_missing"},
+		{"system", "backup", "backup_stale"},
+	} {
+		if err := w.app.Audit.RaiseAlert(w.ctx, db, row[0], row[1], row[2], "synthetic detail"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := viewer.must(200, "GET", path, nil)
+	w.expect(before, "held", false)
+	w.expect(before, "evaluatedAt", nil)
+	if len(objects(before["warnings"])) != 0 {
+		t.Fatalf("warnings outside a hold: %v", before)
+	}
+
+	dir := t.TempDir()
+	w.app.Service.Updates.Dir = dir
+	if err := os.WriteFile(filepath.Join(dir, updates.HoldFile), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stored := func() int {
+		return w.count(`SELECT (SELECT COUNT(*) FROM alerts)+(SELECT COUNT(*) FROM jobs)+(SELECT COUNT(*) FROM deployments)+(SELECT COUNT(*) FROM observations)+
+			(SELECT COUNT(*) FROM notification_outbox)+(SELECT COUNT(*) FROM audit_log)`)
+	}
+	ca, device := w.outbound()
+	rows := stored()
+	w.newClient().must(401, "GET", path, nil)
+	scoped.must(403, "GET", path, nil)
+	requester.must(403, "GET", path, nil)
+	for _, method := range []string{"POST", "PUT", "DELETE"} {
+		if status, _, _ := admin.navigate(method, path, nil); status != 403 && status != 404 && status != 405 {
+			t.Fatalf("%s: %d", method, status)
+		}
+	}
+	rows = stored() // refusals of a role are recorded
+
+	for _, c := range []*client{admin, operator, viewer} {
+		out := c.must(200, "GET", path, nil)
+		w.expect(out, "held", true)
+		kinds := map[string]map[string]any{}
+		for _, warning := range objects(out["warnings"]) {
+			kinds[warning["kind"].(string)] = warning
+		}
+		if len(kinds) != 5 || len(objects(out["warnings"])) != 5 {
+			t.Fatalf("warnings: %v", out)
+		}
+		for kind, warning := range kinds {
+			if kind != "windowInvalid" {
+				w.expect(warning, "certificateName", certificate["name"])
+			}
+			if kind != "expiring" {
+				w.expect(warning, "consumerName", consumer["name"])
+			}
+		}
+		w.expect(kinds["expiring"], "lastCheckedAt", nil)
+		w.expect(kinds["windowInvalid"], "expiresAt", nil)
+		if at, _ := kinds["expiring"]["expiresAt"].(string); at == "" || at != certificate["notAfter"] {
+			t.Fatalf("expiry %q, want %v", at, certificate["notAfter"])
+		}
+		if live := kinds["liveExpiring"]; live["expiresAt"] == nil || live["lastCheckedAt"] == nil || live["endpoint"] == nil {
+			t.Fatalf("observed certificate: %v", live)
+		}
+		raw, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, hidden := range []string{w.certID, w.consumerID, w.bindingID, "synthetic detail", "action", "token"} {
+			if strings.Contains(string(raw), hidden) {
+				t.Fatalf("the answer contains %q: %s", hidden, raw)
+			}
+		}
+		total := 0.0
+		for _, n := range c.must(200, "GET", "/api/v1/updates", nil)["hold"].(map[string]any)["localWarnings"].(map[string]any) {
+			total += n.(float64)
+		}
+		if int(total) != len(objects(out["warnings"])) {
+			t.Fatalf("%v counted, %d listed", total, len(objects(out["warnings"])))
+		}
+	}
+	if now := stored(); now != rows {
+		t.Fatalf("reading changed %d rows", now-rows)
+	}
+	if ca2, device2 := w.outbound(); ca2 != ca || device2 != device {
+		t.Fatal("reading reached the CA or the device")
+	}
+
+	// A failed read never looks like an empty list.
+	w.exec(`ALTER TABLE observations RENAME TO observations_gone`)
+	failed := viewer.must(500, "GET", path, nil)
+	if _, ok := failed["warnings"]; ok {
+		t.Fatalf("a failed read returned a list: %v", failed)
+	}
+	w.exec(`ALTER TABLE observations_gone RENAME TO observations`)
+	if err := os.Remove(filepath.Join(dir, updates.HoldFile)); err != nil {
+		t.Fatal(err)
+	}
+	after := viewer.must(200, "GET", path, nil)
+	w.expect(after, "held", false)
+	if len(objects(after["warnings"])) != 0 || len(objects(viewer.must(200, "GET", "/api/v1/alerts", nil)["alerts"])) == 0 {
+		t.Fatal("after the hold the warnings belong to Alerts again")
+	}
+
+	// Restore quarantine closes no reads: Alerts keeps answering, and this list
+	// stays empty.
+	if err := w.app.Audit.RaiseAlert(w.ctx, db, "system", "restore", backup.ConditionRestored, "synthetic restore"); err != nil {
+		t.Fatal(err)
+	}
+	w.expect(viewer.must(200, "GET", path, nil), "held", false)
+	if len(objects(viewer.must(200, "GET", "/api/v1/alerts", nil)["alerts"])) < 2 {
+		t.Fatal("quarantine closed Alerts")
+	}
 }
 
 func TestReleaseNotesStayWithAdministrators(t *testing.T) {
@@ -221,6 +353,7 @@ func exerciseUpdateRoutes(t *testing.T, w *world, c *client) {
 	s := w.app.Service.Updates
 	s.Dir, s.Repository, s.Version, s.Source = dir, "example/repo", "1.0.0", updateCatalog{candidate}
 	c.must(200, "GET", "/api/v1/updates", nil)
+	c.must(200, "GET", "/api/v1/updates/expiry-warnings", nil)
 	c.must(200, "PUT", "/api/v1/updates/policy", map[string]any{"daily": false})
 	c.must(200, "POST", "/api/v1/updates/check", nil)
 	selection := map[string]any{"version": candidate.Version, "releaseId": candidate.ReleaseID}

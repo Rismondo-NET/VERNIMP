@@ -99,6 +99,8 @@ A local administrator can instead tick **Host adoption and confirmation** under 
 
 The service is named `VERNIMPAgent` and runs as LocalSystem. The tray icon starts at each Windows sign-in and shows the connection, mode and last contact.
 
+Select the tray icon to open the agent window with the pages **Status**, **Connection**, **Requests** and **System**. Each page names the current state first and explains it below. With the keyboard, use the arrow keys, **Home** and **End** to change the page, **Tab** to reach the lists and buttons, **Enter** to choose a button and **Esc** to close the window. The agent service keeps running when you close it.
+
 After the service is installed, interactive setup tries once to start the tray as the signed-in user, without administrator rights. The last page says what happened. If setup could not confirm the start, it shows a command to run with **Windows+R**. Otherwise the tray starts at the next Windows sign-in. Silent setup never starts the tray.
 
 ### Silent installation
@@ -151,6 +153,17 @@ Exit codes 10 to 16 change nothing on the host.
 ### Check the Windows agent
 
 Open the agent's **Status** window and choose **Certificates and bindings**, or choose **Certificates and bindings on this computer…** from the tray menu. Windows asks for local administrator access. The window reads the installed certificates and service references on this computer, even when the console is offline. Close it and open it again for a new reading. Closing the prompt cancels the inspection. The report stays local.
+
+If the inspection doesn't open, the agent window names the reason. In every case below, nothing was inspected and nothing was sent.
+
+| Message | What to do |
+| --- | --- |
+| Administrator access wasn’t allowed | The Windows prompt was declined or closed, or this account can’t approve it. Choose **Try again** and allow access, or ask an administrator. |
+| Windows didn’t start the inspection | Choose **Try again**. If it keeps failing, give an administrator the Windows error number from the message. Error 1260 means that a Windows policy blocked the start. |
+| The agent was updated | This tray is still the previous version. It closes and starts again as the installed version within a few seconds. Then open the inspection again. |
+| The updated tray didn’t start | Choose **Try again**, or exit the tray and start the installed one as described below. Otherwise it starts at the next Windows sign-in. |
+| This isn’t the installed tray | Exit this copy. Only the tray in the agent's program directory can start the inspection. To start that one without signing in again, press **Windows+R** and enter `"%ProgramFiles%\VERNIMP Agent\tray\vernimp-agent.exe" tray`. |
+| The installed tray can’t be checked | The agent may be updating. Wait a minute, then choose **Try again**. If this stays, exit the tray and start it again as described above. |
 
 To view the last report in the console, open **Hosts**, choose the computer and select **Inspect host** for a fresh read. A partial inspection can omit bindings. Neither action starts delivery.
 
@@ -302,7 +315,7 @@ The host must be **active**. A request can be made while it is in **Inspect only
 
 ### Ask from the computer
 
-- **Windows.** Right-click the VERNIMP tray icon and choose **Request certificate…**. Check **This computer**. A console administrator chooses the destination by default. If [Windows tray suggestions](../RUNBOOK.md#windows-request-destinations) are allowed, a local Windows administrator can suggest the store or a service from the latest inspection. The console applies the computer's own setting first, then its Windows host group, then the system default. Choose **Send request** to submit. The agent uses this computer’s enrolled identity. You need no code, browser, console address or sign-in. An administrator decides whether to continue and where the certificate goes. Opening the page sends nothing.
+- **Windows.** Right-click the VERNIMP tray icon and choose **Request certificate…**. Check **This computer**. Open **Destination** and choose what the certificate is for. Nothing is chosen in advance, and **Send request** stays unavailable until you choose. The list starts with the services the latest inspection could read, marked **found here**, then the Windows certificate store, then **An administrator chooses**. Services and the store appear only for a local Windows administrator and only if [Windows tray suggestions](../RUNBOOK.md#windows-request-destinations) are allowed. The console applies the computer's own setting first, then its Windows host group, then the system default. Otherwise **An administrator chooses** is the only entry. Choose **Send request** to submit. The agent uses this computer’s enrolled identity. You need no code, browser, console address or sign-in. An administrator decides whether to continue and where the certificate goes. Opening the page sends nothing.
 - **Windows with a browser.** Choose **Open in browser** to use a code or a console account. A code identifies only the computer, so a console administrator always chooses the destination for a Windows code request. The tray shows a one-use code when available. You can enter the code in the browser or sign in. The link needs an HTTPS address in **Settings → Console address** and a reported host name.
 - **Linux with a browser.** Run `sudo vernimp-agent request` in a terminal. It prints a link to open in a trusted browser on any computer and, when one is available, the request code. Redirected output contains only the link, never the code.
 - **Linux without a browser.** Run `sudo vernimp-agent request --submit`. The agent sends the request with its enrolled identity, so no code or browser is needed. To suggest a destination, add `--destination nginx`, `tomcat`, `openclaw` or `files`. Without the option, the administrator chooses. Windows has no `--submit`; use the tray.
@@ -331,9 +344,9 @@ The tray and `sudo vernimp-agent request` show the code from the agent's latest 
 
 The tray and Linux command show whether VERNIMP accepted the request for review. Sending installs nothing.
 
-In the Windows tray, open **Requests → Your requests**. Select a direct submission by its local number and UTC time to see the destination, decision and next step. **Back** returns to the form. Closing the window keeps the list. If you exit and reopen the tray during the same Windows sign-in, a compatible running service can restore up to eight accepted or uncertain sends. Recovered proposals show the purpose and destination without the original short reference. The tray checks progress without sending again.
+In the Windows tray, open **Requests → Your requests**. Select a direct submission by its local number and UTC time to see the destination, decision and next step. **Back** returns to the form. Closing the window keeps the list. If you exit and reopen the tray during the same Windows sign-in, a compatible service can restore up to eight accepted or uncertain sends, even if the service was restarted or updated in between. Recovered proposals show the purpose and destination without the original short reference. The tray checks progress without sending again.
 
-Signing out ends access to the list. Restarting the service clears its copy. If the list is missing or progress is **Unknown**, wait for the next check-in and ask an administrator to check the console before sending another request.
+Signing out of Windows, restarting the computer or uninstalling the agent ends the list. A later sign-in never sees it. The service saves the list for the 32 sign-ins with the most recent submissions and drops a sign-in 30 days after its last one. The list also starts empty after the computer is enrolled with another server or under another name, and can be lost after a large change to the Windows clock. The saved copy is readable only by SYSTEM and administrators. It holds receipts and Windows sign-in identifiers, never certificate selections, codes or decisions. If the list is missing or progress is **Unknown**, wait for the next check-in and ask an administrator to check the console before sending another request.
 
 | Decision | Next step |
 | --- | --- |
@@ -342,7 +355,7 @@ Signing out ends access to the list. Restarting the service clears its copy. If 
 | Declined | Ask why before sending another request. |
 | Unknown | Wait for the next check-in. If the result stays unknown, ask an administrator to check before resending. |
 
-A lost reply, an older server or a stale connection can leave the decision unknown. **Latest on host** can include browser requests or other users’ requests. It never confirms your send. With an older service, **This submission** shows only a receipt. Treat **Receipt unknown** like **Unknown**. Only administrators can list or decide requests in the console.
+A lost reply, an older server or a stale connection can leave the decision unknown. **Latest on host** can include browser requests or other users’ requests. It never confirms your send. With an older service, the tray shows only whether the request was sent. Treat **The result is unknown** like **Unknown**. Only administrators can list or decide requests in the console.
 
 On Windows, the service sends at most one direct request between successful check-ins, while it has time before the next one. If it is busy, nothing is queued. Wait a few seconds, choose **Back**, check the selected destination, then choose **Send request**. If the destination is no longer available, review the new choices first. If VERNIMP may have received the request, ask an administrator to check **Requests → From enrolled computers** before sending another. The tray never sends again on its own.
 
@@ -663,6 +676,7 @@ To retire a host permanently, also choose **Hosts → Remove host…** in the co
 | Windows exit 22 or 23 | Do not enroll again. Open setup interactively, or check **Hosts**. |
 | Tray shows a grey slash | The agent is waiting, updating or disconnected. A gap of more than 15 minutes counts as disconnected. |
 | Delivery refused with a cause code | Open the delivery in the console. The cause names the check that failed. |
+| **Send request** is unavailable | Choose an entry under **Destination** first. |
 | No **Send request** in the Windows tray | Open **Request certificate…** and check **Status**. The service must be connected and support direct requests. If the agent needs an update, ask an administrator or use **Open in browser** when available. |
 | No **Open in browser** on the request page | Ask an administrator to set an HTTPS address in **Settings → Console address** and check that the host reports its full DNS name. Direct requests work without this setting. |
 | The console refuses the request code | The code was used, expired or withdrawn by a server restart. Wait for the agent's next contact and use the new code. A waiting request for another destination is refused separately, and the code stays valid. See [Enter the request in the console](#enter-the-request-in-the-console). |

@@ -98,7 +98,7 @@ func checkReplacement(ctx context.Context, q store.Querier, old, next store.Cert
 		old.TemplateID == next.TemplateID && old.TemplateVersionID == next.TemplateVersionID &&
 		((old.Identity == nil && next.Identity == nil) || (old.Identity != nil && next.Identity != nil &&
 			old.Identity.CommonName == next.Identity.CommonName)) {
-		return invalid("change at least one certificate setting or cancel")
+		return invalid("use Rename to change only the display name. To create a revision, change at least one certificate setting")
 	}
 	return nil
 }

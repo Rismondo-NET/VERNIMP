@@ -28,6 +28,8 @@ func allowTeamRoute(c *call, rt route) bool {
 	case "POST /api/v1/certificates/{id}/issue", "POST /api/v1/certificates/{id}/force-renew",
 		"POST /api/v1/certificates/{id}/dns-plan/caa",
 		"PUT /api/v1/certificates/{id}/paused", "PUT /api/v1/consumers/{id}/paused",
+		"PUT /api/v1/certificates/{id}/name",
+		"PUT /api/v1/certificates/{id}/renewal-timing",
 		"POST /api/v1/consumers/{id}/bindings", "PUT /api/v1/consumers/{id}/bindings/{bindingId}/endpoints",
 		"DELETE /api/v1/consumers/{id}/bindings/{bindingId}", "POST /api/v1/consumers/{id}/bindings/{bindingId}/probe",
 		"POST /api/v1/consumers/{id}/preview", "POST /api/v1/consumers/{id}/import",

@@ -443,7 +443,7 @@
         // The whole console API is held while the updater works; only the update status still answers.
         chrome(view, 'Update in progress');
         setStale(false);
-        put(main, title('A platform update is in progress', error.message, html`<button type="button" data-action="reload-view">Try again</button>`));
+        put(main, title('A platform update is in progress', error.message, html`<button type="button" data-action="reload-view">Try again</button> ${V.heldWarningsButton()}`));
         window.scrollTo(0, 0);
         if (focus) main.focus({ preventScroll: true });
         if (!update) await updateBanner();
@@ -623,21 +623,57 @@
   }
   app.updateBanner = updateBanner;
 
+  // The stored expiry warnings are the one list that stays readable during a hold. They are read when the
+  // drawer opens, on Refresh alerts and every thirty seconds, not with each status poll. An answer counts
+  // only if it is the newest request and the status still shows the hold.
+  let heldRequest = 0;
+  let heldList = null; // null: not read; otherwise { data } or { failed: true }
+  let heldView = null;
+  function dropHeldList() {
+    heldRequest++;
+    heldList = null;
+  }
+  async function readHeldList() {
+    const session = app.session;
+    if (!session || app.expired || !V.ui.may('read') || !heldDrawer()) return;
+    const request = ++heldRequest;
+    heldList ??= {};
+    let next = { failed: true };
+    try {
+      const data = await api.call('heldExpiryWarnings');
+      if (data?.held === true && Array.isArray(data.warnings)) next = { data };
+    } catch {
+      // The counts of the update status remain.
+    }
+    if (request !== heldRequest || session !== app.session || app.expired || !heldDrawer()) return;
+    heldList = next;
+    showDrawerStatus(heldView);
+  }
+
   // Only replace the paused summary. Leave the drawer controls, focus and
   // any ordinary list the operator is reading alone.
   const heldDrawer = () => $('#alerts-panel[open] [data-alerts-hold]');
   function showDrawerStatus(view) {
     const summary = heldDrawer();
     if (!summary) return;
+    heldView = view;
     if (view && !view.hold?.active) {
+      dropHeldList();
       $('.alerts-links').hidden = false;
       put($('#alerts-preview'), html`<p role="status">The update hold has ended. Use Refresh alerts to load the list.</p>`);
       return;
     }
-    const message = html`<p>${view ? 'Alert details are paused during the platform update.' : 'Update status is unavailable.'}</p>
+    // An unknown status makes the list as unknown as the counts. It is read again once the hold is confirmed.
+    if (!view) dropHeldList();
+    else if (!heldList) readHeldList();
+    const message = heldList?.data ? V.heldWarnings(heldList.data) : html`<div role="status" class="held-warnings-intro">
+      <p>${view ? 'Alert details are paused during the platform update.' : 'Update status is unavailable.'}</p>
       ${V.localWarnings(view?.hold)}
-      <p>Use Refresh alerts to check again.</p>`;
-    if (summary.innerHTML !== message.text) put(summary, message);
+      <p>${heldList?.failed ? 'The list of expiry warnings could not be loaded. ' : ''}Use Refresh alerts to check again.</p></div>`;
+    // Compare with what was written, not with what the browser made of it, so that a poll leaves a list alone.
+    if (summary.drawn === message.text) return;
+    summary.drawn = message.text;
+    put(summary, message);
   }
 
   // Panel requests are scoped to one session. Never carry a response across
@@ -653,6 +689,7 @@
   const reportClear = (message) => { $('#clear-alerts-error').textContent = message; };
   function resetAlerts() {
     updateRequest++;
+    dropHeldList();
     loadingUpdatePage = false;
     app.updateHold = null;
     $('#update-banner')?.remove();
@@ -669,15 +706,17 @@
   function bindAlerts() {
     const button = $('#open-alerts');
     const panel = $('#alerts-panel');
-    button.addEventListener('click', () => {
+    const open = (opener) => {
       if (!app.session || app.expired || !sectionVisible(V.ui.role(), 'alerts')) return;
       closeMenu();
       $('#alert-channels').hidden = !V.ui.may('manage');
-      button.focus({ preventScroll: true });
+      opener.focus({ preventScroll: true });
       button.setAttribute('aria-expanded', 'true');
       panel.showModal();
       alertCount(true);
-    });
+    };
+    button.addEventListener('click', () => open(button));
+    V.actions.register('show-expiry-warnings', open);
     $('#close-alerts').addEventListener('click', () => panel.close());
     $('#refresh-alerts').addEventListener('click', () => alertCount(true));
     $('#clear-alerts').addEventListener('click', async () => {
@@ -689,9 +728,12 @@
     panel.addEventListener('close', () => {
       if (panel.open) return;
       button.setAttribute('aria-expanded', 'false');
+      dropHeldList();
       showClearAll([]);
       reportClear('');
       put($('#alerts-preview'), '');
+      // The page may have drawn the button that opened the drawer again, or the hold may have removed it.
+      if (document.activeElement === document.body || panel.contains(document.activeElement)) ($('#main [data-action="show-expiry-warnings"]') || button).focus({ preventScroll: true });
     });
     panel.addEventListener('click', (event) => {
       if (event.target.closest('a')) panel.close();
@@ -765,7 +807,8 @@
           put(host, html`<p role="status">Alert details are paused during the platform update. Use Refresh alerts after the update.</p>`);
           return;
         }
-        put(host, html`<div data-alerts-hold role="status">Checking update status…</div>`);
+        dropHeldList();
+        put(host, html`<div data-alerts-hold><p role="status" class="held-warnings-intro">Checking update status…</p></div>`);
         await updateBanner();
         return;
       }
@@ -781,7 +824,10 @@
     const view = views[current.name];
     const busy = !!(view?.busy && current.data && view.busy(current.data));
     if (busy || ticks % 15 === 0) refresh();
-    if (ticks % 15 === 0) tick();
+    if (ticks % 15 === 0) {
+      if (heldList) readHeldList();
+      tick();
+    }
   }
   function tick() {
     document.querySelectorAll('[data-expiry]').forEach((el) => put(el, expiryInner(el.dataset.expiry, el.dataset.renew)));

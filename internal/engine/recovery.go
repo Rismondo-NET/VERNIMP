@@ -68,6 +68,6 @@ func (e *Engine) recordRecovery(ctx context.Context, h Handler, job Job, rec Ste
 	if exhausted {
 		return e.finish(ctx, h, job, rec.Name, JobNeedsAttention, cause.With(failure, why.Code, evidence))
 	}
-	e.Log.Warn("step will be retried", "job", job.ID, "kind", job.Kind, "step", rec.Name, "attempt", rec.Attempts, "phase", phase, "outcome", rec.Outcome, "error", rec.Error)
+	e.Log.Warn("step will be retried", append(e.logFields(ctx, job), "step", rec.Name, "attempt", rec.Attempts, "phase", phase, "outcome", rec.Outcome, "error", rec.Error)...)
 	return nil
 }

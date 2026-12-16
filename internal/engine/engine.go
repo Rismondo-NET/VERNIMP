@@ -802,7 +802,7 @@ func (e *Engine) finish(ctx context.Context, h Handler, j Job, step, state strin
 			return fmt.Errorf("engine: finishing job %s: %w", j.ID, err)
 		}
 	}
-	e.Log.Info("job finished", "job", j.ID, "kind", j.Kind, "state", state, "step", step, "error", msg)
+	e.Log.Info("job finished", append(e.logFields(ctx, j), "state", state, "step", step, "error", msg)...)
 	return e.setJob(ctx, j, state, e.Clock.Now(), msg, jobOutcome(j, "system", step, outcome))
 }
 
@@ -1221,7 +1221,7 @@ func (e *Engine) failed(ctx context.Context, h Handler, job Job, rec StepRecord,
 	}
 	why := causes.Of(cause)
 	job.CauseCode, job.CauseEvidence = why.Code, why.Evidence
-	e.Log.Warn("step will be retried", "job", job.ID, "kind", job.Kind, "step", rec.Name, "attempt", rec.Attempts, "outcome", rec.Outcome, "error", rec.Error)
+	e.Log.Warn("step will be retried", append(e.logFields(ctx, job), "step", rec.Name, "attempt", rec.Attempts, "outcome", rec.Outcome, "error", rec.Error)...)
 	return e.setJob(ctx, job, JobQueued, rec.NextRun, rec.Error, nil)
 }
 

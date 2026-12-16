@@ -440,6 +440,10 @@ func TestACMEAndCSRInventoryLifecycle(t *testing.T) {
 		}
 		detail := viewer.must(200, "GET", "/api/v1/certificates/"+certID, nil)
 		w.expect(detail, "state", "client_renewed")
+		refused := admin.must(409, "PUT", "/api/v1/certificates/"+certID+"/name", map[string]any{"name": "Renamed", "currentName": detail["name"]})
+		if msg, _ := refused["error"].(string); !strings.Contains(msg, "VERNIMP generates the name") {
+			t.Fatalf("rename of a %v certificate: %v", detail["source"], refused)
+		}
 		for _, rows := range [][]map[string]any{certificates, report} {
 			found := false
 			for _, row := range rows {

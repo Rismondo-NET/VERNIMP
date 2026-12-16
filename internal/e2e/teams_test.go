@@ -54,12 +54,18 @@ func TestScopedCertificateAndConsumerVisibility(t *testing.T) {
 		alice.must(404, "POST", path+"/issue", nil)
 		alice.must(404, "POST", path+"/force-renew", nil)
 		alice.must(404, "PUT", path+"/paused", map[string]any{"paused": true})
+		alice.must(404, "PUT", path+"/renewal-timing", map[string]any{"renewBeforeDays": 20, "currentRenewBeforeDays": 0})
+		alice.must(404, "PUT", path+"/name", map[string]any{"name": "Renamed by another team", "currentName": "Other certificate"})
 	}
 	alice.must(200, "GET", "/api/v1/certificates/"+ownCert+"/dns-plan", nil)
 	alice.must(200, "POST", "/api/v1/approvals/preview", map[string]any{"action": "issue", "certificateId": ownCert})
 	alice.must(403, "POST", "/api/v1/approvals/preview", map[string]any{"action": "pin_change", "connectionProfileId": w.connID})
 	alice.must(204, "PUT", "/api/v1/certificates/"+ownCert+"/paused", map[string]any{"paused": true})
 	alice.must(204, "PUT", "/api/v1/certificates/"+ownCert+"/paused", map[string]any{"paused": false})
+	alice.must(204, "PUT", "/api/v1/certificates/"+ownCert+"/renewal-timing", map[string]any{"renewBeforeDays": 20, "currentRenewBeforeDays": 0})
+	w.expect(alice.must(200, "GET", "/api/v1/certificates/"+ownCert, nil), "renewBeforeDays", 20.0)
+	alice.must(204, "PUT", "/api/v1/certificates/"+ownCert+"/name", map[string]any{"name": "Own renamed", "currentName": "Own certificate"})
+	w.expect(alice.must(200, "GET", "/api/v1/certificates/"+ownCert, nil), "name", "Own renamed")
 	job := alice.must(202, "POST", "/api/v1/certificates/"+ownCert+"/issue", nil)
 	alice.must(200, "GET", "/api/v1/jobs/"+job["jobId"].(string), nil)
 	got := objects(alice.must(200, "GET", "/api/v1/certificates", nil)["certificates"])
@@ -211,6 +217,7 @@ func TestScopedGlobalRouteRefusals(t *testing.T) {
 		"GET /api/v1/certificates/{id}/dns-plan", "POST /api/v1/certificates/{id}/issue",
 		"POST /api/v1/certificates/{id}/dns-plan/caa",
 		"POST /api/v1/certificates/{id}/force-renew", "PUT /api/v1/certificates/{id}/paused",
+		"PUT /api/v1/certificates/{id}/name", "PUT /api/v1/certificates/{id}/renewal-timing",
 		"GET /api/v1/consumers", "POST /api/v1/consumers", "GET /api/v1/consumers/{id}",
 		"PUT /api/v1/consumers/{id}/paused", "POST /api/v1/consumers/{id}/bindings",
 		"PUT /api/v1/consumers/{id}/bindings/{bindingId}/endpoints",

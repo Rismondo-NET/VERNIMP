@@ -216,6 +216,7 @@
     clearProductionAgentUpdateHalt: ['POST', '/api/v1/settings/production-agent-updates/clear-halt'],
     reinstateHost: ['POST', '/api/v1/hosts/{id}/reinstate'],
     updates: ['GET', '/api/v1/updates'],
+    heldExpiryWarnings: ['GET', '/api/v1/updates/expiry-warnings'],
     setUpdatePolicy: ['PUT', '/api/v1/updates/policy'],
     updatesCheck: ['POST', '/api/v1/updates/check'],
     updatesPrepare: ['POST', '/api/v1/updates/prepare'],
@@ -250,6 +251,9 @@
     notificationOutbox: ['GET', '/api/v1/notification-outbox'],
     issue: ['POST', '/api/v1/certificates/{id}/issue'],
     forceRenew: ['POST', '/api/v1/certificates/{id}/force-renew'],
+    renameCertificate: ['PUT', '/api/v1/certificates/{id}/name'],
+    reauthCertificateRename: ['POST', '/api/v1/certificates/{id}/name/reauth'],
+    setRenewalTiming: ['PUT', '/api/v1/certificates/{id}/renewal-timing'],
     pauseCertificate: ['PUT', '/api/v1/certificates/{id}/paused'],
     consumers: ['GET', '/api/v1/consumers'],
     removeConsumer: ['DELETE', '/api/v1/consumers/{id}'],
@@ -312,8 +316,8 @@
   const ANONYMOUS = new Set(['health', 'bootstrap', 'signIn', 'session', 'authOptions', 'submitDeviceRequest', 'deviceRequestOptions']);
   // Calls whose success answer is a DER certificate, not JSON.
   const BINARY = new Set(['connectionCertificate', 'preparedConnectionCertificate']);
-  // While the root updater holds the platform, the server answers every call except health and the update
-  // status with this plain-text 503 (internal/app/updates.go).
+  // While the root updater holds the platform, the server answers every call except health, the update
+  // status and the stored expiry warnings with this plain-text 503 (internal/app/updates.go).
   const HOLD_TEXT = /platform update in progress/i;
   const HOLD_WORDS = 'VERNIMP has paused renewals, deliveries and worker requests during the platform update. Check the current status when the update ends.';
   const CSRF_HEADER = 'X-CSRF-Token';

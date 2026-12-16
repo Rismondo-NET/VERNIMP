@@ -20,6 +20,7 @@ const (
 	installerSID   = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 	agentCode      = "agent-code"
 	agentActive    = "agent-active"
+	agentHistory   = "agent-request-history.json"
 )
 
 type agentPaths struct {
@@ -41,6 +42,7 @@ func windowsPaths() (agentPaths, error) {
 func (p agentPaths) executable() string     { return filepath.Join(p.program, "vernimp-agent.exe") }
 func (p agentPaths) code() string           { return filepath.Join(p.state, agentCode) }
 func (p agentPaths) active() string         { return filepath.Join(p.state, agentActive) }
+func (p agentPaths) requestHistory() string { return filepath.Join(p.state, agentHistory) }
 func (p agentPaths) updateDir() string      { return filepath.Join(p.program, "update") }
 func (p agentPaths) trayDir() string        { return filepath.Join(p.program, "tray") }
 func (p agentPaths) trayExecutable() string { return filepath.Join(p.trayDir(), "vernimp-agent.exe") }

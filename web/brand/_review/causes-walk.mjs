@@ -7,6 +7,7 @@
 // start a delivery; every page is read the way a person reads it.
 import { X509Certificate } from 'node:crypto';
 import { sleep } from './browser.mjs';
+import { openReissue } from './renewal-dialog.mjs';
 
 /** @param {object} c everything check.mjs hands over (see walkContext there), plus api, consumerId and certificateId */
 export async function causesWalk(c) {
@@ -125,7 +126,7 @@ export async function causesWalk(c) {
   const before = await newestDeployment();
   // A renewal makes a new version, which is delivered to every place of the certificate on the consumer.
   await hash(page, `certificates/${certificateId}`);
-  await page.clickText('Reissue…', '#main');
+  await openReissue(page);
   await confirmDialog(page, 'Reissue');
   await submitDialog(page);
   await page.wait(`document.querySelector('#modal')?.open===false`, 'the force-renewal dialog to close');

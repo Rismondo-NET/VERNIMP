@@ -5262,6 +5262,119 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/certificates/{id}/name:
+    put:
+      summary: Rename a certificate
+      description: >-
+        Changes the certificate's display name for a global administrator or a manager of its owner team, in any environment.
+        The certificate keeps its ID, issued names and versions, bindings, renewal schedule and history. Nothing is ordered or delivered.
+        The name is unique and starts with an ASCII letter or digit. The remaining characters can be ASCII letters, digits,
+        spaces, dots, hyphens or underscores. If currentName is stale, the response is 409 and names the current display name.
+        A duplicate name or a certificate enrolled by an ACME client or external CSR also returns 409. A restored server on
+        hold also returns 409. A successful change is recorded as certificate.renamed. Sending the current name as both names
+        succeeds without a change.
+
+
+        A standing approval names the certificate. Renaming a certificate that one covers gives the approval again in the same
+        transaction: a new approval by the acting administrator with the same bindings, actions, end date and reason replaces
+        the old one, which is revoked. This takes what giving a standing approval takes: a global administrator, approvalScopeHash
+        from the standing approval preview, and a fresh confirmation. Without approvalScopeHash the rename returns 409. A scope or
+        approval that changed since the preview also returns 409. An MCP token cannot do this. The certificate.renamed audit
+        event names both approvals. A name that would put an earlier standing approval back in force returns 409.
+      operationId: renameCertificate
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, currentName]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 64, description: The new display name.}
+                currentName: {type: string, description: The display name shown when the rename was started.}
+                approvalScopeHash: {type: string, description: The scopeHash of the standing approval preview. Confirms giving that approval again under the new name.}
+                password: {type: string, writeOnly: true, description: 'The administrator''s local or LDAP password, typed again. Only with approvalScopeHash.'}
+                reauthId: {type: string, description: A completed directory confirmation for exactly this rename. Only with approvalScopeHash.}
+                confirmWithSession: {type: boolean, description: Requires renewalConfirm on this local administrator session. Only with approvalScopeHash and never with password or reauthId.}
+      responses:
+        '204': {description: 'Renamed, or the name was already the requested one.'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/certificates/{id}/name/reauth:
+    post:
+      summary: Start a directory sign-in to confirm a rename that gives a standing approval again
+      description: >-
+        For a Microsoft administrator. After the fresh sign-in, send the same names and approvalScopeHash with reauthId to
+        PUT /api/v1/certificates/{id}/name. The confirmation is valid for that rename only. A rename that would be refused
+        returns its refusal here, before anybody is asked to sign in.
+      operationId: reauthCertificateRename
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, currentName, approvalScopeHash]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 64, description: The new display name.}
+                currentName: {type: string, description: The display name shown when the rename was started.}
+                approvalScopeHash: {type: string, description: The scopeHash of the standing approval preview.}
+      responses:
+        '200':
+          description: Directory confirmation started
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SignInReauth'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/certificates/{id}/renewal-timing:
+    put:
+      summary: Change when a certificate renews
+      description: >-
+        Sets the days before expiry at which an existing certificate renews, for a global administrator or a manager of its
+        owner team. Zero returns it to automatic timing. For a manually signed certificate the days say when its next CSR is
+        prepared, from 1 to 365, and automatic timing does not exist. No order or delivery starts with this request. The
+        scheduler uses the new days at its next check, so a start that has already passed is due at once. Approvals apply as
+        before, and a standing approval keeps covering the certificate. Once a version exists, days outside the range the
+        scheduler follows for its lifetime return 400 with the allowed range, and so does any number for a lifetime whose
+        renewal period ends more than 60 days before expiry. A stale currentRenewBeforeDays, an archived
+        certificate, one renewed by an ACME client or external CSR, or a restored server on hold returns 409. A change is
+        recorded as certificate.renewal_timing_set.
+      operationId: setRenewalTiming
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [renewBeforeDays, currentRenewBeforeDays]
+              properties:
+                renewBeforeDays: {type: integer, minimum: 0, maximum: 365, description: 'Days before expiry, at most 60 unless the certificate is signed manually. Zero for automatic timing.'}
+                currentRenewBeforeDays: {type: integer, minimum: 0, description: The days shown when the change was started.}
+      responses:
+        '204': {description: 'Changed, or the days were already the requested ones.'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/certificates/{id}/paused:
     put:
       summary: Pause or resume scheduling
@@ -7387,7 +7500,7 @@ paths:
       summary: Alerts, open first
       description: >-
         An issuing CA with an unreadable policy or chain raises an issuing_ca_expiry_check_failed alert. Expiry checks continue for other CAs. If a CA retires without a successor, its expiry alert closes and its managed certificates receive issuing_ca_retired alerts.
-        Local expiring alerts continue during restore quarantine and update holds. The update gate still restricts access until the hold ends.
+        Local expiring alerts continue during restore quarantine and update holds. This request is refused during an update hold; GET /api/v1/updates/expiry-warnings lists the stored expiry warnings until the hold ends.
         Consumer warnings include delivery_window_invalid and the binding-specific conditions delivery_window_expiry, live_expiring and live_stale, each of the latter suffixed with a colon and the binding ID.
         They report a window opening at or after expiry, the last observed leaf nearing expiry, or missing or outdated endpoint evidence. Stored observations never verify a new delivery.
       operationId: get_alerts
@@ -8890,11 +9003,31 @@ paths:
     get:
       summary: Read platform update status and available actions
       description: >-
-        Answers while the update hold is in place (it is one of the two reads, with the
-        health check, that the hold leaves open), and says there what the hold stops.
+        Answers while the update hold is in place (the hold leaves three reads open:
+        this one, the health check and /api/v1/updates/expiry-warnings), and says there
+        what the hold stops.
         While the daemon is stopped for the backup and the start, nothing answers.
       responses:
         '200': {$ref: '#/components/responses/UpdateStatus'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/updates/expiry-warnings:
+    get:
+      summary: Stored expiry warnings while an update hold closes Alerts
+      description: >-
+        Read-only. Lists the open warnings that hold.localWarnings counts, with names,
+        dates and the time of the last check, but no identifiers and no actions. The
+        dates are stored data from before or during the hold, not a new check of a
+        service. Requires installation-wide read access; access through a team is not
+        enough. Outside a hold it returns held false and an empty list, and Alerts has
+        the warnings. A list that cannot be read is an error, never an empty list.
+      operationId: get_updates_expiry_warnings
+      x-role: viewer
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HeldExpiryWarnings'}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/updates/policy:
     put:
@@ -11792,6 +11925,42 @@ components:
         actions:
           type: array
           items: {type: string, enum: [check, prepare, install, cancel, dismiss]}
+    HeldExpiryWarnings:
+      type: object
+      additionalProperties: false
+      required: [held, evaluatedAt, warnings]
+      properties:
+        held: {type: boolean, description: An update hold is in place. Also true if its marker cannot be read.}
+        evaluatedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the server last compared all stored dates during a hold. Null before the first complete pass since the server started, and outside a hold.
+        warnings:
+          type: array
+          description: Earliest expiry first; warnings without a known expiry last.
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, expiresAt, lastCheckedAt]
+            properties:
+              kind:
+                type: string
+                enum: [expiring, liveExpiring, liveStale, windowExpiry, windowInvalid]
+                description: The same five kinds as hold.localWarnings in the update status.
+              certificateName: {type: string, description: 'Absent for windowInvalid, which concerns the whole consumer, and if the certificate no longer exists.'}
+              consumerName: {type: string, description: 'Absent for expiring, which concerns a certificate.'}
+              endpoint: {type: string, description: The address whose observed certificate the dates describe.}
+              expiresAt:
+                type: string
+                format: date-time
+                nullable: true
+                description: Expiry of the newest version, or of the certificate last observed at the endpoint. Null if neither is known.
+              lastCheckedAt:
+                type: string
+                format: date-time
+                nullable: true
+                description: Last successful reading of the endpoint. Null if expiresAt comes from the stored certificate or the endpoint was never read.
     UpdateSelection:
       type: object
       additionalProperties: false

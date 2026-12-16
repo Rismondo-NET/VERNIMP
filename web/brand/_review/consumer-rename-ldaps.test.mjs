@@ -22,6 +22,7 @@ function consoleFor(role, document) {
     if (script !== 'ui') continue;
     V.ui.openModal = (markup) => { V.modal = markup.text; return { querySelector: () => ({}) }; };
     V.ui.closeModal = () => { V.modal = null; };
+    V.ui.focusEditor = () => {};
     V.ui.toast = (text) => V.toasts.push(text);
     V.ui.$ = document?.querySelector || (() => ({}));
   }

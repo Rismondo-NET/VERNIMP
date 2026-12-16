@@ -9,6 +9,7 @@
 //
 // Operator actions use the console's own pages. The control port seeds historical fixture state.
 import { sleep } from './browser.mjs';
+import { openReissue } from './renewal-dialog.mjs';
 
 /** @param {object} c everything check.mjs hands over (see walkContext there) */
 export async function productionWalk(c) {
@@ -433,7 +434,7 @@ export async function productionWalk(c) {
   // ===========================================================================================
   console.log('\n-- production: unattended delivery under the standing approval --');
   await hash(page, `certificates/${ids.prodCertId}`);
-  await page.clickText('Reissue…', '#main');
+  await openReissue(page);
   await confirmDialog(page, 'Reissue and deliver to Production firewall');
   check('reissue: standing approval covers delivery and the recent password covers this confirmation', /Standing approval covers delivery/.test(await text('#modal')) && /Confirmed with your password/.test(await text('#modal')) && !(await page.exists('#approval-password')) && !(await page.exists('#approval-confirm')));
   await approve(page);
@@ -455,7 +456,7 @@ export async function productionWalk(c) {
   console.log('\n-- production: a parked delivery, revoke, retry --');
   await control('credential-rejected', 'production');
   await hash(page, `certificates/${ids.prodCertId}`);
-  await page.clickText('Reissue…', '#main');
+  await openReissue(page);
   await confirmDialog(page, 'Reissue and deliver to Production firewall');
   await approve(page);
   await dialogGone(page);
@@ -547,7 +548,7 @@ export async function productionWalk(c) {
   // ===========================================================================================
   console.log('\n-- production: reissue and deliver in one confirmation --');
   await hash(page, `certificates/${ids.prodCertId}`);
-  await page.clickText('Reissue…', '#main');
+  await openReissue(page);
   await confirmDialog(page, 'Reissue and deliver to Production firewall');
   await page.click('#action-alternative');
   await confirmDialog(page, 'Reissue Production shop');

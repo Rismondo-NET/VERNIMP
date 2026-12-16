@@ -227,23 +227,20 @@ func (art *trayArt) appSample(x, y float64) uint32 {
 	return art.tile
 }
 
-const statusArtSize = 32
-
-// Use the notification icon's same mark and status symbol in the header.
-func statusArtwork(glyph trayGlyph, contrast bool) []uint32 {
+// Use the notification icon's same mark and status symbol in the window.
+func statusArtwork(glyph trayGlyph, contrast bool, size int, canvas uint32) []uint32 {
 	art, ok := trayArtwork(glyph, contrast)
 	if !ok {
 		return nil
 	}
-	canvas := statusColors(contrast).canvas
-	pixels := make([]uint32, statusArtSize*statusArtSize)
-	for y := range statusArtSize {
-		for x := range statusArtSize {
-			c := art.pixel(x, y, statusArtSize)
+	pixels := make([]uint32, size*size)
+	for y := range size {
+		for x := range size {
+			c := art.pixel(x, y, size)
 			// art.pixel returns premultiplied components.
 			for _, shift := range []uint{0, 8, 16} {
 				base := (canvas >> shift & 255) * (255 - c>>24) / 255
-				pixels[y*statusArtSize+x] |= min(255, base+(c>>shift&255)) << shift
+				pixels[y*size+x] |= min(255, base+(c>>shift&255)) << shift
 			}
 		}
 	}
@@ -258,52 +255,94 @@ func statusBlend(a, b uint32, amount float64) uint32 {
 	return c
 }
 
-// Lines in a 24-point icon coordinate space.
-func statusGlyph(page, size int, bg, ink uint32) []uint32 {
-	var lines [][4]float64
-	switch page {
-	case statusOverview:
-		lines = [][4]float64{{-9, 0, -4, 0}, {-4, 0, -2, -5}, {-2, -5, 2, 5}, {2, 5, 4, 0}, {4, 0, 9, 0}}
-	case statusConnection:
-		lines = [][4]float64{{-4, -3, 4, -3}, {-4, -3, -4, 4}, {-4, 4, 4, 4}, {4, 4, 4, -3}}
-	case statusRequests:
-		lines = [][4]float64{{-7, -7, 7, -7}, {7, -7, 7, 5}, {7, 5, 6, 5}, {-7, -7, -7, 5}, {-7, 5, 0, 5}, {-4, -3, 4, -3}, {-4, 0, 0, 0}, {2, 6, 2, 9}, {5, 6, 5, 9}}
-	case statusSystem:
-		lines = [][4]float64{{-7, -6, 7, -6}, {-7, 4, 7, 4}, {-7, -6, -7, 4}, {7, -6, 7, 4}, {0, 4, 0, 7}, {-4, 7, 4, 7}}
-	default:
-		lines = [][4]float64{{-6, -6, 6, 6}, {6, -6, -6, 6}}
-	}
+// drawSymbol renders a shape from a 24-point space, so that symbols keep
+// their proportions at every size and scale.
+func drawSymbol(size int, bg, ink uint32, on func(x, y float64) bool) []uint32 {
 	pixels := make([]uint32, size*size)
 	for y := range size {
 		for x := range size {
-			var shape int
+			var hits int
 			for i := range 4 {
 				for j := range 4 {
-					dx, dy := float64(x)+float64(i)/4+0.125-float64(size)/2, float64(y)+float64(j)/4+0.125-float64(size)/2
-					ring := func(x, y, r float64) bool {
-						a, b := dx-x, dy-y
-						d := a*a + b*b
-						return d >= (r-0.8)*(r-0.8) && d <= (r+0.8)*(r+0.8)
-					}
-					on := page == statusOverview && ring(0, 0, 10) || page == statusRequests && ring(3.5, 4, 2.8)
-					if page == statusConnection {
-						on = ring(-7, -6, 2.7) || ring(7, -6, 2.7) || ring(-7, 7, 2.7) || ring(7, 7, 2.7)
-					}
-					for _, l := range lines {
-						if trayStroke(dx*0.8, dy*0.8, l[0]*0.8, l[1]*0.8, l[2]*0.8, l[3]*0.8) {
-							on = true
-							break
-						}
-					}
-					if on {
-						shape++
+					px, py := float64(x)+float64(i)/4+0.125, float64(y)+float64(j)/4+0.125
+					if on(px*24/float64(size)-12, py*24/float64(size)-12) {
+						hits++
 					}
 				}
 			}
-			pixels[y*size+x] = statusBlend(bg, ink, float64(shape)/16)
+			pixels[y*size+x] = statusBlend(bg, ink, float64(hits)/16)
 		}
 	}
 	return pixels
+}
+
+// symbolLine reports a point on a line through points with round ends.
+func symbolLine(x, y, half float64, points ...float64) bool {
+	for i := 0; i+3 < len(points); i += 2 {
+		ax, ay := points[i], points[i+1]
+		dx, dy := points[i+2]-ax, points[i+3]-ay
+		at := 0.0
+		if length := dx*dx + dy*dy; length > 0 {
+			at = min(max(((x-ax)*dx+(y-ay)*dy)/length, 0), 1)
+		}
+		if ex, ey := x-ax-at*dx, y-ay-at*dy; ex*ex+ey*ey <= half*half {
+			return true
+		}
+	}
+	return false
+}
+
+// toneSymbol is a filled disc with a shape of its own for each tone, so the
+// meaning does not depend on the colour.
+func toneSymbol(tone trayTone, size int, bg, ink uint32) []uint32 {
+	return drawSymbol(size, bg, ink, func(x, y float64) bool {
+		if x*x+y*y > 11*11 {
+			return false
+		}
+		const half, dot = 1.25, 1.6
+		switch tone {
+		case toneSuccess: // check mark
+			return !symbolLine(x, y, half, -4.6, 0.4, -1.6, 3.6, 4.8, -3.4)
+		case toneWaiting: // clock
+			return !symbolLine(x, y, half, 0, -5.6, 0, 0.6, 3.8, 3.2)
+		case toneRefused: // exclamation mark
+			return !symbolLine(x, y, half, 0, -5.4, 0, 1.2) && !symbolLine(x, y, dot, 0, 5.2, 0, 5.2)
+		case toneOffline: // stroke, as on the tray icon
+			return !symbolLine(x, y, half, -4.4, 4.4, 4.4, -4.4)
+		}
+		return !symbolLine(x, y, half, -3, -3.2, -2.1, -5.1, 0, -5.9, 2.1, -5.1, 3, -3.2, 2.1, -1.4, 0.4, 0, 0, 1.6) && // question mark
+			!symbolLine(x, y, dot, 0, 5.4, 0, 5.4)
+	})
+}
+
+func chevronSymbol(size int, bg, ink uint32) []uint32 {
+	return drawSymbol(size, bg, ink, func(x, y float64) bool { return symbolLine(x, y, 1.6, -8, -4, 0, 4, 8, -4) })
+}
+
+// statusGlyph draws a page of the sidebar, or the close button for any other
+// number, with the line weight of the text.
+func statusGlyph(page, size int, bg, ink uint32) []uint32 {
+	const half = 0.9
+	ring := func(x, y, r float64) bool {
+		d := x*x + y*y
+		return d >= (r-half)*(r-half) && d <= (r+half)*(r+half)
+	}
+	return drawSymbol(size, bg, ink, func(x, y float64) bool {
+		switch page {
+		case statusOverview:
+			return ring(x, y, 10) || symbolLine(x, y, half, -9, 0, -4, 0, -2, -5, 2, 5, 4, 0, 9, 0)
+		case statusConnection:
+			return ring(x+7, y+7, 2.7) || ring(x-7, y+7, 2.7) || ring(x+7, y-7, 2.7) || ring(x-7, y-7, 2.7) ||
+				symbolLine(x, y, half, -4, -4, 4, -4, 4, 4, -4, 4, -4, -4)
+		case statusRequests:
+			return ring(x-3.5, y-4, 2.8) || symbolLine(x, y, half, 0, 5, -7, 5, -7, -8, 7, -8, 7, 1) ||
+				symbolLine(x, y, half, -4, -4, 4, -4) || symbolLine(x, y, half, -4, -1, -1, -1) ||
+				symbolLine(x, y, half, 2, 7, 2, 10) || symbolLine(x, y, half, 5, 7, 5, 10)
+		case statusSystem:
+			return symbolLine(x, y, half, -8, -7, 8, -7, 8, 4, -8, 4, -8, -7) || symbolLine(x, y, half, 0, 4, 0, 8) || symbolLine(x, y, half, -4, 8, 4, 8)
+		}
+		return symbolLine(x, y, half, -6, -6, 6, 6) || symbolLine(x, y, half, 6, -6, -6, 6)
+	})
 }
 
 func trayContains(path []trayVertex, x, y float64) bool {

@@ -484,6 +484,9 @@ setting:PUT /api/v1/updates/policy#policyRevision
 	{step: "policies", mode: "linked", evidence: "['Hosts', '#hosts']", items: `
 api:POST /api/v1/hosts/automatic-agent-updates
 `},
+	{step: "excluded", reason: "The expiry warnings shown during a platform update are a read of stored data and have no setting.", items: `
+api:GET /api/v1/updates/expiry-warnings
+`},
 	{step: "policies", mode: "linked", evidence: "['Review standing approvals', '#approvals']", items: `
 api:GET /api/v1/approvals
 api:POST /api/v1/approvals/{id}/revoke

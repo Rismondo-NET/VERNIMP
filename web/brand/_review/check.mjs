@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os';
 import vm from 'node:vm';
 import { startDevServer } from './devserver.mjs';
 import { launch, sleep } from './browser.mjs';
+import { openReissue } from './renewal-dialog.mjs';
 import { productionWalk } from './approvals-walk.mjs';
 import { causesWalk } from './causes-walk.mjs';
 import { causeCoverage } from './cause-coverage.mjs';
@@ -1015,7 +1016,7 @@ async function main() {
     console.log('\n-- failed verification, automatic rollback --');
     await control('stale-listeners');
     await hash(page, `certificates/${certificateId}`);
-    await page.clickText('Reissue…', '#main');
+    await openReissue(page);
     await confirmDialog(page, 'Reissue and deliver');
     check('reissue: says it counts against the CA’s limits and names the delivery intent', /rate limits/.test(await page.text('#modal')) && /Reissue and deliver/.test(await page.text('#action-submit')));
     await page.shot('dialog-force-renewal-dark-1280');

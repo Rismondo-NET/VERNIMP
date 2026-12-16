@@ -71,7 +71,7 @@ var notShipped = []string{"internal/testutil", "internal/devserver"}
 // handler until it has been put behind Acting.
 var handlerReads = map[string][]string{
 	"As": nil, "DB": nil, "Clock": nil, "ConnectionPins": nil, "WhatApproval": nil, "ScopeOf": nil, "PlanDNS": nil, "DNSCheck": nil,
-	"RollbackAvailable": nil, "DeploymentRollbackAvailable": nil, "Policy": nil, "ConnectionPreparedCertificate": nil, "UpdateView": nil, "CheckUpdateAllowed": nil, "UpdatePending": nil, "UpdateDrained": nil, "CheckUpdateRequest": nil,
+	"RollbackAvailable": nil, "DeploymentRollbackAvailable": nil, "Policy": nil, "ConnectionPreparedCertificate": nil, "UpdateView": nil, "HeldExpiryWarnings": nil, "CheckUpdateAllowed": nil, "UpdatePending": nil, "UpdateDrained": nil, "CheckUpdateRequest": nil,
 	"DNSDraft": nil, "PreviewStanding": nil, "RenewalPlan": nil, "RenewalApproval": nil, "RenewalPlanForReport": nil,
 	"IssueRecovery": nil, "CurrentIssueJob": nil,
 	"AgentConsoleURL": nil,

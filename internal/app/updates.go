@@ -14,11 +14,9 @@ import (
 // fail closed, including if the marker is unreadable. Readiness reports a
 // drain only after all admissions and engine passes have left.
 //
-// Two reads stay open while the hold lasts, because they are how an operator
-// finds out what is going on: GET /api/v1/health, and (on the console
-// listener) GET /api/v1/updates, which says that the hold is in place, since
-// when, and what it stops. Neither is admitted as work: they start nothing, call
-// nothing outside and do not hold up a drain.
+// The reads of heldRead stay open while the hold lasts, because they are how an
+// operator finds out what is going on. None is admitted as work: they start
+// nothing, call nothing outside and do not hold up a drain.
 type updateGate struct {
 	mu     sync.Mutex
 	active int
@@ -35,9 +33,24 @@ func (g *updateGate) enter() (func(), bool) {
 	return func() { g.mu.Lock(); g.active--; g.mu.Unlock() }, true
 }
 
+// heldRead names the only requests the console listener answers during a hold:
+// health, the update status (that the hold is in place, since when, and what it
+// stops) and the stored expiry warnings. The path is compared as it was sent, so
+// an encoded or extended spelling stays closed.
+func heldRead(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	switch r.URL.EscapedPath() {
+	case "/api/v1/health", "/api/v1/updates", "/api/v1/updates/expiry-warnings":
+		return true
+	}
+	return false
+}
+
 func (g *updateGate) handler(next http.Handler, health bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if health && r.Method == http.MethodGet && (r.URL.Path == "/api/v1/health" || r.URL.Path == "/api/v1/updates") {
+		if health && heldRead(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -42,9 +42,13 @@ func (s *Service) localExpiry(ctx context.Context, held bool) error {
 			return s.heldCertificateExpiry(ctx, tx, now)
 		})
 	}
-	return errors.Join(inventoryErr, s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err := errors.Join(inventoryErr, s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		return s.bindingExpiry(ctx, tx, now, held)
 	}))
+	if err == nil && held {
+		s.heldExpiryAt.Store(store.Ms(now))
+	}
+	return err
 }
 
 func (s *Service) heldCertificateExpiry(ctx context.Context, tx *sql.Tx, now time.Time) error {
@@ -114,6 +118,11 @@ type bindingDates struct {
 	newest, served  time.Time
 	endpoint, stale string
 	checksStopped   bool
+	// When the served expiry was observed, and what is known about the
+	// endpoint that has no current check.
+	servedAt                time.Time
+	staleEndpoint           string
+	staleChecked, staleEnds time.Time
 }
 
 // A delivery may stop before it even records a plan. The most recent
@@ -191,12 +200,13 @@ func (s *Service) bindingDates(ctx context.Context, tx *sql.Tx, now time.Time, h
 		endpoint := expiryEndpoint(host.String, int(port.Int64), sni.String)
 		at := store.T(checked.Int64)
 		if end.Valid && (b.served.IsZero() || store.T(end.Int64).Before(b.served)) {
-			b.served, b.endpoint = store.T(end.Int64), endpoint
+			b.served, b.endpoint, b.servedAt = store.T(end.Int64), endpoint, at
 		}
 		stopped := state.String == deploy.StateFailed || state.String == deploy.StateNeedsAttention || state.String == deploy.StateRolledBack
 		b.checksStopped = held || paused || stopped
 		if b.stale == "" && (!current.Bool || !end.Valid || at.After(now) || now.Sub(at) >= managedHealthy) {
 			b.stale = "No current certificate check for " + endpoint + "."
+			b.staleEndpoint, b.staleChecked, b.staleEnds = endpoint, store.FromNullMs(checked), store.FromNullMs(end)
 			if checked.Valid {
 				b.stale += " Last observed at " + at.Format(time.RFC3339) + "."
 			}

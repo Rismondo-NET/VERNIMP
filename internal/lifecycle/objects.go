@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
@@ -68,6 +69,7 @@ type Service struct {
 	issuanceSettings *issuancePolicy
 	approvalSchedule approvalSchedule
 	expiryScan       expiryScan
+	heldExpiryAt     atomic.Int64 // Last complete local expiry pass, in ms. Read without the scheduler mutex.
 	deviceCodes      deviceCodeCache
 
 	DB            *store.DB

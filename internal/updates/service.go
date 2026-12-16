@@ -123,7 +123,7 @@ func (s *Service) sourcePolicy(ctx context.Context, db store.Querier) (policy, e
 }
 
 // HoldView describes the root-owned hold. The console answers 503 except for
-// health and update status. ObserveHold reports prolonged holds.
+// health, update status and expiry warnings. ObserveHold reports prolonged holds.
 type HoldView struct {
 	Active        bool           `json:"active"`
 	Since         time.Time      `json:"since,omitzero"`
@@ -132,7 +132,8 @@ type HoldView struct {
 }
 
 // LocalWarnings counts open conditions, including alerts cleared from a personal inbox.
-// No object identifiers or alert text travel with the update status.
+// No object identifiers or alert text travel with the update status. The names
+// and dates have their own read (lifecycle.HeldExpiryWarnings).
 type LocalWarnings struct {
 	Expiring      int `json:"expiring"`
 	LiveExpiring  int `json:"liveExpiring"`
@@ -335,7 +336,7 @@ func (s *Service) holdView() HoldView {
 	if st, err := os.Lstat(filepath.Join(s.Dir, HoldFile)); err == nil {
 		h.Since = st.ModTime().UTC()
 	}
-	h.Effects = []string{"certificate renewals", "deliveries", "worker requests", "console requests (except health and update status)"}
+	h.Effects = []string{"certificate renewals", "deliveries", "worker requests", "console requests (except health, update status and expiry warnings)"}
 	// Notification sends stop with the rest, except where telling the operator
 	// is the point: a step after the commit point that keeps failing, and a
 	// hold that has lasted too long (see the gate in internal/app).

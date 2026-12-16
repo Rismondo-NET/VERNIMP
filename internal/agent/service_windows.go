@@ -139,7 +139,10 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 		}()
 		defer func() { stopEntry(); <-entryDone }()
 		loop.condition("connecting")
-		return submissions.serve(runCtx, s.clock, allowTray, loop.Run, &loop.tracking, loop.Status())
+		store := newHistoryStore(paths, func(code string) {
+			_ = appendTaskOutcome(paths.state, s.clock.Now(), "request_history", code)
+		})
+		return submissions.serve(runCtx, s.clock, allowTray, loop.Run, &loop.tracking, loop.Status(), store)
 	}
 	// Only the installed tray of an interactive session receives the request code.
 	status := func(h windows.Handle) Status {

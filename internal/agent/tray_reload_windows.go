@@ -33,6 +33,45 @@ func installedTray() trayReload {
 	return trayReload{paths: p, running: trayImageInfo(exe)}
 }
 
+// trayImage compares the file this process started from with the file that
+// is installed now.
+type trayImage byte
+
+const (
+	trayImageInstalled trayImage = iota
+	trayImageForeign             // not started from the installed path
+	trayImageUnknown             // one of the two files cannot be read now
+	trayImageReplaced            // an update replaced the installed file
+)
+
+func (r *trayReload) image() trayImage {
+	if r.paths.program == "" {
+		return trayImageForeign
+	}
+	current := trayImageInfo(r.paths.trayExecutable())
+	switch {
+	case r.running == nil || current == nil:
+		return trayImageUnknown
+	case !os.SameFile(r.running, current):
+		return trayImageReplaced
+	}
+	return trayImageInstalled
+}
+
+// again repeats a switch that the person asked for, after the bounded
+// automatic attempts or before the next one is due.
+func (r *trayReload) again() bool {
+	if r.image() != trayImageReplaced {
+		return false
+	}
+	image := trayImageInfo(r.paths.trayExecutable())
+	if image == nil {
+		return false
+	}
+	r.tried = image
+	return true
+}
+
 func trayImageInfo(path string) os.FileInfo {
 	// File.Stat captures the Windows file ID now. A path-based Stat can
 	// defer that lookup until SameFile, after the updater replaced the file.

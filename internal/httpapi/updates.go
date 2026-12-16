@@ -27,6 +27,16 @@ func (s *Server) updateStatus(c *call) (int, any, error) {
 	return ok(v)
 }
 
+// heldExpiryWarnings lists the stored expiry warnings while an update hold
+// closes Alerts. A failed read is an error, never an empty list.
+func (s *Server) heldExpiryWarnings(c *call) (int, any, error) {
+	v, err := s.Service.HeldExpiryWarnings(c.r.Context())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(v)
+}
+
 func (s *Server) updateCheck(c *call) (int, any, error) {
 	if err := s.as(c).CheckUpdate(c.r.Context()); err != nil {
 		return failed(err)
