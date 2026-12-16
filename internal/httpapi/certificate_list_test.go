@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -113,6 +114,70 @@ func TestCertificateListScopeAndHistory(t *testing.T) {
 	cancel()
 	if _, body, err := s.listCertificates(certificateListCall(ctx)); body != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled list returned a body or unexpected error: %v", err)
+	}
+}
+
+func TestCertificateListBindingReads(t *testing.T) {
+	const n = 16
+	s := historyServer(t, n, 8)
+	addHistory(t, s, n, 8, 160)
+	// Allow one source and one renewal lookup per manual certificate,
+	// plus inventory, heads, revocations, shared CA and binding counts.
+	if reads := snapshotStatements(t, s, s.listCertificates); reads > 2*n+5 {
+		t.Fatalf("%d reads for %d certificates, expected grouped binding counts", reads, n)
+	}
+}
+
+func TestCertificateListBindingScopeAndErrors(t *testing.T) {
+	s := certificateListServer(t, 16)
+	ctx := t.Context()
+	exec := func(stmt string) {
+		t.Helper()
+		if _, err := s.db().ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE consumers SET paused=1 WHERE id IN ('0','1')`)
+	exec(`UPDATE bindings SET certificate_id='0' WHERE id IN ('1','2')`)
+	exec(`UPDATE deployments SET version_id='4-0' WHERE id='12'`)
+	exec(`UPDATE certificates SET archived=1, paused=1 WHERE id='6'`)
+	team := authz.WithReadScope(ctx, authz.Scope{Global: authz.Scoped, Teams: []store.TeamGrant{{TeamID: "a", Access: authz.TeamRead}}})
+	list := func(ctx context.Context, query, role string) map[string]certificateView {
+		t.Helper()
+		c := certificateListCall(ctx)
+		c.r.URL.RawQuery, c.user.Role = query, role
+		code, body, err := s.listCertificates(c)
+		if err != nil || code != 200 {
+			t.Fatalf("list returned %d, %v", code, err)
+		}
+		out := map[string]certificateView{}
+		for _, v := range body.(map[string]any)["certificates"].([]certificateView) {
+			out[v.ID] = v
+		}
+		return out
+	}
+	all := list(ctx, "include=archived", "admin")
+	if len(all) != 8 || !all["6"].Archived || all["0"].BindingIDs != nil || all["0"].TotalBindings != 3 || all["0"].PausedBindings != 2 {
+		t.Fatal("archived inventory or global binding counts changed")
+	}
+	// Invalid evidence must fail a visible list without returning a partial
+	// body. An archived or out-of-scope plan must not break another list.
+	exec(`UPDATE deployments SET failure_evidence='invalid' WHERE certificate_id IN ('3','6')`)
+	exec(`UPDATE deployments SET certificate_id='0', version_id='0-1', failure_evidence='invalid' WHERE id='9'`)
+	visible := list(team, "include=binding_ids", "viewer")
+	v := visible["0"]
+	if len(visible) != 3 || v.BindingIDs == nil || !slices.Equal(*v.BindingIDs, []string{"0", "2"}) ||
+		v.TotalBindings != 2 || v.PausedBindings != 1 || v.UnprobedBindings != 1 || v.NotVerifiedBindings != 1 {
+		t.Fatalf("unexpected scoped bindings: %+v", v)
+	}
+	if ids := visible["2"].BindingIDs; ids == nil || *ids == nil || len(*ids) != 0 {
+		t.Fatal("certificate without bindings must include an empty array")
+	}
+	if visible["4"].NotVerifiedBindings != 1 || visible["4"].UnprobedBindings != 0 {
+		t.Fatal("older version counted as current")
+	}
+	if _, body, err := s.listCertificates(certificateListCall(ctx)); body != nil || err == nil {
+		t.Fatalf("expected visible evidence error and no response body, got %v", err)
 	}
 }
 

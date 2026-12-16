@@ -87,6 +87,8 @@ func TestTheHoldStaysVisibleAndItsStuckAlertGoesOut(t *testing.T) {
 		{http.MethodPost, "/api/v1/updates", true, false},
 		{http.MethodPost, "/api/v1/updates/prepare", true, false},
 		{http.MethodGet, "/api/v1/consumers", true, false},
+		{http.MethodGet, "/api/v1/alerts", true, false},
+		{http.MethodPost, "/api/v1/alerts/clear", true, false},
 		{http.MethodGet, "/api/v1/updates", false, false}, // the worker listener serves neither
 		{http.MethodGet, "/api/v1/health", false, false},
 	} {

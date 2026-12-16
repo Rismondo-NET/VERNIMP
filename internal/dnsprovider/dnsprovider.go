@@ -10,6 +10,7 @@ package dnsprovider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -41,6 +42,24 @@ type Provider interface {
 type AgentBacked interface {
 	RequiredAgent() (hostID, platform string)
 }
+
+// FixedProfile identifies a destination that must survive credential rotation.
+// The identity is local comparison data and must never be logged or returned.
+type FixedProfile interface {
+	ProfileIdentity() string
+}
+
+// MarkedTest providers publish a public ownership marker alongside each
+// challenge or profile test. When publication is uncertain or still pending,
+// CleanUpUnconfirmed must not treat a single empty read as proof of removal.
+type MarkedTest interface {
+	TestMarker(fqdn, value string) string
+	CleanUpUnconfirmed(ctx context.Context, fqdn, value string) error
+}
+
+// ErrCleanupUnconfirmed concerns one challenge, not the whole profile.
+// An empty read is inconclusive while a publication may still be pending.
+var ErrCleanupUnconfirmed = errors.New("publication not observed yet")
 
 // Authoritative is implemented by a provider that knows which servers serve
 // the zones it writes, so that the record can be looked for there.
@@ -156,6 +175,8 @@ type Definition struct {
 	LabOnly       bool // may only be used by profiles in the lab environment
 	JournaledOnly bool // writes need an issuance job and cannot run in an inline test
 	Delegated     bool // previous releases may have journaled the alias of a limited account
+	// CheckRecord checks the resolved owner locally, including CNAME targets.
+	CheckRecord func(fqdn, zone string) error
 	// Fields are the members of the credential object. Empty means the
 	// credential is not a field list and is only handed to New.
 	Fields []Field

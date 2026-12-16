@@ -13,6 +13,8 @@ const (
 	DNSResponseInvalid     = "dns_provider_response_invalid"
 	DNSWriteUnknown        = "dns_provider_write_unknown"
 	DNSETagConflict        = "dns_record_set_changed"
+	DNSOwnershipConflict   = "dns_record_ownership_conflict"
+	DNSChangeRejected      = "dns_record_change_rejected"
 	DNSWorkerZoneRefused   = "dns_worker_zone_refused"
 	DNSWorkerModuleMissing = "dns_worker_module_missing"
 	DNSWorkerReadFailed    = "dns_worker_read_failed"
@@ -46,6 +48,12 @@ func init() {
 		},
 		DNSETagConflict: func(_ Cause, rolledBack bool) string {
 			return finishSentence("Another change updated the DNS record set while VERNIMP was working. VERNIMP reads the current values before trying again", rolledBack)
+		},
+		DNSOwnershipConflict: func(_ Cause, rolledBack bool) string {
+			return finishSentence("The TXT value and its marker do not match. Check the original zone and change history before removing anything", rolledBack)
+		},
+		DNSChangeRejected: func(_ Cause, rolledBack bool) string {
+			return finishSentence("The provider rejected the DNS change. Check the record set and zone settings", rolledBack)
 		},
 		DNSNotAuthoritative: func(c Cause, rolledBack bool) string {
 			ev := c.Evidence

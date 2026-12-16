@@ -12,16 +12,25 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/fortiosdouble"
 )
 
-func TestRetirementRetryNeedsExactRemovalApproval(t *testing.T) {
+// retirementVersions creates three actual deliveries in an isolated world.
+// Use one signed-in client for the setup, then sign in again after advancing
+// the clock beyond the session idle limit.
+func retirementVersions(t *testing.T) (*world, *client) {
+	t.Helper()
 	w := newWorld(t)
 	w.configure(options{})
-	w.issue()
+	setup := w.issue()
 	w.drive()
 	for range 2 {
-		w.admin().must(202, "POST", "/api/v1/certificates/"+w.certID+"/force-renew", nil)
+		setup.must(202, "POST", "/api/v1/certificates/"+w.certID+"/force-renew", nil)
 		w.drive()
 	}
-	w.admin().must(200, "PUT", retentionPath, map[string]any{"graceDays": 1, "automatic": true})
+	return w, setup
+}
+
+func TestRetirementRetryNeedsExactRemovalApproval(t *testing.T) {
+	w, setup := retirementVersions(t)
+	setup.must(200, "PUT", retentionPath, map[string]any{"graceDays": 1, "automatic": true})
 	w.clk.Advance(25 * time.Hour)
 	_, err := w.app.DB.SQL().Exec("UPDATE certificates SET environment='production' WHERE id=?", w.certID)
 	backupOK(t, err)
@@ -116,24 +125,17 @@ func TestRetireImport(t *testing.T) {
 		"production", "approved production", "expired fallback", "import only", "missing chain", "stale at removal",
 	} {
 		t.Run(mode, func(t *testing.T) {
-			w := newWorld(t)
-			w.configure(options{})
-			w.issue()
-			w.drive()
-			for range 2 {
-				w.admin().must(202, "POST", "/api/v1/certificates/"+w.certID+"/force-renew", nil)
-				w.drive()
-			}
+			w, setup := retirementVersions(t)
 			get := func() []map[string]any { return objects(w.admin().must(200, "GET", retentionPath, nil)["items"]) }
-			initial := get()
+			initial := objects(setup.must(200, "GET", retentionPath, nil)["items"])
 			if len(initial) != 3 || initial[2]["state"] != "grace" {
 				t.Fatal("expected a superseded confirmed import")
 			}
 			old := initial[2]["objectName"].(string)
-			w.admin().must(200, "PUT", retentionPath, map[string]any{"graceDays": 1, "automatic": true})
+			setup.must(200, "PUT", retentionPath, map[string]any{"graceDays": 1, "automatic": true})
 			if mode == "normal" {
 				w.user("operator").must(403, "PUT", retentionPath, map[string]any{"graceDays": 2, "automatic": false})
-				legacy := w.admin().must(200, "PUT", retentionPath, map[string]any{"graceDays": 1})
+				legacy := setup.must(200, "PUT", retentionPath, map[string]any{"graceDays": 1})
 				if legacy["automatic"] != true {
 					t.Fatal("omitting automatic changed the cleanup policy")
 				}

@@ -1,0 +1,429 @@
+// The local harness supplies a separate Edge profile, the built-in sample inventory and
+// simulated responses. Drive the UI by keyboard and overlap refreshes via the same handler.
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { launch } from './browser.mjs';
+import { startDevServer } from './devserver.mjs';
+
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+
+function keyboard(page) {
+  const keys = { Tab: 9, Enter: 13, Escape: 27, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, k: 75, ' ': 32 };
+  async function press(key, modifiers = 0) {
+    const event = { key, code: key === 'k' ? 'KeyK' : key === ' ' ? 'Space' : key, modifiers, windowsVirtualKeyCode: keys[key] };
+    await page.cdp('Input.dispatchKeyEvent', { ...event, type: 'keyDown', text: key === 'Enter' ? '\r' : key === ' ' ? ' ' : '' });
+    await page.cdp('Input.dispatchKeyEvent', { ...event, type: 'keyUp' });
+  }
+  const matches = selector => `document.activeElement.matches(${JSON.stringify(selector)})`;
+  const focused = selector => page.wait(matches(selector), 'focus on ' + selector, 3000);
+  async function tabTo(selector, reverse = false) {
+    for (let i = 0; i < 32; i++) {
+      if (await page.eval(matches(selector))) {
+        assert.ok(await page.eval("document.activeElement.getClientRects().length && document.activeElement.matches(':focus-visible')"), selector);
+        return;
+      }
+      await press('Tab', reverse ? 8 : 0);
+    }
+    assert.fail('Tab did not reach ' + selector);
+  }
+  const type = text => page.cdp('Input.insertText', { text });
+  return { press, focused, tabTo, type };
+}
+
+test('keyboard workflows and the update hold', async t => {
+  const outDir = mkdtempSync(join(tmpdir(), 'vernimp-keyboard-'));
+  let dev, browser;
+  t.after(async () => {
+    await browser?.close();
+    await dev?.stop();
+    // On Windows a terminated server can still hold its executable while
+    // the exit event is pending. Let Node deliver it before deleting files.
+    if (dev && dev.child.exitCode === null && dev.child.signalCode === null) {
+      await once(dev.child, 'exit', { signal: AbortSignal.timeout(5000) });
+    }
+    await rm(outDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  dev = await startDevServer({ root, outDir, go: 'go' });
+  browser = await launch({ spki: dev.info.tlsSpkiSha256, shots: outDir, profileRoot: outDir });
+
+  await t.test('navigate, protect a draft, filter and inspect a certificate, search backwards and open approvals', async () => {
+    const page = await browser.newPage();
+    const { press, tabTo, focused, type } = keyboard(page);
+    await page.goto(dev.info.url + '/?sample#overview');
+    await page.wait("document.querySelector('#main h1')", 'overview');
+    await press('Tab');
+    await focused('.skip');
+    await press('Enter');
+    await focused('#main');
+    await tabTo('#main-navigation a[href="#certificates"]', true);
+    await press('Enter');
+    await focused('#main');
+    const add = '#main a[href="#certificates/new"]';
+    await tabTo(add);
+    await press('Enter');
+    await focused('#certificate-form-name');
+    await type('Draft');
+    await press('Escape');
+    await focused('[data-keep-editing]');
+    await press('Tab', 8);
+    await focused('#close-modal');
+    await press('Tab', 8);
+    await focused('[data-discard-edits]');
+    await press('Escape');
+    await focused('#certificate-form-name');
+    assert.equal(await page.eval('document.activeElement.value'), 'Draft');
+    await press('Escape');
+    await focused('[data-keep-editing]');
+    await press('Tab');
+    await focused('[data-discard-edits]');
+    await press('Enter');
+    await focused(add);
+    await tabTo('#certificate-filter');
+    await type('no-matches');
+    assert.match(await page.text('#certificate-rows'), /No matches/);
+    await tabTo('#certificate-reset');
+    await press(' ');
+    await focused('#certificate-filter');
+    await type('vpn');
+    await tabTo('#certificate-rows a[href="#certificates/crt_vpn"]');
+    await press('Enter');
+    await focused('#main');
+    await press('k', 2);
+    await focused('#task-query');
+    await press('ArrowUp');
+    await focused('#task-results li:last-child a');
+    await press('ArrowDown');
+    await focused('#task-query');
+    await type('approvals');
+    await press('ArrowDown');
+    await focused('#task-results a[href="#approvals"]');
+    await press('Enter');
+    await focused('#main');
+    assert.equal(await page.eval('location.hash'), '#approvals');
+    assert.equal(await page.text('#main h1'), 'Approvals');
+    await press('k', 2);
+    await focused('#task-query');
+    await type('deliveries');
+    await press('Enter');
+    await focused('#main');
+    await tabTo('#main a[href="#deployments/dep_vpn2"]');
+    await press('Enter');
+    await focused('#main');
+    await tabTo('#main a[href="#jobs/job_dep_vpn2"]');
+    await press('Enter');
+    await focused('#main');
+    assert.match(await page.text('#main'), /vpn.example.test/i);
+    assert.equal(await page.eval('location.hash'), '#jobs/job_dep_vpn2');
+    assert.deepEqual(page.problems, []);
+  });
+
+  await t.test('compact menu, alert drawer and search restore their trigger on Escape', async () => {
+    const page = await browser.newPage();
+    const { press, tabTo, focused } = keyboard(page);
+    await page.size(390, 844);
+    await page.goto(dev.info.url + '/?sample#certificates');
+    await page.wait("document.querySelector('#certificate-filter')", 'inventory');
+    await tabTo('#find-task');
+    await press('Enter');
+    await focused('#task-query');
+    await press('Escape');
+    await focused('#find-task');
+    await press('Tab');
+    await focused('#open-alerts');
+    await press('Enter');
+    await focused('#close-alerts');
+    await press('Escape');
+    await focused('#open-alerts');
+    await press('Tab');
+    await focused('#nav-toggle');
+    await press('Enter');
+    await tabTo('#main-navigation a[href="#consumers"]');
+    await press('Escape');
+    await focused('#nav-toggle[aria-expanded=false]');
+    await press('Enter');
+    await tabTo('#main-navigation a[href="#consumers"]');
+    await press('Enter');
+    await focused('#main');
+    assert.equal(await page.eval('location.hash'), '#consumers');
+    assert.equal(await page.visible('#main-navigation'), false);
+    assert.deepEqual(page.problems, []);
+  });
+
+  await t.test('review update policy and an unresolved slot without submitting either form', async () => {
+    const page = await browser.newPage();
+    const { tabTo, focused, press } = keyboard(page);
+    const now = '2026-12-11T09:00:00Z';
+    const fixtures = {
+      health: { status: 'ok' }, session: { user: { id: 'admin', name: 'Admin', role: 'admin', source: 'local' }, serverTime: now },
+      updates: { hold: { active: false, effects: [] }, state: 'Up to date', installedVersion: 'test', actions: [] },
+      'setup-guide': { autoOpen: false }, alerts: { alerts: [] },
+      'settings/production-agent-updates': { default: 'manual', parallel_limit: 1, halted: [],
+        slots: [{ state: 'unknown', update_id: 'sample', hostname: 'agent.example.test', host_id: 'agent', version: 'test', since: now }] },
+    };
+    await page.rules([...Object.entries(fixtures).map(([name, body]) => ({
+      match: (url, method) => method === 'GET' && new URL(url).pathname === '/api/v1/' + name,
+      fulfill: { body },
+    })), { match: () => true, fulfill: { code: 403, text: 'Not available' } }]);
+    await page.goto(dev.info.url + '/?fixture=policy#settings/updates');
+    await page.wait("document.querySelector('[data-action=production-agent-policy]')", 'policy panel', 5000);
+    await tabTo('.skip');
+    await press('Enter');
+    for (const [action, field] of [['production-agent-policy', 'production-agent-policy-default'],
+      ['release-production-agent-slot', 'production-slot-release-reason']]) {
+      const trigger = `[data-action="${action}"]`;
+      await tabTo(trigger);
+      await press('Enter');
+      await focused('#' + field);
+      assert.equal(await page.eval('document.activeElement.labels.length'), 1);
+      assert.equal(await page.exists('#modal [id^="undefined"]'), false);
+      await press('Escape');
+      await focused(trigger);
+    }
+    assert.ok(page.requests.every(r => r.method === 'GET'));
+    assert.deepEqual(page.problems, []);
+  });
+
+  const zero = { expiring: 0, liveExpiring: 0, liveStale: 0, windowExpiry: 0, windowInvalid: 0 };
+  const held = { match: () => true, fulfill: { code: 503, text: 'platform update in progress' } };
+  const offline = { match: () => true, fulfill: { code: 502, text: 'Unavailable' } };
+  const free = { hold: { active: false, effects: [] }, state: 'Up to date', installedVersion: 'test', actions: [] };
+  const paused = expiring => ({ ...free, state: 'Installing',
+    hold: { active: true, effects: ['renewals'], localWarnings: { ...zero, expiring } } });
+  const rule = (name, body) => ({
+    match: (url, method) => method === 'GET' && new URL(url).pathname === '/api/v1/' + name,
+    fulfill: { body },
+  });
+  async function session(role = 'viewer', route = 'settings/updates') {
+    const page = await browser.newPage();
+    await page.rules([rule('health', { status: 'ok' }),
+      rule('session', { user: { id: 'local', name: 'Test', role, source: 'local' }, serverTime: '2026-12-11T09:00:00Z' }),
+      rule('updates', route === 'certificates' ? free : paused(8)), rule('setup-guide', { autoOpen: false }),
+      rule('certificates', { certificates: [] }), rule('team-access', { teams: [] }), rule('alerts', { alerts: [] }),
+      rule('ca-profiles', { caProfiles: [{ id: 'one', source: 'acme', name: 'Lab', environment: 'staging' }] }),
+      rule('dns-profiles', { dnsProfiles: [] }), { match: () => true, fulfill: { code: 403, text: 'Unavailable' } }]);
+    await page.goto(dev.info.url + '/?fixture=offline#' + route);
+    await page.wait("document.querySelector('#main h1')", 'fixture loaded', 5000);
+    return page;
+  }
+
+  for (const target of ['second input', 'second remove button', 'discard prompt']) {
+    await t.test('late templates preserve focus and selection at the ' + target, async () => {
+      const page = await session('admin', 'certificates');
+      const { press, tabTo, focused, type } = keyboard(page);
+      await page.eval(`(() => {
+        const call = Vernimp.api.call;
+        Vernimp.api.call = (op, ...args) => op === 'certificateTemplates' ? new Promise(done => {
+          window.releaseTemplates = () => done({ templates: [{ id: 'default', name: 'Loaded',
+            keyPolicies: ['ecdsa-p256'], sanTypes: ['dns'], allowWildcard: true }] });
+        }) : call(op, ...args);
+      })()`);
+      await tabTo('.skip');
+      await press('Enter');
+      await tabTo('#main a[href="#certificates/new"]');
+      await press('Enter');
+      await focused('#certificate-form-name');
+      const prompt = target === 'discard prompt';
+      const button = target === 'second remove button';
+      if (prompt) await tabTo('#certificate-form-names');
+      else {
+        await tabTo('[data-add-dns-name]');
+        await press('Enter');
+      }
+      const input = prompt ? '#certificate-form-names' : '[data-dns-name-row] + [data-dns-name-row] [data-dns-name]';
+      const selector = button ? '[data-dns-name-row] + [data-dns-name-row] [data-remove-dns-name]' : input;
+      await focused(input);
+      await type('sample.test');
+      if (button) await press('Tab');
+      else await press('ArrowLeft', 8);
+      await focused(selector);
+      if (prompt) {
+        await press('Escape');
+        await focused('[data-keep-editing]');
+      }
+      await page.eval('window.releaseTemplates()');
+      await page.wait("document.querySelector('#certificate-form-templateId').textContent.includes('Loaded')", 'template redraw', 3000);
+      if (prompt) {
+        await focused('[data-keep-editing]');
+        await press('Escape');
+      }
+      await focused(selector);
+      await press('Escape');
+      await focused('[data-keep-editing]');
+      await press('Enter');
+      await focused(selector);
+      if (!button) {
+        assert.deepEqual(await page.eval('((el) => [el.selectionStart, el.selectionEnd, el.selectionDirection])(document.activeElement)'), [10, 11, 'backward']);
+        await type('t.org');
+        assert.equal(await page.eval('document.activeElement.value'), 'sample.test.org');
+      }
+      assert.equal(await page.eval('Vernimp.ui.activeEditor().dirty'), true);
+      assert.ok(page.requests.every(r => r.method === 'GET'));
+      assert.deepEqual(page.problems, []);
+    });
+  }
+
+  for (const late of ['success', 'failure']) {
+    await t.test('a late ' + late + ' cannot undo a newer update status', async () => {
+      const page = await session();
+      await page.rules([rule('updates', free), rule('alerts', { alerts: [] }), offline]);
+      await page.eval(`(() => {
+        const call = Vernimp.api.call;
+        Vernimp.api.call = (op, ...args) => {
+          if (op !== 'updates') return call(op, ...args);
+          Vernimp.api.call = call;
+          return new Promise((resolve, reject) => {
+            window.finishOld = () => ${late === 'success' ? 'resolve(' + JSON.stringify(paused(9)) + ')' : 'reject(new Error("Unavailable"))'};
+          });
+        };
+        window.first = Vernimp.app.reload();
+      })()`);
+      await page.eval('Vernimp.app.reload()');
+      assert.equal(await page.exists('#update-banner, #update-local-warnings, #stale-banner'), false);
+      await page.eval('window.finishOld(); window.first');
+      assert.equal(await page.exists('#update-banner, #update-local-warnings, #stale-banner'), false);
+      assert.deepEqual(page.problems, []);
+    });
+  }
+
+  await t.test('a second failed status read via Try again cannot revive warning counts', async () => {
+    const page = await session('operator');
+    const { press, tabTo } = keyboard(page);
+    assert.match(await page.text('#update-banner'), /8 open local warnings/);
+    await page.rules([offline]);
+    await tabTo('[data-action=update-refresh]');
+    await press('Enter');
+    await page.wait("document.querySelector('#stale-banner')", 'first failure', 3000);
+    await tabTo('#stale-banner button', true);
+    await press('Enter');
+    await page.wait("document.querySelector('#main [data-action=reload-view]')", 'second failure', 3000);
+    assert.doesNotMatch(await page.text('#banners'), /8 open|hold is in place|update is in progress/);
+    await page.rules([rule('updates', paused(3)), held]);
+    await tabTo('#main [data-action=reload-view]');
+    await press('Enter');
+    await page.wait("document.querySelector('#update-banner')?.innerText.includes('3 open local warnings')", 'status restored', 3000);
+    assert.match(await page.text('#update-local-warnings'), /3 open local warnings/);
+    assert.deepEqual(page.problems, []);
+  });
+
+  for (const route of ['settings/updates', 'certificates']) {
+    await t.test('open drawer on ' + route + ' follows status loss, recovery and end of hold without losing focus', async () => {
+      const page = await session('viewer', route);
+      const { press, tabTo, focused } = keyboard(page);
+      await page.rules([rule('updates', paused(8)), held]);
+      await tabTo('#open-alerts');
+      await press('Enter');
+      await page.wait("document.querySelector('#alerts-preview').innerText.includes('8 open')", 'held drawer', 3000);
+      await tabTo('#refresh-alerts', true);
+      for (const [rules, expected] of [
+        [[offline], /unavailable/],
+        [[rule('updates', paused(3)), held], /3 open local warnings/],
+        [[rule('updates', free), rule('alerts', { alerts: [] }), rule('certificates', { certificates: [] }), offline], /Refresh alerts/],
+      ]) {
+        await page.rules(rules);
+        await page.eval('Vernimp.app.reload()');
+        await focused('#refresh-alerts');
+        assert.match(await page.text('#alerts-preview'), expected);
+        assert.doesNotMatch(await page.text('#alerts-preview'), /8 open/);
+      }
+      assert.doesNotMatch(await page.text('#alerts-preview'), /paused|open local warnings/);
+      await press('Enter');
+      await page.wait("!document.querySelector('#alerts-preview').innerText.includes('Refresh alerts') && !document.querySelector('.alerts-links').hidden", 'normal drawer', 3000);
+      assert.ok(page.requests.every(r => r.method === 'GET'));
+      assert.deepEqual(page.problems, []);
+    });
+  }
+
+  await t.test('a held viewer sees stored counts, unknown and zero, then a normal refresh', async () => {
+    const page = await browser.newPage();
+    const { press, tabTo, focused } = keyboard(page);
+    const hold = { active: true, effects: ['renewals', 'deliveries'], since: '2026-12-11T08:30:00Z',
+      localWarnings: { expiring: 2, liveExpiring: 1, liveStale: 3, windowExpiry: 1, windowInvalid: 1 } };
+    const updates = { hold, state: 'Installing', installedVersion: 'test', actions: [] };
+    const answers = { health: { status: 'ok', bootstrapRequired: false },
+      session: { user: { id: 'reader', name: 'Viewer', role: 'viewer', source: 'local' }, serverTime: '2026-12-11T09:00:00Z' },
+      updates };
+    // The session already exists before the gate begins refusing new work.
+    await page.rules([rule('health', answers.health), rule('session', answers.session),
+      rule('updates', { ...updates, hold: { active: false, effects: [] } }),
+      rule('team-access', { teams: [] }), rule('certificates', { certificates: [] }), rule('alerts', { alerts: [] })]);
+    await page.size(390, 844);
+    await page.goto(dev.info.url + '/?fixture=hold#certificates');
+    await page.wait("document.querySelector('#main h1')?.innerText === 'Certificates'", 'viewer inventory', 5000);
+    await page.rules([rule('updates', updates), held]);
+    await tabTo('#open-alerts');
+    await press('Enter');
+    await focused('#close-alerts');
+    await page.wait("document.querySelector('#update-banner')?.innerText.includes('8 open local warnings')", 'hold banner', 5000);
+    await page.wait("document.querySelector('#alerts-preview').innerText.includes('8 open local warnings')", 'held drawer', 3000);
+    assert.equal(await page.visible('#clear-alerts'), false);
+    assert.equal(await page.visible('.alerts-links'), false);
+    assert.doesNotMatch(await page.text('#alerts-preview'), /Check the connection/);
+    await press('Escape');
+    await focused('#open-alerts');
+    await tabTo('#nav-toggle');
+    await press('Enter');
+    await tabTo('#main-navigation a[href="#jobs"]');
+    await press('Enter');
+    await focused('#main');
+    await tabTo('#update-banner a', true);
+    await press('Enter');
+    await focused('#main');
+    const summary = '#update-local-warnings';
+    await page.wait("document.querySelector('#update-local-warnings')", 'held status', 3000);
+    const text = await page.text(summary);
+    for (const phrase of ['Latest certificate near or past expiry (2)', 'Last observed certificate near or past expiry (1)',
+      'Endpoint check missing or out of date (3)', 'Maintenance window opens too late (1)', 'Invalid maintenance window (1)',
+      'Based on stored data']) assert.ok(text.includes(phrase), phrase);
+    assert.equal(await page.exists('#update-actions'), false);
+    assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'));
+    await tabTo('#main [data-action="update-refresh"]');
+    await page.rules([{ match: () => true, fulfill: { code: 502, text: 'Unavailable' } }]);
+    await press('Enter');
+    await page.wait("document.querySelector('#stale-banner')", 'temporary loss of update status', 3000);
+    assert.equal(await page.visible(summary), false);
+    assert.equal(await page.visible('#update-banner'), false);
+    await page.rules([rule('updates', updates), held]);
+    delete hold.localWarnings;
+    await press('Enter');
+    await page.wait("document.querySelector('#update-local-warnings')?.innerText.includes('unavailable')", 'unknown counts', 3000);
+    await focused('[data-action="update-refresh"]');
+    hold.localWarnings = zero;
+    await press('Enter');
+    await page.wait("document.querySelector('#update-local-warnings')?.innerText.includes('No open local warnings recorded')", 'zero warnings', 3000);
+    await focused('[data-action="update-refresh"]');
+    updates.hold = { active: false, effects: [] };
+    updates.state = 'Up to date';
+    await page.rules([rule('updates', updates), rule('alerts', { alerts: [] }),
+      { match: () => true, fulfill: { code: 403, text: 'Not available' } }]);
+    await press('Enter');
+    await page.wait("!document.querySelector('#update-banner, #update-local-warnings')", 'end of hold', 3000);
+    assert.ok(page.requests.every(r => r.method === 'GET'));
+    assert.deepEqual(page.problems, []);
+  });
+
+  await t.test('no global warning read for a team-only session or a blocked sign-in', async () => {
+    const page = await browser.newPage();
+    const { tabTo, press } = keyboard(page);
+    const health = { match: url => new URL(url).pathname === '/api/v1/health', fulfill: { body: { status: 'ok' } } };
+    const held = { match: () => true, fulfill: { code: 503, text: 'platform update in progress' } };
+    await page.rules([health, { match: url => new URL(url).pathname === '/api/v1/session',
+      fulfill: { body: { user: { id: 'team', name: 'Team member', role: 'scoped' }, serverTime: '2026-12-11T09:00:00Z' } } }, held]);
+    await page.goto(dev.info.url + '/?fixture=team#certificates');
+    await tabTo('#open-alerts');
+    await press('Enter');
+    await page.wait("document.querySelector('#alerts-preview').innerText.includes('Alert details are paused')", 'team hold', 3000);
+    assert.doesNotMatch(await page.text('#alerts-preview'), /local warning/i);
+    await page.rules([health, held]);
+    await page.goto(dev.info.url + '/?fixture=blocked');
+    await page.wait("document.querySelector('#update-held')", 'held sign-in', 3000);
+    assert.equal(await page.visible('#shell'), false);
+    assert.ok(!page.requests.some(r => new URL(r.url).pathname === '/api/v1/updates'));
+    assert.deepEqual(page.problems, []);
+  });
+});

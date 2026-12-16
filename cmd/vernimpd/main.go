@@ -25,6 +25,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/cloudflare"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/recordapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/rfc2136"
+	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/route53"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/windowsdns"
 	"github.com/Rismondo-NET/VERNIMP/internal/logging"
 )
@@ -162,6 +163,7 @@ func options(log *slog.Logger) app.Options {
 			rfc2136.Definition(),
 			acmedns.Definition(),
 			azuredns.Definition(),
+			route53.Definition(),
 			windowsdns.Definition(nil),
 		),
 		WorkerDNS: windowsdns.ForChannel,
@@ -172,6 +174,12 @@ func options(log *slog.Logger) app.Options {
 
 // run starts the server. ready, if not nil, receives each listening address.
 func run(ctx context.Context, args []string, logs io.Writer, ready func(net.Addr)) error {
+	return runWithListener(ctx, args, logs, ready, net.Listen)
+}
+
+type listenFunc func(network, address string) (net.Listener, error)
+
+func runWithListener(ctx context.Context, args []string, logs io.Writer, ready func(net.Addr), listen listenFunc) error {
 	flags := flag.NewFlagSet("vernimpd", flag.ContinueOnError)
 	managedUpdates := flags.Bool("managed-updates", false, "use the installer-owned platform update directory and hold")
 	flags.SetOutput(logs)
@@ -196,7 +204,7 @@ func run(ctx context.Context, args []string, logs io.Writer, ready func(net.Addr
 	for ctx.Err() == nil {
 		opt := options(log)
 		opt.ManagedUpdates = *managedUpdates
-		reload, err := serve(ctx, cfg, opt, ready)
+		reload, err := serve(ctx, cfg, opt, ready, listen)
 		if err != nil || !reload {
 			return err
 		}
@@ -205,7 +213,7 @@ func run(ctx context.Context, args []string, logs io.Writer, ready func(net.Addr
 	return nil
 }
 
-func serve(ctx context.Context, cfg app.Config, opt app.Options, ready func(net.Addr)) (reload bool, err error) {
+func serve(ctx context.Context, cfg app.Config, opt app.Options, ready func(net.Addr), listen listenFunc) (reload bool, err error) {
 	a, err := app.New(ctx, cfg, opt)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
@@ -215,7 +223,7 @@ func serve(ctx context.Context, cfg app.Config, opt app.Options, ready func(net.
 	}
 	defer func() { err = errors.Join(err, a.Close()) }()
 	a.API.Enrollment = a.Service.EnableEnrollment(a.API.PublicURL, cfg.ACMEValidationResolvers, cfg.ACMEGrantWarningDays)
-	l, err := net.Listen("tcp", cfg.Listen)
+	l, err := listen("tcp", cfg.Listen)
 	if err != nil {
 		return false, err
 	}

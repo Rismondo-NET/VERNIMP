@@ -150,9 +150,9 @@ An agent-backed profile uses the agent for the actual challenge. Check its envir
 
 A DNS provider can decline a removal, delay it or lose the reply. VERNIMP keeps the profile and credential available and blocks zone edits and deletion. Another successful test can remove only its own value. A provider that retains records by design reports that separately.
 
-1. As a global administrator, open **Settings → DNS providers → Review cleanup** on the affected profile. The DNS validation step in setup links here too. Check the environment, record name and exact `vernimp-dns-test-` value. The name can be a delegated destination.
-2. Respect any provider wait time. Inspect the TXT values at the provider once outstanding requests have settled. If the test value remains, have the authorized DNS administrator remove only that value under the normal change policy. Production DNS changes still need named approval. Keep other TXT values, the record set and any CNAME intact.
-3. Check again at the provider. If you cannot establish that the value is absent, leave the hold in place. Otherwise confirm the checkbox and choose **Record check**. This records your check in History without making a DNS call or granting an approval. Repeat for any remaining values. Retry the zone edit or deletion separately.
+1. As a global administrator, open **Settings → DNS providers → Review cleanup** on the affected profile. The DNS validation step in setup links here too. Check the environment, record name, exact `vernimp-dns-test-` value and any listed marker. The name can be a delegated destination.
+2. Respect any provider wait time. A lost reply can precede a late write. Wait for outstanding requests to settle, then inspect the original zone at the provider. Match each listed value to this test in History. If only one half of a pair remains, verify ownership in the provider’s change history before acting. Leave anything of uncertain ownership untouched. Have an authorized DNS administrator remove only confirmed values for this test under the normal change policy. Production DNS changes still need named approval. Keep unrelated TXT values, their TTL and any CNAME intact.
+3. Check again at the provider. Leave the hold in place if any listed value remains or changes might still be pending. Once all listed values are absent, confirm the checkbox and choose **Record check**. This records your check in History without making a DNS call or granting an approval. Repeat for each remaining test. Retry the zone edit or deletion separately.
 
 Earlier failed tests may lack a separate cleanup result. Check each indicated value, including any from overlapping tests whose results cannot be distinguished. If a test has no recorded finish, wait for it to complete. For an interrupted test, find the original record and value in **History** under `dns_profile.test.started`, check the provider as above and investigate the interrupted run. An unfinished test stays blocked and cannot be acknowledged as a finished test. Do not edit History.
 
@@ -302,11 +302,13 @@ Changing the setting leaves pending requests, service roles and delivery permiss
 
 ## A host needs a certificate
 
-In the Windows tray, **Requests → Your requests** lists up to eight direct submissions from this tray process. Select the local number and UTC time to see the destination, **Progress** and next step. **Pending** awaits review. For **Approved**, plan issuance and delivery separately. For **Declined**, explain the decision before asking for a new request. A new tracked submission conflicts with any pending request on this host, even for the same destination.
+In the Windows tray, **Requests → Your requests** lists up to eight of your direct submissions in this Windows sign-in. Select the local number and UTC time to see the destination, **Progress** and next step. **Pending** awaits review. For **Approved**, plan issuance and delivery separately. For **Declined**, explain the decision before asking for a new request. A new tracked submission conflicts with any pending request on this host, even for the same destination.
 
 For **Unknown** or **Receipt unknown**, wait for another successful check-in. The agent reads back the individual decision even when new requests are paused. It never resends automatically. A missing match, an older server or a stale connection can leave the result unknown. Compare the host, time and destination against **Requests → From enrolled computers** and the submission and decision records in **Audit** before asking for another send. **Latest on host** may refer to a browser request or an earlier attempt.
 
-Closing the window retains history. Restarting the tray clears it. A running tray can resume checks after a service restart. The service polls up to eight recent tags across sessions. A displaced entry can show **Unknown**. Roll back the service and its embedded payload together. Older trays may show **Unknown** for newer progress values. See [Follow a request](#follow-a-request) before reverting the server.
+Closing the window retains history. After a failed read the tray retries on refresh and merges recovered receipts with local sends by tag. List numbers may change after recovery or restart. A change of host or worker server resets the list. Temporary loss of contact preserves receipts and clears decisions. After a tray restart, a compatible running service restores accepted and uncertain tracked sends from the same Windows account, logon, session and administrator membership. Wait for a successful check-in. Recovered proposals show the purpose and service type without the original short reference. Progress comes from a separate read. Recovery never sends a request.
+
+The service keeps receipts in memory for the 32 sign-ins with the most recent submissions. Signing out makes earlier entries inaccessible. Restarting the service clears its copy. A running tray can still resume checks using its own entries. If both processes restart, or the service is older, check **Requests → From enrolled computers** in the console. The service polls up to eight recent tags across sessions. A displaced entry can show **Unknown**. Roll back the service and its embedded payload together. Older trays may show **Unknown** for newer progress values. See [Follow a request](#follow-a-request) before reverting the server.
 
 1. Check **Hosts** for an active enrollment and a recent poll. **Inspect host** refreshes Windows service detection. An absent service is excluded. On a domain controller, look for LDAPS. For a key and certificate without a service change, choose **Windows Certificate Store**.
 2. On Windows, choose **Request certificate… → Send request** in the tray. On Linux, run `sudo vernimp-agent request --submit`. Both use the enrolled computer's identity. The console administrator chooses unless the requester suggests an available destination for review. No browser, sign-in or code is needed. For the browser flow, follow [Request a certificate from the host](agents/README.md#request-a-certificate-from-the-host). Never ask someone to send you a code.
@@ -460,6 +462,13 @@ On the consumer or delivery, compare **Intended**, **Configured on the system** 
 **Prior check only** means the last check belongs to an earlier delivery or took place before the latest configuration change or read-back. If renewal issued version 2 but delivery stopped, **Served on the wire** may still show version 1 and the time it was seen. Review the stopped job. After delivery, choose **Check live** and compare the served SHA-256 fingerprint with **Intended**. Chain and name results describe the certificate seen at the time of the check.
 
 Compare SHA-256 if two names look alike. A missing name on an old check stays unknown unless the same leaf is already identified. The new observation fields require schema 73. To return to an earlier server version, restore the backup taken before the upgrade.
+
+### Check a Java keystore binding
+
+- **Unit missing.** Confirm the [Java service setup](agents/README.md#java-pkcs12-service-on-linux) and latest Linux host report. The exact unit needs a local `pkcs12_unit` grant and the path needs its own directory grant. A generic PEM service grant cannot activate a keystore. Before approval compare the exact absolute store path in the application, the local test and the binding preview. The directory grant does not enforce this match. Keep only the keystore in the dedicated directory.
+- **Local test failed.** The agent attempts to restore the prior file before restart. Confirm the service UID can traverse the directories and read both files. Check the JVM, single key entry and identical store and key passwords. Keep the password file outside the delivery scope. Review the binding's host-scoped password reference without exposing the value.
+- **Wrong served certificate.** Confirm the application loads this file at startup without a fixed alias. Check the terminating listener, SNI and port, then choose **Check live**. Only the server probe verifies the deployment. Compare the observed fingerprint, name and chain separately. Check application health independently.
+- **Rollback.** For an uncertain restart (`linux_activation_unknown`), follow [Java recovery](agents/README.md#recover-a-java-keystore) before another write. Stop the agent first. File recovery restores the previous file state without testing or restarting Java. If the path was empty it removes the only keystore. Arrange a working fallback before recovery and never restart Java with the file missing. With a predecessor, test it as the service user, restart under supervision, check listener and application health, then restart the agent. After a successful renewal, review any automatic recovery first. With the binding, file, grants and password unchanged, an approved rollback can restore the recorded previous keystore and retest and restart the service. Check the restored listener again. A new path with no prior file has no previous service identity to restore. Stop on `linux_file_set_changed` and reconcile local edits. Retry the existing version without reissuing.
 
 ### Check a Caddy, Dovecot or Postfix binding
 
@@ -669,6 +678,30 @@ The global administrator's `GET /api/v1/backup-status` includes the command and 
 
 If any proof is missing, keep the replacement isolated. VERNIMP has no cross-host lock, replicated writer election or automatic failover. A successful drill grants no permission, lifts no quarantine and cannot replace the [planned maintenance procedure](#planned-maintenance-and-recovery).
 
+### Rehearse a lab order and restore from source
+
+On an isolated test machine with the pinned Go toolchain, cached modules and a private temporary directory, run this one test from the source root in a fresh PowerShell session. It needs loopback and local hard links. It takes no installation configuration, archive or credentials as input.
+
+```powershell
+$env:GOTOOLCHAIN = 'local'
+$env:GOPROXY = 'off'
+$env:GOTELEMETRY = 'off'
+$env:GOMAXPROCS = '2'
+$env:GOWORK = 'off'
+go test -mod=readonly -buildvcs=false -count=1 -timeout 3m -v -run '^TestRestoreRehearsalInIsolatedDestination$' ./internal/e2e
+```
+
+Require a named `PASS` for that test and exit code zero. A run with no matching tests provides no evidence. Each run creates a temporary instance, keys and archive. Only the API, Pebble CA, challtestsrv DNS and a simulated device on ephemeral ports at `127.0.0.1` participate. The API must reject a second loopback address outside the lab's `/32`. The two TLS names are `fw.lab.example.test` and `vpn.lab.example.test`. The server checks the issued fingerprint, name and trust separately on both listeners.
+
+The test orders once using DNS-01 and checks TXT cleanup. It queues one renewal before taking an authenticated backup. Missing and incorrect keys must fail before creating the destination. After recovery into fresh storage, quarantine must survive a restart without dispatch, CA requests, TXT changes or device writes. An administrator reviews the inventory and acknowledges the restore. The queued renewal runs once. Delivery waits for separate consumer activation. The simulated CA, DNS and device remain alive during recovery. The test removes its temporary state on normal exit.
+
+**Before using any physical or virtual lab device**, record these checks independently. Keep using simulation if any evidence is missing.
+
+1. Start a dedicated instance from empty storage. Give it its own service identity, encryption key, trust roots, CA account, lab-only DNS zone and scoped credentials. Exclude copied installation data, production secrets and shared backup locations.
+2. Compare the full inventory of issuers, DNS profiles, certificates, connections, consumers, bindings and workers with a named lab allowlist. Check addresses, resolver answers, ports, service names and trust anchors. Verify routing and outbound rules independently, including denial of non-lab destinations, using policy inspection or isolated controls. Never probe production to prove separation.
+3. Demonstrate a lab order, TXT cleanup and a verified backup with a separately held key. Restore into an empty isolated destination with the original writer stopped. Check identity, audit continuity, quarantine and outstanding work before acknowledging. Leave consumers paused.
+4. Record the approved device, version, action, reversal procedure and alternate access before enabling delivery. Confirm the served leaf and trust on each listener. A passing simulation grants no device approval.
+
 ## Restore an archive
 
 1. Retire the original instance or isolate the rehearsal network. Prevent two schedulers from acting on the same inventory.
@@ -833,6 +866,10 @@ Before a downgrade to a build with the earlier confirmation rules, end existing 
 
 Open **Alerts** or request `GET /api/v1/alerts?state=open`. During restore quarantine and an update hold the running server still checks stored dates about once a minute. The update gate continues to restrict access to Alerts until the hold ends. The local check starts no orders, deliveries, live checks or outbound notifications. Existing scheduled summaries can include open warnings. These checks use existing settings and require no setup step.
 
+During an update hold, keep your signed-in console open. With installation-wide read access, follow **View update status** in the banner or open the **Alerts** drawer for counts by category. The same counts appear in `hold.localWarnings` on `GET /api/v1/updates`. They count open conditions across the installation, including those you cleared from your inbox. One service can have several warnings. Names and individual alerts remain unavailable until the hold ends. If the status check fails, the counts are unknown. After the hold ends, choose **Refresh alerts** in an open drawer to load individual alerts again.
+
+Zero means no open warnings of these kinds were recorded. It does not confirm that an endpoint is healthy. If counts are unavailable, check again with **Refresh status**. During a restart even status may be unavailable. Sign-in and session loading must wait for the hold to end. Afterward, open **Alerts** to review each affected object and check live service before making changes.
+
 - **Certificate expires soon** applies to the newest version of an unarchived certificate with less than 14 days left, including expired versions. **Served certificate near expiry** applies the same threshold to the earliest expiry among the last leaves observed at the binding’s current endpoints. A newer version in inventory can leave the old certificate on the service.
 - **Endpoint check out of date** means a pause, hold or stopped delivery left a missing or outdated reading. A failed check, a newer delivery without a reading, a later configuration read or six hours without fresh evidence can trigger it. Check the endpoint after work can safely resume. Resuming alone does not confirm delivery. Review the observed fingerprint and chain separately.
 - **Invalid maintenance window** means automatic delivery is blocked. **Maintenance window opens too late** means the next opening is at or after the expiry of the newest version or a last observed leaf. Review both UTC times under **Consumers → Automatic delivery**. A global administrator can correct the window there. Normal approvals and pause controls still apply.
@@ -914,7 +951,7 @@ For a managed portal request, open the request after issuance and use **Choose t
 
 Pairing, issuance and delivery retain their usual approval checks. **Paired** can come before issuance. Open **Certificate** to review issuance and **Review delivery** to inspect the binding or the exact delivery. A new delivery of that same version to that binding updates the link. Import-only jobs and later versions do not. For **Needs attention**, review the stopped job or rollback before retrying. For **Destination changed**, review the certificate and current bindings. Never assume a replacement belongs to this request.
 
-In the Windows tray, reopen **Requests → Your requests** and select the submission. Only that tray process can follow its tracked submissions. A service restart or closing the window preserves tracking. Exiting the tray clears its local history. Check the console if tracking is unavailable. The host-wide decision stays separate.
+In the Windows tray, reopen **Requests → Your requests** and select the submission. A running tray keeps its own history. After reopening the tray in the same Windows sign-in, a compatible service can restore the submissions it remembers. Check the console if tracking is unavailable. The host-wide decision stays separate.
 
 **Delivered** records a binding change. **Read back only** records a matching configuration without live endpoints. **Verified live** means the last recorded server checks matched the selected fingerprint at every endpoint of this binding. Review the delivery for check times, name and trust results. Run a fresh live check for the current state.
 
@@ -925,6 +962,24 @@ No setup option is required. Before upgrading, keep a backup compatible with the
 Overview shows the next step for the first delivery from the current inventory. A recorded successful deployment for a listed certificate or an issued certificate with a verified binding retires the checklist. A successful configuration-only deployment also ends onboarding. Check **Binding verification** and the consumer for current live evidence, chain trust and the TLS name. Later problems appear in operational status and alerts.
 
 **Settings → Setup guide** remains available to administrators. **Reviewed** and **Deferred** record guide choices. The Review page reads the current settings separately. **Finish & open Overview** saves progress only. Use **Settings → Users → Certificate requests** to allow or block requests within server policy. For a provider marked as accepting one zone, including Azure DNS and Windows DNS Server, create one profile per zone.
+
+## Amazon Route 53
+
+In **Settings → Setup guide → DNS validation** or **Settings → DNS providers**, select **Add a DNS provider → Amazon Route 53**. Use one public hosted zone per profile. Enter its DNS name and hosted zone ID without the `/hostedzone/` prefix. Enter the AWS access key ID and secret access key. Temporary credentials also need a session token. VERNIMP does not refresh the session. Replace the credential before it expires and keep access available until cleanup finishes.
+
+**Replace credential** requires the original hosted zone ID, even while the profile is idle. Keys and session tokens can rotate during publication or cleanup. For a different ID, including a second zone of the same name, create another profile. Keep the original accessible for outstanding work. Repeat a profile test if the credential changed while it ran.
+
+Use the standard AWS endpoint `route53.amazonaws.com`. Grant `route53:GetHostedZone`, `route53:ListResourceRecordSets` and `route53:ChangeResourceRecordSets` on that zone. Limit changes to CREATE and DELETE for TXT records at the exact normalized `_acme-challenge` names. Include `_acme-challenge.example.test.` for a profile test of `example.test`. See [Route 53 access conditions](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html). Simple TXT sets are supported. Choose a separate validation zone if the owner uses a routing policy or health check.
+
+For delegation, use a target such as `_acme-challenge.app.example.test. CNAME _acme-challenge.app.validation.example.test.` with a profile for `validation.example.test`. Check the DNS plan with a resolver configured. A resolved target must start with the exact label `_acme-challenge` and lie inside the profile zone.
+
+Start with **Test…** on a dedicated staging zone. A production zone requires a named approval even for a test. Check the lookup step separately. Route 53 can accept a change before all name servers publish it.
+
+VERNIMP checks the public zone name and ID, then reads the TXT set. It adds the challenge and a temporary `vernimp-dns01=` marker together. The marker contains a digest of the public record name and value. The [transactional change](https://docs.aws.amazon.com/Route53/latest/APIReference/API_ChangeResourceRecordSets.html) preserves other values and the original TTL. New sets use 60 seconds. A concurrent change can reject the transaction. After a lost reply or conflict, VERNIMP reads the current set before attempting another write.
+
+Leave both values in place during validation. The marker is public and can be copied. An identical pre-existing value without its marker or a marker alone causes an ownership conflict. VERNIMP leaves the disputed value or marker untouched. Cleanup can still remove a different complete pair in the same TXT set. Check the original zone and change history with its administrator. Never reconstruct a marker to force deletion or delete all values with a common prefix. If the set is unchanged after a rejected batch, review record constraints and permissions. If the set changed, VERNIMP reads it again before retrying.
+
+For an unresolved profile test, use **Review cleanup…** as described above. History records the exact marker in `dns_profile.test.started`. A profile test can still be pending at the provider after an accepted write. For profile tests, unconfirmed publications and abandoned or failed orders, an empty read alone leaves cleanup pending. The order cleanup task checks again and can remove a late publication once both values appear. If neither value appears, or the provider applied a deletion before its reply was lost, the order cleanup record can stay open. Check the original hosted zone and provider change history before any manual action. Before retiring a profile, resolve outstanding work and check for both challenges and markers. Profiles with DNS challenge history must be retained even after successful cleanup.
 
 ## Check host dependencies before removal
 
@@ -940,7 +995,9 @@ In **Settings → Platform updates**, administrators can expand **Release notes 
 
 Choose **Search** or press **Ctrl+K** (**Command+K** on Mac) outside an input field. With the box empty, choose a page or task. Start typing to include current certificates, consumers, enrolled hosts and connections. Try a DNS name, host address or several words such as `production gateway`. The console searches the lists you can read. A team host opens its limited summary. Team-only users cannot search connection profiles. Requesters use Requests.
 
-Use the arrow keys to move through links, **Enter** to open one and **Escape** to close Search. Each list loads separately. If one fails, you can still use the others. Reopen Search to retry. Refine the query if it matches more than ten objects in a list. Archived certificates and removed hosts stay in their separate history sections.
+From the Search field, press **Down** for the first result or **Up** for the last. Use **Enter** to open a result and **Escape** to close Search. Each list loads separately. If one fails, you can still use the others. Reopen Search to retry. Refine the query if it matches more than ten objects in a list. Archived certificates and removed hosts stay in their separate history sections.
+
+Press **Tab** to reach **Skip to content** and **Enter** to move to the page. In the new certificate editor, **Escape** with unsaved changes opens a confirmation with **Keep editing** selected. Press **Escape** again to return to the field, or choose **Discard changes** to leave the editor.
 
 In **Certificates**, **Consumers**, **Hosts** and **Connections**, combine text with state and environment filters. Sorting and filtering apply to the entire current list. **Show more** reveals another 50 rows. The tab remembers the last filters and order for each list during this sign-in. **Reset** clears them. Choosing a consumer for a certificate has its own filters.
 
@@ -1002,3 +1059,7 @@ A global administrator can open **Consumers → the service → Switch certifica
 5. On the consumer, review **Preview** where available, then **Deliver**. A delivery covers every binding for this certificate on this consumer. Automatic delivery for the group stays on hold across restarts until that explicit delivery is admitted. Production delivery needs separate coverage. Check the actual job and its readback. Only a fresh server probe can verify a live endpoint. Review trust and name checks separately.
 
 Before delivery, switch back to the original valid certificate to undo the pairing change. After delivery, use **Roll back** on the replacement delivery where supported and review all previous selections. Resolve any uncertain outcome first. Check the restored service, then switch the pairing back and review the original certificate’s renewal permissions. A rollback restores selections without changing the saved pairing. If rollback is unavailable, switch back and explicitly deliver the original valid certificate after reviewing the target. Neither route orders another certificate.
+
+### Exercise ACME account key rollover in isolation
+
+Run `go test -count=1 ./internal/acme -run '^TestRollover'` in a development checkout. The tests use a local test issuer and synthetic lab accounts. They verify the account URL and exercise recovery after an interrupted request. The rollover implementation is compiled only into tests. The console and server expose no operation to change a live account key. Certificate revocation and creation of a new issuer profile are separate operations.

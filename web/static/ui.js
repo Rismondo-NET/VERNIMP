@@ -284,8 +284,19 @@
     if (modalReady) return;
     modalReady = true;
     modal.addEventListener('keydown', (event) => {
+      // Repeated native close requests can become non-cancelable in Chromium.
+      // Keep Escape on the existing draft confirmation path, even on a second press.
+      const state = activeEditor();
+      if (event.key === 'Escape' && (state?.dirty || state?.busy) && !event.defaultPrevented && !event.isComposing &&
+          !(event.target.type === 'search' && event.target.value) &&
+          !(window.CSS?.supports?.('selector(:popover-open)') && modal.querySelector(':popover-open'))) {
+        event.preventDefault();
+        if (!event.repeat) requestModalClose();
+        return;
+      }
       if (event.key !== 'Tab') return;
-      const items = [...modal.querySelectorAll(FOCUSABLE)].filter((e) => !e.disabled && e.type !== 'hidden' && e.getClientRects().length > 0);
+      const items = [...modal.querySelectorAll(FOCUSABLE)].filter((e) =>
+        !e.disabled && e.tabIndex >= 0 && !e.closest('[inert]') && e.getClientRects().length > 0);
       if (!items.length) return;
       const first = items[0];
       const last = items[items.length - 1];
@@ -379,6 +390,24 @@
     else if (destination) location.hash = destination;
   }
 
+  // Save the control's identity and selection, never its value. A late response
+  // can replace the whole form, including while its discard prompt is open.
+  function rememberFocus(root) {
+    const active = root?.querySelector(':focus');
+    if (!active) return;
+    const { id, selectionStart, selectionEnd, selectionDirection } = active;
+    const original = id ? null : active;
+    return (scope, options) => {
+      const target = id ? $(`#${CSS.escape(id)}`, scope) : original;
+      if (!target?.isConnected || !scope.contains(target)) return false;
+      target.focus(options);
+      if (!target.matches(':focus')) return false;
+      if (selectionStart != null && target.selectionStart != null)
+        target.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+      return true;
+    };
+  }
+
   function requestModalClose(destination) {
     const state = activeEditor();
     if (!state) return closeModal();
@@ -390,7 +419,7 @@
       $('[data-keep-editing]', prompt).click();
       return;
     }
-    const previous = document.activeElement;
+    const restore = rememberFocus($('#modal'));
     const host = $('#form-host', state.root);
     host.inert = true;
     prompt.hidden = false;
@@ -398,8 +427,7 @@
     keep.onclick = () => {
       prompt.hidden = true;
       host.inert = false;
-      if (previous?.isConnected && !prompt.contains(previous)) previous.focus();
-      else focusEditor(state.root);
+      if (!restore?.($('#modal'))) focusEditor(state.root);
     };
     $('[data-discard-edits]', prompt).onclick = finish;
     keep.focus();
@@ -456,7 +484,7 @@
   }
 
   V.ui = {
-    $, html, put, escape, Markup, nextId, clock, day, span, durationWords, date, dateTime, utcText, when, ago, agoText, chip, environment,
+    $, html, put, escape, Markup, nextId, clock, day, span, durationWords, date, dateTime, utcText, when, ago, agoText, chip, environment, rememberFocus,
     ENVIRONMENTS, CERTIFICATE_STATES, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
     expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, empty, facts, panel, table, fit, slug,
     may, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,

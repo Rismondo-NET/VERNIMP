@@ -101,7 +101,7 @@
         control = html`<div class="dns-name-rows" data-dns-names role="group" aria-labelledby="${id}-legend" aria-describedby="${described}">
           <div class="dns-name-row dns-name-heading" aria-hidden="true"><span>Type</span><span>Name</span></div>
           ${(value?.length ? value : ['']).map((name, i) => dnsNameRow(i === 0 ? id : '', name, described))}
-          <button type="button" data-add-dns-name>Add DNS name</button>
+          <button type="button" id="${id}-add" data-add-dns-name>Add DNS name</button>
         </div>`;
         break;
       case 'groupRoles':
@@ -148,6 +148,16 @@
     <input ${id && html`id="${id}"`} data-dns-name aria-label="DNS name" aria-describedby="${described}" value="${value}" autocomplete="off" autocapitalize="off" spellcheck="false">
     <button type="button" data-remove-dns-name aria-label="Remove DNS name">Remove</button>
   </div>`;
+  // The snapshot keeps DNS rows in DOM order, including empty rows. Use the same
+  // order for focus keys after inserting, pasting or removing a name.
+  function indexDnsNames(group) {
+    const base = group.querySelector('[data-dns-name]').id;
+    group.querySelectorAll('[data-dns-name-row]').forEach((row, i) => {
+      const id = i === 0 ? base : `${base}-${i}`;
+      row.querySelector('[data-dns-name]').id = id;
+      row.querySelector('[data-remove-dns-name]').id = `${id}-remove`;
+    });
+  }
   const groupField = (f) => ['endpoints', 'choices', 'radio', 'accountRows', 'groupRoles', 'dnsNames'].includes(f.type);
   const groupRoleRow = (f, row = {}) => html`<fieldset data-group-role>
     <legend>Group mapping</legend>
@@ -483,6 +493,7 @@
 
     function bind() {
       const form = el();
+      form.querySelectorAll('[data-dns-names]').forEach(indexDnsNames);
       enhanced.clear();
       for (const f of fieldsNow()) {
         if (f.enhance) enhanced.set(f.name, f.enhance(field(f.name), form, (issue) => show(f.name, issue), show));
@@ -563,6 +574,7 @@
         input.value = first;
         let last = input;
         for (const name of rest) last = addName(before, name, input.getAttribute('aria-describedby'));
+        indexDnsNames(input.closest('[data-dns-names]'));
         last.focus();
         last.dispatchEvent(new Event('input', { bubbles: true }));
       });
@@ -570,7 +582,9 @@
         const target = event.target.closest('button');
         const names = target?.closest('[data-dns-names]');
         if (target?.matches('[data-add-dns-name]')) {
-          addName(target, '', names.getAttribute('aria-describedby')).focus();
+          const added = addName(target, '', names.getAttribute('aria-describedby'));
+          indexDnsNames(names);
+          added.focus();
         }
         if (target?.matches('[data-remove-dns-name]')) {
           const currentRow = target.closest('[data-dns-name-row]');
@@ -580,6 +594,7 @@
           else {
             if (input === first) second.id = first.id;
             currentRow.remove();
+            indexDnsNames(names);
           }
           const remaining = names.querySelector('input');
           remaining.focus();
@@ -755,8 +770,12 @@
         $form('.form-error').textContent = message;
       },
       redraw(overrides = {}) {
+        // A template list can arrive after the editor has focused a field or the
+        // user has started typing. Only restore focus within this same form.
+        const restore = V.ui.rememberFocus(el());
         values = { ...values, ...snapshot(), ...overrides };
         draw();
+        restore?.(el(), { preventScroll: true });
       },
       hasTyped() {
         const f = el();

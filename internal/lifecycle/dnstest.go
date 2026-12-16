@@ -12,6 +12,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnscheck"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
@@ -35,6 +36,7 @@ type DNSTestResult struct {
 	Steps          []DNSTestStep
 	CleanupPending bool
 	value          string // unique public test value, also links the two audit events
+	writeConflict  string // stable cause only, never provider text
 }
 
 // doTestDNSProfile writes one TXT record under _acme-challenge of a zone of the
@@ -127,8 +129,11 @@ func (s *Service) doTestDNSProfile(ctx context.Context, actor, id, zone string) 
 		if _, err := s.Approvals.Admit(ctx, tx, scope, actor, "dns_profile:"+p.ID); err != nil {
 			return err
 		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "dns_profile.test.started", ObjectType: "dns_profile", ObjectID: p.ID,
-			Detail: map[string]any{"zone": zone, "record": strings.TrimSuffix(writeAt, "."), "value": value, "cleanupPending": true}})
+		detail := map[string]any{"zone": zone, "record": strings.TrimSuffix(writeAt, "."), "value": value, "cleanupPending": true}
+		if marked, ok := prov.(dnsprovider.MarkedTest); ok {
+			detail["marker"] = marked.TestMarker(writeAt, value)
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "dns_profile.test.started", ObjectType: "dns_profile", ObjectID: p.ID, Detail: detail})
 	})
 	if err != nil {
 		return out, err
@@ -151,6 +156,9 @@ func (s *Service) doTestDNSProfile(ctx context.Context, actor, id, zone string) 
 	}
 	if err := prov.Present(ctx, writeAt, value); err != nil {
 		step("create record", false, s.dnsTestFailure(ctx, p, err))
+		if remote.KindOf(err) == remote.Conflict {
+			out.writeConflict = cause.Of(err).Code
+		}
 		// Only an uncertain write needs reconciliation. When the provider
 		// asked us to wait, preserve the exact owner and value for recovery.
 		if remote.KindOf(err) == remote.Unknown {
@@ -158,7 +166,7 @@ func (s *Service) doTestDNSProfile(ctx context.Context, actor, id, zone string) 
 				step("remove record", true, "not removed: "+r.Retains())
 			} else if e, ok := remote.As(err); ok && e.RetryAfter > 0 {
 				out.CleanupPending = true
-				step("remove record", false, "Cleanup deferred. "+checkTestRecord(writeAt, value))
+				step("remove record", false, "Cleanup deferred. "+checkTestRecord(prov, writeAt, value))
 			} else {
 				out.CleanupPending = !s.cleanUp(ctx, p, prov, writeAt, value, step, false)
 			}
@@ -171,7 +179,10 @@ func (s *Service) doTestDNSProfile(ctx context.Context, actor, id, zone string) 
 	return s.finishDNSTest(ctx, actor, p, out), nil
 }
 
-func checkTestRecord(record, value string) string {
+func checkTestRecord(prov dnsprovider.Provider, record, value string) string {
+	if marked, ok := prov.(dnsprovider.MarkedTest); ok {
+		return "Wait for pending changes to settle. Check " + strings.TrimSuffix(record, ".") + " for the test value " + value + " and marker " + marked.TestMarker(record, value) + ". Verify ownership before removing anything."
+	}
 	return "Check " + strings.TrimSuffix(record, ".") + " and remove only the TXT value " + value + " if it is still present."
 }
 
@@ -180,14 +191,20 @@ const cleanUpLimit = 30 * time.Second
 
 // cleanUp removes the test record on a context that survives the cancellation of
 // the request, with a bound of its own.
-func (s *Service) cleanUp(request context.Context, p store.DNSProfile, prov dnsprovider.Provider, record, value string, step func(string, bool, string), report bool) bool {
+func (s *Service) cleanUp(request context.Context, p store.DNSProfile, prov dnsprovider.Provider, record, value string, step func(string, bool, string), confirmed bool) bool {
 	ctx, cancel := clock.WithTimeout(context.WithoutCancel(request), cleanUpLimit)
 	defer cancel()
-	err := prov.CleanUp(ctx, record, value)
+	remove := prov.CleanUp
+	// A successful submission can still be pending. No CA validated a
+	// profile test, so require the ownership evidence on the cleanup read.
+	if marked, ok := prov.(dnsprovider.MarkedTest); ok {
+		remove = marked.CleanUpUnconfirmed
+	}
+	err := remove(ctx, record, value)
 	switch {
 	case err != nil:
-		step("remove record", false, s.dnsTestFailure(ctx, p, err)+". "+checkTestRecord(record, value))
-	case report:
+		step("remove record", false, s.dnsTestFailure(ctx, p, err)+". "+checkTestRecord(prov, record, value))
+	case confirmed:
 		if r, ok := prov.(dnsprovider.Retaining); ok {
 			step("remove record", true, "not removed: "+r.Retains())
 		} else {
@@ -273,8 +290,11 @@ func (s *Service) finishDNSTest(ctx context.Context, actor string, p store.DNSPr
 		if !out.OK {
 			outcome = audit.OutcomeFailed
 		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "dns_profile.test.finished", ObjectType: "dns_profile", ObjectID: p.ID, Outcome: outcome,
-			Detail: map[string]any{"zone": out.Zone, "steps": len(out.Steps), "value": out.value, "cleanupPending": out.CleanupPending}})
+		detail := map[string]any{"zone": out.Zone, "steps": len(out.Steps), "value": out.value, "cleanupPending": out.CleanupPending}
+		if out.writeConflict != "" {
+			detail["writeConflict"] = out.writeConflict
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "dns_profile.test.finished", ObjectType: "dns_profile", ObjectID: p.ID, Outcome: outcome, Detail: detail})
 	})
 	if err != nil {
 		out.OK = false

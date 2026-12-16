@@ -331,7 +331,9 @@ The tray and `sudo vernimp-agent request` show the code from the agent's latest 
 
 The tray and Linux command show whether VERNIMP accepted the request for review. Sending installs nothing.
 
-In the Windows tray, open **Requests → Your requests**. Select a direct submission by its local number and UTC time to see the destination, decision and next step. **Back** returns to the form. The last eight accepted or uncertain sends stay in memory while this tray runs, including when you close the window. Exiting the tray or signing out clears this list.
+In the Windows tray, open **Requests → Your requests**. Select a direct submission by its local number and UTC time to see the destination, decision and next step. **Back** returns to the form. Closing the window keeps the list. If you exit and reopen the tray during the same Windows sign-in, a compatible running service can restore up to eight accepted or uncertain sends. Recovered proposals show the purpose and destination without the original short reference. The tray checks progress without sending again.
+
+Signing out ends access to the list. Restarting the service clears its copy. If the list is missing or progress is **Unknown**, wait for the next check-in and ask an administrator to check the console before sending another request.
 
 | Decision | Next step |
 | --- | --- |
@@ -476,6 +478,62 @@ ssl_certificate_key /etc/web-tls/server.key;
 
 The agent writes each file to a temporary file in the same directory, then renames it into place. It then runs `/usr/sbin/nginx -t` in a sandboxed test unit and reloads nginx only if the test passes. If the test fails, the agent restores the previous files and reports `linux_config_test_failed`.
 
+### Java PKCS#12 service on Linux
+
+Use the existing **Service that reads a PKCS#12 file** binding (`pkcs12_unit`) for a Java service that terminates TLS itself. The setup guide already covers the host and binding. The service configuration, credentials and local test stay under host administrator control. Try the entire sequence in staging first.
+
+1. Configure the service to load a dedicated PKCS#12 file on startup, with automatic selection of its only key and one password for the store and key. Use a static non-root account and private group. Exclude file watchers, JKS, shared stores, fixed aliases, multiple keys, client trust stores and certificate managers that could overwrite this file. Keep a working copy and confirm restart is acceptable. A restart can interrupt clients.
+2. Provision the same high-entropy password locally through your secret manager and under **Hosts → Store PKCS#12 password…**. This example uses a root-owned regular file at `/etc/portal-private/store.pass` readable only by root and the service group (`0640`, parent `0750`), outside the agent's grant. The Java check accepts 1 to 256 printable ASCII characters without spaces. Use at least 32 randomly generated characters. Enter the value without a line ending in VERNIMP. Only the local file may end with one LF or CRLF, and only if the service strips it too. Never pass the value in command arguments, JVM options, environment variables or logs. Save the returned **Password reference** for the binding.
+3. Compile [CheckKeyStore.java](../../worker/java/CheckKeyStore.java) with a JDK supporting `--release 8` on a trusted build machine. Deploy only the class to a dedicated root-owned directory. The check opens the store as the service user, verifies a signature with the leaf and initialises Java's TLS key managers. It cannot check routing or the running listener.
+
+   ```sh
+   javac --release 8 CheckKeyStore.java
+   sudo install -d -o root -g root -m 0755 /usr/local/lib/portal-check
+   sudo install -o root -g root -m 0644 CheckKeyStore.class /usr/local/lib/portal-check/
+   ```
+
+4. Replace the sample user and group IDs (`1201`), unit and paths below with the service's actual values. Keep all parent directories root-owned and unwritable by the service. The service group needs read and search access on the keystore directory. The Java check refuses any extra entry there, including backups and hidden files. Confirm the configured JVM and `setpriv` paths. The agent starts the local test as root, so drop privileges before Java starts.
+
+   Before granting delivery, run the command starting at `/usr/bin/setpriv` as root against a working store and confirm exit status zero. If the destination is empty, test a working copy in a separate, equally protected directory outside the grant. Substitute its absolute path for this trial only. Keep the approved command pointed at the final destination. Plan how to restore service if that destination becomes empty again.
+
+   ```sh
+   sudo install -d -o root -g 1201 -m 0750 /etc/portal-tls
+   sudo vernimp-agent allow --path /etc/portal-tls --uids 0 --gids 1201
+   sudo vernimp-agent allow --unit portal.service --profile pkcs12_unit --action restart -- \
+     /usr/bin/setpriv --reuid=1201 --regid=1201 --clear-groups -- \
+     /usr/bin/java -cp /usr/local/lib/portal-check CheckKeyStore \
+     /etc/portal-tls/service.p12 /etc/portal-private/store.pass
+   ```
+
+5. After the next poll, confirm **PKCS#12 activation allowed** for the unit. Under **Consumers → Add a binding**, select the service binding, unit, reference and `/etc/portal-tls/service.p12`. Set UID `0`, GID `1201` and mode `0640`. An existing store must also have the permitted owner and group and open with the same password in the agent's PKCS#12 decoder. Use the actual host, TLS port and SNI under **Endpoints to check**.
+6. **Before approval, compare the exact absolute keystore path in the application, the local test command and the binding preview.** Stop on any difference. VERNIMP checks the directory grant and the unit separately. A delivery to another allowed directory could leave a working old file under test. Once all three paths match, approve and deliver. Under **Check live**, compare the served fingerprint with **Intended** and review the name and chain separately.
+7. On renewal, keep the same binding and password. Confirm the standing approval covers this certificate and binding where required. The agent replaces the file, checks it and restarts the unit on success. Repeat the live check. For failure or rollback, follow [the Java runbook](../RUNBOOK.md#check-a-java-keystore-binding).
+
+#### Recover a Java keystore
+
+For `linux_activation_unknown`, stop further deliveries. Check the service, listener, files and agent journal before deciding whether to undo the change. Determine whether a keystore existed **before** this delivery. If uncertain, keep the application running and investigate before recovery.
+
+- **Previous file available.** To undo a pending activation, run `sudo vernimp-agent recover-files`. On successful restoration the agent stays stopped. It runs neither the Java test nor the application restart. Confirm the restored bytes, ownership and mode. Run the full `setpriv` check as in step 4 with the final paths. Only after it passes, restart the application under supervision.
+- **Previously empty path.** Recovery removes the new keystore, which may be the only copy the running application can load. Arrange a tested way to restore service and its credentials before using `recover-files`. Never restart with the file missing. Restore a working configuration and keystore, confirm permissions and run the same check as the service user before any controlled restart.
+
+If recovery reports a mismatch or the check fails, keep deliveries paused and reconcile the files and service. After a successful restoration and controlled restart, check the listener's fingerprint, name and chain with **Check live** and test application health separately. Then start the stopped agent with `sudo systemctl start vernimp-agent.service`, confirm contact and review any pending work.
+
+#### Test the Java setup
+
+From the repository root, put `javac` from JDK 21 and the target `java` on PATH. The first command prints both versions and exercises JSSE over loopback with temporary keys and an isolated CA. Run it explicitly for each target runtime. The Linux tests use a simulated systemd and model the local check with the Go decoder.
+
+```sh
+go run ./internal/testutil/javakeystore
+go test ./internal/agent -count=1 -run '^TestLinux(JavaKeystoreLifecycle|PKCS12DeliveryReadsLeafAndRestoresExactPreviousFile)$'
+```
+
+In an isolated lab, use the actual application, test unit, JVM, service UID, private GID, cleared supplementary groups and file modes. Record the following checks before rollout.
+
+1. Preview a different filename in the same allowed directory. Reject the mismatch before approval. In a separate test directory, confirm the checker refuses an extra file alongside a working store.
+2. Exercise first delivery, renewal and approved rollback. For each, confirm the local test precedes the restart, observe the expected listener with the VERNIMP server probe and check application health.
+3. Give the local test an incorrect lab password during renewal. Confirm `linux_config_test_failed`, byte-for-byte restoration, unchanged listener and no restart. Restore the correct password.
+4. Rehearse interrupted activation with and without a predecessor. Follow [Java recovery](#recover-a-java-keystore) for both cases and confirm that restoration alone leaves the agent stopped.
+
 ### Caddy, Dovecot and Postfix on Linux
 
 These are setup templates for an existing `generic_unit` grant. They help you pair a certificate with an already configured service. They cannot install a service, change its configuration, grant access, or send a command to the host.
@@ -557,7 +615,7 @@ sudo vernimp-agent allow --update-sha256 HEX --update-version 1.2.3
 - **A failed agent update** rolls back by itself, as described above. A digest that was rolled back is not offered again without a specific manual approval.
 - **A failed configuration test on Linux** restores the previous files before any reload.
 - **An approved rollback** puts back the previous certificate set. It changes nothing if the files or binding were changed outside VERNIMP since the last delivery. On Linux the agent then reports `linux_file_set_changed`. On Windows it refuses the rollback.
-- **An interrupted service reload or restart on Linux** holds further writes as `linux_activation_unknown`. Check the files and the service. To restore the previous set, run `sudo vernimp-agent recover-files`, which stops the agent and restores only files that still match the recorded change. Reload the service yourself and confirm the served certificate before starting the agent again.
+- **An interrupted service reload or restart on Linux** holds further writes as `linux_activation_unknown`. Check the files and the service. For Java, follow [Java recovery](#recover-a-java-keystore). To restore a pending activation, `sudo vernimp-agent recover-files` stops the agent and restores only files that still match the recorded change. Files absent before delivery are removed. Check that the restored configuration is usable before reloading or restarting the service yourself. Confirm the served certificate before starting the agent again.
 - **A delivery you want to stop** ends with **Switch to inspect only…** on the host. Nothing else on the host changes.
 
 Retry and redeploy never issue a new certificate.

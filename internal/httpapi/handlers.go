@@ -1004,7 +1004,7 @@ func (s *Server) listCertificates(c *call) (int, any, error) {
 	if include == "archived" && (c.user.Role != string(authz.Admin) || approval.IsMCP(ctx)) {
 		return failed(errForbidden)
 	}
-	sn, certs, err := s.certificateSnapshot(ctx, s.db(), include == "archived")
+	sn, certs, err := s.certificateSnapshot(ctx, s.db(), include == "archived", includeBindingIDs)
 	if err != nil {
 		return failed(err)
 	}

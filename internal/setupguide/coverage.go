@@ -256,6 +256,7 @@ dns:cloudflare
 dns:digitalocean
 dns:dnsimple
 dns:rfc2136
+dns:route53
 dns:vultr
 dns:windows-dns
 `},

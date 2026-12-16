@@ -9,6 +9,7 @@ import (
 type DNSTestCleanup struct {
 	Record string `json:"record"`
 	Value  string `json:"value"`
+	Marker string `json:"marker,omitempty"`
 }
 
 // DNSProfileTestHold returns the first unresolved cleanup and whether any
@@ -92,8 +93,9 @@ func DNSProfileTestHold(ctx context.Context, q Querier, id string) (*DNSTestClea
 	for _, test := range pending {
 		err := q.QueryRowContext(ctx, `SELECT COALESCE(min(seq),0) FROM audit_log WHERE seq>? AND object_type='dns_profile' AND object_id=?
 			AND action='dns_profile.test.cleanup_acknowledged' AND outcome='ok'
-			AND json_extract(detail,'$.record')=? AND json_extract(detail,'$.value')=?`,
-			after, id, test.Record, test.Value).Scan(&after)
+			AND json_extract(detail,'$.record')=? AND json_extract(detail,'$.value')=?
+			AND COALESCE(json_extract(detail,'$.marker'),'')=?`,
+			after, id, test.Record, test.Value, test.Marker).Scan(&after)
 		if err != nil {
 			return nil, false, err
 		}

@@ -267,17 +267,18 @@ type consumerDetail struct {
 
 // snapshot loads what the list and detail views join over.
 type snapshot struct {
-	now          time.Time
-	certificates map[string]store.Certificate
-	consumers    map[string]store.Consumer
-	versions     map[string][]store.Version // per certificate, newest first
-	heads        map[string]store.VersionHead
-	cas          map[string]store.CAProfile
-	dnsNames     map[string]string
-	issuers      map[issuerKey]string
-	acmeHolds    map[string]store.ACMERevocation
-	revoked      map[string]bool        // by leaf fingerprint
-	alerts       map[string]store.Alert // newest open alert per consumer
+	now           time.Time
+	certificates  map[string]store.Certificate
+	consumers     map[string]store.Consumer
+	versions      map[string][]store.Version // per certificate, newest first
+	heads         map[string]store.VersionHead
+	bindingCounts map[string]reports.CertificateBindings // list only
+	cas           map[string]store.CAProfile
+	dnsNames      map[string]string
+	issuers       map[issuerKey]string
+	acmeHolds     map[string]store.ACMERevocation
+	revoked       map[string]bool        // by leaf fingerprint
+	alerts        map[string]store.Alert // newest open alert per consumer
 	// Unplanned attempts share the configured endpoints of their pairing.
 	configured map[deliveryPair][]store.Binding
 }
@@ -521,12 +522,11 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 	v.DNSProfile = strings.Join(dnsNames, ", ")
 	head := sn.heads[c.ID]
 	var expiry, renewal *time.Time
-	var versionID string
 	var revoked bool
 	if head.Number > 0 {
 		version := head.Version
 		revoked = sn.revoked[version.Fingerprint]
-		expiry, versionID = &version.NotAfter, version.ID
+		expiry = &version.NotAfter
 		v.CurrentVersion = head.Number
 		v.NotAfter = stamp(version.NotAfter)
 		v.KeyDeliveryRestricted = version.KeySecretID == "" || version.ImportRestriction != "" || source.Source != ""
@@ -561,12 +561,17 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 		}
 	}
 	v.State = reports.CertificateState(sn.now, expiry, renewal, c.Paused, source.Source != "", revoked)
-	if includeBindingIDs {
-		v.BindingIDs = &[]string{}
+	bindings := sn.bindingCounts[c.ID]
+	counts := bindings.BindingCounts
+	if sn.bindingCounts == nil {
+		counts, err = reports.CountBindings(ctx, q, c.ID, head.Version.ID, nil, s.Service.Adapters)
+		if err != nil {
+			return v, err
+		}
 	}
-	counts, err := reports.CountBindings(ctx, q, c.ID, versionID, v.BindingIDs, s.Service.Adapters)
-	if err != nil {
-		return v, err
+	if includeBindingIDs {
+		ids := list(bindings.IDs)
+		v.BindingIDs = &ids
 	}
 	v.TotalBindings, v.VerifiedBindings, v.UnprobedBindings = counts.Total, counts.Verified, counts.Unprobed
 	v.PausedBindings = counts.Paused

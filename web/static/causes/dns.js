@@ -16,6 +16,8 @@
     dns_provider_response_invalid: plain('refused', 'the DNS provider returned an unusable record set', 'Check the provider service and zone settings.'),
     dns_provider_write_unknown: plain('clock', 'the DNS change was not confirmed', 'VERNIMP checks the TXT record set before trying again.'),
     dns_record_set_changed: plain('clock', 'the DNS record set changed during the update', 'VERNIMP reads the current values before trying again.'),
+    dns_record_ownership_conflict: plain('refused', 'the TXT value and its marker do not match', 'Check the original zone and change history before removing anything.'),
+    dns_record_change_rejected: plain('refused', 'the provider rejected the DNS change', 'Check the record set and zone settings.'),
     dns_worker_zone_refused: plain('refused', 'the worker refused the DNS zone', 'Check the worker’s local list of allowed zones.'),
     dns_worker_module_missing: plain('refused', 'the worker could not load DnsServer', 'Check that the DNS Server role and its PowerShell tools are installed.'),
     dns_worker_read_failed: plain('refused', 'the worker could not read the TXT record', 'Check that the selected worker hosts the zone.'),

@@ -290,7 +290,8 @@
       } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
         event.preventDefault();
         const links = [...results.querySelectorAll('a')];
-        const next = links.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1);
+        const next = event.key === 'ArrowDown' ? links.indexOf(event.target) + 1
+          : (event.target === query ? links.length : links.indexOf(event.target)) - 1;
         (links[next] || query).focus();
       }
     });
@@ -346,6 +347,8 @@
     const invoked = editor && main.contains(document.activeElement) && document.activeElement.matches('a[href]');
     const invoker = invoked && focusSelector(document.activeElement);
     const token = ++current.token;
+    const update = route.name === 'settings-updates' && ++updateRequest;
+    loadingUpdatePage = !!update;
     if (previous !== location.hash) V.ui.routeChanged();
     Object.assign(current, { name: route.name, params: route.params, hash: location.hash, data: null, json: '' });
     if (!app.expired) closeModal();
@@ -355,10 +358,12 @@
     put(main, html`<p role="status" class="muted">Loading…</p>`);
     try {
       const data = await view.load(route.params);
-      if (token !== current.token) return;
+      if (token !== current.token || (update && update !== updateRequest)) return;
+      loadingUpdatePage = false;
       Object.assign(current, { data, json: JSON.stringify(data), loadedAt: clock.now() });
       chrome(view, typeof view.title === 'function' ? view.title(data) : view.title);
       setStale(false);
+      if (update) showUpdateStatus(data.status);
       draw();
       // The detail view has just loaded the current dependencies and permissions.
       // Focus the review, never a destructive button or a confirmation.
@@ -430,13 +435,18 @@
         return;
       }
     } catch (error) {
-      if (token !== current.token) return;
+      if (token !== current.token || (update && update !== updateRequest)) return;
+      loadingUpdatePage = false;
       if (error.status === 401) return; // the shell shows the sign-in; nothing else to say
+      if (update) showUpdateStatus(null);
       if (error.updateHold) {
         // The whole console API is held while the updater works; only the update status still answers.
         chrome(view, 'Update in progress');
+        setStale(false);
         put(main, title('A platform update is in progress', error.message, html`<button type="button" data-action="reload-view">Try again</button>`));
-        await updateBanner();
+        window.scrollTo(0, 0);
+        if (focus) main.focus({ preventScroll: true });
+        if (!update) await updateBanner();
         return;
       }
       chrome(view, error.status === 404 ? 'Not found' : 'Not available');
@@ -480,7 +490,12 @@
 
   async function refresh({ force = false } = {}) {
     const view = views[current.name];
-    if (app.mode === 'sample' || !current.data || !view || app.expired) return;
+    if (app.mode === 'sample' || !view || app.expired) return;
+    // A held page may have no data to redraw. The drawer can still read status.
+    if (!current.data) {
+      if (heldDrawer()) await updateBanner();
+      return;
+    }
     if ($('#modal').open) {
       // Check the session on a requested refresh without redrawing an editor and losing the draft.
       if (force && V.ui.activeEditor()) {
@@ -496,9 +511,17 @@
     const holding = () => !force && (view.form || typing() || waitingForSignIn() || view.holdRefresh?.(current.params));
     if (holding()) return;
     const token = current.token;
+    // A slow read can span several ticks. Only a manual refresh or a new
+    // navigation can supersede it. Its completion must leave a newer read alone.
+    if (!force && current.pendingRead?.token === token) return;
+    const read = { token };
+    current.pendingRead = read;
+    // Manual refreshes and polls share a route token. Order status reads at
+    // dispatch, before either success or failure can change any of the three views.
+    const update = current.name === 'settings-updates' && ++updateRequest;
     try {
       const data = await view.load(current.params);
-      if (token !== current.token) return;
+      if (token !== current.token || (update && update !== updateRequest)) return;
       current.loadedAt = clock.now();
       setStale(false);
       const json = JSON.stringify(data);
@@ -509,10 +532,16 @@
         if (typeof view.title === 'function') chrome(view, view.title(data));
         if (!view.form) draw();
       }
+      if (update && showUpdateStatus(data.status)) return;
       await alertCount();
     } catch (error) {
-      if (token !== current.token) return;
+      if (token !== current.token || (update && update !== updateRequest)) return;
       if (error.status === 401) return;
+      if (update) {
+        showUpdateStatus(null);
+        setStale(true);
+        return;
+      }
       // A held console is not a lost connection: say what is happening instead of "no answer".
       if (error.updateHold) {
         setStale(false);
@@ -520,6 +549,9 @@
         return;
       }
       setStale(true);
+      if (heldDrawer()) await updateBanner();
+    } finally {
+      if (current.pendingRead === read) current.pendingRead = null;
     }
   }
 
@@ -528,14 +560,41 @@
    * console API answers 503 except for health and this read. The banner says since when and what stops, as
    * the server reports it; it is removed as soon as the server says the hold is over.
    */
+  let updateRequest = 0;
+  let loadingUpdatePage = false;
   async function updateBanner() {
+    const session = app.session;
+    if (!session || app.expired || !V.ui.may('read')) return;
+    // On Platform updates, keep the page, banner and open drawer on the same
+    // read. If navigation is still loading, it already owns that read.
+    if (loadingUpdatePage) return;
+    if (current.name === 'settings-updates' && current.data) {
+      await refresh({ force: true });
+      return app.updateHold;
+    }
+    const request = ++updateRequest;
     let view = null;
     try {
       view = await api.call('updates');
     } catch {
-      return; // an older server, a sign-in that ended, or no answer: the other banners say so
+      // The counts become unknown even if another page clears the stale notice.
     }
-    const node = $('#update-banner');
+    if (request !== updateRequest || session !== app.session || app.expired) return;
+    return showUpdateStatus(view);
+  }
+
+  function showUpdateStatus(view) {
+    if (!app.session || app.expired || !V.ui.may('read')) return;
+    showDrawerStatus(view);
+    let node = $('#update-banner');
+    if (!view) {
+      app.updateHold = null;
+      if (node) {
+        $('strong', node).textContent = 'The last status showed an update hold.';
+        $('span', node).textContent = 'Current warning counts are unavailable.';
+      }
+      return;
+    }
     const hold = view?.hold;
     if (!hold?.active) {
       node?.remove();
@@ -543,17 +602,43 @@
       return;
     }
     app.updateHold = hold;
-    const since = hold.since && Date.parse(hold.since) > Date.parse('2000-01-01') ? html` since ${dateTime(hold.since)}` : '';
-    const markup = html`<strong>A platform update is in progress.</strong> The update hold is in place${since}. Stopped meanwhile: ${hold.effects.length ? hold.effects.join(', ') : 'what the server did not list'}. <a href="#settings/updates">What is happening</a>`;
-    if (node) return put(node, markup);
-    const fresh = document.createElement('div');
-    fresh.id = 'update-banner';
-    fresh.className = 'banner';
-    fresh.setAttribute('role', 'alert');
-    put(fresh, markup);
-    $('#banners').prepend(fresh);
+    $('#alert-count').hidden = true;
+    const since = hold.since && Date.parse(hold.since) > Date.parse('2000-01-01') ? ` since ${dateTime(hold.since)}` : '';
+    // Keep the link in place across polls so it doesn't lose keyboard focus.
+    if (!node) {
+      node = document.createElement('div');
+      node.id = 'update-banner';
+      node.className = 'banner';
+      node.setAttribute('role', 'alert');
+      put(node, html`<strong></strong> <span></span> <a href="#settings/updates">View update status</a>`);
+      $('#banners').prepend(node);
+    }
+    const heading = $('strong', node);
+    if (heading.textContent !== 'A platform update is in progress.') heading.textContent = 'A platform update is in progress.';
+    const detail = $('span', node);
+    const stopped = hold.effects?.length ? `Paused work includes ${hold.effects.join(', ')}. ` : '';
+    const message = `The hold is in place${since}. ${stopped}${V.localWarnings(hold, true)}`;
+    if (detail.textContent !== message) detail.textContent = message;
+    return hold;
   }
   app.updateBanner = updateBanner;
+
+  // Only replace the paused summary. Leave the drawer controls, focus and
+  // any ordinary list the operator is reading alone.
+  const heldDrawer = () => $('#alerts-panel[open] [data-alerts-hold]');
+  function showDrawerStatus(view) {
+    const summary = heldDrawer();
+    if (!summary) return;
+    if (view && !view.hold?.active) {
+      $('.alerts-links').hidden = false;
+      put($('#alerts-preview'), html`<p role="status">The update hold has ended. Use Refresh alerts to load the list.</p>`);
+      return;
+    }
+    const message = html`<p>${view ? 'Alert details are paused during the platform update.' : 'Update status is unavailable.'}</p>
+      ${V.localWarnings(view?.hold)}
+      <p>Use Refresh alerts to check again.</p>`;
+    if (summary.innerHTML !== message.text) put(summary, message);
+  }
 
   // Panel requests are scoped to one session. Never carry a response across
   // sign-in, or replace a row while someone is reading or following it.
@@ -567,6 +652,10 @@
   }
   const reportClear = (message) => { $('#clear-alerts-error').textContent = message; };
   function resetAlerts() {
+    updateRequest++;
+    loadingUpdatePage = false;
+    app.updateHold = null;
+    $('#update-banner')?.remove();
     alertRequest++;
     alertPending = null;
     showClearAll([]);
@@ -618,7 +707,10 @@
   async function alertCount(preview = false) {
     const session = app.session;
     if (!session || app.expired || !sectionVisible(V.ui.role(), 'alerts')) return;
-    if (!preview && $('#alerts-panel').open) return;
+    if (!preview && $('#alerts-panel').open) {
+      if (current.name !== 'settings-updates' && heldDrawer()) await updateBanner();
+      return;
+    }
     if (!preview && alertPending?.session === session) return alertPending.read;
     const request = ++alertRequest;
     const read = readAlerts(session, request, preview);
@@ -636,9 +728,10 @@
     const host = $('#alerts-preview');
     if (preview) {
       showClearAll([]);
+      $('.alerts-links').hidden = false;
       put(host, html`<p role="status">Checking for open alerts…</p>`);
     }
-    else if (V.ui.role() !== 'scoped') await updateBanner();
+    else if (current.name !== 'settings-updates' && await updateBanner()) return;
     if (stale()) return;
     try {
       const { alerts } = await api.call('alerts');
@@ -663,9 +756,19 @@
       badge.hidden = !open.length;
       badge.classList.toggle('has-error', open.some((a) => a.severity === 'error'));
       put(badge, html`${open.length}<span class="visually-hidden"> open</span>`);
-    } catch {
+    } catch (error) {
       if (stale()) return;
       badge.hidden = true;
+      if (preview && error.updateHold && $('#alerts-panel').open) {
+        $('.alerts-links').hidden = true;
+        if (!V.ui.may('read')) {
+          put(host, html`<p role="status">Alert details are paused during the platform update. Use Refresh alerts after the update.</p>`);
+          return;
+        }
+        put(host, html`<div data-alerts-hold role="status">Checking update status…</div>`);
+        await updateBanner();
+        return;
+      }
       if (preview && $('#alerts-panel').open)
         put(host, html`<p role="alert">Couldn’t load alerts. Check the connection and use Refresh alerts to try again.</p>`);
     }
@@ -689,7 +792,7 @@
   V.actions.register('reload-view', () => {
     if (app.mode === 'live' && !$('#shell').hidden && current.name) {
       setStale(false);
-      navigate();
+      navigate({ focus: true });
     } else start();
   });
   V.actions.register('cancel-editor', () => V.ui.requestModalClose());

@@ -81,7 +81,7 @@ var (
 type requestClient struct {
 	pid, session, tokenSession  uint32
 	image                       string
-	user                        string
+	user, logon                 string
 	interactive, network, admin bool
 }
 
@@ -125,9 +125,18 @@ func inspectRequestClient(h windows.Handle) (requestClient, error) {
 	if err != nil {
 		return client, errRequestClient
 	}
-	for _, group := range groups.AllGroups() {
+	client.inspectGroups(groups.AllGroups())
+	client.admin = localAdministrator(token, groups.AllGroups())
+	return client, nil
+}
+
+func (client *requestClient) inspectGroups(groups []windows.SIDAndAttributes) {
+	for _, group := range groups {
 		if group.Attributes&windows.SE_GROUP_ENABLED == 0 || group.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY != 0 {
 			continue
+		}
+		if group.Attributes&windows.SE_GROUP_LOGON_ID == windows.SE_GROUP_LOGON_ID {
+			client.logon = group.Sid.String()
 		}
 		switch group.Sid.String() {
 		case "S-1-5-4": // INTERACTIVE
@@ -136,8 +145,6 @@ func inspectRequestClient(h windows.Handle) (requestClient, error) {
 			client.network = true
 		}
 	}
-	client.admin = localAdministrator(token, groups.AllGroups())
-	return client, nil
 }
 
 // The tray normally runs without elevation. A deny-only group alone cannot
@@ -177,17 +184,16 @@ func (r requestClient) allowed(tray string) bool {
 		tray != "" && strings.EqualFold(filepath.Clean(r.image), filepath.Clean(tray))
 }
 
-// The result is the local administrator membership of an allowed tray.
-// An ordinary interactive tray can still request administrator selection.
-type trayAuthorization func(windows.Handle) (bool, error)
+// Authorization and the sign-in identity come from the same inspected process.
+type trayAuthorization func(windows.Handle) (requestClient, error)
 
 func allowRequestClient(tray string) trayAuthorization {
-	return func(h windows.Handle) (bool, error) {
+	return func(h windows.Handle) (requestClient, error) {
 		client, err := inspectRequestClient(h)
 		if err != nil || !client.allowed(tray) {
-			return false, errRequestClient
+			return requestClient{}, errRequestClient
 		}
-		return client.admin, nil
+		return client, nil
 	}
 }
 

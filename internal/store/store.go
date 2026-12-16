@@ -152,13 +152,10 @@ func (d *DB) migrateThrough(ctx context.Context, through int, installed map[int]
 	}
 	// Forward-only: refuse a schema the binary does not know. Package-assigned
 	// migration numbers may have gaps (including gaps filled by later merges).
-	applied, err := SchemaVersion(ctx, d.sql)
+	latest := migrations[len(migrations)-1].version
+	applied, err := installedVersions(ctx, d.sql, latest)
 	if err != nil {
 		return err
-	}
-	latest := migrations[len(migrations)-1].version
-	if applied > latest {
-		return fmt.Errorf("store: database schema %d is newer than this release (%d)", applied, latest)
 	}
 	matched := 0
 	for _, m := range migrations {
@@ -173,6 +170,11 @@ func (d *DB) migrateThrough(ctx context.Context, through int, installed map[int]
 			}
 			matched++
 		}
+		if applied[m.version] {
+			continue
+		}
+		// Another opener may have installed a missing version since our read.
+		// Recheck under the same write lock that protects the migration.
 		if err := d.Tx(ctx, func(tx *sql.Tx) error {
 			var have int
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version=?`, m.version).Scan(&have); err != nil || have > 0 {
@@ -195,6 +197,34 @@ func (d *DB) migrateThrough(ctx context.Context, through int, installed map[int]
 		return errors.New("store: the recorded migration is not embedded in this binary")
 	}
 	return nil
+}
+
+// Read the append-only migration history once. A maximum alone cannot tell
+// whether a later release has filled a gap in an earlier release's numbering.
+func installedVersions(ctx context.Context, db *sql.DB, latest int) (map[int]bool, error) {
+	rows, err := db.QueryContext(ctx, "SELECT version FROM schema_migrations ORDER BY version DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	versions := make(map[int]bool)
+	for rows.Next() {
+		var raw any
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		version, ok := raw.(int64)
+		if !ok {
+			return nil, errors.New("store: expected an integer schema version")
+		}
+		if version > int64(latest) {
+			return nil, fmt.Errorf("store: database schema %d is newer than this release (%d)", version, latest)
+		}
+		if version > 0 {
+			versions[int(version)] = true
+		}
+	}
+	return versions, rows.Err()
 }
 
 // SchemaVersion reads the highest migration installed in a database.
