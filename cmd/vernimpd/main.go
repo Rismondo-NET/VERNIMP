@@ -25,6 +25,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/cloudflare"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/recordapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/rfc2136"
+	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/route53"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/windowsdns"
 	"github.com/Rismondo-NET/VERNIMP/internal/logging"
 )
@@ -162,6 +163,7 @@ func options(log *slog.Logger) app.Options {
 			rfc2136.Definition(),
 			acmedns.Definition(),
 			azuredns.Definition(),
+			route53.Definition(),
 			windowsdns.Definition(nil),
 		),
 		WorkerDNS: windowsdns.ForChannel,

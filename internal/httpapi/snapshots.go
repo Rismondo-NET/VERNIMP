@@ -42,8 +42,8 @@ func (sn *snapshot) addCertificate(ctx context.Context, q store.Querier, cert st
 }
 
 // certificateSnapshot keeps visible certificates in name order. Delivery
-// counts come from reports.CountBindings, independent of history rendering.
-func (s *Server) certificateSnapshot(ctx context.Context, q store.Querier, archived bool) (*snapshot, []store.Certificate, error) {
+// counts use the same visible selection and version heads as the response.
+func (s *Server) certificateSnapshot(ctx context.Context, q store.Querier, archived, includeBindingIDs bool) (*snapshot, []store.Certificate, error) {
 	sn := s.newSnapshot()
 	certs, err := store.ListCertificates(ctx, q)
 	if err != nil {
@@ -59,7 +59,14 @@ func (s *Server) certificateSnapshot(ctx context.Context, q store.Querier, archi
 	if sn.heads, err = store.CertificateVersionHeads(ctx, q, ids); err != nil {
 		return nil, nil, err
 	}
-	sn.revoked, err = reports.RevokedFingerprints(ctx, q)
+	if sn.revoked, err = reports.RevokedFingerprints(ctx, q); err != nil {
+		return nil, nil, err
+	}
+	versions := make(map[string]string, len(ids))
+	for _, id := range ids {
+		versions[id] = sn.heads[id].Version.ID
+	}
+	sn.bindingCounts, err = reports.CountBindingsByCertificate(ctx, q, versions, includeBindingIDs, s.Service.Adapters)
 	return sn, certs, err
 }
 

@@ -11,14 +11,16 @@ try {
     $tests = 1..13 | ForEach-Object { "func TestCase$_(t *testing.T) { mark(t) }" }
     $source = @'
 package e2e
-import ("os"; "testing"; "strings")
+import ("fmt"; "os"; "testing"; "strings")
 func TestMain(m *testing.M) {
     if _, err := os.Stat("empty-run"); err == nil {
         for _, arg := range os.Args {
             if strings.HasPrefix(arg, "-test.run") { os.Exit(0) }
         }
     }
-    os.Exit(m.Run())
+    code := m.Run()
+    fmt.Println("E2E peak RSS: 1234 KiB")
+    os.Exit(code)
 }
 func mark(t *testing.T) {
     if err := os.Mkdir(t.Name(), 0700); err != nil { t.Fatal(err) }
@@ -97,7 +99,14 @@ func mark(t *testing.T) {
         foreach ($i in 1..13) { [IO.Directory]::Delete("$pkg/TestCase$i") }
     }
     Assert-WorkerCoverage @{ ShardCount = 1; ShardIndex = 1; WorkersPerShard = 2 }
-    & $script -Parallel @argsForPlan
+    $diagnostics = @(& $script -Parallel @argsForPlan 6>&1)
+    if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
+        if (@($diagnostics -match 'E2E compile: [0-9]+ ms').Count -ne 1 -or
+            @($diagnostics -match 'peak RSS: 1234 KiB').Count -ne 6 -or
+            @($diagnostics -match 'slow test: TestCase').Count -lt 6) {
+            throw 'Missing E2E timing or memory evidence.'
+        }
+    }
     Assert-WorkerCoverage ($argsForPlan + @{ Parallel = $true })
     if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
         # A zero exit without pass events must not count as coverage.

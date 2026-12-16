@@ -7,9 +7,12 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,10 +21,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters/fortios"
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/challtestsrv"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/logging"
@@ -61,6 +66,110 @@ func rehearsalRestore(w *world, db, kek, archive string) ([]string, error) {
 	return progress, err
 }
 
+// Check the servers before configuration and the stored destinations before
+// either scheduler runs. Lab labels alone cannot attest to isolation.
+func requireRehearsalLoopback(w *world) {
+	t := w.t
+	t.Helper()
+	if w.wired.loopback || !slices.Equal(w.cfg.LabNetworks, []string{"127.0.0.1/32"}) ||
+		len(w.cfg.DeviceAllowCIDRs)+len(w.cfg.StagingDeviceNetworks)+len(w.cfg.ScanAllowCIDRs) != 0 ||
+		len(w.wired.hostResolvers)+len(w.cfg.DNSResolvers)+len(w.cfg.DNSZoneServers) != 0 || w.cfg.WorkerListen != "" {
+		t.Fatal("unexpected network access in the lab configuration")
+	}
+	for _, raw := range []string{w.srv.URL, w.ca.DirectoryURL, w.ca.ManagementURL} {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil {
+			t.Fatal("expected an in-process lab listener")
+		}
+	}
+	host, _, err := net.SplitHostPort(w.ca.DNSAddress)
+	if err != nil || host != "127.0.0.1" || w.dev.Host != "127.0.0.1" {
+		t.Fatal("DNS or device outside the lab")
+	}
+}
+
+func requireRehearsalInventory(w *world) {
+	t := w.t
+	t.Helper()
+	requireRehearsalLoopback(w)
+	q := w.app.DB.SQL()
+	var exact bool
+	backupOK(t, q.QueryRowContext(w.ctx, `SELECT
+		(SELECT count(*) FROM ca_profiles)=1 AND (SELECT count(*) FROM dns_profiles)=1 AND
+		(SELECT count(*) FROM certificates)=1 AND (SELECT count(*) FROM connection_profiles)=1 AND
+		(SELECT count(*) FROM consumers)=1 AND (SELECT count(*) FROM bindings)=1 AND
+		NOT EXISTS (SELECT 1 FROM worker_hosts)`).Scan(&exact))
+	if !exact {
+		t.Fatal("unexpected lab inventory")
+	}
+	ca, err := store.GetCAProfile(w.ctx, q, w.caID)
+	backupOK(t, err)
+	if ca.Environment != "lab" || !ca.AllowLoopback || ca.DirectoryURL != w.ca.DirectoryURL ||
+		ca.TLSRootsPEM != w.ca.TLSRootsPEM || ca.IssuerRootsPEM != w.ca.IssuerRootPEM {
+		t.Fatal("unexpected issuer or trust roots")
+	}
+	dns, err := store.GetDNSProfile(w.ctx, q, w.dnsID)
+	backupOK(t, err)
+	if dns.Environment != "lab" || !dns.AllowLoopback || dns.Provider != challtestsrv.ID ||
+		!slices.Equal(dns.Zones, []string{"example.test"}) {
+		t.Fatal("unexpected DNS profile")
+	}
+	secret, err := w.app.Keys.Get(w.ctx, q, dns.CredentialSecretID, dns.ID, keystore.PurposeDNSCredential)
+	backupOK(t, err)
+	defer secret.Zero()
+	var cred challtestsrv.Credential
+	if json.Unmarshal(secret.Reveal(), &cred) != nil || cred.ManagementURL != w.ca.ManagementURL || cred.DNSAddress != w.ca.DNSAddress {
+		t.Fatal("DNS profile does not refer to this run's lab server")
+	}
+	cert, err := store.GetCertificate(w.ctx, q, w.certID)
+	backupOK(t, err)
+	slices.Sort(cert.Names)
+	if cert.Environment != "lab" || cert.CAProfileID != ca.ID || !slices.Equal(cert.DNSProfileIDs, []string{dns.ID}) ||
+		!slices.Equal(cert.Names, []string{"*.lab.example.test", "lab.example.test"}) {
+		t.Fatal("unexpected lab certificate or profile selection")
+	}
+	conn, err := store.GetConnectionProfile(w.ctx, q, w.connID)
+	backupOK(t, err)
+	consumer, err := store.GetConsumer(w.ctx, q, w.consumerID)
+	backupOK(t, err)
+	if conn.Environment != "lab" || !conn.AllowLoopback || conn.Host != w.dev.Host || conn.Port != w.dev.Port ||
+		consumer.Environment != "lab" || consumer.ConnectionProfileID != conn.ID {
+		t.Fatal("unexpected lab device")
+	}
+	binding, err := store.GetBinding(w.ctx, q, w.bindingID)
+	backupOK(t, err)
+	want := []store.Endpoint{
+		{Host: w.dev.Host, Port: w.dev.Port, SNI: "fw.lab.example.test"},
+		{Host: w.dev.Host, Port: w.dev.ServicePort, SNI: "vpn.lab.example.test"},
+	}
+	if binding.ConsumerID != consumer.ID || binding.CertificateID != cert.ID || binding.ConnectionProfileID != conn.ID ||
+		len(binding.Endpoints) != 2 || !slices.Contains(binding.Endpoints, want[0]) || !slices.Contains(binding.Endpoints, want[1]) {
+		t.Fatal("unexpected lab binding or probe destinations")
+	}
+}
+
+func requireRehearsalDelivery(w *world, dnsStart int) {
+	w.t.Helper()
+	const challenge = "_acme-challenge.lab.example.test."
+	log := w.ca.TXTLog()
+	if len(log) <= dnsStart || !slices.Contains(log[dnsStart:], "set "+challenge) ||
+		log[len(log)-1] != "clear "+challenge || len(w.ca.TXT(challenge)) != 0 {
+		w.t.Fatal("missing DNS-01 publication or cleanup")
+	}
+	fp := w.fingerprint()
+	dep := w.deployment()
+	w.expect(dep, "state", "succeeded")
+	w.expect(dep, "stage", "verified")
+	w.expect(dep, "versionFingerprint", fp)
+	for _, port := range []int{w.dev.Port, w.dev.ServicePort} {
+		endpoint := w.endpointOn(dep, port)
+		w.expect(endpoint, "servedFingerprint", fp)
+		w.expect(endpoint, "fingerprintMatch", true)
+		w.expect(endpoint, "chainResult", "trusted")
+		w.expect(endpoint, "nameMatch", true)
+	}
+}
+
 // TestRestoreRehearsalInIsolatedDestination rehearses a full disaster recovery:
 // the backup and a separately kept key-encryption key are copied into a clean
 // destination, the original installation is gone, a missing or wrong key is
@@ -69,13 +178,32 @@ func rehearsalRestore(w *world, db, kek, archive string) ([]string, error) {
 // restart, resumes only after an explicit acknowledgement and never issues
 // the same work twice.
 func TestRestoreRehearsalInIsolatedDestination(t *testing.T) {
-	w := newWorld(t)
+	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}})
+	requireRehearsalLoopback(w)
+	// Even the negative control stays on loopback. A lab label and explicit
+	// loopback permission must not admit a second address outside the /32.
+	refusal := w.admin().must(403, "POST", "/api/v1/connection-profiles", map[string]any{
+		"name": "outside lab", "adapter": fortios.Type, "environment": "lab",
+		"host": "127.0.0.2", "port": w.dev.Port, "allowLoopback": true,
+		"pins": []string{w.dev.FactoryPin()}, "token": w.dev.Token,
+	})
+	w.expectCause(refusal["cause"], cause.DeviceAddressOutsideEnvironment, "warning")
 	w.configure(options{})
+	requireRehearsalInventory(w)
 	w.issue()
 	w.drive()
 	if w.versionCount() != 1 || len(w.dev.Writes()) == 0 {
 		t.Fatalf("source did not issue and deliver one version\n%s", w.jobs())
 	}
+	requireRehearsalDelivery(w, 0)
+	baseOrders, baseFinalize := w.ca.Requests(pebbletest.PathNewOrder), w.ca.Requests(pebbletest.PathFinalize)
+	if baseOrders != 1 || baseFinalize != 1 {
+		t.Fatal("expected exactly one initial order and finalization")
+	}
+	baseDNS, baseCA := len(w.ca.TXTLog()), w.ca.Requests("")
+	baseWrites := len(w.dev.Writes())
+	t.Log("lab boundary checked, first DNS-01 order verified on both listeners")
+
 	// Runnable issuance work is in the snapshot: resuming it is the only
 	// issuance the restored installation may perform.
 	w.admin().must(202, "POST", "/api/v1/certificates/"+w.certID+"/force-renew", nil)
@@ -91,12 +219,13 @@ func TestRestoreRehearsalInIsolatedDestination(t *testing.T) {
 		sourceJobIDs[j.ID] = true
 	}
 	caFingerprint, instance := w.app.CA.Fingerprint(), w.app.InstanceID(w.ctx)
-	baseOrders, baseFinalize := w.ca.Requests(pebbletest.PathNewOrder), w.ca.Requests(pebbletest.PathFinalize)
-	baseWrites := len(w.dev.Writes())
 	kek, err := os.ReadFile(w.cfg.KEKFile)
 	backupOK(t, err)
 
 	rec, archive := w.copyBackup()
+	if !rec.Authenticated || rec.SizeBytes <= 0 {
+		t.Fatal("missing authenticated backup")
+	}
 	before, err := w.app.Audit.Rows(w.ctx, 0, int(rec.ChainHead.Seq))
 	backupOK(t, err)
 
@@ -115,6 +244,9 @@ func TestRestoreRehearsalInIsolatedDestination(t *testing.T) {
 	root := t.TempDir()
 	incoming := filepath.Join(root, "incoming", rec.Name)
 	rehearsalCopy(t, archive, incoming)
+	if rehearsalDigest(t, incoming) != rehearsalDigest(t, archive) {
+		t.Fatal("transport changed the verified archive")
+	}
 	w.close()
 	backupOK(t, os.RemoveAll(w.dir))
 	if _, err := os.Stat(w.dir); !errors.Is(err, os.ErrNotExist) {
@@ -198,6 +330,7 @@ func TestRestoreRehearsalInIsolatedDestination(t *testing.T) {
 	// Open the restored installation with only destination state.
 	w.cfg.Database, w.cfg.KEKFile, w.cfg.BootstrapTokenFile = dest, keyPath, ""
 	w.open()
+	requireRehearsalInventory(w)
 	if w.app.InstanceID(w.ctx) != instance || w.app.CA.Fingerprint() != caFingerprint {
 		t.Fatal("restore changed the instance identity or internal CA")
 	}
@@ -263,8 +396,8 @@ func TestRestoreRehearsalInIsolatedDestination(t *testing.T) {
 				t.Fatalf("%s: %d job(s) dispatched in quarantine", stage, n)
 			}
 		}
-		if w.ca.Requests(pebbletest.PathNewOrder) != baseOrders || len(w.dev.Writes()) != baseWrites {
-			t.Fatalf("%s: the CA or the device was contacted in quarantine", stage)
+		if w.ca.Requests("") != baseCA || len(w.ca.TXTLog()) != baseDNS || len(w.dev.Writes()) != baseWrites {
+			t.Fatalf("%s: CA request, TXT change or device write in quarantine", stage)
 		}
 	}
 	quarantined("after open")
@@ -288,6 +421,8 @@ func TestRestoreRehearsalInIsolatedDestination(t *testing.T) {
 	viewer.must(403, "POST", "/api/v1/restore/acknowledge", map[string]any{"inventoryReviewed": true})
 	c.must(400, "POST", "/api/v1/restore/acknowledge", map[string]any{"inventoryReviewed": false})
 	quarantined("after refused acknowledgements")
+	requireRehearsalInventory(w)
+	t.Log("wrong key refused, authenticated restore and quarantine verified across restart")
 	c.must(204, "POST", "/api/v1/restore/acknowledge", map[string]any{"inventoryReviewed": true})
 	if on, err := backup.Quarantined(w.ctx, w.app.DB.SQL()); err != nil || on {
 		t.Fatalf("quarantine did not close: %v", err)
@@ -340,6 +475,7 @@ func TestRestoreRehearsalInIsolatedDestination(t *testing.T) {
 		t.Fatalf("device does not serve the resumed version: %q", got.Error)
 	}
 	once("after device resume")
+	requireRehearsalDelivery(w, baseDNS)
 	for range 3 {
 		_, err := w.step()
 		backupOK(t, err)
@@ -350,4 +486,5 @@ func TestRestoreRehearsalInIsolatedDestination(t *testing.T) {
 		backupOK(t, err)
 	}
 	once("after further scheduler passes")
+	t.Log("queued renewal ran once, both listeners verified after explicit device resume")
 }

@@ -1,4 +1,4 @@
-// Package sigv4 signs header-authenticated AWS requests to root-path APIs.
+// Package sigv4 signs header-authenticated AWS requests.
 package sigv4
 
 import (
@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -27,10 +28,32 @@ type Credentials struct {
 // Sign authenticates the exact payload supplied to an HTTPS request. The
 // caller is responsible for sending those same bytes and disallowing redirects.
 func Sign(req *http.Request, payload []byte, region, service string, now time.Time, creds Credentials) error {
-	if req == nil || req.URL == nil || req.URL.Scheme != "https" || req.URL.EscapedPath() != "/" ||
+	if req == nil || req.URL == nil || req.URL.EscapedPath() != "/" {
+		return errors.New("SigV4 requires a root request")
+	}
+	return sign(req, payload, region, service, now, creds)
+}
+
+var zonePath = regexp.MustCompile(`^/2013-04-01/hostedzone/Z[A-Z0-9]{1,31}(/rrset/?)?$`)
+
+// SignRoute53 only signs the three hosted-zone operations used for DNS-01.
+// These paths are unescaped ASCII, with no normalization or double encoding.
+func SignRoute53(req *http.Request, payload []byte, now time.Time, creds Credentials) error {
+	const host = "route53.amazonaws.com"
+	if req == nil || req.URL == nil || req.URL.Host != host || req.Host != "" && req.Host != host ||
+		req.URL.RawPath != "" || !zonePath.MatchString(req.URL.Path) ||
+		!(req.Method == http.MethodGet && !strings.HasSuffix(req.URL.Path, "/") && len(payload) == 0 ||
+			req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/rrset/") && req.URL.RawQuery == "" && len(payload) > 0) {
+		return errors.New("SigV4 requires a Route 53 hosted zone request")
+	}
+	return sign(req, payload, "us-east-1", "route53", now, creds)
+}
+
+func sign(req *http.Request, payload []byte, region, service string, now time.Time, creds Credentials) error {
+	if req.URL.Scheme != "https" || req.URL.Opaque != "" ||
 		req.URL.User != nil || req.URL.Fragment != "" || now.IsZero() || region == "" || service == "" ||
 		creds.AccessKeyID.IsZero() || creds.SecretAccessKey.IsZero() {
-		return errors.New("SigV4 requires an HTTPS root request, scope, clock and access key")
+		return errors.New("SigV4 requires an HTTPS request, scope, clock and access key")
 	}
 	query, err := canonicalQuery(req.URL.RawQuery)
 	if err != nil {
@@ -75,7 +98,7 @@ func Sign(req *http.Request, payload []byte, region, service string, now time.Ti
 		headers.WriteString(name + ":" + value + "\n")
 	}
 	signed := strings.Join(names, ";")
-	canonical := strings.Join([]string{req.Method, "/", query, headers.String(), signed, digest(payload)}, "\n")
+	canonical := strings.Join([]string{req.Method, req.URL.EscapedPath(), query, headers.String(), signed, digest(payload)}, "\n")
 	scope := strings.Join([]string{day, region, service, "aws4_request"}, "/")
 	toSign := strings.Join([]string{algorithm, stamp, scope, digest([]byte(canonical))}, "\n")
 

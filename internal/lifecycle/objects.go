@@ -389,9 +389,29 @@ func (s *Service) checkDNSCredential(ctx context.Context, tx *sql.Tx, p store.DN
 		return err
 	}
 	// Building the provider validates the credential's shape; nothing is called.
-	client, err := def.New(credential, dnsprovider.Env{Zones: zones, Guard: s.Guard, Policy: netguard.Policy{AllowLoopback: loopback, PublicOnly: env != store.EnvLab}, Now: s.Clock.Now})
+	config := dnsprovider.Env{Zones: zones, Guard: s.Guard, Policy: netguard.Policy{AllowLoopback: loopback, PublicOnly: env != store.EnvLab}, Now: s.Clock.Now}
+	client, err := def.New(credential, config)
 	if err != nil {
 		return invalid("%v", err)
+	}
+	if next, ok := client.(dnsprovider.FixedProfile); ok {
+		if next.ProfileIdentity() == "" {
+			return invalid("the DNS profile needs a destination")
+		}
+		if p.CredentialSecretID != "" {
+			// Compare inside the same writer transaction as the replacement.
+			// No gap between looking for open work and accepting a new intent.
+			old, err := s.Keys.Get(ctx, tx, p.CredentialSecretID, p.ID, keystore.PurposeDNSCredential)
+			if err != nil {
+				return err
+			}
+			defer old.Zero()
+			previous, err := def.New(old, config)
+			current, fixed := previous.(dnsprovider.FixedProfile)
+			if err != nil || !fixed || current.ProfileIdentity() != next.ProfileIdentity() {
+				return conflictf("keep the original DNS destination when replacing credentials. Create a separate profile for another destination")
+			}
+		}
 	}
 	if local, ok := client.(dnsprovider.AgentBacked); ok {
 		id, platform := local.RequiredAgent()

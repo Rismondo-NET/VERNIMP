@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1375,7 +1377,7 @@ func TestRequestPipeServesTheCodeOnlyToAnAllowedClient(t *testing.T) {
 		// so compare the file itself.
 		if inspectErr != nil || seen.pid != uint32(os.Getpid()) || !sameTestFile(t, seen.image, exe) ||
 			seen.session != session || seen.tokenSession != session || seen.user != sid {
-			t.Fatalf("client facts = %+v, %v", seen, inspectErr)
+			t.Fatal("pipe inspection did not match the current process")
 		}
 		if seen.allowed(`C:\Program Files\VERNIMP Agent\tray\vernimp-agent.exe`) {
 			t.Fatal("a process other than the installed tray was accepted")
@@ -1518,8 +1520,8 @@ func TestTrayRequestStatusRequiresARecentPollAndInstalledTray(t *testing.T) {
 		replyStep{"poll", Reply{Status: 204}, 0},
 	)
 	l.publish(func(s *Status) { s.DirectRequests = true })
-	ordinary := func(windows.Handle) (bool, error) { return false, nil }
-	refused := func(windows.Handle) (bool, error) { return true, errRequestClient }
+	ordinary := func(windows.Handle) (requestClient, error) { return requestClient{}, nil }
+	refused := func(windows.Handle) (requestClient, error) { return requestClient{admin: true}, errRequestClient }
 	for _, want := range []string{"pending", "", "declined", ""} {
 		if _, err := l.cycle(t.Context()); err != nil {
 			t.Fatal(err)
@@ -1606,7 +1608,7 @@ func TestTrayRequestChoicesRequireLocalAdministrator(t *testing.T) {
 		{true, errRequestClient, 0, ""},
 		{false, nil, 0, ""},
 	} {
-		got := trayStatus(s, now.Add(tc.elapsed), 0, func(windows.Handle) (bool, error) { return tc.admin, tc.err })
+		got := trayStatus(s, now.Add(tc.elapsed), 0, func(windows.Handle) (requestClient, error) { return requestClient{admin: tc.admin}, tc.err })
 		if got.RequestDestinations != tc.want || !got.DirectRequests {
 			t.Fatal("status disclosed a restricted choice or removed administrator selection")
 		}
@@ -2066,7 +2068,9 @@ func TestSubmitPipeNeedsExactlyOneExplicitCommandFromAllowedTray(t *testing.T) {
 			defer cancel()
 			name, h, owner := testSubmitPipe(t)
 			q := make(traySubmissions, 1) // Observe even an unexpected send.
-			allow := func(windows.Handle) (bool, error) { return test != "ordinary" && test != "send", nil }
+			allow := func(windows.Handle) (requestClient, error) {
+				return requestClient{admin: test != "ordinary" && test != "send"}, nil
+			}
 			if test == "busy" {
 				q = make(traySubmissions)
 			}
@@ -2085,7 +2089,7 @@ func TestSubmitPipeNeedsExactlyOneExplicitCommandFromAllowedTray(t *testing.T) {
 					return
 				}
 				close(connected)
-				done <- q.serveOne(ctx, h, allow, nil)
+				done <- q.serveOne(ctx, h, allow, nil, nil)
 			}()
 			switch test {
 			case "send", "lost reply", "selected":
@@ -2245,7 +2249,7 @@ func TestTraySubmissionClearsEarlierDecisionForEverySession(t *testing.T) {
 				t.Fatalf("unexpected send outcome: %v", err)
 			}
 			read := func() Status {
-				return trayStatus(loop.Status(), c.Now(), 0, func(windows.Handle) (bool, error) { return true, nil })
+				return trayStatus(loop.Status(), c.Now(), 0, func(windows.Handle) (requestClient, error) { return requestClient{admin: true}, nil })
 			}
 			// A second tray has no local submission time and sees only service state.
 			s := read()
@@ -2713,6 +2717,8 @@ func TestTrackedPipeSeparatesReadFromSend(t *testing.T) {
 			name, h, owner := testSubmitPipe(t)
 			q := make(traySubmissions, 1)
 			tag := newTrayTag()
+			client := requestClient{user: "account", logon: "first", session: 1, admin: test != "no admin"}
+			history := serviceHistory{clock: clock.NewFake(time.Unix(100, 0))}
 			done := make(chan error, 1)
 			go func() {
 				defer windows.CloseHandle(h)
@@ -2720,17 +2726,17 @@ func TestTrackedPipeSeparatesReadFromSend(t *testing.T) {
 					done <- err
 					return
 				}
-				done <- q.serveOne(ctx, h, func(windows.Handle) (bool, error) {
+				done <- q.serveOne(ctx, h, func(windows.Handle) (requestClient, error) {
 					if test == "refused" {
-						return false, errRequestClient
+						return requestClient{}, errRequestClient
 					}
-					return test != "no admin", nil
+					return client, nil
 				}, func(query string) string {
 					if test != "read" || query != tag {
 						t.Error("unexpected read")
 					}
 					return tag + "=pending"
-				})
+				}, &history)
 			}()
 			switch test {
 			case "send", "lost reply":
@@ -2767,6 +2773,18 @@ func TestTrackedPipeSeparatesReadFromSend(t *testing.T) {
 			}
 			if err := <-done; err != nil && !(test == "lost reply" && errors.Is(err, context.Canceled)) {
 				t.Fatal(err)
+			}
+			if test == "send" || test == "lost reply" {
+				want := sendAccepted
+				if test == "lost reply" {
+					want = sendUnknown
+				}
+				got, ok := decodeHistory(history.read(client.historyOwner()), Status{RequestTracking: true})
+				if !ok || got.entries[0].tag != tag || got.entries[0].receipt != want {
+					t.Fatal("receipt missing or overstated after handoff")
+				}
+			} else if len(history.recent) != 0 {
+				t.Fatal("read or refused send recorded as a submission")
 			}
 			if len(q) != 0 {
 				t.Fatal("unexpected write")
@@ -2862,13 +2880,48 @@ func TestTrackedTraySelectsOnlyOwnDecision(t *testing.T) {
 	click(p.back)
 	selectAttempt(1) // First request after the placeholder in the form.
 	check("Declined")
-	w.status.Server = "other"
-	check("Unknown")
-	w.status.Server = "server"
 	c.Advance(time.Minute + 1)
 	check("Unknown")
+	next := w.status
+	next.Server = "other"
+	next.LastContact = c.Now()
+	w.refreshHistory(t.Context(), next, nil, "")
+	w.updateStatus()
+	if p.historyReady || p.history.selected != 0 || p.outcome != sendReady || p.latest != "approved" || p.directContent().rows[3] != p.latestRow() {
+		t.Fatal("previous server receipt obscured the new host status")
+	}
 	if len(calls) != 0 {
 		t.Fatal("navigation replayed a submission")
+	}
+	release := make(chan struct{})
+	w.submit = func(_, tag, _ string) sendResult {
+		calls <- tag
+		<-release
+		return sendAccepted
+	}
+	click(p.send)
+	next.Hostname = "other.lab"
+	next.RequestHistory = true
+	w.refreshHistory(t.Context(), next, nil, "")
+	w.updateStatus()
+	if p.outcome != sendPending || w.historyLoaded {
+		t.Error("scope change interrupted or restored over an active send")
+	}
+	close(release)
+	ctx, cancel := clock.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	for {
+		w.updateStatus()
+		if p.outcome != sendPending {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("late submission never finished")
+		}
+		runtime.Gosched()
+	}
+	if p.outcome != sendReady || p.historyReady || w.history.query(next) != "" || len(calls) != 1 {
+		t.Fatal("late reply populated the new context or caused another submission")
 	}
 }
 
@@ -3292,7 +3345,7 @@ func TestProposalPipeAndPoll(t *testing.T) {
 					done <- err
 					return
 				}
-				done <- q.serveOne(ctx, h, func(windows.Handle) (bool, error) { return tc.admin, nil }, nil)
+				done <- q.serveOne(ctx, h, func(windows.Handle) (requestClient, error) { return requestClient{admin: tc.admin}, nil }, nil, nil)
 			}()
 			tag, proposal := newTrayTag(), "adoption:"+strings.Repeat("e", 64)
 			result := make(chan sendResult, 1)
@@ -3326,7 +3379,7 @@ func TestProposalPipeAndPoll(t *testing.T) {
 				if _, err := l.cycle(ctx); err != nil || (calls == 1) != (tc.want == sendAccepted) {
 					t.Fatalf("bridge calls %d, err %v", calls, err)
 				}
-				s := trayStatus(l.Status(), c.Now(), 0, func(windows.Handle) (bool, error) { return false, nil })
+				s := trayStatus(l.Status(), c.Now(), 0, func(windows.Handle) (requestClient, error) { return requestClient{}, nil })
 				if s.RequestScope != "" || s.RequestDestinations != "" {
 					t.Fatal("non-admin saw inspection scope")
 				}
@@ -3482,5 +3535,399 @@ func TestInventoryResizePreservesPreview(t *testing.T) {
 	})
 	if err != nil || review.draft != 0 {
 		t.Fatal("unexpected inspection outcome", err)
+	}
+}
+
+// A separate test process owns the original submission. Once it exits,
+// the only remaining state is the fake service and its disposable local pipe.
+func TestTrayHistoryAfterProcessExit(t *testing.T) {
+	ctx, cancel := clock.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if len(os.Args) == 4 && os.Args[2] == "--" {
+		name := os.Args[3]
+		if !strings.HasPrefix(name, `\\.\pipe\vernimp-test-send-`) {
+			t.Fatal("unexpected test pipe")
+		}
+		user, err := windows.GetCurrentProcessToken().GetTokenUser()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sendFromTray(ctx, windows.StringToUTF16Ptr(name), user.User.Sid.String(), "", newTrayTag()) != sendAccepted {
+			t.Fatal("test send failed")
+		}
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := make(traySubmissions, 1)
+	var tracking requestLookups
+	c := clock.NewFake(time.Unix(100, 0))
+	s := Status{Hostname: "win.lab", Server: "server", RequestTracking: true, DirectRequests: true, Condition: "connected", LastContact: c.Now(), RequestStatus: "approved"}
+	client := requestClient{user: "account", logon: "sign-in", session: 1}
+	var authErr error
+	allow := func(windows.Handle) (requestClient, error) { return client, authErr }
+	s = trayStatus(s, c.Now(), 0, allow)
+	history := serviceHistory{clock: c, scope: historyScope(s)}
+	var inspected []requestClient
+	inspect := func(h windows.Handle) (requestClient, error) {
+		seen, err := inspectRequestClient(h)
+		if err != nil {
+			return requestClient{}, err
+		}
+		inspected = append(inspected, seen)
+		// Use both real process identities on interactive Windows. Service
+		// runners have no interactive sign-in, so model one there.
+		if seen.interactive {
+			return seen, nil
+		}
+		return client, nil
+	}
+	var authorize trayAuthorization = inspect
+	serve := func(action func(*uint16, string)) {
+		t.Helper()
+		name, h, owner := testSubmitPipe(t)
+		done := make(chan error, 1)
+		go func() {
+			err := connectStatus(ctx, h)
+			if err == nil {
+				err = q.serveOne(ctx, h, authorize, func(query string) string { return tracking.read(query, c.Now()) }, &history)
+			}
+			windows.CloseHandle(h)
+			done <- err
+		}()
+		action(name, owner)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var sent string
+	serve(func(name *uint16, _ string) {
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestTrayHistoryAfterProcessExit$", "--", windows.UTF16PtrToString(name))
+		cmd.Env = []string{}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case s := <-q:
+			sent = s.tag
+			s.answer <- sendAccepted
+		case <-ctx.Done():
+			_ = cmd.Wait()
+			t.Fatal("no submission")
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	w := trayWindow{clock: c}
+	serve(func(name *uint16, owner string) {
+		w.restoreHistory(ctx, s, name, owner)
+	})
+	if sent == "" || w.history.query(s) != sent || len(q) != 0 || w.history.selected != 0 || w.history.entries[0].decision != "" || w.outcome != sendReady {
+		t.Fatal("fresh tray cannot recover its own tracked submission after process exit")
+	}
+	child, parent := inspected[0], inspected[1]
+	if child.pid == parent.pid || parent.pid != uint32(os.Getpid()) || child.historyOwner() != parent.historyOwner() {
+		t.Fatal("Windows pipe inspections did not match across processes")
+	}
+	// Service runners can lack an interactive sign-in. Verify both the real
+	// token and the synthetic authorization cases on every runner.
+	groups, err := windows.GetCurrentProcessToken().GetTokenGroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected string
+	for _, g := range groups.AllGroups() {
+		if g.Attributes&windows.SE_GROUP_LOGON_ID == windows.SE_GROUP_LOGON_ID && g.Attributes&windows.SE_GROUP_ENABLED != 0 && g.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY == 0 {
+			expected = g.Sid.String()
+		}
+	}
+	if parent.logon != expected || (parent.interactive && !parent.historyOwner().valid()) {
+		t.Fatal("logon identity missing or inconsistent with the process token")
+	}
+	t.Logf("interactive pipe clients: %t, verified logon group: %t", parent.interactive, expected != "")
+	if parent.interactive {
+		client = parent
+	}
+	original := client
+	authorize = allow
+	if strings.Contains(string(s.JSON()), sent) || tracking.query(c.Now()) != "" {
+		t.Fatal("history leaked into status or registered a poll")
+	}
+	serve(func(name *uint16, owner string) {
+		w.refreshHistory(ctx, s, name, owner)
+		if w.history.entries[0].decision != "unknown" {
+			t.Fatal("host decision applied to recovered submission")
+		}
+	})
+	tracking.observe(tracking.query(c.Now()), Reply{Status: 204, RequestDecisions: sent + "=verified"}, c.Now())
+	serve(func(name *uint16, owner string) {
+		w.refreshHistory(ctx, s, name, owner)
+		if w.history.entries[0].decision != "verified" || len(q) != 0 {
+			t.Fatal("lost progress or resubmitted")
+		}
+	})
+	c.Advance(time.Minute + time.Second)
+	serve(func(name *uint16, owner string) { w.refreshHistory(ctx, s, name, owner) })
+	if w.history.entries[0].decision != "unknown" {
+		t.Fatal("stale live result kept after recovery")
+	}
+	for _, change := range []func(*Status){
+		func(s *Status) { s.Server = "different" },
+		func(s *Status) { s.Hostname = "other.lab" },
+		func(*Status) { authErr = errRequestClient },
+		func(*Status) { client.logon = "" },
+	} {
+		other := s
+		change(&other)
+		if (authErr != nil || client.logon == "") && trayStatus(s, c.Now(), 0, allow).RequestHistory {
+			t.Fatal("recovery advertised without an authorized sign-in")
+		}
+		fresh := trayWindow{clock: c}
+		serve(func(name *uint16, owner string) { fresh.restoreHistory(ctx, other, name, owner) })
+		if fresh.historyLoaded || fresh.history != (trayHistory{}) || len(q) != 0 {
+			t.Fatal("wrong scope or refused identity recovered a history")
+		}
+		authErr = nil
+		client = original
+	}
+	client.logon = "second"
+	otherSignIn := trayWindow{clock: c}
+	serve(func(name *uint16, owner string) { otherSignIn.restoreHistory(ctx, s, name, owner) })
+	if !otherSignIn.historyLoaded || otherSignIn.history.query(s) != "" {
+		t.Fatal("second sign-in inherited the first sign-in's receipts")
+	}
+	client = original
+	client.admin = !client.admin
+	fresh := trayWindow{clock: c}
+	serve(func(name *uint16, owner string) { fresh.restoreHistory(ctx, s, name, owner) })
+	if !fresh.historyLoaded || fresh.history.query(s) != "" {
+		t.Fatal("changed administrator membership inherited another access context")
+	}
+	for range requesttrack.Limit + 2 {
+		history.remember(client.historyOwner(), c.Now(), newTrayTag(), "rdp_listener", "adoption:"+strings.Repeat("a", 64), sendUnknown)
+	}
+	restarted := trayWindow{clock: c}
+	serve(func(name *uint16, owner string) { restarted.restoreHistory(ctx, s, name, owner) })
+	if got := requesttrack.Tags(restarted.history.query(s)); len(got) != requesttrack.Limit || slices.Contains(got, sent) || len(q) != 0 {
+		t.Fatal("full recovery reply truncated or crossed users")
+	}
+	a := restarted.history.entries[0]
+	if a.receipt != sendUnknown || a.draft != 0 || a.number != requesttrack.Limit+2 || a.purpose != "adoption" || a.destination != "rdp_listener" {
+		t.Fatal("proposal receipt lost its identity")
+	}
+	form := statusWindow{history: restarted.history, choice: a.destination, outcome: a.receipt}
+	form.history.selected = 1
+	if content := form.directContent(); content.title != "Proposal · Adoption" || content.rows[2][1] != "Unknown" {
+		t.Fatal("restored proposal implied a decision or fabricated a reference")
+	}
+}
+
+func TestTrayHistoryRetryAfterLocalSend(t *testing.T) {
+	c := clock.NewFake(time.Unix(100, 0))
+	s := Status{Hostname: "win.lab", Server: "server", RequestTracking: true, RequestHistory: true, DirectRequests: true, Condition: "connected", LastContact: c.Now()}
+	w := trayWindow{clock: c, status: s}
+	client := requestClient{user: "account", logon: "first", session: 1, admin: true}
+	h := serviceHistory{clock: c, scope: historyScope(s)}
+	old := newTrayTag()
+	h.remember(client.historyOwner(), c.Now(), old, "", "", sendAccepted)
+	q := make(traySubmissions, 1)
+	var authErr error
+	allow := func(windows.Handle) (requestClient, error) { return client, authErr }
+	serve := func(action func(context.Context, *uint16, string)) {
+		t.Helper()
+		ctx, cancel := clock.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		name, pipe, owner := testSubmitPipe(t)
+		done := make(chan error, 1)
+		go func() {
+			err := connectStatus(ctx, pipe)
+			if err == nil {
+				err = q.serveOne(ctx, pipe, allow, nil, &h)
+			}
+			windows.CloseHandle(pipe)
+			done <- err
+		}()
+		action(ctx, name, owner)
+		if err := <-done; err != nil {
+			t.Fatal("expected a local pipe exchange", err)
+		}
+	}
+	read := func(ctx context.Context, name *uint16, owner string) { w.restoreHistory(ctx, s, name, owner) }
+	authErr = errRequestClient
+	serve(read)
+	if w.historyLoaded || w.history.query(s) != "" {
+		t.Fatal("failed initial read should remain retryable")
+	}
+	authErr = nil
+	c.Advance(time.Second)
+	tag := newTrayTag()
+	draft := newInventoryDraft("iis", false)
+	serve(func(ctx context.Context, name *uint16, owner string) {
+		result := make(chan sendResult, 1)
+		go func() { result <- sendTrayRequest(ctx, name, owner, "iis", tag, "renewal:"+strings.Repeat("a", 64)) }()
+		select {
+		case sub := <-q:
+			if sub.tag != tag {
+				t.Fatal("unexpected submission")
+			}
+			sub.answer <- sendAccepted
+		case <-ctx.Done():
+			t.Fatal("missing local submission")
+		}
+		if <-result != sendAccepted {
+			t.Fatal("local submission failed")
+		}
+	})
+	w.history.add(s.Hostname, s.Server, trayAttempt{tag: tag, at: c.Now(), receipt: sendAccepted, destination: "iis", draft: draft})
+	w.outcome, w.submittedDestination = sendAccepted, "iis"
+	serve(read)
+	if !w.historyLoaded || w.history.query(s) != tag+","+old || w.history.selected != 1 || w.history.entries[0].draft != draft ||
+		w.history.entries[0].number != 2 || w.history.entries[1].number != 1 || w.outcome != sendAccepted || len(q) != 0 {
+		t.Fatal("retry must restore the older receipt once without replacing the local selection or resending")
+	}
+	w.history.entries[0].decision = "pending"
+	offline := s
+	offline.Condition = "status_unavailable"
+	w.refreshHistory(t.Context(), offline, nil, "")
+	if w.history.query(s) != tag+","+old || w.history.selected != 1 || !w.historyLoaded || w.history.entries[0].decision != "" {
+		t.Fatal("temporary outage lost receipts or kept stale progress")
+	}
+	// A new scope must reload even if the previous one had an empty list.
+	s.Hostname = "other.lab"
+	h = serviceHistory{clock: c, scope: historyScope(s)}
+	serve(func(ctx context.Context, name *uint16, owner string) { w.refreshHistory(ctx, s, name, owner) })
+	if !w.historyLoaded || w.history.entries[0].tag != "" || w.history.selected != 0 || w.outcome != sendReady || w.submittedDestination != "" {
+		t.Fatal("new host inherited the earlier selection")
+	}
+	s.Server = "other"
+	h.scope = historyScope(s)
+	next := newTrayTag()
+	h.remember(client.historyOwner(), c.Now(), next, "", "", sendUnknown)
+	serve(func(ctx context.Context, name *uint16, owner string) { w.refreshHistory(ctx, s, name, owner) })
+	if !w.historyLoaded || w.history.query(s) != next || len(q) != 0 {
+		t.Fatal("empty list prevented loading the new server's receipts")
+	}
+}
+
+func TestTrayHistoryLogonGroups(t *testing.T) {
+	sid, err := windows.StringToSid("S-1-5-5-1234-5678")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name  string
+		flags uint32
+		want  bool
+	}{
+		{"enabled", windows.SE_GROUP_LOGON_ID | windows.SE_GROUP_ENABLED, true},
+		{"disabled", windows.SE_GROUP_LOGON_ID, false},
+		{"deny only", windows.SE_GROUP_LOGON_ID | windows.SE_GROUP_ENABLED | windows.SE_GROUP_USE_FOR_DENY_ONLY, false},
+		{"ordinary group", windows.SE_GROUP_ENABLED, false},
+		{"partial flag", windows.SE_GROUP_ENABLED | 1<<31, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := requestClient{user: "account", session: 1}
+			client.inspectGroups([]windows.SIDAndAttributes{{Sid: sid, Attributes: test.flags}})
+			if client.historyOwner().valid() != test.want || (test.want && client.logon != sid.String()) {
+				t.Fatal("incorrect logon group classification")
+			}
+		})
+	}
+}
+
+func TestTrayHistoryMergeBound(t *testing.T) {
+	s := Status{Hostname: "win.lab", Server: "server", RequestTracking: true}
+	local := trayHistory{host: s.Hostname, server: s.Server}
+	remote := local
+	for range requesttrack.Limit {
+		remote.add(s.Hostname, s.Server, trayAttempt{tag: newTrayTag()})
+	}
+	local.add(s.Hostname, s.Server, trayAttempt{tag: remote.entries[0].tag, decision: "pending"})
+	local.add(s.Hostname, s.Server, trayAttempt{tag: newTrayTag(), receipt: sendUnknown})
+	local.selected = 2
+	before := local.entries
+	local.mergeOlder(remote)
+	if len(requesttrack.Tags(local.query(s))) != requesttrack.Limit || local.selected != 2 || local.entries[0].tag != before[0].tag ||
+		local.entries[1].tag != before[1].tag || local.entries[1].decision != "pending" || local.entries[2].tag != remote.entries[1].tag {
+		t.Fatal("merge lost local metadata, duplicated tags or exceeded limit")
+	}
+}
+
+func TestTrayHistorySignInIsolation(t *testing.T) {
+	s := Status{Hostname: "win.lab", Server: "server", RequestTracking: true}
+	owner := historyOwner{user: "account", logon: "first", session: 1, admin: true}
+	var h serviceHistory
+	now := time.Unix(100, 0)
+	for _, result := range []sendResult{sendBusy, sendUnavailable, sendRefused, sendIdentity, sendConflict, sendLimited, sendUnsupported} {
+		h.remember(owner, now, newTrayTag(), "", "", result)
+	}
+	h.remember(owner, now, "", "", "", sendAccepted)
+	h.remember(historyOwner{}, now, newTrayTag(), "", "", sendAccepted)
+	if len(h.recent) != 0 {
+		t.Fatal("untracked, refused or anonymous send archived")
+	}
+	a, b := newTrayTag(), newTrayTag()
+	selection := strings.Repeat("b", 64)
+	h.remember(owner, now, a, "iis", "renewal:"+selection, sendUnknown)
+	h.remember(owner, now, b, "", "", sendAccepted)
+	raw := h.read(owner)
+	if bytes.Contains(raw, []byte(selection)) || bytes.Contains(raw, []byte(owner.user)) || bytes.Contains(raw, []byte(owner.logon)) {
+		t.Fatal("history exposed identity or selection")
+	}
+	got, ok := decodeHistory(raw, s)
+	if !ok || got.query(s) != b+","+a || got.entries[1].purpose != "renewal" {
+		t.Fatal("wrong order or purpose")
+	}
+	for _, change := range []func(*historyOwner){
+		func(o *historyOwner) { o.user = "other" },
+		func(o *historyOwner) { o.logon = "second" },
+		func(o *historyOwner) { o.session++ },
+		func(o *historyOwner) { o.admin = false },
+	} {
+		other := owner
+		change(&other)
+		if string(h.read(other)) != "[]" {
+			t.Fatal("history crossed sign-ins")
+		}
+	}
+	for i := range historySignIns {
+		other := owner
+		other.session = uint32(i + 2)
+		h.remember(other, now, newTrayTag(), "", "", sendAccepted)
+	}
+	if len(h.recent) != historySignIns || string(h.read(owner)) != "[]" {
+		t.Fatal("oldest inactive sign-in retained")
+	}
+}
+
+func TestTrayHistoryRejectsMalformedReply(t *testing.T) {
+	s := Status{Hostname: "win.lab", Server: "server", RequestTracking: true}
+	good := historyReceipt{Tag: newTrayTag(), At: 100, Number: 2, Result: sendAccepted}
+	for _, change := range []func(*historyReceipt){
+		func(r *historyReceipt) { r.Tag = good.Tag },
+		func(r *historyReceipt) { r.Tag = "bad" },
+		func(r *historyReceipt) { r.Result = sendBusy },
+		func(r *historyReceipt) { r.Number = good.Number },
+		func(r *historyReceipt) { r.Purpose = "renewal" },
+		func(r *historyReceipt) { r.Destination = "unknown" },
+		func(r *historyReceipt) { r.At = 0 },
+	} {
+		bad := historyReceipt{Tag: newTrayTag(), At: 90, Number: 1, Result: sendAccepted}
+		change(&bad)
+		body, err := json.Marshal([]historyReceipt{good, bad})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := decodeHistory(body, s); ok || got != (trayHistory{}) {
+			t.Fatal("retained a partial reply")
+		}
+	}
+	for _, body := range []string{"", "null", "[", `[{"extra":true}]`, strings.Repeat(" ", statusLimit+1)} {
+		if _, ok := decodeHistory([]byte(body), s); ok {
+			t.Fatal("accepted malformed history")
+		}
 	}
 }

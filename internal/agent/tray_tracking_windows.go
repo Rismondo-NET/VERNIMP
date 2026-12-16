@@ -15,6 +15,7 @@ import (
 
 type trayAttempt struct {
 	draft                      inventoryDraft // local proposal reference only, never sent or polled
+	purpose                    string         // recovered proposal, without the original local reference
 	tag, destination, decision string
 	at                         time.Time
 	receipt                    sendResult
@@ -59,13 +60,28 @@ func (h trayHistory) query(s Status) string {
 
 // Refresh from the background status reader only. A lost pipe or failed
 // poll withdraws decisions. A concurrent send cannot inherit a prior result.
-func (w *trayWindow) refreshHistory(ctx context.Context, s Status) {
+func (w *trayWindow) refreshHistory(ctx context.Context, s Status, name *uint16, ownerSID string) {
+	// Publish a new host and its empty history together. A failed status
+	// read retains the previous scope and only withdraws decisions.
+	w.stateMu.Lock()
+	if s.Hostname != "" && s.Server != "" && (w.history.host != s.Hostname || w.history.server != s.Server) {
+		w.history = trayHistory{host: s.Hostname, server: s.Server}
+		w.historyLoaded = false
+		w.submittedAt = time.Time{}
+		w.submittedDestination = ""
+		if w.outcome != sendPending {
+			w.outcome = sendReady
+		}
+	}
+	w.status = s
+	w.stateMu.Unlock()
+	w.restoreHistory(ctx, s, name, ownerSID)
 	w.stateMu.Lock()
 	query := w.history.query(s)
 	w.stateMu.Unlock()
 	var decisions map[string]string
 	if query != "" && sendAvailability(s, w.clock.Now()) == sendReady {
-		decisions = checkFromTray(ctx, windows.StringToUTF16Ptr(submitPipeName), systemSID, query)
+		decisions = checkFromTray(ctx, name, ownerSID, query)
 	}
 	w.stateMu.Lock()
 	defer w.stateMu.Unlock()

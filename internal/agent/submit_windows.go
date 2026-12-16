@@ -109,15 +109,17 @@ func recentRequestStatus(s Status, now time.Time) string {
 }
 
 func trayStatus(s Status, now time.Time, h windows.Handle, allow trayAuthorization) Status {
+	s.RequestHistory = false
 	s.RequestDestinations = offeredDestinations(s, now)
 	s.RequestStatus = recentRequestStatus(s, now)
 	if s.RequestTracking || s.RequestDestinations != "" || s.RequestStatus != "" {
-		admin, err := allow(h)
+		client, err := allow(h)
 		if err != nil {
 			s.RequestTracking = false
 			s.RequestStatus = ""
 		}
-		if err != nil || !admin {
+		s.RequestHistory = s.RequestTracking && client.historyOwner().valid()
+		if err != nil || !client.admin {
 			s.RequestDestinations = ""
 		}
 	}
@@ -242,7 +244,8 @@ func createSubmitInstance(name *uint16, sd *windows.SECURITY_DESCRIPTOR, first b
 		windows.PIPE_UNLIMITED_INSTANCES, 42*requesttrack.Limit, uint32(submitLimit), 0, &sa)
 }
 
-func (q traySubmissions) serve(ctx context.Context, c clock.Clock, allow trayAuthorization, work func(context.Context) error, tracking *requestLookups) error {
+func (q traySubmissions) serve(ctx context.Context, c clock.Clock, allow trayAuthorization, work func(context.Context) error, tracking *requestLookups, status Status) error {
+	history := serviceHistory{clock: c, scope: historyScope(status)}
 	start := func() (windows.Handle, error) {
 		sd, err := windows.SecurityDescriptorFromString(submitPipeSDDL)
 		if err != nil {
@@ -252,13 +255,13 @@ func (q traySubmissions) serve(ctx context.Context, c clock.Clock, allow trayAut
 	}
 	return withPipePublisher(ctx, c, start, func(ctx context.Context, h windows.Handle) error {
 		return runLocalPipe(ctx, c, h, submitPipeName, submitPipeSDDL, createSubmitInstance, submitTimeout, func(ctx context.Context, h windows.Handle) error {
-			return q.serveOne(ctx, h, allow, func(query string) string { return tracking.read(query, c.Now()) })
+			return q.serveOne(ctx, h, allow, func(query string) string { return tracking.read(query, c.Now()) }, &history)
 		})
 	}, work)
 }
 
-func (q traySubmissions) serveOne(ctx context.Context, h windows.Handle, allow trayAuthorization, lookup func(string) string) error {
-	admin, err := allow(h)
+func (q traySubmissions) serveOne(ctx context.Context, h windows.Handle, allow trayAuthorization, lookup func(string) string, history *serviceHistory) error {
+	client, err := allow(h)
 	if err != nil {
 		return nil
 	}
@@ -273,6 +276,12 @@ func (q traySubmissions) serveOne(ctx context.Context, h windows.Handle, allow t
 		return nil
 	}
 	data := string(command[:n])
+	if scope, ok := strings.CutPrefix(data, "history:"); ok {
+		if history == nil || scope == "" || scope != history.scope || !client.historyOwner().valid() {
+			return nil
+		}
+		return serveStatus(ctx, h, history.read(client.historyOwner()))
+	}
 	if query, ok := strings.CutPrefix(data, "check:"); ok {
 		if lookup == nil || requesttrack.Tags(query) == nil {
 			return nil
@@ -299,21 +308,31 @@ func (q traySubmissions) serveOne(ctx context.Context, h windows.Handle, allow t
 		if !ok || key == "auto" || destinationLabel(key) == "" {
 			return nil
 		}
-		if !admin {
+		if !client.admin {
 			return serveStatus(ctx, h, []byte{byte(sendRefused)})
 		}
 		destination = key
 	}
 	answer := make(chan sendResult, 1)
 	result := sendBusy
+	var at time.Time
+	if history != nil {
+		at = history.clock.Now()
+	}
 	select {
 	case q <- traySubmission{destination: destination, answer: answer, tag: tag, proposal: proposal}:
 		select {
 		case result = <-answer:
 		case <-ctx.Done():
-			return ctx.Err()
+			result = sendUnknown
 		}
 	default:
+	}
+	if history != nil {
+		history.remember(client.historyOwner(), at, tag, destination, proposal, result)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	return serveStatus(ctx, h, []byte{byte(result)})
 }

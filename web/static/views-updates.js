@@ -8,6 +8,28 @@
   const { api, ui } = V;
   const { html, chip, panel, when, button, table, fit, toast, may, roleReason, openModal, closeModal, $ } = ui;
 
+  // Only the update status is readable here. A missing summary (including an
+  // older server) is different from a successful read of zero open warnings.
+  V.localWarnings = (hold, compact = false) => {
+    const counts = hold?.localWarnings;
+    const kinds = [
+      ['expiring', 'Latest certificate near or past expiry'],
+      ['liveExpiring', 'Last observed certificate near or past expiry'],
+      ['liveStale', 'Endpoint check missing or out of date'],
+      ['windowExpiry', 'Maintenance window opens too late'],
+      ['windowInvalid', 'Invalid maintenance window'],
+    ];
+    if (!kinds.every(([key]) => Number.isSafeInteger(counts?.[key]) && counts[key] >= 0))
+      return 'Local warning counts are unavailable.';
+    const total = kinds.reduce((sum, [key]) => sum + counts[key], 0);
+    if (!total) return 'No open local warnings recorded.';
+    const headline = `${total} open local warning${total === 1 ? '' : 's'}`;
+    if (compact) return headline;
+    return html`<strong>${headline}</strong>
+      <ul>${kinds.filter(([key]) => counts[key]).map(([key, label]) => html`<li>${label} (${counts[key]})</li>`)}</ul>
+      Based on stored data. Review affected services in Alerts when the hold ends.`;
+  };
+
   // [tone, words]
   const STATE = {
     'Ready to check': ['neutral', 'Ready to check'],
@@ -221,9 +243,9 @@
         ${checkCause && V.causes.block(checkCause, { step: false, key: 'update-check-cause' })}
       </div>
       ${s.hold?.active && html`<div class="update-connection is-live">
-        <p id="update-hold-state"><strong>The hold is in place</strong>${real(s.hold.since) ? html` since ${when(s.hold.since)}` : ''}. While it lasts, the server stops these and answers every other console request with “platform update in progress”:</p>
+        <p id="update-hold-state"><strong>The hold is in place</strong>${real(s.hold.since) ? html` since ${when(s.hold.since)}` : ''}. The following work is paused.</p>
         <ul>${s.hold.effects.map((e) => html`<li>${e}</li>`)}</ul>
-        <p class="muted">Health checks and this status still answer. The hold ends when the updater says it does.</p>
+        <div id="update-local-warnings">${V.localWarnings(s.hold)}</div>
       </div>`}
       ${running && html`<div class="update-connection update-lost"><strong>Reconnecting to update status</strong>
         <p>A short gap is expected while the server restarts. The steps above show the last confirmed progress; the updater may still be working. This page keeps checking.</p></div>`}
@@ -610,12 +632,14 @@
     const root = openModal(html`<h2 id="modal-title">Release the update slot for ${slot.hostname}</h2>
       <p>The trial will remain unresolved. Another host may start updating after you release this slot.</p><div id="production-slot-form"></div>`);
     V.forms.mount($('#production-slot-form', root), {
+      id: 'production-slot-release', labelledBy: 'modal-title',
       submit: 'Release slot',
       fields: [{ name: 'reason', label: 'Reason', type: 'text', required: true,
         validate: (reason) => Array.from(reason.trim()).length > 512 ? 'Use 512 characters or fewer.' : '' }],
       onSubmit: ({ reason }) => api.call('releaseProductionAgentSlot', { body: { update_id: id, reason } }),
       onSuccess() { closeModal(); toast('Production agent update slot released.'); V.app.reload(); },
     });
+    ui.focusEditor(root);
   });
 
   V.actions.register('clear-production-agent-halt', (el) => {
@@ -631,13 +655,15 @@
   V.views['settings-updates'] = {
     section: 'settings', title: 'Platform updates',
     async load() {
-      const [status, { alerts }, agentRollout] = await Promise.all([
-        api.call('updates'), api.call('alerts').catch(() => ({ alerts: [] })),
+      const status = await api.call('updates');
+      if (status.hold?.active) return { status, alerts: [], agentRollout: null };
+      const [{ alerts }, agentRollout] = await Promise.all([
+        api.call('alerts').catch(() => ({ alerts: [] })),
         api.call('productionAgentUpdates').catch(() => null),
       ]);
       return { status, alerts, agentRollout };
     },
-    busy: ({ status }) => ['Preparing', 'Installing'].includes(status.state),
+    busy: ({ status }) => status.hold?.active || ['Preparing', 'Installing'].includes(status.state),
     render({ status: s, alerts, agentRollout }) {
       // The version at page load, not at the first visit here: this page may be opened only after the update.
       if (!loadedVersion) loadedVersion = V.app?.pageVersion || s.installedVersion;

@@ -68,6 +68,18 @@ test('reviewing DNS cleanup confirms only the displayed public test value', () =
   assert.doesNotMatch(op.render('dns'), /Review cleanup/);
 });
 
+test('a marked DNS test requires a check of both displayed values', () => {
+  const { V, handlers, render } = consoleFor('admin');
+  const pending = { record: '_acme-challenge.example.test', value: 'vernimp-dns-test-0001', marker: 'vernimp-dns01=' + 'f'.repeat(64) };
+  V.current.data.dnsProfiles[0].testCleanup = pending;
+  assert.doesNotMatch(render('dns'), /vernimp-dns01=/);
+  handlers['review-dns-cleanup']({ dataset: { id: 'one' } });
+  for (const text of Object.values(pending)) assert.ok(V.confirm.body.text.includes(text));
+  assert.match(V.confirm.acknowledge, /Both the test value and marker are absent/);
+  const [, request] = V.confirm.request({ querySelector: () => ({ checked: true }) });
+  assert.deepEqual(JSON.parse(JSON.stringify(request.body)), { ...pending, confirmedAbsent: true });
+});
+
 test('removing a profile needs its name and targets the selected row', () => {
   const { V, handlers } = consoleFor('admin');
   for (const kind of ['ca', 'dns']) {
@@ -83,7 +95,7 @@ test('removing a profile needs its name and targets the selected row', () => {
 });
 
 test('server choices keep their scope and revision, without sending trust data', async () => {
-  const current = { recursive: ['192.0.2.1:53'], validation: [], zoneServers: { 'example.test': ['10.0.1.1:53'] }, grantWarningDays: 14 };
+  const current = { recursive: ['192.0.2.1:53'], validation: [], zoneServers: { 'example.test': ['192.0.2.3:53'] }, grantWarningDays: 14 };
   const data = { installed: { ...current, recursive: [...current.recursive, '192.0.2.2:53'] }, current, revision: 'previous',
     privateDirectories: {}, stagingDirectories: ['<never markup>'], stagingZones: [], trustAnchors: {} };
   const { V, handlers, calls } = consoleFor('admin', data);

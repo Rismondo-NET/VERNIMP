@@ -86,6 +86,8 @@ type Status struct {
 	// Local capability only. It says nothing about the server's request policy.
 	DirectRequests  bool `json:"direct_requests,omitempty"`
 	RequestTracking bool `json:"request_tracking,omitempty"`
+	// Only the authorized interactive tray can read this sign-in's receipts.
+	RequestHistory bool `json:"request_history,omitempty"`
 	// Only the installed tray of a local administrator receives the list and scope.
 	RequestScope        string `json:"request_scope,omitempty"`
 	RequestDestinations string `json:"request_destinations,omitempty"`

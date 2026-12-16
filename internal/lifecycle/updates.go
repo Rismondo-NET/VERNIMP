@@ -18,11 +18,33 @@ import (
 
 func (s *Service) UpdateView(ctx context.Context) (updates.View, error) {
 	v, err := s.Updates.View(ctx)
+	if err == nil && v.Hold.Active && authz.VisibleOwner(ctx, "") {
+		v.Hold.LocalWarnings = s.localWarningCounts(ctx)
+	}
 	if err != nil || !slices.Contains(v.Actions, "install") {
 		return v, err
 	}
 	s.reviewInstallAction(ctx, &v)
 	return v, nil
+}
+
+// Keep update status available if this separate read fails. Only return zero
+// counts after a successful read. GLOB matches underscores literally and ?*
+// requires a nonempty binding ID after each condition prefix.
+func (s *Service) localWarningCounts(ctx context.Context) *updates.LocalWarnings {
+	var counts updates.LocalWarnings
+	err := s.DB.SQL().QueryRowContext(ctx, `SELECT
+		count(*) FILTER (WHERE object_type='certificate' AND condition=?),
+		count(*) FILTER (WHERE object_type='consumer' AND condition GLOB ?),
+		count(*) FILTER (WHERE object_type='consumer' AND condition GLOB ?),
+		count(*) FILTER (WHERE object_type='consumer' AND condition GLOB ?),
+		count(*) FILTER (WHERE object_type='consumer' AND condition=?)
+		FROM alerts WHERE state='open'`, ConditionExpiring, liveExpiring+"?*", liveStale+"?*", windowExpiry+"?*", windowInvalid).
+		Scan(&counts.Expiring, &counts.LiveExpiring, &counts.LiveStale, &counts.WindowExpiry, &counts.WindowInvalid)
+	if err != nil {
+		return nil
+	}
+	return &counts
 }
 
 func (s *Service) reviewInstallAction(ctx context.Context, v *updates.View) {

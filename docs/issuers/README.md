@@ -130,6 +130,7 @@ If the CNAME is missing or wrong, VERNIMP names the exact record to create in th
 | --- | --- |
 | DNS dynamic update (RFC 2136, TSIG) | Server `host:port`, TSIG key name, algorithm (`hmac-sha256`, `hmac-sha384` or `hmac-sha512`) and secret. Grant the key updates to TXT records at the exact `_acme-challenge` names only. Works with BIND, Knot, PowerDNS and other servers that accept signed dynamic updates. |
 | Azure DNS | One public zone per profile, the subscription, resource group, tenant and client ID, and a certificate, client secret or workload identity. Assign a role at the zone scope that can read the zone and read, write and delete TXT record sets. |
+| Amazon Route 53 | One public hosted zone per profile. Enter the hosted zone ID without the path, the AWS access key ID and the secret access key. Include the session token for temporary credentials. Use simple TXT records and [limit access to the challenge names](../RUNBOOK.md#amazon-route-53). |
 | Windows DNS Server | An enrolled VERNIMP Windows agent on the DNS server, with the zone in the agent's local list of allowed zones. Test it by issuing a certificate. The inline **Test…** is not available for this provider. |
 | DigitalOcean DNS | A custom-scoped token with `domain:read` and `domain:update`. |
 | DNSimple | The numeric account ID and a token with zone access limited to the validation zones. |

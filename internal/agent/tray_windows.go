@@ -134,6 +134,7 @@ type trayWindow struct {
 	codeFetching         bool
 	submit               func(string, string, string) sendResult
 	history              trayHistory
+	historyLoaded        bool
 	submittedDestination string
 	submittedAt          time.Time
 	outcome              sendResult
@@ -233,7 +234,6 @@ func (w *trayWindow) snapshot() Status {
 func (w *trayWindow) poll(ctx context.Context, instance *trayInstance, reload trayReload) {
 	status := w.snapshot()
 	for ctx.Err() == nil {
-		previous := status
 		got, err := ReadStatus(ctx, w.clock)
 		if err == nil {
 			status = got
@@ -251,12 +251,7 @@ func (w *trayWindow) poll(ctx context.Context, instance *trayInstance, reload tr
 				return
 			}
 		}
-		w.refreshHistory(ctx, status)
-		if status != previous {
-			w.stateMu.Lock()
-			w.status = status
-			w.stateMu.Unlock()
-		}
+		w.refreshHistory(ctx, status, windows.StringToUTF16Ptr(submitPipeName), systemSID)
 		// Also retries adding the icon if Explorer was still starting and
 		// refreshes the tooltip when the last-contact time becomes stale.
 		postTrayMessage.Call(uintptr(w.hwnd), trayRefresh, 0, 0)
@@ -594,7 +589,11 @@ func (w *trayWindow) beginSend() {
 		}
 		w.stateMu.Lock()
 		w.outcome = result
-		if result == sendAccepted || result == sendUnknown {
+		if host != w.status.Hostname || server != w.status.Server {
+			// A late reply cannot become a receipt for a different scope.
+			w.outcome = sendReady
+			w.submittedDestination = ""
+		} else if result == sendAccepted || result == sendUnknown {
 			// Until the next successful poll, even a final decision from
 			// the service predates this attempt. Keep the fence across Back.
 			w.submittedAt = w.clock.Now()
@@ -643,15 +642,22 @@ func (p *statusWindow) directContent() statusContent {
 	}}
 	if p.history.selected != 0 {
 		a := p.history.entries[p.history.selected-1]
-		if a.draft != 0 {
-			c.title = "Proposal · " + a.draft.label()
+		if a.draft != 0 || a.purpose != "" {
+			switch a.purpose {
+			case "renewal":
+				c.title = "Proposal · Renewal"
+			case "adoption":
+				c.title = "Proposal · Adoption"
+			default:
+				c.title = "Proposal · " + a.draft.label()
+			}
 			c.rows[2][0] = "Proposal"
 		} else {
 			c.rows[2][0] = "Progress"
 		}
 		c.rows[0][1] = p.history.host
 		c.rows[2][1], c.summary = a.guidance()
-		if a.draft != 0 && a.decision == "approved" {
+		if (a.draft != 0 || a.purpose != "") && a.decision == "approved" {
 			c.summary = "Approval records the decision only. Check with the administrator about next steps."
 		}
 		c.rows[3] = [2]string{"Your requests", a.label()}
@@ -1000,16 +1006,20 @@ func (w *trayWindow) updateStatus() {
 	if p.hwnd == 0 {
 		return
 	}
-	s := w.snapshot()
+	w.stateMu.Lock()
+	s := w.status
+	outcome, submitted, submittedAt := w.outcome, w.submittedDestination, w.submittedAt
+	history := w.history
+	w.stateMu.Unlock()
 	v := describeTray(s, w.clock.Now())
 	v.trayVersion = w.trayVersion
 	contrast := trayHighContrast()
 	origin := consoleOrigin(s.ConsoleURL)
 	_, err := RequestURL(s)
-	w.stateMu.Lock()
-	outcome, submitted, submittedAt := w.outcome, w.submittedDestination, w.submittedAt
-	history := w.history
-	w.stateMu.Unlock()
+	if p.history.host != "" && (history.host != p.history.host || history.server != p.history.server) && p.review.draft == 0 {
+		p.choice = ""
+		p.setOffer("")
+	}
 	latest := recentRequestStatus(s, w.clock.Now())
 	if latest != "" && (outcome == sendPending || !s.LastContact.After(submittedAt)) {
 		latest = "checking"

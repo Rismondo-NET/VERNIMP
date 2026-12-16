@@ -122,15 +122,23 @@ func (s *Service) sourcePolicy(ctx context.Context, db store.Querier) (policy, e
 	return p, err
 }
 
-// HoldView says whether the update hold is in place and what it stops. The hold
-// is root's marker. While it exists the daemon admits no renewal, delivery,
-// worker request or notification send, and the console answers 503 except for
-// health, so a hold that does not end is an outage that no alert would reach
-// unless the daemon itself raises one (ObserveHold).
+// HoldView describes the root-owned hold. The console answers 503 except for
+// health and update status. ObserveHold reports prolonged holds.
 type HoldView struct {
-	Active  bool      `json:"active"`
-	Since   time.Time `json:"since,omitzero"`
-	Effects []string  `json:"effects"`
+	Active        bool           `json:"active"`
+	Since         time.Time      `json:"since,omitzero"`
+	Effects       []string       `json:"effects"`
+	LocalWarnings *LocalWarnings `json:"localWarnings,omitempty"`
+}
+
+// LocalWarnings counts open conditions, including alerts cleared from a personal inbox.
+// No object identifiers or alert text travel with the update status.
+type LocalWarnings struct {
+	Expiring      int `json:"expiring"`
+	LiveExpiring  int `json:"liveExpiring"`
+	LiveStale     int `json:"liveStale"`
+	WindowExpiry  int `json:"windowExpiry"`
+	WindowInvalid int `json:"windowInvalid"`
 }
 
 // InstallBlock describes one outstanding operation, never its credentials or
@@ -327,7 +335,7 @@ func (s *Service) holdView() HoldView {
 	if st, err := os.Lstat(filepath.Join(s.Dir, HoldFile)); err == nil {
 		h.Since = st.ModTime().UTC()
 	}
-	h.Effects = []string{"certificate renewals", "deliveries", "worker requests", "console requests (except health)"}
+	h.Effects = []string{"certificate renewals", "deliveries", "worker requests", "console requests (except health and update status)"}
 	// Notification sends stop with the rest, except where telling the operator
 	// is the point: a step after the commit point that keeps failing, and a
 	// hold that has lasted too long (see the gate in internal/app).

@@ -60,7 +60,7 @@ func (s *Service) unusedProfile(ctx context.Context, tx *sql.Tx, typ, id string)
 			return conflictf("a DNS test has no recorded result. Wait for cleanup and check History before changing this profile")
 		}
 		if pending != nil {
-			return conflictf("a DNS test needs a cleanup check. Open Settings → DNS providers → Review cleanup and check the indicated TXT value")
+			return conflictf("a DNS test needs a cleanup check. Open Settings → DNS providers → Review cleanup and check all listed TXT values")
 		}
 		checks = append(checks,
 			check{`SELECT 1 FROM certificates c,json_each(c.dns_profile_ids) d WHERE d.value=?`, "a certificate still uses this DNS profile. Keep it for renewal and create a separate profile for other zones"},
@@ -110,7 +110,7 @@ func (a Acting) AcknowledgeDNSTestCleanup(ctx context.Context, id string, checke
 		return authz.ErrRole
 	}
 	if !confirmedAbsent || checked.Record == "" || checked.Value == "" {
-		return invalid("check the indicated TXT record at the provider and confirm the test value is absent")
+		return invalid("check the indicated TXT record at the provider and confirm all listed test values are absent")
 	}
 	s := a.s
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
@@ -128,10 +128,14 @@ func (a Acting) AcknowledgeDNSTestCleanup(ctx context.Context, id string, checke
 			return err
 		}
 		if pending == nil || *pending != checked {
-			return conflictf("this test value is no longer awaiting review. Refresh DNS providers and check the current record")
+			return conflictf("the record, test value or marker does not match the pending check. Refresh DNS providers and check all listed values")
+		}
+		detail := map[string]any{"record": pending.Record, "value": pending.Value}
+		if pending.Marker != "" {
+			detail["marker"] = pending.Marker
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "dns_profile.test.cleanup_acknowledged", ObjectType: "dns_profile", ObjectID: id,
-			Detail: map[string]any{"record": pending.Record, "value": pending.Value}})
+			Detail: detail})
 	})
 }
 

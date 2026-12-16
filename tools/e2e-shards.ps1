@@ -180,8 +180,10 @@ try {
     if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
         $buildDir = [IO.Directory]::CreateTempSubdirectory('vernimp-e2e-')
         $binary = Join-Path $buildDir.FullName 'e2e.test.exe'
+        $compile = [Diagnostics.Stopwatch]::StartNew()
         go -C $root test -c @goFlags -o $binary $package
         if ($LASTEXITCODE -ne 0) { throw 'Could not build the e2e test binary.' }
+        Write-Host "E2E compile: $($compile.ElapsedMilliseconds) ms"
     }
     $results = @($selected | ForEach-Object -ThrottleLimit $throttle -Parallel {
         $ErrorActionPreference = 'Stop'
@@ -204,6 +206,7 @@ try {
             $invalid = $false
             $passed = $false
             $diagnostics = [Collections.Generic.Queue[string]]::new()
+            $durations = @{}
             go tool test2json -t $using:binary '-test.v=test2json' '-test.paniconexit0' '-test.count=1' "-test.timeout=$using:timeout" "-test.run=$pattern" |
                 ForEach-Object {
                     $event = $_ | ConvertFrom-Json -AsHashtable
@@ -214,6 +217,12 @@ try {
                             Write-Host "Unexpected or repeated test: $($event.Test)"
                             $invalid = $true
                         }
+                        elseif ($event.Test -notlike '*/*') {
+                            $durations[$event.Test] = [double]$event.Elapsed
+                        }
+                    }
+                    if (!$event.Test -and $event.Output -cmatch '^E2E peak RSS: ([0-9]+) KiB\s*$') {
+                        Write-Host "$label peak RSS: $($Matches[1]) KiB"
                     }
                     if ($event.Output -and $event.Output -cnotmatch '^(=== |\s*--- PASS:|PASS$)') {
                         if ($diagnostics.Count -ge 200) { $null = $diagnostics.Dequeue() }
@@ -221,6 +230,9 @@ try {
                     }
                 }
             $code = $LASTEXITCODE
+            foreach ($slow in ($durations.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 3)) {
+                Write-Host "$label slow test: $($slow.Key) $($slow.Value) s"
+            }
             if ($code -ne 0 -or !$passed -or $invalid -or $pending.Count) {
                 foreach ($line in $diagnostics) { Write-Host $line }
                 Write-Host "$label incomplete or invalid. Missing: $($pending -join ', ')"

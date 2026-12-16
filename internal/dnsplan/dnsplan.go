@@ -17,6 +17,7 @@ import (
 type Profile struct {
 	ID, Name, Status string
 	Zones            []string
+	CheckRecord      func(fqdn, zone string) error
 	// Delegation is set for a profile that answers a challenge name only when it
 	// is a CNAME to a name of the profile's own (acme-dns): the name the CNAME at
 	// challenge has to point to, and false when the profile has nothing for it.
@@ -202,6 +203,11 @@ func Resolve(ctx context.Context, names []string, profiles []Profile, cnames CNA
 			return nil, &Error{Msg: fmt.Sprintf("the zone %s is listed by more than one of the DNS profiles of this certificate (%s), so %s could be answered through any of them: remove all but one from the certificate", zone, strings.Join(n, ", "), strings.Join(a.Names, ", "))}
 		}
 		a.Profile, a.Zone = owners[0], zone
+		if check := a.Profile.CheckRecord; check != nil {
+			if err := check(a.Record, zone); err != nil {
+				return nil, &Error{Msg: fmt.Sprintf("DNS profile %s cannot use %s. %s", a.Profile.Name, a.Record, err)}
+			}
+		}
 		out = append(out, a)
 	}
 	return out, nil

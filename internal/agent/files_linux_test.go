@@ -1332,6 +1332,210 @@ func TestLinuxFileRollbackRestoresBytesAndMetadata(t *testing.T) {
 	}
 }
 
+func TestLinuxJavaKeystoreLifecycle(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"renew and roll back", "interrupted first delivery", "interrupted renewal"} {
+		t.Run(scenario, func(t *testing.T) { testLinuxJavaKeystore(t, scenario) })
+	}
+}
+
+func testLinuxJavaKeystore(t *testing.T, scenario string) {
+	const unit = "portal.service"
+	d := testLinuxDelivery(t)
+	argv := []string{"/usr/bin/setpriv", "--reuid=1201", "--regid=1201", "--clear-groups", "--",
+		"/usr/bin/java", "-cp", "/usr/local/lib/portal-check", "CheckKeyStore",
+		"/certs/portal.p12", "/private/store.pass"}
+	d.units = map[string]linuxUnit{unit: {Profile: linuxbinding.PFXUnit, Action: "restart", Test: argv}}
+	d.files.units = d.units
+	b := workerchan.Binding{Kind: linuxbinding.PFXUnit, Params: map[string]string{
+		"unit": unit, "pkcs12_path": "/certs/portal.p12", "password_secret_id": "sec_portal",
+		"pkcs12_uid": strconv.Itoa(os.Getuid()), "pkcs12_gid": strconv.Itoa(os.Getgid()), "pkcs12_mode": "0640",
+	}}
+	passwords := map[string]string{"sec_portal": rand.Text() + rand.Text()}
+	path := filepath.Join(d.files.state, "certs", "portal.p12")
+	local := filepath.Join(d.files.state, "private", "store.pass")
+	if err := os.Mkdir(filepath.Dir(local), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writePassword := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(local, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePassword(passwords["sec_portal"])
+	check, err := linuxConfigTestCommand(unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checked, active, expected string
+	var tests, restarts int
+	var interrupt bool
+	d.files.run = func(_ context.Context, args []string) error {
+		switch {
+		case slices.Equal(args, check):
+			// Resolve the real local test command. Model its two file reads
+			// here. The standalone JSSE test executes the Java sources.
+			tests++
+			instance := strings.TrimSuffix(strings.TrimPrefix(args[len(args)-1], linuxConfigTestPrefix), ".service")
+			resolved, err := (linuxConfig{Units: d.units}).configTestArgs(instance)
+			if err != nil || !slices.Equal(resolved, argv) {
+				t.Fatal("wrong local configuration test")
+			}
+			store := filepath.Join(d.files.state, resolved[len(resolved)-2])
+			secret := filepath.Join(d.files.state, resolved[len(resolved)-1])
+			if store != path || secret != local {
+				t.Fatal("wrong test paths")
+			}
+			entries, err := os.ReadDir(filepath.Dir(store))
+			if err != nil || len(entries) != 1 {
+				return errLinuxConfigTest
+			}
+			raw, err := os.ReadFile(store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer clear(raw)
+			value, err := os.ReadFile(secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			password := vault.NewSecret(value)
+			clear(value)
+			defer password.Zero()
+			leaf, err := linuxParseLeaf("pkcs12", raw, password)
+			if err != nil {
+				return errLinuxConfigTest
+			}
+			if linuxFingerprint(leaf) != expected {
+				t.Fatal("configuration test saw the wrong keystore")
+			}
+			checked = expected
+		case slices.Equal(args, []string{linuxSystemctl, "--no-ask-password", "restart", "--", unit}):
+			if checked == "" || checked != expected {
+				t.Fatal("restart without a matching configuration test")
+			}
+			restarts++
+			if interrupt {
+				return errors.New("restart outcome unavailable")
+			}
+			active, checked = checked, ""
+		default:
+			t.Fatal("unexpected service command")
+		}
+		return nil
+	}
+	prepare := func(from string) workerchan.Operation {
+		t.Helper()
+		key, leaf := testLinuxLeaf(t, d.clock, false, nil, nil)
+		lease, delivery := testLinuxImport(t, d, key, pki.Bundle{Leaf: leaf})
+		if err := delivery.importPFX(t.Context(), lease); err != nil {
+			t.Fatal(err)
+		}
+		expected = pki.Fingerprint(leaf)
+		return workerchan.Operation{Kind: workerchan.Bind, Binding: &b, Fingerprint: expected, Previous: &from}
+	}
+	install := func(op workerchan.Operation) string {
+		t.Helper()
+		if err := d.bind(t.Context(), op, passwords); err != nil || active != expected {
+			t.Fatalf("keystore activation failed: %v", err)
+		}
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0640 {
+			t.Fatal("unexpected keystore permissions")
+		}
+		return expected
+	}
+	recoverInterrupted := func(op workerchan.Operation, before []byte) {
+		t.Helper()
+		interrupt = true
+		beforeTests, beforeRestarts := tests, restarts
+		if err := d.bind(t.Context(), op, passwords); !errors.Is(err, errLinuxUnknown) {
+			t.Fatalf("interrupted restart: %v", err)
+		}
+		var actions []string
+		manage := func(_ context.Context, args ...string) error {
+			actions = append(actions, args...)
+			return nil
+		}
+		if err := d.files.recover(t.Context(), io.Discard, manage); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(actions, []string{"stop", linuxServiceName}) || tests != beforeTests+1 || restarts != beforeRestarts+1 {
+			t.Fatal("recovery must leave the agent stopped and cannot test or restart Java")
+		}
+		got, err := os.ReadFile(path)
+		defer clear(got)
+		if before == nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("recovery must restore the empty path")
+			}
+		} else if err != nil || !bytes.Equal(got, before) {
+			t.Fatal("recovery must restore the previous keystore")
+		}
+	}
+	initial := prepare("")
+	if scenario == "interrupted first delivery" {
+		recoverInterrupted(initial, nil)
+		return
+	}
+	first := install(initial)
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(original)
+	renewal := prepare(first)
+	if scenario == "interrupted renewal" {
+		recoverInterrupted(renewal, original)
+		return
+	}
+	refuse := func(op workerchan.Operation) {
+		t.Helper()
+		beforeTests := tests
+		err := d.bind(t.Context(), op, passwords)
+		if !errors.Is(err, errLinuxConfigTest) || tests != beforeTests+1 || restarts != 1 {
+			t.Fatalf("failed preflight must not restart Java: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		defer clear(got)
+		if err != nil || !bytes.Equal(got, original) {
+			t.Fatal("failed preflight must preserve the previous store")
+		}
+	}
+	writePassword(rand.Text() + rand.Text())
+	refuse(renewal)
+	writePassword(passwords["sec_portal"])
+	b.Params["pkcs12_path"] = "/certs/other.p12"
+	empty := ""
+	wrongPath := renewal
+	wrongPath.Previous = &empty
+	refuse(wrongPath)
+	if _, err := os.Stat(filepath.Join(d.files.state, "certs", "other.p12")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unexpected second store after failed preflight")
+	}
+	b.Params["pkcs12_path"] = "/certs/portal.p12"
+	second := install(renewal)
+	expected = first
+	op := workerchan.Operation{Kind: workerchan.Bind, Binding: &b, Fingerprint: first, Previous: &second}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.bind(t.Context(), op, passwords); !errors.Is(err, errLinuxDrift) || active != second || restarts != 2 {
+		t.Fatalf("rollback must refuse changed permissions before activation: %v", err)
+	}
+	if err := os.Chmod(path, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.bind(t.Context(), op, passwords); err != nil || active != first || restarts != 3 {
+		t.Fatalf("rollback failed: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	defer clear(got)
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatal("rollback must restore the exact first keystore")
+	}
+}
+
 func TestLinuxPKCS12DeliveryReadsLeafAndRestoresExactPreviousFile(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"file", "service", "failed test", "uncertain restart"} {

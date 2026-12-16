@@ -706,17 +706,20 @@
     if (!profileAdmin()) return;
     const p = V.current.data.dnsProfiles.find((profile) => profile.id === el.dataset.id);
     if (!p?.testCleanup) return toast('Refresh DNS providers to check the latest result.');
-    const { record, value } = p.testCleanup;
+    const { record, value, marker } = p.testCleanup;
     return V.pieces.confirmAction({
       heading: `Review cleanup for ${p.name}`, confirm: 'Record check', tone: 'primary', hasKey: false,
       body: html`<p>Check this TXT record at the DNS provider (${p.environment}). Zone edits and deletion are paused until cleanup is confirmed.</p>
         <p><strong>Record</strong><br><code class="break">${record}</code></p>
         <p><strong>Test value</strong><br><code class="break">${value}</code></p>
-        <p>If it’s still there, have an authorized DNS administrator remove only this value. Leave other values in place.</p>
+        ${marker ? html`<p><strong>Marker</strong><br><code class="break">${marker}</code></p>
+          <p>Wait for pending changes to settle. Have an authorized DNS administrator verify ownership and remove only the two values shown. If either is missing, check the change history first. Keep all other values.</p>`
+          : html`<p>If it’s still there, have an authorized DNS administrator remove only this value. Leave other values in place.</p>`}
         <p>Recording your check adds an entry to History. DNS stays unchanged.</p>`,
-      acknowledge: 'I checked the provider and this test value is absent.',
+      acknowledge: marker ? 'I checked the provider after changes settled. Both the test value and marker are absent.'
+        : 'I checked the provider and this test value is absent.',
       request: (root) => ['acknowledgeDnsTestCleanup', { params: { id: p.id }, body: {
-        record, value, confirmedAbsent: $('#acknowledge', root).checked,
+        record, value, ...(marker ? { marker } : {}), confirmedAbsent: $('#acknowledge', root).checked,
       } }],
       done: 'Cleanup check recorded.', after: () => V.app.reload(),
     });
@@ -787,7 +790,7 @@
         if (result.cleanupPending) $('#modal').addEventListener('close', () => V.app.reload(), { once: true });
       },
       showResult: (r) => html`<p id="dns-test-summary" role="status">${V.dnsTestStatus(r)} Zone <code>${r.zone}</code>, record <code class="break">${r.record}</code></p>
-        ${r.cleanupPending && html`<p>Check the test value at the provider, then choose <strong>Review cleanup</strong> in Settings → DNS providers.</p>`}
+        ${r.cleanupPending && html`<p>Choose <strong>Review cleanup</strong> in Settings → DNS providers and check all listed values at the provider.</p>`}
         <ol class="test-steps" id="dns-test-steps">${r.steps.map((st) => {
           const expectation = { connect: 'Set up the provider with its stored credential', 'check CNAME': 'Check that the CNAME points to the provider', 'create record': 'Write a temporary TXT record', 'look for record': 'Check whether the record is served yet', 'remove record': 'Clean up the test value', 'check credential': 'Confirm the credential is current', 'record result': 'Save the result in History' };
           const label = st.name === 'look for record' && !st.ok ? chip('info', 'Not observed')

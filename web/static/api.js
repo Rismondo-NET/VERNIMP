@@ -315,7 +315,7 @@
   // While the root updater holds the platform, the server answers every call except health and the update
   // status with this plain-text 503 (internal/app/updates.go).
   const HOLD_TEXT = /platform update in progress/i;
-  const HOLD_WORDS = 'A platform update is in progress. VERNIMP has paused renewals, deliveries and worker requests, and this console answers again when the update ends. Nothing you did was lost.';
+  const HOLD_WORDS = 'VERNIMP has paused renewals, deliveries and worker requests during the platform update. Check the current status when the update ends.';
   const CSRF_HEADER = 'X-CSRF-Token';
   const TIMEOUT_MS = 15000;
 

@@ -3839,7 +3839,10 @@ paths:
   /api/v1/dns-providers:
     get:
       summary: The DNS provider types and the fields of their credentials
-      description: Azure DNS and Windows DNS Server use one DNS zone per profile. Azure DNS selects a cloud, subscription, resource group, and Microsoft Entra identity. Windows DNS requires an active Windows agent in the zone's environment with delivery enabled and a completed check-in. It can allow time for AD replication before validation.
+      description: |
+        Amazon Route 53, Azure DNS and Windows DNS Server use one DNS zone per profile.
+        For route53, supply the public hosted_zone_id without its path, access_key_id and secret_access_key in the credential object. Include session_token for temporary credentials. The server signs requests to route53.amazonaws.com and checks the hosted zone name, ID and public status before any change. Only simple TXT sets are supported.
+        Azure DNS selects a cloud, subscription, resource group, and Microsoft Entra identity. Windows DNS requires an active Windows agent in the zone's environment with delivery enabled and a completed check-in. It can allow time for AD replication before validation.
       operationId: get_dns_providers
       x-role: viewer
       responses:
@@ -3872,6 +3875,7 @@ paths:
       summary: Write and remove one TXT record under _acme-challenge of a zone of the profile
       description: |
         Reports each step. A production profile needs a single-use dns_test approval naming the profile. A journaledOnly provider uses a certificate issuance job for its test.
+        Route 53 puts a temporary marker in the same TXT set as the test value and removes both together. A partial pair is a conflict. After an uncertain write, a single empty read leaves cleanup pending.
         A provider pause returns 409 before approval consumption. A credential replaced during the test gives ok=false with a check credential step. Inspect the lookup step separately for authoritative visibility.
         A failed, uncertain or deferred removal sets cleanupPending for this test. Review the oldest unresolved value in the profile's testCleanup field. A later successful test does not clear it.
       operationId: post_dns_profiles_id_test
@@ -3927,8 +3931,8 @@ paths:
       summary: Record a global administrator's check of one DNS test value
       x-role: admin
       description: |
-        Check the exact TXT record at the provider. Only after confirming the test value is absent, submit the current testCleanup pair from GET /api/v1/dns-profiles with confirmedAbsent set to true.
-        This appends an acknowledgement to History without contacting DNS or granting an approval. Refresh the list for any remaining values. Stale pairs and unfinished tests cannot be acknowledged.
+        Wait for pending changes to settle. Confirm the test value and any listed marker are both absent at the provider. Submit the exact testCleanup object from GET /api/v1/dns-profiles with confirmedAbsent set to true.
+        This appends an acknowledgement to History without contacting DNS or granting an approval. Refresh the list for any remaining values. A stale record, value or marker, or a missing required marker, returns 409. Unfinished tests cannot be acknowledged.
       parameters:
       - {name: id, in: path, required: true, schema: {type: string}}
       - $ref: '#/components/parameters/CSRF'
@@ -3943,6 +3947,7 @@ paths:
               properties:
                 record: {type: string}
                 value: {type: string}
+                marker: {type: string, description: Required exactly when present in testCleanup.}
                 confirmedAbsent: {type: boolean, enum: [true]}
       responses:
         '204': {description: Check recorded for this test value}
@@ -4131,7 +4136,9 @@ paths:
   /api/v1/dns-profiles/{id}/credential:
     put:
       summary: Replace a DNS credential
-      description: For Windows DNS use a confirmed Windows agent in delivery mode. A different agent cannot take over while challenge publication or cleanup is pending. Replacing settings for the same agent is allowed.
+      description: |
+        For Windows DNS use a confirmed Windows agent in delivery mode. A different agent cannot take over while challenge publication or cleanup is pending. Replacing settings for the same agent is allowed.
+        For Route 53 keep the original hosted_zone_id. A different ID returns 409 even when the profile is idle. Use a separate profile for another hosted zone.
       operationId: put_dns_profiles_id_credential
       x-role: admin
       parameters:
@@ -11756,6 +11763,21 @@ components:
           properties:
             active: {type: boolean}
             since: {type: string, format: date-time, description: When the hold began; absent when inactive.}
+            localWarnings:
+              type: object
+              description: >-
+                Installation-wide counts of open local warnings while held, including those
+                cleared from personal inboxes. Based on stored data, not a fresh probe.
+                Absent outside a hold or if the counts could not be read. An absent summary
+                does not mean zero warnings. Requires the existing global read permission.
+              additionalProperties: false
+              required: [expiring, liveExpiring, liveStale, windowExpiry, windowInvalid]
+              properties:
+                expiring: {type: integer, minimum: 0, description: Latest certificate versions near or past expiry.}
+                liveExpiring: {type: integer, minimum: 0, description: Last observed served certificates near or past expiry.}
+                liveStale: {type: integer, minimum: 0, description: Missing or outdated endpoint observations.}
+                windowExpiry: {type: integer, minimum: 0, description: Maintenance windows opening too late.}
+                windowInvalid: {type: integer, minimum: 0, description: Invalid maintenance windows.}
             effects:
               type: array
               items: {type: string}
@@ -13805,13 +13827,14 @@ components:
       additionalProperties: false
       properties:
         testCleanup:
-          description: Oldest outstanding check of a finished test, for global administrators only. The value is a public test TXT.
+          description: Oldest outstanding check of a finished test, for global administrators only. The test value and optional marker are public TXT values.
           type: object
           additionalProperties: false
           required: [record, value]
           properties:
             record: {type: string}
             value: {type: string}
+            marker: {type: string, description: Exact additional public TXT value to check before acknowledgement.}
         id:
           type: string
         name:

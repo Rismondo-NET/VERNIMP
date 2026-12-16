@@ -53,6 +53,18 @@ func expiryNotifications(f *initFixture) {
 	f.exec(`INSERT INTO notification_rule_channels(rule_id,channel_id) VALUES ('rule','ch')`)
 }
 
+func TestLocalExpiryUnavailableCounts(t *testing.T) {
+	f := newInitFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if f.s.localWarningCounts(ctx) != nil {
+		t.Fatal("an interrupted warning read reported counts")
+	}
+	if counts := f.s.localWarningCounts(t.Context()); counts == nil || counts.Expiring != 0 {
+		t.Fatal("the next read should report no certificate expiry warnings")
+	}
+}
+
 func TestLocalExpiryHolds(t *testing.T) {
 	for _, hold := range []string{"restore", "update"} {
 		t.Run(hold, func(t *testing.T) {
@@ -77,6 +89,9 @@ func TestLocalExpiryHolds(t *testing.T) {
 			a := expiryAlert(f, ConditionExpiring, true)
 			if a.ObjectID != "cert" || a.ObjectType != "certificate" {
 				t.Fatal(a)
+			}
+			if counts := f.s.localWarningCounts(ctx); counts == nil || counts.Expiring != 1 {
+				t.Fatal("missing locally evaluated certificate warning")
 			}
 			f.clk.Advance(time.Minute)
 			f.must(f.s.Schedule(ctx))

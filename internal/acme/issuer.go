@@ -387,6 +387,9 @@ func (s *Issuer) provider(ctx context.Context, p store.DNSProfile) (dnsprovider.
 // even when the credential cannot be used to call the provider.
 func (s *Issuer) DNSPlanProfile(ctx context.Context, p store.DNSProfile) dnsplan.Profile {
 	out := dnsplan.Profile{ID: p.ID, Name: p.Name, Status: p.Status, Zones: p.Zones}
+	if def, err := s.DNS.Lookup(p.Provider); err == nil {
+		out.CheckRecord = def.CheckRecord
+	}
 	if prov, err := s.buildProvider(ctx, p); err == nil {
 		out.Delegation = dnsprovider.DelegationOf(prov)
 	}
@@ -1405,7 +1408,11 @@ func (s *Issuer) removeRecords(ctx context.Context, orderID, only string) error 
 		}
 		err := s.removeRecord(ctx, r, orderID, providers)
 		if err != nil {
-			failed[r.profile] = true
+			// A missing witness or ambiguous ownership is local to this
+			// value. Other challenges can share its profile and owner.
+			if !errors.Is(err, dnsprovider.ErrCleanupUnconfirmed) && cause.Of(err).Code != cause.DNSOwnershipConflict {
+				failed[r.profile] = true
+			}
 			// Every refusal was recorded at the call. Prefer the first
 			// refusal when reporting the one error the engine can receive.
 			if first == nil || (remote.KindOf(err) == remote.Unauthorized && remote.KindOf(first) != remote.Unauthorized) {
@@ -1424,19 +1431,23 @@ func (s *Issuer) removeRecord(ctx context.Context, r record, orderID string, pro
 	defer release()
 	// Since the candidate list was read, another cleanup may have finished
 	// or a replacement may have claimed this value, even just as planned.
-	var removable bool
-	if err := s.DB.SQL().QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM dns_records r JOIN acme_orders ended ON ended.id=r.order_id
+	// A write can arrive after the order is abandoned, even when the
+	// provider accepted it. Only a completed order and a recorded creation
+	// let a marked provider rely on an already empty record set.
+	var needsWitness bool
+	err = s.DB.SQL().QueryRowContext(ctx, `SELECT r.state='planned' OR ended.state<>'valid'
+		FROM dns_records r JOIN acme_orders ended ON ended.id=r.order_id
 		WHERE r.id=? AND r.order_id=? AND r.state<>'removed' AND ended.state IN ('failed','abandoned','valid')
 		AND NOT EXISTS (
 			SELECT 1 FROM dns_records other JOIN acme_orders o ON o.id=other.order_id
 			WHERE other.order_id<>r.order_id AND other.state<>'removed' AND o.state IN ('creating','open','finalizing')
-			AND other.dns_profile_id=r.dns_profile_id AND other.name=r.name AND other.value=r.value))`,
-		r.id, orderID).Scan(&removable); err != nil {
-		return remote.New(remote.Retryable, "check DNS record references", err)
-	}
-	if !removable {
+			AND other.dns_profile_id=r.dns_profile_id AND other.name=r.name AND other.value=r.value)`,
+		r.id, orderID).Scan(&needsWitness)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil
+	}
+	if err != nil {
+		return remote.New(remote.Retryable, "check DNS record references", err)
 	}
 	profile, err := store.GetDNSProfile(ctx, s.DB.SQL(), r.profile)
 	if err != nil {
@@ -1459,7 +1470,11 @@ func (s *Issuer) removeRecord(ctx context.Context, r record, orderID string, pro
 	} else if !until.IsZero() {
 		return &engine.Wait{After: until.Sub(s.Clock.Now()), Reason: "DNS provider is paused after a rate limit"}
 	}
-	if err := prov.CleanUp(ctx, r.name, r.value); err != nil {
+	remove := prov.CleanUp
+	if marked, ok := prov.(dnsprovider.MarkedTest); ok && needsWitness {
+		remove = marked.CleanUpUnconfirmed
+	}
+	if err := remove(ctx, r.name, r.value); err != nil {
 		if _, pauseErr := s.PauseDNS(ctx, err); pauseErr != nil {
 			return pauseErr
 		}

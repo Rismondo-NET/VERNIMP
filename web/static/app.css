@@ -547,7 +547,8 @@ button[data-clear-alerts][aria-busy='true'] {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-#alerts-preview > p { padding: var(--space-5); }
+#alerts-preview > p,
+#alerts-preview > [role="status"] { padding: var(--space-5); }
 .alert-items {
   margin: 0;
   padding: 0;
@@ -1796,7 +1797,8 @@ body:has(#stale-banner) .update-track .is-current .track-icon::after {
 body:has(#stale-banner) .update-lost {
   display: block;
 }
-body:has(#stale-banner) .update-connection.is-live {
+body:has(#stale-banner) .update-connection.is-live,
+body:has(#stale-banner) #update-banner {
   display: none;
 }
 .update-command {

@@ -31,6 +31,54 @@ func (g *anonymousCatalog) Latest(_ context.Context, _ string, token vault.Secre
 	return nil, nil
 }
 
+func TestUpdateHoldLocalWarnings(t *testing.T) {
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
+	admin, viewer := w.admin(), w.user("viewer")
+	scoped, requester := w.user("scoped"), w.user("requester")
+	dir := t.TempDir()
+	w.app.Service.Updates.Dir = dir
+	const path = "/api/v1/updates"
+	hold := func(c *client) map[string]any {
+		t.Helper()
+		return c.must(200, "GET", path, nil)["hold"].(map[string]any)
+	}
+	if _, ok := hold(viewer)["localWarnings"]; ok {
+		t.Fatal("summary outside a hold")
+	}
+	if err := os.WriteFile(filepath.Join(dir, updates.HoldFile), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	w.newClient().must(401, "GET", path, nil)
+	scoped.must(403, "GET", path, nil)
+	requester.must(403, "GET", path, nil)
+	check := func(c *client, want string) {
+		t.Helper()
+		result := hold(c)
+		b, err := json.Marshal(result["localWarnings"])
+		if err != nil || result["active"] != true || string(b) != want {
+			t.Fatal("unexpected warning counts or fields")
+		}
+	}
+	check(admin, `{"expiring":0,"liveExpiring":0,"liveStale":0,"windowExpiry":0,"windowInvalid":0}`)
+	db := w.app.DB.SQL()
+	for _, row := range [][3]string{
+		{"certificate", "a", "expiring"}, {"certificate", "b", "expiring"},
+		{"consumer", "c", "live_expiring:one"}, {"consumer", "c", "live_stale:two"},
+		{"consumer", "c", "delivery_window_expiry:three"}, {"consumer", "d", "delivery_window_invalid"},
+		{"consumer", "e", "expiring"}, {"consumer", "e", "liveXstale:wrong"},
+		{"consumer", "e", "live_stale:"}, {"system", "f", "other"},
+	} {
+		if err := w.app.Audit.RaiseAlert(w.ctx, db, row[0], row[1], row[2], "synthetic detail"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(viewer, `{"expiring":2,"liveExpiring":1,"liveStale":1,"windowExpiry":1,"windowInvalid":1}`)
+	if err := w.app.Audit.CloseAlert(w.ctx, db, "certificate", "b", "expiring"); err != nil {
+		t.Fatal(err)
+	}
+	check(admin, `{"expiring":1,"liveExpiring":1,"liveStale":1,"windowExpiry":1,"windowInvalid":1}`)
+}
+
 func TestReleaseNotesStayWithAdministrators(t *testing.T) {
 	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
 	admin := w.admin()
