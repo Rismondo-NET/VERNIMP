@@ -60,6 +60,9 @@ const (
 	ParamLossyActor    = "lossy_rollback_actor"
 )
 
+// ParamDeliveryTargets limits a delivery to the binding IDs admitted for it.
+const ParamDeliveryTargets = "delivery_targets"
+
 // ModeImport delivers the certificate object and selects it nowhere.
 const ModeImport = "import"
 
@@ -194,7 +197,23 @@ func (d *Deployer) load(ctx context.Context, job engine.Job) (subject, error) {
 	if s.adapter, err = d.Adapters.Get(s.consumer.Adapter); err != nil {
 		return s, remote.New(remote.Terminal, "adapter", err)
 	}
+	ApplyProbePolicy(d.Adapters, s.consumer.Adapter, s.places)
 	return s, nil
+}
+
+// ApplyProbePolicy projects a freshly loaded plan onto today's manifest.
+// Leave the stored plan, observations, previous selections and approvals
+// intact. A historical TLS check cannot prove a read-back-only selection.
+func ApplyProbePolicy(registry *adapters.Registry, adapter string, places []store.DeploymentBinding) {
+	for i := range places {
+		p := &places[i]
+		if registry.ReadBackOnly(adapter, p.Kind) {
+			p.Endpoints = nil
+			if p.State == store.BindVerified {
+				p.State = store.BindBound
+			}
+		}
+	}
 }
 
 func (s subject) request() (adapters.Request, error) {
@@ -291,6 +310,10 @@ func (d *Deployer) target(ctx context.Context, connectionID string) (adapters.Ta
 	if err != nil {
 		return adapters.Target{}, remote.New(remote.Retryable, "load connection profile", err)
 	}
+	return d.targetForProfile(ctx, conn)
+}
+
+func (d *Deployer) targetForProfile(ctx context.Context, conn store.ConnectionProfile) (adapters.Target, error) {
 	a, err := d.Adapters.Get(conn.Adapter)
 	if err != nil {
 		return adapters.Target{}, remote.New(remote.Terminal, "adapter", err)
@@ -371,6 +394,34 @@ func (d *Deployer) deviceTarget(conn store.ConnectionProfile, token vault.Secret
 		Sleep:   d.Clock.Sleep,
 	}
 	return t, nil
+}
+
+// CheckDeviceCredential stops after the normal authenticated identity read.
+// Keep the credential generation that was actually sent for rejection handling.
+func (d *Deployer) CheckDeviceCredential(ctx context.Context, p store.ConnectionProfile) error {
+	host := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	until, err := d.Pauses.PausedUntil(ctx, host)
+	if err != nil {
+		return err
+	}
+	if until.After(d.Clock.Now()) {
+		return causes.With(remote.Errorf(remote.RateLimited, "the device asked us to wait before testing"), causes.DeviceRateLimited, map[string]any{"endpoint": host, "retryAt": until})
+	}
+	_, err = d.targetForProfile(ctx, p)
+	if e, ok := remote.As(err); ok {
+		switch e.Kind {
+		case remote.Unauthorized:
+			e.Subject = p.AuthSecretID
+			if x := d.reject(ctx, p.ID, e); x != nil {
+				return x
+			}
+		case remote.RateLimited:
+			if x := d.Pauses.PauseHost(ctx, host, d.Clock.Now().Add(max(e.RetryAfter, time.Minute)), e.Error()); x != nil {
+				return x
+			}
+		}
+	}
+	return err
 }
 
 // CheckDevicePort only reads the proposed listener. No identity is claimed,
@@ -569,6 +620,11 @@ func (d *Deployer) hosts(ctx context.Context, job engine.Job) ([]string, error) 
 	return d.previewHosts(s)
 }
 
+// SlowRecovery only applies to delivery of an existing version.
+func (d *Deployer) SlowRecovery(job engine.Job) bool {
+	return job.Kind == Kind && job.Params["action"] == approval.ActionDeliver && job.Params[ParamMode] == ""
+}
+
 // Steps implements engine.Handler.
 func (d *Deployer) Steps(job engine.Job) []engine.Step {
 	if job.Params[ParamAtomicBinding] == "true" {
@@ -706,7 +762,7 @@ func (d *Deployer) supersedes(ctx context.Context, ver store.Version) ([]string,
 
 // pairing returns the bindings to deliver to, after checking each against the
 // adapter.
-func (d *Deployer) pairing(ctx context.Context, s subject, review string) ([]store.Binding, []adapters.Binding, error) {
+func (d *Deployer) pairing(ctx context.Context, s subject, review, targets string, preview bool) ([]store.Binding, []adapters.Binding, error) {
 	bindings, err := store.ListBindings(ctx, d.DB.SQL(), s.consumer.ID, s.cert.ID)
 	if err != nil {
 		return nil, nil, remote.New(remote.Retryable, "load bindings", err)
@@ -714,12 +770,23 @@ func (d *Deployer) pairing(ctx context.Context, s subject, review string) ([]sto
 	if err := checkBindingReview(review, bindings); err != nil {
 		return nil, nil, err
 	}
+	// Plans, including resumed pre-upgrade jobs and unplanned retries,
+	// must never adopt an unadmitted first delivery. Preview is read-only
+	// and shows the full scope of an explicit operator delivery.
+	if !preview {
+		// An operator can remove a place before planning. The remaining
+		// intersection may shrink, but never grows beyond admission.
+		ids := strings.Split(targets, ",")
+		bindings = slices.DeleteFunc(bindings, func(b store.Binding) bool {
+			return b.FirstDelivery != "" || targets != "" && !slices.Contains(ids, b.ID)
+		})
+	}
 	if len(bindings) == 0 {
 		return nil, nil, remote.Errorf(remote.Terminal, "consumer %s has no binding for this certificate", s.consumer.Name)
 	}
 	m := s.adapter.Manifest()
 	var out []adapters.Binding
-	for _, b := range bindings {
+	for i, b := range bindings {
 		sel := adapters.Binding{Kind: b.Kind, Params: b.Params}
 		kind, ok := m.BindingKind(b.Kind)
 		if !ok {
@@ -728,8 +795,10 @@ func (d *Deployer) pairing(ctx context.Context, s subject, review string) ([]sto
 		if err := s.adapter.CheckBinding(sel); err != nil {
 			return nil, nil, remote.New(remote.Terminal, "binding", err)
 		}
-		if kind.ReadBackOnly && len(b.Endpoints) != 0 {
-			return nil, nil, remote.Errorf(remote.Terminal, "binding %q is read-back only and cannot have TLS probe endpoints", b.Kind)
+		if kind.ReadBackOnly {
+			// Older versions accepted endpoints here. Review the saved pairing
+			// above, but never include those addresses in a new delivery plan.
+			bindings[i].Endpoints = []store.Endpoint{}
 		}
 		if len(b.Endpoints) == 0 && !kind.EndpointOptional && !kind.EndpointFromTarget && !kind.ReadBackOnly {
 			return nil, nil, remote.Errorf(remote.Terminal, "binding %q has no endpoint to verify", b.Kind)
@@ -761,7 +830,12 @@ func (d *Deployer) plan(ctx context.Context, job engine.Job) error {
 		return err
 	}
 	review := job.Params[reviewedBindingsParam]
-	bindings, wanted, err := d.pairing(ctx, s, review)
+	targets, pinned := job.Params[ParamDeliveryTargets]
+	if pinned && targets == "" {
+		// A pre-upgrade delivery had no remaining destination at migration.
+		return remote.Errorf(remote.Terminal, "the bindings changed. Review the delivery again")
+	}
+	bindings, wanted, err := d.pairing(ctx, s, review, targets, false)
 	if err != nil {
 		return err
 	}
@@ -1561,51 +1635,17 @@ func (d *Deployer) conclude(ctx context.Context, s subject) error {
 	if err != nil {
 		return remote.New(remote.Retryable, "load observations", err)
 	}
-	places, err := store.ListDeploymentBindings(ctx, d.DB.SQL(), s.dep.ID)
-	if err != nil {
-		return remote.New(remote.Retryable, "load bindings", err)
-	}
-	latest := map[string]store.Observation{}
-	var order []string
-	for _, o := range observations { // oldest first
-		if o.Purpose != "deploy" || !Named(places, o) {
-			continue
-		}
-		key := o.BindingID + "|" + net.JoinHostPort(o.Host, strconv.Itoa(o.Port)) + "|" + o.SNI
-		if _, seen := latest[key]; !seen {
-			order = append(order, key)
-		}
-		latest[key] = o
-	}
-	var chain, name []string
-	for _, key := range order {
-		o := latest[key]
-		if !o.FingerprintMatch {
-			continue
-		}
-		at := net.JoinHostPort(o.Host, strconv.Itoa(o.Port))
-		if o.ChainResult != tlsprobe.ChainOK {
-			chain = append(chain, at+": chain "+o.ChainResult)
-		}
-		if !o.NameMatch {
-			expected := o.SNI
-			if expected == "" {
-				expected = o.Host
-			}
-			name = append(name, at+": the certificate does not cover "+expected)
-		}
-	}
-	for condition, problems := range map[string][]string{ConditionNotServing: nil, ConditionChain: chain, ConditionName: name} {
-		if err := d.alert(ctx, s.consumer.ID, condition+s.cert.ID, problems); err != nil {
-			return err
-		}
+	if err := d.settleDelivery(ctx, s.dep.ID, true, true); err != nil {
+		return err
 	}
 	if err := d.settlePins(ctx, s); err != nil {
 		return err
 	}
-	if places, err = store.ListDeploymentBindings(ctx, d.DB.SQL(), s.dep.ID); err != nil {
+	places, err := store.ListDeploymentBindings(ctx, d.DB.SQL(), s.dep.ID)
+	if err != nil {
 		return remote.New(remote.Retryable, "load bindings", err)
 	}
+	ApplyProbePolicy(d.Adapters, s.consumer.Adapter, places)
 	if !allPlacesProbed(places) || !latestProbesMatch(places, observations, s.ver.Fingerprint, d.Clock.Now()) {
 		return nil
 	}
@@ -1672,7 +1712,7 @@ func (d *Deployer) Finished(ctx context.Context, job engine.Job, step string, ca
 		if dep.Mode == ModeImport {
 			return nil
 		}
-		return d.Audit.CloseAlert(ctx, d.DB.SQL(), "consumer", dep.ConsumerID, ConditionNotServing+dep.CertificateID)
+		return d.settleDelivery(ctx, dep.ID, false, true)
 	}
 	failure := fmt.Sprintf("step %s: %s", step, msg)
 	why := causes.Of(cause)
@@ -1971,7 +2011,7 @@ func (d *Deployer) Preview(ctx context.Context, actor, consumerID, versionID str
 	if err := d.checkImportPlacement(ctx, s); err != nil {
 		return out, err
 	}
-	bindings, wanted, err := d.pairing(ctx, s, "")
+	bindings, wanted, err := d.pairing(ctx, s, "", "", true)
 	if err != nil {
 		return out, err
 	}

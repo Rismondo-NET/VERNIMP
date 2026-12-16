@@ -80,7 +80,7 @@ try {
       'console/names': { names: [] }, 'setup-guide': { finished: false }, certificates: { certificates: [] }, consumers: { consumers: [] },
       'ca-profiles': { caProfiles: [] }, 'dns-profiles': { dnsProfiles: [] }, 'connection-profiles': { connectionProfiles: [] },
       alerts: { alerts: [] }, deployments: { deployments: [] }, 'backup-status': { lastBackup: null },
-      'notification-channels': { channels: [] }, approvals: { approvals: [] }, hosts: { hosts: [] },
+      'notification-channels': { channels: [] }, teams: { teams: [] }, approvals: { approvals: [] }, hosts: { hosts: [] },
       'hosts/enrollment-codes': { items: [] },
       'discovery/summary': { total: 0, byFinding: {} }, updates: { hold: { active: false }, installedVersion: 'test' },
       adapters: { adapters: [] }, 'team-access': { teams: [] }, requests: { requests: [] }, 'requests/options': { teams: [] },

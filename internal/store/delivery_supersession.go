@@ -112,19 +112,24 @@ func unresolvedRollbackID(ctx context.Context, q Querier, consumerID, certificat
 	return id, nil
 }
 
-// LatestUnresolvedDeliveryFailure returns the failure still represented by the
-// shared alert. Older failures only remain relevant while they hold a changed
-// place. Newer failures can need attention before any write, unless their job
-// was cancelled: a retired delivery changed nothing and will not run again.
+// LatestUnresolvedDeliveryFailure returns the message for the shared alert.
 func LatestUnresolvedDeliveryFailure(ctx context.Context, q Querier, consumerID, certificateID string) (string, bool, error) {
+	id, msg, err := UnresolvedDeliveryFailure(ctx, q, consumerID, certificateID)
+	return msg, id != "", err
+}
+
+// UnresolvedDeliveryFailure returns the ID and message of the failure still
+// represented by the alert. Earlier failures can hold a changed place or be
+// the latest attempt for a binding omitted from a later successful plan.
+func UnresolvedDeliveryFailure(ctx context.Context, q Querier, consumerID, certificateID string) (string, string, error) {
 	rollbackID, err := unresolvedRollbackID(ctx, q, consumerID, certificateID)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
-	var message string
+	var id, message string
 	// Older deployments stored the bare failure. Use the matching job outcome
 	// to recover its step when refreshing one of those alerts.
-	err = q.QueryRowContext(ctx, `SELECT COALESCE((
+	err = q.QueryRowContext(ctx, `SELECT d.id,COALESCE((
 		SELECT 'step ' || json_extract(a.detail,'$.step') || ': ' || d.last_error FROM audit_log a
 		WHERE d.state<>'rolled_back' AND a.object_type='job' AND a.object_id=d.job_id AND a.action IN ('job.needs_attention','job.failed')
 			AND json_extract(a.detail,'$.error')=d.last_error
@@ -136,15 +141,18 @@ func LatestUnresolvedDeliveryFailure(ctx context.Context, q Querier, consumerID,
 				EXISTS (SELECT 1 FROM deployment_bindings p
 					WHERE p.deployment_id=d.id AND p.state<>'planned' AND p.superseded_by=''
 						AND NOT EXISTS (SELECT 1 FROM json_each(p.previous) WHERE value=d.object_name))
-				OR (NOT EXISTS (`+newerFinishedDelivery+`)
+				OR ((NOT EXISTS (`+newerFinishedDelivery+`) OR EXISTS (
+					SELECT 1 FROM bindings b WHERE b.consumer_id=d.consumer_id AND b.certificate_id=d.certificate_id
+						AND d.mode<>'import' AND d.id=(`+LatestBindingAttemptSQL+`)
+				))
 					AND NOT EXISTS (SELECT 1 FROM jobs WHERE id=d.job_id AND state='cancelled'))
 			))
 		)
-		ORDER BY d.updated_ms DESC, d.rowid DESC LIMIT 1`, consumerID, certificateID, rollbackID).Scan(&message)
+		ORDER BY d.updated_ms DESC, d.rowid DESC LIMIT 1`, consumerID, certificateID, rollbackID, "import").Scan(&id, &message)
 	if err == sql.ErrNoRows {
-		return "", false, nil
+		return "", "", nil
 	}
-	return message, err == nil, err
+	return id, message, err
 }
 
 // DeliveryFailureAlert identifies a shared alert for one consumer and certificate.

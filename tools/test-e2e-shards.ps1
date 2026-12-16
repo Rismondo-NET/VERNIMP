@@ -37,6 +37,38 @@ func mark(t *testing.T) {
     $weights.TestRemoved = 200
     $weights | ConvertTo-Json | Set-Content -LiteralPath "$tools/e2e-weights.json"
     $argsForPlan = @{ ShardCount = 3; WorkersPerShard = 2 }
+    # The validation sample must change the reported time without moving
+    # TestCase1 from its position in the plan or counting subtests twice.
+    $secondLog = Join-Path $root 'validation.log'
+    Set-Content -LiteralPath $log -Value $lines[1..12]
+    Set-Content -LiteralPath $secondLog -Value @(
+        '--- PASS: TestCase1 (3.25s)'
+        '    --- PASS: TestCase1/subtest (1.00s)'
+    )
+    $replay = @(& $script -ReplayLog $log,$secondLog @argsForPlan)
+    if (($replay.Shard -join ',') -ne '1,2,3,1,2,3' -or
+        ($replay.Worker -join ',') -ne '1,2,3,4,5,6' -or
+        ($replay | Measure-Object Tests -Sum).Sum -ne 13 -or
+        ($replay | Measure-Object RecordedSeconds -Sum).Sum -ne 18.25 -or
+        $replay[0].RecordedSeconds -ne 3.25 -or (Test-Path -LiteralPath "$pkg/TestCase1")) {
+        throw 'Unexpected timing replay or replay ran a test.'
+    }
+    $badLogs = @{
+        'Incomplete e2e timings.' = $lines[1..12]
+        'Duplicate timing for TestCase1.' = $lines + $lines[0]
+        'Unexpected timing for TestRemoved.' = $lines + '--- PASS: TestRemoved (2.00s)'
+        'Failed or skipped e2e timings.' = $lines + '    --- SKIP: TestCase1/subtest (0.00s)'
+    }
+    foreach ($message in $badLogs.Keys) {
+        Set-Content -LiteralPath $log -Value $badLogs[$message]
+        try {
+            & $script -ReplayLog $log @argsForPlan
+            throw 'Invalid replay log accepted.'
+        }
+        catch {
+            if ($_.Exception.Message -cne $message) { throw }
+        }
+    }
     $plan = & $script -Plan @argsForPlan | ConvertFrom-Json
     if (($plan.shard -join ',') -ne '1,2,3' -or ($plan.count -join ',') -ne '3' -or
         ($plan.workers -join ',') -ne '2') { throw 'Unexpected e2e matrix.' }

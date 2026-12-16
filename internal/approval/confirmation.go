@@ -21,6 +21,7 @@ var confirmationRules = map[string]ConfirmationRule{
 	Standing:             {Fresh: true},
 	"revoke":             {TypedName: true},
 	ActionCARevoke:       {TypedName: true},
+	ActionACMERevoke:     {TypedName: true},
 	ActionExportKey:      {TypedName: true, Fresh: true},
 	"remove_end_date":    {Fresh: true},
 	"reconfirm_standing": {Fresh: true},

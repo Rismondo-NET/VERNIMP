@@ -31,6 +31,27 @@ func (g *anonymousCatalog) Latest(_ context.Context, _ string, token vault.Secre
 	return nil, nil
 }
 
+func TestReleaseNotesStayWithAdministrators(t *testing.T) {
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
+	admin := w.admin()
+	s := w.app.Service.Updates
+	const notes = "Preview <em>as text</em>"
+	s.Dir, s.Repository, s.Version = t.TempDir(), "example/private", "1.0.0"
+	s.Source = updateCatalog{updates.Candidate{Version: "2.0.0", ReleaseID: 2, AssetID: 3, Size: 4, Commit: strings.Repeat("a", 40), Digest: strings.Repeat("b", 64), Notes: notes}}
+	const path = "/api/v1/updates"
+	if admin.must(200, "POST", path+"/check", nil)["releaseNotes"] != notes {
+		t.Fatal("administrator did not receive release text")
+	}
+	admin.must(201, "POST", "/api/v1/users", map[string]any{
+		"username": "viewer", "role": "viewer", "password": adminPassword, "ownPassword": adminPassword,
+	})
+	reader := w.newClient()
+	reader.signIn("viewer", adminPassword)
+	if _, ok := reader.must(200, "GET", path, nil)["releaseNotes"]; ok {
+		t.Fatal("private release text disclosed to a viewer")
+	}
+}
+
 func TestPublicUpdatesIgnoreAndCanRemoveOldCredentials(t *testing.T) {
 	w := newWorld(t)
 	admin := w.admin()

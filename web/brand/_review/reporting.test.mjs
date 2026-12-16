@@ -274,7 +274,7 @@ try {
         assert.equal(await page.text('.empty a'), 'Add certificate');
         assert.equal(await page.eval("document.querySelectorAll('.report-downloads a[download]').length"), 4);
       }
-      if (name === 'empty' && route === 'overview') assert.match(await page.text('.status-banner'), /Finish setting up the console/);
+      if (name === 'empty' && route === 'overview') assert.match(await page.text('.status-banner'), /Prepare your first delivery/);
       for (const width of [1920, 1280, 390]) {
         await page.size(width, width === 1920 ? 1080 : width === 1280 ? 900 : 844);
         for (const theme of ['light', 'dark']) {

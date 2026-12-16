@@ -28,6 +28,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
+	"github.com/Rismondo-NET/VERNIMP/internal/reports"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -198,7 +199,7 @@ func (s *Server) signIn(c *call) (int, any, error) {
 		if s.SignIn == nil {
 			return failed(authn.ErrCredentials)
 		}
-		sess, err = s.SignIn.LoginLDAPWithChoices(c.r.Context(), in.Username, in.Password.value, source(c.r), choices)
+		sess, err = s.SignIn.LoginLDAP(c.r.Context(), in.Username, in.Password.value, source(c.r))
 	default:
 		return failed(fmt.Errorf("%w: unknown password sign-in source", errBadRequest))
 	}
@@ -300,6 +301,9 @@ func (s *Server) createUser(c *call) (int, any, error) {
 // ---- profiles ----
 
 type caProfileView struct {
+	// ACMEEdit contains public, normalized trust anchors for administrators.
+	ACMEEdit *lifecycle.ACMEEdit `json:"acmeEdit,omitempty"`
+
 	PrivateDirectory bool               `json:"privateDirectory,omitempty"`
 	ADCS             *store.ADCSProfile `json:"adcs,omitempty"`
 	IssuerRootsPEM   string             `json:"issuerRootsPem,omitempty"`
@@ -379,20 +383,21 @@ type dnsProfileView struct {
 }
 
 type connectionProfileView struct {
-	AvailableTeamIDs              *[]string         `json:"availableTeamIds,omitempty"`
-	Config                        map[string]string `json:"config,omitempty"`
-	CredentialCertificateNotAfter *string           `json:"credentialCertificateNotAfter,omitempty"`
-	CredentialCertificatePrepared bool              `json:"credentialCertificatePrepared,omitempty"`
-	ID                            string            `json:"id"`
-	Name                          string            `json:"name"`
-	Adapter                       string            `json:"adapter"`
-	Host                          string            `json:"host"`
-	Port                          int               `json:"port"`
-	Environment                   string            `json:"environment"`
-	Pins                          []string          `json:"pins"`
-	AllowLoopback                 bool              `json:"allowLoopback"`
-	Status                        string            `json:"status"`
-	StatusDetail                  string            `json:"statusDetail,omitempty"`
+	StoppedDeliveries             []lifecycle.StoppedDelivery `json:"stoppedDeliveries,omitempty"`
+	AvailableTeamIDs              *[]string                   `json:"availableTeamIds,omitempty"`
+	Config                        map[string]string           `json:"config,omitempty"`
+	CredentialCertificateNotAfter *string                     `json:"credentialCertificateNotAfter,omitempty"`
+	CredentialCertificatePrepared bool                        `json:"credentialCertificatePrepared,omitempty"`
+	ID                            string                      `json:"id"`
+	Name                          string                      `json:"name"`
+	Adapter                       string                      `json:"adapter"`
+	Host                          string                      `json:"host"`
+	Port                          int                         `json:"port"`
+	Environment                   string                      `json:"environment"`
+	Pins                          []string                    `json:"pins"`
+	AllowLoopback                 bool                        `json:"allowLoopback"`
+	Status                        string                      `json:"status"`
+	StatusDetail                  string                      `json:"statusDetail,omitempty"`
 	// DeviceIdentity is what the device said it is at first contact; absent
 	// until there has been one.
 	DeviceIdentity           string `json:"deviceIdentity,omitempty"`
@@ -418,6 +423,13 @@ func (s *Server) listCAProfiles(c *call) (int, any, error) {
 			AccountRegistered: p.AccountURL != ""})
 		if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
 			out[len(out)-1].EABKid = p.EABKid
+			if p.Source == store.CASourceACME {
+				edit, err := lifecycle.ACMEEditSnapshot(p)
+				if err != nil {
+					return failed(err)
+				}
+				out[len(out)-1].ACMEEdit = &edit
+			}
 		}
 		if p.Source == store.CASourceADCS {
 			profile, err := store.GetADCSProfile(c.r.Context(), s.db(), p.ID)
@@ -596,6 +608,7 @@ type providerFieldView struct {
 type providerView struct {
 	ID            string              `json:"id"`
 	DisplayName   string              `json:"displayName"`
+	SingleZone    bool                `json:"singleZone,omitempty"`
 	LabOnly       bool                `json:"labOnly"`
 	JournaledOnly bool                `json:"journaledOnly,omitempty"`
 	Fields        []providerFieldView `json:"fields"`
@@ -606,7 +619,7 @@ type providerView struct {
 func (s *Server) listDNSProviders(c *call) (int, any, error) {
 	out := []providerView{}
 	for _, d := range s.Service.DNS.Definitions() {
-		v := providerView{ID: d.ID, DisplayName: d.DisplayName, LabOnly: d.LabOnly, JournaledOnly: d.JournaledOnly, Fields: []providerFieldView{}}
+		v := providerView{ID: d.ID, DisplayName: d.DisplayName, SingleZone: d.SingleZone, LabOnly: d.LabOnly, JournaledOnly: d.JournaledOnly, Fields: []providerFieldView{}}
 		if v.DisplayName == "" {
 			v.DisplayName = d.ID
 		}
@@ -685,13 +698,21 @@ func (s *Server) listConnectionProfiles(c *call) (int, any, error) {
 		return failed(err)
 	}
 	out := []connectionProfileView{}
+	var stopped map[string][]lifecycle.StoppedDelivery
+	if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
+		stopped, err = lifecycle.StoppedDeliveries(c.r.Context(), s.db())
+		if err != nil {
+			return failed(err)
+		}
+	}
 	for _, p := range all {
 		use, err := store.GetConnectionUse(c.r.Context(), s.db(), p)
 		if err != nil {
 			return failed(err)
 		}
 		view := connectionProfileView{ID: p.ID, Name: p.Name, Adapter: p.Adapter, Host: p.Host, Port: p.Port, Environment: p.Environment,
-			Pins: list(p.Pins), AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail, DeviceIdentity: p.DeviceIdentity, NotContactedSinceRestore: uncontacted[p.ID], Config: p.Config,
+			StoppedDeliveries: stopped[p.ID],
+			Pins:              list(p.Pins), AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail, DeviceIdentity: p.DeviceIdentity, NotContactedSinceRestore: uncontacted[p.ID], Config: p.Config,
 			InUse: use.Consumers || use.EnrolledHost, EnvironmentLocked: use.EnrolledHost || use.Production}
 		if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
 			teams, err := store.ConnectionTeamIDs(c.r.Context(), s.db(), p.ID)
@@ -978,20 +999,17 @@ func (s *Server) listAdapters(*call) (int, any, error) {
 
 func (s *Server) listCertificates(c *call) (int, any, error) {
 	ctx := c.r.Context()
-	sn, certs, err := s.certificateSnapshot(ctx, s.db())
-	if err != nil {
-		return failed(err)
-	}
 	include := c.r.URL.Query().Get("include")
 	includeBindingIDs := include == "binding_ids"
 	if include == "archived" && (c.user.Role != string(authz.Admin) || approval.IsMCP(ctx)) {
 		return failed(errForbidden)
 	}
+	sn, certs, err := s.certificateSnapshot(ctx, s.db(), include == "archived")
+	if err != nil {
+		return failed(err)
+	}
 	out := make([]certificateView, 0, len(certs))
 	for _, cert := range certs {
-		if cert.Archived && include != "archived" {
-			continue
-		}
 		v, err := s.certificateView(ctx, sn, cert, includeBindingIDs)
 		if err != nil {
 			return failed(err)
@@ -1010,8 +1028,17 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 	if !authz.VisibleOwner(ctx, cert.OwnerTeamID) {
 		return failed(store.ErrNotFound)
 	}
-	sn, err := s.snapshot(ctx)
-	if err != nil {
+	sn := s.newSnapshot()
+	if err := sn.addCertificate(ctx, s.db(), cert); err != nil {
+		return failed(err)
+	}
+	if sn.revoked, err = reports.RevokedFingerprints(ctx, s.db()); err != nil {
+		return failed(err)
+	}
+	if sn.acmeHolds, err = store.ACMERevocations(ctx, s.db()); err != nil {
+		return failed(err)
+	}
+	if err := sn.loadConsumers(ctx, s.db(), cert.ID); err != nil {
 		return failed(err)
 	}
 	v, err := s.certificateView(ctx, sn, cert, false)
@@ -1019,7 +1046,25 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 		return failed(err)
 	}
 	out := certificateDetail{certificateView: v, Versions: sn.versionViews(cert.ID), Deployments: []deploymentView{}}
+	if c.user.Role == string(authz.Admin) && !approval.IsMCP(ctx) {
+		out.RevisionLinks, err = store.CertificateRevisionLinks(ctx, s.db(), cert.ID)
+		if err != nil {
+			return failed(err)
+		}
+	}
+	if len(out.Versions) > 0 && c.user.Role == string(authz.Admin) {
+		owned, err := store.OwnedACMEVersions(ctx, s.db(), cert.ID)
+		if err != nil {
+			return failed(err)
+		}
+		for i := range out.Versions {
+			out.Versions[i].OwnedACME = owned[out.Versions[i].ID]
+		}
+	}
 	if c.r.URL.Query().Get("include") == "destinations" {
+		if err := sn.loadConsumerAlerts(ctx, s.db()); err != nil {
+			return failed(err)
+		}
 		destinations, err := s.certificateDestinations(c, sn, cert.ID)
 		if err != nil {
 			return failed(err)
@@ -1060,17 +1105,19 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 			out.ReissueDelivery = "scope_changed"
 		case delivery.Choice == approval.ReissueLater:
 			out.ReissueDelivery = "later"
+			// Only correlate the already visible job. A different or still
+			// outstanding order must not be mistaken for this version's origin.
+			if out.LatestIssueJob != nil && out.LatestIssueJob.ID == delivery.IssueJob {
+				out.ReissueJobID = delivery.IssueJob
+			}
 		}
 	}
-	for _, d := range sn.deployments {
-		if d.CertificateID != cert.ID {
-			continue
-		}
-		dv, err := s.deploymentView(ctx, sn, d)
-		if err != nil {
-			return failed(err)
-		}
-		out.Deployments = append(out.Deployments, dv)
+	history, err := store.ListCertificateDeployments(ctx, s.db(), cert.ID)
+	if err != nil {
+		return failed(err)
+	}
+	if out.Deployments, err = s.deploymentViews(ctx, sn, history); err != nil {
+		return failed(err)
 	}
 	_, issuePermission := c.scope().AuthorizeCertificateOrder(ctx, s.db(), authz.Issue, cert.ID)
 	_, renewalPermission := c.scope().AuthorizeCertificateOrder(ctx, s.db(), authz.ForceRenew, cert.ID)
@@ -1099,6 +1146,8 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 
 func (s *Server) createCertificate(c *call) (int, any, error) {
 	var in struct {
+		RequestID             string       `json:"requestId"`
+		RequestConsumerID     string       `json:"requestConsumerId"`
 		Name                  string       `json:"name"`
 		Names                 []string     `json:"names"`
 		CAProfileID           string       `json:"caProfileId"`
@@ -1135,7 +1184,7 @@ func (s *Server) createCertificate(c *call) (int, any, error) {
 			identity.Subject = *in.Subject
 		}
 	}
-	cert, err := s.as(c).CreateCertificate(c.r.Context(), lifecycle.CertificateInput{Name: in.Name, Names: in.Names,
+	cert, err := s.as(c).CreateCertificate(c.r.Context(), lifecycle.CertificateInput{RequestID: in.RequestID, RequestConsumerID: in.RequestConsumerID, Name: in.Name, Names: in.Names,
 		TemplateID: in.TemplateID, TemplateVersionID: in.TemplateVersionID, Identity: identity,
 		CAProfileID: in.CAProfileID, DNSProfileIDs: in.DNSProfileIDs, KeyPolicy: in.KeyPolicy, RenewBeforeDays: in.RenewBeforeDays,
 		ACMEPreauthorizedOnly: in.ACMEPreauthorizedOnly,
@@ -1307,8 +1356,8 @@ func (s *Server) pauseConsumer(c *call) (int, any, error)    { return s.setPause
 
 func (s *Server) listConsumers(c *call) (int, any, error) {
 	ctx := c.r.Context()
-	sn, err := s.snapshot(ctx)
-	if err != nil {
+	sn := s.newSnapshot()
+	if err := sn.loadConsumerAlerts(ctx, s.db()); err != nil {
 		return failed(err)
 	}
 	all, err := store.ListConsumers(ctx, s.db())
@@ -1338,14 +1387,17 @@ func (s *Server) getConsumer(c *call) (int, any, error) {
 	if !authz.VisibleOwner(ctx, consumer.OwnerTeamID) {
 		return failed(store.ErrNotFound)
 	}
-	sn, err := s.snapshot(ctx)
-	if err != nil {
-		return failed(err)
-	}
+	// Read pending first deliveries before the jobs. An admission between
+	// reads may still show "requested", never a released binding without its job.
 	bindings, err := store.ListConsumerBindings(ctx, s.db(), consumer.ID)
 	if err != nil {
 		return failed(err)
 	}
+	sn, err := s.consumerSnapshot(ctx, bindings)
+	if err != nil {
+		return failed(err)
+	}
+	sn.consumers[consumer.ID] = consumer
 	out, err := s.describeConsumer(c, sn, consumer, bindings)
 	if err != nil {
 		return failed(err)
@@ -1413,16 +1465,22 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 	if err != nil {
 		return consumerDetail{}, err
 	}
+	switches, err := store.BindingSwitches(ctx, s.db(), consumer.ID, "")
+	if err != nil {
+		return consumerDetail{}, err
+	}
 	deliverable, retryable, rollbackable := false, false, false
+	latest := map[string]*deploymentView{}
 	for _, b := range bindings {
 		if _, ok := sn.certificates[b.CertificateID]; !ok {
 			continue
 		}
-		bv := bindingView{ID: b.ID, Kind: b.Kind, Label: b.Kind, CertificateID: b.CertificateID, CertificateName: sn.certificates[b.CertificateID].Name,
-			ReviewToken: deploy.BindingReview(b),
-			Versions:    []versionView{},
-			ForceRenew:  allowed(authz.Allow(role, authz.ForceRenew), "Only an administrator can force a renewal."),
-			Rollback:    allowed(false, rollbackReason(role))}
+		bv := bindingView{FirstDelivery: b.FirstDelivery, ID: b.ID, Kind: b.Kind, Label: b.Kind, CertificateID: b.CertificateID, CertificateName: sn.certificates[b.CertificateID].Name,
+			ReviewToken:   deploy.BindingReview(b),
+			SwitchPending: switches[b.ID],
+			Versions:      []versionView{},
+			ForceRenew:    allowed(authz.Allow(role, authz.ForceRenew), "Only an administrator can force a renewal."),
+			Rollback:      allowed(false, rollbackReason(role))}
 		kind, known := adapter.Manifest().BindingKind(b.Kind)
 		if known {
 			bv.Label = kind.Description
@@ -1441,12 +1499,15 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 		if bv.PlaceProblem, err = s.placeProblem(ctx, adapter, consumer, b, sn.certificates[b.CertificateID]); err != nil {
 			return consumerDetail{}, err
 		}
-		if bv.Endpoints, bv.Verification, err = bindingEndpoints(ctx, s.db(), sn, b, kind); err != nil {
+		if kind.ReadBackOnly {
+			bv.InactiveEndpoints = b.Endpoints
+		}
+		if bv.Endpoints, bv.Verification, err = bindingEndpoints(ctx, s.db(), b, kind); err != nil {
 			return consumerDetail{}, err
 		}
 		versions := sn.versionViews(b.CertificateID)
 		for index, ver := range sn.versions[b.CertificateID] {
-			if sn.revoked[ver.Fingerprint] {
+			if sn.revoked[ver.Fingerprint] || versions[index].ACMERevocation != nil {
 				continue
 			}
 			if ver.ImportRestriction != "" {
@@ -1467,13 +1528,17 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 				deliverable = true
 			}
 		}
-		if d, found := sn.latest(consumer.ID, b.CertificateID); found {
-			dv, err := s.deploymentView(ctx, sn, d)
+		var view *deploymentView
+		if b.FirstDelivery == "" {
+			view, err = s.latestDeliveryView(ctx, sn, b, latest)
 			if err != nil {
 				return consumerDetail{}, err
 			}
-			retryable = retryable || d.State == "failed" || d.State == "needs_attention"
-			canRollback := authz.Allow(role, authz.Rollback) && s.Service.RollbackAvailable(ctx, consumer.ID, b.CertificateID)
+		}
+		if view != nil {
+			dv := *view
+			retryable = retryable || dv.State == "failed" || dv.State == "needs_attention"
+			canRollback := authz.Allow(role, authz.Rollback) && s.Service.RollbackAvailable(ctx, b)
 			bv.Rollback = allowed(canRollback, rollbackReason(role))
 			rollbackable = rollbackable || canRollback
 			mine := []endpointView{}
@@ -1533,10 +1598,13 @@ func (s *Server) createConsumer(c *call) (int, any, error) {
 
 func (s *Server) createBinding(c *call) (int, any, error) {
 	var in struct {
-		CertificateID string            `json:"certificateId"`
-		Kind          string            `json:"kind"`
-		Params        map[string]string `json:"params"`
-		Endpoints     []struct {
+		FirstDelivery  json.RawMessage   `json:"firstDelivery"`
+		RequestID      string            `json:"requestId"`
+		RequestVersion *int              `json:"requestVersion"`
+		CertificateID  string            `json:"certificateId"`
+		Kind           string            `json:"kind"`
+		Params         map[string]string `json:"params"`
+		Endpoints      []struct {
 			Host string `json:"host"`
 			Port int    `json:"port"`
 			SNI  string `json:"sni"`
@@ -1545,11 +1613,17 @@ func (s *Server) createBinding(c *call) (int, any, error) {
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
+	// An omitted choice is the legacy API. Never interpret an explicitly
+	// empty or null choice as consent to automatic delivery.
+	var choice string
+	if in.FirstDelivery != nil && (json.Unmarshal(in.FirstDelivery, &choice) != nil || choice == "") {
+		return failed(fmt.Errorf("%w: choose hold or automatic for firstDelivery", errBadRequest))
+	}
 	var eps []store.Endpoint
 	for _, e := range in.Endpoints {
 		eps = append(eps, store.Endpoint{Host: e.Host, Port: e.Port, SNI: e.SNI})
 	}
-	b, err := s.as(c).CreateBinding(c.r.Context(), lifecycle.BindingInput{ConsumerID: c.id(), CertificateID: in.CertificateID, Kind: in.Kind, Params: in.Params, Endpoints: eps})
+	b, err := s.as(c).CreateBinding(c.r.Context(), lifecycle.BindingInput{FirstDelivery: choice, RequestID: in.RequestID, RequestVersion: in.RequestVersion, ConsumerID: c.id(), CertificateID: in.CertificateID, Kind: in.Kind, Params: in.Params, Endpoints: eps})
 	if err != nil {
 		return bindingRefused(err)
 	}
@@ -1559,20 +1633,27 @@ func (s *Server) createBinding(c *call) (int, any, error) {
 // bindingEndpoints are the endpoints a binding is verified on now, with what
 // was last seen at each for the newest delivery that holds the binding. A
 // delivery keeps the endpoints it was verified on; they can be others.
-func bindingEndpoints(ctx context.Context, q store.Querier, sn *snapshot, b store.Binding, kind adapters.BindingKind) ([]endpointView, string, error) {
+func bindingEndpoints(ctx context.Context, q store.Querier, b store.Binding, kind adapters.BindingKind) ([]endpointView, string, error) {
 	if kind.ReadBackOnly {
 		return []endpointView{}, "none", nil
 	}
-	dep, place, found, err := deploy.CurrentPlace(sn.deployments, b.ConsumerID, b.CertificateID, b.ID,
-		func(id string) ([]store.DeploymentBinding, error) { return sn.places[id], nil })
+	dep, place, found, err := currentBindingPlace(ctx, q, b)
 	if err != nil {
 		return nil, "", err
+	}
+	return placeEndpoints(ctx, q, b, kind, dep, place, found)
+}
+
+func placeEndpoints(ctx context.Context, q store.Querier, b store.Binding, kind adapters.BindingKind, dep store.Deployment, place store.DeploymentBinding, found bool) ([]endpointView, string, error) {
+	if kind.ReadBackOnly {
+		return []endpointView{}, "none", nil
 	}
 	configured := b.Endpoints
 	var observations []store.Observation
 	var read *store.DeploymentBinding
 	if found {
-		if observations, err = store.ListObservations(ctx, q, dep.ID); err != nil {
+		var err error
+		if observations, err = store.DeploymentViewObservations(ctx, q, []string{dep.ID}); err != nil {
 			return nil, "", err
 		}
 		read = &place
@@ -1971,17 +2052,17 @@ func (s *Server) redeploy(c *call) (int, any, error)     { return s.deliver(c, t
 
 func (s *Server) listDeployments(c *call) (int, any, error) {
 	ctx := c.r.Context()
-	sn, err := s.snapshot(ctx)
+	sn, err := s.snapshotFrom(ctx, s.db())
 	if err != nil {
 		return failed(err)
 	}
-	out := []deploymentView{}
-	for _, d := range sn.deployments {
-		v, err := s.deploymentView(ctx, sn, d)
-		if err != nil {
-			return failed(err)
-		}
-		out = append(out, v)
+	history, err := store.ListDeployments(ctx, s.db(), "")
+	if err != nil {
+		return failed(err)
+	}
+	out, err := s.deploymentViews(ctx, sn, history)
+	if err != nil {
+		return failed(err)
 	}
 	return ok(map[string]any{"deployments": out})
 }
@@ -2008,18 +2089,24 @@ func (s *Server) getDeployment(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	sn, err := s.snapshot(ctx)
+	cert, consumer, err := s.deliveryOwners(ctx, d)
 	if err != nil {
 		return failed(err)
 	}
-	if _, ok := sn.places[d.ID]; !ok {
-		return failed(store.ErrNotFound)
+	sn := s.newSnapshot()
+	sn.consumers[consumer.ID] = consumer
+	if err := sn.addCertificate(ctx, s.db(), cert); err != nil {
+		return failed(err)
 	}
-	v, err := s.deploymentView(ctx, sn, d)
+	places, err := store.ListDeploymentBindings(ctx, s.db(), d.ID)
 	if err != nil {
 		return failed(err)
 	}
 	obs, err := store.ListObservations(ctx, s.db(), d.ID)
+	if err != nil {
+		return failed(err)
+	}
+	v, err := s.deploymentView(ctx, sn, d, places, obs)
 	if err != nil {
 		return failed(err)
 	}
@@ -2125,7 +2212,8 @@ func (s *Server) rollbackDeployment(c *call) (int, any, error) {
 
 func (s *Server) retryDeployment(c *call) (int, any, error) {
 	var in struct {
-		ReviewedBindings []string `json:"reviewedBindings"`
+		RecoveryConnectionID string   `json:"recoveryConnectionId"`
+		ReviewedBindings     []string `json:"reviewedBindings"`
 	}
 	if c.r.ContentLength != 0 {
 		if err := decode(c, &in); err != nil {
@@ -2136,7 +2224,7 @@ func (s *Server) retryDeployment(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	j, err := s.as(c).Retry(c.r.Context(), d.JobID, lifecycle.RetryOptions{ReviewedBindings: in.ReviewedBindings})
+	j, err := s.as(c).Retry(c.r.Context(), d.JobID, lifecycle.RetryOptions{ReviewedBindings: in.ReviewedBindings, RecoveryConnectionID: in.RecoveryConnectionID})
 	if err != nil {
 		return failed(err)
 	}
@@ -2200,6 +2288,9 @@ func (s *Server) jobViews(ctx context.Context, visible []engine.Job) ([]jobView,
 	out := make([]jobView, len(visible))
 	for i, j := range visible {
 		v := viewJob(j)
+		if j.Kind == deploy.Kind {
+			s.credentialGuidance(ctx, j.SubjectID, v.Cause)
+		}
 		v.IssueRecovery = recovery[j.ID]
 		if v.IssueRecovery == "closed" {
 			v.ApprovalQuestion = nil
@@ -2415,10 +2506,6 @@ func (s *Server) listAlerts(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	sn, err := s.snapshot(c.r.Context())
-	if err != nil {
-		return failed(err)
-	}
 	cleared, err := store.ClearedAlerts(c.r.Context(), s.db(), c.user.ID)
 	if err != nil {
 		return failed(err)
@@ -2432,7 +2519,10 @@ func (s *Server) listAlerts(c *call) (int, any, error) {
 		if !visible {
 			continue
 		}
-		cv, severity, title := s.alertCause(c.r.Context(), sn, a)
+		cv, severity, title, err := s.describeAlert(c.r.Context(), a)
+		if err != nil {
+			return failed(err)
+		}
 		v := alertView{ID: a.ID, Cause: cv, Severity: severity, ObjectType: a.ObjectType, ObjectID: a.ObjectID, ObjectName: names[a.ObjectID],
 			Title: title, Condition: a.Condition, State: a.State, Message: a.Message, Occurrences: a.Occurrences,
 			OpenedAt: stamp(a.Opened), UpdatedAt: stamp(a.Updated), ClosedAt: stamp(a.Closed)}

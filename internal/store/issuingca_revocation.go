@@ -98,13 +98,15 @@ func HasPendingIssuingRevocations(ctx context.Context, q Querier, generationID s
 
 func IsVersionRevoked(ctx context.Context, q Querier, versionID string) (bool, error) {
 	var revoked bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issuing_ca_revocations WHERE version_id=?)`, versionID).Scan(&revoked)
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issuing_ca_revocations WHERE version_id=?)
+		OR EXISTS(SELECT 1 FROM acme_revocations WHERE state='revoked' AND fingerprint=(SELECT fingerprint FROM versions WHERE id=?))`, versionID, versionID).Scan(&revoked)
 	return revoked, err
 }
 
 func IsFingerprintRevoked(ctx context.Context, q Querier, fingerprint string) (bool, error) {
 	var revoked bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM versions AS v JOIN issuing_ca_revocations AS r
-		ON r.version_id=v.id WHERE v.fingerprint=?)`, fingerprint).Scan(&revoked)
+		ON r.version_id=v.id WHERE v.fingerprint=?)
+		OR EXISTS(SELECT 1 FROM acme_revocations WHERE state='revoked' AND fingerprint=?)`, fingerprint, fingerprint).Scan(&revoked)
 	return revoked, err
 }

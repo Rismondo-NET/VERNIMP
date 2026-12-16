@@ -76,15 +76,19 @@ func deviceRequestDecisions(ctx context.Context, q store.Querier, hostID, query 
 		index[id] = i
 		pairs[i] = tag + "=unknown"
 	}
-	rows, err := q.QueryContext(ctx, "SELECT id,decision FROM device_requests WHERE host_id=? AND id IN (?"+strings.Repeat(",?", len(tags)-1)+")", args...)
+	rows, err := q.QueryContext(ctx, `SELECT r.id,r.decision,COALESCE(CASE WHEN h.connection_id=p.connection_id THEN p.progress
+ WHEN p.request_id IS NOT NULL THEN 'changed' END,'approved')
+ FROM device_requests r JOIN worker_hosts h ON h.id=r.host_id
+ LEFT JOIN request_progress p ON p.request_id=r.id
+ WHERE r.host_id=? AND r.id IN (?`+strings.Repeat(",?", len(tags)-1)+")", args...)
 	if err != nil {
 		return ""
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id string
+		var id, progress string
 		var decision sql.NullString
-		if rows.Scan(&id, &decision) != nil {
+		if rows.Scan(&id, &decision, &progress) != nil {
 			return ""
 		}
 		i, ok := index[id]
@@ -95,7 +99,7 @@ func deviceRequestDecisions(ctx context.Context, q store.Querier, hostID, query 
 		case !decision.Valid:
 			pairs[i] = tags[i] + "=pending"
 		case decision.String == "approve":
-			pairs[i] = tags[i] + "=approved"
+			pairs[i] = tags[i] + "=" + progress
 		case decision.String == "decline":
 			pairs[i] = tags[i] + "=declined"
 		default:
@@ -486,13 +490,20 @@ func (s *Service) recordDeviceRequest(ctx context.Context, resolve func(store.Qu
 }
 
 type DeviceRequest struct {
-	Proposal    *DeviceProposal `json:"proposal,omitempty"`
-	ID          string          `json:"id"`
-	HostID      string          `json:"hostId"`
-	Hostname    string          `json:"hostname"`
-	Environment string          `json:"environment"`
-	Destination string          `json:"destination"`
-	Created     time.Time       `json:"createdAt"`
+	Progress      string          `json:"progress,omitempty"`
+	CertificateID string          `json:"certificateId,omitempty"`
+	ConsumerID    string          `json:"consumerId,omitempty"`
+	BindingID     string          `json:"bindingId,omitempty"`
+	IssueJobID    string          `json:"issueJobId,omitempty"`
+	VersionID     string          `json:"versionId,omitempty"`
+	DeliveryID    string          `json:"deliveryId,omitempty"`
+	Proposal      *DeviceProposal `json:"proposal,omitempty"`
+	ID            string          `json:"id"`
+	HostID        string          `json:"hostId"`
+	Hostname      string          `json:"hostname"`
+	Environment   string          `json:"environment"`
+	Destination   string          `json:"destination"`
+	Created       time.Time       `json:"createdAt"`
 }
 
 func (a Acting) DeviceRequests(ctx context.Context) ([]DeviceRequest, error) {
@@ -500,12 +511,16 @@ func (a Acting) DeviceRequests(ctx context.Context) ([]DeviceRequest, error) {
 		return nil, err
 	}
 	rows, err := a.s.DB.SQL().QueryContext(ctx, `SELECT r.id,h.id,h.hostname,h.environment,r.destination,r.created_ms,
+ CASE WHEN r.decision IS NULL THEN '' WHEN l.request_id IS NULL THEN 'approved'
+ WHEN l.connection_id=h.connection_id THEN l.progress ELSE 'changed' END,
+ COALESCE(l.certificate_id,''),COALESCE(l.consumer_id,''),COALESCE(l.binding_id,''),COALESCE(l.issue_job_id,''),COALESCE(l.version_id,''),COALESCE(l.deployment_id,''),
  coalesce(p.purpose,''),coalesce(p.selection,''),coalesce(o.operation_id,''),coalesce(o.observed_ms,0),o.result,
  CASE WHEN p.request_id IS NOT NULL AND h.state='active' THEN coalesce(o.operation_id=(`+inventoryByHost+"r.host_id"+newestFirst+`),0) ELSE 0 END
  FROM device_requests r JOIN worker_hosts h ON h.id=r.host_id
- LEFT JOIN device_request_proposals p ON p.request_id=r.id
+ LEFT JOIN request_progress l ON l.request_id=r.id
+ LEFT JOIN device_request_proposals p ON p.request_id=r.id AND r.decision IS NULL
  LEFT JOIN worker_observations o ON o.operation_id=p.operation_id AND o.host_id=h.id AND o.kind='inventory' AND o.binding=''
- WHERE r.decision IS NULL ORDER BY r.created_ms,r.id`)
+ WHERE r.decision IS NULL OR r.decision='approve' ORDER BY r.created_ms,r.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -518,7 +533,7 @@ func (a Acting) DeviceRequests(ctx context.Context) ([]DeviceRequest, error) {
 		var raw []byte
 		var p requesttrack.Proposal
 		var latest bool
-		if err = rows.Scan(&d.ID, &d.HostID, &d.Hostname, &d.Environment, &d.Destination, &ms, &p.Purpose, &p.Selection, &op, &observed, &raw, &latest); err != nil {
+		if err = rows.Scan(&d.ID, &d.HostID, &d.Hostname, &d.Environment, &d.Destination, &ms, &d.Progress, &d.CertificateID, &d.ConsumerID, &d.BindingID, &d.IssueJobID, &d.VersionID, &d.DeliveryID, &p.Purpose, &p.Selection, &op, &observed, &raw, &latest); err != nil {
 			return nil, err
 		}
 		d.Created = time.UnixMilli(ms).UTC()

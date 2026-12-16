@@ -27,7 +27,7 @@ test('every id in the page is unique, and the header parts exist once', () => {
   for (const id of ['find-task', 'open-alerts', 'operator-identity', 'menu-account', 'nav-toggle-label'])
     assert.equal(ids.filter((x) => x === id).length, 1, id);
   // The header buttons keep a text name when their label is hidden visually.
-  assert.match(page, /id="find-task"[\s\S]*?<span class="header-label">Find a task<\/span>/);
+  assert.match(page, /id="find-task"[\s\S]*?<span class="header-label">Search<\/span>/);
   assert.match(page, /id="open-alerts"[\s\S]*?<span class="header-label">Alerts<\/span>/);
   assert.equal((page.match(/name="appearance"/g) || []).length, 3, 'one appearance group in the shell');
 });

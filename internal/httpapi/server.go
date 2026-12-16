@@ -220,6 +220,8 @@ func (s *Server) routes() []route {
 
 		{get, "/api/v1/ca-profiles", false, authz.Read, s.listCAProfiles},
 		{post, "/api/v1/ca-profiles", false, authz.Manage, s.createCAProfile},
+		{put, "/api/v1/ca-profiles/{id}", false, authz.Manage, s.updateCAProfile},
+		{post, "/api/v1/ca-profiles/{id}/test", false, authz.Manage, s.testCAProfile},
 		{del, "/api/v1/ca-profiles/{id}", false, authz.Manage, s.deleteCAProfile},
 		{post, "/api/v1/ca-profiles/adcs", false, authz.Manage, s.createADCSProfile},
 		{put, "/api/v1/ca-profiles/{id}/adcs", false, authz.Manage, s.updateADCSProfile},
@@ -286,6 +288,8 @@ func (s *Server) routes() []route {
 		{put, "/api/v1/certificates/{id}/paused", false, authz.Manage, s.pauseCertificate},
 		{put, "/api/v1/certificates/{id}/archived", false, authz.Manage, s.archiveCertificate},
 		{post, "/api/v1/certificates/{id}/replacement", false, authz.Manage, s.replaceCertificateNames},
+		{post, "/api/v1/certificates/{id}/revisions/preview", false, authz.Manage, s.previewCertificateRevision},
+		{post, "/api/v1/certificates/{id}/revisions", false, authz.Manage, s.createCertificateRevision},
 
 		{put, "/api/v1/discovery/networks", false, authz.Manage, s.setDiscoveryNetworks},
 		{get, "/api/v1/discovery/sources", false, authz.Read, s.discoverySources},
@@ -324,6 +328,8 @@ func (s *Server) routes() []route {
 		{put, "/api/v1/consumers/{id}/delivery-window", false, authz.Manage, s.setDeliveryWindow},
 		{post, "/api/v1/consumers/{id}/move", false, authz.Manage, s.moveConsumer},
 		{put, "/api/v1/consumers/{id}/owner-team", false, authz.Manage, s.setConsumerOwnerTeam},
+		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/switch-preview", false, authz.Manage, s.previewBindingSwitch},
+		{put, "/api/v1/consumers/{id}/bindings/{bindingId}/certificate", false, authz.Manage, s.switchBinding},
 		{post, "/api/v1/consumers/{id}/bindings", false, authz.Manage, s.createBinding},
 		{put, "/api/v1/consumers/{id}/bindings/{bindingId}/endpoints", false, authz.Manage, s.setBindingEndpoints},
 		{del, "/api/v1/consumers/{id}/bindings/{bindingId}", false, authz.Manage, s.removeBinding},

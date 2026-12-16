@@ -44,6 +44,7 @@
     agent_update: 'Install the reviewed agent release on a host',
     dns_test: 'Test a DNS provider',
     ca_activate: 'Activate a VERNIMP CA certificate',
+    acme_revoke_version: 'Revoke an ACME certificate version',
     ca_revoke: 'Revoke an issued certificate version',
     ca_template_logon: 'Allow Kerberos KDC authentication and smart card logon on a CA',
     certificate_template_assign: 'Change the template version used by the selected certificates',
@@ -66,11 +67,13 @@
     dns_profile: 'DNS provider', ca_profile: 'Certificate authority', deployment: 'Delivery', binding_place: 'Destination', worker_host: 'Host', renewal_job: 'Scheduled renewal', job_attempt: 'Job attempt',
     adoption_environment: 'Environment on adoption',
     binding_initialization: 'First setup',
+    revocation_reason: 'Revocation reason',
     version: 'Certificate version',
     certificate_template_version: 'Template version',
     ca_certificate: 'CA certificate',
     acme_profile: 'ACME profile',
     acme_account: 'ACME account',
+    certificate_request: 'Certificate request',
   };
   /** The server writes the place a pairing creates as the kind, a space and its parameters as JSON. */
   const placeName = (id) => {
@@ -118,7 +121,7 @@
   const person = (id) => people.get(id) || id;
 
   /** id -> name and environment, for the objects an approval can name. */
-  async function lookup({ bindings = false } = {}) {
+  async function lookup() {
     const map = new Map();
     const add = (type, list) => list.forEach((x) => map.set(type + ':' + x.id, { name: x.name, environment: x.environment }));
     const scoped = V.app.session?.user?.role === 'scoped';
@@ -136,10 +139,6 @@
       // Best effort as well: a list that cannot be read must not take the names already found with it.
       const [acme] = await Promise.all([(api.isSample() ? Promise.resolve({ profiles: [] }) : api.call('acmeProfiles')).catch(() => ({ profiles: [] })), loadPeople().catch(() => {})]);
       add('acme_profile', acme.profiles || []);
-    }
-    if (bindings) {
-      const details = await Promise.all(k.consumers.map((x) => api.call('consumer', { params: { id: x.id } })));
-      for (const d of details) for (const b of d.bindings) map.set('binding:' + b.id, { name: `${d.name}: ${b.label}`, environment: d.environment });
     }
     return map;
   }
@@ -214,7 +213,11 @@
   // ---- the dialog -----------------------------------------------------------------------------
   const isAdmin = () => V.ui.role() === 'admin';
 
-  // The administrator choices at password sign-in, each with the single-use approval actions it may
+  const LDAP_HINT = 'Enter your LDAP password for each approval so VERNIMP can check your current role.';
+  const WINDOW_HINT = 'After you confirm, you can approve other eligible actions in this session for 10 minutes. Review each one separately.';
+  const interactiveNote = () => html`${V.confirm.note()}<p class="hint confirm-note">${WINDOW_HINT}</p>`;
+
+  // The local administrator choices at password sign-in, each with the single-use approval actions it may
   // confirm. flag is the session field the server sets only when that choice holds for this session;
   // a missing field (an older server, or a session from before the upgrade) means it does not.
   const SESSION_CHOICES = [
@@ -328,11 +331,15 @@
       const typedName = () => !spec.prepareOnly && V.confirm.rule(state.session, actionRule()).typedName;
       const expectedName = () => spec.typedTarget || confirmTarget()?.name;
       // Which sign-in choice may confirm this approval, if any. Each choice covers only its own actions and
-      // none stands in for another: orders never confirm a host, and no choice allows delivery or pairing.
+      // none stands in for another. Orders can include delivery as part of a named reissue.
       const sessionChoice = () => sessionChoiceFor(state.need?.action);
-      const sessionEligible = () => !!sessionChoice();
-      const sessionOrder = () => sessionEligible() && state.session?.[sessionChoice().flag] === true && !V.confirm.microsoft();
+      const sessionEligible = () => state.session?.user?.source === 'local' && !!sessionChoice();
+      const sessionOrder = () => sessionEligible() && state.session[sessionChoice().flag] === true;
       const proof = () => V.confirm.recent(state.session, actionRule());
+      const passwordHint = () => {
+        if (state.session?.user?.source === 'ldap') return LDAP_HINT;
+        return sessionEligible() ? `${WINDOW_HINT} To use your whole session next time, select “${sessionChoice().label}” at sign-in.` : WINDOW_HINT;
+      };
       const typedField = () => html`<div class="field approval-confirm">
         <label for="approval-confirm">Type <strong class="approval-expected">${expectedName()}</strong> to confirm</label>
         <input id="approval-confirm" autocomplete="off" value="${state.typed}" aria-describedby="approval-confirm-error" aria-required="true" />
@@ -404,11 +411,11 @@
                   <p class="hint" id="approval-reason-hint">Recorded in Approvals and History.</p>
                 </div>
                 ${sessionOrder() ? V.confirm.orderNote() : proof() ? V.confirm.recentNote(proof()) : V.confirm.microsoft()
-                  ? V.confirm.note()
+                  ? interactiveNote()
                   : html`<div class="field">
                       <label for="approval-password">${V.confirm.passwordName()}, to approve it <span class="field-flag">required</span></label>
                       <input id="approval-password" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" aria-describedby="approval-password-hint approval-password-error" aria-required="true" />
-                      <p class="hint" id="approval-password-hint">${sessionEligible() ? `This sign-in requires another confirmation. Next time, select “${sessionChoice().label}” when signing in.` : 'Your password is sent once to confirm this action.'}</p>
+                      <p class="hint" id="approval-password-hint">${passwordHint()}</p>
                       <p class="field-error" id="approval-password-error" role="alert"></p>
                     </div>`}`;
         return html`<section class="approval approval-needed" aria-labelledby="approval-heading">
@@ -1085,7 +1092,7 @@
       if (!isOpen()) return;
       const rows = preview.bindings;
       const previous = preview.previous;
-      const useLogin = session.renewalConfirm === true && !V.confirm.microsoft() && !previous?.approverDisabled;
+      const useLogin = session.user?.source === 'local' && session.renewalConfirm === true && !previous?.approverDisabled;
       const recent = !previous?.approverDisabled && V.confirm.recent(session, 'standing');
       const fresh = v => previous?.approverDisabled || (previous?.expiresAt && !v.endDate);
       const needsPassword = v => !V.confirm.microsoft() && (fresh(v) || (!useLogin && !recent));
@@ -1127,8 +1134,8 @@
             validate: (v) => Date.parse(v) > clock.now() && new Date(v).getFullYear() <= 9999 ? '' : 'Choose a future end date and time.' },
           { name: 'reason', label: 'Reason', type: 'text', value: review?.reason, hint: 'Optional. Shown on the Approvals screen and kept in the history.' },
           ...(!V.confirm.microsoft() && (previous?.expiresAt || needsPassword({})) ? [{ name: 'password', label: `${V.confirm.passwordName()}, to approve it`, type: 'secret', required: true, showWhen: needsPassword,
-            hint: previous?.approverDisabled ? 'The approver no longer has global administrator access. Confirm again to replace this approval.' : previous?.expiresAt
-              ? 'Removing the end date requires a fresh confirmation.' : 'Next time, select “Unattended renewal and delivery approvals” when signing in to confirm with that session.' }] : []),
+            hint: session.user?.source === 'ldap' ? LDAP_HINT : previous?.approverDisabled ? 'The approver no longer has global administrator access. Confirm again to replace this approval.' : previous?.expiresAt
+              ? 'Removing the end date requires a fresh confirmation.' : 'Standing approvals need a fresh confirmation unless you selected “Unattended renewal and delivery approvals” at sign-in.' }] : []),
         ],
         async onSubmit(v, { keyFor }) {
           if (destinations.reading()) throw new api.ApiError('Wait for the published URLs and review them before approving.');
@@ -1201,7 +1208,8 @@
         destinations.counts(host, bindingIds);
         const force = fresh({ endDate });
         const proofNote = $('#standing-proof', host);
-        if (proofNote) put(proofNote, force ? V.confirm.note() : useLogin ? V.confirm.orderNote() : recent ? V.confirm.recentNote(recent) : V.confirm.note());
+        if (proofNote) put(proofNote, !force && useLogin ? V.confirm.orderNote() : !force && recent ? V.confirm.recentNote(recent)
+          : session.user?.source === 'ldap' ? '' : interactiveNote());
         const password = $('#standing-form-password', host);
         if (password && !needsPassword({ endDate })) password.value = '';
         if (previous) {
@@ -1280,7 +1288,8 @@
       policyAction: removeEndDate ? 'remove_end_date' : 'reconfirm_standing',
       change: { removeEndDate },
       body: (async () => {
-        const [{ approvals }, map] = await Promise.all([api.call('approvals'), lookup({ bindings: true })]);
+        const { approvals, objectLabels } = await api.call('approvals');
+        const map = approvalMap(objectLabels);
         const a = approvals.find((item) => item.id === params.id && item.state === 'active');
         if (!a) throw new Error('This approval is no longer active.');
         const c = await api.call('certificate', { params: { id: a.certificateId } });
@@ -1314,18 +1323,55 @@
   );
 
   // ---- the approvals screen -------------------------------------------------------------------
-  const STATE_CHIP = { active: ['success', 'Active'], used: ['neutral', 'Used'], revoked: ['neutral', 'Revoked'], expired: ['warning', 'Expired'], scope_changed: ['warning', 'Scope changed'] };
-  const USED_BY = [
-    [/^job_/, (id) => html`Job <a href="#jobs/${id}">${id}</a>`],
-    [/^binding:/, (id, map) => html`The pairing ${map.get('binding:' + id.slice(8))?.name || id.slice(8)}`],
-    [/^dns_profile:/, (id, map) => html`The test of ${map.get('dns_profile:' + id.slice(12))?.name || id.slice(12)}`],
-    [/^connection_profile:/, (id, map) => html`The new pins of ${map.get('connection_profile:' + id.slice(19))?.name || id.slice(19)}`],
-  ];
-  const usedBy = (approval, map) => {
-    if (!approval.usedBy) return '';
-    const rule = USED_BY.find(([pattern]) => pattern.test(approval.usedBy));
-    return rule ? rule[1](approval.usedBy, map) : approval.usedBy;
-  };
+  const STATE_CHIP = { active: ['success', 'Active'], used: ['neutral', 'Used'], revoked: ['neutral', 'Revoked'], expired: ['warning', 'Expired'], scope_changed: ['warning', 'Scope changed'], superseded: ['neutral', 'Replaced'] };
+  const approvalMap = (labels = {}) => new Map(Object.entries(labels).map(([key, name]) => [key, { name }]));
+
+  // The list uses only this response's names, never names cached by a previous session.
+  function displayName(map, type, id, templates) {
+    if (type === 'job_attempt') return 'Attempt ' + id.split(':').at(-1);
+    if (type === 'certificate_request') return 'Request portal';
+    if (type === 'ca_certificate') {
+      try { return 'Generation ' + JSON.parse(id).generation; } catch { return 'Generation unavailable'; }
+    }
+    if (['certificate_template_version', 'adoption_environment', 'binding_initialization', 'binding_place'].includes(type))
+      return nameOf(map, type, id, templates);
+    return map.get(type + ':' + id)?.name || 'Name unavailable';
+  }
+
+  function jobLink(id, jobs) {
+    const job = jobs[id];
+    return html`<a href="#jobs/${encodeURIComponent(id)}">${job && views.job?.title(job) || 'View job'}${job?.createdAt && ' · ' + V.ui.dateTime(job.createdAt)}</a>`;
+  }
+
+  function usedBy(a, map, jobs) {
+    if (!a.usedBy) return '';
+    if (a.usedBy.startsWith('job_')) return jobLink(a.usedBy, jobs);
+    const target = map.get(a.usedBy)?.name;
+    return target || ACTION_WORDS[a.action] || 'Approval used';
+  }
+
+  // Retain identifiers for support without making them the row labels. Composite
+  // references can contain serialized settings, so only include simple IDs.
+  function references(a) {
+    const refs = new Map();
+    const add = (type, id) => {
+      if (id && /^[\w.-]+$/.test(id)) refs.set(type + ':' + id, [type, id]);
+    };
+    add('certificate', a.certificateId);
+    add('ca_profile', a.caProfileId);
+    for (const id of a.bindingIds || []) add('binding', id);
+    for (const o of a.objects) if (!['certificate_template_version', 'adoption_environment'].includes(o.type)) add(o.type, o.id);
+    return html`<details class="history-detail" data-detail="approval-${a.id}">
+      <summary>References</summary>
+      <dl>
+        <div><dt>Approval</dt><dd><code class="break">${a.id}</code></dd></div>
+        ${a.supersededBy && html`<div><dt>Replaced by</dt><dd><code class="break">${a.supersededBy}</code></dd></div>`}
+        ${Array.from(refs.values(), ([type, id]) => html`<div><dt>${TYPE_WORDS[type] || type}</dt><dd><code class="break">${id}</code></dd></div>`)}
+        ${a.usedBy && html`<div><dt>Used for</dt><dd><code class="break">${a.usedBy}</code></dd></div>`}
+        ${a.reason && !typedReason(a) && html`<div><dt>Recorded reason</dt><dd>${a.reason}</dd></div>`}
+      </dl>
+    </details>`;
+  }
 
   /**
    * The reason of an approval, when a person wrote one. Single-use approvals given before the dialog had a
@@ -1349,91 +1395,132 @@
   }
 
   function whatItNames(a, map) {
-    if (a.action === 'reissue_deliver') return html`<strong>Reissue and deliver ${nameOf(map, 'certificate', a.certificateId)}</strong>
-      <small>${a.bindingIds.map((id) => nameOf(map, 'binding', id)).join(', ')}</small>`;
+    if (a.action === 'reissue_deliver') return html`<strong>Reissue and deliver ${displayName(map, 'certificate', a.certificateId)}</strong>
+      <small>${a.bindingIds.map((id) => displayName(map, 'binding', id)).join(', ')}</small>`;
     if (a.action === 'acme_enroll') {
       const profile = a.objects.find((o) => o.type === 'acme_profile');
       return html`<strong>ACME enrollment grant</strong>
-        ${profile && html`<small><a href="#settings/acme/${encodeURIComponent(profile.id)}">${nameOf(map, profile.type, profile.id)}</a></small>`}`;
+        ${profile && html`<small><a href="#settings/acme/${encodeURIComponent(profile.id)}">${displayName(map, profile.type, profile.id)}</a></small>`}`;
     }
     if (a.kind === 'standing' && a.action === 'agent_update')
-      return html`<strong>Automatic agent updates</strong><small>${a.objects.map((o) => nameOf(map, o.type, o.id)).join(', ')}</small>`;
+      return html`<strong>Automatic agent updates</strong><small>${a.objects.map((o) => displayName(map, o.type, o.id)).join(', ')}</small>`;
     if (a.kind === 'standing')
-      return html`<strong>Unattended renewal of ${nameOf(map, 'certificate', a.certificateId)}</strong>
-        <small>CA: ${nameOf(map, 'ca_profile', a.caProfileId)}</small>
-        <small>${a.bindingIds.length ? 'May deliver to: ' + a.bindingIds.map((id) => nameOf(map, 'binding', id)).join('; ') : 'Delivers nowhere by itself'}</small>
+      return html`<strong>${a.actions.includes('renew') ? 'Unattended renewal of' : 'Unattended delivery of'} ${displayName(map, 'certificate', a.certificateId)}</strong>
+        ${a.caProfileId && html`<small>CA: ${displayName(map, 'ca_profile', a.caProfileId)}</small>`}
+        <small>${a.bindingIds.length ? 'May deliver to: ' + a.bindingIds.map((id) => displayName(map, 'binding', id)).join('; ') : 'Delivers nowhere by itself'}</small>
         <small>Allows: ${a.actions.map((x) => lcFirst((STANDING_WORDS[x] && STANDING_WORDS[x][0]) || ACTION_WORDS[x] || x)).join('; ')}</small>`;
     const release = a.objects.find((o) => o.type === 'agent_release');
     const host = a.objects.find((o) => o.type === 'worker_host');
     if (release && host) {
-      return html`<strong>${ACTION_WORDS[a.action]}</strong><small>Host ${nameOf(map, host.type, host.id)}</small>${agentRelease(release.id)}`;
+      return html`<strong>${ACTION_WORDS[a.action]}</strong><small>Host ${displayName(map, host.type, host.id)}</small>${agentRelease(release.id)}`;
     }
     return html`<strong>${ACTION_WORDS[a.action] || a.action}</strong>
-      <small>${a.objects.map((o) => `${TYPE_WORDS[o.type] || o.type}: ${nameOf(map, o.type, o.id, a.templateVersionLabels)}`).join('; ')}</small>`;
+      <small>${a.objects.map((o) => `${TYPE_WORDS[o.type] || o.type}: ${displayName(map, o.type, o.id, a.templateVersionLabels)}`).join('; ')}</small>`;
+  }
+
+  function usage(a, map, jobs) {
+    if (a.kind !== 'standing') {
+      if (a.usedAt) return html`${usedBy(a, map, jobs.byId)}<small>${when(a.usedAt)}</small>`;
+      return a.state === 'active' ? 'Not used yet' : '';
+    }
+    if (a.action === 'agent_update') return html`<a href="#hosts">See host updates</a>`;
+    if (a.action === 'acme_enroll') return 'Enrollment and renewal';
+    const under = jobs.byApproval[a.id] || [];
+    if (!under.length) return 'No jobs in this list';
+    return html`${under.length} job${under.length === 1 ? '' : 's'}
+      ${under.slice(0, 4).map((id) => html`<small>${jobLink(id, jobs.byId)}</small>`)}`;
+  }
+
+  function approvalActions(a, map) {
+    if (a.usedAt || !['active', 'scope_changed'].includes(a.state)) return '';
+    const renewal = a.kind === 'standing' && !a.action;
+    const label = a.action === 'acme_enroll' ? 'the ACME enrollment grant'
+      : renewal ? `the standing approval of ${displayName(map, 'certificate', a.certificateId)}`
+      : lcFirst(ACTION_WORDS[a.action] || a.action);
+    return html`<div class="actions">
+      ${renewal && a.state === 'active' && standingChanges(a)}
+      ${button('Revoke…', { action: 'revoke-approval', data: { id: a.id, name: a.revokeName, label }, tone: 'danger', allowed: isAdmin(), reason: roleReason('manage') })}
+    </div>`;
+  }
+
+  function approvalRows({ approvals, objectLabels, map = approvalMap(objectLabels), jobIndex = indexJobs([]) }) {
+    const shown = approvals.filter((a) => (!V.approvalFilter || a.state === V.approvalFilter) && (!V.approvalKindFilter || a.kind === V.approvalKindFilter));
+    const count = `${shown.length} of ${approvals.length} approval${approvals.length === 1 ? '' : 's'}`;
+    const rows = shown.map((a) => {
+      const [tone, text] = a.supersededBy ? ['neutral', 'Replaced'] : STATE_CHIP[a.state] || ['neutral', a.state];
+      const standing = a.kind === 'standing';
+      const portal = a.objects.some((o) => o.type === 'certificate_request' && a.reason === 'Certificate request ' + o.id);
+      return [
+        html`${chip(tone, text)}<small>${standing ? 'Standing' : 'Single-use'}</small>`,
+        html`${whatItNames(a, map)}
+          ${typedReason(a) && html`<div class="approval-reason"><strong>Reason</strong> ${portal ? 'Approved through the request portal' : a.reason}</div>`}
+          ${references(a)}`,
+        html`${a.createdByName || (V.ui.role() === 'scoped' ? 'Hidden for team access' : 'Name unavailable')}<small>${when(a.createdAt)}</small>
+          ${a.confirmedBy && html`<small>Re-confirmed by ${a.confirmedByName || 'Name unavailable'}</small>`}
+          ${a.auto && a.via === 'mcp' && html`<small>Automatic MCP grant</small>`}`,
+        a.state === 'revoked' ? html`Revoked ${a.revokedAt && when(a.revokedAt)}${a.revokedByName && html`<small>by ${a.revokedByName}</small>`}` : a.expiresAt ? when(a.expiresAt) : 'No end date',
+        usage(a, map, jobIndex),
+        approvalActions(a, map),
+      ];
+    });
+    return { count, body: rows.length
+      ? table(['State', 'What it names', 'Given by', fit('Ends'), 'Used for', ''], rows, 'Approvals, newest first')
+      : empty('No matching approvals', 'Choose another state or kind to see more approvals.') };
+  }
+
+  function indexJobs(jobs) {
+    // The shell compares JSON on refresh. Maps would hide a new job or a rename.
+    const byId = Object.create(null);
+    const byApproval = Object.create(null);
+    for (const job of jobs) {
+      if (!job.approvalId) continue;
+      byId[job.id] = job;
+      (byApproval[job.approvalId] ||= []).push(job.id);
+    }
+    return { byId, byApproval };
   }
 
   views.approvals = {
     section: 'approvals',
     title: 'Approvals',
     async load() {
-      const [{ approvals }, { jobs }, map] = await Promise.all([api.call('approvals'), api.call('jobs'), lookup({ bindings: true })]);
-      return { approvals, jobs, map };
+      const [{ approvals, objectLabels }, { jobs }] = await Promise.all([api.call('approvals'), api.call('jobs')]);
+      return { approvals, jobIndex: indexJobs(jobs), objectLabels };
     },
-    render({ approvals, jobs, map }) {
+    render(data) {
+      const { approvals } = data;
       const filter = V.approvalFilter || '';
       const kind = V.approvalKindFilter || '';
-      const shown = approvals.filter((a) => (!filter || a.state === filter) && (!kind || a.kind === kind));
-      const running = (a) => jobs.filter((j) => j.approvalId === a.id);
-      const admin = isAdmin();
+      const results = approvalRows(data);
       return html`${title('Approvals', 'What an administrator approved, who gave it, when, and how it was used. Newest first.')}
         ${panel('All approvals', approvals.length
           ? html`<div class="filter-row">
                 <span class="filter-field">
                   <label for="approval-filter">Show</label>
-                  <select id="approval-filter" data-approval-filter>${[['', 'Every approval'], ['active', 'Active'], ['used', 'Used'], ['revoked', 'Revoked'], ['expired', 'Expired'], ['scope_changed', 'Scope changed']].map(([v, l]) => html`<option value="${v}" ${v === filter && html`selected`}>${l}</option>`)}</select>
+                  <select id="approval-filter" data-approval-filter>${[['', 'Every approval'], ...Object.entries(STATE_CHIP).map(([v, [, label]]) => [v, label])].map(([v, l]) => html`<option value="${v}" ${v === filter && html`selected`}>${l}</option>`)}</select>
                 </span>
                 <span class="filter-field">
                   <label for="approval-kind-filter">Kind</label>
                   <select id="approval-kind-filter" data-approval-kind-filter>${[['', 'Single-use and standing'], ['single_use', 'Single-use'], ['standing', 'Standing']].map(([v, l]) => html`<option value="${v}" ${v === kind && html`selected`}>${l}</option>`)}</select>
                 </span>
+                <span class="filter-hint" id="approval-count" role="status">${results.count}</span>
               </div>
-              ${shown.length
-                ? table(['State', 'What it names', 'Given', fit('Ends'), 'Used for', ''],
-                    shown.map((a) => {
-                      const [tone, text] = a.supersededBy ? ['neutral', 'Replaced'] : STATE_CHIP[a.state] || ['neutral', a.state];
-                      const under = a.kind === 'standing' ? running(a) : [];
-                      return [
-                        html`${chip(tone, text)}${a.supersededBy && html`<small>Replaced by <code class="break">${a.supersededBy}</code></small>`}<small>${a.kind === 'standing' ? 'Standing' : 'Single-use'}</small><small><code title="${a.id}">${a.id.slice(0, 12)}…</code></small>`,
-                        whatItNames(a, map),
-                        html`${person(a.createdBy)}<small>${when(a.createdAt)}</small>${a.confirmedBy && html`<small>Re-confirmed by ${person(a.confirmedBy)}</small>`}${a.auto && a.via === 'mcp' && html`<small>Automatic MCP grant</small>`}${typedReason(a) && html`<small class="approval-reason">${a.reason}</small>`}`,
-                        a.state === 'revoked' ? html`Revoked ${when(a.revokedAt)}<small>by ${person(a.revokedBy)}</small>` : a.expiresAt ? when(a.expiresAt) : 'No end date',
-                        a.kind === 'standing' && a.action === 'agent_update' ? html`<a href="#hosts">See host updates</a>` : a.kind === 'standing'
-                          ? a.action === 'acme_enroll' ? 'Enrollment and renewal'
-                          : under.length ? html`${under.length} job${under.length === 1 ? '' : 's'}<small>${under.slice(0, 4).map((j) => html`<a href="#jobs/${j.id}">${j.id.slice(0, 12)}…</a> `)}</small>` : 'No job yet'
-                          : a.usedAt ? html`${usedBy(a, map)}<small>${when(a.usedAt)}</small>` : a.state === 'active' ? 'Not used yet' : '',
-                        (a.state === 'active' || a.state === 'scope_changed') && !a.usedAt
-                          ? html`<div class="actions">${a.kind === 'standing' && a.state === 'active' && !a.action && standingChanges(a)}
-                            ${button('Revoke…', { action: 'revoke-approval', data: { id: a.id, name: a.revokeName, label: a.action === 'acme_enroll' ? 'the ACME enrollment grant' : a.kind === 'standing' && !a.action ? `the standing approval of ${nameOf(map, 'certificate', a.certificateId)}` : lcFirst(ACTION_WORDS[a.action] || a.action) }, tone: 'danger', allowed: admin, reason: roleReason('manage') })}</div>`
-                          : '',
-                      ];
-                    }), 'Approvals, newest first')
-                : empty('Nothing in this state', 'Choose another state above to see the rest.')}`
+              <div id="approval-rows">${results.body}</div>`
           : empty('No approval has been given', 'Give an approval from the action that needs it, or from a production certificate for unattended renewal.'),
           { count: approvals.length })}`;
     },
-    bind(root) {
+    bind(root, data) {
       const select = $('#approval-filter', root);
-      if (select)
-        select.onchange = () => {
-          V.approvalFilter = select.value;
-          V.app.reload();
-        };
       const kind = $('#approval-kind-filter', root);
-      if (kind)
-        kind.onchange = () => {
-          V.approvalKindFilter = kind.value;
-          V.app.reload();
-        };
+      if (!select || !kind) return;
+      // Keep both native controls mounted, including focus and keyboard navigation.
+      select.onchange = kind.onchange = () => {
+        V.approvalFilter = select.value;
+        V.approvalKindFilter = kind.value;
+        const results = approvalRows(data);
+        put($('#approval-rows', root), results.body);
+        $('#approval-count', root).textContent = results.count;
+      };
     },
   };
 

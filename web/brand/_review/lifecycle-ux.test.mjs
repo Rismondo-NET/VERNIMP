@@ -12,7 +12,7 @@ function consoleFor(role, scripts, origin = 'https://console.example.test') {
     confirm: { note: () => '' }, handlers,
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', ...scripts]) {
+  for (const script of ['ui', 'inventory', ...scripts]) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
     if (script === 'ui') V.ui.openModal = (html) => { V.modal = html.text; };
   }
@@ -1097,6 +1097,52 @@ test('current endpoint evidence takes precedence over a successful delivery to a
   assert.doesNotMatch(V.views.consumer.render(consumer).text, /All good\./);
 });
 
+test('a stopped renewal cannot relabel a previous binding check as proof of the new version', () => {
+  const V = consoleFor('viewer', ['model', 'pieces', 'causes', 'views-certs', 'views-ops']);
+  V.ui.clock.now = () => Date.parse('2026-01-03T00:00:00Z');
+  V.connections = { identitySummary: () => '' };
+  const versions = [2, 1].map(number => ({ number, fingerprint: String(number).repeat(64), notAfter: '2026-03-01T00:00:00Z' }));
+  const probe = Object.freeze({ bindingId: 'site', host: 'login.example.test', port: 443,
+    configuredReadAt: '2026-01-01T10:00:00Z', checkedAt: '2026-01-01T10:01:00Z',
+    configuredFingerprint: versions[1].fingerprint, servedFingerprint: versions[1].fingerprint,
+    fingerprintMatch: true, nameMatch: true, chainResult: 'trusted' });
+  const deployment = { id: 'renewal', jobId: 'job', mode: 'deploy', state: 'failed', stage: 'issued',
+    versionNumber: 2, versionFingerprint: versions[0].fingerprint, issuedAt: '2026-01-02T10:00:00Z',
+    bindings: [], endpoints: [], error: 'Credential rejected' };
+  const binding = { id: 'site', label: 'Site', certificateId: 'cert', versions, deployment, endpoints: [probe] };
+  const consumer = { id: 'web', name: 'Web', capabilities: [], bindings: [binding] };
+  const render = () => V.views.consumer.render(consumer).text;
+  const prior = render();
+  assert.match(prior, /Served on the wire[\s\S]*Version 1\. Seen by this server/);
+  assert.match(prior, /status-chip neutral">Prior check only/);
+  assert.doesNotMatch(prior, /Serves version 2/);
+  assert.equal(V.model.bindingVerified(binding), false);
+
+  // Even a new probe of the previous plan cannot prove this unplanned delivery.
+  const later = { ...probe, checkedAt: '2026-01-02T10:01:00Z' };
+  binding.endpoints = [later];
+  assert.match(render(), /Prior check only/);
+  deployment.bindings = [{ bindingId: 'site', verifiable: true }];
+  binding.endpoints = [probe];
+  assert.match(render(), /Prior check only/);
+  binding.endpoints = [later];
+  const details = V.views.deployment.render({ ...deployment, versions, endpoints: [later], observations: [] }).text;
+  for (const screen of [render(), details]) {
+    assert.match(screen, /Does not serve version 2/);
+    assert.doesNotMatch(screen, /Serves version 2/);
+  }
+  const live = { ...later, servedFingerprint: versions[0].fingerprint, chainResult: 'untrusted' };
+  binding.endpoints = [live];
+  assert.match(render(), /status-chip success">Serves version 2[\s\S]*Not trusted/);
+  for (const change of [{ servedFingerprint: null }, { checkedAt: null }, { error: 'timeout' }, { fingerprintMatch: false }, { fingerprintMatch: null }]) {
+    binding.endpoints = [{ ...live, ...change }];
+    assert.doesNotMatch(render(), /Serves version 2/);
+  }
+  binding.endpoints = [live];
+  deployment.versionFingerprint = '';
+  assert.doesNotMatch(render(), /Serves version 2/);
+});
+
 test('a stopped delivery links to the affected binding and job without offering an unsafe retry', async () => {
   const run = async (role, { access = 'read', owner = 'team', mode = 'deploy', failure, supersededBy } = {}) => {
     const V = consoleFor(role, ['model', 'pieces', 'causes', 'causes/binding', 'views-teams', 'views-ops']);
@@ -1559,13 +1605,13 @@ test('a certificate loads only its destinations without requesting individual co
 test('endpoint comparison labels the three exact leaves and keeps the host nickname separate from the TLS name', () => {
   const V = consoleFor('viewer', ['model', 'pieces']);
   const [a, b, c] = ['a', 'b', 'c'].map(x => x.repeat(64));
-  const d = { versionFingerprint: a, versionNumber: 3, certificateName: 'Expected gateway', bindings: [] };
+  const d = { versionFingerprint: a, versionNumber: 3, certificateName: 'Expected gateway' };
   const versions = [{ fingerprint: a, number: 3, leafNames: { commonName: 'new.example.test', dnsNames: ['www.example.test'] } },
     { fingerprint: b, number: 2, leafNames: { commonName: 'old.example.test' } }];
   const worker = { observations: { inventory: { result: { certificates: [
     { fingerprint: b.toUpperCase(), details: { friendly_name: 'Local listener', common_name: 'old.example.test' } },
     { fingerprint: a, details: { friendly_name: 'New listener' } }] } } } };
-  const ep = { host: 'www.example.test', port: 443, configuredFingerprint: b, servedFingerprint: c,
+  const ep = { host: 'www.example.test', port: 443, configuredFingerprint: b, servedFingerprint: c, checkedAt: '2026-01-01T10:00:00Z',
     servedNames: { commonName: 'other.example.test', dnsNames: ['other.example.test', '<script>'] }, fingerprintMatch: false };
   const render = e => V.pieces.endpointBlock(e, d, versions, worker).text;
   const sections = render(ep).split(/Intended|Configured on the system|Served on the wire/);
@@ -1574,6 +1620,7 @@ test('endpoint comparison labels the three exact leaves and keeps the host nickn
   assert.match(sections[3], /other\.example[\s\S]*Does not serve version 3/);
   assert.doesNotMatch(sections[3], /Local listener|New listener|Expected gateway|<script>/);
   const same = render({ ...ep, configuredFingerprint: a, servedFingerprint: a, servedNames: null, fingerprintMatch: true });
+  assert.match(same, /status-chip success">Serves version 3/);
   assert.equal(same.split('New listener').length - 1, 3);
   assert.equal(same.split('new.example.test').length - 1, 3);
   assert.match(render({ ...ep, servedNames: undefined }), /Name not recorded/);

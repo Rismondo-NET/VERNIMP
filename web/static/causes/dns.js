@@ -6,11 +6,11 @@
   register({
     dns_server_not_authoritative: plain('refused', 'the DNS server is not authoritative for the zone', 'Check the zone name of the DNS profile against the zone the server hosts, or set the zone override.', '#settings/dns', 'Open DNS providers'),
     dns_update_refused: plain('refused', 'the DNS server refused the update', 'Check the TSIG key name, algorithm and secret. Then check that the update policy lets this key add and delete TXT records at the exact _acme-challenge name.', '#settings/dns', 'Open DNS providers'),
-    dns_tsig_key_rejected: plain('key', 'the DNS server did not accept the TSIG key', 'Check the key name, the algorithm and the secret. Nothing calls it again until the credential is replaced.', '#settings/dns', 'Open DNS providers'),
+    dns_tsig_key_rejected: { icon: 'key', short: 'the DNS server did not accept the TSIG key', step: V.causes.profileStep },
     dns_tsig_clock_skew: plain('clock', 'the DNS server rejected the time of the update', 'Check time synchronisation on this host and on the DNS server.'),
     dns_cname_missing: plain('refused', 'the challenge name is not delegated', 'Create the DNS record named in the facts, then try again.'),
     dns_account_missing: plain('key', 'the DNS profile has no account for this name', 'Add the account of that name to the credential.', '#settings/dns', 'Open DNS providers'),
-    dns_provider_authentication_failed: plain('key', 'DNS authentication failed', 'Check the credential and its access to the zone.', '#settings/dns', 'Open DNS providers'),
+    dns_provider_authentication_failed: { icon: 'key', short: 'DNS authentication failed', step: V.causes.profileStep },
     dns_provider_throttled: plain('clock', 'the DNS provider asked VERNIMP to wait', 'VERNIMP waits before trying again.'),
     dns_provider_unavailable: plain('refused', 'the DNS provider is unavailable', 'Check the provider service and network access.'),
     dns_provider_response_invalid: plain('refused', 'the DNS provider returned an unusable record set', 'Check the provider service and zone settings.'),

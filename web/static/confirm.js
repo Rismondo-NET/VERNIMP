@@ -26,14 +26,15 @@
   const rule = (session, action) => session?.confirmationRules?.[action] || {};
   function recent(session, action) {
     const proof = session?.recentConfirmation;
+    if (session?.user?.source === 'ldap' || proof?.method === 'ldap') return null;
     const now = V.ui.clock.now();
     return !rule(session, action).fresh && proof && Date.parse(proof.confirmedAt) <= now && now < Date.parse(proof.expiresAt) ? proof : null;
   }
   function recentNote(proof) {
-    const method = proof.method === 'ldap' ? 'your LDAP password' : proof.method === 'password' ? 'your password' : 'your directory sign-in';
+    const method = proof.method === 'password' ? 'your password' : 'your directory sign-in';
     const minutes = Math.floor((V.ui.clock.now() - Date.parse(proof.confirmedAt)) / 60000);
     const when = minutes <= 0 ? 'just now' : `${minutes} minute${minutes === 1 ? '' : 's'} ago`;
-    return html`<p class="hint confirm-note">Confirmed with ${method} ${when}.</p>`;
+    return html`<p class="hint confirm-note">Confirmed with ${method} ${when}. You can reuse this confirmation for eligible approvals for 10 minutes from that time.</p>`;
   }
 
   const orderNote = () => html`<p class="hint confirm-note">You chose to confirm with this sign-in. Review the change before continuing.</p>`;
@@ -151,7 +152,7 @@
         const [markup, session] = await Promise.all([spec.body, api.call('session')]);
         body = markup;
         if (spec.policyAction) cached = recent(session, spec.policyAction);
-        useLogin = spec.allowOrderInstall && session?.orderInstallConfirm === true;
+        useLogin = spec.allowOrderInstall && session?.user?.source === 'local' && session.orderInstallConfirm === true;
       } else body = await spec.body;
     } catch (error) {
       if (!isOpen()) return;

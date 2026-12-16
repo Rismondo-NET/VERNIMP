@@ -64,7 +64,7 @@ export async function settingsWalk(page, url, capture) {
       rule('GET', 'setup-guide', { finished: true }), rule('GET', 'alerts', { alerts: [] }),
       rule('GET', 'deployments', { deployments: [] }), rule('GET', 'discovery/summary', { total: 0, byFinding: {} }),
       rule('GET', 'backup-status', { lastBackup: null }), rule('GET', 'notification-channels', { channels: [] }),
-      rule('GET', 'settings/production-agent-updates', null, 404),
+      rule('GET', 'settings/production-agent-updates', { default: 'manual', parallel_limit: 2, slots: [], halted: [] }),
       rule('GET', 'settings/access-policy', windowsPolicy), rule('PUT', 'settings/access-policy', windowsPolicy),
       rule('GET', 'updates', updates), rule('POST', 'updates/install', {}, 202),
       rule('GET', 'settings/console-address', config), rule('PUT', 'settings/console-address', saved),
@@ -365,6 +365,10 @@ export async function settingsWalk(page, url, capture) {
   await given(session);
   await page.goto(url + '/?fixture=last-binding#certificates');
   const removeFromList = '#main a[href="#certificates/cert?remove=1"]';
+  const certMore = '[popovertarget="certificate-actions-cert"]';
+  await wait(certMore);
+  assert.equal(await page.visible(removeFromList), false);
+  await page.click(certMore);
   await wait(removeFromList);
   await page.click(removeFromList);
   await wait(target);
@@ -387,6 +391,8 @@ export async function settingsWalk(page, url, capture) {
   await given(session);
   await page.goto(url + '/?fixture=archive-overview#overview');
   const overviewRemove = '.overview-certificate-list [data-action=archive-certificate]';
+  await wait(certMore);
+  await page.click(certMore);
   await wait(overviewRemove);
   await page.click(overviewRemove);
   await wait('#archive-confirmName');
@@ -409,6 +415,10 @@ export async function settingsWalk(page, url, capture) {
     await given(session);
     await page.goto(url + '/?fixture=archive-' + archived + '#certificates');
     const control = '[data-action=archive-certificate]';
+    if (!archived) {
+      await wait(certMore);
+      await page.click(certMore);
+    }
     await wait(control);
     if (archived) await page.click('#archive-history summary');
     assert.match(await page.text(control), archived ? /Restore/ : /Remove/);
@@ -437,7 +447,7 @@ export async function settingsWalk(page, url, capture) {
     for (const width of [1280, 1024, 805, 390]) {
       await page.size(width, 900);
       assert.ok(await page.eval(`(() => {
-        const button = document.querySelector('[data-action=archive-certificate]');
+        const button = document.querySelector('[popovertarget="certificate-actions-cert"]') || document.querySelector('[data-action=archive-certificate]');
         const wrap = button.closest('.table-wrap');
         const rect = button.getBoundingClientRect();
         return rect.width > 0 && rect.right <= innerWidth && wrap.scrollWidth <= wrap.clientWidth;
@@ -455,6 +465,15 @@ export async function settingsWalk(page, url, capture) {
   assert.equal(await page.eval("document.querySelector('#confirm-form-ownPassword').autocomplete"), 'current-password');
   await page.key('Escape', 27);
   await close();
+
+  await page.click('[data-action=production-agent-policy]');
+  await wait('#production-agent-policy-default');
+  assert.equal(await page.eval("document.activeElement.id"), 'production-agent-policy-default');
+  assert.ok(await page.eval(`['default','parallel_limit'].every(name =>
+    document.getElementById('production-agent-policy-' + name).labels.length === 1)`));
+  await page.key('Escape', 27);
+  await close();
+  assert.ok(!latest('PUT', 'settings/production-agent-updates'));
 
   await page.goto(url + '/?fixture=windows-groups#settings/users');
   await wait('[data-action=windows-group]');

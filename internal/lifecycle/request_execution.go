@@ -187,6 +187,7 @@ func (s *Service) advanceCertificateRequest(ctx context.Context, req store.Certi
 		}
 		ctx = approval.WithPortalGrant(ctx, req.ID, req.ApprovalID)
 	}
+	ctx = context.WithValue(ctx, portalIssueKey{}, req)
 	switch req.Kind {
 	case store.RequestNew:
 		job, err := s.startPortalCertificate(ctx, req)
@@ -228,8 +229,14 @@ func (s *Service) linkPortalJob(ctx context.Context, req store.CertificateReques
 	if req.Production && job.ApprovalID != req.ApprovalID {
 		return s.setPortalState(ctx, req, store.RequestFailed, "A different approval started the existing issuance.")
 	}
-	req.JobID = job.ID
-	return s.setPortalState(ctx, req, store.RequestRunning, "")
+	saved, err := store.GetCertificateRequest(ctx, s.DB.SQL(), req.ID)
+	if err != nil {
+		return err
+	}
+	if saved.JobID != job.ID || job.ID == "" {
+		return s.setPortalState(ctx, req, store.RequestFailed, "The issuance belongs to a different action. Review the certificate.")
+	}
+	return nil
 }
 
 func (s *Service) portalCertificateInput(ctx context.Context, req store.CertificateRequest) (CertificateInput, error) {
@@ -299,7 +306,7 @@ func (s *Service) startPortalCertificate(ctx context.Context, req store.Certific
 		return job, err
 	}
 	if len(jobs) > 0 {
-		return jobs[len(jobs)-1], nil
+		return job, conflictf("the certificate already has an issuance outside this request")
 	}
 	job, _, err = s.doIssue(ctx, req.ReviewerID, cert.ID)
 	return job, err
@@ -327,17 +334,25 @@ func (s *Service) checkPortalJob(ctx context.Context, req store.CertificateReque
 		if csrErr != nil && !errors.Is(csrErr, store.ErrNotFound) {
 			return csrErr
 		}
-		if csrErr == nil {
+		if csrErr == nil || req.Input.ConsumerID != "" {
 			version, err := store.PortalVersionByJob(ctx, s.DB.SQL(), req.JobID)
 			if err != nil {
 				return err
 			}
-			if version.CertificateID != req.Input.CertificateID || version.KeySecretID != "" {
+			externalKey := csrErr == nil
+			if version.CertificateID != req.Input.CertificateID || (version.KeySecretID == "") != externalKey || (externalKey && req.Input.ConsumerID != "") {
+				if req.State == store.RequestFailed {
+					return nil
+				}
 				return s.setPortalState(ctx, req, store.RequestFailed, "The issued certificate could not be matched to the request.")
 			}
 			req.ResultVersionID = version.ID
 		}
 		return s.setPortalState(ctx, req, store.RequestDone, "")
+	case engine.JobQueued, engine.JobRunning:
+		if req.State == store.RequestFailed {
+			return s.setPortalState(ctx, req, store.RequestRunning, "")
+		}
 	case engine.JobFailed, engine.JobCancelled, engine.JobNeedsAttention:
 		message := "The lifecycle job did not finish. Ask a reviewer to check the job."
 		if job.CauseCode != "" {
@@ -359,9 +374,6 @@ func (s *Service) setPortalState(ctx context.Context, req store.CertificateReque
 		}
 		if err := store.UpdateCertificateRequest(ctx, tx, req, previous); err != nil {
 			return err
-		}
-		if state == previous {
-			return s.auditRequest(ctx, tx, req, "system", "job_linked")
 		}
 		return s.auditRequest(ctx, tx, req, "system", state)
 	})

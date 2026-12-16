@@ -69,7 +69,6 @@ test('the sample raises the delivery alert as the server does and lists the fail
 test('the header has one primary action and no second way into Requests', () => {
   const certificates = [certificate('site')];
   const { V } = overviewConsole('admin');
-  V.model.setupSteps = () => ({ done: true, steps: [] });
   const admin = V.views.overview.render({ ...base, certificates, guide: { finished: true } }).text;
   const header = admin.slice(0, admin.indexOf('</div>\n    </div>'));
   assert.match(header, /<a class="button primary" href="#certificates\/new">New certificate<\/a>/);
@@ -78,15 +77,41 @@ test('the header has one primary action and no second way into Requests', () => 
     const page = render(role, { certificates });
     assert.doesNotMatch(page, /href="#certificates\/new"|href="#requests"/, role);
   }
-  // While the setup guide is open, continuing it is the primary action.
+  // An unfinished guide does not override completed delivery setup.
   const guided = V.views.overview.render({ ...base, certificates, guide: { finished: false } }).text;
-  assert.match(guided, /<a class="button " href="#certificates\/new">New certificate<\/a><a class="button primary" href="#settings\/setup"/);
+  assert.doesNotMatch(guided, /data-continue-setup|Continue setup/);
+  assert.match(guided, /class="button primary" href="#certificates\/new"/);
   assert.equal((guided.slice(0, guided.indexOf('status-heading')).match(/button primary/g) || []).length, 1);
   // While the setup banner shows, its button is the primary action and the header keeps New certificate as a plain button.
-  const setup = render('admin', { certificates });
+  const setup = render('admin', { certificates: [certificate('site', { verifiedBindings: 0 })] });
   assert.match(setup, /<a class="button " href="#certificates\/new">New certificate<\/a>/);
-  assert.match(setup, /status-banner is-setup[^]*class="button primary" href="#settings\/ca">Continue setup/);
+  assert.match(setup, /status-banner is-setup[^]*class="button primary" href="#settings\/ca">Add a certificate authority/);
   assert.equal((setup.match(/button primary/g) || []).length, 1);
+});
+
+test('Overview separates guide visits from first delivery and keeps operational alerts visible', () => {
+  const guide = { fresh: true, finished: false, step: 'review', steps: { sources: 'saved' } };
+  const page = render('admin', { guide, certificates: [] });
+  assert.match(page, /class="button primary" href="#settings\/ca">Add a certificate authority/);
+  assert.match(page, /aria-current="step"[^]*Start<span class="visually-hidden"> · Add a certificate authority/);
+  assert.equal((page.match(/aria-current="step"/g) || []).length, 1);
+  assert.match(page, /class="button" href="#settings\/setup" data-continue-setup/);
+  for (const change of [{ finished: true }, { fresh: false }]) {
+    const changed = render('admin', { guide: { ...guide, ...change }, certificates: [] });
+    assert.doesNotMatch(changed, /data-continue-setup/);
+    assert.match(changed, /Prepare your first delivery/);
+  }
+  const certificates = [certificate('site', { verifiedBindings: 0, unprobedBindings: 1 })];
+  const dispatch = { id: 'delivery', certificateId: 'site', consumerId: 'server', state: 'succeeded', mode: 'deploy',
+    versionNumber: 1, bindings: [{ bindingId: 'binding-site', verifiable: false, state: 'bound' }], stage: 'bound' };
+  const established = render('admin', { guide, certificates, deployments: [dispatch],
+    alerts: [{ id: 'backup', objectType: 'system', objectId: 'backup', state: 'open', condition: 'backup_stale', severity: 'warning' }] });
+  assert.doesNotMatch(established, /data-continue-setup|overview-setup|Continue setup/);
+  assert.match(established, /no live check/);
+  assert.match(queueOf(established), /href="#settings\/backup">Open backup/);
+  for (const change of [{ state: 'failed' }, { mode: 'import' }]) {
+    assert.match(render('admin', { guide, certificates, deployments: [{ ...dispatch, ...change }] }), /overview-setup/);
+  }
 });
 
 test('an expiring standing approval is named and reviewable, never shown as a scheduled renewal', () => {

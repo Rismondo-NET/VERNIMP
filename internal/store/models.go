@@ -757,12 +757,13 @@ type Version struct {
 
 const verCols = `id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms,received_ms,clock_disagreement_ms,clock_setback_ms,import_restriction,import_binding_id`
 
-func scanVersion(r interface{ Scan(...any) error }) (Version, error) {
+func scanVersion(r interface{ Scan(...any) error }, extra ...any) (Version, error) {
 	var v Version
 	var nb, na, c int64
 	var received, disagreement, setback sql.NullInt64
-	err := r.Scan(&v.ID, &v.CertificateID, &v.OrderID, &v.LeafPEM, &v.ChainPEM, &v.KeySecretID, &v.Fingerprint, &nb, &na, &v.Serial, &c, &received, &disagreement, &setback,
-		&v.ImportRestriction, &v.ImportBindingID)
+	fields := []any{&v.ID, &v.CertificateID, &v.OrderID, &v.LeafPEM, &v.ChainPEM, &v.KeySecretID, &v.Fingerprint, &nb, &na, &v.Serial, &c, &received, &disagreement, &setback,
+		&v.ImportRestriction, &v.ImportBindingID}
+	err := r.Scan(append(fields, extra...)...)
 	v.NotBefore, v.NotAfter, v.Created = T(nb), T(na), T(c)
 	v.Received, v.ClockDisagreement, v.ClockSetback = FromNullMs(received), FromNullMs(disagreement), FromNullMs(setback)
 	return v, err
@@ -885,14 +886,21 @@ func ListConsumers(ctx context.Context, q Querier) ([]Consumer, error) {
 	return listConsumers(ctx, q, `SELECT `+readConsCols+` FROM active_consumers ORDER BY name`)
 }
 
+// ListCertificateConsumers returns each paired consumer once in the same order
+// as ListConsumers. Approval previews also need the paused ones.
+func ListCertificateConsumers(ctx context.Context, q Querier, certificateID string) ([]Consumer, error) {
+	return listConsumers(ctx, q, `SELECT `+readConsCols+` FROM active_consumers
+		WHERE id IN (SELECT consumer_id FROM bindings WHERE certificate_id=?) ORDER BY name`, certificateID)
+}
+
 // ListDeliveryConsumers includes historical identities for displaying delivery
 // evidence. It must not be used to find targets for new work.
 func ListDeliveryConsumers(ctx context.Context, q Querier) ([]Consumer, error) {
 	return listConsumers(ctx, q, `SELECT `+readConsCols+` FROM consumers`)
 }
 
-func listConsumers(ctx context.Context, q Querier, query string) ([]Consumer, error) {
-	rows, err := q.QueryContext(ctx, query)
+func listConsumers(ctx context.Context, q Querier, query string, args ...any) ([]Consumer, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -918,19 +926,26 @@ type Endpoint struct {
 // Binding is one place on a consumer where a certificate is selected, plus the
 // endpoints where that selection is observable.
 type Binding struct {
+	// FirstDelivery is cleared only in the transaction admitting the first delivery.
+	FirstDelivery                                            string
 	ID, ConsumerID, ConnectionProfileID, CertificateID, Kind string
 	Params                                                   map[string]string
 	Endpoints                                                []Endpoint
 	Created                                                  time.Time
 }
 
-const bindCols = `id,consumer_id,connection_profile_id,certificate_id,kind,params,endpoints,created_ms`
+const (
+	FirstDeliveryHold      = "hold"
+	FirstDeliveryAutomatic = "automatic"
+)
+
+const bindCols = `id,consumer_id,connection_profile_id,certificate_id,kind,params,endpoints,created_ms,first_delivery`
 
 func scanBinding(r interface{ Scan(...any) error }) (Binding, error) {
 	var b Binding
 	var p, e string
 	var c int64
-	err := r.Scan(&b.ID, &b.ConsumerID, &b.ConnectionProfileID, &b.CertificateID, &b.Kind, &p, &e, &c)
+	err := r.Scan(&b.ID, &b.ConsumerID, &b.ConnectionProfileID, &b.CertificateID, &b.Kind, &p, &e, &c, &b.FirstDelivery)
 	decodeJSON(p, &b.Params)
 	// The store slot is a database key, not an operator or agent parameter.
 	if len(b.Params) == 1 && b.Params[storeSlot] == b.CertificateID {
@@ -954,8 +969,8 @@ func CreateBinding(ctx context.Context, q Querier, b Binding) error {
 	if b.Params == nil {
 		b.Params = map[string]string{}
 	}
-	_, err := q.ExecContext(ctx, `INSERT INTO bindings(`+bindCols+`) VALUES(?,?,?,?,?,?,?,?)`,
-		b.ID, b.ConsumerID, b.ConnectionProfileID, b.CertificateID, b.Kind, jsonString(b.Params), jsonString(b.Endpoints), Ms(b.Created))
+	_, err := q.ExecContext(ctx, `INSERT INTO bindings(`+bindCols+`) VALUES(?,?,?,?,?,?,?,?,?)`,
+		b.ID, b.ConsumerID, b.ConnectionProfileID, b.CertificateID, b.Kind, jsonString(b.Params), jsonString(b.Endpoints), Ms(b.Created), b.FirstDelivery)
 	return mapUnique(err)
 }
 
@@ -1114,8 +1129,11 @@ func ListDeployments(ctx context.Context, q Querier, consumerID string) ([]Deplo
 		query += ` WHERE consumer_id=?`
 		args = append(args, consumerID)
 	}
-	query += ` ORDER BY created_ms DESC, rowid DESC`
-	rows, err := q.QueryContext(ctx, query, args...)
+	return listDeployments(ctx, q, query, args...)
+}
+
+func listDeployments(ctx context.Context, q Querier, query string, args ...any) ([]Deployment, error) {
+	rows, err := q.QueryContext(ctx, query+` ORDER BY created_ms DESC, rowid DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1209,7 +1227,11 @@ func CreateDeploymentBinding(ctx context.Context, q Querier, b DeploymentBinding
 // ListDeploymentBindings lists the places of a deployment, the ones that affect
 // the management connection last.
 func ListDeploymentBindings(ctx context.Context, q Querier, deploymentID string) ([]DeploymentBinding, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+depBindCols+` FROM deployment_bindings WHERE deployment_id=? ORDER BY control_channel, binding_key`, deploymentID)
+	return listDeploymentBindings(ctx, q, `deployment_id=?`, deploymentID)
+}
+
+func listDeploymentBindings(ctx context.Context, q Querier, where string, arg string) ([]DeploymentBinding, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+depBindCols+` FROM deployment_bindings WHERE `+where+` ORDER BY control_channel, binding_key`, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -1330,7 +1352,11 @@ func CreateObservation(ctx context.Context, q Querier, o Observation) error {
 // ListObservations lists probes in recording order. An adjustment to the clock
 // must not hide a later recorded failure behind an older successful probe.
 func ListObservations(ctx context.Context, q Querier, deploymentID string) ([]Observation, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+obsCols+` FROM observations WHERE deployment_id=? ORDER BY rowid`, deploymentID)
+	return listObservations(ctx, q, `deployment_id=?`, deploymentID)
+}
+
+func listObservations(ctx context.Context, q Querier, where string, arg string) ([]Observation, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+obsCols+` FROM observations WHERE `+where+` ORDER BY rowid`, arg)
 	if err != nil {
 		return nil, err
 	}

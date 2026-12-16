@@ -403,7 +403,7 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 		lock.Release()
 		return nil, fmt.Errorf("read issuance settings: %w", err)
 	}
-	svc.Discovery = &discovery.Service{DB: db, Clock: clk, Audit: aud, Engine: eng, Guard: guard, Keys: keys, Allowlist: scanAllowlist}
+	svc.Discovery = &discovery.Service{Adapters: opt.Adapters, DB: db, Clock: clk, Audit: aud, Engine: eng, Guard: guard, Keys: keys, Allowlist: scanAllowlist}
 	eng.Register(discovery.ScanKind, svc.Discovery)
 	eng.Register(discovery.CTKind, svc.Discovery.CTHandler())
 	svc.PortalGrants, svc.RequestPolicy = approvals, cfg.RequestPolicy

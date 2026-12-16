@@ -175,6 +175,12 @@ func Sentence(c Cause, rolledBack bool) string {
 	case EndpointNotObservable:
 		s = "After the change the system could not be reached to check which certificate it serves" + at
 	case CredentialRejected:
+		if text(ev, "dnsProfileId") != "" {
+			return "The DNS provider rejected the credential for this profile."
+		}
+		if text(ev, "caProfileId") != "" {
+			return "The certificate authority rejected the credential for this profile."
+		}
 		s = "The system rejected the credential. Nothing calls it again until the credential is replaced."
 		return s
 	case DeviceUnreachable:

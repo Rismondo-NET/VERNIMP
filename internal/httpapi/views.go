@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/x509"
 	"net"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -65,6 +64,9 @@ type versionView struct {
 	Serial            string           `json:"serial"`
 	ImportRestriction string           `json:"importRestriction,omitempty"`
 	ImportBindingID   string           `json:"importBindingId,omitempty"`
+
+	OwnedACME      bool                  `json:"ownedAcme,omitempty"`
+	ACMERevocation *store.ACMERevocation `json:"acmeRevocation,omitempty"`
 }
 
 type endpointView struct {
@@ -197,8 +199,9 @@ type renewalWindowView struct {
 }
 
 type certificateDetail struct {
-	Destinations   *[]consumerDetail `json:"destinations,omitempty"`
-	LatestIssueJob *jobView          `json:"latestIssueJob,omitempty"`
+	RevisionLinks  []store.CertificateRevisionLink `json:"revisionLinks,omitempty"`
+	Destinations   *[]consumerDetail               `json:"destinations,omitempty"`
+	LatestIssueJob *jobView                        `json:"latestIssueJob,omitempty"`
 	certificateView
 	ADCSRequest     *store.ADCSStatus      `json:"adcsRequest,omitempty"`
 	Approval        *struct{}              `json:"approval"`
@@ -206,6 +209,7 @@ type certificateDetail struct {
 	Deployments     []deploymentView       `json:"deployments"`
 	Actions         map[string]allowedView `json:"actions"`
 	ReissueDelivery string                 `json:"reissueDelivery,omitempty"`
+	ReissueJobID    string                 `json:"reissueJobId,omitempty"`
 }
 
 type consumerView struct {
@@ -229,16 +233,19 @@ type consumerView struct {
 }
 
 type bindingView struct {
-	ReviewToken     string            `json:"reviewToken"`
-	ID              string            `json:"id"`
-	Label           string            `json:"label"`
-	Kind            string            `json:"kind"`
-	Params          map[string]string `json:"params"`
-	CertificateID   string            `json:"certificateId"`
-	CertificateName string            `json:"certificateName"`
-	Endpoints       []endpointView    `json:"endpoints"`
+	SwitchPending     bool              `json:"switchPending,omitempty"`
+	FirstDelivery     string            `json:"firstDelivery,omitempty"`
+	ReviewToken       string            `json:"reviewToken"`
+	ID                string            `json:"id"`
+	Label             string            `json:"label"`
+	Kind              string            `json:"kind"`
+	Params            map[string]string `json:"params"`
+	CertificateID     string            `json:"certificateId"`
+	CertificateName   string            `json:"certificateName"`
+	Endpoints         []endpointView    `json:"endpoints"`
+	InactiveEndpoints []store.Endpoint  `json:"inactiveEndpoints,omitempty"`
 	// Verification is "probe" when this server checks the binding on the wire,
-	// and "none" when the operator named no endpoint: it ends at "bound".
+	// and "none" for read-back only or when no endpoint was named.
 	Verification     string          `json:"verification"`
 	Deployment       *deploymentView `json:"deployment"`
 	UnresolvedImport *causeView      `json:"unresolvedImport,omitempty"`
@@ -264,74 +271,15 @@ type snapshot struct {
 	certificates map[string]store.Certificate
 	consumers    map[string]store.Consumer
 	versions     map[string][]store.Version // per certificate, newest first
+	heads        map[string]store.VersionHead
+	cas          map[string]store.CAProfile
+	dnsNames     map[string]string
 	issuers      map[issuerKey]string
-	revoked      map[string]bool    // by leaf fingerprint
-	deployments  []store.Deployment // newest first
-	places       map[string][]store.DeploymentBinding
-	alerts       []store.Alert
-}
-
-// certificateSnapshot keeps the visible certificates in name order. The
-// certificate list gets binding counts from reports.CountBindings and
-// doesn't need to load the full delivery history.
-func (s *Server) certificateSnapshot(ctx context.Context, q store.Querier) (*snapshot, []store.Certificate, error) {
-	out := &snapshot{now: s.Service.Clock.Now(), certificates: map[string]store.Certificate{}, versions: map[string][]store.Version{}}
-	certs, err := store.ListCertificates(ctx, q)
-	if err != nil {
-		return nil, nil, err
-	}
-	certs = slices.DeleteFunc(certs, func(c store.Certificate) bool {
-		return !authz.VisibleOwner(ctx, c.OwnerTeamID)
-	})
-	for _, c := range certs {
-		out.certificates[c.ID] = c
-		if out.versions[c.ID], err = store.ListVersions(ctx, q, c.ID); err != nil {
-			return nil, nil, err
-		}
-	}
-	if out.revoked, err = reports.RevokedFingerprints(ctx, q); err != nil {
-		return nil, nil, err
-	}
-	return out, certs, nil
-}
-
-func (s *Server) snapshot(ctx context.Context) (*snapshot, error) {
-	return s.snapshotFrom(ctx, s.db())
-}
-
-func (s *Server) snapshotFrom(ctx context.Context, q store.Querier) (*snapshot, error) {
-	out, _, err := s.certificateSnapshot(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	out.consumers = map[string]store.Consumer{}
-	consumers, err := store.ListDeliveryConsumers(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	for _, c := range consumers {
-		if authz.VisibleOwner(ctx, c.OwnerTeamID) {
-			out.consumers[c.ID] = c
-		}
-	}
-	if out.deployments, err = store.ListDeployments(ctx, q, ""); err != nil {
-		return nil, err
-	}
-	out.places = map[string][]store.DeploymentBinding{}
-	if !authz.VisibleOwner(ctx, "") {
-		out.deployments = slices.DeleteFunc(out.deployments, func(d store.Deployment) bool {
-			_, cert := out.certificates[d.CertificateID]
-			_, consumer := out.consumers[d.ConsumerID]
-			return !cert || !consumer
-		})
-	}
-	for _, d := range out.deployments {
-		if out.places[d.ID], err = store.ListDeploymentBindings(ctx, q, d.ID); err != nil {
-			return nil, err
-		}
-	}
-	out.alerts, err = store.ListAlerts(ctx, q)
-	return out, err
+	acmeHolds    map[string]store.ACMERevocation
+	revoked      map[string]bool        // by leaf fingerprint
+	alerts       map[string]store.Alert // newest open alert per consumer
+	// Unplanned attempts share the configured endpoints of their pairing.
+	configured map[deliveryPair][]store.Binding
 }
 
 // Only decode the public leaf on this version. Never infer its subject
@@ -391,20 +339,11 @@ func (sn *snapshot) versionViews(certificateID string) []versionView {
 		out = append(out, versionView{ID: v.ID, Number: len(all) - i, IssuedAt: stamp(v.IssuedAt(sn.now)), NotBefore: stamp(v.NotBefore),
 			NotAfter: stamp(v.NotAfter), Fingerprint: v.Fingerprint, Serial: v.Serial, LeafNames: versionNames(v),
 			ImportRestriction: v.ImportRestriction, ImportBindingID: v.ImportBindingID})
-	}
-	return out
-}
-
-// latest returns the newest deployment of a certificate to a consumer.
-func (sn *snapshot) latest(consumerID, certificateID string) (store.Deployment, bool) {
-	var best store.Deployment
-	found := false
-	for _, d := range sn.deployments {
-		if !d.Retired && d.ConsumerID == consumerID && d.CertificateID == certificateID && (!found || d.Created.After(best.Created)) {
-			best, found = d, true
+		if r, ok := sn.acmeHolds[v.Fingerprint]; ok {
+			out[i].ACMERevocation = &r
 		}
 	}
-	return best, found
+	return out
 }
 
 // endpoints joins configured endpoints with the latest observation of each, of
@@ -442,7 +381,7 @@ func endpoints(bindingID string, configured []store.Endpoint, observations []sto
 	return out
 }
 
-func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deployment) (deploymentView, error) {
+func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deployment, places []store.DeploymentBinding, observations []store.Observation) (deploymentView, error) {
 	q := s.Service.DB.SQL()
 	v := deploymentView{
 		Retired: d.Retired, ConsumerRemoved: sn.consumers[d.ConsumerID].Removed,
@@ -453,18 +392,15 @@ func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deplo
 		StagedAt: stamp(d.Staged), ImportedAt: stamp(d.Imported), BoundAt: stamp(d.Bound), VerifiedAt: stamp(d.Verified), UpdatedAt: stamp(d.Updated),
 		Endpoints: []endpointView{}, RollbackEndpoints: []endpointView{},
 	}
-	v.Failure = deliveryCause(d, sn.places[d.ID])
+	deploy.ApplyProbePolicy(s.Service.Adapters, sn.consumers[d.ConsumerID].Adapter, places)
+	v.Failure = deliveryCause(d, places)
+	s.credentialGuidance(ctx, d.ID, v.Failure)
 	for i, ver := range sn.versions[d.CertificateID] {
 		if ver.ID == d.VersionID {
 			v.VersionNumber, v.VersionFingerprint, v.IssuedAt = len(sn.versions[d.CertificateID])-i, ver.Fingerprint, stamp(ver.IssuedAt(sn.now))
 			break
 		}
 	}
-	observations, err := store.ListObservations(ctx, q, d.ID)
-	if err != nil {
-		return v, err
-	}
-	places := sn.places[d.ID]
 	a, _ := s.Service.Adapters.Get(sn.consumers[d.ConsumerID].Adapter)
 	_, atomic := a.(adapters.AtomicBindingAdapter)
 	var manifest adapters.Manifest
@@ -474,6 +410,10 @@ func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deplo
 	for _, p := range places {
 		v.PreviousBinding[p.Key] = strings.Join(p.Previous, ", ")
 		kind, _ := manifest.BindingKind(p.Kind)
+		// An old delivery may have reached "verified" on unrelated listeners.
+		if kind.ReadBackOnly && v.Stage == "verified" {
+			v.Stage, v.VerifiedAt = "bound", nil
+		}
 		place := placeView{BindingID: p.BindingID, Binding: p.Key, Kind: p.Kind, Params: p.Params, ControlChannel: p.ControlChannel,
 			State: p.State, SupersededBy: p.SupersededBy, Verifiable: !kind.ReadBackOnly && len(p.Endpoints) > 0, ReadBackOnly: kind.ReadBackOnly,
 			Previous: list(p.Previous), Replaces: p.Replaces,
@@ -493,12 +433,23 @@ func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deplo
 	sn.servedIssuers(d.CertificateID, v.RollbackEndpoints)
 	if len(places) == 0 && !d.Retired {
 		// Not planned yet: show what is configured.
-		bindings, err := store.ListBindings(ctx, q, d.ConsumerID, d.CertificateID)
-		if err != nil {
-			return v, err
+		key := deliveryPair{d.ConsumerID, d.CertificateID}
+		bindings, ok := sn.configured[key]
+		if !ok {
+			var err error
+			bindings, err = store.ListBindings(ctx, q, d.ConsumerID, d.CertificateID)
+			if err != nil {
+				return v, err
+			}
+			sn.configured[key] = bindings
 		}
 		for _, b := range bindings {
-			v.Endpoints = append(v.Endpoints, endpoints(b.ID, b.Endpoints, nil, "deploy", nil)...)
+			if b.FirstDelivery != "" {
+				continue
+			}
+			if k, _ := manifest.BindingKind(b.Kind); !k.ReadBackOnly {
+				v.Endpoints = append(v.Endpoints, endpoints(b.ID, b.Endpoints, nil, "deploy", nil)...)
+			}
 		}
 	}
 	return v, nil
@@ -525,9 +476,13 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 		return v, err
 	}
 	v.InventorySource = source
-	ca, err := store.GetCAProfile(ctx, q, c.CAProfileID)
-	if err != nil {
-		return v, err
+	ca, cached := sn.cas[c.CAProfileID]
+	if !cached {
+		ca, err = store.GetCAProfile(ctx, q, c.CAProfileID)
+		if err != nil {
+			return v, err
+		}
+		sn.cas[ca.ID] = ca
 	}
 	v.CAProfile, v.CAProfileID = ca.Name, ca.ID
 	if ca.Source == store.CASourceManual && source.Source == "" {
@@ -549,34 +504,39 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 	v.DNSProfiles = []nameRef{}
 	var dnsNames []string
 	for _, id := range c.DNSProfileIDs {
-		dns, err := store.GetDNSProfile(ctx, q, id)
-		if err != nil {
-			return v, err
+		name, cached := sn.dnsNames[id]
+		if !cached {
+			dns, err := store.GetDNSProfile(ctx, q, id)
+			if err != nil {
+				return v, err
+			}
+			name = dns.Name
+			sn.dnsNames[id] = name
 		}
-		v.DNSProfiles = append(v.DNSProfiles, nameRef{ID: dns.ID, Name: dns.Name})
-		dnsNames = append(dnsNames, dns.Name)
+		v.DNSProfiles = append(v.DNSProfiles, nameRef{ID: id, Name: name})
+		dnsNames = append(dnsNames, name)
 	}
 	// dnsProfile is kept for readers of the first version of the API: the names
 	// of the profiles, comma-separated.
 	v.DNSProfile = strings.Join(dnsNames, ", ")
-	versions := sn.versions[c.ID]
+	head := sn.heads[c.ID]
 	var expiry, renewal *time.Time
 	var versionID string
 	var revoked bool
-	if len(versions) > 0 {
-		version := versions[0]
+	if head.Number > 0 {
+		version := head.Version
 		revoked = sn.revoked[version.Fingerprint]
 		expiry, versionID = &version.NotAfter, version.ID
-		v.CurrentVersion = len(versions)
-		v.NotAfter = stamp(versions[0].NotAfter)
+		v.CurrentVersion = head.Number
+		v.NotAfter = stamp(version.NotAfter)
 		v.KeyDeliveryRestricted = version.KeySecretID == "" || version.ImportRestriction != "" || source.Source != ""
 	} else if source.Source != "" {
 		v.KeyDeliveryRestricted = true
 	} else if v.KeyDeliveryRestricted, err = store.HasCertificatePublicCSR(ctx, q, c.ID); err != nil {
 		return v, err
 	}
-	if len(versions) > 0 && source.Source == "" {
-		plan, err := s.Service.RenewalPlanForReport(ctx, c, versions[0], sn.now)
+	if head.Number > 0 && source.Source == "" {
+		plan, err := s.Service.RenewalPlanForReport(ctx, c, head.Version, sn.now)
 		if err != nil {
 			return v, err
 		}
@@ -604,7 +564,7 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 	if includeBindingIDs {
 		v.BindingIDs = &[]string{}
 	}
-	counts, err := reports.CountBindings(ctx, q, c.ID, versionID, v.BindingIDs)
+	counts, err := reports.CountBindings(ctx, q, c.ID, versionID, v.BindingIDs, s.Service.Adapters)
 	if err != nil {
 		return v, err
 	}
@@ -660,11 +620,11 @@ func (s *Server) consumerView(ctx context.Context, sn *snapshot, c store.Consume
 		v.Attention = &msg
 		v.AttentionCause = newCause(cause.Cause{Code: cause.CredentialRejected}, false, "error")
 	}
-	for _, a := range sn.alerts {
-		if v.Attention == nil && a.State == "open" && a.ObjectType == "consumer" && a.ObjectID == c.ID {
-			msg := a.Message
-			v.Attention = &msg
-			v.AttentionCause, _, _ = s.alertCause(ctx, sn, a)
+	if a, ok := sn.alerts[c.ID]; ok && v.Attention == nil {
+		v.Attention = &a.Message
+		v.AttentionCause, _, _, err = s.describeAlert(ctx, a)
+		if err != nil {
+			return v, err
 		}
 	}
 	return v, nil

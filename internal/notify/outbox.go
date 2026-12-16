@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	attemptLimit  = 5
-	deliveryBatch = 4
+	unknownAttemptLimit   = 5
+	transientAttemptLimit = 12
+	deliveryBatch         = 4
 )
 
 type OutboxEntry struct {
@@ -116,6 +117,18 @@ func attemptRow(row rowScanner) (attempt, error) {
 const attemptCols = `id,channel_id,actor,attempts,unknown_repeats,payload`
 
 func (s *Service) claim(ctx context.Context, tx *sql.Tx, id string) (attempt, profile, error) {
+	if ok, err := eligible(ctx, tx, id); err != nil {
+		return attempt{}, profile{}, err
+	} else if !ok {
+		// Stop a scheduled replay without claiming that the first attempt
+		// was cancelled. The receiver may already have accepted that one.
+		_, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET next_ms=NULL,updated_ms=?,
+			state=CASE WHEN state='unknown' THEN state ELSE 'cancelled' END,
+			result=CASE WHEN state='unknown' THEN result ELSE
+			'{"state":"cancelled","steps":[],"cause":{"code":"notification_route_changed","severity":"info","summary":"The alert or routing scope changed before delivery."}}' END
+			WHERE id=? AND state IN ('pending','retrying','unknown')`, store.Ms(s.clk.Now()), id)
+		return attempt{}, profile{}, err
+	}
 	a, err := attemptRow(tx.QueryRowContext(ctx, `UPDATE notification_outbox
  SET state='sending', attempts=attempts+1,unknown_repeats=unknown_repeats+(state='unknown'),next_ms=NULL,updated_ms=?
  WHERE id=? AND state IN ('pending','retrying','unknown') RETURNING `+attemptCols, store.Ms(s.clk.Now()), id))
@@ -159,7 +172,7 @@ func (s *Service) sendAudit(ctx context.Context, tx *sql.Tx, a attempt, state st
 }
 
 func retryWait(id string, tries int) time.Duration {
-	i := min(max(tries-1, 0), 4)
+	i := min(max(tries-1, 0), 6)
 	base := 30 * time.Second << i
 	hash := sha256.Sum256([]byte(id + ":" + strconv.Itoa(tries)))
 	return base + time.Duration(float64(base)/4*float64(binary.BigEndian.Uint32(hash[:4]))/float64(uint64(1)<<32))
@@ -174,17 +187,17 @@ func (s *Service) finishTx(ctx context.Context, tx *sql.Tx, a attempt, r Result)
 		return r, err
 	}
 	var next any
-	retries := !deleted && a.m.Event != Test && a.tries < attemptLimit
+	retries := !deleted && a.m.Event != Test
 	switch r.State {
 	case Unknown:
 		// Preserve the legacy SMTP/webhook contract of one replay with the
 		// original ID. Channels without that contract park ambiguous sends.
 		_, replay := s.kind(kind).(interface{ replaysUnknown() })
-		if retries && replay && a.unknownRepeats == 0 {
+		if retries && replay && a.unknownRepeats == 0 && a.tries < unknownAttemptLimit {
 			next = store.Ms(now.Add(retryWait(a.id, a.tries)))
 		}
 	case Retrying:
-		if retries && a.unknownRepeats == 0 {
+		if retries && a.unknownRepeats == 0 && a.tries < transientAttemptLimit {
 			wait := now.Add(retryWait(a.id, a.tries))
 			if r.retryAt.After(wait) {
 				wait = r.retryAt
@@ -208,6 +221,11 @@ func (s *Service) finishTx(ctx context.Context, tx *sql.Tx, a attempt, r Result)
 	}
 	if err := s.sendAudit(ctx, tx, a, auditState, r); err != nil {
 		return r, err
+	}
+	if r.State == Sent && a.m.Event == Failure {
+		if _, err := tx.ExecContext(ctx, `UPDATE notification_reminders SET due_ms=? WHERE message_id=?`, store.Ms(now.Add(time.Hour)), a.id); err != nil {
+			return r, err
+		}
 	}
 	if r.State == Sent && a.m.Event == Summary {
 		if err := recordSummaryAccepted(ctx, tx, a); err != nil {
@@ -404,6 +422,9 @@ func (s *Service) Tick(ctx context.Context) error {
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		now := s.clk.Now()
 		if err := s.releaseDeferred(ctx, tx, now); err != nil {
+			return err
+		}
+		if err := s.releaseReminders(ctx, tx, now); err != nil {
 			return err
 		}
 		if err := pruneHistory(ctx, tx, now); err != nil {

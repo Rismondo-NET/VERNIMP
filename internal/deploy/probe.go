@@ -130,7 +130,10 @@ func (d *Deployer) ProbeBinding(ctx context.Context, actor, deploymentID, bindin
 	}
 	place := s.places[i]
 	place.Endpoints = endpoints
-	kind, _ := s.adapter.Manifest().BindingKind(place.Kind)
+	kind, known := s.adapter.Manifest().BindingKind(place.Kind)
+	if !known || kind.ReadBackOnly {
+		return out, remote.Errorf(remote.Conflict, "the binding does not support a TLS probe")
+	}
 
 	// Side by side, so that the answer comes within one probe's time limit.
 	results := make([]tlsprobe.Result, len(endpoints))
@@ -179,6 +182,7 @@ func (d *Deployer) ProbeBinding(ctx context.Context, actor, deploymentID, bindin
 		if err != nil {
 			return err
 		}
+		ApplyProbePolicy(d.Adapters, s.consumer.Adapter, places)
 		current, err := store.ListConsumerBindings(ctx, tx, dep.ConsumerID)
 		if err != nil {
 			return err
@@ -245,9 +249,12 @@ func (d *Deployer) ProbeBinding(ctx context.Context, actor, deploymentID, bindin
 // observation of every endpoint a delivery is now verified on. They are closed
 // only when every place is bound and every endpoint was seen serving the
 // version; with raise they are also opened for what was seen otherwise. A
-// delivery that is not the newest of its certificate to the consumer, or that a
-// job is at work on, leaves them alone.
+// delivery that no longer owns any binding leaves them alone.
 func (d *Deployer) SettleAlerts(ctx context.Context, deploymentID string, raise bool) error {
+	return d.settleDelivery(ctx, deploymentID, raise, false)
+}
+
+func (d *Deployer) settleDelivery(ctx context.Context, deploymentID string, raise, finishing bool) error {
 	// A scheduled probe can finish alongside a removal. Read current
 	// membership and change alert state in the same transaction.
 	return d.DB.Tx(ctx, func(tx *sql.Tx) error {
@@ -255,42 +262,113 @@ func (d *Deployer) SettleAlerts(ctx context.Context, deploymentID string, raise 
 		if err != nil {
 			return err
 		}
-		return d.settleLatest(ctx, tx, dep.ConsumerID, dep.CertificateID, deploymentID, raise)
+		return d.settleLatest(ctx, tx, dep.ConsumerID, dep.CertificateID, deploymentID, raise, finishing)
 	})
 }
 
 // BindingRemoved recomputes only the shared live checks. A historical
 // delivery failure is a separate condition with its own recovery rules.
 func (d *Deployer) BindingRemoved(ctx context.Context, tx *sql.Tx, consumer, certificate string) error {
-	return d.settleLatest(ctx, tx, consumer, certificate, "", false)
+	return d.settleLatest(ctx, tx, consumer, certificate, "", false, false)
 }
 
-func (d *Deployer) settleLatest(ctx context.Context, tx *sql.Tx, consumer, certificate, deploymentID string, raise bool) error {
-	all, err := store.ListDeployments(ctx, tx, consumer)
+type alertPlans struct {
+	attempts map[string]string // current deployment ID by active binding
+	states   map[string]string // deployment state by deployment ID
+	ids      []string
+	places   []store.DeploymentBinding
+}
+
+// CurrentAlertPlaces collects only places still current for their binding.
+// Apply the adapter's probe policy before using their saved endpoints.
+func CurrentAlertPlaces(ctx context.Context, q store.Querier, consumer, certificate string) ([]store.DeploymentBinding, error) {
+	plans, err := currentAlertPlans(ctx, q, consumer, certificate)
+	return plans.places, err
+}
+
+func currentAlertPlans(ctx context.Context, q store.Querier, consumer, certificate string) (alertPlans, error) {
+	var plans alertPlans
+	rows, err := q.QueryContext(ctx, `SELECT b.id,d.id,d.state FROM bindings b
+		JOIN deployments d ON d.id=(`+store.LatestBindingAttemptSQL+`)
+		WHERE b.consumer_id=? AND b.certificate_id=?`, ModeImport, consumer, certificate)
+	if err != nil {
+		return plans, err
+	}
+	defer rows.Close()
+	plans.attempts = map[string]string{}
+	plans.states = map[string]string{}
+	for rows.Next() {
+		var binding, id, state string
+		if err := rows.Scan(&binding, &id, &state); err != nil {
+			return plans, err
+		}
+		if _, ok := plans.states[id]; !ok && state != StateRolledBack && state != StateSuperseded {
+			plans.ids = append(plans.ids, id)
+		}
+		plans.attempts[binding], plans.states[id] = id, state
+	}
+	if err := rows.Err(); err != nil || len(plans.ids) == 0 {
+		return plans, err
+	}
+	places, err := store.DeploymentViewPlaces(ctx, q, plans.ids)
+	if err != nil {
+		return plans, err
+	}
+	plans.places = slices.DeleteFunc(places, func(p store.DeploymentBinding) bool {
+		return p.SupersededBy != "" || plans.attempts[p.BindingID] != p.DeploymentID
+	})
+	return plans, nil
+}
+
+func (d *Deployer) settleLatest(ctx context.Context, tx *sql.Tx, consumer, certificate, deploymentID string, raise, finishing bool) error {
+	plans, err := currentAlertPlans(ctx, tx, consumer, certificate)
 	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(all, func(o store.Deployment) bool {
-		return !o.Retired && o.CertificateID == certificate && o.Mode != ModeImport
-	})
-	if i < 0 || deploymentID != "" && all[i].ID != deploymentID || !ProbeCanSettle(all[i]) {
+	removal := deploymentID == ""
+	rollback := finishing && plans.states[deploymentID] == StateRolledBack
+	canRead := func(id string) bool {
+		state := plans.states[id]
+		return ProbeCanSettle(store.Deployment{State: state}) || finishing && id == deploymentID && state == StateRunning
+	}
+	if !removal && !rollback && !canRead(deploymentID) {
 		return nil
 	}
-	dep := all[i]
-	history, err := store.ListDeploymentBindings(ctx, tx, dep.ID)
-	if err != nil || len(history) == 0 {
+	// No observation from a superseded, running or restored place may
+	// resolve an alert on another service. An attempt without a plan
+	// prevents an all-clear until its result is known.
+	complete := true
+	places := plans.places
+	places = slices.DeleteFunc(places, func(p store.DeploymentBinding) bool { return !canRead(p.DeploymentID) })
+	inPlan := make(map[string]bool, len(places))
+	for _, p := range places {
+		inPlan[p.BindingID] = true
+	}
+	for binding, id := range plans.attempts {
+		if !inPlan[binding] && plans.states[id] != StateRolledBack && plans.states[id] != StateSuperseded {
+			complete = false
+			break
+		}
+	}
+	// A retired probe address must not keep a shared alert open. Preserve
+	// the saved plan for identifying old addresses in alert messages.
+	var adapter string
+	if err := tx.QueryRowContext(ctx, "SELECT adapter FROM consumers WHERE id=?", consumer).Scan(&adapter); err != nil {
 		return err
 	}
-	places, err := store.ActivePlaces(ctx, tx, dep, history)
-	removal := deploymentID == ""
-	if err != nil || removal && len(places) == len(history) {
-		return err
+	ignored := slices.ContainsFunc(places, func(p store.DeploymentBinding) bool {
+		return len(p.Endpoints) > 0 && d.Adapters.ReadBackOnly(adapter, p.Kind)
+	})
+	var history []store.DeploymentBinding
+	if removal {
+		history, err = removedAlertPlaces(ctx, tx, consumer, certificate)
+		if err != nil || len(history) == 0 && !ignored {
+			return err
+		}
+		history = append(history, places...)
 	}
-	observations, err := store.ListObservations(ctx, tx, dep.ID)
-	if err != nil {
-		return err
-	}
-	ver, err := store.GetVersion(ctx, tx, dep.VersionID)
+	ApplyProbePolicy(d.Adapters, adapter, places)
+	observations, err := store.DeploymentViewObservations(ctx, tx, plans.ids)
 	if err != nil {
 		return err
 	}
@@ -299,11 +377,10 @@ func (d *Deployer) settleLatest(ctx context.Context, tx *sql.Tx, consumer, certi
 	}
 	latest := map[string]store.Observation{}
 	for _, o := range observations { // oldest first
-		if o.Purpose == "deploy" {
+		if o.Purpose == "deploy" && plans.attempts[o.BindingID] == o.DeploymentID {
 			latest[key(o.BindingID, o.Host, o.Port, o.SNI)] = o
 		}
 	}
-	complete := true // when the final binding is gone there is nothing left to check
 	var wrong, chain, name []string
 	for _, p := range places {
 		if !bound(p.State) {
@@ -321,7 +398,7 @@ func (d *Deployer) settleLatest(ctx context.Context, tx *sql.Tx, consumer, certi
 			case o.Error != "":
 				wrong = append(wrong, problem{Endpoint: at, Unobserved: o.Error}.String())
 			case !o.FingerprintMatch:
-				wrong = append(wrong, problem{Endpoint: at, Served: o.ServedLeafFP, Expected: ver.Fingerprint}.String())
+				wrong = append(wrong, problem{Endpoint: at, Served: o.ServedLeafFP, Expected: o.Expected}.String())
 			default:
 				if o.ChainResult != tlsprobe.ChainOK {
 					chain = append(chain, at+": chain "+o.ChainResult)
@@ -336,15 +413,26 @@ func (d *Deployer) settleLatest(ctx context.Context, tx *sql.Tx, consumer, certi
 			}
 		}
 	}
+	// A restored listener can share an open alert with a different
+	// delivery. Remove its old diagnostic without recording a new probe.
+	if rollback && len(wrong) > 0 {
+		history, err = store.ListDeploymentBindings(ctx, tx, deploymentID)
+		if err != nil {
+			return err
+		}
+	}
 	for _, a := range []struct {
 		condition string
 		problems  []string
 	}{{ConditionNotServing, wrong}, {ConditionChain, chain}, {ConditionName, name}} {
-		condition := a.condition + dep.CertificateID
+		if rollback && a.condition != ConditionNotServing {
+			continue
+		}
+		condition := a.condition + certificate
 		switch {
 		case len(a.problems) > 0 && raise:
-			err = d.Audit.RaiseAlert(ctx, tx, "consumer", dep.ConsumerID, condition, strings.Join(a.problems, "; "))
-		case len(a.problems) > 0 && removal:
+			err = d.Audit.RaiseAlert(ctx, tx, "consumer", consumer, condition, strings.Join(a.problems, "; "))
+		case len(a.problems) > 0 && (removal || rollback):
 			// Remove stale endpoints from the message without counting a new
 			// probe or reopening a previously resolved alert.
 			msg := strings.Join(a.problems, "; ")
@@ -357,14 +445,43 @@ func (d *Deployer) settleLatest(ctx context.Context, tx *sql.Tx, consumer, certi
 			reason := ""
 			if removal {
 				reason = "binding removed"
+				if ignored {
+					reason = "binding supports read-back only"
+				}
 			}
-			err = d.Audit.CloseAlertWithReason(ctx, tx, "consumer", dep.ConsumerID, condition, reason)
+			err = d.Audit.CloseAlertWithReason(ctx, tx, "consumer", consumer, condition, reason)
 		}
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// A removed listener may belong to a different delivery than its peers.
+// Look up its recorded addresses only during removal/startup reconciliation.
+func removedAlertPlaces(ctx context.Context, tx *sql.Tx, consumer, certificate string) ([]store.DeploymentBinding, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT p.binding_id,json_extract(ep.value,'$.host'),json_extract(ep.value,'$.port')
+		FROM deployments d JOIN deployment_bindings p ON p.deployment_id=d.id
+		JOIN json_each(p.endpoints) ep ON ep.type='object'
+		WHERE d.consumer_id=? AND d.certificate_id=? AND d.mode<>?
+		AND NOT EXISTS (SELECT 1 FROM bindings b WHERE b.id=p.binding_id)
+		AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=d.id)`, consumer, certificate, ModeImport)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var removed []store.DeploymentBinding
+	for rows.Next() {
+		var p store.DeploymentBinding
+		var ep store.Endpoint
+		if err := rows.Scan(&p.BindingID, &ep.Host, &ep.Port); err != nil {
+			return nil, err
+		}
+		p.Endpoints = []store.Endpoint{ep}
+		removed = append(removed, p)
+	}
+	return removed, rows.Err()
 }
 
 // Only rewrite lists that name a removed endpoint. A surviving service
@@ -376,7 +493,7 @@ func mentionsRemovedEndpoint(message string, history, active []store.DeploymentB
 	}
 	retained := make(map[string]bool, len(active))
 	for _, p := range active {
-		retained[p.BindingID] = true
+		retained[p.BindingID] = len(p.Endpoints) > 0
 	}
 	parts := strings.Split(message, "; ")
 	for _, p := range history {

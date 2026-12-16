@@ -27,7 +27,7 @@ type managedCheck struct {
 	consumer, binding, connection, deployment string
 }
 
-// Use the latest non-import delivery, even when it is still running or has
+// Use the binding's latest non-import delivery, even when it is still running or has
 // rolled back. Never fall back to probing a previous version in those cases.
 // Each current (host, port, SNI) has its own durable observation clock. A new
 // endpoint is due immediately. The earliest one decides when to check the set.
@@ -37,10 +37,7 @@ func (s *Service) dueManagedChecks(ctx context.Context) ([]managedCheck, error) 
 			AND o.chain_result=? AND o.name_match=1 THEN ? ELSE ? END,0)) AS due
 		FROM bindings b JOIN consumers c ON c.id=b.consumer_id
 		JOIN certificates cert ON cert.id=b.certificate_id
-		JOIN deployments d ON d.id=(SELECT id FROM deployments recent
-			WHERE consumer_id=b.consumer_id AND certificate_id=b.certificate_id AND mode<>?
-			AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=recent.id)
-			ORDER BY created_ms DESC,rowid DESC LIMIT 1)
+		JOIN deployments d ON d.id=(`+store.LatestBindingAttemptSQL+`)
 		JOIN deployment_bindings p ON p.deployment_id=d.id AND p.binding_id=b.id
 		JOIN json_each(p.endpoints) ep ON ep.type='object'
 		LEFT JOIN observations o ON o.rowid=(SELECT x.rowid FROM observations x
@@ -49,9 +46,10 @@ func (s *Service) dueManagedChecks(ctx context.Context) ([]managedCheck, error) 
 			AND x.sni=json_extract(ep.value,'$.sni') ORDER BY x.checked_ms DESC,x.rowid DESC LIMIT 1)
 		WHERE c.paused=0 AND cert.paused=0 AND d.state=? AND d.stage IN ('bound','verified')
 			AND p.state IN (?,?) AND p.superseded_by=''
+   AND json_array(c.adapter,b.kind) NOT IN (SELECT value FROM json_each(?))
 		GROUP BY b.id HAVING due<=? ORDER BY due,b.id`,
 		tlsprobe.ChainOK, managedHealthy.Milliseconds(), managedRetry.Milliseconds(), deploy.ModeImport,
-		deploy.StateSucceeded, store.BindBound, store.BindVerified, store.Ms(s.Clock.Now()))
+		deploy.StateSucceeded, store.BindBound, store.BindVerified, s.Adapters.ReadBackOnlyKinds(), store.Ms(s.Clock.Now()))
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +123,18 @@ func (s *Service) scheduleManagedProbes(ctx context.Context) error {
 	return errors.Join(errs[:]...)
 }
 
+func expiryEndpoint(host string, port int, sni string) string {
+	endpoint := net.JoinHostPort(host, strconv.Itoa(port))
+	if sni != "" && sni != host {
+		endpoint += " (SNI " + sni + ")"
+	}
+	return endpoint
+}
+
+func servedExpiryMessage(endpoint string, end time.Time) string {
+	return fmt.Sprintf("The certificate last observed on %s expires at %s. Check the served version and its renewal.", endpoint, end.UTC().Format(time.RFC3339))
+}
+
 // Each fresh probe supplies the expiry of the leaf presented on the wire,
 // even when that leaf is untrusted or not in the inventory.
 func (s *Service) checkServedExpiry(ctx context.Context, result deploy.BindingProbe) error {
@@ -138,15 +148,12 @@ func (s *Service) checkServedExpiry(ctx context.Context, result deploy.BindingPr
 		}
 		if soonest.IsZero() || o.ServedNotAfter.Before(soonest) {
 			soonest = o.ServedNotAfter
-			endpoint = net.JoinHostPort(o.Host, strconv.Itoa(o.Port))
-			if o.SNI != "" {
-				endpoint += " (SNI " + o.SNI + ")"
-			}
+			endpoint = expiryEndpoint(o.Host, o.Port, o.SNI)
 		}
 	}
 	consumer, condition := result.Deployment.ConsumerID, liveExpiring+result.Place.BindingID
 	if !soonest.IsZero() && soonest.Before(s.Clock.Now().Add(expiringWithin)) {
-		message := fmt.Sprintf("The certificate observed on %s has an expiry of %s. Check the served version and its renewal.", endpoint, soonest.UTC().Format(time.RFC3339))
+		message := servedExpiryMessage(endpoint, soonest)
 		return s.DB.Tx(ctx, func(tx *sql.Tx) error {
 			// A check may finish as the operator unpairs the service.
 			b, err := store.GetBinding(ctx, tx, result.Place.BindingID)
@@ -187,9 +194,15 @@ func (s *Service) ReconcileBindingAlerts(ctx context.Context) error {
 			}
 			switch prefix + ":" {
 			case liveExpiring:
-				_, err := store.GetBinding(ctx, tx, id)
+				b, err := store.GetBinding(ctx, tx, id)
 				if errors.Is(err, store.ErrNotFound) {
 					err = s.Audit.CloseAlertWithReason(ctx, tx, "consumer", a.ObjectID, a.Condition, "binding removed")
+				} else if err == nil && b.ConsumerID == a.ObjectID {
+					var adapter string
+					err = tx.QueryRowContext(ctx, "SELECT adapter FROM consumers WHERE id=?", a.ObjectID).Scan(&adapter)
+					if err == nil && s.Adapters.ReadBackOnly(adapter, b.Kind) {
+						err = s.Audit.CloseAlertWithReason(ctx, tx, "consumer", a.ObjectID, a.Condition, "binding supports read-back only")
+					}
 				}
 				if err != nil {
 					return err

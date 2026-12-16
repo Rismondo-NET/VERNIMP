@@ -345,8 +345,7 @@
   ];
 
   // The host can be a page, dialog, or the setup guide's embedded editor.
-  function renderCertificateNameFields(choices, host) {
-    const cached = new Map();
+  function renderCertificateNameFields(choices, host, cached = new Map()) {
     const initialCA = choices.length === 1 ? choices[0].id : '';
     const caId = (v) => v.caProfileId ?? initialCA;
     const selectable = (v) => choices.some((ca) => ca.id === caId(v) && ['acme', 'vernimp'].includes(ca.source));
@@ -354,6 +353,7 @@
     const selected = (v) => templatesFor(v).find((t) => t.id === v.templateId && !t.disabled) || templatesFor(v)[0];
     const allows = (v, type) => selected(v).sanTypes.includes(type);
     return {
+      ready: (v) => !selectable(v) || cached.has(caId(v)),
       fields(v) {
         const policy = selected(v);
         return [
@@ -383,7 +383,7 @@
           hint: acme ? 'Check support on the CA and every receiving service. Some services require the same key type and size on renewal.' : '' };
       },
       bind(form, afterRedraw) {
-        const cn = () => $('#certificate-form-commonName', host);
+        const cn = () => $('[name="commonName"]', host);
         let picked = cn().value;
         let notice = '';
         const updateNames = () => {

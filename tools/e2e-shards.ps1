@@ -8,6 +8,7 @@
   separate Go processes. -WorkersPerShard splits each CI job into independent
   Go processes. Linux runs with the race detector.
   -TimingLog reads verbose Go logs from a full run and prints new weights.
+  -ReplayLog sums recorded durations per planned worker without running tests.
 #>
 [CmdletBinding(DefaultParameterSetName = 'All')]
 param(
@@ -19,6 +20,8 @@ param(
     [switch] $Plan,
     [Parameter(Mandatory, ParameterSetName = 'Timings')]
     [string[]] $TimingLog,
+    [Parameter(Mandatory, ParameterSetName = 'Replay')]
+    [string[]] $ReplayLog,
     [Parameter(Mandatory, ParameterSetName = 'One')]
     [ValidateRange(1, 256)]
     [int] $ShardIndex,
@@ -68,18 +71,22 @@ foreach ($test in $tests) {
     if (!$unique.Add($test)) { throw "Go listed e2e test '$test' more than once." }
 }
 
-if ($TimingLog) {
+if ($TimingLog -or $ReplayLog) {
     # Never use log text to select tests. Accept one top-level pass per name
     # in the current inventory, including the time spent in its subtests.
     $elapsed = [Collections.Generic.Dictionary[string,double]]::new([StringComparer]::Ordinal)
-    foreach ($line in (Get-Content -LiteralPath $TimingLog)) {
+    foreach ($line in (Get-Content -LiteralPath ($TimingLog ?? $ReplayLog))) {
+        if ($line -cmatch '^\s*--- (FAIL|SKIP): |^FAIL(?:\s|$)') { throw 'Failed or skipped e2e timings.' }
         if ($line -cmatch '^--- PASS: (\w+) \(([0-9.]+)s\)$') {
             $name = $Matches[1]
             if (!$unique.Contains($name)) { throw "Unexpected timing for $name." }
+            if ($elapsed.ContainsKey($name)) { throw "Duplicate timing for $name." }
             $elapsed.Add($name, [double]$Matches[2])
         }
     }
     if ($elapsed.Count -ne $tests.Count) { throw 'Incomplete e2e timings.' }
+}
+if ($TimingLog) {
     $long = [Math]::Ceiling($tests.Count / 10)
     $ranked = @($elapsed.GetEnumerator() | Sort-Object -Descending -Property Value,Key)
     $typical = ($ranked[$long..($ranked.Count - 1)] | Measure-Object Value -Average).Average
@@ -145,6 +152,19 @@ if ($missing.Count -gt 0) {
 Write-Host "E2E shard coverage: all $($tests.Count) tests assigned exactly once across $ShardCount shards ($workerCount workers)."
 if ($Plan) {
     @{ shard = @(1..$ShardCount); count = @($ShardCount); workers = @($WorkersPerShard) } | ConvertTo-Json -Compress
+    return
+}
+if ($ReplayLog) {
+    foreach ($worker in $workers) {
+        $seconds = 0.0
+        foreach ($name in $worker.Names) { $seconds += $elapsed[$name] }
+        [pscustomobject]@{
+            Shard = $worker.Index
+            Worker = $worker.Worker
+            Tests = $worker.Names.Count
+            RecordedSeconds = [Math]::Round($seconds, 3)
+        }
+    }
     return
 }
 

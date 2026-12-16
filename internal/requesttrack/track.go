@@ -47,7 +47,7 @@ func Decisions(query, raw string) map[string]string {
 			return nil
 		}
 		switch state {
-		case "pending", "approved", "declined", "unknown":
+		case "pending", "approved", "declined", "unknown", "defined", "issuing", "issued", "paired", "sending", "bound", "readback", "verified", "blocked", "changed":
 			states[tag] = state
 		default:
 			return nil

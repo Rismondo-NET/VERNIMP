@@ -529,6 +529,15 @@ func (r rollback) Finished(ctx context.Context, job engine.Job, step string, cau
 	if err != nil {
 		return err
 	}
+	consumer, err := store.GetConsumer(ctx, d.DB.SQL(), dep.ConsumerID)
+	if err != nil {
+		return err
+	}
+	a, err := d.Adapters.Get(consumer.Adapter)
+	if err != nil {
+		return err
+	}
+	ApplyProbePolicy(d.Adapters, consumer.Adapter, places)
 	var unverified []string
 	for _, p := range places {
 		if p.RestoredUnverified() {
@@ -539,12 +548,8 @@ func (r rollback) Finished(ctx context.Context, job engine.Job, step string, cau
 		msg += "; restored but not verified by a probe: " + strings.Join(unverified, ", ")
 	}
 	rolledBackStage := "imported" // a separately imported certificate remains unselected
-	if consumer, err := store.GetConsumer(ctx, d.DB.SQL(), dep.ConsumerID); err == nil {
-		if a, err := d.Adapters.Get(consumer.Adapter); err == nil {
-			if _, atomic := a.(adapters.AtomicBindingAdapter); atomic {
-				rolledBackStage = "issued"
-			}
-		}
+	if _, atomic := a.(adapters.AtomicBindingAdapter); atomic {
+		rolledBackStage = "issued"
 	}
 	failure := msg
 	if dep.FailureCode == causes.RolledBackByAdmin && len(unverified) == 0 {
@@ -563,7 +568,7 @@ func (r rollback) Finished(ctx context.Context, job engine.Job, step string, cau
 			return err
 		}
 	}
-	return d.Audit.CloseAlert(ctx, d.DB.SQL(), "consumer", dep.ConsumerID, ConditionNotServing+dep.CertificateID)
+	return d.settleDelivery(ctx, dep.ID, false, true)
 }
 
 // Retrying implements engine.Handler.

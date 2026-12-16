@@ -162,7 +162,7 @@ test('the empty ACME profile list invites only administrators to create one', ()
   assert.match(viewer, /A VERNIMP administrator creates ACME profiles/);
 });
 
-const certificateFiles = ['views-monitor.js', 'views-templates.js', 'views-certs.js'];
+const certificateFiles = ['inventory.js', 'views-monitor.js', 'views-templates.js', 'views-certs.js'];
 const certificate = { id: 'cert_1', name: 'Web', names: ['web.example.test'], caProfile: 'Lab CA', environment: 'lab', totalBindings: 0, rows: [], versions: [] };
 
 test('Remove stays in the list and the review explains the archive and a paused restore', () => {
@@ -205,6 +205,6 @@ test('choosing a consumer for a certificate links to New binding, the page that 
   const page = app.views.consumers.render({ consumers, teams: [], selected: { id: 'cert_1', name: 'Web', environment: 'lab' } });
   assert.match(page, /<a href="#consumers\/fw\/bind\?certificate=cert_1">New binding<span class="visually-hidden"> on Lab firewall<\/span><\/a>/);
   assert.doesNotMatch(page, /Review binding/);
-  assert.match(page, /nothing is paired until you choose Create binding/);
+  assert.match(page, /choose Save only to preview first or Save and deliver/);
   assert.equal(app.views['binding-new'].title, 'New binding');
 });

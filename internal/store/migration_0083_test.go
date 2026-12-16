@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestDeviceProposalMigrationPreservesLegacyRequest(t *testing.T) {
 	ctx := t.Context()
@@ -17,7 +20,9 @@ func TestDeviceProposalMigrationPreservesLegacyRequest(t *testing.T) {
  WHERE r.id='waiting' AND r.destination='iis' AND r.decision IS NULL AND p.request_id IS NULL`).Scan(&n); err != nil || n != 1 {
 		t.Fatal("changed legacy request", err)
 	}
-	if _, err := db.SQL().ExecContext(ctx, `INSERT INTO device_request_proposals VALUES('waiting','unknown','renewal',lower(hex(zeroblob(32))))`); err == nil {
-		t.Fatal("missing observation accepted")
+	var cause interface{ Code() int }
+	_, err := db.SQL().ExecContext(ctx, `INSERT INTO device_request_proposals VALUES('waiting','unknown','renewal',lower(hex(zeroblob(32))))`)
+	if !errors.As(err, &cause) || cause.Code() != 787 { // SQLITE_CONSTRAINT_FOREIGNKEY
+		t.Fatalf("expected a foreign key error for missing observation, got %v", err)
 	}
 }

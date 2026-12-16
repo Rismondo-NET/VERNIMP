@@ -217,7 +217,7 @@ The preview counts each bound certificate once, even across several bindings. Re
 
 If the saved rule is invalid, automatic admission stops for this consumer. Edit the window and save a valid schedule. If another administrator changed it, reload before editing. Review changes in History under `consumer.delivery_window_changed`.
 
-To remove the restriction, choose **Edit maintenance window… → No time restriction → Save window**. Pending work may enter the queue on the next pass. Before reverting to a build without this feature, pause affected consumers and review queued jobs. Earlier builds ignore the schedule.
+To remove the restriction, choose **Edit maintenance window… → No time restriction → Save window**. Pending work may enter the queue on the next pass. Before reverting to a build without this feature, pause affected consumers and review queued jobs. A server predating migration 0083 cannot open the upgraded database. To downgrade across 0083, restore the matching pre-upgrade backup, keys and binaries. The older server will have no maintenance windows.
 
 ## Remove a consumer and keep its delivery history
 
@@ -302,11 +302,11 @@ Changing the setting leaves pending requests, service roles and delivery permiss
 
 ## A host needs a certificate
 
-In the Windows tray, **Requests → Your requests** lists up to eight direct submissions from this tray process. Select the local number and UTC time to see the destination, **Decision** and next step. **Pending** awaits review. For **Approved**, plan issuance and delivery separately. For **Declined**, explain the decision before asking for a new request. A new tracked submission conflicts with any pending request on this host, even for the same destination.
+In the Windows tray, **Requests → Your requests** lists up to eight direct submissions from this tray process. Select the local number and UTC time to see the destination, **Progress** and next step. **Pending** awaits review. For **Approved**, plan issuance and delivery separately. For **Declined**, explain the decision before asking for a new request. A new tracked submission conflicts with any pending request on this host, even for the same destination.
 
 For **Unknown** or **Receipt unknown**, wait for another successful check-in. The agent reads back the individual decision even when new requests are paused. It never resends automatically. A missing match, an older server or a stale connection can leave the result unknown. Compare the host, time and destination against **Requests → From enrolled computers** and the submission and decision records in **Audit** before asking for another send. **Latest on host** may refer to a browser request or an earlier attempt.
 
-Closing the window retains history. Restarting the tray clears it. A running tray can resume checks after a service restart. The service polls up to eight recent tags across sessions. A displaced entry can show **Unknown**. Roll back the service and its embedded payload together. No schema change or audit rewrite is needed. Older versions retain the host-level view only.
+Closing the window retains history. Restarting the tray clears it. A running tray can resume checks after a service restart. The service polls up to eight recent tags across sessions. A displaced entry can show **Unknown**. Roll back the service and its embedded payload together. Older trays may show **Unknown** for newer progress values. See [Follow a request](#follow-a-request) before reverting the server.
 
 1. Check **Hosts** for an active enrollment and a recent poll. **Inspect host** refreshes Windows service detection. An absent service is excluded. On a domain controller, look for LDAPS. For a key and certificate without a service change, choose **Windows Certificate Store**.
 2. On Windows, choose **Request certificate… → Send request** in the tray. On Linux, run `sudo vernimp-agent request --submit`. Both use the enrolled computer's identity. The console administrator chooses unless the requester suggests an available destination for review. No browser, sign-in or code is needed. For the browser flow, follow [Request a certificate from the host](agents/README.md#request-a-certificate-from-the-host). Never ask someone to send you a code.
@@ -314,6 +314,13 @@ Closing the window retains history. Restarting the tray clears it. A running tra
 4. Choose or create the certificate and pair it. Check the host and every binding on it before **Allow delivery…**: it can deliver a version that is already waiting at once. Follow production approval prompts. Confirm **Bound** for a store import or check the actual service and its live probe. Store imports keep earlier certificates and have no automatic reversal.
 5. To undo an unused consumer, use **Remove consumer…**. If the page offers **Review stopped delivery**, open it and choose **Retire delivery…**. No approval or retry is needed. Choose **Review consumer** to check removal again. Attempts retired before any write remain under **Deliveries → Retired deliveries** and no longer block removal. Other deliveries still keep the consumer in inventory. Use **Pause scheduling** to stop automatic delivery. To give it a clearer name, use **Rename…**. Bindings, schedules, history and permissions stay attached. See [Rename, remove or pause a consumer](consumers/README.md#rename-remove-or-pause-a-consumer).
 6. If a stopped delivery belongs to a binding you no longer want, remove the binding instead of retrying. For an LDAPS certificate missing the exact domain controller name, choose **Review LDAPS binding** on the delivery, then **Remove binding…**. This stops future delivery through that binding and leaves the service and its installed certificate in place. If the binding is already gone, use **Retire delivery…** when offered. See [When Retry is the wrong answer](consumers/README.md#when-retry-is-the-wrong-answer).
+
+## Check a device connection and resume stopped deliveries
+
+1. As an administrator, choose **Test connection after saving** when adding a device in **Consumers → Connections**, **Add consumer** or the setup guide. The option starts off. For an existing device, choose **More → Test connection…** on its row or open its connection panel. The read uses the saved token, TLS trust and address policy. It records the device identity on first contact. Even in production this read requires no approval. It cannot prove write access or which certificate a listener serves.
+2. A failed test leaves the connection saved. If the device rejects the token, further contact stops. Choose **Replace credential…** and supply the correct token. Production replacement requires a separate single-use approval. Check the saved token again before retrying. The connection status alone does not establish that the new token works.
+3. On the connection, review **Stopped deliveries**. Each suggestion names the consumer, certificate and version. Choose **Retry delivery…**, check every destination and confirm **Retry**. The normal approval rules apply. This resumes the original job with read-back before repeating a failed step. It never orders another certificate. Saving or testing a credential alone leaves stopped jobs stopped.
+4. If the connection, job or bindings have changed, reload the consumer and review the current delivery. Paused, archived, rolled back, superseded and earlier versions are outside this shortcut. Check the delivery and the live endpoint on the consumer. History records the connection test, the credential replacement and each confirmed recovery separately. To undo a credential change, replace the current token with a valid one under the same approval rules.
 
 ## Correct a management address or move a consumer
 
@@ -327,9 +334,7 @@ The original schedule continues until you pause it. Check queued work separately
 
 ## Correct DNS names on a managed certificate
 
-Open **Certificates**, choose the certificate and select **Change names…** as a global administrator. Enter the complete DNS name list. For a certificate with an explicit identity, review the common name. The subject, IP addresses, template version, owner, issuer, DNS providers, key policy and renewal timing stay the same. The server checks team permissions, template rules and DNS coverage again. If a template changed, review its current version before creating a new definition.
-
-**Create paused replacement** opens a separate certificate. No order is placed. Review the names and choose **Issue** when ready. Review bindings and approvals for the new certificate separately. Resume renewal when ready. The original keeps its schedule, versions, keys, bindings, approvals and history. Pause it separately if needed. To abandon the change before issuance, remove the unused replacement from inventory.
+Open **Certificates**, choose the certificate and select **Revise certificate…** as a global administrator. Enter all DNS names, check the common name, IP addresses and template, then choose **Review revision**. For a names-only change, keep the issuer, DNS providers, key and renewal settings. See [Revise a managed certificate](#revise-a-managed-certificate) for the review and recovery steps.
 
 Restore archived entries first. For manual signing or an external CSR, start a new CSR with the corrected names. For an ACME client enrollment, correct the request in the client. For a certificate limited to existing CA authorizations, choose **New certificate** and review validation for the new names.
 
@@ -451,6 +456,8 @@ Open **Hosts**, choose the computer and look at **Agent diagnostics**. If the na
 **Inspect host** refreshes the report without delivering anything. Check **Last contact** and **Last inspection** first. A service can be present without a managed binding. Check **Inspection coverage** for a missing service. A partial read, a candidate in a store or an empty result cannot establish what a client receives.
 
 On the consumer or delivery, compare **Intended**, **Configured on the system** and **Served on the wire**. The first is the requested version, the second is the last selection read back, and the third is the certificate the server actually saw. **Check live** refreshes the third column. The common name and DNS SANs come from the corresponding certificate. Up to 16 DNS names are recorded by a live check. Windows can supply a friendly name and up to four DNS names from the last inspection. A Windows friendly name is local metadata. A name marked **VERNIMP** is the inventory label.
+
+**Prior check only** means the last check belongs to an earlier delivery or took place before the latest configuration change or read-back. If renewal issued version 2 but delivery stopped, **Served on the wire** may still show version 1 and the time it was seen. Review the stopped job. After delivery, choose **Check live** and compare the served SHA-256 fingerprint with **Intended**. Chain and name results describe the certificate seen at the time of the check.
 
 Compare SHA-256 if two names look alike. A missing name on an old check stays unknown unless the same leaf is already identified. The new observation fields require schema 73. To return to an earlier server version, restore the backup taken before the upgrade.
 
@@ -601,6 +608,7 @@ A managed update holds new work, drains active operations, stops the server, tak
 
 - **Rolled back.** Confirm the previous version is ready and inspect the failed phase before retrying.
 - **Recovery required.** Leave the hold and boot protection intact. Confirm which release and data snapshot belong together. Read the recovery options from the matching updater. Preserve both releases and the backup until recovery is complete.
+- **Database changes after 0083.** Before upgrading, verify a backup and access to the matching keys and binaries. Migrations 0085 through 0093 add delivery holds, notification routing, request tracking, certificate revisions, binding switches, revocation records and indexes. Numbers 0084 and 0091 are unused. The upgrade records the existing destinations for pending deliveries without a plan. Reconcile all external changes, especially revocations and unresolved orders, before resuming from a restored backup.
 - **Manual downgrade.** An earlier release refuses a database that a later release has migrated, and the installer refuses to install an older version over newer data. Never try to run the earlier server on the migrated data. Use the backup taken just before the update, its matching key material and the earlier release, and follow [Restore an archive](#restore-an-archive) on an isolated host. Without that backup there is no way back. Everything after the backup is lost, including certificates already ordered and changes already written to targets. Review all external changes since that snapshot.
 
 ## Create and check a backup
@@ -705,6 +713,10 @@ Open a consumer with multiple supported service types and expand **Which service
 
 FortiGate supports the administrative HTTPS listener, the authentication portal and its shared IKE SAML port, individual SAML service-provider entries, and individual SSL/SSH inspection profiles. The inventory can report other references. A renewal does not configure them. Check unsupported uses such as IPsec phase-1 interface certificates separately.
 
+**SAML service-provider signing** ends at **Bound, API read-back only**. Check the selection and fingerprint under Consumers. A TLS check cannot prove which certificate signs a SAML message. The IKE SAML port uses the authentication portal selection. Use that binding to check its TLS certificate.
+
+After an upgrade, earlier signing-binding addresses appear as inactive. Delivery, retry and rollback ignore them. Earlier observations remain in delivery history and earlier audit entries stay intact. Current status and reports exclude those checks. An old stopped job still needs review. For independent monitoring, review the address and add it under **Monitored endpoints** if needed. The upgrade creates no monitors and leaves existing independent monitors in place.
+
 As an administrator, choose **Consumers → the consumer → Preview** on a binding. The same comparison appears when reviewing delivery or redeployment. Under **What may still use another certificate**, find the device object and check each service. The comparison includes objects selected for replacement and objects matching another stored version by fingerprint, even after the planned services have switched. Operator, team and MCP responses omit this additional review.
 
 - **Replaced by this delivery** means the plan switches this selection. **Binding included, this entry stays** means the same binding keeps this object in a list. Use **Review binding** and check the full list on the device.
@@ -753,3 +765,240 @@ If a CT job shows **HTTP 404 (not found)**, the provider could not find the requ
 The console checks each selected sighting again just before saving it. It skips changed or missing entries and never adds new findings to the selection. When saving each selection, the server checks that the same sighting is still unknown and its fingerprint still matches. If someone else has already confirmed it, their reason stays in place.
 
 **Stop after this request** leaves later entries untouched. Check the result for each sighting before choosing **Done** to refresh the list. A conflict can leave some entries acknowledged and others open. No write is retried automatically. If the outcome is unknown or the session ends, check **All classes** and search **History** for the sighting ID before taking further action. To reverse a confirmed acknowledgement, review its current reason under **Acknowledged** and choose **Undo** on that entry.
+
+## Check what has been tested
+
+In **Add consumer** or **Add connection**, choose a system to see the available test notes. For a host agent, choose a service in **Add a binding**. The CA and DNS setup forms show notes for individual providers.
+
+- **Production delivery reported** means an operator reported a delivery to a real service. This does not establish a version, a successful renewal, live verification or rollback. The TrueNAS report did not specify an edition.
+- **Simulated** means the test ran against a software model. A model can reproduce a lost reply or a failed restart. It cannot confirm how your device will respond.
+- **Lab tested** describes the named operation in an isolated setup. A test of one service does not cover every service on that host.
+- **Tested with** or **Tested on** describes a recorded operation with the named service or version. These notes describe earlier tests. They do not check your connection, promise support for other versions or prove an automatic renewal. A missing note means no result is shown.
+
+Before relying on automatic delivery, run a complete renewal on an isolated test system. Compare the intended certificate with the configured selection and the one observed by the server on each listener. For a signing certificate, check the selection and test the signed operation separately. Record the version, time and result of each step, including recovery after a failed delivery.
+
+## Review existing approvals
+
+Open **Approvals** and combine **Show** and **Kind** to narrow the current list. Changing a filter keeps keyboard focus in that control and updates the result count locally. Refresh the page to request the latest state immediately.
+
+Read the action, affected objects and any recorded reason together. Names reflect the current records and may have changed since approval. Choose **Show → Replaced** to find approvals that a later approval superseded. Expand **References** with Enter or Space to compare identifiers with **History**, including when a name is unavailable. Older reasons that repeat a dialog heading appear there too. Team access omits administrator identities, reasons, successor IDs and global profile details.
+
+Follow a job link under **Used for** to check its outcome. **Used** means the approval was spent. The job can still fail or need attention.
+
+## Change several certificates during an incident
+
+An administrator can open **Certificates → Incident rollout** to replace several managed certificates. This is a checklist for one tab and sign-in. It adds no standing permission, scheduled task or setup setting. It does not lock the inventory or suspend normal renewal, delivery or automatic rollback policies. Coordinate other operators and scheduled work before starting.
+
+1. Identify affected names, issuers, keys and services. Check that the existing certificate definitions and key policies are appropriate for the incident. Resolve changes of issuer, names, credentials or other configuration separately. Inventory copies outside VERNIMP and plan how to replace and test them.
+2. Select an action for each affected certificate. Everything starts excluded. **Reissue, then deliver** requests a new version only after a separate confirmation. **Deliver version** uses the latest stored version without a CA order. Choose this when the replacement already exists and all consumers still need it. Manual signing requires a stored replacement. External CSR and ACME client certificates use their own renewal procedures.
+3. Select at least two certificates. Mark one low-impact certificate as the **Canary**. Choose **Review rollout** and inspect the stages, environments, consumers, bindings and endpoints. The canary goes first, then one certificate per stage in the displayed order. Each certificate includes every binding on every consumer. If you need a subset, use **Change version** on that certificate.
+4. Check the baseline for all stages. Every binding needs a successful, verified delivery with matching live evidence from the last 24 hours. An absent endpoint, read-back alone, untrusted chain, name mismatch, pending work or incomplete scope stops the guide. Each agent connection must identify one active host in delivery mode, including in later stages. Check **Hosts** if a host is unavailable or in **Inspect only** mode. The guide never changes its mode. Review the binding and use **Check live** where available. If a service cannot provide this evidence, handle it separately under the incident procedure.
+5. For a new order choose **Review reissue** and confirm **Reissue only**. The order can count against CA rate limits. Delivery is deferred even if standing approval exists. Choose **Refresh results** to check the job. The guide requires the exact successful order and its resulting version. A retry or delivery never orders another version.
+6. Choose **Review delivery** for one consumer. Review the preview and rollback limits. Confirm the named action using the usual approvals. One delivery covers all of that certificate’s bindings on the consumer. Refresh results after each job. The guide checks the job, delivery, version, endpoint and fresh server observation, including fingerprint, chain trust and service name. It checks earlier results again before a new approval and submission. A refresh only reads recorded evidence.
+7. Test the canary with affected clients and check application health before confirming the next stage. These checks are manual. No further order or delivery starts from this checklist without confirmation. After all stages pass, check external copies and dependencies. Decide separately whether and when to revoke old certificates under your incident procedure. The rollout never revokes certificates.
+
+**If a step stops**, use the order or delivery job link, **Check jobs** and **History**. Reconcile an unknown response before taking further action. Review the original job for recovery. Never reissue just to retry delivery. If scope changed, review all affected services again. For rollback, inspect **Delivery and rollback** for each affected consumer in reverse order. Confirm that restoring the previous certificate is safe and supported, especially if its key may be compromised. Check the restored endpoints live.
+
+**Close list**, a browser reload or a new sign-in discards the checklist. Jobs, approvals and completed changes remain. To return in the same tab, reopen **Incident rollout** from Certificates. If you lost the list, reconcile Jobs and delivery history first. Finish a partially delivered version with **Change version** on the certificate. Build a new list only for remaining certificates, or use the individual certificate controls for one remaining certificate.
+
+## Automatic retries during renewal and delivery
+
+Open **Jobs** and select the order or delivery. **Next attempt** shows when a queued job is due. **Automatic retries** shows the next attempt number and the limit for the affected step. A pause, a host rate limit or another job using the same device can delay it further.
+
+For a rate limit or a retryable failure with a remote host or retry delay, VERNIMP keeps three short waits, then waits longer. With the default eight attempts, the first waits are about 5, 10 and 20 seconds. The next waits are about 2 minutes 40 seconds, 5 minutes 20 seconds and 10 minutes 40 seconds, then 12 to 15 minutes. Random variation spreads out retries. A longer `Retry-After` takes precedence. An uncertain write still follows its read-back rules. Credential rejection and approval refusals do not enter slow recovery.
+
+At the step limit the job shows **Needs attention**. Read the cause and the recorded steps. For a delivery, correct the cause and use the existing job’s retry action if available. It keeps the same certificate version. For a renewal, check the latest order before acting. The configured number and spacing of renewal attempts still govern later work. The longer waits add no attempts and require no setup change.
+
+## Confirming an approval
+
+Review the action and named objects each time. A confirmation proves who is at the console. It does not grant permission to act on a different certificate or host. The approval you create has its own scope, lifetime and usage rules.
+
+- **LDAP** requires your password for every new approval. VERNIMP checks your identity and current directory role again. Neither a recent confirmation nor an option selected in an older session can replace that check. If the check fails, no new approval is created. Check directory access and group mappings under **Settings → Sign-in** before trying again. If your role changed, reload the console.
+- **Local and Microsoft accounts** can reuse an interactive approval confirmation for multiple eligible approvals in the same session and role for ten minutes. For example, you can separately approve issuance and then host adoption. Reuse does not restart the timer. A Microsoft sign-in produces a single-use confirmation for one request, valid for five minutes from authentication. Using it to confirm an approval starts the separate ten-minute window.
+- **Local administrators** can also choose any of the following options at sign-in. Each lasts only for that session and never starts the ten-minute window. Leave them unchecked on a shared computer and sign out when you finish.
+
+| Session approval option | What you can confirm without entering your password again |
+| --- | --- |
+| Certificate orders and platform updates | Issue, renew, force renewal, reissue and deliver, approve production requests for new certificates or renewal, and install a prepared update |
+| Host adoption and confirmation | Adopt or confirm one named host in Inspect only mode. Pairing and enabling delivery are separate actions. |
+| Unattended renewal and delivery approvals | Create or replace a standing approval for one certificate and the selected actions and destinations |
+
+The ten-minute window never covers standing approvals. Only the matching local sign-in option can replace fresh confirmation when creating or replacing one. Reconfirming an existing approval, removing an end date, replacing an ineligible approver, exporting a private key and first setup of a binding always require fresh confirmation. Account changes, request reviews and update installation cannot use the ten-minute window.
+
+For API clients, check `GET /api/v1/session` for `recentConfirmation`, `confirmationRules` and the separate sign-in choices. With a valid recent confirmation, omit confirmation fields on eligible approvals. Send `confirmWithSession: true` only for a matching local choice. LDAP clients must send the password instead. A refused session choice returns HTTP 403. Reload the session before submitting a new request.
+
+Before a downgrade to a build with the earlier confirmation rules, end existing LDAP sessions. The new rules ignore previous session choices. An older build could accept them again. If restoring a backup, keep the restored service isolated until those sessions are invalidated.
+
+## Review expiry during a pause or hold
+
+Open **Alerts** or request `GET /api/v1/alerts?state=open`. During restore quarantine and an update hold the running server still checks stored dates about once a minute. The update gate continues to restrict access to Alerts until the hold ends. The local check starts no orders, deliveries, live checks or outbound notifications. Existing scheduled summaries can include open warnings. These checks use existing settings and require no setup step.
+
+- **Certificate expires soon** applies to the newest version of an unarchived certificate with less than 14 days left, including expired versions. **Served certificate near expiry** applies the same threshold to the earliest expiry among the last leaves observed at the binding’s current endpoints. A newer version in inventory can leave the old certificate on the service.
+- **Endpoint check out of date** means a pause, hold or stopped delivery left a missing or outdated reading. A failed check, a newer delivery without a reading, a later configuration read or six hours without fresh evidence can trigger it. Check the endpoint after work can safely resume. Resuming alone does not confirm delivery. Review the observed fingerprint and chain separately.
+- **Invalid maintenance window** means automatic delivery is blocked. **Maintenance window opens too late** means the next opening is at or after the expiry of the newest version or a last observed leaf. Review both UTC times under **Consumers → Automatic delivery**. A global administrator can correct the window there. Normal approvals and pause controls still apply.
+
+During a pause or hold, a configured TLS endpoint can have a missing check even before the first delivery. If VERNIMP learns an address from the target, the check requires a saved delivery plan.
+
+To receive **Served certificate near expiry** notifications, include **Warnings** in the notification rule. A rule limited to specific certificates matches only the certificate paired with that binding, even on a shared consumer. If a local check opens the alert, the first live check confirming the same problem can send the warning. Further checks of the same open condition do not repeat it.
+
+## Scheduler progress and expiry warnings
+
+While the scheduler waits for a CA or a device, the engine continues checking queued jobs at the configured interval. In **Jobs**, work on other targets can progress while a check holds a device lock. Delivery windows, approvals, update holds and restore quarantine still apply. The scheduler heartbeat requires a completed pass, so a slow pass can still trigger a heartbeat warning even when jobs are finishing.
+
+In **Alerts**, an unchanged certificate or connection credential expiry warning keeps its timestamp and occurrence count. Check the certificate’s expiry date to assess urgency. For manual certificates the warning stays the same while the newest version remains inside the 14-day window. When the condition clears, the warning closes. If it returns, the same alert reopens.
+
+## Choose the first delivery of a new binding
+
+In **Consumers → Add a binding**, select the certificate and service. Check **First delivery** before saving. Console HTTPS setup offers the same choice.
+
+- **Save only** keeps this binding on hold across restarts, renewals and scheduled deliveries to other bindings. Open the binding and choose **Preview** where available. To proceed, choose **Deliver** and review every destination. A manual delivery or redeployment covers all bindings of this certificate on this consumer and releases their holds together. An approved first setup releases only its named binding.
+- **Save and deliver** is selected by default. Saving can change the target immediately. **Delivery requested** means the scheduler has yet to admit a job. It waits for an eligible version, scheduling to resume, an open delivery window and the necessary approvals. A restriction on delivery after reissue still applies. Open **View job** once the delivery starts. Check the actual outcome and live evidence before treating the service as verified.
+
+Pairing approval and delivery approval are separate. A hold ends when the server admits a new delivery job. Preview, import only, failed admission, retry and replaying a previous request leave holds in place. If the admitted job stops, review it and retry that job after resolving the cause. The hold does not suspend other services on a shared device or prevent their own imports and restarts.
+
+Each delivery keeps the binding IDs it had when admitted. On upgrade, unfinished deliveries without a saved plan keep the bindings present at upgrade. Removing one destination before planning leaves the others in the job. If no destination remains, review the current bindings and start a new delivery. When you retry a combined reissue before a delivery plan exists, a new standing approval can include newly named active bindings. Held bindings stay on hold.
+
+A later delivery to a different binding of the same certificate does not replace the status of this one. **Roll back** uses the most recent delivery that included this binding and changed a selection. Review every service in that delivery before proceeding.
+
+Automatic endpoint checks and stale-reading warnings follow the latest delivery for each binding. Delivering to a new service alone leaves the other services under observation. A failed or rolled-back delivery still stops automatic checks for the services it targeted.
+
+## Route notifications and repeat open errors
+
+In **Settings → Notifications → Rules** or the **Notifications** step of setup, add or edit a rule. Choose **At once** for up to seven events. **In a summary** also offers Summary. **Expiry digest** has a separate daily or weekly schedule. Changing the delivery mode or channel kind keeps **Cancel** available.
+
+**Owner team**, **Environment** and **Only these certificates** narrow the same rule. A message must match all three filters that you set. Every certificate named in a shared alert must match. A delivery must also match the consumer. Requests use the requesting team and environment even before a new certificate exists. System-wide events and objects with no matching owner or environment are excluded by the corresponding filter. Shared connection profiles have no single owner team.
+
+Review **every rule** listed for a channel before sending it to a team. Rules are additive. The first channel starts with two unrestricted rules. Restrict or remove both if that destination should receive only team messages. For a new audience, create a separate channel. Previously queued messages can still arrive after a rule is deleted. The server rechecks the scope recorded on new messages before each attempt, including a scheduled replay after an uncertain result. If the message no longer qualifies, **Outcome unknown** remains visible with no further attempt scheduled. A change in the matching inventory can cancel a queued digest. The next scheduled digest uses the new inventory.
+
+For **At once → Failures**, set **Repeat open errors (hours)** to 1–168 or leave it blank to turn reminders off. Each channel needs an accepted failure for that open condition. Repeated rules use the shortest matching interval, measured from the last acceptance. A restart or missed interval produces at most one reminder per condition and channel. Reminders use the latest safe alert details. Closing or reclassifying the alert ends the series. Warnings, expiry errors, unconfirmed messages and failures from before this upgrade do not start a series.
+
+**Recent messages** labels each new reminder **Open error reminder**. The API reports it as a failure with a new event ID starting with `reminder:`. Retrying the same message keeps its ID. Confirmed transient failures allow up to 12 attempts with increasing waits from 30 seconds to 32 minutes plus up to 25% jitter. A receiver can request a longer wait of up to one hour. After exhaustion, inspect the stopped message, correct the channel and send a test. Tests run once. For **Outcome unknown**, check the receiver before acting. Existing channel-specific replay behavior still applies.
+
+## Check engine load and queue delay
+
+Use the existing authenticated Prometheus scrape at `/metrics`. No additional setup is required. The engine gauges contain aggregate counts and time values without object names or identifiers.
+
+| Gauge | How to read it |
+| --- | --- |
+| `vernimp_engine_jobs{state="due"}` | Queued jobs whose next run is due, including work held by a shared lock. |
+| `vernimp_engine_jobs{state="scheduled"}` | Queued jobs with a future next run, including retry delays and scheduled polls. |
+| `vernimp_engine_jobs{state="running"}` | Jobs recorded as running. After a restart this can include unfinished work awaiting recovery. |
+| `vernimp_engine_oldest_queue_wait_seconds{priority="high"}` | Seconds since the earliest due next run among queued jobs with positive priority, including priority rollbacks. |
+| `vernimp_engine_oldest_queue_wait_seconds{priority="normal"}` | The same delay for queued jobs with priority zero or below. |
+
+Each wait gauge reads zero when its class has no overdue jobs. Intentional backoff contributes only after the next run falls due. These are point-in-time samples. Short waits between scrapes may go unseen.
+
+If the delay grows across scrapes, check **Jobs** for the oldest due work, a running job on the same destination, and any hold on outbound work. Check worker health when a delivery is waiting for an agent. Resolve the cause before retrying. A queue delay alone does not justify force renewal.
+
+For a quick status check, use the open alert or certificate list. Certificate detail includes the visible delivery history for that certificate. Delivery detail includes all recorded checks for that attempt. Request the full deployment list only when you need fleet history.
+
+## Resolve an issuance failure
+
+Open the failure in **Overview**, **Alerts**, **Latest order** on the certificate, or the job. A profile link shows the affected profile first. Check the name before changing anything. If the profile is gone, review the certificate and the current profiles.
+
+- **DNS credential rejected**. Open **Settings → DNS providers**. An administrator can use **Replace credential…** on the named provider after checking zone access. If the credential has already changed, check its current status before replacing it again.
+- **VERNIMP blocked the request**. The blocked request did not reach its destination. Earlier requests may have succeeded. Check the profile host and all its DNS answers. For a lab service, compare against **Settings → Device addresses → Lab → Installation defaults** (`lab_networks`). Device grants added in the console do not apply to issuance. Loopback also requires the lab profile’s loopback option.
+- **Private ACME directory**. Check **Settings → Certificate authorities → DNS and issuance settings… → Server limits and trust**. The exact HTTPS directory and IP must match the installed `private_acme_directories` entry. Ordinary public profiles require public addresses. Address grants cannot override blocked ranges.
+
+Return to the original job. Follow its recovery instructions and retry only if offered. A profile link does not reopen a closed order or grant approval.
+
+## Claim a discovered certificate
+
+In **Discovery**, open an unmanaged sighting and choose **Claim certificate**. Select a managed CA and an environment at least as high as every selected profile. ACME needs DNS providers that cover all observed names. VERNIMP CA and Microsoft AD CS need no DNS provider. Use the manual CSR workflow separately for an external signer. A claim saves a definition and optional draft. It does not import a key, issue a certificate or change the service.
+
+## Follow a request
+
+Open **Requests → Approved computer requests** after approving a request or reopening the console. Match the request ID, computer, destination and submission time. Use **Choose certificate** to start, or **Choose the service binding** to continue with the saved certificate. Saving a new definition records the chosen consumer. For an existing certificate, saving the binding records the selection and pins its current version. An unissued definition follows its first admitted issuance. Unsaved form choices are discarded. Older requests without a saved choice stay unlinked. Check the existing work before starting anything new.
+
+For a managed portal request, open the request after issuance and use **Choose the service binding**. Only the original certificate, issued version, team, consumer and connection qualify. The portal API keeps the issuance outcome in `state` and reports the separate destination result in `progress`. A retry of the same job can clear a failure. A new job on the same certificate cannot take over that request.
+
+Pairing, issuance and delivery retain their usual approval checks. **Paired** can come before issuance. Open **Certificate** to review issuance and **Review delivery** to inspect the binding or the exact delivery. A new delivery of that same version to that binding updates the link. Import-only jobs and later versions do not. For **Needs attention**, review the stopped job or rollback before retrying. For **Destination changed**, review the certificate and current bindings. Never assume a replacement belongs to this request.
+
+In the Windows tray, reopen **Requests → Your requests** and select the submission. Only that tray process can follow its tracked submissions. A service restart or closing the window preserves tracking. Exiting the tray clears its local history. Check the console if tracking is unavailable. The host-wide decision stays separate.
+
+**Delivered** records a binding change. **Read back only** records a matching configuration without live endpoints. **Verified live** means the last recorded server checks matched the selected fingerprint at every endpoint of this binding. Review the delivery for check times, name and trust results. Run a fresh live check for the current state.
+
+No setup option is required. Before upgrading, keep a backup compatible with the previous server. To revert the server schema, follow the restore procedure with that backup. Do not remove the migration or rewrite audit history.
+
+## Review setup and the first delivery
+
+Overview shows the next step for the first delivery from the current inventory. A recorded successful deployment for a listed certificate or an issued certificate with a verified binding retires the checklist. A successful configuration-only deployment also ends onboarding. Check **Binding verification** and the consumer for current live evidence, chain trust and the TLS name. Later problems appear in operational status and alerts.
+
+**Settings → Setup guide** remains available to administrators. **Reviewed** and **Deferred** record guide choices. The Review page reads the current settings separately. **Finish & open Overview** saves progress only. Use **Settings → Users → Certificate requests** to allow or block requests within server policy. For a provider marked as accepting one zone, including Azure DNS and Windows DNS Server, create one profile per zone.
+
+## Check host dependencies before removal
+
+In **Hosts → Remove host**, review the consumers and bindings using that host’s connection. Open a consumer or binding to inspect it. If the read fails, close the dialog, refresh Hosts and try again. Confirm with the host name only after reviewing the impact. Revocation leaves bindings, history and installed certificates in place. The result repeats the links from the preview so you can review each affected service. Changes made concurrently can appear after a refresh.
+
+## Read the release notes before downloading
+
+In **Settings → Platform updates**, administrators can expand **Release notes for** the offered version before choosing **Download & verify**. Notes come from the release source as plain text and carry no publisher verification. The console marks truncation at 16 KiB. Older cached offers may have no notes. Check again when available. Installation still requires separate confirmation.
+
+**Cancelling** means the server has recorded a request to discard the prepared release and is waiting for the updater. Refresh status to see its outcome. This status is shared across sessions.
+
+## Search and inventory lists
+
+Choose **Search** or press **Ctrl+K** (**Command+K** on Mac) outside an input field. With the box empty, choose a page or task. Start typing to include current certificates, consumers, enrolled hosts and connections. Try a DNS name, host address or several words such as `production gateway`. The console searches the lists you can read. A team host opens its limited summary. Team-only users cannot search connection profiles. Requesters use Requests.
+
+Use the arrow keys to move through links, **Enter** to open one and **Escape** to close Search. Each list loads separately. If one fails, you can still use the others. Reopen Search to retry. Refine the query if it matches more than ten objects in a list. Archived certificates and removed hosts stay in their separate history sections.
+
+In **Certificates**, **Consumers**, **Hosts** and **Connections**, combine text with state and environment filters. Sorting and filtering apply to the entire current list. **Show more** reveals another 50 rows. The tab remembers the last filters and order for each list during this sign-in. **Reset** clears them. Choosing a consumer for a certificate has its own filters.
+
+Open an object by name. Use **More** for secondary actions. Where available, removal or deletion comes last. For a certificate with bindings, review the bindings first. For an unused connection, **Review deletion…** opens the current connection details. Check the name and environment before choosing **Delete connection…**. Opening a search result or a removal review makes no change.
+
+## Revise a managed certificate
+
+A global administrator can prepare a new definition before or after first issuance. This action belongs to an existing certificate and is outside initial setup. The original keeps its schedule, orders, keys, issued versions, bindings, approvals and history. It can still renew and deliver while you prepare the revision.
+
+1. In **Certificates**, open the original and choose **Revise certificate…**. Give the revision an unused inventory name. The owner and subject stay the same. Restore archived certificates first. For manual signing, an external CSR, client enrollment or validation restricted to existing authorizations, use the corresponding creation flow.
+2. To move from staging to production, select the **production CA profile**. If it is missing, add it under **Settings → Certificate authorities** first. Changing only the certificate environment leaves the staging issuer in place. Neither the issuer environment nor the certificate environment can decrease. The certificate must also cover the highest environment of the selected profiles.
+3. Check all DNS and IP SANs, the common name and the current destination template. For ACME, choose DNS providers that cover the challenge records. Other issuers use no DNS profiles. Confirm that every receiving service supports the selected key. Leave renewal days blank for automatic timing or enter 1 to 60 days within the expected lifetime.
+4. Choose **Review revision**. Compare the old and new settings and check each binding for name conflicts, uncovered endpoints and approval requirements. DNS planning can follow challenge CNAMEs. The binding review uses stored data and adapter name checks. It cannot confirm live service compatibility or trust. Use **Back to editing** to correct the draft.
+5. Choose **Save paused revision**. This creates a linked certificate with a separate ID. No order, binding change or target write occurs. No grant transfers. If review is stale, reload and review again. If a response is lost, check the original's revision links and **History** for `certificate.revision_prepared` before trying again.
+6. Choose **Issue** on the revision and obtain the required named approval for production. Review the issued names, key and chain before arranging a separate switch for each binding. Production pairings and private key delivery require approval. Recheck the original standing approval after each switch and approve the new renewal and delivery scope before resuming the revision. Confirm delivery on each service. Only a live server probe can verify a binding.
+
+To abandon an unused revision, leave it paused or remove it from inventory. Archiving does not revoke a certificate. After a switch, review the actual service state and the original certificate's validity before arranging an approved switch back. Keep the original until the transition and recovery checks are complete. To return to a server version predating the revision table, restore the matching pre-upgrade backup and keys. Preserve the audit history.
+
+## Correct or test an ACME certificate authority
+
+As a global administrator, open **Settings → Certificate authorities**. Choose **Test… → Test directory** on the ACME row, or select **Test the directory after saving** when adding or editing a profile. The setup guide also offers this test under **Certificate sources**. A failed test leaves the saved profile in place. Choose **Done** and edit that profile before trying again.
+
+The test makes one HTTPS GET using the saved directory, server roots and outbound address rules. It follows no redirects. A read needs no production approval. It uses no account key or EAB credential, registers no account and places no order. Account status comes from local records. A successful response confirms HTTPS trust and a readable directory. Check signing, the issued chain and renewal separately in a test environment.
+
+- For a blocked address, check the exact directory URL, configured staging directories and the lab address list. Only a lab profile can allow loopback. Private production directories require the exact URL and IP in the server configuration.
+- For a certificate error, check the host name, server clock and TLS server roots. For an unusable directory, check the full URL including the path. For a rate limit, wait before retesting.
+- If the CA rejected a credential, resolve the rejection first. A test never resets that state. **History** records each test start and outcome. A start without a matching result means the outcome is unknown.
+
+Choose **Edit…** to correct contact details or replace the public PEM certificates used for HTTPS and issuer trust. Keep a copy of the previous public roots for rollback. Clearing a list selects system trust. Private directories require both lists. Contact changes apply to future registration. For an existing account, update the registered address separately with the CA.
+
+A custom directory can change only within its environment and private directory policy. A fixed catalogue entry, EAB credential, saved account key, order history, team assignment or server request rule can lock the directory. Even an unconfirmed registration can have a live account. Keep that profile and use a separate one for another directory.
+
+Before changing trust or addresses, resolve pending issuance, outstanding orders and certificate requests. Review approvals for this CA, its certificates and failed jobs. Revoke affected live approvals or wait for expiry. A spent single-use approval can still allow a retry for 24 hours. Review and recreate any necessary approvals after the change. To undo an edit, reopen the current profile, restore the previous settings under the same checks and test again. Editing preserves account keys, credentials, orders, issued versions and history. It starts no jobs.
+
+### Recover an ACME account
+
+**Reset…** clears the profile error so the scheduler can use the existing account again. It keeps the account key and authorizations. Use it only after resolving the original problem with the CA. If the CA rejected an external account binding credential, replace that credential before retrying registration.
+
+VERNIMP cannot roll over an external ACME account key in place. If you need a different key, follow the CA’s account recovery procedure, review outstanding orders and create a separate profile for a new account. Check the directory and account requirements, then use **Revise a managed certificate** and review each affected binding. A successful directory test alone cannot confirm account access. Keep the original profile and history available for reconciliation. Never use **Reset…** to address a suspected key compromise.
+
+## Revoke one ACME certificate version
+
+Use **Certificates → select a certificate → Versions → Revoke…** as an administrator. This is a lifecycle operation after setup. It requires an unexpired managed leaf, the original successful ACME order, its saved directory and the same active account. Imported certificates, externally held keys, older orders without that evidence and other issuers are outside this action. Contact the issuer if the action is unavailable. For a VERNIMP issuing CA use its separate revocation and CRL procedure.
+
+1. Check the version number, serial, SHA-256 fingerprint and CA. Check every system that may still serve this leaf, including copies outside VERNIMP. Revocation is permanent. Clients may reject the certificate immediately. Existing installations remain in place and writes already in progress may finish.
+2. Select the reason and choose **Review revocation…**. Reasons are unspecified (0), key compromise (1), affiliation changed (3), superseded (4) and cessation of operation (5). For production, give a single-use **acme_revoke_version** approval for this certificate, version, CA profile and reason. A standing renewal approval cannot authorize revocation. Enter the certificate name, acknowledge the effect and choose **Revoke version**. Restore quarantine and platform update holds prevent submission.
+3. Check **Versions** and **History**. The server records the intent and spends any required approval before contacting the CA. Delivery, private bundle downloads and rollback to the same fingerprint are blocked from that point, including after a failure or restart. The request creates no order and changes no renewal, pause, binding or standing approval settings. Arrange replacement separately, then check what each endpoint actually serves.
+
+Only **Revoked by the CA** confirms revocation, including an already-revoked response. **Revocation unconfirmed** includes an in-flight request, a lost reply or an interrupted journal update. Refresh the certificate and verify the serial and fingerprint with the CA. For a rejected or unsent request, contact the CA to complete revocation. Do not repeat the request. VERNIMP does not retry, lift the local hold or infer revocation from a failed delivery. If restoring a backup taken before an intent, keep quarantine in place and reconcile external CA records before resuming delivery. Never remove journal rows to restore service.
+
+## Switch the certificate for an existing service
+
+A global administrator can open **Consumers → the service → Switch certificate**. This maintenance action requires an existing binding and an issued replacement, so it is outside the setup guide. Console HTTPS and import-only certificate stores use their own workflows.
+
+1. Keep the previous certificate valid and available. Choose an active replacement in the consumer’s environment. **Review switch** checks the latest issued leaf, validity, revocation, key availability, adapter constraints and configured TLS names. Any ACME revocation request blocks the replacement leaf, including an unknown, rejected or unsent request. Resolve outstanding deliveries or setup work first. For a service without a named endpoint, confirm the service identity and application-specific requirements independently.
+2. Review the old and new names, fingerprint, shared destinations and renewal permissions. A production object or a destination receiving private keys requires a single-use pairing approval for this exact switch. The approval records the old binding, both certificates, replacement version, consumer, connection, place digest and any worker. A previous approval to add a binding does not authorize a switch.
+3. **Switch certificate** saves the same service parameters and endpoints under a fresh binding ID. The audit event `binding.switched` links both IDs. History stays with the original pairing. This starts no order or delivery and makes no change on the device. Checks on the former pairing end, so watch the installed certificate’s expiry until delivery. An earlier delivery that included this binding may no longer be eligible for rollback.
+4. Review the remaining standing approval for the original certificate. Removing or switching even an excluded binding changes the approved scope and can stop unattended renewal for the entire certificate. **Remove binding** also previews this impact. Choose **Review renewal approval** to check and explicitly confirm the remaining destinations. No permission transfers. Any standing approval for the replacement keeps its existing selection and excludes the new binding.
+5. On the consumer, review **Preview** where available, then **Deliver**. A delivery covers every binding for this certificate on this consumer. Automatic delivery for the group stays on hold across restarts until that explicit delivery is admitted. Production delivery needs separate coverage. Check the actual job and its readback. Only a fresh server probe can verify a live endpoint. Review trust and name checks separately.
+
+Before delivery, switch back to the original valid certificate to undo the pairing change. After delivery, use **Roll back** on the replacement delivery where supported and review all previous selections. Resolve any uncertain outcome first. Check the restored service, then switch the pairing back and review the original certificate’s renewal permissions. A rollback restores selections without changing the saved pairing. If rollback is unavailable, switch back and explicitly deliver the original valid certificate after reviewing the target. Neither route orders another certificate.

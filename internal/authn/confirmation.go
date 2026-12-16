@@ -60,8 +60,8 @@ func (s *Service) SessionConfirmations(ctx context.Context, q store.Querier, tok
 	if token == "" || len(token) > 128 || user.Disabled || user.Role != string(authz.Admin) {
 		return out, nil
 	}
-	source := UserSource(user)
-	if source != SourceLocal && source != SourceLDAP {
+	// Ignore any directory choices persisted by earlier versions.
+	if UserSource(user) != SourceLocal {
 		return out, nil
 	}
 	now := s.Clock.Now()
@@ -83,12 +83,6 @@ func (s *Service) SessionConfirmations(ctx context.Context, q store.Querier, tok
 		return out, err
 	}
 	at := store.T(created)
-	if source == SourceLDAP {
-		active, minutes, err := store.GetLDAPSessionPolicy(ctx, q)
-		if err != nil || !active || now.Sub(at) >= directorySession(minutes) {
-			return out, err
-		}
-	}
 	proof := Confirmation{Method: "session_login", At: at, Reused: true}
 	if orders {
 		out.OrderInstall = proof
@@ -105,7 +99,7 @@ func (s *Service) SessionConfirmations(ctx context.Context, q store.Querier, tok
 // RememberConfirmation opens the approval window after a fresh confirmation
 // for an approval. Other confirmation purposes do not use it.
 func (s *Service) RememberConfirmation(ctx context.Context, token string, user store.User, method string) (Confirmation, error) {
-	if token == "" {
+	if token == "" || UserSource(user) == SourceLDAP {
 		return Confirmation{}, ErrSession
 	}
 	now := store.T(store.Ms(s.Clock.Now()))
@@ -125,19 +119,32 @@ func (s *Service) RememberConfirmation(ctx context.Context, token string, user s
 // ConfirmationSessionValid checks a fresh action's session again in the
 // transaction that performs it, without opening the approval window.
 func (s *Service) ConfirmationSessionValid(ctx context.Context, q store.Querier, token string, user store.User) (bool, error) {
-	var valid bool
+	var created int64
 	now := s.Clock.Now()
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id
-		WHERE s.id_hash=? AND u.id=? AND u.role=? AND u.disabled=0 AND s.expires_ms>? AND s.last_seen_ms>=?)`,
-		digest(token), user.ID, user.Role, store.Ms(now), store.Ms(now.Add(-SessionIdle))).Scan(&valid)
-	return valid, err
+	err := q.QueryRowContext(ctx, `SELECT s.created_ms FROM sessions s JOIN users u ON u.id=s.user_id
+		WHERE s.id_hash=? AND u.id=? AND u.role=? AND u.disabled=0 AND u.idp_tenant=? AND u.idp_subject=?
+		AND s.expires_ms>? AND s.last_seen_ms>=?`,
+		digest(token), user.ID, user.Role, user.IDPTenant, user.IDPSubject, store.Ms(now), store.Ms(now.Add(-SessionIdle))).Scan(&created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if UserSource(user) == SourceLDAP {
+		active, minutes, err := store.GetLDAPSessionPolicy(ctx, q)
+		age := now.Sub(store.T(created))
+		return active && age >= 0 && age < directorySession(minutes), err
+	}
+	return true, nil
 }
 
 // RecentConfirmation reads an unexpired proof of this session and role. A
 // backward clock adjustment cannot make a confirmation from the future valid.
 func (s *Service) RecentConfirmation(ctx context.Context, q store.Querier, token string, user store.User) (Confirmation, error) {
 	var proof Confirmation
-	if token == "" {
+	// A pre-upgrade LDAP confirmation cannot attest to current membership.
+	if token == "" || UserSource(user) == SourceLDAP {
 		return proof, nil
 	}
 	now := s.Clock.Now()

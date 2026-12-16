@@ -467,9 +467,9 @@ func (s *Service) datedPlanWithEvidence(ctx context.Context, c store.Certificate
 	return p.paced(), nil
 }
 
-func (s *Service) checkRenewalExtension(ctx context.Context, c store.Certificate, v store.Version, plan RenewalPlan) error {
+func (s *Service) checkRenewalExtension(ctx context.Context, open scheduledAlerts, c store.Certificate, v store.Version, plan RenewalPlan) error {
 	if plan.previousExpiry.IsZero() {
-		return s.Audit.CloseAlert(ctx, s.DB.SQL(), "certificate", c.ID, conditionRenewalNotExtended)
+		return s.closeScheduledAlert(ctx, open, c.ID, conditionRenewalNotExtended)
 	}
 	message := "The last unattended ACME renewal did not extend the expiry date. Automatic orders are on hold. Check the CA subscription. An administrator can reissue after repairing this account. A new account requires a new CA profile and certificate."
 	evidence := map[string]any{
@@ -485,9 +485,9 @@ func (s *Service) checkRenewalExtension(ctx context.Context, c store.Certificate
 	})
 }
 
-func (s *Service) checkEarlyRenewal(ctx context.Context, c store.Certificate, v store.Version, plan RenewalPlan) error {
+func (s *Service) checkEarlyRenewal(ctx context.Context, open scheduledAlerts, c store.Certificate, v store.Version, plan RenewalPlan) error {
 	if !plan.blocked || plan.Starts.IsZero() {
-		return s.Audit.CloseAlert(ctx, s.DB.SQL(), "certificate", c.ID, conditionRenewalTooSoon)
+		return s.closeScheduledAlert(ctx, open, c.ID, conditionRenewalTooSoon)
 	}
 	issued := v.IssuedAt(s.Clock.Now())
 	what := "this certificate"
@@ -504,9 +504,9 @@ func (s *Service) checkEarlyRenewal(ctx context.Context, c store.Certificate, v 
 // checkClockSkew tells a person when this server's clock and the CA's dates
 // disagree for the newest version. Renewal times are compared with this clock,
 // so a wrong clock renews at the wrong time without any other sign.
-func (s *Service) checkClockSkew(ctx context.Context, c store.Certificate, v store.Version, plan RenewalPlan) error {
+func (s *Service) checkClockSkew(ctx context.Context, open scheduledAlerts, c store.Certificate, v store.Version, plan RenewalPlan) error {
 	if !plan.skew {
-		return s.Audit.CloseAlert(ctx, s.DB.SQL(), "certificate", c.ID, conditionClockSkew)
+		return s.closeScheduledAlert(ctx, open, c.ID, conditionClockSkew)
 	}
 	const layout = "2006-01-02 15:04 UTC"
 	message := "The CA dated the newest version from " + v.NotBefore.UTC().Format(layout) + "; this server's clock read " + plan.ordered.UTC().Format(layout) +
@@ -598,7 +598,7 @@ func (s *Service) renewalChecks(ctx context.Context, db store.Querier, c store.C
 	if err := add(issueScope(approval.ActionRenew, c), nil); err != nil {
 		return nil, nil, err
 	}
-	consumers, err := store.ListConsumers(ctx, db)
+	consumers, err := store.ListCertificateConsumers(ctx, db, c.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -626,6 +626,9 @@ func (s *Service) renewalChecks(ctx context.Context, db store.Querier, c store.C
 		for _, b := range all {
 			item := RenewalBinding{ID: b.ID, Kind: b.Kind, ConsumerID: cn.ID, ConsumerName: cn.Name,
 				ReceivesPrivateKey: receivesKey, Endpoints: b.Endpoints}
+			if s.Adapters.ReadBackOnly(cn.Adapter, b.Kind) {
+				item.Endpoints = nil
+			}
 			if preview && publisher != nil {
 				target := adapters.Binding{Kind: b.Kind, Params: b.Params}
 				if id := publisher.PublishedApplicationID(target); id != "" {

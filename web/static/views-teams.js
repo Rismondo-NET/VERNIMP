@@ -123,10 +123,21 @@
     section: 'hosts',
     title: 'Hosts',
     load: () => api.call('hosts'),
-    render: ({ hosts }) => html`${ui.title('Hosts', 'Hosts connected to target connections available to your teams.')}
-      ${hosts.length ? table(['Host', 'Environment', 'State'], hosts.map((host) => [
-        host.hostname, ui.environment(host.environment), host.state,
-      ]), 'Hosts available to your teams') : html`<p>No hosts are available to your teams.</p>`}`,
+    render({ hosts }, { host } = {}) {
+      const heading = ui.title('Hosts', 'Hosts connected to target connections available to your teams.');
+      const columns = ['Host', 'Environment', 'State'];
+      const row = h => [h.hostname, ui.environment(h.environment), h.state];
+      // A team grant exposes a summary, never a global host detail page.
+      if (host) {
+        const selected = hosts.find(h => h.id === host);
+        return html`${heading}<p><a href="#hosts">Show all team hosts</a></p>
+          ${selected ? table(columns, [row(selected)], 'Selected team host') : html`<p role="status">This host is unavailable.</p>`}`;
+      }
+      return html`${heading}${hosts.length ? V.inventory.table('host', hosts, {
+        columns, caption: 'Hosts available to your teams', placeholder: 'Filter by host name',
+        describe: h => ({ name: h.hostname, state: h.state }), row,
+      }) : html`<p>No hosts are available to your teams.</p>`}`;
+    },
   };
 
   V.views['settings-teams'] = {

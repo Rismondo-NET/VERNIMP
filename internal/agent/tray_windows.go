@@ -647,7 +647,7 @@ func (p *statusWindow) directContent() statusContent {
 			c.title = "Proposal · " + a.draft.label()
 			c.rows[2][0] = "Proposal"
 		} else {
-			c.rows[2][0] = "Decision"
+			c.rows[2][0] = "Progress"
 		}
 		c.rows[0][1] = p.history.host
 		c.rows[2][1], c.summary = a.guidance()

@@ -10,19 +10,40 @@ import (
 // ProfileApproval checks both formats of the objects column. An unreadable
 // live approval might name this profile and must hold it until reviewed.
 func ProfileApproval(ctx context.Context, tx *sql.Tx, typ, id string, now time.Time) (bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT kind,action,objects,ca_profile_id FROM approvals
+	// An issuance approval can name only the certificate. Resolve such
+	// references against this same transaction before changing its issuer.
+	certificates := map[string]bool{}
+	if typ == "ca_profile" {
+		rows, err := tx.QueryContext(ctx, "SELECT id FROM certificates WHERE ca_profile_id=?", id)
+		if err != nil {
+			return false, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var cert string
+			if err := rows.Scan(&cert); err != nil {
+				return false, err
+			}
+			certificates[cert] = true
+		}
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT kind,action,objects,ca_profile_id,certificate_id FROM approvals
 		WHERE state='active' AND superseded_by='' AND (expires_ms>? OR (kind='standing' AND action='' AND expires_ms=0))`, Ms(now))
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var kind, action, objects, ca string
-		if err := rows.Scan(&kind, &action, &objects, &ca); err != nil {
+		var kind, action, objects, ca, cert string
+		if err := rows.Scan(&kind, &action, &objects, &ca, &cert); err != nil {
 			return false, err
 		}
 		refs, ok := approvalRefs(kind, action, objects)
-		if !ok || (typ == "ca_profile" && ca == id) || slices.Contains(refs, approvalRef{Type: typ, ID: id}) {
+		if !ok || (typ == "ca_profile" && ca == id) || certificates[cert] || slices.Contains(refs, approvalRef{Type: typ, ID: id}) ||
+			slices.ContainsFunc(refs, func(r approvalRef) bool { return r.Type == "certificate" && certificates[r.ID] }) {
 			return true, nil
 		}
 	}

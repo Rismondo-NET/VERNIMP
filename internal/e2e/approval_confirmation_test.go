@@ -29,14 +29,14 @@ func (w *world) revocationBody(v store.Version, reason int) map[string]any {
 	return map[string]any{"versionId": v.ID, "reasonCode": reason, "typedName": c.Name}
 }
 
-func TestApprovalConfirmationWindowIsBoundToOneSessionAndExpires(t *testing.T) {
+func TestLocalApprovalWindowAllowsMultipleApprovalsInOneSessionForTenMinutes(t *testing.T) {
 	w := productionWorld(t, options{noBinding: true})
 	c := w.admin()
 	makeApproval := map[string]any{"kind": "single_use", "action": "force_renew", "objects": []map[string]string{{"type": "certificate", "id": w.certID}}}
 	c.must(400, "POST", approvals, makeApproval)
 	first := c.must(201, "POST", approvals, with(makeApproval, "password", adminPassword))
 	w.clk.Advance(9 * time.Minute)
-	second := c.must(201, "POST", approvals, makeApproval)
+	second := c.must(201, "POST", approvals, with(makeApproval, "action", "issue"))
 	if n := w.count(`SELECT COUNT(*) FROM audit_log WHERE action='approval.created' AND object_id=? AND json_extract(detail,'$.authentication')='password' AND json_extract(detail,'$.authentication_reused')=0`, id(w, first)); n != 1 {
 		t.Fatal("the first approval lacks its fresh password audit evidence")
 	}
@@ -190,6 +190,9 @@ func TestDirectoryWindowUsesItsSessionAndCannotBeTransferredToABearerToken(t *te
 	c.must(400, "POST", approvals, body)
 	id, _ := confirm(w, d, c, approvals+"/reauth", body, entradouble.Admin)
 	c.must(201, "POST", approvals, with(body, "reauthId", id))
+	// The Microsoft reauthentication is single-use. The subsequent session
+	// window is a separate proof with a ten-minute lifetime.
+	w.clk.Advance(9 * time.Minute)
 	c.must(201, "POST", approvals, body)
 	proof := c.must(200, "GET", "/api/v1/session", nil)["recentConfirmation"].(map[string]any)
 	w.expect(proof, "method", "directory")
@@ -201,4 +204,6 @@ func TestDirectoryWindowUsesItsSessionAndCannotBeTransferredToABearerToken(t *te
 	if status, _ := w.newClient().do("POST", approvals, body, map[string]string{"Authorization": "Bearer " + token}); status != 401 {
 		t.Fatalf("bearer token received HTTP %d on the console approval route", status)
 	}
+	w.clk.Advance(time.Minute)
+	c.must(400, "POST", approvals, body)
 }

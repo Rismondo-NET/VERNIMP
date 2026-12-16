@@ -65,6 +65,8 @@
     closed_without_certificate: 'Closed the connection without a certificate', not_found: 'Not found',
   };
   const LABELS = {
+    dnsProfileId: 'DNS provider',
+    caProfileId: 'Certificate authority',
     endpoint: 'Endpoint',
     job: 'Original job',
     servedFingerprint: 'Served',
@@ -154,6 +156,7 @@
     if (value === null || value === undefined || value === '') return null;
     if (key === 'endpoints') return null; // read as a list, below
     if (key === 'deliveryEvidence') return null;
+    if (key === 'reason' && ctx.code === 'issuance_address_refused') return null;
     if (ctx.code === 'discovery_ct_external_certificate' && key === 'issuances' && Array.isArray(value)) {
       return ['Unknown issuances', html`<details><summary>View ${value.length} ${value.length === 1 ? 'certificate' : 'certificates'}</summary>
         <ul class="plain">${value.map((x) => html`<li><a href="#discovery/sightings/${encodeURIComponent(x.sighting)}">${x.issuer || 'Unnamed issuer'}</a>
@@ -344,5 +347,38 @@
   };
   const retryable = (cause) => retryRestriction(cause) === '';
 
-  V.causes = { register, plain, serverSummary, approvalDueSentence, identityExplainer, CODES, ICONS, block, sentence, tone, known, of, facts, icon, wants, retryable, retryRestriction, holds, placeWords };
+  // Profile repair is independent of whether the order is still retryable.
+  function profileStep(c) {
+    const address = c?.code === 'issuance_address_refused';
+    const dnsAuth = ['dns_provider_authentication_failed', 'dns_tsig_key_rejected'].includes(c?.code);
+    if (!address && !dnsAuth && c?.code !== 'credential_rejected') return null;
+    const ev = c.evidence || {};
+    const dns = dnsAuth || !!ev.dnsProfileId;
+    if (!dns && !ev.caProfileId && !address) return null;
+    const id = dns ? ev.dnsProfileId : ev.caProfileId;
+    const profile = dns ? 'DNS provider' : 'CA profile';
+    const admin = V.ui.may('manage');
+    let text = dns ? 'Review the DNS credential and its access to the zone.' : 'Review the account and credentials on the CA profile.';
+    if (dns && c.code === 'credential_rejected') text = 'Replace the rejected credential on this DNS provider.';
+    if (c.code === 'dns_tsig_key_rejected') text = 'Check the TSIG key name, algorithm and secret on this DNS provider.';
+    if (address) {
+      switch (ev.reason) {
+        case 'loopback': text = 'Check the lab profile’s loopback option. Use it only for a service on this server.'; break;
+        case 'lab_networks': text = 'Check every DNS answer against lab_networks in the server configuration. Device grants do not apply.'; break;
+        case 'private_directory': text = 'Compare the directory URL and all DNS answers with private_acme_directories under DNS and issuance settings → Server limits and trust.'; break;
+        case 'private_configuration': text = 'Compare the CA profile, its trust roots and the installed directory entry under DNS and issuance settings → Server limits and trust.'; break;
+        case 'public_only': text = dns ? 'Check that the provider host resolves only to public addresses.' : 'Check the directory URL and DNS answers. Private CAs require a separate directory and IP in private_acme_directories.'; break;
+        case 'private_only': text = 'Check that the lab host resolves only to private addresses.'; break;
+        case 'blocked': text = 'Check the host and its DNS answers. An address grant cannot allow this range.'; break;
+        default: text = 'Check the profile’s destination and any redirects with the server administrator.';
+      }
+    }
+    if (!admin) text = `Ask an administrator to review the ${profile} ${address ? 'address' : 'credential'}.`;
+    if (['scoped', 'requester'].includes(V.ui.role())) return { text };
+    if (address && ev.reason === 'lab_networks' && admin && !V.api.isSample())
+      return { text, want: 'link', href: '#settings/devices', label: 'Review lab installation defaults' };
+    return { text, want: 'link', href: (dns ? '#settings/dns' : '#settings/ca') + (id ? '?profile=' + encodeURIComponent(id) : ''), label: 'Open ' + profile };
+  }
+
+  V.causes = { register, plain, serverSummary, approvalDueSentence, identityExplainer, CODES, ICONS, block, sentence, tone, known, of, facts, icon, wants, retryable, retryRestriction, holds, placeWords, profileStep };
 })();

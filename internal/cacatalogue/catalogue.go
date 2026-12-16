@@ -73,13 +73,13 @@ var rows = Catalogue{
 		ID: "letsencrypt", Name: "Let's Encrypt", DirectoryURL: "https://acme-v02.api.letsencrypt.org/directory",
 		CAAIssuers: []string{"letsencrypt.org"},
 		EAB:        EABNone, Environment: "production", DocsURL: "https://letsencrypt.org/getting-started/",
-		Notes: "Certificates are valid for 90 days by default. Limits include 5 certificates for the same set of names and 50 per registered domain in 7 days.",
+		Notes: "Certificates are valid for 90 days by default. Limits include 5 certificates for the same set of names and 50 per registered domain in 7 days. Tested with DNS-01 for a domain and its wildcard.",
 	},
 	{
 		ID: "letsencrypt-staging", Name: "Let's Encrypt (staging)", DirectoryURL: "https://acme-staging-v02.api.letsencrypt.org/directory",
 		CAAIssuers: []string{"letsencrypt.org"},
 		EAB:        EABNone, Environment: "staging", DocsURL: "https://letsencrypt.org/docs/staging-environment/",
-		Notes: "For testing: browsers do not trust its certificates.",
+		Notes: "For testing: browsers do not trust its certificates. Lab tested for issuance and forced renewal.",
 	},
 	{
 		ID: "zerossl", Name: "ZeroSSL", DirectoryURL: "https://acme.zerossl.com/v2/DV90",
@@ -199,7 +199,7 @@ var rows = Catalogue{
 		ID: "step-ca", Name: "Smallstep step-ca", EAB: EABOptional,
 		DocsURL: "https://smallstep.com/docs/step-ca/provisioners/",
 		EABHelp: "Ask the CA administrator for the directory ending in /acme/{provisioner}/directory. Leave both EAB fields empty unless the service requires a binding.",
-		Notes:   "Choose an ACME provisioner with DNS-01 enabled. For a private address outside the lab, ask the server owner to allow this directory.",
+		Notes:   "Choose an ACME provisioner with DNS-01 enabled. For a private address outside the lab, ask the server owner to allow this directory. Lab tested with step-ca 0.30.2 for issuance, recovery and renewal.",
 	},
 	{
 		ID: "vault-pki", Name: "HashiCorp Vault PKI", EAB: EABOptional,
@@ -211,7 +211,7 @@ var rows = Catalogue{
 		ID: "openbao-pki", Name: "OpenBao PKI", EAB: EABOptional,
 		DocsURL: "https://openbao.org/docs/secrets/pki/troubleshooting-acme/",
 		EABHelp: "Ask for the ACME directory URL of the issuing role. If EAB is required, use a key ID and HMAC key issued for that exact directory. Never enter an OpenBao token.",
-		Notes:   "Confirm that the role permits the requested names and that OpenBao can resolve the DNS-01 records.",
+		Notes:   "Confirm that the role permits the requested names and that OpenBao can resolve the DNS-01 records. Lab tested with OpenBao 2.7.3 for issuance, recovery and renewal.",
 	},
 	{
 		ID: "ejbca", Name: "EJBCA Enterprise", EAB: EABOptional,
@@ -222,7 +222,7 @@ var rows = Catalogue{
 	{
 		ID: "caddy", Name: "Caddy ACME server", EAB: EABNone,
 		DocsURL: "https://caddyserver.com/docs/caddyfile/directives/acme_server",
-		Notes:   "Use a Caddy CA with DNS-01 and no EAB requirement. The default directory path is /acme/local/directory. Certificates last only 12 hours by default.",
+		Notes:   "Use a Caddy CA with DNS-01 and no EAB requirement. The default directory path is /acme/local/directory. Certificates last only 12 hours by default. Lab tested with Caddy 2.11.9 for issuance and automatic renewal.",
 	},
 	{
 		ID: "redhat-idm", Name: "Red Hat Identity Management (IdM)", EAB: EABNone,

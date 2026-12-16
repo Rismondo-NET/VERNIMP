@@ -120,7 +120,7 @@ func TestLDAPConsoleSignInAndConfirmation(t *testing.T) {
 	}
 }
 
-func TestLDAPApprovalConfirmationUsesFreshBindAndReusesSessionProof(t *testing.T) {
+func TestLDAPApprovalAlwaysRebindsEvenWithinTenMinutes(t *testing.T) {
 	w := productionWorld(t, options{noBinding: true})
 	admin := w.admin()
 	w.singleUse(admin, "issue", [2]string{"certificate", w.certID})
@@ -146,13 +146,16 @@ func TestLDAPApprovalConfirmationUsesFreshBindAndReusesSessionProof(t *testing.T
 	if d.Binds.Load() <= binds {
 		t.Fatal("an LDAP approval must make a fresh bind when the session lacks a confirmation")
 	}
-	proof := c.must(200, "GET", "/api/v1/session", nil)["recentConfirmation"].(map[string]any)
-	w.expect(proof, "method", "ldap")
-	binds = d.Binds.Load()
-	c.must(201, "POST", approvals, body)
-	if d.Binds.Load() != binds {
-		t.Fatal("the second approval should use this session's recent confirmation")
+	if c.must(200, "GET", sessionPath, nil)["recentConfirmation"] != nil {
+		t.Fatal("LDAP approval opened a reusable window")
 	}
+	binds = d.Binds.Load()
+	c.must(400, "POST", approvals, body)
+	c.must(201, "POST", approvals, with(body, "password", ldapdouble.Password))
+	if d.Binds.Load() <= binds {
+		t.Fatal("the second approval requires a new LDAP bind")
+	}
+	binds = d.Binds.Load()
 
 	grant := w.singleUse(admin, "export_key", [2]string{"certificate", w.certID}, [2]string{"version", v.ID})
 	path := fmt.Sprintf("/api/v1/certificates/%s/versions/%s/bundle", w.certID, v.ID)
@@ -170,10 +173,11 @@ func TestLDAPApprovalConfirmationUsesFreshBindAndReusesSessionProof(t *testing.T
 	key, _ := monitorBinary(t, c, "POST", path, with(export, "password", ldapdouble.Password))
 	clear(key)
 	if d.Binds.Load() <= binds {
-		t.Fatal("key export requires a fresh LDAP bind even inside the confirmation window")
+		t.Fatal("key export requires a fresh LDAP bind even just after an approval")
 	}
-	current := c.must(200, "GET", "/api/v1/session", nil)["recentConfirmation"].(map[string]any)
-	w.expect(current, "confirmedAt", proof["confirmedAt"])
+	if c.must(200, "GET", sessionPath, nil)["recentConfirmation"] != nil {
+		t.Fatal("LDAP key export opened a reusable window")
+	}
 	w.expect(w.approvals(admin)[id(w, grant)], "state", "used")
 	if n := w.count(`SELECT COUNT(*) FROM audit_log WHERE action='version.downloaded' AND object_id=? AND json_extract(detail,'$.authentication')='ldap' AND json_extract(detail,'$.authentication_reused')=0`, w.certID); n != 1 {
 		t.Fatal("the export lacks audit evidence of the fresh LDAP bind")
@@ -222,4 +226,28 @@ func TestEntraConsoleGroupRoleSources(t *testing.T) {
 		t.Fatalf("role-source change kept activation or the previous test: %v", cfg)
 	}
 	entra.must(401, "GET", "/api/v1/session", nil)
+}
+
+func TestLDAPApprovalDemotionInsideTenMinutes(t *testing.T) {
+	w := productionWorld(t, options{noBinding: true})
+	d, _ := setUpLDAPWith(w, w.admin(), func(_ *ldapdouble.Server, in map[string]any) {
+		dir := in["directory"].(map[string]any)
+		dir["groups"] = append(dir["groups"].([]map[string]string),
+			map[string]string{"group": ldapdouble.LowerGroupDN, "displayName": "Directory viewers", "role": "viewer"})
+	})
+	c, out := choiceLogin(w, true, map[string]any{"orderInstallConfirm": true})
+	wantChoices(t, c, out, false, false, false)
+	body := map[string]any{"kind": "single_use", "action": "issue", "objects": []map[string]string{{"type": "certificate", "id": w.certID}}}
+	c.must(201, "POST", approvals, with(body, "password", ldapdouble.Password))
+	before := w.count("SELECT count(*) FROM approvals")
+	w.clk.Advance(time.Minute)
+	d.LowerMapped.Store(true)
+	d.Mapped.Store(false)
+	c.must(400, "POST", approvals, body)
+	c.must(403, "POST", approvals, with(body, "confirmWithSession", true))
+	c.must(409, "POST", approvals, with(body, "password", ldapdouble.Password))
+	user := c.must(200, "GET", sessionPath, nil)["user"].(map[string]any)
+	if user["role"] != "viewer" || w.count("SELECT count(*) FROM approvals") != before {
+		t.Fatal("LDAP demotion did not persist or a second approval was created")
+	}
 }

@@ -675,7 +675,7 @@ async function main() {
     await page.fill('#bootstrap-form-repeat', ADMIN.password);
     await page.click('#bootstrap-form-submit');
     await page.wait(`document.querySelector('#sign-in-form')`, 'the sign-in page after bootstrap');
-    check('bootstrap: lands on sign-in with the user name filled in and a message', (await page.eval(`document.querySelector('#signin-username').value`)) === ADMIN.username && /administrator was created/.test(await page.text('#sign-in-error')));
+    check('bootstrap: lands on sign-in with the user name filled in and a message', (await page.eval(`document.querySelector('#signin-username').value`)) === ADMIN.username && /administrator was created/.test(await page.text('#sign-in-status[role=status]')) && !(await page.text('#sign-in-error')));
     const body = JSON.stringify(page.requests.filter((r) => r.url.includes('/bootstrap')).map((r) => r.url));
     check('bootstrap: the token is not in any URL', !body.includes(server.bootstrapToken));
 
@@ -776,7 +776,7 @@ async function main() {
     // 3. Set-up from the console: every step is a form, in the order the overview names.
     // =========================================================================================
     console.log('\n-- set-up --');
-    check('overview: shows setup progress and the next step', /Finish setting up the console/.test(await page.text('.status-banner')) && /0 of 7/.test(await page.text('.status-banner')) && /certificate authority/.test(await page.text('.status-banner')));
+    check('overview: shows setup progress and the next step', /Prepare your first delivery/.test(await page.text('.status-banner')) && /0 of 7/.test(await page.text('.status-banner')) && /certificate authority/.test(await page.text('.status-banner')));
     check('overview: lists seven steps, the first one marked next', (await page.eval(`document.querySelectorAll('.setup-step').length`)) === 7 && (await page.eval(`document.querySelector('.setup-step.is-next strong').textContent`)).includes('certificate authority'));
     await page.shot('overview-empty-dark-1280');
     await hash(page, 'reports');
@@ -813,6 +813,14 @@ async function main() {
     // The message sits in the flow under the header: it never covers a button, and it does not hide the page's main one.
     check('toast: it does not cover any primary button at 1280', await page.eval(`(()=>{const t=document.querySelector('#toast').getBoundingClientRect(); if(!t.width) return false; const hit=[...document.querySelectorAll('button.primary, a.button.primary')].filter(b=>b.getClientRects().length).filter(b=>{const r=b.getBoundingClientRect(); return !(r.right<=t.left||r.left>=t.right||r.bottom<=t.top||r.top>=t.bottom)}); return hit.length===0 && getComputedStyle(document.querySelector('#toast')).position!=='fixed'})()`), await page.eval(`JSON.stringify(document.querySelector('#toast').getBoundingClientRect())`));
     await page.shot('toast-dark-1280');
+    await page.click('[data-action=delete-issuer-profile][data-kind=ca]');
+    await confirmDialog(page, 'Delete CA profile');
+    check('CA deletion: focus starts on the heading and Tab reaches the labelled name field',
+      await page.eval("document.activeElement.id === 'modal-title' && document.querySelector('#delete-profile-name').labels.length === 1"));
+    await page.key('Tab', 9);
+    check('CA deletion: the first field is the typed confirmation', await page.eval("document.activeElement.id === 'delete-profile-name'"));
+    await page.click('#action-cancel');
+    await dialogGone(page);
 
     await hash(page, 'settings/dns/new');
     await page.fill('#dns-form-name', 'Lab DNS');
@@ -1429,6 +1437,8 @@ async function main() {
     check('host revoke: a missing name does not revoke', (await page.text('#approval-confirm-error')).includes(pending.hostname) && (await get('/api/v1/hosts')).hosts.find((h) => h.id === pending.id).state === 'active');
     await page.fill('#approval-confirm', pending.hostname);
     await submitDialog(page);
+    await page.wait("document.querySelector('.approval-result [role=status]')?.textContent.includes('Host removed')", 'host removal result');
+    await page.click('#action-cancel');
     await dialogGone(page);
     check('host revoke: typing the host name revokes its identity', (await get('/api/v1/hosts')).hosts.find((h) => h.id === pending.id).state === 'revoked');
     await hostEnrolment(page);

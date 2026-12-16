@@ -507,6 +507,15 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 		return ErrConflict
 	}
 	if o.Kind == ImportPFX || o.Kind == Bind || o.Kind == InitializeBinding {
+		// Revocation can commit between offer, lease and artifact fetch.
+		// A rollback selects the old fingerprint, not the deployment's version.
+		if o.Fingerprint != "" {
+			if blocked, err := store.FingerprintDeliveryBlocked(ctx, tx, o.Fingerprint); err != nil {
+				return err
+			} else if blocked {
+				return ErrConflict
+			}
+		}
 		if j.Params["action"] != approval.ActionRollback && j.Params["action"] != approval.ActionRollbackCompensating {
 			v, err := store.GetVersion(ctx, tx, d.VersionID)
 			if err != nil {

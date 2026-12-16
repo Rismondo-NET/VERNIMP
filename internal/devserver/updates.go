@@ -24,6 +24,7 @@ type releases struct{}
 
 func (releases) Latest(context.Context, string, vault.Secret) (*updates.Candidate, error) {
 	c := releaseStandIn
+	c.Notes = "Example release notes.\n<em>Plain text</em>"
 	return &c, nil
 }
 

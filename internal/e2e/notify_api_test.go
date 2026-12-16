@@ -35,13 +35,25 @@ func exerciseNotificationRoutes(w *world, c *client) {
 	delete(in, "secrets")
 	c.must(200, "PUT", channelPath+"/"+ch, in)
 	c.must(200, "POST", channelPath+"/"+ch+"/test", nil)
-	defaults := objects(c.must(200, "GET", rulePath, nil)["rules"])
+	listed := c.must(200, "GET", rulePath, nil)
+	defaults := objects(listed["rules"])
 	if len(defaults) != 2 {
 		w.t.Fatalf("default rule count: %d", len(defaults))
 	}
-	inRule := map[string]any{"name": "Resolved deliveries", "events": []string{notify.Resolved}, "channel_ids": []string{ch}, "delivery": notify.Immediately}
+	options := listed["event_options"].(map[string]any)
+	events := options[notify.Immediately].([]any)
+	if len(events) != 7 || len(options[notify.Collected].([]any)) != 8 {
+		w.t.Fatal("incorrect notification event choices")
+	}
+	inRule := map[string]any{"name": "Lab events", "events": events, "channel_ids": []string{ch}, "delivery": notify.Immediately,
+		"environment": "lab", "reminder_hours": 6}
 	r := id(w, c.must(201, "POST", rulePath, inRule))
-	c.must(200, "GET", rulePath+"/"+r, nil)
+	if saved := c.must(200, "GET", rulePath+"/"+r, nil); saved["environment"] != "lab" || len(saved["events"].([]any)) != 7 || saved["reminder_hours"] == nil {
+		w.t.Fatal("notification routing did not round-trip")
+	}
+	inRule["events"] = options[notify.Collected]
+	c.must(400, "PUT", rulePath+"/"+r, inRule)
+	inRule["events"] = events
 	c.must(200, "PUT", rulePath+"/"+r, inRule)
 	c.must(200, "GET", outboxPath+"?limit=10", nil)
 	c.must(204, "DELETE", rulePath+"/"+r, nil)

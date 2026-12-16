@@ -400,7 +400,7 @@ func TestScopedOrderRefusesDeliveryOutsideTeam(t *testing.T) {
 	admin.must(204, "PUT", cert+"/owner-team", map[string]any{"teamId": ""})
 	ctx := authz.WithReadScope(w.ctx, authz.Scope{Teams: []store.TeamGrant{{TeamID: team, Access: authz.TeamManage}}})
 	var ids []string
-	if counts, err := reports.CountBindings(ctx, w.app.DB.SQL(), w.certID, "", &ids); err != nil || len(ids) != 0 || counts.Total != 0 {
+	if counts, err := reports.CountBindings(ctx, w.app.DB.SQL(), w.certID, "", &ids, w.app.Service.Adapters); err != nil || len(ids) != 0 || counts.Total != 0 {
 		t.Fatalf("lost certificate ownership should hide all bindings: %d, %v", counts.Total, err)
 	}
 	admin.must(204, "PUT", cert+"/owner-team", map[string]any{"teamId": team})

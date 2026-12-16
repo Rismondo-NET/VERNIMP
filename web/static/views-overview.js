@@ -66,12 +66,13 @@
   const OBJECT_WORDS = { certificate: 'certificate', consumer: 'consumer', ca_profile: 'CA profile', dns_profile: 'DNS provider', connection_profile: 'target connection', deployment: 'delivery', job: 'job', worker_host: 'host', agent_release: 'update settings', release: 'platform updates', sign_in: 'sign-in settings', acme_profile_account: 'ACME profile' };
   /** Where the button of an alert leads, in words: the update alerts lead to the updates page, not to "it". */
   const objectWord = (a) =>
+    a.objectType === 'system' && ['backup_stale', 'restored'].includes(a.condition) ? 'backup' :
     a.objectType === 'system' && /^update_/.test(a.condition) ? 'updates' : a.objectType === 'approval' ? (a.certificateId ? 'certificate' : 'approvals') : OBJECT_WORDS[a.objectType] || 'it';
   /** id -> name for the objects an alert's evidence mentions, from what the page has loaded. */
-  const namerOf = ({ hosts = [], connectionProfiles = [], certificates = [], consumers = [] } = {}) => {
+  const namerOf = ({ hosts = [], connectionProfiles = [], certificates = [], consumers = [], caProfiles = [], dnsProfiles = [] } = {}) => {
     const names = new Map();
     for (const h of hosts) names.set(h.id, h.hostname);
-    for (const list of [connectionProfiles, certificates, consumers])
+    for (const list of [connectionProfiles, certificates, consumers, caProfiles, dnsProfiles])
       for (const item of list) names.set(item.id, item.name);
     return (id) => names.get(id) || String(id);
   };
@@ -169,7 +170,7 @@
                 text: a.cause?.evidence?.detail === a.message ? '' : a.message,
                 tone: a.severity === 'error' ? 'error' : 'warning', href, hrefLabel, nameOf,
                 credentialHref: a.objectType === 'dns_profile' ? '#settings/dns' : '#consumers/connections',
-                step: open && !approval && !extra && !recovery, extra, key: a.id,
+                step: open && !approval && !extra && (!recovery || !!V.causes.profileStep(a.cause)), extra, key: a.id,
               })}
               ${recovery && html`<p>${model.issueGuidance[recovery]} <a href="#jobs/${order.id}">Open order</a></p>`}
             </div>
@@ -331,10 +332,14 @@
       if (!c.source && (stopped || (!c.paused && c.state === 'renewal_due')) && !uncovered.has(c.id) && !prompted.has(c.id) &&
           !alerted.has('certificate' + c.id) && !['clock_offset', 'renewal_too_soon', 'renewal_not_extended'].includes(c.renewalProblem)) {
         if (manual || !['queued', 'running'].includes(job?.state)) {
+          const profileStep = stopped && V.causes.profileStep(job.cause);
+          const guidance = stopped && model.issueGuidance[model.issueRecovery(job)];
           items.push({ ...action, tone: stopped || manual ? 'warning' : 'info', condition: stopped ? 'order-stopped' : 'renewal-due',
+            profileStep,
             title: `${c.name}: ${manual ? 'manual renewal due' : stopped ? 'order needs attention' : 'renewal due'}`,
             cause: manual ? 'Review the CSR and arrange signing and upload with your CA.'
-              : stopped ? model.issueGuidance[model.issueRecovery(job)] || V.causes.sentence(job.cause, job.error) || 'Review the latest order before retrying.'
+              : profileStep ? [V.causes.sentence(job.cause), guidance].filter(Boolean).join(' ')
+              : stopped ? guidance || V.causes.sentence(job.cause, job.error) || 'Review the latest order before retrying.'
               : 'Check the renewal schedule and latest order on the certificate.',
             at: stopped ? job.updatedAt || job.createdAt : c.renewalStartsAt, atLabel: stopped ? 'Stopped' : 'Window opened',
             short: manual ? 'Manual renewal due' : stopped ? 'Order stopped' : 'Renewal due' });
@@ -388,14 +393,15 @@
     certificate: '#certificates', consumer: '#consumers' };
   const setupAccess = (step) => ['issue', 'deliver'].includes(step.key) ? 'deploy' : 'manage';
   function setupAction(step) {
-    if (step.done) return linkButton('Review', setupLists[step.key] || step.href);
+    const named = (label) => html`${label}<span class="visually-hidden"> · ${setupLabel(step)}</span>`;
+    if (step.done) return linkButton(named('Review'), setupLists[step.key] || step.href);
     if (step.needs) return html`<span class="muted setup-wait">Waiting</span>`;
     const level = setupAccess(step);
     if (!may(level)) return html`<span class="muted setup-wait">${level === 'manage' ? 'Administrator required' : 'Operator required'}</span>`;
-    return linkButton(step.state === 'next' ? 'Start' : 'Open', step.href);
+    return linkButton(named(step.state === 'next' ? 'Start' : 'Open'), step.href);
   }
 
-  function setupPanel(setup) {
+  function setupPanel(setup, guide) {
     return panel(
       'First certificate and delivery',
       html`<ol class="overview-setup">
@@ -412,7 +418,8 @@
               </li>`,
           )}
         </ol>`,
-      { id: 'setup-heading' },
+      { id: 'setup-heading', actions: may('manage') && guide?.finished === false && guide.fresh !== false &&
+        html`<a class="button" href="#settings/setup" data-continue-setup>Open setup guide</a>` },
     );
   }
 
@@ -487,7 +494,7 @@
         renewalCell(c, now),
         html`${bindingStatus(c)}${c.pausedBindings > 0 && html`<small>${count(c.pausedBindings, 'paused binding')}</small>`}`,
         statusCell(c, own, context),
-        ...(manage ? [V.certificateActions.archiveAction(c)] : []),
+        ...(manage ? [V.certificateActions.certificateRowActions(c)] : []),
       ]), 'Certificates: those with open work first, then by soonest expiry')}
       ${rows.length > limit && html`<p class="muted panel-note">Showing ${limit} of ${count(rows.length, 'certificate')}. <a href="#certificates">View all certificates</a></p>`}`;
   }
@@ -542,7 +549,7 @@
    * The top of the page: are the certificates ready to renew unattended, and how many items need a
    * person. The number is the length of the work list below, never a separate rule.
    */
-  function readinessSummary({ setup, guideLink, activeOrder, items, hiddenCT, rows, now, jobsUnavailable }) {
+  function readinessSummary({ setup, activeOrder, items, hiddenCT, rows, now, jobsUnavailable }) {
     const tally = (tone) => items.filter((i) => i.tone === tone).length;
     const [errors, warnings, info] = ['error', 'warning', 'info'].map(tally);
     const readyRows = jobsUnavailable ? [] : rows.filter((r) => unattended(r.c, r.own));
@@ -568,12 +575,12 @@
       blocked ? ` · ${blocked} ${blocked === 1 ? 'needs' : 'need'} action` : ''}${others.length ? ` · ${others.join(' · ')}` : ''}.${
       jobsUnavailable ? ' Order status is unavailable, so a stopped order may be missing here.' : ''}</p>
       ${nextRenewal && html`<p>Next unattended renewal: <a href="${certificateLink(nextRenewal.id)}">${nextRenewal.name}</a>, ${dated('', nextRenewal.renewalStartsAt, now, { inline: true })}</p>`}`;
-    if (!setup.done && !activeOrder && !items.length) return html`<section class="overview-readiness status-banner is-setup" aria-labelledby="status-heading">
-      <div class="overview-readiness-copy"><h2 id="status-heading">Finish setting up the console</h2>
+    if (setup && !activeOrder && !items.length) return html`<section class="overview-readiness status-banner is-setup" aria-labelledby="status-heading">
+      <div class="overview-readiness-copy"><h2 id="status-heading">Prepare your first delivery</h2>
         <p>${setup.doneCount} of ${setup.steps.length} steps complete. <strong>${setupLabel(setup.next)}.</strong></p>${readiness}${hiddenNote}</div>
-      ${guideLink || (setup.next.needs ? html`<span class="muted">${setup.next.needs}</span>`
-        : may(setupAccess(setup.next)) ? linkButton('Continue setup', setup.next.href, 'primary')
-        : html`<span class="muted">${roleReason(setupAccess(setup.next))}</span>`)}
+      ${setup.next.needs ? html`<span class="muted">${setup.next.needs}</span>`
+        : may(setupAccess(setup.next)) ? linkButton(setupLabel(setup.next), setup.next.href, 'primary')
+        : html`<span class="muted">${roleReason(setupAccess(setup.next))}</span>`}
     </section>`;
     const state = errors ? 'is-problem' : warnings || jobsUnavailable ? 'is-warning' : hiddenCT ? '' : 'is-fine';
     const heading = items.length ? `${count(items.length, 'item')} ${items.length === 1 ? 'needs' : 'need'} attention`
@@ -617,13 +624,17 @@
       : i.approve && canManage ? approvalButton(i.approve, certificates, orders, !i.standingOnly)
       : i.review && canManage ? html`<button type="button" class="primary" data-action="standing-approval" data-id="${i.review}">Review standing approval…</button>`
       : '';
-    return html`${act}${act ? html`<a class="overview-link" href="${i.href}">${i.label}</a>` : html`<a class="button" href="${i.href}">${i.label}</a>`}
+    const profile = i.profileStep || V.causes.profileStep(i.why);
+    const repair = profile?.href && html`<a class="button" href="${profile.href}">${profile.label}</a>`;
+    const listOnly = repair && ['#settings/dns', '#settings/ca'].includes(i.href);
+    return html`${act}${repair}${!listOnly && (act || repair ? html`<a class="overview-link" href="${i.href}">${i.label}</a>` : html`<a class="button" href="${i.href}">${i.label}</a>`)}
       ${i.hideRevision && html`<button type="button" data-clear-alerts data-action="hide-ct-warning" data-id="${i.key}" data-revision="${i.hideRevision}"
         aria-label="Hide for me: ${i.title}" aria-describedby="ct-hide-note-${i.key}"
         aria-disabled="${String(!!clearing)}" aria-busy="${String(clearBusy(i.hideRevision))}">${clearLabel(i.hideRevision)}</button>`}`;
   }
 
   views.overview = {
+    holdRefresh: V.ui.rowMenuOpen,
     section: 'overview',
     title: 'Overview',
     async load() {
@@ -645,13 +656,14 @@
     render(data) {
       const { certificates, alerts } = data;
       const latest = model.latestDeliveries(data.deployments, certificates);
-      const setup = model.setupSteps(data, latest);
+      const progress = model.setupSteps(data, latest);
+      const setup = progress.done || progress.established ? null : progress;
       const now = clock.now();
       // The alert figure and operational status always use the full set.
       const open = alerts.filter((a) => a.state === 'open');
       const clearedCount = open.filter(isClearedByMe).length;
       const orders = latestOrders(data.jobs);
-      const allItems = attentionItems(data, open, now, setup.done, orders, latest);
+      const allItems = attentionItems(data, open, now, !setup, orders, latest);
       const items = allItems.filter((i) => !i.hiddenCT);
       const hiddenCT = allItems.length - items.length;
       const nameOf = namerOf(data);
@@ -669,15 +681,8 @@
       const due = byExpiry.filter((c) => c.state === 'renewal_due' && c.renewalSource !== 'manual').length;
       const upload = byExpiry.filter((c) => c.state === 'renewal_due' && c.renewalSource === 'manual').length;
       const inventoryNote = [due && `${due} due for renewal`, upload && `${upload} due for upload`, expired && `${expired} expired`].filter(Boolean).join(' · ');
-      const guideLink = canManage && data.guide?.finished === false &&
-        html`<a class="button primary" href="#settings/setup" data-continue-setup>Continue setup</a>`;
-      const setupBanner = !items.length && !setup.done && !activeOrderOf(data);
-      // One primary action: continuing setup while the guide is open, otherwise a new certificate.
-      // Requests has its own place in the navigation and is not repeated here.
-      // While the setup banner shows, its own Continue setup button is the primary action.
-      const newCertificate = canManage && certificates.length > 0 && linkButton('New certificate', '#certificates/new', guideLink || setupBanner ? '' : 'primary');
-      const headerGuide = !setupBanner && guideLink;
-      const actions = (newCertificate || headerGuide) && html`${newCertificate}${headerGuide}`;
+      const setupBanner = !items.length && setup && !activeOrderOf(data);
+      const actions = canManage && certificates.length > 0 && linkButton('New certificate', '#certificates/new', setupBanner ? '' : 'primary');
 
       const errors = open.filter((a) => a.severity === 'error').length;
       // A figure that needs action is marked on its tile; its number takes the warning colour.
@@ -688,7 +693,7 @@
           ${note && html`<small>${note}</small>`}
         </a>`;
       return html`<div class="overview-page">${title('Overview', '', actions)}
-        ${readinessSummary({ setup, guideLink, activeOrder: activeOrderOf(data), items, hiddenCT, rows, now, jobsUnavailable: data.jobsUnavailable })}
+        ${readinessSummary({ setup, activeOrder: activeOrderOf(data), items, hiddenCT, rows, now, jobsUnavailable: data.jobsUnavailable })}
         ${items.length > 0 && panel('Needs attention', html`<ul class="worklist">
             ${items.map((i) => html`<li class="worklist-row is-${i.tone}" ${i.condition && html`data-alert="${i.condition}"`}>
                 ${chip(...toneChip(i))}
@@ -702,7 +707,7 @@
                 <div class="worklist-buttons">${itemButtons(i, certificates, orders, canManage)}</div>
               </li>`)}
           </ul>`, { count: items.length, flush: true, id: 'panel-needs-attention' })}
-        ${(certificates.length > 0 || setup.done) && html`<div class="console-figures" role="group" aria-label="Certificate summary">
+        ${(certificates.length > 0 || !setup) && html`<div class="console-figures" role="group" aria-label="Certificate summary">
           ${figure('#certificates', 'Certificates', certificates.length, inventoryNote || 'View inventory')}
           ${figure(focus ? certificateLink(focus.id) : '#certificates', 'Next expiry', expiry, focus?.name, !next && past ? 'needs-action' : '')}
           ${figure('#deployments', 'Binding verification', bindings.total
@@ -713,7 +718,7 @@
           ${figure('#alerts', 'Open alerts', open.length, [open.length && count(errors, 'error'),
             clearedCount && `${clearedCount} cleared by you, still open`].filter(Boolean).join(' · ') || 'View alert history', errors > 0 ? 'needs-action' : '')}
         </div>`}
-        ${!setup.done && setupPanel(setup)}
+        ${setup && setupPanel(setup, data.guide)}
         <div class="overview-certificate-list">${panel('Certificates', certificateList(rows, now, { jobsUnavailable: data.jobsUnavailable, orders }),
           { actions: rows.length > 0 && linkButton('View all certificates', '#certificates') })}</div>
         <div class="overview-services">

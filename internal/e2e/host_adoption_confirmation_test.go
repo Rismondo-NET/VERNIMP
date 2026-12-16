@@ -189,24 +189,24 @@ func TestHostAdoptionChoiceEndsWithTheUserOrSession(t *testing.T) {
 	}
 }
 
-// A directory administrator can make the choice too; it does not bind to the
-// directory again and ends with the directory session.
-func TestHostAdoptionChoiceForDirectoryAdministrator(t *testing.T) {
+func TestHostAdoptionLDAPRequiresFreshBind(t *testing.T) {
 	w := unassignedWorld(t)
 	ldap, _ := setUpLDAP(w, w.admin())
 	_, host := pendingUnassigned(t, w, "directory.unassigned.test")
 	request := adoptionRequest(host, "production")
 
 	orders, out := choiceLogin(w, true, map[string]any{"orderInstallConfirm": true})
-	wantChoices(t, orders, out, true, false, false)
+	wantChoices(t, orders, out, false, false, false)
 	orders.must(403, "POST", approvals, request)
 
 	c, out := choiceLogin(w, true, map[string]any{"hostAdoptionConfirm": true})
-	wantChoices(t, c, out, false, false, true)
+	wantChoices(t, c, out, false, false, false)
 	binds := ldap.Binds.Load()
-	c.must(201, "POST", approvals, request)
-	if ldap.Binds.Load() != binds {
-		t.Fatal("the approval made another directory bind")
+	c.must(403, "POST", approvals, request)
+	delete(request, "confirmWithSession")
+	c.must(201, "POST", approvals, with(request, "password", ldapdouble.Password))
+	if ldap.Binds.Load() <= binds {
+		t.Fatal("missing directory bind for host adoption")
 	}
 	preview := c.must(200, "POST", approvals+"/preview", map[string]any{"action": approval.ActionConfirmWorker, "workerHostId": host, "adoptionEnvironment": "production"})
 	if preview["covered"] != true || preview["production"] != true {

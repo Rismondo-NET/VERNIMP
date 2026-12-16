@@ -64,7 +64,7 @@ func (c *Channel) authorizePinCurrent(ctx context.Context, tx *sql.Tx, j engine.
 	if err != nil || crt.Paused || crt.Archived {
 		return ErrConflict
 	}
-	if revoked, err := store.IsVersionRevoked(ctx, tx, sc.Version); err != nil || revoked {
+	if revoked, err := store.VersionDeliveryBlocked(ctx, tx, sc.Version); err != nil || revoked {
 		return ErrConflict
 	}
 	if _, err := c.Approvals.Check(ctx, tx, j, sc); err != nil {

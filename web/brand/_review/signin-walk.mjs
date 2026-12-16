@@ -360,6 +360,10 @@ export async function signInWalk(c, ids) {
   await admin.click('[data-action=update-check]');
   await stateIs(admin, 'Update available');
   check('updates: after the check the newer release is shown and can be prepared, not installed', (await offered(admin)) === 'Download & verify|Check again' && /2\.0\.0/.test(await admin.text('#main')), await offered(admin));
+  await admin.click('.update-notes summary');
+  check('updates: notes are available before download and markup stays text',
+    (await admin.text('.update-notes summary')).includes('Release notes for 2.0.0') &&
+    (await admin.text('.update-notes-text')).includes('<em>Plain text</em>') && !(await admin.exists('.update-notes em')));
   await look(admin, 'updates-available');
   await admin.click('[data-action=update-prepare]');
   await stateIs(admin, 'Preparing');
@@ -378,6 +382,10 @@ export async function signInWalk(c, ids) {
   await admin.click('[data-action=update-cancel]');
   await stateIs(admin, 'Cancelling');
   check('updates: until the updater has taken it, the page says it is cancelling, not downloading', /discard the prepared release/.test(await admin.text('#update-step')) && !/downloading/i.test(await admin.text('#update-state') + await admin.text('#update-step')), await admin.text('#update-step'));
+  await hash(person, 'settings/updates');
+  await stateIs(person, 'Cancelling');
+  check('updates: a second administrator sees the pending cancellation', !(await person.exists('.update-track [aria-current=step]')));
+  await hash(person, 'overview');
   const cancelling = await fixture('update-root');
   await stateIs(admin, 'Update available');
   check('updates: Cancel asks the updater to discard exactly that release, and it can be prepared again', cancelling.action === 'cancel' && cancelling.version === '2.0.0' && (await offered(admin)) === 'Download & verify|Check again', `${JSON.stringify(cancelling)} ${await offered(admin)}`);

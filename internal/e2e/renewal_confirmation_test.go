@@ -30,11 +30,7 @@ func TestRenewalConfirmationRestrictedToStandingGrants(t *testing.T) {
 				binds = d.Binds.Load()
 			}
 			w.clk.Advance(12 * time.Minute)
-			for _, view := range []map[string]any{out, c.must(200, "GET", path, nil)} {
-				if view["renewalConfirm"] != true || view["orderInstallConfirm"] == true || view["recentConfirmation"] != nil {
-					t.Fatal("expected only the renewal choice in the session")
-				}
-			}
+			wantChoices(t, c, out, false, !directory, false)
 			// A choice for ongoing approvals never enables an immediate CA order.
 			c.must(403, "POST", approvals, map[string]any{"kind": "single_use", "action": "issue",
 				"objects": []map[string]string{{"type": "certificate", "id": w.certID}}, "confirmWithSession": true})
@@ -49,9 +45,15 @@ func TestRenewalConfirmationRestrictedToStandingGrants(t *testing.T) {
 			c.csrf = ""
 			c.must(403, "POST", approvals, confirm)
 			c.csrf = csrf
+			method := "session_login"
+			if directory {
+				method = "ldap"
+				c.must(403, "POST", approvals, confirm)
+				confirm = with(body, "password", ldapdouble.Password)
+			}
 			grant := c.must(201, "POST", approvals, confirm)
 			if w.count(`SELECT count(*) FROM audit_log WHERE action='approval.created' AND object_id=?
-				AND json_extract(detail,'$.authentication')='session_login' AND json_extract(detail,'$.authentication_reused')=1`, id(w, grant)) != 1 {
+				AND json_extract(detail,'$.authentication')=? AND json_extract(detail,'$.authentication_reused')=?`, id(w, grant), method, !directory) != 1 {
 				t.Fatal("missing confirmation audit evidence")
 			}
 			if c.must(200, "GET", path, nil)["recentConfirmation"] != nil {
@@ -64,8 +66,8 @@ func TestRenewalConfirmationRestrictedToStandingGrants(t *testing.T) {
 			c.must(201, "POST", approvals, confirm)
 			confirm["scopeHash"] = w.standingScopeHash(c, w.certID)
 			if directory {
-				if d.Binds.Load() != binds {
-					t.Error("an approval made another LDAP bind")
+				if d.Binds.Load() <= binds {
+					t.Error("standing approval missed the fresh LDAP bind")
 				}
 				w.clk.Advance(time.Hour)
 				c.must(401, "POST", approvals, confirm)
@@ -83,4 +85,22 @@ func TestRenewalConfirmationRestrictedToStandingGrants(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLDAPRemovedGroupCannotCreateStandingApproval(t *testing.T) {
+	w := productionWorld(t, options{noBinding: true})
+	d, _ := setUpLDAP(w, w.admin())
+	c, out := choiceLogin(w, true, map[string]any{"renewalConfirm": true})
+	wantChoices(t, c, out, false, false, false)
+	body := map[string]any{"kind": "standing", "scopeHash": w.standingScopeHash(c, w.certID),
+		"certificateId": w.certID, "actions": []string{"renew"}, "expiresInMinutes": 60}
+	before := w.count("SELECT count(*) FROM approvals")
+	d.Mapped.Store(false)
+	c.must(403, "POST", approvals, with(body, "confirmWithSession", true))
+	binds := d.Binds.Load()
+	c.must(403, "POST", approvals, with(body, "password", ldapdouble.Password))
+	if d.Binds.Load() <= binds || w.count("SELECT count(*) FROM approvals") != before {
+		t.Fatal("removed LDAP membership was not checked or created an approval")
+	}
+	c.must(401, "GET", sessionPath, nil)
 }

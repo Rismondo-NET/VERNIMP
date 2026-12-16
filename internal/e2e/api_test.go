@@ -119,6 +119,8 @@ var minimumRole = map[string]string{
 	"POST /api/v1/dns-profiles":                       "admin",
 	"PUT /api/v1/dns-profiles/{id}/zones":             "admin",
 	"DELETE /api/v1/dns-profiles/{id}":                "admin",
+	"PUT /api/v1/ca-profiles/{id}":                    "admin",
+	"POST /api/v1/ca-profiles/{id}/test":              "admin",
 	"DELETE /api/v1/ca-profiles/{id}":                 "admin",
 	"GET /api/v1/settings/issuance":                   "admin",
 	"PUT /api/v1/settings/issuance":                   "admin",
@@ -271,9 +273,11 @@ var minimumRole = map[string]string{
 	"POST /api/v1/users/{id}/enable":                "admin",
 
 	// Where a binding is verified.
-	"PUT /api/v1/consumers/{id}/bindings/{bindingId}/endpoints": "admin",
-	"DELETE /api/v1/consumers/{id}/bindings/{bindingId}":        "admin",
-	"POST /api/v1/consumers/{id}/bindings/{bindingId}/probe":    "operator",
+	"PUT /api/v1/consumers/{id}/bindings/{bindingId}/endpoints":       "admin",
+	"POST /api/v1/consumers/{id}/bindings/{bindingId}/switch-preview": "admin",
+	"PUT /api/v1/consumers/{id}/bindings/{bindingId}/certificate":     "admin",
+	"DELETE /api/v1/consumers/{id}/bindings/{bindingId}":              "admin",
+	"POST /api/v1/consumers/{id}/bindings/{bindingId}/probe":          "operator",
 	// The first setup of a binding: administrators only; reading a preflight
 	// is a read.
 	"POST /api/v1/consumers/{id}/bindings/{bindingId}/preflights":             "admin",
@@ -316,6 +320,8 @@ var minimumRole = map[string]string{
 	"DELETE /api/v1/certificates/{id}/manual/requests/{requestId}":      "admin",
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle/reauth": "admin",
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle":        "admin",
+
+	acmeRevokeRoute: "admin",
 
 	"POST /api/v1/discovery/ct-sources":           "admin",
 	"PUT /api/v1/discovery/ct-sources/{id}":       "admin",

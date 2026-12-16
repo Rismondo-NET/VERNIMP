@@ -70,7 +70,7 @@ func DefinitionForTest(arm, authority string) dnsprovider.Definition {
 
 func definition(arm, authority string) dnsprovider.Definition {
 	return dnsprovider.Definition{
-		ID: ID, DisplayName: "Azure DNS",
+		ID: ID, SingleZone: true, DisplayName: "Azure DNS",
 		Fields: []dnsprovider.Field{
 			{Name: "subscription_id", Description: "Azure subscription ID", Required: true},
 			{Name: "resource_group", Description: "Resource group containing the DNS zone", Required: true},
@@ -465,7 +465,7 @@ func networkError(err error, host string, write bool) error {
 	kind, code := remote.Retryable, cause.DNSProviderUnavailable
 	switch {
 	case errors.Is(err, netguard.ErrRefused):
-		kind, code = remote.Terminal, cause.DNSUpdateRefused
+		return problem(&remote.Error{Kind: remote.Terminal, Host: host, Msg: "The network policy refused the Azure DNS endpoint", Err: netguard.Refusal(err)}, cause.DNSUpdateRefused)
 	case write:
 		kind, code = remote.Unknown, cause.DNSWriteUnknown
 	}

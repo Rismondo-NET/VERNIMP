@@ -19,6 +19,8 @@
   function noCheckYet(d) {
     const stores = storeCount(d);
     if (stores && stores === d.bindings.length) return empty('No live check', 'A certificate store has no live check. The agent reads the store back on the host instead.');
+    if (d.bindings?.length && d.bindings.every(p => p.readBackOnly))
+      return empty('Read-back only', 'A TLS check cannot confirm this selection. Review the target’s configuration above.');
     return empty('No check yet', stores
       ? 'Endpoints are checked live after the certificate is selected. A certificate store has no live check.'
       : 'Endpoints are checked live after the certificate is selected.');
@@ -185,7 +187,8 @@
                 when(o.checkedAt, { utc: true }),
                 html`<code>${o.host}:${o.port}</code>`,
                 html`${V.ui.leafIdentity(o.servedFingerprint, d.versions, o, d.worker, 'Not observed', d)}${pieces.servedExpiry(o)}`,
-                pieces.leafCheck(o, o.fingerprintMatch, 'Matches', 'Differs'),
+                model.placeOf(d, o.bindingId)?.readBackOnly ? chip('neutral', 'Historical check only')
+                  : pieces.leafCheck(o, o.fingerprintMatch, 'Matches', 'Differs'),
                 pieces.CHAIN[o.chainResult] ? chip(...pieces.CHAIN[o.chainResult]) : chip('neutral', o.chainResult || 'Not checked'),
                 pieces.nameCheck(o),
               ]), 'All endpoint checks of this delivery')
@@ -319,7 +322,7 @@
     pending: ['neutral', 'Not started'],
     intended: ['info', 'Started, outcome not recorded yet'],
     unknown: ['warning', 'Outcome unknown. It is read back before anything is repeated'],
-    retry: ['warning', 'Failed, will be retried'],
+    retry: ['warning', 'Attempt failed'],
     waiting: ['info', 'Waiting for the other side'],
     succeeded: ['success', 'Done'],
     failed_terminal: ['error', 'Failed'],
@@ -357,6 +360,24 @@
     job.cause?.code === 'discovery_ct_poll_failed';
   const ctScheduled = (job) => job.kind === 'discovery_ct_poll' && job.state === 'queued' && !job.cause;
   const discoveryRun = (job) => ['discovery_scan', 'discovery_ct_poll'].includes(job.kind);
+
+  // An operator retry or cancellation can still carry the previous cause.
+  // Only describe the phase when the job state agrees with that evidence.
+  function stepRetryStatus(job) {
+    const retry = job.cause?.evidence?.stepRetry;
+    if (!retry || !['issue', 'deploy'].includes(job.kind)) return '';
+    const { attempts, limit, phase } = retry;
+    if (!Number.isSafeInteger(attempts) || !Number.isSafeInteger(limit) || attempts < 1 || attempts > limit) return '';
+    if (job.state === 'needs_attention' && phase === 'exhausted' && attempts === limit)
+      return `This step reached its limit of ${limit} ${limit === 1 ? 'attempt' : 'attempts'}.`;
+    if (job.state !== 'queued' || !job.nextRunAt || attempts >= limit || !['quick', 'slow'].includes(phase)) return '';
+    return `Automatic attempt ${attempts + 1} of ${limit} for this step.${phase === 'slow' ? ' VERNIMP is waiting longer between attempts.' : ''}`;
+  }
+
+  function retryLine(job) {
+    const text = stepRetryStatus(job);
+    return text && html`<small>${text}</small>`;
+  }
 
   // Reuse labels for this visit, never across navigation or a change of session.
   const discoveryLabels = new WeakMap();
@@ -416,6 +437,7 @@
                 html`<a href="#jobs/${j.id}"><strong>${jobTitle(j)}</strong></a>`,
                 subject(names, j),
                 html`${jobChip(j.state)}${ctWaiting(j) ? html`<small>Waiting for the next attempt</small>` : !ctScheduled(j) && (j.cause || j.error) && !(discoveryRun(j) && j.state === 'cancelled') && html`<small>${V.causes.sentence(j.cause, j.error)}</small>`}
+                  ${retryLine(j)}
                   ${j.issueRecovery && html`<small>${model.issueGuidance[model.issueRecovery(j)]}</small>`}
                   ${liveCheckAfter(names, j)}`,
                 when(j.createdAt),
@@ -477,7 +499,8 @@
       const pendingPoll = ctWaiting(j);
       const stopped = (discoveryRun(j) || j.delivery?.deployment?.retired) && j.state === 'cancelled';
       const joined = !!j.cause && !pendingPoll && !stopped;
-      const showNext = !recovery && !expired && !(firstSetup && j.cause?.code === 'approval_missing');
+      const stepRetry = stepRetryStatus(j);
+      const showNext = !(stepRetry && j.state === 'queued') && (!recovery || !!V.causes.profileStep(j.cause)) && !expired && !(firstSetup && j.cause?.code === 'approval_missing');
       const inBlock = showNext && joined && ['retry', 'approve'].includes(V.causes.wants(j.cause, { approve: act }));
       return html`${title(jobTitle(j),
           j.kind === 'discovery_ct_poll' ? 'Check public logs for certificates issued for this domain and its subdomains. A log entry can’t tell you which certificate a server is using.' : '',
@@ -488,6 +511,7 @@
           ['Started', when(j.createdAt, { utc: true })],
           ['Last change', when(j.updatedAt, { utc: true })],
           j.state === 'queued' && j.nextRunAt ? ['Next attempt', when(j.nextRunAt, { utc: true })] : null,
+          stepRetry ? ['Automatic retries', stepRetry] : null,
           j.approvalId ? ['Runs under approval', html`<a href="#approvals" title="${j.approvalId}">${j.approvalId.slice(0, 12)}…</a>`, 'Production work runs only under an approval that names it.'] : null,
         ].filter(Boolean))}
         ${selection(j) && html`<p class="notice" role="status">This job only selects the current certificate.
@@ -523,6 +547,8 @@
                 const [tone, text] = stopped && ['unknown', 'retry', 'waiting', 'pending'].includes(s.state)
                   ? ['neutral', 'Cancelled'] : j.kind === 'discovery_ct_poll' && ['unknown', 'retry'].includes(s.state)
                   ? ['warning', j.state === 'queued' ? 'Check incomplete · retry scheduled' : 'Check incomplete']
+                  : s.state === 'retry' && j.state === 'queued' && j.nextRunAt
+                  ? ['warning', 'Retry scheduled']
                   : s.outcome === 'observed' && ['waiting', 'failed_terminal'].includes(s.state)
                   ? ['info', 'Selection read back']
                   : STEP_STATE[s.state] || ['neutral', s.state];

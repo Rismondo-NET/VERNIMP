@@ -32,6 +32,7 @@ type ApprovalQuestion struct {
 	ACMEProfileID             string
 	ACMEAccountID             string
 	VersionID                 string
+	RevocationReason          *int
 	CAFingerprint             string
 	TemplateAssignment        TemplateAssignment
 	SignedCA                  *issuingca.SignedCertificate
@@ -81,6 +82,13 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		}
 		_, scope, err := s.Deployer.UploadResolutionScope(ctx, s.DB.SQL(), q.DeploymentID, q.BindingID)
 		return scope, uploadResolutionConflict(err)
+	}
+	if q.Action == approval.ActionACMERevoke {
+		if q.MCPPreview || approval.IsMCP(ctx) {
+			return approval.Scope{}, invalid("review ACME revocations in the console")
+		}
+		target, err := s.acmeRevocationTarget(ctx, s.DB.SQL(), q)
+		return target.scope, err
 	}
 	if q.Action == approval.ActionExportKey {
 		return s.Monitor.ExportScope(ctx, s.DB.SQL(), q.CertificateID, q.VersionID)
@@ -201,6 +209,20 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 			return s.Approvals.ManualDeliveryScope(ctx, db, sc, q.VersionID)
 		}
 		if q.Action == approval.ActionPair {
+			if q.BindingID != "" {
+				b, err := consumerBinding(ctx, db, cn.ID, q.BindingID)
+				if err != nil {
+					return sc, err
+				}
+				v, err := store.LatestVersion(ctx, db, c.ID)
+				if err != nil {
+					return sc, err
+				}
+				if v.ID != q.VersionID || b.CertificateID == c.ID {
+					return sc, conflictf("review the certificate switch again")
+				}
+				return s.switchScope(ctx, db, b, c, v.ID)
+			}
 			if q.BindingKind == "" {
 				return sc, invalid("name the kind of the binding (and its parameters): an approval to pair pays for that place only")
 			}

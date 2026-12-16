@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +56,10 @@ func TestRetryReissueDeliveryWithChangedScopeUnderStandingApproval(t *testing.T)
 	testRetryReissueDelivery(t, "standing retry")
 }
 
+func TestRetryReissueDeliveryLeavesHeldSiblingAlone(t *testing.T) {
+	testRetryReissueDelivery(t, "held sibling")
+}
+
 func TestRetryReissueDeliveryRefusesApprovalSpentByAnotherJob(t *testing.T) {
 	testRetryReissueDelivery(t, "another job's retry")
 }
@@ -106,9 +111,17 @@ func testRetryReissueDelivery(t *testing.T, scenario string) {
 	path := "/api/v1/deployments/" + id(w, d) + "/retry"
 	var extra string
 	if scenario != "combined" {
-		extra = w.bindKind(fortios.KindAuthCert, nil, []endpoint{{w.dev.AuthPort, "auth.lab.example.test"}})
+		if scenario == "held sibling" {
+			w.approvePair(c, w.certID, w.consumerID, fortios.KindAuthCert, nil)
+			extra = id(w, c.must(201, "POST", "/api/v1/consumers/"+w.consumerID+"/bindings", map[string]any{
+				"kind": fortios.KindAuthCert, "certificateId": w.certID, "firstDelivery": "hold",
+				"endpoints": []map[string]any{{"host": w.dev.Host, "port": w.dev.AuthPort, "sni": "auth.lab.example.test"}},
+			}))
+		} else {
+			extra = w.bindKind(fortios.KindAuthCert, nil, []endpoint{{w.dev.AuthPort, "auth.lab.example.test"}})
+		}
 		w.refusedFor(c, "POST", path, nil, "approval")
-		if scenario == "standing retry" {
+		if scenario == "standing retry" || scenario == "held sibling" {
 			w.standingFor(c, 0, []string{w.bindingID, extra}, "renew", "deliver")
 			w.refusedFor(c, "POST", path, nil, "approval")
 			grant = w.standingFor(c, 0, []string{w.bindingID, extra}, "renew", "deliver", "retry")
@@ -129,6 +142,19 @@ func testRetryReissueDelivery(t *testing.T, scenario string) {
 	w.expect(w.deployment(), "stage", "verified")
 	w.expect(w.get(cert), "currentVersion", float64(2))
 	w.expect(w.jobsOfKind("deploy")[0], "approvalId", grant["id"])
+	if scenario == "held sibling" {
+		for _, write := range w.dev.Writes() {
+			if strings.Contains(write, "/cmdb/user/setting") {
+				t.Fatal("retry wrote to the held listener")
+			}
+		}
+		b, err := store.GetBinding(w.ctx, w.app.DB.SQL(), extra)
+		backupOK(t, err)
+		places := objects(w.deployment()["bindings"])
+		if b.FirstDelivery != store.FirstDeliveryHold || len(places) != 1 || places[0]["bindingId"] != w.bindingID {
+			t.Fatal("the new approval released a held destination")
+		}
+	}
 	if scenario == "standing retry" {
 		verified := map[string]bool{}
 		for _, place := range objects(w.deployment()["bindings"]) {
@@ -185,9 +211,16 @@ func TestReissueUsesStandingDeliveryOrLeavesDeliveryForLater(t *testing.T) {
 	w.expect(w.deployment(), "stage", "verified")
 	w.expect(w.jobsOfKind("deploy")[0], "approvalId", standing["id"])
 	w.singleUse(c, "force_renew", [2]string{"certificate", w.certID})
-	c.must(202, "POST", cert+"/force-renew", map[string]any{"delivery": "later"})
+	later := c.must(202, "POST", cert+"/force-renew", map[string]any{"delivery": "later"})
+	if _, ok := w.get(cert + "?include=destinations")["reissueJobId"]; ok {
+		t.Fatal("a pending order did not produce the current version")
+	}
 	w.drive()
 	w.expect(w.get(cert), "currentVersion", float64(3))
 	w.expect(w.get(cert), "reissueDelivery", "later")
+	w.expect(w.get(cert+"?include=destinations"), "reissueJobId", later["jobId"])
+	if _, ok := w.get(cert)["reissueJobId"]; ok {
+		t.Fatal("job reference without a visible order")
+	}
 	w.expect(w.deployment(), "versionNumber", float64(2))
 }

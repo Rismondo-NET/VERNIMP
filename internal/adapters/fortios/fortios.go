@@ -101,7 +101,7 @@ func (a *Adapter) Manifest() adapters.Manifest {
 			params = append(params, ParamEntry)
 		}
 		m.BindingKinds = append(m.BindingKinds, adapters.BindingKind{Kind: k.kind, Description: k.description,
-			AffectsControlChannel: k.controlChannel, Params: params, EndpointOptional: k.endpointOptional})
+			AffectsControlChannel: k.controlChannel, Params: params, EndpointOptional: k.endpointOptional, ReadBackOnly: k.readBackOnly})
 	}
 	return m
 }

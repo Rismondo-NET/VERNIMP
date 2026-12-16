@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,14 @@ import (
 )
 
 const alertInterval = time.Hour
+
+type localAlertKey struct{}
+
+// WithLocalAlerts keeps the alert classification in sync for existing
+// summaries without scheduling a delivery from an offline evaluation.
+func WithLocalAlerts(ctx context.Context) context.Context {
+	return context.WithValue(ctx, localAlertKey{}, true)
+}
 
 // Observe runs synchronously on the producer's transaction. Audit and alert
 // writers call it after the fact has changed, but before it is committed.
@@ -62,9 +71,14 @@ func (s *Service) Observe(ctx context.Context, tx *sql.Tx, a audit.Event, at tim
 	}
 }
 
+const readBack = `WITH readback AS (SELECT b.id FROM bindings b JOIN consumers c ON c.id=b.consumer_id
+  WHERE json_array(c.adapter,b.kind) IN (SELECT value FROM json_each(?))) `
+
 // notProbed is true for a binding b of a renewal that names no endpoint, so
 // that its delivery ended at bound and nothing was seen being served.
-const notProbed = `(EXISTS (SELECT 1 FROM deployments d JOIN deployment_bindings p ON p.deployment_id=d.id
+const notProbed = `(EXISTS (SELECT 1 FROM deployments d JOIN deployment_bindings p ON p.deployment_id=d.id JOIN consumers u ON u.id=d.consumer_id
+   WHERE d.version_id=b.version_id AND d.mode='deploy' AND p.binding_id=b.binding_id AND json_array(u.adapter,p.kind) IN (SELECT value FROM json_each(?)))
+  OR EXISTS (SELECT 1 FROM deployments d JOIN deployment_bindings p ON p.deployment_id=d.id
    WHERE d.version_id=b.version_id AND d.mode='deploy' AND p.binding_id=b.binding_id AND json_array_length(p.endpoints)=0)
   AND NOT EXISTS (SELECT 1 FROM deployments d JOIN deployment_bindings p ON p.deployment_id=d.id
    WHERE d.version_id=b.version_id AND d.mode='deploy' AND p.binding_id=b.binding_id AND p.state='verified'))`
@@ -75,16 +89,19 @@ func (s *Service) completeRenewal(ctx context.Context, tx *sql.Tx, v string, at 
 	// a delivery that succeeded as a whole. An import or a partially checked
 	// deployment cannot satisfy it, even if other consumers have completed.
 	var id, name, fp string
-	err := tx.QueryRowContext(ctx, `UPDATE notification_renewals AS n SET completed_ms=?
+	// An older in-flight delivery may still name a listener for a kind
+	// that can only be read back. Never describe that renewal as verified.
+	kinds := s.Adapters.ReadBackOnlyKinds()
+	err := tx.QueryRowContext(ctx, readBack+`UPDATE notification_renewals AS n SET completed_ms=?
  WHERE version_id=? AND completed_ms IS NULL AND NOT EXISTS (
   SELECT 1 FROM notification_renewal_bindings b WHERE b.version_id=n.version_id AND NOT EXISTS (
    SELECT 1 FROM deployments d JOIN deployment_bindings p ON p.deployment_id=d.id
    WHERE d.version_id=n.version_id AND d.mode='deploy' AND p.binding_id=b.binding_id AND (
-    (d.stage='verified' AND d.state NOT IN ('failed','needs_attention','rolling_back','rolled_back') AND p.state='verified')
+    (d.stage='verified' AND d.state NOT IN ('failed','needs_attention','rolling_back','rolled_back') AND p.state='verified' AND b.binding_id NOT IN (SELECT id FROM readback))
     OR (d.state='succeeded' AND d.stage IN ('bound','verified') AND NOT EXISTS (
      SELECT 1 FROM deployment_bindings q WHERE q.deployment_id=d.id AND q.state<>'verified'
-      AND NOT (q.state='bound' AND json_array_length(q.endpoints)=0))))))
- RETURNING certificate_id`, store.Ms(at), v).Scan(&id)
+      AND NOT (q.state='bound' AND (json_array_length(q.endpoints)=0 OR q.binding_id IN (SELECT id FROM readback))))))))
+ RETURNING certificate_id`, kinds, store.Ms(at), v).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -95,7 +112,7 @@ func (s *Service) completeRenewal(ctx context.Context, tx *sql.Tx, v string, at 
 		return err
 	}
 	var total, unprobed int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(`+notProbed+`),0) FROM notification_renewal_bindings b WHERE b.version_id=?`, v).Scan(&total, &unprobed); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(`+notProbed+`),0) FROM notification_renewal_bindings b WHERE b.version_id=?`, kinds, v).Scan(&total, &unprobed); err != nil {
 		return err
 	}
 	code, text := "renewal_verified", "The certificate was renewed and every required delivery was verified."
@@ -127,6 +144,25 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 	if err != nil {
 		return err
 	}
+	// A stored reading can open a warning for summaries while probes are
+	// stopped. An empty event in that projection leaves the first live
+	// confirmation eligible for routing, even across a restart.
+	firstLive := false
+	if m.Cause.Code == "live_expiring" && a.Action != "alert.closed" {
+		var previous struct{ Event string }
+		if old != "" {
+			if err := json.Unmarshal([]byte(old), &previous); err != nil {
+				return err
+			}
+		}
+		if previous.Event == "" {
+			if ctx.Value(localAlertKey{}) == true {
+				m.Event = ""
+			} else {
+				firstLive = old != ""
+			}
+		}
+	}
 	if a.Action == "alert.closed" {
 		if old != "" {
 			if err := json.Unmarshal([]byte(old), &m); err != nil {
@@ -140,7 +176,7 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 		m.Subject = "Resolved: " + m.Object.Name
 		m.Cause = &MessageCause{Code: m.Cause.Code, Severity: "info", Summary: "The alert is no longer open.", Evidence: m.Cause.Evidence}
 		m.NextAction = "No action is required unless the condition returns."
-	} else if a.Action == "alert.updated" && m.Cause.Code == beforeCode && m.Cause.Severity == beforeSeverity {
+	} else if !firstLive && a.Action == "alert.updated" && m.Cause.Code == beforeCode && m.Cause.Severity == beforeSeverity {
 		// Preserve current safe evidence for a later resolution or summary without
 		// treating a change in the detail alone as a new notification.
 		body, err := jsonText(m)
@@ -150,6 +186,11 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 		_, err = tx.ExecContext(ctx, `UPDATE notification_alert_state SET payload=? WHERE object_type=? AND object_id=? AND condition=?`, append([]any{body}, args...)...)
 		return err
 	} else {
+		// A change of classification ends the previous reminder chain, even
+		// if the new notification must wait for the hourly throttle.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM notification_reminders WHERE object_type=? AND object_id=? AND condition=?`, args...); err != nil {
+			return err
+		}
 		body, err := jsonText(m)
 		if err != nil {
 			return err
@@ -165,7 +206,7 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 			return nil
 		}
 	}
-	if m.Event == "" {
+	if m.Event == "" || ctx.Value(localAlertKey{}) == true {
 		return nil
 	}
 	m.EventID = store.NewID("nevent")
@@ -181,7 +222,14 @@ func (s *Service) route(ctx context.Context, tx *sql.Tx, m Message, condition *s
 	var throttled bool
 	sent := map[string]bool{}
 	for _, r := range rs {
-		if !r.matches(m) {
+		if !slices.Contains(r.Events, m.Event) {
+			continue
+		}
+		ok, err := r.covers(ctx, tx, m)
+		if err != nil {
+			return err
+		}
+		if !ok {
 			continue
 		}
 		if condition != nil && !throttled {
@@ -224,8 +272,14 @@ func (s *Service) route(ctx context.Context, tx *sql.Tx, m Message, condition *s
 				continue
 			}
 			sent[id] = true
-			if _, err := s.queue(ctx, tx, id, "system", m); err != nil {
+			msg, err := s.queueRule(ctx, tx, r, id, m)
+			if err != nil {
 				return err
+			}
+			if condition != nil && canRemind(m) {
+				if err := trackFailure(ctx, tx, m, *condition, id, msg); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -262,12 +316,25 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	m := Message{Version: 1, Object: &o, URL: s.link(o), NextAction: "Open the console and inspect the alert before retrying the work."}
 	code, cert, _ := strings.Cut(condition, ":")
 	var nameQuery string
+	bindingScoped := kind == "consumer" && (code == "live_stale" || code == "delivery_window_expiry" || code == "live_expiring")
 	switch kind {
 	case "certificate":
 		m.CertificateIDs = []string{id}
 		nameQuery = `SELECT name FROM certificates WHERE id=?`
 	case "consumer":
 		nameQuery = `SELECT COALESCE(removed_name,name) FROM consumers WHERE id=?`
+		// The suffix is a binding ID. Both live notifications and summaries
+		// must follow only its certificate, including on shared consumers.
+		if bindingScoped {
+			var owner string
+			err := q.QueryRowContext(ctx, `SELECT certificate_id FROM bindings WHERE id=? AND consumer_id=?`, cert, id).Scan(&owner)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return m, err
+			}
+			if owner != "" {
+				m.CertificateIDs = []string{owner}
+			}
+		}
 	case "deployment":
 		nameQuery = `SELECT c.name||' on '||COALESCE(u.removed_name,u.name) FROM deployments d JOIN certificates c ON c.id=d.certificate_id JOIN consumers u ON u.id=d.consumer_id WHERE d.id=?`
 	case "connection_profile":
@@ -290,10 +357,10 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	if cert == "" {
 		cert = stringField(detail, "certificate")
 	}
-	if cert != "" && len(m.CertificateIDs) == 0 {
+	if !bindingScoped && cert != "" && len(m.CertificateIDs) == 0 {
 		m.CertificateIDs = []string{cert}
 	}
-	if len(m.CertificateIDs) == 0 {
+	if !bindingScoped && len(m.CertificateIDs) == 0 {
 		var query string
 		switch kind {
 		case "deployment":
@@ -350,6 +417,15 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	case "chain_problem", "name_mismatch", "expiring":
 		sev = "warning"
 		summary = map[string]string{"chain_problem": "The endpoint serves the intended certificate, but its chain could not be verified.", "name_mismatch": "The endpoint serves the intended certificate, but the certificate does not cover its name.", "expiring": "The newest certificate version is close to expiry."}[code]
+	case "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid":
+		sev = "warning"
+		summary = map[string]string{
+			"live_stale":              "The last endpoint check is missing or out of date.",
+			"live_expiring":           "The last observed certificate is close to expiry or has expired.",
+			"delivery_window_expiry":  "A certificate expires before the next maintenance window can admit delivery.",
+			"delivery_window_invalid": "The maintenance window is invalid.",
+		}[code]
+		m.NextAction = "Review the consumer in the console."
 	case "device_identity":
 		code = cause.DeviceIdentityChanged
 	case "approver_disabled":
@@ -380,7 +456,12 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 			if deployment != "" {
 				var host, served, expected string
 				var port int
-				err = q.QueryRowContext(ctx, `SELECT host,port,served_leaf_fp,expected_fp FROM observations WHERE deployment_id=? AND purpose='deploy' AND fingerprint_match=0 ORDER BY checked_ms DESC,rowid DESC LIMIT 1`, deployment).Scan(&host, &port, &served, &expected)
+				err = q.QueryRowContext(ctx, `SELECT o.host,o.port,o.served_leaf_fp,o.expected_fp FROM observations o
+     JOIN deployment_bindings p ON p.deployment_id=o.deployment_id AND p.binding_id=o.binding_id
+     JOIN consumers c ON c.id=?
+     WHERE o.deployment_id=? AND o.purpose='deploy' AND o.fingerprint_match=0
+       AND json_array(c.adapter,p.kind) NOT IN (SELECT value FROM json_each(?))
+     ORDER BY o.checked_ms DESC,o.rowid DESC LIMIT 1`, id, deployment, s.Adapters.ReadBackOnlyKinds()).Scan(&host, &port, &served, &expected)
 				if err == nil {
 					ev["endpoint"] = net.JoinHostPort(host, strconv.Itoa(port))
 					ev["servedFingerprint"] = served
@@ -397,7 +478,8 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 		}
 		if state == "rolled_back" {
 			var unproved int
-			if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM deployment_bindings WHERE deployment_id=? AND state='restored' AND (replaces_fp='' OR json_array_length(endpoints)=0)`, deployment).Scan(&unproved); err != nil {
+			if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM deployment_bindings p JOIN consumers c ON c.id=?
+    WHERE p.deployment_id=? AND p.state='restored' AND (p.replaces_fp='' OR json_array_length(p.endpoints)=0 OR json_array(c.adapter,p.kind) IN (SELECT value FROM json_each(?)))`, id, deployment, s.Adapters.ReadBackOnlyKinds()).Scan(&unproved); err != nil {
 				return m, err
 			}
 			if unproved == 0 {

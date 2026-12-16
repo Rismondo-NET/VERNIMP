@@ -216,6 +216,16 @@ label.check {
   gap: var(--space-2);
   font-weight: var(--weight-regular);
 }
+#incident-selection .check {
+  align-items: center;
+  min-height: 44px;
+}
+#incident-selection select,
+#incident-selection button,
+#incident-progress button {
+  min-height: 44px;
+  max-width: 100%;
+}
 #adoption-list {
   max-width: 46rem;
 }
@@ -668,6 +678,10 @@ dialog:has(.task-finder) {
   width: min(41rem, 94vw);
   margin-block-start: min(12vh, 7rem);
   max-height: 82vh;
+}
+#task-results a, .task-finder {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .task-finder h2, .task-finder p {
   margin: 0;
@@ -1514,6 +1528,20 @@ td .installed-fingerprint {
   flex-wrap: wrap;
   gap: var(--space-4) var(--space-6);
   padding: clamp(16px, 2vw, 26px) clamp(16px, 2vw, 28px);
+}
+.update-hero > div:first-child {
+  min-width: 0;
+}
+.update-notes {
+  margin-top: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.update-panel > .update-notes {
+  margin: var(--space-6);
+}
+.update-notes-text {
+  white-space: pre-wrap;
+  max-width: 72ch;
 }
 .update-hero h2 {
   margin: 0;
@@ -3334,6 +3362,132 @@ ul.stacked li > small {
   background: var(--selected-surface);
   color: var(--selected-ink);
   border-color: var(--control-line);
+}
+
+.inventory-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+.inventory-controls > :is(input, select) {
+  margin-top: 0;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.inventory-controls input[type="search"] {
+  flex: 1 1 18rem;
+}
+.inventory-controls [role="status"] {
+  font-size: var(--type-supporting);
+  font-variant-numeric: tabular-nums;
+}
+.inventory-rows .connection-more:popover-open,
+.overview-certificate-list .connection-more:popover-open {
+  display: grid;
+  inline-size: max-content;
+  max-inline-size: min(22rem, calc(100vw - 2 * var(--space-3)));
+  position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+}
+.inventory-rows .connection-more :is(.button, button),
+.overview-certificate-list .connection-more :is(.button, button) {
+  white-space: normal;
+}
+.inventory-rows + button {
+  margin-top: var(--space-3);
+}
+.inventory-rows :is(td, td small, td a, code) {
+  overflow-wrap: anywhere;
+}
+@media (min-width: 801px) {
+  .inventory-rows .table-wrap {
+    margin-inline: calc(-1 * var(--panel-pad));
+  }
+  .inventory-rows :is(th, td) {
+    padding: var(--space-2) var(--space-3);
+  }
+  .inventory-rows :is(th, td):first-child {
+    padding-inline-start: var(--panel-pad);
+  }
+  .inventory-rows :is(th, td):last-child {
+    padding-inline-end: var(--panel-pad);
+  }
+}
+/* The sidebar still occupies 224px just above the phone breakpoint. Use labelled
+   cells here too, with room for two or three fields beside one another. */
+@media (min-width: 801px) and (max-width: 1080px) {
+  .inventory-rows table.stack, .inventory-rows tbody {
+    display: block;
+  }
+  .inventory-rows thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .inventory-rows tbody tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+    gap: var(--space-3);
+    padding: var(--space-3) var(--panel-pad);
+    border-top: 1px solid var(--line);
+  }
+  .inventory-rows tbody tr td {
+    min-width: 0;
+    width: auto;
+    border: 0;
+    padding: 0;
+    white-space: normal;
+  }
+  .inventory-rows td:first-child, .inventory-rows td:last-child {
+    grid-column: 1 / -1;
+  }
+  .inventory-rows td:not(:first-child, [data-label="Actions"], [data-label="Destination"])::before {
+    display: block;
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: var(--type-supporting);
+  }
+}
+@media (max-width: 1150px) {
+  .inventory-rows td .row-actions.connection-row-actions {
+    flex-wrap: wrap;
+  }
+  .inventory-rows .connection-row-actions > :not([popover]) {
+    white-space: normal;
+  }
+  .inventory-rows .connection-list-address {
+    min-inline-size: 0;
+  }
+}
+@media (max-width: 800px) {
+  .inventory-controls :is(input, select, button), .inventory-rows :is(button, .button), .inventory-rows + button {
+    min-height: 44px;
+  }
+  .inventory-controls select {
+    flex: 1 1 10rem;
+  }
+  .inventory-rows td a:not(.button) {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+@media (max-width: 440px) {
+  .inventory-rows .connection-more:popover-open,
+  .overview-certificate-list .connection-more:popover-open {
+    position-area: block-end span-inline-end;
+  }
+  .inventory-rows table.stack td {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inventory-rows table.stack td::before, .inventory-rows table.stack td > * {
+    grid-column: 1;
+    grid-row: auto;
+  }
 }
 
 .list-filter {

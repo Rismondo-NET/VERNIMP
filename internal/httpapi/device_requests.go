@@ -56,7 +56,15 @@ func (s *Server) submitDeviceRequest(c *call) (int, any, error) {
 
 func (s *Server) listDeviceRequests(c *call) (int, any, error) {
 	items, err := s.as(c).DeviceRequests(c.r.Context())
-	return http.StatusOK, map[string]any{"items": items}, err
+	pending, approved := []lifecycle.DeviceRequest{}, []lifecycle.DeviceRequest{}
+	for _, d := range items {
+		if d.Progress == "" {
+			pending = append(pending, d)
+		} else {
+			approved = append(approved, d)
+		}
+	}
+	return http.StatusOK, map[string]any{"items": pending, "approved": approved}, err
 }
 
 func (s *Server) decideDeviceRequest(c *call) (int, any, error) {

@@ -8,6 +8,13 @@
     submitted: ['neutral', 'Submitted'], approved: ['info', 'Approved'], rejected: ['neutral', 'Rejected'],
     running: ['info', 'Running'], done: ['success', 'Done'], failed: ['error', 'Failed'],
   };
+  const progress = {
+    approved: ['info', 'Approved'], defined: ['info', 'Certificate defined'], issuing: ['info', 'Issuing'],
+    issued: ['info', 'Issued'], paired: ['info', 'Paired'], sending: ['info', 'Delivering'],
+    bound: ['info', 'Delivered · live match unconfirmed'], readback: ['info', 'Read back only'],
+    verified: ['success', 'Verified live'], blocked: ['error', 'Needs attention'], changed: ['neutral', 'Destination changed'],
+  };
+  const requestState = r => r.progress ? progress[r.progress] || ['neutral', 'Unknown'] : states[r.state];
   const options = (items) => items.map(({ id, name }) => ({ value: id, label: name }));
   const requestPath = (id) => `/api/v1/requests/${encodeURIComponent(id)}/certificate-chain`;
   const paused = 'Certificate requests are paused.';
@@ -29,7 +36,7 @@
     if (!requests.length) return label === 'My requests' ? noRequests(context) : html`<p>No requests to review.</p>`;
     return table(['Certificate', 'Request', 'State', 'Submitted'], requests.map((r) => [
       html`<button type="button" class="link" data-action="open-request" data-id="${r.id}">${r.name}</button>`,
-      types[r.type], chip(...states[r.state]), when(r.createdAt),
+      types[r.type], chip(...requestState(r)), when(r.createdAt),
     ]), label);
   }
 
@@ -390,6 +397,7 @@
       if (V.current.data?.admin !== admin || !trigger.isConnected) return;
       // The requested destination travels with the next step when the administrator has not chosen one yet.
       const query = new URLSearchParams(kind ? { kind, place: kind } : destination && destination !== 'auto' ? { requested: destination } : {});
+      if (admin.request) query.set('request', admin.request);
       if (trigger.dataset.use === 'new') {
         query.set('host', machine.hostname);
         query.set('consumer', consumer.id);
@@ -428,6 +436,34 @@
       ${!latest && html`<small>Check the current binding in Hosts before continuing.</small>`}`;
   }
 
+  function deviceRoute(d) {
+    return '#requests?' + new URLSearchParams({ host: d.hostname, device: d.hostId, destination: d.destination, request: d.id });
+  }
+
+  function continuation(r) {
+    const cert = encodeURIComponent(r.certificateId);
+    if (!r.certificateId) return linkButton('Choose certificate', deviceRoute(r));
+    if (r.deliveryId) return html`<a href="#certificates/${cert}">Certificate</a> · <a href="#deployments/${encodeURIComponent(r.deliveryId)}">Review delivery</a>`;
+    if (r.progress === 'changed') return linkButton('Review certificate', '#certificates/' + cert);
+    const consumer = '#consumers/' + encodeURIComponent(r.consumerId);
+    if (!r.bindingId) return linkButton('Choose the service binding', consumer + '/bind?' + new URLSearchParams({
+      certificate: r.certificateId, request: r.id, ...(r.destination && r.destination !== 'auto' ? { requested: r.destination } : {}),
+    }));
+    return html`<a href="#certificates/${cert}">Certificate</a> · <a href="${consumer}?binding=${encodeURIComponent(r.bindingId)}">Review delivery</a>`;
+  }
+
+  function approvedDevices(devices) {
+    if (!devices.length) return '';
+    return panel('Approved computer requests', html`
+      ${table(['Computer', 'Requested', 'Progress', 'Continue'], devices.map(d => [
+        html`<a href="#hosts/${encodeURIComponent(d.hostId)}">${d.hostname}</a> ${environment(d.environment)}<small>${when(d.createdAt)}</small>`,
+        html`${destinationName(d.destination)}<small><code>${d.id}</code></small>`,
+        html`${chip(...requestState(d))}${d.bindingId && !d.versionId && html`<small>Awaiting issuance</small>`}`,
+        continuation(d),
+      ]), 'Approved computer requests')}
+      <p class="hint">Verified live means the last probe matched the fingerprint. Review delivery for name and trust results.</p>`, { count: devices.length });
+  }
+
   function pendingDevices(devices, unavailable) {
     if (unavailable) return html`<p class="notice" role="alert">Requests from enrolled computers could not be read. Reload Requests to try again.</p>`;
     if (!devices.length) return '';
@@ -448,7 +484,7 @@
         : html`<p>Requested: <strong>${destinationName(d.destination)}</strong> · ${environment(d.environment)}</p>
           <p>This request identifies the computer only. On shared Windows hosts, any signed-in user can ask. Confirm who needs the certificate before approving.</p>`}
       ${disabled ? html`<p class="notice">${paused} You can still decline this request.</p>`
-        : html`<p data-approval-info>Approval closes this request and opens the certificate choices. Nothing is issued or installed until you complete those steps.</p>`}
+        : html`<p data-approval-info>Approval opens the certificate choices. You can continue later in Requests. Nothing is issued or installed until you complete those steps.</p>`}
       <p id="decision-error" tabindex="-1" role="alert" hidden></p>
       <div class="dialog-footer">
         <button type="button" data-cancel>Cancel</button>
@@ -465,7 +501,7 @@
         closeModal();
         if (decision === 'approve') {
           toast(`Request approved. Choose a certificate for ${d.hostname}.`, { tone: 'success', carry: true });
-          location.hash = '#requests?' + new URLSearchParams({ host: d.hostname, device: d.hostId, destination: d.destination });
+          location.hash = deviceRoute(d);
         } else {
           toast(`Request for ${d.hostname} declined.`, { tone: 'info' });
           await V.app.reload();
@@ -504,18 +540,25 @@
     section: 'requests',
     title: 'Requests',
     holdRefresh: ({ host }) => !!host && (!!V.current.data?.admin?.saving || !!$('#request-place')?.matches(':focus, [data-edited]') || !!$('#request-service')?.matches(':focus, [data-edited]')),
-    busy: (data) => !!data?.admin && !!V.hostInspection?.busy() || (data?.requests || []).some((r) => r.state === 'approved' || r.state === 'running'),
-    async load({ host = '', device = '', destination = '' } = {}) {
+    busy: (data) => !!data?.admin && !!V.hostInspection?.busy()
+      || (data?.approved || []).some(r => ['issuing', 'sending'].includes(r.progress))
+      || (data?.requests || []).some(r => ['approved', 'running'].includes(r.state) || r.progress === 'sending'),
+    async load({ host = '', device = '', destination = '', request = '' } = {}) {
       if (api.isSample()) return { requests: [], teams: [], productionReview: false };
       if (host && ui.may('manage')) {
         const admin = await adminDestination(host, device, destination);
+        admin.request = request;
         return { requests: [], teams: [], host, admin, hosts: admin.machine ? [admin.machine] : [] };
       }
       const [list, options] = await Promise.all(['portalRequests', 'portalOptions'].map((name) => api.call(name)));
       if (!host || options.disabled) {
         const data = { ...list, ...options, host };
         if (ui.may('manage')) {
-          try { data.devices = (await api.call('deviceRequests')).items; }
+          try {
+            const result = await api.call('deviceRequests');
+            data.devices = result.items;
+            data.approved = result.approved || [];
+          }
           catch (error) {
             if (error.status === 401 || error.updateHold) throw error;
             data.devicesUnavailable = true;
@@ -535,7 +578,7 @@
         if (el) el.onchange = () => { el.dataset.edited = 'true'; };
       }
     },
-    render({ requests, teams, host, disabled, destinations, admin, issuerMissing, devices = [], devicesUnavailable }) {
+    render({ requests, teams, host, disabled, destinations, admin, issuerMissing, devices = [], approved = [], devicesUnavailable }) {
       if (host && admin) return html`${title('Certificate for ' + host, html`${admin.destination ? html`<a href="#requests">Back to Requests</a>` : html`<a href="#requests">Open Requests</a>`}${admin.machine && html` · <a href="#hosts/${encodeURIComponent(admin.machine.id)}">Open ${admin.machine.hostname}</a>`}`)}${adminActions(admin)}`;
       const mine = requests.filter((r) => r.mine);
       const review = requests.filter((r) => !r.mine);
@@ -548,10 +591,11 @@
       const newRequest = host && !disabled && !available ? button('Request with an agent code', { action: 'request-with-code', tone: 'primary' })
         : manager && !available ? '' : button(host ? 'Request for this server' : 'New request', { action: 'new-portal-request', tone: 'primary', allowed: available, reason });
       const reviewing = manager && !host;
-      const quietTeam = reviewing && !mine.length && (devices.length > 0 || review.length > 0);
+      const quietTeam = reviewing && !mine.length && (devices.length > 0 || approved.length > 0 || review.length > 0);
       return html`${title(manager ? 'Requests' : 'My requests', host && html`Requested server · <strong class="break">${host}</strong> · <a href="#requests">Show all destinations</a>`, newRequest)}
         ${disabled && html`<p class="notice" role="status">${paused} New submissions and approvals are on hold. ${manager && html`<a href="#settings/users">Review request settings</a>`}</p>`}
         ${manager && pendingDevices(devices, devicesUnavailable)}
+        ${manager && approvedDevices(approved)}
         ${host && !disabled && !issuerMissing && html`<p class="notice">${available ? 'Confirm the server and team before submitting. The link only filters your authorized choices.'
           : `Your account (${roleName}) doesn’t have team access to request certificates for ${host}. You can still send a request with the code shown by the host’s agent.`}</p>`}
         ${review.length > 0 && panel('Review requests', rows(review, 'Review requests'), { count: review.length })}
@@ -673,7 +717,7 @@
       <dl class="definition">
         <div><dt>Request</dt><dd>${types[req.type]}</dd></div>
         <div><dt>Environment</dt><dd>${environment(req.environment)}</dd></div>
-        <div><dt>State</dt><dd>${chip(...states[req.state])}</dd></div>
+        <div><dt>State</dt><dd>${chip(...requestState(req))}</dd></div>
         <div><dt>DNS names</dt><dd>${req.names.join(', ')}</dd></div>
         <div><dt>Submitted</dt><dd>${when(req.createdAt)}</dd></div>
         ${!req.mine && html`<div><dt>Submitted by</dt><dd>${req.requesterName}</dd></div>
@@ -682,8 +726,12 @@
       </dl>
       ${scope}
       ${req.preauthorized && html`<p>Pre-authorized by server policy.</p>`}
-      ${req.consumerRequested && html`<p class="notice">${req.state === 'done' ? 'Issued. Binding and delivery still require a separate action.' : 'This request covers issuance only. It will not change service bindings.'}
-        ${req.state === 'done' && req.consumerId && req.certificateId && ui.may('manage') && html`<a href="#consumers/${encodeURIComponent(req.consumerId)}/bind?certificate=${encodeURIComponent(req.certificateId)}">Choose the service binding</a>`}</p>`}
+      ${req.consumerRequested && html`<p class="notice">${req.progress === 'verified' ? 'The last live check matched the fingerprint. Name and trust are separate results.'
+        : req.progress === 'readback' ? 'The configuration matched. No live endpoint was checked.'
+        : req.state !== 'done' ? 'Pairing and delivery require separate actions.'
+        : !req.progress || req.progress === 'issued' ? 'Issued. Binding and delivery still require a separate action.'
+        : 'Progress applies to the destination linked to this request.'}
+        ${req.state === 'done' && req.consumerId && req.certificateId && ui.may('manage') && continuation(req)}</p>`}
       ${req.canDownload && html`<p><a class="button primary" href="${requestPath(req.id)}" download>Download certificate and chain</a></p>`}
       ${req.canReview && html`<form id="review-request" aria-labelledby="modal-title">
         ${options.disabled && html`<p class="notice" role="status" tabindex="-1">${paused} You can still reject this request.</p>`}

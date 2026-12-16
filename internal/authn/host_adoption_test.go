@@ -143,7 +143,7 @@ func TestHostAdoptionNeverComesFromOrderInstallOrOldSignIns(t *testing.T) {
 	checkChoices(t, s, s.DB.SQL(), legacy, wantChoices(LoginChoices{OrderInstall: true, Renewal: true}, at))
 }
 
-// Only a local or mapped LDAP administrator can hold the choice, and only for
+// Only a local administrator can hold the choice, and only for
 // the user, role and identity that signed in.
 func TestHostAdoptionChoiceIsForTheSigningAdminOnly(t *testing.T) {
 	t.Parallel()
@@ -293,7 +293,7 @@ func TestHostAdoptionChoiceClearsOnUserChange(t *testing.T) {
 }
 
 // Exercise the session transaction with synthetic results of a verified bind.
-func TestHostAdoptionLDAPChoiceFollowsDirectoryRoleAndPolicy(t *testing.T) {
+func TestHostAdoptionNeverUsesLDAPSignIn(t *testing.T) {
 	t.Parallel()
 	s, clk := newService(t)
 	ctx := t.Context()
@@ -302,37 +302,33 @@ func TestHostAdoptionLDAPChoiceFollowsDirectoryRoleAndPolicy(t *testing.T) {
 	if err := store.PutLDAPSignIn(ctx, s.DB.SQL(), settings.LDAPSignIn); err != nil {
 		t.Fatal(err)
 	}
-	signIn := func(role authz.Role, c LoginChoices) Session {
+	signIn := func(role authz.Role) Session {
 		t.Helper()
 		who := ldap.Identity{Subject: "subject", Login: "admin@example.test"}
 		who.Role = role
-		session, err := f.openLDAPSession(ctx, settings, who, "test", c)
+		session, err := f.openLDAPSession(ctx, settings, who, "test")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return session
 	}
-	adoptOnly := LoginChoices{HostAdoption: true}
-	at := clk.Now()
-	first := signIn(authz.Admin, adoptOnly)
-	checkChoices(t, s, s.DB.SQL(), first, wantChoices(adoptOnly, at))
-	legacy := signIn(authz.Admin, LoginChoices{OrderInstall: true})
-	checkChoices(t, s, s.DB.SQL(), legacy, wantChoices(LoginChoices{OrderInstall: true}, at))
-	checkChoices(t, s, s.DB.SQL(), first, wantChoices(adoptOnly, at))
-	viewer := signIn(authz.Viewer, adoptOnly)
-	if viewer.choices.any() {
-		t.Fatal("a viewer mapping kept a sign-in choice")
+	for _, role := range []authz.Role{authz.Admin, authz.Viewer, authz.Admin} {
+		session := signIn(role)
+		if session.choices.any() || storedAdoption(t, s.DB.SQL(), session.Token) {
+			t.Fatal("LDAP session retained a choice")
+		}
+		checkChoices(t, s, s.DB.SQL(), session, SessionConfirmations{})
 	}
-	checkChoices(t, s, s.DB.SQL(), viewer, SessionConfirmations{})
-	checkChoices(t, s, s.DB.SQL(), first, SessionConfirmations{})
-	second := signIn(authz.Admin, adoptOnly)
-	checkChoices(t, s, s.DB.SQL(), second, wantChoices(adoptOnly, clk.Now()))
+	second := signIn(authz.Admin)
 	settings.SessionMinutes = 5
 	if err := store.PutLDAPSignIn(ctx, s.DB.SQL(), settings.LDAPSignIn); err != nil {
 		t.Fatal(err)
 	}
 	clk.Advance(5 * time.Minute)
 	checkChoices(t, s, s.DB.SQL(), second, SessionConfirmations{})
+	if valid, err := s.ConfirmationSessionValid(ctx, s.DB.SQL(), second.Token, second.User); err != nil || valid {
+		t.Fatalf("shorter policy missed at confirmation: valid=%t, err=%v", valid, err)
+	}
 }
 
 // Sessions from before migration 0071 keep exactly the choices they made and

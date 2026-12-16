@@ -19,16 +19,31 @@
         label: ctx.hrefLabel || 'Open it',
       }),
     },
+    issuance_address_refused: {
+      icon: 'refused',
+      short: 'VERNIMP blocked the issuance destination',
+      step: V.causes.profileStep,
+    },
     credential_rejected: {
       icon: 'key',
       short: 'the system rejected the credential',
-      step: (c, ctx) => V.app?.session?.user?.role === 'scoped'
-        ? { text: 'Ask an administrator to replace the connection credential before retrying.' } : ({
-        text: 'Replace the credential, then retry. Nothing calls the system again until it is replaced.',
-        want: 'link',
-        href: ctx.credentialHref || '#consumers/connections',
-        label: ctx.credentialLabel || 'Replace the credential',
-      }),
+      step: (c, ctx) => {
+        const profile = V.causes.profileStep(c);
+        if (profile) return profile;
+        if (c.evidence?.credentialReplaced) {
+          if (c.evidence.retryRunning) return { text: 'The retry is in progress.' };
+          return { text: 'The credential was replaced. Review the stopped delivery and retry it with the same certificate.',
+            want: ctx.href ? 'link' : 'retry', href: ctx.href, label: ctx.hrefLabel || 'Review delivery' };
+        }
+        if (V.app?.session?.user?.role === 'scoped')
+          return { text: 'Ask an administrator to replace the connection credential before retrying.' };
+        return {
+          text: 'Replace the credential, then retry. Nothing calls the system again until it is replaced.',
+          want: 'link',
+          href: ctx.credentialHref || '#consumers/connections',
+          label: ctx.credentialLabel || 'Replace the credential',
+        };
+      },
     },
     device_unreachable: {
       icon: 'unreachable',
@@ -40,7 +55,9 @@
     device_rate_limited: {
       icon: 'clock',
       short: 'the system asked to be called less often',
-      step: () => ({ text: 'Wait a few minutes, then retry. Retrying at once only makes it ask again.', want: 'retry' }),
+      step: (c, ctx) => ctx.queued
+        ? { text: 'VERNIMP will try again automatically after the wait.' }
+        : { text: 'Wait for the rate limit to clear before retrying.', want: 'retry' },
     },
     device_refused: {
       icon: 'refused',

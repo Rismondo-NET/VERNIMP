@@ -73,8 +73,8 @@ func TestM14HTTPChannels(t *testing.T) {
 			}
 
 			raiseNotify(w, kind+"-failed", "test_failure")
-			for i := 1; i <= 5; i++ {
-				w.clk.Advance(15 * time.Minute)
+			const attemptLimit = 12
+			for i := 1; i <= attemptLimit; i++ {
 				notifyTick(w)
 				var pair *notify.OutboxEntry
 				for _, item := range notificationOutbox(w) {
@@ -84,16 +84,41 @@ func TestM14HTTPChannels(t *testing.T) {
 					}
 				}
 				want := notify.Retrying
-				if i == 5 {
+				if i == attemptLimit {
 					want = notify.Parked
 				}
 				if pair == nil || pair.State != want || pair.Attempts != i {
 					t.Fatalf("attempt %d did not reach %s", i, want)
 				}
+				requests := receiver.Requests()
+				// Request zero was the successful channel test.
+				if len(requests) != i+1 || requests[i].Header.Get("X-Vernimp-Message-Id") != pair.ID ||
+					requests[i].Header.Get("X-Vernimp-Message-Id") != requests[1].Header.Get("X-Vernimp-Message-Id") {
+					t.Fatalf("attempt %d did not send exactly once with the original message ID", i)
+				}
+				if strings.Contains(string(requests[i].Body), credential) {
+					t.Fatalf("credential reached failure notification on attempt %d", i)
+				}
+				if want == notify.Parked {
+					if pair.NextAt != nil {
+						t.Fatal("parked send still has a scheduled retry")
+					}
+					break
+				}
+				base := min(30*time.Second<<(i-1), 32*time.Minute)
+				if pair.NextAt == nil || pair.NextAt.Before(pair.UpdatedAt.Add(base)) || pair.NextAt.After(pair.UpdatedAt.Add(base+base/4)) {
+					t.Fatalf("attempt %d did not schedule a retry within %v to %v", i, base, base+base/4)
+				}
+				w.clk.Set(pair.NextAt.Add(-time.Millisecond))
+				notifyTick(w)
+				if len(receiver.Requests()) != i+1 {
+					t.Fatalf("attempt %d retried before its scheduled time", i)
+				}
+				w.clk.Set(*pair.NextAt)
 			}
-			w.clk.Advance(15 * time.Minute)
+			w.clk.Advance(time.Hour)
 			notifyTick(w)
-			if len(receiver.Requests()) != 6 {
+			if len(receiver.Requests()) != attemptLimit+1 {
 				t.Fatal("parked send was attempted again")
 			}
 			admin = w.admin()

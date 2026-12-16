@@ -17,6 +17,11 @@ func TestRequestTrackingBounds(t *testing.T) {
 	if len(Decisions(query, raw)) != Limit {
 		t.Fatal("full size response rejected")
 	}
+	for _, progress := range []string{"issuing", "defined", "issued", "paired", "sending", "bound", "readback", "verified", "changed", "blocked"} {
+		if states := Decisions(query, strings.ReplaceAll(raw, "approved", progress)); len(states) != Limit || states[tags[0]] != progress {
+			t.Fatal("rejected bounded progress", progress)
+		}
+	}
 	for _, invalid := range []string{"", query + "," + strings.Repeat("a", 32), tags[0] + "," + tags[0], tags[0] + "\n", " " + tags[0]} {
 		if Tags(invalid) != nil {
 			t.Fatal("malformed tags accepted")

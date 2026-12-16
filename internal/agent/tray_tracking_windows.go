@@ -82,7 +82,27 @@ func (a trayAttempt) guidance() (string, string) {
 	case "pending":
 		return "Pending", "Wait for an administrator to review this request. You don’t need to send it again."
 	case "approved":
-		return "Approved", "Ask an administrator about delivery. Approval alone doesn’t issue or install a certificate."
+		return "Approved", "No certificate is linked yet. Check with an administrator before sending another request."
+	case "defined":
+		return "Defined", "An administrator chose a certificate. Issuance hasn’t started."
+	case "issuing":
+		return "Issuing", "The certificate order is in progress. Installation still needs a separate step."
+	case "issued":
+		return "Issued", "The certificate is ready. An administrator still needs to pair the destination."
+	case "paired":
+		return "Paired", "The destination is linked. Delivery hasn’t started."
+	case "sending":
+		return "Delivering", "Delivery is in progress. Wait for the next check-in."
+	case "bound":
+		return "Delivered", "The destination was updated. A live match hasn’t been confirmed."
+	case "readback":
+		return "Read back only", "The configured certificate matched. No live endpoint was checked."
+	case "verified":
+		return "Verified live", "The last live check matched the certificate fingerprint. Trust is checked separately."
+	case "blocked":
+		return "Needs attention", "Ask an administrator to review this request before sending another."
+	case "changed":
+		return "Changed", "The linked destination or delivery changed. Ask an administrator to review it."
 	case "declined":
 		return "Declined", "Ask an administrator why this request was declined before you send another."
 	default:
@@ -95,6 +115,16 @@ func (a trayAttempt) guidance() (string, string) {
 
 func (a trayAttempt) label() string {
 	state, _ := a.guidance()
+	// The picker is narrower than the detail row. Keep its one-line label
+	// short, retaining the full evidence and next step in the selected row.
+	switch a.decision {
+	case "verified":
+		state = "Live match"
+	case "readback":
+		state = "Read back"
+	case "blocked":
+		state = "Stopped"
+	}
 	return fmt.Sprintf("#%d · %s · %s", a.number, a.at.UTC().Format("2 Jan 15:04 UTC"), state)
 }
 

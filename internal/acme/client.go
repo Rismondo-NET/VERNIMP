@@ -114,7 +114,7 @@ func (c *client) classify(what string, err error, write bool) error {
 		lost = remote.Unknown
 	}
 	if errors.Is(err, netguard.ErrRefused) {
-		return &remote.Error{Kind: remote.Terminal, Host: c.host, Msg: what, Err: err}
+		return addressRefusal(&remote.Error{Kind: remote.Terminal, Host: c.host, Err: err}, "caProfileId", c.caProfileID)
 	}
 	var rl *legoacme.RateLimitedError
 	if errors.As(err, &rl) {

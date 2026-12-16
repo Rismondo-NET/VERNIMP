@@ -23,6 +23,26 @@ var ErrRefused = errors.New("netguard: refused")
 // ErrBlockedAddress marks a refusal that a destination address list cannot override.
 var ErrBlockedAddress = fmt.Errorf("%w: blocked address", ErrRefused)
 
+// These markers distinguish existing policy refusals without parsing a resolver
+// error or including the host, resolved addresses or configured lists in a job.
+var (
+	ErrAddressPin     = fmt.Errorf("%w: not the configured destination address", ErrRefused)
+	ErrAddressOutside = fmt.Errorf("%w: outside the address list of its environment", ErrRefused)
+	ErrPublicOnly     = fmt.Errorf("%w: private or loopback and this service must be public", ErrRefused)
+	ErrLoopback       = fmt.Errorf("%w: loopback and the profile does not allow it", ErrBlockedAddress)
+	ErrPrivateOnly    = fmt.Errorf("%w: public and the object is restricted to private addresses", ErrRefused)
+)
+
+// Refusal returns only a fixed marker, never the surrounding transport error.
+func Refusal(err error) error {
+	for _, marker := range []error{ErrAddressPin, ErrAddressOutside, ErrPublicOnly, ErrLoopback, ErrPrivateOnly, ErrBlockedAddress, ErrRefused} {
+		if errors.Is(err, marker) {
+			return marker
+		}
+	}
+	return nil
+}
+
 // Resolver resolves a host name. *net.Resolver satisfies it.
 type Resolver interface {
 	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
@@ -101,6 +121,7 @@ func (p Policy) Check(host string, addr netip.Addr) error {
 	a := unwrap(addr)
 	refuse := func(why string) error { return fmt.Errorf("%w: %s (%s) %s", ErrRefused, host, addr, why) }
 	block := func(why string) error { return fmt.Errorf("%w: %s (%s) %s", ErrBlockedAddress, host, addr, why) }
+	marked := func(reason error) error { return fmt.Errorf("%w: %s (%s)", reason, host, addr) }
 	if !a.IsValid() || addr.Zone() != "" || a.IsUnspecified() || thisNet.Contains(a) {
 		return block("is not a usable address")
 	}
@@ -125,27 +146,27 @@ func (p Policy) Check(host string, addr netip.Addr) error {
 		return block("is in a special-purpose range")
 	}
 	if p.ExactIP.IsValid() && addr.Unmap() != p.ExactIP {
-		return refuse("is not the configured destination address")
+		return marked(ErrAddressPin)
 	}
 	if p.Within != nil {
 		if !p.Within.Allows(host, addr) {
-			return refuse("is outside the address list of its environment")
+			return marked(ErrAddressOutside)
 		}
 		if len(p.Hosts) != 0 && !p.allowsHost(host) {
 			return refuse("is outside the host allowlist")
 		}
 	}
 	if p.PublicOnly && (a.IsPrivate() || a.IsLoopback()) {
-		return refuse("is private or loopback and this service must be public")
+		return marked(ErrPublicOnly)
 	}
 	if a.IsLoopback() {
 		if p.AllowLoopback {
 			return nil
 		}
-		return block("is loopback and the profile does not allow it")
+		return marked(ErrLoopback)
 	}
 	if p.PrivateOnly && !a.IsPrivate() {
-		return refuse("is public and the object is restricted to private addresses")
+		return marked(ErrPrivateOnly)
 	}
 	if a.IsPrivate() && p.PrivateWithin != nil && !p.PrivateWithin.Allows(host, a) {
 		return refuse("is outside the destination's private address list")

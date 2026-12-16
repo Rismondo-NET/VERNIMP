@@ -99,6 +99,7 @@
   // The consumer API returns the latest delivery for the certificate. It can predate a
   // binding. Pending work may have no plan yet and imports don't select any binding.
   function bindingDelivery(binding) {
+    if (binding?.firstDelivery) return null;
     const d = binding?.deployment;
     if (d?.retired) return null;
     if (!d || d.mode === 'import') return d;
@@ -170,7 +171,7 @@
     const d = bindingDelivery(b);
     const place = placeOf(d, b.id);
     return d?.state === 'succeeded' && d.mode === 'deploy' && !d.supersededBy && !place?.supersededBy &&
-      place?.state === 'verified' && place.verifiable && b.endpoints?.length > 0 && !leafProblem(d, place, b.endpoints);
+      !place?.readBackOnly && place?.state === 'verified' && place.verifiable && b.endpoints?.length > 0 && !leafProblem(d, place, b.endpoints);
   }
   const drifted = (d) => d.stage === 'verified' && d.endpoints?.some((e) => e.fingerprintMatch === false);
   const hasNoEndpoint = (place) => !!place && place.verifiable === false;
@@ -191,7 +192,11 @@
       else if (index <= reached) state = 'done';
       else if (index === reached + 1) state = d.state === 'rolled_back' || d.state === 'rolling_back' ? 'undone' : trouble ? 'failed' : d.state === 'succeeded' || d.state === 'superseded' ? 'pending' : 'current';
       else state = 'pending';
-      if (key === 'verified' && hasNoEndpoint(place) && d.stage === 'bound' && d.state === 'succeeded') state = 'noendpoint';
+      // A read-back-only sibling keeps the delivery at bound even when this listener was checked.
+      if (key === 'verified' && d.stage === 'bound' && d.state === 'succeeded' && !importOnly) {
+        if (hasNoEndpoint(place) || place?.readBackOnly) state = 'noendpoint';
+        else if (place?.verifiable && place.state === 'verified') return { key, label, state: 'done', at: null };
+      }
       const at = { issued: d.issuedAt, staged: d.stagedAt, imported: d.importedAt, bound: d.boundAt, verified: d.verifiedAt }[key];
       return { key, label, state, at: state === 'done' ? at : null };
     });
@@ -218,7 +223,7 @@
     if (isActive(d)) return ['info', 'In progress'];
     if (d.mode === 'import') return ['neutral', 'Imported, not selected'];
     if (place && isStore({ kind: place.kind }) && place.state === 'bound') return ['neutral', 'Installed (read-back only)'];
-    if (place?.readBackOnly && place.state === 'bound') return ['neutral', 'Bound, API read-back only'];
+    if (place?.readBackOnly && ['bound', 'verified'].includes(place.state)) return ['neutral', 'Bound, API read-back only'];
     if (hasNoEndpoint(place) && d.stage === 'bound') return ['neutral', 'Bound, not probed (no endpoint)'];
     const problem = liveProblem(d, place, endpoints);
     if (problem) return ['warning', problem];
@@ -230,16 +235,18 @@
    * A binding that has no live TLS check: the Windows store, or a place the server marks as read back
    * only. It is never called verified (only a live probe sets that); once delivered it is installed.
    */
-  const noLiveCheck = (b, manifestKind) => !!b && (isStore(manifestKind || { kind: b.kind }) || b.verification === 'none');
+  const noLiveCheck = (b, manifestKind) => !!b && (isStore(manifestKind || { kind: b.kind }) || !!manifestKind?.read_back_only || b.verification === 'none');
   const storeInstalled = (b) => {
     const d = bindingDelivery(b);
     return !!d && d.state === 'succeeded' && d.mode === 'deploy' && !superseded(d);
   };
 
   function bindingLabel(b) {
+    if (b.firstDelivery === 'hold') return ['neutral', 'First delivery on hold'];
+    if (b.firstDelivery === 'automatic') return ['info', 'Delivery requested'];
     const d = bindingDelivery(b);
     if (!d && b.deployment) return ['neutral', 'Not in latest delivery'];
-    if (noLiveCheck(b) && storeInstalled(b)) return ['neutral', 'Installed (read-back only)'];
+    if (isStore({ kind: b.kind }) && storeInstalled(b)) return ['neutral', 'Installed (read-back only)'];
     return deliveryLabel(d, placeOf(d, b.id), b.endpoints || []);
   }
 
@@ -520,6 +527,12 @@
         V.firstSetup?.canCheck?.() && V.firstSetup.supported(consumer, binding))
       return { kind: 'setup', label: 'Check LDAPS setup…', primary: true,
         note: `Check which certificate port 636 serves before delivering version ${newest.number}.` };
+    if (binding.firstDelivery === 'hold')
+      return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number,
+        note: 'Saved without delivery. Preview the changes, then choose Deliver when ready.' };
+    if (binding.firstDelivery === 'automatic')
+      return { kind: 'deliver', label: 'Deliver manually', primary: false, version: newest.number,
+        note: 'Delivery requested. Waiting for the scheduler to check pauses, delivery windows and approvals. This page updates when a job starts.' };
     if (!d && binding.deployment)
       return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number,
         note: 'The latest delivery did not include this binding. Preview all affected bindings before confirming delivery.' };
@@ -532,7 +545,9 @@
       return { kind: 'review', note: 'Open the delivery to review its replacement.' };
     if (d.versionNumber < newest.number)
       return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number, note: `Version ${newest.number} is available. The latest delivery used version ${d.versionNumber}.` };
-    if (noLiveCheck(binding) && d.state === 'succeeded') return { kind: 'none', note: `Version ${d.versionNumber} is installed. The agent read the store back; there is no live TLS check for this binding.` };
+    if (place?.readBackOnly && !isStore({ kind: binding.kind }) && d.state === 'succeeded')
+      return { kind: 'none', note: 'VERNIMP read the selection back from the target. A TLS check cannot confirm this binding.' };
+    if (isStore({ kind: binding.kind }) && d.state === 'succeeded') return { kind: 'none', note: `Version ${d.versionNumber} is installed. The agent read the store back; there is no live TLS check for this binding.` };
     if (hasNoEndpoint(place)) return { kind: 'none', note: 'The service has no live endpoint to check. Review the selection on the system.' };
     const problem = liveProblem(d, place, binding.endpoints || []);
     if (problem) return { kind: 'review', note: `${binding.label} · ${problem}. Review the endpoint and check live again.` };
@@ -582,6 +597,8 @@
     if (['revoked', 'expired'].includes(certificate.state))
       return waiting('The current certificate is ' + certificate.state + '. Review its replacement before delivery.');
     if (binding?.unresolvedImport) return waiting('Resolve the uncertain import on this consumer before continuing.');
+    if (binding?.firstDelivery === 'hold') return waiting('First delivery is on hold. Preview the changes and choose Deliver on the consumer when ready.');
+    if (binding?.firstDelivery === 'automatic') return waiting('Delivery requested. Check the binding for progress and any required approval.');
     if (!delivery) return waiting('Preview delivery on the consumer and review the exact service and endpoint.');
     const d = delivery;
     if (d.supersededBy || d.certificateId !== certificate.id || d.versionNumber !== certificate.currentVersion)
@@ -599,6 +616,8 @@
     const places = binding ? [placeOf(d, binding.id)] : d.bindings;
     if (!places?.length || places.some((p) => !p || p.supersededBy))
       return waiting('Open the consumer to review the latest delivery for this binding.');
+    if (places.some((p) => p.readBackOnly))
+      return { ...waiting('This binding supports read-back only. Choose a TLS service for the live test.'), readBackOnly: true };
     if (places.some((p) => !p.verifiable) || binding?.verification === 'none')
       return waiting('This binding has no live check. Choose a service with a TLS endpoint for the test.');
     if (d.stage !== 'verified' || !d.verifiedAt || places.some((p) => p.state !== 'verified'))
@@ -639,6 +658,10 @@
     const attempt = passed || attempts[0];
     const firstCert = issued.find((c) => c.totalBindings) || certificates.find((c) => c.totalBindings) || certificates[0];
     const manual = firstCert?.renewalSource === 'manual';
+    // Onboarding ends with a first delivery. Later renewals, failures and old
+    // probes belong to operational status. This never establishes live proof.
+    const established = certificates.some((c) => c.currentVersion && c.totalBindings && c.verifiedBindings > 0) ||
+      deployments.some((d) => d.mode === 'deploy' && d.state === 'succeeded' && byId.has(d.certificateId));
     const sources = new Map(caProfiles.filter(p => p.id).map(p => [p.id, p.source || 'acme']));
     const offersACME = caProfiles.some(p => (p.source || 'acme') === 'acme');
     const needsDNS = !certificates.length ? offersACME : certificates.some(c => {
@@ -682,10 +705,14 @@
         needs: issued.some((c) => c.totalBindings > 0) ? '' : 'Needs a current certificate with a binding first.',
         note: setupDelivery(attempt ? byId.get(attempt.certificateId) : firstCert, attempt).note,
       },
-    ].filter(s => s.key !== 'dns' || !caProfiles.length || needsDNS);
+    ].filter((s) => {
+      if (s.key === 'ca' && (manual || firstCert?.source)) return false;
+      if (s.key === 'dns') return (!caProfiles.length && !firstCert) || needsDNS;
+      return true;
+    });
     const next = steps.findIndex((s) => !s.done);
     steps.forEach((s, i) => (s.state = s.done ? 'done' : i === next ? 'next' : 'todo'));
-    return { steps, done: next === -1, doneCount: steps.filter((s) => s.done).length, next: next === -1 ? null : steps[next] };
+    return { steps, established, done: next === -1, doneCount: steps.filter((s) => s.done).length, next: next === -1 ? null : steps[next] };
   }
 
   V.model = { versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };

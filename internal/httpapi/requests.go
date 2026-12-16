@@ -12,6 +12,9 @@ import (
 const approveCertificateRequest = "approve_certificate_request"
 
 type portalRequestView struct {
+	Progress              string   `json:"progress,omitempty"`
+	BindingID             string   `json:"bindingId,omitempty"`
+	DeliveryID            string   `json:"deliveryId,omitempty"`
 	ID                    string   `json:"id"`
 	TeamID                string   `json:"teamId"`
 	Type                  string   `json:"type"`
@@ -45,7 +48,11 @@ type portalRequestView struct {
 func viewPortalRequest(c *call, req store.CertificateRequest) portalRequestView {
 	mine := c.user.ID == req.RequesterID
 	_, reviewErr := c.scope().ReviewRequest(req)
-	return portalRequestView{
+	var binding, delivery string
+	if authz.Allow(c.scope().Global, authz.Manage) {
+		binding, delivery = req.BindingID, req.DeliveryID
+	}
+	return portalRequestView{Progress: req.Progress, BindingID: binding, DeliveryID: delivery,
 		ID: req.ID, TeamID: req.TeamID, Type: req.Kind, State: req.State, Environment: req.Environment, Production: req.Production,
 		Name: req.Input.CertificateName, Names: list(req.Input.Names), Reason: req.Reason, Mine: mine,
 		CanReview:         reviewErr == nil && !mine && req.State == store.RequestSubmitted,

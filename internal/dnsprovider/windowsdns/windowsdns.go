@@ -58,7 +58,7 @@ func ForChannel(c *workerchan.Channel, jobs *engine.Engine) dnsprovider.Definiti
 
 func Definition(call Call) dnsprovider.Definition {
 	return dnsprovider.Definition{
-		ID: ID, DisplayName: "Windows DNS Server", JournaledOnly: true,
+		ID: ID, SingleZone: true, DisplayName: "Windows DNS Server", JournaledOnly: true,
 		Fields: []dnsprovider.Field{
 			{Name: "worker_host_id", Description: "ID of the enrolled worker on the DNS server", Required: true},
 			{Name: "replication_wait_seconds", Description: "AD replication wait (seconds)", Default: "60", Number: &dnsprovider.NumberRange{Min: 0, Max: 1800}},

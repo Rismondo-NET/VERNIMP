@@ -67,6 +67,7 @@ func conflictf(format string, args ...any) error {
 type Service struct {
 	issuanceSettings *issuancePolicy
 	approvalSchedule approvalSchedule
+	expiryScan       expiryScan
 	deviceCodes      deviceCodeCache
 
 	DB            *store.DB
@@ -341,6 +342,9 @@ func (s *Service) doSetCAProfileEAB(ctx context.Context, actor, id, kid string, 
 		before, err := store.GetCAProfile(ctx, tx, id)
 		if err != nil {
 			return err
+		}
+		if before.DirectoryURL != p.DirectoryURL || before.CatalogueID != p.CatalogueID {
+			return conflictf("the CA directory changed. Review it before adding an EAB credential")
 		}
 		secretID, err := s.Keys.Put(ctx, tx, id, acme.PurposeEABKey, key)
 		if err != nil {
@@ -838,6 +842,7 @@ func (s *Service) doReplaceConnectionPins(ctx context.Context, actor, id string,
 
 // CertificateInput creates a certificate entry.
 type CertificateInput struct {
+	RequestID, RequestConsumerID              string
 	Name, CAProfileID, KeyPolicy, Environment string
 	TemplateID, TemplateVersionID             string
 	Identity                                  *pki.Identity
@@ -1126,6 +1131,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		if err := store.CreateCertificate(ctx, tx, c); err != nil {
 			return err
 		}
+		if in.RequestID != "" {
+			return s.linkRequest(ctx, tx, actor, in.RequestID, c.ID, in.RequestConsumerID, "", nil)
+		}
 		if len(in.externalCSR) > 0 {
 			return store.SetCertificatePublicCSR(ctx, tx, c.ID, in.externalCSR)
 		}
@@ -1193,6 +1201,9 @@ func (s *Service) doCreateConsumer(ctx context.Context, actor, actingTeam string
 
 // BindingInput pairs a certificate with one place on a consumer.
 type BindingInput struct {
+	FirstDelivery                   string
+	RequestID                       string
+	RequestVersion                  *int
 	ConsumerID, CertificateID, Kind string
 	// Params identify the place within the kind, for example a table entry.
 	Params    map[string]string
@@ -1203,6 +1214,11 @@ type BindingInput struct {
 // this decides where the key may go, so it is an administrator action.
 func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingInput) (store.Binding, error) {
 	var b store.Binding
+	switch in.FirstDelivery {
+	case "", store.FirstDeliveryHold, store.FirstDeliveryAutomatic:
+	default:
+		return b, invalid("choose hold or automatic for firstDelivery")
+	}
 	consumer, err := store.GetConsumer(ctx, s.DB.SQL(), in.ConsumerID)
 	if err != nil {
 		return b, err
@@ -1321,7 +1337,7 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 	if err := checkPairing(s.DB.SQL()); err != nil {
 		return b, err
 	}
-	b = store.Binding{ID: store.NewID("bnd"), ConsumerID: consumer.ID, ConnectionProfileID: consumer.ConnectionProfileID, CertificateID: cert.ID,
+	b = store.Binding{FirstDelivery: in.FirstDelivery, ID: store.NewID("bnd"), ConsumerID: consumer.ID, ConnectionProfileID: consumer.ConnectionProfileID, CertificateID: cert.ID,
 		Kind: in.Kind, Params: in.Params, Endpoints: in.Endpoints, Created: s.Clock.Now()}
 	// A pairing decides where a certificate goes. For a production object, and
 	// whenever the target receives the private key, it needs a single-use
@@ -1333,7 +1349,7 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 	if err := s.workerPairScope(ctx, &scope); err != nil {
 		return b, err
 	}
-	err = s.created(ctx, actor, "binding", b.ID, map[string]any{"consumer": consumer.ID, "certificate": cert.ID, "kind": b.Kind, "params": b.Params, "receives_private_key": scope.ForcePair},
+	err = s.created(ctx, actor, "binding", b.ID, map[string]any{"consumer": consumer.ID, "certificate": cert.ID, "kind": b.Kind, "params": b.Params, "receives_private_key": scope.ForcePair, "first_delivery": b.FirstDelivery},
 		func(tx *sql.Tx) error {
 			// The consumer may have moved during endpoint or target checks.
 			// Never spend an approval or pair a place checked on another device.
@@ -1362,6 +1378,11 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 			}
 			if err := store.CreateBinding(ctx, tx, row); err != nil {
 				return err
+			}
+			if in.RequestID != "" {
+				if err := s.linkRequest(ctx, tx, actor, in.RequestID, cert.ID, consumer.ID, b.ID, in.RequestVersion); err != nil {
+					return err
+				}
 			}
 			return s.Approvals.BindingAdded(ctx, tx, actor, b)
 		})

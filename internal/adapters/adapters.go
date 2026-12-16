@@ -587,21 +587,21 @@ type Adapter interface {
 }
 
 // Registry holds the adapters by type.
-type Registry struct{ byType map[string]Adapter }
+type Registry struct {
+	byType       map[string]Adapter
+	readBackOnly map[[2]string]bool
+	readBackJSON string
+}
 
 // NewRegistry builds a registry.
 func NewRegistry(list ...Adapter) *Registry {
-	r := &Registry{byType: map[string]Adapter{}}
-	for _, a := range list {
-		r.register(a)
-	}
-	return r
+	return (*Registry)(nil).With(list...)
 }
 
 // With creates a registry with additional adapters without modifying the
 // caller's registry.
 func (r *Registry) With(list ...Adapter) *Registry {
-	out := NewRegistry()
+	out := &Registry{byType: map[string]Adapter{}, readBackOnly: map[[2]string]bool{}}
 	if r != nil {
 		for kind, a := range r.byType {
 			out.byType[kind] = a
@@ -610,6 +610,20 @@ func (r *Registry) With(list ...Adapter) *Registry {
 	for _, a := range list {
 		out.register(a)
 	}
+	// Build once per registry. Reports and alert reconciliation can process
+	// many plans and must use the final adapter for each registered type.
+	kinds := [][2]string{}
+	for _, m := range out.Manifests() {
+		for _, k := range m.BindingKinds {
+			if k.ReadBackOnly {
+				key := [2]string{m.Type, k.Kind}
+				out.readBackOnly[key] = true
+				kinds = append(kinds, key)
+			}
+		}
+	}
+	data, _ := json.Marshal(kinds)
+	out.readBackJSON = string(data)
 	return out
 }
 
@@ -632,6 +646,19 @@ func (r *Registry) Get(t string) (Adapter, error) {
 		return nil, fmt.Errorf("adapters: unknown adapter type %q", t)
 	}
 	return a, nil
+}
+
+// ReadBackOnly reports whether a saved listener is ineligible as proof.
+func (r *Registry) ReadBackOnly(adapter, kind string) bool {
+	return r != nil && r.readBackOnly[[2]string{adapter, kind}]
+}
+
+// ReadBackOnlyKinds returns JSON pairs of adapter and kind for SQL queries.
+func (r *Registry) ReadBackOnlyKinds() string {
+	if r == nil || r.readBackJSON == "" {
+		return "[]"
+	}
+	return r.readBackJSON
 }
 
 // Manifests lists all manifests by type.

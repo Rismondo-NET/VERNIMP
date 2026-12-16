@@ -29,7 +29,7 @@ func (s *Server) reportCompliance(c *call, format string) (int, any, error) {
 		return failed(fmt.Errorf("%w: compliance format must be html or csv", errBadRequest))
 	}
 	ctx := c.r.Context()
-	report, err := reports.Compliance(ctx, s.db(), s.Service.Clock.Now(), s.reportRenewal)
+	report, err := reports.Compliance(ctx, s.db(), s.Service.Clock.Now(), s.reportRenewal, s.Service.Adapters)
 	if err != nil || s.Audit.Append(ctx, reportExport(c, "compliance", format, nil)) != nil {
 		return failed(errReport)
 	}

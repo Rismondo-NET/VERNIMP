@@ -88,7 +88,7 @@ func (s *Service) scheduleRule(ctx context.Context, tx *sql.Tx, r Rule, now time
 		d.CollectedEvents = withoutChannel(d.CollectedEvents, channel)
 		m := Message{Version: 1, Event: Summary, EventID: eventID(r.ID, due), OccurredAt: due, Subject: "VERNIMP summary: " + r.Name,
 			URL: s.publicURL + "/#alerts", Summary: &d}
-		if _, err := s.queue(ctx, tx, channel, "system", m); err != nil {
+		if _, err := s.queueRule(ctx, tx, r, channel, m); err != nil {
 			return err
 		}
 	}
@@ -123,7 +123,7 @@ func withoutChannel(items []DigestItem, channel string) []DigestItem {
 func (s *Service) digest(ctx context.Context, q store.Querier, r Rule, from, due, next time.Time) (Digest, error) {
 	d := Digest{From: from, Through: due, Next: next, AuditHead: AuditHead{Hash: audit.GenesisHash}}
 	fromMS, dueMS, nextMS := store.Ms(from), store.Ms(due), store.Ms(next)
-	scope, err := jsonText(r.CertificateIDs)
+	scope, err := r.certificateScope(ctx, q)
 	if err != nil {
 		return d, err
 	}
@@ -148,15 +148,18 @@ func (s *Service) digest(ctx context.Context, q store.Querier, r Rule, from, due
 		}
 		return items, err
 	}
+	kinds := s.Adapters.ReadBackOnlyKinds()
 	d.Renewals, err = section("certificate", `SELECT c.id,c.name,CASE WHEN EXISTS (SELECT 1 FROM notification_renewal_bindings b WHERE b.version_id=n.version_id AND `+notProbed+`)
    THEN 'Renewed; bound, not probed (no endpoint)' ELSE 'Renewed and required deliveries verified' END,n.completed_ms
-  FROM notification_renewals n JOIN certificates c ON c.id=n.certificate_id WHERE n.completed_ms>=? AND n.completed_ms<?`+allow+`ORDER BY n.completed_ms,n.version_id`, fromMS, dueMS, scope, scope)
+  FROM notification_renewals n JOIN certificates c ON c.id=n.certificate_id WHERE n.completed_ms>=? AND n.completed_ms<?`+allow+`ORDER BY n.completed_ms,n.version_id`, kinds, fromMS, dueMS, scope, scope)
 	if err != nil {
 		return d, err
 	}
 	d.Deliveries, err = section("deployment", `SELECT d.id,c.name||' on '||coalesce(u.removed_name,u.name),'Verified on the wire',d.verified_ms
   FROM deployments d JOIN certificates c ON c.id=d.certificate_id JOIN consumers u ON u.id=d.consumer_id
-  WHERE d.stage='verified' AND d.verified_ms>=? AND d.verified_ms<?`+allow+`ORDER BY d.verified_ms,d.id`, fromMS, dueMS, scope, scope)
+  WHERE d.stage='verified' AND NOT EXISTS (SELECT 1 FROM deployment_bindings p WHERE p.deployment_id=d.id
+    AND json_array(u.adapter,p.kind) IN (SELECT value FROM json_each(?))) AND d.verified_ms>=? AND d.verified_ms<?
+  AND (?='' OR u.owner_team_id=?) AND (?='' OR u.environment=?)`+allow+`ORDER BY d.verified_ms,d.id`, kinds, fromMS, dueMS, r.TeamID, r.TeamID, r.Environment, r.Environment, scope, scope)
 	if err != nil {
 		return d, err
 	}
@@ -165,7 +168,10 @@ func (s *Service) digest(ctx context.Context, q store.Querier, r Rule, from, due
   FROM approvals a LEFT JOIN certificates c ON c.id=COALESCE(NULLIF(a.certificate_id,''),
    (SELECT json_extract(value,'$.id') FROM json_each(a.objects) WHERE json_extract(value,'$.type')='certificate' LIMIT 1))
   WHERE a.state='active' AND a.superseded_by='' AND NOT (a.kind='standing' AND a.expires_ms=0)
-    AND a.expires_ms>=? AND a.expires_ms<?`+allow+`ORDER BY a.expires_ms,a.id`, dueMS, nextMS, scope, scope)
+    AND a.expires_ms>=? AND a.expires_ms<?`+allow+`
+    AND (?='[]' OR NOT EXISTS (SELECT 1 FROM json_each(a.objects) obj WHERE json_extract(obj.value,'$.type')='certificate'
+      AND json_extract(obj.value,'$.id') NOT IN (SELECT value FROM json_each(?))))
+    ORDER BY a.expires_ms,a.id`, dueMS, nextMS, scope, scope, scope, scope)
 	if err != nil {
 		return d, err
 	}
@@ -179,7 +185,7 @@ func (s *Service) digest(ctx context.Context, q store.Querier, r Rule, from, due
 	if err != nil {
 		return d, err
 	}
-	d.CollectedEvents, err = s.collectedDigestEvents(ctx, q, r.ID, fromMS, dueMS, &d.Truncated)
+	d.CollectedEvents, err = s.collectedDigestEvents(ctx, q, r, fromMS, dueMS, &d.Truncated)
 	if err != nil {
 		return d, err
 	}
@@ -220,7 +226,11 @@ func (s *Service) openDigestAlerts(ctx context.Context, q store.Querier, r Rule,
 		if err != nil {
 			return nil, err
 		}
-		if !r.covers(m) {
+		ok, err := r.covers(ctx, q, m)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			continue
 		}
 		if len(out) == sectionLimit {
@@ -232,29 +242,42 @@ func (s *Service) openDigestAlerts(ctx context.Context, q store.Querier, r Rule,
 	return out, nil
 }
 
-func (s *Service) collectedDigestEvents(ctx context.Context, q store.Querier, id string, from, due int64, truncated *bool) ([]DigestItem, error) {
+func (s *Service) collectedDigestEvents(ctx context.Context, q store.Querier, rule Rule, from, due int64, truncated *bool) ([]DigestItem, error) {
 	rows, err := q.QueryContext(ctx, `SELECT payload FROM notification_collected WHERE rule_id=? AND occurred_ms>=? AND occurred_ms<?
- ORDER BY occurred_ms,event_id LIMIT ?`, id, from, due, sectionLimit+1)
+ ORDER BY occurred_ms,event_id LIMIT ?`, rule.ID, from, due, sectionLimit+1)
 	if err != nil {
 		return nil, err
 	}
-	items, err := listRows(rows, func(row rowScanner) (DigestItem, error) {
+	messages, err := listRows(rows, func(row rowScanner) (Message, error) {
 		var raw string
 		var m Message
 		if err := row.Scan(&raw); err != nil {
-			return DigestItem{}, err
+			return m, err
 		}
 		if err := json.Unmarshal([]byte(raw), &m); err != nil {
-			return DigestItem{}, err
+			return m, err
 		}
 		if m.Object == nil {
-			return DigestItem{}, fmt.Errorf("collected event has no object")
+			return m, fmt.Errorf("collected event has no object")
 		}
-		return DigestItem{Object: *m.Object, Detail: m.Subject, At: m.OccurredAt, URL: m.URL, Cause: m.Cause}, nil
+		return m, nil
 	})
-	if len(items) > sectionLimit {
-		*truncated = true
-		items = items[:sectionLimit]
+	if err != nil {
+		return nil, err
 	}
-	return items, err
+	if len(messages) > sectionLimit {
+		*truncated = true
+		messages = messages[:sectionLimit]
+	}
+	items := []DigestItem{}
+	for _, m := range messages {
+		ok, err := rule.covers(ctx, q, m)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			items = append(items, DigestItem{Object: *m.Object, Detail: m.Subject, At: m.OccurredAt, URL: m.URL, Cause: m.Cause})
+		}
+	}
+	return items, nil
 }

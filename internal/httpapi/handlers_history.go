@@ -43,7 +43,7 @@ func (s *Server) reportHistory(c *call, format string) (int, any, error) {
 		return failed(fmt.Errorf("%w: choose a start in the past", errBadRequest))
 	}
 	ctx := c.r.Context()
-	report, err := reports.History(ctx, s.db(), bounds)
+	report, err := reports.History(ctx, s.db(), bounds, s.Service.Adapters)
 	if errors.Is(err, reports.ErrHistorySize) {
 		return failed(fmt.Errorf("%w: %s", errBadRequest, err))
 	}

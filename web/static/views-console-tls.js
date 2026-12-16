@@ -141,6 +141,7 @@
       note = 'No valid version is available for this binding.';
       action = linkButton('Review renewal', certificateLink(binding.certificateId));
     } else if (next.kind === 'deliver' && !binding.unresolvedImport) {
+      if (binding.firstDelivery) note = next.note;
       action = button(next.label + '…', { action: 'deliver', data: { ...ids, version: next.version }, tone: 'primary' });
     } else if (next.kind === 'retry') {
       action = button('Retry delivery…', { action: 'retry-delivery', data: ids });
@@ -272,7 +273,7 @@
     }
     if (!active()) throw conflict();
     return certificateActions.pairBinding(certificate, consumer, `HTTPS for ${name} on port ${port}`, {
-      certificateId: certificate.id, kind: kind.kind, params: { [kind.params[0]]: name }, endpoints: [{ host, port, sni: name }],
+      certificateId: certificate.id, kind: kind.kind, firstDelivery: values.firstDelivery, params: { [kind.params[0]]: name }, endpoints: [{ host, port, sni: name }],
     }, { review: true });
   }
 
@@ -333,6 +334,7 @@
               label: [c.name, exactName(c, name) ? 'Exact name' : 'Wildcard', c.environment, !c.currentVersion && 'Not issued'].filter(Boolean).join(' · ') })) },
           ...(available.length > 1 ? [{ name: 'consumerId', label: 'Console consumer', type: 'select', required: true,
             value: '', options: available.map(c => ({ value: c.id, label: c.name })) }] : []),
+          certificateActions.firstDeliveryField(),
         ],
         redrawOn: ['certificateId'],
         summary(v) {

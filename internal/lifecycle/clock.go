@@ -66,15 +66,22 @@ func (s *Service) clockAlerts(ctx context.Context, all map[string]*clockState) e
 	if err != nil {
 		return err
 	}
-	alerts, err := store.ListAlerts(ctx, db)
+	rows, err := db.QueryContext(ctx, `SELECT object_id,message FROM alerts
+		WHERE object_type='ca_profile' AND condition=? AND state='open'`, ConditionClockOffset)
 	if err != nil {
 		return err
 	}
 	said := map[string]string{}
-	for _, a := range alerts {
-		if a.ObjectType == "ca_profile" && a.Condition == ConditionClockOffset && a.State == "open" {
-			said[a.ObjectID] = a.Message
+	for rows.Next() {
+		var id, message string
+		if err := rows.Scan(&id, &message); err != nil {
+			rows.Close()
+			return err
 		}
+		said[id] = message
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
 	}
 	var errs []error
 	for _, ca := range profiles {
@@ -135,16 +142,32 @@ func (s *Service) clockAlerts(ctx context.Context, all map[string]*clockState) e
 // ordering again and no renewal is due: there is then nothing for a person to
 // attend to, and the renewal is submitted anew when its time comes.
 func (s *Service) endClockPause(ctx context.Context, certificateID, versionID string) error {
-	jobs, err := s.issueJobs(ctx, certificateID)
+	// Most passes have no parked renewal. Avoid decoding the certificate's
+	// complete issuance history to find out.
+	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT id,idempotency_key FROM jobs
+		WHERE kind=? AND subject_id=? AND state=? AND cause_code=? ORDER BY rowid DESC`,
+		acme.Kind, certificateID, engine.JobNeedsAttention, causes.ClockOffset)
 	if err != nil {
 		return err
 	}
 	prefix := fmt.Sprintf("issue:%s:after:%s:", certificateID, versionID)
-	for _, j := range jobs {
-		if j.State == engine.JobNeedsAttention && j.CauseCode == causes.ClockOffset && strings.HasPrefix(j.IdempotencyKey, prefix) {
-			if err := s.Engine.Cancel(ctx, j.ID, "system", "the clock allows renewal again; it is ordered when it is due"); err != nil {
-				return err
-			}
+	var ids []string
+	for rows.Next() {
+		var id, key string
+		if err := rows.Scan(&id, &key); err != nil {
+			rows.Close()
+			return err
+		}
+		if strings.HasPrefix(key, prefix) {
+			ids = append(ids, id)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := s.Engine.Cancel(ctx, id, "system", "the clock allows renewal again; it is ordered when it is due"); err != nil {
+			return err
 		}
 	}
 	return nil

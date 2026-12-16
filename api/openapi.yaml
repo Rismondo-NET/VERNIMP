@@ -78,7 +78,7 @@ paths:
         '429': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
     get:
-      summary: List pending device requests
+      summary: List pending and approved device requests
       operationId: listDeviceRequests
       x-role: admin
       responses:
@@ -88,8 +88,28 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items]
+                required: [items, approved]
                 properties:
+                  approved:
+                    type: array
+                    description: Approved requests, including those awaiting a certificate choice. No approval or work is created by reading this list.
+                    items:
+                      type: object
+                      required: [id, hostId, hostname, environment, destination, createdAt, progress]
+                      properties:
+                        id: {type: string}
+                        hostId: {type: string}
+                        hostname: {type: string}
+                        environment: {type: string}
+                        destination: {$ref: '#/components/schemas/DeviceDestination'}
+                        createdAt: {type: string, format: date-time}
+                        progress: {$ref: '#/components/schemas/RequestProgress'}
+                        certificateId: {type: string}
+                        consumerId: {type: string}
+                        bindingId: {type: string}
+                        issueJobId: {type: string}
+                        versionId: {type: string}
+                        deliveryId: {type: string}
                   items:
                     type: array
                     items:
@@ -242,7 +262,7 @@ paths:
               properties:
                 ownPassword: {type: string, writeOnly: true}
                 reauthId: {type: string, writeOnly: true}
-                confirmWithSession: {type: boolean, description: Confirm a production new_certificate or renew request using the administrator's explicit sign-in preference. Revocation is excluded.}
+                confirmWithSession: {type: boolean, description: Confirm a production new_certificate or renew request using a local administrator's explicit sign-in preference. Revocation is excluded.}
       responses:
         '200':
           description: Approved request
@@ -1268,7 +1288,13 @@ paths:
     get:
       operationId: get_metrics
       summary: Scrape Prometheus metrics on the console listener
-      description: Requires the current scrape token. Only available after an administrator generates a token.
+      description: |
+        Requires the current scrape token. Only available after an administrator generates a token.
+        The vernimp_engine_jobs gauge counts due and scheduled queued jobs and jobs recorded as running
+        (state label values due, scheduled, running). The vernimp_engine_oldest_queue_wait_seconds gauge
+        gives the elapsed time since the earliest due next run among queued jobs in each priority class
+        (priority label values normal for priority <= 0, high for priority > 0). It is zero when none
+        are due. Jobs waiting for a shared lock count once due. These gauges have no object labels.
       security:
       - metricsToken: []
       responses:
@@ -1716,6 +1742,49 @@ paths:
       responses:
         '204':
           description: The unsigned request and key were removed.
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/certificates/{id}/versions/{versionId}/revoke-acme:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string}
+    - name: versionId
+      in: path
+      required: true
+      schema: {type: string}
+    post:
+      summary: Permanently revoke one managed ACME leaf
+      operationId: post_certificates_id_versions_versionId_revoke_acme
+      x-role: admin
+      description: |
+        Requires the original order, account and directory. Production spends a single-use
+        acme_revoke_version approval naming certificate, version, ca_profile and revocation_reason
+        (decimal code as a string). The intent blocks delivery by fingerprint before contacting
+        the CA. Repeats conflict even after a lost response. No replacement or schedule change.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [caProfileId, fingerprint, reasonCode, typedName]
+              properties:
+                caProfileId: {type: string}
+                fingerprint: {type: string, description: Exact SHA-256 from the stored version.}
+                reasonCode: {type: integer, enum: [0, 1, 3, 4, 5]}
+                typedName: {type: string, description: Certificate display name.}
+      responses:
+        '200':
+          description: Journaled outcome. Only revoked confirms CA revocation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ACMERevocation'
         default:
           $ref: '#/components/responses/Error'
   /api/v1/certificates/{id}/versions/{versionId}/bundle/reauth:
@@ -2416,15 +2485,15 @@ paths:
                 orderInstallConfirm:
                   type: boolean
                   default: false
-                  description: At password sign-in only, an administrator can opt in to confirming specific orders and prepared updates with this session.
+                  description: A local administrator can opt in to single-use orders (issue, renew, force_renew, reissue_deliver), production new_certificate and renew request approvals, and installation of prepared platform updates. LDAP sign-in ignores all three preferences.
                 renewalConfirm:
                   type: boolean
                   default: false
-                  description: A local or LDAP administrator can opt in separately to confirming named standing certificate renewal and delivery approvals during this session.
+                  description: A local administrator can opt in separately to confirming named standing certificate renewal and delivery approvals during this session.
                 hostAdoptionConfirm:
                   type: boolean
                   default: false
-                  description: A local or LDAP administrator can opt in separately to confirming the single-use confirm_worker approval that adopts or confirms one named pending host into inspect mode during this session. Missing means false. orderInstallConfirm never implies it, and it allows no delivery, order, update, renewal or binding setup.
+                  description: A local administrator can opt in separately to confirming the single-use confirm_worker approval that adopts or confirms one named pending host into inspect mode during this session. Missing means false. orderInstallConfirm never implies it, and it allows no delivery, order, update, renewal or binding setup.
               required:
               - username
               - password
@@ -3881,7 +3950,61 @@ paths:
         '403': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/ca-profiles/{id}/test:
+    post:
+      operationId: post_ca_profiles_id_test
+      summary: Read the saved ACME directory with the profile's HTTPS trust and outbound policy
+      description: One guarded GET without redirects, account access, registration, orders or approval use. Account status comes from local records. The test records its intent and result in History. Only a valid directory over trusted HTTPS returns ok. This does not test the issuing chain.
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: The test completed. Check result for configuration and network failures.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [result, accountRegistered]
+                properties:
+                  result: {type: string, enum: [ok, blocked, untrusted, unreachable, invalid_directory, rate_limited]}
+                  accountRegistered: {type: boolean}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/ca-profiles/{id}:
+    put:
+      operationId: put_ca_profiles_id
+      summary: Correct a saved ACME profile
+      description: Use acmeEdit from the current administrator view. Send both trust lists explicitly. An empty list selects system trust and is forbidden for private directories. The directory cannot change after account key creation, credential storage or order history. Active approvals and unfinished work block trust or directory changes. No change to a registered account at the CA.
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, directoryUrl, contactEmail, tlsRootsPem, issuerRootsPem, allowLoopback]
+              properties:
+                revision: {type: string, minLength: 1}
+                directoryUrl: {type: string, minLength: 1}
+                contactEmail: {type: string}
+                tlsRootsPem: {type: string}
+                issuerRootsPem: {type: string}
+                allowLoopback: {type: boolean}
+      responses:
+        '204': {description: Profile saved}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
     delete:
       operationId: delete_ca_profiles_id
       summary: Remove an unused CA profile and its saved credentials
@@ -4427,9 +4550,19 @@ paths:
           $ref: '#/components/responses/Error'
   /api/v1/connection-profiles/{id}/test-connection:
     parameters:
-    - $ref: '#/components/parameters/FixedConnectionId'
+    - name: id
+      in: path
+      required: true
+      schema: {type: string}
     post:
-      summary: Test the current key and clear a credential rejection or registration hold on success
+      summary: Check the authenticated identity using the saved credential
+      description: >-
+        One explicit read through the normal address, TLS, identity and rate limit checks.
+        Records first contact and credential refusal locally. No production approval,
+        device configuration change, certificate upload or delivery retry.
+        Replace a rejected device token before testing again. Fixed-host registrations
+        can test their current key and clear a rejection or registration hold on success.
+        Enrolled hosts and in-process connections use their own checks.
       operationId: post_test_connection_credential
       x-role: admin
       parameters:
@@ -4437,6 +4570,8 @@ paths:
       responses:
         '204':
           description: Fresh sign-in and identity check succeeded with the current key
+        '409':
+          $ref: '#/components/responses/Error'
         '502':
           $ref: '#/components/responses/FixedConnectionFailure'
         default:
@@ -4711,6 +4846,8 @@ paths:
                   dnsProfileId: {type: string, maxLength: 0}
                   dnsProfileIds: {type: array, maxItems: 0, items: {type: string}}
               properties:
+                requestId: {type: string, description: Optional approved device request. Global administrator only. Requires requestConsumerId.}
+                requestConsumerId: {type: string, description: Consumer on the requesting host selected for the new certificate.}
                 ownerTeamId:
                   type: string
                   description: Required when creating the certificate using a team grant.
@@ -4970,6 +5107,68 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/certificates/{id}/revisions/preview:
+    post:
+      operationId: previewCertificateRevision
+      x-role: admin
+      summary: Review a paused revision of a managed certificate
+      description: >-
+        Runs the creation checks, including team, template and DNS planning. May look up DNS.
+        The issuer and certificate environments can only stay the same or increase.
+        Shows local name checks and approval implications for the original bindings.
+        No target contact, issuance, approval, pairing or certificate write.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CertificateRevisionDefinition'}
+      responses:
+        '200':
+          description: The proposed revision and its implications. Review is a change detector only.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CertificateRevisionPlan'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/certificates/{id}/revisions:
+    post:
+      operationId: createCertificateRevision
+      x-role: admin
+      summary: Save a reviewed revision as a linked, paused definition
+      description: >-
+        Repeat the preview definition with its review hash. The server validates again and
+        checks the review inside the write transaction. The original, its renewal schedule,
+        versions, bindings, orders and grants stay unchanged. No approval transfers.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [definition, review]
+              properties:
+                definition: {$ref: '#/components/schemas/CertificateRevisionDefinition'}
+                review: {type: string, pattern: '^[0-9a-f]{64}$'}
+      responses:
+        '201':
+          description: The new paused definition. No order was placed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Created'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/certificates/{id}/replacement:
     post:
       operationId: replaceCertificateNames
@@ -5413,6 +5612,8 @@ paths:
       description: >-
         Every address of every endpoint has to be inside the device allowlist of the connection profile's environment, as when
         endpoints are changed later; otherwise the pairing is refused with the cause endpoint_not_allowed and nothing is spent.
+        A read_back_only kind, including FortiGate SAML SP signing, accepts only omitted or empty endpoints.
+        A nonempty list returns 400 with binding_read_back_only before spending pairing approval.
         A host-agent LDAPS binding must name the enrolled host's own DNS name as dc_fqdn: another name is refused with 409 and
         the cause binding_ldaps_host_mismatch, a host without a full DNS name with binding_ldaps_host_name_unknown. A certificate
         whose DNS names do not contain dc_fqdn exactly (a wildcard alone is not enough) is refused with 400 and the cause
@@ -5443,8 +5644,18 @@ paths:
               type: object
               additionalProperties: false
               properties:
+                requestId: {type: string, description: Optional approved device or issued managed portal request. Global administrator only. Requires requestVersion. Existing approval rules still apply.}
+                requestVersion: {type: integer, minimum: 0, description: Selected currentVersion. Zero tracks initial issuance. A changed version or request scope is refused.}
                 certificateId:
                   type: string
+                firstDelivery:
+                  type: string
+                  enum: [hold, automatic]
+                  description: >-
+                    hold stores the binding without scheduling it, including after restarts and renewals.
+                    automatic requests the latest eligible version through the scheduler, subject to pauses,
+                    windows and approvals, even if a sibling already received that version. A 201 response
+                    confirms creation only. Omitting this field retains legacy scheduling.
                 kind:
                   type: string
                   description: A binding kind declared by the consumer's adapter. Proxmox HTTPS kinds are pveproxy, proxy and pmg-api.
@@ -5502,6 +5713,8 @@ paths:
     delete:
       summary: Remove a binding (end the pairing)
       description: >-
+        Removing a pairing changes the standing renewal scope even when that binding was excluded.
+        Preview action standing for its certificate to inspect the previous approval and review the remaining selection after removal.
         Ends the pairing of this place with its certificate. Nothing is written to the target: what the place selects there stays
         selected, and VERNIMP stops delivering to it and verifying it. Deliveries keep their own record of the places they changed.
         An administrator or authorized team manager can remove one binding. Refused with 409 while a delivery of the certificate
@@ -5544,12 +5757,115 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/consumers/{id}/bindings/{bindingId}/switch-preview:
+    post:
+      summary: Review a certificate switch and its standing approvals
+      operationId: post_consumers_id_bindings_bindingId_switch_preview
+      description: >-
+        Global administrator only. Checks the latest issued version, binding compatibility and outstanding jobs without modifying the pairing.
+        Use approvals/preview with action pair, consumerId, bindingId, replacement certificateId and the returned versionId.
+        A single-use approval for ordinary pairing does not authorize switching.
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: bindingId, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [certificateId]
+              properties:
+                certificateId: {type: string}
+      responses:
+        '200':
+          description: Review of the existing pairing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindingSwitchReview'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/consumers/{id}/bindings/{bindingId}/certificate:
+    put:
+      summary: Switch a service binding and hold automatic delivery
+      operationId: put_consumers_id_bindings_bindingId_certificate
+      description: >-
+        Global administrator only. Requires the matching switch preview and a single-use pair approval for production or a private-key destination.
+        The approval names the old binding, both certificates, replacement version, consumer, connection, place and any worker.
+        Returns the fresh binding ID. No job is started. Delivery requires a separate reviewed redeploy.
+        A changed version, destination, standing approval or unresolved delivery requires a fresh review.
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: bindingId, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [certificateId, reviewToken]
+              properties:
+                certificateId: {type: string}
+                reviewToken: {type: string, pattern: '^[a-f0-9]{64}$'}
+      responses:
+        '200':
+          description: New binding identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Created'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/v1/consumers/{id}/bindings/{bindingId}/endpoints:
     put:
       summary: Change or remove where a binding is verified on the wire
       description: >-
         Replaces the binding's endpoints; the choice can be changed at any time after pairing. An empty list removes the probe and is
-        accepted only for a binding kind the adapter marks endpoint_optional, never for one that affects the control channel; the
+        accepted for endpoint_optional or read_back_only bindings, never for one that affects the control channel. A read_back_only
+        binding refuses nonempty lists with 400 (binding_read_back_only). The
         binding then ends at "bound". A kind that takes its endpoint from the target (endpoint_from_target) cannot be edited. Every
         address of every endpoint has to be inside the device allowlist of the connection profile's environment (lab_networks,
         staging_device_networks or device_allow_cidrs). Nothing is written to the target and no job is started, so no approval is
@@ -5628,7 +5944,7 @@ paths:
         marked verified only when every endpoint serves that version, that delivery has reached "bound" or "verified" and no job is at
         work on it or queued for it. A probe never calls the target's management interface, starts no job, issues nothing and rolls
         nothing back. When a bound binding is seen serving something else, the alert not_serving opens as after a delivery; the
-        recorded state stays. Refused with 409 when the binding has no endpoint or nothing was delivered to it. The request has no body.
+        recorded state stays. Refused with 409 when the binding has no endpoint, supports read-back only (binding_read_back_only), or has no delivery. The request has no body.
       operationId: post_consumers_id_bindings_bindingId_probe
       x-role: operator
       parameters:
@@ -6024,7 +6340,7 @@ paths:
   /api/v1/consumers/{id}/deploy:
     post:
       summary: Deliver the newest version
-      description: A new delivery returns 409 with the blocking job ID while a service restart or atomic upload for one of the bindings is unresolved. A parked upload may start a bounded read-back job. Submit the request again once the earlier operation is settled.
+      description: A new delivery returns 409 with the blocking job ID while a service restart or atomic upload for one of the bindings is unresolved. A parked upload may start a bounded read-back job. Submit the request again once the earlier operation is settled. A new approved delivery covers all bindings of this certificate on the consumer and releases their first delivery holds in the job transaction. Replaying a request key releases no holds.
       operationId: post_consumers_id_deploy
       x-role: operator
       parameters:
@@ -6081,7 +6397,7 @@ paths:
   /api/v1/consumers/{id}/redeploy:
     post:
       summary: Deliver an existing version again; never orders a certificate
-      description: A new delivery returns 409 with the blocking job ID while a service restart or atomic upload for one of the bindings is unresolved. A parked upload may start a bounded read-back job. Submit the request again once the earlier operation is settled.
+      description: A new delivery returns 409 with the blocking job ID while a service restart or atomic upload for one of the bindings is unresolved. A parked upload may start a bounded read-back job. Submit the request again once the earlier operation is settled. A new approved delivery covers all bindings of this certificate on the consumer and releases their first delivery holds in the job transaction. Replaying a request key releases no holds.
       operationId: post_consumers_id_redeploy
       x-role: operator
       parameters:
@@ -6114,6 +6430,9 @@ paths:
                   properties:
                     versionId: {type: string}
                     previousDeploymentId: {type: string}
+                    bindingSwitch:
+                      type: boolean
+                      description: For a pending switch only. Set to true, supply the latest issued version, an empty previousDeploymentId and all binding review tokens to release the hold and submit the explicit delivery in one transaction.
                     bindings:
                       type: array
                       minItems: 1
@@ -6398,6 +6717,10 @@ paths:
         display the destinations. Missing or changed bindings and agents that cannot
         check LDAPS setup return 409. Changes after acceptance park the job with
         binding_review_changed before the plan is saved.
+        Administrators can use recoveryConnectionId to limit retry to a listed stopped delivery
+        on that connection. A changed cause, version, connection or destination
+        set returns 409. With no saved plan send all reviewedBindings for the
+        certificate. With a saved plan omit reviewedBindings.
         Review tokens do not grant approval. Other retries can omit the body.
       operationId: post_deployments_id_retry
       x-role: operator
@@ -6415,6 +6738,9 @@ paths:
               type: object
               additionalProperties: false
               properties:
+                recoveryConnectionId:
+                  type: string
+                  minLength: 1
                 reviewedBindings:
                   type: array
                   uniqueItems: true
@@ -6834,6 +7160,10 @@ paths:
                 type: object
                 additionalProperties: false
                 properties:
+                  objectLabels:
+                    type: object
+                    additionalProperties: {type: string}
+                    description: Current display names for available objects referenced by visible approvals, keyed by type followed by a colon and the ID. Team access omits global objects. For display only. Approval scope and typed confirmation still use the original fields.
                   approvals:
                     type: array
                     items:
@@ -6857,7 +7187,7 @@ paths:
       summary: Give an approval from the administrator's interactive session
       operationId: post_approvals
       x-role: admin
-      description: Confirm with the local or LDAP password, a request-bound Microsoft confirmation, or a recent confirmation in this session where the action allows it. Administrators may opt in at sign-in to confirmWithSession separately for single-use certificate orders, for standing certificate approvals and for single-use host adoption (confirm_worker). Standing approvals require the scopeHash from the preview and fresh authentication unless the renewalConfirm preference applies. A change to the scope or the prior approver's eligibility invalidates the preview and returns 409. For reissue_deliver, copy the exact named objects from the preview. Fresh confirmation is required to remove an existing end date or replace an approval whose approver no longer has global administrator access.
+      description: Each call creates a separate approval for the specified scope. LDAP requires the password and a new directory role check every time. LDAP confirmWithSession returns 403 even for older sessions. For local or Microsoft accounts, supply a password or a single-use Microsoft reauthId respectively, or omit both while recentConfirmation applies. A Microsoft reauthId is valid for five minutes from authentication for the same session, purpose and request. Local administrators may opt in at sign-in to confirmWithSession separately for single-use certificate orders, for standing certificate approvals and for single-use host adoption (confirm_worker). Standing approvals require the scopeHash from the preview and fresh authentication unless the renewalConfirm preference applies. A change to the scope or the prior approver's eligibility invalidates the preview and returns 409. For reissue_deliver, copy the exact named objects from the preview. Fresh confirmation is required to remove an existing end date or replace an approval whose approver no longer has global administrator access.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       requestBody:
@@ -7048,7 +7378,11 @@ paths:
   /api/v1/alerts:
     get:
       summary: Alerts, open first
-      description: An issuing CA with an unreadable policy or chain raises an issuing_ca_expiry_check_failed alert. Expiry checks continue for other CAs. If a CA retires without a successor, its expiry alert closes and its managed certificates receive issuing_ca_retired alerts.
+      description: >-
+        An issuing CA with an unreadable policy or chain raises an issuing_ca_expiry_check_failed alert. Expiry checks continue for other CAs. If a CA retires without a successor, its expiry alert closes and its managed certificates receive issuing_ca_retired alerts.
+        Local expiring alerts continue during restore quarantine and update holds. The update gate still restricts access until the hold ends.
+        Consumer warnings include delivery_window_invalid and the binding-specific conditions delivery_window_expiry, live_expiring and live_stale, each of the latter suffixed with a colon and the binding ID.
+        They report a window opening at or after expiry, the last observed leaf nearing expiry, or missing or outdated endpoint evidence. Stored observations never verify a new delivery.
       operationId: get_alerts
       x-role: viewer
       parameters:
@@ -7439,6 +7773,13 @@ paths:
                 type: object
                 required: [rules]
                 properties:
+                  event_options:
+                    type: object
+                    description: Selectable events by delivery mode. Expiry digests use a separate single-event rule.
+                    required: [immediately, summary]
+                    properties:
+                      immediately: {type: array, items: {$ref: '#/components/schemas/NotificationEvent'}}
+                      summary: {type: array, items: {$ref: '#/components/schemas/NotificationEvent'}}
                   rules:
                     type: array
                     items: {$ref: '#/components/schemas/NotificationRule'}
@@ -7491,7 +7832,7 @@ paths:
               schema: {$ref: '#/components/schemas/NotificationRule'}
         default: {$ref: '#/components/responses/Error'}
     delete:
-      summary: Delete a rule; messages already queued are not withdrawn
+      summary: Delete a rule and stop its reminders. Other queued messages may still arrive.
       operationId: delete_notification_rule
       x-role: admin
       parameters: [{$ref: '#/components/parameters/CSRF'}]
@@ -8345,7 +8686,7 @@ paths:
               schema: {type: string, pattern: '^[0-9a-f]{64}$'}
               description: Optional scope for a Windows proposal. Bound to this enrollment and inspection. Omit proposals if absent or malformed.
             Vernimp-Request-Decisions:
-              schema: {type: string, pattern: '^[0-9a-f]{32}=(pending|approved|declined|unknown)(,[0-9a-f]{32}=(pending|approved|declined|unknown)){0,7}$'}
+              schema: {type: string, pattern: '^[0-9a-f]{32}=(pending|approved|declined|unknown|defined|issuing|issued|paired|sending|bound|readback|verified|blocked|changed)(,[0-9a-f]{32}=(pending|approved|declined|unknown|defined|issuing|issued|paired|sending|bound|readback|verified|blocked|changed)){0,7}$'}
               description: Optional Windows decisions in exactly the requested tag order, including during a pause. A missing match is unknown.
             Vernimp-Request-Status:
               schema: {type: string, enum: [none, pending, approved, declined]}
@@ -8367,7 +8708,7 @@ paths:
               schema: {type: string, pattern: '^[0-9a-f]{64}$'}
               description: Optional scope for a Windows proposal. Bound to this enrollment and inspection. Omit proposals if absent or malformed.
             Vernimp-Request-Decisions:
-              schema: {type: string, pattern: '^[0-9a-f]{32}=(pending|approved|declined|unknown)(,[0-9a-f]{32}=(pending|approved|declined|unknown)){0,7}$'}
+              schema: {type: string, pattern: '^[0-9a-f]{32}=(pending|approved|declined|unknown|defined|issuing|issued|paired|sending|bound|readback|verified|blocked|changed)(,[0-9a-f]{32}=(pending|approved|declined|unknown|defined|issuing|issued|paired|sending|bound|readback|verified|blocked|changed)){0,7}$'}
               description: Optional Windows decisions in exactly the requested tag order, including during a pause. A missing match is unknown.
             Vernimp-Request-Status:
               schema: {type: string, enum: [none, pending, approved, declined]}
@@ -8604,7 +8945,7 @@ paths:
               properties:
                 version: {type: string}
                 releaseId: {type: integer, format: int64, minimum: 1}
-                confirmWithSession: {type: boolean, description: Requires orderInstallConfirm on this administrator session. Mutually exclusive with password and reauthId.}
+                confirmWithSession: {type: boolean, description: Requires orderInstallConfirm on this local administrator session. Mutually exclusive with password and reauthId.}
                 password: {type: string, writeOnly: true, description: The administrator's local or LDAP password.}
                 reauthId: {type: string, description: A Microsoft sign-in confirmation for this installation.}
       responses:
@@ -10143,6 +10484,14 @@ components:
         templateId: {type: string, description: Optional template for a managed request. Submit with templateVersionId.}
         templateVersionId: {type: string}
         csrPem: {type: string, maxLength: 16384, writeOnly: true, description: A signed PEM request for the supplied DNS names. Required for self-installation.}
+    RequestProgress:
+      type: string
+      enum: [approved, defined, issuing, issued, paired, sending, bound, readback, verified, blocked, changed]
+      description: >-
+        Scoped to one explicit request. Paired may precede issuance. Bound means delivered without a confirmed live match.
+        Readback means a matching configuration without live endpoints. Verified means the last recorded live checks
+        matched the selected version at every endpoint on that binding. Name and trust results are independent.
+        Blocked indicates a failed or stopped operation. Changed indicates a detached or superseded selection.
     CertificateRequest:
       type: object
       additionalProperties: false
@@ -10161,6 +10510,11 @@ components:
         canReview: {type: boolean}
         canDownload: {type: boolean}
         consumerRequested: {type: boolean}
+        progress:
+          description: For managed requests state done ends issuance. Use progress for pairing and delivery.
+          allOf: [{$ref: '#/components/schemas/RequestProgress'}]
+        bindingId: {type: string, description: Explicitly linked binding. Global administrator only.}
+        deliveryId: {type: string, description: Delivery of the linked version and binding. Global administrator only.}
         versionId: {type: string, description: Exact issued version affected by a revocation.}
         consumerId: {type: string}
         consumerName: {type: string}
@@ -10769,13 +11123,18 @@ components:
     DiscoveryClaimInput:
       type: object
       additionalProperties: false
-      required: [name, caProfileId, dnsProfileIds]
+      description: The saved CA profile determines the proof required. Only managed issuance sources are supported. The environment must cover the selected CA and any DNS providers. A claim creates a definition and optional draft without issuing or deploying.
+      required: [name, caProfileId]
       properties:
         name: {type: string}
         caProfileId: {type: string}
         environment: {type: string, enum: [lab, staging, production], default: staging}
         keyPolicy: {type: string, enum: [rsa-3072, ecdsa-p256], default: rsa-3072}
-        dnsProfileIds: {type: array, minItems: 1, maxItems: 16, items: {type: string}}
+        dnsProfileIds:
+          type: array
+          description: For ACME, supply 1 to 16 profiles covering every observed name. Omit or send an empty array for VERNIMP CA or Microsoft AD CS. Discovery does not opt into preauthorized-only ACME.
+          maxItems: 16
+          items: {type: string}
         draft: {$ref: '#/components/schemas/DiscoveryDraftInput'}
     DiscoveryClaim:
       type: object
@@ -11361,6 +11720,12 @@ components:
         observedVersion: {type: string, description: Version first observed when an installation outside the console resolved a request.}
         requestId: {type: string}
         candidate: {$ref: '#/components/schemas/UpdateCandidate'}
+        releaseNotes:
+          type: string
+          description: Administrators only. Untrusted plain text from the checked release, truncated after 16 KiB with a marker. Omitted if absent or the candidate differs. Excluded from publisher verification.
+        cancellationPending:
+          type: boolean
+          description: While Preparing, true if the updater has yet to acknowledge a cancellation request. Defaults to false.
         installBlocked:
           type: object
           description: For administrators, one outstanding operation preventing installation of the prepared release. Refresh status to check again. The install action is omitted while blocked and rechecked at submission.
@@ -11883,8 +12248,11 @@ components:
       required: [name, events, channel_ids, delivery]
       properties:
         name: {type: string, minLength: 1, maxLength: 64}
-        events: {type: array, minItems: 1, maxItems: 6, uniqueItems: true, items: {$ref: '#/components/schemas/NotificationEvent'}}
-        certificate_ids: {type: array, maxItems: 100, uniqueItems: true, items: {type: string}, description: Empty or omitted means all certificates and unscoped events.}
+        events: {type: array, minItems: 1, maxItems: 8, uniqueItems: true, items: {$ref: '#/components/schemas/NotificationEvent'}, description: Up to seven immediate events or eight summary events. An expiry digest must be the only event.}
+        certificate_ids: {type: array, maxItems: 100, uniqueItems: true, items: {type: string}, description: Optional additional filter. All certificates named by the message must be selected.}
+        team_id: {type: string, description: Existing owner team ID. Empty or omitted matches all teams. Team and environment filters intersect and exclude unscoped events.}
+        environment: {type: string, enum: ['', lab, staging, production], description: Empty or omitted matches all environments.}
+        reminder_hours: {type: integer, minimum: 0, maximum: 168, default: 0, description: Hours after acceptance before reminding about an open error. Zero disables reminders. Positive values require immediate failure notifications.}
         channel_ids: {type: array, minItems: 1, maxItems: 100, uniqueItems: true, items: {type: string}}
         delivery: {type: string, enum: [immediately, summary], description: An expiry digest is the sole event in its own daily or weekly summary rule.}
         schedule: {$ref: '#/components/schemas/NotificationSchedule'}
@@ -11899,6 +12267,9 @@ components:
         name: {type: string}
         events: {type: array, items: {$ref: '#/components/schemas/NotificationEvent'}}
         certificate_ids: {type: array, items: {type: string}}
+        team_id: {type: string}
+        environment: {type: string, enum: [lab, staging, production]}
+        reminder_hours: {type: integer, minimum: 1, maximum: 168}
         channel_ids: {type: array, items: {type: string}, description: May be empty when all of the configured channels have been deleted.}
         delivery: {type: string, enum: [immediately, summary]}
         schedule: {$ref: '#/components/schemas/NotificationSchedule'}
@@ -11943,9 +12314,9 @@ components:
         channel_id: {type: string}
         channel_name: {type: string}
         event: {type: string, enum: [failure, warning, approval_due, resolved, success, summary, expiry_digest, request_submitted, request_updated, test]}
-        event_id: {type: string}
+        event_id: {type: string, description: 'A reminder is a new failure event with an ID beginning with "reminder:".'}
         state: {$ref: '#/components/schemas/NotificationState'}
-        attempts: {type: integer, minimum: 0}
+        attempts: {type: integer, minimum: 0, description: At most twelve attempts for confirmed transient failures. Tests are single-shot. A channel can replay an unknown outcome only if the message still matches its recorded routing scope.}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         next_at: {type: string, format: date-time}
@@ -12205,6 +12576,23 @@ components:
       properties:
         graceDays: {type: integer, minimum: 1, maximum: 365, default: 14}
         automatic: {type: boolean, default: false, description: Schedule retirement checks for superseded imports on supported adapters. Production requires a single-use retire_import approval for each creation receipt.}
+    BindingSwitchReview:
+      type: object
+      additionalProperties: false
+      required: [bindingId, bindingReview, fromCertificateId, certificateId, versionId, fingerprint, otherBindings, reviewToken]
+      properties:
+        bindingId: {type: string}
+        bindingReview: {type: string, description: Current reviewToken of the existing binding.}
+        fromCertificateId: {type: string}
+        certificateId: {type: string}
+        versionId: {type: string}
+        fingerprint: {type: string}
+        otherBindings: {type: integer, minimum: 0}
+        previous:
+          $ref: '#/components/schemas/StandingApprovalPreview/properties/previous'
+        destination:
+          $ref: '#/components/schemas/StandingApprovalPreview/properties/previous'
+        reviewToken: {type: string, pattern: '^[a-f0-9]{64}$'}
     StandingApprovalPreview:
       type: object
       additionalProperties: false
@@ -12716,13 +13104,13 @@ components:
           format: date-time
         orderInstallConfirm:
           type: boolean
-          description: True only when this administrator opted in at sign-in and the session is still eligible. Each action needs its own explicit confirmation.
+          description: True only when this local administrator opted in at sign-in and the session is still eligible. Each action needs its own explicit confirmation.
         renewalConfirm:
           type: boolean
-          description: True only for an eligible local or LDAP administrator who opted in at sign-in to confirm standing renewal and delivery approvals. Every new or replacement grant still needs explicit review.
+          description: True only for an eligible local administrator who opted in at sign-in to confirm standing renewal and delivery approvals. Every new or replacement grant still needs explicit review.
         hostAdoptionConfirm:
           type: boolean
-          description: True only for an eligible local or LDAP administrator who opted in at sign-in to confirm single-use confirm_worker approvals for one named pending host. Omitted for every other session, including sessions created before this choice existed. Each approval still names the host and, for an unassigned request, the environment.
+          description: True only for an eligible local administrator who opted in at sign-in to confirm single-use confirm_worker approvals for one named pending host. Omitted for every other session, including sessions created before this choice existed. Each approval still names the host and, for an unassigned request, the environment.
         confirmationRules:
           type: object
           additionalProperties:
@@ -12734,11 +13122,11 @@ components:
               fresh: {type: boolean}
         recentConfirmation:
           type: object
-          description: A successful interactive confirmation for an approval in this session. It lasts ten minutes from confirmedAt and ends on sign-out, session expiry, or a role change.
+          description: A successful interactive approval confirmation for a local or Microsoft account. It lasts ten minutes from confirmedAt in the same session and role. Reuse does not extend it. It can confirm multiple separately submitted approvals unless confirmationRules marks the action fresh. Standing approvals, reconfirm_standing, remove_end_date, export_key and initialize_binding cannot use it. A local renewalConfirm choice can separately confirm eligible standing approvals. Sign-in choices never open this window. LDAP sessions never return or use it.
           additionalProperties: false
           required: [method, confirmedAt, expiresAt]
           properties:
-            method: {type: string, enum: [password, directory, ldap]}
+            method: {type: string, enum: [password, directory]}
             confirmedAt: {type: string, format: date-time}
             expiresAt: {type: string, format: date-time}
       required:
@@ -13071,6 +13459,16 @@ components:
       type: object
       additionalProperties: false
       properties:
+        acmeEdit:
+          type: object
+          description: Administrator edit snapshot for ACME only. Public certificates are re-encoded. Catalogue and dependency restrictions apply in addition to the account lock.
+          additionalProperties: false
+          required: [revision, tlsRootsPem, issuerRootsPem, directoryLocked]
+          properties:
+            revision: {type: string}
+            tlsRootsPem: {type: string}
+            issuerRootsPem: {type: string}
+            directoryLocked: {type: boolean}
         id:
           type: string
         source:
@@ -13447,6 +13845,21 @@ components:
       type: object
       additionalProperties: false
       properties:
+        stoppedDeliveries:
+          type: array
+          description: Administrator suggestions after credential rejection clears. Includes only stopped delivery jobs for current versions. Saving a credential never starts a retry.
+          items:
+            type: object
+            required: [id, jobId, consumerId, consumerName, certificateName, versionId, versionNumber]
+            additionalProperties: false
+            properties:
+              id: {type: string}
+              jobId: {type: string}
+              consumerId: {type: string}
+              consumerName: {type: string}
+              certificateName: {type: string}
+              versionId: {type: string}
+              versionNumber: {type: integer}
         availableTeamIds:
           type: array
           description: Teams allowed to use the connection. Included for administrators.
@@ -13603,7 +14016,7 @@ components:
                 description: Import and read back each certificate separately without selecting it for a service.
               read_back_only:
                 type: boolean
-                description: TLS probe endpoints are refused. A delivery can be read back and ends at bound.
+                description: TLS probe endpoints are refused. Delivery ends at bound. This includes FortiGate SAML SP signing selections.
               initialization:
                 type: boolean
                 description: >-
@@ -13808,10 +14221,20 @@ components:
         commonName: {type: string, maxLength: 64}
         dnsNames: {type: array, maxItems: 16, items: {type: string, maxLength: 253}}
         moreDNSNames: {type: boolean, description: More DNS names are present than shown.}
+    ACMERevocation:
+      type: object
+      additionalProperties: false
+      required: [state, reasonCode, requestedAt]
+      properties:
+        state: {type: string, enum: [unknown, revoked, rejected, not_sent], description: Unknown includes in-flight and interrupted requests. All states block delivery.}
+        reasonCode: {type: integer, enum: [0, 1, 3, 4, 5]}
+        requestedAt: {type: string, format: date-time}
     Version:
       type: object
       additionalProperties: false
       properties:
+        ownedAcme: {type: boolean, description: An administrator can review this managed version under its original ACME account.}
+        acmeRevocation: {$ref: '#/components/schemas/ACMERevocation'}
         leafNames: {$ref: '#/components/schemas/LeafNames'}
         importRestriction: {type: string, enum: [below_policy, expired]}
         importBindingId: {type: string, description: The only binding eligible for delivery of a restricted import.}
@@ -14066,7 +14489,10 @@ components:
           type: boolean
         readBackOnly:
           type: boolean
-          description: The target API can confirm the selection, and this binding has no supported wire probe.
+          description: >-
+            The target API can confirm the selection. This binding has no wire probe. Historical listener
+            observations remain in delivery history but cannot verify the binding or the delivery. A previously
+            verified place and delivery are shown as bound with no verification time. Other places keep their own evidence.
         configuredFingerprint:
           type: string
           description: The last configured fingerprint read back for an API-only binding. An empty string at any binding means the target confirmed that nothing was selected. For probe-backed bindings, a selected fingerprint is reported on the endpoint.
@@ -14573,10 +14999,83 @@ components:
       - inProgressBindings
       - notVerifiedBindings
       - totalBindings
+    CertificateRevisionDefinition:
+      type: object
+      additionalProperties: false
+      description: >-
+        Supply names or typed sans with commonName. A typed source requires typed SANs and
+        preserves its subject. Select the destination template explicitly for a named policy.
+        Manual signing, external CSR, client enrollment, archived and preauthorized-only sources are excluded.
+      required: [name, ownerTeamId, environment, caProfileId, keyPolicy, renewBeforeDays]
+      oneOf:
+        - required: [names]
+        - required: [sans, commonName]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 64}
+        ownerTeamId: {type: string, description: Current owner team ID or empty string for no team.}
+        environment: {type: string, enum: [lab, staging, production]}
+        caProfileId: {type: string}
+        dnsProfileIds: {type: array, maxItems: 16, items: {type: string}}
+        keyPolicy: {type: string, enum: [rsa-3072, ecdsa-p256, rsa-4096, ecdsa-p384]}
+        renewBeforeDays: {type: integer, minimum: 0, maximum: 60, description: Zero for automatic timing.}
+        names: {type: array, minItems: 1, maxItems: 100, items: {type: string}}
+        templateId: {type: string}
+        templateVersionId: {type: string}
+        commonName: {type: string, description: A SAN value or the empty string.}
+        sans: {type: array, items: {$ref: '#/components/schemas/CertificateSAN'}}
+    CertificateRevisionPlan:
+      type: object
+      additionalProperties: false
+      required: [review, issuer, previousIssuerEnvironment, issuerEnvironment, environment, names, bindings]
+      properties:
+        review: {type: string, pattern: '^[0-9a-f]{64}$'}
+        issuer: {type: string}
+        previousIssuerEnvironment: {type: string}
+        issuerEnvironment: {type: string}
+        environment: {type: string}
+        names: {type: array, items: {type: string}}
+        standing:
+          type: object
+          description: The original standing selection, if present. It stays with the original certificate.
+          required: [id, actions, bindingIds, scopeChanged]
+          properties:
+            id: {type: string}
+            actions: {type: array, items: {type: string}}
+            bindingIds: {type: array, items: {type: string}}
+            scopeChanged: {type: boolean}
+            approverDisabled: {type: boolean}
+            expiresAt: {type: string, format: date-time}
+        bindings:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, consumer, environment, kind, production, receivesKey, nameProblem]
+            properties:
+              id: {type: string}
+              consumer: {type: string}
+              environment: {type: string}
+              kind: {type: string}
+              production: {type: boolean, description: A production object is involved in the proposed pairing.}
+              receivesKey: {type: boolean}
+              nameProblem: {type: boolean, description: The adapter rejected the proposed names for this place.}
+              uncovered: {type: array, items: {type: string}, description: Endpoint SNI or host names missing from the proposed SANs.}
     CertificateDetail:
       type: object
       additionalProperties: false
       properties:
+        revisionLinks:
+          type: array
+          description: Global console administrators only. Immediate parent and child definitions.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, original, archived]
+            properties:
+              id: {type: string}
+              name: {type: string}
+              original: {type: boolean, description: True for the parent of this revision.}
+              archived: {type: boolean}
         acmePreauthorizedOnly:
           type: boolean
           description: True when issuance and renewal require existing ACME authorizations. Omitted otherwise.
@@ -14607,6 +15106,9 @@ components:
           type: string
           enum: [later, scope_changed]
           description: The reason delivery of the newest reissued version was left for an operator.
+        reissueJobId:
+          type: string
+          description: With include=destinations, the visible latestIssueJob ID only when that job produced the current version with delivery explicitly deferred. Check job success separately.
         source: {type: string, enum: [acme_server, csr]}
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
@@ -14840,6 +15342,13 @@ components:
       properties:
         id:
           type: string
+        firstDelivery:
+          type: string
+          enum: [hold, automatic]
+          description: A saved binding awaiting explicit delivery (hold) or scheduler admission (automatic). Absent after admission and for legacy bindings.
+        switchPending:
+          type: boolean
+          description: Waiting for explicit reviewed delivery. Automatic delivery of this certificate to this consumer is held.
         reviewToken:
           type: string
           pattern: '^[a-f0-9]{64}$'
@@ -14862,12 +15371,22 @@ components:
           description: Where the binding is verified now, with what was last seen there. A delivery's own endpoints are the ones it was verified on and can be others.
           items:
             $ref: '#/components/schemas/Endpoint'
+        inactiveEndpoints:
+          type: array
+          description: Earlier TLS addresses retained for reference on read-back-only bindings. They are never probed for this binding. No monitor is created.
+          items:
+            type: object
+            required: [host, port, sni]
+            properties:
+              host: {type: string}
+              port: {type: integer}
+              sni: {type: string}
         verification:
           type: string
           enum:
           - probe
           - none
-          description: '`probe`: this server checks the binding on the wire. `none`: the operator named no endpoint, so a delivery to it ends at "bound".'
+          description: '`probe`: this server checks the binding on the wire. `none`: the binding is read-back only or the operator named no endpoint. Delivery ends at "bound".'
         deployment:
           nullable: true
           allOf:
@@ -15164,7 +15683,7 @@ components:
           description: For a single_use renew grant, restrict use to this parked scheduled order. Copy the named objects from its preview. A changed or already covered renewal returns 409.
         confirmWithSession:
           type: boolean
-          description: Requires orderInstallConfirm for single_use issue, renew, force_renew or reissue_deliver; hostAdoptionConfirm (never orderInstallConfirm) for single_use confirm_worker (one named host into inspect mode; never enable_worker_delivery or initialize_binding); or renewalConfirm for a standing certificate approval. Cannot be combined with password or reauthId. Excludes ACME enrollment and separate re-confirmation or end-date removal actions. Fresh confirmation is required to remove an existing end date or replace an approval whose approver no longer has global administrator access.
+          description: Local administrators only. Requires orderInstallConfirm for single_use issue, renew, force_renew or reissue_deliver; hostAdoptionConfirm (never orderInstallConfirm) for single_use confirm_worker (one named host into inspect mode; never enable_worker_delivery or initialize_binding); or renewalConfirm for a standing certificate approval. Cannot be combined with password or reauthId. Excludes ACME enrollment and separate re-confirmation or end-date removal actions. Fresh confirmation is required to remove an existing end date or replace an approval whose approver no longer has global administrator access.
         password:
           type: string
           writeOnly: true
@@ -15270,7 +15789,8 @@ components:
           type: string
         caProfileId:
           type: string
-          description: The VERNIMP CA profile for ca_activate or ca_revoke.
+          description: The CA profile for ca_activate, ca_revoke or acme_revoke_version.
+        reasonCode: {type: integer, enum: [0, 1, 3, 4, 5], description: Required for acme_revoke_version.}
         acmeProfileId:
           type: string
           description: The profile for acme_profile_activate, acme_eab_create or acme_grant_renew.
@@ -15290,7 +15810,7 @@ components:
             chainPem: {type: string}
         versionId:
           type: string
-          description: The exact version named by a ca_revoke or export_key approval. For export_key also supply certificateId.
+          description: Exact version for ca_revoke, acme_revoke_version or export_key. Supply certificateId for the last two.
         consumerId:
           type: string
         bindingId:
@@ -15365,6 +15885,9 @@ components:
           type: string
         displayName:
           type: string
+        singleZone:
+          type: boolean
+          description: When true, profiles require exactly one zone. Defaults to false.
         labOnly:
           type: boolean
         journaledOnly:
@@ -15940,7 +16463,7 @@ components:
     Cause:
       type: object
       additionalProperties: false
-      description: Why something failed or waits. The code is stable, the summary is one sentence for the operator, the evidence is the facts behind it. For a live certificate alert, endpoint_not_observable means no certificate could be compared. Only served_other_certificate indicates an observed mismatch. Evidence includes bindingId and checkedAt when available.
+      description: Why something failed or waits. The code is stable, the summary is one sentence for the operator, the evidence is the facts behind it. For a live certificate alert, endpoint_not_observable means no certificate could be compared. Only served_other_certificate indicates an observed mismatch. Evidence includes bindingId and checkedAt when available. For a delivery with credential_rejected, evidence.credentialReplaced indicates that its connection is no longer marked rejected. It does not prove a successful test. evidence.retryRunning is true during a queued or running retry.
       properties:
         code:
           type: string
@@ -15956,6 +16479,25 @@ components:
           - info
         evidence:
           type: object
+          description: >-
+            Issuance jobs and their issuance_failed alerts can identify the affected DNS provider by dnsProfileId or the CA by caProfileId.
+            credential_rejected with dnsProfileId concerns the DNS profile credential.
+            issuance_address_refused means VERNIMP blocked this outbound request locally.
+            Its reason is loopback, lab_networks, private_only, public_only, private_directory, private_configuration, blocked or destination.
+            No resolved addresses or configured address lists are included. Check issueRecovery separately before retrying.
+            For a known retryable remote failure during renewal or delivery, stepRetry records the last step failure count and its limit. Check the current job state and nextRunAt before displaying a scheduled attempt. A cancelled or manually requeued job can retain its previous cause.
+          properties:
+            stepRetry:
+              type: object
+              additionalProperties: false
+              required: [attempts, limit, phase]
+              properties:
+                attempts: {type: integer, minimum: 1}
+                limit: {type: integer, minimum: 1}
+                phase:
+                  type: string
+                  enum: [quick, slow, exhausted]
+                  description: Quick and slow describe the backoff for this step. Exhausted means the step reached its limit in this job attempt. The renewal policy separately controls later renewal attempts.
           additionalProperties: true
       required:
       - code

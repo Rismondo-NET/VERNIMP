@@ -77,9 +77,9 @@ A request from a source address that belongs to no configured environment is lis
 
 Adopted hosts start in **Inspect only**. They receive no keys until you allow delivery, which is a separate action with its own approval.
 
-Setup on the computer only sends a request. It cannot approve anything. Every decision is made in the console, and an approval names the host it covers. Confirm such an approval with your password, or with a new Microsoft sign-in if you sign in through Microsoft.
+Setup on the computer only sends a request. It cannot approve anything. Every decision is made in the console, and an approval names the host it covers. LDAP administrators enter their password for each approval so VERNIMP can check the current role. Local and Microsoft administrators confirm with their password or Microsoft sign-in, or reuse an eligible [recent confirmation](../RUNBOOK.md#confirming-an-approval).
 
-A local or directory administrator can instead tick **Host adoption and confirmation** under **Session approval options (administrators only)** when signing in. In that session, a single-use approval to adopt or confirm one named host is confirmed with the sign-in.
+A local administrator can instead tick **Host adoption and confirmation** under **Session approval options (administrators only)** when signing in. In that session, a single-use approval to adopt or confirm one named host is confirmed with the sign-in.
 
 - It is a separate choice. **Certificate orders and platform updates**, and sessions started before this release, never include it.
 - It never covers allowing delivery, pairing or delivering.

@@ -44,24 +44,26 @@
             <select id="signin-source" name="source"><option value="ldap" ${passwordSource === 'ldap' && html`selected`}>LDAP directory</option>
               <option value="local" ${passwordSource === 'local' && html`selected`}>${breakGlass ? 'Local administrator' : 'Local account'}</option></select></div>`}
           ${directory && !ldap && breakGlass && html`<p class="hint">Only local administrators can sign in with a name and password here: the way in when Microsoft cannot be used.</p>`}
+          ${message && html`<p id="sign-in-status" role="status">${message}</p>`}
           <div class="field"><label for="signin-username">User name</label>
             <input id="signin-username" name="username" autocomplete="username" required spellcheck="false" autocapitalize="off" value="${username}" ${resume && formOpen && !username && 'autofocus'} /></div>
           <div class="field"><label for="signin-password">Password</label>
             <input id="signin-password" name="password" type="password" autocomplete="current-password" required ${resume && formOpen && username && 'autofocus'} /></div>
-          <details class="login-admin-options" id="signin-admin-options">
+          ${ldap && html`<p class="hint" id="signin-ldap-confirm"${passwordSource !== 'ldap' && html` hidden`}>Each approval requires your LDAP password so VERNIMP can check your current role.</p>`}
+          <details class="login-admin-options" id="signin-admin-options"${passwordSource === 'ldap' && html` hidden`}>
             <summary>Session approval options (administrators only)<span class="login-admin-state">On</span></summary>
             <fieldset aria-describedby="signin-admin-options-hint">
               <legend class="visually-hidden">Use this sign-in to confirm</legend>
-              <p class="hint" id="signin-admin-options-hint">For this session, you can confirm these actions without typing your password again. Each one still needs your explicit approval.</p>
+              <p class="hint" id="signin-admin-options-hint">Choose which actions to confirm without typing your password again during this session. Each one still needs your explicit approval.</p>
               <label class="check"><input type="checkbox" name="orderInstallConfirm" id="signin-order-install" autocomplete="off" />
-                <span>Certificate orders and platform updates</span></label>
+                <span>Certificate orders and platform updates<small>Includes force renewal, reissue with delivery, new certificate and renewal requests, and installing prepared updates.</small></span></label>
               <label class="check"><input type="checkbox" name="hostAdoptionConfirm" id="signin-host-adoption" autocomplete="off" aria-describedby="signin-host-adoption-hint" />
                 <span>Host adoption and confirmation<small id="signin-host-adoption-hint">One named host at a time. Never allows delivery or pairing.</small></span></label>
               <label class="check"><input type="checkbox" name="renewalConfirm" id="signin-renewal" autocomplete="off" />
-                <span>Unattended renewal and delivery approvals</span></label>
+                <span>Unattended renewal and delivery approvals<small>One certificate and its selected destinations. Removing an end date or replacing an ineligible approver still requires your password.</small></span></label>
             </fieldset>
           </details>
-          <p id="sign-in-error" class="error-text" role="alert">${message}</p>
+          <p id="sign-in-error" class="error-text" role="alert"></p>
           <button class="${directory ? '' : 'primary'}" type="submit" id="sign-in-submit">Sign in</button>
           ${offerBootstrap && html`<p class="gate-note">First start of this server? <a href="#" data-action="show-bootstrap">Set up the first administrator</a>.</p>`}
         </form>`}
@@ -330,6 +332,7 @@
           <div id="signin-test-result" aria-live="polite"></div>`)}
         ${c.ldapConfig && group('LDAP directory sign-in', html`
           <p>Use verified LDAP over TLS with Active Directory, OpenLDAP or FreeIPA. Upload the directory’s trusted CA certificates before testing. Local recovery access remains available.</p>
+          <p>Each new approval requires the LDAP password and a current role check, even during an active session.</p>
           <p>${c.ldapConfig.active ? chip('success', 'On') : chip('neutral', 'Off')}
             ${c.ldapConfig.testedAt && html`<span>Last successful test ${when(c.ldapConfig.testedAt)}.</span>`}</p>
           <details class="setup-editor" data-setup-editor name="setup-editor">

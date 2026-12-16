@@ -93,9 +93,6 @@
   const CHECKED_STATES = new Set(['Ready to install', 'Installing', 'Update complete']);
   const PREPARED = 'The release was downloaded and checked. Installation has not started. No new check runs until it is installed or cancelled.';
 
-  // The server reports a cancellation the updater has not taken yet as "Preparing". This remembers that this
-  // page asked for one, so that it does not say that the release is being downloaded.
-  let discarding = 0;
   const DISCARDING = 'The updater was asked to discard the prepared release. This page follows it.';
   // The version whose console this page runs. After an update the page still runs the previous one.
   let loadedVersion = '';
@@ -173,7 +170,9 @@
     const why = whyNot(s);
     const noStep = why && s.state !== 'Ready to install' && html`<p class="muted" id="update-no-step">${why}</p>`;
     let heading = 'Release status';
-    let body = html`<p>Download and verify the release. Installing it is a separate step that you confirm.</p>`;
+    let body = may('manage')
+      ? html`<p>Review the release notes before downloading. Installation is a separate step that you confirm.</p>`
+      : html`<p>An administrator can review the release notes and prepare this version.</p>`;
     if (cancelling) [heading, body] = ['Discarding the prepared release', html`<p>${DISCARDING}</p>`];
     else if (s.state === 'Preparing') [heading, body] = ['Downloading and verifying the release', html`<p>${UNDER_WAY.Preparing}</p>`];
     else if (s.state === 'Installing') [heading, body] = ['Installing the prepared release', html`<p>${UNDER_WAY.Installing}</p>`];
@@ -291,7 +290,7 @@
   </details>`;
 
   function layout(s, alerts) {
-    const cancelling = discarding !== 0 && discarding === s.candidate?.releaseId;
+    const cancelling = s.state === 'Preparing' && s.cancellationPending === true;
     let [tone, words] = cancelling ? ['info', 'Cancelling'] : STATE[s.state] || ['neutral', s.state];
     if (!cancelling && s.state === 'Ready to install' && SIGNATURE_CAUSES[s.causeCode]) [tone, words] = ['warning', 'Prepared release blocked'];
     if (!cancelling && s.state === 'Ready to install' && s.causeCode === DEVELOPMENT_TRUST) [tone, words] = ['info', 'Prepared release blocked'];
@@ -302,6 +301,13 @@
     const cause = unconfirmed ? null : causeOf(s.causeCode, alerts, recovery || s.state === 'Update failed' ? 'error' : 'warning');
     const checkCause = causeOf(s.checkCauseCode, alerts, 'warning');
     const target = s.candidate?.version;
+    const available = s.state === 'Update available' && !s.hold?.active;
+    const notes = may('manage') && target && (available || s.state === 'Ready to install' || s.actions?.includes('prepare')) &&
+      html`<details class="update-notes" data-detail="release-notes-${s.candidate.releaseId}">
+        <summary>Release notes for ${target}</summary>
+        ${s.releaseNotes ? html`<p class="muted">The release source provided these notes. Archive verification does not cover them.</p>
+          <div class="update-notes-text" dir="auto">${s.releaseNotes}</div>` : html`<p>No release notes were provided.</p>`}
+      </details>`;
     const heading = !s.installedVersion ? 'VERNIMP'
       : target && target !== s.installedVersion
         ? html`VERNIMP ${s.installedVersion} <span class="update-arrow" aria-hidden="true">→</span><span class="visually-hidden"> to </span> ${target}`
@@ -322,7 +328,7 @@
         ? html`<p class="update-meta">The request file is gone and the updater never answered. The installed version is ${s.installedVersion || 'unknown'}.</p>`
         : '';
       return html`<section class="panel panel-flush update-panel" aria-labelledby="platform-update-heading">
-        ${hero({ heading, tone, words, context, detail, acts: steps(s) })}
+        ${hero({ heading, tone, words, context, detail: [detail, notes], acts: steps(s) })}
         ${checkCause && html`<div class="update-causes">${V.causes.block(checkCause, { step: false, key: 'update-check-cause' })}</div>`}
       </section>`;
     }
@@ -347,11 +353,10 @@
         </section>`;
     }
 
-    const available = s.state === 'Update available' && !s.hold?.active;
     const acts = steps(s);
     return html`<section class="panel panel-flush update-panel" aria-labelledby="platform-update-heading">
       ${available
-        ? hero({ heading, tone, words, context: [s.candidate && kib(s.candidate.size), checked], acts })
+        ? hero({ heading, tone, words, context: [s.candidate && kib(s.candidate.size), checked], detail: notes, acts })
         : html`<div class="update-overview">
           <div><h2 id="platform-update-heading">${heading}</h2>
             <p class="update-meta">${s.candidate ? html`${kib(s.candidate.size)} · commit <code>${commit(s.candidate)}</code>` : 'Platform software and console'}</p></div>
@@ -359,6 +364,7 @@
         </div>`}
       ${stages(s, cancelling, s.causeCode)}
       ${stepInHand(s, { cancelling, cause, checkCause })}
+      ${!available && notes}
       ${!available && html`<div class="update-footer">
         ${(UNDER_WAY[s.state] || s.hold?.active) && html`<span class="update-working">Status refreshes automatically</span>`}
         <div class="actions"><button type="button" data-action="update-refresh">Refresh status</button>${acts}</div>
@@ -385,12 +391,10 @@
   V.actions.register('update-check', (el) => take(el, 'updatesCheck', undefined, 'Checked for a new release.'));
   V.actions.register('update-dismiss', (el) => take(el, 'updatesCancel', { requestId: el.dataset.request }, 'Update request dismissed.'));
   V.actions.register('update-prepare', (el) => {
-    discarding = 0;
     return take(el, 'updatesPrepare', selection(el), `The updater was asked to prepare ${el.dataset.version}.`);
   });
 
   V.actions.register('update-cancel', (el) => {
-    discarding = Number(el.dataset.release);
     return take(el, 'updatesCancel', selection(el), `The updater was asked to discard the prepared ${el.dataset.version}.`);
   });
 
@@ -400,7 +404,7 @@
       heading: `Install version ${change.version}`,
       body: html`<p id="install-effects">The updater stops the server, backs up its database and starts version ${change.version}. The console, renewals and deliveries pause during the restart.</p>
         <p>If the new release does not become ready, the updater restores the one that runs now. The updater checks the archive and verifies the signature if signing keys are configured.</p>
-        ${!V.app.session?.orderInstallConfirm && V.app.session?.user?.source !== 'entra' && html`<p>Restarting VERNIMP needs fresh confirmation. To use your sign-in next time, select the certificate orders and updates option when signing in.</p>`}`,
+        ${!V.app.session?.orderInstallConfirm && V.app.session?.user?.source === 'local' && html`<p>Restarting VERNIMP needs fresh confirmation. To use your sign-in next time, select the certificate orders and updates option when signing in.</p>`}`,
       confirm: `Install ${change.version}`,
       passwordLabel: V.app.session?.user?.source === 'ldap' ? 'Your LDAP password' : 'Your VERNIMP password',
       confirmSignIn: true,
@@ -585,6 +589,7 @@
     if (!policy) return;
     const root = openModal(html`<h2 id="modal-title">Production agent update policy</h2><div id="production-agent-form"></div>`);
     V.forms.mount($('#production-agent-form', root), {
+      id: 'production-agent-policy', labelledBy: 'modal-title',
       submit: 'Save policy',
       fields: [
         { name: 'default', label: 'Default for production hosts', type: 'select', required: true, noPlaceholder: true, value: policy.default,
@@ -595,6 +600,7 @@
       onSubmit: ({ default: mode, parallel_limit }) => api.call('setProductionAgentUpdates', { body: { default: mode, parallel_limit: Number(parallel_limit) } }),
       onSuccess() { closeModal(); toast('Production agent update policy saved.'); V.app.reload(); },
     });
+    ui.focusEditor(root);
   });
 
   V.actions.register('release-production-agent-slot', (el) => {
@@ -633,7 +639,6 @@
     },
     busy: ({ status }) => ['Preparing', 'Installing'].includes(status.state),
     render({ status: s, alerts, agentRollout }) {
-      if (s.state !== 'Preparing') discarding = 0;
       // The version at page load, not at the first visit here: this page may be opened only after the update.
       if (!loadedVersion) loadedVersion = V.app?.pageVersion || s.installedVersion;
       const open = alerts.filter((a) => a.state === 'open' && /^update_/.test(a.condition));
