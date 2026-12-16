@@ -80,7 +80,12 @@ export async function teamsWalk({ page, browser, server, enter, signIn, check, h
     const createError = await scoped.text('#team-certificate-error');
     if (createError) throw new Error(`Scoped certificate creation failed: ${createError}`);
     await scoped.wait(`location.hash.startsWith('#certificates/') && document.querySelector('#main h1')?.textContent === ${JSON.stringify(allowedCertificates[0])}`, 'the new scoped certificate');
-    check('Team manager can pause renewal on an owned certificate', await scoped.eval(`document.querySelector('[data-action=pause-certificate]')?.disabled === false`));
+    await scoped.click('.facts [data-action=show-renewal]');
+    await scoped.wait(`document.querySelector('#modal').open && document.querySelector('#modal [data-action=pause-certificate]')`, 'the renewal options');
+    check('Team manager can pause renewal on an owned certificate', await scoped.eval(`document.querySelector('#modal [data-action=pause-certificate]').disabled === false && !document.querySelector('#modal').textContent.includes('Admin only')`));
+    await scoped.key('Escape', 27);
+    await dialogGone(scoped, 'the renewal options');
+    check('Team manager can rename an owned certificate', await scoped.exists('.page-title [data-action=rename-certificate]'));
     check('Scoped certificate uses its team and derives the environment from the allowed profiles', (await get('/api/v1/certificates')).certificates.some((item) => item.name === allowedCertificates[0] && item.ownerTeamId === team.id && item.environment === 'lab'));
     await hash(scoped, 'consumers');
     check('Scoped consumers omit the global connections tab', !await scoped.exists('#main a[href="#consumers/connections"]'));
@@ -132,9 +137,10 @@ export async function teamsWalk({ page, browser, server, enter, signIn, check, h
     await enter(viewer);
     await signIn(viewer, viewerAccount);
     await hash(viewer, `certificates/${certificate.id}`);
-    check('Global viewers see why force renewal requires an administrator', await viewer.eval(`(() => {
-      const control = document.querySelector('[data-action=force-renew]');
-      return control?.disabled && document.getElementById(control.getAttribute('aria-describedby'))?.textContent.includes('administrator');
+    check('Global viewers see the renewal schedule and no action that changes the certificate', await viewer.eval(`(() => {
+      const main = document.querySelector('#main');
+      return main.querySelector('.facts').textContent.includes('Renewal starts') &&
+        !main.querySelector('[data-action=show-renewal], [data-action=force-renew], [data-action=pause-certificate], [data-action=rename-certificate]');
     })()`));
   } finally {
     await viewer.close();

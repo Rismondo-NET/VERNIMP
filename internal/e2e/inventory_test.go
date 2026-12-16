@@ -44,6 +44,11 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	c.must(204, "PUT", windowPath, map[string]any{"current": "off", "days": "daily", "startUtc": "18:00", "endUtc": "20:00"})
 	c.must(204, "PUT", windowPath, map[string]any{"current": "daily 18:00-20:00", "days": "off", "startUtc": "", "endUtc": ""})
 	c.must(204, "DELETE", "/api/v1/consumers/"+unused, nil)
+	certificate := "/api/v1/certificates/" + w.certID
+	c.must(204, "PUT", certificate+"/name", map[string]any{"name": "lab wildcard renamed", "currentName": "lab wildcard"})
+	c.must(204, "PUT", certificate+"/name", map[string]any{"name": "lab wildcard", "currentName": "lab wildcard renamed"})
+	days := w.get(certificate)["renewBeforeDays"]
+	c.must(204, "PUT", certificate+"/renewal-timing", map[string]any{"renewBeforeDays": 20, "currentRenewBeforeDays": days})
 	// Last of the consumer routes: the pairing ends, nothing is written.
 	writes := len(w.dev.Writes())
 	w.admin().must(204, "DELETE", "/api/v1/consumers/"+w.consumerID+"/bindings/"+w.bindingID, nil)

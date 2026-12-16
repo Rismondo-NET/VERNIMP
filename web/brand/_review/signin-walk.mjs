@@ -4,6 +4,7 @@
 // confirms changes in a window of their own; the administrator disables and enables that person.
 // Each person has a browser context of their own, so the sessions of the other walks are not touched.
 import { sleep } from './browser.mjs';
+import { openReissue } from './renewal-dialog.mjs';
 import { SPACING } from './geometry-walk.mjs';
 
 export async function signInWalk(c, ids) {
@@ -256,7 +257,7 @@ export async function signInWalk(c, ids) {
 
   // The recent directory confirmation covers the next explicitly approved action.
   await hash(person, `certificates/${ids.prodCertId}`);
-  await person.clickText('Reissue…', '#main');
+  await openReissue(person);
   await confirmDialog(person, 'Reissue and deliver to Production firewall');
   check('approval dialog (Microsoft): shows recent directory confirmation with no password or typed name', !(await person.exists('#approval-confirm')) && !(await person.exists('#approval-password')) && /Confirmed with your directory sign-in/.test(await person.text('#modal')), await person.text('#modal'));
   await person.click('#action-submit');

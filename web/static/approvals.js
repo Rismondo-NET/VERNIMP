@@ -1276,6 +1276,44 @@
 
   V.actions.register('standing-approval', (el) => standingDialog(el.dataset.id));
 
+  /**
+   * What renaming certificate c means for its standing approval, which names it. Null when no approval
+   * is concerned, { refused } when this person may not give one, and otherwise what is given again:
+   * summary (markup), fields and note (how it is confirmed) and send(names, values, host).
+   */
+  async function standingRename(c) {
+    const { approvals, objectLabels } = await api.call('approvals');
+    if (!standingOf(approvals, c.id).length) return null;
+    if (!isAdmin()) return { refused: true };
+    const [preview, session] = await Promise.all([V.approvals.need({ action: 'standing', certificateId: c.id }), api.call('session')]);
+    const previous = preview.previous;
+    // An approval from before scope snapshots does not name the certificate and stays as it is.
+    if (!previous || previous.scopeChanged) return null;
+    const map = approvalMap(objectLabels);
+    const params = { id: c.id };
+    const useLogin = session.user?.source === 'local' && session.renewalConfirm === true && !previous.approverDisabled;
+    return {
+      summary: html`<section class="notice">
+        <strong>The standing approval is given again under the new name.</strong>
+        <p>The approval names this certificate. The current one ends and an identical one replaces it in the same step, so what it covers does not change. You become the administrator responsible for it.</p>
+        <dl class="definition">
+          <div><dt>Allowed actions</dt><dd>${actionList(previous.actions)}</dd></div>
+          <div><dt>May be delivered to</dt><dd>${previous.bindingIds.length ? html`<ul class="plain">${previous.bindingIds.map((id) => html`<li>${nameOf(map, 'binding', id)}</li>`)}</ul>` : 'No bindings'}</dd></div>
+          <div><dt>End date</dt><dd>${previous.expiresAt ? `${V.ui.dateTime(previous.expiresAt)}, unchanged` : 'No end date'}</dd></div>
+        </dl>
+      </section>`,
+      note: useLogin ? V.confirm.orderNote() : V.confirm.note(),
+      fields: useLogin ? [] : V.confirm.passwordFields(`${V.confirm.passwordName()}, to approve it`),
+      async send(names, values, host) {
+        const body = { ...names, approvalScopeHash: preview.scopeHash };
+        const proof = useLogin ? { confirmWithSession: true } : await V.confirm.proof({ values, route: 'reauthCertificateRename', params, body, host });
+        if (proof === V.forms.CANCELLED) return proof;
+        const { ownPassword, ...rest } = proof;
+        return api.call('renameCertificate', { params, body: { ...body, ...rest, ...(ownPassword && { password: ownPassword }) } });
+      },
+    };
+  }
+
   V.actions.register('confirm-standing-approval', (el) => {
     const params = { id: el.dataset.id };
     const removeEndDate = el.dataset.removeEndDate === 'true';
@@ -1525,6 +1563,6 @@
   };
 
   V.approvals = {
-    pendingRenewal, admittedRenewal, awaitingRenewal, renewalButton, loadPeople, perform, lookup, whatItNames, need: (question) => api.call('approvalPreview', { body: question }), certificatePanel, standingDialog, standingOf, soon, ACTION_WORDS, LIMITS, objectsOf, objectList, approvalFailure, sessionChoiceFor };
+    pendingRenewal, admittedRenewal, awaitingRenewal, renewalButton, loadPeople, perform, lookup, whatItNames, need: (question) => api.call('approvalPreview', { body: question }), certificatePanel, standingDialog, standingRename, standingOf, soon, ACTION_WORDS, LIMITS, objectsOf, objectList, approvalFailure, sessionChoiceFor };
   void ago; void linkButton; void may; void model;
 })();

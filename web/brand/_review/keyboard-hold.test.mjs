@@ -339,6 +339,140 @@ test('keyboard workflows and the update hold', async t => {
     });
   }
 
+  // The page clock follows serverTime of the session, so every age below is fixed.
+  const warnings = {
+    held: true, evaluatedAt: '2026-12-11T08:59:30Z', warnings: [
+      { kind: 'liveExpiring', certificateName: 'Gateway certificate', consumerName: 'Gateway 01', endpoint: 'vpn.example.test:443',
+        expiresAt: '2026-12-10T10:00:00Z', lastCheckedAt: '2026-12-11T06:00:00Z' },
+      { kind: 'expiring', certificateName: 'Mail certificate', expiresAt: '2026-12-14T10:00:00Z', lastCheckedAt: null },
+      { kind: 'liveStale', certificateName: '<b>Portal</b> ' + 'long-name-'.repeat(12), consumerName: 'Portal 01', endpoint: 'portal.example.test:8443',
+        expiresAt: null, lastCheckedAt: null },
+      { kind: 'windowInvalid', consumerName: 'Directory 01', expiresAt: null, lastCheckedAt: null },
+      { kind: 'windowExpiry', consumerName: 'Archive 01', expiresAt: '2026-12-20T10:00:00Z', lastCheckedAt: null },
+    ],
+  };
+  const list = 'updates/expiry-warnings';
+  const reads = page => page.requests.filter(r => new URL(r.url).pathname === '/api/v1/' + list).length;
+  const drawer = "document.querySelector('#alerts-preview').innerText";
+
+  await t.test('the held page opens the stored expiry warnings and gets focus back', async () => {
+    const page = await session('viewer', 'certificates');
+    const { press, tabTo, focused } = keyboard(page);
+    await page.size(390, 844);
+    await page.rules([rule('updates', paused(5)), rule(list, warnings), held]);
+    await page.eval("location.hash = '#jobs'");
+    const opener = '#main [data-action="show-expiry-warnings"]';
+    await page.wait(`document.querySelector(${JSON.stringify(opener)})`, 'held page', 3000);
+    assert.equal(reads(page), 0);
+    await tabTo(opener);
+    await press('Enter');
+    await focused('#close-alerts');
+    await page.wait(drawer + ".includes('Expiry warnings during the update')", 'stored list', 3000);
+    const rows = await page.eval("[...document.querySelectorAll('#alerts-preview li')].map(li => li.innerText)");
+    assert.equal(rows.length, 5);
+    for (const [i, words] of [
+      ['Gateway certificate', 'Served certificate near expiry', 'Gateway 01 · vpn.example.test:443', 'Expired 10 Dec 2026', 'Last checked 11 Dec 2026'],
+      ['Mail certificate', 'Certificate expires soon', 'Expires 14 Dec 2026', 'From the stored certificate'],
+      ['<b>Portal</b>', 'Endpoint check out of date', 'Expiry not known', 'Never checked'],
+      ['Directory 01', 'Invalid maintenance window'],
+      ['Name not recorded', 'Archive 01', 'Maintenance window opens too late', 'Expires 20 Dec 2026'],
+    ].entries()) for (const word of words) assert.ok(rows[i].includes(word), word + ' in ' + rows[i]);
+    assert.doesNotMatch(rows[3], /Expir|checked/);
+    const text = await page.text('#alerts-preview');
+    assert.match(text, /Stored data, not a live check\. Last evaluated 11 Dec 2026/);
+    assert.match(text, /Other alerts return when the update ends/);
+    assert.doesNotMatch(text, /out of date\./);
+    assert.equal(await page.eval("document.querySelectorAll('#alerts-preview :is(a, button)').length"), 0);
+    assert.equal(await page.visible('.alerts-links'), false);
+    assert.equal(await page.visible('#clear-alerts'), false);
+    assert.ok(await page.eval("(p => p.scrollWidth <= p.clientWidth)(document.querySelector('#alerts-panel'))"));
+    assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'));
+    await press('Escape');
+    await focused(opener);
+    assert.ok(page.requests.every(r => r.method === 'GET'));
+    assert.deepEqual(page.problems, []);
+  });
+
+  await t.test('Platform updates opens the list, and status polls neither reload nor redraw it', async () => {
+    const page = await session('operator');
+    const { press, tabTo, focused } = keyboard(page);
+    await page.rules([rule('updates', paused(5)), rule(list, { ...warnings, evaluatedAt: '2026-12-11T08:40:00Z' }), held]);
+    const opener = '#main [data-action="show-expiry-warnings"]';
+    await tabTo(opener);
+    await press('Enter');
+    await page.wait(drawer + ".includes('Mail certificate')", 'stored list', 3000);
+    assert.match(await page.text('#alerts-preview'), /These warnings may be out of date\./);
+    assert.equal(reads(page), 1);
+    await page.eval("window.row = document.querySelector('#alerts-preview li')");
+    await page.eval('Vernimp.app.reload()');
+    await page.eval('Vernimp.app.reload()');
+    assert.equal(reads(page), 1);
+    assert.equal(await page.eval("window.row.isConnected"), true);
+    // Without a pass since the start, and with nothing open.
+    await page.rules([rule('updates', paused(0)), rule(list, { held: true, evaluatedAt: null, warnings: [] }), held]);
+    await tabTo('#refresh-alerts', true);
+    await press('Enter');
+    await page.wait(drawer + ".includes('No open expiry warnings recorded')", 'empty list', 3000);
+    assert.match(await page.text('#alerts-preview'), /Not evaluated since the server started\.[\s\S]*may be out of date/);
+    await focused('#refresh-alerts');
+    await press('Escape');
+    await focused(opener);
+    assert.deepEqual(page.problems, []);
+  });
+
+  await t.test('an unreadable list falls back to the counts and never looks empty', async () => {
+    const page = await session('viewer');
+    const { press, tabTo } = keyboard(page);
+    await tabTo('#open-alerts');
+    for (const body of [null, { held: false, evaluatedAt: null, warnings: [] }, { held: true }]) {
+      await page.rules([rule('updates', paused(8)), ...(body ? [rule(list, body)] : []), held]);
+      await press('Enter');
+      await page.wait(drawer + ".includes('could not be loaded')", 'fallback', 3000);
+      assert.match(await page.text('#alerts-preview'), /8 open local warnings/);
+      assert.doesNotMatch(await page.text('#alerts-preview'), /No open/);
+      await press('Escape');
+    }
+    assert.deepEqual(page.problems, []);
+  });
+
+  await t.test('a late list cannot return after the hold, a status loss or a newer answer', async () => {
+    const page = await session('viewer');
+    const { press, tabTo } = keyboard(page);
+    await page.rules([rule('updates', paused(5)), rule(list, warnings), held]);
+    await page.eval(`(() => {
+      const call = Vernimp.api.call;
+      window.late = [];
+      Vernimp.api.call = (op, ...args) => op === 'heldExpiryWarnings'
+        ? new Promise(done => window.late.push(name => done({ ...${JSON.stringify(warnings)}, warnings: [{ kind: 'expiring', certificateName: name, expiresAt: null, lastCheckedAt: null }] })))
+        : call(op, ...args);
+    })()`);
+    await tabTo('#open-alerts');
+    await press('Enter');
+    await page.wait('window.late.length === 1', 'first read', 3000);
+    await tabTo('#refresh-alerts', true);
+    await press('Enter');
+    await page.wait('window.late.length === 2', 'second read', 3000);
+    await page.eval("window.late[1]('Newer')");
+    await page.wait(drawer + ".includes('Newer')", 'newer answer', 3000);
+    await page.eval("window.late[0]('Older')");
+    assert.doesNotMatch(await page.text('#alerts-preview'), /Older/);
+    // A lost status makes the list unknown. The recovered status reads it again.
+    await page.rules([offline]);
+    await page.eval('Vernimp.app.reload()');
+    assert.match(await page.text('#alerts-preview'), /unavailable/);
+    assert.doesNotMatch(await page.text('#alerts-preview'), /Newer/);
+    await page.rules([rule('updates', paused(5)), held]);
+    await page.eval('Vernimp.app.reload()');
+    await page.wait('window.late.length === 3', 'read after recovery', 3000);
+    await page.rules([rule('updates', free), rule('alerts', { alerts: [] }), offline]);
+    await page.eval('Vernimp.app.reload()');
+    await page.eval("window.late[2]('After the hold')");
+    assert.match(await page.text('#alerts-preview'), /The update hold has ended/);
+    assert.doesNotMatch(await page.text('#alerts-preview'), /After the hold/);
+    assert.equal(await page.exists('#main [data-action="show-expiry-warnings"]'), false);
+    assert.deepEqual(page.problems, []);
+  });
+
   await t.test('a held viewer sees stored counts, unknown and zero, then a normal refresh', async () => {
     const page = await browser.newPage();
     const { press, tabTo, focused } = keyboard(page);
@@ -418,12 +552,13 @@ test('keyboard workflows and the update hold', async t => {
     await tabTo('#open-alerts');
     await press('Enter');
     await page.wait("document.querySelector('#alerts-preview').innerText.includes('Alert details are paused')", 'team hold', 3000);
-    assert.doesNotMatch(await page.text('#alerts-preview'), /local warning/i);
+    assert.doesNotMatch(await page.text('#alerts-preview'), /local warning|expiry warning/i);
+    assert.equal(await page.exists('[data-action="show-expiry-warnings"]'), false);
     await page.rules([health, held]);
     await page.goto(dev.info.url + '/?fixture=blocked');
     await page.wait("document.querySelector('#update-held')", 'held sign-in', 3000);
     assert.equal(await page.visible('#shell'), false);
-    assert.ok(!page.requests.some(r => new URL(r.url).pathname === '/api/v1/updates'));
+    assert.ok(!page.requests.some(r => new URL(r.url).pathname.startsWith('/api/v1/updates')));
     assert.deepEqual(page.problems, []);
   });
 });

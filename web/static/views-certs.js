@@ -25,6 +25,7 @@
     renewal_too_soon: 'The CA asked for a second early replacement of this certificate. VERNIMP does not do that without a person: only one early replacement is made per certificate lifetime. The time shown is the ordinary one, and an alert asks a person to decide.',
     renewal_bounds_cross: 'This certificate lives too short to keep both limits (no renewal in the first third of its life, none in its last sixth or last three days). The earliest allowed time is used.',
   };
+  const RENEWAL_MODES = [{ value: 'auto', label: 'Use the CA’s recommended time' }, { value: 'override', label: 'Choose days before expiry' }];
   const manualSigning = (c) => c.renewalSource === 'manual' || !!c.manual;
   const orderActive = (job) => ['queued', 'running'].includes(job?.state);
   function renewalTiming(c) {
@@ -46,6 +47,12 @@
       ${c.renewalOverrideDoesNotFit && html`<small class="error-text">The chosen number of days does not fit this certificate’s lifetime.</small>`}`;
   }
   const managesInventory = () => may('manage') && !api.isSample();
+  // The same people who may pause a certificate, on the server as well. A name VERNIMP generated for an
+  // ACME client or an external CSR stays as it is.
+  const managesCertificate = (c) => !c.source && (may('manage') || c.teamManaged);
+  const renamableCertificate = (c) => managesCertificate(c) && !api.isSample();
+  const certificateRenameAction = (c) => renamableCertificate(c) &&
+    button(html`Rename…<span class="visually-hidden"> ${c.name}</span>`, { action: 'rename-certificate', data: { id: c.id } });
   function archiveAction(c, detail = false) {
     if (!managesInventory()) return '';
     if (c.source) return detail ? '' : html`<small>${c.source === 'acme_server' ? 'ACME client' : 'External CSR'} · Cannot archive</small>`;
@@ -566,7 +573,7 @@
           ${older.size > 0 && html` · ${older.size} with older versions`}${missing.size > 0 && html` · ${missing.size} with missing evidence`}</summary>
         <p>${c.currentVersion ? `Current version ${c.currentVersion}.` : 'No current version.'} Intended shows the delivery plan. Older versions are flagged only in read-backs and live checks of visible bindings. Select a service to review its binding.</p>
         ${table(['Consumer and service', 'Intended', 'Configured', 'Live check'], rows, `Certificate dependencies for ${c.name}`)}
-      </details>`, { actions: (may('manage') || c.teamManaged) && button('Review renewal options', { action: 'show-renewal', data: { id: c.id } }) });
+      </details>`, { actions: managesCertificate(c) && button('Review renewal options', { action: 'show-renewal', data: { id: c.id } }) });
   }
 
   // This is a checklist for the current sign-in, never a queue of writes.
@@ -1014,7 +1021,8 @@
         V.teamAccess(),
         may('manage') ? V.approvals.loadPeople() : null,
       ]);
-      if (c.archived) return { ...c, rows: [] };
+      const teamManaged = V.teamCanManage(teams, c.ownerTeamId);
+      if (c.archived) return { ...c, rows: [], teamManaged };
       // The global job list is capped. Fall back only if the certificate omits its order.
       const order = async () => {
         if (c.source || manualSigning(c)) return;
@@ -1056,22 +1064,19 @@
           rows.push({ consumer, binding: b, next: next.kind === 'probe' ? model.nextStep(b) : next });
         }
       }
-      return { ...c, rows, teamManaged: V.teamCanManage(teams, c.ownerTeamId), issueJob, approvals: approvals.approvals, ...issuerInfo };
+      return { ...c, rows, teamManaged, issueJob, approvals: approvals.approvals, ...issuerInfo };
     },
     busy: (c) => c.rows.some((r) => model.isActive(r.binding.deployment)) || orderActive(c.issueJob),
     render(c, route = {}) {
       const showACME = c.versions.some((v) => v.ownedAcme || v.acmeRevocation);
       const withdrawal = c.versions.find((v) => v.number === c.currentVersion)?.acmeRevocation;
-      if (c.archived) return html`${title(c.name, c.names.join(', '), archiveAction(c))}
+      if (c.archived) return html`${title(c.name, c.names.join(', '), html`${certificateRenameAction(c)}${archiveAction(c)}`)}
         <p class="notice">Archived · Renewal and delivery are paused. Previously issued certificates have not been revoked by archiving.</p>
         ${panel('Versions', c.versions.length ? table(['Version', 'Issued', 'Valid until', 'SHA-256 fingerprint', ...(showACME ? ['Revocation'] : [])],
           c.versions.map(v => [v.number, when(v.issuedAt), date(v.notAfter), fingerprint(v.fingerprint), ...(showACME ? [acmeVersionAction(v)] : [])]), 'Archived versions') : 'No versions issued.')}`;
       if (route.remove && !c.source && managesInventory()) return removalReview(c);
       const recovery = c.issueJob ? model.issueRecovery(c.issueJob, c.adcsRequest) : c.adcsRequest?.canRecover ? 'adcs_recover' : '';
       const primary = certificatePrimary(c, c.rows, c.issueJob, recovery);
-      const reissueHold = orderActive(c.issueJob) ? 'An order is already in progress.'
-        : recovery === 'adcs_recover' ? 'Review the existing AD CS request first.'
-        : recovery === 'collect' ? 'Collect the submitted order first.' : '';
       const manual = manualSigning(c);
       const act = ['none', 'wait', 'review'].includes(primary.kind) ? ''
         : primary.kind === 'setup' ? V.firstSetup.control(primary.row.consumer, primary.row.binding)
@@ -1080,7 +1085,7 @@
         : primary.kind === 'retry-job' ? button(primary.label, { action: 'retry-job', data: { job: primary.job.id, kind: primary.job.kind, label: `Order for ${c.name}` }, tone: 'primary', allowed: primary.allowed, reason: primary.reason })
         : button(primary.label, { action: primary.kind, data: { consumer: primary.row.consumer.id, binding: primary.row.binding.id, deployment: model.bindingDelivery(primary.row.binding)?.id || '', version: primary.row.next.version || '' }, tone: 'primary', allowed: primary.allowed, reason: primary.reason });
       const canDownloadBundle = !c.source && may('manage');
-      return html`${title(c.name, c.names.join(', '), html`${act}${V.replacements?.namesAction(c)}${archiveAction(c, true)}`)}
+      return html`${title(c.name, c.names.join(', '), html`${act}${certificateRenameAction(c)}${V.replacements?.namesAction(c)}${archiveAction(c, true)}`)}
         ${c.revisionLinks?.map((link) => html`<p class="break">${link.original ? 'Original certificate' : 'Revision'} · <a href="#certificates/${encodeURIComponent(link.id)}">${link.name}</a>${link.archived && ' (archived)'}</p>`)}
         ${c.source && managesInventory() && html`<p class="muted">${c.source === 'acme_server'
           ? 'An ACME client enrolled this certificate. Client enrollments cannot be archived here.'
@@ -1096,7 +1101,8 @@
           ['Current version', c.currentVersion || 'None yet', c.issueJob?.state === 'succeeded' && html`<a href="#jobs/${c.issueJob.id}">Latest order</a>`],
           ['Status', V.ui.certificateStatus(c), c.notAfter ? html`${c.state === 'expired' ? 'Expired' : 'Expires'} ${when(c.notAfter)}` : ''],
           [manual ? 'CSR preparation' : 'Renewal starts', V.ui.certificateSchedule(c),
-            html`${(c.paused || c.source || manual || c.renewalProblem || c.renewalOverrideDoesNotFit) && renewalTiming(c)}${!c.source && (may('manage') || c.teamManaged) && html`<span class="actions"><button type="button" class="link" data-action="show-renewal">Renewal options</button></span>`}`],
+            html`${(c.paused || c.source || manual || c.renewalProblem || c.renewalOverrideDoesNotFit) && renewalTiming(c)}
+              ${managesCertificate(c) && html`<span class="actions">${button('Renewal options', { tone: 'link', action: 'show-renewal', data: { id: c.id } })}</span>`}`],
         ])}
         ${c.adcsRequest && adcsRequestPanel(c.issueJob && c.adcsRequest.jobId !== c.issueJob.id ? { ...c.adcsRequest, canRecover: false } : c.adcsRequest)}
         ${c.issueJob && c.issueJob.state !== 'succeeded' && panel('Latest order', html`<dl class="definition">
@@ -1145,18 +1151,7 @@
             : html`${!c.renewalProblem && !c.renewalOverrideDoesNotFit && renewalTiming(c)} Repeated failures pause retries and raise an alert.`}</dd></div>
         </dl>`)}
         ${!c.issuingCa && !manual && !c.adcsProfile && dnsPlanPanel(c.plan, c.planError, c.id)}
-        </details>
-        ${!c.source && html`<section class="admin-zone" aria-labelledby="force-renewal-heading">
-          <div class="panel-title"><h2 id="force-renewal-heading" tabindex="-1">Renewal options</h2>${!c.teamManaged && chip('warning', 'Admin only')}</div>
-          ${manual ? '' : c.issuingCa ? html`<p><strong>Reissue</strong> asks the CA to sign a new certificate version now.</p>`
-            : html`<p><strong>Reissue</strong> creates a new certificate version and counts against the CA’s rate limits. To send an existing version again, use Redeploy a version under Where it is delivered.</p>`}
-          <div class="admin-zone-row">
-            ${!manual && button('Reissue…', { action: 'force-renew', data: { id: c.id, name: c.name }, allowed: !!c.actions.forceRenew?.allowed && !reissueHold && c.versions.length > 0,
-              reason: !may('manage') && !c.teamManaged ? roleReason('manage')
-                : !c.versions.length ? 'Issue the certificate first. Reissue replaces an existing version.' : reissueHold || c.actions.forceRenew?.reason || roleReason('manage') })}
-            ${button(c.paused ? 'Resume renewal' : 'Pause renewal', { action: 'pause-certificate', data: { id: c.id, paused: String(!c.paused) }, allowed: may('manage') || c.teamManaged, reason: V.ui.role() === 'scoped' ? 'Manage access to the owner team is required.' : roleReason('manage') })}
-          </div>
-        </section>`}`;
+        </details>`;
     },
   };
 
@@ -1303,7 +1298,7 @@
               hint: 'For each name, VERNIMP uses the selected provider with the closest matching zone.' },
             { ...identity.key(v), column: 'right', section: 'Key and renewal', half: true },
             { name: 'renewalMode', column: 'right', label: 'When to renew', type: 'select', required: true, half: true, value: 'auto', noPlaceholder: true,
-              options: [{ value: 'auto', label: 'Use the CA’s recommended time' }, { value: 'override', label: 'Choose days before expiry' }],
+              options: RENEWAL_MODES,
               hint: 'VERNIMP uses the certificate’s lifetime when the CA supplies no renewal window.' },
             { name: 'renewBeforeDays', column: 'right', label: 'Days before expiry', type: 'number', required: true, min: 1, max: 60, showWhen: (v) => v.renewalMode === 'override', hint: '1 to 60 days. The number must fit inside the certificate’s lifetime.' },
             environmentField(v),
@@ -2590,7 +2585,34 @@
   const removableConsumer = (c) => may('manage') && !api.isSample() && !systemManaged(c);
   // Only the label changes, so the same administrators who may remove a consumer may rename it.
   const renamableConsumer = removableConsumer;
-  const CONSUMER_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
+  // The server's rule for the name of a consumer or a certificate.
+  const OBJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
+  // `shown` goes along with the new name, so the server can refuse to overwrite a newer one. `approval` is
+  // the standing approval that is given again with the new name (V.approvals.standingRename), if any.
+  function renameDialog(kind, shown, explanation, send, approval) {
+    const root = openModal(html`<h2 class="break" id="modal-title">Rename ${shown}</h2>
+      <p>${explanation}</p>${approval?.summary}
+      <div id="rename-${kind}-form"></div>`);
+    const host = $(`#rename-${kind}-form`, root);
+    V.forms.mount(host, {
+      id: `rename-${kind}`, labelledBy: 'modal-title', submit: approval ? 'Rename and approve' : 'Rename', onCancel: closeModal,
+      intro: approval?.note, clearAfterAttempt: ['ownPassword'],
+      fields: [{ name: 'name', label: 'Name', type: 'text', required: true, value: shown,
+        hint: 'Up to 64 letters, digits, spaces, dots, hyphens or underscores. Start with a letter or digit.',
+        validate: (value) => {
+          const name = String(value).trim();
+          if (!OBJECT_NAME.test(name)) return 'Use up to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.';
+          return name === shown ? 'Enter a different name, or choose Cancel.' : '';
+        } }, ...(approval?.fields || [])],
+      onSubmit: ({ name, ...values }) => send({ name: String(name).trim(), currentName: shown }, values, host),
+      onSuccess(_result, { name }) {
+        closeModal();
+        toast(`Renamed to ${String(name).trim()}.${approval ? ' The standing approval covers the new name.' : ''}`, { tone: 'success' });
+        return V.app.reload();
+      },
+    });
+    V.ui.focusEditor(root);
+  }
   /**
    * Whether removal can succeed, said before anyone types a name. The server's own field wins when it
    * sends one (removable, removalBlockedReason); otherwise bindings and the deliveries this page read
@@ -2853,18 +2875,74 @@
       request: () => ['forceRenew', { params: { id: c.id }, body: { delivery: 'later' } }],
     };
   }
+  // The page behind an open dialog is covered, and so is a toast. The dialog says what failed.
+  function renewalError(button, text) {
+    const node = button.isConnected && $('#renewal-options-error', button.closest('dialog'));
+    if (!node) return text && toast(text, { tone: 'error' });
+    node.textContent = text;
+    // The button was disabled while it worked, which drops the focus.
+    if (text) button.focus();
+  }
+  // One dialog at a time. The next one may listen for close, so it opens after this one has closed.
+  async function leaveRenewalOptions(modal, certificateId) {
+    const closed = new Promise((resolve) => modal.addEventListener('close', resolve, { once: true }));
+    V.ui.requestModalClose();
+    await closed;
+    return !modal.open && current()?.id === certificateId;
+  }
+  V.actions.register('renewal-timing', async (button) => {
+    const modal = button.closest('dialog');
+    const c = current();
+    if (!modal?.open || c?.id !== button.dataset.id || !managesCertificate(c)) return;
+    if (!await leaveRenewalOptions(modal, c.id)) return;
+    const manual = manualSigning(c);
+    const shown = c.renewBeforeDays || 0;
+    const days = { name: 'renewBeforeDays', type: 'number', required: true, min: 1, value: shown || '' };
+    const root = openModal(html`<h2 id="modal-title">Change renewal timing</h2>
+      <p class="break">${c.name}</p>
+      <p>${manual ? 'If the new day has already passed, VERNIMP prepares the CSR at its next check.'
+        : 'Saving places no order. If the new day has already passed, renewal is due at the next check. Approvals apply as before.'}</p>
+      <div id="renewal-timing-form"></div>`);
+    V.forms.mount($('#renewal-timing-form', root), {
+      id: 'renewal-timing', labelledBy: 'modal-title', submit: 'Save', onCancel: closeModal,
+      fields: manual ? [{ ...days, label: 'Prepare renewal this many days before expiry', max: 365, hint: '1 to 365 days.' }] : [
+        { name: 'renewalMode', label: 'When to renew', type: 'select', required: true, noPlaceholder: true, value: shown ? 'override' : 'auto', options: RENEWAL_MODES },
+        { ...days, label: 'Days before expiry', max: 60, showWhen: (v) => v.renewalMode === 'override',
+          hint: '1 to 60 days. The number must fit inside the certificate’s lifetime.' },
+      ],
+      onSubmit: (v) => api.call('setRenewalTiming', { params: { id: c.id }, body: {
+        renewBeforeDays: manual || v.renewalMode === 'override' ? Number(v.renewBeforeDays) : 0, currentRenewBeforeDays: shown } }),
+      onSuccess() {
+        closeModal();
+        toast('Renewal timing saved.', { tone: 'success' });
+        return refresh();
+      },
+    });
+    V.ui.focusEditor(root);
+  });
   V.actions.register('force-renew', async (button) => {
     const c = current();
     const certificateId = button.dataset.id;
+    const modal = button.closest('dialog');
+    if (!modal?.open || c?.id !== certificateId) return;
     const previewQuestion = { action: 'reissue_deliver', certificateId };
     const request = (body) => ['forceRenew', { params: { id: certificateId }, body }];
     const issueText = c.issuingCa ? 'The CA signs a new version.' : 'A new CA order counts against the CA’s rate limits.';
     const later = reissueLater({ id: certificateId, name: button.dataset.name }, issueText);
     let preview;
     if (may('manage')) {
-      try { preview = await V.approvals.need(previewQuestion); }
-      catch (error) { toast(V.forms.explain(error, { write: false }), { tone: 'error' }); return; }
+      button.disabled = true;
+      renewalError(button, '');
+      try {
+        preview = await V.approvals.need(previewQuestion);
+        button.disabled = false;
+      } catch (error) {
+        button.disabled = false;
+        renewalError(button, V.forms.explain(error, { write: false }));
+        return;
+      }
     }
+    if (!modal.open || !button.isConnected) return;
     const plan = preview?.reissue;
     const targets = plan?.targets || [];
     const names = targets.map((target) => target.consumerName).join(', ');
@@ -2880,6 +2958,7 @@
       request: (_, grant) => request(combined ? { delivery: 'after_reissue', approvalId: grant.id } : undefined),
       alternative: later,
     } : later;
+    if (!await leaveRenewalOptions(modal, certificateId)) return;
     return pieces.confirmAction({
       ...spec,
       done: 'Reissue started.',
@@ -2887,15 +2966,72 @@
       after: refresh,
     });
   });
-  V.actions.register('show-renewal', () => $('#force-renewal-heading')?.focus());
+  V.actions.register('show-renewal', (el) => {
+    const c = current();
+    if (!c || c.id !== el.dataset.id || c.archived || !managesCertificate(c)) return;
+    const recovery = c.issueJob ? model.issueRecovery(c.issueJob, c.adcsRequest) : c.adcsRequest?.canRecover ? 'adcs_recover' : '';
+    const reissueHold = orderActive(c.issueJob) ? 'An order is already in progress.'
+      : recovery === 'adcs_recover' ? 'Review the existing AD CS request first.'
+      : recovery === 'collect' ? 'Collect the submitted order first.' : '';
+    const manual = manualSigning(c);
+    // Closing returns focus to the button that opened the dialog, also where a click does not focus it.
+    el.focus({ preventScroll: true });
+    const note = c.paused || manual || (c.renewalSource !== 'held' && !PLAN_NOTES[c.renewalProblem]) ? renewalTiming(c)
+      : c.renewalSource === 'held' ? 'Automatic orders are on hold. Use Reissue after repairing the CA account. A new account requires a new CA profile, certificate and binding review.' : '';
+    const root = openModal(html`<h2 id="modal-title" tabindex="-1">Renewal options</h2>
+      <p class="break">${c.name} ${!c.teamManaged && chip('warning', 'Admin only')}</p>
+      ${facts([[manual ? 'CSR preparation' : 'Renewal starts', V.ui.certificateSchedule(c), note]])}
+      ${manual ? '' : c.issuingCa ? html`<p><strong>Reissue</strong> asks the CA to sign a new certificate version now.</p>`
+        : html`<p><strong>Reissue</strong> creates a new certificate version and counts against the CA’s rate limits. To send an existing version again, use Redeploy a version under Where it is delivered.</p>`}
+      <p><strong>Change timing</strong> ${manual ? 'sets how many days before expiry VERNIMP prepares the next CSR.' : 'sets how many days before expiry VERNIMP renews, or follows the CA’s recommended time.'}</p>
+      ${!c.paused && html`<p><strong>Pause renewal</strong> stops automatic renewal and delivery. Work already queued can continue.</p>`}
+      <p class="form-error" id="renewal-options-error" role="alert"></p>
+      <div class="admin-zone-row">
+        ${!manual && button('Reissue…', { action: 'force-renew', data: { id: c.id, name: c.name }, allowed: !!c.actions.forceRenew?.allowed && !reissueHold && c.versions.length > 0,
+          reason: !c.versions.length ? 'Issue the certificate first. Reissue replaces an existing version.' : reissueHold || c.actions.forceRenew?.reason || roleReason('manage') })}
+        ${button('Change timing…', { action: 'renewal-timing', data: { id: c.id } })}
+        ${button(c.paused ? 'Resume renewal' : 'Pause renewal', { action: 'pause-certificate', data: { id: c.id, paused: String(!c.paused) } })}
+      </div>
+      <div class="dialog-footer">${button('Close', { action: 'cancel-editor' })}</div>`);
+    $('#modal-title', root).focus();
+  });
   V.actions.register('pause-certificate', async (button) => {
+    const paused = button.dataset.paused === 'true';
+    button.disabled = true;
+    renewalError(button, '');
     try {
-      await api.call('pauseCertificate', { params: { id: button.dataset.id }, body: { paused: button.dataset.paused === 'true' } });
-      toast(button.dataset.paused === 'true' ? 'Renewal paused.' : 'Renewal resumed.');
-      refresh();
+      await api.call('pauseCertificate', { params: { id: button.dataset.id }, body: { paused } });
     } catch (error) {
-      toast(V.forms.explain(error), { tone: 'error' });
+      button.disabled = false;
+      renewalError(button, V.forms.explain(error));
+      return;
     }
+    // Escape may have closed the dialog, or another one may be open by now.
+    if (button.isConnected && button.closest('dialog')?.open) V.ui.requestModalClose();
+    toast(paused ? 'Renewal paused.' : 'Renewal resumed.', { tone: 'success' });
+    return refresh();
+  });
+  V.actions.register('rename-certificate', async (el) => {
+    const c = current();
+    if (!c || c.id !== el.dataset.id || !renamableCertificate(c)) return;
+    const heading = html`<h2 class="break" id="modal-title" tabindex="-1">Rename ${c.name}</h2>`;
+    const root = openModal(html`${heading}<p class="muted" role="status">Checking for a standing approval…</p>`);
+    const opening = root.firstElementChild;
+    const stop = (message) => {
+      put(root, html`${heading}${message}<div class="dialog-footer"><button type="button" id="action-cancel">Close</button></div>`);
+      $('#action-cancel', root).onclick = closeModal;
+      $('#action-cancel', root).focus();
+    };
+    let approval, problem;
+    try { approval = await V.approvals.standingRename(c); } catch (error) { problem = error; }
+    if (!root.closest('dialog').open || root.firstElementChild !== opening) return;
+    if (problem) return stop(html`<p class="error-text" role="alert">${V.forms.explain(problem, { write: false })}</p><p>Nothing was changed. Close this dialog and try again.</p>`);
+    if (approval?.refused) return stop(html`<p>A standing approval lets VERNIMP renew or deliver this certificate without anyone present. The approval names the certificate, so it has to be given again with a new name.</p>
+      <p>Only a global administrator can do this. Ask one to rename the certificate here.</p>`);
+    const kept = 'DNS names, versions, bindings, the renewal schedule and history stay with this certificate. Nothing changes at the CA or on any system.';
+    if (approval) return renameDialog('certificate', c.name, kept, approval.send, approval);
+    renameDialog('certificate', c.name, `Only the name shown in VERNIMP changes. ${kept}`,
+      (body) => api.call('renameCertificate', { params: { id: c.id }, body }));
   });
   V.actions.register('pause-consumer', async (button) => {
     const data = current();
@@ -2953,26 +3089,9 @@
     const data = current();
     const consumer = data?.consumers?.find((c) => c.id === el.dataset.id) || data;
     if (!consumer || consumer.id !== el.dataset.id || !renamableConsumer(consumer)) return;
-    const shown = consumer.name;
-    const root = openModal(html`<h2 class="break" id="modal-title">Rename ${shown}</h2>
-      <p>Only the name shown in VERNIMP changes. Bindings, renewal and delivery schedules, history, approvals and team access stay with this consumer. Nothing changes on the system.</p>
-      <div id="rename-consumer-form"></div>`);
-    V.forms.mount($('#rename-consumer-form', root), {
-      id: 'rename-consumer', labelledBy: 'modal-title', submit: 'Rename', onCancel: closeModal,
-      fields: [{ name: 'name', label: 'Name', type: 'text', required: true, value: shown,
-        hint: 'Up to 64 letters, digits, spaces, dots, hyphens or underscores. Start with a letter or digit.',
-        validate: (value) => {
-          const name = String(value).trim();
-          if (!CONSUMER_NAME.test(name)) return 'Use up to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.';
-          return name === shown ? 'Enter a different name, or choose Cancel.' : '';
-        } }],
-      onSubmit: ({ name }) => api.call('renameConsumer', { params: { id: consumer.id }, body: { name: String(name).trim(), currentName: shown } }),
-      onSuccess(_result, { name }) {
-        closeModal();
-        toast(`Renamed to ${String(name).trim()}.`, { tone: 'success' });
-        return V.app.reload();
-      },
-    });
+    renameDialog('consumer', consumer.name,
+      'Only the name shown in VERNIMP changes. Bindings, renewal and delivery schedules, history, approvals and team access stay with this consumer. Nothing changes on the system.',
+      (body) => api.call('renameConsumer', { params: { id: consumer.id }, body }));
   });
   V.actions.register('archive-consumer', (el) => {
     const c = current();

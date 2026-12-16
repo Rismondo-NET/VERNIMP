@@ -14,7 +14,10 @@ function consoleFor(role, scripts, origin = 'https://console.example.test') {
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin }, URL, URLSearchParams, Intl });
   for (const script of ['ui', 'inventory', ...scripts]) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
-    if (script === 'ui') V.ui.openModal = (html) => { V.modal = html.text; };
+    if (script === 'ui') V.ui.openModal = (html) => {
+      V.modal = html.text;
+      return { querySelector: () => ({ focus() {} }) };
+    };
   }
   return V;
 }
@@ -125,7 +128,13 @@ function renewalConsole(role = 'admin') {
       certificates: [{ ...renewalCertificate, ...fields }], ...extra };
     return V.views.overview.render(V.current.data).text;
   };
-  return { V, answers, calls, detail, overview };
+  // What the Renewal options button of the page last rendered shows.
+  const renewalOptions = () => {
+    V.modal = '';
+    V.actions.run('show-renewal', { dataset: { id: 'cert' }, focus() {} });
+    return V.modal;
+  };
+  return { V, answers, calls, detail, overview, renewalOptions };
 }
 
 test('certificate removal is discoverable in Overview, inventory and certificate details without bypassing bindings', async () => {
@@ -176,7 +185,7 @@ test('one endpoint alert links directly to the failed binding and keeps future d
 });
 
 test('certificate follows its own order beyond the 500 newest jobs, including queued retries with a valid version', async () => {
-  const { V, answers, calls, detail } = renewalConsole();
+  const { V, answers, calls, detail, renewalOptions } = renewalConsole();
   answers.jobs.jobs = Array.from({ length: 500 }, (_, i) => ({ ...renewalJob, id: 'other' + i, subjectId: 'other' }));
   const nextRunAt = '2026-03-03T08:30:00Z';
   const queued = await detail({ latestIssueJob: { ...renewalJob, state: 'queued', nextRunAt } });
@@ -184,7 +193,8 @@ test('certificate follows its own order beyond the 500 newest jobs, including qu
   assert.match(queued, /In progress\./);
   assert.match(queued, /href="#jobs\/order"/);
   assert.match(queued, /Next attempt[\s\S]*datetime="2026-03-03T08:30:00Z"/);
-  assert.match(queued, /disabled[^>]*data-action="force-renew"/);
+  assert.doesNotMatch(queued, /data-action="force-renew"/, 'Reissue is in the Renewal options dialog');
+  assert.match(renewalOptions(), /disabled[^>]*data-action="force-renew"[\s\S]*An order is already in progress\./);
   assert.doesNotMatch(queued, /data-action="retry-job"|Choose a destination/);
   assert.ok(!calls.includes('jobs'), 'certificate detail already identified the order');
   answers.jobs.jobs = [renewalJob];
@@ -280,7 +290,7 @@ test('a parked order uses its named approval, preserves role limits, and keeps r
 });
 
 test('job retry follows the certificate permission across all destinations and refuses clock holds and terminal AD CS requests', async () => {
-  const { V, answers, detail } = renewalConsole('scoped');
+  const { V, answers, detail, renewalOptions } = renewalConsole('scoped');
   Object.assign(answers, { certificates: { certificates: [renewalCertificate] }, consumers: { consumers: [] },
     deployments: { deployments: [] }, certificate: renewalCertificate, job: { ...renewalJob, steps: [] } });
   const jobPage = async () => V.views.job.render(await V.views.job.load({ id: 'order' })).text;
@@ -305,13 +315,16 @@ test('job retry follows the certificate permission across all destinations and r
     assert.match(await jobPage(), retry);
     assert.match(await detail({ adcsRequest, latestIssueJob: renewalJob }), retry);
   }
-  const old = await detail({ latestIssueJob: renewalJob, adcsRequest: { state: 'unknown', canRecover: true, jobId: 'older' } });
+  answers.teamAccess = { teams: [{ id: 'team', access: 'manage' }] };
+  const old = await detail({ ownerTeamId: 'team', latestIssueJob: renewalJob, adcsRequest: { state: 'unknown', canRecover: true, jobId: 'older' } });
   assert.match(old, retry);
-  assert.doesNotMatch(old, /disabled[^>]*data-action="force-renew"/);
+  const blocked = renewalOptions();
+  assert.match(blocked, /data-action="force-renew"/);
+  assert.doesNotMatch(blocked, /disabled[^>]*data-action="force-renew"/);
 });
 
 test('certificate, job and alert agree on collecting submitted orders and closed orders', async () => {
-  const { V, detail } = renewalConsole();
+  const { V, detail, renewalOptions } = renewalConsole();
   const alert = { id: 'a', objectType: 'certificate', objectId: 'cert', state: 'open', condition: 'approval_missing' };
   const alerts = (jobs, condition = alert.condition) => V.views.alerts.render({
     certificates: [renewalCertificate], jobs, alerts: [{ ...alert, condition }] }).text;
@@ -338,7 +351,7 @@ test('certificate, job and alert agree on collecting submitted orders and closed
       assert.equal(/data-action="(?:retry-job|approve-alert-job)"/.test(markup), issueRecovery === 'collect');
     }
     if (issueRecovery === 'collect') {
-      assert.match(page, /disabled[^>]*data-action="force-renew"/);
+      assert.match(renewalOptions(), /disabled[^>]*data-action="force-renew"[\s\S]*Collect the submitted order first\./);
       let spec;
       V.pieces.confirmAction = (s) => { spec = s; };
       V.actions.run('retry-job', { dataset: { job: 'order', kind: 'issue' } });
@@ -346,6 +359,55 @@ test('certificate, job and alert agree on collecting submitted orders and closed
       assert.equal(spec.request()[0], 'retryJob');
     }
   }
+});
+
+test('renewal options and Rename follow the rights to the certificate, and generated names keep theirs', async () => {
+  const actions = /show-renewal|force-renew|pause-certificate|rename-certificate/;
+  for (const role of ['viewer', 'operator']) {
+    const { detail, renewalOptions } = renewalConsole(role);
+    const page = await detail();
+    assert.match(page, /Renewal starts/, role);
+    assert.doesNotMatch(page, actions, role);
+    assert.equal(renewalOptions(), '', role + ' cannot open the dialog');
+  }
+  const admin = renewalConsole();
+  const page = await admin.detail();
+  assert.match(page, /data-action="show-renewal" data-id="cert"/);
+  assert.match(page, /page-title-actions[\s\S]*data-action="rename-certificate" data-id="cert">Rename…/);
+  assert.doesNotMatch(page, /force-renew|pause-certificate|admin-zone/, 'the old section is gone');
+  const options = admin.renewalOptions();
+  assert.match(options, /id="modal-title"[^>]*>Renewal options<[\s\S]*Site[\s\S]*Admin only[\s\S]*Renewal starts[\s\S]*datetime="2026-03-01T10:15:00Z"/);
+  assert.match(options, /counts against the CA’s rate limits[\s\S]*data-action="force-renew"[^>]*>Reissue…[\s\S]*data-action="renewal-timing"[^>]*>Change timing…[\s\S]*data-paused="true">Pause renewal/);
+  assert.doesNotMatch(options, /disabled/);
+
+  await admin.detail({ versions: [], currentVersion: 0 });
+  assert.match(admin.renewalOptions(), /disabled aria-describedby="[^"]+" data-action="force-renew"[\s\S]*class="reason"[^>]*>Issue the certificate first\./);
+  await admin.detail({ actions: { forceRenew: { allowed: false, reason: 'The order limit is reached.' } } });
+  assert.match(admin.renewalOptions(), /disabled[^>]*data-action="force-renew"[\s\S]*The order limit is reached\./);
+  await admin.detail({ renewalSource: 'override', renewBeforeDays: 30 });
+  assert.match(admin.renewalOptions(), /Set to 30 days before expiry\./);
+  // The page already shows this note under its own id.
+  await admin.detail({ renewalProblem: 'renewal_too_soon' });
+  assert.doesNotMatch(admin.renewalOptions(), /renewal-plan-note/);
+  await admin.detail({ renewalSource: 'held', renewalStartsAt: undefined });
+  assert.match(admin.renewalOptions(), /On hold[\s\S]*Automatic orders are on hold/);
+  for (const source of ['csr', 'acme_server']) {
+    assert.doesNotMatch(await admin.detail({ source }), actions, source);
+    assert.equal(admin.renewalOptions(), '', source);
+  }
+  const archived = await admin.detail({ archived: true });
+  assert.match(archived, /rename-certificate/);
+  assert.doesNotMatch(archived, /show-renewal/);
+
+  const manager = renewalConsole('scoped');
+  manager.answers.teamAccess = { teams: [{ id: 'team', access: 'manage' }] };
+  assert.match(await manager.detail({ ownerTeamId: 'team' }), /show-renewal[\s\S]*/);
+  assert.match(manager.V.views.certificate.render(manager.V.current.data).text, /rename-certificate/);
+  const owned = manager.renewalOptions();
+  assert.match(owned, /force-renew[\s\S]*pause-certificate/);
+  assert.doesNotMatch(owned, /Admin only|disabled/);
+  manager.answers.teamAccess = { teams: [{ id: 'team', access: 'read' }] };
+  assert.doesNotMatch(await manager.detail({ ownerTeamId: 'team' }), actions);
 });
 
 test('overview reads jobs for first orders and early reissues before renewal is due', async () => {
@@ -369,7 +431,7 @@ test('overview reads jobs for first orders and early reissues before renewal is 
 });
 
 test('manual renewal gives the current CSR priority and never offers automatic issuance to a scoped reader', async () => {
-  const { answers, detail } = renewalConsole();
+  const { answers, detail, renewalOptions } = renewalConsole();
   const manual = { renewalSource: 'manual', renewBeforeDays: 23 };
   answers.caProfiles.caProfiles = [{ id: 'ca', name: 'CA', source: 'manual' }];
   answers.manualCertificate = { pending: { id: 'request', createdAt: renewalAt } };
@@ -377,6 +439,9 @@ test('manual renewal gives the current CSR priority and never offers automatic i
   assert.ok(page.indexOf('Awaiting signature') < page.indexOf('Where it is delivered'));
   assert.match(page, /data-action="manual-csr-upload"/);
   assert.doesNotMatch(page, /data-action="force-renew"|A fresh CSR is prepared/);
+  const options = renewalOptions();
+  assert.match(options, /CSR preparation[\s\S]*The CSR is ready for signing\.[\s\S]*data-action="pause-certificate"/);
+  assert.doesNotMatch(options, /Reissue|force-renew/);
   answers.manualCertificate = { renewalCSRCancelled: true };
   const cancelled = await detail(manual);
   assert.match(cancelled, /Generate CSR/);
@@ -389,7 +454,7 @@ test('manual renewal gives the current CSR priority and never offers automatic i
 });
 
 test('overdue approval takes precedence over an active but incomplete grant, with the exact server deadline', async () => {
-  const { V, answers, detail, overview } = renewalConsole();
+  const { V, answers, detail, overview, renewalOptions } = renewalConsole();
   const overdue = { environment: 'production', approvalNeededBy: '2026-03-01T09:30:00Z' };
   answers.approvals.approvals = [{ id: 'grant', certificateId: 'cert', kind: 'standing', state: 'active',
     bindingIds: [], actions: ['deliver'], createdAt: renewalAt }];
@@ -403,7 +468,7 @@ test('overdue approval takes precedence over an active but incomplete grant, wit
   assert.match(V.causes.approvalDueSentence({ evidence: { neededBy: overdue.approvalNeededBy } }), /deadline was/);
   assert.equal((work.match(/data-action="standing-approval"/g) || []).length, 1);
   const paused = await detail({ ...overdue, state: 'paused', paused: true });
-  assert.match(paused, /Resume renewal/);
+  assert.match(renewalOptions(), /Paused[\s\S]*already queued[\s\S]*data-paused="false">Resume renewal/);
   assert.match(paused, /already queued/);
   assert.doesNotMatch(paused, /Approval overdue|Give an approval by/);
 });

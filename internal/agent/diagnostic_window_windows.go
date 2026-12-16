@@ -3,8 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
-	"os"
 	"runtime"
 	"unsafe"
 
@@ -13,20 +13,87 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Keep the report in the interactive administrator's process. No path, URL,
-// certificate name or report data comes from the tray user.
-func (w *trayWindow) showInstalledDiagnostics() bool {
-	tray := installedTray()
-	if tray.running == nil {
-		return false
+// Every refusal before the elevated window opens has the same two facts.
+const nothingInspected = "Nothing was inspected and nothing was sent."
+
+var (
+	noticeForeignTray = trayNotice{title: "This isn’t the installed tray", tone: toneRefused,
+		text: nothingInspected + " Exit this tray. The installed tray starts at the next Windows sign-in."}
+	noticeUnreadableTray = trayNotice{title: "The installed tray can’t be checked", tone: toneRefused, retry: true,
+		text: nothingInspected + " The agent may be updating. Wait a minute, then try again. If this stays, exit this tray. The installed tray starts at the next Windows sign-in."}
+	noticeReplacedTray = trayNotice{title: "The agent was updated", tone: toneWaiting,
+		text: nothingInspected + " This older tray closes and starts again as the installed version. Then open the inspection again."}
+	noticeStuckTray = trayNotice{title: "The updated tray didn’t start", tone: toneRefused, retry: true,
+		text: nothingInspected + " Try again, or exit this older tray. The installed tray starts at the next Windows sign-in."}
+	noticeOpenInspection = trayNotice{title: "An inspection is already open", tone: toneWaiting,
+		text: "Close the Certificates and bindings window before you open another."}
+	noticeDeclined = trayNotice{title: "Administrator access wasn’t allowed", tone: toneRefused, retry: true,
+		text: nothingInspected + " The Windows prompt was declined, or this account can’t approve it. Choose Try again, or ask an administrator."}
+	noticeLostDraft = trayNotice{page: statusRequests, title: "The selection can’t be used", tone: toneRefused,
+		text: "Nothing was sent. A request may be waiting, or the selection expired. Check your requests, then inspect again."}
+)
+
+// Windows reports a declined prompt with its own code. Give every other
+// failure its number instead of guessing at a policy.
+func inspectionRefused(err error) trayNotice {
+	if errors.Is(err, windows.ERROR_CANCELLED) {
+		return noticeDeclined
 	}
-	exe := tray.paths.trayExecutable()
-	if current := trayImageInfo(exe); current == nil || !os.SameFile(tray.running, current) {
-		return false
+	n := trayNotice{title: "Windows didn’t start the inspection", tone: toneRefused, retry: true,
+		text: nothingInspected + " Windows gave no reason. Try again."}
+	var code windows.Errno
+	if errors.As(err, &code) && code != 0 {
+		if code == windows.ERROR_ACCESS_DISABLED_BY_POLICY {
+			n.retry = false // Trying again can't change a policy.
+			n.text = fmt.Sprintf("%s A Windows policy blocked it. Ask an administrator about Windows error %d.", nothingInspected, uint32(code))
+			return n
+		}
+		n.text = fmt.Sprintf("%s If it keeps failing, give an administrator Windows error %d.", nothingInspected, uint32(code))
+	}
+	return n
+}
+
+// startElevated asks Windows for administrator access. The caller passes
+// only the checked installed image and its fixed command.
+func startElevated(owner windows.Handle, exe, args, directory string) (windows.Handle, error) {
+	info := shellExecuteInfo{
+		// SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI.
+		// The last one leaves a refusal to this window, which names the cause.
+		mask: 0x40 | 0x100 | 0x400,
+		hwnd: owner, verb: windows.StringToUTF16Ptr("runas"),
+		file: windows.StringToUTF16Ptr(exe), parameters: windows.StringToUTF16Ptr(args),
+		directory: windows.StringToUTF16Ptr(directory), show: windows.SW_SHOWNORMAL,
+	}
+	info.size = uint32(unsafe.Sizeof(info))
+	if ok, _, err := shellExecuteEx.Call(uintptr(unsafe.Pointer(&info))); ok == 0 {
+		return 0, err
+	}
+	if info.process == 0 {
+		return 0, errors.New("windows returned no process")
+	}
+	return info.process, nil
+}
+
+// Keep the report in the interactive administrator's process. No path, URL,
+// certificate name or report data comes from the tray user. An empty notice
+// means that the elevated window was started.
+func (w *trayWindow) showInstalledDiagnostics() trayNotice {
+	w.reloadMu.Lock()
+	image, paths := w.reload.image(), w.reload.paths
+	if image == trayImageReplaced {
+		w.reloadAsked = true // The polling goroutine starts the installed tray.
+	}
+	w.reloadMu.Unlock()
+	switch image {
+	case trayImageForeign:
+		return noticeForeignTray
+	case trayImageUnknown:
+		return noticeUnreadableTray
+	case trayImageReplaced:
+		return noticeReplacedTray
 	}
 	if w.inspection != nil {
-		w.dialog("Close the current inspection before opening another.")
-		return true
+		return noticeOpenInspection
 	}
 	s := w.snapshot()
 	review := draftReview{host: s.Hostname, server: s.Server, scope: s.RequestScope, opened: w.clock.Now()}
@@ -36,32 +103,26 @@ func (w *trayWindow) showInstalledDiagnostics() bool {
 	if pipeErr == nil {
 		args += " " + id
 	}
-	info := shellExecuteInfo{
-		mask: 0x40 | 0x100, // SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC
-		hwnd: w.hwnd, verb: windows.StringToUTF16Ptr("runas"),
-		file: windows.StringToUTF16Ptr(exe), parameters: windows.StringToUTF16Ptr(args),
-		directory: windows.StringToUTF16Ptr(tray.paths.trayDir()), show: windows.SW_SHOWNORMAL,
-	}
-	info.size = uint32(unsafe.Sizeof(info))
-	if ok, _, _ := shellExecuteEx.Call(uintptr(unsafe.Pointer(&info))); ok == 0 || info.process == 0 {
+	process, err := w.elevate(w.hwnd, paths.trayExecutable(), args, paths.trayDir())
+	if err != nil {
 		if pipeErr == nil {
 			windows.CloseHandle(pipe)
 		}
-		return false
+		return inspectionRefused(err)
 	}
 	// No message parameters can supply a selection. Only this process
 	// handle can complete the one outstanding inspection.
 	done := make(chan draftReview, 1)
 	w.inspection = done
 	go func() {
-		defer windows.CloseHandle(info.process)
+		defer windows.CloseHandle(process)
 		ctx, cancel := clock.WithTimeout(context.Background(), draftLifetime)
 		returned := make(chan string, 1)
 		if pipeErr == nil {
-			go func() { returned <- receiveSelection(ctx, pipe, info.process) }()
+			go func() { returned <- receiveSelection(ctx, pipe, process) }()
 		}
 		var code uint32
-		if event, err := windows.WaitForSingleObject(info.process, windows.INFINITE); err == nil && event == windows.WAIT_OBJECT_0 && windows.GetExitCodeProcess(info.process, &code) == nil {
+		if event, err := windows.WaitForSingleObject(process, windows.INFINITE); err == nil && event == windows.WAIT_OBJECT_0 && windows.GetExitCodeProcess(process, &code) == nil {
 			review.draft = inventoryDraft(code)
 		}
 		cancel()
@@ -71,7 +132,7 @@ func (w *trayWindow) showInstalledDiagnostics() bool {
 		done <- review
 		postTrayMessage.Call(uintptr(w.hwnd), trayInspectionReady, 0, 0)
 	}()
-	return true
+	return trayNotice{}
 }
 
 // DiagnosticsWindow never launches a browser or forwards the report to the service.

@@ -274,7 +274,9 @@ select:focus-visible {
   outline-offset: 3px;
 }
 /* main takes focus after navigation and from the skip link. It is not a control, so no ring. */
-main:focus {
+main:focus,
+/* A dialog without a field starts at its title, which is not a control either. */
+#modal-title:focus {
   outline: none;
 }
 .actions {
@@ -548,13 +550,16 @@ button[data-clear-alerts][aria-busy='true'] {
   overscroll-behavior: contain;
 }
 #alerts-preview > p,
-#alerts-preview > [role="status"] { padding: var(--space-5); }
+#alerts-preview > [role="status"],
+.held-warnings-intro { padding: var(--space-5); }
+.held-warnings-intro h3 { margin-top: 0; }
+.held-warnings-intro p:last-child { margin-bottom: 0; }
 .alert-items {
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.alert-items a {
+.alert-items :is(a, .alert-item) {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
@@ -1790,6 +1795,7 @@ body:has(#stale-banner) .update-track .is-current .track-icon::after {
   margin: var(--space-2) 0;
   padding-inline-start: var(--space-5);
 }
+#update-local-warnings + button { margin-top: var(--space-3); }
 .update-lost {
   display: none;
   border-inline-start-color: var(--orange);

@@ -6,7 +6,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"image"
+	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -406,7 +410,7 @@ func TestTrayStatusWindowLifecycle(t *testing.T) {
 	defer func() { unregisterTrayClass.Call(uintptr(unsafe.Pointer(name)), module) }()
 	defer w.closeStatus()
 	for _, width := range []int32{statusWidth, statusWidth - 1} {
-		if w.buildStatusForArea(trayRect{right: width, bottom: statusHeight}) == 0 || w.panel.icon == 0 || w.panel.font == 0 || w.panel.headline == 0 {
+		if w.buildStatusForArea(trayRect{right: width, bottom: statusHeight}) == 0 || w.panel.icon == 0 || w.panel.fonts[fontBody] == 0 || w.panel.fonts[fontTitle] == 0 {
 			t.Fatal("could not create native status controls")
 		}
 		if w.panel.compact != (width < statusWidth) {
@@ -441,7 +445,7 @@ func TestTrayStatusWindowLifecycle(t *testing.T) {
 		w.status.ConsoleURL = "https://console.lab.example"
 		w.status.Mode = "deliver"
 		w.updateStatus()
-		if read(w.panel.summary) != "Delivery allowed" || !enabled(w.panel.open) || !enabled(w.panel.request) || enabled(w.panel.setup) {
+		if read(w.panel.values[1]) != "Delivery allowed" || !enabled(w.panel.open) || !enabled(w.panel.request) || enabled(w.panel.setup) {
 			t.Fatal("native controls did not refresh")
 		}
 		if !enabled(w.panel.diagnostics) || read(w.panel.diagnostics) != "Certificates and bindings" {
@@ -457,7 +461,7 @@ func TestTrayStatusWindowLifecycle(t *testing.T) {
 		w.status.Hostname = "win.lab.example"
 		w.updateStatus()
 		h := w.panel.hwnd
-		for i, title := range []string{"Connected", "Connection", "Certificate requests", "Agent software"} {
+		for i, title := range []string{"Connected", "Connection", "The agent needs an update", "Agent software"} {
 			traySend.Call(w.panel.nav[i], 0xf5, 0, 0) // BM_CLICK
 			if enabled(w.panel.diagnostics) != (i == statusOverview) {
 				t.Fatalf("page %d: unexpected diagnostics visibility", i)
@@ -488,7 +492,7 @@ func TestTrayStatusWindowLifecycle(t *testing.T) {
 			t.Fatal("stale connection was not reflected in place")
 		}
 		w.status.LastContact = now
-		user32.NewProc("SetFocus").Call(w.panel.request)
+		user32.NewProc("SetFocus").Call(w.panel.open)
 		w.status.ConsoleURL = ""
 		w.updateStatus()
 		focus, _, _ = user32.NewProc("GetFocus").Call()
@@ -510,51 +514,42 @@ func TestTrayStatusWindowLifecycle(t *testing.T) {
 // buttons. It does not need a visible desktop or an installed service.
 func testTrayPainting(t *testing.T, p *statusWindow) {
 	t.Helper()
-	dc, _, _ := gdi32.NewProc("CreateCompatibleDC").Call(0)
-	if dc == 0 {
-		t.Fatal("no memory DC")
-	}
-	defer gdi32.NewProc("DeleteDC").Call(dc)
-	header := trayBitmapHeader{width: statusWidth, height: -statusHeight, planes: 1, bitCount: 32}
-	header.size = uint32(unsafe.Sizeof(header))
-	var pixels unsafe.Pointer
-	bitmap, _, _ := createTrayDIB.Call(0, uintptr(unsafe.Pointer(&header)), 0, uintptr(unsafe.Pointer(&pixels)), 0, 0)
-	if bitmap == 0 || pixels == nil {
-		t.Fatal("no status bitmap")
-	}
-	defer deleteTrayBitmap.Call(bitmap)
-	old, _, _ := statusSelect.Call(dc, bitmap)
-	defer statusSelect.Call(dc, old)
-	original := p.contrast
+	original, page := p.contrast, p.page
 	for _, contrast := range []bool{false, true} {
 		p.contrast = contrast
-		p.background = statusArtwork(p.last.glyph, contrast)
 		theme := statusColors(contrast)
 		for page := range statusPages {
 			p.selectPage(page)
-			traySend.Call(p.hwnd, 0x317, dc, 0x1e) // WM_PRINT with children, client and background
-			gdi32.NewProc("GdiFlush").Call()
-			raw := unsafe.Slice((*uint32)(pixels), statusWidth*statusHeight)
+			img := renderTray(t, p)
+			at := func(x, y int32) uint32 {
+				c := img.RGBAAt(int(x), int(y))
+				return uint32(c.R)<<16 | uint32(c.G)<<8 | uint32(c.B)
+			}
 			for i := range statusPages {
-				want := theme.rail
+				stripe, fill := theme.rail, theme.rail
 				if i == page {
-					want = theme.accent
+					stripe, fill = theme.accent, theme.secondary
 					if contrast {
-						want = theme.onAccent
+						stripe, fill = theme.onAccent, theme.accent
 					}
 				}
-				y, _ := p.navBounds(i)
-				if got := raw[(int(y)+36)*statusWidth+2] & 0xffffff; got != want {
-					t.Fatalf("page %d, contrast %t: navigation %d = %06x, want %06x", page, contrast, i, got, want)
+				r := p.navBounds(i)
+				middle := (r.top + r.bottom) / 2
+				if got := at(r.left+p.px(7), middle); got != stripe {
+					t.Fatalf("page %d, contrast %t: navigation %d is marked %06x, want %06x", page, contrast, i, got, stripe)
+				}
+				if got := at(r.right-p.px(8), middle); got != fill {
+					t.Fatalf("page %d, contrast %t: navigation %d is filled %06x, want %06x", page, contrast, i, got, fill)
 				}
 			}
-			if raw[245*statusWidth+148]&0xffffff != theme.canvas {
+			left, _ := p.content()
+			if at(left-p.px(8), p.height/2) != theme.canvas {
 				t.Fatal("missing status background")
 			}
 		}
 	}
 	p.contrast = original
-	p.background = statusArtwork(p.last.glyph, original)
+	p.selectPage(page)
 }
 
 func TestTrayIconsCanBeCreatedInBothContrastModes(t *testing.T) {
@@ -1876,7 +1871,7 @@ func TestTrayRequestPageCopyFitsTheWindow(t *testing.T) {
 				if h, line := measure(w.panel.summary, content.summary); h > 48 || h > 2*line {
 					t.Errorf("width %d, status needs %d px: %q", width, h, content.summary)
 				}
-				if h, line := measure(w.panel.values[3], content.rows[3][1]); h > line {
+				if h, line := measure(w.panel.values[0], content.rows[3][1]); h > line {
 					t.Errorf("width %d wraps host status %q", width, content.rows[3][1])
 				}
 			}
@@ -1895,7 +1890,7 @@ func TestTrayRequestPageCopyFitsTheWindow(t *testing.T) {
 					t.Errorf("width %d, tracking summary wraps: %s", width, text)
 				}
 			}
-			if h, line := measure(w.panel.values[3], a.label()); h > line {
+			if h, line := measure(w.panel.values[0], a.label()+"    "); h > line {
 				t.Errorf("width %d, tracking entry wraps: %s", width, a.label())
 			}
 		}
@@ -1913,11 +1908,6 @@ func TestTrayRequestPageCopyFitsTheWindow(t *testing.T) {
 				if h, line := measure(w.panel.values[i], row[1]); h > line {
 					t.Errorf("width %d, value %q wraps", width, row[1])
 				}
-			}
-		}
-		for button, text := range map[uintptr]string{w.panel.send: statusSend, w.panel.browserButton: statusBrowser, w.panel.codeHelp: statusCodeHelp} {
-			if h, line := measure(button, text); h > line {
-				t.Errorf("width %d, button %q wraps", width, text)
 			}
 		}
 		for _, code := range []string{"", "ABCDEFGHJK"} {
@@ -2353,6 +2343,10 @@ func TestDirectTrayRequiresSendButton(t *testing.T) {
 	click := func(button uintptr) { traySend.Call(button, 0xf5, 0, 0) }
 	enabled := func(h uintptr) bool { ok, _, _ := user32.NewProc("IsWindowEnabled").Call(h); return ok != 0 }
 	w.launch(trayRequest)
+	if enabled(p.send) || p.choice != "" || p.directContent().hint != "To send, choose a destination first." {
+		t.Fatal("a request without a choice must not be ready, and the page must say why")
+	}
+	chooseTray(t, p, "auto")
 	if p.page != statusRequests || !enabled(p.send) || enabled(p.browserButton) || p.browser || w.codeFetching {
 		t.Fatal("direct request needs neither a console address nor a code")
 	}
@@ -2417,8 +2411,8 @@ func TestDirectTrayRequiresSendButton(t *testing.T) {
 		t.Fatal("result did not survive closing and reopening")
 	}
 	click(p.back)
-	if !enabled(p.send) || p.outcome != sendReady || len(calls) != 0 {
-		t.Fatal("returning to the request page sent a request")
+	if enabled(p.send) || p.choice != "" || p.outcome != sendReady || len(calls) != 0 {
+		t.Fatal("returning to the request page sent a request or kept a choice")
 	}
 }
 
@@ -2464,13 +2458,16 @@ func TestDirectTrayDestinationPicker(t *testing.T) {
 			t.Fatal("could not create native status controls")
 		}
 		click(p.nav[statusRequests])
-		if enabled(p.picker) || !enabled(p.send) || text(p.values[1]) != "An administrator chooses" {
-			t.Fatal("legacy administrator selection was lost")
+		if !enabled(p.picker) || enabled(p.send) || text(p.picker) != destinationChoiceLabel("") {
+			t.Fatal("without an offer, nothing may be chosen in advance")
+		}
+		if count, _, _ := traySend.Call(p.picker, 0x146, 0, 0); count != 2 {
+			t.Fatal("without an offer, only an administrator can choose")
 		}
 		w.status.RequestDestinations = allTrayDestinations
 		w.updateStatus()
 		style, _, _ := user32.NewProc("GetWindowLongW").Call(p.picker, ^uintptr(15))
-		if !enabled(p.picker) || enabled(p.values[1]) || style&0x10010003 != 0x10010003 || !enabled(p.send) || enabled(p.browserButton) {
+		if !enabled(p.picker) || enabled(p.values[1]) || style&0x10010003 != 0x10010003 || enabled(p.send) || enabled(p.browserButton) {
 			t.Fatal("destination list must be visible, noneditable and keyboard-accessible without a console")
 		}
 		var before, picker, next trayRect
@@ -2480,32 +2477,45 @@ func TestDirectTrayDestinationPicker(t *testing.T) {
 		if before.bottom > picker.top || picker.bottom > next.top || picker.bottom-picker.top < 20 {
 			t.Fatalf("width %d: picker %+v does not fit between adjacent rows %+v and %+v", width, picker, before, next)
 		}
-		if count, _, _ := traySend.Call(p.picker, 0x146, 0, 0); count != uintptr(len(trayDestinations)) {
+		if count, _, _ := traySend.Call(p.picker, 0x146, 0, 0); count != uintptr(len(trayDestinations)+1) {
 			t.Fatal("picker does not match server choices")
 		}
-		for i, d := range trayDestinations {
-			choose(uintptr(i))
-			if text(p.picker) != d.label || p.directContent().rows[1][1] != d.label {
+		for i, key := range []string{"windows_ldaps", "iis", "rdp_listener", "rdgw", "winrm_https", "sstp", "rds_role", "windows_store", "auto"} {
+			choose(uintptr(i + 1))
+			label := destinationLabel(key)
+			if i < 7 {
+				label += " · found here"
+			}
+			if p.choice != key || text(p.picker) != label || p.directContent().rows[1][1] != destinationLabel(key) || !enabled(p.send) {
 				t.Fatalf("selection %d did not match the visible label", i)
 			}
 		}
+		choose(0)
+		if p.choice != "" || enabled(p.send) {
+			t.Fatal("the placeholder counts as a choice")
+		}
+		traySend.Call(p.hwnd, 0x111, traySendRequest, p.send) // Not even a posted command sends without a choice.
+		if len(sent) != 0 || p.outcome != sendReady {
+			t.Fatal("a request without a choice was sent")
+		}
+		chooseTray(t, p, "rds_role")
 		user32.NewProc("SetFocus").Call(p.picker)
 		traySend.Call(p.hwnd, 0x111, 1, 0) // Enter on a selection never sends a request.
 		testTrayPainting(t, p)
 		click(p.nav[statusRequests])
 		w.status.RequestDestinations = "auto,iis,rds_role"
 		w.updateStatus()
-		if p.choice != "rds_role" || text(p.picker) != destinationLabel("rds_role") {
+		if p.choice != "rds_role" || text(p.picker) != destinationChoiceLabel("rds_role") {
 			t.Fatal("refresh changed the selection when earlier choices disappeared")
 		}
 		w.status.RequestDestinations = "auto,iis"
 		traySend.Call(p.hwnd, 0x111, traySendRequest, p.send)
-		if enabled(p.send) || enabled(p.picker) || !enabled(p.back) || !strings.Contains(text(p.summary), "no longer available") || len(sent) != 0 || w.codeFetching {
+		if enabled(p.send) || enabled(p.picker) || !enabled(p.back) || !strings.Contains(text(p.heading), "no longer offered") || len(sent) != 0 || w.codeFetching {
 			t.Fatalf("withdrawal silently changed or submitted the request, summary %q, choice %q", text(p.summary), p.choice)
 		}
 		click(p.back)
-		if !enabled(p.send) || !enabled(p.picker) || text(p.picker) != "An administrator chooses" {
-			t.Fatal("Back did not restore an explicit default selection")
+		if enabled(p.send) || !enabled(p.picker) || text(p.picker) != destinationChoiceLabel("") {
+			t.Fatal("Back must return to an open choice")
 		}
 		choose(1)
 		w.stateMu.Lock()
@@ -2513,7 +2523,7 @@ func TestDirectTrayDestinationPicker(t *testing.T) {
 		w.stateMu.Unlock()
 		w.updateStatus()
 		click(p.back)
-		if !enabled(p.send) || p.choice != "iis" || text(p.picker) != destinationLabel("iis") || len(sent) != 0 {
+		if !enabled(p.send) || p.choice != "iis" || text(p.picker) != destinationChoiceLabel("iis") || len(sent) != 0 {
 			t.Fatal("Back after a busy service lost the requested destination or sent it automatically")
 		}
 		click(p.send)
@@ -2545,7 +2555,7 @@ func TestDirectTrayDestinationPicker(t *testing.T) {
 			t.Fatal("could not reopen window")
 		}
 		click(p.nav[statusRequests])
-		if text(p.values[1]) != "IIS website (HTTPS)" || text(p.values[2]) != "Sent for review" || enabled(p.send) || enabled(p.picker) || len(sent) != 0 {
+		if text(p.values[1]) != "IIS website (HTTPS)" || text(p.heading) != "Sent for review" || enabled(p.send) || enabled(p.picker) || len(sent) != 0 {
 			t.Fatal("result did not retain the requested destination and submission status")
 		}
 		click(p.back)
@@ -2594,6 +2604,7 @@ func TestDirectTrayRequestStatusSeparatesLatestHostDecisionFromReceipt(t *testin
 	for _, result := range []sendResult{sendUnknown, sendAccepted} {
 		calls := make(chan struct{}, 2)
 		w.submit = func(string, string, string) sendResult { calls <- struct{}{}; return result }
+		chooseTray(t, p, "auto")
 		click(p.send)
 		ctx, cancel := clock.WithTimeout(t.Context(), 2*time.Second)
 		for {
@@ -2616,13 +2627,13 @@ func TestDirectTrayRequestStatusSeparatesLatestHostDecisionFromReceipt(t *testin
 		}
 		for _, status := range []string{"approved", "pending", "declined"} {
 			poll(status)
-			if text(p.labels[2]) != "This submission" || text(p.values[3]) != requestStatusLabel(status) || len(calls) != 1 {
+			if text(p.values[3]) != requestStatusLabel(status) || len(calls) != 1 {
 				t.Fatal("fresh decision lost or send repeated")
 			}
-			if result == sendUnknown && (text(p.values[2]) != "Receipt unknown" || !strings.Contains(text(p.summary), "earlier")) {
+			if result == sendUnknown && (text(p.heading) != "The result is unknown" || !strings.Contains(text(p.summary), "earlier")) {
 				t.Fatal("host status falsely confirmed a lost submission")
 			}
-			if result == sendAccepted && text(p.values[2]) != "Sent for review" {
+			if result == sendAccepted && text(p.heading) != "Sent for review" {
 				t.Fatal("receipt lost")
 			}
 		}
@@ -2819,6 +2830,7 @@ func TestTrackedTraySelectsOnlyOwnDecision(t *testing.T) {
 	open()
 	click := func(h uintptr) { traySend.Call(h, 0xf5, 0, 0) }
 	send := func() {
+		chooseTray(t, p, "auto")
 		click(p.send)
 		ctx, cancel := clock.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
@@ -2840,18 +2852,18 @@ func TestTrackedTraySelectsOnlyOwnDecision(t *testing.T) {
 		t.Helper()
 		w.updateStatus()
 		var b [160]uint16
-		user32.NewProc("GetWindowTextW").Call(p.values[2], uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+		user32.NewProc("GetWindowTextW").Call(p.heading, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
 		if got := windows.UTF16ToString(b[:]); got != want || !p.historyReady || p.directContent().summary == "" {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	}
 	send()
-	check("Unknown")
+	check("Decision unknown")
 	w.history.entries[0].decision = "approved"
 	check("Approved")
 	click(p.back)
 	send()
-	check("Unknown")
+	check("Decision unknown")
 	if len(calls) != 2 {
 		t.Fatal("unexpected send count")
 	}
@@ -2860,7 +2872,7 @@ func TestTrackedTraySelectsOnlyOwnDecision(t *testing.T) {
 		t.Fatal("attempt keys reused")
 	}
 	w.history.entries[0].decision = "pending"
-	check("Pending")
+	check("Waiting for review")
 	w.history.entries[0].decision = "declined"
 	w.closeStatus()
 	open()
@@ -2881,7 +2893,7 @@ func TestTrackedTraySelectsOnlyOwnDecision(t *testing.T) {
 	selectAttempt(1) // First request after the placeholder in the form.
 	check("Declined")
 	c.Advance(time.Minute + 1)
-	check("Unknown")
+	check("Decision unknown")
 	next := w.status
 	next.Server = "other"
 	next.LastContact = c.Now()
@@ -2899,6 +2911,7 @@ func TestTrackedTraySelectsOnlyOwnDecision(t *testing.T) {
 		<-release
 		return sendAccepted
 	}
+	chooseTray(t, p, "auto")
 	click(p.send)
 	next.Hostname = "other.lab"
 	next.RequestHistory = true
@@ -3131,7 +3144,7 @@ func TestInventoryRequestTrayReviewAndHistory(t *testing.T) {
 	if p.review.draft != 0 {
 		t.Fatal("untrusted message selected a service")
 	}
-	if !w.reviewInventory(review) || p.readDestination() || p.choice != "iis" || p.directContent().rows[2][1] != "Not sent" || !strings.Contains(p.directContent().summary, "digest") {
+	if !w.reviewInventory(review) || p.readDestination() || p.choice != "iis" || !strings.Contains(p.directContent().summary, "Nothing was sent yet") || !strings.Contains(p.directContent().summary, "digest") || p.directContent().rows[2] != [2]string{"Proposal", review.draft.label()} {
 		t.Fatal("missing explicit local review")
 	}
 	click(p.back)
@@ -3184,18 +3197,18 @@ func TestInventoryRequestTrayReviewAndHistory(t *testing.T) {
 	if len(calls) != 1 || w.history.query(s) != <-calls || w.history.entries[0].draft != review.draft {
 		t.Fatal("lost correlation or repeated submission")
 	}
-	if p.directContent().rows[2][1] != "Unknown" || !strings.Contains(p.directContent().title, review.draft.label()) {
+	if p.directContent().title != "Decision unknown" || p.directContent().tone != toneUnknown || p.directContent().rows[2][1] != review.draft.label() {
 		t.Fatal("unconfirmed delivery shown as success or incorrect reference")
 	}
 	w.history.entries[0].decision = "approved"
 	w.updateStatus()
-	if p.directContent().rows[2] != [2]string{"Proposal", "Approved"} || !strings.Contains(p.directContent().summary, "decision only") {
+	if p.directContent().title != "Approved" || p.directContent().tone == toneSuccess || !strings.Contains(p.directContent().summary, "decision only") {
 		t.Fatal("approval overstates effects")
 	}
 	click(p.back)
 	traySend.Call(p.historyPicker, 0x14e, 1, 0)
 	traySend.Call(p.hwnd, 0x111, 1<<16|trayHistoryPicker, p.historyPicker)
-	if p.history.selected != 1 || !strings.Contains(p.directContent().title, review.draft.label()) || len(calls) != 0 {
+	if p.history.selected != 1 || p.directContent().rows[2][1] != review.draft.label() || len(calls) != 0 {
 		t.Fatal("history did not restore local reference")
 	}
 	click(p.back)
@@ -3215,7 +3228,7 @@ func TestInventoryRequestTrayReviewAndHistory(t *testing.T) {
 	}
 	w.submit = func(string, string, string) sendResult { return sendRefused }
 	submit(sendRefused)
-	if w.history != previous || p.directContent().rows[2][1] != "Not accepted" {
+	if w.history != previous || !strings.Contains(p.directContent().summary, "No request was added") {
 		t.Fatal("refusal created a receipt")
 	}
 	click(p.back)
@@ -3226,7 +3239,7 @@ func TestInventoryRequestTrayReviewAndHistory(t *testing.T) {
 		return sendAccepted
 	}
 	submit(sendAccepted)
-	if w.history.entries[0].draft != review.draft || w.history.entries[1] != previous.entries[0] || p.directContent().rows[2][1] != "Unknown" {
+	if w.history.entries[0].draft != review.draft || w.history.entries[1] != previous.entries[0] || p.directContent().title != "Decision unknown" {
 		t.Fatal("accepted request lost local context or inherited an old decision")
 	}
 }
@@ -3720,7 +3733,7 @@ func TestTrayHistoryAfterProcessExit(t *testing.T) {
 	}
 	form := statusWindow{history: restarted.history, choice: a.destination, outcome: a.receipt}
 	form.history.selected = 1
-	if content := form.directContent(); content.title != "Proposal · Adoption" || content.rows[2][1] != "Unknown" {
+	if content := form.directContent(); content.title != "Decision unknown" || content.rows[2] != [2]string{"Proposal", "Adoption"} {
 		t.Fatal("restored proposal implied a decision or fabricated a reference")
 	}
 }
@@ -3929,5 +3942,1542 @@ func TestTrayHistoryRejectsMalformedReply(t *testing.T) {
 		if _, ok := decodeHistory([]byte(body), s); ok {
 			t.Fatal("accepted malformed history")
 		}
+	}
+}
+
+func trayText(h uintptr) string {
+	var b [512]uint16
+	user32.NewProc("GetWindowTextW").Call(h, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+	return windows.UTF16ToString(b[:])
+}
+
+func trayUsable(h uintptr) bool {
+	ok, _, _ := user32.NewProc("IsWindowEnabled").Call(h)
+	return ok != 0
+}
+
+func trayClick(h uintptr) { traySend.Call(h, 0xf5, 0, 0) } // BM_CLICK
+
+// testInstalledTray returns a tray that was started from a file at the
+// installed path of a disposable program directory.
+func testInstalledTray(t *testing.T) trayReload {
+	t.Helper()
+	p := agentPaths{program: t.TempDir()}
+	if err := os.Mkdir(p.trayDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUpdateFile(p.trayExecutable(), []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	r := trayReload{paths: p, running: trayImageInfo(p.trayExecutable())}
+	if r.running == nil {
+		t.Fatal("no baseline")
+	}
+	return r
+}
+
+func replaceTestTray(t *testing.T, r trayReload) {
+	t.Helper()
+	if err := os.Rename(r.paths.trayExecutable(), filepath.Join(r.paths.trayDir(), "previous.exe")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUpdateFile(r.paths.trayExecutable(), []byte("second")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTrayImageStates(t *testing.T) {
+	r := testInstalledTray(t)
+	if got := r.image(); got != trayImageInstalled {
+		t.Fatalf("installed tray = %d", got)
+	}
+	if got := (&trayReload{}).image(); got != trayImageForeign {
+		t.Fatalf("tray from another path = %d", got)
+	}
+	if got := (&trayReload{paths: r.paths}).image(); got != trayImageUnknown {
+		t.Fatalf("no baseline = %d", got)
+	}
+	replaceTestTray(t, r)
+	if got := r.image(); got != trayImageReplaced {
+		t.Fatalf("tray after an update = %d", got)
+	}
+	if err := os.Remove(r.paths.trayExecutable()); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.image(); got != trayImageUnknown {
+		t.Fatalf("missing image = %d", got)
+	}
+}
+
+// Each cause has its own text in the window, and only the installed image
+// with the fixed command ever reaches the elevated start.
+func TestInspectionNamesTheCause(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	now := time.Unix(100, 0)
+	starts := 0
+	var refuse error
+	var process windows.Handle
+	w := &trayWindow{clock: clock.NewFake(now), status: Status{Hostname: "win.lab.example", Condition: "connected", Mode: "deliver", LastContact: now, ConsoleURL: "https://console.lab.example", DirectRequests: true}}
+	w.reload = testInstalledTray(t)
+	w.elevate = func(_ windows.Handle, exe, args, directory string) (windows.Handle, error) {
+		starts++
+		id, fixed := strings.CutPrefix(args, "diagnostics-window ")
+		if exe != w.reload.paths.trayExecutable() || directory != w.reload.paths.trayDir() || !fixed || !requesttrack.Valid(id) {
+			t.Errorf("elevated start of %q with %q in %q", exe, args, directory)
+		}
+		return process, refuse
+	}
+	w.submit = func(string, string, string) sendResult {
+		t.Error("an inspection outcome sent a request")
+		return sendRefused
+	}
+	openTestTray(t, w)
+	if w.buildStatus() == 0 {
+		t.Fatal("could not create status window")
+	}
+	p := &w.panel
+	seen := map[string]string{}
+	check := func(cause, title string, retry bool, facts ...string) {
+		t.Helper()
+		if got := trayText(p.heading); got != title {
+			t.Fatalf("%s: title %q, want %q", cause, got, title)
+		}
+		text := trayText(p.summary)
+		for _, fact := range facts {
+			if !strings.Contains(text, fact) {
+				t.Errorf("%s: %q does not say %q", cause, text, fact)
+			}
+		}
+		if other := seen[text]; other != "" {
+			t.Errorf("%s reads the same as %s", cause, other)
+		}
+		seen[text] = cause
+		if !trayUsable(p.back) || trayUsable(p.open) || trayUsable(p.request) || trayUsable(p.diagnostics) != retry {
+			t.Errorf("%s: unexpected actions", cause)
+		}
+		if p.outcome != sendReady || len(w.history.entries[0].tag) != 0 || p.review.draft != 0 {
+			t.Errorf("%s: an inspection that did not open left something to send", cause)
+		}
+		if retry && trayText(p.diagnostics) != statusRetry {
+			t.Errorf("%s: retry is called %q", cause, trayText(p.diagnostics))
+		}
+		// A refresh from the service keeps the result on screen.
+		w.status.LastContact = w.status.LastContact.Add(time.Second)
+		w.updateStatus()
+		if trayText(p.heading) != title {
+			t.Errorf("%s: a refresh removed the result", cause)
+		}
+	}
+	installed := w.reload
+
+	w.reload = trayReload{}
+	trayClick(p.diagnostics)
+	check("another copy", "This isn’t the installed tray", false, nothingInspected, "next Windows sign-in")
+	trayClick(p.back)
+	if trayText(p.heading) != "Connected" || trayText(p.diagnostics) != statusDiagnostics {
+		t.Fatal("Back did not return to the status")
+	}
+
+	w.reload = trayReload{paths: installed.paths}
+	trayClick(p.diagnostics)
+	check("unreadable image", "The installed tray can’t be checked", true, nothingInspected, "updating", "next Windows sign-in")
+	if starts != 0 {
+		t.Fatal("an unchecked image was started with administrator access")
+	}
+
+	w.reload = installed
+	refuse = windows.ERROR_CANCELLED
+	trayClick(p.diagnostics)
+	check("declined prompt", "Administrator access wasn’t allowed", true, nothingInspected, "Try again", "declined")
+
+	refuse = windows.ERROR_ACCESS_DENIED
+	trayClick(p.diagnostics)
+	check("Windows error", "Windows didn’t start the inspection", true, nothingInspected, "Windows error 5")
+	if strings.Contains(trayText(p.summary), "policy") {
+		t.Error("only Windows can say that a policy blocked the start")
+	}
+
+	refuse = windows.ERROR_ACCESS_DISABLED_BY_POLICY
+	trayClick(p.diagnostics)
+	check("policy", "Windows didn’t start the inspection", false, nothingInspected, "policy blocked it", "Windows error 1260")
+	if strings.Contains(trayText(p.summary), "declined") {
+		t.Error("a policy failure must not claim that the person declined")
+	}
+
+	refuse = errors.New("no process")
+	trayClick(p.back)
+	trayClick(p.diagnostics)
+	check("no reason", "Windows didn’t start the inspection", true, nothingInspected, "no reason")
+	if starts != 4 || w.inspection != nil {
+		t.Fatalf("%d elevated starts, inspection %v", starts, w.inspection)
+	}
+
+	// A real start clears the earlier result. This process exits at once.
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	process, refuse = h, nil
+	trayClick(p.diagnostics)
+	if trayText(p.heading) != "Connected" || w.inspection == nil {
+		t.Fatal("a started inspection left the old failure on screen")
+	}
+	trayClick(p.diagnostics)
+	check("already open", "An inspection is already open", false, "Close")
+	if starts != 5 {
+		t.Fatal("a second elevated window was started")
+	}
+	if review := <-w.inspection; review.draft != 0 {
+		t.Fatal("a closed window returned a selection")
+	}
+	_ = cmd.Wait()
+	w.inspection = nil
+	trayClick(p.back)
+
+	replaceTestTray(t, installed)
+	trayClick(p.diagnostics)
+	check("replaced image", "The agent was updated", false, nothingInspected, "starts again as the installed version")
+	if starts != 5 || !w.reloadAsked {
+		t.Fatal("the previous tray version must hand over, never start the new image elevated")
+	}
+	trayClick(p.nav[statusSystem])
+	trayClick(p.nav[statusOverview])
+	if p.notice.title != "" || trayText(p.heading) != "Connected" {
+		t.Fatal("changing the page kept the result")
+	}
+}
+
+// A click replaces the old tray even after its automatic attempts ran out,
+// and a failed switch is reported in the window.
+func TestTraySwitchOnRequest(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	now := time.Unix(100, 0)
+	c := clock.NewFake(now)
+	w := &trayWindow{clock: steppingAgentClock{c}, trayVersion: "old", status: Status{Hostname: "win.lab.example", Condition: "connected", LastContact: now}}
+	w.reload = testInstalledTray(t)
+	openTestTray(t, w)
+	if w.buildStatus() == 0 {
+		t.Fatal("could not create status window")
+	}
+	i := &trayInstance{name: fmt.Sprintf(`Local\VERNIMPTraySwitch-%d`, os.Getpid())}
+	if err := i.claim(); err != nil {
+		t.Fatal(err)
+	}
+	defer i.release()
+	starts := 0
+	blocked := func() error { starts++; return os.ErrPermission }
+	if w.switchTray(t.Context(), i, "old", blocked) || starts != 0 {
+		t.Fatal("an unchanged tray restarted")
+	}
+	w.reloadAsked = true
+	if w.switchTray(t.Context(), i, "old", blocked) || starts != 0 || !w.switchFailed {
+		t.Fatal("a request without a replaced file must not start anything")
+	}
+	w.switchFailed = false
+	replaceTestTray(t, w.reload)
+	w.reload.retries, w.reload.tried = 4, trayImageInfo(w.reload.paths.trayExecutable())
+	if w.switchTray(t.Context(), i, "new", blocked) || starts != 0 || w.switchFailed {
+		t.Fatal("automatic attempts are not bounded")
+	}
+	w.reloadAsked = true
+	if w.switchTray(t.Context(), i, "", blocked) || starts != 1 || !w.switchFailed || w.reloadAsked || i.handle == 0 {
+		t.Fatal("a requested switch was not tried once, or lost the working tray")
+	}
+	w.windowProc(uintptr(w.hwnd), trayNoticeReady, 0, 0)
+	if trayText(w.panel.heading) != "The updated tray didn’t start" || w.switchFailed || !trayUsable(w.panel.diagnostics) {
+		t.Fatalf("the failed switch was not reported: %q", trayText(w.panel.heading))
+	}
+	w.reloadAsked = true
+	if !w.switchTray(t.Context(), i, "", func() error {
+		starts++
+		h, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(i.name))
+		if err == nil {
+			t.Cleanup(func() { windows.CloseHandle(h) })
+		}
+		return err
+	}) || starts != 2 || w.switchFailed {
+		t.Fatal("the installed tray did not take over")
+	}
+}
+
+// chooseTray selects a destination the way a person does in the list.
+func chooseTray(t *testing.T, p *statusWindow, key string) {
+	t.Helper()
+	i := slices.Index(p.choices, key)
+	if i < 0 {
+		t.Fatalf("destination %q is not in the list %q", key, p.choices)
+	}
+	traySend.Call(p.picker, 0x14e, uintptr(i), 0)
+	traySend.Call(p.hwnd, 0x111, 1<<16|trayDestination, p.picker)
+}
+
+// The list starts without a choice, puts what the last inspection found
+// first and the administrator last. The offer's wire order is unchanged.
+func TestDestinationChoiceOrder(t *testing.T) {
+	for offer, want := range map[string]string{
+		"":                            ",auto",
+		"auto,iis":                    ",iis,auto",
+		"auto,windows_store":          ",windows_store,auto",
+		"auto,windows_store,iis,rdgw": ",iis,rdgw,windows_store,auto",
+		allTrayDestinations:           ",windows_ldaps,iis,rdp_listener,rdgw,winrm_https,sstp,rds_role,windows_store,auto",
+	} {
+		if got := strings.Join(destinationChoices(offer), ","); got != want {
+			t.Errorf("%q lists %q, want %q", offer, got, want)
+		}
+	}
+	for _, d := range trayDestinations {
+		label := destinationChoiceLabel(d.key)
+		found := d.key != "auto" && d.key != "windows_store"
+		if !strings.HasPrefix(label, d.label) || strings.Contains(label, "found here") != found {
+			t.Errorf("%s is shown as %q", d.key, label)
+		}
+	}
+	if destinationOffer("auto,windows_store,iis") == "" || destinationOffer("windows_store,iis,auto") != "" {
+		t.Error("the order on the wire changed")
+	}
+}
+
+// What the person chooses maps to the same values on the local pipe as
+// before: an administrator's choice has no destination, a service its key.
+func TestDestinationWireValues(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	now := time.Unix(100, 0)
+	sent := make(chan string, 1)
+	w := &trayWindow{clock: clock.NewFake(now), status: Status{Hostname: "win.lab.example", Condition: "connected", LastContact: now, DirectRequests: true, RequestDestinations: allTrayDestinations}}
+	w.submit = func(destination, _, _ string) sendResult { sent <- destination; return sendRefused }
+	openTestTray(t, w)
+	if w.buildStatus() == 0 {
+		t.Fatal("could not create status window")
+	}
+	p := &w.panel
+	trayClick(p.nav[statusRequests])
+	if p.choice != "" || trayUsable(p.send) || trayText(p.picker) != "Choose a destination…" {
+		t.Fatal("a destination was chosen in advance")
+	}
+	for _, d := range trayDestinations {
+		chooseTray(t, p, d.key)
+		trayClick(p.send)
+		ctx, cancel := clock.WithTimeout(t.Context(), 2*time.Second)
+		want := d.key
+		if want == "auto" {
+			want = ""
+		}
+		select {
+		case got := <-sent:
+			if got != want {
+				t.Errorf("%s was sent as %q", d.key, got)
+			}
+		case <-ctx.Done():
+			t.Fatalf("%s was not sent", d.key)
+		}
+		for w.updateStatus(); p.outcome != sendRefused; w.updateStatus() {
+			if ctx.Err() != nil {
+				t.Fatal("no outcome")
+			}
+			runtime.Gosched()
+		}
+		cancel()
+		if got := p.directContent().rows[1][1]; got != d.label {
+			t.Errorf("%s is reported as %q", d.key, got)
+		}
+		trayClick(p.back)
+		if p.choice != "" || trayUsable(p.send) {
+			t.Fatal("Back kept the last choice")
+		}
+	}
+	// A refusal because the agent was busy sent nothing, so the choice stays,
+	// also when it was the administrator.
+	chooseTray(t, p, "auto")
+	w.submit = func(string, string, string) sendResult { return sendBusy }
+	trayClick(p.send)
+	ctx, cancel := clock.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	for w.updateStatus(); p.outcome != sendBusy; w.updateStatus() {
+		if ctx.Err() != nil {
+			t.Fatal("no outcome")
+		}
+		runtime.Gosched()
+	}
+	trayClick(p.back)
+	if p.choice != "auto" || !trayUsable(p.send) || trayText(p.picker) != "An administrator chooses" {
+		t.Fatal("Back after a busy service lost the administrator choice")
+	}
+}
+
+// Each result says what happened, whether anything reached VERNIMP and, only
+// when the tray has seen it, why.
+func TestRequestOutcomeTexts(t *testing.T) {
+	at := time.Date(2026, 12, 15, 9, 2, 0, 0, time.UTC)
+	own := func(decision string) trayHistory {
+		var h trayHistory
+		h.entries[1] = trayAttempt{tag: newTrayTag(), at: at, decision: decision, receipt: sendAccepted, number: 1}
+		h.entries[0] = trayAttempt{tag: newTrayTag(), at: at.Add(time.Hour), decision: "declined", receipt: sendAccepted, number: 2}
+		return h
+	}
+	form := func(outcome sendResult, latest, choice, offer string) statusWindow {
+		return statusWindow{outcome: outcome, availability: sendReady, latest: latest, choice: choice, offer: offer}
+	}
+	waiting := form(sendConflict, "pending", "iis", "auto,iis")
+	waiting.history = own("pending")
+	offline := form(sendUnavailable, "", "auto", "")
+	offline.availability = sendOffline
+	browser := form(sendUnsupported, "", "auto", "")
+	browser.canRequest = true
+	for _, tc := range []struct {
+		name  string
+		form  statusWindow
+		tone  trayTone
+		title string
+		facts []string
+		since string
+	}{
+		{"conflict with a known request", waiting, toneWaiting, "A request is already waiting", []string{"administrator’s review", "Nothing new was sent"}, "15 Dec 2026, 09:02 UTC"},
+		{"conflict with another request", form(sendConflict, "pending", "iis", "auto,iis"), toneWaiting, "A request is already waiting", []string{"administrator’s review", "Nothing new was sent"}, "Not known on this computer"},
+		{"conflict for a withdrawn destination", form(sendConflict, "none", "iis", "auto,rdgw"), toneRefused, "This destination is no longer offered", []string{"No request was added", "Back"}, ""},
+		{"conflict without a cause", form(sendConflict, "none", "iis", "auto,iis"), toneRefused, "No request was added", []string{"may already be waiting", "may be paused"}, ""},
+		{"conflict before the next check-in", form(sendConflict, "checking", "iis", ""), toneRefused, "No request was added", []string{"next check-in"}, ""},
+		{"conflict for an administrator's choice", form(sendConflict, "declined", "auto", ""), toneRefused, "No request was added", []string{"may be paused"}, ""},
+		{"sending", form(sendPending, "", "iis", ""), toneWaiting, "Sending the request", []string{"The result is kept"}, ""},
+		{"accepted", form(sendAccepted, "", "iis", ""), toneWaiting, "Sent for review", []string{"Nothing is installed yet"}, ""},
+		{"accepted with another status", form(sendAccepted, "declined", "iis", ""), toneWaiting, "Sent for review", []string{"may belong to another request"}, ""},
+		{"busy", form(sendBusy, "", "iis", ""), toneRefused, "The agent is busy", []string{"Nothing was sent", "Back and Send request"}, ""},
+		{"busy proposal", form(sendProposalBusy, "", "iis", ""), toneRefused, "The agent is busy", []string{"Nothing was sent", "inspect"}, ""},
+		{"service without status", offline, toneOffline, "The agent service isn’t available", []string{"Nothing was sent", "VERNIMP Agent service"}, ""},
+		{"service with status", form(sendUnavailable, "", "auto", ""), toneRefused, "The agent service couldn’t send", []string{"Nothing was sent", "is running"}, ""},
+		{"identity", form(sendIdentity, "", "iis", ""), toneRefused, "VERNIMP didn’t accept this computer", []string{"No request was added", "enrollment"}, ""},
+		{"refused", form(sendRefused, "", "iis", ""), toneRefused, "Requests aren’t allowed here", []string{"No request was added", "turned off"}, ""},
+		{"unsupported", form(sendUnsupported, "", "auto", ""), toneRefused, "This server can’t take direct requests", []string{"No request was added", "server update"}, ""},
+		{"unsupported with a browser", browser, toneRefused, "This server can’t take direct requests", []string{"Open in browser"}, ""},
+		{"limited", form(sendLimited, "", "iis", ""), toneRefused, "Too many requests", []string{"No request was added", "Wait a few minutes"}, ""},
+		{"unknown", form(sendUnknown, "", "iis", ""), toneUnknown, "The result is unknown", []string{"may have received"}, ""},
+		{"unknown, not on file", form(sendUnknown, "none", "iis", ""), toneUnknown, "The result is unknown", []string{"No request was on file"}, ""},
+		{"unknown, other status", form(sendUnknown, "pending", "iis", ""), toneUnknown, "The result is unknown", []string{"earlier request"}, ""},
+		{"offline", form(sendOffline, "", "", ""), toneOffline, "Not connected to VERNIMP", []string{"Status page"}, ""},
+		{"older service", form(sendOlder, "", "", ""), toneRefused, "The agent needs an update", []string{"update"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.form.directContent()
+			if c.title != tc.title || c.tone != tc.tone {
+				t.Errorf("%q with tone %d, want %q with %d", c.title, c.tone, tc.title, tc.tone)
+			}
+			for _, fact := range tc.facts {
+				if !strings.Contains(c.summary, fact) {
+					t.Errorf("%q does not say %q", c.summary, fact)
+				}
+			}
+			if since := c.rows[2]; since[1] != tc.since || (tc.since != "") != (since[0] == "Waiting since") {
+				t.Errorf("waiting since: %q", since)
+			}
+		})
+	}
+	// An answer must never claim a waiting request that no check-in showed.
+	for _, latest := range []string{"", "none", "approved", "declined", "checking"} {
+		p := form(sendConflict, latest, "iis", "auto,iis")
+		p.history = own("approved")
+		if c := p.directContent(); strings.Contains(c.title, "already waiting") {
+			t.Errorf("latest %q: %q", latest, c.title)
+		}
+	}
+}
+
+// trayScreen is one page or state of the tray window with synthetic data.
+type trayScreen struct {
+	name    string
+	setup   func(*trayWindow)
+	after   func(*statusWindow) // once the window shows the state
+	compact bool
+}
+
+func trayScreenStatus(now time.Time) Status {
+	return Status{
+		Hostname: "win-app-01.lab.example", Server: "vernimp.lab.example:8444", ConsoleURL: "https://console.lab.example",
+		Condition: "connected", Mode: "deliver", LastContact: now, Version: "0.1.35", UpdatePolicy: "automatic",
+		DirectRequests: true, RequestTracking: true, RequestStatus: "none", RequestScope: strings.Repeat("c", 64),
+	}
+}
+
+// openTestTray registers the window class for a hidden tray window. The
+// caller keeps the goroutine on one thread.
+func openTestTray(t *testing.T, w *trayWindow) {
+	t.Helper()
+	module, _, _ := getTrayModule.Call(0)
+	name := windows.StringToUTF16Ptr("VERNIMPAgentTrayWindow")
+	class := trayClass{proc: windows.NewCallback(w.windowProc), module: windows.Handle(module), className: name}
+	class.size = uint32(unsafe.Sizeof(class))
+	if ok, _, err := registerTrayClass.Call(uintptr(unsafe.Pointer(&class))); ok == 0 {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { unregisterTrayClass.Call(uintptr(unsafe.Pointer(name)), module) })
+	t.Cleanup(w.closeStatus)
+}
+
+// renderTray draws the hidden native window, with its controls, into memory.
+func renderTray(t *testing.T, p *statusWindow) *image.RGBA {
+	t.Helper()
+	dc, _, _ := gdi32.NewProc("CreateCompatibleDC").Call(0)
+	if dc == 0 {
+		t.Fatal("no memory DC")
+	}
+	defer gdi32.NewProc("DeleteDC").Call(dc)
+	header := trayBitmapHeader{width: p.width, height: -p.height, planes: 1, bitCount: 32}
+	header.size = uint32(unsafe.Sizeof(header))
+	var pixels unsafe.Pointer
+	bitmap, _, _ := createTrayDIB.Call(0, uintptr(unsafe.Pointer(&header)), 0, uintptr(unsafe.Pointer(&pixels)), 0, 0)
+	if bitmap == 0 || pixels == nil {
+		t.Fatal("no status bitmap")
+	}
+	defer deleteTrayBitmap.Call(bitmap)
+	old, _, _ := statusSelect.Call(dc, bitmap)
+	defer statusSelect.Call(dc, old)
+	traySend.Call(p.hwnd, 0x317, dc, 0x1e) // WM_PRINT with children, client and background
+	gdi32.NewProc("GdiFlush").Call()
+	out := image.NewRGBA(image.Rect(0, 0, int(p.width), int(p.height)))
+	for i, c := range unsafe.Slice((*uint32)(pixels), int(p.width*p.height)) {
+		out.SetRGBA(i%int(p.width), i/int(p.width), color.RGBA{uint8(c >> 16), uint8(c >> 8), uint8(c), 255})
+	}
+	return out
+}
+
+// saveTrayScreen keeps a picture for a person to look at. The test writes
+// every one. `go test -artifacts -outputdir <dir>` keeps the directory.
+func saveTrayScreen(t *testing.T, name string, img image.Image) {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.ArtifactDir(), name+".png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		t.Error(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
+func traySent(result sendResult, latest, destination string) func(*trayWindow) {
+	return func(w *trayWindow) {
+		w.panel.page = statusRequests
+		w.status.RequestStatus = latest
+		w.outcome, w.submittedDestination = result, destination
+	}
+}
+
+func trayTracked(decision string, receipt sendResult) func(*trayWindow) {
+	return func(w *trayWindow) {
+		w.panel.page = statusRequests
+		at := w.clock.Now().Add(-40 * time.Minute)
+		w.history.host, w.history.server = w.status.Hostname, w.status.Server
+		w.history.entries[1] = trayAttempt{tag: newTrayTag(), destination: "rdgw", at: at.Add(-time.Hour), receipt: sendAccepted, decision: "verified", number: 1}
+		w.history.entries[0] = trayAttempt{tag: newTrayTag(), destination: "iis", at: at, receipt: receipt, decision: decision, number: 2}
+		w.history.selected = 1
+		w.outcome, w.submittedDestination = receipt, "iis"
+	}
+}
+
+const screenOffer = "auto,windows_store,iis,rdgw,winrm_https"
+
+func trayScreens() []trayScreen {
+	page := func(n int) func(*trayWindow) { return func(w *trayWindow) { w.panel.page = n } }
+	form := func(offer string) func(*trayWindow) {
+		return func(w *trayWindow) { w.panel.page, w.status.RequestDestinations = statusRequests, offer }
+	}
+	screens := []trayScreen{
+		{name: "status-connected", setup: page(statusOverview)},
+		{name: "status-inspect-only", setup: func(w *trayWindow) { w.status.Mode = "inspect" }},
+		{name: "status-attention", setup: func(w *trayWindow) { w.status.Condition = "operation_refused" }},
+		{name: "status-offline", setup: func(w *trayWindow) { w.status.LastContact = w.clock.Now().Add(-2 * time.Hour) }},
+		{name: "status-service-stopped", setup: func(w *trayWindow) { w.status = Status{Hostname: w.status.Hostname, Condition: "status_unavailable"} }},
+		{name: "status-no-console", setup: func(w *trayWindow) { w.status.ConsoleURL = "" }},
+		{name: "connection-connected", setup: page(statusConnection)},
+		{name: "connection-offline", setup: func(w *trayWindow) {
+			w.panel.page, w.status.LastContact = statusConnection, w.clock.Now().Add(-2*time.Hour)
+		}},
+		{name: "connection-no-console", setup: func(w *trayWindow) { w.panel.page, w.status.ConsoleURL = statusConnection, "" }},
+		{name: "system", setup: page(statusSystem)},
+		{name: "system-versions-differ", setup: func(w *trayWindow) { w.panel.page, w.trayVersion = statusSystem, "0.1.34" }},
+		{name: "requests-form-no-offer", setup: form("")},
+		{name: "requests-form-nothing-chosen", setup: form(screenOffer)},
+		{name: "requests-form-pending", setup: func(w *trayWindow) { form(screenOffer)(w); w.status.RequestStatus = "pending" }},
+		{name: "requests-form-history", setup: func(w *trayWindow) {
+			trayTracked("pending", sendAccepted)(w)
+			w.status.RequestDestinations = screenOffer
+			w.history.selected, w.outcome, w.submittedDestination = 0, sendReady, ""
+		}},
+		{name: "requests-sending", setup: traySent(sendPending, "none", "iis")},
+		{name: "requests-sent", setup: traySent(sendAccepted, "pending", "iis")},
+		{name: "requests-conflict-waiting", setup: traySent(sendConflict, "pending", "")},
+		{name: "requests-conflict-unexplained", setup: traySent(sendConflict, "none", "iis")},
+		{name: "requests-busy", setup: traySent(sendBusy, "none", "iis")},
+		{name: "requests-service-unavailable", setup: traySent(sendUnavailable, "none", "iis")},
+		{name: "requests-identity", setup: traySent(sendIdentity, "none", "iis")},
+		{name: "requests-refused", setup: traySent(sendRefused, "none", "iis")},
+		{name: "requests-unsupported", setup: traySent(sendUnsupported, "", "")},
+		{name: "requests-limited", setup: traySent(sendLimited, "none", "iis")},
+		{name: "requests-unknown", setup: traySent(sendUnknown, "none", "iis")},
+		{name: "requests-offline", setup: func(w *trayWindow) { w.panel.page, w.status.Condition = statusRequests, "disconnected" }},
+		{name: "requests-older-service", setup: func(w *trayWindow) { w.panel.page, w.status.DirectRequests = statusRequests, false }},
+		{name: "requests-withdrawn", setup: func(w *trayWindow) { form("auto,windows_store,iis")(w); w.panel.choice = "rdgw" }},
+		{name: "requests-tracked-pending", setup: trayTracked("pending", sendAccepted)},
+		{name: "requests-tracked-verified", setup: trayTracked("verified", sendAccepted)},
+		{name: "requests-tracked-declined", setup: trayTracked("declined", sendAccepted)},
+		{name: "requests-tracked-unknown", setup: trayTracked("", sendUnknown)},
+		{name: "requests-proposal", setup: func(w *trayWindow) {
+			form("auto,iis")(w)
+			w.panel.review = draftReview{draft: 0x56212345, host: w.status.Hostname, server: w.status.Server, scope: w.status.RequestScope, selection: strings.Repeat("d", 64), opened: w.clock.Now()}
+			w.panel.choice = "iis"
+		}},
+		{name: "requests-browser-code", setup: func(w *trayWindow) {
+			w.panel.page, w.panel.browser = statusRequests, true
+			w.code, w.codeExpires, w.codeRead = "ABCDEFGHJK", w.clock.Now().Add(requestCodeLifetime), w.clock.Now()
+		}},
+		{name: "requests-browser-no-code", setup: func(w *trayWindow) { w.panel.page, w.panel.browser = statusRequests, true }},
+	}
+	// Without a counterpart in the old design.
+	notice := func(n trayNotice) func(*trayWindow) {
+		return func(w *trayWindow) { w.panel.page, w.panel.notice = n.page, n }
+	}
+	keyboard := func(focus func(*statusWindow) uintptr) func(*statusWindow) {
+		return func(p *statusWindow) {
+			traySend.Call(p.hwnd, wmChangeUIState, 1<<16|2, 0) // UIS_CLEAR, UISF_HIDEFOCUS
+			trayFocus.Call(focus(p))
+		}
+	}
+	contrast := func(p *statusWindow) { p.contrast = true; p.selectPage(p.page) }
+	chosen := func(w *trayWindow) { form(screenOffer)(w); w.panel.choice = "iis" }
+	return append(screens, []trayScreen{
+		{name: "requests-form-chosen", setup: chosen},
+		{name: "notice-foreign-tray", setup: notice(noticeForeignTray)},
+		{name: "notice-unreadable-tray", setup: notice(noticeUnreadableTray)},
+		{name: "notice-agent-updated", setup: notice(noticeReplacedTray)},
+		{name: "notice-updated-tray-stuck", setup: notice(noticeStuckTray)},
+		{name: "notice-inspection-open", setup: notice(noticeOpenInspection)},
+		{name: "notice-access-declined", setup: notice(noticeDeclined)},
+		{name: "notice-windows-error", setup: notice(inspectionRefused(windows.ERROR_ACCESS_DENIED))},
+		{name: "notice-policy-blocked", setup: notice(inspectionRefused(windows.ERROR_ACCESS_DISABLED_BY_POLICY))},
+		{name: "notice-selection-lost", setup: notice(noticeLostDraft)},
+		{name: "status-keyboard-sidebar", setup: page(statusOverview), after: keyboard(func(p *statusWindow) uintptr { return p.nav[statusOverview] })},
+		{name: "status-keyboard-button", setup: page(statusOverview), after: keyboard(func(p *statusWindow) uintptr { return p.diagnostics })},
+		{name: "requests-keyboard-list", setup: chosen, after: keyboard(func(p *statusWindow) uintptr { return p.picker })},
+		{name: "status-pointer-over-button", setup: page(statusOverview), after: func(p *statusWindow) { p.hot = p.open }},
+		{name: "status-high-contrast", setup: page(statusOverview), after: contrast},
+		{name: "requests-high-contrast", setup: chosen, after: contrast},
+		{name: "requests-declined-high-contrast", setup: trayTracked("declined", sendAccepted), after: contrast},
+		{name: "status-compact", setup: page(statusOverview), compact: true},
+		{name: "requests-compact", setup: form(screenOffer), compact: true},
+		{name: "requests-waiting-compact", setup: traySent(sendConflict, "pending", ""), compact: true},
+	}...)
+}
+
+// openTrayScreen shows one screen in a hidden window of its own.
+func openTrayScreen(t *testing.T, w *trayWindow, screen trayScreen, dpi int32, area trayRect) *statusWindow {
+	t.Helper()
+	w.closeStatus()
+	now := time.Date(2026, 12, 15, 9, 42, 0, 0, time.UTC)
+	w.clock, w.trayVersion, w.status = clock.NewFake(now), "0.1.35", trayScreenStatus(now)
+	w.history, w.outcome, w.submittedDestination = trayHistory{}, sendReady, ""
+	w.testDPI = dpi
+	if w.buildStatusForArea(area) == 0 {
+		t.Fatal("could not create native status controls")
+	}
+	screen.setup(w)
+	w.panel.drawn = false
+	w.updateStatus()
+	trayFocus.Call(w.panel.nav[w.panel.page])
+	traySend.Call(w.panel.hwnd, wmChangeUIState, 1<<16|1, 0) // UIS_SET, UISF_HIDEFOCUS: opened with the mouse
+	if screen.after != nil {
+		screen.after(&w.panel)
+	}
+	return &w.panel
+}
+
+func TestTrayScreens(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w := &trayWindow{}
+	openTestTray(t, w)
+	for _, screen := range trayScreens() {
+		for _, scale := range []int32{100, 150} {
+			area := trayRect{right: 3840, bottom: 2080}
+			if screen.compact {
+				area = trayRect{right: compactWidth * scale / 100, bottom: compactHeight * scale / 100}
+			}
+			p := openTrayScreen(t, w, screen, 96*scale/100, area)
+			saveTrayScreen(t, fmt.Sprintf("%s@%d", screen.name, scale), renderTray(t, p))
+		}
+	}
+}
+
+// trayBounds returns a control's place inside its window.
+func trayBounds(p *statusWindow, h uintptr) trayRect {
+	var outer, r trayRect
+	get := user32.NewProc("GetWindowRect")
+	get.Call(p.hwnd, uintptr(unsafe.Pointer(&outer)))
+	get.Call(h, uintptr(unsafe.Pointer(&r)))
+	return trayRect{r.left - outer.left, r.top - outer.top, r.right - outer.left, r.bottom - outer.top}
+}
+
+// The window is never on screen in a test, so read the control's own style.
+func trayStyle(h uintptr, flag uintptr) bool {
+	style, _, _ := user32.NewProc("GetWindowLongW").Call(h, ^uintptr(15)) // GWL_STYLE
+	return style&flag != 0
+}
+
+// Every page and state has to fit at every scale, in both layouts.
+func TestTrayLayout(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w := &trayWindow{}
+	openTestTray(t, w)
+	for _, screen := range trayScreens() {
+		p := openTrayScreen(t, w, screen, 96, trayRect{right: 3840, bottom: 2080})
+		for _, dpi := range []int32{96, 120, 144, 192} {
+			for _, compact := range []bool{false, true} {
+				if compact && dpi == 120 {
+					continue // The same numbers as at 100 %, between two tested scales.
+				}
+				area := trayRect{right: 3840, bottom: 2080}
+				if compact {
+					area = trayRect{right: compactWidth * dpi / 96, bottom: compactHeight * dpi / 96}
+				}
+				// One window per screen. It refits as on a move between displays.
+				p.dpi = dpi
+				if !p.fit(area) {
+					t.Fatal("no fonts")
+				}
+				w.updateStatus()
+				if screen.after != nil {
+					screen.after(p)
+				}
+				checkTrayLayout(t, fmt.Sprintf("%s at %d dpi, compact %t", screen.name, dpi, compact), p, compact)
+			}
+		}
+	}
+}
+
+func checkTrayLayout(t *testing.T, name string, p *statusWindow, compact bool) {
+	t.Helper()
+	if p.compact != compact {
+		t.Fatalf("%s: wrong layout", name)
+	}
+	if outer := trayBounds(p, p.hwnd); outer.right != p.px(p.metrics.width) || outer.bottom != p.px(p.metrics.height) {
+		t.Fatalf("%s: window is %v", name, outer)
+	}
+	var shown []uintptr
+	for h := range p.texts {
+		if trayStyle(h, 0x10000000) {
+			shown = append(shown, h)
+		}
+	}
+	for i, h := range shown {
+		r := trayBounds(p, h)
+		if r.left < 0 || r.top < 0 || r.right > p.width || r.bottom > p.height || r.right <= r.left || r.bottom <= r.top {
+			t.Errorf("%s: %q leaves the window: %v", name, windowText(h), r)
+		}
+		for _, other := range shown[i+1:] {
+			if o := trayBounds(p, other); r.left < o.right && o.left < r.right && r.top < o.bottom && o.top < r.bottom {
+				t.Errorf("%s: %q %v covers %q %v", name, windowText(h), r, windowText(other), o)
+			}
+		}
+		text, font := windowText(h), p.texts[h]
+		width, height := p.measure(text, font, 0)
+		if h == p.summary {
+			if _, height = p.measure(text, font, r.right-r.left); height > 3*p.px(21) {
+				t.Errorf("%s: the explanation is too long: %q", name, text)
+			}
+			width = 0
+		}
+		room := r.right - r.left
+		switch {
+		case slices.Contains(p.nav[:], h):
+			text, _, _ = strings.Cut(text, ",")
+			width, _ = p.measure(text, font, 0)
+			room -= p.px(46 + 4)
+		case slices.Contains(p.actionButtons(), h):
+			room -= p.px(2 * 8)
+			if r.bottom-r.top != p.px(statusControl) {
+				t.Errorf("%s: button %q has its own height", name, text)
+			}
+		case h == p.picker || h == p.historyPicker:
+			room -= p.px(12 + 14 + 12 + 6)
+		case h == p.close:
+			width = 0
+		}
+		if width > room || height > r.bottom-r.top {
+			t.Errorf("%s: %q needs %dx%d, has %dx%d", name, text, width, height, room, r.bottom-r.top)
+		}
+	}
+	actions, primary := p.pageActions()
+	for _, h := range p.actionButtons() {
+		if trayStyle(h, 0x10000000) != slices.Contains(actions, h) {
+			t.Errorf("%s: %q does not match the actions of the page", name, windowText(h))
+		}
+	}
+	if primary != 0 && (!slices.Contains(actions, primary) || primary == p.back) {
+		t.Errorf("%s: %q can’t be the main action", name, windowText(primary))
+	}
+	if windowText(p.heading) == "" || windowText(p.summary) == "" {
+		t.Errorf("%s: a page needs an outcome and an explanation", name)
+	}
+}
+
+// The sidebar is one stop for Tab. The arrow keys move inside it.
+func TestTraySidebarKeys(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w := &trayWindow{}
+	openTestTray(t, w)
+	p := openTrayScreen(t, w, trayScreens()[0], 96, trayRect{right: 1920, bottom: 1040})
+	const left, up, right, down, end, home = 0x25, 0x26, 0x27, 0x28, 0x23, 0x24
+	for i, step := range []struct {
+		key  uintptr
+		page int
+	}{{down, 1}, {right, 2}, {up, 1}, {left, 0}, {up, 0}, {end, 3}, {down, 3}, {home, 0}} {
+		if !p.navigate(step.key) {
+			t.Fatalf("step %d: the sidebar ignored the key", i)
+		}
+		focus, _, _ := trayFocused.Call()
+		if p.page != step.page || focus != p.nav[step.page] || windowText(focus) != statusPages[step.page]+", selected" {
+			t.Fatalf("step %d: page %d, focus on %q", i, p.page, windowText(focus))
+		}
+		for n, h := range p.nav {
+			if trayStyle(h, 0x10000) != (n == step.page) { // WS_TABSTOP
+				t.Fatalf("step %d: Tab must stop at the open page only", i)
+			}
+		}
+	}
+	if p.navigate(0x41) || p.navigate(0x0d) {
+		t.Fatal("the sidebar took a key that isn’t its own")
+	}
+	trayFocus.Call(p.diagnostics)
+	if p.navigate(down) || p.page != statusOverview {
+		t.Fatal("an arrow key on a button changed the page")
+	}
+}
+
+// Opened or used with the mouse, the window shows one selection and no second
+// frame. The first navigation key brings the focus ring.
+func TestTrayFocusRingFollowsTheKeyboard(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w := &trayWindow{}
+	openTestTray(t, w)
+	p := openTrayScreen(t, w, trayScreens()[0], 96, trayRect{right: 1920, bottom: 1040})
+	ring := func(h uintptr) bool {
+		t.Helper()
+		r := trayBounds(p, h)
+		c := renderTray(t, p).RGBAAt(int(r.left+r.right)/2, int(r.top))
+		return uint32(c.R)<<16|uint32(c.G)<<8|uint32(c.B) == statusColors(p.contrast).ink
+	}
+	if ring(p.nav[statusOverview]) {
+		t.Fatal("the selected page shows a focus ring at rest")
+	}
+	p.navigate(0x28)
+	if !ring(p.nav[statusConnection]) || ring(p.nav[statusOverview]) {
+		t.Fatal("the keyboard focus isn’t visible on the page that has it")
+	}
+	for _, h := range []uintptr{p.open, p.close} {
+		trayFocus.Call(h)
+		if !ring(h) || ring(p.nav[statusConnection]) {
+			t.Fatalf("the keyboard focus isn’t visible on %q", windowText(h))
+		}
+	}
+	w.status.RequestDestinations = screenOffer
+	p.selectPage(statusRequests)
+	w.updateStatus()
+	trayFocus.Call(p.picker)
+	if !ring(p.picker) {
+		t.Fatal("the keyboard focus isn’t visible on the list")
+	}
+}
+
+// Windows gives an open list's field the full height it is placed with.
+func TestTrayListKeepsItsFieldWhileOpen(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w := &trayWindow{}
+	openTestTray(t, w)
+	history := trayTracked("pending", sendAccepted)
+	for _, setup := range []func(*trayWindow){
+		func(w *trayWindow) { w.panel.page, w.status.RequestDestinations = statusRequests, screenOffer },
+		func(w *trayWindow) {
+			history(w)
+			w.status.RequestDestinations = screenOffer
+			w.history.selected, w.outcome, w.submittedDestination = 0, sendReady, ""
+		},
+	} {
+		p := openTrayScreen(t, w, trayScreen{setup: setup}, 96, trayRect{right: 1920, bottom: 1040})
+		picker := p.picker
+		if trayStyle(p.historyPicker, 0x10000000) {
+			picker = p.historyPicker
+		}
+		for _, open := range []uintptr{1, 0} {
+			traySend.Call(picker, 0x14f, open, 0)     // CB_SHOWDROPDOWN
+			traySend.Call(picker, 0x100, 0x28, 0)     // WM_KEYDOWN, VK_DOWN
+			traySend.Call(picker, 0x101, 0x28, 1<<30) // WM_KEYUP
+			if r := trayBounds(p, picker); r.bottom-r.top > p.px(statusPicker)+2 {
+				t.Fatalf("open %d: the field is %d px high", open, r.bottom-r.top)
+			}
+		}
+		checkTrayLayout(t, "after a choice from the keyboard", p, false)
+	}
+}
+
+func TestTrayFollowsTheDisplayScale(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w := &trayWindow{}
+	openTestTray(t, w)
+	p := openTrayScreen(t, w, trayScreens()[0], 96, trayRect{right: 3840, bottom: 2080})
+	var screen trayRect
+	traySystemParams.Call(0x30, 0, uintptr(unsafe.Pointer(&screen)), 0) // SPI_GETWORKAREA
+	for _, dpi := range []int32{144, 96} {
+		w.testDPI = dpi
+		traySend.Call(p.hwnd, 0x2e0, uintptr(dpi)<<16|uintptr(dpi), 0) // WM_DPICHANGED
+		compact := screen.right-screen.left < statusWidth*dpi/96 || screen.bottom-screen.top < statusHeight*dpi/96
+		if p.dpi != dpi {
+			t.Fatalf("the window kept %d dpi", p.dpi)
+		}
+		checkTrayLayout(t, fmt.Sprintf("moved to %d dpi", dpi), p, compact)
+	}
+}
+
+// Another process can send the window's private messages. They carry no
+// pointers, and a handle counts only if it is one of the window's controls.
+func TestTrayIgnoresForeignControls(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w := &trayWindow{}
+	openTestTray(t, w)
+	p := openTrayScreen(t, w, trayScreens()[0], 96, trayRect{right: 1920, bottom: 1040})
+	for _, h := range []uintptr{0, 1, p.hwnd} {
+		traySend.Call(p.hwnd, trayHover, h, 1)
+		traySend.Call(p.hwnd, trayPaintPicker, h, 1)
+		if p.hot != 0 {
+			t.Fatalf("handle %d counts as a control", h)
+		}
+	}
+	traySend.Call(p.open, 0x200, 0, 0) // WM_MOUSEMOVE
+	if p.hot != p.open {
+		t.Fatal("no feedback under the pointer")
+	}
+	traySend.Call(p.open, 0x2a3, 0, 0) // WM_MOUSELEAVE
+	if p.hot != 0 {
+		t.Fatal("feedback stayed after the pointer left")
+	}
+}
+
+func trayContrastRatio(a, b uint32) float64 {
+	light := func(c uint32) float64 {
+		var sum float64
+		for i, weight := range []float64{0.0722, 0.7152, 0.2126} {
+			v := float64(c>>(8*i)&255) / 255
+			if v <= 0.04045 {
+				v /= 12.92
+			} else {
+				v = math.Pow((v+0.055)/1.055, 2.4)
+			}
+			sum += weight * v
+		}
+		return sum
+	}
+	x, y := light(a), light(b)
+	return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+}
+
+func TestTrayColoursAreReadable(t *testing.T) {
+	t.Parallel()
+	c := statusColors(false)
+	hot := func(fill uint32) uint32 { return statusBlend(fill, c.ink, 0.1) }
+	for _, pair := range []struct {
+		name    string
+		a, b    uint32
+		minimum float64
+	}{
+		{"text", c.ink, c.canvas, 4.5},
+		{"label", c.muted, c.canvas, 4.5},
+		{"sidebar", c.muted, c.rail, 4.5},
+		{"selected page", c.ink, c.secondary, 4.5},
+		{"secondary button", c.ink, c.secondary, 4.5},
+		{"secondary button under the pointer", c.ink, hot(c.secondary), 4.5},
+		{"main button", c.onAccent, c.accent, 4.5},
+		{"pressed button", c.canvas, c.muted, 4.5},
+		{"disabled button", c.disabled, c.rail, 4.5},
+		{"focus ring", c.ink, c.canvas, 3},
+		{"success", toneColor(toneSuccess, false), c.canvas, 3},
+		{"waiting", toneColor(toneWaiting, false), c.canvas, 3},
+		{"refused", toneColor(toneRefused, false), c.canvas, 3},
+		{"offline", toneColor(toneOffline, false), c.canvas, 3},
+	} {
+		if got := trayContrastRatio(pair.a, pair.b); got < pair.minimum {
+			t.Errorf("%s: contrast %.2f, want %.1f", pair.name, got, pair.minimum)
+		}
+	}
+}
+
+// Colour is never the only difference between two outcomes.
+func TestTrayToneSymbolsDifferInShape(t *testing.T) {
+	t.Parallel()
+	var seen [][]uint32
+	for tone := toneSuccess; tone <= toneUnknown; tone++ {
+		for _, size := range []int{28, 42, 56} {
+			pixels := toneSymbol(tone, size, 0, 0xffffff)
+			if len(pixels) != size*size {
+				t.Fatalf("tone %d has no symbol at %d px", tone, size)
+			}
+			for _, other := range seen {
+				if slices.Equal(other, pixels) {
+					t.Fatalf("tone %d looks like another tone at %d px", tone, size)
+				}
+			}
+			seen = append(seen, pixels)
+		}
+	}
+}
+
+// Drawn controls are still native ones, with a role and a name.
+func TestTrayListNames(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w := &trayWindow{}
+	openTestTray(t, w)
+	p := openTrayScreen(t, w, trayScreens()[0], 96, trayRect{right: 1920, bottom: 1040})
+	previous := user32.NewProc("GetWindow")
+	for picker, label := range map[uintptr]uintptr{p.picker: p.labels[1], p.historyPicker: p.labels[3]} {
+		if h, _, _ := previous.Call(picker, 3); h != label { // GW_HWNDPREV
+			t.Fatal("a screen reader takes a list’s name from the text right before it")
+		}
+	}
+	for _, h := range append(p.actionButtons(), append(p.nav[:], p.close)...) {
+		var class [32]uint16
+		user32.NewProc("GetClassNameW").Call(h, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+		if windowText(h) == "" || windows.UTF16ToString(class[:]) != "Button" {
+			t.Fatalf("control %q needs a native role and a name", windowText(h))
+		}
+	}
+}
+
+// historyHost models one Windows computer whose agent service restarts.
+type historyHost struct {
+	t      *testing.T
+	clock  *clock.Fake
+	status Status
+	uptime time.Duration
+	state  string
+	logs   []string
+}
+
+func newHistoryHost(t *testing.T) *historyHost {
+	c := clock.NewFake(time.Unix(1_800_000_000, 0))
+	return &historyHost{t: t, clock: c, uptime: time.Hour, state: t.TempDir(),
+		status: Status{Hostname: "win.lab", Server: "server", RequestTracking: true, RequestHistory: true, DirectRequests: true, Condition: "connected", LastContact: c.Now()}}
+}
+
+func (h *historyHost) paths() agentPaths { return agentPaths{state: h.state} }
+
+// start is a new service process with nothing but the state directory.
+func (h *historyHost) start() *serviceHistory {
+	store := newHistoryStore(h.paths(), func(code string) { h.logs = append(h.logs, code) })
+	// A test process cannot own files as SYSTEM or Administrators.
+	store.check = func(path string, directory, protected, interactive, ancestor bool) error {
+		if directory || protected || interactive || ancestor || path != h.paths().requestHistory() {
+			h.t.Errorf("wrong path check for %s", path)
+		}
+		_, err := os.Lstat(path)
+		return err
+	}
+	store.uptime = func() time.Duration { return h.uptime }
+	return newServiceHistory(h.clock, historyScope(h.status), store)
+}
+
+func (h *historyHost) advance(d time.Duration) {
+	h.clock.Advance(d)
+	h.uptime += d
+}
+
+func (h *historyHost) file() []byte {
+	h.t.Helper()
+	raw, err := os.ReadFile(h.paths().requestHistory())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return raw
+}
+
+func (h *historyHost) write(raw []byte) {
+	h.t.Helper()
+	if err := os.WriteFile(h.paths().requestHistory(), raw, 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+var storedOwner = historyOwner{user: "S-1-5-21-1-2-3-1001", logon: "S-1-5-5-0-4242", session: 2, admin: true}
+
+func TestTrayHistorySurvivesServiceRestart(t *testing.T) {
+	t.Parallel()
+	h := newHistoryHost(t)
+	service := h.start()
+	if _, err := os.Stat(h.paths().requestHistory()); !os.IsNotExist(err) || len(h.logs) != 0 {
+		t.Fatal("a first start wrote or logged something")
+	}
+	a, b := newTrayTag(), newTrayTag()
+	service.remember(storedOwner, h.clock.Now(), a, "iis", "renewal:"+strings.Repeat("c", 64), sendUnknown)
+	h.advance(time.Minute)
+	service.remember(storedOwner, h.clock.Now(), b, "", "", sendAccepted)
+	want := service.read(storedOwner)
+
+	before := h.file()
+	h.advance(2 * time.Hour)
+	restarted := h.start()
+	if got := restarted.read(storedOwner); !bytes.Equal(got, want) {
+		t.Fatalf("receipts lost in a service restart: %s", got)
+	}
+	got, ok := decodeHistory(restarted.read(storedOwner), h.status)
+	if !ok || got.query(h.status) != b+","+a || got.entries[1].purpose != "renewal" || got.entries[1].receipt != sendUnknown {
+		t.Fatal("restored receipts changed")
+	}
+	if !bytes.Equal(h.file(), before) {
+		t.Fatal("starting or reading rewrote an unchanged history")
+	}
+	for name, change := range map[string]func(*historyOwner){
+		"account":       func(o *historyOwner) { o.user = "S-1-5-21-1-2-3-1002" },
+		"logon SID":     func(o *historyOwner) { o.logon = "S-1-5-5-0-4243" },
+		"session":       func(o *historyOwner) { o.session++ },
+		"administrator": func(o *historyOwner) { o.admin = false },
+	} {
+		other := storedOwner
+		change(&other)
+		if string(restarted.read(other)) != "[]" {
+			t.Errorf("a different %s received the restored receipts", name)
+		}
+	}
+	// Numbering continues, and a second restart keeps both generations.
+	restarted.remember(storedOwner, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+	if again := h.start(); again.recent[0].receipts[0].Number != 3 || len(again.recent[0].receipts) != 3 {
+		t.Fatal("restored history was not continued")
+	}
+	if len(h.logs) != 0 {
+		t.Fatalf("unexpected log codes %v", h.logs)
+	}
+}
+
+// The same account can get the same logon SID and session number again after
+// Windows restarts, because Windows counts them from the start.
+func TestTrayHistoryEndsWithWindowsRestart(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name         string
+		wall, uptime time.Duration // since the submission, one hour after boot
+		want         bool
+	}{
+		{"service restart", time.Minute, 61 * time.Minute, true},
+		{"weeks later", 20 * 24 * time.Hour, 20*24*time.Hour + time.Hour, true},
+		{"clock drift", 10 * 24 * time.Hour, 10*24*time.Hour + time.Hour + time.Minute, true},
+		{"restart, shorter uptime", 5 * time.Minute, 2 * time.Minute, false},
+		{"restart, longer uptime", 3 * time.Hour, 2 * time.Hour, false},
+		{"restart, uptime just passed", 61 * time.Minute, time.Hour, false},
+		{"restart, clock set back", 3 * time.Minute, 2 * time.Hour, false},
+		{"restart, clock set back half an hour", 31 * time.Minute, 61 * time.Minute, false},
+		{"restart, clock set back past the submission", -6 * time.Minute, 50 * time.Minute, false},
+		{"clock set forward", 3 * time.Hour, 61 * time.Minute, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHistoryHost(t)
+			h.start().remember(storedOwner, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+			h.clock.Advance(test.wall)
+			h.uptime = test.uptime
+			if got := len(h.start().recent) == 1; got != test.want || len(h.logs) != 0 {
+				t.Fatalf("restored = %t, want %t, logs %v", got, test.want, h.logs)
+			}
+		})
+	}
+	// A quick restart soon after boot stays inside the drift allowance.
+	h := newHistoryHost(t)
+	h.uptime = time.Minute
+	h.start().remember(storedOwner, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+	h.clock.Advance(90 * time.Second)
+	if h.uptime = 70 * time.Second; len(h.start().recent) != 0 {
+		t.Fatal("receipts crossed a quick Windows restart")
+	}
+}
+
+func TestTrayHistoryIgnoresOtherEnrollment(t *testing.T) {
+	t.Parallel()
+	for _, change := range []func(*Status){
+		func(s *Status) { s.Server = "other" },
+		func(s *Status) { s.Hostname = "other.lab" },
+		func(s *Status) { s.Server = "" },
+	} {
+		h := newHistoryHost(t)
+		h.start().remember(storedOwner, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+		change(&h.status)
+		if service := h.start(); len(service.recent) != 0 || len(h.logs) != 0 {
+			t.Fatal("restored another enrollment's receipts")
+		}
+	}
+}
+
+func TestTrayHistoryReplacesUnreadableFile(t *testing.T) {
+	t.Parallel()
+	seed := newHistoryHost(t)
+	service := seed.start()
+	service.remember(storedOwner, seed.clock.Now(), newTrayTag(), "", "", sendAccepted)
+	service.remember(storedOwner, seed.clock.Now(), newTrayTag(), "iis", "", sendUnknown)
+	good := seed.file()
+	edit := func(change func(*historyFile)) []byte {
+		var f historyFile
+		if err := json.Unmarshal(good, &f); err != nil {
+			t.Fatal(err)
+		}
+		change(&f)
+		raw, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if f, ok := decodeHistoryFile(edit(func(*historyFile) {})); !ok || len(f.SignIns) != 1 {
+		t.Fatal("the unchanged file must be accepted")
+	}
+	for name, raw := range map[string][]byte{
+		"empty":               {},
+		"null":                []byte("null"),
+		"binary":              {0, 1, 2, 0xff},
+		"truncated":           good[:len(good)/2],
+		"trailing data":       append(slices.Clone(good), '\n'),
+		"oversized":           append(slices.Clone(good), bytes.Repeat([]byte(" "), historyFileLimit)...),
+		"oversized but valid": edit(func(f *historyFile) { f.SignIns[0].User = strings.Repeat("9", historyFileLimit) }),
+		"extra field":         bytes.Replace(good, []byte(`{"Version"`), []byte(`{"Extra":1,"Version"`), 1),
+		"newer version":       edit(func(f *historyFile) { f.Version++ }),
+		"no version":          edit(func(f *historyFile) { f.Version = 0 }),
+		"negative uptime":     edit(func(f *historyFile) { f.Uptime = -1 }),
+		"anonymous sign-in":   edit(func(f *historyFile) { f.SignIns[0].Logon = "" }),
+		"service session":     edit(func(f *historyFile) { f.SignIns[0].Session = 0 }),
+		"repeated sign-in":    edit(func(f *historyFile) { f.SignIns = append(f.SignIns, f.SignIns[0]) }),
+		"empty sign-in":       edit(func(f *historyFile) { f.SignIns[0].Receipts = nil }),
+		"refused receipt":     edit(func(f *historyFile) { f.SignIns[0].Receipts[0].Result = sendRefused }),
+		"repeated receipt":    edit(func(f *historyFile) { f.SignIns[0].Receipts[0].Tag = f.SignIns[0].Receipts[1].Tag }),
+		"bad destination":     edit(func(f *historyFile) { f.SignIns[0].Receipts[0].Destination = "elsewhere" }),
+		"too many sign-ins": edit(func(f *historyFile) {
+			for i := range historySignIns {
+				other := f.SignIns[0]
+				other.Session = uint32(100 + i)
+				f.SignIns = append(f.SignIns, other)
+			}
+		}),
+		"too many receipts": edit(func(f *historyFile) {
+			s := &f.SignIns[0]
+			s.Receipts = nil
+			for i := range requesttrack.Limit + 1 {
+				s.Receipts = append(s.Receipts, historyReceipt{Tag: newTrayTag(), At: 100, Result: sendAccepted, Number: uint64(20 - i)})
+			}
+		}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHistoryHost(t)
+			h.write(raw)
+			service := h.start()
+			if len(service.recent) != 0 || string(service.read(storedOwner)) != "[]" {
+				t.Fatal("kept part of an unreadable file")
+			}
+			if !slices.Equal(h.logs, []string{"request_history_unreadable"}) {
+				t.Fatalf("logged %q", h.logs)
+			}
+			if !bytes.Equal(h.file(), raw) {
+				t.Fatal("rewrote the file without a new submission")
+			}
+			service.remember(storedOwner, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+			if again := h.start(); len(again.recent) != 1 || len(h.logs) != 1 {
+				t.Fatal("the next write did not replace the unreadable file")
+			}
+		})
+	}
+}
+
+func TestTrayHistoryStoreLimits(t *testing.T) {
+	t.Parallel()
+	h := newHistoryHost(t)
+	service := h.start()
+	for i := range historySignIns + 3 {
+		owner := storedOwner
+		owner.session = uint32(i + 1)
+		for range requesttrack.Limit + 2 {
+			service.remember(owner, h.clock.Now(), newTrayTag(), "rdp_listener", "adoption:"+strings.Repeat("a", 64), sendUnknown)
+		}
+	}
+	restarted := h.start()
+	if len(restarted.recent) != historySignIns || restarted.recent[0].owner.session != historySignIns+3 {
+		t.Fatal("sign-in limit not kept in the file")
+	}
+	for _, entry := range restarted.recent {
+		if len(entry.receipts) != requesttrack.Limit {
+			t.Fatal("receipt limit not kept in the file")
+		}
+	}
+	// The size limit must never reject a file the service can write itself.
+	full := historyFile{Version: historyFileVersion, Scope: strings.Repeat("a", 64), Boot: math.MinInt64, Uptime: math.MaxInt64}
+	sid := "S-1-" + strings.Repeat("9", 180) // the longest SID string has fewer characters
+	for i := range historySignIns {
+		s := historyFileSignIn{User: sid, Logon: sid, Session: math.MaxUint32 - uint32(i)}
+		for n := range requesttrack.Limit {
+			s.Receipts = append(s.Receipts, historyReceipt{Tag: newTrayTag(), Destination: "windows_ldaps", Purpose: "adoption", At: math.MaxInt64, Result: sendUnknown, Number: math.MaxUint64 - uint64(n)})
+		}
+		full.SignIns = append(full.SignIns, s)
+	}
+	raw, err := json.Marshal(full)
+	if err != nil || len(raw) > historyFileLimit {
+		t.Fatalf("largest file has %d bytes, limit %d, %v", len(raw), historyFileLimit, err)
+	}
+	if _, ok := decodeHistoryFile(raw); !ok {
+		t.Fatal("largest file refused")
+	}
+}
+
+func TestTrayHistoryDropsStaleSignIns(t *testing.T) {
+	t.Parallel()
+	h := newHistoryHost(t)
+	service := h.start()
+	recent := storedOwner
+	recent.session++
+	service.remember(storedOwner, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+	h.advance(time.Hour)
+	service.remember(recent, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+	h.advance(historyMaxAge - time.Hour)
+	if len(h.start().recent) != 2 {
+		t.Fatal("dropped a sign-in at the age limit")
+	}
+	h.advance(time.Second)
+	restarted := h.start()
+	if string(restarted.read(storedOwner)) != "[]" || string(restarted.read(recent)) == "[]" {
+		t.Fatal("age limit not applied after a restart")
+	}
+	// The service that never restarted applies the same limit and the next
+	// submission removes the stale sign-in from the file.
+	service.remember(recent, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+	if string(service.read(storedOwner)) != "[]" || bytes.Contains(h.file(), []byte(`"Session":2,`)) {
+		t.Fatal("stale sign-in kept")
+	}
+	// A time far in the future cannot keep a sign-in alive.
+	service.expire(h.clock.Now().Add(-2 * historyMaxAge))
+	if len(service.recent) != 0 {
+		t.Fatal("kept receipts from the far future")
+	}
+}
+
+func TestTrayHistoryStoresReceiptFieldsOnly(t *testing.T) {
+	t.Parallel()
+	h := newHistoryHost(t)
+	tag, selection := newTrayTag(), strings.Repeat("d", 64)
+	h.start().remember(storedOwner, h.clock.Now(), tag, "iis", "renewal:"+selection, sendAccepted)
+	raw := h.file()
+	for _, text := range []string{selection, h.status.Hostname, `"` + h.status.Server + `"`} {
+		if bytes.Contains(raw, []byte(text)) {
+			t.Fatalf("stored %q", text)
+		}
+	}
+	// Compare with literals, so that a new field must be decided here too.
+	var f map[string]any
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	keys := func(m map[string]any) string {
+		var names []string
+		for name := range m {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		return strings.Join(names, " ")
+	}
+	signIn := f["SignIns"].([]any)[0].(map[string]any)
+	receipt := signIn["Receipts"].([]any)[0].(map[string]any)
+	if keys(f) != "Boot Scope SignIns Uptime Version" || keys(signIn) != "Admin Logon Receipts Session User" ||
+		keys(receipt) != "At Destination Number Purpose Result Tag" {
+		t.Fatalf("unexpected stored fields: %s", raw)
+	}
+	if receipt["Tag"] != tag || receipt["Purpose"] != "renewal" || receipt["Destination"] != "iis" {
+		t.Fatalf("wrong receipt: %v", receipt)
+	}
+	entries, err := os.ReadDir(h.state)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("temporary files left behind: %v %v", entries, err)
+	}
+}
+
+// The real pipe handler, with a new service process between the exchanges.
+func TestTrayHistoryStoreThroughPipe(t *testing.T) {
+	for _, failing := range []bool{false, true} {
+		h := newHistoryHost(t)
+		if failing {
+			// A directory in place of the file makes every replacement fail.
+			if err := os.MkdirAll(filepath.Join(h.paths().requestHistory(), "child"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		client := requestClient{user: storedOwner.user, logon: storedOwner.logon, session: storedOwner.session, admin: true}
+		q := make(traySubmissions, 1)
+		exchange := func(service *serviceHistory, action func(context.Context, *uint16, string)) {
+			t.Helper()
+			ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			name, pipe, owner := testSubmitPipe(t)
+			done := make(chan error, 1)
+			go func() {
+				err := connectStatus(ctx, pipe)
+				if err == nil {
+					err = q.serveOne(ctx, pipe, func(windows.Handle) (requestClient, error) { return client, nil }, nil, service)
+				}
+				windows.CloseHandle(pipe)
+				done <- err
+			}()
+			action(ctx, name, owner)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		send := func(service *serviceHistory) string {
+			t.Helper()
+			tag := newTrayTag()
+			exchange(service, func(ctx context.Context, name *uint16, owner string) {
+				result := make(chan sendResult, 1)
+				go func() { result <- sendFromTray(ctx, name, owner, "iis", tag) }()
+				select {
+				case s := <-q:
+					s.answer <- sendAccepted
+				case <-ctx.Done():
+					t.Error("no submission")
+				}
+				if got := <-result; got != sendAccepted {
+					t.Errorf("failing store %t: submission result %d", failing, got)
+				}
+			})
+			return tag
+		}
+		restore := func(service *serviceHistory) string {
+			t.Helper()
+			w := trayWindow{clock: h.clock}
+			exchange(service, func(ctx context.Context, name *uint16, owner string) { w.restoreHistory(ctx, h.status, name, owner) })
+			if !w.historyLoaded || len(q) != 0 {
+				t.Fatal("the pipe did not answer the history request, or sent something")
+			}
+			return w.history.query(h.status)
+		}
+		service := h.start()
+		h.logs = nil // the failing case also reports the directory at start
+		first := send(service)
+		second := send(service)
+		if restore(service) != second+","+first {
+			t.Fatal("the running service lost its receipts")
+		}
+		want, logs := second+","+first, 0
+		if failing {
+			want, logs = "", 1
+		}
+		if len(h.logs) != logs || (failing && h.logs[0] != "request_history_write_failed") {
+			t.Fatalf("failing store %t: logged %v", failing, h.logs)
+		}
+		if failing {
+			// Recovery writes everything the service still remembers.
+			if err := os.RemoveAll(h.paths().requestHistory()); err != nil {
+				t.Fatal(err)
+			}
+			if restore(h.start()) != want {
+				t.Fatal("restored receipts that were never written")
+			}
+			third := send(service)
+			want = third + "," + second + "," + first
+		}
+		if got := restore(h.start()); got != want {
+			t.Fatalf("after a service restart: %q, want %q", got, want)
+		}
+		client.logon = "S-1-5-5-0-4243"
+		if restore(h.start()) != "" {
+			t.Fatal("a later sign-in received the restored receipts")
+		}
+	}
+}
+
+func TestTrayHistoryFileProtection(t *testing.T) {
+	t.Parallel()
+	state := t.TempDir()
+	p := agentPaths{state: state}
+	var logs []string
+	store := newHistoryStore(p, func(code string) { logs = append(logs, code) })
+	if store.path != filepath.Join(state, "agent-request-history.json") || store.uptime() <= 0 {
+		t.Fatal("wrong path or uptime source")
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := user.User.Sid.String()
+	apply := func(path, sddl string) {
+		t.Helper()
+		sd, err := windows.SecurityDescriptorFromString(sddl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dacl, _, err := sd.DACL()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+			windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The private directory's access rules, plus the account running the test.
+	apply(state, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;"+me+")")
+	c := clock.NewFake(time.Unix(1_800_000_000, 0))
+	scope := historyScope(Status{Hostname: "win.lab", Server: "server"})
+	newServiceHistory(c, scope, store).remember(storedOwner, c.Now(), newTrayTag(), "", "", sendAccepted)
+	sd, err := windows.GetNamedSecurityInfo(store.path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil || dacl.AceCount == 0 {
+		t.Fatalf("history file without access rules: %v", err)
+	}
+	for rule := range strings.SplitSeq(strings.TrimSuffix(sd.String()[strings.Index(sd.String(), "(")+1:], ")"), ")(") {
+		sid := rule[strings.LastIndex(rule, ";")+1:]
+		if !strings.HasPrefix(rule, "A;") || (sid != "SY" && sid != "BA" && sid != me) {
+			t.Fatalf("the write added access: %s", sd)
+		}
+	}
+	// With the real path check, a file that other users can write is refused.
+	apply(store.path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;WD)")
+	logs = nil
+	if planted := newServiceHistory(c, scope, store); len(planted.recent) != 0 || !slices.Equal(logs, []string{"request_history_unreadable"}) {
+		t.Fatalf("accepted a file other users can write, logs %v", logs)
+	}
+}
+
+func TestUninstallRemovesTrayHistory(t *testing.T) {
+	t.Parallel()
+	p := agentPaths{state: t.TempDir()}
+	identity := filepath.Join(p.state, "identity.json")
+	for _, path := range []string{p.active(), p.requestHistory(), identity} {
+		if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 { // a repeated uninstall finds nothing left to remove
+		if err := removeServiceFiles(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{p.active(), p.requestHistory()} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s kept after removal", filepath.Base(path))
+		}
+	}
+	if _, err := os.Stat(identity); err != nil {
+		t.Fatal("removed the host identity")
 	}
 }

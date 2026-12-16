@@ -27,7 +27,9 @@ const (
 )
 
 // This ordered vocabulary is also the only source of visible picker text.
-// The first entry always uses the pre-selection pipe and bridge commands.
+// The order belongs to the offer on the wire: "auto" comes first, and it is
+// submitted as an empty destination with the plain "send" command. The tray
+// lists the same entries in its own order, see destinationChoices.
 var trayDestinations = [...]struct{ key, label string }{
 	{"auto", "An administrator chooses"},
 	{"windows_store", "Windows certificate store"},
@@ -47,6 +49,53 @@ func destinationLabel(key string) string {
 		}
 	}
 	return ""
+}
+
+// destinationChoices returns the picker's keys in display order. The first
+// entry stands for no choice. The offer holds a service only when the last
+// host inspection could read it. Leaving the choice to an administrator is
+// the last entry and the only one without an offer.
+func destinationChoices(offer string) []string {
+	keys, store := []string{""}, false
+	for key := range strings.SplitSeq(offer, ",") {
+		switch key {
+		case "", "auto":
+		case "windows_store":
+			store = true
+		default:
+			keys = append(keys, key)
+		}
+	}
+	if store {
+		keys = append(keys, "windows_store")
+	}
+	return append(keys, "auto")
+}
+
+func destinationChoiceLabel(key string) string {
+	switch key {
+	case "":
+		return "Choose a destination…"
+	case "auto", "windows_store":
+		return destinationLabel(key)
+	}
+	return destinationLabel(key) + " · found here"
+}
+
+// The wire has no value for an administrator's choice. Keep it separate
+// from a request without any choice, which the tray never sends.
+func wireDestination(choice string) string {
+	if choice == "auto" {
+		return ""
+	}
+	return choice
+}
+
+func submittedChoice(destination string) string {
+	if destination == "" {
+		return "auto"
+	}
+	return destination
 }
 
 // Accept only a canonical ordered subset. Missing, malformed, repeated,
@@ -244,8 +293,8 @@ func createSubmitInstance(name *uint16, sd *windows.SECURITY_DESCRIPTOR, first b
 		windows.PIPE_UNLIMITED_INSTANCES, 42*requesttrack.Limit, uint32(submitLimit), 0, &sa)
 }
 
-func (q traySubmissions) serve(ctx context.Context, c clock.Clock, allow trayAuthorization, work func(context.Context) error, tracking *requestLookups, status Status) error {
-	history := serviceHistory{clock: c, scope: historyScope(status)}
+func (q traySubmissions) serve(ctx context.Context, c clock.Clock, allow trayAuthorization, work func(context.Context) error, tracking *requestLookups, status Status, store *historyStore) error {
+	history := newServiceHistory(c, historyScope(status), store)
 	start := func() (windows.Handle, error) {
 		sd, err := windows.SecurityDescriptorFromString(submitPipeSDDL)
 		if err != nil {
@@ -255,7 +304,7 @@ func (q traySubmissions) serve(ctx context.Context, c clock.Clock, allow trayAut
 	}
 	return withPipePublisher(ctx, c, start, func(ctx context.Context, h windows.Handle) error {
 		return runLocalPipe(ctx, c, h, submitPipeName, submitPipeSDDL, createSubmitInstance, submitTimeout, func(ctx context.Context, h windows.Handle) error {
-			return q.serveOne(ctx, h, allow, func(query string) string { return tracking.read(query, c.Now()) }, &history)
+			return q.serveOne(ctx, h, allow, func(query string) string { return tracking.read(query, c.Now()) }, history)
 		})
 	}, work)
 }
@@ -280,6 +329,7 @@ func (q traySubmissions) serveOne(ctx context.Context, h windows.Handle, allow t
 		if history == nil || scope == "" || scope != history.scope || !client.historyOwner().valid() {
 			return nil
 		}
+		history.expire(history.clock.Now())
 		return serveStatus(ctx, h, history.read(client.historyOwner()))
 	}
 	if query, ok := strings.CutPrefix(data, "check:"); ok {

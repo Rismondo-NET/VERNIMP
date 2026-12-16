@@ -427,7 +427,7 @@ func Uninstall(c clock.Clock) (UninstallResult, error) {
 	files := newFileDisposal()
 	result := func() UninstallResult { return UninstallResult{RestartPending: len(files.pending) > 0} }
 	if err := removeProgramFiles(p, files, func() error {
-		if err := os.Remove(p.active()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeServiceFiles(p); err != nil {
 			return err
 		}
 		return removeCode(p)
@@ -464,6 +464,17 @@ func removeAgentService(c clock.Clock, p agentPaths) error {
 		return errors.Join(err, s.UpdateConfig(config))
 	}
 	return s.Delete()
+}
+
+// The state directory outlives the agent. Its activation marker and the tray
+// request history do not.
+func removeServiceFiles(p agentPaths) error {
+	for _, path := range []string{p.active(), p.requestHistory()} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Both uninstall commands launch the tray copy. Keep it until all other

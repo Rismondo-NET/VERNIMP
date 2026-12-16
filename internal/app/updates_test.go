@@ -1,15 +1,22 @@
 package app
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
@@ -64,6 +71,97 @@ func TestUpdatePendingRefusesRenewalDeliveryNotificationsAndWorkerRequests(t *te
 	}
 }
 
+// During a hold the console listener answers exactly three reads and the worker
+// listener none. The walk covers every registered route, so a new one is closed
+// until it is named here on purpose.
+func TestOnlyThreeReadsAnswerDuringAHold(t *testing.T) {
+	t.Parallel()
+	s := newInitializedSite(t)
+	a := s.open()
+	defer a.Close()
+	if err := a.wireUpdates(Options{Clock: s.clk, ManagedUpdates: true}, &netguard.Guard{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []error{nil, errors.New("unreadable marker")} {
+		a.updateGate.hold = func() (bool, error) { return marker == nil, marker }
+		a.Service.UpdateHold = a.updateGate.hold
+		reaches := func(console bool, method, target string) bool {
+			t.Helper()
+			reached := false
+			rr := httptest.NewRecorder()
+			a.updateGate.handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				reached = true
+				// The open reads are not work: a drain does not wait for them.
+				if marker == nil && !a.API.UpdateDrained(t.Context()) {
+					t.Errorf("%s %s holds up the drain", method, target)
+				}
+			}), console).ServeHTTP(rr, httptest.NewRequest(method, target, nil))
+			if !reached && (rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") == "") {
+				t.Errorf("%s %s was refused with %d", method, target, rr.Code)
+			}
+			return reached
+		}
+		var open []string
+		routes := httpapi.Routes()
+		if len(routes) < 100 {
+			t.Fatalf("only %d registered routes", len(routes))
+		}
+		for _, route := range routes {
+			path := regexp.MustCompile(`\{[^}]+\}`).ReplaceAllString(route.Path, "x")
+			if reaches(true, route.Method, path) {
+				open = append(open, route.Method+" "+route.Path)
+			}
+			if reaches(false, route.Method, path) {
+				t.Errorf("the worker listener answers %s %s", route.Method, route.Path)
+			}
+		}
+		slices.Sort(open)
+		want := []string{"GET /api/v1/health", "GET /api/v1/updates", "GET /api/v1/updates/expiry-warnings"}
+		if !slices.Equal(open, want) {
+			t.Fatalf("open during a hold: %v, want %v", open, want)
+		}
+		for _, route := range want {
+			path := strings.TrimPrefix(route, "GET ")
+			if !reaches(true, http.MethodGet, path+"?anything=1") {
+				t.Errorf("a query closes %s", path)
+			}
+			for _, method := range []string{http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions} {
+				if reaches(true, method, path) {
+					t.Errorf("%s %s is open", method, path)
+				}
+			}
+			last := strings.LastIndex(path, "/")
+			for _, near := range []string{path + "/", path + "/x", path + "x", "/" + path, strings.ToUpper(path), path[:last] + "%2F" + path[last+1:],
+				path[:last+1] + "%" + fmt.Sprintf("%x", path[last+1]) + path[last+2:], path[:last] + "/./" + path[last+1:]} {
+				r := httptest.NewRequest(http.MethodGet, "/", nil)
+				var err error
+				if r.URL, err = url.ParseRequestURI("https://console.test" + near); err != nil {
+					t.Fatal(err)
+				}
+				rr := httptest.NewRecorder()
+				a.updateGate.handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Errorf("%s is open", near) }), true).ServeHTTP(rr, r)
+			}
+		}
+		for _, target := range []string{"/", "/index.html", "/app.js", "/brand/logo.svg", "/mcp", "/metrics", "/acme/x/directory"} {
+			if reaches(true, http.MethodGet, target) {
+				t.Errorf("%s is open", target)
+			}
+		}
+	}
+	// Once the hold ends every route is reached again, on both listeners.
+	a.updateGate.hold = func() (bool, error) { return false, nil }
+	for _, console := range []bool{true, false} {
+		reached := 0
+		h := a.updateGate.handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached++ }), console)
+		for _, route := range httpapi.Routes() {
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(route.Method, route.Path, nil))
+		}
+		if reached != len(httpapi.Routes()) {
+			t.Fatalf("%d of %d routes answer after the hold", reached, len(httpapi.Routes()))
+		}
+	}
+}
+
 // The hold stays visible while it lasts: the console's update view and the
 // health check answer, everything else is refused, and the hold-stuck message
 // is the one notification that goes out.
@@ -84,6 +182,7 @@ func TestTheHoldStaysVisibleAndItsStuckAlertGoesOut(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/v1/health", true, true},
 		{http.MethodGet, "/api/v1/updates", true, true},
+		{http.MethodGet, "/api/v1/updates/expiry-warnings", true, true},
 		{http.MethodPost, "/api/v1/updates", true, false},
 		{http.MethodPost, "/api/v1/updates/prepare", true, false},
 		{http.MethodGet, "/api/v1/consumers", true, false},

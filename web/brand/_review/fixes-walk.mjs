@@ -8,6 +8,7 @@
 // updater's hold, a legacy backup), the browser's own network layer answers in its place and the check
 // says so in its name.
 import { sleep } from './browser.mjs';
+import { openReissue } from './renewal-dialog.mjs';
 
 const ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 const RAW_ID = /\b[a-z]{3}_[0-9a-f]{12,}\b/;
@@ -647,7 +648,7 @@ export async function restoreWalk(c, restored, restoredApi) {
   await contrastHere('hosts-suspended', p);
   const lab = (await restoredApi.call('GET', '/api/v1/certificates')).body.certificates.find((x) => x.name === 'Lab wildcard');
   await hash(p, `certificates/${lab.id}`);
-  await p.clickText('Reissue…', '#main');
+  await openReissue(p);
   await confirmDialog(p);
   if (await p.exists('#action-submit') && await p.eval(`!document.querySelector('#action-submit').disabled`)) await submitDialog(p);
   await p.wait(`/quarantine/i.test(document.querySelector('#modal').textContent)`, 'the quarantine refusal in words');

@@ -39,12 +39,18 @@ func (s *Service) localWarningCounts(ctx context.Context) *updates.LocalWarnings
 		count(*) FILTER (WHERE object_type='consumer' AND condition GLOB ?),
 		count(*) FILTER (WHERE object_type='consumer' AND condition GLOB ?),
 		count(*) FILTER (WHERE object_type='consumer' AND condition=?)
-		FROM alerts WHERE state='open'`, ConditionExpiring, liveExpiring+"?*", liveStale+"?*", windowExpiry+"?*", windowInvalid).
+		FROM alerts WHERE state='open'`, localWarningConditions()...).
 		Scan(&counts.Expiring, &counts.LiveExpiring, &counts.LiveStale, &counts.WindowExpiry, &counts.WindowInvalid)
 	if err != nil {
 		return nil
 	}
 	return &counts
+}
+
+// The five conditions the local expiry pass evaluates, in the order in which
+// the counts and the list of HeldExpiryWarnings bind them.
+func localWarningConditions() []any {
+	return []any{ConditionExpiring, liveExpiring + "?*", liveStale + "?*", windowExpiry + "?*", windowInvalid}
 }
 
 func (s *Service) reviewInstallAction(ctx context.Context, v *updates.View) {

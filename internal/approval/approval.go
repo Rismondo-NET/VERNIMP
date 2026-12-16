@@ -1149,31 +1149,38 @@ func ADCSResubmitScope(job, certificate, ca, host string) Scope {
 func (s *Service) Create(ctx context.Context, actor string, in CreateInput) (Approval, error) {
 	var a Approval
 	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if err := CheckConfirmation(ctx, tx); err != nil {
-			return err
-		}
 		var err error
-		// The session was checked before; this is checked with the write, so
-		// that nothing is approved in the name of an account disabled meanwhile.
-		if a, err = s.draft(ctx, tx, actor, in); err != nil {
-			return err
-		}
-		if a.Kind == Standing {
-			res, err := tx.ExecContext(ctx, `UPDATE approvals SET superseded_by=? WHERE kind='standing' AND certificate_id=?
-				AND state='active' AND superseded_by='' AND `+liveExpiry, a.ID, a.CertificateID, store.Ms(a.Created))
-			if err != nil {
-				return err
-			}
-			if n, _ := res.RowsAffected(); n > 0 {
-				if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "approval.superseded", ObjectType: "certificate", ObjectID: a.CertificateID,
-					Detail: map[string]any{"replacement": a.ID, "count": n}}); err != nil {
-					return err
-				}
-			}
-		}
-		return s.insert(ctx, tx, a)
+		a, err = s.create(ctx, tx, actor, in)
+		return err
 	})
 	return a, err
+}
+
+// create is Create within the caller's transaction.
+func (s *Service) create(ctx context.Context, tx *sql.Tx, actor string, in CreateInput) (Approval, error) {
+	if err := CheckConfirmation(ctx, tx); err != nil {
+		return Approval{}, err
+	}
+	// The session was checked before; this is checked with the write, so
+	// that nothing is approved in the name of an account disabled meanwhile.
+	a, err := s.draft(ctx, tx, actor, in)
+	if err != nil {
+		return a, err
+	}
+	if a.Kind == Standing {
+		res, err := tx.ExecContext(ctx, `UPDATE approvals SET superseded_by=? WHERE kind='standing' AND certificate_id=?
+			AND state='active' AND superseded_by='' AND `+liveExpiry, a.ID, a.CertificateID, store.Ms(a.Created))
+		if err != nil {
+			return a, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "approval.superseded", ObjectType: "certificate", ObjectID: a.CertificateID,
+				Detail: map[string]any{"replacement": a.ID, "count": n}}); err != nil {
+				return a, err
+			}
+		}
+	}
+	return a, s.insert(ctx, tx, a)
 }
 
 // insert records a validated grant within the caller's transaction.
@@ -1496,8 +1503,11 @@ func (s *Service) revoke(ctx context.Context, tx *sql.Tx, actor, id string, enro
 	if err := s.checkApprovers(ctx, tx); err != nil {
 		return err
 	}
-	return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "approval.revoked", ObjectType: "approval", ObjectID: id,
-		Detail: map[string]any{"kind": a.Kind, "action": a.Action}})
+	detail := map[string]any{"kind": a.Kind, "action": a.Action}
+	if a.SupersededBy != "" {
+		detail["replacement"] = a.SupersededBy
+	}
+	return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "approval.revoked", ObjectType: "approval", ObjectID: id, Detail: detail})
 }
 
 // Sweep writes the audit row of every approval that expired without being used.

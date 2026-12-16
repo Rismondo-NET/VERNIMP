@@ -1103,6 +1103,8 @@ func exerciseSignInRoutes(w *world, c *client) {
 	change := map[string]any{"removeEndDate": true}
 	proof, _ := confirm(w, d, external, confirmPath+"/reauth", change, entradouble.Admin)
 	external.must(200, "POST", confirmPath, with(change, "reauthId", proof))
+	name := w.get("/api/v1/certificates/" + w.certID)["name"].(string)
+	external.must(200, "POST", "/api/v1/certificates/"+w.certID+"/name/reauth", renameBody(w, external, name, name+" renamed"))
 	c.must(200, "POST", approvals+"/"+id(w, standing)+"/revoke", w.approvalRevokeBody(id(w, standing)))
 	offerUpdate(w.t, w)
 	external.must(200, "POST", "/api/v1/updates/install/reauth", map[string]any{"version": "2.0.0", "releaseId": 2})

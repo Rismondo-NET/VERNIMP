@@ -54,13 +54,22 @@ type signInHistory struct {
 	receipts []historyReceipt
 }
 
-// Owned by the serial submit pipe, for this service lifetime only.
+// Owned by the serial submit pipe. With a store, the receipts also survive a
+// restart of the service, but never a restart of Windows.
 const historySignIns = 32
 
 type serviceHistory struct {
-	clock  clock.Clock
-	scope  string
-	recent []signInHistory
+	clock   clock.Clock
+	scope   string
+	recent  []signInHistory
+	store   *historyStore // nil keeps the receipts in memory only
+	unsaved bool
+}
+
+func newServiceHistory(c clock.Clock, scope string, store *historyStore) *serviceHistory {
+	h := &serviceHistory{clock: c, scope: scope, store: store}
+	h.load()
+	return h
 }
 
 func (h *serviceHistory) remember(owner historyOwner, at time.Time, tag, destination, proposal string, result sendResult) {
@@ -76,6 +85,7 @@ func (h *serviceHistory) remember(owner historyOwner, at time.Time, tag, destina
 			r.Purpose = "adoption"
 		}
 	}
+	h.expire(at)
 	entry := signInHistory{owner: owner}
 	for i, old := range h.recent {
 		if old.owner == owner {
@@ -87,6 +97,7 @@ func (h *serviceHistory) remember(owner historyOwner, at time.Time, tag, destina
 	}
 	entry.receipts = append([]historyReceipt{r}, entry.receipts[:min(len(entry.receipts), requesttrack.Limit-1)]...)
 	h.recent = append([]signInHistory{entry}, h.recent[:min(len(h.recent), historySignIns-1)]...)
+	h.save()
 }
 
 func (h *serviceHistory) read(owner historyOwner) []byte {
@@ -99,9 +110,27 @@ func (h *serviceHistory) read(owner historyOwner) []byte {
 	return []byte("[]")
 }
 
+// validReceipts checks one sign-in's list from the pipe or the state file.
+func validReceipts(records []historyReceipt) bool {
+	if len(records) > requesttrack.Limit {
+		return false
+	}
+	seen := make(map[string]bool, len(records))
+	for i, r := range records {
+		if !requesttrack.Valid(r.Tag) || seen[r.Tag] || r.At <= 0 || r.Number == 0 || (i > 0 && records[i-1].Number-1 != r.Number) ||
+			(r.Result != sendAccepted && r.Result != sendUnknown) ||
+			(r.Destination != "" && (r.Destination == "auto" || destinationLabel(r.Destination) == "")) ||
+			(r.Purpose != "" && ((r.Purpose != "renewal" && r.Purpose != "adoption") || !slices.Contains(draftServices[1:], r.Destination))) {
+			return false
+		}
+		seen[r.Tag] = true
+	}
+	return true
+}
+
 func decodeHistory(raw []byte, s Status) (trayHistory, bool) {
 	var records []historyReceipt
-	if len(raw) > statusLimit || json.Unmarshal(raw, &records) != nil || records == nil || len(records) > requesttrack.Limit {
+	if len(raw) > statusLimit || json.Unmarshal(raw, &records) != nil || records == nil {
 		return trayHistory{}, false
 	}
 	// Reject duplicate fields, extra metadata and partial/ambiguous replies.
@@ -109,14 +138,11 @@ func decodeHistory(raw []byte, s Status) (trayHistory, bool) {
 	if !bytes.Equal(raw, canonical) {
 		return trayHistory{}, false
 	}
+	if !validReceipts(records) {
+		return trayHistory{}, false
+	}
 	h := trayHistory{host: s.Hostname, server: s.Server}
 	for i, r := range records {
-		if !requesttrack.Valid(r.Tag) || r.At <= 0 || r.Number == 0 || (i > 0 && records[i-1].Number-1 != r.Number) ||
-			(r.Result != sendAccepted && r.Result != sendUnknown) ||
-			(r.Destination != "" && (r.Destination == "auto" || destinationLabel(r.Destination) == "")) ||
-			(r.Purpose != "" && ((r.Purpose != "renewal" && r.Purpose != "adoption") || !slices.Contains(draftServices[1:], r.Destination))) {
-			return trayHistory{}, false
-		}
 		h.entries[i] = trayAttempt{tag: r.Tag, at: time.Unix(r.At, 0).UTC(), receipt: r.Result, number: r.Number, destination: r.Destination, purpose: r.Purpose}
 	}
 	if len(records) != 0 && requesttrack.Tags(h.query(s)) == nil {

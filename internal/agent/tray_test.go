@@ -13,8 +13,8 @@ func TestTrayPageGuidance(t *testing.T) {
 	s := Status{Condition: "connected", Hostname: "win.lab.example", Mode: "inspect", LastContact: now}
 	v := describeTray(s, now)
 	overview := v.content(statusOverview, "", false)
-	if overview.summary != "Inspect only" || overview.rows != [4][2]string{v.rows[0], v.rows[3]} || overview != v.content(statusOverview, "https://console.lab.example", true) {
-		t.Fatal("status should show the mode once, host and contact regardless of console setup")
+	if !strings.Contains(overview.summary, "can’t change them") || overview.rows != [4][2]string{v.rows[0], v.rows[2], v.rows[3]} || overview != v.content(statusOverview, "https://console.lab.example", true) {
+		t.Fatal("status should say what the access allows, then host, access and contact regardless of console setup")
 	}
 	if got := v.content(statusConnection, "", false); !strings.Contains(got.summary, "Settings → Console address") || got.rows[2] != v.rows[1] {
 		t.Fatal("connection should show the worker and how to enable console links")
@@ -32,7 +32,7 @@ func TestTrayPageGuidance(t *testing.T) {
 	if got := stale.content(statusOverview, "", false); got.title != "Disconnected" || got.summary != stale.summary {
 		t.Fatal("stale status should explain why a host is disconnected")
 	}
-	if stale.content(statusConnection, "", false).rows[1][0] != "Last access mode" {
+	if stale.content(statusConnection, "", false).rows[1][0] != "Last known access" {
 		t.Fatal("stale status should label last known access")
 	}
 }

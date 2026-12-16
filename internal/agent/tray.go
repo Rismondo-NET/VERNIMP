@@ -18,6 +18,7 @@ const (
 
 type trayView struct {
 	title, summary string
+	tone           trayTone
 	trayVersion    string
 	rows           [6][2]string
 	glyph          trayGlyph
@@ -52,8 +53,8 @@ func describeTray(s Status, now time.Time) trayView {
 	}
 	hostname, server, version := trayValue(s.Hostname), trayValue(s.Server), trayValue(s.Version)
 	return trayView{
-		title: label, summary: explanation, ldapsSetup: s.LdapsSetup != "",
-		rows:  [6][2]string{{"Host", hostname}, {"Worker", server}, {"Access", mode}, {"Last contact", fullContact}, {"Version", version}, {"Updates", policy}},
+		title: label, summary: explanation, tone: stateTone(glyph, label), ldapsSetup: s.LdapsSetup != "",
+		rows:  [6][2]string{{"This computer", hostname}, {"VERNIMP server", server}, {"Access", mode}, {"Last contact", fullContact}, {"Version", version}, {"Updates", policy}},
 		glyph: glyph,
 		tooltip: fmt.Sprintf("%s · %s\nHost: %s\nServer: %s\nContact: %s\nAgent: %s",
 			label, mode, clipTray(hostname, 16), clipTray(server, 17), contact, clipTray(version, 14)),
@@ -71,8 +72,23 @@ const (
 
 var statusPages = [...]string{"Status", "Connection", "Requests", "System"}
 
+// trayTone selects the symbol and colour beside the title of a page. The
+// title always says the same in words.
+type trayTone byte
+
+const (
+	toneNone trayTone = iota
+	toneSuccess
+	toneWaiting
+	toneRefused
+	toneOffline
+	toneUnknown
+)
+
 type statusContent struct {
 	title, summary string
+	tone           trayTone
+	hint           string // why the main action is not available yet
 	rows           [4][2]string
 }
 
@@ -84,14 +100,14 @@ func (v trayView) content(page int, origin string, canRequest bool) statusConten
 // Requests page. Without a code the page reads as it did before codes existed.
 func (v trayView) contentWithCode(page int, origin string, canRequest bool, code, validity string) statusContent {
 	host, worker, mode, contact, version, updates := v.rows[0], v.rows[1], v.rows[2], v.rows[3], v.rows[4], v.rows[5]
-	var c statusContent
+	c := statusContent{tone: v.tone}
+	if v.glyph == trayOffline || v.glyph == trayAttention {
+		mode[0] = "Last known access"
+	}
 	switch page {
 	case statusConnection:
 		c.title = "Connection"
-		c.summary = "The agent checks in with the worker. Console links open in your browser."
-		if v.glyph == trayOffline || v.glyph == trayAttention {
-			mode[0] = "Last access mode"
-		}
+		c.summary = "The agent on this computer contacts the VERNIMP server by itself. The console opens in your browser."
 		if origin == "" {
 			origin = "Not configured"
 			c.summary = "Ask an administrator to enable Windows agent links in Settings → Console address."
@@ -100,7 +116,7 @@ func (v trayView) contentWithCode(page int, origin string, canRequest bool, code
 	case statusRequests:
 		// A code cannot look up a decision. A compatible service can supply
 		// the latest status independently on the enrolled host.
-		c.title = "Request in browser"
+		c.title, c.tone = "Request in browser", toneNone
 		c.summary = "Sign in to VERNIMP to request a certificate for this host. No request code is available right now."
 		c.rows = [4][2]string{host, {"Sign in with", "Your VERNIMP account"}, {"Select", "A consumer in your team"}, {"Approval", "Depends on the request policy"}}
 		if origin == "" {
@@ -112,20 +128,24 @@ func (v trayView) contentWithCode(page int, origin string, canRequest bool, code
 			c.rows = [4][2]string{host, {"Request code", code}, {"Valid for", validity + ", one use"}, {"Already sent?", "Ask an administrator"}}
 		}
 	case statusSystem:
-		c.title = "Agent software"
+		c.title, c.tone = "Agent software", toneNone
 		c.summary = "The service keeps running when you close this window."
 		version[0] = "Service version"
 		c.rows = [4][2]string{version, {"Tray version", trayValue(v.trayVersion)}, updates, host}
 		if v.trayVersion != "" && version[1] != "Unknown" && version[1] != v.trayVersion {
+			c.tone = toneWaiting
 			c.summary = "The versions differ. If the tray doesn’t restart automatically, exit and reopen it."
 		} else if v.ldapsSetup {
 			c.summary = "Agent updates wait until the first LDAPS setup on this host is finished or undone."
 		}
 	default:
 		c.title, c.summary = v.title, v.summary
-		c.rows = [4][2]string{host, contact}
-		if v.glyph == trayDelivery || v.glyph == trayInspect {
-			c.summary = mode[1]
+		c.rows = [4][2]string{host, mode, contact}
+		switch v.glyph {
+		case trayDelivery:
+			c.summary = "VERNIMP can deliver certificates to this computer."
+		case trayInspect:
+			c.summary = "VERNIMP can read certificates and bindings here. It can’t change them."
 		}
 	}
 	return c
@@ -137,6 +157,21 @@ func requestCodeDialog(host, code, validity string) string {
 	return "Request code for " + host + ": " + code + "\r\n\r\nEnter it when VERNIMP asks for it, and check that VERNIMP shows " + host +
 		". It works once, for " + strings.ToLower(validity) + ". " + requestCodeLag + "\r\n\r\n" + requestDecision +
 		" If a request is already waiting or was declined, ask an administrator before sending another."
+}
+
+// A state that resolves by itself is waiting, not a lost connection.
+func stateTone(glyph trayGlyph, label string) trayTone {
+	switch glyph {
+	case trayInspect, trayDelivery:
+		return toneSuccess
+	case trayAttention:
+		return toneRefused
+	}
+	switch label {
+	case "Waiting", "Installing", "Updating", "Connecting":
+		return toneWaiting
+	}
+	return toneOffline
 }
 
 func trayState(s Status, now time.Time) (trayGlyph, string, string) {
