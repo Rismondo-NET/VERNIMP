@@ -51,7 +51,9 @@ export async function operator027Walk(page, url, capture) {
   for (const id of ['#signin-order-install', '#signin-host-adoption', '#signin-renewal'])
     assert.equal(await page.eval(`document.querySelector('${id}').checked`), false, id + ' starts unchecked');
   const labels = await page.eval("[...document.querySelectorAll('#signin-admin-options label.check')].map(l => l.textContent.replace(/\\s+/g, ' ').trim())");
-  assert.equal(labels[0], 'Certificate orders and platform updates', 'the orders choice no longer mentions hosts');
+  assert.match(labels[0], /^Certificate orders and platform updates/);
+  assert.match(labels[0], /reissue with delivery/);
+  assert.doesNotMatch(labels[0], /host/i);
   assert.match(labels[1], /^Host adoption and confirmation/);
   assert.match(labels[1], /Never allows delivery or pairing/);
   assert.equal(await page.eval("getComputedStyle(document.querySelector('.login-admin-state')).display"), 'none', 'no On chip while nothing is ticked');
@@ -99,10 +101,15 @@ export async function operator027Walk(page, url, capture) {
   await given(null, [], { ldap: true });
   await page.goto(url + '/?fixture=ldap-source#hosts');
   await wait('#signin-source');
+  assert.ok(await page.visible('#signin-ldap-confirm'));
+  assert.equal(await page.visible('#signin-admin-options'), false);
+  await page.fill('#signin-source', 'local');
+  assert.equal(await page.visible('#signin-ldap-confirm'), false);
   await page.click('#signin-admin-options > summary');
   await page.check('#signin-host-adoption');
   await page.check('#signin-order-install');
-  await page.fill('#signin-source', 'local');
+  await page.fill('#signin-source', 'ldap');
+  assert.equal(await page.visible('#signin-admin-options'), false);
   assert.deepEqual(await page.eval("['#signin-order-install','#signin-host-adoption','#signin-renewal'].map(id => document.querySelector(id).checked)"), [false, false, false]);
 
   // ---- 1b. Approvals: only hostAdoptionConfirm confirms adopting a host ------------------------
@@ -136,6 +143,13 @@ export async function operator027Walk(page, url, capture) {
   // A session from before the upgrade has no such field: the password is asked.
   await openAdoption('pre-upgrade', session);
   assert.ok(await page.visible('#approval-password'));
+  await page.key('Escape', 27);
+  await closed();
+  // A stale LDAP session must still ask for a password and omit the local-only tip.
+  await openAdoption('ldap-adoption', { ...session, user: { ...session.user, source: 'ldap' }, hostAdoptionConfirm: true });
+  assert.ok(await page.visible('#approval-password'));
+  assert.match(await page.text('#approval-password-hint'), /LDAP password/);
+  assert.doesNotMatch(await page.text('#approval-password-hint'), /at sign-in/);
   await page.key('Escape', 27);
   await closed();
   // The choice was made at sign-in: confirmed with the sign-in, nothing else carried along.

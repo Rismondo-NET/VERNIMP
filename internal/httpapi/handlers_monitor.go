@@ -36,6 +36,7 @@ func (s *Server) monitorRoutes() []route {
 		{http.MethodGet, manual + "/requests/{requestId}", false, authz.Manage, s.downloadManualCSR},
 		{http.MethodPost, manual + "/requests/{requestId}", false, authz.Manage, s.uploadManualCertificate},
 		{http.MethodDelete, manual + "/requests/{requestId}", false, authz.Manage, s.cancelManualCSR},
+		{http.MethodPost, version + "/revoke-acme", false, authz.Manage, s.revokeACMEVersion},
 		{http.MethodPost, version + "/bundle/reauth", false, authz.Manage, s.reauthBundle},
 		{http.MethodPost, version + "/bundle", false, authz.Manage, s.downloadBundle},
 	}

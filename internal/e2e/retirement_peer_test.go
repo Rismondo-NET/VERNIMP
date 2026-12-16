@@ -59,7 +59,7 @@ func TestRetirementSharedCurrent(t *testing.T) {
 					}
 				})
 			}
-			binding = w.bindKind(fortios.KindSAMLCert, map[string]string{fortios.ParamEntry: fortiosdouble.SAMLEntry},
+			binding = w.bindKind(fortios.KindAuthCert, nil,
 				[]endpoint{{port, "saml.lab.example.test"}})
 			w.admin().must(202, "POST", "/api/v1/consumers/"+peer+"/deploy", map[string]string{"bindingId": binding})
 			w.drive()
@@ -132,7 +132,7 @@ func TestRetirementSharedCurrent(t *testing.T) {
 				w.admin().must(204, "DELETE", "/api/v1/consumers/"+peer+"/bindings/"+binding, nil)
 			case "wrong selection":
 				// TLS keeps serving the expected leaf despite management drift.
-				w.dev.AddSAMLEntry(fortiosdouble.SAMLEntry, fortiosdouble.FactoryName)
+				w.dev.SetAuthSelection(fortiosdouble.FactoryName)
 			case "wrong leaf":
 				w.dev.SetFaults(fortiosdouble.Faults{Broken: fortiosdouble.SAML})
 			case "referenced":

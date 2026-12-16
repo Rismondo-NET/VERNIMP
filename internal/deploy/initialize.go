@@ -147,11 +147,11 @@ func (d *Deployer) readInitSubject(ctx context.Context, q store.Querier, r Initi
 	if s.adapter.Manifest().Capabilities.ReceivesPrivateKey && r.Initialization.Mode != approval.InitializeAdoptServed && s.version.KeySecretID == "" {
 		return s, fmt.Errorf("%w: this certificate version uses a private key held outside VERNIMP", approval.ErrInvalid)
 	}
-	if revoked, err := store.IsVersionRevoked(ctx, q, s.version.ID); err != nil || revoked {
+	if revoked, err := store.VersionDeliveryBlocked(ctx, q, s.version.ID); err != nil || revoked {
 		if err != nil {
 			return s, err
 		}
-		return s, fmt.Errorf("%w: this certificate version has been revoked", approval.ErrInvalid)
+		return s, fmt.Errorf("%w: this certificate version has been revoked or is on hold for ACME revocation", approval.ErrInvalid)
 	}
 	if s.consumer.Paused {
 		return s, fmt.Errorf("%w: the consumer is paused", approval.ErrUnavailable)
@@ -998,7 +998,7 @@ func (h initializer) Finished(ctx context.Context, job engine.Job, step string, 
 		}, ""); err != nil {
 			return err
 		}
-		return d.Audit.CloseAlert(ctx, d.DB.SQL(), "consumer", dep.ConsumerID, ConditionNotServing+dep.CertificateID)
+		return d.settleDelivery(ctx, dep.ID, false, true)
 	case engine.JobFailed, engine.JobNeedsAttention:
 		state := StateFailed
 		if job.State == engine.JobNeedsAttention {

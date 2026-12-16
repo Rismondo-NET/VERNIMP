@@ -59,6 +59,9 @@ func (s *Server) checkTeamApprovalQuestion(c *call, q lifecycle.ApprovalQuestion
 	case approval.ActionIssue, approval.ActionForceRenew, approval.ActionRenew:
 		refs = append(refs, authz.OwnedResource{Type: "certificate", ID: q.CertificateID})
 	case approval.ActionDeliver, approval.ActionImportOnly, approval.ActionPair:
+		if q.Action == approval.ActionPair && q.BindingID != "" {
+			return authz.ErrRole
+		}
 		refs = append(refs, authz.OwnedResource{Type: "certificate", ID: q.CertificateID}, authz.OwnedResource{Type: "consumer", ID: q.ConsumerID})
 	case approval.ActionRollback:
 		if q.DeploymentID != "" {

@@ -213,6 +213,7 @@ export async function consoleTLSWalk(page, url, capture) {
   assert.equal(await page.exists('#binding-form'), false);
   assert.ok(await page.eval("location.hash.includes('consumer=local-consumer')"));
   // Even when the server does not need a grant, review is a separate step.
+  await page.click('#console-tls-firstDelivery'); // Save only, then deliver explicitly.
   Object.assign(approval, { required: 'none', production: false });
   await page.click('#console-tls-submit');
   await wait('#action-submit');
@@ -226,7 +227,7 @@ export async function consoleTLSWalk(page, url, capture) {
   await page.click('#action-submit');
   await wait('#main [data-action=deliver]');
   const created = requests().findLast(r => r.method === 'POST' && r.url.endsWith('/consumers/local-consumer/bindings'));
-  assert.deepEqual(JSON.parse(created.body), { certificateId: cert.id, kind: binding.kind, params: binding.params, endpoints: binding.endpoints });
+  assert.deepEqual(JSON.parse(created.body), { certificateId: cert.id, kind: binding.kind, firstDelivery: 'hold', params: binding.params, endpoints: binding.endpoints });
   assert.equal(writes.filter(p => p === 'consumers/local-consumer/bindings').length, 1);
   approval.action = 'deliver';
   await page.click('#main [data-action=deliver]');

@@ -14,11 +14,15 @@
   const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const schedule = (s) => s ? `${s.frequency === 'daily' ? 'daily' : s.frequency === 'weekly' ? `each ${weekdays[s.weekday ?? 0]}` : `on day ${s.day} of each month`} at ${String(s.hour).padStart(2, '0')}:00 ${s.time_zone}` : '';
   // "Summary" is how the rule is delivered, not something to list next to the events it collects.
-  const ruleLine = (r) => {
-    if (r.events.includes('expiry_digest')) return `${r.expiry_days || 30}-day expiry digest ${schedule(r.schedule)}${r.certificate_ids?.length ? ' for selected certificates' : ''}`;
+  const ruleLine = (r, teams) => {
+    const scope = [r.team_id && (teams.find((team) => team.id === r.team_id)?.name || 'Selected team'),
+      ui.ENVIRONMENTS[r.environment], r.certificate_ids?.length && 'Selected certificates',
+      r.reminder_hours && `Open errors every ${r.reminder_hours} ${r.reminder_hours === 1 ? 'hour' : 'hours'}`].filter(Boolean);
+    const suffix = scope.length ? ` · ${scope.join(' · ')}` : '';
+    if (r.events.includes('expiry_digest')) return `${r.expiry_days || 30}-day expiry digest ${schedule(r.schedule)}${suffix}`;
     const listed = (r.events || []).filter((e) => !(e === 'summary' && r.delivery !== 'immediately')).map((e) => events[e] || e);
     const what = listed.length ? `${listed.join(', ')} in the summary` : 'The summary';
-    return `${r.delivery === 'immediately' ? `${listed.join(', ')} at once` : `${what} ${schedule(r.schedule)}`}${r.certificate_ids?.length ? ' for selected certificates' : ''}`;
+    return `${r.delivery === 'immediately' ? `${listed.join(', ')} at once` : `${what} ${schedule(r.schedule)}`}${suffix}`;
   };
   // What a test message went through, in the order the sender does it.
   const STEP_WORDS = { resolved: 'Found the address', connected: 'Connected', tls: 'Transport security', authenticated: 'Sign-in or signature', accepted: 'Receiver accepted the message', written: 'Wrote the syslog frame' };
@@ -26,12 +30,13 @@
   const choiceLabels = { tls: 'TLS (encrypted)', tcp: 'TCP (not encrypted)', rfc5424: 'RFC 5424', cef: 'CEF (ArcSight)' };
 
   async function load() {
-    const [kinds, channels, rules, messages, certificates] = await Promise.all(['notificationKinds', 'notificationChannels', 'notificationRules', 'notificationOutbox', 'certificates'].map(read));
-    return { ...kinds, ...channels, ...rules, ...messages, ...certificates };
+    const reads = ['notificationKinds', 'notificationChannels', 'notificationRules', 'notificationOutbox', 'certificates'];
+    if (may('manage') && !api.isSample()) reads.push('teams');
+    return Object.assign({}, ...await Promise.all(reads.map(read)));
   }
   V.views['settings-notifications'] = {
     section: 'settings', title: 'Notifications', load,
-    render({ kinds, channels, rules, messages }, { id, embedded } = {}) {
+    render({ kinds, channels, rules, messages, teams = [] }, { id, embedded } = {}) {
       const ordered = [...messages].sort((a, b) => Number(failed(b)) - Number(failed(a)) || Date.parse(b.created_at) - Date.parse(a.created_at));
       const names = new Map(channels.map((c) => [c.id, c.name]));
       return html`${!embedded && V.settingsTitle('notifications', 'Tell VERNIMP who to reach when work stops or needs approval.')}
@@ -43,7 +48,7 @@
             : latest ? state(latest.state, latest.result) : chip('neutral', 'Not tested');
           return html`<li class="worklist-row" id="channel-${c.id}">${status}
             <div class="worklist-body"><div class="worklist-title">${c.name}</div><p>${kinds.find((k) => k.id === c.kind)?.name || `Channel type “${c.kind}”, which this server does not list`}.</p>
-              <p>${routes.length ? `${routes.map(ruleLine).join('; ')}.` : 'No rules send to this channel.'}</p>
+              <p>${routes.length ? `${routes.map((r) => ruleLine(r, teams)).join('; ')}.` : 'No rules send to this channel.'}</p>
               ${c.private_addresses_unusable && html`<p>Edit the channel. Correct the host or replace the HTTPS URL.</p>`}
               ${c.private_addresses_pending && !c.private_addresses_unusable && html`<p>Add the allowed private addresses or wait for DNS to recover.</p>`}
               ${!c.private_addresses_pending && latest?.result?.cause && V.causes.block(latest.result.cause, { step: false, key: latest.id })}</div>
@@ -51,8 +56,8 @@
         })}</ul>` : empty('No channels yet', 'Add a channel and send it a test before relying on it.'), { actions: !embedded && html`${may('manage') && kinds.some((kind) => kind.id === 'teams') &&
             html`<button type="button" data-action="edit-notification" data-channel-kind="teams">Connect Microsoft Teams…</button>`}
             ${ask('Add a channel…', 'edit-notification', '', 'primary')}` })}
-        ${panel('Rules', rules.length ? table(['Rule', 'When and what', 'Channels', ''], rules.map((r) => [r.name, ruleLine(r), r.channel_ids.map((id) => names.get(id) || id).join(', ') || 'None', html`<div class="row-actions">${ask('Edit…', 'edit-notification-rule', r.id)} ${ask('Delete…', 'delete-notification-rule', r.id)}</div>`]), 'Notification rules') : empty('No rules yet', 'The first channel gets rules for failures, approval reminders and a weekly summary.'), { actions: channels.length ? ask('Add a rule…', 'edit-notification-rule', '', 'primary') : '' })}
-        ${!embedded && panel('Recent messages', ordered.length ? table([fit('Time'), fit('Channel'), 'Event', 'Outcome', fit('Attempts')], ordered.map((m) => [when(m.created_at), m.channel_name, events[m.event] || ({ test: 'Test', expiry_digest: 'Expiry digest' }[m.event] || m.event), html`${state(m.state, m.result)}${m.result?.cause && html`<small>${m.result.cause.summary}</small>`}`, m.attempts]), 'Recent notification messages, failures first') : empty('No messages sent yet', html`Test messages and messages sent by rules appear here. Certificate deliveries to consumers are listed under <a href="#deployments">Deliveries</a>.`))}`;
+        ${panel('Rules', rules.length ? table(['Rule', 'When and what', 'Channels', ''], rules.map((r) => [r.name, ruleLine(r, teams), r.channel_ids.map((id) => names.get(id) || id).join(', ') || 'None', html`<div class="row-actions">${ask('Edit…', 'edit-notification-rule', r.id)} ${ask('Delete…', 'delete-notification-rule', r.id)}</div>`]), 'Notification rules') : empty('No rules yet', 'The first channel gets rules for failures, approval reminders and a weekly summary.'), { actions: channels.length ? ask('Add a rule…', 'edit-notification-rule', '', 'primary') : '' })}
+        ${!embedded && panel('Recent messages', ordered.length ? table([fit('Time'), fit('Channel'), 'Event', 'Outcome', fit('Attempts')], ordered.map((m) => [when(m.created_at), m.channel_name, m.event_id?.startsWith('reminder:') ? 'Open error reminder' : events[m.event] || ({ test: 'Test', expiry_digest: 'Expiry digest' }[m.event] || m.event), html`${state(m.state, m.result)}${m.result?.cause && html`<small>${m.result.cause.summary}</small>`}`, m.attempts]), 'Recent notification messages, failures first') : empty('No messages sent yet', html`Test messages and messages sent by rules appear here. Certificate deliveries to consumers are listed under <a href="#deployments">Deliveries</a>.`))}`;
     },
     bindChannel(host, { kinds }, { labelledBy, onSaved }) {
       V.forms.mount(host, channelForm(kinds, null, { labelledBy, onSaved }));
@@ -64,12 +69,7 @@
   const finished = (message, refresh) => { closeModal(); toast(message); refresh(); };
   function editForm(heading, spec) {
     const root = openModal(html`<h2 id="modal-title">${heading}</h2><div id="notification-form-host"></div>`);
-    V.forms.mount($('#notification-form-host', root), spec);
-    const cancel = document.createElement('button');
-    cancel.type = 'button';
-    cancel.textContent = 'Cancel';
-    cancel.onclick = closeModal;
-    $('.form-actions', root).append(cancel);
+    V.forms.mount($('#notification-form-host', root), { ...spec, labelledBy: 'modal-title', onCancel: closeModal });
   }
 
   function channelForm(kinds, current, { labelledBy, onSaved, id = 'notification-channel-form', selected }) {
@@ -142,7 +142,7 @@
   }));
 
   V.actions.register('edit-notification-rule', (el) => {
-    const { channels, rules, certificates } = data(el);
+    const { channels, rules, certificates, teams = [], event_options: eventOptions } = data(el);
     const refresh = reload(el);
     const current = rules.find((r) => r.id === el.dataset.id);
     const s = current?.schedule;
@@ -150,14 +150,30 @@
     const frequencies = [{ value: 'weekly', label: 'Weekly' }, { value: 'monthly', label: 'Monthly' }];
     const scheduled = (v) => v.delivery === 'summary' || v.delivery === 'expiry_digest';
     const frequency = (v) => v.delivery === 'expiry_digest' ? v.expiry_frequency : v.frequency;
+    const teamOptions = teams.map((team) => ({ value: team.id, label: team.name }));
+    if (current?.team_id && !teams.some((team) => team.id === current.team_id))
+      teamOptions.push({ value: current.team_id, label: 'Team unavailable' });
+    const certificateOptions = certificates.map((c) => ({ value: c.id, label: c.name }));
+    for (const id of current?.certificate_ids || []) if (!certificates.some((c) => c.id === id))
+      certificateOptions.push({ value: id, label: `Unavailable certificate (${id})` });
+    const reminders = (v) => v.delivery === 'immediately' && v.events?.includes('failure');
     editForm(current ? `Edit ${current.name}` : 'Add a notification rule', {
-      id: 'notification-rule-form', submit: 'Save rule',
-      fields: [
+      id: 'notification-rule-form', submit: 'Save rule', redrawOn: ['delivery'],
+      fields: (values) => [
         { name: 'name', label: 'Name', type: 'text', required: true, value: current?.name },
         { name: 'delivery', label: 'When to send', type: 'select', required: true, value: expiry ? 'expiry_digest' : current?.delivery || 'immediately', options: [{ value: 'immediately', label: 'At once' }, { value: 'summary', label: 'In a summary' }, { value: 'expiry_digest', label: 'Expiry digest' }] },
-        { name: 'events', label: 'Events', type: 'choices', required: true, value: expiry ? ['summary'] : current?.events || ['failure', 'warning', 'approval_due'], options: Object.entries(events).map(([value, label]) => ({ value, label })), showWhen: (v) => v.delivery !== 'expiry_digest', validate: (v, all) => all.delivery === 'immediately' && v.includes('summary') ? 'Under When to send, choose In a summary for summaries.' : '' },
+        { name: 'events', label: 'Events', type: 'choices', required: true, value: expiry ? ['summary'] : current?.events || ['failure', 'warning', 'approval_due'],
+          options: (eventOptions?.[values.delivery] || Object.keys(events).filter((key) => key !== 'summary' || values.delivery === 'summary'))
+            .map((value) => ({ value, label: events[value] || value })), showWhen: (v) => v.delivery !== 'expiry_digest' },
+        { name: 'reminder_hours', label: 'Repeat open errors (hours)', type: 'number', min: 1, max: 168, value: current?.reminder_hours,
+          hint: 'Leave blank for no reminders. Choose 1 to 168 hours between messages while an error stays open.', showWhen: reminders },
         { name: 'channel_ids', label: 'Send to', type: 'choices', required: true, value: current?.channel_ids ?? channels.map((c) => c.id), options: channels.map((c) => ({ value: c.id, label: c.name })) },
-        { name: 'certificate_ids', label: 'Only these certificates', type: 'choices', value: current?.certificate_ids || [], options: certificates.map((c) => ({ value: c.id, label: c.name })), hint: 'Leave all unchecked to include every certificate and events that are not about a certificate.' },
+        { name: 'team_id', label: 'Owner team', type: 'select', placeholder: 'All teams', value: current?.team_id, options: teamOptions,
+          hint: 'Other rules can still send to these channels. Check each rule before sharing a channel with a team.' },
+        { name: 'environment', label: 'Environment', type: 'select', placeholder: 'All environments', value: current?.environment,
+          options: Object.entries(ui.ENVIRONMENTS).map(([value, label]) => ({ value, label })), hint: 'Events must match every filter. A team or environment filter excludes system-wide events.' },
+        { name: 'certificate_ids', label: 'Only these certificates', type: 'choices', value: current?.certificate_ids || [], options: certificateOptions,
+          hint: 'Leave all unchecked to use just the filters above. Selecting certificates excludes requests without a certificate.' },
         { name: 'frequency', label: 'Frequency', type: 'select', required: true, value: !expiry && s?.frequency || 'weekly', options: frequencies, showWhen: (v) => v.delivery === 'summary' },
         { name: 'expiry_frequency', label: 'Frequency', type: 'select', required: true, value: expiry ? s.frequency : 'daily', options: [{ value: 'daily', label: 'Daily' }, frequencies[0]], showWhen: (v) => v.delivery === 'expiry_digest' },
         { name: 'expiry_days', label: 'Look ahead (days)', type: 'number', required: true, min: 1, max: 365, value: current?.expiry_days ?? 30,
@@ -172,6 +188,9 @@
         const { name, delivery, events, channel_ids, certificate_ids } = v;
         const digest = delivery === 'expiry_digest';
         const body = { name, delivery: digest ? 'summary' : delivery, events: digest ? ['expiry_digest'] : events, channel_ids, certificate_ids };
+        if (v.team_id) body.team_id = v.team_id;
+        if (v.environment) body.environment = v.environment;
+        if (reminders(v) && v.reminder_hours) body.reminder_hours = v.reminder_hours;
         if (scheduled(v)) {
           const f = frequency(v);
           body.schedule = { frequency: f, hour: v.hour, time_zone: v.time_zone, ...(f === 'weekly' ? { weekday: Number(v.weekday) } : f === 'monthly' ? { day: v.day } : {}) };
@@ -185,7 +204,7 @@
 
   for (const [action, endpoint, list, message] of [
     ['delete-notification', 'deleteNotificationChannel', 'channels', 'Queued sends for this channel stop. A message already in flight may still arrive, and the list of sent messages stays.'],
-    ['delete-notification-rule', 'deleteNotificationRule', 'rules', 'No new messages are queued by this rule. Messages already queued may still arrive.'],
+    ['delete-notification-rule', 'deleteNotificationRule', 'rules', 'This rule stops sending reminders. Other messages already queued may still arrive.'],
   ]) V.actions.register(action, (el) => V.approvals.perform({
     heading: `Delete ${data(el)[list].find((r) => r.id === el.dataset.id)?.name}`, body: html`<p>${message}</p>`,
     confirm: 'Delete', tone: 'danger', hasKey: false, request: () => [endpoint, { params: { id: el.dataset.id } }],

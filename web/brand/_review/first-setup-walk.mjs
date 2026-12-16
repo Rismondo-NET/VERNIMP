@@ -209,7 +209,10 @@ export async function firstSetupWalk(page, url, capture) {
 
   // 4. Closing during the wait stops watching: no more reads after the window is gone.
   live.preflight = [waitingView];
-  await page.click('[data-action=first-setup-show]');
+  // Closing the sheet starts an asynchronous refresh of the binding.
+  const lastCheck = `[data-first-setup="${binding.id}"] [data-action=first-setup-show][data-job="${waitingView.jobId}"]`;
+  await wait(`document.querySelector(${JSON.stringify(lastCheck)})`, 'the saved LDAPS check on the refreshed binding');
+  await page.click(lastCheck);
   await wait("/Queued on the server|Waiting for dc01/.test(document.querySelector('#modal-body')?.textContent || '')", 'the wait for a remembered check');
   await page.clickText('Close', '#modal');
   await wait("!document.querySelector('#modal').open", 'closed during the wait');

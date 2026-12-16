@@ -811,6 +811,12 @@ func (s *Server) confirmPerson(c *call, password secretField, reauthID, purpose 
 	return s.verifyConfirmation(c, password, reauthID, purpose, request)
 }
 
+// A fresh LDAP bind confirms only the current action. It must not open or
+// consume a reusable approval window, even on sessions from an older server.
+func usesApprovalWindow(user store.User, purpose string) bool {
+	return purpose == authn.PurposeApproval && authn.UserSource(user) != authn.SourceLDAP
+}
+
 func (s *Server) confirmNow(c *call, password secretField, reauthID, purpose string, request any) (authn.Confirmation, error) {
 	if err := s.verifyConfirmation(c, password, reauthID, purpose, request); err != nil {
 		return authn.Confirmation{}, err
@@ -822,7 +828,7 @@ func (s *Server) confirmNow(c *call, password secretField, reauthID, purpose str
 	case authn.SourceDirectory:
 		method = "directory"
 	}
-	if purpose == authn.PurposeApproval {
+	if usesApprovalWindow(c.user, purpose) {
 		return s.Auth.RememberConfirmation(c.r.Context(), c.token, c.user, method)
 	}
 	return authn.Confirmation{Method: method, At: s.Auth.Clock.Now()}, nil
@@ -836,7 +842,8 @@ func (s *Server) actionConfirmation(c *call, password secretField, reauthID, pur
 	}
 	var proof authn.Confirmation
 	var err error
-	if purpose == authn.PurposeApproval && !approval.RuleFor(action).Fresh && reauthID == "" && password.value.IsZero() {
+	window := usesApprovalWindow(c.user, purpose)
+	if window && !approval.RuleFor(action).Fresh && reauthID == "" && password.value.IsZero() {
 		proof, err = s.Auth.RecentConfirmation(ctx, s.db(), c.token, c.user)
 		if err != nil {
 			return ctx, err
@@ -849,7 +856,7 @@ func (s *Server) actionConfirmation(c *call, password secretField, reauthID, pur
 		}
 	}
 	return approval.WithConfirmation(ctx, proof, func(ctx context.Context, q store.Querier) error {
-		if purpose != authn.PurposeApproval {
+		if !window {
 			valid, err := s.Auth.ConfirmationSessionValid(ctx, q, c.token, c.user)
 			if err == nil && !valid {
 				return errForbidden

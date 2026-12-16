@@ -139,6 +139,15 @@ test('Overview follows the selected certificate source and requires a delivery t
   assert.equal(setup({ caProfileId: 'internal', bindingIds: ['other'] }).next.key, 'deliver');
 });
 
+test('manual signing without a CA profile does not create fictitious setup prerequisites', () => {
+  const { model } = consoleViews();
+  const setup = model.setupSteps({ certificates: [{ ...cert, currentVersion: 0, verifiedBindings: 0, renewalSource: 'manual' }],
+    caProfiles: [], dnsProfiles: [], connectionProfiles: [{}], consumers: [consumer], deployments: [] });
+  assert.equal(setup.next.key, 'issue');
+  assert.equal(setup.established, false);
+  assert.ok(!setup.steps.some(s => s.key === 'ca' || s.key === 'dns'));
+});
+
 test('Overview requires live proof for the current version and ignores superseded work', () => {
   const { model } = consoleViews();
   const step = (...deployments) => model.setupSteps({

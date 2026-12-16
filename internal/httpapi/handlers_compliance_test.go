@@ -125,7 +125,7 @@ func TestComplianceReportLatestEvidence(t *testing.T) {
 	}
 	check := func(endpoint, configured, served, chain, evidence string) {
 		t.Helper()
-		report, err := reports.Compliance(ctx, db, now, s.reportRenewal)
+		report, err := reports.Compliance(ctx, db, now, s.reportRenewal, s.Service.Adapters)
 		must(err)
 		for _, row := range report.Rows {
 			if row.ID == "0" && row.Endpoint == endpoint {
@@ -180,7 +180,7 @@ func TestComplianceRenewalAndInventoryChanges(t *testing.T) {
 	}{
 		{59, "valid", "Scheduled"}, {60, "renewal_due", "Due"}, {90, "expired", "Due"},
 	} {
-		report, err := reports.Compliance(ctx, db, now.Add(time.Duration(tc.days)*24*time.Hour), s.reportRenewal)
+		report, err := reports.Compliance(ctx, db, now.Add(time.Duration(tc.days)*24*time.Hour), s.reportRenewal, s.Service.Adapters)
 		if err != nil || len(report.Rows) != 9 {
 			t.Fatalf("report: %v %d", err, len(report.Rows))
 		}
@@ -197,7 +197,7 @@ func TestComplianceRenewalAndInventoryChanges(t *testing.T) {
 	held := func(context.Context, store.Certificate, store.Version, time.Time) (time.Time, string, error) {
 		return time.Time{}, "held", nil
 	}
-	report, err := reports.Compliance(ctx, db, now, held)
+	report, err := reports.Compliance(ctx, db, now, held, s.Service.Adapters)
 	if err != nil || len(report.Rows) == 0 || report.Rows[0].Renewal != "On hold" || report.Rows[0].RenewalStart != nil {
 		t.Fatalf("held renewal: %v %+v", err, report.Rows)
 	}
@@ -211,7 +211,7 @@ func TestComplianceRenewalAndInventoryChanges(t *testing.T) {
 		}
 		return s.reportRenewal(ctx, c, v, at)
 	}
-	if report, err := reports.Compliance(ctx, db, now, plan); err == nil || len(report.Rows) > 0 {
+	if report, err := reports.Compliance(ctx, db, now, plan, s.Service.Adapters); err == nil || len(report.Rows) > 0 {
 		t.Fatal("mixed version snapshot exported")
 	}
 }

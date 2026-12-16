@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
@@ -197,6 +198,67 @@ func (s *Service) doDiscardConnectionCertificate(ctx context.Context, actor, id 
 	})
 }
 
+func (s *Service) testConnection(ctx context.Context, actor, id string) error {
+	p, err := store.GetConnectionProfile(ctx, s.DB.SQL(), id)
+	if err != nil {
+		return err
+	}
+	a, err := s.Adapters.Get(p.Adapter)
+	if err != nil {
+		return err
+	}
+	m := a.Manifest()
+	if m.Capabilities.InProcess || m.Capabilities.AsyncExternalActor {
+		return invalid("choose a connection that VERNIMP contacts directly")
+	}
+	release, ok := s.Engine.TryReadLock(deploy.LockKey(p))
+	if !ok {
+		return conflictf("wait until the current operation on this connection finishes")
+	}
+	defer release()
+	if m.Connection != nil {
+		return s.doVerifyConnectionCertificate(ctx, actor, id, false)
+	}
+	if p.Status == store.StatusCredentialRejected {
+		return conflictf("replace the rejected credential before testing this connection")
+	}
+	event := audit.Event{Actor: actor, Action: "connection_profile.credential_tested", ObjectType: "connection_profile", ObjectID: id}
+	intent := event
+	intent.Action += ".intent"
+	if err := s.Audit.Append(ctx, intent); err != nil {
+		return err
+	}
+	// Recheck after taking the device lock. Never report success for a
+	// credential or trust configuration changed during the read.
+	check := func(firstContact bool) error {
+		current, err := store.GetConnectionProfile(ctx, s.DB.SQL(), id)
+		if err != nil {
+			return err
+		}
+		if firstContact && p.DeviceIdentity == "" {
+			current.DeviceIdentity = ""
+		}
+		if !reflect.DeepEqual(current, p) {
+			return conflictf("the connection changed during the test. Review it again")
+		}
+		return nil
+	}
+	if err = check(false); err == nil {
+		err = s.Deployer.CheckDeviceCredential(ctx, p)
+		if err == nil {
+			err = check(true)
+		}
+	}
+	if err != nil {
+		event.Outcome = audit.OutcomeFailed
+		event.Detail = map[string]any{"causeCode": cause.Of(err).Code}
+	}
+	if auditErr := s.Audit.Append(ctx, event); auditErr != nil {
+		return auditErr
+	}
+	return err
+}
+
 func (s *Service) doVerifyConnectionCertificate(ctx context.Context, actor, id string, activate bool) error {
 	active, err := s.fixedProfile(ctx, id, activate)
 	if err != nil {
@@ -340,11 +402,23 @@ func (s *Service) CheckConnectionCertificateExpiry(ctx context.Context) error {
 		if p.CredentialCertificatePEM == "" {
 			continue
 		}
+		var message, previous string
 		certs, err := pki.ParseCertificatesPEM([]byte(p.CredentialCertificatePEM))
 		if err != nil || len(certs) != 1 {
-			err = s.Audit.RaiseAlert(ctx, s.DB.SQL(), "connection_profile", p.ID, connectionCertificateExpiry, "The public connection credential certificate cannot be read; replace it and register the replacement.")
+			message = "The public connection credential certificate cannot be read; replace it and register the replacement."
 		} else if !certs[0].NotAfter.After(now.AddDate(0, 0, 30)) {
-			err = s.Audit.RaiseAlert(ctx, s.DB.SQL(), "connection_profile", p.ID, connectionCertificateExpiry, "The connection credential expires on "+certs[0].NotAfter.UTC().Format(time.RFC3339)+"; prepare a replacement, register its public certificate, and activate it before removing the previous credential in the tenant.")
+			message = "The connection credential expires on " + certs[0].NotAfter.UTC().Format(time.RFC3339) + "; prepare a replacement, register its public certificate, and activate it before removing the previous credential in the tenant."
+		}
+		err = s.DB.SQL().QueryRowContext(ctx, `SELECT message FROM alerts WHERE object_type='connection_profile'
+			AND object_id=? AND condition=? AND state='open'`, p.ID, connectionCertificateExpiry).Scan(&previous)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return errors.New("could not read connection certificate expiry alert")
+		}
+		if previous == message {
+			continue
+		}
+		if message != "" {
+			err = s.Audit.RaiseAlert(ctx, s.DB.SQL(), "connection_profile", p.ID, connectionCertificateExpiry, message)
 		} else {
 			err = s.Audit.CloseAlert(ctx, s.DB.SQL(), "connection_profile", p.ID, connectionCertificateExpiry)
 		}

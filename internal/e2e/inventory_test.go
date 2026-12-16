@@ -78,6 +78,9 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	ac.must(204, "POST", target+"/archive", map[string]any{"name": name})
 	const archiveRoute = "POST /api/v1/consumers/{id}/archive"
 	w.exercised[archiveRoute] = archived.exercised[archiveRoute]
+	revokePath, revokeBody := acmeRevokeRequest(archived)
+	ac.must(200, "POST", revokePath, revokeBody)
+	w.exercised[acmeRevokeRoute] = archived.exercised[acmeRevokeRoute]
 	stopped, paired := approvalParkedAfterPlanning(t)
 	stopped.admin().must(200, "POST", "/api/v1/deployments/"+paired["id"].(string)+"/stop", nil)
 	const stopRoute = "POST /api/v1/deployments/{id}/stop"
@@ -92,6 +95,14 @@ func TestEveryEndpointAnswers(t *testing.T) {
 		w.exercised[key] = ldaps.exercised[key]
 	}
 
+	switched := exerciseBindingSwitch(t)
+	for _, key := range []string{
+		"POST /api/v1/consumers/{id}/bindings/{bindingId}/switch-preview",
+		"PUT /api/v1/consumers/{id}/bindings/{bindingId}/certificate",
+	} {
+		w.exercised[key] = switched.exercised[key]
+	}
+
 	for _, r := range httpapi.Routes() {
 		if strings.HasPrefix(r.Path, "/worker/") {
 			continue
@@ -100,4 +111,28 @@ func TestEveryEndpointAnswers(t *testing.T) {
 			t.Errorf("%s never succeeded in this test", key)
 		}
 	}
+}
+
+func exerciseBindingSwitch(t *testing.T) *world {
+	t.Helper()
+	w := newWorld(t)
+	w.configure(options{noBinding: true})
+	w.issue()
+	w.drive()
+	replacement := w.certID
+	c := w.admin()
+	w.certID = id(w, c.must(201, "POST", "/api/v1/certificates", map[string]any{"name": "Original definition", "names": []string{"fw.lab.example.test", "vpn.lab.example.test"}, "caProfileId": w.caID, "dnsProfileId": w.dnsID, "environment": "lab", "keyPolicy": "ecdsa-p256"}))
+	w.bind(nil)
+	writes := len(w.dev.Writes())
+	path := "/api/v1/consumers/" + w.consumerID + "/bindings/" + w.bindingID
+	preview := c.must(200, "POST", path+"/switch-preview", map[string]any{"certificateId": replacement})
+	question := map[string]any{"action": "pair", "consumerId": w.consumerID, "certificateId": replacement, "bindingId": w.bindingID, "versionId": preview["versionId"]}
+	need := c.must(200, "POST", approvals+"/preview", question)
+	w.approve(c, map[string]any{"kind": "single_use", "action": "pair", "reason": "Switch this service", "objects": need["named"]})
+	changed := id(w, c.must(200, "PUT", path+"/certificate", map[string]any{"certificateId": replacement, "reviewToken": preview["reviewToken"]}))
+	bindings := objects(w.get("/api/v1/consumers/" + w.consumerID)["bindings"])
+	if len(bindings) != 1 || bindings[0]["id"] != changed || changed == w.bindingID || bindings[0]["certificateId"] != replacement || bindings[0]["switchPending"] != true || len(w.dev.Writes()) != writes {
+		t.Fatal("the reviewed switch must replace just the pairing and wait for delivery")
+	}
+	return w
 }

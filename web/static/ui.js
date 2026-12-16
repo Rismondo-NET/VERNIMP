@@ -91,12 +91,13 @@
     client_renewed: ['info', 'Renewed by its client'],
     revoked: ['error', 'Revoked'],
   };
-  function certificateStatus(c) {
+  function certificateState(c) {
     const [tone, label] = CERTIFICATE_STATES[c.state] || ['neutral', 'Status unavailable'];
     if (c.state === 'renewal_due' && c.manual && !c.manual.pending)
-      return chip(tone, c.manual.renewalCSRCancelled ? 'CSR cancelled' : 'CSR due');
-    return chip(tone, c.state === 'renewal_due' && c.renewalSource === 'manual' ? 'Upload due' : label);
+      return [tone, c.manual.renewalCSRCancelled ? 'CSR cancelled' : 'CSR due'];
+    return [tone, c.state === 'renewal_due' && c.renewalSource === 'manual' ? 'Upload due' : label];
   }
+  const certificateStatus = c => chip(...certificateState(c));
   const pausedNearExpiry = (c, now) => c.state === 'paused' && Date.parse(c.notAfter) - now <= 30 * day;
   const certificateSchedule = (c) => !c.source && c.paused ? 'Paused'
     : c.renewalSource === 'held' ? 'On hold' : when(c.renewalStartsAt, { none: 'Not scheduled' });
@@ -456,8 +457,8 @@
 
   V.ui = {
     $, html, put, escape, Markup, nextId, clock, day, span, durationWords, date, dateTime, utcText, when, ago, agoText, chip, environment,
-    ENVIRONMENTS, CERTIFICATE_STATES, certificateStatus, pausedNearExpiry, certificateSchedule,
-    expiryState, expiryInner, expiry, fingerprint, shortFp, namedVersion, leafIdentity, title, empty, facts, panel, table, fit, slug,
+    ENVIRONMENTS, CERTIFICATE_STATES, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
+    expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, empty, facts, panel, table, fit, slug,
     may, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
   };
 })();

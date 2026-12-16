@@ -3,7 +3,6 @@ package recordapi
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -55,8 +54,8 @@ func (p *provider) request(ctx context.Context, t target, op operation) (respons
 	}
 	res, err := p.client.Do(req)
 	if err != nil {
-		if errors.Is(err, netguard.ErrRefused) {
-			return response{}, 0, p.failure(remote.Terminal, cause.DNSUpdateRefused, "the network policy refused the endpoint")
+		if marker := netguard.Refusal(err); marker != nil {
+			return response{}, 0, cause.With(&remote.Error{Kind: remote.Terminal, Host: p.host, Msg: p.name + ": the network policy refused the endpoint", Err: marker}, cause.DNSUpdateRefused, nil)
 		}
 		return response{}, 0, uncertain(cause.DNSProviderUnavailable, "could not reach the API")
 	}

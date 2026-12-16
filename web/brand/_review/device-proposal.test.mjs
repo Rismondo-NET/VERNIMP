@@ -3,13 +3,13 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-function show(proposal, role = 'admin', disabled = false) {
+function show(proposal, role = 'admin', disabled = false, approved = []) {
   const handlers = new Map();
   const d = { id: 'r', hostId: 'host', hostname: 'web.lab.test', environment: 'lab', destination: 'iis', proposal };
-  const data = { devices: [d], requests: [], teams: [], disabled };
+  const data = { devices: [d], approved, requests: [], teams: [], disabled };
   const V = { views: {}, model: { PLACE_LABELS: { iis: 'IIS website' } }, current: { data },
     app: { session: { user: { role } } }, actions: { register: (name, fn) => handlers.set(name, fn) } };
-  const context = vm.createContext({ window: { Vernimp: V }, Intl });
+  const context = vm.createContext({ window: { Vernimp: V }, Intl, URLSearchParams });
   const load = name => vm.runInContext(readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8'), context);
   load('ui');
   let dialog = '';
@@ -23,6 +23,49 @@ function show(proposal, role = 'admin', disabled = false) {
   handlers.get('review-device-request')({ dataset: { id: 'r' } });
   return { page, dialog };
 }
+
+test('reopened requests use the saved selection and keep live and read-back results distinct', () => {
+  const request = { id: 'drq_' + 'a'.repeat(24), hostId: 'host', hostname: 'web.lab.test', environment: 'lab', destination: 'iis', progress: 'approved' };
+  const page = values => show(undefined, 'admin', false, [{ ...request, ...values }]).page;
+  assert.ok(page({}).includes('request=' + request.id));
+  const defined = { certificateId: 'cert', consumerId: 'service', progress: 'defined' };
+  assert.match(page(defined), /#consumers\/service\/bind\?certificate=cert&amp;request=drq_/);
+  const linked = { ...defined, bindingId: 'binding', versionId: 'version' };
+  assert.match(page({ ...linked, progress: 'verified' }), /success[^>]*>Verified live/);
+  const read = page({ ...linked, progress: 'readback' });
+  assert.match(read, /Read back only/);
+  assert.doesNotMatch(read, /success[^>]*>Verified live/);
+  assert.match(read, /#consumers\/service\?binding=binding/);
+  assert.doesNotMatch(show(undefined, 'viewer', false, [request]).page, /drq_/);
+});
+
+test('adding a prerequisite profile preserves the computer request until binding review', () => {
+  const V = { views: {}, api: { on() {}, keyed: () => ({}), isSample: () => false }, actions: { register() {} } };
+  const ctx = vm.createContext({ window: { Vernimp: V, matchMedia: () => ({}) }, document: { addEventListener() {} }, Intl, URLSearchParams });
+  for (const script of ['ui', 'model', 'views-certs', 'app']) {
+    const js = readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8');
+    vm.runInContext(js.replace('function parseRoute(hash)', 'V.parseRoute = parseRoute; function parseRoute(hash)'), ctx);
+  }
+  V.app.session = { user: { role: 'admin' } };
+  const view = V.views['certificate-new'];
+  const request = 'drq_' + 'b'.repeat(24);
+  const query = view.setupQuery({ consumer: 'service', host: 'agent.test', requested: 'iis', request });
+  for (const profile of ['ca', 'dns', 'ca/adcs', 'ca/vernimp']) {
+    const editor = V.parseRoute('#settings/' + profile + '/new?' + query);
+    const route = V.parseRoute(editor.resume || editor.params.resume).editorParams;
+    assert.equal(route.request, request, profile);
+    assert.equal(route.host, 'agent.test');
+    const binding = V.parseRoute(view.destination({ id: 'cert' }, route)).params;
+    assert.equal(binding.request, request);
+    assert.equal(binding.requested, 'iis');
+    assert.equal(binding.id, 'service');
+    assert.equal(binding.certificate, 'cert');
+  }
+  for (const suffix of ['for=console&consumer=service&request=' + request + '&requested=iis',
+    'for=certificate&consumer=service&request=invalid&requested=invalid!', 'for=certificate&request=' + request]) {
+    assert.doesNotMatch(V.parseRoute('#settings/ca/new?' + suffix).resume, /request/);
+  }
+});
 
 const sample = { purpose: 'adoption', inventory: 'latest', observedAt: '2026-12-15T11:00:00Z',
   place: 'Site A *:443:shop.lab.test', fingerprint: 'ab'.repeat(32) };

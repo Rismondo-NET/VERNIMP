@@ -43,7 +43,7 @@ func (s *Server) download(c *call, filename, contentType string, write func(io.W
 var errReport = errors.New("the report could not be exported")
 
 func (s *Server) inventory(c *call, now time.Time) ([]reports.Certificate, error) {
-	return reports.Inventory(c.r.Context(), s.db(), now, s.reportRenewal)
+	return reports.Inventory(c.r.Context(), s.db(), now, s.reportRenewal, s.Service.Adapters)
 }
 
 func (s *Server) reportRenewal(ctx context.Context, cert store.Certificate, version store.Version, at time.Time) (time.Time, string, error) {

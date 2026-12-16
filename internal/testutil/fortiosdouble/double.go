@@ -1,7 +1,7 @@
 // Package fortiosdouble is an in-process fake of the FortiOS endpoints the
 // adapter uses, behaving as docs/FORTIOS.md describes a FortiGate on 8.0.3,
-// with bearer authentication and one real TLS listener per binding that serves
-// whatever certificate is selected there. It serves an intermediate only after
+// with bearer authentication and real TLS listeners. The IKE SAML port and
+// portal share auth-cert. The SP signing selection has no TLS listener. It serves an intermediate only after
 // that was imported as a CA certificate. It is a double: what passes against it
 // is not evidence about a FortiGate, least of all for the writes, none of which
 // has been observed on a device.
@@ -59,7 +59,7 @@ const (
 	Management = "management" // admin-server-cert
 	Service    = "service"    // admin-server-cert on a second address
 	AuthPortal = "auth"       // user setting auth-cert
-	SAML       = "saml"       // the SAML entry's cert
+	SAML       = "saml"       // IKE SAML listener, also selected by auth-cert
 )
 
 // Faults are the injection switches.
@@ -238,7 +238,7 @@ func (d *Double) follow() {
 	if d.faults.StaleListeners {
 		return
 	}
-	for listener, name := range map[string]string{Management: d.admin, Service: d.admin, AuthPortal: d.auth, SAML: d.saml[SAMLEntry]} {
+	for listener, name := range map[string]string{Management: d.admin, Service: d.admin, AuthPortal: d.auth, SAML: d.auth} {
 		if o := d.find(name); o != nil {
 			d.served[listener] = o
 		}
@@ -258,6 +258,13 @@ func (d *Double) SetSerial(serial string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.serial = serial
+}
+
+// SetAuthSelection changes the configuration without reloading the listeners.
+func (d *Double) SetAuthSelection(name string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.auth = name
 }
 
 // SetFaults replaces the fault switches.

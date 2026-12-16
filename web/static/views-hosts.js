@@ -290,9 +290,13 @@
     if (adoption(h) && adoptionBlocked(h)) return html`<small>${h.adoptionDisabled ? 'Adoption is disabled.' : 'Adoption from unassigned networks is disabled.'} Install with a code.</small>${adminButton('Reject…', 'reject-host', h.id)}`;
     if (adoption(h)) return adminButton('Adopt…', 'adopt-host', h.id, 'primary');
     if (h.state === 'pending') return adminButton('Review…', 'review-host', h.id, 'primary');
-    if (h.state === 'suspended')
-      return html`${button('Reinstate…', { action: 'reinstate-host', data: { id: h.id }, tone: 'primary', allowed: may('manage') && !restoring, reason: restoring ? 'Acknowledge the restore first: a host is reinstated only after that.' : roleReason('manage') })}
-        ${adminButton('Remove host…', 'revoke-host', h.id, 'danger')}`;
+    if (h.state === 'suspended') {
+      const reinstate = button('Reinstate…', { action: 'reinstate-host', data: { id: h.id }, tone: 'primary',
+        allowed: may('manage') && !restoring, reason: restoring ? 'Acknowledge the restore first: a host is reinstated only after that.' : roleReason('manage') });
+      const rename = renameButton(h);
+      return rename ? ui.rowMenu(`host-actions-${h.id}`, h.hostname, reinstate,
+        html`${rename}${adminButton('Remove host…', 'revoke-host', h.id, 'danger')}`) : reinstate;
+    }
     if (h.state === 'active') {
       const inspect = inspectRow(h);
       const rename = renameButton(h);
@@ -600,6 +604,8 @@
       const suspended = hosts.filter((h) => h.state === 'suspended');
       const pending = hosts.filter((h) => h.state === 'pending');
       const requests = pending.filter(adoption);
+      const silentHosts = new Set(alerts.filter(a => a.state === 'open' && a.condition === 'host_silent').map(a => a.objectId));
+      const connections = new Map(connectionProfiles.map(p => [p.id, p]));
       return html`${title('Hosts', 'Install the agent, enroll the host and inspect its services. A consumer links a service to its certificate.', html`${may('read') && linkButton('LDAPS overview', '#hosts?show=ldaps')}${downloads}${hosts.length ? add : ''}`)}
         ${may('manage') && !api.isSample() && (!workerPort
           ? html`<p class="notice">No agent port was reported. <a href="#settings/address">Check the private agent listener</a> before enrolling computers.</p>`
@@ -607,16 +613,28 @@
           : html`<p class="hint">Windows tray links unavailable? <a href="#settings/address">Choose the console address for agents</a>.</p>`)}
         ${suspended.length > 0 && html`<p class="notice" id="hosts-suspended">${suspended.length === 1 ? 'One host is' : `${suspended.length} hosts are`} paused after a restore. Deliveries to ${suspended.length === 1 ? 'it wait' : 'them wait'} until ${restoring ? 'the restore is acknowledged and ' : ''}an administrator has compared the key fingerprint on ${suspended.length === 1 ? 'the host' : 'each host'} and reinstated ${suspended.length === 1 ? 'it' : 'them'}.${restoring ? html` <a href="#settings/backup">Review the restore</a>` : ''}</p>`}
         ${pending.length > 0 && html`<p class="hint" id="hosts-pending">${waiting(pending.length, requests.length)} A pending host gets no work and no keys until an administrator confirms it. It then starts in Inspect only.</p>`}
-        ${panel('Enrolled hosts', hosts.length ? table(['Host', fit('Environment'), 'State', fit('Mode'), fit('Last seen'), fit('Agent version'), fit('Update policy'), ''], hosts.map((h) => {
-          const silent = alerts.some((a) => a.state === 'open' && a.condition === 'host_silent' && a.objectId === h.id);
-          const connection = connectionProfiles.find((p) => p.id === h.connection_profile_id);
-          const method = enrollmentWords(h);
-          return [html`<a href="#hosts/${h.id}"><strong>${h.display_name || h.hostname}</strong></a>${h.display_name && html`<small>${h.hostname}</small>`}<small>${h.address}</small>${method && html`<small>${method}</small>`}${connection && html`<small>Target connection: ${connection.name}</small>`}`, hostEnvironment(h),
-            html`${hostState(h, silent)}${silent && html`<small>Check the agent is running and can reach the worker HTTPS address.</small>`}${h.state === 'suspended' && html`<small>Deliveries to it wait.</small>`}`,
-            h.state === 'active' || h.state === 'suspended' ? modeChip(h) : html`<span class="muted">Not applicable</span>`,
-            when(h.last_seen, { none: 'Never' }), h.agent_version || 'Not reported', UPDATE_POLICY[h.agent_update_policy] || 'Unavailable',
-            html`<div class="row-actions">${h.state === 'suspended' && renameButton(h)}${rowActions(h, restoring)}</div>`];
-        }), 'Enrolled hosts') : empty('No hosts enrolled', may('manage')
+        ${panel('Enrolled hosts', hosts.length ? V.inventory.table('host', hosts, {
+          columns: ['Host', 'State', 'Mode', 'Agent', 'Actions'],
+          caption: 'Enrolled hosts', placeholder: 'Filter by host, address or connection',
+          sorts: [
+            ['Last seen', (a, b) => (Date.parse(b.last_seen) || 0) - (Date.parse(a.last_seen) || 0)],
+            ['Agent version', (a, b) => (a.agent_version || '').localeCompare(b.agent_version || '', 'en', { numeric: true })],
+          ],
+          describe: h => ({ name: h.display_name || h.hostname,
+            state: h.state === 'active' && silentHosts.has(h.id) ? 'Silent' : STATE[h.state]?.[1] || h.state,
+            extra: [h.hostname, h.address, h.state, h.mode, MODE[h.mode]?.[1], h.agent_version, UPDATE_POLICY[h.agent_update_policy],
+              connections.get(h.connection_profile_id)?.name, enrollmentWords(h)] }),
+          row: h => {
+            const silent = silentHosts.has(h.id);
+            const connection = connections.get(h.connection_profile_id);
+            const method = enrollmentWords(h);
+            return [html`<a href="#hosts/${h.id}"><strong>${h.display_name || h.hostname}</strong></a>${h.display_name && html`<small>${h.hostname}</small>`}<small>${h.address}</small>${method && html`<small>${method}</small>`}${connection && html`<small>Target connection: ${connection.name}</small>`}`,
+              html`${hostState(h, silent)}<small>${hostEnvironment(h)}</small>${silent && html`<small>Check the agent is running and can reach the worker HTTPS address.</small>`}${h.state === 'suspended' && html`<small>Deliveries to it wait.</small>`}`,
+              h.state === 'active' || h.state === 'suspended' ? modeChip(h) : html`<span class="muted">Not applicable</span>`,
+              html`${h.agent_version || 'Not reported'}<small>Last seen ${when(h.last_seen, { none: 'Never' })}</small><small>Update policy · ${UPDATE_POLICY[h.agent_update_policy] || 'Unavailable'}</small>`,
+              html`<div class="row-actions">${rowActions(h, restoring)}</div>`];
+          },
+        }) : empty('No hosts enrolled', may('manage')
           ? adoptionDisabled ? 'Download the agent and use Add a host to create an enrollment code. Adoption is disabled.'
             : 'Download the agent and request adoption from Windows setup or Linux. To prepare a one-use code instead, choose Add a host.'
           : 'Ask a VERNIMP administrator to enroll the Windows or Linux machine. Its first connection appears here for review.', may('manage') ? add : ''), { count: hosts.length })}
@@ -1744,23 +1762,58 @@
     if (h && h.state === 'suspended') reviewDialog(h, 'reinstate');
   });
 
+  // Match the connection identity, never a hostname shared by two enrollments.
+  // Keep the preview for the result, as the revoked identity may no longer be listed.
+  async function removalImpact(h) {
+    if (!h.connection_profile_id) return html`<p>No target connection is recorded for this host.</p>`;
+    const { consumers } = await api.call('consumers');
+    const local = consumers.filter((c) => c.connectionProfileId === h.connection_profile_id);
+    if (!local.length) return html`<p>No consumers use this host’s connection.</p>`;
+    const rows = await Promise.all(local.map(async ({ id }) => {
+      const c = await api.call('consumer', { params: { id } });
+      if (c.id !== id || c.connectionProfileId !== h.connection_profile_id || !Array.isArray(c.bindings))
+        throw new api.ApiError('Consumer details changed or are unavailable. Close this dialog and refresh Hosts.');
+      const href = `#consumers/${encodeURIComponent(id)}`;
+      return html`<li class="break"><a href="${href}">${c.name}</a>
+        ${c.bindings.length ? html`<ul>${c.bindings.map((b) => html`<li>
+          <a href="${href}?binding=${encodeURIComponent(b.id)}">${b.label || b.kind} · ${b.certificateName}</a>
+        </li>`)}</ul>` : html`<small>No bindings</small>`}</li>`;
+    }));
+    return html`<section aria-labelledby="host-impact"><h3 id="host-impact">Affected consumers and bindings</h3>
+      <ul class="spaced-list">${rows}</ul></section>`;
+  }
+
   for (const [action, endpoint, copy] of [
     ['reject', 'rejectHost', 'This request is rejected. This key will not receive work. The machine must enroll again.'],
     ['revoke', 'revokeHost', 'Removing the host revokes its agent identity and stops new work. Existing certificates on the machine, bindings and history stay in place. Deliveries wait until the machine enrolls again. This does not uninstall the agent.'],
   ]) V.actions.register(`${action}-host`, (el) => {
     const h = getHost(el.dataset.id);
     if (!h) return;
-    const label = action === 'reject' ? 'Reject' : 'Remove';
+    const removing = action === 'revoke';
+    const label = removing ? 'Remove' : 'Reject';
+    const token = V.current.token;
+    let impact;
+    const refresh = () => {
+      if (token !== V.current.token || V.app.expired) return;
+      if (V.current.data?.host) location.hash = '#hosts';
+      else return V.app.reload();
+    };
     V.approvals.perform({
       heading: `${label} ${h.hostname}`, confirm: `${label} host`, tone: 'danger', hasKey: false,
       body: html`<p>${copy}</p>`,
+      noDefault: removing,
+      detailsRequired: removing,
+      async details() {
+        impact = await removalImpact(h);
+        return impact;
+      },
       confirmationAction: action,
       typedTarget: h.hostname,
       request: () => [endpoint, { params: { id: h.id } }],
-      done: action === 'reject' ? 'Host rejected.' : 'Host removed. Its identity was revoked.', after: () => {
-        if (V.current.data?.host) location.hash = '#hosts';
-        else return V.app.reload();
-      },
+      done: removing ? '' : 'Host rejected.',
+      showResult: removing && (() => html`<p role="status">Host removed. Its identity was revoked.</p>
+        <p>The list reflects the check before removal. Review each affected consumer before resuming delivery.</p>${impact}`),
+      after: removing ? () => $('#modal').addEventListener('close', refresh, { once: true }) : refresh,
     });
   });
 

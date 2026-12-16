@@ -112,7 +112,7 @@ curl --noproxy '*' --fail --silent --show-error \
 3. Open the console URL. Stop on any certificate warning or unexpected page. HTTP 421 means the name you used is not one of the console host names.
 4. In **Set up the first administrator**, enter the token. Choose a user name of 1 to 64 characters that starts with a lowercase letter or a digit and may continue with `.`, `-` or `_`. Choose a unique password of at least 12 characters. Select **Create the administrator**, then **Sign in**.
 
-Health now reports `bootstrapRequired` as `false`. The setup guide opens automatically. **Finish later** keeps your place, and you can resume from **Overview → Continue setup** or **Settings → Setup guide**.
+Health now reports `bootstrapRequired` as `false`. The setup guide opens automatically. **Finish later** keeps your place. Return through **Settings → Setup guide**. While preparing the first delivery on a new installation, you can also choose **Open setup guide** on Overview.
 
 ## 6. Set the address, device ranges and agent listener
 

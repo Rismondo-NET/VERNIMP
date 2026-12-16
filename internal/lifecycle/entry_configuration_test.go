@@ -18,6 +18,8 @@ func init() {
 		"CreateDNSProfile":              authz.Manage,
 		"SetDNSZones":                   authz.Manage,
 		"DeleteDNSProfile":              authz.Manage,
+		"UpdateCAProfile":               authz.Manage,
+		"TestCAProfile":                 authz.Manage,
 		"DeleteCAProfile":               authz.Manage,
 		"IssuanceSettings":              authz.Manage,
 		"SaveIssuanceSettings":          authz.Manage,

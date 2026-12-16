@@ -14,6 +14,10 @@ type coverageGroup struct {
 // Offered settings name the editor ID, action or direct link in the indicated
 // step. Exclusions explain where the setting belongs outside setup.
 var coverage = []coverageGroup{
+	{step: "excluded", reason: "Switching a service requires an existing binding and an issued replacement. Review the pairing and its delivery in Consumers after setup.", items: `
+api:POST /api/v1/consumers/{id}/bindings/{bindingId}/switch-preview
+api:PUT /api/v1/consumers/{id}/bindings/{bindingId}/certificate
+`},
 	{step: "excluded", reason: "Maintenance windows depend on a specific consumer's operating schedule. Set them in Consumers after creating the destination.", items: `
 api:GET /api/v1/consumers/{id}/delivery-window
 api:PUT /api/v1/consumers/{id}/delivery-window
@@ -141,6 +145,12 @@ setting:PUT /api/v1/teams/{id}#connectionProfileIds
 setting:PUT /api/v1/certificates/{id}/owner-team#teamId
 setting:PUT /api/v1/consumers/{id}/owner-team#teamId
 setting:PUT /api/v1/connection-profiles/{id}/available-teams#teamIds
+`},
+	{step: "sources", mode: "embedded", evidence: "action: 'test-ca'", items: `
+api:POST /api/v1/ca-profiles/{id}/test
+`},
+	{step: "sources", mode: "linked", evidence: "['Edit ACME profiles', '#settings/ca']", items: `
+api:PUT /api/v1/ca-profiles/{id}
 `},
 	{step: "sources", mode: "embedded", evidence: "editor('ca', 'Add an ACME CA')", items: `
 api:GET /api/v1/ca-catalogue

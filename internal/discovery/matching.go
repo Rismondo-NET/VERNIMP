@@ -178,7 +178,7 @@ func (s *Service) deliveredPlaces(ctx context.Context) (map[endpointKey][]delive
 			return nil, err
 		}
 		for _, b := range bindings {
-			if len(b.Endpoints) == 0 {
+			if len(b.Endpoints) == 0 || s.Adapters.ReadBackOnly(consumer.Adapter, b.Kind) {
 				continue
 			}
 			d, p, ok, err := deploy.CurrentPlace(deployments, b.ConsumerID, b.CertificateID, b.ID,

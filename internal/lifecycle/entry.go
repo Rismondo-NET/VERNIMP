@@ -165,7 +165,7 @@ func (a Acting) Reissue(ctx context.Context, certificateID, requestKey string, c
 // CreateCertificate creates a certificate entry.
 func (a Acting) CreateCertificate(ctx context.Context, in CertificateInput) (store.Certificate, error) {
 	// Team-scoped creation still requires the team's DNS profile grants.
-	if in.ACMEPreauthorizedOnly {
+	if in.ACMEPreauthorizedOnly || in.RequestID != "" {
 		if err := a.allow(authz.Manage); err != nil {
 			return store.Certificate{}, err
 		}
@@ -359,6 +359,7 @@ func (a Acting) Redeploy(ctx context.Context, versionID, consumerID, requestKey 
 
 // RedeployReview is an optional precondition, never a grant of access.
 type RedeployReview struct {
+	BindingSwitch        bool     `json:"bindingSwitch,omitempty"`
 	VersionID            string   `json:"versionId"`
 	PreviousDeploymentID string   `json:"previousDeploymentId"`
 	Bindings             []string `json:"bindings"`
@@ -406,8 +407,9 @@ func (a Acting) Preview(ctx context.Context, consumerID, versionID string) (depl
 // RetryOptions supplies the reviewed destinations of a stopped delivery or
 // the operator's decision about a service restart.
 type RetryOptions struct {
-	Resolution       *deploy.ApplyResolution
-	ReviewedBindings []string
+	Resolution           *deploy.ApplyResolution
+	ReviewedBindings     []string
+	RecoveryConnectionID string
 }
 
 // Retry resumes a failed or parked job. What a retry is follows from the job:
@@ -536,12 +538,13 @@ func (a Acting) ActivateConnectionCertificate(ctx context.Context, id string) er
 	return a.s.doVerifyConnectionCertificate(ctx, a.who.ID, id, true)
 }
 
-// TestConnectionCertificate tests the current key, including a parked or rejected one.
+// TestConnectionCertificate reads the authenticated identity. Only fixed-host
+// registrations allow testing an already rejected credential.
 func (a Acting) TestConnectionCertificate(ctx context.Context, id string) error {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return err
 	}
-	return a.s.doVerifyConnectionCertificate(ctx, a.who.ID, id, false)
+	return a.s.testConnection(ctx, a.who.ID, id)
 }
 
 // DiscardConnectionCertificate removes only the prepared key and certificate.
@@ -571,6 +574,11 @@ func (a Acting) CreateConsumer(ctx context.Context, in ConsumerInput) (store.Con
 
 // CreateBinding pairs a certificate with one place on a consumer.
 func (a Acting) CreateBinding(ctx context.Context, in BindingInput) (store.Binding, error) {
+	if in.RequestID != "" {
+		if err := a.allow(authz.Manage); err != nil {
+			return store.Binding{}, err
+		}
+	}
 	ctx, err := a.allowOwned(ctx, authz.Manage, owned("consumer", in.ConsumerID), owned("certificate", in.CertificateID))
 	if err != nil {
 		return store.Binding{}, err

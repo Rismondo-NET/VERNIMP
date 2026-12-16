@@ -832,8 +832,11 @@ func (e *Engine) run(ctx context.Context, job Job) error {
 	job.CauseCode, job.CauseEvidence = "", nil
 	// due returns a snapshot. A schedule can be removed between selection
 	// and dispatch, so claim the row only while it is still runnable.
-	// Running rows are eligible after a restart. Inflight excludes live passes.
-	res, err := e.DB.SQL().ExecContext(ctx, `UPDATE jobs SET state='running',updated_ms=?,cause_code='',cause_evidence='{}'
+	// Running rows may still be finishing a committed outcome. Preserve its
+	// cause across repeated interruptions. A queued attempt starts fresh.
+	res, err := e.DB.SQL().ExecContext(ctx, `UPDATE jobs SET state='running',updated_ms=?,
+		cause_code=CASE WHEN state='running' THEN cause_code ELSE '' END,
+		cause_evidence=CASE WHEN state='running' THEN cause_evidence ELSE '{}' END
 		WHERE id=? AND state IN ('queued','running') AND next_run_ms<=?`, store.Ms(e.Clock.Now()), job.ID, store.Ms(e.Clock.Now()))
 	if err != nil {
 		return err
@@ -849,6 +852,12 @@ func (e *Engine) run(ctx context.Context, job Job) error {
 		switch rec.State {
 		case StepDone:
 			continue
+		case StepRetry:
+			// A crash can leave the last outcome committed but the job
+			// still running. Finish parking it without another call.
+			if rec.Attempts >= e.Policy.MaxAttempts && slowRecovery(h, job) {
+				return e.finish(ctx, h, job, step.Name, JobNeedsAttention, retryCause(rec, lastCause))
+			}
 		case StepFailed:
 			return e.finish(ctx, h, job, step.Name, JobFailed, retryCause(rec, lastCause))
 		case StepWaiting:
@@ -1168,9 +1177,6 @@ func (e *Engine) failed(ctx context.Context, h Handler, job Job, rec StepRecord,
 	}
 
 	rec.Attempts++
-	delay := e.Policy.Backoff(rec.Attempts, e.Random())
-	delay = max(delay, re.RetryAfter)
-	rec.NextRun = now.Add(delay)
 	rec.State, rec.Outcome = StepUnknown, OutcomeUnknown
 	if kind == remote.Retryable || kind == remote.RateLimited {
 		rec.Outcome = OutcomeRetryable
@@ -1178,10 +1184,25 @@ func (e *Engine) failed(ctx context.Context, h Handler, job Job, rec StepRecord,
 			rec.State = StepRetry
 		}
 	}
+	// Only a known failure from Do with remote evidence qualifies. Local
+	// errors, verification mismatches, gate failures and read-backs keep
+	// their existing timing, even if a nested error is retryable.
+	recovery := rec.State == StepRetry && step.Do != nil && slowRecovery(h, job) &&
+		(kind == remote.RateLimited || re.Host != "" || re.RetryAfter > 0)
+	var delay time.Duration
+	if recovery {
+		delay = e.Policy.recoveryDelay(rec.Attempts, e.Random())
+	} else {
+		delay = e.Policy.Backoff(rec.Attempts, e.Random())
+	}
+	rec.NextRun = now.Add(max(delay, re.RetryAfter))
 	if kind == remote.RateLimited && re.Host != "" {
 		if err := e.PauseHost(ctx, re.Host, rec.NextRun, rec.Error); err != nil {
 			return err
 		}
+	}
+	if recovery {
+		return e.recordRecovery(ctx, h, job, rec, cause)
 	}
 	if err := e.record(ctx, job, rec, "outcome", rec.Outcome, rec.Error); err != nil {
 		return err

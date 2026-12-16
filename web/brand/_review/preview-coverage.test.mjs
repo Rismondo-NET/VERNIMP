@@ -64,8 +64,8 @@ test('Preview opens exact existing bindings and prefills only unpaired services 
   assert.doesNotMatch(html, /<entry>|<profile>|No other uses/);
   const drafts = [...html.matchAll(/href="(#consumers\/device\/bind\?[^"]+)"/g)].map(m => fields(m[1]));
   assert.deepEqual(drafts, [
-    { certificateId: 'site', kind: 'table/service', 'param.entry': 'A+B C', endpoints: undefined },
-    { certificateId: 'site', kind: 'portal', endpoints: undefined },
+    { certificateId: 'site', kind: 'table/service', 'param.entry': 'A+B C', endpoints: undefined, firstDelivery: 'automatic' },
+    { certificateId: 'site', kind: 'portal', endpoints: undefined, firstDelivery: 'automatic' },
   ]);
 });
 

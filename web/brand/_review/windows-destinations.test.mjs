@@ -217,13 +217,50 @@ test('New certificate… is always offered and keeps the chosen place for the wa
   assert.equal(spec.submit, 'Create binding');
 });
 
+test('switching from binding to a new certificate keeps the requested destination until a service is chosen', async () => {
+  const { V, location } = consoleFor('admin');
+  const request = 'drq_' + 'a'.repeat(24);
+  const route = { request, requested: 'iis' };
+  const { data, spec } = await bindingPage(V, answers(), route);
+  const empty = V.views['binding-new'].render({ ...data, certificates: [] }, route).text;
+  assert.ok(empty.includes('#certificates/new?consumer=web&amp;request=' + request + '&amp;requested=iis'));
+  await spec.onSubmit({ certificateId: '+new' });
+  assert.equal(location.hash, '#certificates/new?consumer=web&request=' + request + '&requested=iis');
+  await spec.onSubmit({ certificateId: '+new', kind: 'windows_store' });
+  assert.equal(location.hash, '#certificates/new?consumer=web&request=' + request + '&kind=windows_store&place=windows_store');
+});
+
+test('request continuation keeps the selected request, certificate and version through the binding approval', async () => {
+  const { V } = consoleFor('admin');
+  const request = 'drq_' + 'a'.repeat(24);
+  const target = V.views['certificate-new'].destination({ id: 'cert' }, { consumer: 'web', request, kind: 'windows_store', place: 'windows_store' });
+  const route = Object.fromEntries(new URLSearchParams(target.split('?')[1]));
+  assert.equal(route.request, request);
+  const first = await bindingPage(V, answers(), { request });
+  assert.ok(first.fields().certificateId.options.some(o => o.value === 'other'));
+  const { spec, page, fields } = await bindingPage(V, answers(), route);
+  const choice = fields().certificateId;
+  assert.deepEqual(plain(choice.options.map(o => o.value)), ['cert']);
+  assert.match(choice.hint, /linked to this request/);
+  await assert.rejects(spec.onSubmit({ certificateId: 'other', kind: 'windows_store' }), /linked to this request/);
+  assert.match(page, /track delivery for request/);
+  let asked;
+  V.approvals = { standingOf: () => [], perform: (action) => { asked = action; } };
+  V.api.call = async () => ({ approvals: [] });
+  await spec.onSubmit({ certificateId: 'cert', kind: 'windows_store' });
+  const { body } = asked.request()[1];
+  assert.equal(body.requestId, request);
+  assert.equal(body.requestVersion, 1);
+  assert.equal(body.certificateId, 'cert');
+});
+
 test('the tray route opens the Windows store ready to pair, with no service or endpoint fields', async () => {
   const { V } = consoleFor('admin');
   const route = { certificate: 'cert', kind: 'windows_store', place: 'windows_store' };
   const { page, spec, fields } = await bindingPage(V, answers(), route);
   assert.doesNotMatch(page, /Use Windows Certificate Store/, 'already chosen');
   const drawn = fields();
-  assert.deepEqual(Object.keys(drawn), ['certificateId', 'kind']);
+  assert.deepEqual(Object.keys(drawn), ['certificateId', 'kind', 'firstDelivery']);
   assert.equal(drawn.certificateId.value, 'cert');
   assert.equal(drawn.kind.value, 'windows_store');
   assert.match(drawn.kind.hint.text, /Local Computer → Personal/);
@@ -251,6 +288,40 @@ test('several certificates can share the store, but one certificate is paired wi
 const consumerDetail = (extra = {}) => ({
   id: 'web', name: 'Web server', adapter: 'Host agent', adapterType: 'hostagent', environment: 'staging', paused: false,
   capabilities: [], verificationNote: '', connection: 'agent', bindings: [], manifest: manifest(), jobs: [], ...extra,
+});
+
+test('first delivery choice reaches pairing review and the new binding tracks the real job', async () => {
+  const { V } = consoleFor('admin');
+  const route = { certificate: 'cert', kind: 'windows_store', place: 'windows_store' };
+  const { spec, fields } = await bindingPage(V, answers(), route);
+  const choice = fields().firstDelivery;
+  assert.equal(choice.type, 'radio');
+  assert.equal(choice.value, 'automatic');
+  assert.deepEqual(plain(choice.options.map(o => o.label)), ['Save only', 'Save and deliver']);
+  V.approvals = { standingOf: () => [], perform: s => s };
+  V.api.call = async () => ({ approvals: [] });
+  const b = { id: 'b', label: 'Store', certificateId: 'cert', certificateName: 'Intranet', kind: 'windows_store',
+    params: {}, verification: 'none', endpoints: [], versions: [{ id: 'v', number: 1 }] };
+  for (const { value, label } of choice.options) {
+    const values = { certificateId: 'cert', kind: b.kind, firstDelivery: value };
+    fields(values);
+    assert.equal(spec.submit, label);
+    const review = await spec.onSubmit(values);
+    assert.equal(review.confirm, label);
+    assert.equal(review.request()[1].body.firstDelivery, value);
+    assert.match(review.body.text, value === 'hold' ? /stays on hold/ : /immediately/);
+    const c = consumerDetail({ bindings: [{ ...b, firstDelivery: value }] });
+    const text = V.views.consumer.render(c).text;
+    assert.doesNotMatch(text, /Never delivered|View job/);
+    assert.match(text, value === 'hold' ? /First delivery on hold/ : /Delivery requested/);
+    assert.equal(V.views.consumer.busy(c), value === 'automatic');
+  }
+  const deployment = { id: 'dep', state: 'pending', mode: 'deploy', stage: 'issued', versionNumber: 1,
+    jobId: 'actual', bindings: [], endpoints: [] };
+  const text = V.views.consumer.render(consumerDetail({ bindings: [{ ...b, deployment }] })).text;
+  assert.match(text, /href="#jobs\/actual">View job/);
+  assert.match(text, /In progress/);
+  assert.doesNotMatch(text, /Never delivered|Delivery requested/);
 });
 
 test('Remove consumer… is in the consumer’s admin zone, also when it is empty, never for viewers or a system target', () => {

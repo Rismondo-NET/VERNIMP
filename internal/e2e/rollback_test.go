@@ -21,7 +21,7 @@ func (w *world) fourBindings() {
 	w.configure(options{noBinding: true})
 	w.bindKind(fortios.KindAdminServerCert, nil, []endpoint{{w.dev.Port, "fw.lab.example.test"}, {w.dev.ServicePort, "vpn.lab.example.test"}})
 	w.bindKind(fortios.KindAuthCert, nil, []endpoint{{w.dev.AuthPort, "auth.lab.example.test"}})
-	w.bindKind(fortios.KindSAMLCert, map[string]string{fortios.ParamEntry: fortiosdouble.SAMLEntry}, []endpoint{{w.dev.SAMLPort, "saml.lab.example.test"}})
+	w.bindKind(fortios.KindSAMLCert, map[string]string{fortios.ParamEntry: fortiosdouble.SAMLEntry}, nil)
 	w.bindKind(fortios.KindInspectionCert, map[string]string{fortios.ParamEntry: fortiosdouble.InspectionEntry}, nil)
 }
 
@@ -47,9 +47,13 @@ func TestFourBindingsAreDeliveredAndTheManagementBindingComesLast(t *testing.T) 
 	dep := w.deployment()
 	w.expect(dep, "state", "succeeded")
 	places := w.places(dep)
-	for _, kind := range []string{fortios.KindAdminServerCert, fortios.KindAuthCert, fortios.KindSAMLCert} {
+	for _, kind := range []string{fortios.KindAdminServerCert, fortios.KindAuthCert} {
 		w.expect(places[kind], "state", "verified")
 	}
+	w.expect(places[fortios.KindSAMLCert], "state", "bound")
+	w.expect(places[fortios.KindSAMLCert], "readBackOnly", true)
+	w.expect(places[fortios.KindSAMLCert], "verifiable", false)
+	w.expect(places[fortios.KindSAMLCert], "configuredFingerprint", fp)
 	// Nothing is known to serve an inspection profile's certificate: the
 	// binding is made and read back, and honestly stays "bound".
 	w.expect(places[fortios.KindInspectionCert], "state", "bound")
@@ -142,7 +146,7 @@ func TestSecondBindingFailingRestoresTheFirst(t *testing.T) {
 	w.configure(options{noBinding: true})
 	w.bindKind(fortios.KindAdminServerCert, nil, []endpoint{{w.dev.Port, "fw.lab.example.test"}})
 	w.bindKind(fortios.KindAuthCert, nil, []endpoint{{w.dev.AuthPort, "auth.lab.example.test"}})
-	w.bindKind(fortios.KindSAMLCert, map[string]string{fortios.ParamEntry: fortiosdouble.SAMLEntry}, []endpoint{{w.dev.SAMLPort, "saml.lab.example.test"}})
+	w.bindKind(fortios.KindSAMLCert, map[string]string{fortios.ParamEntry: fortiosdouble.SAMLEntry}, nil)
 	w.dev.SetFaults(fortiosdouble.Faults{BindFailsOn: "user/setting"})
 	w.issue()
 	w.drive()

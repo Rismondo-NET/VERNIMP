@@ -4,6 +4,35 @@ import (
 	"context"
 )
 
+// LatestBindingAttemptSQL selects the latest non-retired attempt for binding
+// b, excluding the supplied mode. A newer delivery for a sibling alone must
+// not suppress this binding's checks. A saved plan is authoritative. Before
+// planning, match the exact admitted IDs, including an explicitly empty set.
+// Legacy attempts with no scope and imports retain their pair-wide meaning.
+const LatestBindingAttemptSQL = `SELECT recent.id FROM deployments recent
+	WHERE recent.consumer_id=b.consumer_id AND recent.certificate_id=b.certificate_id
+	AND recent.mode<>?
+	AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=recent.id)
+	AND CASE
+		WHEN recent.mode='import' THEN 1
+		WHEN EXISTS (SELECT 1 FROM deployment_bindings p WHERE p.deployment_id=recent.id)
+		THEN EXISTS (SELECT 1 FROM deployment_bindings p WHERE p.deployment_id=recent.id AND p.binding_id=b.id)
+		ELSE COALESCE(instr(',' || (SELECT json_extract(j.params,'$.delivery_targets') FROM jobs j
+			WHERE j.id=recent.job_id AND j.subject_type='deployment' AND j.subject_id=recent.id)
+			|| ',', ',' || b.id || ','), 1)
+	END
+	ORDER BY recent.created_ms DESC, recent.rowid DESC LIMIT 1`
+
+// LatestBindingAttempt checks the current pairing and includes an unplanned
+// attempt only when it concerns this binding. Supply "" to include imports.
+func LatestBindingAttempt(ctx context.Context, q Querier, b Binding, excludedMode string) (Deployment, error) {
+	d, err := scanDeployment(q.QueryRowContext(ctx, `SELECT `+readDepCols+` FROM deployments d
+		WHERE d.id=(SELECT (`+LatestBindingAttemptSQL+`) FROM bindings b
+			WHERE b.id=? AND b.consumer_id=? AND b.certificate_id=?)`,
+		excludedMode, b.ID, b.ConsumerID, b.CertificateID))
+	return d, notFound(err)
+}
+
 // LatestBindingPlanSQL selects the newest delivery plan containing binding b,
 // ignoring imports (supply the import mode). Another binding may have a newer plan.
 const LatestBindingPlanSQL = `SELECT place.rowid FROM deployments recent JOIN deployment_bindings place ON place.deployment_id=recent.id

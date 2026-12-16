@@ -81,7 +81,7 @@
         binding_kinds: [
           { kind: 'system.global/admin-server-cert', description: 'Certificate of the administrative HTTPS listener (system global, admin-server-cert)', affects_control_channel: true, params: [], endpoint_optional: false },
           { kind: 'user.setting/auth-cert', description: 'Certificate of the authentication portal and the IKE SAML port (user setting, auth-cert)', affects_control_channel: false, params: [], endpoint_optional: true },
-          { kind: 'user.saml/cert', description: 'SAML service-provider certificate of one SAML server entry (user saml, cert)', affects_control_channel: false, params: ['entry'], endpoint_optional: true },
+          { kind: 'user.saml/cert', description: 'SAML service-provider signing certificate (user saml, cert)', affects_control_channel: false, params: ['entry'], endpoint_optional: false, read_back_only: true },
           { kind: 'firewall.ssl-ssh-profile/server-cert', description: 'Server certificate of one SSL/SSH inspection profile (firewall ssl-ssh-profile, server-cert)', affects_control_channel: false, params: ['entry'], endpoint_optional: true },
         ],
         config_schema: [],
@@ -263,7 +263,7 @@
         { id: 'mcpt_revoked', name: 'Old automation', userId: session.user.id, userName: session.user.name, role: session.user.role,
           createdBy: session.user.id, createdByName: session.user.name, createdAt: at(-13 * day), lastUsedAt: at(-3 * day), expiresAt: at(day), revokedAt: at(-2 * day), directory: false, directoryVerifiedUntil: null },
       ] },
-      approvals: { approvals, limits },
+      approvals: { approvals, limits, objectLabels: { 'certificate:crt_prod': 'shop.example.test', 'ca_profile:ca_s1': 'Staging CA (sample)' } },
       hosts: { hosts: [] },
       updates: { state: 'Up to date', installedVersion: 'sample', changedAt: '0001-01-01T00:00:00Z', lastCheck: '0001-01-01T00:00:00Z', nextCheck: '0001-01-01T00:00:00Z', daily: false, tokenConfigured: false, repository: '', hold: { active: false, since: '0001-01-01T00:00:00Z', effects: [] } },
       notificationKinds: { kinds: [] }, notificationChannels: { channels: [] }, notificationRules: { rules: [] }, notificationOutbox: { messages: [] },

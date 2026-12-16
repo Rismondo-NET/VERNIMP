@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
 	"math/rand/v2"
@@ -170,19 +169,24 @@ func (s *Issuer) plan(ctx context.Context, sub subject) ([]dnsplan.Assignment, e
 func (s *Issuer) providerFailure(ctx context.Context, profile store.DNSProfile, err error) error {
 	if e, ok := remote.As(err); ok && (e.Subject == "" || e.Kind == remote.Unauthorized) {
 		c := *e
+		if c.Kind == remote.Terminal && errors.Is(err, netguard.ErrRefused) {
+			c.Subject = profile.ID
+			return addressRefusal(&c, "dnsProfileId", profile.ID)
+		}
 		// What the provider said the cause is stays with the copy.
 		got := cause.Of(err)
 		if c.Kind == remote.Unauthorized {
 			if err := s.RejectDNSCredential(ctx, profile, &c); err != nil {
 				return err
 			}
-			c.Subject = profile.ID
+		}
+		c.Subject = profile.ID
+		if c.Kind == remote.Unauthorized || got.Code == cause.DNSProviderAuth || got.Code == cause.DNSKeyRejected {
 			evidence := map[string]any{}
 			maps.Copy(evidence, got.Evidence)
 			evidence["dnsProfileId"] = profile.ID
 			return cause.With(&c, got.Code, evidence)
 		}
-		c.Subject = profile.ID
 		var causer cause.Causer
 		if got.Code != "" && errors.As(err, &causer) {
 			return cause.With(&c, got.Code, got.Evidence)
@@ -455,7 +459,7 @@ func (o privateCAOrigin) RoundTrip(req *http.Request) (*http.Response, error) {
 	return o.base.RoundTrip(req)
 }
 
-func (s *Issuer) connect(ctx context.Context, ca store.CAProfile, accountURL string, key crypto.Signer) (*client, error) {
+func (s *Issuer) caHTTPClient(ca store.CAProfile) (*http.Client, error) {
 	u, err := url.Parse(ca.DirectoryURL)
 	if err != nil {
 		return nil, remote.New(remote.Terminal, "CA directory URL", err)
@@ -473,7 +477,8 @@ func (s *Issuer) connect(ctx context.Context, ca store.CAProfile, accountURL str
 	}
 	policy, private := s.Environments.PrivateACMEPolicy(ca.DirectoryURL)
 	if private != ca.PrivateDirectory || private && (ca.Environment != store.EnvProduction || ca.AllowLoopback || cfg.RootCAs == nil || ca.IssuerRootsPEM == "") {
-		return nil, remote.New(remote.Terminal, "private ACME directory configuration does not match the saved profile", authz.ErrEnvironment)
+		err := remote.New(remote.Terminal, "private ACME directory configuration does not match the saved profile", authz.ErrEnvironment)
+		return nil, cause.With(err, cause.IssuanceAddressRefused, map[string]any{"caProfileId": ca.ID, "reason": "private_configuration"})
 	}
 	if !private {
 		policy = s.endpointPolicy(ca.Environment, ca.AllowLoopback)
@@ -482,6 +487,14 @@ func (s *Issuer) connect(ctx context.Context, ca store.CAProfile, accountURL str
 	hc := s.Guard.Client(policy, netguard.Options{TLS: cfg})
 	if private {
 		hc.Transport = privateCAOrigin{host: u.Host, base: hc.Transport}
+	}
+	return hc, nil
+}
+
+func (s *Issuer) connect(ctx context.Context, ca store.CAProfile, accountURL string, key crypto.Signer) (*client, error) {
+	hc, err := s.caHTTPClient(ca)
+	if err != nil {
+		return nil, err
 	}
 	return dial(ctx, hc, ca.ID, ca.DirectoryURL, accountURL, key, s.Clock.Now, func(sent, received time.Time, h http.Header) {
 		s.observeDate(ctx, ca.ID, sent, received, h)
@@ -1476,18 +1489,24 @@ func (s *Issuer) cleanup(ctx context.Context, job engine.Job) error {
 // Sweep removes challenge records left behind by ended orders. It runs
 // outside the engine, so it must check the original job's permission too.
 func (s *Issuer) Sweep(ctx context.Context) error {
-	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT DISTINCT r.order_id,o.job_id,o.certificate_id,o.ca_profile_id FROM dns_records r
+	return s.SweepWithEngine(ctx, nil)
+}
+
+// SweepWithEngine reserves the issue job's lock before rechecking its state.
+// Dispatch may otherwise start a retry while cleanup is talking to DNS.
+func (s *Issuer) SweepWithEngine(ctx context.Context, eng *engine.Engine) error {
+	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT DISTINCT r.order_id,o.job_id,o.certificate_id,o.ca_profile_id,j.lock_key FROM dns_records r
 		JOIN acme_orders o ON o.id=r.order_id JOIN jobs j ON j.id=o.job_id
 		WHERE r.state<>'removed' AND o.state IN ('failed','abandoned','valid') AND j.state NOT IN ('queued','running')
 		AND j.kind='issue' AND j.subject_type='certificate' AND j.subject_id=o.certificate_id`)
 	if err != nil {
 		return err
 	}
-	type left struct{ order, job, certificate, ca string }
+	type left struct{ order, job, certificate, ca, lock string }
 	var all []left
 	for rows.Next() {
 		var l left
-		if err := rows.Scan(&l.order, &l.job, &l.certificate, &l.ca); err != nil {
+		if err := rows.Scan(&l.order, &l.job, &l.certificate, &l.ca, &l.lock); err != nil {
 			rows.Close()
 			return err
 		}
@@ -1497,13 +1516,20 @@ func (s *Issuer) Sweep(ctx context.Context) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, l := range all {
+	clean := func(l left) error {
+		if eng != nil && l.lock != "" {
+			release, ok := eng.TryReadLock(l.lock)
+			if !ok {
+				return nil // still owned by an engine pass, revisit next sweep
+			}
+			defer release()
+		}
 		job, err := engine.JobIn(ctx, s.DB.SQL(), l.job)
 		if err != nil {
 			return err
 		}
 		if job.State == engine.JobQueued || job.State == engine.JobRunning {
-			continue
+			return nil
 		}
 		cert, err := store.GetCertificate(ctx, s.DB.SQL(), l.certificate)
 		if err != nil {
@@ -1529,7 +1555,7 @@ func (s *Issuer) Sweep(ctx context.Context) error {
 				"DNS challenge cleanup is waiting for approval. "+parked.Reason, parked.Evidence); err != nil {
 				return err
 			}
-			continue
+			return nil
 		}
 		if err := s.Audit.CloseAlert(ctx, s.DB.SQL(), "job", job.ID, approvalMissing); err != nil {
 			return err
@@ -1549,6 +1575,12 @@ func (s *Issuer) Sweep(ctx context.Context) error {
 				}
 				s.Log.Warn("challenge record cleanup failed", "order", l.order, "error", err.Error())
 			}
+		}
+		return nil
+	}
+	for _, l := range all {
+		if err := clean(l); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1637,7 +1669,7 @@ func (s *Issuer) Finished(ctx context.Context, job engine.Job, step string, caus
 			return err
 		}
 	}
-	return s.Audit.RaiseAlert(ctx, s.DB.SQL(), "certificate", certID, ConditionIssuance, fmt.Sprintf("step %s: %v", step, cause))
+	return s.raiseIssuanceAlert(ctx, certID, job, step, cause)
 }
 
 var ErrOrderClosed = errors.New("this order was invalidated by the CA or superseded by a later issuance")
@@ -1772,6 +1804,15 @@ func CollectionJob(ctx context.Context, q store.Querier, certificateID string) (
 		return "", nil
 	}
 	return id, err
+}
+
+// ProfileHasPendingOrders includes failed downloads where the CA may have
+// issued already. Keep the trust settings for reconciling those submissions.
+func ProfileHasPendingOrders(ctx context.Context, q store.Querier, id string) (bool, error) {
+	var pending bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM acme_orders o WHERE o.ca_profile_id=?
+		AND (o.state IN ('creating','open','finalizing') OR (`+uncollectedOrder+`)))`, id).Scan(&pending)
+	return pending, err
 }
 
 // UncollectedIn reports whether replacing this job could duplicate an issuance.

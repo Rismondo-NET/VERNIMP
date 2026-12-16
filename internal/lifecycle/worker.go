@@ -436,8 +436,12 @@ func (a Acting) WorkerRequest(ctx context.Context, action, address string, leaf 
 }
 
 func (s *Service) workerPairScope(ctx context.Context, sc *approval.Scope) error {
+	return workerPairScopeOn(ctx, s.DB.SQL(), sc)
+}
+
+func workerPairScopeOn(ctx context.Context, q store.Querier, sc *approval.Scope) error {
 	var id string
-	err := s.DB.SQL().QueryRowContext(ctx, `SELECT id FROM worker_hosts WHERE connection_id=?`, sc.Connection).Scan(&id)
+	err := q.QueryRowContext(ctx, `SELECT id FROM worker_hosts WHERE connection_id=?`, sc.Connection).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

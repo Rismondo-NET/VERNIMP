@@ -152,6 +152,7 @@ func ChallengeRelative(fqdn, zone string) (string, bool) {
 type Definition struct {
 	ID            string
 	DisplayName   string
+	SingleZone    bool // profiles for this provider accept exactly one zone
 	LabOnly       bool // may only be used by profiles in the lab environment
 	JournaledOnly bool // writes need an issuance job and cannot run in an inline test
 	Delegated     bool // previous releases may have journaled the alias of a limited account

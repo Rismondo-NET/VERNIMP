@@ -570,17 +570,20 @@ func TestWriteAllowlist(t *testing.T) {
 
 func TestBindingKindsAndParameters(t *testing.T) {
 	a := New()
-	var control, optional []string
+	var control, optional, readBack []string
 	for _, k := range a.Manifest().BindingKinds {
 		if k.AffectsControlChannel {
 			control = append(control, k.Kind)
+		}
+		if k.ReadBackOnly {
+			readBack = append(readBack, k.Kind)
 		}
 		if k.EndpointOptional {
 			optional = append(optional, k.Kind)
 		}
 	}
-	if len(a.Manifest().BindingKinds) != 4 || !slices.Equal(control, []string{KindAdminServerCert}) || !slices.Equal(optional, []string{KindAuthCert, KindSAMLCert, KindInspectionCert}) {
-		t.Errorf("control %v, endpoint optional %v", control, optional)
+	if len(a.Manifest().BindingKinds) != 4 || !slices.Equal(control, []string{KindAdminServerCert}) || !slices.Equal(optional, []string{KindAuthCert, KindInspectionCert}) || !slices.Equal(readBack, []string{KindSAMLCert}) {
+		t.Errorf("control %v, endpoint optional %v, read back %v", control, optional, readBack)
 	}
 	for _, b := range fourBindings() {
 		if err := a.CheckBinding(b); err != nil {

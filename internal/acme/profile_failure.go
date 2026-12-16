@@ -1,0 +1,62 @@
+package acme
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/remote"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+func addressRefusal(e *remote.Error, key, id string) error {
+	e.Msg, e.Err = "issuance destination refused locally", netguard.Refusal(e.Err)
+	reason := "destination"
+	switch e.Err {
+	case netguard.ErrLoopback:
+		reason = "loopback"
+	case netguard.ErrAddressOutside:
+		reason = "lab_networks"
+	case netguard.ErrPublicOnly:
+		reason = "public_only"
+	case netguard.ErrPrivateOnly:
+		reason = "private_only"
+	case netguard.ErrAddressPin:
+		reason = "private_directory"
+	case netguard.ErrBlockedAddress:
+		reason = "blocked"
+	}
+	return cause.With(e, cause.IssuanceAddressRefused, map[string]any{key: id, "reason": reason})
+}
+
+// Keep the alert tied to this failure even after another job starts. Persist
+// only profile routing facts, replacing them on every change of cause.
+func (s *Issuer) raiseIssuanceAlert(ctx context.Context, certID string, job engine.Job, step string, failure error) error {
+	message := fmt.Sprintf("step %s: %v", step, failure)
+	var facts map[string]any
+	switch job.CauseCode {
+	case cause.IssuanceAddressRefused, cause.CredentialRejected, cause.DNSProviderAuth, cause.DNSKeyRejected:
+		ev := map[string]any{}
+		for _, key := range []string{"dnsProfileId", "caProfileId"} {
+			if id, _ := job.CauseEvidence[key].(string); id != "" {
+				ev[key] = id
+			}
+		}
+		if len(ev) == 1 {
+			if job.CauseCode == cause.IssuanceAddressRefused {
+				ev["reason"] = job.CauseEvidence["reason"]
+			}
+			message = cause.Sentence(cause.Cause{Code: job.CauseCode, Evidence: ev}, false)
+			facts = map[string]any{"profileCause": job.CauseCode, "profileEvidence": ev}
+		}
+	}
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := s.Audit.RaiseAlert(ctx, tx, "certificate", certID, ConditionIssuance, message); err != nil {
+			return err
+		}
+		return store.SetAlertEvidence(ctx, tx, "certificate", certID, ConditionIssuance, facts)
+	})
+}

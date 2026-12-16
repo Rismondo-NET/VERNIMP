@@ -183,9 +183,20 @@
     const label = (fp) => (number(fp) ? `Version ${number(fp)}. ` : '');
     const emptySelection = endpoint.configuredFingerprint === '';
     const binding = d.bindings?.find((p) => p.bindingId === endpoint.bindingId);
-    const outdated = endpoint.checkedAt && endpoint.configuredReadAt && !model.afterReadBack(endpoint);
-    const match = outdated ? chip('neutral', 'Prior check only')
-      : leafCheck(endpoint, endpoint.fingerprintMatch, `Serves version ${d.versionNumber}`, `Does not serve version ${d.versionNumber}`);
+    // A stopped delivery can have no plan yet. The binding then still shows
+    // the last planned delivery's observation, including its match flag.
+    // An on-demand check instead names its own version and has no bindings array.
+    // Non-management listeners are checked before the final management
+    // binding sets boundAt. Use this listener's own read-back below.
+    const checked = Date.parse(endpoint.checkedAt);
+    const prior = endpoint.checkedAt && (
+      (Array.isArray(d.bindings) && !binding) ||
+      [d.issuedAt, d.stagedAt, d.importedAt].some(at => checked < Date.parse(at)));
+    const beforeRead = endpoint.checkedAt && endpoint.configuredReadAt && !model.afterReadBack(endpoint);
+    const comparable = Number.isFinite(checked) && !endpoint.error && d.versionFingerprint && typeof endpoint.fingerprintMatch === 'boolean';
+    const matches = comparable ? endpoint.fingerprintMatch && V.ui.sameLeaf(endpoint.servedFingerprint, d.versionFingerprint) : null;
+    const match = prior || beforeRead ? chip('neutral', 'Prior check only')
+      : leafCheck(endpoint, matches, `Serves version ${d.versionNumber}`, `Does not serve version ${d.versionNumber}`);
     const [chainTone, chainText] = CHAIN[endpoint.chainResult] || ['neutral', 'Not checked'];
     const name = nameCheck(endpoint);
     return html`<div class="endpoint">
@@ -215,7 +226,8 @@
           </dd>
         </div>
       </dl>
-      ${outdated && html`<p class="notice">This check predates the configuration read. Check live again to confirm what the endpoint serves.</p>`}
+      ${prior ? html`<p class="notice">This check does not confirm delivery of version ${d.versionNumber}. Check live after delivery.</p>`
+        : beforeRead && html`<p class="notice">This check predates the configuration read. Check live again to confirm what the endpoint serves.</p>`}
       <dl class="endpoint-results">
         <div><dt>Fingerprint</dt><dd>${match}</dd></div>
         <div><dt>Chain</dt><dd>${chip(chainTone, chainText)}</dd></div>

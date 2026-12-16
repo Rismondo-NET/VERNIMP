@@ -2,6 +2,16 @@
    panel, the approvals screen and the pieces the settings screens share. Tokens only: every colour
    comes from theme.css, so both themes are covered by the same rules. */
 
+.approval-reason {
+  margin-top: var(--space-2);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+#approval-rows .history-detail dl {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+
 .approval {
   margin: var(--space-4) 0;
   padding: var(--space-4);

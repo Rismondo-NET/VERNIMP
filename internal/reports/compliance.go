@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/tlsprobe"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
@@ -32,7 +33,7 @@ type ComplianceRow struct {
 	ReadAt, CheckedAt, ServedExpiry               *time.Time
 }
 
-func Compliance(ctx context.Context, q store.Querier, now time.Time, plan RenewalPlanner) (ComplianceReport, error) {
+func Compliance(ctx context.Context, q store.Querier, now time.Time, plan RenewalPlanner, registry *adapters.Registry) (ComplianceReport, error) {
 	entries, err := inventoryEntries(ctx, q, now, plan)
 	if err != nil {
 		return ComplianceReport{}, err
@@ -43,8 +44,9 @@ func Compliance(ctx context.Context, q store.Querier, now time.Time, plan Renewa
 		return ComplianceReport{}, err
 	}
 	report := ComplianceReport{At: now.UTC(), Certificates: len(entries)}
+	readBack := registry.ReadBackOnlyKinds()
 	for _, e := range entries {
-		if err := report.addCertificate(ctx, q, e, limited, string(ids)); err != nil {
+		if err := report.addCertificate(ctx, q, e, limited, string(ids), readBack); err != nil {
 			return ComplianceReport{}, err
 		}
 	}
@@ -54,7 +56,7 @@ func Compliance(ctx context.Context, q store.Querier, now time.Time, plan Renewa
 // Start from the certificate so hidden consumers are indistinguishable from
 // absent bindings. Recheck ownership and the version selected during planning.
 // A delivery's requested version is never evidence of what was actually used.
-func (r *ComplianceReport) addCertificate(ctx context.Context, q store.Querier, e inventoryEntry, limited bool, teams string) error {
+func (r *ComplianceReport) addCertificate(ctx context.Context, q store.Querier, e inventoryEntry, limited bool, teams, readBack string) error {
 	rows, err := q.QueryContext(ctx, `SELECT COALESCE(b.id,''), COALESCE(u.name,''), COALESCE(ep.key+1,''),
 		COALESCE(p.state,''), COALESCE(d.state,''), COALESCE(p.superseded_by<>'' OR d.superseded_by<>'',0),
 		p.configured_read_ms, COALESCE(p.configured_fp,''),
@@ -68,11 +70,11 @@ func (r *ComplianceReport) addCertificate(ctx context.Context, q store.Querier, 
 	LEFT JOIN consumers u ON u.id=b.consumer_id
 	LEFT JOIN deployment_bindings p ON p.rowid=(`+store.LatestBindingPlanSQL+`)
 	LEFT JOIN deployments d ON d.id=p.deployment_id
-	LEFT JOIN json_each(CASE WHEN json_type(p.endpoints)='array' THEN p.endpoints ELSE '[]' END) ep
+	LEFT JOIN json_each(CASE WHEN json_array(u.adapter,b.kind) NOT IN (SELECT value FROM json_each(?)) AND json_type(p.endpoints)='array' THEN p.endpoints ELSE '[]' END) ep
 	LEFT JOIN observations o ON o.rowid=(`+store.LatestEndpointObservationSQL+`)
 	WHERE c.id=? AND c.archived=0 AND (NOT ? OR c.owner_team_id IN (SELECT value FROM json_each(?)))
 		AND COALESCE((SELECT id FROM versions WHERE certificate_id=c.id ORDER BY created_ms DESC,rowid DESC LIMIT 1),'')=?
-	ORDER BY u.name,b.id,ep.key`, limited, teams, deploy.ModeImport, e.data.ID, limited, teams, e.version.ID)
+	ORDER BY u.name,b.id,ep.key`, limited, teams, deploy.ModeImport, readBack, e.data.ID, limited, teams, e.version.ID)
 	if err != nil {
 		return err
 	}

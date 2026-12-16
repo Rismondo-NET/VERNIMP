@@ -71,7 +71,7 @@ func (s *Service) scheduleExpiryDigest(ctx context.Context, tx *sql.Tx, r Rule, 
 		m := Message{Version: 1, Event: ExpiryDigest, EventID: prefix + fmt.Sprint(store.Ms(due)), OccurredAt: due,
 			Subject: "VERNIMP expiry digest: " + r.Name, URL: s.publicURL + "/#reports", ExpiryWindow: &window}
 		for _, channel := range r.ChannelIDs {
-			if _, err := s.queue(ctx, tx, channel, "system", m); err != nil {
+			if _, err := s.queueRule(ctx, tx, r, channel, m); err != nil {
 				return err
 			}
 		}
@@ -81,7 +81,7 @@ func (s *Service) scheduleExpiryDigest(ctx context.Context, tx *sql.Tx, r Rule, 
 }
 
 func (s *Service) expiryItems(ctx context.Context, q store.Querier, r Rule, w *ExpiryWindow) error {
-	scope, err := jsonText(r.CertificateIDs)
+	scope, err := r.certificateScope(ctx, q)
 	if err != nil {
 		return err
 	}
@@ -135,10 +135,10 @@ func (s *Service) expiryItems(ctx context.Context, q store.Querier, r Rule, w *E
 	if err != nil {
 		return err
 	}
-	return s.addObservedExpiries(ctx, q, scope, w)
+	return s.addObservedExpiries(ctx, q, r, scope, w)
 }
 
-func (s *Service) addObservedExpiries(ctx context.Context, q store.Querier, scope string, w *ExpiryWindow) error {
+func (s *Service) addObservedExpiries(ctx context.Context, q store.Querier, r Rule, scope string, w *ExpiryWindow) error {
 	var discovered [][2]string
 	if s.Adapters != nil {
 		for _, manifest := range s.Adapters.Manifests() {
@@ -175,6 +175,8 @@ func (s *Service) addObservedExpiries(ctx context.Context, q store.Querier, scop
    THEN p.endpoints ELSE b.endpoints END) ep ON ep.type='object'
  CROSS JOIN observations o ON o.rowid=(` + store.LatestEndpointObservationSQL + `)
  WHERE c.paused=0 AND cert.paused=0 AND p.superseded_by='' AND o.error=''
+ AND json_array(c.adapter,b.kind) NOT IN (SELECT value FROM json_each(?))
+ AND (?='' OR c.owner_team_id=?) AND (?='' OR c.environment=?)
  AND o.served_leaf_fp<>'' AND o.served_leaf_fp<>v.fingerprint AND o.checked_ms>=COALESCE(p.configured_read_ms,0)
  AND (?='[]' OR b.certificate_id IN (SELECT value FROM json_each(?)))
  ) SELECT kind,id,name,MIN(expires_ms) AS first_ms FROM served WHERE expires_ms`
@@ -189,7 +191,7 @@ func (s *Service) addObservedExpiries(ctx context.Context, q store.Querier, scop
 		{&w.Expired, "<=?" + grouped + " DESC", "Served certificate expired", []any{store.Ms(w.From)}, true},
 		{&w.UpcomingExpiries, ">? AND expires_ms<=?" + grouped, "Served certificate expires", []any{store.Ms(w.From), store.Ms(w.Through)}, false},
 	} {
-		args := []any{scope, scope, "import", fromTarget, scope, scope}
+		args := []any{scope, scope, "import", fromTarget, s.Adapters.ReadBackOnlyKinds(), r.TeamID, r.TeamID, r.Environment, r.Environment, scope, scope}
 		rows, err := q.QueryContext(ctx, selected+section.rangeSQL+",kind,id,certificate_id LIMIT ?", append(append(args, section.args...), sectionLimit+1)...)
 		if err != nil {
 			return err

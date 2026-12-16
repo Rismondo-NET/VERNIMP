@@ -1094,10 +1094,15 @@
     }
     if (!currentDialog()) return;
     const [{ caProfiles }, { dnsProfiles }, { consumers }, { adapters }] = data;
-    if (!caProfiles.length || !dnsProfiles.length) {
-      put($('[role=status]', loading), html`Set up a <a href="#settings/ca">CA profile</a> and a <a href="#settings/dns">DNS profile</a> before claiming a certificate.`);
+    const managed = caProfiles.filter(p => ['acme', 'adcs-agent', 'vernimp'].includes(p.source));
+    const choices = managed.filter(p => p.source !== 'acme' || dnsProfiles.length);
+    if (!choices.length) {
+      put($('[role=status]', loading), managed.length
+        ? html`Add a <a href="#settings/dns">DNS provider</a> to claim with ACME, or set up <a href="#settings/ca">AD CS or a VERNIMP CA</a>.`
+        : html`Set up a <a href="#settings/ca">certificate authority</a> for ACME, AD CS or VERNIMP before claiming a certificate.`);
       return;
     }
+    const selectedCA = id => choices.find(p => p.id === id) || (choices.length === 1 ? choices[0] : null);
     const kindsFor = consumer => V.model.bindingKinds(consumer, adapters.find(a => a.type === consumer?.adapterType));
     const eligible = consumers.filter((consumer) => kindsFor(consumer).length);
     const fields = (values) => {
@@ -1109,12 +1114,14 @@
       return [
         { ...required('name', 'Certificate name', itemName(x).replace(/^\*\./, '').slice(0, 64)),
           validate: (v) => /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(v) ? '' : 'Use 1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.' },
-        { ...required('caProfileId', 'Certificate authority', caProfiles.length === 1 ? caProfiles[0].id : '', 'select'),
-          options: caProfiles.map(profileOption) },
-        { ...required('dnsProfileIds', 'DNS providers', dnsProfiles.length === 1 ? [dnsProfiles[0].id] : [], 'choices'),
-          options: dnsProfiles.map((p) => ({ ...profileOption(p), hint: p.zones.join(', ') })),
-          hint: 'Choose providers that can answer all observed names.' },
-        V.settingsFields.environment(),
+        { ...required('caProfileId', 'Certificate authority', selectedCA()?.id || '', 'select'),
+          options: choices.map(profileOption) },
+        ...(selectedCA(values.caProfileId)?.source === 'acme' ? [
+          { ...required('dnsProfileIds', 'DNS providers', dnsProfiles.length === 1 ? [dnsProfiles[0].id] : [], 'choices'),
+            options: dnsProfiles.map((p) => ({ ...profileOption(p), hint: p.zones.join(', ') })),
+            hint: 'Choose providers that can answer all observed names.' },
+        ] : []),
+        { ...V.settingsFields.environment(), hint: 'Choose an environment at least as high as every selected profile.' },
         fieldChoice('keyPolicy', 'Key for the next renewal', 'rsa-3072',
           [{ value: 'rsa-3072', label: 'RSA 3072' }, { value: 'ecdsa-p256', label: 'ECDSA P-256' }]),
         ...(x.host && x.port ? [fieldChoice('draftMode', 'Draft for this endpoint', 'none', [
@@ -1132,7 +1139,8 @@
     };
     editor(heading, 'Claim certificate', fields, (v) => {
       const { name, caProfileId, dnsProfileIds, environment, keyPolicy, draftMode, consumerId, kind } = v;
-      const body = { name, caProfileId, dnsProfileIds, environment, keyPolicy };
+      const body = { name, caProfileId, environment, keyPolicy };
+      if (selectedCA(caProfileId)?.source === 'acme') body.dnsProfileIds = dnsProfileIds;
       if (draftMode === 'monitor_only') body.draft = {};
       if (draftMode === 'adapter') {
         const prefix = `param.${consumerId}.${kind}.`;
@@ -1142,7 +1150,7 @@
       }
       return api.call('claimDiscovery', { params: { id: x.id }, body });
     }, 'Certificate definition created. Open it to review issuance and delivery.', {
-      redrawOn: ['draftMode', 'consumerId', 'kind'],
+      redrawOn: ['caProfileId', 'draftMode', 'consumerId', 'kind'],
       intro: html`<p>Names to claim <strong class="break">${x.names?.join(', ') || 'None recorded'}</strong></p>
         <p>Claiming creates a certificate definition. It does not import a private key, issue a certificate or change the service.
           A draft only records your plan. Set up monitoring or an active binding separately.</p>`,

@@ -69,7 +69,7 @@ func (s *Server) testNotificationChannel(c *call) (int, any, error) {
 
 func (s *Server) notificationRules(c *call) (int, any, error) {
 	v, err := s.Service.Notifications.Rules(c.r.Context())
-	return notificationAnswer(http.StatusOK, map[string]any{"rules": v}, err)
+	return notificationAnswer(http.StatusOK, map[string]any{"rules": v, "event_options": notify.RuleEvents()}, err)
 }
 
 func (s *Server) notificationRule(c *call) (int, any, error) {

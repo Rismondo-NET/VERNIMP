@@ -26,7 +26,8 @@ test('sign-in offers host adoption as its own unchecked choice, and orders no lo
   const inputs = [...page.matchAll(/<input type="checkbox" name="(\w+)"[^>]*>/g)];
   assert.deepEqual(inputs.map((m) => m[1]), ['orderInstallConfirm', 'hostAdoptionConfirm', 'renewalConfirm']);
   for (const [input] of inputs) assert.doesNotMatch(input, /\bchecked\b/);
-  assert.match(page, /<span>Certificate orders and platform updates<\/span>/);
+  assert.match(page, /<span>Certificate orders and platform updates<small>Includes force renewal, reissue with delivery/);
+  assert.match(page, /Removing an end date or replacing an ineligible approver still requires your password/);
   assert.doesNotMatch(page, /orders, platform updates and host adoption/);
   assert.match(page, /Host adoption and confirmation<small id="signin-host-adoption-hint">One named host at a time\. Never allows delivery or pairing\.<\/small>/);
 });

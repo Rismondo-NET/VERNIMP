@@ -298,12 +298,12 @@ func TestNotificationExhaustionOpensOneAlertWithoutLoop(t *testing.T) {
 	m14KeepImmediateRules(c)
 	c.must(201, "POST", rulePath, map[string]any{"name": "Route all failures", "delivery": notify.Immediately, "events": []string{notify.Failure}, "channel_ids": []string{a, b}})
 	raiseNotify(w, "break-this", "test_alert")
-	for range 15 {
+	for range 30 {
 		notifyTick(w)
-		if len(h.Requests()) >= 5 && len(other.Requests()) >= 5 {
+		if len(h.Requests()) >= 24 && len(other.Requests()) >= 24 {
 			break
 		}
-		w.clk.Advance(10 * time.Minute)
+		w.clk.Advance(time.Hour)
 	}
 	for range 8 {
 		notifyTick(w)
@@ -326,11 +326,11 @@ func TestNotificationExhaustionOpensOneAlertWithoutLoop(t *testing.T) {
 			}
 		}
 	}
-	if count != 2 || len(h.Requests()) != 10 || len(other.Requests()) != 10 {
+	if count != 2 || len(h.Requests()) != 24 || len(other.Requests()) != 24 {
 		t.Fatalf("count: %d; requests: %d/%d", count, len(h.Requests()), len(other.Requests()))
 	}
 	for _, r := range entries {
-		if r.State != notify.Parked || r.Attempts != 5 || r.NextAt != nil {
+		if r.State != notify.Parked || r.Attempts != 12 || r.NextAt != nil {
 			t.Errorf("unparked message: %+v", r)
 		}
 	}

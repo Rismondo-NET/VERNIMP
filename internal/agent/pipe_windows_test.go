@@ -1880,7 +1880,7 @@ func TestTrayRequestPageCopyFitsTheWindow(t *testing.T) {
 			}
 		}
 		w.panel.latest = ""
-		for _, state := range []string{"pending", "approved", "declined", "unknown", ""} {
+		for _, state := range []string{"pending", "approved", "declined", "unknown", "", "issuing", "defined", "issued", "paired", "sending", "bound", "readback", "verified", "changed", "blocked"} {
 			a := trayAttempt{number: 999, at: now, decision: state, receipt: sendUnknown}
 			if state == "" {
 				a.receipt = sendAccepted
@@ -2853,6 +2853,12 @@ func TestTrackedTraySelectsOnlyOwnDecision(t *testing.T) {
 	}
 	selectAttempt(1) // Second item in the detail view.
 	check("Approved")
+	w.history.entries[1].decision = "readback"
+	check("Read back only")
+	w.history.entries[1].decision = "verified"
+	w.closeStatus()
+	open()
+	check("Verified live")
 	click(p.back)
 	selectAttempt(1) // First request after the placeholder in the form.
 	check("Declined")

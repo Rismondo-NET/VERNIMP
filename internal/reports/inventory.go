@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -38,7 +39,7 @@ type RenewalPlanner func(context.Context, store.Certificate, store.Version, time
 
 // Revocation follows the leaf, including a re-import of the same leaf.
 const revokedLeaves = `SELECT leaf.fingerprint FROM issuing_ca_revocations r
-	JOIN versions leaf ON leaf.id=r.version_id`
+	JOIN versions leaf ON leaf.id=r.version_id UNION ALL SELECT fingerprint FROM acme_revocations WHERE state='revoked'`
 
 // RevokedFingerprints lets the console check a snapshot without scanning
 // all stored versions separately for each certificate.
@@ -62,7 +63,7 @@ func RevokedFingerprints(ctx context.Context, q store.Querier) (map[string]bool,
 // Inventory associates the latest certificate version and latest attempt per
 // still-paired place. Only stored live verification of that version counts.
 // Metrics passes a nil planner to group by operational state.
-func Inventory(ctx context.Context, q store.Querier, now time.Time, renewal RenewalPlanner) ([]Certificate, error) {
+func Inventory(ctx context.Context, q store.Querier, now time.Time, renewal RenewalPlanner, registry *adapters.Registry) ([]Certificate, error) {
 	entries, err := inventoryEntries(ctx, q, now, renewal)
 	if err != nil {
 		return nil, err
@@ -70,7 +71,7 @@ func Inventory(ctx context.Context, q store.Querier, now time.Time, renewal Rene
 	out := make([]Certificate, 0, len(entries))
 	for _, e := range entries {
 		if renewal != nil {
-			counts, err := CountBindings(ctx, q, e.data.ID, e.version.ID, nil)
+			counts, err := CountBindings(ctx, q, e.data.ID, e.version.ID, nil, registry)
 			if err != nil {
 				return nil, err
 			}

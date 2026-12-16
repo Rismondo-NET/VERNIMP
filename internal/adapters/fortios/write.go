@@ -52,6 +52,7 @@ type bindingKind struct {
 	entry            bool
 	controlChannel   bool
 	endpointOptional bool
+	readBackOnly     bool
 }
 
 // Reading these fields was observed on FortiOS 8.0.3 (docs/FORTIOS.md), at
@@ -86,7 +87,7 @@ var bindingKinds = []bindingKind{
 	},
 	{
 		kind:        KindSAMLCert,
-		description: "SAML service-provider certificate of one SAML server entry (user saml, cert)",
+		description: "SAML service-provider signing certificate (user saml, cert)",
 		table:       "/api/v2/cmdb/user/saml",
 		field:       "cert",
 		entry:       true,
@@ -95,7 +96,7 @@ var bindingKinds = []bindingKind{
 		// The SP certificate signs SAML messages and is not served on any TLS
 		// listener (the SAML port presents user setting auth-cert), so no probe
 		// can verify it: the binding ends at "bound".
-		endpointOptional: true,
+		readBackOnly: true,
 	},
 	{
 		kind:             KindInspectionCert,

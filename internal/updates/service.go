@@ -52,7 +52,8 @@ type Catalog interface {
 // response. Cached candidates from older versions decode with a missing proof.
 type catalogCandidate struct {
 	Candidate
-	Signature *Signature `json:"publisher_signature,omitempty"`
+	Signature    *Signature `json:"publisher_signature,omitempty"`
+	ReleaseNotes string     `json:"notes,omitempty"`
 }
 
 func SignatureCause(err error) string {
@@ -144,13 +145,15 @@ func (b *InstallBlock) Unwrap() error { return ErrDelivery }
 
 type View struct {
 	Status
-	ObservedVersion    string   `json:"observedVersion,omitempty"`
-	Hold               HoldView `json:"hold"`
-	Repository         string   `json:"repository"`
-	PolicyRevision     string   `json:"policyRevision"`
-	Daily              bool     `json:"daily"`
-	TokenConfigured    bool     `json:"tokenConfigured"`
-	TokenSourceChanged bool     `json:"tokenSourceChanged,omitempty"`
+	ReleaseNotes        string   `json:"releaseNotes,omitempty"`
+	CancellationPending bool     `json:"cancellationPending,omitempty"`
+	ObservedVersion     string   `json:"observedVersion,omitempty"`
+	Hold                HoldView `json:"hold"`
+	Repository          string   `json:"repository"`
+	PolicyRevision      string   `json:"policyRevision"`
+	Daily               bool     `json:"daily"`
+	TokenConfigured     bool     `json:"tokenConfigured"`
+	TokenSourceChanged  bool     `json:"tokenSourceChanged,omitempty"`
 	// PublicSource says the repository is PublicRepository: checks and
 	// preparation run anonymously and a stored token (TokenConfigured) is
 	// neither used nor reported as belonging to another source.
@@ -219,8 +222,8 @@ func (s *Service) view(p policy, root Status) (View, error) {
 	if p.checked != 0 && p.next != 0 && p.failure == "" {
 		v.State = Current
 	}
+	var saved catalogCandidate
 	if p.candidate != "" {
-		var saved catalogCandidate
 		if json.Unmarshal([]byte(p.candidate), &saved) != nil || !saved.Valid() {
 			return v, errors.New("invalid recorded update candidate")
 		}
@@ -252,6 +255,7 @@ func (s *Service) view(p policy, root Status) (View, error) {
 			v.State = Installing
 		default:
 			v.State = Preparing
+			v.CancellationPending = p.action == "cancel"
 		}
 	case root.State == Prepared || (root.State == Failed || root.State == Complete) &&
 		(!v.LastCheck.After(root.ChangedAt) || p.failure != "") && !clearedFailure(p, root):
@@ -263,11 +267,17 @@ func (s *Service) view(p policy, root Status) (View, error) {
 		}
 		v.Status = root
 	}
+	// The root status can describe another release. Attach catalog text only
+	// to the same asset, never to the updater protocol or signed evidence.
+	if c := v.Candidate; c != nil && c.ReleaseID == saved.ReleaseID && c.AssetID == saved.AssetID && c.Identity() == saved.Identity() {
+		v.ReleaseNotes = saved.ReleaseNotes
+	}
 	if v.State == Installing || v.State == Preparing || v.State == Recovery {
 		return v, nil
 	}
 	if v.State != Prepared && (trustBlocksManaged(v.CheckCause) || trustBlocksManaged(v.Cause)) {
 		v.Candidate = nil
+		v.ReleaseNotes = ""
 	}
 	if s.Source != nil && !checkCoolingDown(p, s.Clock.Now()) && v.State != Prepared {
 		v.Actions = append(v.Actions, "check")
@@ -486,7 +496,7 @@ func (s *Service) Check(ctx context.Context, actor string, daily bool) error {
 				if !candidate.Valid() {
 					return ErrRelease
 				}
-				b, _ := json.Marshal(catalogCandidate{Candidate: *candidate, Signature: candidate.Proof})
+				b, _ := json.Marshal(catalogCandidate{Candidate: *candidate, Signature: candidate.Proof, ReleaseNotes: releaseNotes(candidate.Notes)})
 				raw = string(b)
 			}
 			if _, e := tx.ExecContext(detached, `UPDATE platform_updates SET candidate=? WHERE one=1`, raw); e != nil {

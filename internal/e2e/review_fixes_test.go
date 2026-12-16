@@ -300,7 +300,8 @@ func TestRollbackNamesThePlacesItCouldNotVerify(t *testing.T) {
 	places := w.places(dep)
 	w.expect(places[fortios.KindInspectionCert], "state", "restored")
 	w.expect(places[fortios.KindInspectionCert], "restoredUnverified", true)
-	for _, kind := range []string{fortios.KindAdminServerCert, fortios.KindAuthCert, fortios.KindSAMLCert} {
+	w.expect(places[fortios.KindSAMLCert], "restoredUnverified", true)
+	for _, kind := range []string{fortios.KindAdminServerCert, fortios.KindAuthCert} {
 		w.expect(places[kind], "restoredUnverified", false)
 	}
 	msg, _ := dep["error"].(string)

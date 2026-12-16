@@ -61,6 +61,7 @@ const (
 	ActionEnableWorkerDelivery    = "enable_worker_delivery"
 	ActionCAActivate              = "ca_activate"
 	ActionCARevoke                = "ca_revoke"
+	ActionACMERevoke              = "acme_revoke_version"
 	ActionADCSResubmit            = "adcs_resubmit"
 	ActionConfirmUploadNotApplied = "confirm_upload_not_applied"
 	ActionACMEActivate            = "acme_profile_activate"
@@ -120,6 +121,7 @@ type Scope struct {
 	Certificates      []string
 	TemplateVersionID string
 	Version           string
+	RevocationReason  int
 	CAProfile         string
 	ACMEProfile       string
 	ACMEAccount       string
@@ -129,6 +131,7 @@ type Scope struct {
 	AgentRelease      AgentRelease
 	DNSProfiles       []string
 	Bindings          []string
+	SwitchedBindings  []string // single-use delivery grants must name replacement pairings
 	// Consumers are further consumers the action reaches without naming them,
 	// such as every consumer that uses a connection profile whose pins change.
 	// They make the action a production action; a single-use approval does not
@@ -242,6 +245,9 @@ func (s Scope) Named() []Ref {
 		add("consumer", s.Consumer)
 		add("connection_profile", s.Connection)
 	case ActionDeliver, ActionImportOnly:
+		for _, id := range s.SwitchedBindings {
+			add("binding", id)
+		}
 		add("certificate", s.Certificate)
 		add("consumer", s.Consumer)
 	case ActionConfirmWorker:
@@ -270,6 +276,16 @@ func (s Scope) Named() []Ref {
 			add(r.Type, r.ID)
 		}
 	case ActionPair:
+		if s.Version != "" {
+			add("version", s.Version)
+			add("connection_profile", s.Connection)
+			for _, id := range s.Certificates {
+				add("certificate", id)
+			}
+			for _, id := range s.Bindings {
+				add("binding", id)
+			}
+		}
 		add("certificate", s.Certificate)
 		add("consumer", s.Consumer)
 		add("worker_host", s.WorkerHost)
@@ -310,6 +326,11 @@ func (s Scope) Named() []Ref {
 			r := s.CAActivation.ref()
 			add(r.Type, r.ID)
 		}
+	case ActionACMERevoke:
+		add("certificate", s.Certificate)
+		add("version", s.Version)
+		add("ca_profile", s.CAProfile)
+		add("revocation_reason", fmt.Sprint(s.RevocationReason))
 	case ActionCARevoke:
 		add("version", s.Version)
 	case ActionACMEActivate, ActionACMEEAB, ActionACMEEnroll:
@@ -1116,7 +1137,7 @@ var objectTables = map[string]string{
 var allActions = []string{ActionIssue, ActionForceRenew, ActionReissueDeliver, ActionRenew, ActionDeliver, ActionRetry, ActionRollback, ActionRollbackCompensating,
 	ActionImportExisting, ActionExportKey,
 	ActionRetireImport, ActionImportOnly, ActionPair, ActionPinChange, ActionCredentialReplace, ActionDNSTest, ActionConfirmWorker, ActionEnableWorkerDelivery,
-	ActionAgentUpdate, ActionCAActivate, ActionCARevoke, ActionADCSResubmit, ActionConfirmUploadNotApplied,
+	ActionAgentUpdate, ActionCAActivate, ActionCARevoke, ActionACMERevoke, ActionADCSResubmit, ActionConfirmUploadNotApplied,
 	ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionTemplateAssign, ActionCATemplateLogon}
 
 func ADCSResubmitScope(job, certificate, ca, host string) Scope {
@@ -1220,6 +1241,16 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 			if !slices.Contains(allActions, in.Action) {
 				return invalid("action must be one of %s", strings.Join(allActions, ", "))
 			}
+			if in.Action == ActionACMERevoke {
+				if IsMCP(ctx) || len(in.Objects) != 4 {
+					return invalid("approve the ACME revocation in the console with the exact certificate, version, CA and reason")
+				}
+				for _, kind := range []string{"certificate", "version", "ca_profile", "revocation_reason"} {
+					if !slices.ContainsFunc(in.Objects, func(ref Ref) bool { return ref.Type == kind }) {
+						return invalid("missing ACME revocation object %s", kind)
+					}
+				}
+			}
 			if in.Action == ActionReissueDeliver {
 				return s.draftReissue(ctx, q, &a, in.Objects)
 			}
@@ -1232,6 +1263,13 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 			}
 			a.Action = in.Action
 			for _, o := range in.Objects {
+				if o.Type == "revocation_reason" && in.Action == ActionACMERevoke {
+					if !slices.Contains([]string{"0", "1", "3", "4", "5"}, o.ID) {
+						return invalid("invalid ACME revocation reason")
+					}
+					a.Objects = append(a.Objects, o)
+					continue
+				}
 				if o.Type == jobAttemptType {
 					jobID, _, ok := strings.Cut(o.ID, ":")
 					if !ok || in.Action != ActionConfirmUploadNotApplied || !slices.Contains(in.Objects, Ref{Type: "job", ID: jobID}) {

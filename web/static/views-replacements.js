@@ -18,7 +18,7 @@
   const managed = (c) => !c.archived && !c.source && c.renewalSource !== 'manual' && !c.manual;
   function namesAction(c) {
     if (!admin() || !managed(c)) return '';
-    return button('Change names…', { action: 'change-certificate-names', data: { id: c.id } });
+    return button('Revise certificate…', { action: 'change-certificate-names', data: { id: c.id } });
   }
   function showResult(href, text) {
     ui.closeModal();
@@ -187,35 +187,141 @@
     });
   }
 
-  V.actions.register('change-certificate-names', (el) => {
+  const rank = (env) => ['lab', 'staging', 'production'].indexOf(env);
+  const renewal = (days) => days ? `${days} ${days === 1 ? 'day' : 'days'} before expiry` : 'Automatic';
+
+  function reviewRevision(root, c, definition, plan, dnsProfiles, template) {
+    const host = $('#form-host', root);
+    const draft = $('form', host);
+    const dns = dnsProfiles.filter((p) => definition.dnsProfileIds?.includes(p.id)).map((p) => p.name);
+    const compare = (label, before, after) => html`<p class="break"><strong>${label}</strong><br>${before !== after && html`${before} → `}${after}</p>`;
+    V.forms.mount(host, {
+      id: 'revision-review', labelledBy: 'modal-title', submit: 'Save paused revision', fields: [],
+      intro: html`<h3 tabindex="-1" id="revision-heading">Review ${definition.name}</h3>
+        ${compare('Issuer', `${c.caProfile} (${plan.previousIssuerEnvironment})`, `${plan.issuer} (${plan.issuerEnvironment})`)}
+        ${compare('Certificate environment', c.environment, plan.environment)}
+        ${plan.previousIssuerEnvironment === 'staging' && plan.issuerEnvironment === 'production' && html`<p class="notice"><strong>Moving from staging to production</strong><br>Check the production issuer and DNS choices. The staging certificate keeps its existing settings. Production issuance and delivery need separate approval.</p>`}
+        ${plan.environment === 'production' && plan.issuerEnvironment !== 'production' && html`<p class="notice">The issuer is still in ${plan.issuerEnvironment}. Choose a production issuer to obtain a production certificate.</p>`}
+        ${compare('Names', c.names.join(', '), plan.names.join(', '))}
+        ${compare('Common name', (c.commonName ?? 'First DNS name') || 'None', (definition.commonName ?? 'First DNS name') || 'None')}
+        ${compare('Template', c.templateName ? `${c.templateName}, version ${c.templateVersion}` : 'CA defaults', template)}
+        ${compare('DNS providers', c.dnsProfiles.map((p) => p.name).join(', ') || 'None', dns.join(', ') || 'None')}
+        ${compare('Key', c.keyPolicy, definition.keyPolicy)}
+        ${compare('Renewal', renewal(c.renewBeforeDays), renewal(definition.renewBeforeDays))}
+        <h3>Bindings and approvals</h3>
+        <p>${c.name} keeps its schedule, versions, bindings and approvals. No order or delivery starts.</p>
+        ${plan.standing && html`<p>The original standing approval lists ${plan.standing.bindingIds.length} bindings. Switching a binding can invalidate it. Review the remaining scope after each switch.</p>
+          ${(plan.standing.scopeChanged || plan.standing.approverDisabled) && html`<p>Review the original approval now. Its scope or administrator access has changed.</p>`}`}
+        ${plan.bindings.length ? html`<ul>${plan.bindings.map((b) => html`<li class="break">
+          <strong>${b.consumer}</strong> · ${b.kind} · ${b.environment} · ${b.id}
+          ${plan.standing?.bindingIds.includes(b.id) && html`<br>Listed in the original standing approval.`}
+          ${b.nameProblem && html`<br>The adapter rejected these names. Review the binding before switching.`}
+          ${b.uncovered?.length && html`<br>Names missing from the revision · ${b.uncovered.join(', ')}`}
+          ${!b.nameProblem && !b.uncovered?.length && html`<br>No stored name conflict found. Check the service before switching.`}
+          ${(b.production || b.receivesKey) && html`<br>A new pairing needs approval${b.receivesKey && ' for private key delivery'}.`}
+        </li>`)}</ul>` : html`<p>No bindings to switch.</p>`}
+        ${c.keyPolicy !== definition.keyPolicy && html`<p>Check that each service supports the new key type and size.</p>`}
+        <h3>After saving</h3>
+        <p>${plan.environment === 'production' ? 'Approve issuance for the new definition. ' : ''}Choose Issue, check the issued certificate and review each switch separately. No grants transfer. Review renewal approvals before resuming the schedule.</p>`,
+      onCancel() {
+        host.replaceChildren(draft);
+        $('#change-names-submit', host).focus();
+      },
+      onSubmit: (_, { keyFor }) => post('createCertificateRevision', c.id, { definition, review: plan.review }, keyFor),
+      onSuccess: (result) => showResult(`#certificates/${encodeURIComponent(result.id)}`, 'Revision saved paused. Review the settings before issuing.'),
+    });
+    $('#revision-review-cancel', host).textContent = 'Back to editing';
+    $('#revision-heading', host).focus();
+  }
+
+  V.actions.register('change-certificate-names', async (el) => {
     const c = V.current.data;
     if (!admin() || !c || c.id !== el.dataset.id || !managed(c)) return;
-    const root = ui.openEditor(`Change names for ${c.name}`);
+    const root = ui.openEditor(`Revise ${c.name}`, { wide: true });
+    const host = $('#form-host', root);
+    if ($('form', host)) return ui.focusEditor(root);
     if (c.acmePreauthorizedOnly) {
-      put($('#form-host', root), html`<p>This certificate relies on existing CA authorizations. Choose how to validate the corrected names on a new certificate.</p>
+      put(host, html`<p>This certificate relies on existing CA authorizations. Choose validation for the new names on a new certificate.</p>
         ${linkButton('New certificate', '#certificates/new', 'primary')}`);
       return ui.focusEditor(root);
     }
-    const typed = c.commonName !== undefined;
-    const names = typed ? c.sans.filter(s => s.type === 'dns').map(s => s.value) : c.names;
-    const ips = (c.sans || []).filter(s => s.type === 'ip').map(s => s.value);
-    edit(root, {
-      id: 'change-names', submit: 'Create paused replacement',
-      intro: html`<p>${c.caProfile} · ${environment(c.environment)}${c.templateName && ` · ${c.templateName}`}</p>
-        <p>Keep the original certificate, its schedule, versions, bindings and approvals. The new certificate uses the same issuer, owner and renewal settings. Review it before choosing Issue.</p>
-        ${ips.length > 0 && html`<p class="break">IP addresses stay the same · ${ips.join(', ')}</p>`}`,
-      fields: [
-        { name: 'names', label: 'DNS names', type: 'dnsNames', required: true, value: names,
-          validate: (values) => V.templates.dnsProblem(values, { allowWildcard: true }),
-          hint: 'Include every name the replacement should cover.' },
-        ...(typed ? [{ name: 'commonName', label: 'Common name', type: 'text', value: c.commonName,
-          hint: 'Use a name or IP address on the replacement, or leave this empty.' }] : []),
-        { ...V.connections.nameField('name', 'Replacement certificate name'), value: nameFor(c.name) },
-      ],
-      onSubmit: (v, { keyFor }) => post('replaceCertificateNames', c.id,
-        { ownerTeamId: c.ownerTeamId || '', name: v.name, names: v.names, ...(typed && { commonName: v.commonName }) }, keyFor),
-      onSuccess: (result) => showResult(`#certificates/${encodeURIComponent(result.id)}`, 'Replacement saved. No order was placed. Review the names before issuing.'),
+    put(host, html`<p role="status">Loading issuer and DNS settings…</p>`);
+    let caProfiles, dnsProfiles;
+    const cache = new Map();
+    try {
+      [{ caProfiles }, { dnsProfiles }] = await Promise.all([api.call('caProfiles'), api.call('dnsProfiles')]);
+      const current = caProfiles.find((p) => p.id === c.caProfileId);
+      if (['acme', 'vernimp'].includes(current.source)) {
+        const { templates } = await api.call('certificateTemplates', { params: { id: current.id } });
+        cache.set(current.id, templates);
+      }
+    } catch (error) {
+      if (root.isConnected) put(host, html`<p role="alert">${V.forms.explain(error, { write: false })}</p>`);
+      return;
+    }
+    if (!root.isConnected) return;
+    const current = caProfiles.find((p) => p.id === c.caProfileId);
+    const choices = caProfiles.filter((p) => p.source !== 'manual' && rank(p.environment) >= rank(current.environment));
+    const identity = V.templates.renderCertificateNameFields(choices, host, cache);
+    const issuer = (v) => choices.find((p) => p.id === (v.caProfileId || c.caProfileId));
+    const acme = (v) => issuer(v)?.source === 'acme';
+    const initial = {
+      names: c.sans?.filter((s) => s.type === 'dns').map((s) => s.value) ?? c.names,
+      ipSANs: c.sans?.filter((s) => s.type === 'ip').map((s) => s.value) || [],
+      commonName: c.commonName === undefined ? '@first' : c.commonName || '@none',
+      templateId: c.templateId || 'default',
+    };
+    const form = V.forms.mount(host, {
+      id: 'change-names', labelledBy: 'modal-title', columns: true, previewOnly: true,
+      submit: 'Review revision', onCancel: () => ui.requestModalClose(),
+      intro: html`<p>${c.name} stays in use. Save a separate paused revision with the same owner and subject.</p>
+        ${current.environment === 'staging' && html`<p>Moving to production? ${choices.some((p) => p.environment === 'production')
+          ? 'Choose a production issuer and check which DNS providers will answer its challenges. Changing only the certificate environment keeps the staging issuer.'
+          : html`Add a production issuer in <a href="#settings/ca">Certificate authorities</a> first.`}</p>`}`,
+      redrawOn: ['caProfileId', 'dnsProfileIds', 'templateId'],
+      fields(v) {
+        const profiles = acme(v) ? dnsProfiles.filter((p) => v.dnsProfileIds?.includes(p.id)) : [];
+        const minimum = Math.max(rank(c.environment), rank(issuer(v)?.environment), ...profiles.map((p) => rank(p.environment)));
+        const env = V.settingsFields.environment(rank(v.environment) >= minimum ? v.environment : ['lab', 'staging', 'production'][minimum]);
+        const [template, ...names] = identity.fields(v);
+        return [
+          { ...V.connections.nameField('name', 'Revision name'), value: nameFor(c.name) },
+          ...names.filter((f) => f.name in initial).map((f) => ({ ...f, value: initial[f.name] })),
+          { name: 'caProfileId', label: 'Certificate authority', type: 'select', column: 'right', required: true,
+            options: choices.map((p) => ({ value: p.id, label: `${p.name} (${p.environment})` })), value: c.caProfileId },
+          { ...template, value: initial.templateId, hint: 'Check the destination template and its current version before saving.' },
+          { name: 'dnsProfileIds', label: 'DNS providers', type: 'choices', column: 'right', required: true,
+            requiredText: 'Choose a DNS provider with a matching zone.', showWhen: acme,
+            options: dnsProfiles.map((p) => ({ value: p.id, label: p.name, hint: `${p.environment} · ${p.zones.join(', ')}` })),
+            value: c.dnsProfiles.map((p) => p.id) },
+          { ...env, derivedValue: true, column: 'right', options: env.options.filter((o) => rank(o.value) >= minimum),
+            hint: 'Use the current environment or higher. Production requires new approvals.' },
+          { ...identity.key(v), column: 'right', value: c.keyPolicy },
+          { name: 'renewBeforeDays', label: 'Renewal days before expiry', column: 'right', type: 'number', min: 1, max: 60,
+            value: c.renewBeforeDays || '', hint: 'Leave blank for automatic renewal or enter 1 to 60 days.' },
+        ];
+      },
+      async onSubmit(v) {
+        if (!identity.ready(v)) throw new api.ApiError('Wait for templates to load. If loading failed, reopen this editor.');
+        const body = identity.body(v);
+        delete body.subject;
+        if (c.commonName !== undefined && !body.sans) {
+          body.sans = body.names.map((value) => ({ type: 'dns', value }));
+          body.commonName = body.names[0];
+          delete body.names;
+        }
+        const definition = { ...body, name: v.name, ownerTeamId: c.ownerTeamId || '', caProfileId: v.caProfileId,
+          dnsProfileIds: v.dnsProfileIds || [], environment: v.environment, keyPolicy: v.keyPolicy, renewBeforeDays: v.renewBeforeDays ?? 0 };
+        const selected = cache.get(v.caProfileId)?.find((t) => t.id === v.templateId);
+        const template = selected?.version ? `${selected.name}, version ${selected.version}` : 'CA defaults';
+        const plan = await api.call('previewCertificateRevision', { params: { id: c.id }, body: definition });
+        if (JSON.stringify(form.values()) !== JSON.stringify(v)) throw new api.ApiError('The draft changed. Review it again.');
+        return { definition, plan, template };
+      },
+      onSuccess: ({ definition, plan, template }) => reviewRevision(root, c, definition, plan, dnsProfiles, template),
     });
+    identity.bind(form);
+    ui.focusEditor(root);
   });
 
   V.replacements = { connectionActions, namesAction };

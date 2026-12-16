@@ -1,0 +1,95 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"time"
+)
+
+// ACMERevocation is safe to show alongside a public certificate version.
+// Unknown includes a request that may still be in flight.
+type ACMERevocation struct {
+	State     string    `json:"state"`
+	Reason    int       `json:"reasonCode"`
+	Requested time.Time `json:"requestedAt"`
+}
+
+func ACMERevocations(ctx context.Context, q Querier) (map[string]ACMERevocation, error) {
+	rows, err := q.QueryContext(ctx, "SELECT fingerprint,state,reason,requested_ms FROM acme_revocations")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := map[string]ACMERevocation{}
+	for rows.Next() {
+		var fp string
+		var r ACMERevocation
+		var ms int64
+		if err := rows.Scan(&fp, &r.State, &r.Reason, &ms); err != nil {
+			return nil, err
+		}
+		r.Requested = T(ms)
+		result[fp] = r
+	}
+	return result, rows.Err()
+}
+
+// An imported leaf, an order without its original account snapshot, or a
+// changed directory/account must never be submitted under this profile.
+const ownedACMEOrders = `SELECT v.id FROM versions v
+ JOIN acme_orders o ON o.id=v.order_id AND o.certificate_id=v.certificate_id
+ JOIN certificates c ON c.id=o.certificate_id AND c.ca_profile_id=o.ca_profile_id
+ JOIN ca_profiles ca ON ca.id=o.ca_profile_id
+ WHERE o.state='valid' AND o.directory_url<>'' AND o.directory_url=ca.directory_url
+ AND o.account_url<>'' AND o.account_url=ca.account_url AND ca.account_key_secret_id<>''
+ AND v.key_secret_id<>'' AND o.key_secret_id=v.key_secret_id AND ca.source='acme' AND ca.status='ok'`
+
+func OwnedACMEVersions(ctx context.Context, q Querier, certificateID string) (map[string]bool, error) {
+	rows, err := q.QueryContext(ctx, ownedACMEOrders+" AND c.id=?", certificateID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		result[id] = true
+	}
+	return result, rows.Err()
+}
+
+func RecordACMEIntent(ctx context.Context, tx *sql.Tx, v Version, r ACMERevocation) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO acme_revocations(version_id,fingerprint,reason,state,requested_ms) VALUES(?,?,?,'unknown',?)`, v.ID, v.Fingerprint, r.Reason, Ms(r.Requested))
+	return mapUnique(err)
+}
+
+func FinishACMERevocation(ctx context.Context, tx *sql.Tx, version, state string, now time.Time) error {
+	res, err := tx.ExecContext(ctx, `UPDATE acme_revocations SET state=?,finished_ms=? WHERE version_id=? AND finished_ms IS NULL`, state, Ms(now), version)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// A rejected or ambiguous request still represents an operator decision to
+// withdraw the leaf. Do not select it for delivery, even via another import.
+func VersionDeliveryBlocked(ctx context.Context, q Querier, id string) (bool, error) {
+	var blocked bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issuing_ca_revocations WHERE version_id=?)
+ OR EXISTS(SELECT 1 FROM acme_revocations WHERE fingerprint=(SELECT fingerprint FROM versions WHERE id=?))`, id, id).Scan(&blocked)
+	return blocked, err
+}
+
+func FingerprintDeliveryBlocked(ctx context.Context, q Querier, fp string) (bool, error) {
+	var blocked bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM versions v JOIN issuing_ca_revocations r ON r.version_id=v.id WHERE v.fingerprint=?)
+ OR EXISTS(SELECT 1 FROM acme_revocations WHERE fingerprint=?)`, fp, fp).Scan(&blocked)
+	return blocked, err
+}

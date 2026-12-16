@@ -92,8 +92,13 @@ func checkReplacement(ctx context.Context, q store.Querier, old, next store.Cert
 	before, after := slices.Clone(old.Names), slices.Clone(next.Names)
 	slices.Sort(before)
 	slices.Sort(after)
-	if slices.Equal(before, after) && (old.Identity == nil || old.Identity.CommonName == next.Identity.CommonName) {
-		return invalid("change at least one DNS name or cancel")
+	if slices.Equal(before, after) && old.CAProfileID == next.CAProfileID &&
+		slices.Equal(old.DNSProfileIDs, next.DNSProfileIDs) && old.KeyPolicy == next.KeyPolicy &&
+		old.RenewBeforeDays == next.RenewBeforeDays && old.Environment == next.Environment &&
+		old.TemplateID == next.TemplateID && old.TemplateVersionID == next.TemplateVersionID &&
+		((old.Identity == nil && next.Identity == nil) || (old.Identity != nil && next.Identity != nil &&
+			old.Identity.CommonName == next.Identity.CommonName)) {
+		return invalid("change at least one certificate setting or cancel")
 	}
 	return nil
 }

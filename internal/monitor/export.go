@@ -110,6 +110,11 @@ func (s *Service) Export(ctx context.Context, actor, certificateID, versionID st
 		id := store.NewID("download")
 		var grant string
 		if opt.Private() {
+			if blocked, err := store.VersionDeliveryBlocked(ctx, tx, v.ID); err != nil {
+				return err
+			} else if blocked {
+				return invalid("private delivery is blocked for versions withdrawn for revocation")
+			}
 			if err := approval.CheckConfirmation(ctx, tx); err != nil {
 				return err
 			}

@@ -30,6 +30,9 @@ type RuleInput struct {
 	Name           string    `json:"name"`
 	Events         []string  `json:"events"`
 	CertificateIDs []string  `json:"certificate_ids"`
+	TeamID         string    `json:"team_id,omitempty"`
+	Environment    string    `json:"environment,omitempty"`
+	ReminderHours  int       `json:"reminder_hours,omitempty"`
 	ChannelIDs     []string  `json:"channel_ids"`
 	Delivery       string    `json:"delivery"`
 	Schedule       *Schedule `json:"schedule,omitempty"`
@@ -57,25 +60,6 @@ func defaultRules(id string) []RuleInput {
 		{Name: "Failures and approvals", Events: []string{Failure, ApprovalDue}, ChannelIDs: []string{id}, Delivery: Immediately},
 		{Name: "Weekly summary", Events: []string{Summary, Success}, ChannelIDs: []string{id}, Delivery: Collected, Schedule: &Schedule{Frequency: "weekly", TimeZone: "UTC", Weekday: &monday, Hour: 9}},
 	}
-}
-
-func (r Rule) matches(m Message) bool {
-	if !slices.Contains(r.Events, m.Event) {
-		return false
-	}
-	return r.covers(m)
-}
-
-func (r Rule) covers(m Message) bool {
-	if len(r.CertificateIDs) == 0 {
-		return true
-	}
-	for _, id := range m.CertificateIDs {
-		if slices.Contains(r.CertificateIDs, id) {
-			return true
-		}
-	}
-	return false
 }
 
 func (s Schedule) location() (*time.Location, error) {
@@ -163,12 +147,27 @@ func wallInstant(civil time.Time, loc *time.Location) time.Time {
 	return end // the search spans every UTC offset and even a skipped civil day
 }
 
+// RuleEvents lists the selectable events per delivery mode for both the
+// console and validation. Expiry digests always use their own rule.
+func RuleEvents() map[string][]string {
+	immediate := []string{Failure, Warning, ApprovalDue, Resolved, Success, RequestSubmitted, RequestUpdated}
+	return map[string][]string{Immediately: immediate, Collected: append(slices.Clone(immediate), Summary)}
+}
+
 func (r RuleInput) validate() error {
 	if !label.MatchString(r.Name) {
 		return invalid("name", "must be a short object name")
 	}
-	if len(r.ChannelIDs) < 1 || len(r.ChannelIDs) > 100 || len(r.CertificateIDs) > 100 || len(r.Events) == 0 || len(r.Events) > 6 {
+	if len(r.ChannelIDs) < 1 || len(r.ChannelIDs) > 100 || len(r.CertificateIDs) > 100 || len(r.Events) == 0 {
 		return invalid("rule", "needs events and 1 to 100 channels, and accepts up to 100 certificates")
+	}
+	switch r.Environment {
+	case "", "lab", "staging", "production":
+	default:
+		return invalid("environment", "must be lab, staging or production")
+	}
+	if r.ReminderHours != 0 && (r.ReminderHours < 1 || r.ReminderHours > 168 || r.Delivery != Immediately || !slices.Contains(r.Events, Failure)) {
+		return invalid("reminder_hours", "choose 1 to 168 hours for immediate failures, or 0 to turn reminders off")
 	}
 	for _, set := range [][]string{r.Events, r.ChannelIDs, r.CertificateIDs} {
 		seen := map[string]bool{}
@@ -179,11 +178,10 @@ func (r RuleInput) validate() error {
 			seen[v] = true
 		}
 	}
+	allowed := RuleEvents()[r.Delivery]
 	for _, e := range r.Events {
-		switch e {
-		case Failure, Warning, ApprovalDue, Resolved, Success, Summary, ExpiryDigest, RequestSubmitted, RequestUpdated:
-		default:
-			return invalid("events", "contains an unsupported event")
+		if e != ExpiryDigest && !slices.Contains(allowed, e) {
+			return invalid("events", "choose events supported by this delivery mode")
 		}
 	}
 	if slices.Contains(r.Events, ExpiryDigest) {
@@ -198,7 +196,7 @@ func (r RuleInput) validate() error {
 	}
 	switch r.Delivery {
 	case Immediately:
-		if r.Schedule != nil || slices.Contains(r.Events, Summary) {
+		if r.Schedule != nil {
 			return invalid("immediate delivery", "must not have a schedule or a summary event")
 		}
 	case Collected:
@@ -267,6 +265,15 @@ func (s *Service) saveRuleTx(ctx context.Context, tx *sql.Tx, actor, id string, 
 	if err := in.validate(); err != nil {
 		return out, err
 	}
+	if in.TeamID != "" {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM teams WHERE id=?)`, in.TeamID).Scan(&exists); err != nil {
+			return out, err
+		}
+		if !exists {
+			return out, invalid("team_id", "choose an existing team")
+		}
+	}
 	if slices.Contains(in.Events, ExpiryDigest) && in.ExpiryDays == nil {
 		days := 30
 		in.ExpiryDays = &days
@@ -329,6 +336,12 @@ func (s *Service) saveRuleTx(ctx context.Context, tx *sql.Tx, actor, id string, 
 	for _, c := range channels {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO notification_rule_channels(rule_id,channel_id) VALUES(?,?)`, id, c); err != nil {
 			return out, err
+		}
+		if in.ReminderHours > 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE notification_reminders SET due_ms=? WHERE channel_id=?
+				AND EXISTS(SELECT 1 FROM notification_outbox o WHERE o.id=notification_reminders.message_id AND o.state='sent')`, store.Ms(now), c); err != nil {
+				return out, err
+			}
 		}
 	}
 	if err := s.change(ctx, tx, actor, action, "notification_rule", id); err != nil {

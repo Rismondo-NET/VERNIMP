@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
@@ -24,7 +25,7 @@ type BindingCounts struct {
 // observations. A failed current probe takes precedence over missing evidence.
 // Paused counts the same rows whose consumer is paused, without excluding them.
 // If provided, visibleIDs receives the current pairings from those same rows.
-func CountBindings(ctx context.Context, q store.Querier, certificateID, versionID string, visibleIDs *[]string) (BindingCounts, error) {
+func CountBindings(ctx context.Context, q store.Querier, certificateID, versionID string, visibleIDs *[]string, registry *adapters.Registry) (BindingCounts, error) {
 	var counts BindingCounts
 	teams, limited := authz.ReadableTeams(ctx)
 	ids, err := json.Marshal(teams)
@@ -43,7 +44,7 @@ func CountBindings(ctx context.Context, q store.Querier, certificateID, versionI
 			WHEN o.fingerprint_match=0 OR o.error<>'' THEN 2
 			ELSE 0 END) FROM json_each(p.endpoints) ep
 			LEFT JOIN observations o ON o.rowid=(`+store.LatestEndpointObservationSQL+`)), 1),
-		COALESCE(c.paused, 0)
+		COALESCE(c.paused, 0), json_array(c.adapter,b.kind) IN (SELECT value FROM json_each(?))
 		FROM bindings b
 		LEFT JOIN consumers c ON c.id=b.consumer_id
 		LEFT JOIN deployment_bindings p ON p.rowid=(`+store.LatestBindingPlanSQL+`)
@@ -51,17 +52,23 @@ func CountBindings(ctx context.Context, q store.Querier, certificateID, versionI
 		WHERE b.certificate_id=? AND (NOT ? OR (
 			b.certificate_id IN (SELECT id FROM certificates WHERE owner_team_id IN (SELECT value FROM json_each(?)))
 			AND b.consumer_id IN (SELECT id FROM consumers WHERE owner_team_id IN (SELECT value FROM json_each(?)))
-		)) ORDER BY b.id`, versionID, deploy.ModeImport, certificateID, limited, string(ids), string(ids))
+		)) ORDER BY b.id`, versionID, registry.ReadBackOnlyKinds(), deploy.ModeImport, certificateID, limited, string(ids), string(ids))
 	if err != nil {
 		return counts, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var current, named, paused bool
+		var current, named, paused, readBack bool
 		var bindingID, placeState, deliveryState, failureCode string
 		var endpoints, places, evidence int
-		if err := rows.Scan(&bindingID, &current, &placeState, &deliveryState, &endpoints, &failureCode, &named, &places, &evidence, &paused); err != nil {
+		if err := rows.Scan(&bindingID, &current, &placeState, &deliveryState, &endpoints, &failureCode, &named, &places, &evidence, &paused, &readBack); err != nil {
 			return counts, err
+		}
+		if readBack {
+			endpoints, evidence = 0, 1
+			if placeState == store.BindVerified {
+				placeState = store.BindBound
+			}
 		}
 		if visibleIDs != nil {
 			*visibleIDs = append(*visibleIDs, bindingID)

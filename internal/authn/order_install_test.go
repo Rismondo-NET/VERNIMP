@@ -122,7 +122,7 @@ func TestOrderInstallChoiceRequiresLiveSession(t *testing.T) {
 }
 
 // Exercise the session transaction with synthetic results of a verified bind.
-func TestOrderInstallLDAPChoiceFollowsCurrentDirectoryRoleAndPolicy(t *testing.T) {
+func TestLDAPSessionIgnoresLegacyApprovalProofs(t *testing.T) {
 	t.Parallel()
 	s, clk := newService(t)
 	ctx := t.Context()
@@ -131,53 +131,42 @@ func TestOrderInstallLDAPChoiceFollowsCurrentDirectoryRoleAndPolicy(t *testing.T
 	if err := store.PutLDAPSignIn(ctx, s.DB.SQL(), settings.LDAPSignIn); err != nil {
 		t.Fatal(err)
 	}
-	signIn := func(role authz.Role, request bool) Session {
-		t.Helper()
-		who := ldap.Identity{Subject: "subject", Login: "admin@example.test"}
-		who.Role = role
-		session, err := f.openLDAPSession(ctx, settings, who, "test", LoginChoices{OrderInstall: request, Renewal: request})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return session
-	}
-	created := clk.Now()
-	first := signIn(authz.Admin, true)
-	checkLoginConfirmations(t, s, first, created)
-	checkLoginConfirmations(t, s, signIn(authz.Viewer, true), time.Time{})
-	checkLoginConfirmations(t, s, first, time.Time{})
-	checkLoginConfirmations(t, s, signIn(authz.Admin, false), time.Time{})
-	checkLoginConfirmations(t, s, first, time.Time{})
-	second := signIn(authz.Admin, true)
-	checkLoginConfirmations(t, s, second, created)
-	clk.Advance(20 * time.Minute)
-	checkLoginConfirmations(t, s, second, time.Time{})
-	third := signIn(authz.Admin, true)
-	settings.SessionMinutes = 5
-	if err := store.PutLDAPSignIn(ctx, s.DB.SQL(), settings.LDAPSignIn); err != nil {
+	who := ldap.Identity{Subject: "subject", Login: "admin@example.test", Role: authz.Admin}
+	session, err := f.openLDAPSession(ctx, settings, who, "test")
+	if err != nil {
 		t.Fatal(err)
 	}
-	clk.Advance(5 * time.Minute)
-	checkLoginConfirmations(t, s, third, time.Time{})
-
-	fourth := signIn(authz.Admin, true)
-	checkLoginConfirmations(t, s, fourth, clk.Now())
+	q := s.DB.SQL()
+	checkChoices(t, s, q, session, SessionConfirmations{})
+	if _, err := s.RememberConfirmation(ctx, session.Token, session.User, "ldap"); !errors.Is(err, ErrSession) {
+		t.Fatalf("LDAP confirmation was reusable: %v", err)
+	}
+	// A session from before the upgrade may have all three choices and a
+	// recent password confirmation, even with no change to the stored role.
+	if _, err := q.ExecContext(ctx, "UPDATE sessions SET order_install_confirm=1, renewal_confirm=1, host_adoption_confirm=1, confirmed_ms=?, confirmed_role='admin', confirmed_method='ldap' WHERE id_hash=?", store.Ms(clk.Now()), digest(session.Token)); err != nil {
+		t.Fatal(err)
+	}
+	if !storedAdoption(t, q, session.Token) {
+		t.Fatal("missing legacy choice")
+	}
+	checkChoices(t, s, q, session, SessionConfirmations{})
+	if proof, err := s.RecentConfirmation(ctx, q, session.Token, session.User); err != nil || !proof.At.IsZero() {
+		t.Fatalf("legacy LDAP confirmation returned: %+v, %v", proof, err)
+	}
 	if err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if err := store.SetUserDisabled(ctx, tx, fourth.User.ID, true); err != nil {
+		if valid, err := s.ConfirmationSessionValid(ctx, tx, session.Token, session.User); err != nil || !valid {
+			return errors.New("fresh LDAP session missed")
+		}
+		if err := store.SetUserDisabled(ctx, tx, session.User.ID, true); err != nil {
 			return err
 		}
-		proof, renewal, err := s.LoginConfirmations(ctx, tx, fourth.Token, fourth.User)
-		if err != nil {
-			return err
-		}
-		if !proof.At.IsZero() || !renewal.At.IsZero() {
+		if valid, err := s.ConfirmationSessionValid(ctx, tx, session.Token, session.User); err != nil || valid {
 			return errors.New("the check missed a disable in the action's transaction")
 		}
-		return store.SetUserDisabled(ctx, tx, fourth.User.ID, false)
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	checkLoginConfirmations(t, s, fourth, time.Time{})
 }
 
 func TestOrderInstallFailedSignInLeavesNoSession(t *testing.T) {

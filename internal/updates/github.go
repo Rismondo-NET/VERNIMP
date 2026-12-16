@@ -72,6 +72,7 @@ type Candidate struct {
 	Digest    string     `json:"digest"`
 	Commit    string     `json:"commit"`
 	Proof     *Signature `json:"-"`
+	Notes     string     `json:"-"` // Catalog text only, excluded from the updater protocol.
 }
 
 func (c Candidate) Identity() ReleaseIdentity {
@@ -84,6 +85,16 @@ func (c Candidate) validAsset() bool {
 
 func (c Candidate) Valid() bool { return c.validAsset() && commitRE.MatchString(c.Commit) }
 
+// Bound display-only text independently of the size limit on a catalog page.
+func releaseNotes(body string) string {
+	const limit = 16 << 10
+	body = strings.TrimSpace(body)
+	if len(body) <= limit {
+		return body
+	}
+	return strings.ToValidUTF8(body[:limit], "") + "\n[Release notes truncated]"
+}
+
 type releaseAsset struct {
 	ID     int64  `json:"id"`
 	Name   string `json:"name"`
@@ -95,6 +106,7 @@ type releaseAsset struct {
 type release struct {
 	ID         int64          `json:"id"`
 	Tag        string         `json:"tag_name"`
+	Body       string         `json:"body"`
 	Draft      bool           `json:"draft"`
 	Prerelease bool           `json:"prerelease"`
 	Assets     []releaseAsset `json:"assets"`
@@ -268,6 +280,7 @@ func (g *GitHub) Latest(ctx context.Context, installed string, token vault.Secre
 		}
 		for _, r := range list {
 			if c, proof, ok := r.candidate(); ok && Newer(c.Version, installed) && (newest == nil || Newer(c.Version, newest.Version)) {
+				c.Notes = r.Body
 				newest = &c
 				signature = proof
 			}

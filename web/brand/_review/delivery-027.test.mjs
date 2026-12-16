@@ -124,6 +124,41 @@ const storePlace = { bindingId: 'store', binding: 'windows_store', kind: 'window
   configuredFingerprint: fp('a'), previous: [], replaces: '' };
 const sitePlace = { bindingId: 'site', binding: 'Default Web Site:443', kind: 'iis', params: {}, state: 'bound', verifiable: true, previous: [], replaces: 'old' };
 
+test('a verified listener keeps its own completed check beside a read-back-only selection', () => {
+  const signing = { ...storePlace, kind: 'signing', bindingId: 'sp', binding: 'SP signing' };
+  const portal = { ...sitePlace, kind: 'portal', binding: 'Portal', state: 'verified' };
+  const { V } = deploymentPage([signing, portal]);
+  const d = V.current.data;
+  d.endpoints = [{ bindingId: portal.bindingId, host: 'portal.example.test', port: 443, checkedAt: '2026-12-14T00:00:04Z',
+    servedFingerprint: fp('a'), fingerprintMatch: true, nameMatch: true, chainResult: 'trusted' }];
+  const page = V.views.deployment.render(d).text;
+  assert.equal(V.model.deliveryLabel(d, portal)[1], 'Verified');
+  assert.equal(V.model.stages(d, portal).at(-1).state, 'done');
+  assert.equal(V.model.stages(d, portal).at(-1).at, null);
+  assert.equal(V.model.stages(d, signing).at(-1).state, 'noendpoint');
+  assert.equal(V.model.stages(d).at(-1).state, 'pending');
+  assert.equal(page.match(/Verification recorded/g)?.length, 1);
+  assert.match(page, /API read-back only/);
+  assert.match(page, /1 of 1 endpoint checked live/);
+  assert.equal(V.model.stages(d, { ...portal, state: 'bound' }).at(-1).state, 'pending');
+});
+
+test('a listener check can precede the final management binding, but not its own read-back', () => {
+  const portal = { ...sitePlace, kind: 'portal', binding: 'Portal', state: 'verified' };
+  const control = { ...portal, bindingId: 'admin', binding: 'Admin', controlChannel: true };
+  const { V } = deploymentPage([portal, control]);
+  const d = V.current.data;
+  const endpoint = { bindingId: portal.bindingId, host: 'portal.example.test', port: 443,
+    checkedAt: '2026-12-14T00:00:02.500Z', configuredReadAt: '2026-12-14T00:00:02.100Z',
+    configuredFingerprint: fp('a'), servedFingerprint: fp('a'), fingerprintMatch: true, nameMatch: true, chainResult: 'trusted' };
+  const result = () => V.pieces.endpointBlock(endpoint, d).text;
+  assert.match(result(), /Serves version 1/);
+  assert.doesNotMatch(result(), /Prior check only/);
+  endpoint.configuredReadAt = '2026-12-14T00:00:02.800Z';
+  assert.match(result(), /Prior check only/);
+  assert.doesNotMatch(result(), /Serves version 1/);
+});
+
 test('a delivery to a certificate store promises no selection, no target API and no live check', () => {
   const { page, list } = deploymentPage([storePlace]);
   assert.match(page, /Version 1, Install in the certificate store/);
@@ -232,4 +267,34 @@ test('a pairing without a known host adds no host subject', () => {
   return V.certificateActions.pairBinding({ id: 'c', name: 'C' }, { id: 'k', name: 'K' }, 'Place', { endpoints: [] }).then(() => {
     assert.ok(!spec.subjects.some((s) => s.type === 'worker_host'));
   });
+});
+test('read-back-only selections keep historical listener checks separate from current proof', () => {
+  const signing = { ...sitePlace, kind: 'signing', binding: 'SP signing', readBackOnly: true, verifiable: false, configuredFingerprint: fp('a') };
+  const observations = [{ bindingId: 'site', host: 'portal.example.test', port: 443, fingerprintMatch: true, servedFingerprint: fp('a'), chainResult: 'trusted' }];
+  const { V, page } = deploymentPage([signing], { observations });
+  assert.match(page, /Bound, API read-back only/);
+  assert.match(page, /Historical check only/);
+  assert.doesNotMatch(page, /Verification recorded|Installed \(read-back only\)|>Verified</);
+  assert.match(deploymentPage([signing]).page, /A TLS check cannot confirm this selection/);
+  const versions = [{ id: 'v', number: 1, fingerprint: fp('a') }];
+  const deployment = { mode: 'deploy', stage: 'bound', state: 'succeeded', bindings: [signing], certificateId: 'cert', versionId: 'v', versionNumber: 1, versionFingerprint: fp('a') };
+  const binding = { id: 'site', kind: signing.kind, verification: 'none', endpoints: [], certificateId: 'cert', versions, deployment };
+  assert.equal(V.model.bindingLabel(binding)[1], 'Bound, API read-back only');
+  assert.match(V.model.nextStep(binding).note, /read the selection back/);
+  const result = V.model.setupDelivery({ id: 'cert', currentVersion: 1 }, deployment, binding);
+  assert.equal(result.ready, false);
+  assert.equal(result.readBackOnly, true);
+});
+
+test('the consumer shows inactive addresses separately without an edit or probe action', () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-certs']);
+  const kind = { kind: 'signing', description: 'Signing certificate', read_back_only: true, params: ['entry'] };
+  const manifest = { binding_kinds: [kind], capabilities: {} };
+  const binding = { id: 'b', label: kind.description, kind: kind.kind, params: { entry: 'sp' }, certificateId: 'cert', certificateName: 'Example',
+    endpoints: [], inactiveEndpoints: [{ host: 'portal.example.test', port: 443, sni: 'vpn.example.test' }], verification: 'none', versions: [] };
+  const page = V.views.consumer.render({ id: 'consumer', adapter: 'Test device', environment: 'lab', name: 'Lab', manifest, capabilities: [], bindings: [binding] }).text;
+  assert.match(page, /Inactive TLS endpoints \(1\)/);
+  assert.match(page, /portal.example.test:443/);
+  assert.match(page, /SNI vpn.example.test/);
+  assert.doesNotMatch(page, /probe-binding|edit-endpoints|Store bindings|Windows Certificate Store/);
 });

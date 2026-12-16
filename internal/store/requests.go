@@ -36,6 +36,7 @@ type RequestInput struct {
 }
 
 type CertificateRequest struct {
+	Progress, BindingID, DeliveryID                   string
 	ID, RequesterID, TeamID, Kind, State, Environment string
 	Production                                        bool
 	Input                                             RequestInput
@@ -50,21 +51,44 @@ type CertificateRequest struct {
 const requestCols = `id,requester_id,team_id,kind,state,environment,production,input,
 	COALESCE(reviewer_id,''),COALESCE(acting_team_id,''),approval_id,job_id,result_version_id,reason,created_ms,updated_ms,
 	(SELECT COALESCE(NULLIF(u.display_name,''),u.username) FROM users u WHERE u.id=certificate_requests.requester_id),
-	EXISTS (SELECT 1 FROM users u JOIN team_member_sources m ON m.team_id=certificate_requests.team_id
+	COALESCE((SELECT json_array(p.progress,p.binding_id,p.deployment_id) FROM request_progress p
+ JOIN consumers c ON c.id=p.consumer_id JOIN certificates cert ON cert.id=p.certificate_id
+ WHERE p.request_id=certificate_requests.id AND p.issue_job_id=certificate_requests.job_id
+ AND c.owner_team_id=certificate_requests.team_id AND cert.owner_team_id=certificate_requests.team_id
+ AND c.connection_profile_id=p.connection_id
+ AND p.certificate_id=json_extract(certificate_requests.input,'$.certificateId')
+ AND p.consumer_id=json_extract(certificate_requests.input,'$.consumerId')
+ AND p.connection_id=json_extract(certificate_requests.input,'$.connectionId')
+ AND (certificate_requests.result_version_id='' OR p.version_id=certificate_requests.result_version_id)),
+ (SELECT json_array('changed','','') FROM request_links WHERE request_id=certificate_requests.id),'[]'),
+ EXISTS (SELECT 1 FROM users u JOIN team_member_sources m ON m.team_id=certificate_requests.team_id
 		WHERE u.id=certificate_requests.requester_id AND u.disabled=0 AND ` + teamMemberSQL + `)`
 
 func scanRequest(row interface{ Scan(...any) error }) (CertificateRequest, error) {
 	var req CertificateRequest
-	var input string
+	var input, progress string
 	var created, updated int64
 	err := row.Scan(&req.ID, &req.RequesterID, &req.TeamID, &req.Kind, &req.State, &req.Environment, &req.Production, &input,
 		&req.ReviewerID, &req.ActingTeamID, &req.ApprovalID, &req.JobID, &req.ResultVersionID, &req.Reason, &created, &updated,
-		&req.RequesterName, &req.RequesterHasTeamGrant)
+		&req.RequesterName, &progress, &req.RequesterHasTeamGrant)
 	if err != nil {
 		return req, notFound(err)
 	}
 	req.Created, req.Updated = T(created), T(updated)
-	return req, json.Unmarshal([]byte(input), &req.Input)
+	if err := json.Unmarshal([]byte(input), &req.Input); err != nil {
+		return req, err
+	}
+	if req.Input.ConsumerID != "" && req.State == RequestDone {
+		var p [3]string
+		if err := json.Unmarshal([]byte(progress), &p); err != nil {
+			return req, err
+		}
+		req.Progress, req.BindingID, req.DeliveryID = p[0], p[1], p[2]
+		if req.Progress == "" {
+			req.Progress = "issued"
+		}
+	}
+	return req, nil
 }
 
 func GetCertificateRequest(ctx context.Context, q Querier, id string) (CertificateRequest, error) {
@@ -122,8 +146,8 @@ func InsertCertificateRequest(ctx context.Context, q Querier, req CertificateReq
 
 func UpdateCertificateRequest(ctx context.Context, q Querier, req CertificateRequest, previous string) error {
 	res, err := q.ExecContext(ctx, `UPDATE certificate_requests SET state=?,reviewer_id=NULLIF(?,''),acting_team_id=NULLIF(?,''),approval_id=?,
-		job_id=?,result_version_id=?,reason=?,updated_ms=? WHERE id=? AND state=?`, req.State, req.ReviewerID, req.ActingTeamID, req.ApprovalID,
-		req.JobID, req.ResultVersionID, req.Reason, Ms(req.Updated), req.ID, previous)
+		result_version_id=?,reason=?,updated_ms=? WHERE id=? AND state=? AND job_id=?`, req.State, req.ReviewerID, req.ActingTeamID, req.ApprovalID,
+		req.ResultVersionID, req.Reason, Ms(req.Updated), req.ID, previous, req.JobID)
 	if err != nil {
 		return err
 	}
@@ -141,7 +165,13 @@ func ListCertificateRequests(ctx context.Context, q Querier, requester string, r
 }
 
 func RunningCertificateRequests(ctx context.Context, q Querier) ([]CertificateRequest, error) {
-	return listCertificateRequests(ctx, q, `state IN ('approved','running') ORDER BY updated_ms,id LIMIT 50`)
+	// A failed request may observe its own job again. It cannot be
+	// dispatched a second time because the job ID is already recorded.
+	return listCertificateRequests(ctx, q, `(state IN ('approved','running') OR
+ (state='failed' AND job_id<>'' AND EXISTS (SELECT 1 FROM jobs j
+  WHERE j.id=certificate_requests.job_id AND j.subject_id=json_extract(certificate_requests.input,'$.certificateId')
+  AND j.state IN ('queued','running','succeeded'))))
+ ORDER BY updated_ms,id LIMIT 50`)
 }
 
 func listCertificateRequests(ctx context.Context, q Querier, where string, args ...any) ([]CertificateRequest, error) {

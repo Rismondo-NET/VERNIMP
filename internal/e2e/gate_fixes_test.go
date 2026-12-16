@@ -229,6 +229,9 @@ func TestPairApprovalNamesTheBindingKindAndParametersItPaysFor(t *testing.T) {
 	c := w.admin()
 	body := func(kind string, params map[string]string, port int) map[string]any {
 		b := map[string]any{"certificateId": w.certID, "kind": kind, "endpoints": []map[string]any{{"host": w.dev.Host, "port": port, "sni": "x.lab.example.test"}}}
+		if port == 0 {
+			b["endpoints"] = []any{}
+		}
 		if params != nil {
 			b["params"] = params
 		}
@@ -248,9 +251,9 @@ func TestPairApprovalNamesTheBindingKindAndParametersItPaysFor(t *testing.T) {
 	// An approval for the SAML entry pays for that entry only.
 	a := w.approvePair(c, w.certID, w.consumerID, fortios.KindSAMLCert, map[string]string{fortios.ParamEntry: fortiosdouble.SAMLEntry})
 	w.refusedFor(c, "POST", "/api/v1/consumers/"+w.consumerID+"/bindings", body(fortios.KindAdminServerCert, nil, w.dev.Port), "pair")
-	w.refusedFor(c, "POST", "/api/v1/consumers/"+w.consumerID+"/bindings", body(fortios.KindSAMLCert, map[string]string{fortios.ParamEntry: "another-entry"}, w.dev.SAMLPort), "pair")
+	w.refusedFor(c, "POST", "/api/v1/consumers/"+w.consumerID+"/bindings", body(fortios.KindSAMLCert, map[string]string{fortios.ParamEntry: "another-entry"}, 0), "pair")
 	w.expect(w.approvals(c)[a["id"].(string)], "state", "active")
-	c.must(201, "POST", "/api/v1/consumers/"+w.consumerID+"/bindings", body(fortios.KindSAMLCert, map[string]string{fortios.ParamEntry: fortiosdouble.SAMLEntry}, w.dev.SAMLPort))
+	c.must(201, "POST", "/api/v1/consumers/"+w.consumerID+"/bindings", body(fortios.KindSAMLCert, map[string]string{fortios.ParamEntry: fortiosdouble.SAMLEntry}, 0))
 	w.expect(w.approvals(c)[a["id"].(string)], "state", "used")
 }
 
@@ -646,8 +649,7 @@ func TestACrashRightAfterBootstrapDoesNotRaiseAnAnchorAlert(t *testing.T) {
 // even when the approval ended before recovery.
 func TestCompensatingRollbackAfterRevokedApprovalAndPartialReadBack(t *testing.T) {
 	w := productionWorld(t, options{noBinding: true})
-	saml := w.bindKind(fortios.KindSAMLCert, map[string]string{fortios.ParamEntry: fortiosdouble.SAMLEntry},
-		[]endpoint{{w.dev.SAMLPort, "saml.lab.example.test"}})
+	saml := w.bindKind(fortios.KindSAMLCert, map[string]string{fortios.ParamEntry: fortiosdouble.SAMLEntry}, nil)
 	auth := w.bindKind(fortios.KindAuthCert, nil, []endpoint{{w.dev.AuthPort, "auth.lab.example.test"}})
 	c := w.admin()
 	w.singleUse(c, "issue", [2]string{"certificate", w.certID})

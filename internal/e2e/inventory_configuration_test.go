@@ -5,6 +5,8 @@ func init() {
 		c.must(200, "GET", "/api/v1/dns-providers", nil)
 		c.must(200, "GET", "/api/v1/ca-catalogue", nil)
 		spareCA := id(w, c.must(201, "POST", "/api/v1/ca-profiles", w.caBody("spare ca", map[string]any{"catalogueId": "other"})))
+		c.must(204, "PUT", "/api/v1/ca-profiles/"+spareCA, w.acmeEditBody(spareCA))
+		c.must(200, "POST", "/api/v1/ca-profiles/"+spareCA+"/test", nil)
 		templates := "/api/v1/ca-profiles/" + spareCA + "/templates"
 		c.must(200, "GET", templates, nil)
 		policy := map[string]any{"name": "Lab template", "keyPolicies": []string{"ecdsa-p256"}, "sanTypes": []string{"dns"}, "acmeProfile": "default"}

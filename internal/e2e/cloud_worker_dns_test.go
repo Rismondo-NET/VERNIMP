@@ -439,6 +439,9 @@ func dnsProviderFields(w *world, id string) map[string]map[string]any {
 	w.t.Helper()
 	for _, provider := range objects(w.get("/api/v1/dns-providers")["providers"]) {
 		if provider["id"] == id {
+			if (id == windowsdns.ID || id == azuredns.ID) && provider["singleZone"] != true {
+				w.t.Fatalf("missing single-zone declaration for %s", id)
+			}
 			fields := map[string]map[string]any{}
 			for _, field := range objects(provider["fields"]) {
 				fields[field["name"].(string)] = field

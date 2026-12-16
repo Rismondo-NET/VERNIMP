@@ -53,8 +53,9 @@ func TestM14SyslogTLSAndCEF(t *testing.T) {
 	}
 	receiver.Close()
 	raiseNotify(w, "syslog-failure", "test_alert")
-	for i := 1; i <= 5; i++ {
-		w.clk.Advance(15 * time.Minute)
+	const attemptLimit = 12
+	w.clk.Advance(15 * time.Minute)
+	for i := 1; i <= attemptLimit; i++ {
 		notifyTick(w)
 		var message *notify.OutboxEntry
 		for _, item := range notificationOutbox(w) {
@@ -64,17 +65,25 @@ func TestM14SyslogTLSAndCEF(t *testing.T) {
 			}
 		}
 		want := notify.Retrying
-		if i == 5 {
+		if i == attemptLimit {
 			want = notify.Parked
 		}
 		if message == nil || message.State != want || message.Attempts != i {
 			t.Fatalf("syslog attempt %d did not reach %s", i, want)
 		}
+		if i < attemptLimit {
+			if message.NextAt == nil || !message.NextAt.After(w.clk.Now()) {
+				t.Fatal("missing syslog retry time")
+			}
+			w.clk.Set(*message.NextAt)
+		} else if message.NextAt != nil {
+			t.Fatal("parked syslog send still scheduled")
+		}
 	}
-	w.clk.Advance(15 * time.Minute)
+	w.clk.Advance(time.Hour)
 	notifyTick(w)
 	for _, item := range notificationOutbox(w) {
-		if item.Event == notify.Failure && item.Attempts != 5 {
+		if item.Event == notify.Failure && (item.Attempts != attemptLimit || item.State != notify.Parked) {
 			t.Fatal("parked syslog send was retried")
 		}
 	}

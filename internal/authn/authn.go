@@ -341,7 +341,7 @@ type Session struct {
 	choices LoginChoices
 }
 
-// LoginChoices are the independent confirmations an administrator may opt
+// LoginChoices are the independent confirmations a local administrator may opt
 // into at password sign-in. Each is false unless the person chose it in that
 // sign-in, and none implies another. HostAdoption covers only adopting or
 // confirming one named pending host; it allows no delivery, order, update or

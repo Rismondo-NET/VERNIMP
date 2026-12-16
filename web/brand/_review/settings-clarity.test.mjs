@@ -13,7 +13,7 @@ function consoleFor(role, scripts, document = undefined) {
     confirm: { note: () => '' }, consoleTLS: { panel: () => '' }, handlers,
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, document, location: { origin: 'https://console.example.test' }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', ...scripts]) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
+  for (const script of ['ui', 'inventory', ...scripts]) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   return V;
 }
 
@@ -71,10 +71,77 @@ test('connection rows put every credential change behind More unless it was refu
   assert.doesNotMatch(visiblePart(json), /data-action="replace-connection"/);
   assert.match(json, /popovertarget="connection-actions-j"[^]*popover>[^]*data-action="replace-connection"/);
   const refused = rowOf(text, 'Refused API');
-  assert.doesNotMatch(refused, /popovertarget/);
-  assert.match(refused, /data-action="replace-connection"/);
+  assert.match(visiblePart(refused), /data-action="replace-connection"/);
+  assert.match(refused, /popover>[^]*Edit connection…[^]*review=removal[^]*Review deletion…/);
+  assert.doesNotMatch(text, /data-action="delete-connection"/);
   const empty = V.views.connections.render({ adapters, connectionProfiles: [] }).text;
   assert.match(empty, /No connections yet[^]*href="#consumers\/connections\/new"[^]*href="#hosts"/);
+});
+
+test('a saved device can be checked explicitly and a rejected token gets a replacement action', async () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'views-settings']);
+  const adapter = { type: 'sample', capabilities: {} };
+  assert.equal(V.connections.testOnSave(adapter)[0].value, undefined);
+  assert.equal(V.connections.testOnSave({ capabilities: { in_process: true } }).length, 0);
+  assert.equal(V.connections.testOnSave({ capabilities: { async_external_actor: true } }).length, 0);
+  const profile = { id: 'target', name: 'Lab device', adapter: adapter.type, host: 'device.example.test',
+    pins: [], port: 443, environment: 'lab', status: 'ok' };
+  const row = () => V.views.connections.render({ adapters: [adapter], connectionProfiles: [profile] }).text;
+  assert.match(row(), /data-action="test-connection"/);
+  let form, calls = 0;
+  const button = { focus() {} };
+  const host = { isConnected: true, querySelector: () => button };
+  V.forms = { mount(_host, spec) { form = spec; }, created() {} };
+  V.api.call = async (name, { params }) => {
+    calls++;
+    assert.equal(name, 'testConnection');
+    assert.equal(params.id, 'target');
+    throw { cause: { code: 'credential_rejected' } };
+  };
+  let saves = 0;
+  V.views['connection-new'].bind({}, { adapters: [adapter] }, {}, { host, onSaved: () => saves++ });
+  await form.onSuccess(profile, {});
+  assert.equal(calls, 0);
+  await form.onSuccess(profile, { testAfterSave: true });
+  assert.equal(calls, 1);
+  assert.equal(saves, 1);
+  assert.match(host.innerHTML, /was saved[^]*Credential rejected/);
+  button.onclick();
+  assert.equal(saves, 2);
+  profile.status = 'credential_rejected';
+  assert.doesNotMatch(row(), /data-action="test-connection"/);
+  assert.match(row(), /data-action="replace-connection"/);
+});
+
+test('credential recovery reviews the stopped delivery before requesting its original job', async () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'causes/generic', 'views-settings', 'views-certs']);
+  const failure = { code: 'credential_rejected', summary: 'The device rejected the previous credential.', evidence: { credentialReplaced: true } };
+  const alert = V.causes.block(failure, { href: '#consumers/c', hrefLabel: 'Open consumer' }).text;
+  assert.match(alert, /Review the stopped delivery[^]*href="#consumers\/c"/);
+  assert.doesNotMatch(alert, /Replace the credential|Nothing calls/);
+  const deployment = { id: 'd', jobId: 'j', versionId: 'v', versionNumber: 2, mode: 'deploy', consumerId: 'c',
+    certificateName: 'Renewed', consumerName: 'Gateway', certificateId: 'crt', state: 'needs_attention', failure };
+  const adapter = { type: 'sample', capabilities: {} };
+  const profile = { id: 'p', adapter: 'sample', name: 'Lab device', host: 'gw.example.test', port: 443, environment: 'lab', pins: [], status: 'ok', stoppedDeliveries: [deployment] };
+  const list = V.views.connections.render({ adapters: [adapter], connectionProfiles: [profile] }).text;
+  assert.match(list, /One stopped delivery[^]*Gateway[^]*Renewed[^]*Version 2[^]*data-action="retry-credential-delivery"/);
+  const consumer = { id: 'c', connectionProfileId: 'p', name: 'Gateway', bindings: [
+    { id: 'b', label: 'Portal', certificateId: 'crt', reviewToken: 'review' },
+    { id: 'other', label: 'Other service', certificateId: 'another' },
+  ] };
+  const reads = [];
+  V.api.call = async (name) => { reads.push(name); return { consumer, deployment }[name]; };
+  let review;
+  V.approvals = { perform(spec) { review = spec; } };
+  await V.actions.run('retry-credential-delivery', { isConnected: true, dataset: {
+    connection: 'p', consumer: 'c', deployment: 'd', job: 'j', version: 'v',
+  } });
+  assert.deepEqual(reads, ['consumer', 'deployment']);
+  assert.equal(review.question.jobId, 'j');
+  assert.match(review.body.text, /same certificate[^]*version 2[^]*Portal/);
+  assert.doesNotMatch(review.body.text, /Other service/);
+  assert.deepEqual(JSON.parse(JSON.stringify(review.request())), ['retryDeployment',
+    { params: { id: 'd' }, body: { recoveryConnectionId: 'p', reviewedBindings: ['review'] } }]);
 });
 
 test('disabling a user starts from a secondary button and still confirms in red', () => {

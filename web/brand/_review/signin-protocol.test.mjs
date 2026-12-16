@@ -119,3 +119,38 @@ test('administrator opt-ins sit in a closed disclosure, both off, with plain gui
   assert.match(block, /explicit approval/);
   assert.ok(page.indexOf('</details>') < page.indexOf('id="sign-in-submit"'), 'the options come before Sign in');
 });
+
+test('LDAP sign-in and setup explain fresh checks and reserve session choices for local accounts', () => {
+  const V = signInView();
+  const page = source => V.signInPage({ options: { ldap: true }, source, username: '', message: '' });
+  assert.match(page('ldap'), /id="signin-admin-options" hidden>/);
+  assert.match(page('ldap'), /id="signin-ldap-confirm">Each approval requires your LDAP password/);
+  assert.match(page('local'), /id="signin-admin-options">/);
+  assert.match(page('local'), /id="signin-ldap-confirm" hidden>/);
+  V.settingsTitle = () => '';
+  const setup = V.views['settings-signin'].render({ ...saved, ldapConfig: { version: 0 } });
+  assert.match(setup, /Each new approval requires the LDAP password and a current role check/);
+});
+
+test('recent confirmation excludes LDAP and fresh actions, and expires at the ten-minute boundary', () => {
+  const V = signInView();
+  vm.runInNewContext(readFileSync(new URL('../../static/confirm.js', import.meta.url), 'utf8'), { window: { Vernimp: V } });
+  const session = {
+    user: { source: 'local' },
+    recentConfirmation: { method: 'password', confirmedAt: new Date(0).toISOString(), expiresAt: new Date(600000).toISOString() },
+    confirmationRules: { standing: { fresh: true } },
+  };
+  V.ui.clock.now = () => 599999;
+  assert.equal(V.confirm.recent(session, 'standing'), null);
+  assert.equal(V.confirm.recent(session, 'issue'), session.recentConfirmation);
+  assert.match(V.confirm.recentNote(session.recentConfirmation), /10 minutes/);
+  session.user.source = 'ldap';
+  assert.equal(V.confirm.recent(session, 'issue'), null);
+  session.recentConfirmation.method = 'ldap';
+  assert.equal(V.confirm.recent(session, 'issue'), null);
+  session.user.source = 'entra';
+  session.recentConfirmation.method = 'directory';
+  assert.equal(V.confirm.recent(session, 'renew'), session.recentConfirmation);
+  V.ui.clock.now = () => 600000;
+  assert.equal(V.confirm.recent(session, 'renew'), null);
+});

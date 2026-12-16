@@ -8,6 +8,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
 	"github.com/Rismondo-NET/VERNIMP/internal/adcs"
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -49,6 +50,12 @@ func (sources issueSources) bySource(source string) engine.Handler {
 
 func (sources issueSources) Steps(j engine.Job) []engine.Step {
 	return sources.forJob(j).Steps(j)
+}
+
+// SlowRecovery applies within one scheduled renewal, never to a new order
+// requested by an operator or to the spacing between renewal jobs.
+func (sources issueSources) SlowRecovery(j engine.Job) bool {
+	return j.Kind == acme.Kind && j.Params["action"] == approval.ActionRenew
 }
 
 func (sources issueSources) Gate(ctx context.Context, j engine.Job, step string) error {

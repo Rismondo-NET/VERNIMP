@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
@@ -31,6 +32,7 @@ const (
 var ErrInvalid = errors.New("invalid discovery input")
 
 type Service struct {
+	Adapters  *adapters.Registry
 	DB        *store.DB
 	Clock     clock.Clock
 	Audit     *audit.Writer

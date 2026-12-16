@@ -65,6 +65,39 @@ func PinDeliveryBindings(params map[string]string, bindings []store.Binding, rev
 	return true
 }
 
+// PinCredentialRetry preserves a saved plan or pins every displayed pairing
+// until planning succeeds. Never relax a review that the original job required.
+func PinCredentialRetry(ctx context.Context, tx *sql.Tx, job engine.Job, reviewed []string) error {
+	places, err := store.ListDeploymentBindings(ctx, tx, job.SubjectID)
+	if err != nil {
+		return err
+	}
+	if len(places) > 0 {
+		if reviewed != nil {
+			return errors.New("the delivery already has a plan")
+		}
+		return nil
+	}
+	dep, err := store.GetDeployment(ctx, tx, job.SubjectID)
+	if err != nil {
+		return err
+	}
+	bindings, err := store.ListBindings(ctx, tx, dep.ConsumerID, dep.CertificateID)
+	if err != nil {
+		return err
+	}
+	if err := checkBindingReview(job.Params[reviewedBindingsParam], bindings); err != nil {
+		return err
+	}
+	digest := validatedBindingDigest(bindings, reviewed)
+	if digest == "" {
+		return errors.New("the reviewed destinations changed")
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE jobs SET params=json_set(params,?,?) WHERE id=?`,
+		"$."+reviewedBindingsParam, deliveryReviewPrefix+digest, job.ID)
+	return err
+}
+
 // PinRetryBindings runs in the retry transaction, including for generic job
 // retries. Before a plan exists, the worker would otherwise select whatever
 // bindings happen to exist when it runs. The review conveys no authorization.

@@ -141,7 +141,7 @@ func (s *Service) collect(ctx context.Context) ([]byte, error) {
 	if err := q.QueryRowContext(ctx, `SELECT include_certificate_names FROM metrics_access WHERE id=1`).Scan(&includeNames); err != nil {
 		return nil, err
 	}
-	certs, err := reports.Inventory(ctx, q, now, nil)
+	certs, err := reports.Inventory(ctx, q, now, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -161,6 +161,9 @@ func (s *Service) collect(ctx context.Context) ([]byte, error) {
 	fmt.Fprintln(&out, "# TYPE vernimp_certificates gauge")
 	for _, state := range []string{"active", "expired", "needs_attention", "not_issued", "paused", reports.StateRevoked} {
 		fmt.Fprintf(&out, "vernimp_certificates{state=%s} %d\n", label(state), states[state])
+	}
+	if err := writeEngineLoad(ctx, q, &out, now); err != nil {
+		return nil, err
 	}
 	if err := writeGrouped(ctx, q, &out, "vernimp_renewals", "outcome", `SELECT state, COUNT(*) FROM jobs
         WHERE kind=? AND json_extract(params,'$.action') IN (?, ?) GROUP BY state ORDER BY state`,

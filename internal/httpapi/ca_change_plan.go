@@ -10,7 +10,6 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
-	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -215,7 +214,7 @@ func (s *Server) caChangePlan(c *call) (int, any, error) {
 			if !ok || consumer.Removed {
 				continue
 			}
-			services, err := s.planBinding(ctx, q, sn, b, consumer)
+			services, err := s.planBinding(ctx, q, b, consumer)
 			if err != nil {
 				return failed(err)
 			}
@@ -247,7 +246,7 @@ func (s *Server) caChangePlan(c *call) (int, any, error) {
 	return ok(out)
 }
 
-func (s *Server) planBinding(ctx context.Context, q store.Querier, sn *snapshot, b store.Binding, consumer store.Consumer) ([]changeService, error) {
+func (s *Server) planBinding(ctx context.Context, q store.Querier, b store.Binding, consumer store.Consumer) ([]changeService, error) {
 	base := changeService{CertificateID: b.CertificateID, ConsumerID: consumer.ID, BindingID: b.ID, Name: consumer.Name + " · " + b.Kind, Paused: consumer.Paused}
 	adapter, err := s.Service.Adapters.Get(consumer.Adapter)
 	if err != nil {
@@ -257,11 +256,11 @@ func (s *Server) planBinding(ctx context.Context, q store.Querier, sn *snapshot,
 	if known {
 		base.Name = consumer.Name + " · " + kind.Description
 	}
-	d, p, found, err := deploy.CurrentPlace(sn.deployments, b.ConsumerID, b.CertificateID, b.ID, func(id string) ([]store.DeploymentBinding, error) { return sn.places[id], nil })
+	d, p, found, err := currentBindingPlace(ctx, q, b)
 	if err != nil {
 		return nil, err
 	}
-	eps, _, err := bindingEndpoints(ctx, q, sn, b, kind)
+	eps, _, err := placeEndpoints(ctx, q, b, kind, d, p, found)
 	if err != nil {
 		return nil, err
 	}

@@ -18,7 +18,6 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/discovery"
-	"github.com/Rismondo-NET/VERNIMP/internal/dnsplan"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -58,14 +57,8 @@ func (s *Service) doClaimDiscovery(ctx context.Context, actor, id string, in Dis
 	if err != nil {
 		return discovery.Claim{}, err
 	}
-	if err := checkName(in.Name); err != nil {
-		return discovery.Claim{}, err
-	}
 	if in.Environment == "" {
 		in.Environment = store.EnvStaging
-	}
-	if err := checkEnvironment(in.Environment); err != nil {
-		return discovery.Claim{}, err
 	}
 	ca, err := store.GetCAProfile(ctx, db, in.CAProfileID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -74,63 +67,42 @@ func (s *Service) doClaimDiscovery(ctx context.Context, actor, id string, in Dis
 	if err != nil {
 		return discovery.Claim{}, err
 	}
-	if in.KeyPolicy == "" {
-		in.KeyPolicy = string(pki.RSA3072)
+	if _, supported := s.issuers()[ca.Source]; !supported {
+		return discovery.Claim{}, invalid("choose a CA profile that supports managed issuance")
 	}
-	if !pki.KeyPolicy(in.KeyPolicy).Valid() {
+	if in.KeyPolicy != "" && !pki.KeyPolicy(in.KeyPolicy).Valid() {
 		return discovery.Claim{}, invalid("keyPolicy must be rsa-3072 or ecdsa-p256")
 	}
 	if _, err := certificateNames(x.Names); err != nil {
 		return discovery.Claim{}, discoveryRefusal(cause.DiscoveryClaimNames)
 	}
-	c, err := s.DNSDraft(x.Names, in.DNSProfileIDs, ca.ID, false)
-	if err != nil {
-		return discovery.Claim{}, err
-	}
-	plannedZones := make(map[string][]string)
-	for _, id := range c.DNSProfileIDs {
-		profile, err := store.GetDNSProfile(ctx, db, id)
-		if errors.Is(err, store.ErrNotFound) {
-			return discovery.Claim{}, invalid("unknown DNS profile %q", id)
-		} else if err != nil {
-			return discovery.Claim{}, err
-		}
-		plannedZones[id] = profile.Zones
-	}
-	c.ID, c.Name, c.Environment = store.NewID("crt"), in.Name, in.Environment
-	c.KeyPolicy, c.Created = in.KeyPolicy, s.Clock.Now()
-	plan, _, err := s.PlanDNS(ctx, c)
-	if err != nil {
-		var refusal *dnsplan.Error
-		if errors.As(err, &refusal) {
-			return discovery.Claim{}, invalid("%s", refusal.Msg)
-		}
-		return discovery.Claim{}, err
-	}
-	claim := discovery.Claim{SightingID: id, CertificateID: c.ID, ClaimedAt: c.Created}
-	err = s.created(ctx, actor, "certificate", c.ID, map[string]any{
-		"name": c.Name, "names": c.Names, "environment": c.Environment, "dns_profiles": c.DNSProfileIDs, "dns_plan": planDetail(plan), "sighting": id,
-	}, func(tx *sql.Tx) error {
-		if err := checkPlannedZones(ctx, tx, plannedZones); err != nil {
-			return err
-		}
-		match, err := discovery.MatchSighting(ctx, tx, x)
-		if err != nil {
-			return err
-		}
-		if match.Status != "unmanaged" {
-			return conflictf("this sighting already has a managed certificate or candidate")
-		}
-		if in.Draft != nil {
-			claim.Draft, err = s.discoveryDraft(ctx, tx, x, *in.Draft)
+	// Use the same source, DNS proof and environment checks as a new certificate.
+	// Match before inserting it, keeping the definition, draft and claim atomic.
+	claim := discovery.Claim{SightingID: id}
+	input := CertificateInput{Name: in.Name, Names: x.Names, CAProfileID: ca.ID,
+		DNSProfileIDs: in.DNSProfileIDs, KeyPolicy: in.KeyPolicy, Environment: in.Environment}
+	_, err = s.prepareCertificate(ctx, actor, "", input, func(ctx context.Context, actor, kind, certID string, detail map[string]any, insert func(*sql.Tx) error) error {
+		detail["sighting"] = id
+		claim.CertificateID, claim.ClaimedAt = certID, s.Clock.Now()
+		return s.created(ctx, actor, kind, certID, detail, func(tx *sql.Tx) error {
+			match, err := discovery.MatchSighting(ctx, tx, x)
 			if err != nil {
 				return err
 			}
-		}
-		if err := store.CreateCertificate(ctx, tx, c); err != nil {
-			return err
-		}
-		return discovery.SaveClaim(ctx, tx, claim)
+			if match.Status != "unmanaged" {
+				return conflictf("this sighting already has a managed certificate or candidate")
+			}
+			if in.Draft != nil {
+				claim.Draft, err = s.discoveryDraft(ctx, tx, x, *in.Draft)
+				if err != nil {
+					return err
+				}
+			}
+			if err := insert(tx); err != nil {
+				return err
+			}
+			return discovery.SaveClaim(ctx, tx, claim)
+		})
 	})
 	return claim, err
 }
@@ -172,6 +144,9 @@ func (s *Service) discoveryDraft(ctx context.Context, q store.Querier, x discove
 			return nil, err
 		}
 		for _, b := range bindings {
+			if s.Adapters.ReadBackOnly(consumer.Adapter, b.Kind) {
+				continue
+			}
 			onEndpoint = onEndpoint || slices.ContainsFunc(b.Endpoints, func(ep store.Endpoint) bool {
 				return ep.Host == x.Host && ep.Port == x.Port && (ep.SNI == "" || ep.SNI == x.Host)
 			})

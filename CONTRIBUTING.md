@@ -22,6 +22,30 @@ On Windows, the console tests share a fresh development server build. Each test 
 
 Unset the variable to disable these runner options. In both modes, tests can copy a freshly initialized database or archive into their own temporary directories. Each run executes the tests again.
 
+### Checking a view while editing
+
+Run the relevant console test file directly from the repository root. For example, the first-delivery view has an in-memory fixture that needs no device or server.
+
+```sh
+node --test --test-timeout=180000 web/brand/_review/first-delivery.test.mjs
+```
+
+This uses the same file and timeout as the console suite. Run the full checks before submitting.
+
+### Measuring E2E balance
+
+Collect two independent, complete verbose Go runs on the same revision with synthetic fixtures and the same race settings. Keep the logs outside the source tree. In PowerShell, replay the second run before and after updating the weights from the first.
+
+```powershell
+./tools/e2e-shards.ps1 -ReplayLog ../validation.log -ShardCount 3 -WorkersPerShard 2
+./tools/e2e-shards.ps1 -TimingLog ../training.log | Set-Content -LiteralPath ./tools/e2e-weights.json -Encoding utf8NoBOM
+./tools/e2e-shards.ps1 -ReplayLog ../validation.log -ShardCount 3 -WorkersPerShard 2
+```
+
+Both options read unprefixed `go test -count=1 -v` output. For sharded logs, pass the files of one run as an array. Each listed top-level test must pass exactly once. The slowest tenth receive weights relative to the mean of the other tests. Unlisted weights default to one.
+
+Compare the largest `RecordedSeconds` value and the spread across workers. Replay sums test durations under the proposed assignment. It cannot predict changes in contention, compilation or queue time. For a live comparison, record the package and longest worker times separately, account for overlap, and measure total time through the final status.
+
 ## What to include
 
 - Describe the operator-visible result and how to reproduce it. Add a regression test that fails before the change.

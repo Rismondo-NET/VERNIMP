@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/tlsprobe"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -134,7 +135,7 @@ const historySQL = `WITH visible AS (
  SELECT b.id,b.consumer_id,b.certificate_id,b.endpoints,u.name,c.name AS certificate
  FROM bindings b JOIN active_consumers u ON u.id=b.consumer_id
  JOIN certificates c ON c.id=b.certificate_id
- WHERE c.archived=0 AND (NOT ?1 OR (
+ WHERE c.archived=0 AND json_array(u.adapter,b.kind) NOT IN (SELECT value FROM json_each(?6)) AND (NOT ?1 OR (
   u.owner_team_id IN (SELECT value FROM json_each(?2))
   AND c.owner_team_id IN (SELECT value FROM json_each(?2))))
 ), evidence AS (
@@ -162,7 +163,7 @@ const historySQL = `WITH visible AS (
 SELECT source,id,name,certificate,host,port,sni,protocol,checked,missing,failed,matched,named,chain
  FROM evidence ORDER BY source,name,id,host,port,sni,checked,seq LIMIT ?5`
 
-func History(ctx context.Context, q store.Querier, bounds Range) (HistoryReport, error) {
+func History(ctx context.Context, q store.Querier, bounds Range, registry *adapters.Registry) (HistoryReport, error) {
 	teams, limited := authz.ReadableTeams(ctx)
 	ids, err := json.Marshal(teams)
 	if err != nil {
@@ -170,7 +171,7 @@ func History(ctx context.Context, q store.Querier, bounds Range) (HistoryReport,
 	}
 	// Stored timestamps are integral milliseconds. Round both half-open edges up.
 	ceil := func(t time.Time) int64 { return t.Add(time.Millisecond - time.Nanosecond).UnixMilli() }
-	rows, err := q.QueryContext(ctx, historySQL, limited, string(ids), ceil(bounds.From), ceil(bounds.To), historyLimit+1)
+	rows, err := q.QueryContext(ctx, historySQL, limited, string(ids), ceil(bounds.From), ceil(bounds.To), historyLimit+1, registry.ReadBackOnlyKinds())
 	if err != nil {
 		return HistoryReport{}, err
 	}

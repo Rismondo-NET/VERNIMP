@@ -403,12 +403,12 @@ func (s *Service) initializationVersion(ctx context.Context, q store.Querier, i 
 	if v.ImportRestriction != "" && v.ImportBindingID != i.binding.ID {
 		return v, invalid("version %s may only be put in place at the binding it was imported from", v.ID)
 	}
-	revoked, err := store.IsVersionRevoked(ctx, q, v.ID)
+	revoked, err := store.VersionDeliveryBlocked(ctx, q, v.ID)
 	if err != nil {
 		return v, err
 	}
 	if revoked {
-		return v, conflictf("version %s has been revoked", v.ID)
+		return v, conflictf("version %s has been revoked or is on hold for ACME revocation", v.ID)
 	}
 	return v, nil
 }
@@ -840,7 +840,7 @@ func (s *Service) doStartBindingInitialization(ctx context.Context, actor, consu
 			return conflictf("the first setup of binding %s is already under way as job %s; it was not started again", bindingID, job.ID)
 		}
 		out = BindingInitializationStarted{ApprovalID: given.ID, Deployment: dep, Job: job}
-		return nil
+		return releaseFirstDelivery(ctx, tx, []string{bindingID})
 	})
 	if err != nil {
 		return BindingInitializationStarted{}, err

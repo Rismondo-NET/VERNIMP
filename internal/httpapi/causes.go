@@ -68,6 +68,27 @@ func deliveryCause(d store.Deployment, places []store.DeploymentBinding) *causeV
 	return newCause(c, rolledBack, severity)
 }
 
+// The recorded failure is historical. Show the next step from the current
+// connection without changing the audit trail or exposing profile details.
+func (s *Server) credentialGuidance(ctx context.Context, id string, c *causeView) {
+	if c == nil || c.Code != cause.CredentialRejected {
+		return
+	}
+	var status, state string
+	if err := s.db().QueryRowContext(ctx, `SELECT p.status,j.state FROM deployments d
+		JOIN active_consumers con ON con.id=d.consumer_id
+		JOIN connection_profiles p ON p.id=con.connection_profile_id
+		JOIN jobs j ON j.id=d.job_id WHERE d.id=?`, id).Scan(&status, &state); err != nil || status != store.StatusOK {
+		return
+	}
+	c.Evidence = maps.Clone(c.Evidence)
+	c.Evidence["credentialReplaced"] = true
+	c.Summary = "The device rejected the previous credential."
+	if state == "queued" || state == "running" {
+		c.Evidence["retryRunning"] = true
+	}
+}
+
 // jobCause is the cause of a job that failed or waits, nil when it does not.
 func jobCause(code string, evidence map[string]any) *causeView {
 	if code == "" {
@@ -84,20 +105,20 @@ func jobCause(code string, evidence map[string]any) *causeView {
 // means no comparison. Prefer an observed mismatch when both problems exist.
 func servingCause(places []store.DeploymentBinding, observations []store.Observation) cause.Cause {
 	type target struct {
-		binding  string
-		endpoint store.Endpoint
+		deployment, binding string
+		endpoint            store.Endpoint
 	}
 	latest := map[target]store.Observation{}
 	for _, o := range observations {
 		if o.Purpose == "deploy" {
-			latest[target{o.BindingID, store.Endpoint{Host: o.Host, Port: o.Port, SNI: o.SNI}}] = o
+			latest[target{o.DeploymentID, o.BindingID, store.Endpoint{Host: o.Host, Port: o.Port, SNI: o.SNI}}] = o
 		}
 	}
 	var problems []map[string]any
 	primary := -1
 	for _, p := range places {
 		for _, ep := range p.Endpoints {
-			o, ok := latest[target{p.BindingID, ep}]
+			o, ok := latest[target{p.DeploymentID, p.BindingID, ep}]
 			if !ok || (o.Error == "" && o.FingerprintMatch) {
 				continue
 			}
@@ -128,7 +149,7 @@ func servingCause(places []store.DeploymentBinding, observations []store.Observa
 
 // alertCause is what an alert says in words. The ones about a delivery take it
 // from the delivery; the others say what their condition is.
-func (s *Server) alertCause(ctx context.Context, sn *snapshot, a store.Alert) (c *causeView, severity, title string) {
+func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a store.Alert) (c *causeView, severity, title string) {
 	kind, rest, _ := strings.Cut(a.Condition, ":")
 	title, severity = alertTitles[kind], "error"
 	if title == "" {
@@ -138,6 +159,15 @@ func (s *Server) alertCause(ctx context.Context, sn *snapshot, a store.Alert) (c
 		severity = "warning"
 	}
 	switch kind {
+	case cause.IssuanceFailed:
+		code, _ := a.RenewalEvidence["profileCause"].(string)
+		ev, _ := a.RenewalEvidence["profileEvidence"].(map[string]any)
+		switch code {
+		case cause.IssuanceAddressRefused, cause.CredentialRejected, cause.DNSProviderAuth, cause.DNSKeyRejected:
+			if len(ev) > 0 {
+				return newCause(cause.Cause{Code: code, Evidence: ev}, false, severity), severity, title
+			}
+		}
 	case cause.PriorAtomicUploadUnresolved:
 		ev := map[string]any{"detail": a.Message}
 		if job, ok := a.RenewalEvidence["job"].(string); ok {
@@ -181,8 +211,9 @@ func (s *Server) alertCause(ctx context.Context, sn *snapshot, a store.Alert) (c
 	case cause.AgentUpdateRetriesExhausted:
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning"}, "warning", "Agent update retries exhausted"
 	case "deploy_failed":
-		if d, ok := sn.latest(a.ObjectID, rest); ok {
-			if c = deliveryCause(d, sn.places[d.ID]); c != nil {
+		if delivery != nil {
+			if c = deliveryCause(delivery.deployment, delivery.places); c != nil {
+				s.credentialGuidance(ctx, delivery.deployment.ID, c)
 				switch c.Severity {
 				case "warning":
 					title, severity = "Delivery failed and was rolled back", "warning"
@@ -194,20 +225,30 @@ func (s *Server) alertCause(ctx context.Context, sn *snapshot, a store.Alert) (c
 		}
 	case "live_expiring":
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"bindingId": rest}}, "warning", "Served certificate near expiry"
+	case "live_stale", "delivery_window_expiry", "delivery_window_invalid":
+		title = map[string]string{
+			"live_stale":              "Endpoint check out of date",
+			"delivery_window_expiry":  "Maintenance window opens too late",
+			"delivery_window_invalid": "Invalid maintenance window",
+		}[kind]
+		ev := map[string]any{"consumerId": a.ObjectID}
+		if rest != "" {
+			ev["bindingId"] = rest
+		}
+		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: ev}, "warning", title
 	case "not_serving":
-		// An import-only job never changed which certificate the listener serves.
-		for _, d := range sn.deployments {
-			if d.Retired || d.ConsumerID != a.ObjectID || d.CertificateID != rest || d.Mode == deploy.ModeImport {
-				continue
-			}
-			if observations, err := store.ListObservations(ctx, s.Service.DB.SQL(), d.ID); err == nil {
-				places := sn.places[d.ID]
-				if a.State == "open" {
-					places, err = store.ActivePlaces(ctx, s.Service.DB.SQL(), d, places)
-					if err != nil {
-						break
-					}
+		title = "Live verification needs review"
+		if delivery != nil {
+			places := delivery.places
+			seen := map[string]bool{}
+			var ids []string
+			for _, p := range places {
+				if !seen[p.DeploymentID] {
+					seen[p.DeploymentID] = true
+					ids = append(ids, p.DeploymentID)
 				}
+			}
+			if observations, err := store.DeploymentViewObservations(ctx, s.db(), ids); err == nil {
 				problem := servingCause(places, observations)
 				if problem.Code != "" {
 					view := newCause(problem, false, severity)
@@ -215,19 +256,21 @@ func (s *Server) alertCause(ctx context.Context, sn *snapshot, a store.Alert) (c
 						view.Summary = "The TLS check did not return a certificate. Check DNS, connectivity and the listener."
 						return view, severity, "Could not check the endpoint certificate"
 					}
-					return view, severity, title
+					return view, severity, alertTitles[kind]
 				}
 			}
-			break
 		}
-		title = "Live verification needs review"
 	case store.StatusCredentialRejected:
+		if a.ObjectType == "dns_profile" {
+			return newCause(cause.Cause{Code: cause.CredentialRejected, Evidence: map[string]any{"dnsProfileId": a.ObjectID}}, false, severity), severity, title
+		}
 		// A CA that refused an External Account Binding credential has a next step
 		// of its own.
 		if a.ObjectType == "ca_profile" {
 			if p, err := store.GetCAProfile(ctx, s.Service.DB.SQL(), a.ObjectID); err == nil && acme.EABRejected(p) {
 				return newCause(cause.Cause{Code: cause.CAEABRejected, Evidence: map[string]any{"caProfileId": p.ID}}, false, severity), severity, title
 			}
+			return newCause(cause.Cause{Code: cause.CredentialRejected, Evidence: map[string]any{"caProfileId": a.ObjectID}}, false, severity), severity, title
 		}
 		return newCause(cause.Cause{Code: cause.CredentialRejected}, false, severity), severity, title
 	case deploy.ConditionDeviceIdentity:

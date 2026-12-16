@@ -124,7 +124,7 @@
     }
   };
 
-  function settingsDialog({ id = 'secret-form', heading, intro, fields, summary, submit, done, request }) {
+  function settingsDialog({ id = 'secret-form', heading, intro, fields, summary, submit, done, request, afterSave }) {
     const root = V.ui.openEditor(heading, { description: intro });
     const host = $('#form-host', root);
     if (host.querySelector('form')) return V.ui.focusEditor(root);
@@ -139,11 +139,14 @@
       async onSubmit(v, { keyFor }) {
         return request(v, keyFor);
       },
-      onSuccess() {
-        if (!root.isConnected) return;
-        closeModal();
-        toast(done);
-        V.app.reload();
+      onSuccess(_result, values) {
+        const finish = () => {
+          if (!root.isConnected) return;
+          closeModal();
+          toast(done);
+          return V.app.reload();
+        };
+        return afterSave ? afterSave(host, values, finish) : finish();
       },
     });
     V.ui.focusEditor(root);
@@ -215,7 +218,7 @@
     const p = profiles?.find((profile) => profile.id === el.dataset.id);
     if (!p) return;
     return V.pieces.confirmAction({
-      heading: dns ? 'Delete DNS profile' : 'Delete CA profile', confirm: 'Delete profile', tone: 'danger', hasKey: false,
+      heading: dns ? 'Delete DNS profile' : 'Delete CA profile', confirm: 'Delete profile', tone: 'danger', noDefault: true, hasKey: false,
       body: html`<p>Delete <strong>${p.name}</strong> (${p.environment}) and its saved credentials from this server?
         ${dns ? 'DNS records stay unchanged.' : 'The issuer stays unchanged.'} History is kept. Only unused profiles can be deleted.</p>
         <div class="field"><label for="delete-profile-name">Type ${p.name} to confirm</label>
@@ -241,6 +244,87 @@
     { name: 'eabKid', label: 'EAB key ID', type: 'text', required, hint: help },
     { name: 'eabHmacKey', label: 'EAB HMAC key', type: 'secret', required, hint: 'Stored encrypted, shown to nobody, and cannot be read back.' },
   ];
+  const testCAHelp = 'Reads the directory over HTTPS without registering an account or ordering a certificate. No approval is needed, including in production.';
+  const testCAField = { name: 'testAfterSave', label: 'Test the directory after saving', type: 'checkbox', hint: testCAHelp };
+  const directoryResult = (r) => {
+    const advice = {
+      ok: 'The server certificate is trusted and the ACME directory is readable. Issuance and renewal still need a separate check.',
+      blocked: 'The server blocked this address. Check the directory URL, the environment’s address rules and any private directory pin.',
+      untrusted: 'The CA answered, but its HTTPS certificate failed verification. Check the host name, server roots and clock.',
+      unreachable: 'The server could not complete the HTTPS request. Check the host name, port and network path.',
+      invalid_directory: 'HTTPS is trusted, but the response is not a usable ACME directory. Check the exact URL. Redirects are disabled.',
+      rate_limited: 'The CA asked the server to wait. Try again later.',
+    };
+    return html`<div role="status">${r.result === 'ok' ? chip('success', 'Directory reached') : chip('error', 'Directory test failed')}
+      <p>${advice[r.result] || 'Check the directory settings and try again.'}</p>
+      <p>${r.accountRegistered ? 'VERNIMP has a registration record for this CA.' : 'VERNIMP has no registration record for this CA.'} The test did not sign in.</p></div>`;
+  };
+
+  V.actions.register('test-ca', (el) => {
+    if (!profileAdmin()) return;
+    return V.pieces.confirmAction({
+      heading: `Test ${el.dataset.name}`, body: html`<p>${testCAHelp}</p>`,
+      confirm: 'Test directory', tone: 'primary', hasKey: false,
+      request: () => ['testCaProfile', { params: { id: el.dataset.id } }],
+      showResult: directoryResult,
+    });
+  });
+
+  // Saving and testing are separate requests. Never offer to repeat the save
+  // if only the subsequent read failed.
+  async function checkSavedCA(host, id, finish) {
+    if (!host.isConnected) return;
+    put(host, html`<p role="status">Profile saved. Reading the ACME directory…</p>`);
+    const editor = V.ui.activeEditor();
+    if (editor?.root.contains(host)) editor.dirty = false;
+    let message, passed = false;
+    try {
+      const result = await api.call('testCaProfile', { params: { id } });
+      passed = result.result === 'ok';
+      message = directoryResult(result);
+    } catch (error) {
+      message = html`<p role="alert">Directory test incomplete. ${V.forms.explain(error, { write: false })}</p>`;
+    }
+    if (!host.isConnected || V.app.expired) return;
+    put(host, html`<div class="approval-result"><h3>Profile saved</h3>${message}
+      ${!passed && html`<p>Review the saved profile in Settings → Certificate authorities before issuing a certificate.</p>`}
+      <div class="dialog-footer"><button type="button" class="primary" data-ca-done>Done</button></div></div>`);
+    const done = $('[data-ca-done]', host);
+    done.onclick = () => finish(passed);
+    done.focus();
+  }
+
+  V.actions.register('edit-ca', (el) => {
+    if (!profileAdmin()) return;
+    const { caProfiles, entries } = V.current.data;
+    const p = caProfiles.find((item) => item.id === el.dataset.id && item.source === 'acme');
+    const edit = p?.acmeEdit;
+    if (!edit) return;
+    const fixed = !!caEntry(entries, p.catalogueId)?.directoryUrl;
+    const roots = (name, label) => ({ name, label, type: 'textarea', mono: true, rows: 4, value: edit[name], required: !!p.privateDirectory,
+      hint: p.privateDirectory ? 'Required for a private directory. Paste public PEM certificates only.' : 'Paste public PEM certificates only. Clear this field to use system trust.' });
+    settingsDialog({
+      id: 'edit-ca', heading: `Edit ${p.name}`, submit: 'Save profile', done: 'CA profile saved.',
+      intro: `This ${p.environment} profile applies to every certificate that uses it. Trust and address changes require a review of pending work and approvals.`,
+      fields: [
+        { name: 'contactEmail', label: 'Contact email', type: 'text', inputType: 'email', value: p.contactEmail,
+          hint: p.accountRegistered ? 'Saving changes the local contact only. Update the registered contact at the CA separately.' : 'Used for new account registration.' },
+        { name: 'directoryUrl', label: 'ACME directory URL', type: 'text', inputType: 'url', required: true,
+          value: p.directoryUrl, readOnly: fixed || edit.directoryLocked,
+          hint: fixed ? 'This catalogue entry fixes the directory.' : edit.directoryLocked ? 'An account key, credential or order locks this directory. Use a separate profile to change it.' : 'Keep the same environment and private directory policy.' },
+        ...(p.environment === 'lab' ? [{ name: 'allowLoopback', type: 'checkbox', label: 'Allow this CA at a loopback address', value: p.allowLoopback }] : []),
+        roots('tlsRootsPem', 'Roots for the CA’s HTTPS server'),
+        roots('issuerRootsPem', 'Roots for issued certificates'),
+        testCAField,
+      ],
+      request: (v) => api.call('updateCaProfile', { params: { id: p.id }, body: {
+        revision: edit.revision, directoryUrl: v.directoryUrl, contactEmail: v.contactEmail || '',
+        tlsRootsPem: v.tlsRootsPem, issuerRootsPem: v.issuerRootsPem, allowLoopback: !!v.allowLoopback,
+      } }),
+      afterSave: (host, v, finish) => v.testAfterSave ? checkSavedCA(host, p.id, finish) : finish(),
+    });
+  });
+
   const caActions = (p, entry) => {
     // A reset cannot help a refused EAB credential: only another credential can.
     const reset = !p.eabRejected && (p.status !== 'ok' || p.abandonedOrders > 0);
@@ -250,6 +334,8 @@
     const eab = !p.accountRegistered && !fixedWithoutEAB && (p.eabConfigured || entry?.eab === 'required' || p.status === 'credential_rejected');
     const remove = !p.accountRegistered && !p.abandonedOrders && removeProfile(p, 'ca');
     return html`<div class="row-actions">
+      ${profileAdmin() && p.source === 'acme' && button('Test…', { action: 'test-ca', data: { id: p.id, name: p.name } })}
+      ${profileAdmin() && p.acmeEdit && button('Edit…', { action: 'edit-ca', data: { id: p.id } })}
       ${V.templates.templateButton(p)}
       ${eab && button(p.eabConfigured ? 'Replace EAB credential…' : 'Add EAB credential…', { action: 'set-ca-eab', data: { id: p.id, name: p.name, help: entry?.eabHelp || '' }, allowed: may('manage'), reason: roleReason('manage') })}
       ${reset && button('Reset…', { action: 'reset-ca', data: { id: p.id, name: p.name }, allowed: may('manage'), reason: roleReason('manage') })}
@@ -257,19 +343,30 @@
     </div>`;
   };
 
+  // An old job may outlive its profile. Never point to a different row in its place.
+  function profileNote(profiles, id) {
+    if (!id) return '';
+    const profile = profiles.find(p => p.id === id);
+    return html`<p class="notice" role="status">${profile
+      ? html`Showing <strong>${profile.name}</strong> first.`
+      : 'The linked profile is no longer available. Review the current profiles below.'}</p>`;
+  }
+  const profileFirst = (profiles, id) => id ? [...profiles].sort((a, b) => Number(b.id === id) - Number(a.id === id)) : profiles;
+
   views['settings-ca'] = {
     section: 'settings',
     title: 'Certificate authorities',
     load: async () => ({ ...(await load('caProfiles')), ...(await load('caCatalogue')) }),
-    render({ caProfiles, entries }) {
+    render({ caProfiles, entries }, { profile } = {}) {
       const actions = html`${addButton('Add an ACME CA', '#settings/ca/new', caProfiles.length)}
         ${may('manage') && linkButton('Add Microsoft AD CS', '#settings/ca/adcs/new')}
         ${may('manage') && linkButton('Create VERNIMP CA', '#settings/ca/vernimp/new')}
         ${V.issuanceSettingsButton()}`;
       return html`${settingsTitle('ca', 'The services that sign certificates. A registered ACME account still needs an issuance and renewal test.', actions)}
+        ${profileNote(caProfiles, profile)}
         ${panel('Certificate authorities', caProfiles.length
           ? table(['Name', 'Type and directory', fit('Environment'), fit('State'), ''],
-              caProfiles.map((p) => p.source === 'vernimp' ? [
+              profileFirst(caProfiles, profile).map((p) => p.source === 'vernimp' ? [
                 html`<a href="${V.issuingCA.href(p.id)}"><strong>${p.name}</strong></a>`,
                 'VERNIMP CA',
                 environment(p.environment),
@@ -345,6 +442,7 @@
             : V.settingsFields.environment('', { derived: true }),
           { name: 'tlsRootsPem', label: 'Roots that vouch for the CA’s own server', type: 'textarea', advanced: true, mono: true, rows: 3, hint: 'For a private directory, enter the PEM roots that verify its HTTPS server here. The server owner must allow the exact URL and IP in private_acme_directories. Public directories can use system trust.' },
           { name: 'issuerRootsPem', label: 'Roots that issue the certificates', type: 'textarea', advanced: true, mono: true, rows: 3, hint: 'For a private directory, enter the PEM roots that verify the issued certificates here. Fill both fields even if they use the same root. Public issuers can use system trust.' },
+          testCAField,
           { name: 'allowLoopback', label: 'Allow this CA at a loopback address (lab only)', type: 'checkbox', showWhen: (v) => v.environment === 'lab', hint: 'For a CA running on this same computer. Never for a real CA.' },
           ];
         },
@@ -359,10 +457,14 @@
             ...(v.catalogueId ? { catalogueId: v.catalogueId } : {}), ...(v.eabKid || v.eabHmacKey ? { eabKid: v.eabKid || '', eabHmacKey: v.eabHmacKey || '' } : {}) };
           return api.call('createCaProfile', { body, idempotencyKey: keyFor(body) });
         },
-        onSuccess(result, _values, submitter) {
+        onSuccess(result, values, submitter) {
+          const finish = (passed = true) => {
+            if (onSaved) return onSaved(result, passed ? submitter : null);
+            location.hash = '#settings/ca';
+          };
+          if (values.testAfterSave) return checkSavedCA(host, result.id, finish);
           V.forms.created(result, 'CA added.');
-          if (onSaved) return onSaved(result, submitter);
-          else location.hash = '#settings/ca';
+          return finish();
         },
       });
       const drawSummary = () => {
@@ -441,7 +543,7 @@
   V.actions.register('reset-ca', (el) =>
     V.pieces.confirmAction({
       heading: `Reset ${el.dataset.name}`,
-      body: html`<p>Marks the CA as working again and lets VERNIMP use it. Do this <strong>after</strong> you have dealt with the cause: a rejected account, a rate limit, or an order that was abandoned. It orders nothing by itself.</p>`,
+      body: html`<p>Marks the CA as working again and lets VERNIMP use it. Do this <strong>after</strong> you have dealt with the cause: a rejected account, a rate limit, or an order that was abandoned. This keeps the same account key. It orders nothing by itself.</p>`,
       confirm: 'Reset',
       tone: 'danger',
       done: 'The CA can be used again.',
@@ -473,7 +575,7 @@
   const dnsRowActions = (p, provider) => {
     if (!may('manage')) return '';
     const replace = button('Replace credential…', { action: 'replace-dns', data: { id: p.id, name: p.name } });
-    const edits = profileAdmin() && html`${button('Edit zones…', { action: 'edit-dns-zones', data: { id: p.id } })}${removeProfile(p, 'dns')}`;
+    const edits = profileAdmin() && html`${button(provider?.singleZone ? 'Edit zone…' : 'Edit zones…', { action: 'edit-dns-zones', data: { id: p.id } })}${removeProfile(p, 'dns')}`;
     if (provider?.journaledOnly) return edits ? rowMenu(`dns-actions-${p.id}`, p.name, replace, edits) : replace;
     const test = button('Test…', { action: 'test-dns', data: { id: p.id, name: p.name, zones: p.zones.join(' ') } });
     if (p.testCleanup && profileAdmin()) {
@@ -491,12 +593,13 @@
       const [{ dnsProfiles }, { providers }] = await Promise.all([load('dnsProfiles'), load('dnsProviders')]);
       return { dnsProfiles, providers };
     },
-    render({ dnsProfiles, providers }) {
+    render({ dnsProfiles, providers }, { profile } = {}) {
       const actions = html`${addButton('Add a DNS provider', '#settings/dns/new', dnsProfiles.length)}${V.issuanceSettingsButton()}`;
       return html`${settingsTitle('dns', 'Where VERNIMP creates the temporary records that prove you own a name.', actions)}
+        ${profileNote(dnsProfiles, profile)}
         ${panel('DNS providers', dnsProfiles.length
           ? table(['Name', 'Provider', 'Zones', fit('Environment'), fit('State'), ''],
-              dnsProfiles.map((p) => [
+              profileFirst(dnsProfiles, profile).map((p) => [
                 html`<strong>${p.name}</strong>`,
                 html`${providerName(providers, p.provider)}${providers.find((x) => x.id === p.provider)?.labOnly && html`<small>Lab only</small>`}${providers.find((x) => x.id === p.provider)?.journaledOnly && html`<small>${dnsTestHelp}</small>`}`,
                 p.zones.join(', '), environment(p.environment), html`${p.testCleanup && chip('warning', 'Check test record')}${(!p.testCleanup || p.status !== 'ok') && statusChip(p, ['neutral', 'Configured'])}`,
@@ -538,6 +641,14 @@
     return credential;
   }
 
+  // Keep the API's array shape even when the provider takes a single zone.
+  const singleZoneField = (value) => ({
+    name: 'zones', label: 'Zone', type: 'text', required: true, value,
+    hint: 'Enter one zone, such as example.org. Use a separate profile for each zone. The server decides the environment from the zone.',
+    validate: (zone) => /[\s,;]/.test(zone) ? 'Enter exactly one zone.' : '',
+  });
+  const zoneList = (zones) => Array.isArray(zones) ? zones : [zones];
+
   views['settings-dns-new'] = {
     base: '#settings/dns',
     title: 'New DNS provider',
@@ -560,11 +671,11 @@
             { name: 'name', label: 'Name', type: 'text', required: true, hint: '1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.' },
             { name: 'provider', label: 'Provider', type: 'select', required: true, value: providers.length === 1 ? providers[0].id : '',
               options: providers.map((x) => ({ value: x.id, label: x.labOnly ? `${x.displayName} (lab only)` : x.displayName })),
-              hint: chosen?.labOnly ? 'This provider works only against a server in the lab, so what you add here is a lab provider.'
+              hint: [chosen?.labOnly ? 'This provider works only against a server in the lab, so what you add here is a lab provider.'
                 : chosen?.id === 'rfc2136' ? 'Checks propagation at the zone’s name servers and removes only the TXT value it wrote.'
                 : chosen?.id === 'cloudflare' ? 'Checks propagation at the zone’s name servers when available and removes only the TXT record it wrote.'
-                : 'What VERNIMP asks for below depends on the provider.' },
-            { name: 'zones', label: 'Zones', type: 'list', required: true, rows: 3, hint: chosen?.labOnly
+                : 'What VERNIMP asks for below depends on the provider.', V.evidence?.dns.get(chosen?.id)].filter(Boolean).join(' ') },
+            chosen?.singleZone ? singleZoneField() : { name: 'zones', label: 'Zones', type: 'list', required: true, rows: 3, hint: chosen?.labOnly
                 ? 'One zone per line, for example example.net. Only names inside these zones can be proven with this provider.'
                 : 'One zone per line, for example example.net. Only names inside these zones can be proven with this provider. The server decides the environment from the zones: staging when every zone is one the server lists as a staging zone, production otherwise. In production nothing is ordered, delivered or changed until an administrator has named it in an approval.' },
             ...dnsFields(chosen),
@@ -574,7 +685,7 @@
         async onSubmit(v, { keyFor }) {
           const chosen = providers.find((x) => x.id === v.provider);
           const credential = dnsCredential(chosen, v);
-          const body = { name: v.name, provider: v.provider, zones: v.zones, credential, allowLoopback: !!v.allowLoopback };
+          const body = { name: v.name, provider: v.provider, zones: zoneList(v.zones), credential, allowLoopback: !!v.allowLoopback };
           try {
             return await api.call('createDnsProfile', { body, idempotencyKey: keyFor(body) });
           } catch (error) {
@@ -615,13 +726,14 @@
     if (!profileAdmin()) return;
     const p = V.current.data.dnsProfiles.find((profile) => profile.id === el.dataset.id);
     if (!p) return;
+    const single = V.current.data.providers?.find((provider) => provider.id === p.provider)?.singleZone;
     settingsDialog({
-      id: 'edit-dns-zones', heading: `Edit zones for ${p.name}`,
-      intro: `Only unused profiles can change zones. This profile must stay in ${p.environment}. Saving replaces its zone list and keeps the stored credential. No DNS records change.`,
-      fields: [{ name: 'zones', label: 'Zones', type: 'list', value: p.zones, rows: 4, required: true,
+      id: 'edit-dns-zones', heading: `Edit ${single ? 'zone' : 'zones'} for ${p.name}`,
+      intro: `Only unused profiles can change zones. This profile must stay in ${p.environment}. Saving keeps the stored credential. No DNS records change.`,
+      fields: [single ? singleZoneField(p.zones[0]) : { name: 'zones', label: 'Zones', type: 'list', value: p.zones, rows: 4, required: true,
         hint: 'Enter one zone per line, such as example.org. The credential can be used for names in these zones. For a different environment, add a separate profile.' }],
-      submit: 'Save zones', done: 'Zones saved. Check the DNS plan before issuing a certificate.',
-      request: (v) => api.call('setDnsZones', { params: { id: p.id }, body: { expectedZones: p.zones, zones: v.zones } }),
+      submit: single ? 'Save zone' : 'Save zones', done: 'DNS profile saved. Check the DNS plan before issuing a certificate.',
+      request: (v) => api.call('setDnsZones', { params: { id: p.id }, body: { expectedZones: p.zones, zones: zoneList(v.zones) } }),
     });
   });
 
@@ -687,13 +799,18 @@
   });
 
   // ---- target connections ---------------------------------------------------------------------
+  const connectionStatus = (p, adapter) => {
+    if (p.status !== 'ok') return STATUS_WORDS[p.status] || ['warning', p.status];
+    if (p.notContactedSinceRestore) return ['neutral', 'Awaiting check'];
+    if (adapter?.capabilities.in_process) return ['success', 'Ready'];
+    if (!p.deviceIdentity) return ['neutral', 'Not contacted yet'];
+    if (isCertificateCredential(adapter, p.config)) return ['success', 'Identity verified'];
+    return STATUS_WORDS.ok;
+  };
   const connectionState = (p, adapter) => {
-    if (p.status !== 'ok') return statusChip(p);
-    if (p.notContactedSinceRestore) return html`<span title="Not contacted since restore">${chip('neutral', 'Awaiting check')}</span>`;
-    if (adapter?.capabilities.in_process) return chip('success', 'Ready');
-    if (!p.deviceIdentity) return chip('neutral', 'Not contacted yet');
-    if (isCertificateCredential(adapter, p.config)) return chip('success', 'Identity verified');
-    return statusChip(p);
+    const status = connectionStatus(p, adapter);
+    if (p.status !== 'ok' || status === STATUS_WORDS.ok) return statusChip(p);
+    return p.notContactedSinceRestore ? html`<span title="Not contacted since restore">${chip(...status)}</span>` : chip(...status);
   };
   /** What the device said it is at first contact; before that, nothing is known, and the page says so. */
   const deviceCell = (p) =>
@@ -715,19 +832,41 @@
       ? [...(adapter.connection.outbound_hosts || []), ...(adapter.connection.outbound_host_templates || [])
         .filter((entry) => p.config?.[entry.config_key]).map((entry) => `${entry.prefix || ''}${p.config[entry.config_key]}${entry.suffix || ''}`)].join(', ') || 'Set by the adapter'
       : V.model.addressOf(p);
+  const testDevice = (p) => may('manage') && p.status === 'ok' && !api.isSample() &&
+    button('Test connection…', { action: 'test-connection', data: { id: p.id, name: p.name, device: 'yes' } });
+  const stoppedDeliveries = (p) => may('manage') && p.stoppedDeliveries?.length > 0 && html`
+    <div class="notice" role="status">
+      <strong>${p.stoppedDeliveries.length === 1 ? 'One stopped delivery' : `${p.stoppedDeliveries.length} stopped deliveries`}</strong>
+      <p>The credential was replaced. Review each delivery before resuming it.</p>
+      <ul class="plain">${p.stoppedDeliveries.map(d => html`<li class="break">
+        <a href="#consumers/${encodeURIComponent(d.consumerId)}">${d.consumerName}</a> · ${d.certificateName} · Version ${d.versionNumber}
+        <div class="actions">${button(html`Retry delivery…<span class="visually-hidden"> ${d.certificateName} to ${d.consumerName}</span>`,
+          { action: 'retry-credential-delivery', data: { connection: p.id, consumer: d.consumerId, deployment: d.id, job: d.jobId, version: d.versionId } })}</div>
+      </li>`)}</ul>
+    </div>`;
   const connectionActions = (p, adapter, host, { row = false } = {}) => {
-    if (!adapter) return '';
-    if (adapter.capabilities.async_external_actor) return linkButton('Open host', host ? `#hosts/${host.id}` : '#hosts');
-    if (adapter.capabilities.in_process) return '';
-    if (isCertificateCredential(adapter, p.config)) return linkButton(p.deviceIdentity ? 'Manage access' : 'Finish setup', `#consumers/connections/${p.id}`);
+    if (!adapter || adapter.capabilities.in_process) return '';
+    const manage = row && may('manage') && !api.isSample();
+    const menu = (primary, secondary) => manage || secondary ? rowMenu(`connection-actions-${p.id}`, p.name, primary, html`
+      ${manage && linkButton('Edit connection…', `${connectionHref(p.id)}/edit`)}
+      ${secondary}
+      ${manage && !p.inUse && linkButton('Review deletion…', `${connectionHref(p.id)}?review=removal`)}`) : primary;
+    if (adapter.capabilities.async_external_actor) {
+      const open = linkButton('Open host', host ? `#hosts/${host.id}` : '#hosts');
+      const inspect = row && host && V.hostInspection.rowAction(host);
+      return menu(open, inspect);
+    }
+    if (isCertificateCredential(adapter, p.config))
+      return menu(linkButton(p.deviceIdentity ? 'Manage access' : 'Finish setup', connectionHref(p.id)));
     const replace = button('Replace credential…', { action: 'replace-connection', data: { id: p.id, name: p.name, format: adapter.connection ? 'json' : 'token' }, allowed: may('manage'), reason: roleReason('manage') });
     const replaceFirst = p.status === 'credential_rejected' && may('manage');
-    if (adapter.connection && row && !may('manage')) return '';
-    if (adapter.connection) return !row || replaceFirst ? replace : rowMenu(`connection-actions-${p.id}`, p.name, '', replace);
+    if (adapter.connection && row && !manage) return '';
+    if (adapter.connection) return !row ? replace : replaceFirst ? menu(replace) : menu(linkButton('Open', connectionHref(p.id)), replace);
     const pins = html`<a class="button" href="#consumers/connections/${p.id}/pins" aria-label="Pinned keys of ${p.name}">Pinned keys</a>`;
     if (row && !may('manage')) return pins;
-    if (!row) return html`${pins}${replace}`;
-    return rowMenu(`connection-actions-${p.id}`, p.name, replaceFirst ? replace : pins, replaceFirst ? pins : replace);
+    const test = testDevice(p);
+    if (!row) return html`${test}${pins}${replace}`;
+    return menu(replaceFirst ? replace : pins, html`${test}${replaceFirst ? pins : replace}`);
   };
   const pinsCell = (p, adapter) => adapter?.connection ? 'Uses system trust' : adapter?.capabilities.async_external_actor ? 'Managed through host enrollment' : adapter?.capabilities.in_process ? 'Local to this server'
     : p.pins.length ? html`<ul class="plain">${p.pins.map((pin) => html`<li><code class="break">${pin}</code></li>`)}</ul>` : 'Uses a trusted chain';
@@ -740,7 +879,7 @@
       <div><dt>Pinned keys</dt><dd>${pinsCell(p, adapter)}</dd></div>
       <div><dt>Environment</dt><dd>${environment(p.environment)}</dd></div>
       <div><dt>State</dt><dd>${connectionState(p, adapter)}</dd></div>
-    </dl><div class="actions">${V.replacements?.connectionActions(p, adapter, consumer)}${connectionActions(p, adapter, host)}</div>`);
+    </dl><div class="actions">${V.replacements?.connectionActions(p, adapter, consumer)}${connectionActions(p, adapter, host)}</div>${stoppedDeliveries(p)}`);
   }
 
   views.connections = {
@@ -754,24 +893,30 @@
       return { connectionProfiles, adapters, hosts };
     },
     render({ connectionProfiles, adapters, hosts = [] }) {
+      const byType = new Map(adapters.map(a => [a.type, a]));
+      const byConnection = new Map(hosts.filter(h => h.state !== 'revoked').map(h => [h.connection_profile_id, h]));
       return html`${V.consumerTabs('connections')}${title('Connections', 'Connections can be shared by several consumers.', addButton('Add connection', '#consumers/connections/new', connectionProfiles.length))}
         ${panel('All connections', connectionProfiles.length
           ? html`<p class="hint">The device identity is recorded at first contact. A different identity stops writes.</p>
-            ${table(['Connection', 'Address', fit('Device'), fit('Environment'), fit('State'), ''],
-              connectionProfiles.map((p) => {
-                const adapter = adapters.find((a) => a.type === p.adapter);
-                const host = adapter?.capabilities.async_external_actor && hosts.find(h => h.connection_profile_id === p.id && h.state !== 'revoked');
-                const inspect = host && V.hostInspection.rowAction(host);
-                const edit = may('manage') && !api.isSample() && adapter && !adapter.capabilities.in_process &&
-                  linkButton(html`Edit name…<span class="visually-hidden"> ${p.name}</span>`, `${connectionHref(p.id)}/edit`);
+            ${V.inventory.table('connection', connectionProfiles, {
+              columns: ['Connection', 'Address', 'Device', 'Environment', 'State', 'Actions'],
+              caption: 'Connections', placeholder: 'Filter by name, address or type',
+              sorts: [['Type', (a, b) => (byType.get(a.adapter)?.display_name || a.adapter).localeCompare(byType.get(b.adapter)?.display_name || b.adapter)]],
+              describe: p => {
+                const adapter = byType.get(p.adapter);
+                return { name: p.name, state: connectionStatus(p, adapter)[1], extra: [p.adapter, adapter?.display_name,
+                  connectionAddress(p, adapter), byConnection.get(p.id)?.hostname, p.notContactedSinceRestore ? '' : p.deviceIdentity] };
+              },
+              row: p => {
+                const adapter = byType.get(p.adapter);
+                const host = adapter?.capabilities.async_external_actor && byConnection.get(p.id);
                 const actions = connectionActions(p, adapter, host, { row: true });
-                return [html`<a href="#consumers/connections/${p.id}"><strong>${p.name}</strong></a><small>${adapter?.display_name || p.adapter}</small>${identitySummary(p)}`,
+                return [html`<a href="#consumers/connections/${p.id}"><strong>${p.name}</strong></a><small>${adapter?.display_name || p.adapter}</small>${identitySummary(p)}${stoppedDeliveries(p)}`,
                   html`<span class="connection-list-address break">${connectionAddress(p, adapter)}</span>${!adapter?.connection && !adapter?.capabilities.async_external_actor && !adapter?.capabilities.in_process && html`<small>${p.pins.length ? `${p.pins.length} pinned key${p.pins.length === 1 ? '' : 's'}` : 'Uses a trusted chain'}</small>`}`,
                   deviceInTable(p), environment(p.environment), connectionState(p, adapter),
-                  html`<div class="row-actions connection-row-actions">${inspect && edit
-                    ? rowMenu(`connection-actions-${p.id}`, p.name, actions, html`${inspect}${edit}`)
-                    : html`${edit}${actions}${inspect}`}</div>`];
-              }), 'Connections')}`
+                  html`<div class="row-actions connection-row-actions">${actions}</div>`];
+              },
+            })}`
           : empty('No connections yet', 'Add a connection for a firewall or gateway. A Windows or Linux host gets its connection when you enroll it under Hosts.',
             html`${addButton('Add connection', '#consumers/connections/new')}${linkButton('Open Hosts', '#hosts')}`), { count: connectionProfiles.length })}`;
     },
@@ -1497,7 +1642,19 @@
       environment: adapter.connection?.environment || body.environment, config: body.config, certificateCredential: isCertificateCredential(adapter, body.config) };
   }
 
-  V.connections = { panel: connectionPanel, nameField: connectionName, fields: connectionFields, create: createConnection, address: connectionAddress, setupHelp, identitySummary, addressRefusal, explainAddressRefusal };
+  const testOnSave = (adapter) => adapter && !adapter.connection && !adapter.capabilities.in_process && !adapter.capabilities.async_external_actor
+    ? [{ name: 'testAfterSave', label: 'Test connection after saving', type: 'checkbox', column: 'right', transient: true,
+      hint: 'Read the device identity with the saved token. This records first contact and needs no production approval. The connection stays saved if the test fails.' }] : [];
+  async function checkSavedDevice(id) {
+    try {
+      await api.call('testConnection', { params: { id } });
+      return '';
+    } catch (error) {
+      return error.cause?.code === 'credential_rejected' ? 'Credential rejected. Replace the API token in Connections.'
+        : error.cause?.summary || V.forms.explain(error, { write: false });
+    }
+  }
+  V.connections = { panel: connectionPanel, nameField: connectionName, fields: connectionFields, create: createConnection, address: connectionAddress, setupHelp, identitySummary, addressRefusal, explainAddressRefusal, testOnSave, checkSavedDevice, testDevice };
 
   views['connection-new'] = {
     base: '#consumers/connections',
@@ -1523,12 +1680,28 @@
         fields: (v) => [
           connectionName(),
           { name: 'adapter', label: 'Kind of system', type: 'select', required: true, value: defaultKind,
+            hint: V.evidence?.device.get(adapterFor(v)?.type),
             options: adapters.map((a) => ({ value: a.type, label: a.display_name })) },
           ...connectionFields(adapterFor(v), v),
+          ...testOnSave(adapterFor(v)),
         ],
         onSubmit: (v, { keyFor }) => createConnection(adapterFor(v), v.name, v, keyFor),
-        onSuccess(result, _values, submitter) {
-          V.forms.created(result, 'Connection added.');
+        async onSuccess(result, values, submitter) {
+          if (values.testAfterSave && testOnSave(adapterFor(values)).length) {
+            put(host, html`<p role="status">Connection saved. Checking the device identity…</p>`);
+            const problem = await checkSavedDevice(result.id);
+            if (!host.isConnected) return;
+            if (problem) {
+              put(host, html`<p><strong>${result.name}</strong> was saved. The connection test failed.</p>
+                <p class="error-text" role="alert">${problem}</p>
+                <div class="actions"><button type="button" class="primary">Done</button></div>`);
+              const done = $('button', host);
+              done.onclick = () => onSaved(result);
+              done.focus();
+              return;
+            }
+            V.forms.created(result, 'Connection added. The device identity check succeeded.');
+          } else V.forms.created(result, 'Connection added.');
           return onSaved(result, submitter);
         },
       });
@@ -1557,14 +1730,14 @@
     const productionIds = (need.productionObjects || []).filter((s) => s.startsWith('consumer ')).map((s) => s.slice('consumer '.length));
     const names = productionIds.map((id) => consumers.find((c) => c.id === id)?.name || id);
     const why = names.length ? `Production uses this connection: ${names.join(', ')}.` : 'This is a production connection.';
-    const done = portChange ? 'Device identity confirmed. The port and API token were updated for all consumers using this connection.' : 'The credential was replaced. It is stored encrypted and cannot be read back.';
+    const done = portChange ? 'Device identity confirmed. The port and API token were updated for all consumers using this connection.' : 'Credential replaced. Review any stopped deliveries on this connection.';
     V.forms.mount(host, {
       id: 'secret-form',
       labelledBy: 'modal-title',
       intro: html`${needsApproval && html`<p><strong>This needs a single-use approval.</strong> ${why} Review the approval on the next step.</p>`}
         ${portChange ? html`<p>Current address <strong>${V.model.addressOf({ host: portChange.host, port: portChange.current })}</strong></p>
           <p>Enter the token for the new port. VERNIMP checks the certificate and device identity before saving. All consumers keep their bindings. Saved check addresses stay the same. Checks that use the management address follow the new port on the next delivery.</p>`
-          : html`<p>Saving replaces the stored credential. VERNIMP stores the new credential encrypted.</p>`}`,
+          : html`<p>VERNIMP stores the new credential encrypted. Stopped deliveries wait for you to review and retry them.</p>`}`,
       submit: needsApproval ? 'Continue to approval' : portChange ? 'Check and save port' : 'Replace credential',
       onCancel: () => V.ui.requestModalClose(),
       fields: [...(portChange ? [{ name: 'port', label: 'New management port', type: 'number', required: true, min: 1, max: 65535,
@@ -1618,8 +1791,11 @@
   // then activate under an approval. Until activation the current key stays in place.
   const sha256 = async (der) => (der ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', der)), (n) => n.toString(16).padStart(2, '0')).join('') : '');
   const connectionHref = (id) => `#consumers/connections/${encodeURIComponent(id)}`;
-  const connectionManagement = (p) => may('manage') && html`
+  const connectionManagement = (p, review) => may('manage') && html`
     ${linkButton('Edit connection', `${connectionHref(p.id)}/edit`)}
+    ${review && !api.isSample() && html`<p role="status">${p.inUse
+      ? 'This connection is now in use. You cannot delete it.'
+      : 'Review the connection before deleting it. Deletion also removes the saved credential.'}</p>`}
     ${!p.inUse && button('Delete connection…', { action: 'delete-connection' })}`;
   views.connection = {
     section: 'consumers', parent: ['consumers/connections', 'Connections'], title: (d) => d.profile.name,
@@ -1643,11 +1819,11 @@
         ? `#consumers/${encodeURIComponent(consumer)}/bind${certificate ? '?certificate=' + encodeURIComponent(certificate) : ''}` : '';
       return { profile, adapter, continueBinding, fingerprint: await sha256(der).catch(() => ''), preparedFingerprint: await sha256(prepared).catch(() => '') };
     },
-    render({ profile: p, adapter, host, fingerprint, preparedFingerprint, continueBinding }) {
-      if (!isCertificateCredential(adapter, p.config)) return html`${title(p.name, adapter?.display_name, connectionManagement(p))}${connectionPanel(p, adapter, host)}`;
+    render({ profile: p, adapter, host, fingerprint, preparedFingerprint, continueBinding }, { reviewRemoval } = {}) {
+      if (!isCertificateCredential(adapter, p.config)) return html`${title(p.name, adapter?.display_name, connectionManagement(p, reviewRemoval))}${connectionPanel(p, adapter, host)}`;
       const base = `/api/v1/connection-profiles/${encodeURIComponent(p.id)}/credential-certificate`;
       const manage = (label, action, extra = {}) => button(label, { action, data: { id: p.id }, allowed: may('manage'), reason: roleReason('manage'), ...extra });
-      return html`${title(p.name, adapter.display_name, connectionManagement(p))}
+      return html`${title(p.name, adapter.display_name, connectionManagement(p, reviewRemoval))}
         ${panel('Credential certificate', html`${identitySummary(p)}
           ${!p.deviceIdentity && setupHelp(adapter)}
           <p><strong>This is the certificate VERNIMP signs in with.</strong> Only the public certificate can be downloaded. The private key never leaves VERNIMP.</p>
@@ -1734,7 +1910,18 @@
     });
   });
   V.actions.register('test-connection', (el) => {
+    el.closest?.('[popover]')?.hidePopover();
     const context = V.actions.context(el);
+    if (el.dataset.device) {
+      const { id, name } = el.dataset;
+      return V.approvals.perform({
+        heading: `Test the connection to ${name}`, confirm: 'Test connection', hasKey: false,
+        body: html`<p>VERNIMP reads the device identity with the saved API token and records it on first contact. This read needs no production approval.</p>
+          <p>The test leaves device settings and deliveries unchanged. If the device rejects the token, replace it before testing again.</p>`,
+        request: () => ['testConnection', { params: { id } }],
+        done: 'The device identity check succeeded. Write access and live certificates were not tested.',
+      }).finally(() => context ? context.reload() : V.app.reload());
+    }
     const p = context?.data.connectionProfiles.find((profile) => profile.id === el.dataset.id) || thisConnection();
     return V.approvals.perform({
       heading: `Test the connection ${p.name}`, confirm: 'Test connection', hasKey: false,

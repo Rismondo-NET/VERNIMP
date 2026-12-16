@@ -1,5 +1,7 @@
 # toolchains and build output
 /.tools/
+/experimental/
+/reviews/
 /dist/
 /bin/
 *.bundle

@@ -102,13 +102,17 @@ func (s *Server) listApprovals(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	names, err := s.approvalNames(c, all...)
-	if err != nil {
-		return failed(err)
+	global := authz.VisibleOwner(c.r.Context(), "")
+	var names map[string]string
+	if global {
+		names, err = s.approvalNames(c, all...)
+		if err != nil {
+			return failed(err)
+		}
 	}
 	out := make([]approvalView, 0, len(all))
 	for _, a := range all {
-		if !authz.VisibleOwner(c.r.Context(), "") {
+		if !global {
 			view, visible, err := s.teamApprovalView(c, a)
 			if err != nil {
 				return failed(err)
@@ -120,7 +124,11 @@ func (s *Server) listApprovals(c *call) (int, any, error) {
 		}
 		out = append(out, s.viewApproval(a, names))
 	}
-	return ok(map[string]any{"approvals": out, "limits": lifetimeLimits()})
+	labels, err := s.approvalLabels(c.r.Context(), out, names)
+	if err != nil {
+		return failed(err)
+	}
+	return ok(map[string]any{"approvals": out, "limits": lifetimeLimits(), "objectLabels": labels})
 }
 
 // createApproval gives an approval. It is the one place where a production
@@ -342,6 +350,7 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 		CAProfileID   string                       `json:"caProfileId"`
 		ACMEProfileID string                       `json:"acmeProfileId"`
 		ACMEAccountID string                       `json:"acmeAccountId"`
+		ReasonCode    *int                         `json:"reasonCode"`
 		CAFingerprint string                       `json:"caFingerprint"`
 		SignedCA      *issuingca.SignedCertificate `json:"signedCa"`
 		VersionID     string                       `json:"versionId"`
@@ -371,7 +380,7 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 		BindingID: in.BindingID, DeploymentID: in.DeploymentID, ConnectionID: in.ConnectionID, DNSID: in.DNSProfileID, JobID: in.JobID, WorkerHostID: in.WorkerHostID,
 		AdoptionEnvironment: in.AdoptionEnvironment, AgentVersion: in.AgentVersion, AgentSHA256: in.AgentSHA256,
 		CAProfileID: in.CAProfileID, ACMEProfileID: in.ACMEProfileID, ACMEAccountID: in.ACMEAccountID, CAFingerprint: in.CAFingerprint, SignedCA: in.SignedCA,
-		VersionID: in.VersionID, BindingKind: in.BindingKind, BindingParams: in.BindingParams, MCPPreview: in.MCPPreview,
+		RevocationReason: in.ReasonCode, VersionID: in.VersionID, BindingKind: in.BindingKind, BindingParams: in.BindingParams, MCPPreview: in.MCPPreview,
 		TemplateAssignment: in.TemplateAssignment}
 	if err := s.checkTeamApprovalQuestion(c, question); err != nil {
 		return failed(err)

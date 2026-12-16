@@ -820,8 +820,10 @@ func TestAFirstSetupIsNeverTheTargetOfARollback(t *testing.T) {
 	if err != nil || !first {
 		t.Fatalf("initializationDelivery = %v, %v", first, err)
 	}
-	if f.s.RollbackAvailable(t.Context(), "cons", "cert") {
-		t.Fatal("the console offers a rollback of a first setup")
+	for _, id := range []string{"", "bind"} {
+		if f.s.RollbackAvailable(t.Context(), store.Binding{ID: id, ConsumerID: "cons", CertificateID: "cert"}) {
+			t.Fatal("the console offers a rollback of a first setup")
+		}
 	}
 	f.exec(`UPDATE deployments SET state='needs_attention' WHERE id=?`, dep.ID)
 	if f.s.DeploymentRollbackAvailable(t.Context(), dep) {

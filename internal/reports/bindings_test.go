@@ -55,7 +55,7 @@ func TestCountBindingsCountsPausedConsumersWithinVisibleBindings(t *testing.T) {
 			[]string{"b1", "b2", "b3", "b4"}, 4, 3, 4},
 	} {
 		var ids []string
-		counts, err := CountBindings(tt.ctx, q, "cert", "", &ids)
+		counts, err := CountBindings(tt.ctx, q, "cert", "", &ids, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", tt.name, err)
 		}
@@ -68,7 +68,7 @@ func TestCountBindingsCountsPausedConsumersWithinVisibleBindings(t *testing.T) {
 	if _, err := q.ExecContext(ctx, `UPDATE consumers SET paused=0 WHERE id='paused-a'`); err != nil {
 		t.Fatal(err)
 	}
-	counts, err := CountBindings(ctx, q, "cert", "", nil)
+	counts, err := CountBindings(ctx, q, "cert", "", nil, nil)
 	if err != nil || counts.Total != 4 || counts.Paused != 1 {
 		t.Fatalf("after resuming a consumer: %+v, %v", counts, err)
 	}

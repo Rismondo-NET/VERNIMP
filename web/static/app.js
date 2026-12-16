@@ -16,6 +16,9 @@
   const TOP = ['overview', 'certificates', 'consumers', 'hosts', 'deployments', 'jobs', 'alerts', 'approvals', 'history', 'requests'];
   const SETTINGS = ['ca', 'acme', 'dns', 'policy', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'address', 'devices', 'updates', 'mcp'];
 
+  const requestId = /^(?:drq|req)_[0-9a-f]{24}$/;
+  const requestedDestination = /^[a-z_]{1,32}$/;
+
   // A prerequisite editor may only return to one of the two certificate forms.
   function resumeCertificate(selected) {
     const target = selected.get('for');
@@ -24,6 +27,10 @@
     const query = new URLSearchParams();
     for (const key of consoleTLS ? ['name', 'consumer'] : ['consumer', 'host', 'kind', 'place']) {
       if (selected.get(key)) query.set(key, selected.get(key));
+    }
+    if (!consoleTLS && query.has('consumer')) {
+      if (requestId.test(selected.get('request') || '')) query.set('request', selected.get('request'));
+      if (requestedDestination.test(selected.get('requested') || '')) query.set('requested', selected.get('requested'));
     }
     const base = consoleTLS ? '#settings/address/certificate/new' : '#certificates/new';
     const resume = query.toString() ? base + '?' + query : base;
@@ -37,8 +44,9 @@
     const selected = new URLSearchParams(query);
     // `requested` is the destination a device request asked for; it travels with the pairing so every
     // step can say what was asked. Only a destination word is accepted.
-    const pairing = () => ({ ...Object.fromEntries(['connection', 'kind', 'place'].map((key) => [key, selected.get(key) || ''])),
-      requested: /^[a-z_]{1,32}$/.test(selected.get('requested') || '') ? selected.get('requested') : '' });
+    const requestLink = requestId.test(selected.get('request') || '') ? { request: selected.get('request') } : {};
+    const pairing = () => ({ ...requestLink, ...Object.fromEntries(['connection', 'kind', 'place'].map((key) => [key, selected.get(key) || ''])),
+      requested: requestedDestination.test(selected.get('requested') || '') ? selected.get('requested') : '' });
     const [a, b, c, d] = parts;
     const role = V.app.session?.user?.role;
     if (role === 'requester' && (a !== 'requests' || b)) {
@@ -48,7 +56,7 @@
       return { name: 'certificates', params: {}, redirect: '#certificates' };
     }
     if (role === 'scoped' && a === 'hosts' && !b) {
-      return { name: 'team-hosts', params: {} };
+      return { name: 'team-hosts', params: { host: selected.get('host') || '' } };
     }
     if (a === 'hosts' && !b && selected.get('show') === 'ldaps' && V.ui.may('read'))
       return { name: 'ldaps', params: { group: selected.get('group') || '' } };
@@ -66,6 +74,8 @@
         if (!d) return { name: 'console-certificate', params };
       }
       if (b === 'setup' && !c) return { name: 'settings-setup', params: {} };
+      if (['dns', 'ca'].includes(b) && !c && selected.has('profile'))
+        return { name: `settings-${b}`, params: { profile: selected.get('profile') } };
       if (b === 'ca' && c === 'adcs' && d && parts.length === 4)
         return { name: 'settings-ca-adcs', params: d === 'new' ? resumeCertificate(selected) : { id: d } };
       if (b === 'ca' && c === 'vernimp' && d && parts.length === 4) {
@@ -86,6 +96,8 @@
       return { name: 'not-found', params: {} };
     }
     if (a === 'certificates' && b === 'new' && !c) return editor('certificates', 'certificate-new', { ...pairing(), consumer: selected.get('consumer') || '', host: selected.get('host') || '' });
+    if (a === 'certificates' && b === 'incident' && !c)
+      return V.ui.may('manage') && !api.isSample() ? { name: 'incident', params: {} } : { name: 'certificates', params: {}, redirect: '#certificates' };
     if (a === 'certificates' && b === 'sign-csr' && !d) {
       const params = selected.has('machine') ? { machine: selected.get('machine') } : {};
       return c ? { name: 'csr-review', params: { id: c, ...params } } : { name: 'csr-new', params };
@@ -104,7 +116,8 @@
       if (d === 'pins' && parts.length === 4) return { name: 'connection-pins', params: { id: c } };
       if (d === 'edit' && parts.length === 4) return { ...editor('connection', 'connection-edit', { id: c }), params: { id: c } };
       if (!d) return { name: 'connection', params: { id: c, ...(V.ui.may('manage') && selected.has('consumer')
-        ? { consumer: selected.get('consumer'), certificate } : {}) } };
+        ? { consumer: selected.get('consumer'), certificate } : {}),
+        ...(V.ui.may('manage') && !api.isSample() && selected.get('review') === 'removal' ? { reviewRemoval: true } : {}) } };
     }
     if (a === 'consumers' && b === 'retention' && !c)
       return { name: V.ui.may('manage') ? 'retention' : 'not-found', params: { consumer: selected.get('consumer') || '', state: selected.get('state') || '' } };
@@ -116,7 +129,7 @@
         ...(selected.get('setup') === '1' ? { setup: '1' } : {}),
         ...(/^[A-Za-z0-9_.-]{1,128}$/.test(selected.get('check') || '') ? { check: selected.get('check') } : {}) } };
     if (a === 'requests' && !b && selected.has('host')) return { name: 'requests', params: { host: selected.get('host').slice(0, 253),
-      device: selected.get('device') || '', destination: selected.get('destination') || '' } };
+      ...requestLink, device: selected.get('device') || '', destination: selected.get('destination') || '' } };
     if (a === 'hosts' && b && c === 'certificates' && parts.length === 4 &&
         /^[a-f0-9]{64}$/i.test(d) && V.ui.may('read') && !api.isSample())
       return { name: 'host-certificate', params: { id: b, fingerprint: d.toLowerCase(), inspection: selected.get('inspection') || '' } };
@@ -190,8 +203,7 @@
     document.title = `${name} · VERNIMP`;
   }
 
-  // The finder searches static routes only. Resource access, team grants and
-  // confirmations are still checked in the destination and by the server.
+  // Page shortcuts and inventory results only navigate. The destination checks access again.
   const sectionHints = {
     overview: 'Work that needs attention and upcoming expiry',
     certificates: 'Versions, renewal dates and bindings',
@@ -218,7 +230,7 @@
         ['Create manual CSR', 'Prepare a certificate signing request for an external issuer', V.monitor.manualHref()],
       );
       if (!api.isSample()) tasks.push(
-        ['Remove a certificate', 'Choose Remove to archive it. This does not delete keys or revoke issued copies.', '#certificates'],
+        ['Remove a certificate', 'Choose More, then Remove to archive it. This does not delete keys or revoke issued copies.', '#certificates'],
         ['Console address', 'HTTPS certificate, MCP, Windows agent links, sign-in and public_url', '#settings/address'],
         ['Device addresses', 'Allowed IP addresses for devices, checks and agents', '#settings/devices'],
         ['Network ranges', 'Review allowed addresses for Discovery', '#discovery/sources'],
@@ -251,30 +263,28 @@
   function findTask() {
     if (!app.session || app.expired || $('#shell').hidden || $('#find-task').hidden || $('#modal').open) return;
     const tasks = taskRoutes();
+    const scope = V.ui.role() === 'scoped' ? 'tasks, pages, team certificates, consumers and hosts'
+      : 'tasks, pages, certificates, consumers, hosts and connections';
     const root = openModal(html`<section class="task-finder">
-      <h2 id="modal-title">Find a task</h2>
-      <input id="task-query" type="search" aria-label="Search tasks and pages" autocomplete="off" maxlength="80"
-        placeholder="Search tasks and pages" aria-controls="task-results" />
-      <p class="muted" role="status"></p><ul id="task-results"></ul>
+      <h2 id="modal-title">Find a task or object</h2>
+      <input id="task-query" type="search" aria-label="Search ${scope}" autocomplete="off" spellcheck="false" maxlength="256"
+        placeholder="Search by name, DNS name or task" aria-controls="task-results" aria-describedby="task-scope" />
+      <p class="muted" id="task-scope">Search ${scope}.</p>
+      <p class="muted" role="status" aria-atomic="true"></p><ul id="task-results"></ul>
     </section>`);
     const query = $('#task-query', root);
     const results = $('#task-results', root);
-    function filter() {
-      const words = query.value.toLowerCase().trim().split(/\s+/);
-      const visible = tasks.filter(([label, hint]) => words.every((word) => (label + ' ' + hint).toLowerCase().includes(word)));
-      $('[role=status]', root).textContent = visible.length
-        ? `${visible.length} ${visible.length === 1 ? 'result' : 'results'}` : 'No results. Try a different task or page name.';
-      put(results, visible.map(([label, hint, href]) => html`<li><a href="${href}"><strong>${label}</strong><span>${hint}</span></a></li>`));
-      results.scrollTop = 0;
-    }
-    query.addEventListener('input', filter);
+    V.inventory.finder(root, tasks);
     results.addEventListener('click', (event) => {
       const link = event.target.closest('a');
       if (link && link.hash === location.hash) closeModal();
     });
     $('.task-finder', root).addEventListener('keydown', (event) => {
       if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
-      if (event.key === 'Enter' && event.target === query) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeModal();
+      } else if (event.key === 'Enter' && event.target === query) {
         event.preventDefault();
         results.querySelector('a')?.click();
       } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
@@ -284,7 +294,6 @@
         (links[next] || query).focus();
       }
     });
-    filter();
     query.focus();
   }
 
@@ -292,7 +301,9 @@
     if (element.matches('details[data-detail] > summary')) {
       return `details[data-detail="${CSS.escape(element.parentElement.dataset.detail)}"] > summary`;
     }
-    for (const name of ['data-action', 'href', 'id'])
+    const menu = element.closest('.connection-more[popover]');
+    if (menu) return `[popovertarget="${CSS.escape(menu.id)}"]`;
+    for (const name of ['data-action', 'href', 'id', 'popovertarget'])
       if (element.hasAttribute(name)) {
         const extra = ['data-id', 'data-binding', 'data-consumer', 'data-job'].map((n) => (element.hasAttribute(n) ? `[${n}="${CSS.escape(element.getAttribute(n))}"]` : '')).join('');
         return `[${name}="${CSS.escape(element.getAttribute(name))}"]${extra}`;
@@ -313,6 +324,7 @@
       if (detail) detail.open = true;
     }
     if (focusKey) main.querySelector(focusKey)?.focus({ preventScroll: true });
+    V.inventory.bind(main, current.data);
     view.bind?.(main, current.data, current.params);
   }
 
@@ -686,6 +698,11 @@
     const el = event.target.closest('[data-action]');
     if (!el || el.disabled || !V.actions.has(el.dataset.action)) return;
     event.preventDefault();
+    const menu = el.closest('.connection-more[popover]');
+    if (menu?.matches(':popover-open')) {
+      menu.hidePopover();
+      document.querySelector(`[popovertarget="${CSS.escape(menu.id)}"]`)?.focus({ preventScroll: true });
+    }
     V.actions.run(el.dataset.action, el);
   }
 
@@ -852,17 +869,27 @@
     // Each sign-in choice is its own, starts unchecked and is sent only when ticked: none implies another.
     const CHOICES = ['orderInstallConfirm', 'hostAdoptionConfirm', 'renewalConfirm'];
     const clearChoices = () => CHOICES.forEach((name) => { if (form[name]) form[name].checked = false; });
+    const syncChoices = () => {
+      clearChoices();
+      if (!form.source) return;
+      const ldap = form.source.value === 'ldap';
+      $('#signin-admin-options', form).hidden = ldap;
+      $('#signin-ldap-confirm', form).hidden = !ldap;
+    };
     if (form.source) form.source.onchange = () => {
       form.password.value = '';
-      clearChoices();
+      syncChoices();
     };
-    form.addEventListener('reset', () => setTimeout(clearChoices));
+    form.addEventListener('reset', () => setTimeout(syncChoices));
     form.onsubmit = async (event) => {
       event.preventDefault();
       if (submit.disabled) return;
+      $('#sign-in-status', form)?.remove();
       const body = { username: form.username.value.trim(), password: form.password.value };
       if (form.source) body.source = form.source.value;
-      for (const name of CHOICES) if (form[name]?.checked === true) body[name] = true;
+      if (body.source !== 'ldap') {
+        for (const name of CHOICES) if (form[name]?.checked === true) body[name] = true;
+      }
       if (!body.username || !body.password) {
         error.textContent = 'Enter your user name and your password.';
         return;

@@ -22,9 +22,7 @@ func orderInstallLogin(w *world, directory bool) *client {
 	const path = "/api/v1/session"
 	out := c.must(200, "POST", path, with(input, "orderInstallConfirm", true))
 	c.csrf, _ = out["csrfToken"].(string)
-	if out["orderInstallConfirm"] != true || c.must(200, "GET", path, nil)["orderInstallConfirm"] != true {
-		w.t.Fatal("sign-in choice unavailable in the new session")
-	}
+	wantChoices(w.t, c, out, !directory, false, false)
 	return c
 }
 
@@ -59,15 +57,17 @@ func TestOrderInstallConfirmationOnlyForSelectedSessionAndAction(t *testing.T) {
 	c.must(403, "POST", approvals, with(confirm, "action", "force_renew"))
 }
 
-func TestOrderInstallConfirmationLDAPDoesNotRebind(t *testing.T) {
+func TestOrderInstallConfirmationLDAPRequiresFreshBind(t *testing.T) {
 	w := productionWorld(t, options{noBinding: true})
 	d, _ := setUpLDAP(w, w.admin())
 	c := orderInstallLogin(w, true)
 	binds := d.Binds.Load()
 	body := map[string]any{"kind": "single_use", "action": "issue", "objects": []map[string]string{{"type": "certificate", "id": w.certID}}, "confirmWithSession": true}
-	c.must(201, "POST", approvals, body)
-	if d.Binds.Load() != binds {
-		t.Fatal("unexpected second LDAP bind")
+	c.must(403, "POST", approvals, body)
+	delete(body, "confirmWithSession")
+	c.must(201, "POST", approvals, with(body, "password", ldapdouble.Password))
+	if d.Binds.Load() <= binds {
+		t.Fatal("missing second LDAP bind")
 	}
 	w.clk.Advance(time.Hour)
 	c.must(401, "POST", approvals, body)
@@ -171,6 +171,8 @@ func TestOrderInstallConfirmationOnProductionRequest(t *testing.T) {
 	path := "/api/v1/requests/" + request + "/approve"
 	input := map[string]any{"confirmWithSession": true}
 	admin.must(403, "POST", path, input)
+	setUpLDAP(w, admin)
+	orderInstallLogin(w, true).must(403, "POST", path, input)
 	reviewer := orderInstallLogin(w, false)
 	reviewer.must(400, "POST", path, with(input, "ownPassword", adminPassword))
 	reviewer.must(200, "POST", path, input)
@@ -196,6 +198,8 @@ func TestOrderInstallConfirmationInstallPreparedRelease(t *testing.T) {
 	respondUpdate(t, dir, updates.Status{State: updates.Prepared, Installed: s.Version, Candidate: &candidate, ChangedAt: w.clk.Now()})
 	const path = "/api/v1/updates/install"
 	other.must(403, "POST", path, input)
+	setUpLDAP(w, other)
+	orderInstallLogin(w, true).must(403, "POST", path, input)
 	c.must(400, "POST", path, selection)
 	c.must(400, "POST", path, with(input, "password", adminPassword))
 	c.must(202, "POST", path, input)

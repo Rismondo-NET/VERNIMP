@@ -13,11 +13,11 @@
     { id: 'sources', label: 'Certificate sources', heading: 'Choose certificate sources', href: '#settings/ca', reads: ['caProfiles', 'caCatalogue', 'dnsProfiles', 'certificates', 'jobs', 'hosts'] },
     { id: 'dns', label: 'DNS validation', heading: 'Set up DNS validation', href: '#settings/dns', reads: ['dnsProfiles', 'dnsProviders'] },
     { id: 'targets', label: 'Targets', heading: 'Choose where certificates go', href: '#consumers', reads: ['adapters', 'consumers', 'connectionProfiles', 'hosts', 'discoveryScanJobs', 'discoverySources', 'certificates'] },
-    { id: 'notifications', label: 'Notifications', heading: 'Choose how to receive alerts', href: '#settings/notifications', reads: ['notificationChannels', 'notificationKinds', 'notificationRules', 'notificationOutbox', 'certificates'] },
+    { id: 'notifications', label: 'Notifications', heading: 'Choose how to receive alerts', href: '#settings/notifications', reads: ['notificationChannels', 'notificationKinds', 'notificationRules', 'notificationOutbox', 'certificates', 'teams'] },
     { id: 'policies', label: 'Policies', heading: 'Review automation policies', href: '#settings/policy', reads: ['mcpSettings', 'approvals', 'policy', 'discoveryPolicy'] },
     { id: 'review', label: 'Review', heading: 'Review your setup' },
   ];
-  const statusText = { saved: 'Saved', deferred: 'Set up later', untouched: 'Not started' };
+  const statusText = { saved: 'Reviewed', deferred: 'Deferred', untouched: 'Not reviewed' };
   const available = () => !api.isSample() && V.app.session?.user?.role === 'admin';
   V.setupGuide = {
     async shouldOpen() {
@@ -74,7 +74,7 @@
   const listHost = (name, body) => html`<div data-setup-list="${name}">${body}</div>`;
 
   const notificationData = (values) => values.notificationKinds && values.notificationChannels && values.notificationRules && values.notificationOutbox
-    ? { ...values.notificationKinds, ...values.notificationChannels, ...values.notificationRules, ...values.notificationOutbox, certificates: values.certificates?.certificates || [] }
+    ? { ...values.notificationKinds, ...values.notificationChannels, ...values.notificationRules, ...values.notificationOutbox, certificates: values.certificates?.certificates || [], teams: values.teams?.teams || [] }
     : null;
   const dnsState = (profile, results) => {
     if (profile.testCleanup || results.get(profile.id)?.cleanupPending) return html`${chip('warning', 'Check test record')} <a href="#settings/dns">Review cleanup in DNS providers</a>`;
@@ -96,6 +96,7 @@
       : p.accountRegistered ? 'ACME account registered' : 'No ACME account registration recorded';
     const manage = ca?.pendingGeneration ? 'Upload signed certificate…' : ca && !ca.activeGeneration ? 'Activate CA…' : '';
     return html`<p>${p.adcs ? `Microsoft AD CS · ${p.adcs.template}` : p.source === 'vernimp' ? issuingState[ca?.status] || 'Signing state unavailable' : p.source === 'manual' ? 'Manual CSR' : acme}</p>
+      ${p.source === 'acme' && actionButton('Test directory…', { action: 'test-ca', data: { id: p.id, name: p.name } })}
       ${manage && actionButton(manage, { action: 'setup-issuing-ca', data: { id: p.id } })}`;
   });
   const nonProduction = (profile) => ['lab', 'staging'].includes(profile.environment);
@@ -126,7 +127,7 @@
       return html`<p>${V.model.setupDelivery(c).note}${c.renewalSource !== 'manual' && ' Review all destinations before issuing. An order can start deliveries to existing bindings.'}</p>${open}`;
     const bindings = detail.bindings.filter((b) => b.certificateId === c.id);
     if (!bindings.length) return html`<p>Version ${c.currentVersion} is available. Add a binding to authorize this service to receive it.
-      Choose an endpoint with the right host, port and TLS name (SNI).</p>
+      For a live test, choose a TLS service and confirm its host, port and TLS name (SNI). Choose Save only to preview before delivery. Save and deliver can change the service immediately.</p>
       <div class="actions">${linkButton('Review a new binding', `${consumerHref}/bind?certificate=${encodeURIComponent(c.id)}`, 'primary')}
         ${linkButton('Open certificate', certHref)}</div>`;
     return html`<p>Version ${c.currentVersion} · ${bindings.length} ${bindings.length === 1 ? 'binding' : 'bindings'} on ${detail.name}</p>
@@ -136,7 +137,7 @@
         const stage = V.model.STAGES.find(([key]) => key === d?.stage)?.[1];
         return html`<li><strong class="break">${binding.label}</strong>
           ${result.ready ? chip('success', 'Verified live') : result.matched ? chip('warning', 'Review trust')
-            : chip('neutral', 'Verification pending')}
+            : chip('neutral', result.readBackOnly ? 'Read-back only' : 'Verification pending')}
           <p>${result.note}</p>
           ${d && html`<p><a href="#deployments/${encodeURIComponent(d.id)}">Delivery of version ${d.versionNumber}</a>
             ${stage && html` · Last recorded stage was ${stage.toLowerCase()}`}
@@ -167,7 +168,7 @@
         ['Certificate', certificates.length ? 'Available' : html`Choose a <a href="#settings/ca">lab or staging CA</a>.
           For ACME, configure <a href="#settings/dns">DNS validation</a> unless the CA already validated every name on this account. Then <a href="#certificates/new">define a test certificate</a>.`],
         ['Consumer', consumers.length ? 'Available' : html`<a href="#consumers/new">Add a test consumer</a> for the system that will use this certificate.`],
-        ['Live check', 'Bind an issued version, preview the delivery and check the served certificate.'],
+        ['Live check', 'Choose Save only, preview the binding, then choose Deliver and check the served certificate.'],
       ]) : html`<div class="setup-checks">
         ${picker('certificate', 'Certificate', certificates, certificate)}
         ${picker('consumer', 'Consumer', consumers, consumer)}
@@ -215,8 +216,10 @@
       ${fixed && html`<div class="actions"><a class="button" href="/api/v1/connection-profiles/${encodeURIComponent(p.id)}/credential-certificate" download="vernimp-connection.cer">Download public credential</a>
         ${actionButton('Test connection…', { action: 'test-connection', data: { id: p.id } })}
         ${linkButton('Inventory and signing certificate', `#consumers/connections/${encodeURIComponent(p.id)}`)}</div>`}
-      ${adapter && !fixed && !adapter.capabilities.async_external_actor &&
-        linkButton('Manage pinned keys', `#consumers/connections/${encodeURIComponent(p.id)}/pins`)}`;
+      ${adapter && !fixed && !adapter.capabilities.async_external_actor && !adapter.capabilities.in_process &&
+        html`<div class="actions">${V.connections.testDevice(p)}
+          ${linkButton('Manage pinned keys', `#consumers/connections/${encodeURIComponent(p.id)}/pins`)}
+          ${linkButton(p.status === 'credential_rejected' ? 'Replace credential…' : 'Manage connection', `#consumers/connections/${encodeURIComponent(p.id)}`)}</div>`}`;
   });
   const consumerList = (values) => list(values.consumers?.consumers, 'No consumers configured.', (item) => html`
     <p>${values.adapters?.adapters.find((a) => a.type === item.adapter)?.display_name || item.adapter}</p>
@@ -295,13 +298,13 @@
     const { values } = data;
     return html`
       ${section('1. Choose a certificate authority',
-        html`Start with Let’s Encrypt staging. For an unlisted ACME issuer that supports DNS-01 or existing authorizations, select <strong>Another ACME CA</strong>. A production profile needs named approval. Some issuers require External Account Binding.
+        html`Start with Let’s Encrypt staging. For an unlisted ACME issuer that supports DNS-01 or existing authorizations, select <strong>Another ACME CA</strong>. Production issuance needs named approval. The optional directory test only reads the directory and needs no approval. Some issuers require External Account Binding.
           If your issuer signs uploaded requests, <a href="#certificates/manual/new">create a manual CSR</a> instead. You’ll need to return the signed certificate at each renewal. Skip this step if you only import certificates.`,
         html`${values.caCatalogue && editor('ca', 'Add an ACME CA')}${editor('issuing-ca', 'Create a VERNIMP CA')}${editor('adcs', 'Add Microsoft AD CS')}`)}
       ${section('2. Review configured sources',
-        'For a VERNIMP CA, activate the root or upload the signed certificate for a subordinate. ACME account registration is recorded after first use.',
+        'For a VERNIMP CA, activate the root or upload the signed certificate for a subordinate. ACME account registration is recorded after first use. To change contact, trust or address settings, edit the profile under Settings → Certificate authorities.',
         html`${listHost('sources', sourceList(values))}
-          ${links(['Manage External Account Binding credentials', '#settings/ca'])}`)}
+          ${links(['Edit ACME profiles', '#settings/ca'], ['Manage External Account Binding credentials', '#settings/ca'])}`)}
       ${section('3. Check issuance',
         'Create an unbound certificate and issue it explicitly to check signing. For ACME, use a lab or staging DNS provider unless the CA already validated every name on this account. You can leave this test until later.',
         html`${testProfiles(values).caProfiles.length ? editor('test-certificate', 'Define a test certificate') : html`<p>Set up an active lab or staging CA.</p>`}
@@ -425,7 +428,7 @@
         ['Active standing approvals', standing ? String(standing.length) : 'Unavailable'],
       ])}
       <p>Use the MCP settings to switch access or either approval requirement off. Open a certificate to approve unattended renewal for the actions and bindings you choose. Standing approvals have no end date by default. You can set an end date, revoke the approval or pause renewal.</p>
-      <p>Set the review period for superseded certificates under Certificate retention. Agent requests normally need a reviewer. Disabling requests or pre-authorizing a specific request is a server administrator policy in the server configuration, outside this guide.</p>
+      <p>Set the review period for superseded certificates under Certificate retention. In <a href="#settings/users">Settings → Users</a>, use Certificate requests to allow or block submissions and approvals. Automatic review requires matching rules in the server configuration.</p>
       ${links(['Certificate retention', '#consumers/retention'], ['Open certificates', '#certificates'], ['Discovery networks and expiry warning', '#discovery/sources'], ['MCP access and approval settings', '#settings/mcp'], ['Review standing approvals', '#approvals'],
         ['Platform update schedule and repository access', '#settings/updates'], ...(api.ENDPOINTS.productionAgentUpdates ? [['Hosts', '#hosts']] : []))}`)}`;
   }
@@ -443,13 +446,13 @@
       notifications: inventory(values.notificationChannels?.channels),
       policies: `MCP ${enabled(values.mcpSettings?.enabled).toLowerCase()}`,
     };
-    return html`<p>${state.finished ? 'Setup was finished. You can return to any settings area below.' : 'Review your saved configuration and see what you chose to set up later.'}</p>
+    return html`<p>${state.finished ? 'Guide finished. These settings reflect the current installation.' : 'Review the current settings. Finishing the guide records your review.'}</p>
       ${firstDelivery(values)}
       <h3>1. Review your settings</h3>
       ${definitions(steps.filter((step) => step.href).map(({ id, label, href }) => [
-        html`<a href="${href}">${label}</a>`, html`${details[id]}<small>${statusText[state.steps[id]]}</small>`,
+        html`<a href="${href}">${label}</a>`, details[id],
       ]))}
-      <p id="setup-deferred"><strong>Set up later</strong> ${deferred.length ? deferred.map((step) => step.label).join(', ') : 'None'}</p>
+      <p id="setup-deferred"><strong>Deferred during the guide</strong> ${deferred.length ? deferred.map((step) => step.label).join(', ') : 'None'}</p>
       <h3>2. Finish and open Overview</h3><p>Finishing records your progress and opens Overview. It issues no certificates, starts no deliveries and changes no targets.</p>`;
   }
 
@@ -497,21 +500,22 @@
     const first = index === 0;
     const last = index === steps.length - 1;
     return html`<div class="setup-layout" data-setup-step="${active.id}">
-      <section class="setup-rail" aria-label="Setup progress">
+      <section class="setup-rail" aria-label="Guide progress">
         <div class="setup-rail-header">
-          <p class="setup-progress-label">Step ${index + 1} of ${steps.length}</p>
+          <p class="setup-progress-label">Guide step ${index + 1} of ${steps.length}</p>
           <button type="button" id="setup-rail-toggle" aria-label="Show steps, current: ${active.label}" aria-expanded="false" aria-controls="setup-steps">${active.label}<span class="setup-chevron" aria-hidden="true"></span></button>
         </div>
         <progress value="${index + 1}" max="${steps.length}" aria-label="Current setup step"></progress>
         <ol class="setup-steps" id="setup-steps">${steps.map((step, i) => {
           const current = i === index;
           const saved = state.steps[step.id] === 'saved';
+          const status = current ? last && state.finished ? 'Finished' : 'In progress' : statusText[state.steps[step.id]];
           return html`<li ${current && html`aria-current="step"`}>
             <span class="setup-step-number" aria-hidden="true">${!current && saved ? '✓' : i + 1}</span>
-            <span>${step.label}<small>${current ? 'In progress' : statusText[state.steps[step.id]]}</small></span>
+            <span>${step.label}<small>${status}</small></span>
           </li>`;
         })}</ol>
-        <p class="setup-rail-note">Your progress is saved.<br />Optional steps can wait.</p>
+        <p class="setup-rail-note">Reviewed means you visited the step. Check each service separately.</p>
       </section>
       <section class="panel setup-panel" aria-labelledby="setup-heading">
         <h2 id="setup-heading" tabindex="-1">${active.heading}</h2>
@@ -553,7 +557,10 @@
     }
     layout.addEventListener('vernimp:form-busy', (event) => {
       if (event.detail) savingForms.add(event.target);
-      else savingForms.delete(event.target);
+      else {
+        savingForms.delete(event.target);
+        if (event.target.querySelector('[data-ca-done]')) syncPrimary();
+      }
       syncControls();
     });
     function syncPrimary() {

@@ -237,7 +237,7 @@ func (s *Service) refreshEndpoints(ctx context.Context, tx *sql.Tx, deploymentID
 		return err
 	}
 	for _, b := range bindings {
-		if kind, ok := adapter.Manifest().BindingKind(b.Kind); !ok || kind.EndpointFromTarget {
+		if kind, ok := adapter.Manifest().BindingKind(b.Kind); !ok || kind.EndpointFromTarget || kind.ReadBackOnly {
 			continue
 		}
 		if err := store.SetDeploymentBindingEndpoints(ctx, tx, dep.ID, b.ID, b.Endpoints, false); err != nil {
@@ -258,6 +258,12 @@ func (s *Service) probeBinding(ctx context.Context, actor, consumerID, bindingID
 	consumer, b, kind, err := s.placedBinding(ctx, consumerID, bindingID)
 	if err != nil {
 		return none, err
+	}
+	if kind.ReadBackOnly {
+		if scheduledDeployment != "" {
+			return none, nil
+		}
+		return none, refusal(conflictf, causes.BindingReadBackOnly, nil)
 	}
 	noEndpoint := func() error {
 		return refusal(conflictf, causes.BindingWithoutEndpoint, map[string]any{"binding": b.ID})
@@ -280,7 +286,7 @@ func (s *Service) probeBinding(ctx context.Context, actor, consumerID, bindingID
 	}
 	if scheduledDeployment != "" {
 		if dep.ID != scheduledDeployment || dep.State != deploy.StateSucceeded || consumer.Paused ||
-			place.SupersededBy != "" || kind.ReadBackOnly ||
+			place.SupersededBy != "" ||
 			(place.State != store.BindBound && place.State != store.BindVerified) {
 			return none, nil
 		}

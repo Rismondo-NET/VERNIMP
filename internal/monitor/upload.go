@@ -10,7 +10,6 @@ import (
 	"net"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
@@ -300,14 +299,4 @@ func (s *Service) Upload(ctx context.Context, actor, certificateID, requestID, c
 				"chain_trust": trust.ChainTrust, "untrusted_acknowledged": trust.UntrustedAcknowledged}})
 	})
 	return Version{ID: v.ID, CertificateID: v.CertificateID, Fingerprint: v.Fingerprint, ManualVersionTrust: trust}, err
-}
-
-// Keep the generic expiry warning on manual certificates useful even when
-// their signer has no automated issuance handler.
-func (s *Service) CheckManualExpiry(ctx context.Context, id string, v store.Version) error {
-	q := s.DB.SQL()
-	if v.NotAfter.Sub(s.Clock.Now()) < 14*24*time.Hour {
-		return s.Audit.RaiseAlert(ctx, q, "certificate", id, cause.Expiring, "The newest manual certificate version is due to expire or has expired.")
-	}
-	return s.Audit.CloseAlert(ctx, q, "certificate", id, cause.Expiring)
 }

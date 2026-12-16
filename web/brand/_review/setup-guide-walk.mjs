@@ -73,8 +73,8 @@ export async function setupGuideWalk({ page, check, hash, get, api, CONTRAST, OV
   await step('welcome');
   check('setup automatically opens for the bootstrap administrator and records the offer', (await current()).autoOpen === false);
   await page.goto(await page.eval(`location.origin + '/'`));
-  await page.wait(`document.querySelector('a[data-continue-setup]')`, 'Continue setup on Overview after reloading');
-  check('setup: a fresh console load offers Continue setup instead of opening the guide again', await page.eval(`Vernimp.current.name === 'overview'`));
+  await page.wait(`document.querySelector('a[data-continue-setup]')`, 'the setup guide on Overview after reloading');
+  check('setup: a fresh console load offers the setup guide instead of opening the guide again', await page.eval(`Vernimp.current.name === 'overview'`));
   await page.click('[data-continue-setup]');
   await step('welcome');
   await checkFormRefreshFailure(page, check);
@@ -137,7 +137,7 @@ export async function setupGuideWalk({ page, check, hash, get, api, CONTRAST, OV
       })()`));
       await shots(name);
       if (name === 'policies') check('setup: saved and deferred steps are visible in the rail',
-        (await page.text('.setup-steps')).includes('Saved') && (await page.text('.setup-steps')).includes('Set up later'));
+        (await page.text('.setup-steps')).includes('Reviewed') && (await page.text('.setup-steps')).includes('Deferred'));
       await action('defer');
     }
     await step('review');
@@ -147,7 +147,7 @@ export async function setupGuideWalk({ page, check, hash, get, api, CONTRAST, OV
     await action('finish');
     await page.wait(`Vernimp.current.name === 'overview' && document.querySelector('#main h1')`, 'the overview after Finish');
     check('setup: completion only records progress', (await current()).finished === true && (await get(POLICY)).autoRollback === changed.autoRollback);
-    check('setup: Overview removes Continue setup after completion', await page.eval(`!document.querySelector('[data-continue-setup]')`));
+    check('setup: Overview removes the setup guide after completion', await page.eval(`!document.querySelector('[data-continue-setup]')`));
   } finally {
     await savePolicy(before);
   }
