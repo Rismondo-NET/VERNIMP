@@ -516,8 +516,9 @@ Describe 'Secrets are never PowerShell strings' {
     It 'fails if a secret-carrying function takes a [string] again' {
         $allowed = @{
             'Install-WorkerPfx' = @('Fingerprint','Id','Personal','Intermediate'); 'Open-WorkerPfx' = @()
-            # UpdateId is a public operation ID, validated before placing it in a header.
-            'Invoke-WorkerRequest' = @('Route','ReportBody','UpdateId'); 'Write-WorkerAtomic' = @('Path'); 'Write-WorkerText' = @('Path','Text')
+            # UpdateId and RequestTags identify operations. Both are validated before use in headers.
+            # A tag grants no access. The authenticated host scopes every lookup.
+            'Invoke-WorkerRequest' = @('Route','ReportBody','UpdateId','RequestTags'); 'Write-WorkerAtomic' = @('Path'); 'Write-WorkerText' = @('Path','Text')
             'Save-WorkerIdentityState' = @(); 'Read-WorkerIdentityState' = @('Directory'); 'ConvertFrom-WorkerJson' = @()
             'Assert-WorkerSecret' = @(); 'Get-WorkerClientState' = @('Store'); 'Save-WorkerPending' = @(); 'Invoke-WorkerLease' = @()
             'Invoke-WorkerLeaseUnguarded' = @(); 'Invoke-WorkerOperation' = @(); 'Invoke-WorkerCycle' = @(); 'New-WorkerSecret' = @()
@@ -753,6 +754,27 @@ Describe 'A poll carries at most one request code' {
 }
 
 Describe 'Request status from a binary poll' {
+    It 'binds each decision to its exact attempt and rejects malformed or repeated data' {
+        $a = 'a' * 32
+        $b = 'b' * 32
+        Assert-WorkerRequestTags $a 'certificate-requests'
+        Assert-WorkerRequestTags "$a,$b" 'poll'
+        { Assert-WorkerRequestTags "$a,$b" 'certificate-requests' } | Should -Throw
+        { Assert-WorkerRequestTags "$a,$a" 'poll' } | Should -Throw
+        { Assert-WorkerRequestTags $a 'report' } | Should -Throw
+        { Assert-WorkerRequestTags ('A' * 32) 'poll' } | Should -Throw
+        $eight = (1..8 | ForEach-Object { $_.ToString('x32') }) -join ','
+        Assert-WorkerRequestTags $eight 'poll'
+        { Assert-WorkerRequestTags "$eight,$a" 'poll' } | Should -Throw
+        { Assert-WorkerRequestTags "$a`r`n" 'certificate-requests' } | Should -Throw
+        { Assert-WorkerRequestTags ('a' * 31) 'poll' } | Should -Throw
+        $expected = "$a=approved,$b=pending"
+        Get-WorkerRequestDecisions @($expected) "$a,$b" | Should -BeExactly $expected
+        Get-WorkerRequestDecisions @($expected,$expected) "$a,$b" | Should -BeExactly ''
+        foreach ($bad in @("$a=approved","$a=approved,$a=declined","$b=approved,$a=pending","$a=Approved,$b=pending","$a=none,$b=unknown")) {
+            Get-WorkerRequestDecisions @($bad) "$a,$b" | Should -BeExactly ''
+        }
+    }
     It 'accepts only one fixed decision state' {
         foreach ($valid in @('none','pending','approved','declined')) {
             Get-WorkerRequestStatus @($valid) | Should -BeExactly $valid
@@ -766,6 +788,33 @@ Describe 'Request status from a binary poll' {
 }
 
 Describe 'Destination proposals from a binary poll' {
+    It 'keeps proposals bound to tracked, offered Windows services and preserves the old body' {
+        $scope = 'a' * 64
+        $selection = 'b' * 64
+        $tag = 'c' * 32
+        $context = @{ RequestDestinations = 'auto,windows_store,iis'; RequestScope = $scope }
+        $old = New-WorkerCertificateRequest $context $null '' $null
+        $old.Count | Should -Be 1
+        $old.destination | Should -BeExactly 'auto'
+        foreach ($purpose in @('renewal', 'adoption')) {
+            $body = New-WorkerCertificateRequest $context 'iis' $tag ($purpose + ':' + $selection)
+            $body.Count | Should -Be 2
+            $body.destination | Should -BeExactly 'iis'
+            $body.proposal.Count | Should -Be 2
+            $body.proposal.purpose | Should -BeExactly $purpose
+            $body.proposal.selection | Should -BeExactly $selection
+        }
+        $valid = 'adoption:' + $selection
+        foreach ($invalid in @('', 'adoption:short', ('other:' + $selection), ($valid + '#'))) {
+            { New-WorkerCertificateRequest $context 'iis' $tag $invalid } | Should -Throw
+        }
+        { New-WorkerCertificateRequest $context 'iis' '' $valid } | Should -Throw
+        { New-WorkerCertificateRequest $context 'windows_store' $tag $valid } | Should -Throw
+        { New-WorkerCertificateRequest $context 'rdgw' $tag $valid } | Should -Throw
+        $context.RequestScope = ''
+        { New-WorkerCertificateRequest $context 'iis' $tag $valid } | Should -Throw
+        (New-WorkerCertificateRequest $context 'iis' $tag $null).Count | Should -Be 1
+    }
     It 'only accepts one canonical subset starting with auto' {
         foreach ($valid in @('auto','auto,iis','auto,windows_ldaps,winrm_https','auto,windows_store,windows_ldaps,iis,rdp_listener,rdgw,winrm_https,sstp,rds_role')) {
             Get-WorkerRequestDestinations @($valid) | Should -BeExactly $valid

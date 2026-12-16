@@ -30,6 +30,13 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) == 2 && args[0] == "diagnostics-window" {
+		selection, err := agent.DiagnosticsWindow(clock.Real(), args[1])
+		if err == nil && selection != 0 {
+			os.Exit(int(selection))
+		}
+		return err
+	}
 	if len(args) != 1 {
 		return errors.New(usage)
 	}
@@ -61,7 +68,8 @@ func run(args []string) error {
 		}
 		return nil
 	case "diagnostics-window":
-		return agent.DiagnosticsWindow(c)
+		_, err := agent.DiagnosticsWindow(c, "")
+		return err
 	case "diagnostics":
 		return agent.LocalDiagnostics(os.Stdout, c)
 	case "status", "request":

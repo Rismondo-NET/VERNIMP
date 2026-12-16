@@ -1,0 +1,16 @@
+{
+  "namespace": "edge-lab",
+  "name": "portal",
+  "dnsName": "*.example.test",
+  "keyType": "rsa-3072",
+  "accountSecret": "portal-account",
+  "eabId": "eab_example",
+  "eabSecret": "portal-binding",
+  "tlsSecret": "portal-tls",
+  "systemTrust": true,
+  "rfc2136": {
+    "serverIp": "10.20.30.53",
+    "keyName": "update.example.test",
+    "secret": "portal-tsig"
+  }
+}

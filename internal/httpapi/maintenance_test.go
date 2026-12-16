@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/rehearsal"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
@@ -46,10 +48,16 @@ func TestBackupStatusMaintenanceVisibility(t *testing.T) {
 		}
 		if want {
 			var m map[string]any
-			if err := json.Unmarshal(fields["maintenance"], &m); err != nil || len(m) != 5 ||
+			if err := json.Unmarshal(fields["maintenance"], &m); err != nil || len(m) != 6 ||
 				m["checkedAt"] != clk.Now().Format(time.RFC3339) || m["quarantined"] != false ||
 				m["running"] != float64(0) || m["queued"] != float64(0) || m["inProcess"] != float64(0) {
 				t.Fatal("missing explicit observations on idle server")
+			}
+			var view struct {
+				Drill rehearsal.Guide `json:"recoveryDrill"`
+			}
+			if err := json.Unmarshal(fields["maintenance"], &view); err != nil || !reflect.DeepEqual(view.Drill, rehearsal.Instructions()) {
+				t.Fatal("missing the offline command or independent evidence requirements")
 			}
 		}
 	}

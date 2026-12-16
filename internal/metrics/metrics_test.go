@@ -140,8 +140,8 @@ func TestPrometheusLabelEscaping(t *testing.T) {
 	}
 }
 
-func TestOperationalMetricsIncludeStoredOutcomesAgesAndExpiry(t *testing.T) {
-	t.Parallel()
+func operationalMetricsService(t *testing.T) *Service {
+	t.Helper()
 	ctx := t.Context()
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	clk := clock.NewFake(now)
@@ -151,7 +151,7 @@ func TestOperationalMetricsIncludeStoredOutcomesAgesAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := db.SQL().ExecContext(ctx, statement, args...); err != nil {
@@ -178,7 +178,13 @@ func TestOperationalMetricsIncludeStoredOutcomesAgesAndExpiry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := &Service{DB: db, Clock: clk, Audit: aud}
+	return &Service{DB: db, Clock: clk, Audit: aud, Version: "test"}
+}
+
+func TestOperationalMetricsIncludeStoredOutcomesAgesAndExpiry(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := operationalMetricsService(t)
 	data, err := s.collect(ctx)
 	if err != nil {
 		t.Fatal(err)

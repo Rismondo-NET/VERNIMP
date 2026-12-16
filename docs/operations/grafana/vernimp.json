@@ -1,0 +1,547 @@
+{
+  "id": null,
+  "uid": "vernimp-overview",
+  "title": "VERNIMP operations",
+  "description": "Stored certificate and agent state at the end of the selected time range. Check scrape status before interpreting missing rows.",
+  "tags": [
+    "vernimp"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "timezone": "browser",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "links": [],
+  "annotations": {
+    "list": []
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "source",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1,
+        "hide": 0,
+        "current": {},
+        "options": [],
+        "multi": false,
+        "includeAll": false,
+        "regex": ""
+      },
+      {
+        "name": "instance",
+        "label": "Instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${source}"
+        },
+        "definition": "label_values(up{job=\"vernimp\"}, instance)",
+        "query": {
+          "query": "label_values(up{job=\"vernimp\"}, instance)",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "hide": 0,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [],
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "regex": "",
+        "sort": 1
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Scrape status",
+      "description": "Check this first. Each instance needs a successful scrape and VERNIMP build information. Missing targets stay visible for 24 hours.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 5
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${source}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${source}"
+          },
+          "editorMode": "code",
+          "expr": "((1 * up{job=\"vernimp\",instance=~\"$instance\"}) and on (job, instance) (vernimp_build_info{job=\"vernimp\",instance=~\"$instance\"} == 1))\nor on (job, instance) (2 * up{job=\"vernimp\",instance=~\"$instance\"})\nor on (job, instance) (3 * present_over_time(up{job=\"vernimp\",instance=~\"$instance\"}[24h]))\nor on (job, instance) (4 * absent_over_time(up{job=\"vernimp\",instance=~\"$instance\"}[24h]))",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Scrape failed",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "Reporting",
+                  "color": "green"
+                },
+                "2": {
+                  "text": "Build info missing",
+                  "color": "orange"
+                },
+                "3": {
+                  "text": "Target missing",
+                  "color": "red"
+                },
+                "4": {
+                  "text": "No targets",
+                  "color": "red"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "wideLayout": true
+      }
+    },
+    {
+      "id": 2,
+      "title": "Open alerts",
+      "description": "A reporting instance with no open conditions shows zero. Missing or failed scrapes have no count.",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 5
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${source}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${source}"
+          },
+          "editorMode": "code",
+          "expr": "(sum by (job, instance) (vernimp_open_alerts{job=\"vernimp\",instance=~\"$instance\"}) or on (job, instance) (0 * up{job=\"vernimp\",instance=~\"$instance\"}))\nand on (job, instance) ((up{job=\"vernimp\",instance=~\"$instance\"} == 1) and on (job, instance) (vernimp_build_info{job=\"vernimp\",instance=~\"$instance\"} == 1))",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "wideLayout": true
+      }
+    },
+    {
+      "id": 3,
+      "title": "Certificate expiry",
+      "description": "Review certificates with seven days or less remaining. Negative values mean expired. Only certificates with a recorded expiry appear, including paused or revoked inventory.",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${source}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${source}"
+          },
+          "editorMode": "code",
+          "expr": "min by (job, instance, id) (vernimp_certificate_expiry_days{job=\"vernimp\",instance=~\"$instance\"})\nand on (job, instance) ((up{job=\"vernimp\",instance=~\"$instance\"} == 1) and on (job, instance) (vernimp_build_info{job=\"vernimp\",instance=~\"$instance\"} == 1))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Days left"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Days left",
+            "desc": false
+          }
+        ],
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "job": true
+            },
+            "indexByName": {
+              "instance": 0,
+              "id": 1,
+              "Value": 2
+            },
+            "renameByName": {
+              "instance": "Instance",
+              "id": "Certificate ID",
+              "Value": "Days left"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Agent polls",
+      "description": "Seconds since the last poll at scrape time. Check Hosts above 600 seconds. Revoked agents and hosts that have never polled are absent.",
+      "type": "table",
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${source}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${source}"
+          },
+          "editorMode": "code",
+          "expr": "max by (job, instance, id) (vernimp_worker_last_poll_age_seconds{job=\"vernimp\",instance=~\"$instance\"})\nand on (job, instance) ((up{job=\"vernimp\",instance=~\"$instance\"} == 1) and on (job, instance) (vernimp_build_info{job=\"vernimp\",instance=~\"$instance\"} == 1))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Seconds ago"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Seconds ago",
+            "desc": true
+          }
+        ],
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "job": true
+            },
+            "indexByName": {
+              "instance": 0,
+              "id": 1,
+              "Value": 2
+            },
+            "renameByName": {
+              "instance": "Instance",
+              "id": "Host ID",
+              "Value": "Seconds ago"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Open alerts by condition",
+      "description": "Review Alerts, including Cleared by you. A condition disappears when its last alert closes. Check the total and scrape status first.",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${source}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${source}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (job, instance, condition) (vernimp_open_alerts{job=\"vernimp\",instance=~\"$instance\"})\nand on (job, instance) ((up{job=\"vernimp\",instance=~\"$instance\"} == 1) and on (job, instance) (vernimp_build_info{job=\"vernimp\",instance=~\"$instance\"} == 1))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Open"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Open",
+            "desc": true
+          }
+        ],
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "job": true
+            },
+            "indexByName": {
+              "instance": 0,
+              "condition": 1,
+              "Value": 2
+            },
+            "renameByName": {
+              "instance": "Instance",
+              "condition": "Condition",
+              "Value": "Open"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Certificate inventory",
+      "description": "Counts by stored state, including certificates without an expiry. Use Check live on a binding to verify the certificate served.",
+      "type": "table",
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${source}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${source}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (job, instance, state) (vernimp_certificates{job=\"vernimp\",instance=~\"$instance\"})\nand on (job, instance) ((up{job=\"vernimp\",instance=~\"$instance\"} == 1) and on (job, instance) (vernimp_build_info{job=\"vernimp\",instance=~\"$instance\"} == 1))",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Certificates"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Certificates",
+            "desc": true
+          }
+        ],
+        "cellHeight": "sm"
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "job": true
+            },
+            "indexByName": {
+              "instance": 0,
+              "state": 1,
+              "Value": 2
+            },
+            "renameByName": {
+              "instance": "Instance",
+              "state": "State",
+              "Value": "Certificates"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

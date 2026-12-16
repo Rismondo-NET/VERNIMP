@@ -63,11 +63,13 @@ func (s *Server) reportCertificates(c *call) (int, any, error) {
 	query := c.r.URL.Query()
 	format := query.Get("format")
 	switch query.Get("view") {
+	case "history":
+		return s.reportHistory(c, format)
 	case "compliance":
 		return s.reportCompliance(c, format)
 	case "", "inventory":
 	default:
-		return failed(fmt.Errorf("%w: view must be inventory or compliance", errBadRequest))
+		return failed(fmt.Errorf("%w: view must be inventory, compliance or history", errBadRequest))
 	}
 	if format == "" {
 		format = "json"

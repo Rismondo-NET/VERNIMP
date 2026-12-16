@@ -45,13 +45,26 @@ func TestPreviewReviewsRemainingUsesBeforeAndAfterDelivery(t *testing.T) {
 		if got := fmt.Sprint(uses[0]["bindings"]); got != "["+fortios.KindSAMLCert+"?entry=branch+office]" {
 			t.Fatalf("should only suggest the supported SAML entry: %s", got)
 		}
+		rows := objects(uses[0]["uses"])
+		if replaced {
+			if len(rows) != 2 || rows[0]["state"] != "replaced" || rows[0]["key"] != fortios.KindAdminServerCert ||
+				rows[0]["consumerId"] != w.consumerID || rows[0]["bindingId"] != w.bindingID {
+				t.Fatalf("missing planned replacement %v", rows)
+			}
+			rows = rows[1:]
+		}
+		if len(rows) != 1 || rows[0]["state"] != "unpaired" || rows[0]["key"] != fortios.KindSAMLCert+"?entry=branch+office" ||
+			rows[0]["bindingId"] != nil || rows[0]["consumerId"] != nil {
+			t.Fatalf("unexpected binding suggestion %v", rows)
+		}
 		other := fmt.Sprint(uses[0]["other"])
 		if !strings.Contains(other, "unsupported%2Fentry") || !strings.Contains(other, "test-tunnel") || strings.Contains(other, fortios.KindAdminServerCert) {
 			t.Fatalf("unexplained references %s", other)
 		}
 	}
 	check(true)
-	if p := preview(w.user("operator")); p["coverage"] != nil || strings.Contains(fmt.Sprint(p), "branch+office") {
+	operator := w.user("operator")
+	if p := preview(operator); p["coverage"] != nil || strings.Contains(fmt.Sprint(p), "branch+office") {
 		t.Fatal("device-wide coverage was exposed outside administrator preview")
 	}
 	w.drive()
@@ -59,4 +72,22 @@ func TestPreviewReviewsRemainingUsesBeforeAndAfterDelivery(t *testing.T) {
 		t.Fatal("renewal must change only the configured admin listener")
 	}
 	check(false)
+
+	// A second consumer can own the same place on this connection. The
+	// original delivery must link to the owner instead of proposing a pair.
+	c := w.admin()
+	other := id(w, c.must(201, "POST", "/api/v1/consumers", map[string]any{
+		"name": "branch", "adapter": fortios.Type, "connectionProfileId": w.connID, "environment": "lab"}))
+	params := map[string]string{fortios.ParamEntry: "branch office"}
+	w.approvePair(c, w.certID, other, fortios.KindSAMLCert, params)
+	paired := id(w, c.must(201, "POST", "/api/v1/consumers/"+other+"/bindings", map[string]any{
+		"certificateId": w.certID, "kind": fortios.KindSAMLCert, "params": params, "endpoints": []any{}}))
+	result := preview(c)["coverage"].(map[string]any)
+	rows := objects(objects(result["objects"])[0]["uses"])
+	if len(rows) != 1 || rows[0]["state"] != "paired" || rows[0]["bindingId"] != paired || rows[0]["consumerId"] != other {
+		t.Fatalf("wrong owner on shared connection %v", rows)
+	}
+	if p := preview(operator); p["coverage"] != nil || strings.Contains(fmt.Sprint(p), paired) {
+		t.Fatal("operator saw another consumer's binding")
+	}
 }

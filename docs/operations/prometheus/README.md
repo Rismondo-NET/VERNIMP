@@ -1,6 +1,6 @@
 # Monitor VERNIMP with Prometheus
 
-[Operations](../README.md) · [Scrape recovery](../../RUNBOOK.md#recover-a-missing-metrics-scrape)
+[Operations](../README.md) · [Grafana dashboard](../grafana/README.md) · [Scrape recovery](../../RUNBOOK.md#recover-a-missing-metrics-scrape)
 
 The console serves read-only Prometheus text format 0.0.4 at `GET /metrics`. No agent, new listener or general API account is needed. A successful scrape reports stored state. Only a separate live probe can verify what a service presents.
 

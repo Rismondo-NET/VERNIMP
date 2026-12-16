@@ -31,7 +31,15 @@ function Read-BinaryWorkerControl([string] $Line) {
     foreach ($property in $value.PSObject.Properties) {
         $request.Add($property.Name, $property.Value)
     }
-    Assert-WorkerShape $request @('action') @('version','budget_ms','mode','destination','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
+    Assert-WorkerShape $request @('action') @('version','budget_ms','mode','destination','request_tags','proposal','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
+    if ($request.Contains('request_tags')) {
+        $route = if ($request.action -ceq 'request_certificate') { 'certificate-requests' } elseif ($request.action -ceq 'poll') { 'poll' } else { throw 'control_action' }
+        Assert-WorkerRequestTags $request.request_tags $route
+    }
+    if ($request.Contains('proposal')) {
+        if ($request.action -cne 'request_certificate' -or !$request.Contains('request_tags') -or !$request.Contains('destination')) { throw 'control_action' }
+        Assert-WorkerPattern $request.proposal '\A(?:renewal|adoption):[0-9a-f]{64}\z'
+    }
     if ($request.Contains('destination') -and $request.action -cne 'request_certificate') { throw 'control_action' }
     Assert-WorkerPattern $request.action '\A[a-z_]{1,24}\z'
     return ,$request
@@ -143,8 +151,12 @@ function New-BinaryWorkerReply($Answer) {
     return @{ status = $Answer.Status; retry_after = $Answer.RetryAfter }
 }
 
-function Invoke-BinaryWorkerHttp($Context, [string] $Action, $Body, [string] $Report, [int] $Budget) {
-    try { return (Invoke-WorkerRequest $Context $Action -Body $Body -ReportBody $Report -BudgetMs $Budget) }
+function Invoke-BinaryWorkerHttp($Context, [string] $Action, $Body, [string] $Report, [int] $Budget, [string] $RequestTags, $Proposal) {
+    try {
+        $optional = @{}
+        if ($null -ne $Proposal) { $optional.Proposal = $Proposal }
+        return (Invoke-WorkerRequest $Context $Action -Body $Body -ReportBody $Report -BudgetMs $Budget -RequestTags $RequestTags @optional)
+    }
     catch { return @{ Status = 0; RetryAfter = 0 } }
 }
 
@@ -301,14 +313,14 @@ try {
                 }
                 { $_ -cin @('claim', 'renew', 'poll', 'execute', 'report', 'finish', 'agent_download', 'agent_proof', 'request_certificate') } {
                     if ($null -eq $context) { throw 'control_state' }
-                    Assert-WorkerShape $request @('action','budget_ms') @('version','mode','destination','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
+                    Assert-WorkerShape $request @('action','budget_ms') @('version','mode','destination','request_tags','proposal','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
                     $maxBudget = if ($request.action -ceq 'agent_download') { 300000 } else { 120000 }
                     if (($request.budget_ms -isnot [int] -and $request.budget_ms -isnot [long]) -or
                         $request.budget_ms -lt 1 -or $request.budget_ms -gt $maxBudget) { throw 'control_budget' }
                     $budget = [int]$request.budget_ms
                     switch -CaseSensitive ($request.action) {
                         'request_certificate' {
-                            Assert-WorkerShape $request @('action','budget_ms') @('destination')
+                            Assert-WorkerShape $request @('action','budget_ms') @('destination','request_tags','proposal')
                             $choice = $null
                             if ($request.Contains('destination')) {
                                 $choice = $request['destination']
@@ -319,6 +331,10 @@ try {
                                     break
                                 }
                             }
+                            if ($request.Contains('proposal') -and ($choice -ceq 'windows_store' -or !$context['RequestScope'])) {
+                                $reply.status = 409
+                                break
+                            }
                             if ($budget -gt 10000) { throw 'control_budget' }
                             if ($null -ne $lease -or $null -ne $operationLock -or $null -ne $report) { throw 'control_state' }
                             if ($null -eq $context.Client -or $context.Client.NotAfter.ToUniversalTime() -le (& $clock.Utc)) {
@@ -328,7 +344,7 @@ try {
                             # Local intent and outcome contain no wire data. Never replay a lost reply.
                             try { Write-WorkerLog $context 'certificate_request_intent' }
                             catch { $reply.failure = 'local_maintenance'; break }
-                            $answer = Invoke-BinaryWorkerHttp $context 'certificate-requests' $choice '' $budget
+                            $answer = Invoke-BinaryWorkerHttp $context 'certificate-requests' $choice '' $budget $request['request_tags'] $request['proposal']
                             $reply = New-BinaryWorkerReply $answer
                             $event = 'certificate_request_unknown'
                             if ($answer.Status -eq 202) { $event = 'certificate_request_accepted' }
@@ -351,7 +367,7 @@ try {
                         }
                         'poll' {
                             if ($null -ne $lease -or $null -ne $operationLock) { throw 'control_state' }
-                            Assert-WorkerShape $request @('action','budget_ms','version') @('legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
+                            Assert-WorkerShape $request @('action','budget_ms','version') @('request_tags','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
                             Assert-WorkerPattern $request.version '\A[A-Za-z0-9.+-]{1,32}\z'
                             $body = @{ agent_version = $request.version }
                             if ($request.Contains('legacy_mode')) {
@@ -375,7 +391,7 @@ try {
                                 if ($rollbackRefused -and ($rolledBack -or $committed -or !$updateID -or
                                     $request.rollback_refused -isnot [bool] -or !$request.rollback_refused)) { throw 'control_update' }
                                 try {
-                                    $answer = Invoke-WorkerRequest $context 'poll' -Body $body -BudgetMs $budget -BinaryAgent -UpdateId $updateID -RolledBack:$rolledBack -Committed:$committed -RollbackRefused:$rollbackRefused
+                                    $answer = Invoke-WorkerRequest $context 'poll' -Body $body -BudgetMs $budget -BinaryAgent -UpdateId $updateID -RolledBack:$rolledBack -Committed:$committed -RollbackRefused:$rollbackRefused -RequestTags $request['request_tags']
                                 } catch {
                                     if ($_.Exception.Message -ceq 'binary_poll_payload_invalid') {
                                         Write-BinaryWorkerUpdateNote $directory $clock 'worker_poll_payload_invalid'
@@ -385,7 +401,7 @@ try {
                             } else {
                                 if ($request.Contains('update_id') -or $request.Contains('rolled_back') -or $request.Contains('committed') -or
                                     $request.Contains('rollback_refused')) { throw 'control_update' }
-                                $answer = Invoke-BinaryWorkerHttp $context 'poll' $body '' $budget
+                                $answer = Invoke-BinaryWorkerHttp $context 'poll' $body '' $budget $request['request_tags']
                             }
                             $reply = New-BinaryWorkerReply $answer
                             $reply.held = Get-BinaryWorkerHolds $directory
@@ -396,6 +412,11 @@ try {
                                 $reply.mode = $answer.Mode
                                 $reply.console_url = $answer.ConsoleUrl
                                 $context.RequestDestinations = ''
+                                $context.RequestScope = ''
+                                if ($answer['RequestDecisions'] -is [string]) {
+                                    $decisions = Get-WorkerRequestDecisions @($answer['RequestDecisions']) $request['request_tags']
+                                    if ($decisions) { $reply.request_decisions = $decisions }
+                                }
                                 if ($answer['RequestStatus'] -is [string]) {
                                     $requestStatus = Get-WorkerRequestStatus @($answer['RequestStatus'])
                                     if ($requestStatus) { $reply.request_status = $requestStatus }
@@ -405,7 +426,13 @@ try {
                                     $reply.request_code = $answer['RequestCode']
                                     if ($answer['RequestDestinations'] -is [string]) {
                                         $context.RequestDestinations = Get-WorkerRequestDestinations @($answer['RequestDestinations'])
-                                        if ($context.RequestDestinations) { $reply.request_destinations = $context.RequestDestinations }
+                                        if ($context.RequestDestinations) {
+                                            $reply.request_destinations = $context.RequestDestinations
+                                            if ($answer['RequestScope'] -is [string] -and $answer['RequestScope'] -cmatch '\A[0-9a-f]{64}\z') {
+                                                $context.RequestScope = $answer['RequestScope']
+                                                $reply.request_scope = $context.RequestScope
+                                            }
+                                        }
                                     }
                                 }
                                 if ($agentUpdates) {

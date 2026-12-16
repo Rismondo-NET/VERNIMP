@@ -14,6 +14,7 @@ func (s *Server) enrollmentRoutes() []route {
 	return []route{
 		{http.MethodGet, profiles, false, authz.Read, s.acmeProfiles},
 		{http.MethodPost, profiles, false, authz.ManageEnrollment, s.createACMEProfile},
+		{http.MethodPost, profile + "/cert-manager", false, authz.ManageEnrollment, s.previewCertManager},
 		{http.MethodPost, profile + "/activate", false, authz.ManageEnrollment, s.activateACMEProfile},
 		{http.MethodGet, profile + "/eab", false, authz.ManageEnrollment, s.acmeKeys},
 		{http.MethodPost, profile + "/eab", false, authz.ManageEnrollment, s.createACMEKey},

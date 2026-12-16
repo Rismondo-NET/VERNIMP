@@ -18,6 +18,11 @@ import (
 
 const Type = "hostagent"
 
+const (
+	postfixUnit = "postfix.service"
+	postfixPort = 25
+)
+
 type Adapter struct{}
 
 func New() *Adapter { return &Adapter{} }
@@ -66,11 +71,21 @@ func (*Adapter) Manifest() adapters.Manifest {
 	for i := range kinds {
 		kinds[i].AgentPlatform = bindingPlatform(kinds[i].Kind)
 		if kinds[i].Kind == linuxbinding.Generic {
+			kinds[i].Options = []adapters.BindingOption{{
+				Name: linuxbinding.ProbeOption, Label: "Live check protocol", Default: "tls",
+				Values: []string{"tls", linuxbinding.SMTPStartTLS},
+			}}
 			kinds[i].PEMTemplates = []adapters.PEMTemplate{
 				{Label: "Caddy HTTPS", Unit: "caddy.service", Port: 443, KeyOwner: "service",
 					Guidance: "Use a site that loads both PEM files explicitly. Confirm that the local test validates the active Caddyfile and that reload rereads the files. Exclude certificates managed by Caddy."},
 				{Label: "Dovecot IMAPS", Unit: "dovecot.service", Port: 993, KeyOwner: "root",
 					Guidance: "Use a Dovecot master that reads both PEM files as root. Confirm that the local test checks the active configuration. IMAP with STARTTLS is unsupported."},
+				{Label: "Envoy HTTPS", Unit: "envoy.service", Port: 443, KeyOwner: "service", ProxyListener: true,
+					Guidance: "Choose a downstream TLS listener that reads a local certificate chain and key. Exclude secrets supplied by SDS. Confirm that the local test checks this configuration and activation reloads both files."},
+				{Label: "Postfix SMTP STARTTLS", Unit: postfixUnit, Port: postfixPort, KeyOwner: "root", ProbeProtocol: linuxbinding.SMTPStartTLS,
+					Guidance: "Confirm that Postfix reads both files as root and the local test checks the active configuration. VERNIMP checks STARTTLS without signing in or sending mail."},
+				{Label: "Traefik HTTPS", Unit: "traefik.service", Port: 443, KeyOwner: "service", ProxyListener: true,
+					Guidance: "Choose a router that terminates TLS with certFile and keyFile from the file provider. Exclude certificates managed by ACME. Confirm that the local test covers the dynamic configuration and activation rereads both files."},
 			}
 		}
 	}
@@ -96,14 +111,50 @@ func selection(b adapters.Binding) workerchan.Binding {
 		p = maps.Clone(p)
 		delete(p, workerchan.IISSSLModeOption)
 	}
-	return workerchan.Binding{Kind: b.Kind, Params: p}
+	return workerchan.Binding{Kind: b.Kind, Params: p}.AgentSelection()
 }
 
 func (*Adapter) CheckBinding(b adapters.Binding) error {
+	if _, err := serviceProtocol(b); err != nil {
+		return err
+	}
 	if storePlace(b) {
 		return checkStorePlace(b)
 	}
 	return selection(b).Validate()
+}
+
+// Neither the unit name nor the endpoint port alone opts a binding into SMTP.
+func serviceProtocol(b adapters.Binding) (string, error) {
+	protocol, set := b.Params[linuxbinding.ProbeOption]
+	if !set {
+		return "", nil
+	}
+	if b.Kind == linuxbinding.Generic {
+		if protocol == "tls" {
+			return "", nil
+		}
+		// The template permits exactly two root-owned files with default modes.
+		if protocol == linuxbinding.SMTPStartTLS && b.Params["unit"] == postfixUnit &&
+			len(b.Params) == 4 && b.Params["fullchain_path"] != "" && b.Params["key_path"] != "" {
+			return protocol, nil
+		}
+	}
+	return "", errors.New("choose direct TLS or use the Postfix SMTP STARTTLS template with a separate full chain and key")
+}
+
+func (*Adapter) ProbeProtocol(b adapters.Binding, port int) (string, error) {
+	protocol, err := serviceProtocol(b)
+	if err != nil || protocol == "" {
+		return "", err
+	}
+	if err := selection(b).Validate(); err != nil {
+		return "", err
+	}
+	if port != postfixPort {
+		return "", errors.New("use port 25 for Postfix SMTP STARTTLS")
+	}
+	return protocol, nil
 }
 
 func bindingPlatform(kind string) string {
@@ -142,6 +193,11 @@ func (*Adapter) CheckTargetBinding(ctx context.Context, t adapters.Target, b ada
 }
 
 func checkServiceScope(h workerchan.Host, b adapters.Binding) error {
+	if protocol, err := serviceProtocol(b); err != nil {
+		return err
+	} else if protocol != "" && (selection(b).Validate() != nil || !h.Linux.Allows(b.Kind, b.Params)) {
+		return remote.Errorf(remote.Terminal, "check the reported Linux service and both PEM paths on the host, then wait for its next poll")
+	}
 	if b.Kind == linuxbinding.PFXUnit && !h.Linux.AllowsPKCS12Unit(b.Params) {
 		return remote.Errorf(remote.Terminal, "the host has not reported this PKCS#12 service and path. Check the Linux agent version and local scope, then wait for its next poll")
 	}

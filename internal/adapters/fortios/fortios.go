@@ -448,7 +448,34 @@ func (a *Adapter) inventory(ctx context.Context, t adapters.Target, requireCompl
 		selecting[k.kind] = map[string]int{}
 		type selection struct{ key, object string }
 		seen := map[selection]bool{}
+		seenKeys := map[string]bool{}
 		for _, e := range found {
+			b := adapters.Binding{Kind: k.kind}
+			if k.entry {
+				var name string
+				err := json.Unmarshal(e["name"], &name)
+				if err != nil || strings.TrimSpace(name) == "" {
+					review.PartialSelectors = true
+					if requireComplete {
+						return out, held()
+					}
+					if err != nil {
+						continue
+					}
+				}
+				b.Params = map[string]string{ParamEntry: name}
+			}
+			key := b.Key()
+			// Even a row with an empty or unreadable selection can make a
+			// second row with the same key unsafe to offer in the editor.
+			if seenKeys[key] {
+				if requireComplete {
+					return out, held()
+				}
+				review.PartialSelectors = true
+				review.UnsupportedKeys[key] = true
+			}
+			seenKeys[key] = true
 			names, err := selected(k, e)
 			// A table row can explicitly select no certificate. Keep its key
 			// for duplicate detection. A missing, null or malformed selector
@@ -464,6 +491,7 @@ func (a *Adapter) inventory(ctx context.Context, t adapters.Target, requireCompl
 				}
 				if !k.entry || string(e[k.field]) != `""` {
 					review.PartialSelectors = true
+					review.UnsupportedKeys[key] = true
 				}
 			}
 			if err != nil {
@@ -472,33 +500,14 @@ func (a *Adapter) inventory(ctx context.Context, t adapters.Target, requireCompl
 				}
 				return out, err
 			}
-			b := adapters.Binding{Kind: k.kind}
-			if k.entry {
-				var name string
-				err := json.Unmarshal(e["name"], &name)
-				if err != nil || strings.TrimSpace(name) == "" {
-					review.PartialSelectors = true
-				}
-				if requireComplete && (err != nil || strings.TrimSpace(name) == "") {
-					return out, held()
-				}
-				if !requireComplete && (err != nil || len(names) == 0 || len(names) == 1 && names[0] == "") {
-					continue
-				}
-				b.Params = map[string]string{ParamEntry: name}
+			if !requireComplete && k.entry && (len(names) == 0 || len(names) == 1 && names[0] == "") {
+				continue
 			}
-			key := b.Key()
 			if k.entry && !validEntry(b.Params[ParamEntry]) {
 				review.UnsupportedKeys[key] = true
 			}
-			if _, duplicate := out.Bindings[key]; duplicate {
-				if requireComplete {
-					return out, held()
-				}
-				review.PartialSelectors = true
-				review.UnsupportedKeys[key] = true
-			}
-			out.Bindings[key] = names
+			// Keep observations from both ambiguous rows for manual review.
+			out.Bindings[key] = append(out.Bindings[key], names...)
 			for _, n := range names {
 				s := selection{key, n}
 				if !seen[s] {

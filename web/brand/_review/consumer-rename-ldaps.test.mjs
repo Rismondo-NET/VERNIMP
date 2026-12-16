@@ -225,6 +225,45 @@ test('renewal scope comes from the manifest and empty services never count as de
   assert.doesNotMatch(page, /Other platform/);
 });
 
+test('maintenance window explains the constraint and uses the server clock in list and detail', () => {
+  const deliveryWindow = { days: 'Friday', startUtc: '23:30', endUtc: '01:00', revision: 'Friday 23:30-01:00',
+    checkedAt: '2026-12-18T21:40:00Z', state: 'outside_window', opensAt: '2026-12-18T23:30:00Z', closesAt: '2026-12-19T01:00:00Z' };
+  const c = detail({ deliveryWindow });
+  const { V } = consoleFor('viewer');
+  for (const page of [V.views.consumers.render({ consumers: [c] }), V.views.consumer.render(c)]) {
+    assert.match(page.text, /Outside maintenance window. Next opening 2026-12-18 23:30 UTC/);
+    assert.doesNotMatch(page.text, /data-action="delivery-window"/);
+  }
+  assert.match(V.views.consumer.render(c).text, /ends the next day/);
+  deliveryWindow.state = 'open';
+  assert.match(V.views.consumer.render(c).text, /Window open until 2026-12-19 01:00 UTC/);
+  deliveryWindow.state = 'invalid';
+  assert.match(V.views.consumer.render(c).text, /Automatic delivery blocked/);
+});
+
+test('maintenance window editor validates times and explicitly removes the displayed rule', async () => {
+  const { V } = consoleFor('admin');
+  let form, sent;
+  V.forms = { mount: (_, spec) => { form = spec; } };
+  V.api.call = (name, request) => { sent = plain({ name, request }); };
+  assert.match(V.views.consumer.render(detail()).text, /Set maintenance window/);
+  assert.doesNotMatch(V.views.consumer.render(detail({ systemManaged: true })).text, /data-action="delivery-window"/);
+  V.current.data = detail();
+  const edit = () => V.actions.run('delivery-window', { dataset: { id: 'dc' } });
+  edit();
+  assert.match(V.modal, /all bindings on this consumer/);
+  assert.equal(form.fields[1].showWhen({ days: 'off' }), false);
+  assert.match(form.fields[2].validate('01:00', { startUtc: '01:00' }), /different/);
+  const window = { days: 'daily', startUtc: '23:00', endUtc: '01:00' };
+  await form.onSubmit(window);
+  assert.deepEqual(sent, { name: 'setDeliveryWindow', request: { params: { id: 'dc' }, body: { current: 'off', ...window } } });
+  V.current.data = detail({ deliveryWindow: { ...window, revision: 'daily 23:00-01:00' } });
+  edit();
+  assert.equal(form.fields[1].value, '23:00');
+  await form.onSubmit({ days: 'off' });
+  assert.deepEqual(sent.request.body, { current: 'daily 23:00-01:00', days: 'off', startUtc: '', endUtc: '' });
+});
+
 test('Rename… is offered to administrators on a normal consumer only', () => {
   const admin = consoleFor('admin').V;
   assert.match(admin.views.consumer.render(detail()).text, /data-action="rename-consumer" data-id="dc"/);

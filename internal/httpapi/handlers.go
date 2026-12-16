@@ -978,7 +978,7 @@ func (s *Server) listAdapters(*call) (int, any, error) {
 
 func (s *Server) listCertificates(c *call) (int, any, error) {
 	ctx := c.r.Context()
-	sn, certs, err := s.certificateSnapshot(ctx)
+	sn, certs, err := s.certificateSnapshot(ctx, s.db())
 	if err != nil {
 		return failed(err)
 	}
@@ -1441,7 +1441,7 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 		if bv.PlaceProblem, err = s.placeProblem(ctx, adapter, consumer, b, sn.certificates[b.CertificateID]); err != nil {
 			return consumerDetail{}, err
 		}
-		if bv.Endpoints, bv.Verification, err = s.bindingEndpoints(ctx, sn, b, kind); err != nil {
+		if bv.Endpoints, bv.Verification, err = bindingEndpoints(ctx, s.db(), sn, b, kind); err != nil {
 			return consumerDetail{}, err
 		}
 		versions := sn.versionViews(b.CertificateID)
@@ -1559,7 +1559,7 @@ func (s *Server) createBinding(c *call) (int, any, error) {
 // bindingEndpoints are the endpoints a binding is verified on now, with what
 // was last seen at each for the newest delivery that holds the binding. A
 // delivery keeps the endpoints it was verified on; they can be others.
-func (s *Server) bindingEndpoints(ctx context.Context, sn *snapshot, b store.Binding, kind adapters.BindingKind) ([]endpointView, string, error) {
+func bindingEndpoints(ctx context.Context, q store.Querier, sn *snapshot, b store.Binding, kind adapters.BindingKind) ([]endpointView, string, error) {
 	if kind.ReadBackOnly {
 		return []endpointView{}, "none", nil
 	}
@@ -1572,7 +1572,7 @@ func (s *Server) bindingEndpoints(ctx context.Context, sn *snapshot, b store.Bin
 	var observations []store.Observation
 	var read *store.DeploymentBinding
 	if found {
-		if observations, err = store.ListObservations(ctx, s.db(), dep.ID); err != nil {
+		if observations, err = store.ListObservations(ctx, q, dep.ID); err != nil {
 			return nil, "", err
 		}
 		read = &place
@@ -1810,8 +1810,12 @@ func (s *Server) preview(c *call) (int, any, error) {
 		}
 	}
 	// Other selectors and version names can cross team boundaries.
-	if c.user.Role == string(authz.Admin) && !approval.IsMCP(c.r.Context()) {
-		out.Coverage = previewCoverage(p)
+	if c.user.Role == string(authz.Admin) && !approval.IsMCP(c.r.Context()) && p.Inventory.Review != nil {
+		bindings, err := store.ListConnectionBindings(c.r.Context(), s.db(), b.ConnectionProfileID)
+		if err != nil {
+			return failed(err)
+		}
+		out.Coverage = previewCoverage(p, b, bindings)
 	}
 	if len(places) > 1 {
 		out.Notes = append(out.Notes, fmt.Sprintf("A delivery covers all %d bindings of this certificate on this system, not only this one.", len(places)))
@@ -1826,7 +1830,8 @@ func (s *Server) deliver(c *call, withVersion bool) (int, any, error) {
 	}
 	var in struct {
 		bindingRequest
-		LossyRollbackAcknowledgements map[string]string `json:"lossyRollbackAcknowledgements"`
+		LossyRollbackAcknowledgements map[string]string         `json:"lossyRollbackAcknowledgements"`
+		Review                        *lifecycle.RedeployReview `json:"review"`
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
@@ -1835,6 +1840,9 @@ func (s *Server) deliver(c *call, withVersion bool) (int, any, error) {
 		return failed(fmt.Errorf("%w: versionNumber is required", errBadRequest))
 	}
 	if !withVersion {
+		if in.Review != nil {
+			return failed(fmt.Errorf("%w: review requires redeploy", errBadRequest))
+		}
 		in.VersionNumber = 0
 	}
 	b, err := s.binding(c, in.BindingID)
@@ -1845,7 +1853,7 @@ func (s *Server) deliver(c *call, withVersion bool) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	dep, job, isNew, err := s.as(c).RedeployAcknowledged(c.r.Context(), v.ID, c.id(), key, in.LossyRollbackAcknowledgements)
+	dep, job, isNew, err := s.as(c).RedeployAcknowledged(c.r.Context(), v.ID, c.id(), key, in.LossyRollbackAcknowledgements, in.Review)
 	if err != nil {
 		return failed(err)
 	}
@@ -2058,7 +2066,7 @@ func (s *Server) getDeployment(c *call) (int, any, error) {
 		Actions      map[string]allowedView `json:"actions"`
 	}{v, history, map[string]allowedView{
 		"rollback": allowed(authz.Allow(authz.Role(c.user.Role), authz.Rollback) && s.Service.DeploymentRollbackAvailable(ctx, d),
-			"An administrator can roll back a failed delivery while it still holds places it changed."),
+			"An administrator can roll back a completed or stopped delivery while it still holds places it changed."),
 		"checkUpload": allowed(canCheckUpload, "An administrator can check the previous selection of a parked upload."),
 		"retire":      retire,
 		"stop":        stop,
@@ -2101,7 +2109,14 @@ func (s *Server) resolveUpload(c *call) (int, any, error) {
 }
 
 func (s *Server) rollbackDeployment(c *call) (int, any, error) {
-	dep, j, isNew, err := s.as(c).RollbackDeployment(c.r.Context(), c.id())
+	var review *lifecycle.RollbackReview
+	if c.r.ContentLength != 0 {
+		review = new(lifecycle.RollbackReview)
+		if err := decode(c, review); err != nil {
+			return failed(err)
+		}
+	}
+	dep, j, isNew, err := s.as(c).RollbackDeployment(c.r.Context(), c.id(), review)
 	if err != nil {
 		return failed(err)
 	}

@@ -11,13 +11,15 @@ import (
 )
 
 const (
-	PEM     = "pem_files"
-	PFX     = "pkcs12_file"
-	PFXUnit = "pkcs12_unit"
-	Nginx   = "nginx"
-	Apache  = "apache"
-	HAProxy = "haproxy"
-	Generic = "generic_unit"
+	PEM          = "pem_files"
+	PFX          = "pkcs12_file"
+	PFXUnit      = "pkcs12_unit"
+	Nginx        = "nginx"
+	Apache       = "apache"
+	HAProxy      = "haproxy"
+	Generic      = "generic_unit"
+	ProbeOption  = "option.probe_protocol"
+	SMTPStartTLS = "smtp_starttls"
 	// OpenClaw delivers a PEM certificate chain and key to the OpenClaw
 	// Gateway's TLS listener. The host chooses file watching or restart.
 	OpenClaw = "openclaw_gateway"
@@ -120,6 +122,13 @@ func (s *HostScope) AllowsOpenClawUnit(params map[string]string) bool {
 // return true and rely on the agent's own unit and path checks.
 func (s *HostScope) Allows(kind string, params map[string]string) bool {
 	switch kind {
+	case Generic:
+		if params[ProbeOption] == SMTPStartTLS {
+			unit := params["unit"]
+			return s != nil && slices.Contains(s.Units, unit) && !slices.Contains(s.PKCS12Units, unit) &&
+				!slices.Contains(s.OpenClawUnits, unit) && s.covers(params["fullchain_path"]) && s.covers(params["key_path"])
+		}
+		return true
 	case PFXUnit:
 		return s.AllowsPKCS12Unit(params)
 	case OpenClaw:

@@ -1,0 +1,17 @@
+{
+  "namespace": "edge-lab",
+  "name": "portal",
+  "dnsName": "portal.example.test",
+  "keyType": "ecdsa-p256",
+  "accountSecret": "portal-account",
+  "eabId": "eab_example",
+  "eabSecret": "portal-binding",
+  "tlsSecret": "portal-tls",
+  "systemTrust": true,
+  "ingress": {
+    "class": "internal",
+    "addresses": [
+      "10.20.30.40"
+    ]
+  }
+}

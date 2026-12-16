@@ -21,6 +21,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
+	"github.com/Rismondo-NET/VERNIMP/internal/requesttrack"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
@@ -550,11 +551,17 @@ func (s *Server) WorkerHandler() http.Handler {
 		case lifecycle.WorkerPoll:
 			defer v.RequestCode.Zero()
 			setRequestHeaders := func() {
+				if v.RequestDecisions != "" {
+					w.Header().Set("Vernimp-Request-Decisions", v.RequestDecisions)
+				}
 				if v.RequestStatus != "" {
 					w.Header().Set("Vernimp-Request-Status", v.RequestStatus)
 				}
 				if !v.RequestCode.IsZero() {
 					w.Header().Set("Vernimp-Request-Code", string(v.RequestCode.Reveal()))
+					if v.RequestScope != "" {
+						w.Header().Set("Vernimp-Request-Inventory", v.RequestScope)
+					}
 					if len(v.RequestDestinations) > 0 {
 						w.Header().Set("Vernimp-Request-Destinations", strings.Join(v.RequestDestinations, ","))
 					}
@@ -646,13 +653,30 @@ func (s *Server) workerRefused(w http.ResponseWriter, r *http.Request, src, acti
 func decodeWorker(c *call, action string) (lifecycle.WorkerInput, error) {
 	var out lifecycle.WorkerInput
 	var err error
+	if values := c.r.Header.Values("Vernimp-Request-Tags"); len(values) != 0 {
+		if len(values) != 1 || (action != "poll" && action != "certificate-requests") ||
+			requesttrack.Tags(values[0]) == nil || (action == "certificate-requests" && !requesttrack.Valid(values[0])) {
+			return out, workerchan.ErrInvalid
+		}
+		out.RequestTags = values[0]
+	}
 	switch action {
 	case "certificate-requests":
 		var body struct {
-			Destination string `json:"destination"`
+			Destination string          `json:"destination"`
+			Proposal    json.RawMessage `json:"proposal"`
 		}
 		err = decode(c, &body)
 		out.Destination = body.Destination
+		if err == nil && body.Proposal != nil {
+			var p requesttrack.Proposal
+			dec := json.NewDecoder(bytes.NewReader(body.Proposal))
+			dec.DisallowUnknownFields()
+			if dec.Decode(&p) != nil || !p.Valid(out.Destination) || out.RequestTags == "" {
+				return out, workerchan.ErrInvalid
+			}
+			out.Proposal = &p
+		}
 	case "enrol":
 		var b struct {
 			Hostname string          `json:"hostname"`

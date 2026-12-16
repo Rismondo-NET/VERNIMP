@@ -680,6 +680,9 @@
       : 'Review the watch schedule. The first poll can run once the source is ready.', linkButton('Review watches', '#discovery/ct-watches'));
   }
 
+  const selectableCT = (row) => row.class === 'unknown' && !row.problem && !row.acknowledgement &&
+    !!row.sighting && !!row.fingerprint && row.names?.length > 0;
+
   views['discovery-ct-watch'] = {
     section: 'discovery', parent: ['discovery/ct-watches', 'CT watches'],
     title: ({ watch }) => watch.domain,
@@ -693,14 +696,19 @@
       return { watch, items, sources, updatedAt: job?.updatedAt, job, source: sources.find((s) => s.id === watch.sourceId) };
     },
     busy: ({ watch }) => activeRun(watch.lastRunState),
+    holdRefresh: () => !!$('[data-ct-select]:checked'),
     render({ watch, items, updatedAt, job, source, sources = [] }, route) {
       const filter = Object.hasOwn(ctClasses, route.class) ? route.class : '';
       const rows = items.filter((item) => !filter || item.class === filter);
+      const batch = may('manage') && !api.isSample() && rows.some(selectableCT);
       const actions = html`<div class="filter-row">
           <label for="ct-issuance-class">Class</label>
           <select id="ct-issuance-class"><option value="">All classes</option>
             ${Object.entries(ctClasses).map(([key, [, label]]) => html`<option value="${key}" ${key === filter ? 'selected' : ''}>${label}</option>`)}
           </select>
+          ${batch && html`<span id="ct-selection" role="status">0 selected</span>
+            <button type="button" id="ct-clear" hidden>Clear selection</button>
+            <button type="button" id="ct-review" disabled aria-describedby="ct-selection">Review selected…</button>`}
         </div>`;
       return html`${heading('ct-watches', html`<strong class="break">${watch.domain}</strong> and its subdomains · Public logs don’t confirm live use.`, deleteSchedule(watch, true))}
         ${facts([
@@ -710,7 +718,8 @@
         ])}
         ${pollFeedback(watch, job)}
         ${rows.some((row) => row.class === 'unknown') && html`<p>Check unknown issuances with the domain owner.
-          An administrator can acknowledge an expected entry without importing it or changing trust.</p>`}
+          An administrator can acknowledge an expected entry without importing it or changing trust.
+          ${batch && 'Select only certificates you’ve checked and expect. Use Review selected to give them one reason.'}</p>`}
         ${panel('Found issuances', rows.length ? table(['Names', 'Issuer', fit('Not before'), fit('Not after'), fit('Class'), 'Actions'],
           rows.map((row) => [
             row.problem ? html`<span>${ctProblems[row.problem]}</span><small class="break">Issuance ${row.issuanceId}</small>
@@ -723,13 +732,40 @@
               ${row.acknowledgement && html`<small class="break">${row.acknowledgement}</small>`}`,
             row.class === 'ours' || !may('manage') ? '' : row.class === 'acknowledged'
               ? action('Undo', 'discovery-undo-ct', { id: row.sighting })
-              : action('Acknowledge…', 'discovery-ack-ct', { id: row.sighting }),
+              : html`${batch && selectableCT(row) && html`<label class="check">
+                  <input type="checkbox" data-ct-select value="${row.sighting}" autocomplete="off"
+                    aria-label="Select ${row.names.join(', ')} · SHA-256 ${row.fingerprint}">
+                  <span class="break">Select <code>${row.fingerprint.slice(0, 8)}…</code></span></label>`}
+                ${action('Acknowledge…', 'discovery-ack-ct', { id: row.sighting })}`,
           ]), 'Certificates found by this watch') : noIssuances(watch, filter), { actions, count: rows.length })}`;
     },
-    bind(root, { watch }) {
+    bind(root, { watch, items }) {
       $('#ct-issuance-class', root).addEventListener('change', (event) => {
         location.hash = ctWatchHref(watch.id, event.target.value);
       });
+      const review = $('#ct-review', root);
+      if (!review) return;
+      const clear = $('#ct-clear', root);
+      const boxes = [...root.querySelectorAll('[data-ct-select]')];
+      const selected = () => new Set(boxes.filter((box) => box.checked).map((box) => box.value));
+      const update = () => {
+        const count = selected().size;
+        review.disabled = !count;
+        clear.hidden = !count;
+        $('#ct-selection', root).textContent = count ? `${count} selected · Auto-refresh paused` : '0 selected';
+      };
+      const reset = () => {
+        for (const box of boxes) box.checked = false;
+        update();
+      };
+      boxes.forEach((box) => box.addEventListener('change', update));
+      clear.onclick = () => { reset(); boxes[0].focus(); };
+      review.onclick = () => {
+        const ids = selected();
+        const rows = items.filter((row) => ids.has(row.sighting) && selectableCT(row));
+        if (may('manage') && !api.isSample() && rows.length && rows.length === ids.size)
+          reviewCTSelection(watch, structuredClone(rows), reset);
+      };
     },
   };
 
@@ -881,11 +917,120 @@
     }), 'CT source saved.', { redrawOn: ['provider', 'clearToken'], clearAfterAttempt: ['token'] });
   });
 
+  const ctReason = (label) => ({
+    ...required('note', label, ''), live: true,
+    requiredText: 'Enter a reason for acknowledging the issuance.',
+    validate: (v) => /\p{Cc}/u.test(v) ? 'Remove control characters.'
+      : new TextEncoder().encode(v.trim()).length > 500 ? 'Use at most 500 bytes.' : '',
+  });
+
+  // The endpoint can replace a note. Read immediately before each PUT and
+  // never substitute a newer sighting, even if its names or fingerprint match.
+  async function acknowledgeSelection(id, rows, note, active, progress) {
+    const results = [];
+    for (const row of rows) {
+      if (!active()) break;
+      progress(results.length + 1);
+      let writing = false;
+      try {
+        const { items } = await load('ctIssuances', { id });
+        if (!active()) break;
+        const matches = items.filter((item) => item.sighting === row.sighting);
+        if (matches.length !== 1 || JSON.stringify(matches[0]) !== JSON.stringify(row)) {
+          results.push('Skipped. This entry changed or is no longer listed.');
+          continue;
+        }
+        writing = true;
+        const answer = await api.call('acknowledgeCT', { params: { id, sightingId: row.sighting }, body: { note, expectedFingerprint: row.fingerprint } });
+        if (answer != null) {
+          results.push('Outcome unknown. The server returned an unexpected answer.');
+          break;
+        }
+        results.push('Acknowledged');
+      } catch (error) {
+        const status = error?.status;
+        if (writing && (status === 404 || status === 409)) {
+          results.push(status === 404 ? 'Not found. Check the latest list.' : 'Conflict. Review the current entry.');
+          continue;
+        }
+        if (status === 401 || status === 403) results.push('Access denied. Check your sign-in and permissions.');
+        else if (status === 429) results.push('Rate limit reached. Wait before reviewing again.');
+        else if (!writing) results.push('Not sent. Could not check the current entry.');
+        else if (status === 400 || status === 422) results.push('Request rejected. Check the reason.');
+        else results.push('Outcome unknown. Check the entry and History before trying again.');
+        break;
+      }
+    }
+    return results;
+  }
+
+  function reviewCTSelection(watch, rows, reset) {
+    const session = V.app.session;
+    let finished = false;
+    const root = ui.openEditor('Acknowledge selected issuances', {
+      wide: true, owner: null,
+      description: html`<span class="break">${watch.domain}</span> · ${rows.length} selected`,
+      onClose(destination) {
+        if (destination) location.hash = destination;
+        else if (finished) V.app.reload();
+      },
+    });
+    const editorState = ui.activeEditor();
+    const host = $('#form-host', root);
+    const identities = (results) => html`<ol>${rows.map((row, i) => html`<li>
+      <strong>${row.names.join(', ')}</strong> · ${row.issuer || 'Unknown issuer'}<br>
+      SHA-256 ${fingerprint(row.fingerprint)}<br>Sighting <code class="break">${row.sighting}</code>
+      ${results && html`<p><strong>${results[i] || 'Not attempted'}</strong></p>`}
+    </li>`)}</ol>`;
+    V.forms.mount(host, {
+      id: 'ct-batch', labelledBy: 'modal-title', submit: `Acknowledge ${rows.length} selected`,
+      onCancel: () => ui.requestModalClose(),
+      intro: html`<p>Check each fingerprint. The same reason goes into History for every acknowledgement.
+        No certificates are imported and trust stays the same.</p>
+        <div class="editor-summary">${identities()}</div>
+        <p id="ct-progress" role="status" tabindex="-1"></p>
+        <button type="button" id="ct-stop" hidden>Stop after this request</button>`,
+      fields: [{ ...ctReason('Why do you expect these certificates?'), hint: 'Use at most 500 bytes. Leave out secrets.' }],
+      async onSubmit({ note }) {
+        const progress = $('#ct-progress', root);
+        const stop = $('#ct-stop', root);
+        $('#ct-batch-note', root).readOnly = true;
+        stop.hidden = false;
+        stop.onclick = () => {
+          stop.disabled = true;
+          progress.textContent = 'Stopping after this request…';
+        };
+        const active = () => !stop.disabled && ui.activeEditor() === editorState && !V.app.expired &&
+          V.app.session === session && may('manage') && !api.isSample();
+        return acknowledgeSelection(watch.id, rows, note, active, (n) => {
+          progress.textContent = `Checking issuance ${n} of ${rows.length}…`;
+          if (n === 1) progress.focus();
+        });
+      },
+      onSuccess(results) {
+        finished = true;
+        editorState.dirty = false;
+        reset();
+        const count = results.filter((result) => result === 'Acknowledged').length;
+        put(host, html`<div class="form">
+          <div class="editor-fields">
+            <h3 id="ct-result" role="status" tabindex="-1">${count} of ${rows.length} acknowledged</h3>
+            ${results.length < rows.length && html`<p>Stopped with ${rows.length - results.length} not attempted.</p>`}
+            ${count !== rows.length && html`<p>Review the other entries in the refreshed list and History. No requests will be retried.</p>`}
+            <div class="editor-summary">${identities(results)}</div>
+          </div>
+          <div class="form-actions"><button type="button" class="primary" data-action="cancel-editor">Done</button></div>
+        </div>`);
+        $('#ct-result', root).focus();
+      },
+    });
+    $('#modal-title', root).focus();
+  }
+
   V.actions.register('discovery-ack-ct', ({ dataset: { id: sightingId } }) => {
     const { watch } = V.current.data;
     editor('Acknowledge issuance', 'Acknowledge', [
-      { ...required('note', 'Why do you expect this certificate?', ''), maxLength: 500,
-        validate: (v) => new TextEncoder().encode(v.trim()).length > 500 ? 'Use at most 500 bytes.' : '' },
+      ctReason('Why do you expect this certificate?'),
     ], (body) => api.call('acknowledgeCT', { params: { id: watch.id, sightingId }, body }), 'Issuance acknowledged.');
   });
 

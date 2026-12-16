@@ -112,6 +112,7 @@ type BindingInitializationOffer struct {
 
 // BindingPreflightView is one preflight of one binding.
 type BindingPreflightView struct {
+	WaitStage  string `json:"waitStage,omitempty"`
 	JobID      string `json:"jobId"`
 	JobState   string `json:"jobState"`
 	Status     string `json:"status"`
@@ -454,6 +455,16 @@ func (s *Service) preflightView(ctx context.Context, q store.Querier, i initSubj
 		v.Failure = &PreflightFailure{Reason: j.CauseCode, Sentence: preflightSentence(j.CauseCode, j.LastError)}
 		return v, nil
 	default:
+		// Report only the progress of this authorized read. Other work on
+		// the same host may be outside the viewer's scope.
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			v.WaitStage = "queued"
+		case op.State == "offered":
+			v.WaitStage = "offered"
+		case op.State == "leased":
+			v.WaitStage = "collected"
+		}
 		return v, nil
 	}
 	rec, err := workerchan.ReadPreflight(ctx, q, op.ID)

@@ -20,6 +20,7 @@ import (
 	"unsafe"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/requesttrack"
 	worker "github.com/Rismondo-NET/VERNIMP/worker/windows"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -363,6 +364,9 @@ func decodeBridgeReply(data []byte, reply *Reply) bool {
 	reply.RequestDestinations = destinationOffer(reply.RequestDestinations)
 	if reply.RequestCode == "" || reply.Failure != "" || (reply.Status != 200 && reply.Status != 204) {
 		reply.RequestDestinations = ""
+	}
+	if reply.RequestDestinations == "" || !requesttrack.Digest(reply.RequestScope) {
+		reply.RequestScope = ""
 	}
 	return validReply(*reply)
 }

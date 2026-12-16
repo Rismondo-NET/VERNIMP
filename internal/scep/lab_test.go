@@ -173,11 +173,34 @@ const device = "device.scep.test"
 
 func TestLoopbackEnrollment(t *testing.T) {
 	f := prepare(t, device)
-	post(t, f.server, f.raw, 403)
+	profile := machineProfile()
+	if _, err := profile.ReviewCSR("other.scep.test", f.csr); err == nil {
+		t.Fatal("profile accepted for another machine")
+	}
+	digest, err := profile.ReviewCSR(device, f.csr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post(t, f.server, f.raw, 403) // Profile review alone cannot authorize issuance.
+	// Even a second eligible CSR for the same machine cannot authorize this pin.
+	otherKey, err := pki.GenerateKey(profile.KeyType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCSR, err := pki.NewCSR(otherKey, profile.DNSNames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherDigest, err := profile.ReviewCSR(device, otherCSR)
+	if err != nil || f.lab.Approve(f.pin, otherDigest) == nil {
+		t.Fatal("expected an eligible but independently bound CSR")
+	}
 	if f.lab.Approve(Pin{}, sha256.Sum256(f.csr)) == nil || f.lab.Approve(f.pin, sha256.Sum256(nil)) == nil {
 		t.Fatal("unbound approval accepted")
 	}
-	f.approve(t)
+	if err := f.lab.Approve(f.pin, digest); err != nil {
+		t.Fatal(err)
+	}
 	tampered := bytes.Clone(f.raw)
 	tampered[len(tampered)-1] ^= 1
 	post(t, f.server, tampered, 403)
@@ -215,7 +238,8 @@ func TestLoopbackEnrollment(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(f.ca)
 	_, err = leaf.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: f.clock.Now(), DNSName: device, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
-	if err != nil || leaf.IsCA || pki.KeyMatchesCertificate(f.client, leaf) != nil ||
+	if err != nil || leaf.IsCA || pki.KeyMatchesCertificate(f.client, leaf) != nil || leaf.Subject.CommonName != profile.CommonName ||
+		leaf.KeyUsage != x509.KeyUsageDigitalSignature || len(leaf.IPAddresses)+len(leaf.EmailAddresses)+len(leaf.URIs)+len(leaf.UnknownExtKeyUsage) != 0 ||
 		!slices.Equal(leaf.DNSNames, []string{device}) || !slices.Equal(leaf.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}) {
 		t.Fatal("wrong leaf, chain, usage or key")
 	}

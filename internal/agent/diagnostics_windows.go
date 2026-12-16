@@ -14,10 +14,17 @@ import (
 // LocalDiagnostics runs only at the administrator's request. The public tray
 // pipe never carries machine inventory, names or service settings.
 func LocalDiagnostics(w io.Writer, c clock.Clock) error {
+	return readDiagnostics(w, c, nil)
+}
+
+func readDiagnostics(w io.Writer, c clock.Clock, view *inventoryView) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("run diagnostics in an administrator terminal on this host")
 	}
 	if status, err := ReadStatus(context.Background(), c); err == nil {
+		if view != nil {
+			view.status = status
+		}
 		fmt.Fprintln(w, describeTray(status, c.Now()).detail)
 	} else {
 		fmt.Fprintln(w, "Agent status unavailable. Reading the local installation.")
@@ -55,10 +62,21 @@ func LocalDiagnostics(w io.Writer, c clock.Clock) error {
 		<-done
 		return errors.New("the local inspection timed out")
 	}
-	report, err := localReport(output.buf.Bytes())
+	inventory, err := decodeInventory(output.buf.Bytes())
 	if err != nil {
 		return err
 	}
-	_, err = io.WriteString(w, report)
+	if view != nil {
+		view.inventory = inventory
+		// Inspection can outlive a poll. Refuse a changed enrollment, a
+		// withdrawn offer or an unavailable service without losing the report.
+		status, err := ReadStatus(context.Background(), c)
+		view.status.RequestStatus = ""
+		if err == nil && status.Hostname == view.status.Hostname && status.Server == view.status.Server && status.RequestScope == view.status.RequestScope {
+			view.status = status
+			view.choices = inventory.requestChoices(status, c.Now())
+		}
+	}
+	_, err = io.WriteString(w, inventory.report())
 	return err
 }

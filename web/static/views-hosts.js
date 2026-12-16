@@ -172,7 +172,12 @@
     suspended: ['warning', 'Paused after restore'],
     revoked: ['neutral', 'Revoked'],
   };
+  const reviewHref = (host, fp) => `#hosts/${encodeURIComponent(host.id)}/certificates/${fp.toLowerCase()}?inspection=${encodeURIComponent(host.observations.inventory.job_id)}`;
   function serviceActions(h, use, services) {
+    const inventory = h?.observations?.inventory;
+    if (h?.id && inventory?.job_id && may('manage') && !api.isSample() && /^[a-f0-9]{64}$/i.test(use.fingerprint) &&
+        inventory.result?.certificates?.some(c => sameFingerprint(c.fingerprint, use.fingerprint)))
+      return linkButton('Manage with VERNIMP', reviewHref(h, use.fingerprint));
     if (h?.linux || !roleKeys.includes(use.provider) || !use.fingerprint || !h.connection_profile_id ||
         h.state !== 'active' || !may('manage') || api.isSample()) return '';
     const found = services.flatMap((c) => (c.bindings || []).filter((b) => b.kind === use.provider &&
@@ -595,7 +600,7 @@
       const suspended = hosts.filter((h) => h.state === 'suspended');
       const pending = hosts.filter((h) => h.state === 'pending');
       const requests = pending.filter(adoption);
-      return html`${title('Hosts', 'Install the agent, enroll the host and inspect its services. A consumer links a service to its certificate.', html`${downloads}${hosts.length ? add : ''}`)}
+      return html`${title('Hosts', 'Install the agent, enroll the host and inspect its services. A consumer links a service to its certificate.', html`${may('read') && linkButton('LDAPS overview', '#hosts?show=ldaps')}${downloads}${hosts.length ? add : ''}`)}
         ${may('manage') && !api.isSample() && (!workerPort
           ? html`<p class="notice">No agent port was reported. <a href="#settings/address">Check the private agent listener</a> before enrolling computers.</p>`
           : !workerNames?.length ? html`<p class="notice">No eligible DNS name was reported for the agent certificate. <a href="#settings/address">Review the server names and agent listener</a> before using a configured installer.</p>`
@@ -741,7 +746,7 @@
           ${uses.map((u) => html`${placeWords(u)}<br>`)}
           ${!uses.length && !units.length && (h.linux ? html`<span class="muted">No service reference reported</span>`
             : discovery ? html`<span class="muted">Not seen in a service binding</span>` : html`<span class="muted">Not reported</span>`)}${paired}
-          ${h.id && inventory.job_id && /^[a-f0-9]{64}$/i.test(c.fingerprint) && may('read') && !api.isSample() && html`<div><a href="#hosts/${encodeURIComponent(h.id)}/certificates/${c.fingerprint.toLowerCase()}?inspection=${encodeURIComponent(inventory.job_id)}">${may('manage') ? 'Review adoption…' : 'See dependencies'}<span class="visually-hidden"> for ${partial(c.fingerprint)}</span></a></div>`}`,
+          ${h.id && inventory.job_id && /^[a-f0-9]{64}$/i.test(c.fingerprint) && may('read') && !api.isSample() && html`<div><a href="${reviewHref(h, c.fingerprint)}">${may('manage') ? 'Manage with VERNIMP' : 'See dependencies'}<span class="visually-hidden"> for ${partial(c.fingerprint)}</span></a></div>`}`,
         c.not_after ? html`${when(c.not_after)}${expiry && expiry.tone !== 'success' && html` ${chip(expiry.tone, expiry.label === 'Renewal due' ? 'Expiring soon' : expiry.label)}`}`
           : html`<span class="muted">Not reported</span>`,
       ];
@@ -793,19 +798,131 @@
   }
   V.hostInventory = { reportedDetails, inventoryMatch };
 
-  // A review is tied to one immutable inspection ID and SHA-256. Nothing in
-  // a subject name, path or service description is a selector for setup.
+  // A review is tied to one immutable inspection ID and SHA-256. A subject
+  // name alone can never connect an installed certificate to a service.
   const belongsTo = (c, profile) => !!profile?.id && c.connectionProfileId === profile.id && c.adapterType === profile.adapter;
   const selectorKey = (b) => JSON.stringify([b.kind, Object.keys(b.params || {}).sort()
     .filter((key) => !(b.kind === 'iis' && key === 'option.iis_ssl_mode' && b.params[key] === 'Auto'))
     .map((key) => [key, b.params[key]])]);
+
+  // Discovery descriptions are untrusted. Only recognise the complete formats
+  // emitted by the agent. These are form suggestions, never binding requests.
+  function windowsSuggestion(use, host) {
+    const place = text(use.place);
+    const portOK = p => /^[1-9]\d{0,4}$/.test(p) && Number(p) <= 65535;
+    const ipOK = ip => {
+      if (ip === '*') return true;
+      if (!(ip.includes(':') ? /^[\da-f:]+$/i : /^\d{1,3}(?:\.\d{1,3}){3}$/).test(ip)) return false;
+      try {
+        const name = ip.includes(':') ? '[' + ip + ']' : ip;
+        return new URL('https://' + name).hostname === name;
+      } catch { return false; }
+    };
+    switch (use.provider) {
+      case 'iis': {
+        const m = /^([a-zA-Z0-9][a-zA-Z0-9 _.-]{0,63}) (\*|[\d.]+|\[[a-fA-F0-9:]+\]):(\d+):([a-zA-Z0-9.-]*)$/.exec(place);
+        if (!m || m[1] !== m[1].trim() || !portOK(m[3])) return;
+        const ip = m[2].replace(/^\[|\]$/g, '').toLowerCase();
+        const hostname = m[4].toLowerCase();
+        if (!ipOK(ip) || (hostname && !hostNameOK(hostname))) return;
+        return { params: { site: m[1], ip, port: m[3], hostname }, port: m[3] };
+      }
+      case 'winrm_https': {
+        const m = /^(\*|IP:([\da-fA-F:.]+)):(\d+)$/.exec(place);
+        if (m && portOK(m[3]) && (!m[2] || ipOK(m[2]))) return { params: { address: m[1] }, port: m[3] };
+        return;
+      }
+      case 'rds_role': {
+        const m = /^RDS (RDWebAccess|RDRedirector|RDPublishing) deployment$/.exec(place);
+        if (m) return { params: { role: m[1] } };
+        return;
+      }
+      case 'ldaps':
+        if (place.toLowerCase() === 'local tls ' + host.hostname.toLowerCase() + ':636')
+          return { params: { dc_fqdn: host.hostname } };
+        return;
+      case 'rdgw': {
+        const m = /^RD Gateway HTTPS (\d+) RPC \d+$/.exec(place);
+        return { params: {}, port: m && portOK(m[1]) ? m[1] : undefined };
+      }
+      case 'sstp': return { params: {}, port: '443' };
+      case 'rdp_listener': return { params: {} };
+    }
+  }
+
+  // Delivery options, secret references and key paths don't identify a
+  // listener. Never put them into a proposed binding or navigation state.
+  function serviceKey({ kind, params = {} }) {
+    const fields = { iis: ['site', 'ip', 'port', 'hostname'], winrm_https: ['address'], rds_role: ['role'] };
+    const parts = roleKeys.includes(kind)
+      ? (fields[kind] || []).map(k => text(params?.[k]).toLowerCase())
+      : [params?.unit || '', certificatePath(params)];
+    return JSON.stringify([kind, ...parts]);
+  }
+
+  function adoptionRows({ host, leaf, services, adapter }) {
+    const { inventory, bindings } = host.observations;
+    const discovery = inventory.result.discovery;
+    const linux = host.linux;
+    const rows = new Map();
+    const local = services.flatMap(c => c.bindings.map(b => ({ c, b })));
+    function add(kind, label, suggestion, reason, shared) {
+      const manifest = adapter.binding_kinds?.find(k => k.kind === kind && k.agent_platform === (linux ? 'linux' : 'windows'));
+      if (!manifest) reason = 'This host has no supported binding for this service.';
+      else if (!linux && host.windows_role_report === 'blocked') reason = 'Blocked on this computer by local policy.';
+      const params = suggestion?.params || {};
+      const key = suggestion ? serviceKey({ kind, params }) : JSON.stringify([kind, label, reason]);
+      const paired = suggestion && local.find(({ b }) => serviceKey(b) === key);
+      const previous = rows.get(key);
+      if (previous) {
+        previous.shared ||= shared;
+        if (!previous.port) previous.port = suggestion?.port;
+        return;
+      }
+      rows.set(key, { key, kind, label, params, port: suggestion?.port, shared, reason, paired });
+    }
+    for (const use of discovery?.uses || []) {
+      if (!sameFingerprint(use.fingerprint, leaf.fingerprint)) continue;
+      const kind = use.provider;
+      const suggested = !linux && roleKeys.includes(kind) && windowsSuggestion(use, host);
+      const reason = !['read', 'partial', 'truncated'].includes(discovery.coverage?.[kind])
+        ? 'Inspection incomplete. Inspect the host again.'
+        : !suggested ? kind === 'ldaps' ? 'Only an identified local listener on port 636 can be selected.'
+          : 'The exact destination is unknown. Check the configuration on the host.' : '';
+      add(kind, use.place, suggested, reason, use.shared);
+    }
+    for (const read of bindings || []) {
+      if (read.kind !== 'read_binding' || read.job_id !== inventory.job_id || !read.binding ||
+          !sameFingerprint(read.result?.fingerprint, leaf.fingerprint)) continue;
+      const { kind, params = {} } = read.binding;
+      if (!linux && !roleKeys.includes(kind)) continue;
+      if (linux && (!params?.unit || !leaf.paths?.includes(certificatePath(params)))) continue;
+      const allowed = !linux || (linux.units?.includes(params.unit) &&
+        (kind !== 'pkcs12_unit' || linux.pkcs12_units?.includes(params.unit)) &&
+        (kind !== 'openclaw_gateway' || linux.openclaw_units?.includes(params.unit)));
+      const keys = linux ? ['unit', 'certificate_path', 'fullchain_path', 'combined_path', 'pkcs12_path']
+        : ['site', 'ip', 'port', 'hostname', 'role', 'address', 'dc_fqdn'];
+      const safe = Object.fromEntries(keys.filter(k => typeof params?.[k] === 'string').map(k => [k, params[k]]));
+      const fields = adapter.binding_kinds?.find(k => k.kind === kind)?.params || [];
+      const reason = !allowed ? 'The unit is outside the host’s allowed services.'
+        : !linux && fields.some(k => !Object.hasOwn(safe, k)) ? 'The binding read lacks a complete selector.' : '';
+      add(kind, Object.values(safe).filter(Boolean).join(' · ') || 'Binding read', { params: safe, port: safe.port }, reason, read.result.shared);
+    }
+    return [...rows.values()];
+  }
+
+  const availableCertificate = c => c.id && !c.paused && !c.archived && !c.source && !c.keyDeliveryRestricted &&
+    !['revoked', 'expired'].includes(c.state) && (!c.notAfter || Date.parse(c.notAfter) > ui.clock.now());
+  const openServices = data => (data.rows || []).filter(r => !r.reason && !r.paired);
+  const localConsumers = data => data.services.filter(c => !c.paused && !c.systemManaged &&
+    (!c.agentPlatform || c.agentPlatform === (data.host.linux ? 'linux' : 'windows')));
 
   async function loadCertificateReview({ id, fingerprint, inspection }) {
     if (!may('read') || api.isSample()) return { stale: true };
     const get = (name, id) => api.call(name, { params: { id } });
     const host = await get('hostCertificateReview', id);
     const inventory = host.observations?.inventory;
-    const matches = (inventory?.result?.certificates || []).filter((c) => sameFingerprint(fingerprint, c.fingerprint));
+    const matches = (inventory?.result?.certificates || []).filter((c) => typeof c.fingerprint === 'string' && sameFingerprint(fingerprint, c.fingerprint));
     if (host.id !== id || host.observations?.host_id !== id || !inspection || inspection !== inventory?.job_id ||
         !/^[a-f0-9]{64}$/i.test(fingerprint) || matches.length !== 1) return { host, stale: true };
     const leaf = matches[0];
@@ -829,14 +946,26 @@
               n + c.bindings.filter((b) => b.certificateId === r.id).length, 0))) return partial;
       const complete = job.id === inspection && job.kind === 'inspect_host' && job.subjectType === 'worker_host' &&
         job.subjectId === host.id && job.state === 'succeeded';
-      return { host, leaf, profile, adapter, records, services, complete };
+      const data = { host, leaf, profile, adapter, records, services, complete };
+      if (may('manage') && complete && host.state === 'active' && adapter && Date.parse(inventory.observed_at) <= ui.clock.now()) {
+        data.rows = adoptionRows(data);
+        if (openServices(data).length) {
+          try {
+            const { certificates } = await api.call('certificates');
+            if (Array.isArray(certificates)) data.certificates = certificates;
+          } catch (error) {
+            if (error.status === 401 || error.updateHold) throw error;
+          }
+        }
+      }
+      return data;
     } catch (error) {
       if (error.status === 401 || error.updateHold) throw error;
       return partial;
     }
   }
 
-  function managedDependencies({ records, services, profile }, leaf, reads) {
+  function managedDependencies({ records, services, profile, rows }, leaf, reads) {
     // A pairing is distinct from an inspection read and from a live probe.
     // Keep a single row per binding, even when more than one fact applies.
     const affected = new Map();
@@ -874,12 +1003,279 @@
         if (earlier) add(c, b, html`${name} · Historical check ${when(earlier.checkedAt)}<small>${problem || 'Different certificate after rollback'}</small>`);
       }
     }
+    for (const { paired } of rows || []) {
+      if (paired && !affected.has(JSON.stringify([paired.c.id, paired.b.id])))
+        add(paired.c, paired.b, 'Service settings match the inspection. Check the installed version separately.');
+    }
     return [...affected.values()].map(({ c, b, facts }) => [
       html`<a href="#consumers/${encodeURIComponent(c.id)}?binding=${encodeURIComponent(b.id)}">${c.name} · ${b.label || b.kind}</a>
         <small>${belongsTo(c, profile) ? 'On this host' : 'Other destination'}${c.paused && ' · Paused'}</small>`,
       html`<a href="#certificates/${encodeURIComponent(b.certificateId)}">${b.certificateName || b.certificateId}</a>`,
       html`${facts.map((fact) => html`<div class="break">${fact}</div>`)}`,
     ]);
+  }
+
+  function installedVersion(data, certificate) {
+    const record = data.records.find(r => r.id === certificate.id);
+    const versions = record?.versions.filter(v => sameFingerprint(v.fingerprint, data.leaf.fingerprint)) || [];
+    return versions.find(v => v.number === certificate.currentVersion) || versions[0];
+  }
+
+  function renewalPlan(data, c) {
+    const version = installedVersion(data, c);
+    const manual = c.renewalSource === 'manual';
+    const gap = { both: 'renewal and delivery', renew: 'renewal', deliver: 'delivery' };
+    return html`<p class="break"><strong>${c.name}</strong> · ${c.caProfile || 'See issuer on certificate'} · ${c.environment}
+      <br>${!version ? 'Replacement. The installed certificate and its key stay on the host.'
+        : version.number === c.currentVersion ? 'Current version ' + version.number + ' matches. Reuse this record without a new order.'
+        : 'Earlier version ' + version.number + ' matches. The record now points to version ' + c.currentVersion + '. Check before delivery.'}
+      <br>Certificate names · ${c.names?.join(', ') || 'Not reported'}
+      <br>${manual ? 'CSR preparation' : 'Renewal'} · ${ui.certificateSchedule(c)}. ${V.views.certificate.renewalTiming(c)}
+      ${manual ? 'Send each CSR to your CA and upload the signed chain.'
+        : c.acmePreauthorizedOnly ? 'The CA must still recognize every name at renewal. VERNIMP makes no DNS changes.'
+        : c.dnsProfiles?.length > 0 && html`DNS validation · ${c.dnsProfiles.map(p => p.name).join(', ')}.`}
+      ${gap[c.approvalGap] && html`<br>Standing approval needed for ${gap[c.approvalGap]} by ${when(c.approvalNeededBy)}.`}
+    </p>`;
+  }
+
+  function savedSteps(data, saved) {
+    const binding = saved.bindingId && data.services.find(c => c.id === saved.consumer)?.bindings
+      .find(b => b.id === saved.bindingId && b.certificateId === saved.certificate);
+    return html`<div role="status" tabindex="-1" id="adoption-saved" class="break">
+      <p><strong>${saved.binding ? html`Binding saved for ${saved.label}.`
+        : saved.manual ? 'Request saved.' : 'Certificate defined.'}</strong>
+        ${!saved.binding && 'Review the selected services one binding at a time.'}
+        ${saved.manual ? saved.unissued ? 'Download the CSR and return the signed chain on the certificate page. Repeat at each renewal.'
+          : 'Check when the next CSR is due. Arrange signing and upload the chain each time.'
+          : html`${saved.unissued ? 'Review the first issue separately. Issuing can start delivery to existing bindings.' : 'Review the current version before delivery.'}
+            Check the renewal schedule and any required standing approval for the intended bindings.`}
+        After delivery, use Check live.</p>
+      <div class="actions"><a href="#certificates/${encodeURIComponent(saved.certificate)}">Open certificate</a>
+        ${binding && html`<a href="#consumers/${encodeURIComponent(saved.consumer)}?binding=${encodeURIComponent(binding.id)}">Review saved binding</a>`}</div>
+    </div>`;
+  }
+
+  // Keep the checklist in memory only, scoped to this navigation. A refresh
+  // preserves choices but always derives completion from the server.
+  const selections = new WeakMap();
+  function adoptionPanel(data, route) {
+    const { host, rows, certificates, records } = data;
+    if (!rows) return html`<p>Check that the host is active, connected and has a successful inspection with a valid time.</p>`;
+    const saved = selections.get(route)?.saved;
+    const available = openServices(data);
+    const reportedRoles = host.windows_role_report?.split(':')[1];
+    const consumers = localConsumers(data);
+    const offered = (certificates || []).filter(availableCertificate).map(c => {
+      const version = installedVersion(data, c);
+      const current = version && version.number === c.currentVersion;
+      const label = current ? 'Matches this fingerprint · Current version ' + c.currentVersion
+        : version ? 'Earlier version ' + version.number + ' installed · Current version ' + c.currentVersion
+        : c.currentVersion ? 'Replacement · Version ' + c.currentVersion : 'Not issued yet';
+      return { c, label, priority: current ? 0 : version ? 1 : 2 };
+    }).sort((a, b) => a.priority - b.priority);
+    return html`<div id="adoption" tabindex="-1">
+      <div id="adoption-list">
+        ${saved && savedSteps(data, saved)}
+        ${records.length ? html`<p class="break"><strong>Known fingerprint</strong> · ${records.map(c => {
+          const v = installedVersion(data, c);
+          return html`<a href="#certificates/${encodeURIComponent(c.id)}">${c.name}</a> · ${v.number === c.currentVersion
+            ? 'Current version ' + v.number : 'Earlier version ' + v.number + ', now version ' + c.currentVersion}. `;
+        })}Review the existing record before defining a replacement.</p>`
+          : html`<p><strong>Unknown fingerprint</strong> · No visible, unarchived record matches.
+            ${available.length > 0 && 'To replace an external certificate, choose a managed certificate, compare issuers or request manual signing.'}
+            This review leaves the installed key on the host.</p>`}
+        ${host.mode !== 'deliver' && html`<p class="notice">This host is inspect only. An administrator must allow delivery separately.</p>`}
+        ${!host.linux && html`<p>${reportedRoles ? html`Windows roles reported for delivery · ${roleNames(reportedRoles)}.`
+          : 'Check allowed Windows service roles on the host before delivery.'} Saving a binding does not change host permissions.</p>`}
+        ${rows.some(r => r.paired || r.reason) && html`<ul class="plain">${rows.filter(r => r.paired || r.reason).map(r =>
+          html`<li class="break"><strong>${providerLabels[r.kind] || V.model.placeLabel(r)}</strong> · ${r.label}
+            <small>${r.paired ? html`Already managed · ${r.paired.c.name} · ${r.paired.b.certificateName || r.paired.b.certificateId}${r.paired.c.paused && ' · Paused'}` : r.reason}</small></li>`)}</ul>`}
+        ${!available.length ? html`<p>No open services with an identified destination. Review the references and affected bindings below.</p>`
+          : !certificates ? html`<p role="alert">Couldn’t load certificate choices. Reload before continuing.</p>`
+          : !consumers.length && data.services.length ? html`<p>The consumers on this host are paused or incompatible. Review them under Consumers.</p>`
+          : html`<fieldset><legend>Open services on ${host.hostname}</legend>
+            <p>Choose one or more services. Review each binding separately. Saving a binding permits this consumer to receive the private key.</p>
+            ${available.map((r, i) => html`<label class="check">
+              <input type="checkbox" name="adopt-service" value="${i}" />
+              <span class="break"><strong>${V.model.placeLabel(r)}</strong> · ${r.label}
+                ${r.shared && html`<small>Shared registration. Check the other listeners before delivery.</small>`}</span></label>`)}
+          </fieldset>
+          ${consumers.length ? html`<div class="field"><label for="adoption-consumer">Consumer on this host</label>
+            <select id="adoption-consumer">${consumers.length > 1 && html`<option value="">Choose a consumer…</option>`}
+              ${consumers.map(c => html`<option value="${c.id}">${c.name} · ${c.environment}</option>`)}</select></div>`
+            : html`<p>Add a consumer for this host before setting up bindings.</p>`}
+          <div class="field"><label for="adoption-source">Certificate for the selected services</label>
+            <select id="adoption-source" aria-describedby="adoption-names"><option value="">Choose a certificate or issuer…</option>
+              ${offered.map(({ c, label }) => html`<option value="cert:${c.id}">${c.name} · ${c.environment} · ${label}</option>`)}
+              <option value="certificate-new">Compare issuers for a replacement…</option>
+              <option value="manual-certificate-new">Create a manual CSR…</option>
+            </select>
+            <p class="hint">${!offered.length && 'No available certificate. '}Paused, expired, revoked and key-restricted certificates are excluded. Check that the names cover every service.</p>
+          </div>
+          <div id="adoption-names" aria-live="polite" class="break"></div>
+          <p id="adoption-count" role="status" tabindex="-1"></p>
+          <div class="actions"><button type="button" class="primary" id="adoption-next" disabled>Review next service…</button></div>`}
+      </div>
+      <div id="adoption-step" hidden></div>
+    </div>`;
+  }
+
+  function suggestedNames(leaf) {
+    const details = reportedDetails(leaf);
+    const names = details?.dns.length ? details.dns : [details?.cn];
+    return [...new Set(names.filter(Boolean).map(n => n.toLowerCase().replace(/\.$/, ''))
+      .filter(n => !/^\d+(?:\.\d+){3}$/.test(n) && hostNameOK(n.replace(/^\*\./, ''))))];
+  }
+
+  function bindAdoption(main, data, route) {
+    const next = $('#adoption-next', main);
+    if (!next || !may('manage') || api.isSample()) return;
+    const list = $('#adoption-list', main);
+    const step = $('#adoption-step', main);
+    const count = $('#adoption-count', main);
+    const consumer = $('#adoption-consumer', main);
+    const source = $('#adoption-source', main);
+    const boxes = [...list.querySelectorAll('[name="adopt-service"]')];
+    const rows = openServices(data);
+    const state = selections.get(route) || { selected: new Set() };
+    selections.set(route, state);
+    if (state.consumer && consumer && localConsumers(data).some(c => c.id === state.consumer)) consumer.value = state.consumer;
+    if (state.source) source.value = state.source;
+    for (const box of boxes) box.checked = state.selected.has(rows[box.value].key);
+    const update = () => {
+      state.selected = new Set(boxes.filter(b => b.checked).map(b => rows[b.value].key));
+      state.source = source.value;
+      state.consumer = consumer?.value;
+      const chosen = data.certificates.find(c => state.source === 'cert:' + c.id);
+      put($('#adoption-names', main), chosen ? renewalPlan(data, chosen)
+        : source.value === 'manual-certificate-new' ? 'VERNIMP prepares a fresh CSR before expiry. You arrange signing and upload the chain each time.'
+        : source.value === 'certificate-new' ? 'Review name coverage, proof and renewal before defining a replacement. Issuance is separate.' : '');
+      const row = rows.find(r => state.selected.has(r.key));
+      count.textContent = state.selected.size + ' selected · ' + rows.length + ' open' + (row ? ' · Next: ' + row.label : '');
+      next.textContent = !consumer ? 'Add consumer…' : source.value === 'certificate-new' ? 'Compare issuers…'
+        : source.value === 'manual-certificate-new' ? 'Review manual CSR…' : 'Review next service…';
+      next.disabled = !row || !!consumer && (!consumer.value || !source.value);
+    };
+    list.onchange = update;
+    update();
+    const active = () => step.isConnected && !V.app.expired && may('manage') && !api.isSample() && V.current.params === route;
+    const cancel = () => {
+      put(step, '');
+      step.hidden = true;
+      list.hidden = false;
+      next.focus();
+    };
+    next.onclick = async () => {
+      if (!active() || next.disabled || list.hidden) return;
+      const row = rows.find(r => state.selected.has(r.key));
+      const id = state.consumer;
+      const certificate = state.source.startsWith('cert:') ? state.source.slice(5) : '';
+      const selected = data.certificates.find(c => c.id === certificate);
+      const identity = c => JSON.stringify([c.currentVersion, c.caProfileId, c.environment, c.names, c.keyPolicy]);
+      const expected = selected && identity(selected);
+      const unchanged = c => c.id === certificate && availableCertificate(c) && identity(c) === expected;
+      const name = !consumer ? 'consumer-new' : certificate ? 'binding-new' : state.source;
+      if (!['consumer-new', 'certificate-new', 'manual-certificate-new', 'binding-new'].includes(name)) return;
+      const editor = V.views[name];
+      list.hidden = true;
+      step.hidden = false;
+      put(step, html`<p role="status">Checking the inspection and bindings…</p>`);
+      const check = async body => {
+        if (body && serviceKey(body) !== row.key)
+          throw new api.ApiError('The service selection changed. Cancel and select the intended service from the checklist.');
+        const fresh = await loadCertificateReview(route);
+        const open = new Set(openServices(fresh).map(r => r.key));
+        if (!active() || !fresh.certificates || fresh.profile.id !== data.profile.id || fresh.host.hostname !== data.host.hostname ||
+            !open.has(row.key) || (name !== 'binding-new' && [...state.selected].some(key => !open.has(key))) ||
+            (id ? !localConsumers(fresh).some(c => c.id === id) : fresh.services.length) ||
+            (certificate && !fresh.certificates.some(unchanged)))
+          throw new api.ApiError('The inspection, service or selection changed. Reload the host and review the open services again.');
+        return fresh;
+      };
+      const failed = error => {
+        if (!active()) return;
+        put(step, html`<p role="alert">${V.forms.explain(error, { write: false })}</p>
+          <button type="button" data-return>Back to open services</button>`);
+        $('[data-return]', step).onclick = cancel;
+        $('[data-return]', step).focus();
+      };
+      try {
+        const fresh = await check();
+        const params = { id, consumer: id, connection: fresh.profile.id, certificate, kind: row.kind,
+          place: name === 'binding-new' ? row.kind + '?' + new URLSearchParams(row.params) : row.kind };
+        const options = { labelledBy: 'adoption-heading', onCancel: cancel, beforeSave: check, suggestedNames: suggestedNames(fresh.leaf),
+          onSaved: async result => {
+            if (!active()) return;
+            if (name === 'consumer-new') state.consumer = result.id;
+            else {
+              const binding = name === 'binding-new';
+              state.saved = { binding, bindingId: binding && result.id, consumer: id, label: row.label,
+                certificate: binding ? certificate : result.id, unissued: !binding || !selected.currentVersion,
+                manual: binding ? selected.renewalSource === 'manual' : name === 'manual-certificate-new' };
+              if (!binding) state.source = 'cert:' + result.id;
+            }
+            put(step, html`<p role="status">Saved. Refreshing open services…</p>`);
+            await V.app.reload();
+            if (step.isConnected) put(step, html`<p role="alert">Saved. Reload before continuing.</p>`);
+            else if (V.current.params === route) ($('#adoption-saved', main) || $('#adoption-count', main) || $('#adoption', main) || main).focus();
+          } };
+        const showEditor = (input, choice) => {
+          if (!active()) return;
+          const unavailable = editor.unavailable?.(input, params);
+          put(step, html`<h3 id="adoption-heading" tabindex="-1">${editor.title} · ${fresh.host.hostname}</h3>
+            ${name === 'binding-new' ? html`<p class="break">${V.model.placeLabel(row)} · ${row.label}${row.shared && ' · Shared registration'}</p>
+              ${renewalPlan(fresh, selected)}
+              <p>Check the service, endpoint and certificate names. This step pairs the certificate with ${input.consumer.name}. Delivery is separate.</p>`
+              : name !== 'consumer-new' && html`<p class="break">Selected services · ${rows.filter(r => state.selected.has(r.key)).map(r => r.label).join(', ')}</p>
+                <p class="break">${choice ? html`<strong>${choice.profile.name}</strong> · ${choice.type} · ${choice.profile.environment}. ${choice.renewal}`
+                  : 'Generate a new key and CSR. Send the CSR to your CA and upload its signed chain at each renewal.'}</p>
+                <p>Review the DNS names reported by the host. ${reportedDetails(fresh.leaf)?.more && 'Some names were omitted.'} Saving here does not issue or deliver a certificate.</p>`}
+            ${unavailable ? html`${unavailable}<button type="button" data-return>Back to open services</button>`
+              : html`<div id="${name === 'manual-certificate-new' ? 'manual-csr-form-host' : 'form-host'}"></div>`}`);
+          if (unavailable) $('[data-return]', step).onclick = cancel;
+          else editor.bind(step, input, params, options);
+          $('h3', step).focus();
+        };
+        let input;
+        if (name === 'consumer-new') {
+          input = { adapters: [fresh.adapter], connectionProfiles: [fresh.profile], hosts: [fresh.host] };
+        } else if (name === 'manual-certificate-new') {
+          input = { name: options.suggestedNames[0]?.replace(/^\*\./, '').slice(0, 64) };
+        } else if (name === 'certificate-new') {
+          input = await editor.load(params);
+          if (!active()) return;
+          await V.hostIssuers.compare(step, input, options.suggestedNames, {
+            active, cancel, choose(choice) {
+              try {
+                options.suggestedDnsProfileIds = choice.dns;
+                options.beforeSave = async values => {
+                  if (!active()) throw new api.ApiError('Return to the host and review the selection again.');
+                  await V.hostIssuers.recheck(choice, input, values);
+                  await check();
+                };
+                showEditor({ ...input, caProfiles: [choice.profile] }, choice);
+              } catch (error) { failed(error); }
+            },
+          });
+          return;
+        } else {
+          input = await editor.load(params);
+          if (!active()) return;
+          const manifest = input.adapters?.find(a => a.type === fresh.adapter.type);
+          const kind = manifest?.binding_kinds?.find(k => k.kind === row.kind);
+          const cert = input.certificates.find(unchanged);
+          if (!kind || !cert || input.agent?.id !== fresh.host.id || !belongsTo(input.consumer, fresh.profile) ||
+              input.consumer.id !== id || input.consumer.paused || input.consumer.systemManaged || input.local ||
+              (!fresh.host.linux && input.inspectionJob !== route.inspection))
+            throw new api.ApiError('The binding is no longer available on this host. Reload the review.');
+          input.certificates = [cert];
+          input.adapters = [{ ...manifest, binding_kinds: [kind] }];
+          options.adoption = { beforeSave: check, endpoints: row.port ? [{ host: fresh.host.hostname, port: Number(row.port),
+            sni: row.params.hostname || '' }] : undefined };
+        }
+        showEditor(input);
+      } catch (error) { failed(error); }
+    };
   }
 
   function setupForKind(kind, { services, profile, host, adapter }) {
@@ -903,7 +1299,9 @@
   V.views['host-certificate'] = {
     section: 'hosts', parent: ['hosts', 'Hosts'], title: 'Certificate dependencies',
     load: loadCertificateReview,
-    render(data) {
+    bind: bindAdoption,
+    holdRefresh: () => !!$('#adoption-list[hidden]'),
+    render(data, route) {
       const { host: h, leaf, records, complete, incomplete, adapter } = data;
       const back = linkButton('Back to host', h ? '#hosts/' + encodeURIComponent(h.id) : '#hosts');
       if (data.stale) return empty('Choose the certificate again', 'The latest inspection no longer matches this selection.', back);
@@ -925,7 +1323,7 @@
         let kind = !h.linux && roleKeys.includes(u.provider) ? u.provider : '';
         if (h.linux && u.provider === 'tomcat' && h.linux.pkcs12_units?.some((unit) => h.linux.units?.includes(unit))) kind = 'pkcs12_unit';
         const supported = kind && ['read', 'partial', 'truncated'].includes(coverage[u.provider]);
-        if (supported) proposals.add(kind);
+        if (supported && (kind === 'pkcs12_unit' || (kind === 'iis' && !windowsSuggestion(u, h)))) proposals.add(kind);
         return [providerLabels[u.provider] || u.provider,
           html`<span class="break">${u.place}</span>${u.shared && html`<small>Shared registration</small>`}`,
           supported ? V.model.placeLabel({ kind }) : 'Review separately'];
@@ -935,7 +1333,8 @@
         if (h.linux && adapter?.binding_kinds?.some((k) => k.kind === kind && k.agent_platform === 'linux') &&
             (!params?.unit || h.linux.units?.includes(params.unit)) &&
             (kind !== 'pkcs12_unit' || h.linux.pkcs12_units?.includes(params?.unit)) &&
-            (kind !== 'openclaw_gateway' || h.linux.openclaw_units?.includes(params?.unit))) proposals.add(kind);
+            (kind !== 'openclaw_gateway' || h.linux.openclaw_units?.includes(params?.unit)) &&
+            !data.rows?.some(r => r.kind === kind && (r.paired || !r.reason))) proposals.add(kind);
         const label = [params?.site, params?.hostname, params?.port, params?.role].filter(Boolean).join(' · ');
         references.push([V.model.placeLabel(binding), h.linux ? linuxBinding(binding)
           : html`<span class="break">${label}</span><small>Binding read ${when(observed_at)}</small>`,
@@ -947,10 +1346,10 @@
         r.source || r.keyDeliveryRestricted || v.importRestriction ? 'Restricted' : `${r.totalBindings} paired`,
       ]));
       const admin = may('manage') && !api.isSample();
-      const setup = admin && complete && h.state === 'active' && adapter;
+      const setup = admin && !!data.rows && (!openServices(data).length || !!data.certificates);
       if (h.linux && leaf.paths?.length) proposals.add('pem_files');
       if (!h.linux && coverage.personal_store === 'read') proposals.add('windows_store');
-      return html`${title(admin ? 'Review certificate adoption' : 'Certificate dependencies', h.hostname, back)}
+      return html`${title(admin ? 'Manage with VERNIMP' : 'Certificate dependencies', h.hostname, back)}
         <p>Inspected ${when(inventory.observed_at)} · <a href="#jobs/${encodeURIComponent(inventory.job_id)}">Inspection job</a></p>
         <p class="break"><strong>${details?.cn || details?.name || details?.friendly || 'Installed certificate'}</strong>
           ${details?.issuer && html` · Issued by ${details.issuer}`}
@@ -959,6 +1358,7 @@
           ${leaf.paths?.map((path) => html`<br><code>${path}</code>`)}</p>
         ${incomplete ? html`<p class="notice">Couldn’t load all dependencies. Reload the page before planning delivery.</p>`
           : !complete && html`<p class="notice">The inspection hasn’t completed successfully. Check the job and inspect this host again.</p>`}
+        ${admin && !incomplete && complete && panel('Set up certificate management', adoptionPanel(data, route))}
         ${panel('Service references', html`
           <p>These observations share the fingerprint. A service can appear more than once. Only a separate live check confirms what it serves.</p>
           ${references.length ? table(['Service', 'Observation', 'Review'], references, 'Service references for this fingerprint')
@@ -974,14 +1374,11 @@
         ${!incomplete && panel('Affected bindings', html`<p>Includes all destinations of matching records and matching reads on this host. A pairing alone does not establish which version is installed. Historical checks show earlier use only.</p>
           ${dependencies.length ? table(['Consumer and binding', 'Paired certificate', 'Evidence'], dependencies, 'Affected bindings')
             : html`<p>No matching managed bindings found.</p>`}`)}
-        ${admin && !incomplete && complete && panel('Plan delivery', html`
-          ${h.mode !== 'deliver' && html`<p class="notice">This host is inspect only. An administrator must allow delivery separately.</p>`}
-          ${!h.linux && html`<p>${h.windows_role_report === 'blocked' ? 'A local setting blocks service delivery.' : 'Check allowed Windows service roles on the host before delivery.'}</p>`}
-          ${setup && proposals.size ? html`<p>Review each reference separately. Choose an existing certificate or request a new one, then confirm the service settings. This review imports no key and grants no approval.</p>
+        ${setup && proposals.size > 0 && html`<details class="destination"><summary>Other setup options</summary>
+            <p>For a separate copy or a reference without an exact selector, enter the settings manually. These links leave the checklist.</p>
             ${table(['Destination type', 'Next step'], [...proposals].map((kind) =>
               [V.model.placeLabel({ kind }), setupForKind(kind, data)]), 'Delivery setup options')}
-            <p class="muted">Saving a copy in a store or file alone does not switch a service.</p>`
-            : html`<p>Check that the host is active and connected, and review its supported services.</p>`}`)}`;
+            <p class="muted">Saving a copy in a store or file alone does not switch a service.</p></details>`}`;
     },
   };
 

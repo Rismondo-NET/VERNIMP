@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -52,7 +53,7 @@ type fixture struct {
 	caID   string
 }
 
-func setup(t *testing.T, clk clock.Clock, validate Validator) fixture {
+func testAuthority(t *testing.T, clk clock.Clock) (*issuingca.Authority, *engine.Engine) {
 	t.Helper()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "acme.db")
@@ -74,6 +75,13 @@ func setup(t *testing.T, clk clock.Clock, validate Validator) fixture {
 		Approvals: &approval.Service{DB: db, Clock: clk, Audit: aud}, PublicationOrigin: "http://pki.test.invalid"}
 	eng := engine.New(db, clk, aud, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	eng.Concurrency = 1
+	return ca, eng
+}
+
+func setup(t *testing.T, clk clock.Clock, validate Validator) fixture {
+	t.Helper()
+	ctx := context.Background()
+	ca, eng := testAuthority(t, clk)
 	ts := httptest.NewUnstartedServer(nil)
 	t.Cleanup(ts.Close)
 	s := New(ca, eng, Options{Origin: "https://" + ts.Listener.Addr().String(), Validate: validate})
@@ -85,7 +93,16 @@ func setup(t *testing.T, clk clock.Clock, validate Validator) fixture {
 
 func newRoot(t *testing.T, ca *issuingca.Authority, ctx context.Context, name, environment string) string {
 	t.Helper()
-	var policy issuingca.Policy
+	return newRootWithUsage(t, ca, ctx, name, environment, "tls_server")
+}
+
+func newRootWithUsage(t *testing.T, ca *issuingca.Authority, ctx context.Context, name, environment, usage string) string {
+	t.Helper()
+	return newRootWithPolicy(t, ca, ctx, name, environment, issuingca.Policy{EKUTemplate: usage})
+}
+
+func newRootWithPolicy(t *testing.T, ca *issuingca.Authority, ctx context.Context, name, environment string, policy issuingca.Policy) string {
+	t.Helper()
 	policy.SetDefaults(name)
 	prepared, err := ca.PrepareCAKey(policy.KeyPolicy)
 	if err != nil {
@@ -576,6 +593,71 @@ func TestACMEValidationDiscardsProofAfterRevocation(t *testing.T) {
 	var valid int
 	if err := s.db().QueryRow("SELECT COUNT(*) FROM acmes_challenges WHERE validated_ms IS NOT NULL").Scan(&valid); err != nil || valid != 0 {
 		t.Fatalf("validation persisted after revocation: %d (%v)", valid, err)
+	}
+}
+
+func TestMachineCSRPreparation(t *testing.T) {
+	t.Parallel()
+	f := setup(t, clock.Real(), nil)
+	key := newKey(t, elliptic.P256())
+	const node = "node.example.test"
+	prepare := func(caID, expected string, names ...string) (CSRPreview, error) {
+		return f.server.PrepareCSR(f.ctx, "admin", CSRInput{
+			CAID: caID, MachineDNSName: &expected, ValidityDays: 7,
+			PEM: string(pem.EncodeToMemory(&pem.Block{
+				Type: "CERTIFICATE REQUEST", Bytes: csrDER(t, key, names...),
+			})),
+		})
+	}
+	if _, err := prepare(f.caID, node, node); !errors.Is(err, ErrInput) {
+		t.Fatalf("server-only issuer: %v", err)
+	}
+	for _, usage := range []string{"tls_client", "tls_both"} {
+		id := newRootWithUsage(t, f.server.ca, f.ctx, usage, store.EnvLab, usage)
+		for _, tc := range []struct {
+			expected string
+			names    []string
+		}{
+			{"", []string{node}},
+			{"other.example.test", []string{node}},
+			{"*.example.test", []string{"*.example.test"}},
+			{node, []string{node, "alias.example.test"}},
+		} {
+			if _, err := prepare(id, tc.expected, tc.names...); !errors.Is(err, ErrInput) {
+				t.Fatalf("expected refusal for %v, got %v", tc, err)
+			}
+		}
+		draft, err := prepare(id, strings.ToUpper(node), node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := f.server.CSRRequest(f.ctx, draft.CertificateID)
+		if err != nil || read.CAID != id || len(read.Names) != 1 || read.Names[0] != node || read.VersionID != "" {
+			t.Fatalf("unsigned draft: %+v, %v", read, err)
+		}
+		// The separate, explicit lab signing step uses the CA defaults and
+		// the public key from the CSR, including for dual-purpose profiles.
+		signed, err := f.server.SignCSR(f.ctx, "admin", draft.CertificateID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, _, err := f.server.DownloadCSR(f.ctx, "admin", draft.CertificateID, "der")
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if signed.VersionID == "" || !key.PublicKey.Equal(leaf.PublicKey) || !slices.Equal(leaf.DNSNames, []string{node}) ||
+			!slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageClientAuth) ||
+			slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) != (usage == "tls_both") {
+			t.Fatalf("wrong key, identity or EKU for %s", usage)
+		}
+	}
+	var drafts int
+	if err := f.server.db().QueryRow("SELECT COUNT(*) FROM csr_enrollments WHERE source='csr'").Scan(&drafts); err != nil || drafts != 2 {
+		t.Fatalf("want only the two accepted drafts, got %d: %v", drafts, err)
 	}
 }
 

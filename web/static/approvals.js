@@ -238,7 +238,8 @@
    * without it the dialog is a plain confirmation.
    *
    * @param {object} spec heading, body, confirm, tone, acknowledge, question, subjects, confirmObject,
-   *   details (async (map) => markup), request (root) => [endpoint, options], done, after, hasKey, showResult
+   *   details (async (map) => markup), revalidate (optional read before approval and dispatch in the dialog),
+   *   request (root) => [endpoint, options], done, after, hasKey, showResult
    */
   const silentKey = api.keyed();
   /**
@@ -622,6 +623,10 @@
           settle(state.need || {});
           return;
         }
+        if (spec.revalidate) {
+          await spec.revalidate();
+          if (settled || !modal.open) return;
+        }
         const root = $('#modal-body');
         const [name, options] = spec.request(root, state.approved);
         if (typedName()) options.body = { ...options.body, typedName: state.typed };
@@ -707,6 +712,10 @@
               auth = { reauthId: flow.id };
             }
             const body = { ...request, ...auth };
+            if (spec.revalidate) {
+              await spec.revalidate();
+              if (settled || !modal.open) return;
+            }
             const guard = event => event.preventDefault();
             const cancel = $('#action-cancel', root);
             if (spec.approvalOnly?.renewalJob) {

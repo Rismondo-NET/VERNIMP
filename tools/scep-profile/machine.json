@@ -1,0 +1,13 @@
+{
+  "environment": "lab",
+  "protocol": "scep",
+  "management": "standalone",
+  "identity": "machine",
+  "common_name": "device.scep.test",
+  "dns_names": ["device.scep.test"],
+  "usage": "tls_client",
+  "key_type": "rsa-3072",
+  "key_origin": "device",
+  "authorization": "pinned_request",
+  "capabilities": ["AES", "POSTPKIOperation", "SHA-256"]
+}

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/requesttrack"
 )
 
 const inventoryLimit = 131072
@@ -25,32 +27,43 @@ func (b *diagnosticBuffer) Write(p []byte) (int, error) {
 // Accept only an inventory. Never print raw PowerShell errors, wire data
 // or fields from the worker's state. Quote all text from the machine.
 func localReport(raw []byte) (string, error) {
-	var r struct {
-		Certificates []struct {
-			Fingerprint string
-			Expires     time.Time `json:"not_after"`
-			Details     struct {
-				Name, Issuer string
-				Friendly     string   `json:"friendly_name"`
-				CN           string   `json:"common_name"`
-				DNS          []string `json:"dns_names"`
-				More         bool     `json:"more_dns_names"`
-			}
-		}
-		Bindings  []struct{}
-		Discovery struct {
-			Coverage map[string]string
-			Uses     []struct {
-				Provider, Place, Fingerprint string
-				Shared                       bool
-			}
+	r, err := decodeInventory(raw)
+	if err != nil {
+		return "", err
+	}
+	return r.report(), nil
+}
+
+type localInventory struct {
+	Certificates []struct {
+		Fingerprint string
+		Expires     time.Time `json:"not_after"`
+		Details     struct {
+			Name, Issuer string
+			Friendly     string   `json:"friendly_name"`
+			CN           string   `json:"common_name"`
+			DNS          []string `json:"dns_names"`
+			More         bool     `json:"more_dns_names"`
 		}
 	}
+	Bindings  []struct{}
+	Discovery struct {
+		Coverage map[string]string
+		Uses     []requesttrack.Use
+	}
+}
+
+func decodeInventory(raw []byte) (localInventory, error) {
+	var r localInventory
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if len(raw) > inventoryLimit || dec.Decode(&r) != nil || dec.Decode(new(any)) != io.EOF || r.Certificates == nil || len(r.Bindings) != 0 || r.Discovery.Coverage["personal_store"] == "" || r.Discovery.Uses == nil {
-		return "", errors.New("the inspection did not return a valid local inventory")
+		return localInventory{}, errors.New("the inspection did not return a valid local inventory")
 	}
+	return r, nil
+}
+
+func (r localInventory) report() string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "\nInstalled certificates (%d) · local inspection only\n", len(r.Certificates))
 	leaf := make(map[string]int)
@@ -124,5 +137,5 @@ func localReport(raw []byte) (string, error) {
 		fmt.Fprintf(&out, "  %q  %q\n", key, r.Discovery.Coverage[key])
 	}
 	out.WriteString("Only the server's live check verifies what a remote client sees.\n")
-	return out.String(), nil
+	return out.String()
 }

@@ -181,3 +181,35 @@ func TestMismatchedLDAPSBindingParksEveryPlaceOfTheDelivery(t *testing.T) {
 		}
 	}
 }
+
+func TestLDAPSInspectionReleasesHostForPreflight(t *testing.T) {
+	l := ldapsInitSetup(t)
+	c := l.admin()
+	l.worker.Faults.Refuse = workerchan.ReadBinding
+	l.worker.Faults.RefuseReason = "binding_ldaps_store_empty"
+	from := len(l.worker.Trace)
+	inspect := str(c.must(202, "POST", "/api/v1/hosts/"+l.worker.ID+"/inspect", nil)["jobId"])
+	l.run(func() bool { return countKind(l.workerDelivery, from, workerchan.Inventory) > 0 })
+	out := c.must(202, "POST", l.path+"/preflights", map[string]any{"versionId": l.version.ID})
+	if out["status"] != "waiting" || out["waitStage"] != "queued" {
+		t.Fatalf("queued preflight showed status %v stage %v", out["status"], out["waitStage"])
+	}
+	job := str(out["jobId"])
+	l.run(func() bool { return settled(l.jobState(job)) })
+	v := c.must(200, "GET", l.path+"/preflights/"+job, nil)
+	if _, ok := v["waitStage"]; ok {
+		t.Fatal("completed preflight still waiting")
+	}
+	if n := countKind(l.workerDelivery, from, workerchan.ReadBinding); n != 1 {
+		t.Fatalf("inspection repeated %d times before preflight, want one read", n)
+	}
+	j, err := l.app.Engine.Job(l.ctx, inspect)
+	backupOK(t, err)
+	if j.State != engine.JobNeedsAttention || j.CauseCode != "binding_ldaps_store_empty" {
+		t.Fatalf("inspection %s cause %s", j.State, j.CauseCode)
+	}
+	if v["status"] != "observed" || countKind(l.workerDelivery, from, workerchan.PreflightBinding) != 1 {
+		t.Fatal("preflight did not finish once")
+	}
+	wantNoWrites(t, l.workerDelivery)
+}

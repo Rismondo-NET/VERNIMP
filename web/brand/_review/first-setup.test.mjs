@@ -11,7 +11,7 @@ import vm from 'node:vm';
 const fp = (c) => c.repeat(64);
 const SCRIPTS = ['model', 'pieces', 'causes', 'causes/binding', 'causes/windows_targets', 'causes/binding_initialization', 'forms', 'confirm', 'first-setup'];
 
-function consoleFor(role, scripts = SCRIPTS, { hash = '' } = {}) {
+function consoleFor(role, scripts = SCRIPTS, { hash = '', dialog } = {}) {
   const handlers = new Map();
   const V = {
     views: {}, current: { data: {} },
@@ -20,7 +20,13 @@ function consoleFor(role, scripts = SCRIPTS, { hash = '' } = {}) {
     app: { session: { user: { role } }, reload() {} }, settingsTitle: () => '', handlers,
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, document: { querySelector: () => null }, location: { origin: 'https://console.example.test', hash }, URL, URLSearchParams, Intl, history: { replaceState() {} } });
-  for (const script of ['ui', ...scripts]) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
+  for (const script of ['ui', ...scripts]) {
+    vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
+    if (script === 'ui' && dialog) {
+      Object.assign(V.ui, dialog);
+      ctx.setTimeout = done => done();
+    }
+  }
   V.ui.clock.now = () => Date.parse('2026-12-14T09:00:00Z');
   return V;
 }
@@ -712,4 +718,54 @@ test('a failed destination read keeps the check open and offers another read bef
   await V.actions.run('retry-delivery', trigger);
   assert.equal(reads, 2);
   assert.deepEqual([...spec.request()[1].body.reviewedBindings], [fp('d')]);
+});
+
+test('the first setup distinguishes a server queue from collection and a pending report', () => {
+  const { checkProgress } = consoleFor('admin').firstSetup;
+  assert.match(checkProgress('queued', 'dc'), /has not received/);
+  assert.match(checkProgress('offered', 'dc'), /can collect/);
+  assert.match(checkProgress('collected', 'dc'), /picked up/);
+  assert.equal(checkProgress(undefined, 'dc'), 'Waiting for dc to report.');
+});
+
+test('a failed attempt stays on the same check, with a binding link from certificate or delivery', async () => {
+  for (const [hash, final, outcome] of [
+    ['#certificates/crt_dc0000000001', { status: 'failed', jobState: 'needs_attention', failure: { sentence: 'Final failure' } }, /Final failure/],
+    ['#deployments/dep_example', observed({ state: 'first_activation', needsImport: true }, {},
+      { ...offer('first_activation'), jobState: 'succeeded' }), /this needs a first activation/],
+  ]) {
+    const sheets = [], calls = [];
+    const el = { open: true, addEventListener() {} };
+    const dialog = {
+      $: selector => selector === '#modal' ? el : null,
+      openModal(markup) {
+        sheets.push(markup.text);
+        return { querySelector: selector => selector === '.dialog-footer button' ? el : null,
+          querySelectorAll: selector => selector === '.dialog-footer button' ? [el] : [] };
+      },
+    };
+    const V = consoleFor('admin', SCRIPTS, { hash, dialog });
+    const b = ldaps({ versions: [versions[0]] }), c = consumer(b);
+    const jobId = 'job_checkA';
+    const replies = [
+      { status: 'waiting', jobState: 'queued', waitStage: 'queued' },
+      { status: 'failed', jobState: 'running', failure: { sentence: 'Temporary outage' } },
+      final,
+    ];
+    V.api.call = async (name, { params }) => {
+      calls.push([name, params.jobId]);
+      assert.ok(replies.length, 'no polling after the final result');
+      return { ...replies.shift(), jobId };
+    };
+    await V.firstSetup.openFlow(c, b);
+    assert.deepEqual(calls, [['bindingPreflight', undefined], ['bindingPreflightResult', jobId], ['bindingPreflightResult', jobId]]);
+    const pending = sheets.find(s => /attempt failed/.test(s));
+    assert.ok(pending);
+    assert.doesNotMatch(pending, /Check again|Final failure/);
+    const link = pending.match(/href="(#consumers[^"]+)"/)[1].replaceAll('&amp;', '&');
+    assert.equal(link, V.firstSetup.href(c.id, b.id) + '&check=' + jobId);
+    const route = Object.fromEntries(new URLSearchParams(link.split('?')[1]));
+    assert.match(V.firstSetup.section(c, b, route).text, /data-job="job_checkA"[^>]*>Show the last check/);
+    assert.match(sheets.at(-1), outcome);
+  }
 });

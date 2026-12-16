@@ -287,7 +287,10 @@ func workerInspectSetup(t *testing.T, production bool, binding adapters.Binding)
 	}
 	conn := activateWorker(t, w, d)
 	if linuxbinding.Kind(binding.Kind) {
-		d.Linux = &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/etc/web-tls"}, Units: []string{"nginx.service"}}
+		d.Linux = &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/etc/web-tls"}, Units: []string{}}
+		if unit := binding.Params["unit"]; unit != "" {
+			d.Linux.Units = []string{unit}
+		}
 		_, status, err := d.Poll(w.ctx)
 		wantWorkerStatus(t, 204, status, err)
 	} else {

@@ -13,7 +13,7 @@ import (
 
 // RollbackDeployment targets the delivery the administrator opened, leaving
 // any places taken over by later deliveries alone.
-func (a Acting) RollbackDeployment(ctx context.Context, id string) (store.Deployment, engine.Job, bool, error) {
+func (a Acting) RollbackDeployment(ctx context.Context, id string, review *RollbackReview) (store.Deployment, engine.Job, bool, error) {
 	ctx, err := a.allowOwnedWork(ctx, authz.Rollback, owned("deployment", id))
 	if err != nil {
 		return store.Deployment{}, engine.Job{}, false, err
@@ -25,7 +25,7 @@ func (a Acting) RollbackDeployment(ctx context.Context, id string) (store.Deploy
 	if err := workerchan.CheckDeliveryMode(ctx, a.s.DB.SQL(), consumer.ConnectionProfileID); err != nil {
 		return dep, engine.Job{}, false, err
 	}
-	return a.s.submitRollback(ctx, a.who.ID, consumer, dep, sc, "")
+	return a.s.submitRollback(ctx, a.who.ID, consumer, dep, sc, "", review)
 }
 
 func (s *Service) exactRollbackScope(ctx context.Context, action, id string) (approval.Scope, store.Consumer, store.Deployment, error) {
@@ -53,7 +53,7 @@ func (s *Service) exactRollbackScope(ctx context.Context, action, id string) (ap
 // DeploymentRollbackAvailable reports whether there is an exact rollback the
 // delivery view can offer. Admission still checks the current state and grant.
 func (s *Service) DeploymentRollbackAvailable(ctx context.Context, dep store.Deployment) bool {
-	if dep.State != deploy.StateNeedsAttention && dep.State != deploy.StateFailed {
+	if dep.Retired || dep.RollbackJobID != "" || (dep.State != deploy.StateNeedsAttention && dep.State != deploy.StateFailed && dep.State != deploy.StateSucceeded) {
 		return false
 	}
 	_, _, _, err := s.exactRollbackScope(ctx, approval.ActionRollback, dep.ID)

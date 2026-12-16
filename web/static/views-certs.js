@@ -569,6 +569,301 @@
       </details>`, { actions: (may('manage') || c.teamManaged) && button('Review renewal options', { action: 'show-renewal', data: { id: c.id } }) });
   }
 
+  // This is a checklist for the current sign-in, never a queue of writes.
+  // Only an explicit confirmation can submit one existing redeploy job.
+  const versionPlans = new WeakMap();
+  const versionPlan = c => versionPlans.get(V.app?.session)?.get(c?.id);
+  const mayChange = c => c && !c.source && !c.archived && !api.isSample() &&
+    c.rows?.some(({ consumer }) => pieces.deliveryAccess('deploy', consumer.teamManaged).allowed);
+  function targetsFor(c, version) {
+    const groups = model.versionTargets(c, version, V.ui.clock.now());
+    for (const group of groups.values()) {
+      const access = pieces.deliveryAccess('deploy', group.consumer.teamManaged);
+      if (!access.allowed) group.reason = access.reason;
+    }
+    return groups;
+  }
+  function services(group, versions) {
+    return html`<ul class="plain spaced">${group.bindings.map(b => {
+      const evidence = model.dependencyEvidence(b, V.ui.clock.now());
+      const seen = new Set((b.endpoints || []).map(e => {
+        const { problem, probe } = evidence.liveCheck(e);
+        const v = V.ui.namedVersion(versions, probe?.servedFingerprint);
+        return problem || (v ? `Served version ${v.number}` : 'Unknown served version');
+      }));
+      return html`<li class="break"><a href="${bindingHref(group.consumer, b)}">${destinationReview(b, group.consumer.manifest)}</a>
+        ${bindingChip(b)}<small>${seen.size ? [...seen].join(' · ') : plannedCheck(b, group.consumer.manifest?.binding_kinds?.find(k => k.kind === b.kind))}</small></li>`;
+    })}</ul>`;
+  }
+  const versionDiff = (from, to) => html`${from ? `Version ${from}` : 'Unknown'} → ${to.number}
+    <small>${shortFp(to.fingerprint)}… · Valid until ${date(to.notAfter)}</small>`;
+  function progressFor(c, plan) {
+    return model.versionProgress(plan, targetsFor(c, plan.version), V.ui.clock.now());
+  }
+
+  const rollbackRows = (c, plan) => model.versionRollback(plan, targetsFor(c, plan.version), V.ui.clock.now());
+  const nextRollback = rows => rows.find(r => !r.done && !r.skipped);
+  const mayRollback = c => may('manage') && mayChange(c);
+  function rollbackPanel(c, plan) {
+    const rows = rollbackRows(c, plan);
+    const next = nextRollback(rows);
+    const count = rows.filter(r => r.done).length;
+    const total = rows.filter(r => !r.skipped).length;
+    return panel(`Undo the change to version ${plan.version.number}`, html`
+      <p role="status" id="change-progress" tabindex="-1"><strong>${total ? `${count} of ${total} ${total === 1 ? 'consumer' : 'consumers'} restored and checked live.` : 'Review complete.'}</strong>
+        ${plan.busy ? 'Checking the selected delivery…' : plan.error || (!next ? count ? 'All changed services passed their checks.' : 'No selections to restore.'
+          : !mayRollback(c) ? 'An administrator must review the delivery.'
+          : next.ready ? `Next, review ${next.group.consumer.name}.` : [next.group?.consumer.name, next.status].filter(Boolean).join(' · '))}</p>
+      <p>Last delivery first. Each confirmation restores one consumer’s previous selections. Unchanged services are excluded. Closing this list leaves submitted jobs running.</p>
+      ${table(['Consumer and changed services', 'Previous delivery', 'Result', 'Actions'], rows.map(r => {
+        const { group, step, changed } = r;
+        const job = step.rollback?.jobId || (step.receipt && group?.delivery?.id === step.receipt.deploymentId && group.delivery.rollbackJobId);
+        return [
+          group ? html`<strong>${group.consumer.name}</strong> ${environment(group.consumer.environment)}
+            ${!!changed.length && services({ ...group, bindings: changed }, c.versions)}` : 'No longer visible',
+          html`Version ${step.previousNumber}<small>${shortFp(step.previousFingerprint)}…</small>`,
+          r.ready && r !== next ? 'Waiting for the previous result' : r.status,
+          html`${r === next && r.ready && !plan.busy && mayRollback(c) && button(`Review rollback for ${group.consumer.name}…`, {
+            action: 'rollback-version-step', data: { id: c.id, consumer: step.consumerId },
+          })}
+          ${job && html`<a href="#jobs/${encodeURIComponent(job)}">Rollback job</a>`}
+          ${step.rollback && !step.rollback.jobId && linkButton('Check jobs', '#jobs')}
+          ${step.receipt ? html`<small><a href="#deployments/${encodeURIComponent(step.receipt.deploymentId)}">Delivery details</a>
+            · <a href="#jobs/${encodeURIComponent(step.receipt.jobId)}">Original job</a></small>` : linkButton('Check jobs', '#jobs')}`,
+        ];
+      }), 'Rollback in reverse delivery order')}
+      <div class="actions">${button('Refresh results', { action: 'reload-view' })}
+        ${!plan.busy && !plan.steps.some(s => s.rollback) && button('Back to version change', { action: 'review-version-rollback', data: { id: c.id } })}
+        ${!plan.busy && button('Close list', { action: 'close-version-change', data: { id: c.id } })}</div>`);
+  }
+
+  function changePanel(c) {
+    const plan = versionPlan(c);
+    if (!plan) return '';
+    if (plan.reversing) return rollbackPanel(c, plan);
+    const progress = progressFor(c, plan);
+    const next = progress.find(p => !p.done);
+    const count = progress.filter(p => p.done).length;
+    return panel(`Change to version ${plan.version.number}`, html`
+      <p role="status" id="change-progress" tabindex="-1"><strong>${count} of ${progress.length} consumers verified.</strong>
+        ${plan.busy ? 'Reviewing the selected consumer…' : plan.error || (!next ? 'All selected services passed their checks.'
+          : next.ready ? 'Review and confirm one consumer at a time.' : 'Stopped here. Check the result before continuing.')}</p>
+      ${table(['Consumer and services', 'Previous delivery → target', 'Result', 'Actions'], progress.map(p => {
+        const { group, step, status } = p;
+        const receipt = step.receipt;
+        return [
+          group ? html`<strong>${group.consumer.name}</strong> ${environment(group.consumer.environment)}${services(group, c.versions)}` : 'No longer visible',
+          versionDiff(step.previousNumber, plan.version), status,
+          html`${p === next && p.ready && !plan.busy && button(`Review ${group.consumer.name}…`, {
+            action: 'change-version-step', data: { id: c.id, consumer: step.consumerId }, tone: 'primary',
+          })}
+          ${receipt && html`<a href="#jobs/${encodeURIComponent(receipt.jobId)}">View job</a>
+            <small><a href="#deployments/${encodeURIComponent(receipt.deploymentId)}">${may('manage') && !model.isActive(group?.delivery) &&
+              group?.delivery?.id === receipt.deploymentId && group.delivery.state !== 'rolled_back' ? 'Review delivery and rollback' : 'Delivery details'}</a></small>`}
+          ${step.attempted && !receipt && linkButton('Check jobs', '#jobs')}`,
+        ];
+      }), 'Version change by consumer')}
+      <p class="hint">An administrator can review previous selections in reverse delivery order. Each rollback needs its own confirmation. Closing this list leaves submitted jobs running.</p>
+      <div class="actions">${button('Refresh results', { action: 'reload-view' })}
+        ${!plan.busy && mayRollback(c) && plan.steps.some(s => s.receipt) && button('Review rollback order', { action: 'review-version-rollback', data: { id: c.id } })}
+        ${!plan.busy && button('Close list', { action: 'close-version-change', data: { id: c.id } })}</div>`);
+  }
+
+  function updateChangePanel(c) {
+    const host = $('#version-change');
+    if (!host || current() !== c) return;
+    put(host, changePanel(c));
+    ($('#change-progress', host) || $('[data-action="plan-version-change"]'))?.focus();
+  }
+
+  V.actions.register('plan-version-change', el => {
+    const c = current();
+    if (c?.id !== el.dataset.id || !mayChange(c) || versionPlan(c)) return;
+    const versions = c.versions.filter(v => !v.importRestriction && Date.parse(v.notAfter) > V.ui.clock.now() &&
+      !(Date.parse(v.notBefore) > V.ui.clock.now()));
+    const root = V.ui.openEditor(`Change version of ${c.name}`, {
+      wide: true, owner: null, description: 'Choose a stored version. Each consumer includes every binding of this certificate. Nothing is ordered or delivered when you create the list.',
+    });
+    const host = $('#form-host', root);
+    if (!versions.length) {
+      put(host, html`<p role="status">No valid, unrestricted version is available. Review Versions on the certificate.</p>
+        <div class="dialog-footer"><button type="button" id="change-cancel">Close</button></div>`);
+      $('#change-cancel', host).onclick = closeModal;
+      return V.ui.focusEditor(root);
+    }
+    put(host, html`<label>Target version<select id="change-version">${versions.map(v =>
+      html`<option value="${v.id}">Version ${v.number} · ${shortFp(v.fingerprint)}… · Valid until ${date(v.notAfter)}</option>`)}</select></label>
+      <p>Each delivery must pass all live checks before the next consumer. A read-back alone stops the list.</p>
+      <div id="change-targets"></div><p role="status" id="change-count"></p>
+      <div class="dialog-footer"><button type="button" id="change-cancel">Cancel</button>
+        <button type="button" class="primary" id="change-review" disabled>Review selection</button></div>`);
+    const select = $('#change-version', host);
+    const review = $('#change-review', host);
+    function drawTargets() {
+      const version = versions.find(v => v.id === select.value);
+      if (!version) return;
+      const groups = targetsFor(c, version);
+      const list = $('#change-targets', host);
+      put(list, table(['Consumer', 'Services', 'Last delivery → target'], [...groups.values()].map(group => [
+        html`<div class="radio-choices"><label class="check"><input type="checkbox" value="${group.consumer.id}" ${group.reason && html`disabled`}>
+          <span class="break">${group.consumer.name} ${environment(group.consumer.environment)}</span></label></div>
+          ${group.reason && html`<small>${group.reason}</small>`}`,
+        services(group, c.versions), versionDiff(group.delivery?.versionNumber, version),
+      ]), 'Consumers and all affected services'));
+      const selected = () => [...list.querySelectorAll('input:checked')].map(input => groups.get(input.value)).filter(g => g && !g.reason);
+      list.onchange = () => {
+        const picked = selected();
+        review.disabled = !picked.length;
+        const n = picked.reduce((sum, g) => sum + g.bindings.length, 0);
+        $('#change-count', host).textContent = `${picked.length} ${picked.length === 1 ? 'consumer' : 'consumers'} selected · ${n} ${n === 1 ? 'binding' : 'bindings'}`;
+      };
+      list.onchange();
+      review.onclick = () => {
+        const picked = selected();
+        if (!picked.length || current() !== c || versionPlan(c)) return;
+        // A service without a probe can never unlock a subsequent delivery.
+        const readOnly = g => g.bindings.some(b => model.noLiveCheck(b));
+        const steps = picked.sort((a, b) => Number(readOnly(a)) - Number(readOnly(b))).map(g => ({ consumerId: g.consumer.id, tokens: g.tokens,
+          previousId: g.delivery.id, previousNumber: g.delivery.versionNumber, previousFingerprint: g.delivery.versionFingerprint }));
+        if (!versionPlans.has(V.app.session)) versionPlans.set(V.app.session, new Map());
+        versionPlans.get(V.app.session).set(c.id, { certificateId: c.id, version, steps });
+        closeModal();
+        updateChangePanel(c);
+        refresh();
+      };
+    }
+    select.onchange = drawTargets;
+    $('#change-cancel', host).onclick = closeModal;
+    drawTargets();
+    select.focus();
+  });
+
+  V.actions.register('close-version-change', el => {
+    const c = current();
+    if (c?.id !== el.dataset.id || versionPlan(c)?.busy) return;
+    versionPlans.get(V.app.session)?.delete(c.id);
+    updateChangePanel(c);
+    refresh();
+  });
+
+  V.actions.register('change-version-step', async el => {
+    const c = current();
+    if (c?.id !== el.dataset.id || !mayChange(c)) return;
+    const plan = versionPlan(c);
+    if (!plan || plan.busy || plan.reversing) return;
+    const next = progressFor(c, plan).find(p => !p.done);
+    if (!next?.ready || next.step.consumerId !== el.dataset.consumer) return;
+    plan.busy = true;
+    plan.error = '';
+    updateChangePanel(c);
+    try {
+      // Read all selected destinations again before opening the approval.
+      const fresh = await views.certificate.load({ id: c.id });
+      if (current()?.id !== c.id || versionPlan(c) !== plan || !mayChange(fresh)) return;
+      const row = progressFor(fresh, plan).find(p => !p.done);
+      if (!row?.ready || row.step !== next.step) {
+        plan.error = 'The selection or a previous result changed. Review the list again.';
+        return;
+      }
+      const { group, step } = row;
+      const receipt = await confirmRedeploy(group.consumer, group.bindings[0], { plan, step });
+      if (step.attempted && !step.refused && receipt?.created === true && typeof receipt.deploymentId === 'string' && receipt.deploymentId.trim() &&
+          typeof receipt.jobId === 'string' && receipt.jobId.trim() && receipt.deploymentId !== step.previousId) {
+        step.receipt = { deploymentId: receipt.deploymentId, jobId: receipt.jobId };
+      }
+    } catch {
+      plan.error = 'Could not confirm the current state. Refresh results and check Jobs.';
+    } finally {
+      plan.busy = false;
+      if (current()?.id === c.id && versionPlan(c) === plan) {
+        updateChangePanel(current());
+        await refresh();
+      }
+    }
+  });
+
+  V.actions.register('review-version-rollback', el => {
+    const c = current();
+    const plan = versionPlan(c);
+    if (c?.id !== el.dataset.id || !mayRollback(c) || !plan || plan.busy ||
+        !plan.steps.some(s => s.receipt) || plan.steps.some(s => s.rollback)) return;
+    plan.reversing = !plan.reversing;
+    plan.error = '';
+    updateChangePanel(c);
+  });
+
+  V.actions.register('rollback-version-step', async el => {
+    const c = current();
+    const plan = versionPlan(c);
+    if (c?.id !== el.dataset.id || !mayRollback(c) || !plan?.reversing || plan.busy) return;
+    const next = nextRollback(rollbackRows(c, plan));
+    if (!next?.ready || next.step.consumerId !== el.dataset.consumer) return;
+    const { step } = next;
+    plan.busy = true;
+    plan.error = '';
+    updateChangePanel(c);
+    try {
+      const [fresh, d] = await Promise.all([views.certificate.load({ id: c.id }), load('deployment', { id: step.receipt.deploymentId })]);
+      if (versionPlan(current()) !== plan || !mayRollback(current())) return;
+      const row = fresh.id === c.id && mayRollback(fresh) && nextRollback(rollbackRows(fresh, plan));
+      const same = x => x?.ready && x.step === step && x.group.delivery.updatedAt === d.updatedAt &&
+        x.group.delivery.objectName === d.objectName && x.group.delivery.state === d.state &&
+        JSON.stringify(x.group.delivery.bindings) === JSON.stringify(d.bindings);
+      if (!same(next) || !same(row) || d.id !== step.receipt.deploymentId || d.jobId !== step.receipt.jobId ||
+          d.versionId !== plan.version.id || d.versionNumber !== plan.version.number || d.versionFingerprint !== plan.version.fingerprint ||
+          d.certificateId !== c.id || d.consumerId !== step.consumerId || d.mode !== 'deploy' || d.retired || d.consumerRemoved ||
+          d.rollbackJobId || d.rollbackEndpoints?.length || model.superseded(d) ||
+          d.actions?.rollback?.allowed !== true || d.actions?.checkUpload?.allowed !== false) {
+        plan.error = 'Rollback unavailable or delivery changed. Refresh results and review delivery details.';
+        return;
+      }
+      const restoreBindings = row.changed.map(b => b.id).sort();
+      const named = [`deployment:${d.id}`, ...restoreBindings.map(id => `binding:${id}`)].sort();
+      const review = { jobId: d.jobId, versionId: d.versionId, updatedAt: d.updatedAt, bindings: step.tokens, restoreBindings };
+      let checked = false;
+      const guard = () => {
+        if (step.rollback || !plan.busy || !plan.reversing || versionPlan(current()) !== plan ||
+            !mayRollback(current()) || !same(nextRollback(rollbackRows(current(), plan))))
+          throw new api.ApiError('Close this review and check Jobs before continuing.', { status: 409 });
+      };
+      const receipt = await confirmDeliveryRollback(d, {
+        noDefault: true, after: undefined, done: '', detailsRequired: true,
+        details: (_, need) => {
+          checked = false;
+          guard();
+          if (need?.action !== 'rollback' || !Array.isArray(need.places) || !Array.isArray(need.named) ||
+              JSON.stringify(need.named.map(ref => `${ref.type}:${ref.id}`).sort()) !== JSON.stringify(named) ||
+              JSON.stringify(need.places.map(p => p.bindingId).sort()) !== JSON.stringify(restoreBindings) ||
+              need.places.some(p => p.current !== d.objectName || p.restores !== model.placeOf(d, p.bindingId)?.replaces))
+            throw new api.ApiError('The selections changed. Close this review and refresh results.', { status: 409 });
+          checked = true;
+          return ''; // Keep the approval dialog's server-provided list of previous selections.
+        },
+        request: () => {
+          guard();
+          if (!checked) throw new api.ApiError('Review the previous selections first.', { status: 409 });
+          step.rollback = { restoreBindings, updatedAt: d.updatedAt };
+          return ['rollbackDeployment', { params: { id: d.id }, body: review }];
+        },
+        recover: error => {
+          if (step.rollback && [400, 403, 404, 409, 413, 429].includes(error.status)) step.rollback.refused = true;
+          return { message: 'Close this review and check the delivery and Jobs before continuing.' };
+        },
+      });
+      if (step.rollback && receipt?.created === true && receipt.deploymentId === d.id &&
+          typeof receipt.jobId === 'string' && receipt.jobId.trim() && receipt.jobId !== d.jobId)
+        step.rollback.jobId = receipt.jobId;
+    } catch {
+      plan.error = 'Could not confirm rollback. Refresh results and check Jobs.';
+    } finally {
+      plan.busy = false;
+      if (versionPlan(current()) === plan) {
+        updateChangePanel(current());
+        await refresh();
+      }
+    }
+  });
+
   function destinationPanel(c, primary = {}) {
     const groups = new Map();
     for (const row of c.rows) {
@@ -639,6 +934,7 @@
           ${hold?.mode === 'inspect' && chip('warning', 'Inspect only')}
           ${review.length > 0 && chip('warning', `${review.length} to review`)}</summary>
         <p><a href="#consumers/${consumer.id}">Open consumer</a>${consumer.worker && html` · Host <a href="${hostHref(consumer.worker)}">${consumer.worker.hostname}</a>`}</p>
+        ${consumer.deliveryWindow && html`<p class="hint">Automatic delivery · ${windowState(consumer.deliveryWindow)}</p>`}
         ${hold && !(primary.kind === 'allow-delivery' && primary.host?.id === hold.host.id) && inspectOnlyNotice(consumer, hold, { id: '', checkFirst: rows.some(r => r.next.kind === 'setup') })}
         ${review.length ? renderRows(review) : renderRows(passing)}
         ${review.length > 0 && passing.length > 0 && html`<details class="destination" data-detail="verified-${consumer.id}">
@@ -651,11 +947,14 @@
     may('manage') ? linkButton('Choose a consumer', `#consumers?certificate=${encodeURIComponent(c.id)}`)
       : c.teamManaged && linkButton('Open team consumers', '#consumers')), {
       count: groups.size,
-      actions: groups.size > 0 && may('manage') && linkButton('Add a destination', `#consumers?certificate=${encodeURIComponent(c.id)}`),
+      actions: groups.size > 0 && html`${mayChange(c) && !versionPlan(c) && c.versions.length > 1 &&
+        button('Change version…', { action: 'plan-version-change', data: { id: c.id } })}
+        ${may('manage') && linkButton('Add a destination', `#consumers?certificate=${encodeURIComponent(c.id)}`)}`,
     });
   }
 
   views.certificate = {
+    renewalTiming,
     section: 'certificates',
     parent: ['certificates', 'Certificates'],
     title: (c) => c.name,
@@ -757,6 +1056,7 @@
           : linkButton('Review console HTTPS', V.consoleTLS.choose(route.consoleName, c.id, route.consumer))}</p>`}
         ${c.manual && may('manage') && !route.consoleName && route.consumer && html`<p class="next-step">${c.manual.pending ? 'Return the signed certificate to continue setting up your service.' : ''} ${linkButton('Return to binding review', views['certificate-new'].destination(c, route))}</p>`}
         ${!c.source && (manual ? V.monitor.manualPanel(c) : V.approvals.certificatePanel(c, c.approvals, c.rows))}
+        ${!c.source && html`<div id="version-change">${changePanel(c)}</div>`}
         ${!c.source && destinationPanel(c, primary)}
         ${!c.source && dependencyPanel(c)}
         ${!c.source && c.reissueDelivery && (c.rows.some(({ binding }) => model.bindingDelivery(binding)?.versionNumber !== c.currentVersion) || (c.reissueDelivery === 'scope_changed' && !c.rows.length)) && html`<p class="notice" role="status">${c.reissueDelivery === 'scope_changed'
@@ -816,7 +1116,11 @@
       const base = raw.toLowerCase().replace(/\.$/, '').replace(/^\*\./, '');
       let best = null;
       for (const p of profiles)
-        for (const zone of p.zones) if ((base === zone || base.endsWith('.' + zone)) && (!best || zone.length > best.zone.length)) best = { zone, profile: p };
+        for (const zone of p.zones) {
+          if (base !== zone && !base.endsWith('.' + zone)) continue;
+          if (!best || zone.length > best.zone.length) best = { zone, profile: p };
+          else if (zone === best.zone && p.id !== best.profile.id) best.ambiguous = true;
+        }
       rows.push({ name: raw, base, best });
     }
     return rows;
@@ -833,6 +1137,7 @@
   }
 
   views['certificate-new'] = {
+    expectedPlan,
     base: '#certificates',
     title: 'New certificate',
     description: 'Define a certificate here, then issue it from its details page.',
@@ -879,7 +1184,7 @@
         <p>For internal signing, <a href="#settings/ca/adcs/new?${resume.toString()}">connect Microsoft AD CS</a> or <a href="#settings/ca/vernimp/new?${resume.toString()}">create a VERNIMP CA</a>.</p>
         <p>If your CA needs an uploaded request, <a href="${route.name ? V.consoleTLS.manualLink(route.name, route.consumer) : '#certificates/manual/new' + views['certificate-new'].pairing(route)}">create a manual CSR</a>. VERNIMP prepares the next request before expiry. You return the signed certificate each time.</p>`;
     },
-    bind(root, { caProfiles, dnsProfiles, agentName, agentTarget, consoleNames = [] }, route = {}, { host = $('#form-host', root), labelledBy, onSaved, onCancel, test = false, consoleName = '' } = {}) {
+    bind(root, { caProfiles, dnsProfiles, agentName, agentTarget, consoleNames = [] }, route = {}, { host = $('#form-host', root), labelledBy, onSaved, onCancel, test = false, consoleName = '', suggestedNames = [], suggestedDnsProfileIds, beforeSave } = {}) {
       if (!host) return;
       const profileOption = (p) => ({ value: p.id, label: `${p.name} (${V.ui.ENVIRONMENTS[p.environment] || p.environment})` });
       if (test) dnsProfiles = dnsProfiles.filter((p) => p.environment !== 'production');
@@ -887,7 +1192,7 @@
       const choices = caProfiles.filter((p) => (!test || p.environment !== 'production')
         && p.source !== 'manual' && (p.source !== 'acme' || dnsProfiles.length || admin));
       const identity = V.templates.renderCertificateNameFields(choices, host);
-      const suggestedName = consoleName || agentName || '';
+      const suggestedName = consoleName || suggestedNames[0]?.replace(/^\*\./, '') || agentName || '';
       const isACME = (v) => choices.some((p) => p.id === v.caProfileId && p.source === 'acme');
       const existingOnly = (v) => admin && isACME(v) && !!v.acmePreauthorizedOnly;
       const withoutDNS = (v) => existingOnly(v) || choices.some((p) => p.id === v.caProfileId && p.source !== 'acme');
@@ -927,7 +1232,7 @@
             { name: 'name', section: 'Names', value: suggestedName.slice(0, 64), label: 'Display name', type: 'text', required: true, hint: 'How VERNIMP lists it: 1 to 64 letters, digits, spaces, dots, hyphens or underscores.', validate: (v) => (/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(v) ? '' : 'Use 1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.') },
             { name: 'caProfileId', column: 'right', section: 'Issuer and proof', label: 'Certificate authority', type: 'select', required: true, half: template.showWhen(v), options: choices.map(profileOption), value: choices.length === 1 ? choices[0].id : '' },
             { ...template, half: true },
-            ...nameFields.map(f => suggestedName && f.name === 'names' ? { ...f, value: [suggestedName] } : f),
+            ...nameFields.map(f => suggestedName && f.name === 'names' ? { ...f, value: suggestedNames.length ? suggestedNames : [suggestedName] } : f),
             { name: 'acmePreauthorizedOnly', type: 'checkbox', value: false,
               label: 'Use only names already validated by the CA',
               showWhen: (v) => admin && isACME(v),
@@ -935,7 +1240,7 @@
               validate: (checked) => checked || dnsProfiles.length ? '' : 'Add a DNS provider or confirm that the CA already validated every name.' },
             { name: 'dnsProfileIds', column: 'right', label: 'DNS providers', type: 'choices', required: true, requiredText: 'Choose at least one DNS provider.',
               options: dnsProfiles.map((p) => ({ value: p.id, label: p.name, hint: `${V.ui.ENVIRONMENTS[p.environment] || p.environment}; zones: ${p.zones.join(', ')}` })),
-              value: dnsProfiles.length === 1 ? [dnsProfiles[0].id] : [],
+              value: suggestedDnsProfileIds ?? (dnsProfiles.length === 1 ? [dnsProfiles[0].id] : []),
               showWhen: (v) => !!dnsProfiles.length && !withoutDNS(v),
               hint: 'For each name, VERNIMP uses the selected provider with the closest matching zone.' },
             { ...identity.key(v), column: 'right', section: 'Key and renewal', half: true },
@@ -950,6 +1255,7 @@
           if (name === 'environment') chosenEnvironment = v.environment;
         },
         async onSubmit(v, { keyFor }) {
+          if (beforeSave) await beforeSave(v);
           if (consoleName && !V.consoleTLS.covers(v.names, consoleName))
             throw new api.ApiError(`Include ${consoleName} in the certificate’s DNS names.`, { field: 'names' });
           const body = { name: v.name, ...identity.body(v), caProfileId: v.caProfileId, ...proof(v), keyPolicy: v.keyPolicy, environment: v.environment,
@@ -1069,6 +1375,83 @@
   };
 
   // ---- consumers ------------------------------------------------------------------------------
+  const windowDays = {
+    off: 'No time restriction', daily: 'Every day', weekdays: 'Monday to Friday', weekends: 'Saturday and Sunday',
+    Monday: 'Monday', Tuesday: 'Tuesday', Wednesday: 'Wednesday', Thursday: 'Thursday',
+    Friday: 'Friday', Saturday: 'Saturday', Sunday: 'Sunday',
+  };
+  const windowTime = (stamp) => stamp.slice(0, 16).replace('T', ' ') + ' UTC';
+  function windowImpact({ checkedAt, earliestAt, closesAt, paused, certificateCount, review }) {
+    const instant = stamp => stamp.slice(0, 19).replace('T', ' ') + ' UTC';
+    const timing = !closesAt ? 'Now · No time restriction' : earliestAt === checkedAt
+      ? 'Now · Window open' : windowTime(earliestAt);
+    const reason = row => {
+      if (row.reason === 'expired') return 'Expired ' + instant(row.notAfter);
+      if (row.reason === 'expires_by_start') return 'Expires ' + instant(row.notAfter);
+      return row.reason === 'no_version' ? 'No current version' : 'Expiry unknown';
+    };
+    const list = html`<ul class="spaced-list">${review.map(row => html`<li><strong>${row.name}</strong> · ${reason(row)}</li>`)}</ul>`;
+    return html`<p>Earliest queue entry<br><strong>${timing}</strong>${closesAt && html`<br>Closes ${windowTime(closesAt)}`}</p>
+      ${paused && html`<p><strong>Scheduling is paused.</strong> The window alone won’t start delivery.</p>`}
+      ${!certificateCount ? html`<p>No certificates are bound to this consumer.</p>`
+        : review.length ? html`<p>Review ${review.length} of ${certificateCount}. These certificates expire by then or lack a reliable expiry date.</p>
+          ${review.length > 5 ? html`<details><summary>Show certificates to review</summary>${list}</details>` : list}`
+        : html`<p>${certificateCount === 1 ? 'The current certificate expires' : `All ${certificateCount} current certificates expire`} after that time.</p>`}
+      <p class="hint">Checked ${instant(checkedAt)} against current inventory versions. The certificate served may differ. Queue entry still depends on approvals and scheduler timing.</p>`;
+  }
+
+  function bindWindowPreview(host, form, id) {
+    const preview = $('#window-impact', host);
+    if (!preview.isConnected) return;
+    let revision = 0, timer;
+    function update() {
+      const request = ++revision;
+      clearTimeout(timer);
+      const { days, startUtc, endUtc } = form.values();
+      const off = days === 'off';
+      if (!days || (!off && (!startUtc || !endUtc || startUtc === endUtc))) {
+        put(preview, html`<p>Choose opening days and two different UTC times to see the preview.</p>`);
+        return;
+      }
+      put(preview, html`<p>Checking the window and certificate dates…</p>`);
+      const currentRequest = () => request === revision && preview.isConnected;
+      timer = setTimeout(async () => {
+        if (!currentRequest()) return;
+        try {
+          const result = await load('previewDeliveryWindow', { id, days, startUtc: off ? '' : startUtc, endUtc: off ? '' : endUtc });
+          if (currentRequest()) put(preview, windowImpact(result));
+        } catch {
+          if (currentRequest()) put(preview, html`<p>Preview unavailable. Refresh the preview or check expiry dates in Certificates before saving.</p>`);
+        }
+      }, 350);
+    }
+    host.addEventListener('input', update);
+    host.addEventListener('change', update);
+    $('#refresh-window-impact', host).addEventListener('click', update);
+    update();
+  }
+
+  function windowState(w) {
+    if (w.state === 'open') return 'Window open until ' + windowTime(w.closesAt);
+    if (w.state === 'outside_window') return 'Outside maintenance window. Next opening ' + windowTime(w.opensAt) + '.';
+    return 'Automatic delivery blocked. An administrator needs to correct the maintenance window.';
+  }
+  function windowPanel(c) {
+    const w = c.deliveryWindow;
+    const edit = may('manage') && !api.isSample() && !systemManaged(c);
+    if (!edit && !w) return '';
+    return html`<section class="panel" aria-labelledby="delivery-window-heading">
+      <div class="panel-title">
+        <h2 id="delivery-window-heading">Automatic delivery</h2>
+        ${edit && button(w ? 'Edit maintenance window…' : 'Set maintenance window…', { action: 'delivery-window', data: { id: c.id } })}
+      </div>
+      ${w ? html`<p><strong>${windowState(w)}</strong></p>
+        ${w.state !== 'invalid' && html`<p>${windowDays[w.days]} · ${w.startUtc}–${w.endUtc} UTC${w.endUtc < w.startUtc ? ' (ends the next day)' : ''}</p>`}
+        <p class="hint">Checked ${windowTime(w.checkedAt)}. ${c.paused ? 'Scheduling is paused. ' : ''}The window limits when new jobs can enter the queue for all bindings on this consumer. Approvals still apply. Queued and running jobs may finish outside the window.</p>`
+        : html`<p>No time restriction for any binding on this consumer. ${c.paused ? 'Scheduling is paused.' : 'Approvals still apply.'}</p>`}
+    </section>`;
+  }
+
   const consumerState = (c) =>
     c.paused ? chip('neutral', 'Paused') : c.attention ? html`${chip(V.causes.tone(c.attentionCause, 'warning') === 'error' ? 'error' : V.causes.tone(c.attentionCause, 'warning') === 'info' ? 'info' : 'warning', 'Attention')}<small>${V.causes.sentence(c.attentionCause, c.attention)}</small>` : chip('neutral', 'Scheduling enabled');
 
@@ -1200,7 +1583,7 @@
         ? table(['Consumer', 'State', fit('Type'), fit('Environment'), selected ? 'Destination' : 'Actions'],
             consumers.map((c) => [
               html`<a href="#consumers/${c.id}"><strong>${c.name}</strong></a><small>${connectionText(c)}</small>`,
-              consumerState(c), c.adapter, environment(c.environment),
+              html`${consumerState(c)}${c.deliveryWindow && html`<small>${windowState(c.deliveryWindow)}</small>`}`, c.adapter, environment(c.environment),
               selected ? linkButton(html`New binding<span class="visually-hidden"> on ${c.name}</span>`, `#consumers/${c.id}/bind${query}`)
                 : html`<div class="row-actions">${consumerRowActions(c, teams, byConnection.get(c.connectionProfileId))}</div>`,
             ]), 'Consumers')
@@ -1243,7 +1626,7 @@
     },
     load: async () => Object.assign({}, ...(await Promise.all([load('adapters'), load('connectionProfiles'), load('hosts')]))),
     unavailable: ({ adapters }) => !adapters.length && html`<p>This server has no installed target adapters.</p>`,
-    bind(root, { adapters, connectionProfiles, hosts = [] }, route, { host = $('#form-host', root), labelledBy, onSaved, onCancel } = {}) {
+    bind(root, { adapters, connectionProfiles, hosts = [] }, route, { host = $('#form-host', root), labelledBy, onSaved, onCancel, beforeSave } = {}) {
       if (!host) return;
       const prefill = connectionProfiles.find((p) => p.id === route.connection);
       const defaultKind = prefill?.adapter || (adapters.length === 1 ? adapters[0].type : '');
@@ -1322,6 +1705,7 @@
         },
         async onSubmit(v, { keyFor }) {
           const adapter = adapterFor(v);
+          if (beforeSave) await beforeSave();
           let profile = created || usableFor(adapter).find((p) => p.id === v.connectionProfileId);
           if (!profile && v.connectionMode === 'new') {
             profile = await V.connections.create(adapter, v.connectionName, v, keyFor);
@@ -1379,15 +1763,28 @@
     if (!kinds.length) return '';
     return html`<h3>Services to consider</h3>
       <p>These are options for ${worker ? host.hostname : adapter.display_name}. Confirm the service is installed. Saving this consumer adds no bindings.</p>
-      <ul class="spaced-list">${kinds.map(k => html`<li class="break">${model.placeLabel(k)}${k.affects_control_channel && html` <strong>Changes the management connection.</strong>`}</li>`)}</ul>
+      <ul class="spaced-list">${kinds.map(k => {
+        const suggestions = pemTemplates(k, linux, adapter.capabilities).map(t => t.label);
+        return html`<li class="break">${model.placeLabel(k)}${k.affects_control_channel && html` <strong>Changes the management connection.</strong>`}
+          ${suggestions.length > 0 && html`<p>Service templates for the reported units include ${suggestions.join(', ')}. Confirm the local profile and configuration test first.</p>`}</li>`;
+      })}</ul>
       <p>Choose a binding after saving. Review its scope and any required approval before delivery.</p>`;
   }
 
+  // Only an explicit template selection sets the live check protocol.
+  const probeOption = 'option.probe_protocol';
+  const manualOptions = kind => (kind.options || []).filter(opt => opt.name !== probeOption);
+
   // A reported unit is a suggestion only. The agent checks its exact profile
   // and local permissions at delivery. Never infer either from the unit name.
-  function pemTemplates(kind, scope) {
-    if (!scope?.paths?.length || kind.agent_platform !== 'linux' || kind.endpoint_optional || kind.read_back_only || kind.endpoint_from_target) return [];
+  function pemTemplates(kind, scope, capabilities) {
+    if (!scope?.paths?.length || kind.kind !== 'generic_unit' || kind.agent_platform !== 'linux' ||
+        kind.endpoint_optional || kind.read_back_only || kind.endpoint_from_target || kind.certificate_store ||
+        !['unit', 'fullchain_path', 'key_path'].every(name => kind.params?.includes(name))) return [];
     return (kind.pem_templates || []).filter(t => scope.units?.includes(t.unit) && ['root', 'service'].includes(t.key_owner) &&
+      (t.key_owner !== 'service' || kind.params.includes('key_uid')) &&
+      (!t.proxy_listener || (capabilities?.receives_private_key && kind.endpoint_optional === false && t.key_owner === 'service' && !t.probe_protocol)) &&
+      (!t.probe_protocol || (t.probe_protocol === 'smtp_starttls' && kind.options?.some(o => o.name === probeOption && o.values.includes(t.probe_protocol)))) &&
       !scope.pkcs12_units?.includes(t.unit) && !scope.openclaw_units?.includes(t.unit));
   }
 
@@ -1417,11 +1814,16 @@
     });
     const params = { unit: template.unit, fullchain_path: values[prefix + 'fullchain_path'], key_path: values[prefix + 'key_path'] };
     if (template.key_owner === 'service') params.key_uid = values[prefix + 'key_uid'];
+    const smtp = template.probe_protocol === 'smtp_starttls';
+    if (smtp) params[probeOption] = template.probe_protocol;
+    const protocol = smtp ? 'SMTP STARTTLS' : 'direct TLS';
     fields.push({ name: prefix + 'endpoints', label: 'Endpoints to check', type: 'endpoints', required: true,
       value: [{ host: '', port: template.port }],
-      hint: `Enter the host that serves TLS directly on port ${template.port}. Only a live check by VERNIMP can verify this binding.`,
-      validate: rows => rows.some(row => Number(row.port) !== template.port)
-        ? `Use direct TLS on port ${template.port} for this template.` : '' });
+      hint: template.proxy_listener
+        ? 'Use the proxy’s client-facing address and direct TLS port. Enter the site name clients request (SNI). Avoid the backend and admin port. Only a live check by VERNIMP can verify this binding.'
+        : `Enter the host and TLS server name for ${protocol} on port ${template.port}. Only a live check by VERNIMP can verify this binding.`,
+      validate: rows => !template.proxy_listener && rows.some(row => Number(row.port) !== template.port)
+        ? `Use ${protocol} on port ${template.port} for this template.` : '' });
     return { fields, params, endpoints: values[prefix + 'endpoints'] };
   }
 
@@ -1547,6 +1949,7 @@
       let host = null;
       let agent = null;
       let inspection = null;
+      let inspectionJob;
       let hostMissing = false;
       if (adapter?.capabilities?.async_external_actor && consumer.connectionProfileId && may('manage')) {
         const { hosts } = await load('hosts');
@@ -1563,7 +1966,9 @@
         if (windowsKinds && active && windows) {
           host = { id: active.id, hostname: active.hostname };
           try {
-            inspection = model.windowsInspection(await load('host', { id: active.id }));
+            const inspected = await load('host', { id: active.id });
+            inspection = model.windowsInspection(inspected);
+            inspectionJob = inspected.observations?.inventory?.job_id;
           } catch (error) {
             if (error?.status === 401) throw error;
             inspection = { state: 'unreadable', at: null, coverage: {}, uses: [] };
@@ -1573,11 +1978,14 @@
       const matches = draft?.mode === 'adapter' && serviceAllowed(draft.kind, serviceUnits, gatewayUnits) && draft.consumerId === consumer.id &&
         observed.id === sighting && observed.claim.certificateId === certificate && certificates.some((c) => c.id === certificate) &&
         model.bindingKinds(consumer, adapter).some(k => k.kind === draft.kind);
-      return { consumer, certificates, ...adapters, serviceUnits, gatewayUnits, pemScope, host, agent, inspection, hostMissing, draft: matches ? draft : null };
+      return { consumer, certificates, ...adapters, serviceUnits, gatewayUnits, pemScope, host, agent, inspection, inspectionJob, hostMissing, draft: matches ? draft : null };
     },
-    render: (data, { sighting, certificate, kind, place, requested } = {}) => {
+    render: (data, { sighting, certificate, kind, place, requested, connection } = {}) => {
       const { consumer, certificates, adapters, draft, local } = data;
       if (!may('manage')) return html`${title('New binding')}${panel('Not allowed', html`<p>${roleReason('manage')}</p>`)}`;
+      if (connection && connection !== consumer.connectionProfileId)
+        return html`${title('New binding')}${panel('Connection changed', html`<p>This consumer now uses a different connection. Preview the delivery again before adding a binding.</p>
+          ${linkButton('Review consumer', '#consumers/' + encodeURIComponent(consumer.id))}`)}`;
       if (local) return local.panel ? html`${title('Choose a console name')}${local.panel}`
         : views['console-certificate'].render(local, { name: local.name, certificate });
       if (sighting && !draft) return html`${title('New binding')}${panel('Draft unavailable',
@@ -1615,7 +2023,7 @@
           Review the service and TLS name before pairing. ${draft.protocol !== 'tls' && 'This protocol needs a separate endpoint review. The address was not copied.'}</p>`}
         <div id="form-host"></div><div id="linux-binding-values"></div>`;
     },
-    bind(root, data, route, { onCancel, onSaved } = {}) {
+    bind(root, data, route, { onCancel, onSaved, adoption, labelledBy } = {}) {
       const { consumer, certificates, draft, local, serviceUnits = [], gatewayUnits = [], host: agentHost, inspection } = data;
       if (local) {
         if (local.name) views['console-certificate'].bind(root, local, { name: local.name, certificate: route.certificate });
@@ -1626,7 +2034,7 @@
       if (!host) return;
       const { adapter, places: kinds } = bindingChoices(data);
       // Only the global editor can return here with the binding choices preserved.
-      const canDefineHere = may('manage');
+      const canDefineHere = may('manage') && !adoption;
       const windowsHost = !!inspection;
       const agentHint = (consumer.agentPlatform === 'windows' || windowsHost) && kinds.some(model.isStore)
         ? 'The Windows Certificate Store only installs the certificate. Every other choice also switches that service to it.'
@@ -1701,7 +2109,7 @@
         const params = creating ? [] : kind?.params || [];
         const linux = linuxBindingKinds.has(kind?.kind);
         const gateway = kind?.kind === 'openclaw_gateway';
-        const templates = kind && !creating && !draft ? pemTemplates(kind, data.pemScope) : [];
+        const templates = kind && !creating && !draft && !adoption ? pemTemplates(kind, data.pemScope, adapter.capabilities) : [];
         const template = templates.find(t => t.unit === values.pemTemplate);
         const additional = linux && !creating ? params.filter((param) => !linuxBindingField(param)) : [];
         if (linuxValues) put(linuxValues, additional.length ? html`<dl class="definition">${additional.map((param) =>
@@ -1712,7 +2120,8 @@
           options: [...certificates.map((c) => ({ value: c.id, label: `${c.name} (${V.ui.ENVIRONMENTS[c.environment] || c.environment})${forController && !namesController(c) ? ` · does not name ${controller}` : ''}` })),
             ...(canDefineHere ? [{ value: NEW_CERTIFICATE, label: 'New certificate…' }] : [])],
           ...(forController && { validate: (value) => value === NEW_CERTIFICATE ? '' : controllerCertificateProblem(value) }),
-          hint: !canDefineHere ? 'Choose a certificate owned by this team. To add one, open Certificates.'
+          hint: adoption ? 'Return to open services to choose another certificate.'
+            : !canDefineHere ? 'Choose a certificate owned by this team. To add one, open Certificates.'
             : forController && certificateId && certificateId !== NEW_CERTIFICATE && controllerCertificateProblem(certificateId)
             ? html`<a href="#certificates/new?${pairingQuery({ ...values, kind: kind?.kind, certificateId: NEW_CERTIFICATE })}">Create a certificate for ${controller}</a>` : creating
             ? html`You define the certificate next and come back here with this choice kept. If your CA signs uploaded requests, <a href="#certificates/manual/new?${query}">create a manual CSR</a> instead.`
@@ -1723,6 +2132,8 @@
           hint: creating ? 'You can choose this now. It is kept while you define the certificate.'
             : model.isStore(kind) ? storeHint(certificateId)
             : template ? 'Confirm the generic_unit profile on the host. The host checks the configuration before reload or restart. A restart can interrupt connections.'
+            : kind?.pem_templates?.length && !templates.length && !adoption && !draft
+              ? 'No matching service template. Check the active host’s reported directories and allowed units in Hosts, then reopen this form. You can also enter the settings manually.'
             : gateway ? 'Use the two PEM files configured in OpenClaw. The gateway normally picks up changes automatically. A restart configured on the host briefly disconnects clients.'
             : kind?.endpoint_from_target && kind.affects_control_channel && !kind.read_back_only
               ? 'This changes the management certificate. VERNIMP checks the HTTPS endpoint from the connection after delivery.'
@@ -1738,7 +2149,7 @@
           kindField,
           ...setup,
           ...params.filter((param) => !additional.includes(param)).map((p) => {
-            const required = !kind.optional_params?.includes(p);
+            const required = !kind.optional_params?.includes(p) && !(adoption && kind.kind === 'iis' && p === 'hostname');
             if ((kind.kind === 'pkcs12_unit' || gateway) && p === 'unit') {
               const units = gateway ? gatewayUnits : serviceUnits;
               const selected = values['param.unit'] ?? (kind === prefill ? prefillParams.get(p) : null) ??
@@ -1757,15 +2168,15 @@
             return { name: 'param.' + p, ...copy, type: 'text', required, value, advanced: gateway && !required && !value };
           }),
           // Options are choices about how to deliver to the place, not part of which place it is.
-          ...(kind.options || []).map((opt) => ({ name: choiceField(opt), label: opt.label, type: 'select', required: true, value: values[choiceField(opt)] ?? opt.default, options: opt.values.map((value) => ({ value, label: value })) })),
+          ...manualOptions(kind).map((opt) => ({ name: choiceField(opt), label: opt.label, type: 'select', required: true, value: values[choiceField(opt)] ?? opt.default, options: opt.values.map((value) => ({ value, label: value })) })),
           ...(model.isStore(kind) || kind.endpoint_from_target || kind.read_back_only ? [] : [{ name: 'endpoints', label: 'Endpoints to check', type: 'endpoints', required: !kind.endpoint_optional,
-            value: values.endpoints ?? (kind === prefill && draft?.protocol === 'tls' ? [{ host: draft.host, port: draft.port }] : undefined),
+            value: values.endpoints ?? adoption?.endpoints ?? (kind === prefill && draft?.protocol === 'tls' ? [{ host: draft.host, port: draft.port }] : undefined),
             hint: gateway ? 'Use the TLS address and port of the gateway itself (usually 18789). VERNIMP must reach it directly to verify the certificate.'
               : `After a delivery VERNIMP connects to each endpoint and sees which certificate it serves. That live check is the only thing that marks a binding as verified. ${kind.endpoint_optional ? 'This place may be left without an endpoint; it then ends at “bound, not probed (no endpoint)”.' : 'At least one is required here.'}` }]),
         ];
       };
       const form = {
-        id: 'binding-form',
+        id: 'binding-form', labelledBy,
         submit: 'Create binding',
         cancel: onCancel ? undefined : { href: draft ? '#discovery/sightings/' + encodeURIComponent(route.sighting) : `#consumers/${consumer.id}` },
         onCancel,
@@ -1776,6 +2187,8 @@
           return fields;
         },
         async onSubmit(v) {
+          if (adoption && (v.certificateId !== route.certificate || v.kind !== route.kind))
+            throw new api.ApiError('Return to open services and review the selection again.');
           if (v.certificateId === NEW_CERTIFICATE) {
             if (!canDefineHere) throw new api.ApiError('Choose a certificate owned by this team.');
             location.hash = '#certificates/new?' + pairingQuery(v);
@@ -1785,25 +2198,29 @@
           if (!kind) throw new api.ApiError('Choose an available service on this host.');
           if (model.isStore(kind) && stored.some((b) => b.certificateId === v.certificateId))
             throw new api.ApiError('This certificate is already in the Windows Certificate Store on this host. Open its binding to deliver or review it.');
-          const template = v.pemTemplate && !draft && pemTemplates(kind, data.pemScope).find(t => t.unit === v.pemTemplate);
+          const template = v.pemTemplate && !draft && !adoption && pemTemplates(kind, data.pemScope, adapter.capabilities).find(t => t.unit === v.pemTemplate);
           if (v.pemTemplate && !template) throw new api.ApiError('This service template is unavailable. Check the host and choose a service again.');
           const setup = template && pemSetup(template, data.pemScope, v);
           const params = setup ? setup.params : {};
           if (!setup) {
             const optional = kind.optional_params || [];
             for (const [k, val] of Object.entries(v)) if (k.startsWith('param.') && (val || !optional.includes(k.slice(6)))) params[k.slice(6)] = val;
-            for (const opt of kind.options || []) if (v[choiceField(opt)]) params[opt.name] = v[choiceField(opt)];
+            for (const opt of manualOptions(kind)) if (v[choiceField(opt)]) params[opt.name] = v[choiceField(opt)];
           }
           const endpoints = setup ? setup.endpoints : v.endpoints || [];
           const body = { certificateId: v.certificateId, kind: v.kind, params, endpoints: endpoints.map((e) => ({ host: e.host, port: Number(e.port), ...(e.sni ? { sni: e.sni } : {}) })) };
           const certificate = certificates.find((c) => c.id === v.certificateId);
+          if (adoption) await adoption.beforeSave(body);
           return pairBinding(certificate, consumer, template?.label || model.placeLabel(kind) || v.kind, body, { host: data.agent });
         },
         onSuccess: (r, values) => {
           const certificate = certificates.find((c) => c.id === values.certificateId);
           const unissued = certificate?.currentVersion === 0;
-          const next = !unissued && kinds.find((k) => k.kind === values.kind)?.initialization
+          const kind = kinds.find((k) => k.kind === values.kind);
+          const proxy = kind?.pem_templates?.some(t => t.unit === values.pemTemplate && t.proxy_listener);
+          const next = !unissued && kind?.initialization
             ? consumer.worker?.supportsBindingInitialization === false ? 'Review the LDAPS binding before delivery.' : 'Choose Check LDAPS setup to see what the domain controller serves.'
+            : !unissued && proxy ? 'Inspect the host and preview delivery. After delivery, choose Check live and compare the served fingerprint, name and trust results.'
             : !unissued ? 'Review the certificate version and delivery status.'
             : certificate.renewalSource === 'manual' ? 'Have your CA sign the CSR, then upload the certificate and issuer chain.'
               : 'Review the certificate and choose Issue.';
@@ -1831,6 +2248,7 @@
     const kind = b && consumer.manifest?.binding_kinds?.find((item) => item.kind === b.kind);
     if (!b || !endpointAccess(consumer, b, kind)?.allowed) return;
     const optional = kind.endpoint_optional === true && !kind.affects_control_channel;
+    const smtp = b.params?.[probeOption] === 'smtp_starttls';
     const params = { id: consumer.id, bindingId: b.id };
     const root = V.ui.openEditor('Edit verification endpoints', {
       description: html`<strong class="break">${consumer.name} · ${b.label}</strong> · ${b.certificateName}. This changes where VERNIMP checks the certificate. The service and its installed certificate stay as they are.`,
@@ -1842,9 +2260,11 @@
         name: 'endpoints', label: 'Endpoints to check', type: 'endpoints', required: !optional,
         requiredText: 'Enter at least one endpoint for this binding.',
         value: b.endpoints.map(({ host, port, sni }) => ({ host, port, sni: sni === host ? '' : sni })),
-        hint: 'Enter up to eight endpoints. A blank server name uses the host. ' + (optional
+        hint: 'Enter up to eight endpoints. A blank server name uses the host. ' + (smtp
+          ? 'Use SMTP STARTTLS on port 25.' : optional
           ? 'Remove all endpoints to turn off live checks for this binding.' : 'This binding needs at least one endpoint.'),
-        validate: (rows) => rows.length > 8 ? 'Keep up to eight endpoints.' : '',
+        validate: (rows) => rows.length > 8 ? 'Keep up to eight endpoints.' :
+          smtp && rows.some(row => Number(row.port) !== 25) ? 'Use port 25 for SMTP STARTTLS.' : '',
       }],
       onCancel: () => V.ui.requestModalClose(),
       onSubmit({ endpoints }, { keyFor }) {
@@ -1906,7 +2326,11 @@
       html`<p class="binding-certificate">
           ${inStore ? model.placeLabel(manifestKind || { kind: b.kind }) : html`<code>${b.kind}</code>`}${params && html` · ${params}`} · Certificate <a href="#certificates/${b.certificateId}">${b.certificateName}</a>${d && html`, delivery of version ${d.versionNumber} · ${deliveryLinks(d)}`}
         </p>
-        ${options.map((opt) => html`<p class="muted">${opt.label}: ${b.params?.[opt.name] ?? opt.default}</p>`)}
+        ${options.map((opt) => {
+          const value = b.params?.[opt.name] ?? opt.default;
+          const label = opt.name === probeOption ? ({ tls: 'Direct TLS', smtp_starttls: 'SMTP STARTTLS' })[value] : value;
+          return html`<p class="muted">${opt.label}: ${label ?? value}</p>`;
+        })}
         ${b.placeProblem && V.causes.block(b.placeProblem, { key: b.id + '-place', tone: 'error' })}
         ${b.unresolvedImport ? V.causes.block(b.unresolvedImport, { key: b.id }) : next.note && html`<p class="next-step" role="status"><strong>${next.kind === 'none' ? 'Status.' : next.kind === 'wait' ? 'In progress.' : 'Next step.'}</strong> ${next.note}</p>`}
         ${d ? pieces.deliveryBody(d, { place, versions: b.versions, endpoints: b.endpoints, cause: !b.unresolvedImport && !waitingSetup, waiting: waitingSetup, worker: consumer.worker, propagation: consumer.manifest?.capabilities.verification_propagation_delay_ns, job: consumer.jobs?.find((j) => j.id === d.jobId) }) : b.endpoints?.length ? html`<p class="muted">Endpoints that will be checked after a delivery: ${b.endpoints.map((e) => html`<code>${e.host}:${e.port}</code> `)}</p>` : inStore ? html`<p class="muted">Each delivery installs the certificate with its private key in LocalMachine\\My. No service is changed. The agent reads the store back on the host; there is no live TLS check.</p>`
@@ -2003,6 +2427,7 @@
         ${!c.paused && c.attention && c.attentionCause && !causeInPanel && V.causes.block(c.attentionCause, { wide: true, text: c.attention, tone: 'warning', key: c.id, consumerHref: `#consumers/${c.id}`, step: !retireFirst && (!scoped || c.attentionCause.code === 'credential_rejected'), credentialHref: c.profile ? `#consumers/connections/${c.profile.id}` : '#consumers/connections' })}
         ${c.worker && html`<p>Host <a href="${hostHref(c.worker)}">${c.worker.hostname}</a></p>`}
         ${hold && inspectOnlyNotice(c, hold, { checkFirst: visible.some(b => model.nextStep(b, c).kind === 'setup') })}
+        ${windowPanel(c)}
         <h2 class="section-heading">${binding ? 'Selected binding' : 'Bindings and what each one serves'}</h2>
         ${!binding && kinds.length > 1 && html`<details class="destination" data-detail="consumer-coverage">
           <summary>Which services can receive a renewal?</summary>
@@ -2180,35 +2605,71 @@
   const rollbackReceipts = (root) => Object.fromEntries([...root.querySelectorAll('[data-lossy-rollback]:checked')]
     .map((input) => [input.dataset.lossyRollback, input.value]));
 
-  function coverageReview(coverage, consumer) {
-    if (!coverage?.objects?.length) return '';
-    const label = (key) => {
-      const [kind, query] = key.split('?');
-      const manifestKind = consumer.manifest?.binding_kinds?.find(k => k.kind === kind);
-      if (!manifestKind) return key;
-      const params = [...new URLSearchParams(query)].map(([name, value]) => `${name} = ${value}`);
-      return [model.placeLabel(manifestKind), ...params].join(' · ');
+  // The plain notes also serve older clients. Keep any note outside the
+  // bounded review, including when a device reports more uses than fit.
+  function previewNotes(preview) {
+    const shown = new Set(may('manage') ? preview.coverage?.objects?.flatMap(o => o.other || []) : []);
+    const notes = preview.notes.filter(note => !shown.has(note));
+    return notes.length ? html`<ul class="plain spaced">${notes.map(n => html`<li class="break">${n}</li>`)}</ul>` : '';
+  }
+
+  function coverageUse(use, consumer, binding) {
+    const [kind, query, extra] = use.key.split('?');
+    const place = model.bindingKinds(consumer, consumer.manifest).find(k => k.kind === kind);
+    const params = new URLSearchParams(query);
+    const label = place ? [model.placeLabel(place), ...[...params].map(([k, v]) => `${k} = ${v}`)].join(' · ') : use.key;
+    const canDraft = use.state === 'unpaired' && place && binding.certificateId && extra === undefined &&
+      [...params].every(([k]) => place.params?.includes(k) && params.getAll(k).length === 1) &&
+      (place.params || []).every(k => params.get(k) || place.optional_params?.includes(k));
+    const status = {
+      replaced: 'Replaced by this delivery',
+      retained: 'Binding included, this entry stays',
+      paired: use.consumerId === consumer.id ? 'Bound to another certificate' : 'Bound on another consumer',
+      unpaired: canDraft ? 'Needs a separate binding' : 'Check service details',
+      uncertain: 'Selection or binding uncertain',
     };
+    let action = '';
+    if (use.consumerId && use.bindingId) {
+      const owner = consumer.id === use.consumerId && consumer.bindings.find(b => b.id === use.bindingId);
+      const href = bindingHref({ id: use.consumerId }, { id: use.bindingId });
+      action = html`<a href="${href}" ${href === V.current.hash && html`data-action="cancel-editor"`}>Review binding<span class="visually-hidden"> for ${label}</span></a>${owner?.certificateName && html` · ${owner.certificateName}`}`;
+    } else if (canDraft) {
+      const draft = new URLSearchParams({ certificate: binding.certificateId, kind, place: use.key });
+      if (consumer.connectionProfileId) draft.set('connection', consumer.connectionProfileId);
+      action = html`<a href="#consumers/${encodeURIComponent(consumer.id)}/bind?${draft}">Review new binding<span class="visually-hidden"> for ${label}</span></a>`;
+    }
+    return html`<div><dt>${status[use.state] || 'Check binding ownership'}</dt>
+      <dd>${label}
+        ${use.state === 'retained' && html`<small>Check the other entries in this list on the device.</small>`}
+        ${use.state === 'unpaired' && use.multiple && html`<small>Review the full list. A binding can replace at most one entry.</small>`}
+        ${use.state === 'uncertain' && html`<small>Check the selection on the device and preview again.</small>`}
+        <div>${action || 'Check this service and its bindings before continuing.'}</div>
+      </dd></div>`;
+  }
+
+  function coverageReview(coverage, consumer, binding) {
+    if (!may('manage') || !coverage?.objects?.length) return '';
     const limits = {
       unavailable: 'No usage report was available for this object.',
       limited: `The device review reached its limit of ${coverage.reportLimit} usage reports before this object.`,
       incomplete: 'The usage report was incomplete or differed from the selections or reference count. Check remaining uses on the device.',
     };
     return html`<h4>What may still use another certificate</h4>
-      <p>Only the planned changes above are included. Check the device before removing any certificate. Its reports can omit uses or identify only a table and field.</p>
+      <p>Review each service on this connection. Opening a binding leaves this preview without delivering. Preview again after any changes.</p>
+      <p>Check the device before removing any certificate. Its reports can omit uses or identify only a table and field.</p>
       ${coverage.partialSelectors && html`<p class="notice">Some selections were missing, ambiguous or changed during preview. Check them on the device.</p>`}
       ${coverage.truncated && html`<p class="notice">Only part of this review fits here. Check the full inventory on the device.</p>`}
-      ${coverage.objects.map(o => html`<p class="break"><strong>${o.object}</strong> · ${o.replaced ? 'Replaced at the planned locations' : 'Another stored version'}</p>
-        ${o.bindings?.length > 0 && html`<p>Supported selections that stay in place</p>
-          <ul class="spaced-list">${o.bindings.map(key => html`<li class="break">${label(key)}</li>`)}</ul>
-          <p>Check existing bindings before adding one. A list can keep other certificates even when one entry changes.</p>`}
+      ${coverage.objects.map(o => html`<p class="break"><strong>${o.object}</strong> · ${o.replaced ? 'Selected for replacement' : 'Another stored version'}</p>
+        ${o.uses?.length ? html`<dl class="definition">${o.uses.map(use => coverageUse(use, consumer, binding))}</dl>`
+          : o.bindings?.length > 0 && html`<p>Supported selections that stay in place</p>
+            <dl class="definition">${o.bindings.map(key => coverageUse({ key }, consumer, binding))}</dl>`}
         ${o.other?.length > 0 && html`<p>Unsupported or unrecognized uses</p>
           <ul class="spaced-list">${o.other.map(note => html`<li class="break">${note}</li>`)}</ul>`}
-        ${o.report === 'read' && !coverage.partialSelectors && !coverage.truncated && !o.bindings?.length && !o.other?.length && html`<p>No other uses were reported in these reads.</p>`}
+        ${o.report === 'read' && !coverage.partialSelectors && !coverage.truncated && !o.uses?.length && !o.bindings?.length && !o.other?.length && html`<p>No other uses were reported in these reads.</p>`}
         ${o.report !== 'read' && html`<p class="notice">${limits[o.report] || limits.unavailable}</p>`}`)}`;
   }
 
-  function deliveryDetails({ consumer, binding, version }) {
+  function deliveryDetails({ consumer, binding, version, expectedFingerprint }) {
     return async () => {
       const number = typeof version === 'function' ? version() : version;
       const [p, policy] = await Promise.all([
@@ -2216,16 +2677,16 @@
         V.ui.role() === 'scoped' ? null : api.call('policy'),
       ]);
       const change = p.change; // the asked-for binding only; null when it already selects the version
+      if (expectedFingerprint && (!Array.isArray(p.changes) || p.changes.some(ch => ch.to !== expectedFingerprint)))
+        throw new api.ApiError('The preview does not match the selected version. Reopen the certificate.', { status: 409 });
       const newest = binding.versions.find((v) => v.number === number);
       const kind = consumer.manifest?.binding_kinds?.find(k => k.kind === binding.kind);
       const receipts = Object.entries(p.lossyRollbackAcknowledgements || {});
-      const shown = new Set(p.coverage?.objects?.flatMap(o => o.other || []));
-      const notes = p.notes.filter(note => !shown.has(note));
       const notice = rollbackNotice(consumer);
       return html`<h4>What will change on ${consumer.name}</h4>
         ${p.observedAt && html`<p>Host inspection from ${when(p.observedAt)}. The agent checks again before writing.</p>`}
         ${changesTable(p, consumer)}
-        ${coverageReview(p.coverage, consumer)}
+        ${coverageReview(p.coverage, consumer, binding)}
         <h4>Details for ${binding.label}</h4>
         <dl class="definition approval-change">
           <div><dt>Place</dt><dd><code>${binding.kind}</code>${Object.keys(binding.params || {}).length ? html` · ${Object.entries(binding.params).map(([k, v]) => `${k}: ${v}`).join(', ')}` : ''}</dd></div>
@@ -2244,7 +2705,7 @@
           <input type="checkbox" required id="rollback-${id}-${receipt}" data-lossy-rollback="${id}" value="${receipt}" />
           <span>I accept this rollback for ${consumer.bindings.find((b) => b.id === id)?.label || id}.</span>
         </label>`)}
-        ${notes.length > 0 && html`<ul class="plain spaced">${notes.map((n) => html`<li>${n}</li>`)}</ul>`}`;
+        ${previewNotes(p)}`;
     };
   }
 
@@ -2350,6 +2811,41 @@
     } finally {
       button.disabled = false;
     }
+  });
+  V.actions.register('delivery-window', (el) => {
+    const c = current();
+    if (!c || c.id !== el.dataset.id || !may('manage') || api.isSample() || systemManaged(c)) return;
+    const w = c.deliveryWindow;
+    const root = openModal(html`<h2 class="break" id="modal-title">Maintenance window for ${c.name}</h2>
+      <p>Limit when automatic deliveries enter the queue for all bindings on this consumer. Existing jobs, retries, recovery, verification, manual actions and certificate renewal continue as usual.</p>
+      <p>Times use UTC all year. Removing the restriction can allow pending work into the queue on the next scheduler pass.</p>
+      <div id="delivery-window-form"></div>`);
+    const limited = ({ days }) => days !== 'off';
+    const host = $('#delivery-window-form', root);
+    const form = V.forms.mount(host, {
+      id: 'delivery-window', labelledBy: 'modal-title', submit: 'Save window', onCancel: closeModal,
+      summary: html`<h3>Queue preview</h3>
+        <div id="window-impact" role="status" aria-atomic="true"></div>
+        <div class="actions"><button type="button" id="refresh-window-impact">Refresh preview</button></div>`,
+      fields: [
+        { name: 'days', label: 'Opening days (UTC)', type: 'select', required: true,
+          value: w?.days || (w ? '' : 'off'),
+          options: [...(w?.state === 'invalid' ? [{ value: '', label: 'Choose a schedule' }] : []),
+            ...Object.entries(windowDays).map(([value, label]) => ({ value, label }))] },
+        { name: 'startUtc', label: 'Start (UTC)', inputType: 'time', required: true, showWhen: limited, value: w?.startUtc || '' },
+        { name: 'endUtc', label: 'End (UTC)', inputType: 'time', required: true, showWhen: limited, value: w?.endUtc || '',
+          hint: 'An earlier end time closes the window the next day. Scheduling stops at the end time.',
+          validate: (value, all) => value === all.startUtc ? 'Choose an end time different from the start.' : '' },
+      ],
+      onSubmit: ({ days, startUtc, endUtc }) => api.call('setDeliveryWindow', { params: { id: c.id },
+        body: { current: w?.revision || 'off', days, startUtc: days === 'off' ? '' : startUtc, endUtc: days === 'off' ? '' : endUtc } }),
+      onSuccess() {
+        closeModal();
+        toast('Maintenance window saved.', { tone: 'success' });
+        return V.app.reload();
+      },
+    });
+    bindWindowPreview(host, form, c.id);
   });
   V.actions.register('rename-consumer', (el) => {
     const data = current();
@@ -2655,7 +3151,10 @@
   V.actions.register('rollback-delivery', () => {
     const d = current();
     if (!d?.actions?.rollback?.allowed) return;
-    pieces.confirmAction({
+    return confirmDeliveryRollback(d);
+  });
+  function confirmDeliveryRollback(d, options) {
+    return pieces.confirmAction({
       heading: `Roll back the delivery to ${d.consumerName}`,
       body: html`<p>Restores the previous selections at the places this delivery still holds. The server checks the restored selections afterwards.</p>`,
       confirm: 'Roll back',
@@ -2670,36 +3169,76 @@
       request: () => ['rollbackDeployment', { params: { id: d.id } }],
       after: refresh,
       hasKey: false,
+      ...options,
     });
-  });
+  }
   V.actions.register('redeploy', (button) => {
     const { consumer, binding } = find(button);
     if (!binding) return;
-    const chosen = () => Number(document.querySelector('#version-select')?.value) || binding.versions[0]?.number;
+    return confirmRedeploy(consumer, binding);
+  });
+  function confirmRedeploy(consumer, binding, change) {
+    const version = change?.plan.version;
+    // The approval dialog can outlive a live check, a pause or the list itself.
+    // Re-evaluate the exact next step rather than accepting a new next consumer.
+    function checkStep(c) {
+      const { plan, step } = change;
+      if (step.attempted || !plan.busy || plan.reversing || versionPlan(current()) !== plan ||
+          c?.id !== plan.certificateId || !mayChange(c))
+        throw new api.ApiError('This review is no longer current. Check Jobs.', { status: 409 });
+      const next = progressFor(c, plan).find(p => !p.done);
+      if (!next?.ready || next.step !== step)
+        throw new api.ApiError('Close this review and refresh results. ' + (next?.status || 'The selection changed.'), { status: 409 });
+    }
+    const chosen = () => version?.number || Number(document.querySelector('#version-select')?.value) || binding.versions[0]?.number;
     // The version this binding serves now, as the last successful delivery recorded it: said plainly and preselected,
     // so a redeploy of the same version is a choice, not a surprise.
     const last = model.bindingDelivery(binding);
     const installed = last?.state === 'succeeded' && last.mode === 'deploy' && !model.superseded(last) ? last.versionNumber : 0;
-    pieces.confirmAction({
-      heading: `Redeploy an existing version to ${consumer.name}`,
+    const details = deliveryDetails({ consumer, binding, version: chosen, expectedFingerprint: version?.fingerprint });
+    return pieces.confirmAction({
+      heading: version ? `Deliver version ${version.number} to ${consumer.name}` : `Redeploy an existing version to ${consumer.name}`,
       body: html`<p>Sends a version VERNIMP already holds. Nothing is ordered from the CA.</p>
         ${deliveryScope(consumer, binding)}
-        <label>Version<select id="version-select">${binding.versions.map((v) => html`<option value="${v.number}" ${v.number === installed && html`selected`}>Version ${v.number}${v.number === installed ? ' (installed now)' : ''}, valid until ${date(v.notAfter)}, ${shortFp(v.fingerprint)}…</option>`)}</select></label>
-        ${installed ? html`<p class="hint">Version ${installed} is already installed here. Redeploying it installs the same version again; nothing is ordered.</p>` : ''}`,
+        ${version ? versionDiff(installed, version) : html`<label>Version<select id="version-select">${binding.versions.map((v) => html`<option value="${v.number}" ${v.number === installed && html`selected`}>Version ${v.number}${v.number === installed ? ' (installed now)' : ''}, valid until ${date(v.notAfter)}, ${shortFp(v.fingerprint)}…</option>`)}</select></label>
+        ${installed ? html`<p class="hint">Version ${installed} is already installed here. Redeploying it installs the same version again; nothing is ordered.</p>` : ''}`}`,
       confirm: 'Redeploy',
       noDefault: true,
       done: 'Redeployment started.',
-      question: { action: 'deliver', certificateId: binding.certificateId, consumerId: consumer.id },
+      question: { action: 'deliver', certificateId: binding.certificateId, consumerId: consumer.id, ...(version && { versionId: version.id }) },
       subjects: subjectsOf({ certificate: { id: binding.certificateId, name: binding.certificateName }, consumer, binding }),
       confirmObject: { type: 'consumer', id: consumer.id },
-      details: deliveryDetails({ consumer, binding, version: chosen }),
-      detailsRequired: !!rollbackNotice(consumer) || !!consumer.manifest?.capabilities.in_process,
-      detailsOn: '#version-select',
-      request: (root) => ['redeploy', { params: { id: consumer.id }, body: { bindingId: binding.id, versionNumber: Number($('#version-select', root).value),
-        ...(rollbackNotice(consumer) ? { lossyRollbackAcknowledgements: rollbackReceipts(root) } : {}) } }],
-      after: refresh,
+      details: () => {
+        if (change?.step.attempted) throw new api.ApiError('Close this review and check Jobs before making another change.', { status: 409 });
+        return details();
+      },
+      detailsRequired: !!change || !!rollbackNotice(consumer) || !!consumer.manifest?.capabilities.in_process,
+      detailsOn: version ? null : '#version-select',
+      revalidate: change && (async () => {
+        checkStep(current());
+        const fresh = await views.certificate.load({ id: change.plan.certificateId }).catch(error => {
+          if (error.status === 401) throw error;
+          throw new api.ApiError('Could not read the latest results. Close this review and refresh results before continuing.');
+        });
+        checkStep(fresh);
+        checkStep(current());
+      }),
+      recover: change && (error => {
+        if (change.step.attempted && [400, 403, 404, 409, 413, 429].includes(error.status)) change.step.refused = true;
+      }),
+      request: root => {
+        if (change) {
+          checkStep(current());
+          change.step.attempted = true;
+        }
+        return ['redeploy', { params: { id: consumer.id }, body: { bindingId: binding.id,
+          versionNumber: version?.number || Number($('#version-select', root).value),
+          ...(change && { review: { versionId: version.id, previousDeploymentId: change.step.previousId, bindings: change.step.tokens } }),
+          ...(rollbackNotice(consumer) ? { lossyRollbackAcknowledgements: rollbackReceipts(root) } : {}) } }];
+      },
+      after: change ? undefined : refresh,
     });
-  });
+  }
   V.actions.register('import', (button) => {
     const { consumer, binding } = find(button);
     if (!binding) return;
@@ -2784,7 +3323,8 @@
           <div><dt>Certificate object</dt><dd><code>${r.objectName}</code> ${object}</dd></div>
         </dl>
         ${changesTable(r, consumer)}
-        <ul class="plain spaced">${r.notes.map((n) => html`<li>${n}</li>`)}</ul>
+        ${coverageReview(r.coverage, consumer, binding)}
+        ${previewNotes(r)}
         ${r.approval.required !== 'none' && html`<p class="notice approval-preview-note">${r.approval.covered ? 'Production: an approval covers a delivery now.' : 'Production: a delivery needs an approval, which the dialog of the Deliver button asks for.'}</p>`}`);
     } catch (error) {
       put(target, html`<p class="error-text">${V.forms.explain(error, { write: false })}</p>`);

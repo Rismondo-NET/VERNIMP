@@ -173,11 +173,13 @@
 
   // Both keyless paths take their EKU from the CA, even if a named template exists.
   function machineTLSBlocker(ca) {
-    const policy = ca.policy;
+    const policy = ca.policy || {};
     if (policy.ekuTemplate === 'tls_server') return 'This CA allows server authentication only. Choose a CA with TLS client as its default use.';
-    if (!['tls_client', 'tls_both'].includes(policy.ekuTemplate) || !(policy.leafValidityDays > 0)) return 'Check the issuance policy before enrolling machines.';
-    if (!policy.keyUsages?.includes('digital_signature')) return 'The CA policy must allow digital signatures.';
-    if (ca.status !== 'active' || !ca.activeGeneration) return 'This CA needs an active signing generation before it can issue certificates.';
+    if (!['tls_client', 'tls_both'].includes(policy.ekuTemplate) || !Number.isInteger(policy.leafValidityDays)
+        || policy.leafValidityDays < 1 || policy.leafValidityDays > 10950) return 'Check the issuance policy before enrolling machines.';
+    if (!Array.isArray(policy.keyUsages) || !policy.keyUsages.includes('digital_signature')) return 'The CA policy must allow digital signatures.';
+    if (ca.status !== 'active' || !Number.isInteger(ca.activeGeneration) || ca.activeGeneration < 1) return 'This CA needs an active signing generation before it can issue certificates.';
+    if (!ca.id || !['lab', 'staging', 'production'].includes(ca.environment)) return 'Check the CA profile and environment before enrolling machines.';
     if (!Number.isFinite(Date.parse(ca.notAfter))) return 'Check the CA certificate expiry before enrolling machines.';
     if (Date.parse(ca.notAfter) <= clock.now()) return 'The CA certificate has expired. Review CA renewal before enrolling machines.';
     return '';
@@ -208,18 +210,21 @@
       </dd></div>`;
   }
 
+  const machineUse = (ca) => ca.policy.ekuTemplate === 'tls_client' ? 'Client authentication only' : 'Server and client authentication';
+
   function machineTLSPanel(ca, profiles) {
     const blocker = machineTLSBlocker(ca);
-    const use = ca.policy.ekuTemplate === 'tls_client' ? 'Client authentication only' : 'Server and client authentication';
-    const signing = may('sign_csr') ? html`Review the request in <a href="#certificates/sign-csr">Sign a CSR</a>.`
-      : 'Ask an administrator to review the request in Sign a CSR.';
+    const signing = may('sign_csr') && !api.isSample()
+      ? linkButton('Request machine certificate', '#certificates/sign-csr?machine=' + encodeURIComponent(ca.id))
+      : 'Ask an administrator to review the machine’s CSR in the live console.';
     return panel('Machine TLS certificates', html`
       ${blocker ? html`<p>${blocker}</p>` : html`
-        <p><strong>${use}.</strong> Generate the key on the machine. Manual signing and ACME use the CA defaults, even when a named template exists.</p>
+        <p><strong>${machineUse(ca)}.</strong> Generate the key on the machine. Manual signing and ACME use the CA defaults, even when a named template exists.</p>
         ${(ca.crlPublicationParked || !(Date.parse(ca.crlNextUpdate) > clock.now())) &&
           html`<p class="notice">Check the revocation list and its publication status below before rollout.</p>`}
         <dl class="definition">
-          <div><dt>Manual signing</dt><dd>Use DNS names only and request up to ${ca.policy.leafValidityDays} days. ${signing} Submit a new CSR for renewal.</dd></div>
+          <div><dt>Manual signing</dt><dd>Use one exact DNS name and request up to ${ca.policy.leafValidityDays} days. Submit a new CSR for renewal.
+            <div class="actions">${signing}</div></dd></div>
           <div><dt>ACME renewal</dt><dd>${enrollmentGuidance(ca, profiles)}</dd></div>
           ${profiles?.map((p) => profileRow(ca, p))}
         </dl>
@@ -249,7 +254,8 @@
       const action = ca.pendingGeneration ? linkButton(heading, href(ca.id) + '/upload' + continuation, 'primary')
         : ca.activeGeneration ? linkButton(heading, href(ca.id) + '/renew')
         : button(heading, { action: 'activate-issuing-root', tone: 'primary', allowed: may('manage'), reason: roleReason('manage') });
-      return html`${title(ca.name, rootCA(ca) ? 'VERNIMP root CA' : 'VERNIMP subordinate CA', may('manage') ? action : '')}
+      const plan = may('read') && !api.isSample() && linkButton('Plan CA change', href(ca.id) + '/change-plan');
+      return html`${title(ca.name, rootCA(ca) ? 'VERNIMP root CA' : 'VERNIMP subordinate CA', html`${plan}${may('manage') && action}`)}
         ${facts([
           ['State', state(ca), ca.pendingGeneration && ca.activeGeneration ? 'Generation ' + ca.pendingGeneration + ' is awaiting its signed certificate.' : ''],
           ['Environment', ca.pendingGeneration && !ca.activeGeneration ? 'Assigned at activation' : environment(ca.environment)],
@@ -502,6 +508,8 @@
 
   V.issuingCA = {
     href,
+    machineTLSBlocker,
+    machineUse,
     versionAction(c, version) {
       const recorded = c.revocations?.find((r) => r.versionId === version.id);
       if (recorded) return chip('error', 'Revoked');

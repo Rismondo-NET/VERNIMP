@@ -95,11 +95,13 @@ type BindingKind struct {
 // PEMTemplate describes a service with separate full chain and key files.
 // Only the host controls the configuration test, permissions and activation.
 type PEMTemplate struct {
-	Label    string `json:"label"`
-	Unit     string `json:"unit"`
-	Port     int    `json:"port"`
-	KeyOwner string `json:"key_owner"` // root or service
-	Guidance string `json:"guidance"`
+	ProbeProtocol string `json:"probe_protocol,omitempty"` // omitted for direct TLS
+	ProxyListener bool   `json:"proxy_listener,omitempty"` // port suggests the client-facing listener
+	Label         string `json:"label"`
+	Unit          string `json:"unit"`
+	Port          int    `json:"port"`
+	KeyOwner      string `json:"key_owner"` // root or service
+	Guidance      string `json:"guidance"`
 }
 
 // BindingOption is a named choice stored in binding params. Its name must
@@ -361,6 +363,12 @@ type PublishedApplicationBinding interface {
 // Only an in-process adapter can opt into the direct listener self-check.
 type ConsoleBinding interface {
 	ConsoleName(Binding) (string, error)
+}
+
+// BindingProbe selects a TLS preface for an existing endpoint. An adapter
+// cannot change the destination, server name or address policy.
+type BindingProbe interface {
+	ProbeProtocol(Binding, int) (string, error)
 }
 
 // Key identifies the place: the kind plus its selection parameters.

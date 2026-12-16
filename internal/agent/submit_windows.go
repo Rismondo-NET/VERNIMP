@@ -10,6 +10,7 @@ import (
 	"unsafe"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/requesttrack"
 	"golang.org/x/sys/windows"
 )
 
@@ -21,7 +22,7 @@ const (
 	submitPipeSDDL = "O:SYD:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x80000002;;;IU)"
 	submitCommand  = "send"
 	submitPrefix   = submitCommand + ":"
-	submitLimit    = len(submitPrefix + "windows_store")
+	submitLimit    = len("check:") + 33*requesttrack.Limit - 1
 	submitTimeout  = requestBudget + 8*time.Second
 )
 
@@ -110,14 +111,18 @@ func recentRequestStatus(s Status, now time.Time) string {
 func trayStatus(s Status, now time.Time, h windows.Handle, allow trayAuthorization) Status {
 	s.RequestDestinations = offeredDestinations(s, now)
 	s.RequestStatus = recentRequestStatus(s, now)
-	if s.RequestDestinations != "" || s.RequestStatus != "" {
+	if s.RequestTracking || s.RequestDestinations != "" || s.RequestStatus != "" {
 		admin, err := allow(h)
 		if err != nil {
+			s.RequestTracking = false
 			s.RequestStatus = ""
 		}
 		if err != nil || !admin {
 			s.RequestDestinations = ""
 		}
+	}
+	if s.RequestDestinations == "" || !s.RequestTracking {
+		s.RequestScope = ""
 	}
 	return s
 }
@@ -138,6 +143,7 @@ const (
 	sendUnknown
 	// Local display states only.
 	sendOffline
+	sendProposalBusy
 	sendOlder
 )
 
@@ -170,8 +176,18 @@ func sendOutcome(reply Reply) sendResult {
 // the bridge, at most once per idle interval. Keep the next poll's deadline,
 // including the five seconds of bridge overhead allowed by Loop.command.
 type traySubmission struct {
+	proposal    string
+	tag         string
 	destination string // empty preserves the original administrator-chooses flow
 	answer      chan sendResult
+}
+
+func (t traySubmission) offered(s Status, now time.Time) bool {
+	if t.destination != "" && !offersDestination(offeredDestinations(s, now), t.destination) {
+		return false
+	}
+	return t.proposal == "" || (s.RequestTracking && requesttrack.Digest(s.RequestScope) &&
+		requesttrack.Valid(t.tag) && validProposal(t.destination, t.proposal))
 }
 
 type traySubmissions chan traySubmission
@@ -190,10 +206,10 @@ func (q traySubmissions) idleWait(l *Loop) func(context.Context, time.Duration) 
 			budget := min(requestBudget, next.Sub(now)-5*time.Second)
 			if ctx.Err() != nil || budget < time.Second || !now.Before(l.expiry) {
 				result <- sendBusy
-			} else if submission.destination != "" && !offersDestination(offeredDestinations(l.Status(), now), submission.destination) {
+			} else if !submission.offered(l.Status(), now) {
 				result <- sendConflict
 			} else {
-				reply, err := l.command(Request{Action: "request_certificate", Destination: submission.destination}, budget)
+				reply, err := l.command(Request{Action: "request_certificate", Destination: submission.destination, RequestTags: submission.tag, Proposal: submission.proposal}, budget)
 				outcome := sendOutcome(reply)
 				if err != nil {
 					outcome = sendUnknown
@@ -223,10 +239,10 @@ func createSubmitInstance(name *uint16, sd *windows.SECURITY_DESCRIPTOR, first b
 		flags |= windows.FILE_FLAG_FIRST_PIPE_INSTANCE
 	}
 	return windows.CreateNamedPipe(name, flags, windows.PIPE_TYPE_MESSAGE|windows.PIPE_READMODE_MESSAGE|windows.PIPE_REJECT_REMOTE_CLIENTS,
-		windows.PIPE_UNLIMITED_INSTANCES, 1, uint32(submitLimit), 0, &sa)
+		windows.PIPE_UNLIMITED_INSTANCES, 42*requesttrack.Limit, uint32(submitLimit), 0, &sa)
 }
 
-func (q traySubmissions) serve(ctx context.Context, c clock.Clock, allow trayAuthorization, work func(context.Context) error) error {
+func (q traySubmissions) serve(ctx context.Context, c clock.Clock, allow trayAuthorization, work func(context.Context) error, tracking *requestLookups) error {
 	start := func() (windows.Handle, error) {
 		sd, err := windows.SecurityDescriptorFromString(submitPipeSDDL)
 		if err != nil {
@@ -236,12 +252,12 @@ func (q traySubmissions) serve(ctx context.Context, c clock.Clock, allow trayAut
 	}
 	return withPipePublisher(ctx, c, start, func(ctx context.Context, h windows.Handle) error {
 		return runLocalPipe(ctx, c, h, submitPipeName, submitPipeSDDL, createSubmitInstance, submitTimeout, func(ctx context.Context, h windows.Handle) error {
-			return q.serveOne(ctx, h, allow)
+			return q.serveOne(ctx, h, allow, func(query string) string { return tracking.read(query, c.Now()) })
 		})
 	}, work)
 }
 
-func (q traySubmissions) serveOne(ctx context.Context, h windows.Handle, allow trayAuthorization) error {
+func (q traySubmissions) serveOne(ctx context.Context, h windows.Handle, allow trayAuthorization, lookup func(string) string) error {
 	admin, err := allow(h)
 	if err != nil {
 		return nil
@@ -256,8 +272,29 @@ func (q traySubmissions) serveOne(ctx context.Context, h windows.Handle, allow t
 	if err != nil || ctx.Err() != nil {
 		return nil
 	}
-	var destination string
-	if data := string(command[:n]); data != submitCommand {
+	data := string(command[:n])
+	if query, ok := strings.CutPrefix(data, "check:"); ok {
+		if lookup == nil || requesttrack.Tags(query) == nil {
+			return nil
+		}
+		return serveStatus(ctx, h, []byte(lookup(query)))
+	}
+	var tag, destination, proposal string
+	if rest, ok := strings.CutPrefix(data, "track:"); ok {
+		tag, data, ok = strings.Cut(rest, ":")
+		if !ok || !requesttrack.Valid(tag) {
+			return nil
+		}
+	}
+	if rest, ok := strings.CutPrefix(data, "propose:"); ok {
+		key, value, ok := strings.Cut(rest, ":")
+		if !ok || tag == "" || !validProposal(key, value) {
+			return nil
+		}
+		proposal = value
+		data = submitPrefix + key
+	}
+	if data != submitCommand {
 		key, ok := strings.CutPrefix(data, submitPrefix)
 		if !ok || key == "auto" || destinationLabel(key) == "" {
 			return nil
@@ -270,7 +307,7 @@ func (q traySubmissions) serveOne(ctx context.Context, h windows.Handle, allow t
 	answer := make(chan sendResult, 1)
 	result := sendBusy
 	select {
-	case q <- traySubmission{destination: destination, answer: answer}:
+	case q <- traySubmission{destination: destination, answer: answer, tag: tag, proposal: proposal}:
 		select {
 		case result = <-answer:
 		case <-ctx.Done():
@@ -282,7 +319,16 @@ func (q traySubmissions) serveOne(ctx context.Context, h windows.Handle, allow t
 }
 
 // No retries. Once the write begins, loss of a reply is an unknown result.
-func sendFromTray(ctx context.Context, name *uint16, ownerSID, destination string) sendResult {
+func sendFromTray(ctx context.Context, name *uint16, ownerSID, destination, tag string) sendResult {
+	return sendTrayRequest(ctx, name, ownerSID, destination, tag, "")
+}
+
+func validProposal(destination, value string) bool {
+	purpose, selection, ok := strings.Cut(value, ":")
+	return ok && (requesttrack.Proposal{Purpose: purpose, Selection: selection}).Valid(destination)
+}
+
+func sendTrayRequest(ctx context.Context, name *uint16, ownerSID, destination, tag, proposal string) sendResult {
 	cmd := []byte(submitCommand)
 	if destination != "" {
 		if destination == "auto" || destinationLabel(destination) == "" {
@@ -290,32 +336,69 @@ func sendFromTray(ctx context.Context, name *uint16, ownerSID, destination strin
 		}
 		cmd = []byte(submitPrefix + destination)
 	}
-	h, err := openServicePipe(name, ownerSID, windows.GENERIC_READ|windows.FILE_WRITE_DATA)
-	if errors.Is(err, windows.ERROR_PIPE_BUSY) {
-		return sendBusy
+	if proposal != "" {
+		if tag == "" || !validProposal(destination, proposal) {
+			return sendRefused
+		}
+		cmd = []byte("propose:" + destination + ":" + proposal)
 	}
-	if err != nil {
-		return sendUnavailable
+	if tag != "" {
+		if !requesttrack.Valid(tag) {
+			return sendRefused
+		}
+		cmd = []byte("track:" + tag + ":" + string(cmd))
 	}
-	defer windows.CloseHandle(h)
 	ctx, cancel := clock.WithTimeout(ctx, submitTimeout+time.Second)
 	defer cancel()
+	var reply [2]byte
+	n, result := trayExchange(ctx, name, ownerSID, cmd, reply[:])
+	if result != sendReady {
+		return result
+	}
+	if n != 1 || sendResult(reply[0]) < sendAccepted || sendResult(reply[0]) > sendUnknown {
+		return sendUnknown
+	}
+	return sendResult(reply[0])
+}
+
+func checkFromTray(ctx context.Context, name *uint16, ownerSID, query string) map[string]string {
+	if requesttrack.Tags(query) == nil {
+		return nil
+	}
+	ctx, cancel := clock.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var reply [42 * requesttrack.Limit]byte
+	n, result := trayExchange(ctx, name, ownerSID, []byte("check:"+query), reply[:])
+	if result != sendReady {
+		return nil
+	}
+	return requesttrack.Decisions(query, string(reply[:n]))
+}
+
+func trayExchange(ctx context.Context, name *uint16, ownerSID string, cmd, reply []byte) (uint32, sendResult) {
+	h, err := openServicePipe(name, ownerSID, windows.GENERIC_READ|windows.FILE_WRITE_DATA)
+	if errors.Is(err, windows.ERROR_PIPE_BUSY) {
+		return 0, sendBusy
+	}
+	if err != nil {
+		return 0, sendUnavailable
+	}
+	defer windows.CloseHandle(h)
 	if ctx.Err() != nil {
-		return sendUnavailable
+		return 0, sendUnavailable
 	}
 	n, err := pipeIO(ctx, h, func(op *windows.Overlapped, n *uint32) error {
 		return windows.WriteFile(h, cmd, n, op)
 	})
 	runtime.KeepAlive(cmd)
 	if err != nil || int(n) != len(cmd) {
-		return sendUnknown
+		return 0, sendUnknown
 	}
-	var reply [2]byte
 	n, err = pipeIO(ctx, h, func(op *windows.Overlapped, n *uint32) error {
 		return windows.ReadFile(h, reply[:], n, op)
 	})
-	if err != nil || n != 1 || sendResult(reply[0]) < sendAccepted || sendResult(reply[0]) > sendUnknown {
-		return sendUnknown
+	if err != nil {
+		return 0, sendUnknown
 	}
-	return sendResult(reply[0])
+	return n, sendReady
 }

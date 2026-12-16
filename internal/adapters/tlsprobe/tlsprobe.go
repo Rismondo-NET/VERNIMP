@@ -1,6 +1,7 @@
 // Package tlsprobe observes what an endpoint actually serves. It dials with the
 // configured SNI and records the leaf fingerprint, the chain result and the
-// name match as separate facts. It sends no data and trusts nothing it sees.
+// name match as separate facts. Only an explicit SMTP probe sends a fixed
+// preface. No application data is exchanged over TLS.
 package tlsprobe
 
 import (
@@ -29,6 +30,7 @@ const (
 
 // Request is one endpoint to observe.
 type Request struct {
+	Protocol string // empty: direct TLS
 	Host     string
 	Port     int
 	SNI      string              // empty: Host
@@ -60,6 +62,9 @@ type Prober struct {
 
 // Probe observes one endpoint through d.
 func (p *Prober) Probe(ctx context.Context, d *netguard.Dialer, r Request) Result {
+	if r.Protocol != "" && r.Protocol != "smtp_starttls" {
+		return Result{ChainResult: ChainUnreachable, Error: "unsupported TLS probe protocol"}
+	}
 	timeout := p.Timeout
 	if timeout == 0 {
 		timeout = 10 * time.Second
@@ -77,10 +82,21 @@ func (p *Prober) Probe(ctx context.Context, d *netguard.Dialer, r Request) Resul
 		return fail(err)
 	}
 	defer raw.Close()
-	// Observation only: whatever is served is recorded and judged below. Nothing
-	// is sent over this connection.
+	if r.Protocol == "smtp_starttls" {
+		// Interrupt blocked reads and writes on cancellation, including the
+		// shared deadline for dialing, the preface and the TLS handshake.
+		stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+		defer stop()
+		if err := smtpStartTLS(raw); err != nil {
+			return fail(err)
+		}
+	}
+	// Observation only: whatever is served is recorded and judged below.
 	conn := tls.Client(raw, &tls.Config{ServerName: name, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, Time: p.Now})
 	if err := conn.HandshakeContext(ctx); err != nil {
+		if r.Protocol == "smtp_starttls" {
+			return Result{ChainResult: ChainUnreachable, Error: "TLS handshake failed after SMTP STARTTLS"}
+		}
 		return fail(err)
 	}
 	certs := conn.ConnectionState().PeerCertificates

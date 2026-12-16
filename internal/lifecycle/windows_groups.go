@@ -126,7 +126,7 @@ func (v AccessPolicyView) validateWindowsGroup(c *AccessChange) error {
 		seen[id] = true
 		if owner := assigned[id]; owner != "" {
 			if owner != g.ID {
-				return conflictf("remove the host from its current group before moving it")
+				return conflictf("use Move host in the current group to change groups")
 			}
 		} else if !eligible[id] {
 			return conflictf("only active Windows hosts with an unexpired enrollment can join a group. Refresh the host list")

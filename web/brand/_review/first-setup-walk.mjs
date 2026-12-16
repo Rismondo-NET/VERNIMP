@@ -35,7 +35,7 @@ export async function firstSetupWalk(page, url, capture) {
     steps: [`Give a single-use approval for this first setup of binding ${binding.id} on host ${host.hostname} and spend it on the job that carries it out.`] });
 
   // Answers that change as the walk goes on. Every unanswered API call is recorded and refused.
-  const live = { preflight: [waitingView, adoptView], preview: preview([{ code: '', message: `worker host ${host.id} only inspects; let it deliver first` },
+  const live = { preflight: [{ ...waitingView, waitStage: 'collected' }, adoptView], preview: preview([{ code: '', message: `worker host ${host.id} only inspects; let it deliver first` },
     { code: '', message: `preflight op_preflight0001 is older than 1h0m0s; run the preflight again` }]), start: null, job: [], consumer, host };
   const unexpected = [];
   const json = (method, path, answer) => ({ match: (target, verb) => verb === method && new URL(target).pathname === '/api/v1/' + path, get fulfill() { return answer(); } });
@@ -64,7 +64,7 @@ export async function firstSetupWalk(page, url, capture) {
     { match: (target, verb) => {
       const path = new URL(target).pathname;
       if (verb === 'GET' && path === `/api/v1/${base}/preflights/job_preflight01`) { preflightGets++; current = { code: 200, body: pop(live.preflight) }; return true; }
-      if (verb === 'POST' && path === `/api/v1/${base}/preflights`) { current = { code: 202, body: live.immediate ? pop(live.preflight) : waitingView }; return true; }
+      if (verb === 'POST' && path === `/api/v1/${base}/preflights`) { current = { code: 202, body: live.immediate ? pop(live.preflight) : { ...waitingView, waitStage: 'queued' } }; return true; }
       if (verb === 'POST' && path === `/api/v1/${base}/initialization/preview`) { current = live.previewAnswer || { code: 200, body: live.preview }; return true; }
       if (verb === 'POST' && path === `/api/v1/${base}/initialization`) { current = live.start; return true; }
       if (verb === 'GET' && path === '/api/v1/jobs/job_initialize01') { current = { code: 200, body: pop(live.job) }; return true; }
@@ -104,7 +104,8 @@ export async function firstSetupWalk(page, url, capture) {
   if (capture) await page.shot('first-setup-intro', { viewport: true });
   await page.check('input[name="first-setup-version"][value="ver_served000001"]');
   await page.clickText('Check now', '#modal');
-  await wait("/Waiting for dc01/.test(document.querySelector('#modal-body').textContent) || /Port 636 already serves/.test(document.querySelector('#modal-body').textContent)", 'the wait or the result');
+  await wait("/Queued on the server/.test(document.querySelector('#modal-body').textContent)", 'queued before the agent collects the check');
+  await wait("/picked up this check/.test(document.querySelector('#modal-body').textContent)", 'agent collected this check');
   const sent = body(`${base}/preflights`);
   assert.equal(sent.versionId, 'ver_served000001');
   assert.ok(/^[A-Za-z0-9._-]{1,128}$/.test(sent.requestKey), 'an idempotency key goes with the check');
@@ -209,7 +210,7 @@ export async function firstSetupWalk(page, url, capture) {
   // 4. Closing during the wait stops watching: no more reads after the window is gone.
   live.preflight = [waitingView];
   await page.click('[data-action=first-setup-show]');
-  await wait("/Waiting for dc01/.test(document.querySelector('#modal-body')?.textContent || '')", 'the wait for a remembered check');
+  await wait("/Queued on the server|Waiting for dc01/.test(document.querySelector('#modal-body')?.textContent || '')", 'the wait for a remembered check');
   await page.clickText('Close', '#modal');
   await wait("!document.querySelector('#modal').open", 'closed during the wait');
   const after = preflightGets;

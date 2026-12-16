@@ -26,6 +26,8 @@ const (
 // current lease, artifact, and pending report, and exposes only control data.
 type Request struct {
 	Action          string `json:"action"`
+	Proposal        string `json:"proposal,omitempty"`
+	RequestTags     string `json:"request_tags,omitempty"`
 	Destination     string `json:"destination,omitempty"` // optional request_certificate hint only
 	Version         string `json:"version,omitempty"`
 	BudgetMS        int64  `json:"budget_ms,omitempty"`
@@ -60,7 +62,9 @@ type Reply struct {
 	// "" when none is open. Local status only: the payload refuses to fetch an
 	// agent while one is open, and the server does not offer one.
 	LdapsInitialize string `json:"ldaps_initialize"`
-	// RequestCode never reaches Status, logs or the status pipe.
+	RequestScope    string `json:"request_scope,omitempty"`
+	// Neither RequestDecisions nor RequestCode reaches Status or logs.
+	RequestDecisions    string `json:"request_decisions,omitempty"`
 	RequestCode         string `json:"request_code,omitempty"`
 	RequestDestinations string `json:"request_destinations,omitempty"`
 	RequestStatus       string `json:"request_status,omitempty"`
@@ -80,8 +84,10 @@ type Status struct {
 	LastContact  time.Time `json:"last_contact,omitzero"`
 	Condition    string    `json:"condition"`
 	// Local capability only. It says nothing about the server's request policy.
-	DirectRequests bool `json:"direct_requests,omitempty"`
-	// Only the installed tray of a local administrator receives the list.
+	DirectRequests  bool `json:"direct_requests,omitempty"`
+	RequestTracking bool `json:"request_tracking,omitempty"`
+	// Only the installed tray of a local administrator receives the list and scope.
+	RequestScope        string `json:"request_scope,omitempty"`
 	RequestDestinations string `json:"request_destinations,omitempty"`
 	// Latest device request for this host. Independent of a particular send.
 	RequestStatus string `json:"request_status,omitempty"`
@@ -109,6 +115,7 @@ type Loop struct {
 	updater       agentUpdater
 	updateLog     func(string)
 	requests      requestCodes
+	tracking      requestLookups
 	// Optional Windows tray work runs on this goroutine only during the
 	// idle wait after a successful poll with no lease or pending update.
 	idle func(context.Context, time.Duration) (time.Duration, error)
@@ -137,6 +144,7 @@ func (l *Loop) Status() Status {
 	if s.RequestDestinations != "" {
 		if code, _ := l.RequestCode(); code == "" {
 			s.RequestDestinations = ""
+			s.RequestScope = ""
 		}
 	}
 	return s
@@ -211,7 +219,7 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 		l.condition("identity_expired")
 		return authInterval, nil
 	}
-	req := Request{Action: "poll", Version: l.status.Version}
+	req := Request{Action: "poll", Version: l.status.Version, RequestTags: l.tracking.query(sent)}
 	var update updatePoll
 	if l.updater != nil {
 		var err error
@@ -231,12 +239,13 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 		req.LegacyMode = l.legacyMode
 	}
 	answer, err := l.command(req, requestBudget)
+	l.tracking.observe(req.RequestTags, answer, l.clock.Now())
 	if err != nil {
 		return 0, err
 	}
 	l.requests.observePoll(answer, l.clock.Now())
 	if answer.Status != http.StatusOK && answer.Status != http.StatusNoContent {
-		l.publish(func(s *Status) { s.RequestDestinations, s.RequestStatus = "", "" })
+		l.publish(func(s *Status) { s.RequestDestinations, s.RequestStatus, s.RequestScope = "", "", "" })
 	}
 	switch answer.Status {
 	case http.StatusBadRequest:
@@ -265,6 +274,7 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 			s.UpdatePolicy = updatePolicy(answer.UpdatePolicy)
 			s.ConsoleURL = consoleOrigin(answer.ConsoleURL)
 			s.RequestDestinations = answer.RequestDestinations
+			s.RequestScope = answer.RequestScope
 			s.RequestStatus = answer.RequestStatus
 			s.LastContact = l.clock.Now().UTC()
 			s.Condition = l.connectedCondition()

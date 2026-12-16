@@ -189,8 +189,11 @@
   }
 
   // ---- the work queue ---------------------------------------------------------------------------
-  // One list says what needs a person. The readiness summary at the top, the panel count and the
-  // status of each certificate in the inventory are all read from it, so they cannot disagree.
+  // Only an unknown-issuance warning on a CT watch can leave the personal queue.
+  // A failed poll, a higher severity or a warning tied to a managed certificate must stay.
+  const isCTWarning = (a) => a.state === 'open' && a.objectType === 'discovery_ct_watch' &&
+    a.condition === 'discovery_ct_external_certificate' && a.severity === 'warning' && !a.certificateId &&
+    (!a.cause?.severity || a.cause.severity === 'warning');
 
   /** The certificate an alert is about: named outright, the alert's object, or the id after the colon of its condition. */
   function alertCertificate(a, certificates, deployments = []) {
@@ -234,15 +237,19 @@
       const identity = condition === 'device_identity';
       const caClock = a.condition === 'clock_offset' && a.objectType === 'ca_profile';
       const certificateId = alertCertificate(a, certificates, deployments);
+      const ctWarning = isCTWarning(a);
       // A consumer alert about one certificate names both, like a stopped delivery does.
       const pair = a.objectType === 'consumer' && nameOfCertificate(certificateId);
-      const subject = pair ? `${pair} on ${a.objectName || a.objectId}` : a.objectName;
+      const subject = pair ? `${pair} on ${a.objectName || a.objectId}` : a.objectName || (ctWarning && a.cause?.evidence?.domain);
       const heading = a.condition === 'backup_stale' ? 'Backup needed' : `${a.title}${subject ? ': ' + subject : ''}`;
       const backupAt = a.condition === 'backup_stale' && backup?.lastBackup?.createdAt;
       items.push({ tone: a.severity === 'error' ? 'error' : a.severity === 'info' ? 'info' : 'warning', title: heading, why: a.cause,
         cause: backupAt ? `Last verified backup: ${date(backupAt)}. ${a.message}` : a.message,
-        href: caClock ? clockAlertHref(a.objectId) : identity ? '#alerts' : objectHref(a),
-        label: caClock ? 'Open CA profile alert' : identity ? 'Open alerts' : `Open ${objectWord(a)}`, at: a.openedAt, atLabel: 'Opened',
+        href: ctWarning ? `#discovery/ct-watches/${encodeURIComponent(a.objectId)}?class=unknown` : caClock ? clockAlertHref(a.objectId) : identity ? '#alerts' : objectHref(a),
+        label: ctWarning ? 'View issuances' : caClock ? 'Open CA profile alert' : identity ? 'Open alerts' : `Open ${objectWord(a)}`,
+        hiddenCT: ctWarning && isClearedByMe(a),
+        hideRevision: ctWarning && canClear() && clearTokens([a])[0],
+        at: a.openedAt, atLabel: 'Opened',
         approve: target, retry, key: a.id, condition, short: a.title, certificateId,
         caProfileId: a.objectType === 'ca_profile' ? a.objectId : '', dnsProfileId: a.objectType === 'dns_profile' ? a.objectId : '',
         everyCertificate: a.condition === 'restored' });
@@ -535,7 +542,7 @@
    * The top of the page: are the certificates ready to renew unattended, and how many items need a
    * person. The number is the length of the work list below, never a separate rule.
    */
-  function readinessSummary({ setup, guideLink, activeOrder, items, rows, now, jobsUnavailable }) {
+  function readinessSummary({ setup, guideLink, activeOrder, items, hiddenCT, rows, now, jobsUnavailable }) {
     const tally = (tone) => items.filter((i) => i.tone === tone).length;
     const [errors, warnings, info] = ['error', 'warning', 'info'].map(tally);
     const readyRows = jobsUnavailable ? [] : rows.filter((r) => unattended(r.c, r.own));
@@ -556,20 +563,21 @@
     // Only a certificate with nothing in its way is named as the next unattended renewal.
     const nextRenewal = readyRows.filter((r) => Date.parse(r.c.renewalStartsAt) > now).map((r) => r.c)
       .sort((a, b) => Date.parse(a.renewalStartsAt) - Date.parse(b.renewalStartsAt))[0];
+    const hiddenNote = hiddenCT > 0 && html`<p>${count(hiddenCT, 'CT warning')} you hid ${hiddenCT === 1 ? 'is' : 'are'} still open. <a href="#alerts?group=cleared">View cleared alerts</a></p>`;
     const readiness = rows.length > 0 && html`<p><strong>Renewal readiness:</strong> ${ready} of ${count(rows.length, 'certificate')} ready for unattended renewal${
       blocked ? ` · ${blocked} ${blocked === 1 ? 'needs' : 'need'} action` : ''}${others.length ? ` · ${others.join(' · ')}` : ''}.${
       jobsUnavailable ? ' Order status is unavailable, so a stopped order may be missing here.' : ''}</p>
       ${nextRenewal && html`<p>Next unattended renewal: <a href="${certificateLink(nextRenewal.id)}">${nextRenewal.name}</a>, ${dated('', nextRenewal.renewalStartsAt, now, { inline: true })}</p>`}`;
     if (!setup.done && !activeOrder && !items.length) return html`<section class="overview-readiness status-banner is-setup" aria-labelledby="status-heading">
       <div class="overview-readiness-copy"><h2 id="status-heading">Finish setting up the console</h2>
-        <p>${setup.doneCount} of ${setup.steps.length} steps complete. <strong>${setupLabel(setup.next)}.</strong></p>${readiness}</div>
+        <p>${setup.doneCount} of ${setup.steps.length} steps complete. <strong>${setupLabel(setup.next)}.</strong></p>${readiness}${hiddenNote}</div>
       ${guideLink || (setup.next.needs ? html`<span class="muted">${setup.next.needs}</span>`
         : may(setupAccess(setup.next)) ? linkButton('Continue setup', setup.next.href, 'primary')
         : html`<span class="muted">${roleReason(setupAccess(setup.next))}</span>`)}
     </section>`;
-    const state = errors ? 'is-problem' : warnings || jobsUnavailable ? 'is-warning' : 'is-fine';
+    const state = errors ? 'is-problem' : warnings || jobsUnavailable ? 'is-warning' : hiddenCT ? '' : 'is-fine';
     const heading = items.length ? `${count(items.length, 'item')} ${items.length === 1 ? 'needs' : 'need'} attention`
-      : jobsUnavailable ? 'Order status unavailable' : activeOrder ? 'Certificate order in progress' : 'No open work items';
+      : jobsUnavailable ? 'Order status unavailable' : activeOrder ? 'Certificate order in progress' : hiddenCT ? 'No other work items' : 'No open work items';
     const action = activeOrder ? linkButton('Open job', `#jobs/${activeOrder.id}`) : !items.length && linkButton('Open reports', '#reports');
     // Without work items this is the page's status banner; with them the list below carries the status.
     return html`<section class="overview-readiness ${items.length ? '' : 'status-banner'} ${state}" aria-labelledby="status-heading">
@@ -579,6 +587,7 @@
           errors && chip('error', count(errors, 'error')), warnings && chip('warning', count(warnings, 'warning')),
           info && chip('info', count(info, 'next step'))].filter(Boolean)}</p>`}
         ${readiness}
+        ${hiddenNote}
         ${activeOrder && !items.length ? html`<p>${activeOrder.nextRunAt ? html`Next attempt ${when(activeOrder.nextRunAt)}.` : 'This page updates by itself.'}</p>`
           : activeOrder && html`<p>A certificate order is in progress.</p>`}
       </div>
@@ -608,7 +617,10 @@
       : i.approve && canManage ? approvalButton(i.approve, certificates, orders, !i.standingOnly)
       : i.review && canManage ? html`<button type="button" class="primary" data-action="standing-approval" data-id="${i.review}">Review standing approval…</button>`
       : '';
-    return html`${act}${act ? html`<a class="overview-link" href="${i.href}">${i.label}</a>` : html`<a class="button" href="${i.href}">${i.label}</a>`}`;
+    return html`${act}${act ? html`<a class="overview-link" href="${i.href}">${i.label}</a>` : html`<a class="button" href="${i.href}">${i.label}</a>`}
+      ${i.hideRevision && html`<button type="button" data-clear-alerts data-action="hide-ct-warning" data-id="${i.key}" data-revision="${i.hideRevision}"
+        aria-label="Hide for me: ${i.title}" aria-describedby="ct-hide-note-${i.key}"
+        aria-disabled="${String(!!clearing)}" aria-busy="${String(clearBusy(i.hideRevision))}">${clearLabel(i.hideRevision)}</button>`}`;
   }
 
   views.overview = {
@@ -635,16 +647,18 @@
       const latest = model.latestDeliveries(data.deployments, certificates);
       const setup = model.setupSteps(data, latest);
       const now = clock.now();
-      // Only the toolbar badge and drawer count unread items.
+      // The alert figure and operational status always use the full set.
       const open = alerts.filter((a) => a.state === 'open');
       const clearedCount = open.filter(isClearedByMe).length;
       const orders = latestOrders(data.jobs);
-      const items = attentionItems(data, open, now, setup.done, orders, latest);
+      const allItems = attentionItems(data, open, now, setup.done, orders, latest);
+      const items = allItems.filter((i) => !i.hiddenCT);
+      const hiddenCT = allItems.length - items.length;
       const nameOf = namerOf(data);
       const canManage = may('manage');
       const byExpiry = [...certificates].sort((a, b) => (Date.parse(a.notAfter) || Infinity) - (Date.parse(b.notAfter) || Infinity) || a.name.localeCompare(b.name));
       // The inventory reads its status from the same work items, worst first.
-      const rows = byExpiry.map((c) => ({ c, own: itemsOf(c, items) }))
+      const rows = byExpiry.map((c) => ({ c, own: itemsOf(c, allItems) }))
         .sort((a, b) => (a.own.length ? TONE_RANK[a.own[0].tone] : 3) - (b.own.length ? TONE_RANK[b.own[0].tone] : 3));
       const next = byExpiry.find((c) => Date.parse(c.notAfter) > now);
       const past = byExpiry.find((c) => c.state === 'expired' || Date.parse(c.notAfter) <= now);
@@ -674,13 +688,15 @@
           ${note && html`<small>${note}</small>`}
         </a>`;
       return html`<div class="overview-page">${title('Overview', '', actions)}
-        ${readinessSummary({ setup, guideLink, activeOrder: activeOrderOf(data), items, rows, now, jobsUnavailable: data.jobsUnavailable })}
+        ${readinessSummary({ setup, guideLink, activeOrder: activeOrderOf(data), items, hiddenCT, rows, now, jobsUnavailable: data.jobsUnavailable })}
         ${items.length > 0 && panel('Needs attention', html`<ul class="worklist">
             ${items.map((i) => html`<li class="worklist-row is-${i.tone}" ${i.condition && html`data-alert="${i.condition}"`}>
                 ${chip(...toneChip(i))}
                 <div class="worklist-body">
                   <div class="worklist-title">${i.title}</div>
                   ${i.why !== undefined ? attentionCause(i, nameOf) : html`<p class="worklist-context">${i.cause}</p>`}
+                  ${i.hideRevision && html`<p class="worklist-context" id="ct-hide-note-${i.key}">The alert stays open and returns if it changes. Hiding it leaves the issuances unacknowledged.</p>
+                    <p class="error-text" id="ct-hide-error-${i.key}" role="alert">${ctHideError?.token === V.current?.token && ctHideError?.revision === i.hideRevision ? ctHideError.text : ''}</p>`}
                 </div>
                 ${i.at ? html`<div class="worklist-wait">${dated(i.atLabel || '', i.at, now, { overdue: i.overdue })}</div>` : html`<div class="worklist-wait" aria-hidden="true"></div>`}
                 <div class="worklist-buttons">${itemButtons(i, certificates, orders, canManage)}</div>
@@ -712,32 +728,42 @@
 
   // ---- clearing alerts for the signed-in account ----------------------------------------------
   // Clear all quiets open alerts for this account only. The alert stays open on the server, keeps its
-  // cause and actions, and comes back as new when it changes. Only the badge, the drawer and the Open
-  // group leave it out; everything that reads an alert as a fact (approvals,
-  // restore, host holds, the overview work list) still counts it.
+  // cause and actions, and comes back as new when it changes. The badge, drawer and Open group omit it.
+  // Overview omits only cleared CT warnings from the queue, never from operational status.
   const isClearedByMe = (a) => a.state === 'open' && a.cleared === true;
   const isUnread = (a) => a.state === 'open' && a.cleared !== true;
   const clearTokens = (shown) => shown.filter(isUnread).map((a) => a.clearToken).filter((t) => typeof t === 'string' && t !== '');
   const canClear = () => !!V.app?.session && !V.app.expired && !V.api?.isSample?.();
   const CLEAR_NOTE = 'Clearing hides these alerts from your count only. They stay open until their condition clears and return here if they change.';
-  let clearing = false;
+  let clearing = null;
+  const clearBusy = (revision) => !!clearing && clearing.revision === revision;
+  const clearLabel = (revision) => {
+    if (revision) return clearBusy(revision) ? 'Hiding…' : 'Hide for me';
+    return clearBusy() ? 'Clearing…' : 'Clear all';
+  };
+  let ctHideError;
   let pageClearError = { token: null, text: '' };
   // A busy button stays focusable (aria-disabled, not disabled) so keyboard focus is not dropped mid-request;
   // the `clearing` flag is what refuses a second click.
   const syncClearButtons = () => {
     for (const button of globalThis.document?.querySelectorAll('[data-clear-alerts]') || []) {
-      button.setAttribute('aria-disabled', String(clearing));
-      button.setAttribute('aria-busy', String(clearing));
-      button.textContent = clearing ? 'Clearing…' : 'Clear all';
+      const revision = button.dataset.revision;
+      button.setAttribute('aria-disabled', String(!!clearing));
+      button.setAttribute('aria-busy', String(clearBusy(revision)));
+      button.textContent = clearLabel(revision);
     }
   };
-  const clearFailure = (error) => 'Couldn’t clear alerts. ' + (error?.unreachable
-    ? 'No answer from the server. Refresh alerts to see whether they were cleared.'
-    : (V.forms?.explain ? V.forms.explain(error) : error?.message || 'Try again.'));
+  function clearFailure(error, revision) {
+    if (error?.unreachable) return revision
+      ? 'No answer from the server. Refresh Overview to check whether the warning was hidden.'
+      : 'Couldn’t clear alerts. No answer from the server. Refresh alerts to see whether they were cleared.';
+    const reason = V.forms?.explain ? V.forms.explain(error) : error?.message || 'Try again.';
+    return (revision ? 'Couldn’t hide this warning. ' : 'Couldn’t clear alerts. ') + reason;
+  }
   /** Sends the clear tokens of the alerts on screen, once at a time, then reads everything that counts them again. */
-  async function clearShown(tokens, report = () => {}) {
+  async function clearShown(tokens, report = () => {}, revision) {
     if (clearing || !tokens.length || !canClear()) return false;
-    clearing = true;
+    clearing = { revision };
     report('');
     syncClearButtons();
     try {
@@ -745,9 +771,9 @@
         await V.api.call('clearAlerts', { body: { tokens: tokens.slice(start, start + 10000) } });
       }
     } catch (error) {
-      clearing = false;
+      clearing = null;
       syncClearButtons();
-      report(clearFailure(error));
+      report(clearFailure(error, revision));
       return false;
     }
     try {
@@ -756,14 +782,14 @@
       if (['alerts', 'overview'].includes(V.current?.name)) refresh.push(V.app.reload?.());
       await Promise.allSettled(refresh);
     } finally {
-      clearing = false;
+      clearing = null;
       syncClearButtons();
     }
     return true;
   }
   const clearButton = (where) => html`<button type="button" data-clear-alerts data-action="clear-alerts" data-where="${where}"
-    aria-disabled="${clearing}" aria-busy="${clearing}">${clearing ? 'Clearing…' : 'Clear all'}</button>`;
-  V.alertClear = { isUnread, isClearedByMe, tokens: clearTokens, canClear, run: clearShown, busy: () => clearing, note: CLEAR_NOTE };
+    aria-disabled="${String(!!clearing)}" aria-busy="${String(clearBusy())}">${clearLabel()}</button>`;
+  V.alertClear = { isUnread, isClearedByMe, tokens: clearTokens, canClear, run: clearShown, busy: () => !!clearing, note: CLEAR_NOTE };
 
   // A brief, read-only view. Each row opens the existing alert with its
   // detailed cause and any actions permitted for that role. `cleared` counts the open alerts this
@@ -849,6 +875,27 @@
     const a = data.alerts.find((a) => a.id === el.dataset.id);
     const j = a && retryJobForAlert(a, data);
     if (j) V.actions.run('retry-job', { dataset: { job: j.id, kind: j.kind, mode: j.mode, question: j.approvalQuestion, recovery: j.issueRecovery, label: j.target } });
+  });
+  V.actions.register('hide-ct-warning', async (el) => {
+    if (V.current.name !== 'overview') return;
+    const { id, revision } = el.dataset;
+    const { token, data } = V.current;
+    const alert = data?.alerts?.find((a) => a.id === id);
+    // A redraw or a new login must never substitute a newer revision for the one shown.
+    if (!alert || !isCTWarning(alert) || alert.clearToken !== revision) return;
+    const done = await clearShown(clearTokens([alert]), (text) => {
+      if (V.current.token !== token) return;
+      ctHideError = text ? { token, revision, text } : null;
+      const host = globalThis.document?.getElementById('ct-hide-error-' + id);
+      if (host && V.current.data?.alerts?.some((a) => a.id === id && a.clearToken === revision)) host.textContent = text;
+    }, revision);
+    const doc = globalThis.document;
+    if (!done || V.current.token !== token || !doc || doc.activeElement !== doc.body) return;
+    const heading = doc.getElementById('panel-needs-attention') || doc.getElementById('status-heading');
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
   });
   V.actions.register('clear-alerts', () => {
     if (V.current.name !== 'alerts' || !V.current.data?.alerts) return;

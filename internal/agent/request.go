@@ -101,11 +101,11 @@ func requestCodeMinutes(expires, now time.Time) int {
 }
 
 // Only administrators list and decide device requests. The Linux CLI has
-// no decision view. The Windows tray can show a separate host-level status
-// from an authenticated poll. The server refuses a new request with
-// HTTP 409 while one with another destination is waiting, or when the chosen
-// destination is not offered for the host now. Such a refusal stores nothing
-// and leaves the code valid; only a stored request uses it up.
+// no decision view. Authenticated Windows polls distinguish direct tray
+// attempts from the latest host status. A new tagged send conflicts with
+// any pending request. Untagged sends get HTTP 409 when a different
+// destination is waiting or the chosen destination is unavailable.
+// Such a refusal stores nothing and leaves the code valid.
 const (
 	requestDecision = "An administrator decides on the request. Sending it installs nothing."
 	requestNoStatus = "The decision isn’t shown here. If a request is already waiting or was declined, ask an administrator before sending another."

@@ -5,8 +5,8 @@ import vm from 'node:vm';
 
 // Clear all quiets open alerts for the signed-in account only. These tests hold the console to that:
 // the badge and drawer leave cleared alerts out, the Alerts page keeps them reachable, and nothing that
-// reads an alert as a fact (the overview work list, approvals) stops counting them.
-function clearConsole({ role = 'admin', sample = false, scripts = [] } = {}) {
+// reads an alert as a fact (inventory status, approvals) stops counting them.
+function clearConsole({ role = 'admin', sample = false, scripts = [], document } = {}) {
   const calls = [];
   const reloads = [];
   const V = {
@@ -15,7 +15,7 @@ function clearConsole({ role = 'admin', sample = false, scripts = [] } = {}) {
     settingsTitle: () => '', confirm: { note: () => '' },
     api: { isSample: () => sample, keyed: () => ({}), call: async (name, options) => { calls.push([name, options]); return V.answer?.(name, options); } },
   };
-  const context = vm.createContext({ window: { Vernimp: V }, URLSearchParams });
+  const context = vm.createContext({ window: { Vernimp: V }, URLSearchParams, document });
   for (const script of ['ui', 'model', 'pieces', 'causes', ...scripts, 'views-overview'])
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), context);
   V.ui.clock.now = () => Date.parse('2026-12-13T10:00:00Z');
@@ -115,7 +115,7 @@ const renderOverview = (fields) => {
 };
 const figureOf = (markup, label) => markup.match(new RegExp(`<span class="console-figure-label">${label}</span>[^]*?</a>`))?.[0] || '';
 
-test('the overview figure counts every open alert, names the ones cleared by you, and its work list keeps them', () => {
+test('the overview counts every open alert and keeps a cleared renewal failure in the work list', () => {
   const quiet = alert('quiet', { severity: 'error', cleared: true, condition: 'issuance_failed', title: 'Renewal failed', message: 'The CA refused.' });
   const markup = renderOverview({ alerts: [quiet, alert('fresh'), { ...alert('done'), state: 'closed' }], certificates: [overviewCert('c-quiet', { name: 'Site quiet' })] });
   // Clearing is personal: the figure still counts every open alert and says how many of them you cleared.
@@ -161,6 +161,153 @@ const overviewParts = (fields) => {
 const rowOf = (list, name) => list.slice(list.indexOf(`<strong>${name}</strong>`)).split('</tr>')[0];
 const statusOf = (list, name) => rowOf(list, name).match(/data-label="Status">([^]*?)<\/td>/)[1];
 const queueCount = (queue) => Number(queue.match(/<span class="panel-count">(\d+)<\/span>/)?.[1] || 0);
+
+const ctWarning = (id, fields = {}) => alert(id, {
+  objectType: 'discovery_ct_watch', objectId: 'watch-' + id, objectName: id + '.example.test',
+  condition: 'discovery_ct_external_certificate', title: 'Unknown certificate issuances',
+  message: 'One unknown issuance.', ...fields,
+});
+const ctFields = (...alerts) => ({ certificates: [scheduled('ready')], alerts });
+
+test('only the current reader’s unchanged CT warning leaves Overview work, with the alert and history still reachable', () => {
+  const first = ctWarning('first');
+  const quiet = { ...first, cleared: true };
+  const before = overviewParts(ctFields(first));
+  assert.equal(queueCount(before.queue), 1);
+  assert.match(before.queue, /href="#discovery\/ct-watches\/watch-first\?class=unknown">View issuances/);
+  assert.match(before.queue, /Hide for me/);
+  assert.match(before.queue, /stays open.*returns if it changes/i);
+  const after = overviewParts(ctFields(quiet, ctWarning('old', { state: 'closed' })));
+  assert.equal(after.queue, '');
+  assert.doesNotMatch(after.summary, /needs attention|No open work items|is-fine/);
+  assert.match(after.summary, /href="#alerts\?group=cleared"/);
+  assert.match(after.summary, /1 CT warning/);
+  assert.equal(after.list, before.list);
+  assert.match(after.summary, /1 of 1 certificate ready for unattended renewal/);
+  assert.match(figureOf(after.markup, 'Open alerts'), /console-figure-value">1<[^]*1 cleared by you, still open/);
+  const history = clearConsole().V.views.alerts.render(ctFields(quiet, ctWarning('old', { state: 'closed' }))).text;
+  assert.match(history, /panel-cleared-by-you[^]*data-alert-id="first"[^]*panel-closed[^]*data-alert-id="old"/);
+  for (const clearToken of ['changed', 'reopened', 'other-reader']) {
+    const again = overviewParts(ctFields({ ...first, clearToken }));
+    assert.match(again.summary, /1 item needs attention/);
+    assert.match(again.queue, /Hide for me/);
+  }
+});
+
+test('clearing CT warnings never hides a poll failure, error, unrelated warning or certificate problem', () => {
+  const { queue, summary, markup, list } = overviewParts(ctFields(
+    ctWarning('hidden', { cleared: true }), ctWarning('other', { cleared: true }),
+    ctWarning('poll', { cleared: true, condition: 'discovery_ct_poll_failed' }),
+    ctWarning('critical', { cleared: true, severity: 'error' }),
+    ctWarning('wrong-type', { cleared: true, objectType: 'system' }),
+    alert('urgent', { objectId: 'ready', cleared: true, severity: 'error', title: 'Renewal failed', condition: 'issuance_failed' }),
+  ));
+  assert.equal(queueCount(queue), 4);
+  assert.match(summary, /4 items need attention[^]*2 errors[^]*2 warnings/);
+  assert.match(summary, /2 CT warnings/);
+  assert.match(summary, /0 of 1 certificate ready for unattended renewal · 1 needs action/);
+  assert.match(statusOf(list, 'Site ready'), /Renewal failed/);
+  assert.match(figureOf(markup, 'Open alerts'), /console-figure-value">6<[^]*2 errors[^]*6 cleared by you, still open/);
+  assert.doesNotMatch(queue, /hidden\.example|other\.example|Hide for me/);
+  for (const id of ['poll', 'critical', 'wrong-type']) assert.ok(queue.includes(id + '.example.test'));
+});
+
+function ctConsole(options = {}) {
+  const state = clearConsole({ role: 'viewer', scripts: ['causes/generic', 'causes/discovery', 'approvals'], ...options });
+  const { V } = state;
+  V.current.name = 'overview';
+  V.current.data = overviewData(ctFields(ctWarning('one'), ctWarning('two'), alert('other')));
+  const render = () => V.views.overview.render(V.current.data).text;
+  const hide = (id = 'one', revision = 'tok-' + id) => V.actions.run('hide-ct-warning', { dataset: { id, revision } });
+  return { ...state, render, hide };
+}
+
+test('after the last warning is hidden, Overview keeps the open alert visible in the summary and restores keyboard focus', async () => {
+  const body = {};
+  const heading = { focus() { document.activeElement = this; } };
+  const button = { dataset: { revision: 'tok-one' }, setAttribute(name, value) { this[name] = value; } };
+  const document = { body, activeElement: button, querySelectorAll: () => [button],
+    getElementById: id => id === 'status-heading' ? heading : null };
+  const { V, hide, render } = ctConsole({ document });
+  const cause = { code: 'discovery_ct_external_certificate', severity: 'warning', summary: 'One unknown issuance.',
+    evidence: { domain: 'one.example.test', count: 1, issuances: [{ sighting: 's1', issuer: 'Test issuer', serial: '123' }] } };
+  V.current.data.alerts = [ctWarning('one', { objectName: '', cause })];
+  V.current.data.discovery = { total: 1, byFinding: { discovery_ct_external_certificate: 1 } };
+  V.model.setupSteps = () => ({ done: true });
+  assert.match(render(), /Technical details[^]*Test issuer/);
+  assert.match(render(), /aria-label="Hide for me: Unknown certificate issuances: one\.example\.test" aria-describedby="ct-hide-note-one"/);
+  V.app.reload = async () => {
+    assert.equal(button.textContent, 'Hiding…');
+    V.current.data.alerts = [ctWarning('one', { objectName: '', cause, cleared: true })];
+    document.activeElement = body;
+  };
+  await hide();
+  const page = render();
+  assert.equal(document.activeElement, heading);
+  assert.equal(heading.tabIndex, -1);
+  assert.equal(button.textContent, 'Hide for me');
+  assert.equal(button['aria-disabled'], 'false');
+  assert.match(page, /No other work items[^]*1 CT warning you hid is still open/);
+  assert.doesNotMatch(page, /is-fine|panel-needs-attention|hide-ct-warning/);
+  assert.match(page, /Discovery results[^]*1 result outside the managed certificate inventory/);
+  assert.match(figureOf(page, 'Open alerts'), /console-figure-value">1<[^]*1 cleared by you, still open/);
+});
+
+test('Hide for me sends just the displayed CT revision once, waits for read-back and preserves a concurrent change', async () => {
+  const { V, calls, reloads, render, hide } = ctConsole();
+  assert.match(render(), /data-action="hide-ct-warning" data-id="one" data-revision="tok-one"/);
+  let release;
+  V.answer = () => new Promise(resolve => { release = resolve; });
+  const pending = hide();
+  await hide('two');
+  assert.equal(await V.alertClear.run(['tok-other']), false);
+  assert.match(render(), /data-id="one"[^>]*aria-disabled="true"[^>]*aria-busy="true">Hiding…/);
+  assert.match(render(), /data-id="two"[^>]*aria-disabled="true"[^>]*aria-busy="false">Hide for me/);
+  assert.match(render(), /one\.example.test/);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['clearAlerts', { body: { tokens: ['tok-one'] } }]]);
+  V.current.data.alerts[0] = ctWarning('one', { clearToken: 'changed' });
+  release();
+  await pending;
+  assert.deepEqual(reloads.sort(), ['alerts', 'view']);
+  assert.match(render(), /data-id="one" data-revision="changed"/);
+  await hide();
+  assert.equal(calls.length, 1);
+});
+
+test('a failed single clear stays with its warning and can be retried without hiding it locally', async () => {
+  const { V, calls, reloads, render, hide } = ctConsole();
+  V.answer = () => { throw Object.assign(new Error('offline'), { unreachable: true }); };
+  await hide();
+  assert.deepEqual(reloads, []);
+  assert.match(render(), /role="alert">[^<]*No answer from the server/);
+  assert.equal(V.alertClear.busy(), false);
+  V.current.data.alerts[0] = ctWarning('one', { clearToken: 'changed' });
+  assert.doesNotMatch(render(), /No answer from the server/);
+  V.answer = () => undefined;
+  await hide('one', 'changed');
+  assert.equal(calls.length, 2);
+  assert.match(render(), /one\.example.test/);
+});
+
+test('the single action rejects stale, missing and unrelated revisions and respects the session', async () => {
+  for (const change of [{ cleared: true }, { state: 'closed' }, { severity: 'error' }, { clearToken: '' }, { cause: { severity: 'error' } },
+    { condition: 'discovery_ct_poll_failed' }, { objectType: 'system' }, { certificateId: 'ready' }]) {
+    const { V, calls, render, hide } = ctConsole();
+    V.current.data.alerts = [ctWarning('one', change)];
+    assert.doesNotMatch(render(), /hide-ct-warning/);
+    await hide('one', change.clearToken ?? 'tok-one');
+    assert.equal(calls.length, 0);
+  }
+  for (const mode of ['sample', 'expired', 'signed-out', 'elsewhere']) {
+    const { V, calls, render, hide } = ctConsole({ sample: mode === 'sample' });
+    if (mode === 'expired') V.app.expired = true;
+    if (mode === 'signed-out') V.app.session = null;
+    if (mode === 'elsewhere') V.current.name = 'alerts';
+    else assert.doesNotMatch(render(), /hide-ct-warning/);
+    await hide();
+    assert.equal(calls.length, 0, mode);
+  }
+});
 
 test('readiness, the work list and the inventory status agree about approval gaps and paused destinations', () => {
   const approvalNeededBy = '2027-01-03T08:30:00Z';

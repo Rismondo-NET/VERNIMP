@@ -9,8 +9,10 @@ import (
 	"crypto/x509/pkix"
 	"database/sql"
 	"encoding/asn1"
+	"errors"
 	"math/big"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,7 +134,7 @@ func TestCTReviewSurvivesSourceAbsence(t *testing.T) {
 			watch, err := s.SaveCTWatch(ctx, "admin", "", input)
 			must(err)
 			primary := Sighting{ID: "primary", SourceID: input.SourceID, Place: "ct:" + input.SourceID,
-				Fingerprint: "final", FirstSeen: now, LastSeen: now, ctTBS: "same",
+				Fingerprint: strings.Repeat("a", 64), FirstSeen: now, LastSeen: now, ctTBS: "same",
 				Facts: Facts{Names: []string{input.Domain}, NotAfter: now.Add(time.Hour)}}
 			other := primary
 			other.ID, other.SourceID, other.Place = "other", alt.ID, "ct:"+alt.ID
@@ -146,6 +148,21 @@ func TestCTReviewSurvivesSourceAbsence(t *testing.T) {
 				must(recordSighting(ctx, db.SQL(), row))
 				_, err := db.SQL().ExecContext(ctx, `INSERT INTO discovery_ct_watch_issuances(watch_id,sighting_id) VALUES(?,?)`, watch.ID, row.ID)
 				must(err)
+			}
+			// A grouped issuance may still contain the old representative. Even
+			// with the correct digest, the conditional PUT must reject that ID.
+			listed, err := s.CTFindings(ctx, watch.ID)
+			must(err)
+			if len(listed) != 1 || len(listed[0].members) != 2 {
+				t.Fatal("expected one grouped issuance")
+			}
+			member := primary.ID
+			if listed[0].Sighting == member {
+				member = other.ID
+			}
+			err = s.AcknowledgeSelectedCT(ctx, "admin", watch.ID, member, "Stale", listed[0].Fingerprint)
+			if !errors.Is(err, store.ErrConflict) {
+				t.Fatalf("conditional review of a hidden member: got %v, want conflict", err)
 			}
 			must(s.AcknowledgeCT(ctx, "admin", watch.ID, primary.ID, "Reviewed", false))
 			must(db.Tx(ctx, func(tx *sql.Tx) error { return clearCTMembership(ctx, tx, watch.ID, primary.SourceID) }))

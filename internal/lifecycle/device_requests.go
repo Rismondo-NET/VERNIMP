@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"errors"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/requesttrack"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -24,8 +26,10 @@ import (
 type WorkerPoll struct {
 	workerchan.Lease
 	RequestCode         vault.Secret `json:"-"`
+	RequestScope        string       `json:"-"`
 	RequestDestinations []string     `json:"-"`
 	RequestStatus       string       `json:"-"`
+	RequestDecisions    string       `json:"-"`
 }
 
 // Only the enrolled identity from a successful poll supplies hostID. One
@@ -49,6 +53,59 @@ func latestDeviceRequestStatus(ctx context.Context, q store.Querier, hostID stri
 	default:
 		return ""
 	}
+}
+
+// Preserve the normal 96-bit drq ID format. Scope the random attempt to
+// the authenticated host. Neither the raw tag nor a user identity is stored.
+func trackedRequestID(hostID, tag string) string {
+	sum := sha256.Sum256([]byte("vernimp/device-request/v1\x00" + hostID + "\x00" + tag))
+	return fmt.Sprintf("drq_%x", sum[:12])
+}
+
+func deviceRequestDecisions(ctx context.Context, q store.Querier, hostID, query string) string {
+	tags := requesttrack.Tags(query)
+	if tags == nil {
+		return ""
+	}
+	args := []any{hostID}
+	index := make(map[string]int, len(tags))
+	pairs := make([]string, len(tags))
+	for i, tag := range tags {
+		id := trackedRequestID(hostID, tag)
+		args = append(args, id)
+		index[id] = i
+		pairs[i] = tag + "=unknown"
+	}
+	rows, err := q.QueryContext(ctx, "SELECT id,decision FROM device_requests WHERE host_id=? AND id IN (?"+strings.Repeat(",?", len(tags)-1)+")", args...)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var decision sql.NullString
+		if rows.Scan(&id, &decision) != nil {
+			return ""
+		}
+		i, ok := index[id]
+		if !ok {
+			return ""
+		}
+		switch {
+		case !decision.Valid:
+			pairs[i] = tags[i] + "=pending"
+		case decision.String == "approve":
+			pairs[i] = tags[i] + "=approved"
+		case decision.String == "decline":
+			pairs[i] = tags[i] + "=declined"
+		default:
+			return ""
+		}
+	}
+	if rows.Err() != nil {
+		return ""
+	}
+	return strings.Join(pairs, ",")
 }
 
 const requestAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -316,20 +373,20 @@ func (a Acting) RequestFromDevice(ctx context.Context, hostname string, code vau
 		return authz.ErrRole
 	}
 	use := &deviceCodeUse{cache: &s.deviceCodes, code: code, peer: peer, now: s.Clock.Now}
-	return s.submitDeviceRequest(ctx, peer, hostname, destination, address, use)
+	return s.submitDeviceRequest(ctx, peer, hostname, destination, address, use, "", nil)
 }
 
 // submitDeviceRequest records a request for the host of peer. use is nil on
 // the agent's own channel; on the guest route it is the code, which one
 // stored request spends, so that one code makes at most one request.
-func (s *Service) submitDeviceRequest(ctx context.Context, peer workerchan.Peer, hostname, destination, address string, use *deviceCodeUse) error {
+func (s *Service) submitDeviceRequest(ctx context.Context, peer workerchan.Peer, hostname, destination, address string, use *deviceCodeUse, tag string, proposal *requesttrack.Proposal) error {
 	return s.recordDeviceRequest(ctx, func(q store.Querier) (workerchan.Host, error) { return s.Workers.RequestHost(ctx, q, peer) },
-		hostname, destination, address, use)
+		hostname, destination, address, use, tag, proposal)
 }
 
 // recordDeviceRequest is submitDeviceRequest with the host resolved by
 // resolve inside the transaction.
-func (s *Service) recordDeviceRequest(ctx context.Context, resolve func(store.Querier) (workerchan.Host, error), hostname, destination, address string, use *deviceCodeUse) error {
+func (s *Service) recordDeviceRequest(ctx context.Context, resolve func(store.Querier) (workerchan.Host, error), hostname, destination, address string, use *deviceCodeUse, tag string, proposal *requesttrack.Proposal) error {
 	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		policy, err := s.effectiveRequestPolicy(ctx, tx)
 		if err != nil {
@@ -364,10 +421,38 @@ func (s *Service) recordDeviceRequest(ctx context.Context, resolve func(store.Qu
 		if !slices.Contains(offered, destination) {
 			return errDestinationUnavailable
 		}
+		var hint requesttrack.Proposal
+		if proposal != nil {
+			if tag == "" || !proposal.Valid(destination) {
+				return workerchan.ErrInvalid
+			}
+			hint = *proposal
+		}
+		var id string
+		if tag != "" {
+			if use != nil || !requesttrack.Valid(tag) || h.BindingPlatform() != "windows" {
+				return workerchan.ErrInvalid
+			}
+			id = trackedRequestID(h.ID, tag)
+			var prior string
+			var saved requesttrack.Proposal
+			err = tx.QueryRowContext(ctx, `SELECT r.destination,coalesce(p.purpose,''),coalesce(p.selection,'')
+ FROM device_requests r LEFT JOIN device_request_proposals p ON p.request_id=r.id WHERE r.host_id=? AND r.id=?`, h.ID, id).Scan(&prior, &saved.Purpose, &saved.Selection)
+			if err == nil {
+				if prior != destination || saved != hint {
+					return workerchan.ErrInvalid
+				}
+				return nil // Identical repeat, even if an administrator already decided.
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		var pending string
-		err = tx.QueryRowContext(ctx, "SELECT destination FROM device_requests WHERE host_id=? AND decision IS NULL", h.ID).Scan(&pending)
+		var specific bool
+		err = tx.QueryRowContext(ctx, `SELECT destination,EXISTS(SELECT 1 FROM device_request_proposals WHERE request_id=r.id) FROM device_requests r WHERE host_id=? AND decision IS NULL`, h.ID).Scan(&pending, &specific)
 		if err == nil {
-			if pending != destination {
+			if tag != "" || specific || pending != destination {
 				return errRequestPending
 			}
 			// The same request again: taken, and the code is spent with it.
@@ -382,9 +467,16 @@ func (s *Service) recordDeviceRequest(ctx context.Context, resolve func(store.Qu
 		if use != nil && !use.reserve() {
 			return authz.ErrRole
 		}
-		id := store.NewID("drq")
+		if id == "" {
+			id = store.NewID("drq")
+		}
 		if _, err = tx.ExecContext(ctx, "INSERT INTO device_requests (id,host_id,destination,created_ms) VALUES (?,?,?,?)", id, h.ID, destination, store.Ms(s.Clock.Now())); err != nil {
 			return err
+		}
+		if proposal != nil {
+			if err = saveProposal(ctx, tx, id, h.ID, destination, hint, s.Clock.Now()); err != nil {
+				return err
+			}
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: h.ID, Action: "device_request.submitted", ObjectType: "device_request", ObjectID: id, Detail: map[string]any{"host_id": h.ID, "destination": destination, "method": method, "source": address}})
 	})
@@ -394,20 +486,26 @@ func (s *Service) recordDeviceRequest(ctx context.Context, resolve func(store.Qu
 }
 
 type DeviceRequest struct {
-	ID          string    `json:"id"`
-	HostID      string    `json:"hostId"`
-	Hostname    string    `json:"hostname"`
-	Environment string    `json:"environment"`
-	Destination string    `json:"destination"`
-	Created     time.Time `json:"createdAt"`
+	Proposal    *DeviceProposal `json:"proposal,omitempty"`
+	ID          string          `json:"id"`
+	HostID      string          `json:"hostId"`
+	Hostname    string          `json:"hostname"`
+	Environment string          `json:"environment"`
+	Destination string          `json:"destination"`
+	Created     time.Time       `json:"createdAt"`
 }
 
 func (a Acting) DeviceRequests(ctx context.Context) ([]DeviceRequest, error) {
 	if err := a.allow(authz.Manage); err != nil {
 		return nil, err
 	}
-	rows, err := a.s.DB.SQL().QueryContext(ctx, `SELECT r.id,h.id,h.hostname,h.environment,r.destination,r.created_ms
- FROM device_requests r JOIN worker_hosts h ON h.id=r.host_id WHERE r.decision IS NULL ORDER BY r.created_ms,r.id`)
+	rows, err := a.s.DB.SQL().QueryContext(ctx, `SELECT r.id,h.id,h.hostname,h.environment,r.destination,r.created_ms,
+ coalesce(p.purpose,''),coalesce(p.selection,''),coalesce(o.operation_id,''),coalesce(o.observed_ms,0),o.result,
+ CASE WHEN p.request_id IS NOT NULL AND h.state='active' THEN coalesce(o.operation_id=(`+inventoryByHost+"r.host_id"+newestFirst+`),0) ELSE 0 END
+ FROM device_requests r JOIN worker_hosts h ON h.id=r.host_id
+ LEFT JOIN device_request_proposals p ON p.request_id=r.id
+ LEFT JOIN worker_observations o ON o.operation_id=p.operation_id AND o.host_id=h.id AND o.kind='inventory' AND o.binding=''
+ WHERE r.decision IS NULL ORDER BY r.created_ms,r.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -415,11 +513,27 @@ func (a Acting) DeviceRequests(ctx context.Context) ([]DeviceRequest, error) {
 	items := []DeviceRequest{}
 	for rows.Next() {
 		var d DeviceRequest
-		var ms int64
-		if err = rows.Scan(&d.ID, &d.HostID, &d.Hostname, &d.Environment, &d.Destination, &ms); err != nil {
+		var ms, observed int64
+		var op string
+		var raw []byte
+		var p requesttrack.Proposal
+		var latest bool
+		if err = rows.Scan(&d.ID, &d.HostID, &d.Hostname, &d.Environment, &d.Destination, &ms, &p.Purpose, &p.Selection, &op, &observed, &raw, &latest); err != nil {
 			return nil, err
 		}
 		d.Created = time.UnixMilli(ms).UTC()
+		if p.Purpose != "" {
+			d.Proposal = &DeviceProposal{Purpose: p.Purpose, Inventory: "unavailable"}
+			if detail := resolveProposal(raw, d.HostID, op, d.Destination, p); detail != nil {
+				at := store.T(observed)
+				detail.ObservedAt = &at
+				detail.Inventory = "outdated"
+				if latest && recentInventory(a.s.Clock.Now(), observed) {
+					detail.Inventory = "latest"
+				}
+				d.Proposal = detail
+			}
+		}
 		items = append(items, d)
 	}
 	return items, rows.Err()

@@ -11,6 +11,7 @@ import (
 )
 
 type AccessChange struct {
+	Move     *WindowsHostMove         `json:"move,omitempty"`
 	Group    *WindowsDestinationGroup `json:"group,omitempty"`
 	HostID   string                   `json:"hostId,omitempty"`
 	Choice   string                   `json:"choice,omitempty"`
@@ -71,9 +72,15 @@ func (s *Service) accessPolicy(ctx context.Context, q store.Querier, change *Acc
 	if change.Revision != view.Revision {
 		return view, p, conflictf("the policy changed. Refresh the page before changing it again")
 	}
-	if change.Feature == "windowsGroup" || change.Feature == "removeWindowsGroup" {
+	if change.Move != nil && change.Feature != "moveWindowsHost" {
+		return view, p, invalid("provide a move only when moving a Windows host")
+	}
+	if change.Feature == "windowsGroup" || change.Feature == "removeWindowsGroup" || change.Feature == "moveWindowsHost" {
 		if err := view.loadWindowsGroups(ctx, q, s.Clock.Now()); err != nil {
 			return view, p, err
+		}
+		if change.Feature == "moveWindowsHost" {
+			return view, p, view.validateWindowsHostMove(change)
 		}
 		return view, p, view.validateWindowsGroup(change)
 	}
@@ -184,10 +191,10 @@ func (a Acting) ChangeAccessPolicy(ctx context.Context, change AccessChange, ses
 			return err
 		}
 		result = a.s.accessView(p)
-		if change.Group != nil {
-			if err := a.saveWindowsGroup(ctx, tx, before, change); err != nil {
-				return err
-			}
+		if change.Move != nil {
+			err = a.moveWindowsHost(ctx, tx, *change.Move, p.Revision)
+		} else if change.Group != nil {
+			err = a.saveWindowsGroup(ctx, tx, before, change)
 		} else if change.Feature == "hostDestination" {
 			if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET request_destination_choice=? WHERE id=?`, change.Choice, change.HostID); err != nil {
 				return err

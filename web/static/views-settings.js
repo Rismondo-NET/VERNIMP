@@ -2003,6 +2003,7 @@
   });
 
   const groupChoices = { admin: 'Console administrator chooses', host: 'Local Windows administrator can suggest a destination' };
+  const effectiveDestination = (h, defaultChoice) => h.choice === 'inherit' ? defaultChoice : h.choice;
   const groupHostIdentity = h => html`<span class="break">${h.environment} · Enrollment ID ${h.id}${!h.eligible && ' · Inactive'}</span>`;
   function windowsGroupPanel(policy) {
     if (!may('manage') || api.isSample() || !policy?.windowsGroups) return '';
@@ -2014,7 +2015,9 @@
       ${groups.length ? table(['Group', 'Hosts', 'Group default', 'Actions'], groups.map(g => [
         html`<strong class="break">${g.name}</strong>`,
         html`<details><summary>${count(g.hostIds.length, 'host')}</summary>${policy.windowsHosts.filter(h => g.hostIds.includes(h.id)).map(h =>
-          html`<small class="break"><a href="#hosts/${encodeURIComponent(h.id)}">${h.hostname}</a> · ${groupHostIdentity(h)}${h.choice !== 'inherit' && ' · Individual setting'}</small>`)}</details>`,
+          html`<small class="break"><a href="#hosts/${encodeURIComponent(h.id)}">${h.hostname}</a> · ${groupHostIdentity(h)}${h.choice !== 'inherit' && ' · Individual setting'}
+            ${enabled && h.eligible && groups.length > 1 && button(html`Move host…<span class="visually-hidden"> ${h.hostname} · Enrollment ID ${h.id} from ${g.name}</span>`,
+              { action: 'move-windows-host', data: { id: h.id, from: g.id } })}</small>`)}</details>`,
         groupChoices[g.choice],
         enabled ? html`<div class="row-actions">
           ${button(html`Edit…<span class="visually-hidden"> ${g.name}</span>`, { action: 'windows-group', data: { id: g.id } })}
@@ -2024,13 +2027,58 @@
     { count: groups.length, actions: enabled && button('Add group…', { action: 'windows-group' }) });
   }
 
+  V.actions.register('move-windows-host', el => {
+    const policy = V.current.data?.policy;
+    if (!may('manage') || api.isSample() || !policy?.requests.enabled || !policy.windowsGroups) return;
+    const from = policy.windowsGroups.find(g => g.id === el.dataset.from);
+    const h = policy.windowsHosts.find(row => row.id === el.dataset.id && row.eligible);
+    const targets = policy.windowsGroups.filter(g => g !== from);
+    if (!h || !from?.hostIds.includes(h.id) || !targets.length) return;
+    const identity = html`<p class="break"><strong>${h.hostname}</strong> · ${groupHostIdentity(h)}</p>`;
+    const root = V.ui.openModal(html`<h2 id="modal-title">Move Windows host</h2>
+      ${identity}<p class="break">Current group · <strong>${from.name}</strong></p>
+      <div id="windows-move-editor"></div>`);
+    const editor = root.querySelector('#windows-move-editor');
+    V.forms.mount(editor, {
+      id: 'windows-move-form', labelledBy: 'modal-title', submit: 'Review move…', onCancel: closeModal,
+      fields: [{ name: 'toGroupId', label: 'New group', type: 'select', required: true,
+        hint: h.choice === 'inherit' ? 'The new group default will apply immediately on the server.' : 'The individual host setting will still apply.',
+        options: targets.map(g => ({ value: g.id, label: g.name })) }],
+      onSubmit: values => targets.find(g => g.id === values.toGroupId),
+      onSuccess(to) {
+        if (!to) return;
+        const change = { feature: 'moveWindowsHost', revision: policy.revision,
+          move: { hostId: h.id, fromGroupId: from.id, toGroupId: to.id } };
+        const before = effectiveDestination(h, from.choice);
+        const after = effectiveDestination(h, to.choice);
+        return V.confirm.dialog({
+          heading: 'Move Windows host?',
+          body: html`${identity}
+            <p class="break"><strong>Before · ${from.name}</strong><br>${groupChoices[before]}</p>
+            <p class="break"><strong>After · ${to.name}</strong><br>${groupChoices[after]}</p>
+            ${h.choice !== 'inherit' ? html`<p>The individual host setting stays in effect. It overrides both group defaults.</p>`
+              : html`<p>${before === after ? 'Both groups use the same default.' : 'The host will inherit the new group default.'}</p>`}
+            <p>Only new tray requests use this setting. Pending requests, review, team access and delivery permissions stay the same.</p>`,
+          confirm: 'Move host',
+          change: { action: 'access.configure', policy: change },
+          send: proof => api.call('changeAccessPolicy', { body: { ...change, ...proof } }),
+          done() {
+            toast('Host moved. Compatible hosts receive the setting at their next check-in.');
+            V.app.reload();
+          },
+        });
+      },
+    });
+    editor.querySelector('select')?.focus();
+  });
+
   function reviewWindowsGroup(policy, old, updated) {
     const deleting = !updated;
     const change = { feature: deleting ? 'removeWindowsGroup' : 'windowsGroup',
       group: deleting ? { id: old.id } : updated, revision: policy.revision };
     const members = policy.windowsHosts.filter(h => old?.hostIds.includes(h.id) || updated?.hostIds.includes(h.id));
     const system = policy.windowsDestinations.enabled ? 'host' : 'admin';
-    const effect = (h, group) => h.choice !== 'inherit' ? h.choice : group?.hostIds.includes(h.id) ? group.choice : system;
+    const effect = (h, group) => effectiveDestination(h, group?.hostIds.includes(h.id) ? group.choice : system);
     return V.confirm.dialog({
       heading: deleting ? `Delete ${old.name}?` : `Save ${updated.name}?`,
       body: deleting ? html`<p>This group has no members. Deleting it leaves host settings unchanged.</p>` : html`
@@ -2076,7 +2124,7 @@
         { name: 'choice', type: 'radio', label: 'Destination for new tray requests', value: group?.choice || 'admin',
           options: Object.entries(groupChoices).map(([value, label]) => ({ value, label })) },
         { name: 'hostIds', type: 'choices', label: 'Windows hosts', value: group?.hostIds || [],
-          hint: 'Each host can belong to one group. To move it, first remove it from its current group.',
+          hint: 'Each host can belong to one group. To move a host, expand its current group’s host list and choose Move host.',
           emptyText: 'No unassigned Windows hosts. Enroll a computer and wait for its first Windows check-in.',
           options: policy.windowsHosts.filter(h => !used.has(h.id) && (h.eligible || group?.hostIds.includes(h.id))).map(h => ({ value: h.id, label: h.hostname,
             hint: html`${groupHostIdentity(h)}${h.choice !== 'inherit' && ' · Individual setting · ' + groupChoices[h.choice]}` })) },

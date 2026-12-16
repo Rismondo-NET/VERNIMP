@@ -113,7 +113,7 @@ func (g *guest) request(hostname, destination string) error {
 	use := &deviceCodeUse{cache: &g.s.deviceCodes, code: g.code, peer: workerchan.Peer{}, now: g.clk.Now}
 	return g.s.recordDeviceRequest(g.t.Context(), func(store.Querier) (workerchan.Host, error) {
 		return workerchan.Host{ID: "wh_guest", Hostname: guestHost, Environment: store.EnvLab}, nil
-	}, hostname, destination, "192.0.2.20", use)
+	}, hostname, destination, "192.0.2.20", use, "", nil)
 }
 
 func (g *guest) stored() int { return g.count(`SELECT count(*) FROM device_requests`) }

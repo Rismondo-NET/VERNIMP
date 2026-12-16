@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Certificate compliance · VERNIMP</title>
   <script src="/theme.js"></script>
+  <script defer src="/report-print.js"></script>
   <link rel="stylesheet" href="/theme.css">
   <link rel="stylesheet" href="/reports.css">
 </head>
@@ -12,15 +13,27 @@
   <main>
     <header>
       <h1>Certificate compliance</h1>
-      <p>VERNIMP · {{.At.Format "2006-01-02 15:04:05"}} UTC · Visible certificates ({{.Certificates}})</p>
-      <p class="print-help">Use your browser’s Print command to print or save a PDF.</p>
+      <p>VERNIMP · Snapshot at {{.At.Format "2006-01-02 15:04:05"}} UTC · Visible certificates ({{.Certificates}})</p>
+      {{if .Rows}}
+      <div class="print-help report-actions">
+        <button type="button" disabled id="report-print">Print or save PDF…</button>
+        <span>For a local copy, choose Save as PDF in your browser’s print dialog.</span>
+      </div>
+      {{end}}
     </header>
     {{if .Rows}}
-    <p>All times are UTC. Each row shows the last stored evidence for a binding or endpoint.
+    <p class="report-totals"><strong>Served version by row ({{len .Rows}})</strong>
+      {{with .Summary}} · Latest {{.Latest}} · Outdated {{.Outdated}} · Other {{.Other}} · Unknown {{.Unknown}}{{end}}</p>
+    <p>Each row represents a planned endpoint, a binding without endpoints or a certificate with no visible binding.
+      A certificate can appear more than once. Unknown means the stored evidence cannot establish the served version.</p>
+    <p>Expiry and renewal come from inventory and the renewal plan. Configured comes from the last read-back.
+      Served comes from the recorded delivery probe. All times are UTC.
       <strong>Outdated</strong> means the fingerprint matches an older version of this certificate.
       <strong>Other</strong> means it matches no stored version of this certificate. Chain trust applies to the served certificate at the time of the probe.</p>
     <table aria-label="Certificate expiry, renewal and delivery evidence">
-      <thead><tr>
+      <thead>
+      <tr class="print-context"><th colspan="7">VERNIMP · Certificate compliance · {{.At.Format "2006-01-02 15:04:05"}} UTC</th></tr>
+      <tr>
         <th scope="col">Certificate</th><th scope="col">Latest expiry</th><th scope="col">Renewal</th>
         <th scope="col">Binding</th><th scope="col">Configured</th><th scope="col">Served</th><th scope="col">Chain and probe</th>
       </tr></thead>
@@ -39,6 +52,7 @@
     {{else}}
     <p>No active inventory entries are visible. Check your team access or add a certificate in the console.</p>
     {{end}}
+    <footer id="report-end">End of report · Evidence rows ({{len .Rows}})</footer>
   </main>
 </body>
 </html>

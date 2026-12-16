@@ -30,6 +30,22 @@
 .destination > summary::marker { color: var(--ink); }
 .destination[open] > summary { padding-bottom: 0.4rem; }
 @media (max-width: 800px) {
+  .ca-change :is(a, summary, button) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .ca-change td a {
+    display: block;
+  }
+  #ldaps-overview :is(button, summary, a) {
+    min-height: 44px;
+    min-width: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  #ldaps-overview td a:not(.button) {
+    display: block;
+  }
   [aria-labelledby="panel-certificate-dependencies"] :is(button, summary, td a) {
     min-height: 44px;
   }
@@ -199,6 +215,38 @@ label.check {
   align-items: flex-start;
   gap: var(--space-2);
   font-weight: var(--weight-regular);
+}
+#adoption-list {
+  max-width: 46rem;
+}
+#adoption-list fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  margin: 0 0 var(--space-4);
+}
+#adoption-list legend {
+  padding: 0;
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+#adoption-list label.check {
+  align-items: center;
+  min-height: 44px;
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+#adoption-list select,
+#adoption-list button {
+  min-height: 44px;
+  max-width: 100%;
+}
+#adoption-count {
+  overflow-wrap: anywhere;
+}
+#adoption-step .form:has(.editor-columns) {
+  max-width: none;
 }
 label.check input {
   width: 18px;
@@ -1828,6 +1876,13 @@ body:has(#stale-banner) .update-connection.is-live {
   }
 }
 
+@media (max-width: 700px), (pointer: coarse) {
+  .panel-machine-csr,
+  [aria-labelledby="panel-machine-tls-certificates"] {
+    --control-height: 44px;
+  }
+}
+
 /* Delivery and endpoint facts */
 .delivery-error {
   margin: var(--space-4) 0 0;
@@ -2648,6 +2703,29 @@ td .row-actions.connection-row-actions {
 /* ---- Forms: labelled fields, hints, the error next to the field ------------------------------ */
 .form {
   max-width: 46rem;
+}
+#cert-manager-preview {
+  max-width: none;
+  overflow-wrap: anywhere;
+}
+#cert-manager-preview input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+#cert-manager-result pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--type-supporting)/var(--leading-body) var(--font-mono);
+}
+#cert-manager-result summary {
+  cursor: pointer;
+  line-height: var(--control-height);
+}
+@media (max-width: 760px), (pointer: coarse) {
+  dialog:has(#cert-manager-preview),
+  [aria-labelledby="panel-cert-manager"] {
+    --control-height: 44px;
+  }
 }
 .field {
   margin-bottom: var(--space-5);

@@ -127,7 +127,7 @@ func (h ctHandler) request(ctx context.Context, client *http.Client, plan ctPlan
 	case res.StatusCode >= 300 && res.StatusCode < 400:
 		return nil, 0, cause.With(remote.Errorf(remote.Terminal, "the CT source redirected the request"), cause.DiscoveryCTRedirect, evidence)
 	case res.StatusCode != http.StatusOK:
-		return nil, 0, cause.With(remote.Errorf(remote.Terminal, "the CT source returned HTTP %d", res.StatusCode), cause.DiscoveryCTReply, evidence)
+		return nil, 0, cause.With(remote.Errorf(remote.Terminal, "the CT source returned HTTP %d", res.StatusCode), cause.DiscoveryCTHTTP, evidence)
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {

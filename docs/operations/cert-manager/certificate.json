@@ -1,0 +1,30 @@
+{
+  "apiVersion": "cert-manager.io/v1",
+  "kind": "Certificate",
+  "metadata": {
+    "namespace": "edge-lab",
+    "name": "portal"
+  },
+  "spec": {
+    "issuerRef": {
+      "name": "portal",
+      "kind": "Issuer",
+      "group": "cert-manager.io"
+    },
+    "dnsNames": [
+      "portal.example.test"
+    ],
+    "secretName": "portal-tls",
+    "duration": "336h",
+    "privateKey": {
+      "algorithm": "ECDSA",
+      "size": 256,
+      "rotationPolicy": "Always"
+    },
+    "usages": [
+      "digital signature",
+      "server auth"
+    ],
+    "encodeUsagesInRequest": false
+  }
+}

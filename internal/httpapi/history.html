@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live check history · VERNIMP</title>
+  <script src="/theme.js"></script>
+  <script defer src="/report-print.js"></script>
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/reports.css">
+</head>
+<body class="compliance check-history">
+  <main>
+    <header>
+      <h1>Live check history</h1>
+      <p>VERNIMP · From <strong>{{instant .From}}</strong> UTC · Before <strong>{{instant .To}}</strong> UTC · Services ({{len .Services}})</p>
+      {{if .Services}}
+      <div class="print-help report-actions">
+        <button type="button" disabled id="report-print">Print or save PDF…</button>
+        <span>For a local copy, choose Save as PDF in your browser’s print dialog.</span>
+      </div>
+      {{with .Summary}}
+      <p class="report-totals"><strong>Retained checks ({{.Retained}})</strong> · Passed {{.Passed}} · Failed {{.Failed}} · Unknown {{.Unknown}} · Services without checks {{.WithoutChecks}}</p>
+      {{end}}
+      {{end}}
+      <p><strong>Pass rate measures retained checks only.</strong> It cannot establish uptime or outage duration.
+        A pass requires a trusted chain, a matching TLS name and a matching fingerprint when a target was recorded.
+        The rate is passes divided by passes plus failures. Unknown results are excluded.</p>
+      <p>Failed checks include probes that returned no leaf certificate. These can reflect network or probe errors.
+        The longest gap includes the period edges and can include pauses or time before monitoring began.
+        With no retained checks the gap covers the full period.</p>
+      <p>Delivery checks cover current bindings and exclude rollbacks. Each address and TLS name is counted separately.
+        {{if .Global}}Monitors show only their current configuration. Monitoring can discard older readings and failures after recovery.{{end}}</p>
+    </header>
+    {{if .Services}}
+    <table id="services" tabindex="-1" aria-label="Retained checks by service">
+      <colgroup><col><col><col><col><col></colgroup>
+      <thead>
+      <tr class="print-context"><th colspan="5">VERNIMP · Live check history · Services · From {{instant .From}} UTC · Before {{instant .To}} UTC</th></tr>
+      <tr>
+        <th scope="col">Service</th><th scope="col">Pass rate</th><th scope="col">Failed checks</th>
+        <th scope="col">Unknown</th><th scope="col">Longest gap (UTC)</th>
+      </tr></thead>
+      <tbody>{{range $i, $s := .Services}}
+        <tr>
+          <th scope="row">{{if .Checks}}<a href="#service-{{$i}}" aria-describedby="identity-{{$i}}"><bdi>{{.Name}}</bdi> · <bdi>{{.Address}}</bdi></a>{{else}}<bdi>{{.Name}}</bdi> · <bdi>{{.Address}}</bdi>{{end}}
+            <span id="identity-{{$i}}">
+              <small>{{.Source}} · {{.ID}} · {{.Protocol}}{{if .Certificate}} · <bdi>{{.Certificate}}</bdi>{{end}}</small>
+              {{if ne .SNI .Host}}<small>TLS name <bdi>{{.SNI}}</bdi></small>{{end}}
+            </span></th>
+          <td data-label="Pass rate">{{if .Percent}}<strong>{{.Percent}}%</strong>{{else if .Checks}}Unknown{{else}}No checks{{end}}
+            <small>{{.Passed}} passed · {{len .Checks}} retained</small></td>
+          <td data-label="Failed checks">{{.Failed}}<small>{{.NoLeaf}} without a leaf</small></td>
+          <td data-label="Unknown">{{.Unknown}}</td>
+          <td data-label="Longest gap (UTC)">{{span .Gap}}<small>From {{instant .Gap.From}}</small><small>To {{instant .Gap.To}}</small></td>
+        </tr>
+      {{end}}</tbody>
+    </table>
+    {{range $i, $s := .Services}}{{if .Checks}}
+    <section aria-labelledby="service-{{$i}}">
+      <h2 tabindex="-1" id="service-{{$i}}"><bdi>{{.Name}}</bdi> · <bdi>{{.Address}}</bdi></h2>
+      <p class="service-identity">{{.Source}} · {{.ID}} · {{.Protocol}} · TLS name <bdi>{{.SNI}}</bdi>{{if .Certificate}} · <bdi>{{.Certificate}}</bdi>{{end}}</p>
+      <table aria-labelledby="service-{{$i}}">
+        <thead>
+          <tr class="print-context"><th colspan="5">VERNIMP · Live check history · From {{instant $.From}} UTC · Before {{instant $.To}} UTC
+            <small>{{.Source}} · {{.ID}} · {{.Protocol}} · <bdi>{{.Address}}</bdi> · TLS name <bdi>{{.SNI}}</bdi>{{if .Certificate}} · <bdi>{{.Certificate}}</bdi>{{end}}</small></th></tr>
+          <tr><th scope="col">Checked (UTC)</th><th scope="col">Result</th><th scope="col">Fingerprint</th>
+          <th scope="col">Chain</th><th scope="col">TLS name</th></tr></thead>
+        <tbody>{{range .Checks}}
+          <tr>
+            <th scope="row">{{instant .At}}</th>
+            <td data-label="Result">{{if eq .Result "Passed"}}Passed{{else}}<strong>{{.Result}}</strong>{{end}}</td>
+            <td data-label="Fingerprint">{{.Fingerprint}}</td>
+            <td data-label="Chain">{{.Chain}}</td>
+            <td data-label="TLS name">{{.Name}}</td>
+          </tr>
+        {{end}}</tbody>
+      </table>
+      <p class="print-help"><a href="#services">Back to services</a></p>
+    </section>
+    {{end}}{{end}}
+    {{else}}
+    <p>No services to show. Check your team access or choose another period in Reports.</p>
+    {{end}}
+    <footer id="report-end">End of report · Services ({{len .Services}})</footer>
+  </main>
+</body>
+</html>

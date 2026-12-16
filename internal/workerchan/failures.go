@@ -70,6 +70,7 @@ func (o BindOutcome) Unconfirmed() bool { return o.Failed || o.Lost }
 // host and are not counted.
 func (c *Channel) LastBind(ctx context.Context, connectionID string, binding Binding, fingerprint, jobID string, attempt int, step string) (BindOutcome, error) {
 	var out BindOutcome
+	selector := bindingKey(binding.AgentSelection())
 	rows, err := c.DB.SQL().QueryContext(ctx, `SELECT o.call_key,o.state,o.reported_status,o.operation,o.result
 		FROM worker_operations o JOIN worker_hosts h ON h.id=o.host_id
 		WHERE h.connection_id=? AND json_extract(o.operation,'$.kind')=? AND (o.state='reported' OR (o.state='unknown' AND o.lease<>''))
@@ -87,7 +88,7 @@ func (c *Channel) LastBind(ctx context.Context, connectionID string, binding Bin
 		if err := json.Unmarshal([]byte(raw), &o); err != nil || o.Binding == nil {
 			return out, ErrUnavailable
 		}
-		if bindingKey(*o.Binding) != bindingKey(binding) {
+		if bindingKey(*o.Binding) != selector {
 			continue
 		}
 		if o.Fingerprint != fingerprint {

@@ -122,7 +122,7 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 	allowTray := allowRequestClient(paths.trayExecutable())
 	submissions := make(traySubmissions)
 	loop.idle = submissions.idleWait(loop)
-	loop.publish(func(s *Status) { s.DirectRequests = true })
+	loop.publish(func(s *Status) { s.DirectRequests, s.RequestTracking = true, true })
 	updater := windowsUpdater{paths: paths, clock: s.clock, version: s.version, exchange: worker.exchange}
 	loop.updater, loop.updateLog = &updater, updater.record
 	loop.condition("installing")
@@ -139,7 +139,7 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 		}()
 		defer func() { stopEntry(); <-entryDone }()
 		loop.condition("connecting")
-		return submissions.serve(runCtx, s.clock, allowTray, loop.Run)
+		return submissions.serve(runCtx, s.clock, allowTray, loop.Run, &loop.tracking)
 	}
 	// Only the installed tray of an interactive session receives the request code.
 	status := func(h windows.Handle) Status {

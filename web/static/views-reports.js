@@ -480,10 +480,10 @@
           </div>
         </div>
         <div class="report-download-row">
-          <div><h3>Certificate compliance</h3><p>Review expiry, renewal, outdated versions and chain trust for all visible certificates. Print the full report from your browser.</p></div>
+          <div><h3>Certificate compliance</h3><p>Review expiry, renewal, outdated versions and chain trust for all visible certificates. Open the report to print or save a PDF.</p></div>
           <div class="report-download-actions">
-            ${sample ? html`<button disabled>Print view</button>`
-              : html`<a class="button" href="/api/v1/reports/certificates?view=compliance&amp;format=html" target="_blank" rel="noopener" aria-label="Open certificate compliance print view in a new tab">Print view</a>`}
+            ${sample ? html`<button disabled>Print / PDF</button>`
+              : html`<a class="button" href="/api/v1/reports/certificates?view=compliance&amp;format=html" target="_blank" rel="noopener" aria-label="Print / PDF for certificate compliance (opens in a new tab)">Print / PDF</a>`}
             ${link('CSV', 'certificate compliance', '/api/v1/reports/certificates?view=compliance&format=csv')}
           </div>
         </div>
@@ -493,7 +493,27 @@
             ${link('iCalendar', 'expiry calendar', '/api/v1/reports/expiry.ics')}
           </div>
         </div>
-        ${may('read') && html`<form class="report-audit" action="/api/v1/reports/audit" method="get" aria-labelledby="report-audit-title">
+        <form class="report-range report-history" action="/api/v1/reports/certificates" method="get" rel="noopener" aria-labelledby="history-title">
+          <fieldset class="report-download-row" ${sample && html`disabled`} aria-describedby="history-range">
+            <legend class="visually-hidden">Live check history date range and format</legend>
+            <input type="hidden" name="view" value="history" />
+            <div class="report-audit-description">
+              <h3 id="history-title">Live check history</h3>
+              <p id="history-range">Review pass rates, failures and gaps by service. Retained checks cannot establish uptime.
+                Choose up to 366 days or leave both dates blank for the last 30 days. Open the report to print or save a PDF.</p>
+            </div>
+            <div class="report-audit-dates">
+              <label for="history-from">From (UTC)<input id="history-from" name="from" type="date" aria-describedby="history-error" /></label>
+              <label for="history-to">Before (UTC)<input id="history-to" name="to" type="date" aria-describedby="history-error" /></label>
+            </div>
+            <div class="report-download-actions">
+              <button type="submit" name="format" value="html" formtarget="_blank" aria-label="Print / PDF for live check history (opens in a new tab)">Print / PDF</button>
+              <button type="submit" name="format" value="csv" aria-label="Download live check history (CSV)">CSV</button>
+            </div>
+          </fieldset>
+          <p id="history-error" class="field-error" role="alert"></p>
+        </form>
+        ${may('read') && html`<form class="report-range report-audit" action="/api/v1/reports/audit" method="get" aria-labelledby="report-audit-title">
           <fieldset class="report-download-row" ${sample && html`disabled`} aria-describedby="report-audit-range">
             <legend class="visually-hidden">Audit date range and format</legend>
             <div class="report-audit-description">
@@ -680,30 +700,34 @@
         show();
         $('#report-filter', page).focus({ preventScroll: true });
       });
-      const form = $('.report-audit', main);
-      if (!form) return;
-      const problem = $('#report-audit-error', form);
-      const input = $('#report-from', form);
-      const before = $('#report-to', form);
-      input.value = params.from || '';
-      before.value = params.to || '';
-      form.addEventListener('input', () => {
-        params.from = input.value;
-        params.to = before.value;
-        problem.textContent = '';
-        input.removeAttribute('aria-invalid');
-      });
-      form.addEventListener('submit', (event) => {
-        const { from, to } = Object.fromEntries(new FormData(form));
-        const start = from ? fromDay(from) : null;
-        const end = to ? fromDay(to) : clock.now();
-        if (start !== null && (start >= end || end - start > 366 * day)) {
+      for (const form of page.querySelectorAll('.report-range')) {
+        const history = form.classList.contains('report-history');
+        const fromKey = history ? 'historyFrom' : 'from';
+        const toKey = history ? 'historyTo' : 'to';
+        const problem = $('.field-error', form);
+        const { from, to } = form.elements;
+        from.value = params[fromKey] || '';
+        to.value = params[toKey] || '';
+        form.addEventListener('input', () => {
+          params[fromKey] = from.value;
+          params[toKey] = to.value;
+          problem.textContent = '';
+          from.removeAttribute('aria-invalid');
+        });
+        form.addEventListener('submit', (event) => {
+          const now = clock.now();
+          const start = from.value ? fromDay(from.value) : null;
+          const end = to.value ? fromDay(to.value) : now + 1;
+          const message = start === null ? '' : start >= end ? 'Choose a start date before the end date.'
+            : history && start > now ? 'Choose a start date in the past.'
+            : end - start > 366 * day ? 'Choose a date range of 366 days or fewer.' : '';
+          if (!message) return;
           event.preventDefault();
-          problem.textContent = start >= end ? 'Choose a start date before the end date.' : 'Choose a date range of 366 days or fewer.';
-          input.setAttribute('aria-invalid', 'true');
-          input.focus();
-        }
-      });
+          problem.textContent = message;
+          from.setAttribute('aria-invalid', 'true');
+          from.focus();
+        });
+      }
     },
   };
 })();

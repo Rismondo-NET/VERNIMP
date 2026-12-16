@@ -6,12 +6,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
@@ -57,6 +60,117 @@ func TestLinuxPollAuditsReceiptPruningAndQuarantineOnce(t *testing.T) {
 	if err := c.DB.SQL().QueryRowContext(ctx, `SELECT occurrences FROM alerts WHERE object_type='worker_host' AND object_id=? AND condition=?`,
 		peer.id, LinuxReceiptQuarantined).Scan(&occurrences); err != nil || occurrences != 1 {
 		t.Fatalf("quarantine alert occurrences: %d, %v", occurrences, err)
+	}
+}
+
+func TestLinuxProbeOptionPreservesInspectionAndReceipt(t *testing.T) {
+	t.Parallel()
+	c, clk, peer := newTestChannel(t)
+	ctx := t.Context()
+	scope := &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/tls"}, Units: []string{"postfix.service"}}
+	saved := Binding{Kind: linuxbinding.Generic, Params: map[string]string{
+		"unit": "postfix.service", "fullchain_path": "/tls/mail.pem", "key_path": "/tls/mail.key",
+		linuxbinding.ProbeOption: linuxbinding.SMTPStartTLS,
+	}}
+	raw, err := json.Marshal(saved.Params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DB.SQL().ExecContext(ctx, `INSERT INTO bindings(id,consumer_id,connection_profile_id,certificate_id,kind,params,created_ms)
+		VALUES('bnd_mail','cn_test','con_test','crt_test',?,?,0)`, saved.Kind, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	wire := Binding{Kind: saved.Kind, Params: map[string]string{
+		"unit": "postfix.service", "fullchain_path": "/tls/mail.pem", "key_path": "/tls/mail.key",
+	}}
+	if saved.Validate() == nil || bindingKey(saved) == bindingKey(wire) || bindingKey(saved.AgentSelection()) != bindingKey(wire) {
+		t.Fatal("only the projected selector should match the agent protocol")
+	}
+	op := Operation{Kind: Inventory, Bindings: []Binding{wire}}
+	report, err := json.Marshal(InventoryResult{Certificates: []Installed{}, Bindings: []Selection{{Binding: saved}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resultFor(op, Report{Status: "ok", Result: report}); err == nil {
+		t.Fatal("agent cannot add a server option to a reported selector")
+	}
+	raw, err = json.Marshal(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := sha256.Sum256(raw)
+	result, err := c.PollBinary(ctx, peer, "1.2.3", "", AgentPoll{Linux: scope, LinuxReceiptKeys: []string{hex.EncodeToString(key[:])}})
+	if err != nil || len(result.LinuxRemovedReceipts) != 0 {
+		t.Fatalf("active receipt would be lost: %v, %v", result.LinuxRemovedReceipts, err)
+	}
+	eng := engine.New(c.DB, clk, c.Audit, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	j, _, err := c.SubmitInspection(ctx, eng, peer.id, "admin", "mail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bindings []Binding
+	if err := json.Unmarshal([]byte(j.Params["bindings"]), &bindings); err != nil || len(bindings) != 1 ||
+		bindings[0].Validate() != nil || bindingKey(bindings[0]) != bindingKey(wire) {
+		t.Fatal("inspection must use only agent fields")
+	}
+}
+
+func TestLinuxProbeOptionRechecksGrantAtBindLease(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"allowed", "withdrawn", "changed plan"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			c, clk, peer := newTestChannel(t)
+			c.Approvals = &approval.Service{DB: c.DB, Clock: clk, Audit: c.Audit}
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			db := c.DB.SQL()
+			_, err := db.ExecContext(ctx, "UPDATE versions SET not_after_ms=?,fingerprint=? WHERE id='ver_test'", store.Ms(clk.Now().Add(time.Hour)), peer.fingerprint)
+			check(err)
+			saved := Binding{Kind: linuxbinding.Generic, Params: map[string]string{
+				"unit": "postfix.service", "fullchain_path": "/tls/mail.pem", "key_path": "/tls/mail.key",
+				linuxbinding.ProbeOption: linuxbinding.SMTPStartTLS,
+			}}
+			check(store.CreateBinding(ctx, db, store.Binding{ID: "bnd_mail", ConsumerID: "cn_test", ConnectionProfileID: "con_test",
+				CertificateID: "crt_test", Kind: saved.Kind, Params: saved.Params, Created: clk.Now()}))
+			if mode == "changed plan" {
+				saved.Params[linuxbinding.ProbeOption] = "tls"
+			}
+			check(store.CreateDeploymentBinding(ctx, db, store.DeploymentBinding{DeploymentID: "dep_test", Key: bindingKey(saved),
+				BindingID: "bnd_mail", Kind: saved.Kind, Params: saved.Params}))
+			wire := saved.AgentSelection()
+			raw, err := json.Marshal(Operation{Kind: Bind, Binding: &wire, Previous: new(string), Fingerprint: peer.fingerprint})
+			check(err)
+			_, err = db.ExecContext(ctx, `INSERT INTO worker_operations(id,call_key,host_id,job_id,delivery_id,state,operation,offered_ms)
+				VALUES('op_test','job_test/1/bind/mail','wrk_test','job_test','dep_test','offered',?,?)`, string(raw), store.Ms(clk.Now()))
+			check(err)
+			scope := &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/tls"}, Units: []string{"postfix.service"}}
+			if mode == "withdrawn" {
+				scope.Units = []string{}
+			}
+			lease, err := c.PollBinary(ctx, peer, "1.2.3", "", AgentPoll{Linux: scope})
+			check(err)
+			if mode != "allowed" {
+				if lease.ID != "" {
+					t.Fatal("leased after scope or plan change")
+				}
+				return
+			}
+			if lease.ID != "op_test" || lease.Operation.Binding == nil || bindingKey(*lease.Operation.Binding) != bindingKey(wire) {
+				t.Fatal("matching grant did not lease the original selector")
+			}
+			_, err = db.ExecContext(ctx, "UPDATE worker_operations SET state='unknown' WHERE id='op_test'")
+			check(err)
+			out, err := c.LastBind(ctx, "con_test", saved, peer.fingerprint, "job_test", 1, "bind")
+			check(err)
+			if !out.Lost || !out.Current {
+				t.Fatal("unknown worker outcome was lost")
+			}
+		})
 	}
 }
 

@@ -41,8 +41,12 @@ func main() {
 		_, err = fmt.Fprintf(os.Stdout, "vernimpd %s (commit %s)\n", version, commit)
 	case len(os.Args) > 1 && os.Args[1] == "backup":
 		err = runBackup(ctx, os.Args[2:], os.Stdout, os.Stderr, clock.Real())
+	case len(os.Args) > 1 && os.Args[1] == "compare-trust":
+		err = runCompareTrust(os.Args[2:], os.Stdout)
 	case len(os.Args) > 1 && os.Args[1] == "restore":
 		err = runRestore(ctx, os.Args[2:], os.Stdout, os.Stderr, clock.Real())
+	case len(os.Args) > 1 && os.Args[1] == "rehearse-restore":
+		err = runRehearsal(ctx, os.Args[2:], os.Stdout, clock.Real())
 	case len(os.Args) > 1 && os.Args[1] == "init":
 		err = runInit(ctx, os.Args[2:], os.Stdout, os.Stderr)
 	case len(os.Args) > 2 && os.Args[1] == "audit" && os.Args[2] == "accept-head":

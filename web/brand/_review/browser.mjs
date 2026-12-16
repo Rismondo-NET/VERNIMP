@@ -95,6 +95,56 @@ export function browserCommands(socket, notify, timeout = 30000) {
   });
 }
 
+/** Network activity for one attached page. The harness replays events with a synthetic clock. */
+export function pageNetwork() {
+  const inFlight = new Map();
+  const loaders = new Map();
+  const heldIds = new Set();
+
+  function observe(method, p) {
+    if (method === 'Page.frameNavigated') {
+      const { id, loaderId } = p.frame;
+      if (!id || !loaderId) return;
+      const previous = loaders.get(id);
+      loaders.set(id, loaderId);
+      // A discarded document can leave requests without a terminal event. Retire only
+      // its own requests on commit. The incoming document may already be in flight.
+      if (previous && previous !== loaderId) {
+        for (const [requestId, request] of inFlight) {
+          if (request.frameId === id && request.loaderId === previous && !heldIds.has(requestId)) {
+            inFlight.delete(requestId);
+          }
+        }
+      }
+    }
+    if (method === 'Page.frameDetached') loaders.delete(p.frameId);
+    if (method === 'Network.requestWillBeSent') {
+      inFlight.set(p.requestId, { frameId: p.frameId, loaderId: p.loaderId });
+    }
+    if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+      inFlight.delete(p.requestId);
+      heldIds.delete(p.requestId);
+    }
+  }
+
+  function hasActiveRequest() {
+    for (const id of inFlight.keys()) if (!heldIds.has(id)) return true;
+    return false;
+  }
+
+  async function waitForIdle(now = Date.now, pause = sleep) {
+    const limit = now() + 2000;
+    let waited = false;
+    while (now() < limit && hasActiveRequest()) {
+      waited = true;
+      await pause(10);
+    }
+    return waited;
+  }
+
+  return { observe, heldIds, waitForIdle };
+}
+
 /**
  * Starts the review browser. profileRoot is the folder its temporary profile is made in (default: the
  * system's temporary folder); a caller with a folder of its own passes it, so nothing is shared with
@@ -189,22 +239,17 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const cdp = (method, params) => send(method, params, sessionId);
     const state = { problems: [], requests: [], rules: [], origin: '' };
-    const inFlight = new Set();
-    const heldIds = new Set();
+    const { observe, heldIds, waitForIdle } = pageNetwork();
     let intercepting = false;
     const onMessage = (message) => {
       if (message.sessionId !== sessionId) return;
       const p = message.params;
+      observe(message.method, p);
       if (message.method === 'Runtime.exceptionThrown') state.problems.push(p.exceptionDetails.exception?.description || p.exceptionDetails.text);
       if (message.method === 'Runtime.consoleAPICalled' && p.type === 'error') state.problems.push(p.args.map((a) => a.value ?? a.description).join(' '));
       if (message.method === 'Log.entryAdded' && ['security', 'javascript', 'violation'].includes(p.entry.source)) state.problems.push(`${p.entry.source}: ${p.entry.text}`);
       if (message.method === 'Network.requestWillBeSent') {
-        inFlight.add(p.requestId);
         state.requests.push({ url: p.request.url, method: p.request.method, headers: p.request.headers, body: p.request.postData });
-      }
-      if (message.method === 'Network.loadingFinished' || message.method === 'Network.loadingFailed') {
-        inFlight.delete(p.requestId);
-        heldIds.delete(p.requestId);
       }
       if (message.method === 'Fetch.requestPaused') handlePaused(p).catch((e) => state.problems.push('interception: ' + e.message));
     };
@@ -368,16 +413,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
     }
     async function settleFast() {
       await page.eval('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0))))');
-      const limit = Date.now() + 2000;
-      let waited = false;
-      while (Date.now() < limit) {
-        let active = 0;
-        for (const id of inFlight) if (!heldIds.has(id)) active++;
-        if (active === 0) break;
-        waited = true;
-        await sleep(10);
-      }
-      if (waited) {
+      if (await waitForIdle()) {
         await page.eval('new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)))');
       }
     }

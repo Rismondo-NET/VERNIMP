@@ -19,6 +19,7 @@ const (
 	BindingNotBound                      = "binding_not_bound"
 	BindingEndpointsChanged              = "binding_endpoints_changed"
 	DeliveryNeedsAttention               = "delivery_needs_attention"
+	DeliveryReviewChanged                = "delivery_review_changed"
 	BindingEndpointChanged               = "binding_endpoint_changed"
 	BindingUploadNotObserved             = "binding_upload_not_observed"
 	BindingUploadReadBackPending         = "binding_upload_read_back_pending"
@@ -38,6 +39,7 @@ func init() {
 		BindingNotBound:                      "What the endpoint serves was recorded, but the delivery to this binding is not settled at bound, so it is not marked verified.",
 		BindingEndpointsChanged:              "The endpoints were changed while they were being probed, so the binding is not marked verified; probe again.",
 		DeliveryNeedsAttention:               "The delivery's job did not finish and still needs attention: a probe records what the binding serves and does not close the job.",
+		DeliveryReviewChanged:                "The destinations changed after review. No target was written. Review the current certificate bindings before planning another delivery.",
 		RollbackPreviousNotRetained:          "Restore the previous certificate and private key on the system using your backup, then check what the system serves.",
 		LossyRollbackAcknowledgementRequired: "Preview a new delivery and acknowledge what rollback can recover for each affected binding.",
 		BindingEndpointChanged:               "The identity or published endpoint does not match the expected target, so nothing was written.",

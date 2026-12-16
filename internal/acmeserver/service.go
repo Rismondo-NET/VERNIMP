@@ -36,6 +36,7 @@ var (
 type Options struct {
 	Origin                  string
 	Validate                Validator
+	ValidationConfigured    func() bool
 	WorkHeld                func() (bool, error)
 	Log                     *slog.Logger
 	GrantWarningDays        int

@@ -17,25 +17,27 @@ import (
 )
 
 const (
-	wmClose         = 0x0010
-	wmSettingChange = 0x001A
-	wmContextMenu   = 0x007B
-	trayCallback    = 0x8001
-	trayRefresh     = 0x8002
-	trayCodeReady   = 0x8003
-	traySendReady   = 0x8004
-	trayIconID      = 1
-	trayOpen        = 101
-	trayDetails     = 102
-	trayExit        = 103
-	trayRequest     = 104
-	traySetup       = 105
-	trayDiagnostics = 106
-	traySendRequest = 107
-	trayBrowser     = 108
-	trayBack        = 109
-	trayCodeHelp    = 110
-	trayDestination = 111
+	wmClose             = 0x0010
+	wmSettingChange     = 0x001A
+	wmContextMenu       = 0x007B
+	trayCallback        = 0x8001
+	trayRefresh         = 0x8002
+	trayCodeReady       = 0x8003
+	traySendReady       = 0x8004
+	trayInspectionReady = 0x8005
+	trayIconID          = 1
+	trayOpen            = 101
+	trayDetails         = 102
+	trayExit            = 103
+	trayRequest         = 104
+	traySetup           = 105
+	trayDiagnostics     = 106
+	traySendRequest     = 107
+	trayBrowser         = 108
+	trayBack            = 109
+	trayCodeHelp        = 110
+	trayDestination     = 111
+	trayHistoryPicker   = 112
 )
 
 var (
@@ -110,6 +112,7 @@ type notifyIconID struct {
 }
 
 type trayWindow struct {
+	inspection     <-chan draftReview
 	panel          statusWindow
 	trayVersion    string
 	clock          clock.Clock
@@ -129,7 +132,8 @@ type trayWindow struct {
 	codeExpires          time.Time
 	codeRead             time.Time
 	codeFetching         bool
-	submit               func(string) sendResult
+	submit               func(string, string, string) sendResult
+	history              trayHistory
 	submittedDestination string
 	submittedAt          time.Time
 	outcome              sendResult
@@ -154,8 +158,8 @@ func RunTray(c clock.Clock, version string) error {
 	reload := installedTray()
 	host, _ := os.Hostname()
 	w := trayWindow{clock: c, trayVersion: version, status: Status{Hostname: host, Condition: "status_unavailable"}}
-	w.submit = func(destination string) sendResult {
-		return sendFromTray(context.Background(), windows.StringToUTF16Ptr(submitPipeName), systemSID, destination)
+	w.submit = func(destination, tag, proposal string) sendResult {
+		return sendTrayRequest(context.Background(), windows.StringToUTF16Ptr(submitPipeName), systemSID, destination, tag, proposal)
 	}
 	callback := windows.NewCallback(w.windowProc)
 	module, _, _ := getTrayModule.Call(0)
@@ -247,6 +251,7 @@ func (w *trayWindow) poll(ctx context.Context, instance *trayInstance, reload tr
 				return
 			}
 		}
+		w.refreshHistory(ctx, status)
 		if status != previous {
 			w.stateMu.Lock()
 			w.status = status
@@ -284,6 +289,12 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 				return 1
 			}
 		case 0x111: // WM_COMMAND
+			if uint16(wParam) == trayHistoryPicker && lParam == w.panel.historyPicker {
+				if wParam>>16 == 1 {
+					w.selectHistory()
+				}
+				return 0
+			}
 			if uint16(wParam) == trayDestination && lParam == w.panel.picker {
 				if wParam>>16 == 1 { // CBN_SELCHANGE
 					w.panel.readDestination()
@@ -297,7 +308,7 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 			if id == 1 { // IsDialogMessage sends IDOK on Enter.
 				focus, _, _ := user32.NewProc("GetFocus").Call()
 				parent, _, _ := user32.NewProc("GetParent").Call(focus)
-				if parent == hwnd && focus != w.panel.picker {
+				if parent == hwnd && focus != w.panel.picker && focus != w.panel.historyPicker {
 					traySend.Call(focus, 0xf5, 0, 0)
 				} // BM_CLICK
 				return 0
@@ -319,7 +330,7 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 					w.beginSend()
 				}
 			case trayBrowser:
-				if lParam == w.panel.browserButton && w.panel.page == statusRequests && !w.panel.browser && w.panel.outcome == sendReady {
+				if lParam == w.panel.browserButton && w.panel.page == statusRequests && !w.panel.browser && w.panel.outcome == sendReady && w.panel.review.draft == 0 {
 					w.launch(trayBrowser)
 				}
 			case trayCodeHelp:
@@ -331,9 +342,11 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 			case trayBack:
 				if lParam == w.panel.back && w.panel.page == statusRequests && w.panel.outcome != sendPending {
 					w.panel.browser = false
+					w.panel.review = draftReview{}
 					w.forgetRequestCode()
 					w.stateMu.Lock()
 					w.outcome = sendReady
+					w.history.selected = 0
 					w.submittedDestination = ""
 					w.stateMu.Unlock()
 					// Busy sent nothing. Keep an explicit choice on return, even
@@ -364,6 +377,19 @@ func (w *trayWindow) windowProc(hwnd uintptr, message uint32, wParam, lParam uin
 		return 0
 	case traySendReady:
 		w.updateStatus()
+		return 0
+	case trayInspectionReady:
+		select {
+		case review := <-w.inspection:
+			w.inspection = nil
+			if review.draft.destination() != "" {
+				w.showStatus()
+				if !w.reviewInventory(review) {
+					w.dialog("No request sent. Check for a pending request, choose Back in Requests and inspect this computer again.")
+				}
+			}
+		default:
+		}
 		return 0
 	case trayRefresh, wmSettingChange:
 		if message == wmSettingChange && w.panel.hwnd != 0 {
@@ -503,7 +529,7 @@ func (w *trayWindow) launch(action uintptr) {
 	s := w.snapshot()
 	url := consoleOrigin(s.ConsoleURL)
 	if action == trayDiagnostics {
-		if !showInstalledDiagnostics(uintptr(w.hwnd)) {
+		if !w.showInstalledDiagnostics() {
 			w.dialog("Local inspection did not start. Use the installed tray and allow Windows administrator access when prompted. No report was sent.")
 		}
 		return
@@ -536,29 +562,45 @@ func (w *trayWindow) beginSend() {
 		return
 	}
 	destination := p.choice
-	if p.offer != "" && (!p.readDestination() || destination != p.choice) {
+	review := p.review
+	if review.draft == 0 && p.offer != "" && (!p.readDestination() || destination != p.choice) {
 		return
 	}
 	w.stateMu.Lock()
 	if w.outcome != sendReady || sendAvailability(w.status, w.clock.Now()) != sendReady ||
+		(review.draft != 0 && (destination != review.draft.destination() || !review.available(w.status, w.clock.Now()))) ||
 		p.offer != offeredDestinations(w.status, w.clock.Now()) ||
 		p.last.rows[0][1] != w.status.Hostname || p.last.rows[1][1] != trayValue(w.status.Server) {
 		w.stateMu.Unlock()
 		w.updateStatus()
 		return
 	}
+	var tag string
+	if w.status.RequestTracking {
+		tag = newTrayTag()
+	}
+	host, server, at := w.status.Hostname, w.status.Server, w.clock.Now()
+	w.history.selected = 0
 	w.outcome = sendPending
 	w.submittedDestination = destination
 	w.stateMu.Unlock()
+	p.review = draftReview{}
 	w.updateStatus()
 	go func() {
-		result := w.submit(destination)
+		result := w.submit(destination, tag, review.draft.proposal(review.selection))
+		// Back after a busy proposal must never preselect a generic service request.
+		if result == sendBusy && review.draft != 0 {
+			result = sendProposalBusy
+		}
 		w.stateMu.Lock()
 		w.outcome = result
 		if result == sendAccepted || result == sendUnknown {
 			// Until the next successful poll, even a final decision from
 			// the service predates this attempt. Keep the fence across Back.
 			w.submittedAt = w.clock.Now()
+			if tag != "" {
+				w.history.add(host, server, trayAttempt{tag: tag, destination: destination, at: at, receipt: result, draft: review.draft})
+			}
 		}
 		w.stateMu.Unlock()
 		postTrayMessage.Call(uintptr(w.hwnd), traySendReady, 0, 0)
@@ -599,7 +641,34 @@ func (p *statusWindow) directContent() statusContent {
 		{"This submission", "Not sent"},
 		{"Approval", "VERNIMP administrator"},
 	}}
-	if p.latest != "" {
+	if p.history.selected != 0 {
+		a := p.history.entries[p.history.selected-1]
+		if a.draft != 0 {
+			c.title = "Proposal · " + a.draft.label()
+			c.rows[2][0] = "Proposal"
+		} else {
+			c.rows[2][0] = "Decision"
+		}
+		c.rows[0][1] = p.history.host
+		c.rows[2][1], c.summary = a.guidance()
+		if a.draft != 0 && a.decision == "approved" {
+			c.summary = "Approval records the decision only. Check with the administrator about next steps."
+		}
+		c.rows[3] = [2]string{"Your requests", a.label()}
+		return c
+	}
+	if p.review.draft != 0 {
+		c.title = "Proposal · " + p.review.draft.label()
+		c.summary = "Send the purpose and a digest to match the certificate and service for review."
+		c.rows[2][1] = "Not sent"
+		if p.withdrawn() {
+			c.summary = "This selection is no longer available. Go back and inspect this computer again."
+		}
+		return c
+	}
+	if p.historyReady && p.outcome != sendPending {
+		c.rows[3] = [2]string{"Your requests", "View previous requests…"}
+	} else if p.latest != "" {
 		c.rows[3] = p.latestRow()
 	}
 	if p.withdrawn() {
@@ -624,6 +693,14 @@ func (p *statusWindow) directContent() statusContent {
 		case "declined":
 			c.summary = "An administrator declined the latest request. Ask why before sending another."
 		}
+		if p.historyReady {
+			switch p.history.entries[0].decision {
+			case "pending":
+				c.summary = "Your last request is waiting for review. Choose it below to check the destination."
+			case "", "unknown":
+				c.summary = "Check your last request below. If it’s still unknown, ask an administrator before resending."
+			}
+		}
 		c.rows[2][1] = "Ready to send"
 	case sendPending:
 		c.summary = "Sending your request…"
@@ -631,9 +708,11 @@ func (p *statusWindow) directContent() statusContent {
 	case sendAccepted:
 		c.summary = "Ask an administrator for the decision. VERNIMP keeps any matching request already waiting."
 		if p.latest != "" {
-			c.summary = "VERNIMP received the request. Approval alone doesn’t issue or install a certificate."
+			c.summary = "Decision unknown. The host status may refer to another request. Ask an administrator."
 		}
 		c.rows[2][1] = "Sent for review"
+	case sendProposalBusy:
+		c.summary = "The agent is busy. Nothing was sent. Go back and inspect this computer again."
 	case sendBusy:
 		c.summary = "The agent is busy. Nothing was sent. Wait a few seconds, then choose Back and Send request."
 	case sendUnavailable:
@@ -649,7 +728,7 @@ func (p *statusWindow) directContent() statusContent {
 		c.summary = "This server doesn’t support direct requests. Ask an administrator about an update."
 	case sendConflict:
 		c.rows[2][1] = "No request added"
-		c.summary = "This destination may be unavailable or another request may be waiting. Ask an administrator."
+		c.summary = "Check for a pending request or ask the administrator to refresh the host inspection."
 	case sendLimited:
 		c.rows[2][1] = "Not accepted"
 		c.summary = "Too many requests. Nothing was sent for review. Please wait."
@@ -749,11 +828,15 @@ const (
 )
 
 type statusWindow struct {
+	review                                                    draftReview
+	reviewExpired                                             bool
 	width, height                                             int32
 	compact                                                   bool
 	hwnd, heading, summary, setup, open, request, diagnostics uintptr
 	send, browserButton, back, codeHelp                       uintptr
-	picker                                                    uintptr
+	picker, historyPicker                                     uintptr
+	history                                                   trayHistory
+	historyReady                                              bool
 	offer, choice                                             string
 	latest                                                    string
 	browser                                                   bool
@@ -870,7 +953,7 @@ func (w *trayWindow) buildStatusForArea(area trayRect) uintptr {
 	}
 	control("VERNIMP", 196, 19-shift, 93, 26, p.brand, 0)
 	control("Windows agent", 296, 22-shift, 190, 26, p.font, 0)
-	p.heading = control("", 154, 58-shift, uintptr(p.width)-184, 40, p.headline, 0)
+	p.heading = control("", 154, 58-shift, uintptr(p.width)-184, 42, p.headline, 0)
 	p.summary = control("", 154, 101-shift, uintptr(p.width)-184, 48, p.font, 0)
 	for i := range p.values {
 		y := uintptr(169+i*rowHeight) - shift
@@ -881,6 +964,11 @@ func (w *trayWindow) buildStatusForArea(area trayRect) uintptr {
 			p.picker = create("COMBOBOX", "", 0x40210003, 298, y-2, uintptr(p.width)-328, 250, p.hwnd, trayDestination)
 			complete = complete && p.picker != 0
 			traySend.Call(p.picker, 0x30, p.font, 0)
+		}
+		if i == 3 {
+			p.historyPicker = create("COMBOBOX", "", 0x40210003, 298, y-2, uintptr(p.width)-328, 250, p.hwnd, trayHistoryPicker)
+			complete = complete && p.historyPicker != 0
+			traySend.Call(p.historyPicker, 0x30, p.font, 0)
 		}
 		p.values[i] = control("", 298, y, uintptr(p.width)-328, 26, p.font, 0)
 	}
@@ -920,6 +1008,7 @@ func (w *trayWindow) updateStatus() {
 	_, err := RequestURL(s)
 	w.stateMu.Lock()
 	outcome, submitted, submittedAt := w.outcome, w.submittedDestination, w.submittedAt
+	history := w.history
 	w.stateMu.Unlock()
 	latest := recentRequestStatus(s, w.clock.Now())
 	if latest != "" && (outcome == sendPending || !s.LastContact.After(submittedAt)) {
@@ -927,13 +1016,26 @@ func (w *trayWindow) updateStatus() {
 	}
 	offer := offeredDestinations(s, w.clock.Now())
 	availability := sendAvailability(s, w.clock.Now())
+	now := w.clock.Now()
+	if p.review.draft != 0 && !p.reviewExpired && !p.review.available(s, now) {
+		p.reviewExpired = true
+		p.background = nil
+	}
+	if availability != sendReady || now.Before(s.LastContact) || now.Sub(s.LastContact) > time.Minute || history.query(s) == "" {
+		for i := range history.entries {
+			history.entries[i].decision = ""
+		}
+	}
+	if history.entries[0].tag != "" && outcome == sendReady && !p.browser {
+		latest = ""
+	}
 	if !p.browser || err != nil {
 		p.browser = false
 		w.forgetRequestCode()
 	}
 	code, validity := w.requestCodeView()
 	if p.background != nil && p.last == v && p.contrast == contrast && p.origin == origin && p.canRequest == (err == nil) &&
-		p.code == code && p.validity == validity && p.outcome == outcome && p.availability == availability && p.offer == offer && p.latest == latest {
+		p.code == code && p.validity == validity && p.outcome == outcome && p.availability == availability && p.offer == offer && p.latest == latest && p.history == history {
 		return
 	}
 	if p.background == nil || p.icon == 0 || p.last.glyph != v.glyph || p.contrast != contrast {
@@ -948,6 +1050,7 @@ func (w *trayWindow) updateStatus() {
 	p.last, p.contrast, p.origin, p.canRequest = v, contrast, origin, err == nil
 	p.outcome, p.availability = outcome, availability
 	p.latest = latest
+	p.setHistory(history)
 	if outcome != sendReady {
 		p.choice = submitted
 	}
@@ -961,6 +1064,9 @@ func (w *trayWindow) updateStatus() {
 // Never silently change an explicit selection to administrator-chooses
 // when a poll removes the destination or contact becomes stale.
 func (p *statusWindow) withdrawn() bool {
+	if p.review.draft != 0 && (p.reviewExpired || p.choice != p.review.draft.destination()) {
+		return true
+	}
 	return p.outcome == sendReady && p.choice != "" && !offersDestination(p.offer, p.choice)
 }
 
@@ -987,7 +1093,7 @@ func (p *statusWindow) setOffer(offer string) {
 }
 
 func (p *statusWindow) readDestination() bool {
-	if p.page != statusRequests || p.browser || p.outcome != sendReady || p.offer == "" || p.withdrawn() {
+	if p.page != statusRequests || p.browser || p.outcome != sendReady || p.offer == "" || p.withdrawn() || p.review.draft != 0 {
 		return false
 	}
 	index, _, _ := traySend.Call(p.picker, 0x147, 0, 0) // CB_GETCURSEL
@@ -1049,12 +1155,16 @@ func (p *statusWindow) selectPage(page int) {
 	show(p.open, p.origin != "" && !requests)
 	show(p.request, !requests && (p.canRequest || p.availability == sendReady))
 	direct := requests && !p.browser && p.outcome == sendReady && !p.withdrawn()
-	pick := direct && p.offer != ""
+	review := p.review.draft != 0
+	pick := direct && p.offer != "" && !review
 	show(p.values[1], !pick)
 	show(p.picker, pick)
+	history := requests && !p.browser && p.historyReady && p.outcome != sendPending && !review
+	show(p.historyPicker, history)
+	show(p.values[3], page != statusOverview && !history)
 	show(p.send, direct && p.availability == sendReady)
-	show(p.browserButton, direct && p.canRequest)
-	show(p.back, requests && !direct && p.outcome != sendPending)
+	show(p.browserButton, direct && p.canRequest && !review)
+	show(p.back, requests && (!direct || review) && p.outcome != sendPending)
 	show(p.codeHelp, requests && p.browser && p.code != "")
 	user32.NewProc("RedrawWindow").Call(p.hwnd, 0, 0, 0x85) // invalidate, erase and include children
 }

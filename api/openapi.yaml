@@ -102,6 +102,20 @@ paths:
                         environment: {type: string}
                         destination: {$ref: '#/components/schemas/DeviceDestination'}
                         createdAt: {type: string, format: date-time}
+                        proposal:
+                          type: object
+                          additionalProperties: false
+                          required: [purpose, inventory]
+                          description: >-
+                            Optional Windows suggestion from the original host inspection. Latest means the most recent
+                            inventory at list time, at most 24 hours old. Outdated describes a historical observation.
+                            Unavailable omits details that cannot be matched. No state proves live use or authorizes work.
+                          properties:
+                            purpose: {type: string, enum: [renewal, adoption]}
+                            inventory: {type: string, enum: [latest, outdated, unavailable]}
+                            observedAt: {type: string, format: date-time}
+                            fingerprint: {$ref: '#/components/schemas/WorkerFingerprint'}
+                            place: {type: string, minLength: 1, maxLength: 320, description: Service display label from inventory only.}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/device-requests/{id}/decision:
     post:
@@ -939,6 +953,87 @@ paths:
                 $ref: '#/components/schemas/EnrollmentProfile'
         default:
           $ref: '#/components/responses/Error'
+  /api/v1/acme-profiles/{id}/cert-manager:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string}
+    post:
+      operationId: previewCertManager
+      summary: Preview a namespaced cert-manager Issuer and Certificate
+      description: >-
+        A signed-in administrator can prepare first registration against a lab or staging directory.
+        Supply a fresh EAB ID from this profile and distinct namespace-local Secret names only.
+        Confirm system trust or provide one public directory TLS CA certificate.
+        No credential is read or reserved. No network, cluster, DNS or issuance action is performed.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [namespace, name, dnsName, keyType, accountSecret, eabId, eabSecret, tlsSecret]
+              oneOf:
+              - required: [ingress]
+              - required: [rfc2136]
+              allOf:
+              - oneOf:
+                - required: [systemTrust]
+                  properties:
+                    systemTrust: {type: boolean, enum: [true]}
+                  not: {required: [directoryCaPem]}
+                - required: [directoryCaPem]
+                  properties:
+                    systemTrust: {type: boolean, enum: [false]}
+              properties:
+                namespace: {$ref: '#/components/schemas/CertManagerLabel'}
+                name: {$ref: '#/components/schemas/CertManagerLabel'}
+                dnsName: {type: string, description: One lower-case DNS SAN. Wildcards require DNS-01.}
+                keyType: {type: string, enum: [ecdsa-p256, ecdsa-p384, rsa-3072, rsa-4096]}
+                accountSecret: {$ref: '#/components/schemas/CertManagerLabel'}
+                eabId: {type: string, minLength: 1}
+                eabSecret: {$ref: '#/components/schemas/CertManagerLabel'}
+                tlsSecret: {$ref: '#/components/schemas/CertManagerLabel'}
+                systemTrust: {type: boolean, description: Confirm the controller already trusts the directory.}
+                directoryCaPem: {type: string, minLength: 1, maxLength: 32768, description: Single public directory CA in canonical PEM when systemTrust is false or omitted.}
+                ingress:
+                  type: object
+                  additionalProperties: false
+                  required: [class, addresses]
+                  properties:
+                    class: {$ref: '#/components/schemas/CertManagerLabel'}
+                    addresses:
+                      type: array
+                      minItems: 1
+                      maxItems: 100
+                      items: {type: string}
+                      description: All expected ingress IPs for the HTTP-01 policy check.
+                rfc2136:
+                  type: object
+                  additionalProperties: false
+                  required: [serverIp, keyName, secret]
+                  properties:
+                    serverIp: {type: string, description: Private DNS update server IP on port 53.}
+                    keyName: {type: string, description: TSIG key DNS name without a trailing dot.}
+                    secret: {$ref: '#/components/schemas/CertManagerLabel'}
+      responses:
+        '200':
+          description: Two separate cert-manager.io/v1 resources for review. No Secret data.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [issuer, certificate]
+                additionalProperties: false
+                properties:
+                  issuer: {$ref: '#/components/schemas/CertManagerResource'}
+                  certificate: {$ref: '#/components/schemas/CertManagerResource'}
+        default:
+          $ref: '#/components/responses/Error'
   /api/v1/acme-profiles/{id}/eab:
     parameters:
     - name: id
@@ -1097,7 +1192,7 @@ paths:
   /api/v1/csr-requests:
     post:
       summary: Prepare a manual CSR for review
-      description: Requires an interactive console session.
+      description: Requires an interactive administrator session. Creates an unsigned draft for 24 hours. Signing is a separate action and requires single-use approval in production.
       operationId: prepareCSRRequest
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -2521,6 +2616,10 @@ paths:
         windowsGroup creates a group or replaces the named group's choice and complete membership by ID.
         Only active, unsuspended hosts with an unexpired enrollment and a Windows check-in can join.
         Eligibility is checked again on save. A host can belong to one group.
+        moveWindowsHost moves one eligible member directly between two existing groups while requests
+        are enabled. Confirm the enrollment ID, both group IDs and the current revision together.
+        A stale revision, wrong membership, missing group or ineligible host returns 409 without a move.
+        An individual host choice still overrides the new group default.
         removeWindowsGroup needs only the ID of an empty group. hostDestination sets one active Windows
         host to inherit its group's choice or the system default, require a console administrator (admin),
         or allow suggestions (host). All share the access policy revision. Read back the host override
@@ -2545,15 +2644,18 @@ paths:
                       - required: [hostId]
                       - required: [choice]
                       - required: [group]
+                      - required: [move]
                 - required: [hostId, choice]
                   properties:
                     feature: {enum: [hostDestination]}
-                  not: {anyOf: [{required: [enabled]}, {required: [group]}]}
+                  not: {anyOf: [{required: [enabled]}, {required: [group]}, {required: [move]}]}
                 - $ref: '#/components/schemas/WindowsGroupChange'
+                - $ref: '#/components/schemas/WindowsHostMoveChange'
               properties:
                 ownPassword: {type: string, writeOnly: true}
                 reauthId: {type: string}
-                feature: {type: string, enum: [requests, preauthorization, adoption, unassigned, windowsDestinations, hostDestination, windowsGroup, removeWindowsGroup]}
+                feature: {type: string, enum: [requests, preauthorization, adoption, unassigned, windowsDestinations, hostDestination, windowsGroup, removeWindowsGroup, moveWindowsHost]}
+                move: {type: object}
                 group: {type: object}
                 hostId: {$ref: '#/components/schemas/WorkerID'}
                 choice: {type: string, enum: [inherit, admin, host]}
@@ -3333,6 +3435,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/IssuingCA'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/issuing-cas/{id}/change-plan:
+    get:
+      summary: Review the impact of changing a managed CA
+      description: |
+        Installation-wide read access only. The plan includes all signing generations of the selected CA,
+        descendants with the exact CA certificate in their stored path, configured certificates and
+        versions linked by issuance records. A missing generationId means this version has no proven
+        link to an affected generation. Only administrators outside MCP see archived entries.
+        Services are current bindings or monitors linked by certificate ID or an exact observed leaf.
+        A problem may suppress unusable evidence. Chain and name results describe the server check only.
+        The operation performs no probes, issuance, key access, deployment or trust changes.
+      operationId: get_issuing_cas_id_change_plan
+      x-role: viewer
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Stored dependencies and observation timestamps at review time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CAChangePlan'
         default:
           $ref: '#/components/responses/Error'
   /api/v1/issuing-cas/{id}/prepare-activation:
@@ -5183,6 +5313,68 @@ paths:
         '404': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/consumers/{id}/delivery-window:
+    get:
+      summary: Preview queue admission and certificate expiry for a proposed maintenance window
+      description: >-
+        Read-only preview for the global administrator editing this consumer. Uses the server clock.
+        Supply two different UTC times, or days off with two empty times. The start counts and the end
+        does not. A window may cross midnight. The result only describes the time restriction.
+        Pauses, approvals and scheduler passes still apply. No job is scheduled or device contacted.
+      operationId: previewDeliveryWindow
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - name: days
+          in: query
+          required: true
+          schema: {type: string, enum: ['off', daily, weekdays, weekends, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]}
+        - {name: startUtc, in: query, required: true, allowEmptyValue: true, schema: {type: string, description: 'HH:MM in UTC, empty when off.'}}
+        - {name: endUtc, in: query, required: true, allowEmptyValue: true, schema: {type: string, description: 'HH:MM in UTC, empty when off.'}}
+      responses:
+        '200':
+          description: The proposed interval and any current versions to review.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryWindowPreview'
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      summary: Set or clear one consumer's maintenance window for automatic delivery
+      description: >-
+        A global administrator can restrict when the scheduler admits new deliveries for all bindings of this consumer.
+        The window uses UTC, includes its start and excludes its end. An earlier end falls on the next day.
+        Existing jobs, manual work, recovery, verification, renewal and approval requirements are unchanged.
+        Supply the deliveryWindow revision from the consumer, or off if absent. To clear, send days off and two empty times.
+        A stale revision or a console-managed consumer returns 409. Recorded as consumer.delivery_window_changed.
+      operationId: setDeliveryWindow
+      x-role: admin
+      x-setup-setting: true
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [current, days, startUtc, endUtc]
+              properties:
+                current: {type: string, description: 'Observed deliveryWindow.revision, or off when absent.'}
+                days: {type: string, enum: ['off', daily, weekdays, weekends, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]}
+                startUtc: {type: string, description: 'HH:MM in UTC, or empty when off.'}
+                endUtc: {type: string, description: 'HH:MM in UTC distinct from the start, or empty when off.'}
+      responses:
+        '204': {description: Saved or unchanged.}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/consumers/{id}/name:
     put:
       summary: Rename a consumer
@@ -5226,6 +5418,13 @@ paths:
         whose DNS names do not contain dc_fqdn exactly (a wildcard alone is not enough) is refused with 400 and the cause
         binding_ldaps_certificate_name_missing. The same checks run again before every delivery, ahead of the import that sends
         the private key, so a binding stored before them parks with the cause instead of reaching the host.
+        For an existing Linux generic_unit grant, option.probe_protocol defaults to tls.
+        The explicit smtp_starttls value requires exactly unit=postfix.service, fullchain_path and key_path
+        alongside this option. Both files must be distinct, within reported scope and use the default
+        root ownership and modes. Every configured endpoint must use TCP 25. The server requires
+        an EHLO STARTTLS offer and a successful upgrade before observing the certificate on that connection.
+        No authentication or mail commands are sent. The option participates in pairing approval and
+        is omitted from the agent selector. Neither a unit name nor a port selects SMTP automatically.
       operationId: post_consumers_id_bindings
       x-role: admin
       parameters:
@@ -5355,6 +5554,7 @@ paths:
         address of every endpoint has to be inside the device allowlist of the connection profile's environment (lab_networks,
         staging_device_networks or device_allow_cidrs). Nothing is written to the target and no job is started, so no approval is
         needed; the recorded state of the binding stays as it is. The next delivery, a retry and a rollback probe the new endpoints.
+          A binding with option.probe_protocol set to smtp_starttls still requires TCP 25 for every endpoint.
         Refused with 409 while a job is running on a delivery to the binding, and while a restore or a platform update holds outbound work. Audited as binding.endpoints_changed with before and after.
       operationId: put_consumers_id_bindings_bindingId_endpoints
       x-role: admin
@@ -5906,6 +6106,19 @@ paths:
                   type: integer
                 lossyRollbackAcknowledgements:
                   $ref: '#/components/schemas/LossyRollbackAcknowledgements'
+                review:
+                  type: object
+                  additionalProperties: false
+                  description: Optional preconditions for changing versions across managed destinations. The version ID must match versionNumber. The last non-retired delivery of this certificate to the consumer must still be the named successful delivery of a different version. Supply every binding reviewToken for the pair. A mismatch returns 409. The job checks the reviewed set again before planning. All normal permissions and approvals apply.
+                  required: [versionId, previousDeploymentId, bindings]
+                  properties:
+                    versionId: {type: string}
+                    previousDeploymentId: {type: string}
+                    bindings:
+                      type: array
+                      minItems: 1
+                      uniqueItems: true
+                      items: {type: string, pattern: '^[a-f0-9]{64}$'}
               required:
               - bindingId
               - versionNumber
@@ -6239,6 +6452,20 @@ paths:
       description: An eligible failed, parked, or successful delivery can be rolled back by ID. If a newer delivery wrote the same place or still has an unfinished plan for it, the conflict names the delivery to resolve first. Repeating an accepted request returns the existing rollback job for that delivery attempt.
       operationId: post_deployments_id_rollback
       x-role: admin
+      requestBody:
+        description: Optional version checklist review. For a new job, admission requires the latest non-retired delivery, its original job, version and update time, all current binding review tokens and the exact IDs of services confirmed changed and still held. A mismatch returns 409. This review grants no approval. Omit the body for ordinary delivery recovery.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [jobId, versionId, updatedAt, bindings, restoreBindings]
+              properties:
+                jobId: {type: string}
+                versionId: {type: string}
+                updatedAt: {type: string, format: date-time}
+                bindings: {type: array, items: {type: string}, minItems: 1, uniqueItems: true}
+                restoreBindings: {type: array, items: {type: string}, minItems: 1, uniqueItems: true}
       parameters:
       - name: id
         in: path
@@ -6253,6 +6480,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Accepted'
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '403':
@@ -6957,14 +7186,14 @@ paths:
   # M14-NR: reports
   /api/v1/reports/certificates:
     get:
-      summary: Export the certificate inventory or review certificate compliance
+      summary: Export inventory, review certificate compliance or inspect live check history
       operationId: export_certificate_inventory
       x-role: viewer
       description: |
         Global readers and scoped readers see only non-archived certificates they can read.
         A binding also requires read access to its consumer. Each successful request records
         report.export.requested before output. Inventory defaults to JSON and also supports CSV.
-        Compliance requires an explicit html or csv format. Invalid combinations return 400.
+        Compliance and history require an explicit html or csv format. Invalid combinations return 400.
         Compliance uses stored evidence only, with one row per endpoint of the newest applicable
         delivery plan, or a placeholder for a visible binding without endpoints or certificate
         without visible bindings. Endpoint numbers start at 1 within each binding.
@@ -6973,10 +7202,30 @@ paths:
         An explicit empty configuration read-back is shown as None selected.
         Chain trust is a separate observation. Superseded, rollback, failed or pre-read-back
         probe evidence cannot establish a current served version or chain result.
+        History uses retained deployment checks for current visible bindings across deliveries,
+        excluding imports and rollback checks. Each binding, address and effective TLS name is
+        distinct. Global readers also see monitored endpoints at their current connection revision.
+        A pass requires an observed leaf, no probe error, a trusted chain, a matching TLS name
+        and a fingerprint match for deliveries or monitors with a recorded target version.
+        A failed check includes a probe without a leaf or a known mismatch or trust failure.
+        Otherwise incomplete evidence is unknown. Pass percent uses passed / (passed + failed)
+        and stays blank without classified checks. The longest interval without a retained check
+        includes the range edges. Neither rates nor intervals establish uptime or outage duration.
+        Monitoring may discard older checks and resolved failures. Both formats audit the effective
+        bounds before output. More than 50000 input rows (configured endpoints plus retained
+        delivery checks and current monitor readings or empty monitors) returns 400 without truncation.
       parameters:
         - in: query
           name: view
-          schema: {type: string, enum: [inventory, compliance], default: inventory}
+          schema: {type: string, enum: [inventory, compliance, history], default: inventory}
+        - in: query
+          name: from
+          description: History only. Inclusive UTC date or RFC 3339 timestamp. Defaults to 30 days before the requested end. Maximum span 366 days.
+          schema: {type: string}
+        - in: query
+          name: to
+          description: History only. Exclusive UTC date or RFC 3339 timestamp. Defaults to the first millisecond after server time. Future ends are capped there. Empty or reversed ranges return 400.
+          schema: {type: string}
         - in: query
           name: format
           description: Omit only for inventory, which defaults to json.
@@ -6991,6 +7240,13 @@ paths:
             renewal_start, consumer, binding_id, endpoint_number, configured_version, read_at,
             served_version, served_not_after, chain, evidence, checked_at. Dates use RFC 3339 UTC.
             Blank dates mean no applicable timestamp.
+            History returns inline HTML or a CSV attachment with one row per retained check,
+            or a No checks row for a configured endpoint without readings. Summary values
+            repeat per service. History columns are from, before, source, service_id, service,
+            certificate, address, tls_name, protocol, retained_checks, passed, failed, no_leaf,
+            unknown, pass_percent, longest_gap_from, longest_gap_to, checked_at, result,
+            fingerprint, chain, name. The fingerprint and name fields are comparison results.
+            No raw errors, PEM or fingerprint values are returned.
           content:
             application/json:
               schema:
@@ -8046,6 +8302,10 @@ paths:
       x-mutual-tls-required: true
       parameters:
         - $ref: '#/components/parameters/WorkerVersion'
+        - name: Vernimp-Request-Tags
+          in: header
+          description: Up to eight distinct Windows request tags for read-only lookup on this authenticated host. No spaces or repeated header.
+          schema: {type: string, pattern: '^[0-9a-f]{32}(,[0-9a-f]{32}){0,7}$'}
         - {name: Vernimp-Agent-Enrollment, in: header, schema: {type: string, enum: ['1']}, description: Advertises support for the AD CS submit_csr and retrieve_request operations.}
         - {name: Vernimp-Agent-Enrollment-Recovery, in: header, schema: {type: string, enum: ['1']}, description: Advertises support for reoffered or explicitly authorized AD CS submissions. Requires Vernimp-Agent-Enrollment.}
         - {name: Vernimp-Worker-DNS, in: header, schema: {type: string, enum: ['1']}, description: Advertises support for the dns_challenge operation.}
@@ -8081,6 +8341,12 @@ paths:
             Vernimp-Request-Destinations:
               schema: {type: string, pattern: '^auto(,windows_store)?(,windows_ldaps)?(,iis)?(,rdp_listener)?(,rdgw)?(,winrm_https)?(,sstp)?(,rds_role)?$'}
               description: Optional Windows request hints with the code. Missing or invalid means auto only.
+            Vernimp-Request-Inventory:
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+              description: Optional scope for a Windows proposal. Bound to this enrollment and inspection. Omit proposals if absent or malformed.
+            Vernimp-Request-Decisions:
+              schema: {type: string, pattern: '^[0-9a-f]{32}=(pending|approved|declined|unknown)(,[0-9a-f]{32}=(pending|approved|declined|unknown)){0,7}$'}
+              description: Optional Windows decisions in exactly the requested tag order, including during a pause. A missing match is unknown.
             Vernimp-Request-Status:
               schema: {type: string, enum: [none, pending, approved, declined]}
               description: Optional latest device request state for the authenticated Windows host, including during a pause. It conveys no permission to issue or deliver.
@@ -8097,6 +8363,12 @@ paths:
             Vernimp-Request-Destinations:
               schema: {type: string, pattern: '^auto(,windows_store)?(,windows_ldaps)?(,iis)?(,rdp_listener)?(,rdgw)?(,winrm_https)?(,sstp)?(,rds_role)?$'}
               description: Optional Windows request hints with the code. Missing or invalid means auto only.
+            Vernimp-Request-Inventory:
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+              description: Optional scope for a Windows proposal. Bound to this enrollment and inspection. Omit proposals if absent or malformed.
+            Vernimp-Request-Decisions:
+              schema: {type: string, pattern: '^[0-9a-f]{32}=(pending|approved|declined|unknown)(,[0-9a-f]{32}=(pending|approved|declined|unknown)){0,7}$'}
+              description: Optional Windows decisions in exactly the requested tag order, including during a pause. A missing match is unknown.
             Vernimp-Request-Status:
               schema: {type: string, enum: [none, pending, approved, declined]}
               description: Optional latest device request state for the authenticated Windows host, including during a pause. It conveys no permission to issue or deliver.
@@ -8114,10 +8386,19 @@ paths:
         the same local scope as POST /api/v1/device-requests/options. The server rechecks each submission. An unknown destination
         name is 400. A destination not offered now, or a different destination while a request of this host is waiting for
         review, is 409 with a sentence that says what to do and names no host. 403 while certificate requests are switched off.
+        A new tagged Windows request conflicts with any other pending request, even for the same destination.
+        An optional proposal requires one tag and an offered Windows service. The server matches the exact leaf and
+        service on this authenticated host. Missing, ambiguous, shared, superseded or older than 24 hours returns 409
+        without adding a request. Changing or removing a proposal on tag reuse returns 400. Legacy requests keep
+        their shape and cannot be merged into a pending proposal. A proposal grants no permission.
       security: []
       x-mutual-tls-required: true
       parameters:
         - $ref: '#/components/parameters/WorkerVersion'
+        - name: Vernimp-Request-Tags
+          in: header
+          description: One fresh random 128-bit tag for a Windows submission. Reusing the same tag, destination and proposal never creates another request, even after a decision.
+          schema: {type: string, pattern: '^[0-9a-f]{32}$'}
       requestBody:
         required: true
         content:
@@ -8128,8 +8409,21 @@ paths:
               required: [destination]
               properties:
                 destination: {$ref: '#/components/schemas/DeviceDestination'}
+                proposal:
+                  type: object
+                  additionalProperties: false
+                  required: [purpose, selection]
+                  properties:
+                    purpose: {type: string, enum: [renewal, adoption]}
+                    selection:
+                      type: string
+                      pattern: '^[0-9a-f]{64}$'
+                      description: >-
+                        Lowercase SHA-256 hex of five UTF-8 strings joined by single NUL bytes without a trailing NUL.
+                        In order, vernimp/selection/v1, the Vernimp-Request-Inventory value, destination, full lowercase
+                        leaf SHA-256 hex and the exact local discovery place. No certificate, label or path is sent.
       responses:
-        '202': {description: Pending administrator review. Repeating the same pending request has no additional effect.}
+        '202': {description: Accepted for review or previously recorded. This receipt conveys no decision.}
         '400': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
@@ -9608,8 +9902,22 @@ paths:
                   type: string
                   minLength: 1
                   description: Acknowledgement text of 1 to 500 UTF-8 bytes after trimming surrounding whitespace. Control characters in the trimmed note are refused.
+                expectedFingerprint:
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
+                  description: |
+                    Optional SHA-256 fingerprint from the selected issuance. In the write transaction
+                    the issuance must still be unknown, have no problem, and have the same displayed
+                    sighting ID and fingerprint. Another member of a grouped issuance cannot stand in
+                    for that ID. A malformed fingerprint returns 400. A missing watch or issuance
+                    returns 404. Any failed precondition returns 409, including a prior acknowledgement
+                    with the same note.
+                    Omit this field to retain the original behavior, including editing an existing note.
       responses:
         '204': {description: Acknowledged}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
         default:
           $ref: '#/components/responses/Error'
     delete:
@@ -9996,6 +10304,25 @@ components:
         type: {type: string, description: RFC 8555 problem URI.}
         status: {type: integer}
         detail: {type: string}
+    CertManagerLabel:
+      type: string
+      maxLength: 63
+      pattern: '^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$'
+    CertManagerResource:
+      type: object
+      additionalProperties: false
+      required: [apiVersion, kind, metadata, spec]
+      properties:
+        apiVersion: {type: string, enum: [cert-manager.io/v1]}
+        kind: {type: string, enum: [Issuer, Certificate]}
+        metadata:
+          type: object
+          additionalProperties: false
+          required: [namespace, name]
+          properties:
+            namespace: {$ref: '#/components/schemas/CertManagerLabel'}
+            name: {$ref: '#/components/schemas/CertManagerLabel'}
+        spec: {type: object, additionalProperties: true}
     EnrollmentProfileInput:
       type: object
       required: [name, caId, identifiers, validityDays, keyTypes, challenges, accountOrdersPerHour, profileOrdersPerHour, accountFailuresPerHour, profileFailuresPerHour]
@@ -10113,6 +10440,11 @@ components:
       properties:
         caId: {type: string}
         pem: {type: string, maxLength: 16384, description: One signed PKCS#10 request in PEM with DNS subject alternative names and an optional matching common name.}
+        machineDnsName:
+          type: string
+          minLength: 1
+          maxLength: 253
+          description: Optional additional check during preparation. Requires exactly this DNS SAN (case-insensitive, no wildcard or IP), digital signature and a tls_client or tls_both CA default. The CSR supplies the identity. No machine ownership check or automatic signing occurs.
         validityDays: {type: integer, minimum: 1, maximum: 10950}
     CSRRequest:
       type: object
@@ -10869,10 +11201,24 @@ components:
         name: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,63}$', description: Unique without regard to case. No trailing spaces.}
         choice: {type: string, enum: [admin, host]}
         hostIds: {type: array, uniqueItems: true, items: {$ref: '#/components/schemas/WorkerID'}}
+    WindowsHostMoveChange:
+      type: object
+      required: [feature, move]
+      not: {anyOf: [{required: [enabled]}, {required: [choice]}, {required: [hostId]}, {required: [group]}]}
+      properties:
+        feature: {enum: [moveWindowsHost]}
+        move:
+          type: object
+          additionalProperties: false
+          required: [hostId, fromGroupId, toGroupId]
+          properties:
+            hostId: {$ref: '#/components/schemas/WorkerID'}
+            fromGroupId: {type: string, minLength: 1, description: Current group of the enrollment.}
+            toGroupId: {type: string, minLength: 1, description: A different existing group.}
     WindowsGroupChange:
       type: object
       required: [feature, group]
-      not: {anyOf: [{required: [enabled]}, {required: [choice]}, {required: [hostId]}]}
+      not: {anyOf: [{required: [enabled]}, {required: [choice]}, {required: [hostId]}, {required: [move]}]}
       oneOf:
         - properties:
             feature: {enum: [windowsGroup]}
@@ -10935,14 +11281,17 @@ components:
                   - required: [hostId]
                   - required: [choice]
                   - required: [group]
+                  - required: [move]
             - required: [hostId, choice]
               properties:
                 feature: {enum: [hostDestination]}
-              not: {anyOf: [{required: [enabled]}, {required: [group]}]}
+              not: {anyOf: [{required: [enabled]}, {required: [group]}, {required: [move]}]}
             - $ref: '#/components/schemas/WindowsGroupChange'
+            - $ref: '#/components/schemas/WindowsHostMoveChange'
           additionalProperties: false
           properties:
-            feature: {type: string, enum: [requests, preauthorization, adoption, unassigned, windowsDestinations, hostDestination, windowsGroup, removeWindowsGroup]}
+            feature: {type: string, enum: [requests, preauthorization, adoption, unassigned, windowsDestinations, hostDestination, windowsGroup, removeWindowsGroup, moveWindowsHost]}
+            move: {type: object}
             group: {type: object}
             hostId: {$ref: '#/components/schemas/WorkerID'}
             choice: {type: string, enum: [inherit, admin, host]}
@@ -11717,13 +12066,31 @@ components:
             Separate observations can overlap or change between reads. No hold, fencing,
             failover or off-host verification. Absence of blockers is not clearance to stop.
           additionalProperties: false
-          required: [checkedAt, queued, running, inProcess, quarantined]
+          required: [checkedAt, queued, running, inProcess, quarantined, recoveryDrill]
           properties:
             checkedAt: {type: string, format: date-time, description: Server time at the end of the work check.}
             queued: {type: integer, minimum: 0, description: All queued jobs including delayed retries.}
             running: {type: integer, minimum: 0, description: All jobs recorded as running.}
             inProcess: {type: integer, minimum: 0, description: Local engine passes. Can overlap with running jobs.}
             quarantined: {type: boolean, description: Restore quarantine was open.}
+            recoveryDrill:
+              type: object
+              additionalProperties: false
+              required: [command, syntheticOnly, missingEvidence]
+              description: >-
+                Local instructions only. Reading this field never starts a drill. The server does
+                not receive its report. Independent evidence is always required before cutover.
+              properties:
+                command: {type: string, enum: ['vernimpd rehearse-restore']}
+                syntheticOnly: {type: boolean, enum: [true]}
+                missingEvidence:
+                  type: array
+                  minItems: 8
+                  uniqueItems: true
+                  description: Proofs that neither the maintenance check nor the synthetic drill can provide.
+                  items:
+                    type: string
+                    enum: [named_approvals, work_drained, source_fenced, final_off_host_archive, original_key_and_version, replacement_identity_and_audit, external_outcomes_and_revocations, recovery_point_and_downtime]
             blocker:
               type: object
               description: One outstanding host operation, agent update or notification from the update preflight.
@@ -11990,6 +12357,7 @@ components:
         jobId: {type: string}
         jobState: {type: string}
         status: {type: string, enum: [waiting, observed, failed]}
+        waitStage: {type: string, enum: [queued, offered, collected], description: Optional progress of this read while waiting. Queued work has not been offered. Collection does not confirm a result.}
         consumerId: {type: string}
         bindingId: {type: string}
         hostId: {type: string}
@@ -12868,6 +13236,105 @@ components:
         crlPublicationParked:
           type: boolean
           description: At least one signing key for the profile needs an operator to resume publication.
+    CAChangePlan:
+      type: object
+      additionalProperties: false
+      required: [id, name, environment, asOf, incomplete, generations, certificates, services]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        environment: {type: string}
+        asOf: {type: string, format: date-time}
+        incomplete: {type: boolean}
+        generations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeGeneration'
+        certificates:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeCertificate'
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeService'
+    ChangeGeneration:
+      type: object
+      additionalProperties: false
+      required: [id, profileId, name, kind, generation, active, chain, incomplete, crlNextUpdate]
+      properties:
+        id: {type: string}
+        profileId: {type: string}
+        name: {type: string}
+        kind: {type: string}
+        generation: {type: integer}
+        active: {type: boolean}
+        chain:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeCA'
+        incomplete: {type: boolean}
+        crlNextUpdate: {type: string, format: date-time}
+        serveUntil: {type: string, format: date-time}
+    ChangeCA:
+      type: object
+      additionalProperties: false
+      required: [subject, fingerprint, notBefore, notAfter]
+      properties:
+        subject: {type: string}
+        fingerprint: {type: string}
+        notBefore: {type: string, format: date-time}
+        notAfter: {type: string, format: date-time}
+    ChangeCertificate:
+      type: object
+      additionalProperties: false
+      required: [id, name, profileId, paused, archived, versions]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        profileId: {type: string}
+        paused: {type: boolean}
+        archived: {type: boolean}
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeVersion'
+    ChangeVersion:
+      type: object
+      additionalProperties: false
+      required: [id, number, fingerprint, notBefore, notAfter, revoked]
+      properties:
+        id: {type: string}
+        number: {type: integer}
+        generationId: {type: string}
+        fingerprint: {type: string}
+        notBefore: {type: string, format: date-time}
+        notAfter: {type: string, format: date-time}
+        revoked: {type: boolean}
+    ChangeService:
+      type: object
+      additionalProperties: false
+      required: [name, paused]
+      properties:
+        certificateId: {type: string}
+        consumerId: {type: string}
+        bindingId: {type: string}
+        intendedVersionId: {type: string}
+        monitorId: {type: string}
+        intervalSeconds: {type: integer}
+        name: {type: string}
+        paused: {type: boolean}
+        host: {type: string}
+        port: {type: integer}
+        sni: {type: string}
+        problem: {type: string}
+        configuredAt: {type: string, format: date-time}
+        configuredFingerprint: {type: string}
+        checkedAt: {type: string, format: date-time}
+        fingerprint: {type: string}
+        notAfter: {type: string, format: date-time}
+        chainResult: {type: string}
+        nameMatch: {type: boolean}
     IssuingCAGeneration:
       type: object
       additionalProperties: false
@@ -13080,7 +13547,7 @@ components:
                 type: array
                 description: >-
                   Setup suggestions for generic_unit only. Each uses separate fullchain_path and
-                  key_path files and a mandatory direct TLS endpoint. The service owner choice
+                  key_path files and a mandatory live endpoint. The service owner choice
                   requires the operator to supply key_uid. The template is never sent as a binding
                   parameter and grants no host permissions. The host chooses the test and activation.
                 items:
@@ -13092,6 +13559,17 @@ components:
                     unit: {type: string}
                     port: {type: integer, minimum: 1, maximum: 65535}
                     key_owner: {type: string, enum: [root, service]}
+                    proxy_listener:
+                      type: boolean
+                      default: false
+                      description: >-
+                        For a reverse proxy terminating direct TLS, port suggests the client-facing
+                        listener port. Supply the actual host, port and optional server name for
+                        each endpoint. This setup hint is never part of the binding or agent request.
+                    probe_protocol:
+                      type: string
+                      enum: [smtp_starttls]
+                      description: Set option.probe_protocol to this value when pairing. Omission uses direct TLS.
                     guidance: {type: string}
               options:
                 type: array
@@ -13803,7 +14281,7 @@ components:
           items:
             $ref: '#/components/schemas/Observation'
         actions:
-          description: Stop cancels only this delivery while retaining pairings. Retire requires all planned pairings to be gone. The stop reason explains what to check when stopping is blocked.
+          description: Rollback can be offered for a successful or stopped delivery that still holds changed places. Stop cancels only this delivery while retaining pairings. Retire requires all planned pairings to be gone. The stop reason explains what to check when stopping is blocked.
           type: object
           additionalProperties:
             $ref: '#/components/schemas/Allowed'
@@ -14257,10 +14735,52 @@ components:
       - versions
       - deployments
       - actions
+    DeliveryWindowPreview:
+      type: object
+      additionalProperties: false
+      required: [checkedAt, earliestAt, paused, certificateCount, review]
+      properties:
+        checkedAt: {type: string, format: date-time}
+        earliestAt: {type: string, format: date-time, description: 'First possible queue admission by time alone. Equals checkedAt if open or unrestricted.'}
+        closesAt: {type: string, format: date-time, description: 'Exclusive end of this interval. Omitted if unrestricted.'}
+        paused: {type: boolean, description: 'Current consumer pause, independent of the proposed interval.'}
+        certificateCount: {type: integer, minimum: 0, description: 'Distinct visible certificates bound to this consumer.'}
+        review:
+          type: array
+          description: >-
+            One row per certificate with no current version, unclear expiry, or expiry at or before
+            earliestAt. Uses the newest inventory version regardless of delivery or verification.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, reason]
+            properties:
+              name: {type: string}
+              reason: {type: string, enum: [expired, expires_by_start, no_version, unknown_expiry]}
+              notAfter: {type: string, format: date-time, description: 'Present for expired and expires_by_start.'}
+    DeliveryWindow:
+      type: object
+      additionalProperties: false
+      description: >-
+        Current or next UTC interval for admission of new automatic deliveries. Omitted on the consumer when unrestricted.
+        A time constraint alone does not establish that work is pending or approved. Invalid stored settings block automatic
+        admission and omit both interval timestamps until repaired.
+      required: [days, startUtc, endUtc, revision, state, checkedAt]
+      properties:
+        days: {type: string, description: UTC opening days.}
+        startUtc: {type: string}
+        endUtc: {type: string}
+        revision: {type: string, description: Pass this value unchanged when editing.}
+        state: {type: string, enum: [open, outside_window, invalid]}
+        checkedAt: {type: string, format: date-time}
+        opensAt: {type: string, format: date-time}
+        closesAt: {type: string, format: date-time}
     Consumer:
       type: object
       additionalProperties: false
       properties:
+        deliveryWindow:
+          $ref: '#/components/schemas/DeliveryWindow'
         agentPlatform:
           type: string
           enum: [windows, linux]
@@ -14436,6 +14956,8 @@ components:
       type: object
       additionalProperties: false
       properties:
+        deliveryWindow:
+          $ref: '#/components/schemas/DeliveryWindow'
         retireDeliveryId:
           type: string
           description: An administrator can review and retire this stopped attempt before checking removal again. Only returned on the individual consumer.
@@ -15182,9 +15704,33 @@ components:
                     description: Usage report read, query limit reached, inconsistent report or no report requested. The device may omit uses even when read.
                   bindings:
                     type: array
-                    description: Supported selector keys retaining this object, independent of configured binding ownership.
+                    description: Supported selector keys retaining this object. Compatibility projection of retained, paired and unpaired uses.
                     items:
                       type: string
+                  uses:
+                    type: array
+                    description: One row per distinct selection of this object. The selector inventory and the usage report are independent. Ownership refers to bindings on this connection only. A preview never authorizes pairing or removal.
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [key, state]
+                      properties:
+                        key:
+                          type: string
+                          description: Adapter binding kind with URL-encoded selection parameters, if any.
+                        state:
+                          type: string
+                          enum: [replaced, retained, paired, unpaired, uncertain]
+                          description: The plan replaces this object here, the planned location keeps this object, another delivery owns the location, no binding owns the location, or the reads or binding scope disagree.
+                        consumerId:
+                          type: string
+                          description: Consumer owning the existing binding when identified.
+                        bindingId:
+                          type: string
+                          description: Existing binding to review on that consumer when identified.
+                        multiple:
+                          type: boolean
+                          description: The inventory selected multiple entries at this location. Review the list before pairing.
                   other:
                     type: array
                     description: Unsupported selectors or references the adapter cannot explain. Notes for replaced objects may repeat these references.

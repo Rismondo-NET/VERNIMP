@@ -10,6 +10,7 @@ func init() {
 		"DownloadCSR":           authz.Read,
 		"CSRRequest":            authz.Read,
 		"CreateACMEProfile":     authz.ManageEnrollment,
+		"PreviewCertManager":    authz.ManageEnrollment,
 		"ActivateACMEProfile":   authz.ManageEnrollment,
 		"ACMEKeys":              authz.ManageEnrollment,
 		"CreateACMEKey":         authz.ManageEnrollment,

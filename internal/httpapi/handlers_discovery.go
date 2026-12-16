@@ -342,12 +342,31 @@ func (s *Server) getCTFindings(c *call) (int, any, error) {
 	return ok(map[string]any{"items": items})
 }
 
+// A null, empty or repeated condition must never become an unconditional edit.
+type ctExpectedFingerprint string
+
+func (fp *ctExpectedFingerprint) UnmarshalJSON(raw []byte) error {
+	var value string
+	if *fp != "" || json.Unmarshal(raw, &value) != nil || value == "" {
+		return errBadRequest
+	}
+	*fp = ctExpectedFingerprint(value)
+	return nil
+}
+
 func (s *Server) putCTAcknowledgement(c *call) (int, any, error) {
 	var in struct {
-		Note string `json:"note"`
+		Note                string                `json:"note"`
+		ExpectedFingerprint ctExpectedFingerprint `json:"expectedFingerprint"`
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
+	}
+	if in.ExpectedFingerprint != "" {
+		if err := s.as(c).AcknowledgeSelectedCT(c.r.Context(), c.id(), c.r.PathValue("sightingId"), in.Note, string(in.ExpectedFingerprint)); err != nil {
+			return failed(err)
+		}
+		return nothing()
 	}
 	return s.changeCTAcknowledgement(c, in.Note, false)
 }

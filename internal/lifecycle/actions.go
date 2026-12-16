@@ -272,12 +272,12 @@ func (s *Service) doForceRenew(ctx context.Context, actor, certificateID, reques
 // deliver creates the deployment and its job for one version and consumer. The
 // deployment id follows from the key, so repeating the call changes nothing.
 func (s *Service) deliver(ctx context.Context, actor, key string, v store.Version, consumerID, mode, action string, acknowledgements map[string]string) (store.Deployment, engine.Job, bool, error) {
-	return s.deliverVersion(ctx, actor, key, v, consumerID, mode, action, acknowledgements, false)
+	return s.deliverVersion(ctx, actor, key, v, consumerID, mode, action, acknowledgements, false, nil)
 }
 
 var errAlreadyDelivered = errors.New("delivery of this version already exists")
 
-func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store.Version, consumerID, mode, action string, acknowledgements map[string]string, reissue bool) (store.Deployment, engine.Job, bool, error) {
+func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store.Version, consumerID, mode, action string, acknowledgements map[string]string, reissue bool, review *RedeployReview) (store.Deployment, engine.Job, bool, error) {
 	sum := sha256.Sum256([]byte(key))
 	id := "dep_" + hex.EncodeToString(sum[:12])
 	now := s.Clock.Now()
@@ -349,6 +349,24 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 		}
 		if err := requireUnarchived(ctx, tx, v.CertificateID); err != nil {
 			return err
+		}
+		if review != nil {
+			bindings, err := store.ListBindings(ctx, tx, consumerID, v.CertificateID)
+			if err != nil {
+				return err
+			}
+			if review.VersionID != v.ID || !deploy.PinDeliveryBindings(params, bindings, review.Bindings) {
+				return conflictf("the version or bindings changed. Review the certificate again")
+			}
+			// Admit exactly the destinations pinned above, including the
+			// connection whose identity the reviewer saw.
+			scope.Bindings = nil
+			for _, b := range bindings {
+				if b.ConnectionProfileID != scope.Connection {
+					return conflictf("the connection changed. Review the certificate again")
+				}
+				scope.Bindings = append(scope.Bindings, b.ID)
+			}
 		}
 		if reissue {
 			var exists bool
@@ -425,6 +443,17 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 				return nil
 			}
 		}
+		// Read the current window in the admission transaction, after any
+		// independent recovery read-back. Existing jobs never pass this gate.
+		if actor == "system" && action == approval.ActionDeliver {
+			live, err := store.GetConsumer(ctx, tx, consumerID)
+			if err != nil {
+				return err
+			}
+			if window := ConsumerDeliveryWindow(live, s.Clock.Now()); window != nil && window.State != "open" {
+				return errOutsideWindow
+			}
+		}
 		err := store.CreateDeployment(ctx, tx, store.Deployment{
 			ID: id, VersionID: v.ID, ConsumerID: consumerID, CertificateID: v.CertificateID, Mode: mode, Created: now, Updated: now,
 		})
@@ -441,6 +470,13 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 			Kind: deploy.Kind, IdempotencyKey: key, SubjectType: "deployment", SubjectID: id,
 			LockKey: lock, Params: params, Actor: actor,
 			Admit: func(ctx context.Context, tx *sql.Tx, jobID string) (string, error) {
+				// Admission only runs for a new job. Replaying a request key
+				// still returns the job it created, even after it finished.
+				if review != nil {
+					if err := review.checkPrevious(ctx, tx, consumerID, v.CertificateID, id); err != nil {
+						return "", err
+					}
+				}
 				if mode != deploy.ModeImport {
 					if err := deploy.CheckServiceApply(ctx, tx, scope.Connection, scope.Bindings, jobID); err != nil {
 						return "", serviceApplyConflict(err)
@@ -481,7 +517,7 @@ func serviceApplyConflict(err error) error {
 
 // doRedeploy delivers an existing, still valid version again. It never contacts a
 // certificate authority.
-func (s *Service) doRedeploy(ctx context.Context, actor, versionID, consumerID, requestKey string, acknowledgements map[string]string) (store.Deployment, engine.Job, bool, error) {
+func (s *Service) doRedeploy(ctx context.Context, actor, versionID, consumerID, requestKey string, acknowledgements map[string]string, review *RedeployReview) (store.Deployment, engine.Job, bool, error) {
 	var dep store.Deployment
 	var job engine.Job
 	v, err := store.GetVersion(ctx, s.DB.SQL(), versionID)
@@ -509,7 +545,26 @@ func (s *Service) doRedeploy(ctx context.Context, actor, versionID, consumerID, 
 	if requestKey == "" {
 		requestKey = store.NewID("req")
 	}
-	return s.deliver(ctx, actor, "redeploy:"+v.ID+":"+consumer.ID+":"+requestKey, v, consumer.ID, "", approval.ActionDeliver, acknowledgements)
+	return s.deliverVersion(ctx, actor, "redeploy:"+v.ID+":"+consumer.ID+":"+requestKey, v, consumer.ID, "", approval.ActionDeliver, acknowledgements, false, review)
+}
+
+func (r RedeployReview) checkPrevious(ctx context.Context, tx *sql.Tx, consumerID, certificateID, submitting string) error {
+	// ListDeployments uses the same newest-first order as the console.
+	history, err := store.ListDeployments(ctx, tx, consumerID)
+	if err != nil {
+		return err
+	}
+	for _, d := range history {
+		if d.CertificateID != certificateID || d.Retired || d.ID == submitting {
+			continue
+		}
+		if d.ID == r.PreviousDeploymentID && d.Mode == "deploy" && d.State == deploy.StateSucceeded &&
+			d.SupersededBy == "" && d.RollbackJobID == "" && d.VersionID != r.VersionID {
+			return nil
+		}
+		break
+	}
+	return conflictf("the previous delivery changed. Review the certificate and its jobs before continuing")
 }
 
 // doImportOnly stages and imports a version on a consumer and selects it nowhere.
@@ -620,10 +675,10 @@ func (s *Service) doRollback(ctx context.Context, actor, consumerID, bindingID s
 	if err != nil {
 		return none, noJob, false, err
 	}
-	return s.submitRollback(ctx, actor, consumer, dep, scope, bindingID)
+	return s.submitRollback(ctx, actor, consumer, dep, scope, bindingID, nil)
 }
 
-func (s *Service) submitRollback(ctx context.Context, actor string, consumer store.Consumer, dep store.Deployment, scope approval.Scope, bindingID string) (store.Deployment, engine.Job, bool, error) {
+func (s *Service) submitRollback(ctx context.Context, actor string, consumer store.Consumer, dep store.Deployment, scope approval.Scope, bindingID string, review *RollbackReview) (store.Deployment, engine.Job, bool, error) {
 	var none store.Deployment
 	var noJob engine.Job
 	conn, err := store.GetConnectionProfile(ctx, s.DB.SQL(), consumer.ConnectionProfileID)
@@ -682,6 +737,11 @@ func (s *Service) submitRollback(ctx context.Context, actor string, consumer sto
 			return "", err
 		}
 		changed := deploy.RestorablePlaces(adapter.Manifest(), current, planned)
+		if review != nil {
+			if err := review.check(ctx, tx, current, planned, changed); err != nil {
+				return "", err
+			}
+		}
 		if err := deploy.CheckRollbackOwnership(ctx, tx, current, changed); err != nil {
 			return "", conflictf("%v", err)
 		}
@@ -1653,8 +1713,8 @@ func (s *Service) deliverAll(ctx context.Context, pass *approvalPass, c store.Ce
 		if pass.waiting(work, v.ID) {
 			continue
 		}
-		_, _, _, err = s.deliverVersion(ctx, "system", key, v, consumer.ID, "", approval.ActionDeliver, nil, reissue.Choice == approval.ReissueAfter)
-		if errors.Is(err, errAlreadyDelivered) {
+		_, _, _, err = s.deliverVersion(ctx, "system", key, v, consumer.ID, "", approval.ActionDeliver, nil, reissue.Choice == approval.ReissueAfter, nil)
+		if errors.Is(err, errAlreadyDelivered) || errors.Is(err, errOutsideWindow) {
 			continue
 		}
 		why := causes.Of(err)

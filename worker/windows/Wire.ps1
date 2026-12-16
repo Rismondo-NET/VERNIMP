@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.35'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.38'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 
@@ -229,6 +229,30 @@ function Get-WorkerRequestCode([string[]] $Values) {
     if ($null -eq $Values -or $Values.Count -ne 1 -or $Values[0] -cnotmatch '\A[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}\z') { return '' }
     return $Values[0]
 }
+function Assert-WorkerRequestTags($Tags, [string] $Route) {
+    if ($Route -ceq 'certificate-requests') {
+        Assert-WorkerPattern $Tags '\A[0-9a-f]{32}\z'
+        return
+    }
+    if ($Route -cne 'poll') { throw 'protocol_field' }
+    Assert-WorkerPattern $Tags '\A[0-9a-f]{32}(?:,[0-9a-f]{32}){0,7}\z'
+    $seen = @{}
+    foreach ($tag in $Tags.Split(',')) {
+        if ($seen.ContainsKey($tag)) { throw 'protocol_field' }
+        $seen[$tag] = $true
+    }
+}
+function Get-WorkerRequestDecisions([string[]] $Values, [string] $Tags) {
+    if (!$Tags -or $null -eq $Values -or $Values.Count -ne 1 -or !$Values[0] -or $Values[0].Length -gt 335) { return '' }
+    $keys = $Tags.Split(',')
+    $pairs = $Values[0].Split(',')
+    if ($keys.Count -ne $pairs.Count) { return '' }
+    for ($i = 0; $i -lt $keys.Count; $i++) {
+        if ($pairs[$i] -cnotmatch '\A([0-9a-f]{32})=(?:pending|approved|declined|unknown)\z' -or
+            $Matches[1] -cne $keys[$i]) { return '' }
+    }
+    return $Values[0]
+}
 function Get-WorkerRequestStatus([string[]] $Values) {
     if ($null -eq $Values -or $Values.Count -ne 1 -or $Values[0] -cnotmatch '\A(none|pending|approved|declined)\z') { return '' }
     return $Values[0]
@@ -244,8 +268,29 @@ function Wait-WorkerHttp($Task, $Watch, [int] $BudgetMs) {
     if ($left -le 0 -or !$Task.Wait([int]$left)) { throw 'transport_timeout' }
     return ,($Task.GetAwaiter().GetResult())
 }
+function New-WorkerCertificateRequest($Context, $Body, $RequestTags, $Proposal) {
+    $destination = 'auto'
+    if ($null -ne $Body) {
+        if ($Body -isnot [string] -or !$Body -or $Body.Contains(',') -or
+            !(Get-WorkerRequestDestinations @('auto,' + $Body)) -or
+            $Body -cnotin ([string]$Context['RequestDestinations']).Split(',')) { throw 'protocol_field' }
+        $destination = $Body
+    }
+    $request = @{ destination = $destination }
+    if ($null -ne $Proposal) {
+        Assert-WorkerRequestTags $RequestTags 'certificate-requests'
+        Assert-WorkerFingerprint $Context['RequestScope']
+        Assert-WorkerPattern $Proposal '\A(?:renewal|adoption):[0-9a-f]{64}\z'
+        if ($destination -cin @('auto','windows_store')) { throw 'protocol_field' }
+        $purpose, $selection = $Proposal.Split(':')
+        $request.proposal = @{ purpose = $purpose; selection = $selection }
+    }
+    return $request
+}
+
 function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $ReportBody, [int] $BudgetMs = 10000,
-        [switch] $BinaryAgent, [string] $UpdateId, [switch] $RolledBack, [switch] $Committed, [switch] $RollbackRefused) {
+        [switch] $BinaryAgent, [string] $UpdateId, [switch] $RolledBack, [switch] $Committed, [switch] $RollbackRefused, [string] $RequestTags, $Proposal) {
+    if ($null -ne $Proposal -and $Route -cne 'certificate-requests') { throw 'protocol_field' }
     $limit = 16384
     $success = switch -CaseSensitive ($Route) {
         'enrol'    { 202 }
@@ -254,14 +299,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
         'certificate-requests' {
             # Only the enrolled identity identifies this host. A 202 has no body.
             if ($ReportBody) { throw 'protocol_field' }
-            $destination = 'auto'
-            if ($null -ne $Body) {
-                if ($Body -isnot [string] -or !$Body -or $Body.Contains(',') -or
-                    !(Get-WorkerRequestDestinations @('auto,' + $Body)) -or
-                    $Body -cnotin ([string]$Context['RequestDestinations']).Split(',')) { throw 'protocol_field' }
-                $destination = $Body
-            }
-            $Body = @{ destination = $destination }
+            $Body = New-WorkerCertificateRequest $Context $Body $RequestTags $Proposal
             202
         }
         'poll'     { $limit = 32768; 200; 204 }
@@ -305,6 +343,10 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             $request.Content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('application/json')
         }
         $request.Headers.Add('Vernimp-Worker-Version', $script:WorkerV1.Version)
+        if ($RequestTags) {
+            Assert-WorkerRequestTags $RequestTags $Route
+            $request.Headers.Add('Vernimp-Request-Tags', $RequestTags)
+        }
         if ($Route -ceq 'poll') {
             $request.Headers.Add('Vernimp-Worker-Payload', $script:WorkerV1.Agent)
             if ($BinaryAgent -and $Context['Directory']) {
@@ -375,6 +417,9 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             BindingDiscovery = $bindingDiscovery; ExtendedDiscovery = $extendedDiscovery; CertificateDetails = $certificateDetails; BindingInitialization = $bindingInitialization; Mode = ''; ConsoleUrl = ''; UpdatePolicy = ''; UpdateAck = ''; AgentSha256 = ''; RollbackOverrideSha256 = ''
             CertificateLabels = $certificateLabels; LdapsServedNames = $ldapsServedNames; LdapsSelectServed = $ldapsSelectServed; RequestCode = '' }
         if ($Route -ceq 'poll' -and $status -in @(200,204)) {
+            if ($RequestTags -and $response.Headers.Contains('Vernimp-Request-Decisions')) {
+                $answer.RequestDecisions = Get-WorkerRequestDecisions @($response.Headers.GetValues('Vernimp-Request-Decisions')) $RequestTags
+            }
             if ($BinaryAgent -and $response.Headers.Contains('Vernimp-Request-Status')) {
                 $answer.RequestStatus = Get-WorkerRequestStatus @($response.Headers.GetValues('Vernimp-Request-Status'))
             }
@@ -395,6 +440,10 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
                 $answer.RequestCode = Get-WorkerRequestCode @($response.Headers.GetValues('Vernimp-Request-Code'))
                 if ($BinaryAgent -and $answer.RequestCode -and $response.Headers.Contains('Vernimp-Request-Destinations')) {
                     $answer.RequestDestinations = Get-WorkerRequestDestinations @($response.Headers.GetValues('Vernimp-Request-Destinations'))
+                    if ($answer.RequestDestinations -and $response.Headers.Contains('Vernimp-Request-Inventory')) {
+                        $scope = @($response.Headers.GetValues('Vernimp-Request-Inventory'))
+                        if ($scope.Count -eq 1 -and $scope[0] -cmatch '\A[0-9a-f]{64}\z') { $answer.RequestScope = $scope[0] }
+                    }
                 }
             }
             if ($BinaryAgent -and $response.Headers.Contains('Vernimp-Agent-Update-Policy')) {

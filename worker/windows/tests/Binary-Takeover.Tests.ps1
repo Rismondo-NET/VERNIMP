@@ -316,9 +316,22 @@ function Get-WorkerCertificates {
 function Find-WorkerCertificate($Certs) { return $Certs[0] }
 function Test-WorkerKeyOwner { return $true }
 $script:asked = 0
-function Invoke-WorkerRequest($Context, $Route, $Body, $ReportBody, $BudgetMs) {
+function Invoke-WorkerRequest($Context, $Route, $Body, $ReportBody, $BudgetMs, $RequestTags, [switch] $BinaryAgent, $UpdateId, [switch] $RolledBack, [switch] $Committed, [switch] $RollbackRefused, $Proposal) {
+    if ($RequestTags -ceq ('b' * 32)) {
+        $sent = New-WorkerCertificateRequest $Context $Body $RequestTags $Proposal
+        if ($Route -ceq 'certificate-requests' -and $sent.destination -ceq 'iis' -and $sent.proposal.purpose -ceq 'renewal' -and
+            $sent.proposal.selection -ceq ('c' * 64)) { return @{ Status = 202; RetryAfter = 0 } }
+        throw 'wrong proposal'
+    }
+    if ($RequestTags -ceq ('a' * 32)) {
+        if ($Route -ceq 'certificate-requests') { return @{ Status = 0; RetryAfter = 0 } }
+        if ($Route -ceq 'poll') {
+            return @{ Status = 204; RetryAfter = 0; Mode = 'inspect'; ConsoleUrl = ''; RequestStatus = 'approved'
+                UpdatePolicy = 'manual'; UpdateAck = ''; RequestDecisions = ($RequestTags + '=declined') }
+        }
+    }
     if ($Route -ceq 'poll') {
-        return @{ Status = 204; RetryAfter = 0; Mode = 'inspect'; ConsoleUrl = ''; RequestCode = 'ABCDEFGHJK'; RequestDestinations = 'auto,iis' }
+        return @{ Status = 204; RetryAfter = 0; Mode = 'inspect'; ConsoleUrl = ''; RequestCode = 'ABCDEFGHJK'; RequestDestinations = 'auto,iis'; RequestScope = ('d' * 64) }
     }
     if ($Route -ceq 'certificate-requests' -and $Body -ceq 'iis' -and !$ReportBody -and $BudgetMs -eq 8000) {
         return @{ Status = 202; RetryAfter = 0 }
@@ -347,7 +360,20 @@ function Invoke-WorkerRequest($Context, $Route, $Body, $ReportBody, $BudgetMs) {
         $other = @{ action = 'request_certificate'; budget_ms = 8000; destination = 'rdgw' }
         $selected = @(Invoke-TestBridge -Action 'hint' -Requests @(@{ action = 'init' }, $pick, $poll, $other, $pick) -BridgeEnvironment)
         $selected[2].request_destinations | Should -BeExactly 'auto,iis'
+        $hint = @{ action = 'request_certificate'; budget_ms = 8000; destination = 'iis'; request_tags = ('b' * 32); proposal = ('renewal:' + ('c' * 64)) }
+        $review = @(Invoke-TestBridge -Action 'proposal' -Requests @(@{ action = 'init' }, $hint, $poll, $hint) -BridgeEnvironment)
+        $review[2].request_scope | Should -BeExactly ('d' * 64)
+        @($review[1..3].status) | Should -Be @(409,204,202)
+        [IO.File]::ReadAllText((Join-Path $state 'worker.log')) | Should -Not -Match ('c' * 64)
         @($selected[1..4].status) | Should -Be @(409,204,409,202)
+        $tag = 'a' * 32
+        $tracked = @{ action = 'request_certificate'; budget_ms = 8000; request_tags = $tag }
+        $read = @{ action = 'poll'; version = 'test'; budget_ms = 10000; request_tags = $tag; agent_updates = $true }
+        $result = @(Invoke-TestBridge -Action 'tracked' -Requests @(@{ action = 'init' }, $tracked, $read) -BridgeEnvironment)
+        $result[1].status | Should -Be 0
+        $result[2].request_status | Should -BeExactly 'approved'
+        $result[2].request_decisions | Should -BeExactly ($tag + '=declined')
+        [IO.File]::ReadAllText((Join-Path $state 'worker.log')) | Should -Not -Match $tag
         $send.mode = 'deliver'
         { Invoke-TestBridge -Action 'extra' -Requests @(@{ action = 'init' }, $send) -BridgeEnvironment } | Should -Throw -ExpectedMessage 'bridge request_certificate: operation_state'
     }

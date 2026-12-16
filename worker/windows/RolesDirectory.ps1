@@ -43,7 +43,9 @@ function Get-WorkerLdapsHash([string] $Fqdn, $Intent = $null, [string] $Written 
         # A recorded swap can have its new context in the store while the old
         # handshake is still active. Report the configured context so the
         # server can offer the same write again or authorize a rollback.
-        $known = if ($null -ne $Intent) { @($Intent.previous, $Intent.written) } else { @($Written) }
+        # Collect the output of the entire conditional. A single completed
+        # write otherwise becomes a string without Count under StrictMode.
+        $known = @(if ($null -ne $Intent) { $Intent.previous; $Intent.written } else { $Written })
         $knownEntries = @($entries | Where-Object { (Get-WorkerSha256 $_.RawData) -cin $known })
         if ($entries.Count -gt 0 -and $entries.Count -eq $knownEntries.Count -and $entries.Count -le $known.Count) {
             if ($entries.Count -eq 1) { return ,$entries[0].GetCertHash() }

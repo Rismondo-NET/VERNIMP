@@ -3,7 +3,7 @@
 // times is enough; anything else fails with words, and cleanup never reaches beyond what was started here.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { browserCommands, readActivePort, removeProfile, stopTree } from './browser.mjs';
+import { browserCommands, pageNetwork, readActivePort, removeProfile, stopTree } from './browser.mjs';
 
 const busy = () => Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
 const scripted = (answers) => {
@@ -83,4 +83,105 @@ test('Edge disconnect rejects outstanding and future commands', async () => {
   const waiting = [send('Page.enable'), send('Network.enable')];
   socket.onclose();
   await Promise.all([...waiting, send('Runtime.enable')].map((p) => assert.rejects(p, /Edge disconnected/)));
+});
+
+// Replay only the identifiers used by the driver. Advance time solely when it polls.
+function networkFixture() {
+  const { observe, heldIds, waitForIdle } = pageNetwork();
+  return {
+    observe, heldIds,
+    commit: (loaderId, id = 'main') => observe('Page.frameNavigated', { frame: { id, loaderId } }),
+    start: (requestId, loaderId, frameId = 'main') => observe('Network.requestWillBeSent', { requestId, loaderId, frameId }),
+    finish: (requestId) => observe('Network.loadingFinished', { requestId }),
+    fail: (requestId) => observe('Network.loadingFailed', { requestId }),
+    async elapsed(onPoll = () => {}) {
+      let ms = 0;
+      const waited = await waitForIdle(() => ms, async (step) => {
+        assert.equal(step, 10);
+        ms += step;
+        assert.ok(ms <= 2000);
+        onPoll(ms);
+      });
+      assert.equal(waited, ms !== 0, 'only a wait needs the extra render frame');
+      return ms;
+    },
+  };
+}
+
+test('a missing terminal event from a replaced document does not delay later settles', async () => {
+  const page = networkFixture();
+  page.commit('old');
+  page.start('orphan', 'old');
+  page.start('document', 'new');
+  page.commit('new');
+  page.finish('document');
+  const delays = [await page.elapsed(), await page.elapsed(), await page.elapsed()];
+  assert.deepEqual(delays, [0, 0, 0]);
+});
+
+test('commit preserves the incoming document, redirects, other frames and requests without known ownership', async () => {
+  const page = networkFixture();
+  page.commit('old');
+  page.start('document', 'new');
+  page.start('redirect', 'old');
+  page.start('redirect', 'new');
+  page.start('child', 'old', 'subframe');
+  page.start('worker', '');
+  page.observe('Network.requestWillBeSent', { requestId: 'unframed', loaderId: 'old' });
+  page.start('pending', 'later');
+  page.commit('new');
+  page.start('api', 'new');
+  const ids = ['document', 'redirect', 'child', 'worker', 'unframed', 'pending', 'api'];
+  for (const id of ids) page.heldIds.add(id);
+  assert.equal(await page.elapsed(), 0);
+  for (const id of ids) {
+    page.heldIds.delete(id);
+    assert.equal(await page.elapsed(() => page.finish(id)), 10, id);
+  }
+});
+
+test('a held response stays exempt across commit and is tracked again on release', async () => {
+  const page = networkFixture();
+  page.commit('old');
+  page.start('held', 'old');
+  page.heldIds.add('held');
+  page.commit('new');
+  assert.equal(await page.elapsed(), 0);
+  page.heldIds.delete('held');
+  assert.equal(await page.elapsed(() => page.finish('held')), 10);
+  assert.equal(await page.elapsed(), 0);
+});
+
+test('a commit during a poll still waits for new work despite late events from the old document', async () => {
+  const page = networkFixture();
+  page.commit('old');
+  page.start('orphan', 'old');
+  assert.equal(await page.elapsed((ms) => {
+    if (ms === 10) {
+      page.commit('new');
+      page.start('current', 'new');
+    }
+    if (ms === 20) page.fail('orphan');
+    if (ms === 30) page.finish('current');
+  }), 30);
+});
+
+test('same-document, failed and unrelated navigation leave active work bounded and isolated', async () => {
+  const page = networkFixture();
+  const other = networkFixture();
+  page.commit('one');
+  page.start('api', 'one');
+  page.observe('Page.navigatedWithinDocument', { frameId: 'main' });
+  page.start('navigation', 'two');
+  page.fail('navigation');
+  page.commit('one');
+  page.commit('three', 'subframe');
+  other.commit('one');
+  other.commit('two');
+  assert.equal(await other.elapsed(), 0);
+  assert.equal(await page.elapsed(), 2000);
+  assert.equal(await page.elapsed((ms) => {
+    if (ms === 30) page.fail('api');
+  }), 30, 'a timeout does not forget a live request');
+  assert.equal(await page.elapsed(), 0);
 });

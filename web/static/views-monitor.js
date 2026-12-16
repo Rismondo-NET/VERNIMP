@@ -207,16 +207,17 @@
       return html`${title('Create a manual CSR', e.id ? e.name : 'Create a request to send to your signing CA.')}
         ${may('manage') ? html`<div id="manual-csr-form-host"></div>` : html`<p>Only administrators can start a manual CSR.</p>`}`;
     },
-    bind(root, e, route = {}) {
+    bind(root, e, route = {}, { onCancel, onSaved, beforeSave, suggestedNames, labelledBy } = {}) {
       const host = $('#manual-csr-form-host', root);
       if (!host) return;
       forms.mount(host, {
-        id: 'manual-csr-form', submit: 'Generate CSR',
+        id: 'manual-csr-form', labelledBy, submit: 'Generate CSR',
         intro: e.consoleName && html`<p>For console HTTPS on <strong>${e.consoleName}</strong>. Return the signed certificate and issuer chain before reviewing the binding.</p>`,
-        cancel: { href: e.id ? endpointHref(e.id) : e.consoleName ? V.consoleTLS.choose(e.consoleName, '', route.consumer) : '#certificates', label: 'Cancel' },
+        onCancel,
+        cancel: onCancel ? undefined : { href: e.id ? endpointHref(e.id) : e.consoleName ? V.consoleTLS.choose(e.consoleName, '', route.consumer) : '#certificates', label: 'Cancel' },
         fields: [
           { name: 'name', label: 'Certificate name', required: true, value: e.name },
-          { name: 'names', label: 'DNS names and IP addresses', type: 'list', required: true, value: e.host ? [e.sni || e.host] : [], hint: 'One name per line.',
+          { name: 'names', label: 'DNS names and IP addresses', type: 'list', required: true, value: suggestedNames || (e.host ? [e.sni || e.host] : []), hint: 'One name per line.',
             validate: names => e.consoleName && !V.consoleTLS.covers(names, e.consoleName) ? `Include ${e.consoleName} in the certificate’s DNS names.` : '' },
           { name: 'keyPolicy', label: 'Key', type: 'select', required: true, value: 'rsa-3072', options: choices({ 'rsa-3072': 'RSA 3072', 'ecdsa-p256': 'ECDSA P-256' }) },
           { name: 'environment', label: 'Environment', type: 'select', required: true, value: 'staging', options: choices(ui.ENVIRONMENTS),
@@ -224,12 +225,14 @@
           { name: 'renewBeforeDays', label: 'Prepare renewal this many days before expiry', type: 'number', required: true, value: 30 },
           ...Object.entries(subjectFields).map(([name, label]) => ({ name, label })),
         ],
-        onSubmit(values) {
+        async onSubmit(values) {
+          if (beforeSave) await beforeSave();
           const subject = Object.fromEntries(Object.keys(subjectFields).map((field) => [field, values[field]]));
           const { name, names, keyPolicy, environment, renewBeforeDays } = values;
           return api.call('createManualCertificate', { body: { name, names, keyPolicy, environment, renewBeforeDays, subject, endpointId: e.id || '' } });
         },
         onSuccess(cert) {
+          if (onSaved) return onSaved(cert);
           const context = e.consoleName ? '?' + new URLSearchParams({ for: 'console', name: e.consoleName, ...(route.consumer && { consumer: route.consumer }) })
             : e.id ? '' : V.views['certificate-new'].pairing(route);
           location.hash = `#certificates/${cert.id}` + context;

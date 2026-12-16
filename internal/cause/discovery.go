@@ -1,5 +1,7 @@
 package cause
 
+import "fmt"
+
 // Discovery findings and scan outcomes are shared by API and console.
 const (
 	DiscoveryExpiring        = "discovery_expiring"
@@ -23,6 +25,7 @@ const (
 	DiscoveryCTExternal      = "discovery_ct_external_certificate"
 	DiscoveryUnexpectedCA    = "discovery_unexpected_issuer"
 	DiscoveryCTPollFailed    = "discovery_ct_poll_failed"
+	DiscoveryCTHTTP          = "discovery_ct_http_error"
 	DiscoveryCTReply         = "discovery_ct_invalid_response"
 	DiscoveryCTRedirect      = "discovery_ct_redirect"
 	DiscoveryCTRefused       = "discovery_ct_source_refused"
@@ -79,4 +82,22 @@ var discoverySentences = map[string]string{
 	DiscoveryClaimNames:        "The sighting has names the selected certificate workflow cannot renew.",
 }
 
-func init() { registerFixedSentences(discoverySentences) }
+func init() {
+	registerFixedSentences(discoverySentences)
+	registerSentence(DiscoveryCTHTTP, func(c Cause, _ bool) string {
+		// A stored job decodes JSON numbers as float64.
+		var status int
+		switch v := c.Evidence["status"].(type) {
+		case int:
+			status = v
+		case float64:
+			if v == float64(int(v)) {
+				status = int(v)
+			}
+		}
+		if status >= 100 && status <= 599 && status != 200 {
+			return fmt.Sprintf("The CT source returned HTTP %d. Check the provider and its HTTPS address.", status)
+		}
+		return "The CT source returned an unexpected HTTP status. Check the provider and its HTTPS address."
+	})
+}

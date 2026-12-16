@@ -60,6 +60,9 @@ func TestComplianceReportAccessAndFormats(t *testing.T) {
 		request(scoped, q, 400)
 	}
 	html := request(scoped, base+"html", 200)
+	if !strings.Contains(html.Body.String(), "Served version by row (3)") || !strings.Contains(html.Body.String(), "Unknown 3") {
+		t.Fatal("print summary does not match scoped evidence")
+	}
 	if html.Header().Get("Content-Type") != "text/html; charset=utf-8" || html.Header().Get("Content-Disposition") != "" ||
 		!strings.Contains(html.Body.String(), "&lt;script&gt;") || !strings.Contains(html.Body.String(), "Visible certificates (3)") ||
 		!strings.Contains(html.Body.String(), "No visible binding") || !strings.Contains(html.Body.String(), "Paused") ||

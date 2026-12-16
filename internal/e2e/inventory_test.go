@@ -39,6 +39,10 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	}
 	unused := id(w, c.must(201, "POST", "/api/v1/consumers", map[string]any{"name": "Unused destination", "connectionProfileId": original.ConnectionProfileID, "adapter": original.Adapter}))
 	c.must(204, "PUT", "/api/v1/consumers/"+unused+"/name", map[string]any{"name": "Unused destination renamed", "currentName": "Unused destination"})
+	windowPath := "/api/v1/consumers/" + unused + "/delivery-window"
+	c.must(200, "GET", windowPath+"?days=daily&startUtc=18%3A00&endUtc=20%3A00", nil)
+	c.must(204, "PUT", windowPath, map[string]any{"current": "off", "days": "daily", "startUtc": "18:00", "endUtc": "20:00"})
+	c.must(204, "PUT", windowPath, map[string]any{"current": "daily 18:00-20:00", "days": "off", "startUtc": "", "endUtc": ""})
 	c.must(204, "DELETE", "/api/v1/consumers/"+unused, nil)
 	// Last of the consumer routes: the pairing ends, nothing is written.
 	writes := len(w.dev.Writes())

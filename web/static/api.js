@@ -92,6 +92,7 @@
     createIssuingRoot: ['POST', '/api/v1/issuing-cas'],
     createIssuingSubordinate: ['POST', '/api/v1/issuing-cas/subordinate'],
     issuingCa: ['GET', '/api/v1/issuing-cas/{id}'],
+    caChangePlan: ['GET', '/api/v1/issuing-cas/{id}/change-plan'],
     enableCATemplateLogon: ['POST', '/api/v1/issuing-cas/{id}/template-logon'],
     activateIssuingRoot: ['POST', '/api/v1/issuing-cas/{id}/activate'],
     prepareIssuingRoot: ['POST', '/api/v1/issuing-cas/{id}/prepare-activation'],
@@ -101,6 +102,7 @@
     issuingRevocations: ['GET', '/api/v1/issuing-cas/{id}/revocations'],
     revokeIssuingVersion: ['POST', '/api/v1/issuing-cas/{id}/revocations'],
     acmeProfiles: ['GET', '/api/v1/acme-profiles'],
+    previewCertManager: ['POST', '/api/v1/acme-profiles/{id}/cert-manager'],
     createACMEProfile: ['POST', '/api/v1/acme-profiles'],
     activateACMEProfile: ['POST', '/api/v1/acme-profiles/{id}/activate'],
     acmeKeys: ['GET', '/api/v1/acme-profiles/{id}/eab'],
@@ -248,6 +250,8 @@
     removeConsumer: ['DELETE', '/api/v1/consumers/{id}'],
     archiveConsumer: ['POST', '/api/v1/consumers/{id}/archive'],
     renameConsumer: ['PUT', '/api/v1/consumers/{id}/name'],
+    previewDeliveryWindow: ['GET', '/api/v1/consumers/{id}/delivery-window?days={days}&startUtc={startUtc}&endUtc={endUtc}'],
+    setDeliveryWindow: ['PUT', '/api/v1/consumers/{id}/delivery-window'],
     moveConsumer: ['POST', '/api/v1/consumers/{id}/move'],
     deviceRequestOptions: ['POST', '/api/v1/device-requests/options'],
     deviceRequests: ['GET', '/api/v1/device-requests'],
@@ -435,7 +439,8 @@ ${JSON.stringify(body)}`);
     let data = null;
     if (response.status === 503 && HOLD_TEXT.test(text))
       throw new ApiError(HOLD_WORDS, { status: 503, updateHold: true, retryAfter: retryAfterSeconds(response.headers.get('Retry-After')) });
-    if (response.ok && response.status !== 204 && (name === 'deleteCertificateTemplate' || name === 'setBindingEndpoints'))
+    if (response.ok && response.status !== 204 &&
+        ['deleteCertificateTemplate', 'setBindingEndpoints', 'acknowledgeCT', 'undoCTAcknowledgement', 'clearAlerts'].includes(name))
       throw new ApiError('The server did not confirm the change. Reload the item to check its state.', { status: response.status });
     if (response.ok && response.status !== 200 && (name === 'stopDeployment' || name === 'retireDeployment'))
       throw new ApiError('The server did not confirm the delivery and job.', { status: response.status });

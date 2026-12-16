@@ -18,6 +18,9 @@ import (
 
 const reviewedBindingsParam = "reviewed_bindings"
 
+// Older, unprefixed reviews resume a specific first-setup procedure.
+const deliveryReviewPrefix = "delivery:"
+
 // BindingReview identifies one pairing as returned by the consumer read. Include
 // the endpoint and selection configuration, but never transient probe results.
 func BindingReview(b store.Binding) string {
@@ -39,6 +42,27 @@ func reviewDigest(reviews []string) string {
 	// Each entry has already been checked against a server-generated digest.
 	sum := sha256.Sum256([]byte(strings.Join(reviews, ",")))
 	return hex.EncodeToString(sum[:])
+}
+
+func validatedBindingDigest(bindings []store.Binding, reviewed []string) string {
+	expected := bindingReviews(bindings)
+	reviewed = slices.Clone(reviewed)
+	slices.Sort(reviewed)
+	if len(expected) == 0 || !slices.Equal(expected, reviewed) {
+		return ""
+	}
+	return reviewDigest(expected)
+}
+
+// PinDeliveryBindings carries the reviewed set into the existing plan checks.
+// Only the digest of the server's own binding identities goes into the job.
+func PinDeliveryBindings(params map[string]string, bindings []store.Binding, reviewed []string) bool {
+	digest := validatedBindingDigest(bindings, reviewed)
+	if digest == "" {
+		return false
+	}
+	params[reviewedBindingsParam] = deliveryReviewPrefix + digest
+	return true
 }
 
 // PinRetryBindings runs in the retry transaction, including for generic job
@@ -84,20 +108,23 @@ func PinRetryBindings(ctx context.Context, tx *sql.Tx, job engine.Job, reviewed 
 	if err != nil {
 		return err
 	}
-	expected := bindingReviews(bindings)
-	reviewed = slices.Clone(reviewed)
-	slices.Sort(reviewed)
-	if len(expected) == 0 || !slices.Equal(expected, reviewed) {
+	digest := validatedBindingDigest(bindings, reviewed)
+	if digest == "" {
 		return errors.New("review the current bindings on the consumer and retry the delivery with the complete list")
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE jobs SET params=json_set(params,?,?) WHERE id=?`,
-		"$."+reviewedBindingsParam, reviewDigest(expected), job.ID)
+		"$."+reviewedBindingsParam, digest, job.ID)
 	return err
 }
 
 func checkBindingReview(review string, bindings []store.Binding) error {
-	if review != "" && review != reviewDigest(bindingReviews(bindings)) {
-		return &engine.Parked{Code: cause.BindingReviewChanged, Reason: cause.Sentence(cause.Cause{Code: cause.BindingReviewChanged}, false)}
+	digest, delivery := strings.CutPrefix(review, deliveryReviewPrefix)
+	if review != "" && digest != reviewDigest(bindingReviews(bindings)) {
+		code := cause.BindingReviewChanged
+		if delivery {
+			code = cause.DeliveryReviewChanged
+		}
+		return &engine.Parked{Code: code, Reason: cause.Sentence(cause.Cause{Code: code}, false)}
 	}
 	return nil
 }

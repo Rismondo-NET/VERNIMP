@@ -211,6 +211,67 @@ test('Windows group membership is exclusive and changing or deleting a group req
   assert.equal(editor, undefined);
 });
 
+test('Windows host move reviews the effective choices and confirms exactly one enrollment and both groups', async () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'views-settings']);
+  const policy = { revision: 6, requests: { enabled: true }, windowsDestinations: { enabled: false },
+    windowsGroups: [{ id: 'a', name: 'West', choice: 'host', hostIds: ['one', 'two'] },
+      { id: 'b', name: 'East', choice: 'admin', hostIds: [] }, { id: 'c', name: 'North', choice: 'host', hostIds: [] }],
+    windowsHosts: ['one', 'two'].map(id => ({ id, hostname: 'same.example.test', environment: 'lab', eligible: id === 'two', choice: 'inherit' })) };
+  V.current.data = { users: [], policy };
+  const render = () => V.views['settings-users'].render(V.current.data).text;
+  const run = (id = 'two', from = 'a') => V.actions.run('move-windows-host', { dataset: { id, from } });
+  let editor, dialog, sent;
+  V.ui.openModal = () => ({ querySelector: () => ({ querySelector: () => null }) });
+  V.forms = { mount: (_, spec) => { editor = spec; } };
+  V.confirm.dialog = spec => { dialog = spec; };
+  V.api.call = (op, opts) => { sent = [op, opts.body]; };
+  assert.equal((render().match(/data-action="move-windows-host"/g) || []).length, 1);
+  run('one');
+  run('two', 'b');
+  assert.equal(editor, undefined);
+  run();
+  assert.deepEqual(Array.from(editor.fields[0].options, o => o.value), ['b', 'c']);
+  const review = async toGroupId => editor.onSuccess(await editor.onSubmit({ toGroupId }));
+  await review('a');
+  assert.equal(dialog, undefined);
+  await review('b');
+  assert.match(dialog.body.text, /same.example.test.*lab · Enrollment ID two/);
+  assert.doesNotMatch(dialog.body.text, /Enrollment ID one/);
+  assert.match(dialog.body.text, /Before · West.*Local Windows administrator can suggest/);
+  assert.match(dialog.body.text, /After · East.*Console administrator chooses/);
+  assert.equal(sent, undefined);
+  const change = { feature: 'moveWindowsHost', revision: 6, move: { hostId: 'two', fromGroupId: 'a', toGroupId: 'b' } };
+  assert.deepEqual(JSON.parse(JSON.stringify(dialog.change)), { action: 'access.configure', policy: change });
+  dialog.send({ reauthId: 'proof' });
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), ['changeAccessPolicy', { ...change, reauthId: 'proof' }]);
+  await review('c');
+  assert.match(dialog.body.text, /Both groups use the same default/);
+  for (const [choice, message] of [['host', /Local Windows administrator can suggest/g], ['admin', /Console administrator chooses/g]]) {
+    policy.windowsHosts[1].choice = choice;
+    run();
+    await review('b');
+    assert.equal(dialog.body.text.match(message).length, 2);
+    assert.match(dialog.body.text, /individual host setting stays in effect/);
+  }
+  editor = undefined;
+  const blocked = () => {
+    assert.doesNotMatch(render(), /data-action="move-windows-host"/);
+    run();
+    assert.equal(editor, undefined);
+  };
+  policy.requests.enabled = false;
+  blocked();
+  policy.requests.enabled = true;
+  V.app.session.user.role = 'operator';
+  blocked();
+  V.app.session.user.role = 'admin';
+  V.api.isSample = () => true;
+  blocked();
+  V.api.isSample = () => false;
+  policy.windowsGroups.length = 1;
+  blocked();
+});
+
 test('the DNS wait names its condition and its unit', () => {
   const V = consoleFor('admin', ['model', 'views-settings']);
   let fields;

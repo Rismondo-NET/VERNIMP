@@ -100,10 +100,24 @@ func checkPrometheusExamples(t *testing.T, scrape []byte) {
 		}
 	}
 	selector := regexp.MustCompile(`\b(\w+)\{job="vernimp"\}`)
+	// A valid selector can still refer to the wrong family or group by a
+	// misspelled label. Keep these checks scoped to the four shipped rules.
+	required := map[string]string{
+		"VernimpScrapeUnavailable": `up{job="vernimp"} unless on (job, instance) vernimp_build_info{job="vernimp"}`,
+		"VernimpCertificateExpiry": `min by (job, instance, id) (vernimp_certificate_expiry_days{job="vernimp"})`,
+		"VernimpOpenAlerts":        `sum by (job, instance) (vernimp_open_alerts{job="vernimp"})`,
+		"VernimpWorkerPollOverdue": `vernimp_worker_last_poll_age_seconds{job="vernimp"}`,
+	}
 	for _, rule := range rules.Groups[0].Rules {
 		matches := selector.FindAllStringSubmatch(rule.Expr, -1)
-		if len(matches) == 0 || !firing[rule.Alert] || !quiet[rule.Alert] {
+		if len(matches) == 0 || len(matches) != strings.Count(rule.Expr, "{") || !firing[rule.Alert] || !quiet[rule.Alert] {
 			t.Errorf("%s needs a scoped selector and firing and quiet cases", rule.Alert)
+		}
+		if want, ok := required[rule.Alert]; ok {
+			if !strings.Contains(strings.Join(strings.Fields(rule.Expr), " "), want) {
+				t.Errorf("%s lost its expected metric or grouping labels", rule.Alert)
+			}
+			delete(required, rule.Alert)
 		}
 		for _, match := range matches {
 			name := match[1]
@@ -111,5 +125,8 @@ func checkPrometheusExamples(t *testing.T, scrape []byte) {
 				t.Errorf("%s uses %s without corresponding synthetic input or exported sample", rule.Alert, name)
 			}
 		}
+	}
+	for alert := range required {
+		t.Errorf("missing rule %s", alert)
 	}
 }

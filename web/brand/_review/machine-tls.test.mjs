@@ -61,7 +61,7 @@ test('machine TLS uses the CA default and only reads enrollment profiles for thi
 test('dual use is explicit and an administrator can navigate to CSR review without an ACME profile', async () => {
   const { panel } = await detail({ role: 'admin', issuer: { ...ca, policy: { ...ca.policy, ekuTemplate: 'tls_both' } } });
   assert.match(panel, /Server and client authentication/);
-  assert.match(panel, /#certificates\/sign-csr/);
+  assert.match(panel, /#certificates\/sign-csr\?machine=ca_1">Request machine certificate/);
   assert.match(panel, /No ACME profile/);
 });
 
@@ -133,4 +133,184 @@ test('the CA list distinguishes AD CS tolerance from a dedicated client CA', () 
   assert.match(list(true), /Server authentication required.*client authentication allowed/);
   assert.match(list(false), /Server authentication only/);
   assert.match(list(false), /TLS client/);
+});
+
+function machineFlow({ role = 'admin', issuer = ca, source = 'vernimp', environment = ca.environment, sample = false } = {}) {
+  const handlers = new Map(), calls = [], approvals = [];
+  const location = { hash: '' };
+  const V = {
+    views: {}, api: { isSample: () => sample, on() {} },
+    actions: { register: (name, action) => handlers.set(name, action) },
+    approvals: { perform: (spec) => approvals.push(spec) },
+    forms: { mount: (_, spec) => { V.form = spec; } },
+  };
+  const ctx = vm.createContext({ window: { Vernimp: V, matchMedia: () => ({}) }, location,
+    document: { addEventListener() {} }, URL, URLSearchParams, Event });
+  for (const script of ['ui', 'views-templates', 'views-issuingca', 'views-acmes', 'app']) {
+    const js = readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8');
+    vm.runInContext(js.replace('function parseRoute(hash)', 'V.parseRoute = parseRoute; function parseRoute(hash)'), ctx);
+  }
+  V.ui.clock.now = () => Date.parse(now);
+  V.app.session = { user: { role } };
+  V.draft = { certificateId: 'draft', caId: ca.id, names: ['node.example.test'], validityDays: 7,
+    environment: issuer.environment, keyType: 'ecdsa-p256' };
+  V.api.call = async (name, options) => {
+    calls.push({ name, options });
+    if (name === 'caProfiles') return { caProfiles: [{ id: ca.id, name: ca.name, environment, source },
+      { id: 'foreign', name: 'Other profile', source: 'adcs' }] };
+    if (name === 'issuingCa') return issuer;
+    if (name === 'prepareCSR' || name === 'csrRequest') {
+      if (V.draft instanceof Error) throw V.draft;
+      return V.draft;
+    }
+    assert.fail('Unexpected call ' + name);
+  };
+  const pemField = { name: 'pem', value: '', dispatchEvent() {}, focus() {} };
+  const host = { isConnected: true, querySelector: () => pemField };
+  pemField.oninput = () => host.oninput({ target: pemField });
+  const upload = {}, error = {};
+  const root = { querySelector: (selector) => ({ '#csr-prepare-form': host, '#csr-upload': upload, '#csr-file-error': error })[selector] };
+  async function visit(hash = '#certificates/sign-csr?machine=ca_1') {
+    const { name, params } = V.parseRoute(hash);
+    const view = V.views[name];
+    V.current.data = await view.load(params);
+    const markup = view.render(V.current.data).text;
+    view.bind?.(root, V.current.data);
+    return markup;
+  }
+  return { V, visit, approvals, calls, location, upload, pemField, error, sign: handlers.get('sign-reviewed-csr') };
+}
+
+test('the selected machine CA is fixed, preparation only saves a draft and explicit signing uses the existing approval', async () => {
+  const issuer = { ...ca, policy: { ...ca.policy, ekuTemplate: 'tls_both', leafValidityDays: 7 } };
+  const { V, visit, approvals, calls, location, sign } = machineFlow({ issuer });
+  const page = await visit();
+  assert.match(page, /Server and client authentication/);
+  assert.match(page, /Lab issuer/);
+  assert.doesNotMatch(page, /Other profile/);
+  assert.match(page, /SCEP, EST and Intune enrollment are unsupported/);
+  const field = (name) => V.form.fields.find((item) => item.name === name);
+  assert.equal(field('caId'), undefined);
+  assert.equal(field('validityDays').value, 7);
+  assert.equal(field('validityDays').max, 7);
+  assert.equal(V.form.cancel.href, '#settings/ca/vernimp/ca_1');
+  const pem = '-----BEGIN CERTIFICATE REQUEST-----\nAA==\n-----END CERTIFICATE REQUEST-----';
+  const values = { machineDnsName: 'node.example.test', pem, validityDays: 7 };
+  assert.equal(field('machineDnsName').validate(values.machineDnsName), '');
+  assert.equal(field('pem').validate(pem), '');
+  V.form.onSuccess(await V.form.onSubmit(values));
+  assert.deepEqual({ ...calls.at(-1).options.body }, { ...values, caId: ca.id });
+  assert.equal(location.hash, '#certificates/sign-csr/draft?machine=ca_1');
+  const review = await visit(location.hash);
+  assert.match(review, /Unsigned draft/);
+  assert.match(review, /node\.example\.test/);
+  assert.match(review, /Server and client authentication/);
+  assert.deepEqual(calls.map((c) => c.name), ['caProfiles', 'issuingCa', 'prepareCSR', 'csrRequest', 'caProfiles', 'issuingCa']);
+  assert.equal(approvals.length, 0);
+  sign();
+  assert.equal(approvals.length, 1);
+  const [approval] = approvals;
+  assert.match(approval.body.text, /Server and client authentication/);
+  assert.deepEqual({ ...approval.question }, { action: 'issue', certificateId: 'draft' });
+  assert.deepEqual(Array.from(approval.subjects, (s) => s.id), ['draft', ca.id]);
+  assert.deepEqual(JSON.parse(JSON.stringify(approval.request())), ['signCSR', { params: { id: 'draft' }, body: {} }]);
+  let signedPage;
+  V.app.reload = async () => { signedPage = await visit(location.hash); };
+  V.draft = { ...V.draft, versionId: 'version', certificateId: 'inventory' };
+  await approval.after();
+  assert.match(signedPage, /Certificate signed/);
+  assert.match(signedPage, /csr-requests\/draft\/certificate\/pem/);
+  assert.match(signedPage, /#certificates\/inventory/);
+  assert.doesNotMatch(signedPage, /Sign certificate…|sign-reviewed-csr/);
+  sign();
+  assert.equal(approvals.length, 1);
+});
+
+test('a synthetic production draft names the environment and requires a separate single-use approval', async () => {
+  const { visit, calls, approvals, sign } = machineFlow({ issuer: { ...ca, environment: 'production' }, environment: 'production' });
+  assert.match(await visit(), /Signing in production requires single-use approval/);
+  const page = await visit('#certificates/sign-csr/draft?machine=ca_1');
+  assert.match(page, /Client authentication only/);
+  assert.match(page, /Production signing requires single-use approval/);
+  assert.equal(approvals.length, 0);
+  sign();
+  assert.deepEqual(Array.from(approvals[0].subjects, (s) => s.environment), ['production', 'production']);
+  assert.equal(approvals[0].silentWhenFree, undefined);
+  assert.ok(calls.every(({ name }) => ['caProfiles', 'issuingCa', 'csrRequest'].includes(name)));
+});
+
+test('unknown, mismatched and unavailable machine profiles never fall back to unrestricted CSR selection', async () => {
+  for (const [options, id] of [
+    [{}, ''], [{}, 'missing'], [{}, 'foreign'], [{ sample: true }], [{ source: 'adcs' }],
+    [{ issuer: { ...ca, id: 'other' } }], [{ issuer: { ...ca, environment: 'production' } }],
+    [{ issuer: { ...ca, policy: null } }], [{ issuer: { ...ca, activeGeneration: 0 } }],
+    [{ issuer: { ...ca, policy: { ...ca.policy, ekuTemplate: 'tls_server' } } }],
+  ]) {
+    const { V, visit } = machineFlow(options);
+    assert.match(await visit('#certificates/sign-csr?machine=' + (id ?? ca.id)), /Machine request unavailable/);
+    assert.equal(V.form, undefined);
+  }
+  for (const role of ['operator', 'viewer', 'scoped']) {
+    const { V, visit, calls, sign, approvals } = machineFlow({ role });
+    assert.match(await visit(), /Administrator access required/);
+    assert.equal(V.form, undefined);
+    assert.equal(calls.length, 0);
+    await visit('#certificates/sign-csr/draft?machine=ca_1');
+    sign();
+    assert.equal(approvals.length, 0);
+  }
+});
+
+test('machine input rejects broad identities, key files, mixed blocks and oversized uploads locally', async () => {
+  const { V, visit, upload, pemField, error, calls } = machineFlow();
+  await visit();
+  const field = (name) => V.form.fields.find((item) => item.name === name);
+  for (const name of ['*.example.test', '127.0.0.1', 'node', 'node.test.', 'user@example.test', 'node.test,alias.test']) {
+    assert.ok(field('machineDnsName').validate(name));
+  }
+  const key = '-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----';
+  const csr = '-----BEGIN CERTIFICATE REQUEST-----\nAA==\n-----END CERTIFICATE REQUEST-----';
+  pemField.value = key;
+  pemField.oninput();
+  assert.equal(pemField.value, '');
+  assert.match(error.textContent, /Private key removed/);
+  pemField.value = csr;
+  for (const pem of [key, csr + '\n' + key, key + '\n' + csr, csr + '\n' + csr, 'invalid']) {
+    assert.ok(field('pem').validate(pem));
+    upload.files = [{ size: pem.length, text: async () => pem }];
+    await upload.onchange();
+    assert.equal(pemField.value, '');
+    assert.match(error.textContent, /one PEM certificate request/);
+    assert.doesNotMatch(error.textContent, /AA==/);
+  }
+  upload.files = [{ size: 16385, text: () => assert.fail('oversized file read') }];
+  await upload.onchange();
+  assert.match(error.textContent, /16 KiB/);
+  let finish;
+  upload.files = [{ size: csr.length, text: () => new Promise((resolve) => { finish = resolve; }) }];
+  const pending = upload.onchange();
+  pemField.value = 'new input';
+  pemField.oninput();
+  finish(csr);
+  await pending;
+  assert.equal(pemField.value, 'new input');
+  assert.deepEqual(calls.map((c) => c.name), ['caProfiles', 'issuingCa']);
+});
+
+test('mismatched and expired drafts cannot open approval and access errors propagate', async () => {
+  const { V, visit, approvals, sign } = machineFlow();
+  const review = '#certificates/sign-csr/draft?machine=ca_1';
+  const draft = V.draft;
+  for (const change of [{ caId: 'other' }, { certificateId: 'other' }, { environment: 'production' },
+    { validityDays: 46 }, { names: ['*.example.test'] }, { names: ['node.test', 'alias.test'] }]) {
+    V.draft = { ...draft, ...change };
+    assert.match(await visit(review), /Request unavailable/);
+    sign();
+  }
+  V.draft = Object.assign(new Error('internal detail'), { status: 404 });
+  assert.match(await visit(review), /expire after 24 hours/);
+  sign();
+  assert.equal(approvals.length, 0);
+  V.draft.status = 403;
+  await assert.rejects(visit(review), (error) => error === V.draft);
 });

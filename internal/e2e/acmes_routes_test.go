@@ -117,6 +117,14 @@ func exerciseACMESRoutes(t *testing.T, w *world) {
 	admin.must(200, "POST", scoped+"/activate", nil)
 	binding := admin.must(201, "POST", scoped+"/eab", map[string]any{"label": "Routes client"})
 	admin.must(200, "GET", scoped+"/eab", nil)
+	preview := admin.must(200, "POST", scoped+"/cert-manager", map[string]any{
+		"namespace": "enrollment", "name": "route", "dnsName": host, "keyType": "ecdsa-p256",
+		"accountSecret": "account", "tlsSecret": "route-tls", "eabId": binding["id"], "eabSecret": "binding", "systemTrust": true,
+		"rfc2136": map[string]string{"serverIp": "10.20.30.53", "keyName": "update.example.test", "secret": "dns-update"},
+	})
+	if preview["issuer"] == nil || preview["certificate"] == nil {
+		t.Fatal("missing cert-manager resources")
+	}
 	directory := cfg["directory"].(string)
 	base := strings.TrimSuffix(directory, "/directory")
 	client := *w.srv.Client()

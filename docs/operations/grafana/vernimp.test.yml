@@ -1,0 +1,102 @@
+# The Go test compares these expanded expressions with the dashboard.
+evaluation_interval: 1m
+tests:
+  - name: Selected instances, missing data and stale samples
+    interval: 1m
+    input_series:
+      - series: 'up{job="vernimp",instance="lab"}'
+        values: '1 1'
+      - series: 'vernimp_build_info{job="vernimp",instance="lab",version="test"}'
+        values: '1 1'
+      - series: 'vernimp_certificate_expiry_days{job="vernimp",instance="lab",id="crt",name="Example"}'
+        values: '2 -1'
+      - series: 'vernimp_worker_last_poll_age_seconds{job="vernimp",instance="lab",id="host"}'
+        values: '90 601'
+      - series: 'vernimp_open_alerts{job="vernimp",instance="lab",condition="deploy_failed"}'
+        values: '1 2'
+      - series: 'vernimp_certificates{job="vernimp",instance="lab",state="expired"}'
+        values: '0 1'
+      - series: 'up{job="vernimp",instance="quiet"}'
+        values: '1 1'
+      - series: 'vernimp_build_info{job="vernimp",instance="quiet",version="test"}'
+        values: '1 1'
+      - series: 'vernimp_open_alerts{job="vernimp",instance="quiet",condition="deploy_failed"}'
+        values: '1 stale'
+      - series: 'up{job="vernimp",instance="failed"}'
+        values: '1 0'
+      - series: 'vernimp_build_info{job="vernimp",instance="failed",version="test"}'
+        values: '1 stale'
+      - series: 'up{job="vernimp",instance="wrong"}'
+        values: '1 1'
+      # A partial response must not make these rows look current.
+      - series: 'vernimp_open_alerts{job="vernimp",instance="wrong",condition="deploy_failed"}'
+        values: '1 1'
+      - series: 'vernimp_certificate_expiry_days{job="vernimp",instance="wrong",id="crt"}'
+        values: '2 2'
+      - series: 'vernimp_worker_last_poll_age_seconds{job="vernimp",instance="wrong",id="host"}'
+        values: '90 90'
+      - series: 'vernimp_certificates{job="vernimp",instance="wrong",state="active"}'
+        values: '1 1'
+      - series: 'vernimp_build_info{job="other",instance="wrong",version="test"}'
+        values: '1 1'
+      - series: 'up{job="vernimp",instance="gone"}'
+        values: '1 stale'
+      - series: 'up{job="vernimp",instance="excluded"}'
+        values: '1 1'
+      - series: 'vernimp_build_info{job="vernimp",instance="excluded",version="test"}'
+        values: '1 1'
+    promql_expr_test:
+      - expr: &status |
+          ((1 * up{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"}) and on (job, instance) (vernimp_build_info{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"} == 1))
+          or on (job, instance) (2 * up{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"})
+          or on (job, instance) (3 * present_over_time(up{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"}[24h]))
+          or on (job, instance) (4 * absent_over_time(up{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"}[24h]))
+        eval_time: 1m
+        exp_samples:
+          - {labels: '{job="vernimp",instance="lab"}', value: 1}
+          - {labels: '{job="vernimp",instance="quiet"}', value: 1}
+          - {labels: '{job="vernimp",instance="failed"}', value: 0}
+          - {labels: '{job="vernimp",instance="wrong"}', value: 2}
+          - {labels: '{job="vernimp",instance="gone"}', value: 3}
+      - expr: |
+          (sum by (job, instance) (vernimp_open_alerts{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"}) or on (job, instance) (0 * up{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"}))
+          and on (job, instance) ((up{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"} == 1) and on (job, instance) (vernimp_build_info{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"} == 1))
+        eval_time: 1m
+        exp_samples:
+          - {labels: '{job="vernimp",instance="lab"}', value: 2}
+          - {labels: '{job="vernimp",instance="quiet"}', value: 0}
+      - expr: |
+          min by (job, instance, id) (vernimp_certificate_expiry_days{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"})
+          and on (job, instance) ((up{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"} == 1) and on (job, instance) (vernimp_build_info{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"} == 1))
+        eval_time: 1m
+        exp_samples:
+          - {labels: '{job="vernimp",instance="lab",id="crt"}', value: -1}
+      - expr: |
+          max by (job, instance, id) (vernimp_worker_last_poll_age_seconds{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"})
+          and on (job, instance) ((up{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"} == 1) and on (job, instance) (vernimp_build_info{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"} == 1))
+        eval_time: 1m
+        exp_samples:
+          - {labels: '{job="vernimp",instance="lab",id="host"}', value: 601}
+      - expr: |
+          sum by (job, instance, condition) (vernimp_open_alerts{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"})
+          and on (job, instance) ((up{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"} == 1) and on (job, instance) (vernimp_build_info{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"} == 1))
+        eval_time: 1m
+        exp_samples:
+          - {labels: '{job="vernimp",instance="lab",condition="deploy_failed"}', value: 2}
+      - expr: |
+          sum by (job, instance, state) (vernimp_certificates{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"})
+          and on (job, instance) ((up{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"} == 1) and on (job, instance) (vernimp_build_info{job="vernimp",instance=~"(lab|quiet|failed|wrong|gone)"} == 1))
+        eval_time: 1m
+        exp_samples:
+          - {labels: '{job="vernimp",instance="lab",state="expired"}', value: 1}
+
+  - name: No history for the selected instances
+    interval: 1m
+    input_series:
+      - series: 'up{job="other",instance="lab"}'
+        values: '1 1'
+    promql_expr_test:
+      - expr: *status
+        eval_time: 1m
+        exp_samples:
+          - {labels: '{job="vernimp"}', value: 4}

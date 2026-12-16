@@ -7,8 +7,9 @@
   const profileHome = '#settings/acme';
   const csrHome = '#certificates/sign-csr';
   const profileHref = (id) => profileHome + '/' + encodeURIComponent(id);
-  // Exactly 96 KiB is accepted; the server applies its own limit as well.
+  // Keep the generic file reader's limit separate from the server's PEM limit.
   const csrFileLimit = 96 * 1024;
+  const pemLimit = 16 * 1024;
   const csrHref = (id) => csrHome + '/' + encodeURIComponent(id);
   const load = (name, id) => api.call(name, id ? { params: { id } } : {});
   const profileNav = { section: 'settings', parent: ['settings/acme', 'ACME enrollment'] };
@@ -36,7 +37,9 @@
     load: () => api.isSample() ? { profiles: [] } : load('acmeProfiles'),
     render({ profiles }) {
       const add = may('manage') ? linkButton('New ACME profile', profileHome + '/new', 'primary') : '';
-      return html`${V.settingsTitle('acme', 'Set policy for clients that enroll and renew through ACME.', html`${add}${V.issuanceSettingsButton?.()}`)}
+      const help = may('manage') && !api.isSample() && profiles.some((p) => ['lab', 'staging'].includes(p.environment))
+        ? ' Open a lab or staging profile to preview cert-manager resources.' : '';
+      return html`${V.settingsTitle('acme', 'Set policy for clients that enroll and renew through ACME.' + help, html`${add}${V.issuanceSettingsButton?.()}`)}
         ${panel('Profiles', profiles.length ? table(['Profile', 'Identifiers', fit('Challenges'), fit('Environment')],
           profiles.map((p) => [
             html`<a href="${profileHref(p.id)}"><strong>${p.name}</strong></a>`,
@@ -125,6 +128,7 @@
               k.accountId || '–', dateTime(k.createdAt),
               !k.revoked && button('Revoke…', { action: 'revoke-acme-eab', data: { id: k.id } }),
             ]), 'EAB credentials') : empty('No EAB credentials', 'Create an EAB credential to enroll the first client.')}`, { count: keys.length })}
+        ${admin && V.certManager?.panel(p, ca, keys, keyChoices)}
         ${panel('Accounts', accounts.length ? table(['Account', 'Contact', fit('Status'), fit('Created'), ''],
           accounts.map((a) => [
             html`<strong class="break">${a.id}</strong><small class="break">${a.thumbprint}</small>`,
@@ -146,6 +150,7 @@
   }
 
   V.actions.register('copy-acme-directory', () => copy($('#acme-directory').textContent, 'Directory URL'));
+  V.actions.register('preview-cert-manager', () => V.certManager.open(V.current.data, keyChoices));
 
   function profileApproval(profile, ca, action) {
     const ref = { type: 'acme_profile', id: profile.id };
@@ -170,7 +175,7 @@
     });
   });
 
-  function showEAB(result) {
+  function showEAB(result, refresh) {
     const root = openModal(html`<h2 id="modal-title">EAB credential created</h2>
       <p>Copy these values into the ACME client. The HMAC key is shown once.</p>
       <dl class="facts">
@@ -185,7 +190,15 @@
     const value = $('#acme-eab-value', root);
     value.textContent = result.hmacKey;
     result.hmacKey = '';
-    root.closest('dialog').addEventListener('close', () => { value.textContent = ''; }, { once: true });
+    const dialog = root.closest('dialog');
+    function finish() {
+      // The approval dialog can still have a queued close event after reuse.
+      if (dialog.open && value.isConnected) return;
+      dialog.removeEventListener('close', finish);
+      value.textContent = '';
+      refresh();
+    }
+    dialog.addEventListener('close', finish);
     $('#copy-acme-key-id', root).onclick = () => copy($('#acme-eab-id', root).textContent, 'Key ID');
     const copyKey = $('#copy-acme-hmac', root);
     copyKey.onclick = () => copy(value.textContent, 'HMAC key');
@@ -195,6 +208,14 @@
 
   V.actions.register('new-acme-eab', () => {
     const { profile, ca } = V.current.data;
+    const session = V.app.session;
+    const current = () => !V.app.expired && V.app.session === session && V.current.data?.profile?.id === profile.id;
+    const refresh = () => { if (current()) void V.app.reload(); };
+    function handoff(result, connected) {
+      if (connected && current()) return showEAB(result, refresh);
+      result.hmacKey = '';
+      refresh();
+    }
     const production = profile.environment === 'production';
     const root = openModal(html`<h2 id="modal-title">Create EAB credential</h2>
       <p>One account can register with this credential and request certificates within ${profile.name}’s policy.</p>
@@ -217,14 +238,11 @@
           body: html`<p>The credential for ${body.label} allows one account to enroll and renew for ${body.grantDays} days. You can revoke this grant from Approvals.</p>`,
           confirm: 'Create credential',
           request: () => ['createACMEKey', options],
-          after(result) { showEAB(result); void V.app.reload(); },
+          after(result) { handoff(result, true); },
         });
       },
       onSuccess(result) {
-        if (production) return;
-        if (field.isConnected) showEAB(result);
-        else result.hmacKey = '';
-        void V.app.reload();
+        if (!production) handoff(result, field.isConnected);
       },
     });
     field.querySelector('input').focus();
@@ -297,57 +315,129 @@
       () => api.call('deactivateACMEAccount', { params: { id: profile.id, account: el.dataset.id }, body: {} }));
   });
 
+  function machineNameProblem(name) {
+    if (!name || name.length > 253 || name.endsWith('.') || /^\d+(\.\d+){3}$/.test(name)
+        || V.templates.dnsProblem([name], { allowWildcard: false })) {
+      return 'Enter one full DNS name, such as node01.example.test. Leave out wildcards, IP addresses and the final dot.';
+    }
+    return '';
+  }
+
+  function pemProblem(value) {
+    const pem = value.trim();
+    if (pem.length > pemLimit) return 'Choose a PEM request of 16 KiB or less.';
+    if (!/^-----BEGIN CERTIFICATE REQUEST-----[ \t]*\r?\n[A-Za-z0-9+/=\r\n]+\r?\n-----END CERTIFICATE REQUEST-----$/.test(pem)) {
+      return 'Use one PEM certificate request. Keep private keys and certificates out of this field.';
+    }
+    return '';
+  }
+
+  // The URL selects a profile, never a permission or an identity. Resolve it
+  // against the server's list before requesting the current CA policy.
+  async function machineProfile(profiles, id) {
+    const profile = profiles.find((p) => p.id === id && p.source === 'vernimp');
+    const unavailable = { blocker: 'Choose an existing VERNIMP CA with a client authentication policy.' };
+    if (!id || !profile || api.isSample()) return unavailable;
+    const issuer = await load('issuingCa', id);
+    if (issuer.id !== id || issuer.environment !== profile.environment) return unavailable;
+    const blocker = V.issuingCA.machineTLSBlocker(issuer);
+    return blocker ? { blocker } : { issuer };
+  }
+
+  function machineSummary(ca) {
+    return html`<dl class="facts">
+      <div><dt>Issuing CA</dt><dd class="break">${ca.name}</dd></div>
+      <div><dt>Certificate use</dt><dd>${V.issuingCA.machineUse(ca)}</dd></div>
+      <div><dt>Allowed DNS names</dt><dd class="break">${ca.policy.allowedNamePatterns?.join(', ') || 'As permitted by the CA chain'}</dd></div>
+    </dl>
+    <p>Generate the key on the machine. Its CSR needs one DNS subject alternative name. Omit the subject or use that name as the common name.</p>
+    <p>Review saves an unsigned draft for 24 hours. ${ca.environment === 'production' && 'Signing in production requires single-use approval.'}</p>
+    <p class="muted">SCEP, EST and Intune enrollment are unsupported.</p>`;
+  }
+
+  const csrTitle = ({ machine }) => machine ? 'Request machine certificate' : 'Sign a CSR';
   views['csr-new'] = {
     ...certNav,
-    title: 'Sign a CSR',
+    title: csrTitle,
     form: true,
-    load: () => load('caProfiles'),
-    render({ caProfiles }) {
-      if (!may('sign_csr')) return adminOnly('Sign a CSR', 'sign_csr');
-      return html`${title('Sign a CSR')}
-        ${panel('Certificate request', issuingChoices(caProfiles).length ?
-          html`<div class="field"><label for="csr-upload">Upload a PEM request</label>
-          <input type="file" id="csr-upload" accept=".csr,.pem"><p class="error-text" role="alert" id="csr-file-error"></p></div>
-          <div id="csr-prepare-form"></div>` :
-          empty('No issuing CA', 'Create and activate a VERNIMP issuing CA first.', linkButton('Certificate authorities', '#settings/ca')), { id: 'csr-prepare-title' })}`;
+    async load({ machine } = {}) {
+      if (!may('sign_csr')) return { machine: machine !== undefined };
+      const { caProfiles } = await load('caProfiles');
+      if (machine === undefined) return { caProfiles };
+      return { machine: true, ...await machineProfile(caProfiles, machine) };
     },
-    bind(root, { caProfiles }) {
+    render(data) {
+      const { caProfiles, issuer, blocker } = data;
+      const heading = csrTitle(data);
+      if (!may('sign_csr')) return adminOnly(heading, 'sign_csr');
+      if (blocker) return html`${title(heading)}${panel('Check the issuing CA', empty('Machine request unavailable', blocker,
+        linkButton('Certificate authorities', '#settings/ca')))}`;
+      return html`${title(heading, null, issuer && environment(issuer.environment))}
+        ${panel('Certificate request', (issuer || issuingChoices(caProfiles).length) ?
+          html`${issuer && machineSummary(issuer)}
+          <div class="field"><label for="csr-upload">Upload a PEM request</label>
+          <input type="file" id="csr-upload" accept=".csr,.pem" aria-describedby="csr-file-error"><p class="error-text" role="alert" id="csr-file-error"></p></div>
+          <div id="csr-prepare-form"></div>` :
+          empty('No issuing CA', 'Create and activate a VERNIMP issuing CA first.', linkButton('Certificate authorities', '#settings/ca')),
+          { id: 'csr-prepare-title', tone: issuer && 'machine-csr' })}`;
+    },
+    bind(root, { caProfiles, issuer, blocker }) {
+      if (blocker || !may('sign_csr')) return;
       const host = $('#csr-prepare-form', root);
       if (!host) return;
+      const max = issuer ? issuer.policy.leafValidityDays : 10950;
       V.forms.mount(host, {
         id: 'csr-prepare',
         labelledBy: 'csr-prepare-title',
         submit: 'Review request',
-        cancel: { href: '#certificates' },
+        cancel: { href: issuer ? V.issuingCA.href(issuer.id) : '#certificates' },
         fields: [
-          { name: 'caId', label: 'Issuing CA', type: 'select', required: true, options: issuingChoices(caProfiles) },
-          { name: 'validityDays', label: 'Validity (days)', type: 'number', min: 1, max: 10950, value: 30, required: true },
-          { name: 'pem', label: 'PEM certificate signing request', type: 'textarea', rows: 9, mono: true, required: true,
+          issuer ? { name: 'machineDnsName', label: 'Expected machine DNS name', required: true, validate: machineNameProblem,
+            hint: 'Check the name against your machine inventory. VERNIMP compares it with the signed request.' }
+            : { name: 'caId', label: 'Issuing CA', type: 'select', required: true, options: issuingChoices(caProfiles) },
+          { name: 'validityDays', label: 'Validity (days)', type: 'number', min: 1, max, value: Math.min(30, max), required: true,
+            hint: issuer && 'Request up to ' + max + ' days. The chain can shorten this period.' },
+          { name: 'pem', label: 'PEM certificate signing request', type: 'textarea', rows: 9, mono: true, required: true, transient: true, validate: pemProblem,
             hint: 'Paste the CSR or upload a file. The private key stays with the requester.' },
         ],
-        onSubmit: (body) => api.call('prepareCSR', { body }),
-        onSuccess: (result) => { location.hash = csrHref(result.certificateId); },
+        onSubmit: (body) => api.call('prepareCSR', { body: issuer ? { ...body, caId: issuer.id } : body }),
+        onSuccess: (result) => {
+          if (host.isConnected) location.hash = csrHref(result.certificateId) + (issuer ? '?machine=' + encodeURIComponent(issuer.id) : '');
+        },
       });
       const upload = $('#csr-upload', root);
+      let uploadRevision = 0;
+      host.oninput = ({ target }) => {
+        if (target.name !== 'pem') return;
+        uploadRevision++;
+        const key = /-----BEGIN [^-\r\n]*PRIVATE KEY-----/.test(target.value);
+        if (key) target.value = '';
+        $('#csr-file-error', root).textContent = key ? 'Private key removed. Paste only the PEM certificate request.' : '';
+      };
       upload.onchange = async () => {
         const [file] = upload.files;
         if (!file) return;
+        // A failed replacement must not leave the previous CSR ready to send.
+        const field = host.querySelector('textarea[name="pem"]');
+        field.value = '';
+        const revision = ++uploadRevision;
         const error = $('#csr-file-error', root);
         error.textContent = '';
         upload.value = '';
-        if (file.size > csrFileLimit) {
-          error.textContent = 'This file is larger than 96 KiB. Choose a PEM CSR file of 96 KiB or less.';
+        if (file.size > (issuer ? pemLimit : csrFileLimit)) {
+          error.textContent = issuer ? 'Choose a PEM request of 16 KiB or less.' : 'This file is larger than 96 KiB. Choose a PEM CSR file of 96 KiB or less.';
           return;
         }
         let pem;
         try {
           pem = await file.text();
         } catch {
-          if (host.isConnected) error.textContent = 'This file could not be read. Choose it again, or paste the CSR into the field below.';
+          if (host.isConnected && revision === uploadRevision) error.textContent = 'This file could not be read. Choose it again, or paste the CSR into the field below.';
           return;
         }
-        if (!host.isConnected) return;
-        const field = host.querySelector('textarea[name="pem"]');
+        if (!host.isConnected || revision !== uploadRevision) return;
+        error.textContent = pemProblem(pem);
+        if (error.textContent) return;
         field.value = pem;
         field.dispatchEvent(new Event('input', { bubbles: true }));
         field.focus();
@@ -358,34 +448,68 @@
   views['csr-review'] = {
     ...certNav,
     title: 'Review CSR',
-    async load({ id }) {
-      const [{ caProfiles }, request] = await Promise.all([load('caProfiles'), load('csrRequest', id)]);
-      return { request, requestId: id, ca: caProfiles.find((profile) => profile.id === request.caId) };
+    async load({ id, machine }) {
+      const request = await load('csrRequest', id).catch((error) => {
+        if (error.status !== 404 || machine === undefined) throw error;
+        return null;
+      });
+      if (!request) return { missing: true };
+      const { caProfiles } = await load('caProfiles');
+      const ca = caProfiles.find((profile) => profile.id === request.caId);
+      const data = { request, requestId: id, ca };
+      if (machine === undefined) return data;
+      if (machine !== request.caId || request.names.length !== 1 || machineNameProblem(request.names[0])) {
+        return { ...data, blocker: 'Check the request address. The CA or DNS identity does not match this machine request.' };
+      }
+      // Renewal may return an existing inventory ID. Downloads always use
+      // the original request ID, even after the issuer expires.
+      if (request.versionId) return { ...data, machine: true };
+      if (request.certificateId !== id || ca?.environment !== request.environment) {
+        return { ...data, blocker: 'The request or CA environment has changed. Check the issuing CA and start again.' };
+      }
+      const profile = await machineProfile(caProfiles, machine);
+      if (profile.issuer && request.validityDays > profile.issuer.policy.leafValidityDays) {
+        return { ...data, blocker: 'The requested validity exceeds the CA limit. Prepare a shorter request.' };
+      }
+      return { ...data, machine: true, ...profile };
     },
-    render({ request: r, requestId, ca }) {
+    render({ request: r, requestId, ca, issuer, machine, blocker, missing }) {
+      if (missing || blocker) return html`${title('Review machine request')}
+        ${panel('Request unavailable', empty(missing ? 'Request not found' : 'Check the request',
+          blocker || 'Unsigned drafts expire after 24 hours. Check the address and certificate inventory before preparing another request.',
+          linkButton('Certificates', '#certificates')))}`;
       const id = encodeURIComponent(r.certificateId);
       const file = (format) => '/api/v1/csr-requests/' + encodeURIComponent(requestId) + '/certificate/' + format;
-      return html`${title(r.versionId ? 'Certificate signed' : 'Review CSR', null, environment(r.environment))}
+      return html`${title(r.versionId ? 'Certificate signed' : machine ? 'Review machine request' : 'Review CSR', null, environment(r.environment))}
         ${panel('Certificate details', html`<dl class="facts">
-          <div><dt>DNS names</dt><dd>${r.names.join(', ')}</dd></div>
-          <div><dt>Issuing CA</dt><dd>${ca?.name || r.caId}</dd></div>
+          <div><dt>${machine ? 'Machine DNS name' : 'DNS names'}</dt><dd class="break">${r.names.join(', ')}</dd></div>
+          <div><dt>Issuing CA</dt><dd class="break">${ca?.name || r.caId}</dd></div>
+          ${issuer && html`<div><dt>Certificate use</dt><dd>${V.issuingCA.machineUse(issuer)}</dd></div>`}
           <div><dt>Requested validity</dt><dd>${r.validityDays} days</dd></div>
           <div><dt>Public key type</dt><dd>${r.keyType}</dd></div>
         </dl>
+        ${machine && (r.versionId
+          ? html`<p>Install the certificate with the original key on the machine. Test mutual TLS with the receiving service and plan a fresh CSR before expiry.</p>`
+          : html`<p><strong>Unsigned draft.</strong> Check the DNS name against your inventory and confirm that the machine may use the certificate for the purpose shown.
+            ${r.environment === 'production' && 'Production signing requires single-use approval.'}</p>
+            <p>Drafts expire 24 hours after preparation. If signing is interrupted, reload this page to check the status before trying again.</p>`)}
         <div class="form-actions">
           ${r.versionId ? html`${linkButton('Download PEM chain', file('pem'), 'primary')}
             ${linkButton('Download DER certificate', file('der'))}${linkButton('View certificate', '#certificates/' + id)}` :
             button('Sign certificate…', { action: 'sign-reviewed-csr', tone: 'primary', allowed: may('sign_csr'), reason: roleReason('sign_csr') })}
-        </div>`)}`;
+          ${issuer && may('sign_csr') && linkButton('Start over', csrHome + '?machine=' + encodeURIComponent(issuer.id))}
+        </div>`, { tone: machine && 'machine-csr' })}`;
     },
   };
 
   V.actions.register('sign-reviewed-csr', () => {
-    const { request: r, ca } = V.current.data;
+    const { request: r, ca, issuer, blocker } = V.current.data;
+    if (!may('sign_csr') || !r || r.versionId || blocker) return;
     const certificate = { type: 'certificate', id: r.certificateId, name: r.names.join(', '), environment: r.environment };
     return V.approvals.perform({
       heading: 'Sign a certificate for ' + r.names[0],
-      body: html`<p>${r.names.join(', ')} · ${r.validityDays} days · ${r.keyType}</p>`,
+      body: html`<p class="break">${r.names.join(', ')} · ${r.validityDays} days · ${r.keyType}</p>
+        ${issuer && html`<p>${V.issuingCA.machineUse(issuer)}. The private key stays on the machine.</p>`}`,
       question: { action: 'issue', certificateId: r.certificateId },
       subjects: [certificate, { type: 'ca_profile', id: r.caId, name: ca?.name || r.caId, environment: r.environment }],
       confirmObject: { type: 'certificate', id: r.certificateId },

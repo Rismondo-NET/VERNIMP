@@ -535,7 +535,10 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 			for _, b := range bindings {
 				if p.BindingID == b.ID && bindingKey(planned) == bindingKey(Binding{Kind: b.Kind, Params: b.Params}) {
 					current = true
-					if o.Binding != nil && bindingKey(*o.Binding) == bindingKey(planned) {
+					if o.Binding != nil && bindingKey(*o.Binding) == bindingKey(planned.AgentSelection()) {
+						if !h.acceptsBinding(planned) {
+							return ErrConflict
+						}
 						found = true
 					}
 					break

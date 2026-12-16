@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"slices"
 	"unicode/utf8"
 
@@ -77,6 +78,19 @@ func validLinuxReceiptKeys(scope *linuxbinding.HostScope, keys []string) bool {
 		!slices.ContainsFunc(keys, func(key string) bool { return !fingerprint(key) })
 }
 
+// AgentSelection projects a saved binding onto the unchanged agent protocol.
+// Never apply this to agent responses or when comparing two stored grants.
+func (b Binding) AgentSelection() Binding {
+	if b.Kind == linuxbinding.Generic {
+		switch b.Params[linuxbinding.ProbeOption] {
+		case linuxbinding.SMTPStartTLS, "tls":
+			b.Params = maps.Clone(b.Params)
+			delete(b.Params, linuxbinding.ProbeOption)
+		}
+	}
+	return b
+}
+
 func linuxRemovedReceipts(ctx context.Context, tx *sql.Tx, connection string, keys []string) ([]string, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -99,7 +113,7 @@ func linuxRemovedReceipts(ctx context.Context, tx *sql.Tx, connection string, ke
 		if err := json.Unmarshal([]byte(params), &b.Params); err != nil {
 			return nil, err
 		}
-		encoded, err := json.Marshal(b)
+		encoded, err := json.Marshal(b.AgentSelection())
 		if err != nil {
 			return nil, err
 		}

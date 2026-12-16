@@ -751,7 +751,7 @@ function pemBindingFixture() {
     view.bind({ querySelector: () => ({}) }, await view.load({ id: consumer.id }), {});
     return { form, fields: (values = {}) => Object.fromEntries(form.fields({ kind: kind.kind, ...values }).map(f => [f.name, f])) };
   };
-  return { bind, scope, host, kind, consumer };
+  return { bind, scope, host, kind, consumer, manifest, V };
 }
 
 test('PEM suggestions need manifest metadata and matching scope from the active Linux host', async () => {
@@ -826,6 +826,160 @@ test('PEM templates isolate drafts, validate paths and direct TLS, and pair only
       params: { unit: t.unit, fullchain_path: '/etc/tls/direct/fullchain.pem', key_path: '/etc/tls/private/server.key',
         ...(t.key_owner === 'service' ? { key_uid: '1234' } : {}) } });
   }
+});
+
+function proxyBindingFixture() {
+  const fixture = pemBindingFixture();
+  const { kind, scope } = fixture;
+  fixture.manifest.capabilities.receives_private_key = true;
+  kind.endpoint_optional = false;
+  kind.pem_templates = ['Envoy', 'Traefik'].map(name => ({
+    label: name + ' HTTPS', unit: name.toLowerCase() + '.service', port: 443, key_owner: 'service',
+    proxy_listener: true, guidance: 'Check the local configuration for ' + name + '.',
+  }));
+  scope.units = kind.pem_templates.map(t => t.unit);
+  return fixture;
+}
+
+test('Add consumer and the binding editor suggest only matching proxy templates', async () => {
+  const { kind, host, scope, bind, manifest } = proxyBindingFixture();
+  const V = consoleFor('admin', ['model', 'views-certs']);
+  let form;
+  V.forms = { mount: (_, spec) => { form = spec; } };
+  const adapters = [manifest];
+  const connectionProfiles = [{ adapter: 'worker', id: 'p' }];
+  V.views['consumer-new'].bind({}, { adapters, connectionProfiles, hosts: [host] }, {}, { host: {} });
+  const summary = () => form.summary({ adapter: 'worker' }).text ?? '';
+  const offered = async () => (await bind()).fields().pemTemplate?.options.map(o => o.value).join(',');
+  assert.match(summary(), /Other systemd service.*Service template.*Envoy HTTPS, Traefik HTTPS/s);
+  assert.equal(await offered(), 'envoy.service,traefik.service');
+  scope.pkcs12_units = ['envoy.service'];
+  assert.doesNotMatch(summary(), /Envoy/);
+  assert.equal(await offered(), 'traefik.service');
+  scope.openclaw_units = ['traefik.service'];
+  assert.doesNotMatch(summary(), /Envoy|Traefik/);
+  assert.equal(await offered(), undefined);
+  scope.pkcs12_units = scope.openclaw_units = [];
+  for (const [object, key, value] of [
+    [manifest.capabilities, 'receives_private_key', false], [manifest.capabilities, 'async_external_actor', false],
+    [host, 'state', 'suspended'], [host, 'connection_profile_id', 'other'], [scope, 'paths', []],
+    [scope, 'units', ['other.service', 'envoy-alt.service']], [kind, 'agent_platform', 'windows'],
+    [kind, 'endpoint_optional', true], [kind, 'endpoint_optional', undefined], [kind, 'read_back_only', true],
+    [kind, 'endpoint_from_target', true], [kind, 'pem_templates', undefined],
+    ...['unit', 'fullchain_path', 'key_path', 'key_uid'].map(p => [kind, 'params', kind.params.filter(name => name !== p)]),
+  ]) {
+    const saved = object[key];
+    object[key] = value;
+    assert.doesNotMatch(summary(), /Envoy|Traefik/, key);
+    assert.equal(await offered(), undefined, key);
+    object[key] = saved;
+  }
+  scope.paths = [];
+  assert.match((await bind()).fields().kind.hint, /No matching service template.*Hosts/);
+});
+
+test('proxy templates preserve the chosen TLS listeners and SNI without copying a manual or previous endpoint', async () => {
+  const { kind, bind, scope, V } = proxyBindingFixture();
+  const { form, fields } = await bind();
+  const v = { kind: kind.kind, certificateId: 'cert', 'param.unit': 'other.service', 'param.test': 'unused',
+    endpoints: [{ host: 'backend.example.test', port: 25 }], 'choice-option-probe_protocol': 'smtp_starttls' };
+  for (const t of kind.pem_templates) {
+    v.pemTemplate = t.unit;
+    const prefix = 'pem.' + t.unit + '.';
+    const f = fields(v);
+    assert.equal(f.pemTemplate.hint, t.guidance);
+    assert.equal(f['param.unit'], undefined);
+    for (const key of ['fullchain_path', 'key_path', 'key_uid']) {
+      assert.ok(f[prefix + key].required);
+      assert.equal(f[prefix + key].value, undefined);
+    }
+    assert.ok(f[prefix + 'key_uid'].validate('0'));
+    const check = f[prefix + 'endpoints'];
+    assert.ok(check.required);
+    assert.match(check.hint, /client-facing.*direct TLS.*SNI.*live check/);
+    assert.deepEqual(JSON.parse(JSON.stringify(check.value)), [{ host: '', port: 443 }]);
+    const name = t.unit.split('.')[0];
+    const endpoints = [{ host: name + '.example.test', port: 8443, sni: 'site.example.test' },
+      { host: 'site.example.test', port: 443 }];
+    assert.equal(check.validate(endpoints), '');
+    v[prefix + 'endpoints'] = endpoints;
+    v[prefix + 'key_uid'] = '1234';
+    v[prefix + 'fullchain_path'] = '/etc/tls/' + name + '.pem';
+    v[prefix + 'key_path'] = '/etc/tls/' + name + '.key';
+    const approval = await form.onSubmit(v);
+    const [action, { body }] = approval.request();
+    assert.equal(action, 'createBinding');
+    assert.equal(approval.question.bindingParams, body.params);
+    assert.deepEqual(JSON.parse(JSON.stringify(body)), { kind: 'generic_unit', certificateId: 'cert', endpoints,
+      params: { unit: t.unit, fullchain_path: v[prefix + 'fullchain_path'], key_path: v[prefix + 'key_path'], key_uid: '1234' } });
+    let confirmation;
+    V.forms.created = (_, message) => { confirmation = message; };
+    form.onSuccess({ id: 'binding' }, v);
+    assert.match(confirmation, /Inspect the host.*preview.*Check live.*fingerprint.*trust/);
+  }
+  scope.units = [];
+  await assert.rejects(form.onSubmit(v), /unavailable/);
+});
+
+test('Postfix explicitly pairs SMTP STARTTLS only for an available service template', async () => {
+  const { bind, scope, kind } = pemBindingFixture();
+  const unit = 'postfix.service', prefix = 'pem.' + unit + '.';
+  const option = 'option.probe_protocol';
+  kind.pem_templates.push({ label: 'Postfix SMTP STARTTLS', unit, port: 25, key_owner: 'root',
+    probe_protocol: 'smtp_starttls', guidance: 'No sign-in or mail.' });
+  const offered = async () => (await bind()).fields().pemTemplate.options.some(o => o.value === unit);
+  assert.equal(await offered(), false);
+  scope.units.push(unit);
+  assert.equal(await offered(), false);
+  kind.options = [{ name: option, default: 'tls', values: ['tls', 'smtp_starttls'] }];
+  assert.equal(await offered(), true);
+  const { form, fields } = await bind();
+  const endpoints = [{ host: 'host.example.test', port: 25, sni: 'mail.example.test' }];
+  const v = { kind: kind.kind, certificateId: 'cert', pemTemplate: unit, [prefix + 'endpoints']: endpoints,
+    [prefix + 'fullchain_path']: '/etc/tls/mail.pem', [prefix + 'key_path']: '/etc/tls/mail.key',
+    'param.unit': unit, endpoints, 'choice-option-probe_protocol': 'smtp_starttls' };
+  const f = fields(v);
+  assert.equal(f[prefix + 'key_uid'], undefined);
+  const check = f[prefix + 'endpoints'];
+  assert.deepEqual(JSON.parse(JSON.stringify(check.value)), [{ host: '', port: 25 }]);
+  assert.match(check.hint, /SMTP STARTTLS/);
+  assert.match(check.validate([...endpoints, { port: 465 }]), /SMTP STARTTLS on port 25/);
+  assert.equal(check.validate(endpoints), '');
+  const approval = await form.onSubmit(v);
+  const [, { body }] = approval.request();
+  assert.equal(approval.question.bindingParams, body.params);
+  assert.deepEqual(JSON.parse(JSON.stringify(body)), { kind: kind.kind, certificateId: 'cert', endpoints,
+    params: { unit, fullchain_path: '/etc/tls/mail.pem', key_path: '/etc/tls/mail.key', [option]: 'smtp_starttls' } });
+  const manual = { ...v, pemTemplate: '' };
+  assert.equal(fields(manual)['choice-option-probe_protocol'], undefined);
+  assert.equal((await form.onSubmit(manual)).request()[1].body.params[option], undefined);
+  scope.pkcs12_units = [unit];
+  await assert.rejects(form.onSubmit(v), /unavailable/);
+});
+
+test('editing Postfix endpoints preserves the live check protocol and requires port 25 on every row', () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'views-certs']);
+  const option = 'option.probe_protocol';
+  const kind = { kind: 'generic_unit', options: [{ name: option, label: 'Live check protocol', default: 'tls' }] };
+  const b = { id: 'mail', label: 'Mail', kind: kind.kind, certificateId: 'cert', certificateName: 'Site', versions: [],
+    params: { unit: 'postfix.service', [option]: 'smtp_starttls' }, endpoints: [{ host: 'mail.example.test', port: 25 }] };
+  V.current.data = { id: 'target', name: 'Lab', bindings: [b], capabilities: [], manifest: { capabilities: {}, binding_kinds: [kind] } };
+  let form;
+  V.forms = { mount: (_, spec) => { form = spec; } };
+  V.ui.openEditor = () => ({ querySelector: () => ({}) });
+  V.ui.focusEditor = () => {};
+  const edit = () => V.actions.run('edit-endpoints', { dataset: { consumer: 'target', binding: 'mail' } });
+  assert.match(V.views.consumer.render(V.current.data).text, /Live check protocol: SMTP STARTTLS/);
+  edit();
+  const field = form.fields[0];
+  assert.ok(field.required);
+  assert.match(field.hint, /SMTP STARTTLS/);
+  assert.equal(field.validate(b.endpoints), '');
+  assert.match(field.validate([...b.endpoints, { port: 465 }]), /port 25/);
+  delete b.params[option];
+  edit();
+  assert.equal(form.fields[0].validate([{ port: 465 }]), '');
+  assert.match(V.views.consumer.render(V.current.data).text, /Live check protocol: Direct TLS/);
 });
 
 test('switching back to manual PEM settings preserves the original selectors and endpoint', async () => {

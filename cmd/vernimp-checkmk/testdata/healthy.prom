@@ -1,0 +1,19 @@
+# TYPE vernimp_certificate_expiry_days gauge
+vernimp_certificate_expiry_days{id="example"} 30
+# TYPE vernimp_certificates gauge
+vernimp_certificates{state="active"} 1
+vernimp_certificates{state="expired"} 0
+vernimp_certificates{state="needs_attention"} 0
+vernimp_certificates{state="not_issued"} 0
+vernimp_certificates{state="paused"} 0
+vernimp_certificates{state="revoked"} 0
+# TYPE vernimp_renewals gauge
+# TYPE vernimp_deliveries gauge
+# TYPE vernimp_open_alerts gauge
+# TYPE vernimp_backup_last_verified_age_seconds gauge
+# TYPE vernimp_heartbeat_last_success_timestamp_seconds gauge
+vernimp_heartbeat_last_success_timestamp_seconds 0
+# TYPE vernimp_worker_last_poll_age_seconds gauge
+vernimp_worker_last_poll_age_seconds{id="example-worker"} 600
+# TYPE vernimp_build_info gauge
+vernimp_build_info{version="synthetic"} 1

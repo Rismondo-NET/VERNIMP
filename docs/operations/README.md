@@ -54,7 +54,27 @@ Automatic retries are bounded. After a job stops for attention, resolve the caus
 
 **Clear all** in Alerts hides the currently displayed occurrences for your account. Other operators, monitoring and notifications still see the condition. Open **Cleared by you** to review them. A changed or reopened alert comes back.
 
-Use the [Prometheus scrape job and alert rules](prometheus/README.md) to monitor scrape failures, certificate expiry, open conditions and overdue worker polls. The same read-only endpoint works with other Prometheus-compatible collectors.
+## Choose a monitoring integration
+
+Start in **Settings → Monitoring → Prometheus metrics**. The console exposes stored state at the displayed HTTPS `GET /metrics` URL. Leave certificate display names off and restrict access to the data, which can include IDs across teams. Only a live probe verifies the certificate served by a listener.
+
+| If you need | Start here | First check |
+| --- | --- | --- |
+| Time series and alert rules | [Prometheus](prometheus/README.md) scrapes the console directly. | For the same instance, check that `up{job="vernimp"}` and `vernimp_build_info{job="vernimp"}` both equal 1. |
+| A dashboard for an existing Prometheus job | [Grafana](grafana/README.md) queries Prometheus. It needs no console token. | Select the source and instance. Confirm **Reporting** in **Scrape status** before reading the other panels. |
+| A local service on a Linux Checkmk agent | [Checkmk](checkmk/README.md) reads a raw snapshot published by a separate collector. It works without a Prometheus server. | Check the snapshot is at most 120 seconds old and discover **VERNIMP**. Treat **UNKNOWN** as a collection problem. |
+
+Coordinate direct collectors before changing access. Each console supports one active metrics token at a time. Rotation invalidates the previous value immediately for every collector. Keep the token in protected collector files and preserve TLS verification.
+
+Prometheus adds `up`, `job` and `instance` locally. Checkmk needs the unmodified response, including the `# TYPE` lines. If data disappears, follow [scrape recovery](../RUNBOOK.md#recover-a-missing-metrics-scrape).
+
+To check all three examples offline, run the following from the repository root with the pinned Go toolchain and dependencies already cached.
+
+```sh
+GOPROXY=off GOTOOLCHAIN=local go test -p=1 -count=1 ./internal/metrics ./cmd/vernimp-checkmk
+```
+
+The tests feed synthetic data through the HTTP handler and Checkmk parser and compare metric names and labels with the rule and dashboard examples. They open no listener and do not evaluate PromQL or import a dashboard.
 
 ## Platform updates
 

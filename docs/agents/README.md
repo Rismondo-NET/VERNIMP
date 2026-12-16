@@ -331,13 +331,20 @@ The tray and `sudo vernimp-agent request` show the code from the agent's latest 
 
 The tray and Linux command show whether VERNIMP accepted the request for review. Sending installs nothing.
 
-In the Windows tray, **Requests → This submission** shows the result of your send. **Latest on host** shows the most recent device request for this computer, including one made with a browser code. It can show **No request on record**, **Waiting for review**, **Approved** or **Declined**. A new send hides the previous decision until the next check-in. Approval alone never issues or installs a certificate.
+In the Windows tray, open **Requests → Your requests**. Select a direct submission by its local number and UTC time to see the destination, decision and next step. **Back** returns to the form. The last eight accepted or uncertain sends stay in memory while this tray runs, including when you close the window. Exiting the tray or signing out clears this list.
 
-If you see **Receipt unknown**, wait for the next check-in. The latest request can belong to someone else on this computer or to an earlier attempt. Ask an administrator to confirm before sending again. Older versions and stale connections can leave **Latest on host** unavailable. Only administrators can list or decide requests in the console.
+| Decision | Next step |
+| --- | --- |
+| Pending | Wait for administrator review. |
+| Approved | Ask an administrator about delivery. Approval alone never issues or installs a certificate. |
+| Declined | Ask why before sending another request. |
+| Unknown | Wait for the next check-in. If the result stays unknown, ask an administrator to check before resending. |
+
+A lost reply, an older server or a stale connection can leave the decision unknown. **Latest on host** can include browser requests or other users’ requests. It never confirms your send. With an older service, **This submission** shows only a receipt. Treat **Receipt unknown** like **Unknown**. Only administrators can list or decide requests in the console.
 
 On Windows, the service sends at most one direct request between successful check-ins, while it has time before the next one. If it is busy, nothing is queued. Wait a few seconds, choose **Back**, check the selected destination, then choose **Send request**. If the destination is no longer available, review the new choices first. If VERNIMP may have received the request, ask an administrator to check **Requests → From enrolled computers** before sending another. The tray never sends again on its own.
 
-- **Sending the same request again** while it is still waiting and the destination is still offered keeps the existing one. No second request is created.
+- **Sending again** while a request is waiting keeps the original. A new tracked attempt receives a conflict (HTTP 409) even for the same destination. Older clients may receive an acknowledgement for the existing request.
 - **A different destination** while one request is waiting is refused (HTTP 409). Ask an administrator to decide the waiting request first. The request code stays valid.
 - **A suggestion no longer allowed** is refused even if the tray showed it earlier. Wait for the next check-in. If the choice is still missing, ask the console administrator to review the setting or inspect the host.
 - **After a decline** no request is waiting for the computer. A new request is accepted, so first ask the administrator why it was declined.
@@ -469,21 +476,39 @@ ssl_certificate_key /etc/web-tls/server.key;
 
 The agent writes each file to a temporary file in the same directory, then renames it into place. It then runs `/usr/sbin/nginx -t` in a sandboxed test unit and reloads nginx only if the test passes. If the test fails, the agent restores the previous files and reports `linux_config_test_failed`.
 
-### Caddy HTTPS and Dovecot IMAPS on Linux
+### Caddy, Dovecot and Postfix on Linux
 
 These are setup templates for an existing `generic_unit` grant. They help you pair a certificate with an already configured service. They cannot install a service, change its configuration, grant access, or send a command to the host.
 
-| Template | Required local setup | Direct TLS check |
+| Template | Required local setup | Server live check |
 | --- | --- | --- |
 | Caddy HTTPS | `caddy.service` uses a dedicated static account and an explicit certificate and key in its Caddyfile. The approved activation must reread the files even if the configuration text has not changed. Exclude automatic certificate management for this site. | HTTPS on TCP 443 |
 | Dovecot IMAPS | `dovecot.service` runs a master that reads the full chain and separate key as root, then serves implicit TLS to IMAP clients. | IMAPS on TCP 993 |
+| Postfix SMTP STARTTLS | `postfix.service` reads separate full chain and key files as root. The SMTP listener advertises STARTTLS and loads those files after local activation. | SMTP STARTTLS on TCP 25 |
+
+The Postfix template has only synthetic coverage. Confirm the unit, configuration test, file format, ownership and reload behavior for your installed version in a lab. The template does not configure Postfix. Submission on 587 and implicit TLS on 465 are outside this template.
 
 1. Check the [local delivery scope](#local-delivery-scope) with the host administrator. Use a dedicated root-owned directory for each service, with two distinct, regular PEM files. Keep the existing working pair for the first preview. Confirm the service accepts the agent's PKCS#8 key format and that no other process rotates these files.
 2. Verify the unit's **local** configuration test against the same trusted configuration the service loads. For example, a host administrator might have pinned `/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile` or `/usr/bin/doveconf -n -c /etc/dovecot/dovecot.conf`. Check the installed paths and version locally. The test runs as root under the agent's test unit with a limited environment. Only use trusted binaries, modules and configuration files. Keep test output private. A configuration parse alone cannot prove that the service account can read the key or that the listener serves it.
 3. After the next poll, open **Consumers → Add a binding → Other systemd service (PEM files) → Service template**. A matching unit and at least one directory must appear in the active host's report. The report cannot confirm a generic unit's exact profile, test or activation action. Check these on the host. A restart can interrupt clients.
-4. Enter the actual **Full chain path** and **Private key path**. For Caddy, enter the dedicated account's numeric **Service account UID**. The key uses that UID for Caddy or root for Dovecot, group 0 and mode `0600`. The chain uses root and mode `0644`. Check that directory traversal and local ownership rules permit this layout. Use manual settings for other supported layouts.
-5. Under **Endpoints to check**, enter the service's own address and TLS server name. Keep the port shown above. The server must reach the TLS listener directly. A proxy that terminates TLS needs its own binding. A discovery check using STARTTLS cannot verify delivery to an IMAP or SMTP STARTTLS listener.
-6. [Inspect and preview before allowing delivery](#inspect-and-confirm-before-delivery). After delivery, compare the live fingerprint, name and trust results. See [recovery for these templates](../RUNBOOK.md#check-a-caddy-or-dovecot-binding) if the live result differs.
+4. Enter the actual **Full chain path** and **Private key path**. For Caddy, enter the dedicated account's numeric **Service account UID**. The key uses that UID for Caddy or root for Dovecot and Postfix, group 0 and mode `0600`. The chain uses root and mode `0644`. Check that directory traversal and local ownership rules permit this layout.
+5. Under **Endpoints to check**, enter the service's own address and TLS server name. Keep the port shown above. A proxy that terminates TLS needs its own binding. Only the Postfix template selects `option.probe_protocol=smtp_starttls`. Manual and older bindings continue to use direct TLS, even on TCP 25. Discovery results never verify delivery.
+6. [Inspect and preview before allowing delivery](#inspect-and-confirm-before-delivery). After delivery, compare the live fingerprint, name and trust results. See [recovery for these templates](../RUNBOOK.md#check-a-caddy-dovecot-or-postfix-binding) if the live result differs.
+
+### Traefik and Envoy on Linux
+
+Use these templates for a systemd service that terminates client TLS on this host. They create ordinary `generic_unit` bindings. VERNIMP supplies the two PEM files. It cannot configure routing, change a proxy's certificate source, install a validator or issue a proxy command. Coverage is synthetic. Test your installed version and recovery procedure in an isolated lab first.
+
+| Service template | Check on the host before pairing |
+| --- | --- |
+| **Traefik HTTPS** | `traefik.service` uses the file provider. Trace the site's TLS configuration to the exact `certFile` and `keyFile`. Exclude TLS passthrough and sites where an ACME resolver owns the certificate. Confirm the local test includes the dynamic configuration. |
+| **Envoy HTTPS** | `envoy.service` terminates downstream TLS. Trace the server name to the listener's filter chain and its local certificate chain and key files. Exclude upstream client credentials, inline keys and secrets supplied by the Secret Discovery Service (SDS). |
+
+1. Start with a working pair of regular files in a dedicated [allowed directory](#local-delivery-scope). Confirm a static, non-root service account, directory traversal, PKCS#8 key support and a local `generic_unit` grant for that exact unit. Check that the existing test validates the live configuration and the permitted reload or restart rereads both files even when configuration text is unchanged. A restart can interrupt clients. The agent replaces files individually before testing. Exclude setups where a watcher can activate a partial or untested pair.
+2. In **Hosts**, check the enrolled Linux host's last contact and scope, then choose **Inspect host**. In **Consumers → Add consumer**, select **Host agent** and this host, or open its existing consumer. Suggestions use the reported unit and directory scope. A unit name alone cannot establish the exact local profile, file ownership rules, test, activation or installed software. Confirm those locally.
+3. Choose **Add a binding**, select the certificate and choose **Other systemd service (PEM files) → Service template**. Select the matching proxy. Enter its **Full chain path**, **Private key path** and numeric **Service account UID**. The full chain uses root and mode `0644`. The key uses that UID and mode `0600`. Both use group 0. Check the local rules for both existing and replacement files.
+4. Under **Endpoints to check**, use the address of this proxy instance as reachable from VERNIMP. For example, use host `edge01.example.test`, port `8443` and server name `shop.example.test` if that is where the site terminates TLS. Port `443` is a suggestion. The server name defaults to the host, so enter the actual client DNS name when it differs. Avoid the backend, admin interface and any load balancer that terminates TLS elsewhere.
+5. Review the pairing and choose **Create binding**. [Inspect, preview and check queued deliveries before allowing delivery](#inspect-and-confirm-before-delivery). Obtain the named approvals required in production. After delivery use **Check live**. Compare the intended SHA-256 with the certificate served at every endpoint. Only the server's live probe can verify delivery. Review the name and chain trust separately. Test the application route independently. See [proxy recovery](../RUNBOOK.md#check-a-traefik-or-envoy-binding) for a mismatch.
 
 ### OpenClaw Gateway on Linux
 

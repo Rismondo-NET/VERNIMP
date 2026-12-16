@@ -8,18 +8,20 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
+	"github.com/Rismondo-NET/VERNIMP/internal/rehearsal"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 )
 
 // MaintenanceStatus is advisory. These observations can overlap or change
 // between reads. No hold is taken and no writer is fenced.
 type MaintenanceStatus struct {
-	CheckedAt   time.Time             `json:"checkedAt"`
-	Queued      int                   `json:"queued"`
-	Running     int                   `json:"running"`
-	InProcess   int                   `json:"inProcess"`
-	Quarantined bool                  `json:"quarantined"`
-	Blocker     *updates.InstallBlock `json:"blocker,omitempty"`
+	CheckedAt     time.Time             `json:"checkedAt"`
+	Queued        int                   `json:"queued"`
+	Running       int                   `json:"running"`
+	InProcess     int                   `json:"inProcess"`
+	Quarantined   bool                  `json:"quarantined"`
+	Blocker       *updates.InstallBlock `json:"blocker,omitempty"`
+	RecoveryDrill rehearsal.Guide       `json:"recoveryDrill"`
 }
 
 // MaintenanceStatus uses the same durable work checks as a platform update,
@@ -47,6 +49,7 @@ func (a Acting) MaintenanceStatus(ctx context.Context) (*MaintenanceStatus, erro
 		return nil, err
 	}
 	v.InProcess = s.Engine.Running()
+	v.RecoveryDrill = rehearsal.Instructions()
 	v.CheckedAt = s.Clock.Now().UTC()
 	return &v, nil
 }

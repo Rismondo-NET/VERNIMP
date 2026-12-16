@@ -263,7 +263,9 @@
     let busy = false;
     let drawing = false;
     let savedButStale = false;
-    const refreshError = 'Saved. The view could not refresh. Reload the page before editing again.';
+    const refreshError = spec.previewOnly
+      ? 'The preview could not be displayed. Close the dialog and try again.'
+      : 'Saved. The view could not refresh. Reload the page before editing again.';
 
     const fieldsNow = () => (typeof spec.fields === 'function' ? spec.fields(values) : spec.fields);
     // Field enhancements live only as long as this rendering of the form.
@@ -662,7 +664,8 @@
         error.textContent = '';
         const { all, first, count } = validateAll();
         if (count) {
-          error.textContent = `${count === 1 ? 'One field needs' : count + ' fields need'} attention before this can be saved. Nothing was sent.`;
+          const action = spec.previewOnly ? 'previewed' : 'saved';
+          error.textContent = `${count === 1 ? 'One field needs' : count + ' fields need'} attention before this can be ${action}. Nothing was sent.`;
           first?.focus();
           return;
         }

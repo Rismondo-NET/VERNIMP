@@ -257,6 +257,175 @@
 
   const superseded = (d) => d?.state === 'superseded' || !!d?.supersededBy || !!d?.bindings?.some((p) => p.supersededBy);
 
+  // A deployment is per consumer and certificate. Keep the reviewed set
+  // separate from the current inventory, including after a page refresh.
+  function versionTargets(c, version, now) {
+    const groups = new Map();
+    const ids = new Set(c.rows.map(r => r.binding.id));
+    const incomplete = ids.size !== c.rows.length || ids.size !== c.totalBindings ||
+      (c.bindingIds && (c.bindingIds.length !== ids.size || new Set(c.bindingIds).size !== ids.size || c.bindingIds.some(id => !ids.has(id))));
+    for (const { consumer, binding } of c.rows) {
+      if (!groups.has(consumer.id)) groups.set(consumer.id, { consumer, bindings: [] });
+      groups.get(consumer.id).bindings.push(binding);
+    }
+    for (const group of groups.values()) {
+      const { consumer, bindings } = group;
+      const d = group.delivery = bindings[0].deployment;
+      group.incomplete = incomplete;
+      group.tokens = bindings.map(b => b.reviewToken).sort();
+      group.reason = incomplete || bindings.some(b => b.certificateId !== c.id || !b.reviewToken)
+        ? 'Incomplete binding list. Reload the certificate.'
+        : consumer.paused ? 'Delivery paused'
+        : deliveryHold(consumer) ? 'Check host delivery mode'
+        : bindings.some(b => b.unresolvedImport || b.placeProblem) ? 'Resolve the binding problem first'
+        : isActive(d) ? 'Delivery in progress'
+        : isParked(d) ? 'Review the stopped delivery first'
+        : !d?.id || d.consumerId !== consumer.id || d.certificateId !== c.id || !d.versionId ||
+          d.state !== 'succeeded' || d.mode !== 'deploy' || d.rollbackJobId || superseded(d) ||
+          bindings.some(b => bindingDelivery(b)?.id !== d.id) ? 'Review the previous delivery or finish setup first'
+        : version.id === d.versionId || version.fingerprint === d.versionFingerprint ? 'Already delivered'
+        : version.importRestriction || !(Date.parse(version.notAfter) > now) || Date.parse(version.notBefore) > now ||
+          bindings.some(b => !b.versions?.some(v => v.id === version.id && v.number === version.number && v.fingerprint === version.fingerprint))
+          ? 'Version unavailable for these bindings' : '';
+    }
+    return groups;
+  }
+
+  function versionProgress(plan, groups, now) {
+    return plan.steps.map(step => {
+      const group = groups.get(step.consumerId);
+      const d = group?.delivery;
+      const result = status => ({ step, group, status });
+      if (step.refused) return result('Request refused. Check the delivery and approvals before making a new list.');
+      if (step.attempted && !step.receipt) return result('Outcome unknown. Check Jobs before making another change.');
+      if (!group || JSON.stringify(group.tokens) !== JSON.stringify(step.tokens)) return result('Bindings changed. Review the certificate.');
+      if (!step.receipt) {
+        if (d?.id !== step.previousId) return result('Previous delivery changed. Review the certificate.');
+        return group.reason ? result(group.reason) : { ...result('Not started'), ready: true };
+      }
+      if (!d || d.id !== step.receipt.deploymentId || d.jobId !== step.receipt.jobId ||
+          d.consumerId !== step.consumerId || d.certificateId !== plan.certificateId ||
+          d.versionId !== plan.version.id || d.versionNumber !== plan.version.number ||
+          d.versionFingerprint !== plan.version.fingerprint || d.mode !== 'deploy' || d.retired || superseded(d))
+        return result('Delivery not confirmed. Check the original job.');
+      if (d.state === 'rolled_back') return result('Rolled back. Review the restored services and live checks.');
+      if (isActive(d)) return result(d.state === 'rolling_back' ? 'Rolling back' : 'Delivery in progress');
+      if (d.state !== 'succeeded' || d.rollbackJobId || d.failure) return result('Delivery stopped. Review the job.');
+      if (group.bindings.length !== d.bindings?.length) return result('Delivery scope differs. Review the job.');
+      for (const b of group.bindings) {
+        const evidence = dependencyEvidence(b, now);
+        if (b.unresolvedImport || b.placeProblem || evidence.d?.id !== d.id || evidence.d.jobId !== d.jobId ||
+            evidence.d.versionId !== d.versionId || !placeOf(d, b.id) || evidence.rollback ||
+            noLiveCheck(b) || evidence.place?.readBackOnly || !bindingVerified(b))
+          return result('Not verified. Review the binding and live checks.');
+        for (const e of b.endpoints) {
+          const { problem, probe } = evidence.liveCheck(e);
+          if (problem || (d.boundAt && !(Date.parse(probe.checkedAt) >= Date.parse(d.boundAt))) ||
+              probe.servedFingerprint !== plan.version.fingerprint || probe.fingerprintMatch !== true ||
+              [e, evidence.place].some(read => read.configuredFingerprint != null && read.configuredFingerprint !== plan.version.fingerprint))
+            return result('Live check or read-back does not confirm the version.');
+          if (probe.chainResult !== 'trusted' || probe.nameMatch !== true)
+            return result('Fingerprint verified. Check trust and the service name.');
+          if (!recentCheck(probe.checkedAt, now))
+            return result('Live check older than 24 hours. Open the binding, choose Check live, then refresh results.');
+        }
+      }
+      return { ...result('Verified live · Trusted chain · Names match'), done: true };
+    });
+  }
+
+  const recentCheck = (at, now) => Date.parse(at) <= now && now - Date.parse(at) <= 24 * 3600e3;
+
+  // Never look up a rollback by consumer: a successful no-op can leave
+  // the previous delivery as that action's target.
+  function versionRollback(plan, groups, now) {
+    return plan.steps.filter(step => step.attempted).reverse().map(step => {
+      const { receipt, rollback } = step;
+      const group = groups.get(step.consumerId);
+      const d = group?.delivery;
+      const changed = [];
+      const result = status => ({ step, group, changed, status });
+      if (step.refused) return { ...result('Delivery refused. Nothing to restore.'), skipped: true };
+      if (!receipt) return result('Delivery outcome unknown. Check Jobs before continuing.');
+      if (rollback?.refused) return result('Rollback refused. Review the delivery and approvals.');
+      if (rollback && !rollback.jobId) return result('Rollback outcome unknown. Check Jobs and the delivery. Do not submit again.');
+      if (!group || group.incomplete || JSON.stringify(group.tokens) !== JSON.stringify(step.tokens))
+        return result('Bindings changed or unavailable. Review the certificate.');
+      if (!d || group.bindings.some(b => {
+        const x = b.deployment;
+        return b.certificateId !== plan.certificateId || !x || x.id !== receipt.deploymentId || x.jobId !== receipt.jobId ||
+          x.consumerId !== step.consumerId || x.certificateId !== plan.certificateId || x.mode !== 'deploy' ||
+          x.versionId !== plan.version.id || x.versionNumber !== plan.version.number || x.versionFingerprint !== plan.version.fingerprint ||
+          x.retired || x.consumerRemoved || superseded(x) || x.state !== d.state || x.rollbackJobId !== d.rollbackJobId ||
+          x.updatedAt !== d.updatedAt || x.objectName !== d.objectName;
+      })) return result('Delivery changed. Check the original job. No other delivery will be rolled back.');
+      if (rollback && d.rollbackJobId !== rollback.jobId)
+        return result('Rollback job not confirmed. Refresh results and check the recorded job.');
+      if (d.state === 'rolling_back') return result('Rollback in progress. Refresh results after the job finishes.');
+      if (isActive(d)) return result('Delivery in progress. Wait for the result.');
+      if (d.state !== 'rolled_back' && (d.rollbackJobId || rollback || d.rollbackEndpoints?.length))
+        return result('Rollback stopped or incomplete. Review the rollback job.');
+      if (!['succeeded', 'failed', 'needs_attention', 'rolled_back'].includes(d.state) ||
+          !(Date.parse(d.updatedAt) <= now) || !d.objectName || d.bindings?.length !== group.bindings.length)
+        return result('Change not confirmed. Review the delivery plan.');
+      const restored = d.state === 'rolled_back';
+      for (const b of group.bindings) {
+        const p = placeOf(d, b.id);
+        const kind = group.consumer.manifest?.binding_kinds?.find(k => k.kind === b.kind);
+        if (!p || p.kind !== b.kind || !Array.isArray(p.previous) || b.placeProblem || b.unresolvedImport ||
+            JSON.stringify(b.deployment.bindings) !== JSON.stringify(d.bindings))
+          return result('Service details changed. Review the delivery.');
+        if (p.state === 'planned' || isStore(kind || b) || p.previous.includes(d.objectName)) continue;
+        if (restored ? p.state !== 'restored' : !['bound', 'verified'].includes(p.state))
+          return result('Selection change uncertain. Check the service and job first.');
+        changed.push(b);
+      }
+      if (rollback && JSON.stringify(changed.map(b => b.id).sort()) !== JSON.stringify(rollback.restoreBindings))
+        return result('Restored services differ from the review. Check the job.');
+      if (!changed.length) return { ...result('No service selection changed. Nothing to restore.'), skipped: true };
+      if (!restored) {
+        if (group.consumer.paused || deliveryHold(group.consumer)) return result('Check delivery mode and pauses on the consumer.');
+        if (changed.some(b => b.rollback?.allowed !== true)) return result('Rollback unavailable. Check access and delivery ownership.');
+        for (const b of changed) {
+          const evidence = dependencyEvidence(b, now);
+          const reads = [evidence.place, ...(b.endpoints || [])];
+          if (reads.some(r => (r.configuredFingerprint != null || r.configuredReadAt) &&
+              (r.configuredFingerprint !== plan.version.fingerprint || !recentCheck(r.configuredReadAt, now))))
+            return result('Read-back is stale or differs from the change. Review the delivery.');
+          // A stopped delivery can be bound but never verified. A past
+          // verification must not hide a newer probe or configuration read.
+          if (evidence.place.state === 'verified' && (!b.endpoints?.length || b.endpoints.some(e =>
+            evidence.liveCheck(e).problem || !recentCheck(e.checkedAt, now) || e.fingerprintMatch !== true ||
+            e.servedFingerprint !== plan.version.fingerprint || (d.boundAt && !(Date.parse(e.checkedAt) >= Date.parse(d.boundAt))))))
+            return result('Current selection not confirmed. Check the service live and refresh results.');
+        }
+        return { ...result('Ready for review'), ready: true };
+      }
+      if (!d.rollbackJobId || d.rollbackJobId === d.jobId || d.failure?.severity === 'error')
+        return result('Restore not confirmed. Review the delivery and rollback job.');
+      for (const b of changed) {
+        const evidence = dependencyEvidence(b, now);
+        const checks = b.deployment.rollbackEndpoints?.filter(e => e.bindingId === b.id);
+        if (!evidence.place.verifiable || evidence.place.restoredUnverified || evidence.place.readBackOnly ||
+            noLiveCheck(b) || !b.endpoints?.length || checks?.length !== b.endpoints.length ||
+            new Set(b.endpoints.map(e => JSON.stringify([e.host, e.port, e.sni || e.host]))).size !== b.endpoints.length)
+          return result('Restored without complete live checks. Review the affected services.');
+        for (const e of b.endpoints) {
+          const { problem, probe } = evidence.liveCheck(e);
+          if (problem || !e.host || !e.port || e.bindingId !== b.id ||
+              (rollback && Date.parse(probe.checkedAt) < Date.parse(rollback.updatedAt)) ||
+              !recentCheck(probe.checkedAt, now) || probe.fingerprintMatch !== true ||
+              probe.servedFingerprint !== step.previousFingerprint || probe.servedFingerprint === plan.version.fingerprint ||
+              [evidence.place, e, probe].some(r => r.configuredFingerprint != null && r.configuredFingerprint !== probe.servedFingerprint))
+            return result('Restore not verified. Check the latest read-back and rollback fingerprint.');
+          if (probe.chainResult !== 'trusted' || probe.nameMatch !== true)
+            return result('Previous fingerprint observed. Check the chain and service name.');
+        }
+      }
+      return { ...result(rollback ? 'Restored and checked live. Name and chain passed.' : 'Already restored and checked live. Name and chain passed.'), done: true };
+    });
+  }
+
   function retryRestriction(d) {
     if (superseded(d) || d.failure?.code === 'service_apply_unknown') return 'review';
     // Retrying always sends the same version. It cannot add the missing DNS name.
@@ -519,5 +688,6 @@
     return { steps, done: next === -1, doneCount: steps.filter((s) => s.done).length, next: next === -1 ? null : steps[next] };
   }
 
-  V.model = { noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
+  V.model = { versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
+  V.model.versionRollback = versionRollback;
 })();

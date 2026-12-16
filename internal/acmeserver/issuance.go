@@ -10,11 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
+	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -256,9 +259,10 @@ func (s *Server) revokeCert(r signedRequest) (response, error) {
 }
 
 type CSRInput struct {
-	CAID         string `json:"caId"`
-	PEM          string `json:"pem"`
-	ValidityDays int    `json:"validityDays"`
+	CAID           string  `json:"caId"`
+	PEM            string  `json:"pem"`
+	ValidityDays   int     `json:"validityDays"`
+	MachineDNSName *string `json:"machineDnsName,omitempty"`
 }
 
 const csrDraftLifetime = 24 * time.Hour
@@ -332,6 +336,21 @@ func (s *Server) PrepareCSR(ctx context.Context, actor string, in CSRInput) (CSR
 		ca, err := s.issuanceCA(ctx, tx, in.CAID)
 		if err != nil {
 			return err
+		}
+		// Machine enrollment narrows the ordinary CSR path. Only the signed
+		// SAN is stored, never an identity supplied separately by the operator.
+		if in.MachineDNSName != nil {
+			name := *in.MachineDNSName
+			if !namepolicy.ValidDNSName(name) || len(csr.Request.DNSNames) != 1 || !strings.EqualFold(name, csr.Request.DNSNames[0]) {
+				return input("the CSR must contain only the expected machine DNS name as its subject alternative name")
+			}
+			policy, err := s.ca.LeafPolicy(ctx, tx, ca.ID)
+			if err != nil {
+				return err
+			}
+			if (policy.EKUTemplate != "tls_client" && policy.EKUTemplate != "tls_both") || !slices.Contains(policy.KeyUsages, "digital_signature") {
+				return input("choose a CA that allows client authentication and digital signatures by default")
+			}
 		}
 		leaf := leafRequest(csr, in.ValidityDays, nil, nil, actor)
 		if err := s.ca.CheckCSRLeaf(ctx, tx, ca.ID, leaf); err != nil {

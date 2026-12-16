@@ -372,15 +372,25 @@
   }
 
   // ---- 2. waiting, then the result ----------------------------------------------------------------
+  // A failed agent attempt can still be followed by another read in the same job.
+  // Keep following its ID until the server has facts or the job stops.
+  function pendingCheckMessage(view, host) {
+    if (view?.status === 'waiting') return checkProgress(view.waitStage, host);
+    if (view?.status === 'failed' && ['queued', 'running'].includes(view.jobState))
+      return 'The last attempt failed. The same check is still in progress.';
+    return '';
+  }
+
   async function follow(flow, view) {
     const began = Date.now();
     let current = view;
     for (;;) {
       if (!alive(flow)) return;
       flow.view = current;
-      if (current.status !== 'waiting') return flow.prepared ? afterSelection(flow) : result(flow);
+      const message = pendingCheckMessage(current, flow.hostName);
+      if (!message) return flow.prepared ? afterSelection(flow) : result(flow);
       const late = Date.now() - began >= WAIT_MS;
-      waiting(flow, late, began);
+      waiting(flow, late, began, message);
       if (late) return;
       await wait(POLL_MS);
       if (!alive(flow)) return;
@@ -395,24 +405,37 @@
     }
   }
 
-  function waiting(flow, late, began) {
+  function checkProgress(stage, host) {
+    switch (stage) {
+      case 'queued': return 'Queued on the server. Another task on this host may need to finish first. The agent has not received this check yet.';
+      case 'offered': return 'Ready for ' + host + '. The agent can collect this check at its next check-in.';
+      case 'collected': return 'The agent on ' + host + ' picked up this check. Waiting for the result.';
+      default: return 'Waiting for ' + host + ' to report.';
+    }
+  }
+
+  function waiting(flow, late, began, message) {
     const seconds = Math.round((Date.now() - began) / 1000);
     const existing = $('[data-first-setup-wait]');
     if (existing && !late && alive(flow)) {
+      const progress = existing.querySelector('[data-progress]');
+      if (progress && progress.textContent !== message) progress.textContent = message;
       put(existing.querySelector('[data-elapsed]'), `${seconds} s`);
       return;
     }
+    const saved = href(flow.consumerId, flow.bindingId) + '&check=' + encodeURIComponent(flow.jobId);
     const root = sheet(flow, html`<h2 id="modal-title">Check LDAPS setup on ${flow.hostName}</h2>
       ${flow.prepared && html`<p>Preparation finished. Checking the selection again before you review delivery. No delivery has started.</p>`}
       ${late
-        ? html`<div class="notice" role="status"><p><strong>No report yet.</strong> The agent on ${flow.hostName} has not answered within ${Math.round(WAIT_MS / 1000)} seconds. Nothing is concluded from the wait: the agent may be offline, busy or between check-ins. The request stays queued on the server.</p></div>`
+        ? html`<div class="notice" role="status"><p><strong>Check still pending.</strong> ${message} Use Check for the result to follow this same request.</p></div>`
         : html`<div class="first-setup-wait" data-first-setup-wait role="status" aria-live="polite">
             <span class="spinner" aria-hidden="true"></span>
-            <p><strong>Waiting for ${flow.hostName} to report.</strong> The agent reads the binding at its next check-in, usually within a minute. Nothing is written on the host. <span class="muted">Waiting <span data-elapsed>${seconds} s</span></span></p>
+            <p><strong data-progress>${message}</strong> Nothing is written on the host. <span class="muted">Waiting <span data-elapsed>${seconds} s</span></span></p>
           </div>`}
       <div id="first-setup-problem"></div>
-      ${footer(button('Close', {}), late ? button('Check for the result', { tone: 'primary' }) : '')}
-      <p class="hint">You can close this window. The check continues, and the binding page shows its result when you open it again.</p>`);
+      <p class="hint">${location.hash === saved ? 'Close this window' : html`<a href="${saved}">Open the binding for this check</a>`}
+        and choose <strong>Show the last check</strong> to see the result.</p>
+      ${footer(button('Close', {}), late ? button('Check for the result', { tone: 'primary' }) : '')}`);
     if (!root) return;
     const [close, again] = root.querySelectorAll('.dialog-footer button');
     close.addEventListener('click', closeModal);
@@ -1093,5 +1116,5 @@
     openFlow(consumer, binding, { jobId: el.dataset.job });
   });
 
-  V.firstSetup = { supported, canCheck, needsUpdate, waitingCause, relevant, stoppedFor, askedAfterVerified, forget, control, section, href, openFlow, decide, observedFacts, named, newFlow, liveOutcome, runningJob, reviewFor, SETUP_CAUSES, NEXT, BLOCKERS, WAIT_MS };
+  V.firstSetup = { checkProgress, pendingCheckMessage, supported, canCheck, needsUpdate, waitingCause, relevant, stoppedFor, askedAfterVerified, forget, control, section, href, openFlow, decide, observedFacts, named, newFlow, liveOutcome, runningJob, reviewFor, SETUP_CAUSES, NEXT, BLOCKERS, WAIT_MS };
 })();

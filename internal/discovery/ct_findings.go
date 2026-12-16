@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -148,6 +149,20 @@ func saveCTReview(ctx context.Context, tx *sql.Tx, watchID string, finding CTFin
 }
 
 func (s *Service) AcknowledgeCT(ctx context.Context, actor, watchID, sightingID, note string, undo bool) error {
+	return s.changeCTReview(ctx, actor, watchID, sightingID, note, undo, "")
+}
+
+var ctFingerprint = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// AcknowledgeSelectedCT binds a review to the unknown issuance the administrator saw.
+func (s *Service) AcknowledgeSelectedCT(ctx context.Context, actor, watchID, sightingID, note, expectedFingerprint string) error {
+	if !ctFingerprint.MatchString(expectedFingerprint) {
+		return fmt.Errorf("%w: expectedFingerprint must contain 64 lowercase hexadecimal digits", ErrInvalid)
+	}
+	return s.changeCTReview(ctx, actor, watchID, sightingID, note, false, expectedFingerprint)
+}
+
+func (s *Service) changeCTReview(ctx context.Context, actor, watchID, sightingID, note string, undo bool, expectedFingerprint string) error {
 	clean := strings.TrimSpace(note)
 	if !undo && (clean == "" || len(clean) > 500 || strings.ContainsFunc(clean, unicode.IsControl)) {
 		return fmt.Errorf("%w: enter a note of 1 to 500 bytes without control characters", ErrInvalid)
@@ -169,6 +184,12 @@ func (s *Service) AcknowledgeCT(ctx context.Context, actor, watchID, sightingID,
 		for i, finding := range findings {
 			if finding.Sighting != sightingID && !slices.Contains(finding.members, sightingID) {
 				continue
+			}
+			// A member can still exist after the representative has changed.
+			// Check the current finding before even accepting an identical note.
+			if expectedFingerprint != "" && (finding.Class != ctUnknown || finding.Problem != "" ||
+				finding.Sighting != sightingID || finding.Fingerprint != expectedFingerprint) {
+				return store.ErrConflict
 			}
 			if finding.Class == ctOurs {
 				return fmt.Errorf("%w: this certificate matches a version VERNIMP holds", store.ErrConflict)

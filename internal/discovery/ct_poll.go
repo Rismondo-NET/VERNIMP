@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
@@ -416,6 +417,11 @@ func (s *Service) updateCTAlert(ctx context.Context, tx *sql.Tx, watch CTWatch, 
 	evidence := map[string]any{"domain": watch.Domain, "count": len(list), "issuances": list[:min(len(list), 20)], "partial": partial}
 	if err := s.Audit.RaiseAlertWithEvidence(ctx, tx, ctWatchType, watch.ID, cause.DiscoveryCTExternal, message, evidence); err != nil {
 		return err
+	}
+	// Keep the preview bounded. A different finding outside it must also
+	// invalidate personal clearances when the total count stays the same.
+	if len(list) > 20 {
+		evidence["additionalIssuances"] = map[string]string{"sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(store.JSONString(list[20:]))))}
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE alerts SET renewal_evidence=? WHERE object_type=? AND object_id=? AND condition=?`,
 		store.JSONString(evidence), ctWatchType, watch.ID, cause.DiscoveryCTExternal)

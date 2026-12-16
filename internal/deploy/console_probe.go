@@ -86,10 +86,28 @@ func (target *ConsoleTLSEndpoint) checkEnvironment(environments ...string) error
 	return nil
 }
 
-// BindingProbePolicy scopes a direct self-check to one literal destination
-// and the name of the actual binding. Recompute at admission and at every
-// probe, including retries, rollback and old plans loaded after a restart.
+// BindingProbePolicy validates the binding's protocol and address policy at
+// admission. Recompute both at every probe, including retries and rollback.
 func (d *Deployer) BindingProbePolicy(c store.ConnectionProfile, a adapters.Adapter, b adapters.Binding, ep store.Endpoint) (netguard.Policy, error) {
+	policy, _, err := d.bindingProbe(c, a, b, ep)
+	return policy, err
+}
+
+func (d *Deployer) bindingProbe(c store.ConnectionProfile, a adapters.Adapter, b adapters.Binding, ep store.Endpoint) (netguard.Policy, string, error) {
+	var protocol string
+	if selector, ok := a.(adapters.BindingProbe); ok {
+		var err error
+		protocol, err = selector.ProbeProtocol(b, ep.Port)
+		if err != nil {
+			return netguard.Policy{}, "", err
+		}
+	}
+	policy, err := d.probeAddressPolicy(c, a, b, ep)
+	return policy, protocol, err
+}
+
+// Scope a direct self-check to one literal destination and binding name.
+func (d *Deployer) probeAddressPolicy(c store.ConnectionProfile, a adapters.Adapter, b adapters.Binding, ep store.Endpoint) (netguard.Policy, error) {
 	ordinary := d.policy(c)
 	names, ok := a.(adapters.ConsoleBinding)
 	if !ok || !a.Manifest().Capabilities.InProcess {

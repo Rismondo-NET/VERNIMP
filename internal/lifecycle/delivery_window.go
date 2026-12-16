@@ -1,0 +1,180 @@
+package lifecycle
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+var errOutsideWindow = errors.New("automatic delivery is waiting for its maintenance window")
+
+// DeliveryWindow names the UTC days on which the interval starts.
+type DeliveryWindow struct {
+	Days     string `json:"days"`
+	StartUTC string `json:"startUtc"`
+	EndUTC   string `json:"endUtc"`
+}
+
+// DeliveryWindowStatus describes only the scheduling constraint. It does not
+// assert that a version is pending, approved or ready for delivery.
+type DeliveryWindowStatus struct {
+	DeliveryWindow
+	Revision  string     `json:"revision"`
+	State     string     `json:"state"`
+	CheckedAt time.Time  `json:"checkedAt"`
+	OpensAt   *time.Time `json:"opensAt,omitempty"`
+	ClosesAt  *time.Time `json:"closesAt,omitempty"`
+}
+
+func (w DeliveryWindow) matches(day time.Weekday) bool {
+	switch w.Days {
+	case "daily":
+		return true
+	case "weekdays":
+		return day >= time.Monday && day <= time.Friday
+	case "weekends":
+		return day == time.Saturday || day == time.Sunday
+	default:
+		return w.Days == day.String()
+	}
+}
+
+func (w DeliveryWindow) status(at time.Time) *DeliveryWindowStatus {
+	at = at.UTC()
+	bad := &DeliveryWindowStatus{State: "invalid", Revision: "invalid", CheckedAt: at}
+	start, e1 := time.Parse("15:04", w.StartUTC)
+	end, e2 := time.Parse("15:04", w.EndUTC)
+	if e1 != nil || e2 != nil || len(w.StartUTC) != 5 || len(w.EndUTC) != 5 || start.Equal(end) {
+		return bad
+	}
+	length := end.Sub(start)
+	if length < 0 {
+		length += 24 * time.Hour
+	}
+	// Include yesterday's overnight interval and next week's same weekday.
+	first := time.Date(at.Year(), at.Month(), at.Day(), start.Hour(), start.Minute(), 0, 0, time.UTC)
+	for i := -1; i <= 7; i++ {
+		opens := first.AddDate(0, 0, i)
+		closes := opens.Add(length)
+		if !w.matches(opens.Weekday()) || !at.Before(closes) {
+			continue
+		}
+		state := "outside_window"
+		if !at.Before(opens) {
+			state = "open"
+		}
+		return &DeliveryWindowStatus{
+			DeliveryWindow: w, Revision: w.Days + " " + w.StartUTC + "-" + w.EndUTC,
+			State: state, CheckedAt: at, OpensAt: &opens, ClosesAt: &closes,
+		}
+	}
+	return bad
+}
+
+// AdmissionInterval previews the proposed time constraint alone. An open or
+// unrestricted window admits work from the observation time, never in the past.
+func (w DeliveryWindow) AdmissionInterval(at time.Time) (earliest time.Time, closes *time.Time, err error) {
+	if w == (DeliveryWindow{Days: "off"}) {
+		return at.UTC(), nil, nil
+	}
+	v := w.status(at)
+	switch v.State {
+	case "open":
+		return v.CheckedAt, v.ClosesAt, nil
+	case "outside_window":
+		return *v.OpensAt, v.ClosesAt, nil
+	default:
+		return time.Time{}, nil, invalid("choose a schedule and two different UTC times in HH:MM format")
+	}
+}
+
+// ConsumerDeliveryWindow returns nil only for an unconfigured consumer.
+// Never expose arbitrary stored configuration in the view or audit log.
+func ConsumerDeliveryWindow(c store.Consumer, at time.Time) *DeliveryWindowStatus {
+	var cfg map[string]json.RawMessage
+	var w DeliveryWindow
+	if json.Unmarshal(c.Config, &cfg) != nil || cfg == nil {
+		return DeliveryWindow{}.status(at)
+	}
+	raw, ok := cfg["deliveryWindow"]
+	if !ok {
+		return nil
+	}
+	if json.Unmarshal(raw, &w) != nil {
+		return DeliveryWindow{}.status(at)
+	}
+	return w.status(at)
+}
+
+// SetDeliveryWindow changes only admission policy. The revision is the
+// schedule the administrator saw, independent of the current time.
+func (a Acting) SetDeliveryWindow(ctx context.Context, id, current string, w DeliveryWindow) error {
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
+		return err
+	}
+	if approval.IsMCP(ctx) {
+		return authz.ErrRole
+	}
+	s := a.s
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := requireGlobalAdministrator(ctx, tx, a.who.ID); err != nil {
+			return err
+		}
+		if err := s.checkRestoreIn(ctx, tx); err != nil {
+			return err
+		}
+		c, err := store.GetConsumer(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		adapter, err := s.Adapters.Get(c.Adapter)
+		if err != nil {
+			return err
+		}
+		if adapter.Manifest().Capabilities.InProcess {
+			return conflictf("the console manages scheduling for this consumer")
+		}
+		at := s.Clock.Now()
+		previous := "off"
+		if v := ConsumerDeliveryWindow(c, at); v != nil {
+			previous = v.Revision
+		}
+		if current != previous {
+			return conflictf("the maintenance window changed. Reload the consumer and review the current schedule")
+		}
+		next := "off"
+		if w != (DeliveryWindow{Days: "off"}) {
+			v := w.status(at)
+			if v.State == "invalid" {
+				return invalid("choose a schedule and two different UTC times in HH:MM format")
+			}
+			next = v.Revision
+		}
+		if next == previous {
+			return nil
+		}
+		var cfg map[string]json.RawMessage
+		if json.Unmarshal(c.Config, &cfg) != nil || cfg == nil {
+			return conflictf("consumer settings are unreadable. Automatic delivery remains blocked")
+		}
+		if next == "off" {
+			delete(cfg, "deliveryWindow")
+		} else {
+			cfg["deliveryWindow"] = json.RawMessage(store.JSONString(w))
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE consumers SET config=? WHERE id=? AND removed_name IS NULL`, store.JSONString(cfg), id); err != nil {
+			return err
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{
+			Actor: a.who.ID, Action: "consumer.delivery_window_changed", ObjectType: "consumer", ObjectID: id,
+			Detail: map[string]any{"previous": previous, "schedule": next, "ownerTeamId": c.OwnerTeamID},
+		})
+	})
+}

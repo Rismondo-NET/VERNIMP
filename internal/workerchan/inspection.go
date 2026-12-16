@@ -216,7 +216,12 @@ func (c *Channel) SubmitInspection(ctx context.Context, eng *engine.Engine, id, 
 				// The inventory step reads the store; it has no selection to read.
 				continue
 			}
-			if json.Unmarshal([]byte(raw), &b.Params) != nil || b.Validate() != nil {
+			if json.Unmarshal([]byte(raw), &b.Params) != nil {
+				rows.Close()
+				return ErrInvalid
+			}
+			b = b.AgentSelection()
+			if b.Validate() != nil {
 				rows.Close()
 				return ErrInvalid
 			}
@@ -273,6 +278,16 @@ func (i inspection) Steps(j engine.Job) []engine.Step {
 	step := func(name string, op Operation) engine.Step {
 		return engine.Step{Name: name, Do: func(ctx context.Context, j engine.Job) error {
 			_, err := i.c.Call(ctx, j.Params["connection"], op)
+			// This read holds the same host lock as first setup. An explicit,
+			// settled agent report needs operator action. Retrying it here
+			// prevents the very preflight that can resolve the condition.
+			var coded *cause.Coded
+			if errors.As(err, &coded) {
+				why := coded.Cause()
+				if reason, _ := why.Evidence["hostReason"].(string); reason == why.Code && SettledReadReason(reason) {
+					return &engine.Parked{Code: why.Code, Evidence: why.Evidence, Reason: cause.Sentence(why, false)}
+				}
+			}
 			return err
 		}}
 	}

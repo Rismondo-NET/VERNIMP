@@ -15,6 +15,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/requesttrack"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -338,7 +339,9 @@ func (a Acting) StoreWorkerLinuxPassword(ctx context.Context, id string, value v
 }
 
 type WorkerInput struct {
+	Proposal                     *requesttrack.Proposal
 	Destination                  string
+	RequestTags                  string
 	Adoption                     bool
 	Hostname, Version            string
 	LegacyMode                   string
@@ -392,7 +395,7 @@ func (a Acting) WorkerRequest(ctx context.Context, action, address string, leaf 
 	case "renew":
 		return c.Renew(ctx, peer)
 	case "certificate-requests":
-		return nil, a.s.submitDeviceRequest(ctx, peer, "", in.Destination, address, nil)
+		return nil, a.s.submitDeviceRequest(ctx, peer, "", in.Destination, address, nil, in.RequestTags, in.Proposal)
 	case "poll":
 		lease, err := c.PollBinary(ctx, peer, in.Version, in.LegacyMode, in.AgentPoll)
 		if err != nil {
@@ -403,6 +406,7 @@ func (a Acting) WorkerRequest(ctx context.Context, action, address string, leaf 
 		// a pause. Its status is independent of permission to send another.
 		if in.AgentPoll.Linux == nil {
 			out.RequestStatus = latestDeviceRequestStatus(ctx, a.s.DB.SQL(), leaf.Subject.CommonName)
+			out.RequestDecisions = deviceRequestDecisions(ctx, a.s.DB.SQL(), leaf.Subject.CommonName, in.RequestTags)
 		}
 		// Code issuance is optional. A failed policy read must not lose a
 		// work lease already committed by PollBinary.
@@ -412,6 +416,8 @@ func (a Acting) WorkerRequest(ctx context.Context, action, address string, leaf 
 				out.RequestDestinations, err = workerchan.WindowsRequestDestinations(ctx, a.s.DB.SQL(), leaf.Subject.CommonName)
 				if err != nil {
 					out.RequestDestinations = []string{"auto"}
+				} else if len(out.RequestDestinations) > 2 {
+					out.RequestScope = proposalScope(ctx, a.s.DB.SQL(), leaf.Subject.CommonName, a.s.Clock.Now())
 				}
 			}
 		}

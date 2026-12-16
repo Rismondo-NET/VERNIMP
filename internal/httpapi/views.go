@@ -15,6 +15,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/leafnames"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -208,18 +209,19 @@ type certificateDetail struct {
 }
 
 type consumerView struct {
-	SystemManaged       bool    `json:"systemManaged,omitempty"`
-	AgentPlatform       string  `json:"agentPlatform,omitempty"`
-	ConnectionProfileID string  `json:"connectionProfileId,omitempty"`
-	ID                  string  `json:"id"`
-	OwnerTeamID         string  `json:"ownerTeamId,omitempty"`
-	Name                string  `json:"name"`
-	Adapter             string  `json:"adapter"`
-	AdapterType         string  `json:"adapterType"`
-	Environment         string  `json:"environment"`
-	Connection          string  `json:"connection"`
-	Paused              bool    `json:"paused"`
-	Attention           *string `json:"attention"`
+	DeliveryWindow      *lifecycle.DeliveryWindowStatus `json:"deliveryWindow,omitempty"`
+	SystemManaged       bool                            `json:"systemManaged,omitempty"`
+	AgentPlatform       string                          `json:"agentPlatform,omitempty"`
+	ConnectionProfileID string                          `json:"connectionProfileId,omitempty"`
+	ID                  string                          `json:"id"`
+	OwnerTeamID         string                          `json:"ownerTeamId,omitempty"`
+	Name                string                          `json:"name"`
+	Adapter             string                          `json:"adapter"`
+	AdapterType         string                          `json:"adapterType"`
+	Environment         string                          `json:"environment"`
+	Connection          string                          `json:"connection"`
+	Paused              bool                            `json:"paused"`
+	Attention           *string                         `json:"attention"`
 	// AttentionCause is Attention in words and evidence.
 	AttentionCause   *causeView `json:"attentionCause"`
 	Capabilities     []string   `json:"capabilities"`
@@ -272,8 +274,7 @@ type snapshot struct {
 // certificateSnapshot keeps the visible certificates in name order. The
 // certificate list gets binding counts from reports.CountBindings and
 // doesn't need to load the full delivery history.
-func (s *Server) certificateSnapshot(ctx context.Context) (*snapshot, []store.Certificate, error) {
-	q := s.Service.DB.SQL()
+func (s *Server) certificateSnapshot(ctx context.Context, q store.Querier) (*snapshot, []store.Certificate, error) {
 	out := &snapshot{now: s.Service.Clock.Now(), certificates: map[string]store.Certificate{}, versions: map[string][]store.Version{}}
 	certs, err := store.ListCertificates(ctx, q)
 	if err != nil {
@@ -295,11 +296,14 @@ func (s *Server) certificateSnapshot(ctx context.Context) (*snapshot, []store.Ce
 }
 
 func (s *Server) snapshot(ctx context.Context) (*snapshot, error) {
-	out, _, err := s.certificateSnapshot(ctx)
+	return s.snapshotFrom(ctx, s.db())
+}
+
+func (s *Server) snapshotFrom(ctx context.Context, q store.Querier) (*snapshot, error) {
+	out, _, err := s.certificateSnapshot(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	q := s.Service.DB.SQL()
 	out.consumers = map[string]store.Consumer{}
 	consumers, err := store.ListDeliveryConsumers(ctx, q)
 	if err != nil {
@@ -611,7 +615,7 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 }
 
 func (s *Server) consumerView(ctx context.Context, sn *snapshot, c store.Consumer) (consumerView, error) {
-	v := consumerView{ID: c.ID, OwnerTeamID: c.OwnerTeamID, Name: c.Name, AdapterType: c.Adapter, Adapter: c.Adapter, Environment: c.Environment, Paused: c.Paused,
+	v := consumerView{DeliveryWindow: lifecycle.ConsumerDeliveryWindow(c, sn.now), ID: c.ID, OwnerTeamID: c.OwnerTeamID, Name: c.Name, AdapterType: c.Adapter, Adapter: c.Adapter, Environment: c.Environment, Paused: c.Paused,
 		Capabilities:     []string{},
 		VerificationNote: "Only the check made by this server sets Verified. It proves which certificate the listener serves, not that a sign-in over it works."}
 	conn, err := store.GetConnectionProfile(ctx, s.Service.DB.SQL(), c.ConnectionProfileID)

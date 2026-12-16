@@ -303,6 +303,17 @@ func (a Acting) AcknowledgeCT(ctx context.Context, watch, sighting, note string,
 	return discoveryInputError(a.s.Discovery.AcknowledgeCT(ctx, a.who.ID, watch, sighting, note, undo))
 }
 
+func (a Acting) AcknowledgeSelectedCT(ctx context.Context, watch, sighting, note, expectedFingerprint string) error {
+	if err := a.allow(authz.Manage); err != nil {
+		return err
+	}
+	err := a.s.Discovery.AcknowledgeSelectedCT(ctx, a.who.ID, watch, sighting, note, expectedFingerprint)
+	if errors.Is(err, store.ErrConflict) {
+		return fmt.Errorf("%w: review the current CT issuance before acknowledging it", ErrConflict)
+	}
+	return discoveryInputError(err)
+}
+
 func (a Acting) DeleteCTWatch(ctx context.Context, id string) error {
 	if err := a.allow(authz.Manage); err != nil {
 		return err
@@ -343,16 +354,23 @@ func (a Acting) ImportDiscoveryKey(ctx context.Context, id string, in DiscoveryI
 
 // Redeploy delivers an existing, still valid version.
 func (a Acting) Redeploy(ctx context.Context, versionID, consumerID, requestKey string) (store.Deployment, engine.Job, bool, error) {
-	return a.RedeployAcknowledged(ctx, versionID, consumerID, requestKey, nil)
+	return a.RedeployAcknowledged(ctx, versionID, consumerID, requestKey, nil, nil)
+}
+
+// RedeployReview is an optional precondition, never a grant of access.
+type RedeployReview struct {
+	VersionID            string   `json:"versionId"`
+	PreviousDeploymentID string   `json:"previousDeploymentId"`
+	Bindings             []string `json:"bindings"`
 }
 
 // RedeployAcknowledged accepts the per-binding rollback receipts from preview.
-func (a Acting) RedeployAcknowledged(ctx context.Context, versionID, consumerID, requestKey string, acknowledgements map[string]string) (store.Deployment, engine.Job, bool, error) {
+func (a Acting) RedeployAcknowledged(ctx context.Context, versionID, consumerID, requestKey string, acknowledgements map[string]string, review *RedeployReview) (store.Deployment, engine.Job, bool, error) {
 	ctx, err := a.allowVersionWork(ctx, authz.Deploy, versionID, consumerID)
 	if err != nil {
 		return store.Deployment{}, engine.Job{}, false, err
 	}
-	return a.s.doRedeploy(ctx, a.who.ID, versionID, consumerID, requestKey, acknowledgements)
+	return a.s.doRedeploy(ctx, a.who.ID, versionID, consumerID, requestKey, acknowledgements, review)
 }
 
 // ImportOnly puts a version on a consumer and selects it nowhere. It sends the

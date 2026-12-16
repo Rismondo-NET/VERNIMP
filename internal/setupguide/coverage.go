@@ -14,6 +14,14 @@ type coverageGroup struct {
 // Offered settings name the editor ID, action or direct link in the indicated
 // step. Exclusions explain where the setting belongs outside setup.
 var coverage = []coverageGroup{
+	{step: "excluded", reason: "Maintenance windows depend on a specific consumer's operating schedule. Set them in Consumers after creating the destination.", items: `
+api:GET /api/v1/consumers/{id}/delivery-window
+api:PUT /api/v1/consumers/{id}/delivery-window
+setting:PUT /api/v1/consumers/{id}/delivery-window#current
+setting:PUT /api/v1/consumers/{id}/delivery-window#days
+setting:PUT /api/v1/consumers/{id}/delivery-window#startUtc
+setting:PUT /api/v1/consumers/{id}/delivery-window#endUtc
+`},
 	{step: "administrator", mode: "linked", evidence: "['Open Users', '#settings/users']", items: `
 api:GET /api/v1/users
 api:GET /api/v1/settings/access-policy
@@ -27,6 +35,7 @@ setting:PUT /api/v1/settings/access-policy#choice
 `},
 	{step: "excluded", reason: "Windows tray groups are configured in Settings > Users after the Windows hosts have enrolled and checked in.", items: `
 setting:PUT /api/v1/settings/access-policy#group
+setting:PUT /api/v1/settings/access-policy#move
 `},
 	{step: "excluded", reason: "The access editor supplies the revision to reject a stale choice.", items: `
 setting:PUT /api/v1/settings/access-policy#revision
@@ -211,6 +220,7 @@ api:PUT /api/v1/ca-profiles/{id}/eab
 api:GET /api/v1/acme-profiles
 api:POST /api/v1/acme-profiles
 api:POST /api/v1/acme-profiles/{id}/activate
+api:POST /api/v1/acme-profiles/{id}/cert-manager
 api:GET /api/v1/acme-profiles/{id}/eab
 api:POST /api/v1/acme-profiles/{id}/eab
 api:DELETE /api/v1/acme-profiles/{id}/eab/{key}
@@ -499,6 +509,7 @@ api:POST /api/v1/hosts/{id}/inspect
 `},
 	{step: "excluded", reason: "Maintenance of existing certificates, bindings, hosts and CA state follows its own review or recovery procedure.", items: `
 api:DELETE /api/v1/consumers/{id}/bindings/{bindingId}
+api:GET /api/v1/issuing-cas/{id}/change-plan
 api:GET /api/v1/issuing-cas/{id}/publications/{file}
 api:GET /api/v1/issuing-cas/{id}/revocations
 api:POST /api/v1/ca-profiles/{id}/reset

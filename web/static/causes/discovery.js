@@ -3,6 +3,37 @@
   const V = window.Vernimp;
   const { register } = V.causes;
 
+  // Older jobs used invalid_response for both HTTP errors and unreadable content.
+  // Only the recorded response can distinguish them. Watch settings can change.
+  function ctStatus(cause) {
+    const status = cause.evidence?.status;
+    return Number.isInteger(status) && status >= 100 && status <= 599 && status !== 200 ? status : null;
+  }
+
+  function ctResponse(short) {
+    return {
+      icon: 'refused', short,
+      headline(cause) {
+        const status = ctStatus(cause);
+        if (!status) return cause.summary;
+        const host = cause.evidence.host || 'The CT source';
+        return `${host} returned HTTP ${status}${status === 404 ? ' (not found)' : ''}.`;
+      },
+      step(cause) {
+        const status = ctStatus(cause);
+        if (!status) return null;
+        const check = V.ui.may('manage') ? 'Check' : 'Ask an administrator to check';
+        const switchNote = status === 404 ? ' HTTP 404 does not trigger a switch.' : '';
+        return {
+          text: `${check} the provider and HTTPS endpoint in Discovery → Sources.${switchNote} ` +
+            'For timeouts or HTTP 429, 500, 502, 503 or 504, an administrator can select a second provider under CT watches → Edit → Fallback CT source. ' +
+            'Use crt.sh or Cert Spotter only if the provider is authorized to receive the domain.',
+          want: 'link', href: V.ui.may('read') ? '#discovery/sources' : '', label: 'Review CT sources',
+        };
+      },
+    };
+  }
+
   register({
     discovery_expiring: { icon: 'clock', short: 'the certificate expires soon' },
     discovery_expired: { icon: 'expired', short: 'the certificate expired' },
@@ -25,7 +56,8 @@
     discovery_ct_external_certificate: { icon: 'certificate', short: 'CT reported unknown issuances' },
     discovery_unexpected_issuer: { icon: 'certificate', short: 'the issuer is outside the expected issuers' },
     discovery_ct_poll_failed: { icon: 'alert', short: 'the CT poll needs attention' },
-    discovery_ct_invalid_response: { icon: 'refused', short: 'the CT source response could not be read' },
+    discovery_ct_invalid_response: ctResponse('the CT source returned an invalid response'),
+    discovery_ct_http_error: ctResponse('the CT source returned an unexpected HTTP status'),
     discovery_ct_redirect: { icon: 'refused', short: 'the CT source redirected the request' },
     discovery_ct_source_refused: { icon: 'refused', short: 'the CT source address or certificate was refused' },
     discovery_ct_token_rejected: { icon: 'refused', short: 'the CT source rejected the token' },

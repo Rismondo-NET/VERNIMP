@@ -1052,7 +1052,7 @@ func (d *Deployer) probe(ctx context.Context, s subject, ep store.Endpoint, expe
 		}
 	}
 	held, _ := pki.ParseCertificatesPEM([]byte(s.ver.ChainPEM))
-	policy, err := d.BindingProbePolicy(s.conn, s.adapter, adapters.Binding{Kind: binding.Kind, Params: params}, ep)
+	policy, protocol, err := d.bindingProbe(s.conn, s.adapter, adapters.Binding{Kind: binding.Kind, Params: params}, ep)
 	if err != nil {
 		return tlsprobe.Result{Error: err.Error(), ChainResult: tlsprobe.ChainUnreachable}
 	}
@@ -1077,7 +1077,7 @@ func (d *Deployer) probe(ctx context.Context, s subject, ep store.Endpoint, expe
 		}
 	}
 	return d.Prober.Probe(ctx, guard.Dialer(policy), tlsprobe.Request{
-		Host: host, Port: port, SNI: ep.SNI, Expected: expected, Roots: roots, Held: held,
+		Host: host, Port: port, SNI: ep.SNI, Expected: expected, Roots: roots, Held: held, Protocol: protocol,
 	})
 }
 

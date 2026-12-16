@@ -407,12 +407,33 @@
     }
   });
 
+  // Inspection labels are display text only. Keep the original selection out
+  // of the decision, certificate picker, URL and delivery configuration.
+  function deviceSuggestion(d) {
+    const p = d.proposal;
+    const service = destinationName(d.destination);
+    if (!p) return service;
+    const purpose = p.purpose === 'renewal' ? 'Renewal' : p.purpose === 'adoption' ? 'Adoption' : '';
+    const heading = html`<strong>${purpose || 'Proposal'}</strong> · ${service}`;
+    if (!purpose || !['latest', 'outdated'].includes(p.inventory) || !p.place ||
+        !/^[0-9a-f]{64}$/.test(p.fingerprint) || !Number.isFinite(Date.parse(p.observedAt))) {
+      return html`${heading}<small>Selection unavailable. Inspect the host and confirm the request.</small>`;
+    }
+    const age = ui.clock.now() - Date.parse(p.observedAt);
+    const latest = p.inventory === 'latest' && age >= 0 && age <= ui.day;
+    return html`${heading}
+      <small>${latest ? 'Inspection at last refresh' : 'Outdated inspection'} · ${when(p.observedAt)}</small>
+      <div class="break">${p.place}</div>
+      <div>SHA-256 ${ui.fingerprint(p.fingerprint)}</div>
+      ${!latest && html`<small>Check the current binding in Hosts before continuing.</small>`}`;
+  }
+
   function pendingDevices(devices, unavailable) {
     if (unavailable) return html`<p class="notice" role="alert">Requests from enrolled computers could not be read. Reload Requests to try again.</p>`;
     if (!devices.length) return '';
     return panel('From enrolled computers', table(['Computer', 'Destination', 'Requested', 'Review'], devices.map(d => [
       html`<a href="#hosts/${encodeURIComponent(d.hostId)}">${d.hostname}</a> ${environment(d.environment)}`,
-      destinationName(d.destination), when(d.createdAt),
+      deviceSuggestion(d), when(d.createdAt),
       button('Review…', { action: 'review-device-request', data: { id: d.id } }),
     ]), 'Requests from enrolled computers'), { count: devices.length });
   }
@@ -422,8 +443,10 @@
     if (!d || !ui.may('manage')) return;
     const disabled = V.current.data.disabled;
     const root = openModal(html`<h2 id="modal-title">Certificate for ${d.hostname}</h2>
-      <p>Requested: <strong>${destinationName(d.destination)}</strong> · ${environment(d.environment)}</p>
-      <p>This request identifies the computer only. On shared Windows hosts, any signed-in user can ask. Confirm who needs the certificate before approving.</p>
+      ${d.proposal ? html`<div>${environment(d.environment)} ${deviceSuggestion(d)}</div>
+        <p>The computer suggested this certificate and service. Confirm who needs the change and check the live service. Approval alone cannot renew or adopt a certificate.</p>`
+        : html`<p>Requested: <strong>${destinationName(d.destination)}</strong> · ${environment(d.environment)}</p>
+          <p>This request identifies the computer only. On shared Windows hosts, any signed-in user can ask. Confirm who needs the certificate before approving.</p>`}
       ${disabled ? html`<p class="notice">${paused} You can still decline this request.</p>`
         : html`<p data-approval-info>Approval closes this request and opens the certificate choices. Nothing is issued or installed until you complete those steps.</p>`}
       <p id="decision-error" tabindex="-1" role="alert" hidden></p>
@@ -528,7 +551,7 @@
       const quietTeam = reviewing && !mine.length && (devices.length > 0 || review.length > 0);
       return html`${title(manager ? 'Requests' : 'My requests', host && html`Requested server · <strong class="break">${host}</strong> · <a href="#requests">Show all destinations</a>`, newRequest)}
         ${disabled && html`<p class="notice" role="status">${paused} New submissions and approvals are on hold. ${manager && html`<a href="#settings/users">Review request settings</a>`}</p>`}
-        ${pendingDevices(devices, devicesUnavailable)}
+        ${manager && pendingDevices(devices, devicesUnavailable)}
         ${host && !disabled && !issuerMissing && html`<p class="notice">${available ? 'Confirm the server and team before submitting. The link only filters your authorized choices.'
           : `Your account (${roleName}) doesn’t have team access to request certificates for ${host}. You can still send a request with the code shown by the host’s agent.`}</p>`}
         ${review.length > 0 && panel('Review requests', rows(review, 'Review requests'), { count: review.length })}

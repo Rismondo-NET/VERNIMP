@@ -50,6 +50,8 @@
     if (role === 'scoped' && a === 'hosts' && !b) {
       return { name: 'team-hosts', params: {} };
     }
+    if (a === 'hosts' && !b && selected.get('show') === 'ldaps' && V.ui.may('read'))
+      return { name: 'ldaps', params: { group: selected.get('group') || '' } };
     if (role === 'scoped' && a === 'settings') {
       return { name: 'certificates', params: {}, redirect: '#certificates' };
     }
@@ -71,7 +73,7 @@
         return d === 'new' ? { ...editor('settings-ca', 'issuing-ca-new', context), resume: context.resume }
           : { name: 'issuing-ca', params: { id: d, ...context } };
       }
-      if (b === 'ca' && c === 'vernimp' && d && parts.length === 5 && ['upload', 'renew'].includes(parts[4]))
+      if (b === 'ca' && c === 'vernimp' && d && parts.length === 5 && ['upload', 'renew', 'change-plan'].includes(parts[4]))
         return { name: 'issuing-ca-' + parts[4], params: { id: d, ...resumeCertificate(selected) } };
       if (b === 'acme' && c && c !== 'new' && !d) return { name: 'settings-acme-profile', params: { id: c } };
       if (b === 'notifications' && c && !d) return { name: 'settings-notifications', params: { id: c } };
@@ -84,7 +86,10 @@
       return { name: 'not-found', params: {} };
     }
     if (a === 'certificates' && b === 'new' && !c) return editor('certificates', 'certificate-new', { ...pairing(), consumer: selected.get('consumer') || '', host: selected.get('host') || '' });
-    if (a === 'certificates' && b === 'sign-csr' && !d) return c ? { name: 'csr-review', params: { id: c } } : { name: 'csr-new', params: {} };
+    if (a === 'certificates' && b === 'sign-csr' && !d) {
+      const params = selected.has('machine') ? { machine: selected.get('machine') } : {};
+      return c ? { name: 'csr-review', params: { id: c, ...params } } : { name: 'csr-new', params };
+    }
     const consoleName = selected.get('for') === 'console' && V.ui.may('manage') ? selected.get('name') || '' : '';
     if (a === 'certificates' && b === 'manual' && c === 'new' && !d) return { name: 'manual-certificate-new', params: { endpointId: selected.get('endpoint') || '', ...pairing(), consumer: selected.get('consumer') || '', consoleName } };
     const certificate = selected.get('certificate') || '';
