@@ -2,7 +2,7 @@
 // where the entry appears and for whom, what each result of the read-only check allows in words,
 // that a settled answer is never offered as an automatic loop, and the certificate page's store binding
 // before its first delivery. The same flow runs end to end in Edge in first-setup-walk.mjs (through
-// console-ux.test.mjs). Simulated: every server answer here is a fixture.
+// console-ldaps.test.mjs). Simulated: every server answer here is a fixture.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';

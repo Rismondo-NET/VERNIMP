@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -20,6 +21,12 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
+// Close unblocks the outgoing HTTP server's Accept without releasing the
+// underlying socket to another test. The next generation resets the deadline.
+type reloadListener struct{ *net.TCPListener }
+
+func (l reloadListener) Close() error { return l.SetDeadline(time.Unix(1, 0)) }
+
 // Use the daemon's actual serving loop, including TLS, the session cookie,
 // the committed PUT response, graceful shutdown, and reopening the database.
 func TestDaemonReloadsConsoleAddressInProcess(t *testing.T) {
@@ -31,8 +38,18 @@ func TestDaemonReloadsConsoleAddressInProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	listen := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
+	defer listener.Close()
+	// Each generation finishes shutdown before the next one starts.
+	// Only the test owns the port, including while the database reopens.
+	bind := func(network, address string) (net.Listener, error) {
+		if network != "tcp" || address != listen {
+			return nil, fmt.Errorf("unexpected listener %s %s", network, address)
+		}
+		tcp := listener.(*net.TCPListener)
+		if err := tcp.SetDeadline(time.Time{}); err != nil {
+			return nil, err
+		}
+		return reloadListener{tcp}, nil
 	}
 	_, port, err := net.SplitHostPort(listen)
 	if err != nil {
@@ -72,7 +89,7 @@ func TestDaemonReloadsConsoleAddressInProcess(t *testing.T) {
 	var runErr error
 	go func() {
 		defer close(done)
-		runErr = run(ctx, args, io.Discard, func(a net.Addr) { ready <- a })
+		runErr = runWithListener(ctx, args, io.Discard, func(a net.Addr) { ready <- a }, bind)
 	}()
 	defer func() {
 		stop()

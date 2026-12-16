@@ -7,8 +7,6 @@ import { request } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 
-const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-
 async function buildDevServerBinary({ root, go, exe }) {
   if (process.env.VERNIMP_LOCAL_QA_FAST === '1' && process.env.VERNIMP_TEST_SERVER) {
     copyFileSync(process.env.VERNIMP_TEST_SERVER, exe);
@@ -99,7 +97,15 @@ export async function startDevServer({ root, outDir, args = [], go }) {
     } catch {
       /* already gone */
     }
-    if (child.exitCode === null) await Promise.race([exited, sleep(10000)]);
+    if (child.exitCode === null) {
+      // Cancel the losing deadline so a clean shutdown does not keep Node alive.
+      let timer;
+      try {
+        await Promise.race([exited, new Promise(done => { timer = setTimeout(done, 10000); })]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     if (child.exitCode === null) child.kill(); // only the process started above
     return child.exitCode;
   };

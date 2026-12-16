@@ -10,7 +10,7 @@ const SERVER_TIME = '2026-12-14T09:00:00Z';
 const fp = (c) => c.repeat(64);
 const IDS = /\b(?:wrk|bnd|ver|cns|crt|job|op|dep|apr)_[A-Za-z0-9]{6,}\b/;
 
-export async function firstSetupWalk(page, url, capture) {
+export async function firstSetupWalk(page, url, capture, phase) {
   const session = { user: { id: 'one', name: 'Lab administrator', role: 'admin', source: 'local' }, version: 'test', csrfToken: 'fixture-only', serverTime: SERVER_TIME,
     confirmationRules: { initialize_binding: { fresh: true } }, recentConfirmation: { method: 'password', confirmedAt: '2026-12-14T08:59:00Z', expiresAt: '2026-12-14T09:09:00Z' } };
   const host = { id: 'wrk_0123456789abcdef', hostname: 'dc01.lab.example.test', state: 'active', mode: 'deliver', environment: 'lab', connection_profile_id: 'cp_dc0000000001', agent_version: '1.1.31' };
@@ -118,6 +118,7 @@ export async function firstSetupWalk(page, url, capture) {
   assert.doesNotMatch(resultText, IDS, 'no raw ID in the result');
   assert.match(await page.eval('location.hash'), /check=job_preflight01/, 'the check is remembered in the address, nothing else');
   if (capture) await page.shot('first-setup-result-adopt', { viewport: true });
+  phase('check');
 
   // 2. Review: every check of the start, read only; what stands in the way has its own way out.
   await page.clickText('Review adoption…', '#modal');
@@ -145,6 +146,7 @@ export async function firstSetupWalk(page, url, capture) {
   await page.clickText('Review adoption…', '#modal');
   await wait("document.querySelector('#modal [data-role=start]') && !document.querySelector('#modal [data-role=start]').disabled", 'a review that is ready');
   assert.match(await modalText(), /Nothing stands in the way\./);
+  phase('review');
 
   // 3. Start: reason and password, always asked, even right after another confirmation.
   await page.click('#modal [data-role=start]');
@@ -206,6 +208,7 @@ export async function firstSetupWalk(page, url, capture) {
   assert.ok(await page.exists('#modal a[href="#deployments/dep_initialize01"]'));
   await page.clickText('Done', '#modal');
   await wait("!document.querySelector('#modal').open", 'closed');
+  phase('start');
 
   // 4. Closing during the wait stops watching: no more reads after the window is gone.
   live.preflight = [waitingView];
@@ -219,6 +222,7 @@ export async function firstSetupWalk(page, url, capture) {
   const after = preflightGets;
   await new Promise((done) => setTimeout(done, 4500));
   assert.equal(preflightGets, after, 'a closed window polls no more');
+  phase('closeWhileWaiting');
 
   // 5. Phone width: the sheet fits, its footer stays on screen.
   await page.size(390, 760);
@@ -238,6 +242,7 @@ export async function firstSetupWalk(page, url, capture) {
   await page.key('Escape', 27);
   await wait("!document.querySelector('#modal').open", 'closed with Escape');
   await page.size(1280, 900);
+  phase('phone');
 
   // 6. A first setup that this server then saw on the wire: the sheet says Verified with the version, the binding
   //    stops asking for a setup, and setup=/check= leave the address, also on a reload of an old link.
@@ -323,6 +328,7 @@ export async function firstSetupWalk(page, url, capture) {
   await wait("document.querySelector('[data-action=redeploy]') && !/setup=|check=/.test(location.hash)", 'the verified binding from an old link');
   assert.equal(await page.exists('[data-first-setup]'), false, 'no first-setup section once verified');
   assert.equal(await page.exists('[data-action=first-setup-check]'), false);
+  phase('verification');
 
   // 7. Sending keys needs a deliberate press: Enter right after opening Redeploy or Allow delivery confirms nothing.
   const focusId = () => page.eval('document.activeElement?.id || document.activeElement?.tagName');
@@ -701,6 +707,5 @@ export async function firstSetupWalk(page, url, capture) {
 
 
   assert.deepEqual(unexpected.filter((p) => !/\/(notifications|reports|teams|users|discovery|acme)/.test(p)), [], 'the walk made no call outside the contract');
-  assert.deepEqual(page.problems.filter((p) => !/404|not found/i.test(p)), [], 'no script errors');
   await page.rules([]);
 }

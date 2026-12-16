@@ -1,32 +1,15 @@
 // Headless Edge against the local devserver, with a different read-only session
 // fixture for each role. --screens uses an isolated temporary directory.
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { launch } from './browser.mjs';
+import { runConsoleWalk } from './console-walk.mjs';
 import { deviceRequestWalk } from './device-request-walk.mjs';
 import { settingsWalk } from './settings-walk.mjs';
 import { consoleTLSWalk } from './console-tls-walk.mjs';
 import { operator027Walk } from './operator-027-walk.mjs';
 import { deliveryMaintenanceWalk } from './delivery-maintenance-walk.mjs';
-import { firstSetupWalk } from './first-setup-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
-import { startDevServer } from './devserver.mjs';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const outDir = mkdtempSync(join(tmpdir(), 'vernimp-console-'));
-const localGo = join(root, '.tools', 'go', 'bin', 'go.exe');
-const dev = await startDevServer({ root, outDir, go: existsSync(localGo) ? localGo : 'go' });
-const shots = join(outDir, 'screens');
-const capture = process.argv.includes('--screens');
-if (capture) console.log(shots);
-
-let browser;
-try {
-  browser = await launch({ spki: dev.info.tlsSpkiSha256, shots });
-  const page = await browser.newPage();
+await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
   const setAnswers = (answers, extra = []) => page.rules(Object.entries(answers).map(([path, body]) => ({
     match: (url, method) => method === 'GET' && new URL(url).pathname === '/api/v1/' + path,
     fulfill: { body },
@@ -71,6 +54,7 @@ try {
   await page.click('#bootstrap-form-submit');
   assert.match(await page.text('#bootstrap-form-username-error'), /start/i);
   assert.ok(page.requests.slice(initial).every(r => r.method === 'GET'));
+  phase('bootstrap');
   for (const role of ['admin', 'operator', 'viewer', 'scoped', 'requester']) {
     const source = role === 'admin' || role === 'scoped' ? 'entra' : role === 'operator' ? 'ldap' : 'local';
     const name = role === 'admin' ? 'Administrator with a particularly long display name' : 'Example ' + role;
@@ -721,15 +705,17 @@ try {
       assert.equal(await page.exists('#binding-form'), false);
       assert.equal(await page.visible('#open-alerts'), false);
     }
-    console.log('ok ' + role);
+    phase(role);
   }
   await page.size(1280, 900);
   await settingsWalk(page, dev.info.url, capture);
+  phase('settings');
   await consoleTLSWalk(page, dev.info.url, capture);
+  phase('consoleTLS');
   await operator027Walk(page, dev.info.url, capture);
+  phase('operator027');
   await deliveryMaintenanceWalk(page, dev.info.url);
-  await firstSetupWalk(page, dev.info.url, capture);
-  console.log('ok first setup (simulated server answers)');
+  phase('deliveryMaintenance');
   await page.rules([]);
   await page.goto(dev.info.url + '/?sample#overview');
   await page.wait("document.querySelector('.overview-binding-figure')", 'populated overview', 5000);
@@ -741,8 +727,5 @@ try {
     assert.equal(await page.exists('#task-results a[href="#settings/setup"]'), false);
     await page.key('Escape', 27);
   }
-  assert.deepEqual(await page.external(), []);
-} finally {
-  if (browser) await browser.close();
-  await dev.stop();
-}
+  phase('overview');
+});
