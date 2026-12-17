@@ -213,6 +213,34 @@ func ReleaseCertificateKeys(ctx context.Context, tx *sql.Tx, id string) error {
 	return nil
 }
 
+// ReleaseKey takes the references to one certificate key out of the records
+// that stay, as ReleaseCertificateKeys does for all keys of a certificate, so
+// that the key can be deleted. The erasure ledger uses it to complete a
+// recorded deletion whose transaction did not commit, and to delete a key
+// again from a restored database. A signing request is deleted with its key,
+// as when its certificate is deleted. A restored database can be older than
+// the tables of later releases; a table it does not have holds no reference.
+func ReleaseKey(ctx context.Context, tx *sql.Tx, secretID string) error {
+	for _, s := range []struct{ table, statement string }{
+		{"versions", `UPDATE versions SET key_secret_id='' WHERE key_secret_id=?`},
+		{"acme_orders", `UPDATE acme_orders SET key_secret_id='' WHERE key_secret_id=?`},
+		{"adcs_requests", `UPDATE adcs_requests SET key_secret_id='' WHERE key_secret_id=?`},
+		{"manual_certificate_requests", `DELETE FROM manual_certificate_requests WHERE key_secret_id=?`},
+	} {
+		var present bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)`, s.table).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, s.statement, secretID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // OpenCertificateAlert is an open alert only the certificate can explain.
 type OpenCertificateAlert struct{ ObjectType, ObjectID, Condition string }
 

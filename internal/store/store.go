@@ -56,6 +56,8 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(10000)")
 	q.Add("_pragma", "journal_mode(WAL)")
+	// Set on every writer in the pool, not just the connection that opens it.
+	q.Add("_pragma", "secure_delete(1)")
 	// FULL, not NORMAL: an intent record must survive power loss before the side
 	// effect it describes is performed.
 	q.Add("_pragma", "synchronous(FULL)")
@@ -76,7 +78,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 func OpenExisting(ctx context.Context, path string) (*DB, error) {
 	return openSQLite(ctx, path, url.Values{
 		"mode": {"rw"}, "_txlock": {"immediate"},
-		"_pragma": {"busy_timeout(10000)", "synchronous(FULL)", "foreign_keys(1)", "trusted_schema(0)"},
+		"_pragma": {"busy_timeout(10000)", "synchronous(FULL)", "foreign_keys(1)", "trusted_schema(0)", "secure_delete(1)"},
 	})
 }
 

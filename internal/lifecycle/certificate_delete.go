@@ -15,6 +15,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -125,7 +126,10 @@ func (a Acting) DeleteCertificate(ctx context.Context, id, review string) error 
 		return conflictf("the renewal scheduler is checking certificates. Try again shortly")
 	}
 	defer s.approvalSchedule.mu.Unlock()
-	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	// A new or replayed intent stands even if this transaction fails.
+	// Retry it after rollback, or checkpoint after commit.
+	var intended bool
+	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		if err := requireGlobalAdministrator(ctx, tx, a.who.ID); err != nil {
 			return err
 		}
@@ -150,7 +154,12 @@ func (a Acting) DeleteCertificate(ctx context.Context, id, review string) error 
 		if err != nil {
 			return err
 		}
-		if err := s.deleteCertificateKeys(ctx, tx, plan.keyDeletion()); err != nil {
+		keys := plan.keyDeletion()
+		// Everything that can refuse comes before the intent is recorded.
+		if err := s.checkCertificateKeys(ctx, tx, keys); err != nil {
+			return err
+		}
+		if err := store.ReleaseCertificateKeys(ctx, tx, keys.CertificateID); err != nil {
 			return err
 		}
 		alerts, err := store.OpenCertificateAlerts(ctx, tx, c.ID)
@@ -173,8 +182,47 @@ func (a Acting) DeleteCertificate(ctx context.Context, id, review string) error 
 		detail := map[string]any{"name": c.Name, "ownerTeamId": c.OwnerTeamID, "environment": c.Environment, "ca_profile": c.CAProfileID,
 			"names": c.Names, "versions": versions, "keys_deleted": plan.Keys, "monitored_endpoints_released": removed.Endpoints, "approval": grant}
 		approval.ConfirmationDetail(ctx, detail)
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "certificate.deleted", ObjectType: "certificate", ObjectID: c.ID, Detail: detail})
+		if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "certificate.deleted", ObjectType: "certificate", ObjectID: c.ID, Detail: detail}); err != nil {
+			return err
+		}
+		if len(keys.Keys) == 0 {
+			// Even the last step of an interrupted deletion must refuse a
+			// damaged ledger, and finish any earlier intents after repair.
+			entries, err := erasure.ReplayIn(ctx, tx, s.DB.Path(), s.Keys, s.Audit)
+			intended = entries > 0
+			return err
+		}
+		intended = true
+		return s.deleteCertificateKeys(ctx, tx, a.who.ID, keys)
 	})
+	if err != nil {
+		if intended || errors.Is(err, erasure.ErrLedger) {
+			// The intent stands. Complete it now if possible, so that backups
+			// need not wait for the next start; a ledger that cannot be
+			// trusted opens its alert here.
+			if replayErr := erasure.Replay(context.WithoutCancel(ctx), s.DB, s.Keys, s.Audit); replayErr != nil {
+				s.logError("completing an interrupted certificate key deletion failed", replayErr)
+			}
+		}
+		if errors.Is(err, erasure.ErrLedger) {
+			return conflictf("Permanent deletion is stopped: the record of deleted certificate keys next to the database is missing, damaged or belongs to another installation. Put back an intact copy as the runbook section Certificate key erasure describes, then try again.")
+		}
+		return err
+	}
+	if intended {
+		// The deletion is done. If emptying the WAL cannot be confirmed, an
+		// alert says so; the answer stays a success.
+		if err := erasure.Truncate(ctx, s.DB, s.Audit); err != nil {
+			s.logError("emptying the write-ahead log after a certificate key deletion was not confirmed", err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) logError(msg string, err error) {
+	if s.Log != nil {
+		s.Log.Error(msg, "error", err)
+	}
 }
 
 func (a Acting) allowCertificateDeletion(ctx context.Context) error {
@@ -210,20 +258,48 @@ func (p CertificateDeletion) keyDeletion() keyDeletion {
 	return out
 }
 
-// deleteCertificateKeys is the one step that deletes private keys. It takes
-// the references out of the records that stay, deletes each key through the
-// vault's own API, which refuses one that was sealed for another object, and
-// proves that none is left. It changes nothing else.
-func (s *Service) deleteCertificateKeys(ctx context.Context, tx *sql.Tx, d keyDeletion) error {
-	if err := store.ReleaseCertificateKeys(ctx, tx, d.CertificateID); err != nil {
+// checkCertificateKeys refuses, before anything is recorded, a key that the
+// vault would not delete: one that is gone or was sealed for another object.
+func (s *Service) checkCertificateKeys(ctx context.Context, q store.Querier, d keyDeletion) error {
+	for _, key := range d.Keys {
+		row, err := store.GetSecret(ctx, q, key.SecretID)
+		if err == nil && (row.ObjectID != key.SealedFor || row.Purpose != keystore.PurposeCertificateKey) {
+			err = store.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("delete a private key of the certificate: %w", err)
+		}
+	}
+	return nil
+}
+
+// deleteCertificateKeys is the one step that deletes private keys. It first
+// records the intent in the erasure ledger next to the database, so that no
+// restore, rollback or crash brings a key back. Then it deletes each key
+// through the vault's own API, which refuses one that was sealed for another
+// object, proves that none is left and records each in the audit log. The
+// references from the records that stay are already released. It changes
+// nothing else.
+func (s *Service) deleteCertificateKeys(ctx context.Context, tx *sql.Tx, actor string, d keyDeletion) error {
+	if len(d.Keys) == 0 {
+		return nil
+	}
+	erase := make([]erasure.Key, len(d.Keys))
+	for i, key := range d.Keys {
+		erase[i] = erasure.Key{SecretID: key.SecretID, VersionID: key.VersionID, Fingerprint: key.Fingerprint}
+	}
+	if err := erasure.Record(ctx, tx, s.DB.Path(), s.Keys, s.Audit, erase); err != nil {
 		return err
 	}
-	for _, key := range d.Keys {
+	for i, key := range d.Keys {
 		if err := s.Keys.Delete(ctx, tx, key.SecretID, key.SealedFor, keystore.PurposeCertificateKey); err != nil {
 			return fmt.Errorf("delete a private key of the certificate: %w", err)
 		}
 		if _, err := store.GetSecret(ctx, tx, key.SecretID); !errors.Is(err, store.ErrNotFound) {
 			return errors.Join(errors.New("a private key of the certificate is still in the vault"), err)
+		}
+		if err := s.Audit.AppendTx(ctx, tx, erasure.ErasedEvent(actor, d.CertificateID, erase[i])); err != nil {
+			return err
 		}
 	}
 	return nil
