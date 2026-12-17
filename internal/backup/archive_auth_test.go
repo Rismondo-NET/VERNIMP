@@ -13,7 +13,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
-func writeTestArchive(t *testing.T, f fixture, m Manifest, snapshot string, anchor []byte, v *vault.Vault) []byte {
+func writeTestArchive(t *testing.T, f fixture, m Manifest, snapshot string, anchor *sidecars, v *vault.Vault) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	must(t, writeArchive(f.ctx, &b, m, snapshot, anchor, v))

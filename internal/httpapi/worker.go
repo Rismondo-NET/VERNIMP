@@ -29,31 +29,31 @@ import (
 
 func (s *Server) workerAdminRoutes() []route {
 	return []route{
-		{http.MethodGet, "/api/v1/agent-packages/{platform}", false, authz.Manage, s.agentPackage},
-		{http.MethodGet, "/api/v1/hosts", false, authz.Read, s.workerHosts},
-		{http.MethodGet, "/api/v1/hosts/{id}", false, authz.Read, s.workerHost},
-		{http.MethodGet, "/api/v1/hosts/{id}/inventory", false, authz.Read, s.workerInventory},
-		{http.MethodPost, "/api/v1/hosts/{id}/inspect", false, authz.Deploy, s.workerInspect},
-		{http.MethodPut, "/api/v1/hosts/{id}/display-name", false, authz.Manage, s.renameHost},
-		{http.MethodPost, "/api/v1/hosts/{id}/windows-roles", false, authz.Manage, s.workerRoles},
-		{http.MethodPost, "/api/v1/hosts/{id}/mode", false, authz.Deploy, s.workerMode},
-		{http.MethodPost, "/api/v1/hosts/{id}/agent-update-policy", false, authz.Manage, s.workerAgentUpdatePolicy},
-		{http.MethodPost, "/api/v1/hosts/{id}/agent-update", false, authz.Manage, s.workerAgentUpdate},
-		{http.MethodPost, "/api/v1/hosts/{id}/pkcs12-passwords", false, authz.Manage, s.workerLinuxPassword},
-		{http.MethodPost, "/api/v1/hosts/automatic-agent-updates", false, authz.Manage, s.workerAutomaticAgentUpdates},
-		{http.MethodGet, "/api/v1/settings/production-agent-updates", false, authz.Read, s.productionAgentUpdateSettings},
-		{http.MethodPost, "/api/v1/settings/production-agent-updates", false, authz.Manage, s.setProductionAgentUpdatePolicy},
-		{http.MethodPost, "/api/v1/settings/production-agent-updates/clear-halt", false, authz.Manage, s.clearProductionAgentReleaseHalt},
-		{http.MethodPost, "/api/v1/settings/production-agent-updates/release-slot", false, authz.Manage, s.releaseProductionAgentSlot},
-		{http.MethodPost, "/api/v1/hosts/enrolments", false, authz.Manage, s.workerEnrolment},
-		{http.MethodGet, "/api/v1/hosts/enrollment-codes", false, authz.Manage, s.workerBulkCodes},
-		{http.MethodPost, "/api/v1/hosts/enrollment-codes", false, authz.Manage, s.workerCreateBulkCode},
-		{http.MethodDelete, "/api/v1/hosts/enrollment-codes/{id}", false, authz.Manage, s.workerRevokeBulkCode},
-		{http.MethodDelete, "/api/v1/hosts/enrollment-codes/{id}/record", false, authz.Manage, s.workerDeleteBulkCode},
-		{http.MethodPost, "/api/v1/hosts/{id}/confirm", false, authz.Manage, s.workerConfirm},
-		{http.MethodPost, "/api/v1/hosts/{id}/reject", false, authz.Manage, s.workerReject},
-		{http.MethodPost, "/api/v1/hosts/{id}/revoke", false, authz.Manage, s.workerRevoke},
-		{http.MethodPost, "/api/v1/hosts/{id}/reinstate", false, authz.Manage, s.workerReinstate},
+		{http.MethodGet, "/api/v1/agent-packages/{platform}", false, authz.Manage, s.agentPackage, scopePlatform, viaNone},
+		{http.MethodGet, "/api/v1/hosts", false, authz.Read, s.workerHosts, scopeTenant, viaSession},
+		{http.MethodGet, "/api/v1/hosts/{id}", false, authz.Read, s.workerHost, scopeTenant, viaSession},
+		{http.MethodGet, "/api/v1/hosts/{id}/inventory", false, authz.Read, s.workerInventory, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/{id}/inspect", false, authz.Deploy, s.workerInspect, scopeTenant, viaSession},
+		{http.MethodPut, "/api/v1/hosts/{id}/display-name", false, authz.Manage, s.renameHost, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/{id}/windows-roles", false, authz.Manage, s.workerRoles, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/{id}/mode", false, authz.Deploy, s.workerMode, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/{id}/agent-update-policy", false, authz.Manage, s.workerAgentUpdatePolicy, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/{id}/agent-update", false, authz.Manage, s.workerAgentUpdate, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/{id}/pkcs12-passwords", false, authz.Manage, s.workerLinuxPassword, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/automatic-agent-updates", false, authz.Manage, s.workerAutomaticAgentUpdates, scopeTenant, viaSession},
+		{http.MethodGet, "/api/v1/settings/production-agent-updates", false, authz.Read, s.productionAgentUpdateSettings, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/settings/production-agent-updates", false, authz.Manage, s.setProductionAgentUpdatePolicy, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/settings/production-agent-updates/clear-halt", false, authz.Manage, s.clearProductionAgentReleaseHalt, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/settings/production-agent-updates/release-slot", false, authz.Manage, s.releaseProductionAgentSlot, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/enrolments", false, authz.Manage, s.workerEnrolment, scopeTenant, viaSession},
+		{http.MethodGet, "/api/v1/hosts/enrollment-codes", false, authz.Manage, s.workerBulkCodes, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/enrollment-codes", false, authz.Manage, s.workerCreateBulkCode, scopeTenant, viaSession},
+		{http.MethodDelete, "/api/v1/hosts/enrollment-codes/{id}", false, authz.Manage, s.workerRevokeBulkCode, scopeTenant, viaSession},
+		{http.MethodDelete, "/api/v1/hosts/enrollment-codes/{id}/record", false, authz.Manage, s.workerDeleteBulkCode, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/{id}/confirm", false, authz.Manage, s.workerConfirm, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/{id}/reject", false, authz.Manage, s.workerReject, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/{id}/revoke", false, authz.Manage, s.workerRevoke, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/{id}/reinstate", false, authz.Manage, s.workerReinstate, scopeTenant, viaSession},
 	}
 }
 
@@ -407,9 +407,32 @@ const (
 type workerRoute struct {
 	action string
 	max    int64
+	scope  routeScope
+	via    routeSource
 }
 
-var workerRoutes = []workerRoute{{"enrol", 16 << 10}, {"claim", 1024}, {"poll", 4 << 10}, {"certificate-requests", 512}, {"artifact", 1024}, {"report", workerchan.MaxReport}, {"renew", 1024}}
+var workerRoutes = []workerRoute{
+	{"enrol", 16 << 10, scopeTenant, viaEnrollmentCode},
+	{"claim", 1024, scopeTenant, viaEnrollmentReceipt},
+	{"poll", 4 << 10, scopeTenant, viaAgentCertificate},
+	{"certificate-requests", 512, scopeTenant, viaAgentCertificate},
+	{"artifact", 1024, scopeTenant, viaAgentCertificate},
+	{"report", workerchan.MaxReport, scopeTenant, viaAgentCertificate},
+	{"renew", 1024, scopeTenant, viaAgentCertificate},
+}
+
+// workerDownload is a versioned download: a GET whose last path segment is
+// the version, unlike the POST actions above. Routes and WorkerHandler both
+// read workerDownloads, so the inventory and the listener cannot drift.
+type workerDownload struct {
+	path  string // after workerPrefix, ending in "/"
+	route workerRoute
+}
+
+var workerDownloads = []workerDownload{
+	{workerAgentPath, workerRoute{action: "agent", scope: scopeTenant, via: viaAgentCertificate}},
+	{workerAgentProofPath, workerRoute{action: "agent_proof", scope: scopeTenant, via: viaAgentCertificate}},
+}
 
 // WorkerHandler runs only on the separate TLS listener. Do not serve a console
 // route or allow URL rewriting here, even for a worker with a valid certificate.
@@ -424,15 +447,12 @@ func (s *Server) WorkerHandler() http.Handler {
 			return
 		}
 		var route workerRoute
+		var agentVersion string
 		method := http.MethodPost
-		agentVersion, agentPath := strings.CutPrefix(r.URL.EscapedPath(), workerPrefix+workerAgentPath)
-		if agentPath && agentVersion != "" && !strings.ContainsAny(agentVersion, "/%") {
-			route = workerRoute{action: "agent"}
-			method = http.MethodGet
-		}
-		if proofVersion, proofPath := strings.CutPrefix(r.URL.EscapedPath(), workerPrefix+workerAgentProofPath); proofPath && proofVersion != "" && !strings.ContainsAny(proofVersion, "/%") {
-			route, agentVersion = workerRoute{action: "agent_proof"}, proofVersion
-			method = http.MethodGet
+		for _, d := range workerDownloads {
+			if version, ok := strings.CutPrefix(r.URL.EscapedPath(), workerPrefix+d.path); ok && version != "" && !strings.ContainsAny(version, "/%") {
+				route, agentVersion, method = d.route, version, http.MethodGet
+			}
 		}
 		for _, test := range workerRoutes {
 			if r.URL.EscapedPath() == workerPrefix+test.action {

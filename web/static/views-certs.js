@@ -116,7 +116,7 @@
         <p>${valid.some(v => revocableHere(c, v.id)) ? html`To withdraw one, close this dialog and choose <strong>Revoke…</strong> under Versions first.`
           : `To withdraw one, revoke it at ${c.caProfile} first.`}</p></div>`}
       ${plan.versions.length > 3 ? html`<details class="destination"><summary>Show all ${plan.versions.length} versions</summary>${versions}</details>` : versions}
-      ${plan.keys > 0 && html`<p>Backups made before now still contain the ${plan.keys === 1 ? 'key' : 'keys'}, encrypted, until those backups are removed. Restoring one brings the certificate back.</p>`}
+      ${plan.keys > 0 && html`<p>Backups made before now still contain the ${plan.keys === 1 ? 'key' : 'keys'}, encrypted, until those backups are removed. Restoring one brings the certificate back, and VERNIMP then deletes the ${plan.keys === 1 ? 'key' : 'keys'} again, as long as the record of deleted keys next to the database is kept.</p>`}
       <p>${plan.versions.length ? 'Fingerprints, deliveries, approvals and audit events are kept as history. ' : ''}The name becomes free for a new certificate.${plan.monitoredEndpoints > 0 &&
         ` ${plan.monitoredEndpoints === 1 ? 'One monitored endpoint stays' : `${plan.monitoredEndpoints} monitored endpoints stay`} monitored without a certificate to compare with.`}</p>`;
   }
