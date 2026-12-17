@@ -128,8 +128,10 @@ type userView struct {
 }
 
 type sessionView struct {
-	RenewalConfirm      bool `json:"renewalConfirm,omitempty"`
-	OrderInstallConfirm bool `json:"orderInstallConfirm,omitempty"`
+	ActiveTenantID      string   `json:"activeTenantId,omitempty"`
+	TenantIDs           []string `json:"tenantIds,omitempty"`
+	RenewalConfirm      bool     `json:"renewalConfirm,omitempty"`
+	OrderInstallConfirm bool     `json:"orderInstallConfirm,omitempty"`
 	// HostAdoptionConfirm: this administrator chose at sign-in to confirm the
 	// single-use approval for adopting or confirming one named pending host.
 	// It is its own choice; orderInstallConfirm never implies it.
@@ -152,8 +154,9 @@ func viewUser(u store.User) userView {
 	return userView{ID: u.ID, Name: u.Name(), Role: u.Role, Disabled: u.Disabled, Source: authn.UserSource(u), Retired: u.Retired}
 }
 
-func (s *Server) sessionView(u store.User, token string) sessionView {
-	return sessionView{User: viewUser(u), CSRFToken: authn.CSRFToken(token), Version: s.Version, ServerTime: stamp(s.Service.Clock.Now())}
+func (s *Server) sessionView(u store.User, token string, tenant authn.TenantSession) sessionView {
+	return sessionView{User: viewUser(u), CSRFToken: authn.CSRFToken(token), Version: s.Version, ServerTime: stamp(s.Service.Clock.Now()),
+		ActiveTenantID: tenant.ActiveTenantID, TenantIDs: tenant.TenantIDs}
 }
 
 func (s *Server) bootstrap(c *call) (int, any, error) {
@@ -209,7 +212,7 @@ func (s *Server) signIn(c *call) (int, any, error) {
 	if c.refund != nil {
 		c.refund()
 	}
-	view := s.sessionView(sess.User, sess.Token)
+	view := s.sessionView(sess.User, sess.Token, sess.TenantSession)
 	if in.OrderInstallConfirm || in.RenewalConfirm || in.HostAdoptionConfirm {
 		if err := s.setSessionChoices(c, &view, sess.Token, sess.User); err != nil {
 			return failed(err)
@@ -238,7 +241,7 @@ func setSessionCookie(c *call, token string) {
 }
 
 func (s *Server) session(c *call) (int, any, error) {
-	out := s.sessionView(c.user, c.token)
+	out := s.sessionView(c.user, c.token, c.tenant)
 	out.ConfirmationRules = approval.ConfirmationRules()
 	if err := s.setSessionChoices(c, &out, c.token, c.user); err != nil {
 		return failed(err)

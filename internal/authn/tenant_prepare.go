@@ -17,7 +17,7 @@ import (
 // immutable identity commits with the grants and is the completion marker.
 // Retrying must not recreate a grant removed after the first successful run.
 func (s *Service) PrepareTenantAccess(ctx context.Context, id, name string) error {
-	return s.combinedTx(ctx, func(tx *sql.Tx) error {
+	err := s.combinedTx(ctx, func(tx *sql.Tx) error {
 		r, err := store.GetDatabaseRole(ctx, tx)
 		if err != nil {
 			return err
@@ -117,6 +117,12 @@ func (s *Service) PrepareTenantAccess(ctx context.Context, id, name string) erro
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "access.prepared", ObjectType: "tenant", ObjectID: id})
 	})
+	if err == nil {
+		s.mu.Lock()
+		s.preparedProjection = id
+		s.mu.Unlock()
+	}
+	return err
 }
 
 // Provider configuration is the combined authority only. In the prepared

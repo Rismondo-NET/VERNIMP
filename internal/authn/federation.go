@@ -666,6 +666,19 @@ func (f *Federation) depart(ctx context.Context, s store.SignInSettings, flow st
 				return entraid.Refuse(entraid.Busy)
 			}
 		}
+		// A switch may have committed while the provider was being reached.
+		if flow.SessionHash != "" {
+			target, err := sessionTarget(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if target != "" {
+				id, err := f.Service.tenantIdentity(ctx, tx, flow.SessionHash)
+				if err != nil || !id.Projected || id.user.ID != flow.UserID {
+					return entraid.Refuse(entraid.Expired)
+				}
+			}
+		}
 		return store.CreateSignInFlow(ctx, tx, flow)
 	})
 	if err != nil {
@@ -793,7 +806,7 @@ func (f *Federation) Flow(ctx context.Context, id string, user store.User, sessi
 	if err != nil {
 		return FlowStatus{}, err
 	}
-	if flow.UserID == "" || flow.UserID != user.ID || flow.SessionHash != digest(sessionToken) {
+	if flow.UserID == "" || flow.UserID != user.ID || !hmac.Equal([]byte(flow.SessionHash), []byte(digest(sessionToken))) {
 		return FlowStatus{}, store.ErrNotFound
 	}
 	out := FlowStatus{ID: flow.ID, Purpose: flow.Purpose, Status: flow.State, Problem: flow.Problem, Request: flow.Request, Result: flow.Result}
@@ -988,7 +1001,7 @@ func (f *Federation) complete(ctx context.Context, flow store.SignInFlow, in Cal
 	if err != nil {
 		return err
 	}
-	target, err := store.AccessTarget(ctx, f.db())
+	target, err := sessionTarget(ctx, f.db())
 	if err != nil {
 		return err
 	}
@@ -1003,7 +1016,11 @@ func (f *Federation) complete(ctx context.Context, flow store.SignInFlow, in Cal
 		if flow.Purpose == PurposeTest {
 			target = store.PlatformTarget
 		}
-		matched.Role, err = verifiedRole(ctx, f.db(), target, facts, "")
+		if flow.Purpose == PurposeSignIn {
+			matched.Role, err = signInRole(ctx, f.db(), target, facts, "")
+		} else {
+			matched.Role, err = verifiedRole(ctx, f.db(), target, facts, "")
+		}
 	}
 	if err != nil {
 		return err
@@ -1037,6 +1054,8 @@ func (f *Federation) complete(ctx context.Context, flow store.SignInFlow, in Cal
 func (f *Federation) unassigned(ctx context.Context, flow store.SignInFlow, who entraid.Identity) error {
 	detail := map[string]any{"objectId": who.Subject}
 	err := f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
+		// A verified answer without a role revokes even when the session
+		// that asked is gone: only granting is bound to that session.
 		s, err := signInSettings(ctx, tx)
 		if err != nil {
 			return err
@@ -1100,7 +1119,7 @@ func (f *Federation) signIn(ctx context.Context, flow store.SignInFlow, who entr
 		return errCombinedDB
 	}
 	if !hasRole {
-		target, err := store.AccessTarget(ctx, f.db())
+		target, err := sessionTarget(ctx, f.db())
 		if err != nil {
 			return err
 		}
@@ -1141,7 +1160,7 @@ func (f *Federation) signIn(ctx context.Context, flow store.SignInFlow, who entr
 		if s.TenantID != who.Tenant {
 			return entraid.Refuse(entraid.WrongTenant)
 		}
-		target, err := store.AccessTarget(ctx, tx)
+		target, err := sessionTarget(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -1149,7 +1168,7 @@ func (f *Federation) signIn(ctx context.Context, flow store.SignInFlow, who entr
 		if err != nil {
 			return err
 		}
-		role, err := verifiedRole(ctx, tx, target, claims, role)
+		role, err := signInRole(ctx, tx, target, claims, role)
 		if err != nil {
 			return err
 		}
@@ -1198,7 +1217,7 @@ func (f *Federation) signIn(ctx context.Context, flow store.SignInFlow, who entr
 		}
 		session.User = u
 		session.Expires = f.Service.Clock.Now().Add(directorySession(s.SessionMinutes))
-		if err := f.Service.storeSession(ctx, tx, session, map[string]any{"method": SourceDirectory, "source": source}); err != nil {
+		if err := f.Service.storeSession(ctx, tx, &session, map[string]any{"method": SourceDirectory, "source": source}); err != nil {
 			return err
 		}
 		if err := store.RecordDirectoryVerification(ctx, tx, u.ID, f.Service.Clock.Now()); err != nil {

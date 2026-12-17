@@ -64,8 +64,8 @@ func entraClaims(protocol string, who entraid.Identity, strict bool) ([]store.Di
 // refusal has never ended existing sessions.
 var errNoLDAPAssignment = errors.New("authn: no remaining LDAP assignment")
 
-func resolveLDAP(ctx context.Context, tx *sql.Tx, s LDAPSettings, who *ldap.Identity) ([]store.DirectoryClaim, error) {
-	target, err := store.AccessTarget(ctx, tx)
+func resolveLDAP(ctx context.Context, tx *sql.Tx, s LDAPSettings, who *ldap.Identity, login bool) ([]store.DirectoryClaim, error) {
+	target, err := sessionTarget(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +73,11 @@ func resolveLDAP(ctx context.Context, tx *sql.Tx, s LDAPSettings, who *ldap.Iden
 	if err != nil {
 		return nil, err
 	}
-	who.Role, err = verifiedRole(ctx, tx, target, claims, who.Role)
+	if login {
+		who.Role, err = signInRole(ctx, tx, target, claims, who.Role)
+	} else {
+		who.Role, err = verifiedRole(ctx, tx, target, claims, who.Role)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -66,8 +66,11 @@ type Service struct {
 	Clock  clock.Clock
 	Audit  *audit.Writer
 
-	mu       sync.Mutex
-	failures map[string]*failure
+	mu sync.Mutex
+	// Only the service that prepared the offline fixture may use its
+	// projection. Opening a platform file at startup does not activate it.
+	preparedProjection string
+	failures           map[string]*failure
 	// hashing bounds concurrent Argon2 runs, which each use 64 MiB.
 	hashing chan struct{}
 	dummy   string
@@ -366,6 +369,7 @@ func (s *Service) makeRoom(now time.Time) {
 
 // Session is a new session. Token goes into the cookie only.
 type Session struct {
+	TenantSession
 	Token, CSRF string
 	User        store.User
 	Expires     time.Time
@@ -447,7 +451,7 @@ func (s *Service) LoginWithChoices(ctx context.Context, username string, passwor
 	if err != nil {
 		return out, err
 	}
-	allowed, err := localPolicy(ctx, s.DB.SQL(), u, localRestricted(settings))
+	allowed, err := localSessionAllowed(ctx, s.DB.SQL(), u, localRestricted(settings))
 	if err != nil {
 		return out, err
 	}
@@ -466,7 +470,7 @@ func (s *Service) LoginWithChoices(ctx context.Context, username string, passwor
 	if u.Role == string(authz.Admin) && UserSource(u) == SourceLocal {
 		out.choices = choices
 	}
-	if err := s.openSession(ctx, out, source); err != nil {
+	if err := s.openSession(ctx, &out, source); err != nil {
 		return Session{}, err
 	}
 	return out, nil
@@ -474,7 +478,7 @@ func (s *Service) LoginWithChoices(ctx context.Context, username string, passwor
 
 // openSession records the session of a password sign-in, unless the user was
 // disabled or the role or password changed while the password was being checked.
-func (s *Service) openSession(ctx context.Context, out Session, source string) error {
+func (s *Service) openSession(ctx context.Context, out *Session, source string) error {
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		u, err := store.GetUser(ctx, tx, out.User.ID)
 		if err != nil {
@@ -483,12 +487,16 @@ func (s *Service) openSession(ctx context.Context, out Session, source string) e
 		if u.Disabled || u.Role != out.User.Role || u.External() || u.PasswordHash != out.User.PasswordHash {
 			return ErrCredentials
 		}
-		target, err := store.AccessTarget(ctx, tx)
+		target, err := sessionTarget(ctx, tx)
 		if err != nil {
 			return err
 		}
 		if target != "" {
-			allowed, _, err := accountSignInPolicy(ctx, tx, u)
+			settings, err := signInSettings(ctx, tx)
+			if err != nil {
+				return err
+			}
+			allowed, err := localSessionAllowed(ctx, tx, u, localRestricted(settings))
 			if err != nil {
 				return err
 			}
@@ -594,11 +602,14 @@ func (s *Service) newSession() (Session, error) {
 }
 
 // storeSession records a session of out.User and audits the sign-in.
-func (s *Service) storeSession(ctx context.Context, tx *sql.Tx, out Session, detail map[string]any) error {
+func (s *Service) storeSession(ctx context.Context, tx *sql.Tx, out *Session, detail map[string]any) error {
 	now := s.Clock.Now()
 	id := digest(out.Token)
 	if err := store.CreateSession(ctx, tx, store.Session{IDHash: id, UserID: out.User.ID, CSRFHash: digest(out.CSRF),
 		Created: now, Expires: out.Expires, LastSeen: now}); err != nil {
+		return err
+	}
+	if err := s.bindLogin(ctx, tx, out); err != nil {
 		return err
 	}
 	if c := out.choices; c.any() {
@@ -659,10 +670,12 @@ func sessionAllowed(ctx context.Context, q store.Querier, sess store.Session, u 
 
 // Authenticate resolves a session cookie to its user.
 func (s *Service) Authenticate(ctx context.Context, token string) (store.User, error) {
+	u, _, err := s.AuthenticateSession(ctx, token)
+	return u, err
+}
+
+func (s *Service) authenticateCombined(ctx context.Context, token string) (store.User, error) {
 	var u store.User
-	if s.cellDB == nil || token == "" || len(token) > 128 {
-		return u, ErrSession
-	}
 	h := digest(token)
 	sess, err := store.GetSession(ctx, s.DB.SQL(), h)
 	if err != nil {
