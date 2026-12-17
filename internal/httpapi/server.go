@@ -141,10 +141,11 @@ var errBadRequest = errors.New("invalid request body")
 var errForbidden = errors.New("your role does not allow this")
 
 type call struct {
-	w     http.ResponseWriter
-	r     *http.Request
-	user  store.User
-	token string
+	w      http.ResponseWriter
+	r      *http.Request
+	user   store.User
+	token  string
+	tenant authn.TenantSession
 	// refund gives back the sign-in token of this request when it succeeded.
 	refund func()
 }
@@ -219,6 +220,7 @@ func (s *Server) routes() []route {
 		{post, "/api/v1/session", true, "", s.signIn, scopePlatform, viaNone},
 		{get, "/api/v1/session", false, "", s.session, scopePlatform, viaNone},
 		{del, "/api/v1/session", false, "", s.signOut, scopePlatform, viaNone},
+		{post, "/api/v1/session/switch", false, "", s.switchTenant, scopePlatform, viaNone},
 		{post, "/api/v1/session/password", false, "", s.localChange(authn.ChangePassword), scopePlatform, viaNone},
 		{get, "/api/v1/setup-guide", false, authz.Manage, s.readSetupGuide, scopeTenant, viaSession},
 		{put, "/api/v1/setup-guide", false, authz.Manage, s.saveSetupGuide, scopeTenant, viaSession},

@@ -343,7 +343,7 @@ func (f *Federation) TestLDAP(ctx context.Context, actor, token, source, login s
 			if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
 				return err
 			}
-			if _, err := resolveLDAP(ctx, tx, s, &who); err != nil {
+			if _, err := resolveLDAP(ctx, tx, s, &who, false); err != nil {
 				return err
 			}
 		}
@@ -429,6 +429,8 @@ func (f *Federation) ldapVersionStill(ctx context.Context, q store.Querier, vers
 	return nil
 }
 
+// dropLDAPAccess ends what a person without a role still has. It does not
+// depend on the session that asked: only granting is bound to that session.
 func (f *Federation) dropLDAPAccess(ctx context.Context, version int64, subject string) error {
 	return f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
 		if err := f.ldapVersionStill(ctx, tx, version); err != nil {
@@ -463,7 +465,7 @@ func (f *Federation) openLDAPSession(ctx context.Context, s LDAPSettings, who ld
 		if err := f.ldapVersionStill(ctx, tx, s.Version); err != nil {
 			return err
 		}
-		claims, err := resolveLDAP(ctx, tx, s, &who)
+		claims, err := resolveLDAP(ctx, tx, s, &who, true)
 		if err != nil {
 			return err
 		}
@@ -509,7 +511,7 @@ func (f *Federation) openLDAPSession(ctx context.Context, s LDAPSettings, who ld
 		}
 		session.User = u
 		session.Expires = f.Service.Clock.Now().Add(directorySession(s.SessionMinutes))
-		if err := f.Service.storeSession(ctx, tx, session, map[string]any{"method": SourceLDAP, "source": source}); err != nil {
+		if err := f.Service.storeSession(ctx, tx, &session, map[string]any{"method": SourceLDAP, "source": source}); err != nil {
 			return err
 		}
 		return store.RecordDirectoryVerification(ctx, tx, u.ID, f.Service.Clock.Now())
@@ -568,7 +570,7 @@ func (f *Federation) confirmLDAP(ctx context.Context, settings LDAPSettings, ori
 		if user.IDPSubject != who.Subject {
 			return ldap.AccountRestriction
 		}
-		claims, err := resolveLDAP(ctx, tx, settings, &who)
+		claims, err := resolveLDAP(ctx, tx, settings, &who, false)
 		if err != nil {
 			return err
 		}

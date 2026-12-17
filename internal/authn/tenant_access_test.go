@@ -337,6 +337,9 @@ func TestSAMLTargetsAndFacts(t *testing.T) {
 	if u.IDPTenant != accessDirectory || u.IDPSubject != accessGuest {
 		t.Fatal("wrong SAML guest identity")
 	}
+	if out.Session.ActiveTenantID != "first" || len(out.Session.TenantIDs) != 2 {
+		t.Fatal("SAML session missing its tenant selection")
+	}
 	checkAccess(t, s, u, 2, authz.Operator, authz.Admin)
 	for _, link := range []bool{true, false} {
 		out, err = signIn(nil, link)
@@ -399,10 +402,33 @@ func TestLDAPTargetsAndFacts(t *testing.T) {
 	session, err = f.LoginLDAP(ctx, ldapdouble.Login, pw, "fixture")
 	accessOK(t, err)
 	checkAccess(t, s, session.User, 2, authz.Viewer, authz.Admin)
+	second, err := s.SwitchTenant(ctx, session.Token, "first", "second")
+	accessOK(t, err)
+	if second.User.Role != "admin" || second.PlatformAdmin || !second.Expires.Equal(session.Expires) {
+		t.Fatal("LDAP switch changed lifetime or resolved the wrong role")
+	}
+	// A no-role answer for a session that a switch already replaced still
+	// ends the replacement session.
+	accessOK(t, f.dropLDAPAccess(ctx, row.Version, u.IDPSubject))
+	if _, err := s.Authenticate(ctx, second.Token); !errors.Is(err, ErrSession) {
+		t.Fatal("late LDAP no-role answer kept the replacement session")
+	}
+	session, err = f.LoginLDAP(ctx, ldapdouble.Login, pw, "fixture")
+	accessOK(t, err)
+	if session.ActiveTenantID != "second" || session.User.Role != "admin" {
+		t.Fatal("LDAP sign-in after the revocation did not return to the tenant last used")
+	}
+	second = session
 	server.Mapped.Store(false)
 	session, err = f.LoginLDAP(ctx, ldapdouble.Login, pw, "fixture")
 	accessOK(t, err)
 	checkAccess(t, s, session.User, 1, authz.Viewer, "")
+	if session.ActiveTenantID != "first" || len(session.TenantIDs) != 1 {
+		t.Fatal("LDAP sign-in kept an unavailable tenant")
+	}
+	if _, err := s.Authenticate(ctx, second.Token); !errors.Is(err, ErrSession) {
+		t.Fatal("LDAP session retained a lost group")
+	}
 	server.LowerMapped.Store(false)
 	if _, err := f.LoginLDAP(ctx, ldapdouble.Login, pw, "fixture"); !errors.Is(err, ErrCredentials) {
 		t.Fatalf("LDAP without membership: %v", err)

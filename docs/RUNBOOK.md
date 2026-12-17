@@ -50,6 +50,16 @@ If the answer was lost, check **Jobs**, **Deliveries** and the binding evidence 
 
 For separate recovery, use **Review delivery and rollback** or open the exact delivery in **Deliveries**. Check whether automatic rollback already ran. An administrator can choose **Roll back delivery** when the server offers it for a stopped or successful delivery that still holds changed places. Review the current scope and approval, then check the rollback job, live results, names and trust. A restored selection without a live check remains unverified. Closing the list, reloading the browser or signing out discards the checklist and leaves all submitted jobs and history on the server.
 
+## Tenant sessions (test fixtures only)
+
+Installed systems still use one combined database. There is no switch to enable, no new setup step and no new header to send. The console selector and multiple running cells are not available.
+
+In a prepared test fixture, sign-in selects the last tenant entered if still allowed, otherwise the first active assignment by ID. Read `GET /api/v1/session` to get `activeTenantId` and the permitted `tenantIds`. A platform administrator can enter every active tenant. Keep the ID the tab loaded and send it as `X-VERNIMP-Tenant` on authenticated reads and writes, in addition to the normal CSRF header on writes. This header can only refuse a request.
+
+To change the selection, send `POST /api/v1/session/switch` with the old tab ID in the header and the destination `tenantId` in JSON. Use the replacement cookie and CSRF token. The original expiry still applies. All sign-in choices, the recent approval window and pending confirmations for that session end. Review the destination and confirm again. The platform audit records `session.tenant_entered` and `session.tenant_switched`.
+
+On `409 tenant_changed`, discard the old form and reload. Do not retry it with a different header. After a lost switch response, read the session again; sign in if it returns 401. Loss of active access also requires a fresh sign-in. A tenant without a wired cell cannot serve customer data; the session can still switch back or sign out.
+
 ## Change a password or remove local access
 
 For your own local account, select **Change password** beside **Sign out**. Enter the current password and the new password twice. Use at least 12 characters. Sign in again with the new password. All sessions and MCP tokens for that account end. Create replacement tokens only where still needed.

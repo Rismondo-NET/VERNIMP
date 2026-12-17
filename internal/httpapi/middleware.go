@@ -167,13 +167,16 @@ func (s *Server) endpoint(rt route) http.Handler {
 					return
 				}
 				c.token = cookie.Value
-				c.user, err = s.Auth.Authenticate(r.Context(), c.token)
+				c.user, c.tenant, err = s.Auth.AuthenticateSession(r.Context(), c.token)
 				if errors.Is(err, authn.ErrSession) {
 					s.refuseAnonymous(w, r, anonymous)
 					return
 				}
 				if err != nil {
 					s.fail(c, err)
+					return
+				}
+				if c.tenant.ActiveTenantID != "" && !s.checkTenantTab(c, rt) {
 					return
 				}
 				if changing && !authn.CheckCSRF(c.token, r.Header.Get(CSRFHeader)) {

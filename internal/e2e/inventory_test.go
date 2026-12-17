@@ -115,6 +115,10 @@ func TestEveryEndpointAnswers(t *testing.T) {
 		w.exercised[key] = switched.exercised[key]
 	}
 
+	// Preparation belongs only to this fixture, never to a combined world.
+	const tenantSwitch = "POST /api/v1/session/switch"
+	w.exercised[tenantSwitch] = exerciseTenantSession(t).exercised[tenantSwitch]
+
 	for _, r := range httpapi.Routes() {
 		if strings.HasPrefix(r.Path, "/worker/") {
 			continue
@@ -123,6 +127,61 @@ func TestEveryEndpointAnswers(t *testing.T) {
 			t.Errorf("%s never succeeded in this test", key)
 		}
 	}
+}
+
+func exerciseTenantSession(t *testing.T) *world {
+	t.Helper()
+	w := newWorld(t)
+	w.bootstrapAdmin(w.newClient())
+	q := w.app.DB.SQL()
+	if err := store.SetDatabaseRole(w.ctx, q, store.DatabaseRole{Role: "combined"}, store.DatabaseRole{Role: "platform", Preparing: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.app.Auth.PrepareTenantAccess(w.ctx, "first", "First"); err != nil {
+		t.Fatal(err)
+	}
+	version, err := store.SchemaVersion(w.ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateTenant(w.ctx, q, store.Tenant{ID: "second", Name: "Second", SchemaVersion: version, Created: w.clk.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	c := w.admin()
+	status, out := c.do("POST", "/api/v1/session/switch", map[string]string{"tenantId": "second"}, map[string]string{httpapi.TenantHeader: "first"})
+	if status != 200 || out["activeTenantId"] != "second" {
+		t.Fatalf("switch did not enter second tenant: status %d", status)
+	}
+	status, out = c.do("GET", "/api/v1/session", nil, map[string]string{httpapi.TenantHeader: "first"})
+	if status != 409 || out["code"] != "tenant_changed" {
+		t.Fatalf("stale page: status %d", status)
+	}
+	status, out = c.do("GET", "/api/v1/session", nil, nil)
+	if status != 200 || out["activeTenantId"] != "second" {
+		t.Fatalf("session did not retain second tenant: status %d", status)
+	}
+	// Return to the projected cell, so that a valid create would otherwise
+	// succeed. Use the current CSRF token and vary only the tab assertion.
+	c.csrf, _ = out["csrfToken"].(string)
+	status, out = c.do("POST", "/api/v1/session/switch", map[string]string{"tenantId": "first"}, map[string]string{httpapi.TenantHeader: "second"})
+	if status != 200 || out["activeTenantId"] != "first" {
+		t.Fatalf("return to first: status %d", status)
+	}
+	c.csrf, _ = out["csrfToken"].(string)
+	body := w.caBody("Fixture profile", nil)
+	status, out = c.do("POST", "/api/v1/ca-profiles", body, map[string]string{httpapi.TenantHeader: "second"})
+	if status != 409 || out["code"] != "tenant_changed" {
+		t.Fatalf("stale create: status %d", status)
+	}
+	profiles, err := store.ListCAProfiles(w.ctx, q)
+	if err != nil || len(profiles) != 0 {
+		t.Fatal("expected no profiles after stale create")
+	}
+	status, _ = c.do("POST", "/api/v1/ca-profiles", body, map[string]string{httpapi.TenantHeader: "first"})
+	if status != 201 {
+		t.Fatalf("current create: status %d", status)
+	}
+	return w
 }
 
 func exerciseBindingSwitch(t *testing.T) *world {

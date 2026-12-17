@@ -5,7 +5,11 @@ info:
   description: 'HTTPS only. Sessions use the __Host-vernimp_session cookie; every state-changing request carries
     the X-CSRF-Token header with the value from the session. Roles: viewer reads, operator also delivers along existing
     pairings and retries, admin does everything. Anything involving a production object is refused with 403 in this
-    release. Errors are {"error": "..."}.'
+    release. Errors are {"error": "..."}. In tenant test fixtures only, send X-VERNIMP-Tenant with the activeTenantId
+    of the rendered page on every cookie-authenticated read and write. Only GET /api/v1/session (including HEAD)
+    can omit it to discover the current selection. A missing, repeated or mismatched assertion returns HTTP 409
+    with code tenant_changed and an error message before any handler runs. Reload rather than replaying the request.
+    The header never selects a tenant. Combined installations neither require nor use it.'
 security:
 - session: []
 paths:
@@ -2576,7 +2580,11 @@ paths:
     get:
       summary: Current session and CSRF token
       operationId: get_session
+      parameters:
+      - $ref: '#/components/parameters/TenantAssertion'
       responses:
+        '409':
+          $ref: '#/components/responses/TenantChanged'
         '200':
           description: Success
           content:
@@ -2598,12 +2606,64 @@ paths:
       operationId: delete_session
       parameters:
       - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/TenantAssertion'
       responses:
+        '409':
+          $ref: '#/components/responses/TenantChanged'
         '204':
           description: Success
         '401':
           $ref: '#/components/responses/Error'
         '403':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/session/switch:
+    post:
+      summary: Change the active tenant of a console session (test fixtures only)
+      operationId: post_session_switch
+      description: Rechecks access and replaces the cookie and CSRF token without extending absolute expiry. Discards this session's open confirmations and sign-in choices. Unavailable in combined mode.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded, not the destination.
+        schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tenantId]
+              properties:
+                tenantId: {type: string, minLength: 1, description: A different active tenant the caller may enter.}
+      responses:
+        '200':
+          description: Replacement session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/TenantChanged'
+        '413':
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
@@ -10653,6 +10713,11 @@ components:
       required: true
       schema:
         type: string
+    TenantAssertion:
+      name: X-VERNIMP-Tenant
+      in: header
+      description: Ignored in combined mode. In prepared fixtures required on cookie-authenticated requests except the initial GET session. Never selects the destination.
+      schema: {type: string}
     CSRF:
       name: X-CSRF-Token
       in: header
@@ -10751,6 +10816,17 @@ components:
       content:
         application/json:
           schema: {$ref: '#/components/schemas/UpdateStatus'}
+    TenantChanged:
+      description: The page no longer matches the session. Reload without replaying the request.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code, error]
+            properties:
+              code: {type: string, enum: [tenant_changed]}
+              error: {type: string}
     Error:
       description: Refused or failed
       content:
@@ -13071,6 +13147,10 @@ components:
       type: object
       additionalProperties: false
       properties:
+        code:
+          type: string
+          enum: [tenant_changed]
+          description: Only for a failed tenant assertion (409) in tenant test fixtures. Reload rather than replaying.
         error:
           type: string
         cause:
@@ -13489,6 +13569,13 @@ components:
       type: object
       additionalProperties: false
       properties:
+        activeTenantId:
+          type: string
+          description: Current selection. Omitted in combined mode.
+        tenantIds:
+          type: array
+          description: Active tenants the caller may enter, ordered by ID. Omitted in combined mode.
+          items: {type: string}
         user:
           $ref: '#/components/schemas/User'
         csrfToken:

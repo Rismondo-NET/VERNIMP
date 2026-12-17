@@ -47,6 +47,7 @@ func (w *world) user(role string) *client {
 // minimum role per endpoint, written out here independently of the route table.
 var minimumRole = map[string]string{
 	"POST /api/v1/session/password":                                  "requester",
+	"POST /api/v1/session/switch":                                    "requester",
 	"POST /api/v1/users/{id}/role":                                   "admin",
 	"POST /api/v1/users/{id}/retire":                                 "admin",
 	"POST /api/v1/users/{id}/reset-password":                         "admin",
