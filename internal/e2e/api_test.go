@@ -152,6 +152,9 @@ var minimumRole = map[string]string{
 	"POST /api/v1/certificates/{id}/name/reauth":        "admin",
 	"PUT /api/v1/certificates/{id}/renewal-timing":      "admin",
 	"PUT /api/v1/certificates/{id}/archived":            "admin",
+	"GET /api/v1/certificates/{id}/deletion":            "admin",
+	"POST /api/v1/certificates/{id}/deletion":           "admin",
+	"POST /api/v1/certificates/{id}/deletion/reauth":    "admin",
 	"GET /api/v1/consumers":                             "viewer",
 	"POST /api/v1/consumers":                            "admin",
 	"GET /api/v1/consumers/{id}":                        "viewer",
@@ -369,6 +372,7 @@ var anyone = []string{
 	"GET /api/v1/health", "GET /api/v1/internal-ca", "POST /api/v1/bootstrap", "POST /api/v1/session", "GET /api/v1/session", "DELETE /api/v1/session",
 	"GET /api/v1/auth/options", "GET /api/v1/auth/entra/start", "POST /api/v1/auth/entra/callback",
 	"GET /api/v1/team-access",
+	"GET /api/v1/search",
 	// ACME authenticates signed protocol requests without console sessions.
 	"GET /acme/{profile}/directory", "GET /acme/{profile}/new-nonce", "HEAD /acme/{profile}/new-nonce",
 	"POST /acme/{profile}/new-account", "POST /acme/{profile}/account/{id}", "POST /acme/{profile}/orders/{id}",

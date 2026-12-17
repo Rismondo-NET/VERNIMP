@@ -20,7 +20,6 @@ import (
 func TestDeviceProposalBoundToAuthenticatedInventory(t *testing.T) {
 	w, s := deviceWorld(t)
 	admin := w.admin()
-	changeOption(admin, "windowsDestinations", true, 200)
 	d := activeDevice(t, w, s, "web.lab.test")
 	other := activeDevice(t, w, s, "other.lab.test")
 	leaf := discoveryCertificate(t, w.clk.Now())

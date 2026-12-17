@@ -3,6 +3,8 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"os"
 	"slices"
 	"time"
 
@@ -29,7 +31,59 @@ type historyStore struct {
 }
 
 func newHistoryStore(p agentPaths, log func(code string)) *historyStore {
+	if err := removeHistoryTemp(p.requestHistory()); err != nil {
+		log("request_history_cleanup_failed")
+	}
 	return &historyStore{path: p.requestHistory(), check: checkPath, uptime: windows.DurationSinceBoot, log: log}
+}
+
+// The service and uninstall have checked the state directory and its ancestors.
+// Never inspect the contents or remove by pattern: older random names are also
+// used by the updater. Delete only the single-link file on the checked handle.
+func removeHistoryTemp(history string) error {
+	name, err := windows.UTF16PtrFromString(history + ".tmp")
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(name, windows.DELETE|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if updateMissing(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return err
+	}
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 || info.NumberOfLinks != 1 {
+		return errors.New("unexpected temporary history file type or link")
+	}
+	deleteFile := byte(1) // FILE_DISPOSITION_INFO.DeleteFile
+	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &deleteFile, 1)
+}
+
+// Only the serial submit pipe writes. A fresh exclusive create inherits the
+// state directory's ACL and never opens an existing file for writing.
+func (s *historyStore) write(raw []byte) error {
+	if err := removeHistoryTemp(s.path); err != nil {
+		return err
+	}
+	temp, err := os.OpenFile(s.path+".tmp", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := temp.Write(raw)
+	err = errors.Join(writeErr, temp.Sync(), temp.Close())
+	if err == nil {
+		err = moveUpdateFile(temp.Name(), s.path, windows.MOVEFILE_REPLACE_EXISTING)
+	}
+	if err != nil {
+		return errors.Join(err, removeHistoryTemp(s.path))
+	}
+	return nil
 }
 
 // Logon SIDs are unique only until Windows restarts, so the file also says
@@ -122,7 +176,7 @@ func (h *serviceHistory) save() {
 	}
 	raw, err := json.Marshal(f)
 	if err == nil {
-		err = writeUpdateFile(h.store.path, raw)
+		err = h.store.write(raw)
 	}
 	if err != nil && !h.unsaved {
 		h.store.log("request_history_write_failed")

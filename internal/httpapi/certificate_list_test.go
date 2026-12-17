@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
@@ -114,6 +115,57 @@ func TestCertificateListScopeAndHistory(t *testing.T) {
 	cancel()
 	if _, body, err := s.listCertificates(certificateListCall(ctx)); body != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled list returned a body or unexpected error: %v", err)
+	}
+}
+
+func TestCertificateRenewalTimingRange(t *testing.T) {
+	t.Parallel()
+	s := certificateListServer(t, 0)
+	ctx, q, now := t.Context(), s.db(), s.Service.Clock.Now()
+	s.Service.Issuer = &acme.Issuer{DB: s.Service.DB, Clock: s.Service.Clock}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(store.CreateCAProfile(ctx, q, store.CAProfile{ID: "managed", Name: "Managed", Environment: "lab", Source: store.CASourceACME}))
+	const day = 24 * time.Hour
+	for _, tc := range []struct {
+		id       string
+		lifetime time.Duration
+		min, max int
+	}{
+		{"unissued", 0, 1, 365}, {"ninety", 90 * day, 15, 81}, {"short", 3 * day, 0, 0},
+		{"long", 2190*day + time.Second, 0, 0}, {"fractional", 90*day + time.Second, 16, 81},
+	} {
+		must(store.CreateCertificate(ctx, q, store.Certificate{ID: tc.id, Name: tc.id, Environment: "lab", CAProfileID: "managed", RenewBeforeDays: 365}))
+		if tc.lifetime != 0 {
+			must(store.CreateVersion(ctx, q, store.Version{ID: tc.id, CertificateID: tc.id, OrderID: tc.id, Fingerprint: tc.id,
+				Created: now, NotBefore: now, NotAfter: now.Add(tc.lifetime)}))
+		}
+		_, body, err := s.listCertificates(certificateListCall(ctx))
+		must(err)
+		found := false
+		for _, v := range body.(map[string]any)["certificates"].([]certificateView) {
+			r := v.RenewalTimingRange
+			if v.CAProfileID == "ca" && (r == nil || r.Min != 1 || r.Max != 365 || r.AutomaticOnly) {
+				t.Fatalf("manual: %+v", r)
+			}
+			if v.ID != tc.id {
+				continue
+			}
+			found = true
+			if r == nil || r.Min != tc.min || r.Max != tc.max || r.AutomaticOnly != (tc.min == 0) || (r.Reason != "") != r.AutomaticOnly {
+				t.Fatalf("%s: %+v", tc.id, r)
+			}
+			if v.RenewBeforeDays != 365 || v.RenewalOverrideDoesNotFit != (tc.lifetime != 0) || tc.lifetime != 0 && v.RenewalSource != "fraction" {
+				t.Fatalf("unexpected stored setting or fallback: %+v", v)
+			}
+		}
+		if !found {
+			t.Fatalf("missing %s", tc.id)
+		}
 	}
 }
 

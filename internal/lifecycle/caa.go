@@ -25,6 +25,9 @@ func (a Acting) RefreshCAA(ctx context.Context, id string) (acme.CAAObservation,
 	if err != nil {
 		return acme.CAAObservation{}, err
 	}
+	if cert.Deleted {
+		return acme.CAAObservation{}, errDeleted()
+	}
 	ca, err := store.GetCAProfile(ctx, a.s.DB.SQL(), cert.CAProfileID)
 	if err != nil {
 		return acme.CAAObservation{}, err

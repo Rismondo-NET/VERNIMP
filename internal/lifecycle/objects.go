@@ -1081,8 +1081,8 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		}
 		return c, invalid("keyPolicy must be one of %s", strings.Join(choices, ", "))
 	}
-	if in.RenewBeforeDays < 0 {
-		return c, invalid("renewBeforeDays must be at least one day when set")
+	if in.RenewBeforeDays != 0 && !UnissuedRenewalRange().allows(in.RenewBeforeDays) {
+		return c, invalid("renewBeforeDays must be zero for automatic timing or 1 to %d days before expiry", maxRenewBeforeDays)
 	}
 	c = store.Certificate{ID: store.NewID("crt"), Name: in.Name, CAProfileID: ca.ID, DNSProfileIDs: dnsIDs, ACMEPreauthorizedOnly: in.ACMEPreauthorizedOnly,
 		KeyPolicy: in.KeyPolicy, RenewBeforeDays: in.RenewBeforeDays, Environment: in.Environment, Created: s.Clock.Now(), OwnerTeamID: in.OwnerTeamID}
@@ -1429,15 +1429,21 @@ func (s *Service) doSetPaused(ctx context.Context, actor, objectType, id string,
 		return invalid("unknown object type")
 	}
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		deleted := false
 		if objectType == "consumer" {
 			if _, err := store.GetConsumer(ctx, tx, id); err != nil {
 				return err
 			}
-		} else if _, err := store.GetCertificate(ctx, tx, id); err != nil {
+		} else if c, err := store.GetCertificate(ctx, tx, id); err != nil {
 			return err
+		} else {
+			deleted = c.Deleted
 		}
 		if err := recheckTeamAuthorization(ctx, tx); err != nil {
 			return err
+		}
+		if deleted {
+			return errDeleted()
 		}
 		if objectType == "certificate" && !paused {
 			if err := requireUnarchived(ctx, tx, id); err != nil {

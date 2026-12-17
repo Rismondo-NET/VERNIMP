@@ -58,10 +58,11 @@ func DeleteConsoleSelection(ctx context.Context, q Querier, name string) error {
 	return err
 }
 
-// VersionByFingerprint finds the version whose leaf has the fingerprint (the
-// newest when a certificate was somehow stored twice).
+// VersionByFingerprint finds the version whose leaf has the fingerprint. When a
+// certificate was stored twice, for example imported again after its first
+// entry was deleted, one that still has its key comes first, then the newest.
 func VersionByFingerprint(ctx context.Context, q Querier, fingerprint string) (Version, error) {
-	v, err := scanVersion(q.QueryRowContext(ctx, `SELECT `+verCols+` FROM versions WHERE fingerprint=? ORDER BY rowid DESC LIMIT 1`, fingerprint))
+	v, err := scanVersion(q.QueryRowContext(ctx, `SELECT `+verCols+` FROM versions WHERE fingerprint=? ORDER BY key_secret_id='', rowid DESC LIMIT 1`, fingerprint))
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, ErrNotFound
 	}

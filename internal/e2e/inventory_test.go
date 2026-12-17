@@ -47,6 +47,7 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	certificate := "/api/v1/certificates/" + w.certID
 	c.must(204, "PUT", certificate+"/name", map[string]any{"name": "lab wildcard renamed", "currentName": "lab wildcard"})
 	c.must(204, "PUT", certificate+"/name", map[string]any{"name": "lab wildcard", "currentName": "lab wildcard renamed"})
+	c.must(200, "GET", "/api/v1/search?q=lab", nil)
 	days := w.get(certificate)["renewBeforeDays"]
 	c.must(204, "PUT", certificate+"/renewal-timing", map[string]any{"renewBeforeDays": 20, "currentRenewBeforeDays": days})
 	// Last of the consumer routes: the pairing ends, nothing is written.
@@ -98,6 +99,12 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	ldaps := exerciseLDAPSInitialization(t)
 	for _, key := range ldapsInitializationRoutes {
 		w.exercised[key] = ldaps.exercised[key]
+	}
+
+	// Deleting for good needs an archived certificate and its own confirmation.
+	deleted := exerciseCertificateDeletion(t)
+	for _, key := range certificateDeletionRoutes {
+		w.exercised[key] = deleted.exercised[key]
 	}
 
 	switched := exerciseBindingSwitch(t)

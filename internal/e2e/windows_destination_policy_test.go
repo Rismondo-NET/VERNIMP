@@ -28,6 +28,7 @@ func TestWindowsDestinationGroupConfirmationScope(t *testing.T) {
 func TestWindowsDestinationGroups(t *testing.T) {
 	w, s := deviceWorld(t)
 	admin := w.admin()
+	changeOption(admin, "windowsDestinations", false, 200) // The group has to make the difference.
 	a := activeDevice(t, w, s, "one.lab.test")
 	b := activeDevice(t, w, s, "two.lab.test")
 	linux := activeDevice(t, w, s, "linux.lab.test")
@@ -116,6 +117,7 @@ func TestWindowsDestinationGroups(t *testing.T) {
 func TestWindowsDestinationPolicy(t *testing.T) {
 	w, s := deviceWorld(t)
 	admin, viewer := w.admin(), w.user("viewer")
+	changeOption(admin, "windowsDestinations", false, 200) // The host setting has to make the difference.
 	first := activeDevice(t, w, s, "first.lab.test")
 	second := activeDevice(t, w, s, "second.lab.test")
 	linux := activeDevice(t, w, s, "linux.lab.test")

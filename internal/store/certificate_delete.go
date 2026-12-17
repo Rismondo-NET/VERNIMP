@@ -1,0 +1,299 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"slices"
+	"strings"
+	"time"
+)
+
+// A certificate that was deleted permanently keeps its row as the historical
+// identity of its versions, deliveries, orders and audit events. The row gives
+// up its name: deletedName cannot be typed, because a display name never
+// contains a parenthesis, and it is unique because it contains the ID. Joins
+// that print the name therefore still say which certificate it was.
+func deletedSuffix(id string) string { return " (deleted " + id + ")" }
+
+// markDeleted reads the state back from the row. Only an archived certificate
+// can be deleted, so every check that refuses an archived one holds here too.
+func (c *Certificate) markDeleted() {
+	if name, ok := strings.CutSuffix(c.Name, deletedSuffix(c.ID)); ok && c.Archived {
+		c.Name, c.Deleted = name+" (deleted)", true
+	}
+}
+
+// CertificateDisplayName shortens the stored name of a deleted certificate.
+func CertificateDisplayName(id, name string) string {
+	if id == "" {
+		return name
+	}
+	if original, ok := strings.CutSuffix(name, deletedSuffix(id)); ok {
+		return original + " (deleted)"
+	}
+	return name
+}
+
+// CertificateUse counts what still depends on an archived certificate. It may
+// only be deleted when every count is zero.
+type CertificateUse struct {
+	// Bindings are the pairings of the certificate with places on consumers.
+	Bindings int
+	// Switches are bindings that were moved to another certificate and still
+	// wait for its first delivery. Until then they may serve this one.
+	Switches int
+	// OpenJobs are queued, running or parked jobs about the certificate or one
+	// of its deliveries, or that name it, and jobs of a later delivery to a
+	// place it used to occupy, which may have to put it back.
+	OpenJobs int
+	// OpenOrders are CA orders that are not settled, or have DNS records that
+	// are not removed.
+	OpenOrders int
+	// OpenRequests are certificate requests that are not finished.
+	OpenRequests int
+	// PendingCSRs are manual signing requests that wait for a certificate.
+	PendingCSRs int
+	// Enrollments are ACME clients or external CSRs the certificate belongs to.
+	Enrollments int
+	// LiveApprovals are active approvals that name the certificate, one of its
+	// versions, deliveries or jobs, plus every UnreadableApprovals. An approval
+	// to delete this certificate is not among them.
+	LiveApprovals       int
+	UnreadableApprovals int
+	// ConsoleNames are host names the console serves one of its versions for.
+	ConsoleNames []string
+	// NotificationRules name the certificate. Taking it out of a rule that
+	// names nothing else would make the rule apply to every certificate.
+	NotificationRules []string
+}
+
+// GetCertificateUse counts what depends on the certificate at now. deletion is
+// the approval action that deletes it.
+func GetCertificateUse(ctx context.Context, q Querier, id, deletion string, now time.Time) (CertificateUse, error) {
+	var u CertificateUse
+	// CASE keeps json_extract away from rows whose text is not JSON.
+	err := q.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM bindings WHERE certificate_id=?1),
+		(SELECT count(*) FROM binding_switches s WHERE s.pending=1 AND s.binding_id IN (
+			SELECT p.binding_id FROM deployment_bindings p JOIN deployments d ON d.id=p.deployment_id WHERE d.certificate_id=?1)),
+		(SELECT count(*) FROM jobs j WHERE j.state IN ('queued','running','needs_attention') AND (
+			j.subject_id=?1 OR instr(j.params,?1)>0
+			OR (j.subject_type='deployment' AND j.subject_id IN (
+				SELECT later.deployment_id FROM deployment_bindings later WHERE later.binding_id IN (
+					SELECT p.binding_id FROM deployment_bindings p JOIN deployments d ON d.id=p.deployment_id WHERE d.certificate_id=?1)
+				UNION SELECT id FROM deployments WHERE certificate_id=?1)))),
+		(SELECT count(*) FROM acme_orders o WHERE o.certificate_id=?1 AND (o.state IN ('creating','open','finalizing')
+			OR EXISTS (SELECT 1 FROM dns_records d WHERE d.order_id=o.id AND d.state<>'removed'))),
+		(SELECT count(*) FROM certificate_requests WHERE state IN (?2,?3,?4)
+			AND CASE WHEN json_valid(input) THEN json_extract(input,'$.certificateId') END=?1),
+		(SELECT count(*) FROM manual_certificate_requests WHERE certificate_id=?1 AND version_id IS NULL),
+		(SELECT count(*) FROM csr_enrollments WHERE certificate_id=?1)
+			+(SELECT count(*) FROM certificate_public_csrs WHERE certificate_id=?1)`,
+		id, RequestSubmitted, RequestApproved, RequestRunning).
+		Scan(&u.Bindings, &u.Switches, &u.OpenJobs, &u.OpenOrders, &u.OpenRequests, &u.PendingCSRs, &u.Enrollments)
+	if err != nil {
+		return u, err
+	}
+	if u.LiveApprovals, u.UnreadableApprovals, err = certificateApprovals(ctx, q, id, deletion, now); err != nil {
+		return u, err
+	}
+	if u.ConsoleNames, err = texts(ctx, q, `SELECT s.name FROM console_selections s WHERE s.version_id IN (SELECT id FROM versions WHERE certificate_id=?1)
+		OR s.fingerprint IN (SELECT fingerprint FROM versions WHERE certificate_id=?1) ORDER BY s.name`, id); err != nil {
+		return u, err
+	}
+	u.NotificationRules, err = texts(ctx, q, `SELECT name FROM notification_rules WHERE instr(spec,?)>0 ORDER BY name`, id)
+	return u, err
+}
+
+// certificateApprovals counts the live approvals that hold the certificate, as
+// consumerApprovals does for a consumer.
+func certificateApprovals(ctx context.Context, q Querier, id, deletion string, now time.Time) (named, unreadable int, err error) {
+	// Everything of the certificate an approval can name besides itself.
+	parts, err := texts(ctx, q, `SELECT id FROM versions WHERE certificate_id=?1 UNION ALL SELECT id FROM deployments WHERE certificate_id=?1
+		UNION ALL SELECT id FROM bindings WHERE certificate_id=?1
+		UNION ALL SELECT id FROM jobs WHERE subject_id=?1 OR subject_id IN (SELECT id FROM deployments WHERE certificate_id=?1)`, id)
+	if err != nil {
+		return 0, 0, err
+	}
+	holds := map[string]bool{id: true}
+	for _, part := range parts {
+		holds[part] = true
+	}
+	rows, err := q.QueryContext(ctx, `SELECT kind,action,objects,certificate_id,binding_ids FROM approvals
+		WHERE state='active' AND superseded_by='' AND (expires_ms>? OR (kind='standing' AND action='' AND expires_ms=0))`, Ms(now))
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, action, objects, certificate, bound string
+		if err := rows.Scan(&kind, &action, &objects, &certificate, &bound); err != nil {
+			return 0, 0, err
+		}
+		refs, ok := approvalRefs(kind, action, objects)
+		var ids []string
+		if !ok || !strictJSON(bound, &ids) {
+			named++
+			unreadable++
+			continue
+		}
+		if action == deletion {
+			continue
+		}
+		if holds[certificate] || slices.ContainsFunc(refs, func(r approvalRef) bool { return holds[r.ID] }) ||
+			slices.ContainsFunc(ids, func(b string) bool { return holds[b] }) {
+			named++
+		}
+	}
+	return named, unreadable, rows.Err()
+}
+
+func texts(ctx context.Context, q Querier, query string, args ...any) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			return nil, err
+		}
+		out = append(out, text)
+	}
+	return out, rows.Err()
+}
+
+// CertificateKey names one private key of a certificate in the vault. ObjectID
+// is the order, request or job the key was sealed for, VersionID the version
+// that was issued for it, if any.
+type CertificateKey struct{ SecretID, ObjectID, VersionID string }
+
+// CertificateKeys lists every private key generated or stored for the
+// certificate: those of its versions, and those of orders and signing requests
+// that never became one.
+func CertificateKeys(ctx context.Context, q Querier, id string) ([]CertificateKey, error) {
+	rows, err := q.QueryContext(ctx, `WITH held(secret,object,version) AS (
+			SELECT key_secret_id,order_id,id FROM versions WHERE certificate_id=?1
+			UNION SELECT key_secret_id,id,'' FROM acme_orders WHERE certificate_id=?1
+			UNION SELECT r.key_secret_id,r.job_id,'' FROM adcs_requests r JOIN jobs j ON j.id=r.job_id WHERE j.subject_id=?1
+			UNION SELECT key_secret_id,id,'' FROM manual_certificate_requests WHERE certificate_id=?1)
+		SELECT h.secret,h.object,max(h.version) FROM held h JOIN secrets s ON s.id=h.secret GROUP BY h.secret,h.object ORDER BY h.secret,h.object`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CertificateKey
+	for rows.Next() {
+		var k CertificateKey
+		if err := rows.Scan(&k.SecretID, &k.ObjectID, &k.VersionID); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// ReleaseCertificateKeys takes the references to the keys out of the records
+// that stay, so that the keys can be deleted. Call in the transaction that
+// deletes them, after CertificateKeys.
+func ReleaseCertificateKeys(ctx context.Context, tx *sql.Tx, id string) error {
+	for _, statement := range []string{
+		`UPDATE versions SET key_secret_id='' WHERE certificate_id=?`,
+		`UPDATE acme_orders SET key_secret_id='' WHERE certificate_id=?`,
+		`UPDATE adcs_requests SET key_secret_id='' WHERE job_id IN (SELECT id FROM jobs WHERE subject_id=?)`,
+		`DELETE FROM manual_certificate_requests WHERE certificate_id=?`,
+		`DELETE FROM manual_certificate_profiles WHERE certificate_id=?`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// OpenCertificateAlert is an open alert only the certificate can explain.
+type OpenCertificateAlert struct{ ObjectType, ObjectID, Condition string }
+
+// OpenCertificateAlerts lists the open alerts of the certificate and those of a
+// consumer about delivering it.
+func OpenCertificateAlerts(ctx context.Context, q Querier, id string) ([]OpenCertificateAlert, error) {
+	rows, err := q.QueryContext(ctx, `SELECT object_type,object_id,condition FROM alerts WHERE state='open' AND
+		((object_type='certificate' AND object_id=?1) OR (object_type='consumer' AND substr(condition,-length(':'||?1))=':'||?1))
+		ORDER BY object_type,object_id,condition`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OpenCertificateAlert
+	for rows.Next() {
+		var a OpenCertificateAlert
+		if err := rows.Scan(&a.ObjectType, &a.ObjectID, &a.Condition); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// CertificateRemoval is what DeleteCertificate did besides the definition.
+type CertificateRemoval struct {
+	// Recorded says whether the row stays as a historical identity. It goes
+	// when nothing was ever issued, ordered, delivered or approved for it.
+	Recorded bool
+	// Endpoints are the monitored endpoints that named the certificate. They
+	// are watched as before, without a certificate to compare with.
+	Endpoints int64
+}
+
+// DeleteCertificate removes the definition of an archived certificate and frees
+// its name. Its versions, deliveries, orders, revocations and approvals stay.
+// Run in the same transaction as GetCertificateUse, after the keys are deleted.
+// deletion is the approval action that deletes it: that approval is no history.
+// ErrConflict means the certificate is not archived, was renamed or is deleted.
+func DeleteCertificate(ctx context.Context, tx *sql.Tx, id, name, deletion string) (CertificateRemoval, error) {
+	var out CertificateRemoval
+	for _, statement := range []string{
+		`DELETE FROM certificate_caa_evidence WHERE certificate_id=?`,
+		`DELETE FROM renewal_info WHERE version_id IN (SELECT id FROM versions WHERE certificate_id=?)`,
+		`DELETE FROM discovery_claims WHERE certificate_id=?`,
+		`DELETE FROM certificate_revisions WHERE ?1 IN (original_id,revision_id)`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement, id); err != nil {
+			return out, err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE monitored_endpoints SET certificate_id=NULL WHERE certificate_id=?`, id)
+	if err != nil {
+		return out, err
+	}
+	if out.Endpoints, err = res.RowsAffected(); err != nil {
+		return out, err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM versions WHERE certificate_id=?1)
+		OR EXISTS(SELECT 1 FROM acme_orders WHERE certificate_id=?1) OR EXISTS(SELECT 1 FROM deployments WHERE certificate_id=?1)
+		OR EXISTS(SELECT 1 FROM jobs WHERE subject_id=?1) OR EXISTS(SELECT 1 FROM request_links WHERE certificate_id=?1)
+		OR EXISTS(SELECT 1 FROM certificate_requests WHERE instr(input,?1)>0)
+		OR EXISTS(SELECT 1 FROM approvals WHERE (certificate_id=?1 OR instr(objects,?1)>0) AND action<>?2)`,
+		id, deletion).Scan(&out.Recorded); err != nil {
+		return out, err
+	}
+	if out.Recorded {
+		// The names stay: the orders counted against a CA's rate limit are
+		// found by them (internal/acme, ordersForNames).
+		res, err = tx.ExecContext(ctx, `UPDATE certificates SET name=?, paused=1, dns_profile_ids='[]', renew_before_days=0,
+			template_id=NULL, template_version_id=NULL, identity=NULL WHERE id=? AND name=? AND archived=1`, name+deletedSuffix(id), id, name)
+	} else {
+		res, err = tx.ExecContext(ctx, `DELETE FROM certificates WHERE id=? AND name=? AND archived=1`, id, name)
+	}
+	if err != nil {
+		return out, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return out, err
+	} else if n != 1 {
+		return out, ErrConflict
+	}
+	return out, nil
+}

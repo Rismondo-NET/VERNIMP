@@ -51,7 +51,8 @@ func TestCertificateRevisionPreservesOriginalAndRejectsStaleReview(t *testing.T)
 	admin := r.as(authz.Admin)
 	original, err := store.GetCertificate(ctx, q, "original")
 	r.must(err)
-	r.must(store.CreateVersion(ctx, q, store.Version{ID: "version", CertificateID: original.ID, OrderID: "order", Fingerprint: "first", Created: r.clk.Now()}))
+	r.must(store.CreateVersion(ctx, q, store.Version{ID: "version", CertificateID: original.ID, OrderID: "order", Fingerprint: "first", Created: r.clk.Now(),
+		NotBefore: r.clk.Now(), NotAfter: r.clk.Now().Add(47 * testDay)}))
 	preview := func() RevisionPlan {
 		t.Helper()
 		plan, id, err := admin.ReviseCertificate(ctx, original.ID, draft, "")
@@ -135,6 +136,39 @@ func TestCertificateRevisionPreservesOriginalAndRejectsStaleReview(t *testing.T)
 	}
 }
 
+func TestRenewalTimingBeforeAndAfterIssuance(t *testing.T) {
+	t.Parallel()
+	r, draft := revisionFixture(t)
+	ctx, q, admin := t.Context(), r.db.SQL(), r.as(authz.Admin)
+	for _, days := range []int{-1, 366} {
+		draft.RenewBeforeDays = days
+		if _, err := r.s.doCreateCertificate(ctx, "usr_admin", "", draft); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("create with %d: %v", days, err)
+		}
+		if err := admin.SetRenewalTiming(ctx, "original", 0, days); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("unissued timing with %d: %v", days, err)
+		}
+	}
+	current := 0
+	for _, days := range []int{1, 0, 365} {
+		draft.RenewBeforeDays = days
+		_, _, err := admin.ReviseCertificate(ctx, "original", draft, "")
+		r.must(err)
+		r.must(admin.SetRenewalTiming(ctx, "original", current, days))
+		current = days
+	}
+	now := r.clk.Now()
+	r.must(store.CreateVersion(ctx, q, store.Version{ID: "first", CertificateID: "original", OrderID: "first", Fingerprint: "first",
+		Created: now, NotBefore: now, NotAfter: now.Add(90 * testDay)}))
+	if _, _, err := admin.ReviseCertificate(ctx, "original", draft, ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("issued revision with 365: %v", err)
+	}
+	draft.RenewBeforeDays = 75
+	_, _, err := admin.ReviseCertificate(ctx, "original", draft, "")
+	r.must(err)
+	r.must(admin.SetRenewalTiming(ctx, "original", 365, 75))
+}
+
 func TestCertificateRevisionValidatesEveryDraft(t *testing.T) {
 	t.Parallel()
 	r, draft := revisionFixture(t)
@@ -151,7 +185,7 @@ func TestCertificateRevisionValidatesEveryDraft(t *testing.T) {
 		"production DNS":        func(d *CertificateInput) { d.Environment = "staging"; d.CAProfileID = "staging" },
 		"coverage":              func(d *CertificateInput) { d.Names = []string{"other.invalid"} },
 		"key":                   func(d *CertificateInput) { d.KeyPolicy = "unsupported" },
-		"renewal":               func(d *CertificateInput) { d.RenewBeforeDays = 61 },
+		"renewal":               func(d *CertificateInput) { d.RenewBeforeDays = 366 },
 		"no proof":              func(d *CertificateInput) { d.DNSProfileIDs = nil },
 		"no change": func(d *CertificateInput) {
 			*d = CertificateInput{Name: "Duplicate", CAProfileID: "staging", Environment: "staging", Names: []string{"old.example.test"}, KeyPolicy: "rsa-3072", DNSProfileIDs: []string{"dns-staging"}}

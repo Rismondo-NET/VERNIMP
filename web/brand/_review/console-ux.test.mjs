@@ -68,6 +68,7 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
       'hosts/enrollment-codes': { items: [] },
       'discovery/summary': { total: 0, byFinding: {} }, updates: { hold: { active: false }, installedVersion: 'test' },
       adapters: { adapters: [] }, 'team-access': { teams: [] }, requests: { requests: [] }, 'requests/options': { teams: [] },
+      search: { searched: [], groups: [] },
     };
     if (role === 'admin') await deviceRequestWalk(page, dev.info.url, setAnswers, answers);
     await setAnswers(answers);
@@ -143,7 +144,7 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
       if (role !== 'admin') assert.ok(!routes.some((hash) => hash.endsWith('/new') || hash.includes('sign-csr')));
       await page.fill('#task-query', '<no match>');
       assert.equal(await page.exists('#task-results a'), false);
-      assert.match(await page.text('.task-finder [role=status]'), /No results/);
+      await page.wait("/^No results\\. Searched/.test(document.querySelector('.task-finder [role=status]').textContent)", 'an empty answer', 5000);
       if (role === 'admin') {
         await page.fill('#task-query', 'cleanup');
         assert.equal(await page.eval("document.querySelector('#task-results a').hash"), '#consumers/retention');

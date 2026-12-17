@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.38'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.39'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 

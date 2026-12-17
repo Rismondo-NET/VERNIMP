@@ -66,12 +66,13 @@ try {
   await page.fill('#account-form-ownPassword', admin.password);
   await page.click('#account-form-submit');
   await closed();
-  await page.click('[data-feature=windowsDestinations][data-enabled=true]');
+  // Suggestions start on (migration 0094), so the first change turns them off.
+  await page.click('[data-feature=windowsDestinations][data-enabled=false]');
   await wait('#confirm-form-ownPassword');
   await page.fill('#confirm-form-ownPassword', admin.password);
   await page.click('#confirm-form-submit');
   await closed();
-  await wait('[data-feature=windowsDestinations][data-enabled=false]');
+  await wait('[data-feature=windowsDestinations][data-enabled=true]');
   await page.click('[data-feature=requests]');
   await wait('#confirm-form-ownPassword');
   await page.fill('#confirm-form-ownPassword', admin.password);

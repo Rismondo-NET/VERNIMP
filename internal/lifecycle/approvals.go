@@ -90,6 +90,22 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		target, err := s.acmeRevocationTarget(ctx, s.DB.SQL(), q)
 		return target.scope, err
 	}
+	if q.Action == approval.ActionCertificateDelete {
+		if q.MCPPreview || approval.IsMCP(ctx) {
+			return approval.Scope{}, invalid("review the deletion of a certificate in the console")
+		}
+		c, err := store.GetCertificate(ctx, s.DB.SQL(), q.CertificateID)
+		if errors.Is(err, store.ErrNotFound) {
+			return approval.Scope{}, invalid("unknown certificate")
+		}
+		if err != nil {
+			return approval.Scope{}, err
+		}
+		if c.Deleted {
+			return approval.Scope{}, errDeleted()
+		}
+		return s.certificateDeletionScope(ctx, s.DB.SQL(), c)
+	}
 	if q.Action == approval.ActionExportKey {
 		return s.Monitor.ExportScope(ctx, s.DB.SQL(), q.CertificateID, q.VersionID)
 	}

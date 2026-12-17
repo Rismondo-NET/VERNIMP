@@ -158,9 +158,13 @@ func UpdateCertificateRequest(ctx context.Context, q Querier, req CertificateReq
 	return err
 }
 
+// requestVisible selects what a person who is not a global administrator sees: their
+// own requests, and those of the teams they review.
+const requestVisible = `(requester_id=? OR (production=0 AND team_id IN (SELECT value FROM json_each(?))))`
+
 // ListCertificateRequests limits visible rows in the query, before ordering.
 func ListCertificateRequests(ctx context.Context, q Querier, requester string, reviewTeams []string, globalAdmin bool) ([]CertificateRequest, error) {
-	return listCertificateRequests(ctx, q, `? OR requester_id=? OR (production=0 AND team_id IN (SELECT value FROM json_each(?)))
+	return listCertificateRequests(ctx, q, `? OR `+requestVisible+`
 		ORDER BY created_ms DESC,id DESC`, globalAdmin, requester, jsonString(reviewTeams))
 }
 

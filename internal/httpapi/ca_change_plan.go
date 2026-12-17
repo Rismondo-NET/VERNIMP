@@ -155,7 +155,7 @@ func (s *Server) caChangePlan(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	sn, err := s.snapshotFrom(ctx, q)
+	sn, err := s.snapshotFrom(ctx, q, store.ListCertificates)
 	if err != nil {
 		return failed(err)
 	}

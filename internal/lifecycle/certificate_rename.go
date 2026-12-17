@@ -42,11 +42,13 @@ func (a Acting) RenameCertificate(ctx context.Context, in CertificateRename) err
 		return err
 	}
 	return a.s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		c, err := checkRename(ctx, tx, in)
-		if err != nil {
+		// Rights first: somebody who lost access in the meantime learns
+		// nothing about this certificate or about which names are taken.
+		if err := recheckTeamAuthorization(ctx, tx); err != nil {
 			return err
 		}
-		if err := recheckTeamAuthorization(ctx, tx); err != nil {
+		c, err := checkRename(ctx, tx, in)
+		if err != nil {
 			return err
 		}
 		if in.Name == c.Name {
@@ -114,6 +116,9 @@ func checkRename(ctx context.Context, q store.Querier, in CertificateRename) (st
 	c, err := store.GetCertificate(ctx, q, in.CertificateID)
 	if err != nil {
 		return c, err
+	}
+	if c.Deleted {
+		return c, errDeleted()
 	}
 	source, err := acmeserver.CertificateSource(ctx, q, c.ID)
 	if err != nil {

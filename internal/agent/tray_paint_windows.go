@@ -131,11 +131,6 @@ func (r trayRect) inset(n int32) trayRect {
 	return trayRect{r.left + n, r.top + n, r.right - n, r.bottom - n}
 }
 
-// statusAction is the rounded button of the inspection window.
-func statusAction(dc uintptr, r trayRect, bg, fill uint32) {
-	statusRound(dc, r, 6, bg, fill)
-}
-
 func statusRound(dc uintptr, r trayRect, radius int32, bg, fill uint32) {
 	if radius < 1 {
 		statusRect(dc, r, fill)
@@ -186,7 +181,7 @@ func statusRound(dc uintptr, r trayRect, radius int32, bg, fill uint32) {
 
 // shape draws a control's rounded area. High contrast adds an outline where
 // the fill matches the surface, and keyboard focus a solid ring at the edge.
-func (p *statusWindow) shape(dc uintptr, r trayRect, bg, fill, ink uint32, outline, focus bool) {
+func (p *statusSurface) shape(dc uintptr, r trayRect, bg, fill, ink uint32, outline, focus bool) {
 	radius := p.px(6)
 	statusRect(dc, r, bg)
 	line := int32(0)
@@ -210,7 +205,7 @@ func (p *statusWindow) shape(dc uintptr, r trayRect, bg, fill, ink uint32, outli
 }
 
 // write draws one line of text, vertically centred, with an ellipsis.
-func (p *statusWindow) write(dc uintptr, text string, r trayRect, font int, ink uint32, centred bool) {
+func (p *statusSurface) write(dc uintptr, text string, r trayRect, font int, ink uint32, centred bool) {
 	old, _, _ := statusSelect.Call(dc, p.fonts[font])
 	mode, _, _ := statusBackMode.Call(dc, 1)
 	color, _, _ := statusTextColor.Call(dc, statusBGR(ink))
@@ -234,24 +229,7 @@ func (p *statusWindow) drawButton(d *statusDrawItem) {
 	}
 	if i := int(d.id) - statusNav; i >= 0 && i < len(statusPages) {
 		active := i == p.page
-		fill, ink := t.rail, t.muted
-		switch {
-		case pressed || active && p.contrast:
-			fill, ink = t.accent, t.onAccent
-		case active:
-			fill, ink = t.secondary, t.ink
-		case hot:
-			fill, ink = statusBlend(t.rail, t.secondary, 0.5), t.ink
-		}
-		p.shape(dc, r, t.rail, fill, t.ink, false, focus)
-		if active {
-			mark := t.accent
-			if fill == t.accent {
-				mark = t.onAccent
-			}
-			middle := (r.top + r.bottom) / 2
-			statusRect(dc, trayRect{r.left + p.px(6), middle - p.px(9), r.left + p.px(9), middle + p.px(9)}, mark)
-		}
+		fill, ink := p.drawItem(dc, r, active, pressed, hot, focus)
 		symbol(r.left+p.px(17), p.px(20), i, fill, ink)
 		label := r
 		label.left += p.px(46)
@@ -271,8 +249,39 @@ func (p *statusWindow) drawButton(d *statusDrawItem) {
 		symbol((r.left+r.right-size)/2, size, -1, fill, ink)
 		return
 	}
+	p.drawAction(dc, r, windowText(d.window), d.window == p.primary, pressed, disabled, hot, focus)
+}
+
+// drawItem draws one entry of a sidebar or list and returns the colours for
+// its text. A red bar marks the selected one besides its fill.
+func (p *statusSurface) drawItem(dc uintptr, r trayRect, active, pressed, hot, focus bool) (fill, ink uint32) {
+	t := statusColors(p.contrast)
+	fill, ink = t.rail, t.muted
+	switch {
+	case pressed || active && p.contrast:
+		fill, ink = t.accent, t.onAccent
+	case active:
+		fill, ink = t.secondary, t.ink
+	case hot:
+		fill, ink = statusBlend(t.rail, t.secondary, 0.5), t.ink
+	}
+	p.shape(dc, r, t.rail, fill, t.ink, false, focus)
+	if active {
+		mark := t.accent
+		if fill == t.accent {
+			mark = t.onAccent
+		}
+		middle := (r.top + r.bottom) / 2
+		statusRect(dc, trayRect{r.left + p.px(6), middle - p.px(9), r.left + p.px(9), middle + p.px(9)}, mark)
+	}
+	return fill, ink
+}
+
+// drawAction draws a push button. Only the main action has the accent.
+func (p *statusSurface) drawAction(dc uintptr, r trayRect, text string, primary, pressed, disabled, hot, focus bool) {
+	t := statusColors(p.contrast)
 	fill, ink := t.secondary, t.ink
-	if d.window == p.primary {
+	if primary {
 		fill, ink = t.accent, t.onAccent
 	}
 	switch {
@@ -292,11 +301,33 @@ func (p *statusWindow) drawButton(d *statusDrawItem) {
 		edge = t.disabled
 	}
 	p.shape(dc, r, t.canvas, fill, edge, true, focus)
-	p.write(dc, windowText(d.window), r, fontStrong, ink, true)
+	p.write(dc, text, r, fontStrong, ink, true)
 }
 
-// paintPicker draws a closed list like a secondary button with a chevron.
+// chosenText is the entry that counts. While the list is open, Windows gives
+// the field the text of the entry under the pointer, which is no choice yet.
+func (p *statusWindow) chosenText(h uintptr) string {
+	if open, _, _ := traySend.Call(h, 0x157, 0, 0); open == 0 { // CB_GETDROPPEDSTATE
+		return windowText(h)
+	}
+	if h == p.picker {
+		return destinationChoiceLabel(p.choice)
+	}
+	var b [256]uint16
+	at := uintptr(max(0, p.history.selected-1))
+	if n, _, _ := traySend.Call(h, 0x149, at, 0); n >= uintptr(len(b)) { // CB_GETLBTEXTLEN, also the error value
+		return ""
+	}
+	traySend.Call(h, 0x148, at, uintptr(unsafe.Pointer(&b[0]))) // CB_GETLBTEXT
+	return windows.UTF16ToString(b[:])
+}
+
 func (p *statusWindow) paintPicker(h, dc uintptr) {
+	p.drawField(h, dc, p.chosenText(h))
+}
+
+// drawField draws a closed list like a secondary button with a chevron.
+func (p *statusSurface) drawField(h, dc uintptr, text string) {
 	var r trayRect
 	trayClientRect.Call(h, uintptr(unsafe.Pointer(&r)))
 	t := statusColors(p.contrast)
@@ -314,7 +345,7 @@ func (p *statusWindow) paintPicker(h, dc uintptr) {
 	size := p.px(14)
 	arrow := r.right - p.px(12) - size
 	statusBitmap(dc, uintptr(arrow), uintptr((r.top+r.bottom-size)/2), uintptr(size), uintptr(size), chevronSymbol(int(size), fill, ink))
-	p.write(dc, windowText(h), trayRect{r.left + p.px(12), r.top, arrow - p.px(6), r.bottom}, fontBody, ink, false)
+	p.write(dc, text, trayRect{r.left + p.px(12), r.top, arrow - p.px(6), r.bottom}, fontBody, ink, false)
 }
 
 // drawChoice draws one entry of an open list.
@@ -348,7 +379,7 @@ const (
 )
 
 // hover keeps track of the control under the pointer.
-func (p *statusWindow) hover(h uintptr, over bool) {
+func (p *statusSurface) hover(h uintptr, over bool) {
 	previous := p.hot
 	if over == (previous == h) {
 		return
@@ -409,9 +440,9 @@ var trayControlHook = sync.OnceValue(func() uintptr {
 		out, _, _ := next.Call(h, uintptr(msg), w, l)
 		if picker {
 			switch msg {
-			case 7, 8, 10, 0x100, 0x102, 0x111, 0x128, 0x14e, 0x14f, 0x201, 0x202, 0x203, 0x20a, 0x215:
+			case 7, 8, 10, 0xf1, 0xf3, 0x100, 0x102, 0x111, 0x128, 0x14e, 0x14f, 0x186, 0x197, 0x201, 0x202, 0x203, 0x20a, 0x215:
 				// Focus, keys, choice, buttons and wheel: Windows draws its
-				// own field directly. Replace it before the next frame.
+				// own control directly. Replace it before the next frame.
 				trayRedraw.Call(h, 0, 0, 0x101) // invalidate, update now
 			}
 		}

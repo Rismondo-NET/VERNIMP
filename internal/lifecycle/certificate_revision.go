@@ -67,8 +67,11 @@ func (a Acting) ReviseCertificate(ctx context.Context, id string, in Certificate
 	if original.Source == store.CASourceManual || in.ACMEPreauthorizedOnly {
 		return plan, "", invalid("use the dedicated creation flow for this certificate")
 	}
-	if in.KeyPolicy == "" || in.Environment == "" || in.RenewBeforeDays < 0 || in.RenewBeforeDays > 60 {
-		return plan, "", invalid("choose a key, an environment and automatic renewal or 1 to 60 days")
+	if in.KeyPolicy == "" || in.Environment == "" {
+		return plan, "", invalid("choose a key and an environment")
+	}
+	if err := s.checkManagedTiming(ctx, q, old.ID, in.RenewBeforeDays); err != nil {
+		return plan, "", err
 	}
 	if slices.Index(environmentOrder, in.Environment) < slices.Index(environmentOrder, old.Environment) {
 		return plan, "", invalid("keep the certificate environment or choose a higher one")

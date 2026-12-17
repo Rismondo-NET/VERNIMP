@@ -31,7 +31,8 @@
   function renewalTiming(c) {
     if (c.source === 'acme_server') return 'Renewed by the ACME client.';
     if (c.source === 'csr') return 'Renew by submitting a CSR.';
-    if (c.paused) return 'Automatic renewal and delivery are paused. Work already queued can continue.';
+    const mismatch = c.renewalOverrideDoesNotFit && html`<small class="error-text">The chosen number of days does not fit this certificate’s lifetime. VERNIMP uses a share of the lifetime instead.</small>`;
+    if (c.paused) return html`Automatic renewal and delivery are paused. Work already queued can continue.${mismatch}`;
     if (manualSigning(c)) {
       if (c.manual?.pending) return 'The CSR is ready for signing.';
       if (c.manual?.renewalCSRCancelled) return 'The renewal CSR was cancelled.';
@@ -42,9 +43,9 @@
     const reason = c.renewalSource === 'ari' ? 'The CA recommended this window.'
       : c.renewalSource === 'override' ? `Set to ${c.renewBeforeDays} days before expiry.`
       : c.renewalSource === 'template' ? 'Based on the AD CS template renewal period and certificate lifetime.'
-      : c.renewalSource === 'fraction' ? `${note ? '' : `${RENEWAL_PROBLEMS[c.renewalProblem] || (c.renewalProblem ? 'The CA’s renewal window could not be used.' : 'The CA gives no renewal window.')} `}VERNIMP uses a share of the certificate’s lifetime.` : '';
+      : c.renewalSource === 'fraction' && !mismatch ? `${note ? '' : `${RENEWAL_PROBLEMS[c.renewalProblem] || (c.renewalProblem ? 'The CA’s renewal window could not be used.' : 'The CA gives no renewal window.')} `}VERNIMP uses a share of the certificate’s lifetime.` : '';
     return html`${reason}${note && html`<small id="renewal-plan-note">${note}</small>`}${c.renewalWindow && html`<small>Window: ${V.ui.dateTime(c.renewalWindow.startAt)} to ${V.ui.dateTime(c.renewalWindow.endAt)}</small>`}
-      ${c.renewalOverrideDoesNotFit && html`<small class="error-text">The chosen number of days does not fit this certificate’s lifetime.</small>`}`;
+      ${mismatch}`;
   }
   const managesInventory = () => may('manage') && !api.isSample();
   // The same people who may pause a certificate, on the server as well. A name VERNIMP generated for an
@@ -60,7 +61,9 @@
     const label = html`${text}<span class="visually-hidden"> ${c.name}</span>`;
     if (!c.archived && c.totalBindings > 0) return linkButton(label, `#certificates/${encodeURIComponent(c.id)}?remove=1`);
     if (c.totalBindings !== 0) return html`<small>Reload to check bindings.</small>`;
-    return button(label, { action: 'archive-certificate', data: { id: c.id } });
+    const restore = button(label, { action: 'archive-certificate', data: { id: c.id } });
+    return c.archived ? html`<span class="actions">${restore}${button(html`Delete permanently…<span class="visually-hidden"> ${c.name}</span>`,
+      { action: 'delete-certificate', data: { id: c.id } })}</span>` : restore;
   }
   V.actions.register('archive-certificate', el => {
     if (!managesInventory()) return;
@@ -72,7 +75,7 @@
     const label = archived ? 'Remove from inventory' : 'Restore paused';
     const root = openModal(html`<h2 class="break" id="modal-title">${archived ? `Remove ${c.name} from inventory?` : `Restore ${c.name} paused?`}</h2>
       <p class="break">${c.names.join(', ')} · ${c.caProfile} · ${environment(c.environment)}</p>
-      ${archived ? html`<p>The certificate moves to Archived certificates at the end of the Certificates list. Automatic renewal and delivery stop. Its name stays reserved, and versions, keys, approvals and history are kept.</p>
+      ${archived ? html`<p>The certificate moves to Archived certificates at the end of the Certificates list. Automatic renewal and delivery stop. Its name stays reserved, and versions, keys, approvals and history are kept until you delete it permanently.</p>
         <p>Installed copies stay on their devices. Removing the certificate from inventory does not revoke it.</p>
         <p>You can restore it from Archived certificates. It comes back with renewal and delivery paused.</p>`
         : html`<p>The certificate returns to inventory with renewal and delivery paused. Nothing is renewed or delivered until you resume renewal. Review existing approvals before resuming.</p>`}
@@ -90,6 +93,111 @@
       },
     });
   });
+
+  // Where each thing that holds a certificate is resolved. The server names it; the console adds the way there.
+  const DELETION_HOLDS = {
+    binding: ['Open consumers', '#consumers'], binding_switch: ['Open consumers', '#consumers'],
+    job: ['Open jobs', '#jobs'], ca_order: ['Open jobs', '#jobs'], certificate_request: ['Open requests', '#requests'],
+    approval: ['Open approvals', '#approvals'], enrollment: ['Open ACME enrollment', '#settings/acme'],
+    console_certificate: ['Open console address', '#settings/address'], notification_rule: ['Open notifications', '#settings/notifications'],
+  };
+  const keysOf = (n) => n === 1 ? '1 private key' : `${n} private keys`;
+  /** What the deletion removes, what it leaves behind and what is no longer possible. */
+  function deletionReview(plan, c) {
+    const valid = plan.versions.filter(v => v.valid);
+    const numbers = valid.map(v => v.number).sort((a, b) => a - b).join(', ');
+    const versions = plan.versions.length > 0 && table([fit('Version'), fit('Valid until'), 'SHA-256 fingerprint'], plan.versions.map(v => [
+      v.number, html`${date(v.notAfter)}${!v.valid && html`<small>${Date.parse(v.notAfter) <= V.ui.clock.now() ? 'Expired' : 'Revoked'}</small>`}`,
+      html`<code>${shortFp(v.fingerprint)}…</code>`]), 'Versions of this certificate');
+    return html`<p>${plan.keys ? html`VERNIMP deletes <strong>${keysOf(plan.keys)}</strong> and the certificate.` : 'VERNIMP deletes the certificate. It holds no private key for it.'}
+        You cannot undo this, and rollback to its versions becomes impossible.</p>
+      ${valid.length > 0 && html`<div class="notice"><p><strong>${valid.length === 1 ? `Version ${numbers} is` : `Versions ${numbers} are`} still valid.</strong>
+        Issued copies stay valid at the CA until they expire, and installed copies stay on their devices. Deleting does not revoke them.</p>
+        <p>${valid.some(v => revocableHere(c, v.id)) ? html`To withdraw one, close this dialog and choose <strong>Revoke…</strong> under Versions first.`
+          : `To withdraw one, revoke it at ${c.caProfile} first.`}</p></div>`}
+      ${plan.versions.length > 3 ? html`<details class="destination"><summary>Show all ${plan.versions.length} versions</summary>${versions}</details>` : versions}
+      ${plan.keys > 0 && html`<p>Backups made before now still contain the ${plan.keys === 1 ? 'key' : 'keys'}, encrypted, until those backups are removed. Restoring one brings the certificate back.</p>`}
+      <p>${plan.versions.length ? 'Fingerprints, deliveries, approvals and audit events are kept as history. ' : ''}The name becomes free for a new certificate.${plan.monitoredEndpoints > 0 &&
+        ` ${plan.monitoredEndpoints === 1 ? 'One monitored endpoint stays' : `${plan.monitoredEndpoints} monitored endpoints stay`} monitored without a certificate to compare with.`}</p>`;
+  }
+  const revocableHere = (c, versionId) => !!c.issuingCa || !!c.versions?.some(v => v.id === versionId && v.ownedAcme && !v.acmeRevocation);
+
+  V.actions.register('delete-certificate', async (el) => {
+    if (!managesInventory()) return;
+    const data = current();
+    const listed = data.id ? data : (data.archived || []).find(row => row.id === el.dataset.id);
+    if (!listed || listed.id !== el.dataset.id || !listed.archived || listed.deleted) return;
+    const { id, name } = listed;
+    const params = { id };
+    const heading = html`<h2 class="break" id="modal-title" tabindex="-1">Delete ${name} permanently?</h2>`;
+    el.focus({ preventScroll: true });
+    let root, opening;
+    const start = (body) => {
+      root = openModal(html`${heading}${body}`);
+      opening = root.firstElementChild;
+    };
+    const left = () => !root.closest('dialog').open || root.firstElementChild !== opening;
+    const stop = (message) => {
+      put(root, html`${heading}${message}<div class="dialog-footer"><button type="button" id="action-cancel">Close</button></div>`);
+      root.onclick = null;
+      $('#action-cancel', root).onclick = closeModal;
+      $('#modal-title', root).focus();
+    };
+    const failed = (error) => stop(html`<p class="error-text" role="alert">${V.forms.explain(error, { write: false })}</p><p>Nothing was deleted.</p>`);
+
+    start(html`<p class="muted" role="status">Checking what still uses this certificate…</p>`);
+    let plan, c, session;
+    try {
+      [plan, c, session] = await Promise.all([api.call('certificateDeletion', { params }), archivedCertificate(id, data), api.call('session')]);
+    } catch (error) {
+      if (!left()) failed(error);
+      return;
+    }
+    if (left()) return;
+    if (plan.holds.length) {
+      stop(html`<p>Something still uses this certificate. Resolve it first, then come back. Nothing was deleted.</p>
+        <ul class="plain spaced">${plan.holds.map(h => html`<li>${h.message}
+          ${DELETION_HOLDS[h.kind] && html`<a href="${DELETION_HOLDS[h.kind][1]}">${DELETION_HOLDS[h.kind][0]}</a>`}</li>`)}</ul>`);
+      return;
+    }
+    const review = deletionReview(plan, c);
+    const need = await V.approvals.perform({
+      heading: `Delete ${name} permanently`, question: { action: 'certificate_delete', certificateId: id }, body: review,
+      subjects: [{ type: 'certificate', id, name, environment: c.environment }, { type: 'ca_profile', id: c.caProfileId, name: c.caProfile }],
+      confirm: 'Continue to delete', prepareOnly: true, silentWhenFree: true, readFirst: true,
+    });
+    if (need === V.forms.CANCELLED || V.current.data !== data) return;
+    const { typedName } = V.confirm.rule(session, 'certificate_delete');
+    start(html`${review}${V.confirm.note()}<div id="delete-form"></div>`);
+    const host = $('#delete-form', root);
+    V.forms.mount(host, {
+      id: 'delete-certificate', labelledBy: 'modal-title', submit: 'Delete permanently', onCancel: closeModal,
+      clearAfterAttempt: ['ownPassword'],
+      fields: [...(typedName ? [{ name: 'typedName', label: `Type ${name} to confirm`, type: 'text', required: true,
+        validate: value => value.trim().toLowerCase() === name.toLowerCase() ? '' : `Type the certificate name as shown: ${name}.` }] : []),
+        ...V.confirm.passwordFields()],
+      async onSubmit(values) {
+        const body = { review: plan.review, typedName: values.typedName };
+        let proof = { password: values.ownPassword };
+        if (V.confirm.microsoft()) {
+          const flow = await V.confirm.atMicrosoft(() => api.call('reauthCertificateDeletion', { params, body }), host);
+          if (flow === V.forms.CANCELLED) return flow;
+          proof = { reauthId: flow.id };
+        }
+        return api.call('deleteCertificate', { params, body: { ...body, ...proof } });
+      },
+      onSuccess() {
+        closeModal();
+        toast(`${name} was deleted permanently.`, { tone: 'success', carry: !!data.id });
+        if (data.id) location.hash = '#certificates';
+        else return V.app.reload();
+      },
+    });
+    $('#delete-certificate-submit', root).className = 'danger';
+    // What is lost is read before the fields: focus starts on the heading, not further down.
+    $('#modal-title', root).focus();
+  });
+
   function certificateRowActions(c) {
     if (!managesInventory()) return '';
     if (c.source) return archiveAction(c);
@@ -1010,6 +1118,20 @@
     });
   });
 
+  const versionMatch = (v, route) => v.id === route.version && html`<small data-match>Match</small>`;
+
+  /** An archived certificate with what its versions can still be revoked with. Pass the certificate when it is at hand. */
+  async function archivedCertificate(id, known) {
+    const c = known?.id === id && known.versions ? known : await load('certificate', { id });
+    if (c.issuingCa || V.ui.role() === 'scoped' || !c.versions.length) return c;
+    const { caProfiles } = await load('caProfiles');
+    const issuingCa = caProfiles.find(p => p.source === 'vernimp' && (c.caProfileId ? p.id === c.caProfileId : p.name === c.caProfile));
+    if (!issuingCa) return c;
+    const { revocations } = await load('issuingRevocations', { id: issuingCa.id });
+    const restore = may('manage') ? await load('backupStatus') : null;
+    return { ...c, issuingCa, revocations, restoreRevocation: !!restore?.revocationReconciliationRequired };
+  }
+
   views.certificate = {
     renewalTiming,
     section: 'certificates',
@@ -1022,7 +1144,7 @@
         may('manage') ? V.approvals.loadPeople() : null,
       ]);
       const teamManaged = V.teamCanManage(teams, c.ownerTeamId);
-      if (c.archived) return { ...c, rows: [], teamManaged };
+      if (c.archived) return { ...await archivedCertificate(id, c), rows: [], teamManaged };
       // The global job list is capped. Fall back only if the certificate omits its order.
       const order = async () => {
         if (c.source || manualSigning(c)) return;
@@ -1070,10 +1192,12 @@
     render(c, route = {}) {
       const showACME = c.versions.some((v) => v.ownedAcme || v.acmeRevocation);
       const withdrawal = c.versions.find((v) => v.number === c.currentVersion)?.acmeRevocation;
-      if (c.archived) return html`${title(c.name, c.names.join(', '), html`${certificateRenameAction(c)}${archiveAction(c)}`)}
-        <p class="notice">Archived · Renewal and delivery are paused. Previously issued certificates have not been revoked by archiving.</p>
-        ${panel('Versions', c.versions.length ? table(['Version', 'Issued', 'Valid until', 'SHA-256 fingerprint', ...(showACME ? ['Revocation'] : [])],
-          c.versions.map(v => [v.number, when(v.issuedAt), date(v.notAfter), fingerprint(v.fingerprint), ...(showACME ? [acmeVersionAction(v)] : [])]), 'Archived versions') : 'No versions issued.')}`;
+      if (c.archived) return html`${title(c.name, c.names.join(', '), c.deleted ? '' : html`${certificateRenameAction(c)}${archiveAction(c)}`)}
+        <p class="notice">${c.deleted ? 'Deleted permanently · VERNIMP no longer holds its private keys, and the name is free again. Only this history is left. Deleting did not revoke issued copies.'
+          : 'Archived · Renewal and delivery are paused. Previously issued certificates have not been revoked by archiving.'}</p>
+        ${panel('Versions', c.versions.length ? table(['Version', 'Issued', 'Valid until', 'SHA-256 fingerprint', ...(c.issuingCa || showACME ? ['Revocation'] : [])],
+          c.versions.map(v => [html`${v.number}${versionMatch(v, route)}`, when(v.issuedAt), date(v.notAfter), fingerprint(v.fingerprint),
+            ...(c.issuingCa ? [V.issuingCA.versionAction(c, v)] : showACME ? [acmeVersionAction(v)] : [])]), c.deleted ? 'Deleted versions' : 'Archived versions') : 'No versions issued.')}`;
       if (route.remove && !c.source && managesInventory()) return removalReview(c);
       const recovery = c.issueJob ? model.issueRecovery(c.issueJob, c.adcsRequest) : c.adcsRequest?.canRecover ? 'adcs_recover' : '';
       const primary = certificatePrimary(c, c.rows, c.issueJob, recovery);
@@ -1126,7 +1250,7 @@
         ${panel('Versions', c.versions.length
           ? table([fit('Version'), fit('Issued'), fit('Valid until'), 'SHA-256 fingerprint', ...(c.issuingCa || showACME ? [fit('Revocation')] : []), ...(canDownloadBundle ? ['Download'] : [])],
               c.versions.map((v) => [
-                html`<strong>${v.number}</strong>${v.number === c.currentVersion && html`<small>Newest</small>`}
+                html`<strong>${v.number}</strong>${v.number === c.currentVersion && html`<small>Newest</small>`}${versionMatch(v, route)}
                   ${v.importRestriction && html`<small>${chip('warning', v.importRestriction === 'expired' ? 'Imported expired' : 'Key below policy')}
                     ${v.importBindingId ? 'Original binding only.' : 'Renew before delivery.'}</small>`}`,
                 when(v.issuedAt, { utc: true }),
@@ -1300,7 +1424,7 @@
             { name: 'renewalMode', column: 'right', label: 'When to renew', type: 'select', required: true, half: true, value: 'auto', noPlaceholder: true,
               options: RENEWAL_MODES,
               hint: 'VERNIMP uses the certificate’s lifetime when the CA supplies no renewal window.' },
-            { name: 'renewBeforeDays', column: 'right', label: 'Days before expiry', type: 'number', required: true, min: 1, max: 60, showWhen: (v) => v.renewalMode === 'override', hint: '1 to 60 days. The number must fit inside the certificate’s lifetime.' },
+            { ...V.renewalDaysField({}), column: 'right', showWhen: (v) => v.renewalMode === 'override' },
             environmentField(v),
           ];
         },
@@ -2890,6 +3014,19 @@
     await closed;
     return !modal.open && current()?.id === certificateId;
   }
+  V.renewalDaysField = (c, revision = false) => {
+    const range = c.renewalTimingRange;
+    if (range?.automaticOnly) return { name: 'renewBeforeDays', column: revision ? 'right' : undefined,
+      type: 'display', label: 'Renewal', flag: false, value: 'Automatic', hint: range.reason };
+    const { min = 1, max = 365 } = range || {};
+    const bounds = min === max ? `${min}` : `${min} to ${max}`;
+    const hint = !c.currentVersion ? 'Enter up to 365 days. VERNIMP checks the number against the certificate’s lifetime after issuance.'
+      : range ? `${bounds} days before expiry.` : 'The allowed number depends on the certificate’s lifetime.';
+    return { name: 'renewBeforeDays', type: 'number', label: revision ? 'Renewal days before expiry' : 'Days before expiry',
+      column: revision ? 'right' : undefined, required: !revision, min, max, value: c.renewBeforeDays || '',
+      hint: revision ? `${hint} Leave blank for automatic renewal.` : hint };
+  };
+
   V.actions.register('renewal-timing', async (button) => {
     const modal = button.closest('dialog');
     const c = current();
@@ -2897,21 +3034,30 @@
     if (!await leaveRenewalOptions(modal, c.id)) return;
     const manual = manualSigning(c);
     const shown = c.renewBeforeDays || 0;
-    const days = { name: 'renewBeforeDays', type: 'number', required: true, min: 1, value: shown || '' };
-    const root = openModal(html`<h2 id="modal-title">Change renewal timing</h2>
+    const days = V.renewalDaysField(c);
+    const only = c.renewalTimingRange?.automaticOnly;
+    const root = openModal(html`<h2 id="modal-title" tabindex="-1">Change renewal timing</h2>
       <p class="break">${c.name}</p>
       <p>${manual ? 'If the new day has already passed, VERNIMP prepares the CSR at its next check.'
         : 'Saving places no order. If the new day has already passed, renewal is due at the next check. Approvals apply as before.'}</p>
       <div id="renewal-timing-form"></div>`);
     V.forms.mount($('#renewal-timing-form', root), {
       id: 'renewal-timing', labelledBy: 'modal-title', submit: 'Save', onCancel: closeModal,
-      fields: manual ? [{ ...days, label: 'Prepare renewal this many days before expiry', max: 365, hint: '1 to 365 days.' }] : [
+      fields: manual ? [{ ...days, label: 'Prepare renewal this many days before expiry', hint: '1 to 365 days.' }] : only ? [days] : [
         { name: 'renewalMode', label: 'When to renew', type: 'select', required: true, noPlaceholder: true, value: shown ? 'override' : 'auto', options: RENEWAL_MODES },
-        { ...days, label: 'Days before expiry', max: 60, showWhen: (v) => v.renewalMode === 'override',
-          hint: '1 to 60 days. The number must fit inside the certificate’s lifetime.' },
+        { ...days, showWhen: (v) => v.renewalMode === 'override' },
       ],
-      onSubmit: (v) => api.call('setRenewalTiming', { params: { id: c.id }, body: {
-        renewBeforeDays: manual || v.renewalMode === 'override' ? Number(v.renewBeforeDays) : 0, currentRenewBeforeDays: shown } }),
+      async onSubmit(v) {
+        try {
+          return await api.call('setRenewalTiming', { params: { id: c.id }, body: {
+            renewBeforeDays: manual || v.renewalMode === 'override' ? Number(v.renewBeforeDays) : 0, currentRenewBeforeDays: shown } });
+        } catch (error) {
+          // A new version may have changed the range while the dialog was open.
+          const hint = $('#renewal-timing-renewBeforeDays-hint', root);
+          if (error.status === 400 && hint && v.renewalMode === 'override') hint.textContent = 'Reload the certificate to see the latest range.';
+          throw error;
+        }
+      },
       onSuccess() {
         closeModal();
         toast('Renewal timing saved.', { tone: 'success' });

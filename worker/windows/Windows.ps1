@@ -214,7 +214,7 @@ function Assert-WorkerAcl([string] $Path, [switch] $Root) {
     $full = [int][Security.AccessControl.FileSystemRights]::FullControl
     foreach ($id in $sids) { if (([int]$allow[$id] -band $full) -ne $full) { throw 'state_acl' } }
 }
-function Assert-WorkerStateTree([string] $Path, [switch] $ServiceInstalled) {
+function Assert-WorkerStateTree([string] $Path, [switch] $ServiceInstalled, [switch] $AllowHistoryRename) {
     Assert-WorkerAcl $Path -Root
     # Local consent and IIS hold checks can inspect the installed service's code directory.
     # Reject junctions before enumerating any child. Never load code from here.
@@ -228,7 +228,26 @@ function Assert-WorkerStateTree([string] $Path, [switch] $ServiceInstalled) {
             }
             continue
         }
-        Assert-WorkerAcl $entry.FullName
+        # The service may commit this file between enumeration, Get-Item
+        # and Get-Acl. A present file must pass the ordinary checks.
+        if (!$AllowHistoryRename -or !$entry.Name.Equals('agent-request-history.json.tmp', [StringComparison]::Ordinal)) {
+            Assert-WorkerAcl $entry.FullName
+            continue
+        }
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'state_reparse_point' }
+        for ($attempt = 0; ; $attempt++) {
+            try { Assert-WorkerAcl $entry.FullName; break }
+            catch {
+                if (!(Test-WorkerNotThere $_)) { throw }
+                # Confirm absence independently. If another save has already
+                # started, validate the replacement; bound retries on errors.
+                try { $attributes = [IO.File]::GetAttributes($entry.FullName) }
+                catch { if (Test-WorkerNotThere $_) { break }; throw }
+                if ($attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'state_reparse_point' }
+                if ($attributes -band [IO.FileAttributes]::Directory) { throw 'state_subdirectory' }
+                if ($attempt -ge 2) { throw }
+            }
+        }
     }
 }
 function Initialize-WorkerDirectory([string] $Path) {

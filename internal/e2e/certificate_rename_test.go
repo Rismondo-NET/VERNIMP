@@ -278,3 +278,29 @@ func TestDirectoryConfirmationOfARenameIsBoundToIt(t *testing.T) {
 	c.must(403, "PUT", path+"/name", with(renameBody(w, c, "Gateway 01", "Gateway 02"), "reauthId", proof))
 	w.expect(w.get(path), "name", "Gateway 01")
 }
+
+// A name that is taken is refused before anybody is asked to confirm: no
+// sign-in at Microsoft starts, and no password is asked for.
+func TestATakenNameIsRefusedBeforeAnyConfirmation(t *testing.T) {
+	w, _, c, _ := approvalWorld(t)
+	w.standingFor(w.admin(), 60, nil, "renew")
+	path := "/api/v1/certificates/" + w.certID
+	c.must(201, "POST", "/api/v1/certificates", map[string]any{"name": "Taken name", "names": []string{"taken.lab.example.test"},
+		"caProfileId": w.caID, "dnsProfileId": w.dnsID, "environment": "lab"})
+	body := renameBody(w, c, w.get(path)["name"].(string), "Taken name")
+	flows := w.count(`SELECT count(*) FROM sign_in_flows`)
+	for _, refused := range []map[string]any{
+		c.must(409, "POST", path+"/name/reauth", body),
+		c.must(409, "PUT", path+"/name", body),
+	} {
+		if msg, _ := refused["error"].(string); !strings.Contains(msg, `already named "Taken name"`) || refused["url"] != nil {
+			t.Fatalf("refusal: %v", refused)
+		}
+	}
+	if n := w.count(`SELECT count(*) FROM sign_in_flows`); n != flows {
+		t.Fatalf("%d sign-ins were started for a name that is taken", n-flows)
+	}
+	if n := w.auditActions()["certificate.renamed"]; n != 0 {
+		t.Fatalf("a refused rename was audited %d times", n)
+	}
+}

@@ -7,7 +7,8 @@ Set-StrictMode -Version 3
 try { Assert-WorkerRuntime; Assert-WorkerAdmin } catch { Write-Host $_.Exception.Message; exit 1 }
 try {
     $directory = Get-WorkerDirectory
-    Assert-WorkerStateTree $directory
+    $serviceInstalled = $null -ne (Get-WorkerLocalService 'VERNIMPAgent')
+    Assert-WorkerStateTree $directory -ServiceInstalled:$serviceInstalled -AllowHistoryRename
     Initialize-WorkerTls
     $state = Read-WorkerIdentityState $directory
     $phase = if ($state.client -ne '') { 'enrolled' } elseif (!$state.receipt.IsEmpty) { 'awaiting claim' } else { 'incomplete' }

@@ -8,7 +8,6 @@ package pebbletest
 
 import (
 	"bytes"
-	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -201,45 +200,50 @@ func pemCert(c *x509.Certificate) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw}))
 }
 
-// freeAddress finds a loopback port that is free for both UDP and TCP, which
-// the DNS server needs. Windows reserves whole blocks of ports for one of the
-// two and hands out ephemeral ports in order, so UDP is asked first, rejected
-// ports are held until the search ends, and the search is long.
-func freeAddress(t testing.TB) string {
+// listenDNS binds both transports and keeps them bound through activation.
+// Windows reserves some port ranges for just one transport; keep rejected UDP
+// ports until the search ends so the allocator cannot return them again.
+func listenDNS(t testing.TB) (net.PacketConn, net.Listener) {
 	t.Helper()
-	var held []net.PacketConn
+	var rejected []net.PacketConn
 	defer func() {
-		for _, u := range held {
+		for _, u := range rejected {
 			_ = u.Close()
 		}
 	}()
+	var lastErr error
 	for range 2000 {
 		u, err := net.ListenPacket("udp", "127.0.0.1:0")
 		if err != nil {
-			t.Fatalf("pebbletest: listen: %v", err)
+			t.Fatalf("pebbletest: listen UDP: %v", err)
 		}
-		held = append(held, u)
 		l, err := net.Listen("tcp", u.LocalAddr().String())
 		if err == nil {
-			_ = l.Close()
-			return u.LocalAddr().String()
+			// Also cover construction or activation failures before Shutdown.
+			t.Cleanup(func() { _ = l.Close(); _ = u.Close() })
+			return u, l
 		}
+		lastErr = err
+		rejected = append(rejected, u)
 	}
-	t.Fatal("pebbletest: no free TCP+UDP port")
-	return ""
+	t.Fatalf("pebbletest: no free TCP+UDP port: %v", lastErr)
+	return nil, nil
 }
 
 func (s *Server) startDNS(t testing.TB) {
 	t.Helper()
-	s.DNSAddress = freeAddress(t)
+	udp, tcp := listenDNS(t)
+	s.DNSAddress = tcp.Addr().String()
+	// New installs challtestsrv's DNS handler on the default mux. Run would
+	// reopen both addresses asynchronously and only log bind failures; serve
+	// that same handler on the sockets we already own instead.
 	srv, err := challtestsrv.New(challtestsrv.Config{Log: log.New(io.Discard, "", 0), DNSAddrs: []string{s.DNSAddress}})
 	if err != nil {
 		t.Fatalf("pebbletest: challtestsrv: %v", err)
 	}
 	s.dnsSrv = srv
-	srv.Run()
-	t.Cleanup(srv.Shutdown)
-	s.waitForDNS(t)
+	activateDNS(t, &dns.Server{Net: "udp", PacketConn: udp})
+	activateDNS(t, &dns.Server{Net: "tcp", Listener: tcp})
 
 	// The same routes and bodies as the management API of pebble-challtestsrv,
 	// whose handlers live in a main package and cannot be imported.
@@ -271,18 +275,27 @@ func (s *Server) startDNS(t testing.TB) {
 	s.ManagementURL = mgmt.URL
 }
 
-func (s *Server) waitForDNS(t testing.TB) {
+func activateDNS(t testing.TB, srv *dns.Server) {
 	t.Helper()
-	ctx := context.Background()
-	for range 200 {
-		c, err := net.Dial("tcp", s.DNSAddress)
-		if err == nil {
-			_ = c.Close()
-			return
-		}
-		_ = clock.Real().Sleep(ctx, 10*time.Millisecond)
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	srv.Handler = dns.DefaultServeMux
+	srv.ReadTimeout, srv.WriteTimeout = time.Second, time.Second // match challtestsrv
+	srv.NotifyStartedFunc = func() { close(started) }
+	go func() { done <- srv.ActivateAndServe() }()
+	select {
+	case err := <-done:
+		t.Fatalf("pebbletest: activate DNS over %s: %v", srv.Net, err)
+	case <-started:
+		t.Cleanup(func() {
+			if err := srv.Shutdown(); err != nil {
+				t.Errorf("pebbletest: stop DNS over %s: %v", srv.Net, err)
+			}
+			if err := <-done; err != nil {
+				t.Errorf("pebbletest: serve DNS over %s: %v", srv.Net, err)
+			}
+		})
 	}
-	t.Fatal("pebbletest: DNS server did not start")
 }
 
 // TXT returns the records currently served for fqdn.

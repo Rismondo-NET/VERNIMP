@@ -30,6 +30,9 @@ func (a Acting) SetCertificateArchived(ctx context.Context, id, confirmName stri
 		if err != nil {
 			return err
 		}
+		if c.Deleted {
+			return errDeleted()
+		}
 		if confirmName == "" || confirmName != c.Name {
 			return invalid("enter the certificate name exactly to confirm")
 		}
@@ -127,6 +130,9 @@ func requireUnarchived(ctx context.Context, q store.Querier, id string) error {
 	c, err := store.GetCertificate(ctx, q, id)
 	if err != nil {
 		return err
+	}
+	if c.Deleted {
+		return errDeleted()
 	}
 	if c.Archived {
 		return conflictf("restore the archived certificate first")

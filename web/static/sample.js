@@ -288,6 +288,17 @@
     const handler = (name, params) => {
       switch (name) {
         case 'session': return session;
+        case 'search': case 'searchMore': {
+          const words = params.q.toLowerCase().split(/\s+/).filter(Boolean);
+          const kinds = { certificate: certificates.map((c) => ({ id: c.id, name: c.name, detail: c.names[0], environment: c.environment })),
+            consumer: consumers.map((c) => ({ id: c.id, name: c.name, detail: c.adapter, environment: c.environment })),
+            connection: connectionProfiles.map((p) => ({ id: p.id, name: p.name, detail: p.adapter, environment: p.environment })) };
+          const groups = Object.entries(kinds).map(([kind, all]) => {
+            const results = all.filter((r) => words.every((word) => [r.name, r.detail, r.environment].join(' ').toLowerCase().includes(word)));
+            return { kind, total: results.length, results };
+          }).filter((group) => group.total && (!params.kind || params.kind === group.kind));
+          return { searched: Object.keys(kinds), groups };
+        }
         case 'reportCertificates': {
           const bindings = consumers.flatMap((c) => consumerDetail(c.id).bindings);
           return { certificates: certificates.map((c) => ({ ...c,

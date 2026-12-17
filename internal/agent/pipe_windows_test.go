@@ -1653,6 +1653,63 @@ func TestTrayRequestChecksLastOfferBeforeExchange(t *testing.T) {
 	}
 }
 
+// The server lists "auto" alone only when this computer may not suggest. The
+// service turns that into a reason for the installed tray, and into nothing
+// for anyone else, a failed poll, an old check-in or a server without offers.
+func TestTrayLearnsWhyNothingIsOffered(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		off  bool
+	}{
+		{`{"status":204,"request_code":"ABCDEFGHJK","request_destinations":"auto"}`, true},
+		{`{"status":200,"request_code":"ABCDEFGHJK","request_destinations":"auto"}`, true},
+		{`{"status":204,"request_code":"ABCDEFGHJK"}`, false},
+		{`{"status":204,"request_code":"ABCDEFGHJK","request_destinations":"auto,windows_store"}`, false},
+		{`{"status":204,"request_code":"ABCDEFGHJK","request_destinations":"auto,files"}`, false},
+		{`{"status":204,"request_destinations":"auto"}`, false},
+		{`{"status":409,"request_code":"ABCDEFGHJK","request_destinations":"auto"}`, false},
+		{`{"status":204,"failure":"transport","request_code":"ABCDEFGHJK","request_destinations":"auto"}`, false},
+	} {
+		var reply Reply
+		if !decodeBridgeReply([]byte(tc.line), &reply) || reply.SuggestionsOff != tc.off {
+			t.Errorf("%s: off %t", tc.line, reply.SuggestionsOff)
+		}
+	}
+	off := Reply{Status: 204, RequestCode: "ABCDEFGHJK", SuggestionsOff: true}
+	for _, next := range []Reply{{Status: 503}, {Status: 401}, {Status: 204}, {Status: 204, RequestCode: "ABCDEFGHJK", RequestDestinations: "auto,iis"}} {
+		l, c := testLoop(t, replyStep{"poll", off, 0}, replyStep{"poll", next, 0})
+		l.publish(func(s *Status) { s.DirectRequests = true })
+		if _, err := l.cycle(t.Context()); err != nil || l.Status().RequestOffer != offerOff {
+			t.Fatal("the reason never reached the status", err)
+		}
+		s := l.Status()
+		client := func(admin bool, err error) trayAuthorization {
+			return func(windows.Handle) (requestClient, error) { return requestClient{admin: admin}, err }
+		}
+		for _, admin := range []bool{true, false} {
+			if got := trayStatus(s, c.Now(), 0, client(admin, nil)); destinationGap(got, c.Now()) != gapOff || got.RequestDestinations != "" {
+				t.Fatalf("administrator %t: %+v", admin, got)
+			}
+		}
+		if strings.Contains(string(trayStatus(s, c.Now(), 0, client(true, errRequestClient)).JSON()), "request_offer") {
+			t.Fatal("an ordinary status reader received the reason")
+		}
+		if _, err := l.cycle(t.Context()); err != nil || l.Status().RequestOffer != "" {
+			t.Fatalf("the reason survived HTTP %d", next.Status)
+		}
+	}
+	now := time.Unix(100, 0)
+	s := Status{Hostname: "win.lab.example", LastContact: now, Condition: "connected", DirectRequests: true, RequestDestinations: "auto,iis"}
+	ordinary := trayStatus(s, now, 0, func(windows.Handle) (requestClient, error) { return requestClient{}, nil })
+	if ordinary.RequestDestinations != "" || destinationGap(ordinary, now) != gapAccount {
+		t.Fatalf("an ordinary account got %+v", ordinary)
+	}
+	var older Status
+	if err := json.Unmarshal([]byte(`{"hostname":"win.lab.example","condition":"connected","direct_requests":true,"last_contact":"1970-01-01T00:01:40Z"}`), &older); err != nil || destinationGap(older, now) != gapUnexplained {
+		t.Fatalf("an older service got %d, %v", destinationGap(older, now), err)
+	}
+}
+
 func TestTrayRequestWithdrawsOfferOnPollFailureAndProofExpiry(t *testing.T) {
 	first := Reply{Status: 204, RequestCode: "ABCDEFGHJK", RequestDestinations: "auto,iis"}
 	for _, status := range []int{204, 401, 403, 409, 429, 503} {
@@ -2343,7 +2400,7 @@ func TestDirectTrayRequiresSendButton(t *testing.T) {
 	click := func(button uintptr) { traySend.Call(button, 0xf5, 0, 0) }
 	enabled := func(h uintptr) bool { ok, _, _ := user32.NewProc("IsWindowEnabled").Call(h); return ok != 0 }
 	w.launch(trayRequest)
-	if enabled(p.send) || p.choice != "" || p.directContent().hint != "To send, choose a destination first." {
+	if enabled(p.send) || p.choice != "" || p.directContent().hint != "To send, choose “An administrator chooses” first." {
 		t.Fatal("a request without a choice must not be ready, and the page must say why")
 	}
 	chooseTray(t, p, "auto")
@@ -3057,7 +3114,6 @@ func TestInventoryRequestNativeReview(t *testing.T) {
 	view := inventoryView{inventory: r, status: s, choices: r.requestChoices(s, s.LastContact)}
 	var selection draftReview
 	err := runInventoryWindow(func() inventoryView { return view }, &selection, func(p *inventoryControls) {
-		hwnd, _, _ := user32.NewProc("GetParent").Call(p.edit)
 		for _, width := range []int32{380, 800} {
 			p.layout(trayRect{right: width, bottom: 480})
 			for _, h := range []uintptr{p.binding, p.purpose, p.review} {
@@ -3068,26 +3124,19 @@ func TestInventoryRequestNativeReview(t *testing.T) {
 				}
 			}
 		}
-		choose := func(h, id, n uintptr) {
-			traySend.Call(h, 0x14e, n, 0)
-			traySend.Call(hwnd, 0x111, 1<<16|id, h)
-		}
 		click := func() { traySend.Call(p.review, 0xf5, 0, 0) }
-		choose(p.binding, 11, 1)
+		chooseEntry(p, p.binding, 1)
 		click()
 		if selection.draft != 0 || p.canReview() {
 			t.Error("empty purpose accepted")
 		}
-		choose(p.purpose, 12, 1)
+		chooseEntry(p, p.purpose, 1)
 		if !strings.Contains(p.draft.label(), "Renewal") {
 			t.Error("renewal not offered")
 		}
-		choose(p.purpose, 12, 2)
-		var b [2048]uint16
-		user32.NewProc("GetWindowTextW").Call(p.edit, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
-		note := strings.Split(windows.UTF16ToString(b[:]), "Installed certificates")[0]
-		sel, _, _ := traySend.Call(p.edit, 0xb0, 0, 0)
-		if sel != 0 {
+		chooseEntry(p, p.purpose, 2)
+		note := inventoryDetails(p)
+		if sel, _, _ := traySend.Call(inventoryField(p, "SHA-256"), 0xb0, 0, 0); sel != 0 {
 			t.Error("unexpected clipboard selection")
 		}
 		for _, want := range []string{"Adoption", "not sent", s.Hostname, "Web *:443:shop.lab", strings.Repeat("b", 64), "digest"} {
@@ -3100,7 +3149,7 @@ func TestInventoryRequestNativeReview(t *testing.T) {
 		if selection.draft != 0 {
 			t.Error("accepted a selection different from the preview")
 		}
-		choose(p.binding, 11, 2)
+		chooseEntry(p, p.binding, 2)
 		click()
 	})
 	if err != nil || selection.draft.destination() != "rdgw" || !strings.Contains(selection.draft.label(), "Adoption") || selection.selection != requesttrack.Selection(s.RequestScope, "rdgw", strings.Repeat("a", 64), "HTTPS 443") {
@@ -3438,18 +3487,13 @@ func TestInventoryBrowserKeepsLocalContext(t *testing.T) {
 	if err := runInventoryWindow(func() inventoryView {
 		return inventoryView{inventory: r, status: s, choices: r.requestChoices(s, s.LastContact)}
 	}, &sel, func(p *inventoryControls) {
-		text := func(h uintptr) string {
-			var buf [4096]uint16
-			user32.NewProc("GetWindowTextW").Call(h, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-			return windows.UTF16ToString(buf[:])
-		}
-		if text(p.title) != "Remote access" || !strings.Contains(text(p.edit), "RD Gateway") || strings.Contains(text(p.edit), "shop.lab") {
+		if windowText(p.title) != "Remote access" || !strings.Contains(inventoryDetails(p), "RD Gateway") || strings.Contains(inventoryDetails(p), "shop.lab") {
 			t.Error("wrong initial details")
 		}
 		traySend.Call(p.list, 0x186, 1, 0)
-		traySend.Call(p.parent, 0x111, 1<<16|24, p.list)
+		traySend.Call(p.hwnd, 0x111, 1<<16|24, p.list)
 		for _, want := range []string{"shop.lab", "Local TLS", "Issuing CA", "partial list", strings.Repeat("b", 64)} {
-			if !strings.Contains(text(p.edit), want) {
+			if !strings.Contains(inventoryDetails(p), want) {
 				t.Errorf("missing %s", want)
 			}
 		}
@@ -3460,11 +3504,11 @@ func TestInventoryBrowserKeepsLocalContext(t *testing.T) {
 			t.Error("review disabled")
 		}
 		traySend.Call(p.tabs[1], 0xf5, 0, 0)
-		if p.canReview() || p.draft != 0 || text(p.title) != "IIS" || !strings.Contains(text(p.edit), "shop.example.test") {
+		if p.canReview() || p.draft != 0 || windowText(p.title) != "IIS" || !strings.Contains(inventoryDetails(p), "shop.example.test") {
 			t.Error("binding details or stale preview")
 		}
 		traySend.Call(p.tabs[2], 0xf5, 0, 0)
-		if !strings.Contains(text(p.edit), "live check") {
+		if !strings.Contains(inventoryDetails(p), "live check") {
 			t.Error("inspection coverage missing")
 		}
 	}); err != nil {
@@ -3477,6 +3521,538 @@ func TestInventoryBrowserKeepsLocalContext(t *testing.T) {
 	if r.certificateIndex(r.Certificates[0].Fingerprint) != -1 || r.certificateIndex("") != -1 {
 		t.Fatal("ambiguous inventory match")
 	}
+}
+
+// inspectionScreen is a domain controller with several certificates of one
+// name, as on the computer that showed the old list's weakness.
+func inspectionScreen(t *testing.T) inventoryView {
+	t.Helper()
+	const host = "dc01.ad.lab.example"
+	digest := func(n int) string { return strings.Repeat(fmt.Sprintf("%02x3f9ac4d17be852", 0xa0+n), 4) }
+	type details struct {
+		Name     string   `json:"name"`
+		Issuer   string   `json:"issuer"`
+		Friendly string   `json:"friendly_name,omitempty"`
+		CN       string   `json:"common_name"`
+		DNS      []string `json:"dns_names"`
+		More     bool     `json:"more_dns_names,omitempty"`
+	}
+	type certificate struct {
+		Fingerprint string    `json:"fingerprint"`
+		Expires     time.Time `json:"not_after"`
+		Details     details   `json:"details"`
+	}
+	day := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 12, 9, 0, 0, time.UTC) }
+	view := map[string]any{"bindings": []any{}, "certificates": []certificate{
+		{digest(1), day(2027, 6, 1), details{Name: host, Issuer: "Lab Issuing CA 01", CN: host, DNS: []string{host, "ad.lab.example"}}},
+		{digest(2), day(2031, 4, 19), details{Name: "dc01", Issuer: "dc01", CN: "dc01"}},
+		{digest(3), day(2027, 1, 8), details{Name: host, Issuer: "Lab Issuing CA 01", CN: host, DNS: []string{host}}},
+		{digest(4), day(2027, 12, 2), details{Name: "55e12ab8-ba32-4156-bfb5-74e31a7aad1c", Issuer: "MS-Organization-P2P-Access [2026]", CN: "55e12ab8-ba32-4156-bfb5-74e31a7aad1c"}},
+		{digest(5), day(2026, 11, 30), details{Name: host, Issuer: "R11", CN: host, DNS: []string{host}}},
+		{digest(6), day(2027, 3, 15), details{Name: host, Issuer: "YR1", CN: host, DNS: []string{host}}},
+		{digest(7), day(2027, 9, 14), details{Name: host, Issuer: "Lab Issuing CA 02", CN: host, DNS: []string{host, "ad.lab.example", "gc.ad.lab.example", "ldaps.ad.lab.example"}, More: true}},
+	}, "discovery": map[string]any{
+		"coverage": map[string]string{"personal_store": "read", "ldaps": "partial", "iis": "absent", "rdp_listener": "read", "rdgw": "absent", "winrm_https": "unavailable", "sstp": "absent", "rds_role": "unsupported", "http_sys": "read"},
+		"uses": []map[string]any{
+			{"provider": "ldaps", "place": "Local TLS " + host + ":636", "fingerprint": digest(6)},
+			{"provider": "ldaps", "place": "Local TLS " + host + ":3269", "fingerprint": digest(6)},
+			{"provider": "ldaps", "place": "NTDS candidate", "fingerprint": digest(6)},
+			{"provider": "rdp_listener", "place": "RDP-Tcp", "fingerprint": digest(2)},
+		}}}
+	raw, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := decodeInventory(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 16, 22, 36, 33, 0, time.UTC)
+	s := trayScreenStatus(now)
+	s.Hostname, s.RequestDestinations = host, "auto,windows_store,windows_ldaps,rdp_listener"
+	return inventoryView{inventory: r, status: s, choices: r.requestChoices(s, now), at: now}
+}
+
+// inventoryScreen is one state of the inspection window with synthetic data.
+type inventoryScreen struct {
+	name          string
+	view          func(*inventoryView)
+	after         func(*inventoryControls)
+	width, height int32 // logical client size, or the default
+	contrast      bool
+}
+
+func chooseEntry(p *inventoryControls, h, n uintptr) {
+	id := uintptr(11)
+	if h == p.purpose {
+		id = 12
+	}
+	traySend.Call(h, 0x14e, n, 0)
+	traySend.Call(p.hwnd, 0x111, 1<<16|id, h)
+}
+
+func chooseRow(p *inventoryControls, n uintptr) {
+	traySend.Call(p.list, 0x186, n, 0)
+	traySend.Call(p.hwnd, 0x111, 1<<16|24, p.list)
+}
+
+func inventoryScreens() []inventoryScreen {
+	row := func(n uintptr) func(*inventoryControls) { return func(p *inventoryControls) { chooseRow(p, n) } }
+	section := func(n int) func(*inventoryControls) {
+		return func(p *inventoryControls) { traySend.Call(p.tabs[n], 0xf5, 0, 0) }
+	}
+	request := func(service, purpose uintptr) func(*inventoryControls) {
+		return func(p *inventoryControls) {
+			chooseEntry(p, p.binding, service)
+			chooseEntry(p, p.purpose, purpose)
+		}
+	}
+	keyboard := func(focus func(*inventoryControls) uintptr) func(*inventoryControls) {
+		return func(p *inventoryControls) {
+			chooseRow(p, 5)
+			traySend.Call(p.hwnd, wmChangeUIState, 1<<16|2, 0) // UIS_CLEAR, UISF_HIDEFOCUS
+			trayFocus.Call(focus(p))
+		}
+	}
+	unavailable := func(v *inventoryView) {
+		*v = inventoryView{text: inventoryFailure(errors.New("cannot verify the installed agent's protected directory"))}
+	}
+	many := func(v *inventoryView) {
+		first := v.inventory.Certificates[5]
+		for i := range 30 {
+			first.Fingerprint = strings.Repeat(fmt.Sprintf("%02x4e", i), 16)
+			first.Details.DNS = append(first.Details.DNS, fmt.Sprintf("alternative-name-%02d.ad.lab.example", i))
+			v.inventory.Certificates = append(v.inventory.Certificates, first)
+		}
+	}
+	long := func(v *inventoryView) {
+		d := &v.inventory.Certificates[5].Details
+		d.CN = "a-very-long-host-name-without-any-break-opportunity-in-it.department.example-corporation.lab.example"
+		d.Friendly, d.DNS = "", []string{d.CN}
+		d.Issuer = "Example Corporation Enterprise Issuing Certification Authority for Servers 2026 (Vienna)"
+	}
+	return []inventoryScreen{
+		{name: "certificates"},
+		{name: "certificate-in-use", after: row(5)},
+		{name: "certificate-guid", after: row(3)},
+		{name: "certificate-expired", after: row(4)},
+		{name: "certificate-long-name", view: long, after: row(5)},
+		{name: "many-certificates", view: many, after: row(36)},
+		{name: "bindings", after: section(1)},
+		{name: "binding-candidate", after: func(p *inventoryControls) { section(1)(p); chooseRow(p, 2) }},
+		{name: "inspection", after: section(2)},
+		{name: "request-purpose-missing", after: request(2, 0)},
+		{name: "request-ready", after: request(2, 1)},
+		{name: "pending", view: func(v *inventoryView) { v.status.RequestStatus, v.choices = "pending", nil }},
+		{name: "no-service", view: func(v *inventoryView) { v.choices = nil }},
+		{name: "suggestions-off", view: func(v *inventoryView) {
+			v.status.RequestDestinations, v.status.RequestOffer, v.choices = "", offerOff, nil
+		}},
+		{name: "no-requests", view: func(v *inventoryView) { v.status.DirectRequests, v.choices = false, nil }},
+		{name: "no-certificates", view: func(v *inventoryView) {
+			v.inventory.Certificates, v.inventory.Discovery.Uses, v.choices = v.inventory.Certificates[:0], nil, nil
+		}},
+		{name: "unavailable", view: unavailable},
+		{name: "reading", view: unavailable, after: func(p *inventoryControls) { p.loading() }},
+		{name: "narrow", width: 420, height: 620, after: row(5)},
+		{name: "narrow-request-ready", width: 420, height: 620, after: request(2, 2)},
+		{name: "short", width: 944, height: 460, after: row(5)},
+		{name: "keyboard-section", after: keyboard(func(p *inventoryControls) uintptr { return p.tabs[0] })},
+		{name: "keyboard-list", after: keyboard(func(p *inventoryControls) uintptr { return p.list })},
+		{name: "keyboard-fingerprint", after: keyboard(func(p *inventoryControls) uintptr { return inventoryField(p, "SHA-256") })},
+		{name: "keyboard-service", after: keyboard(func(p *inventoryControls) uintptr { return p.binding })},
+		{name: "contrast", contrast: true, after: row(5)},
+		{name: "contrast-request-ready", contrast: true, after: func(p *inventoryControls) {
+			request(2, 1)(p)
+			traySend.Call(p.hwnd, wmChangeUIState, 1<<16|2, 0)
+			trayFocus.Call(p.review)
+		}},
+	}
+}
+
+// inventoryField returns the value next to a label.
+func inventoryField(p *inventoryControls, label string) uintptr {
+	for i, h := range p.labels {
+		if trayVisible(h) && windowText(h) == label {
+			return p.values[i]
+		}
+	}
+	return 0
+}
+
+// inventoryDetails is all text of the details, as a person reads it.
+func inventoryDetails(p *inventoryControls) string {
+	out := windowText(p.title) + "\n" + windowText(p.summary)
+	for i, h := range p.values {
+		if !trayVisible(h) {
+			continue
+		}
+		size, _, _ := traySend.Call(h, 0xe, 0, 0) // WM_GETTEXTLENGTH
+		b := make([]uint16, size+1)
+		trayGetText.Call(h, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+		out += "\n" + windowText(p.labels[i]) + ": " + windows.UTF16ToString(b)
+	}
+	return out
+}
+
+func openInventoryScreen(t *testing.T, screen inventoryScreen, check func(*inventoryControls, func(dpi int32))) {
+	t.Helper()
+	view := inspectionScreen(t)
+	if screen.view != nil {
+		screen.view(&view)
+	}
+	var review draftReview
+	if err := runInventoryWindow(func() inventoryView { return view }, &review, func(p *inventoryControls) {
+		traySend.Call(p.hwnd, wmChangeUIState, 1<<16|1, 0) // UIS_SET, UISF_HIDEFOCUS: opened with the mouse
+		if screen.contrast {
+			p.contrast = true
+		}
+		check(p, func(dpi int32) {
+			if !p.setDPI(dpi) {
+				t.Fatal("no fonts")
+			}
+			width, height := screen.width, screen.height
+			if width == 0 {
+				width, height = inventoryWidth-16, inventoryHeight-39
+			}
+			p.offset = 0
+			p.layout(trayRect{right: p.px(width), bottom: p.px(height)})
+			if screen.after != nil {
+				screen.after(p)
+				p.layout(trayRect{right: p.width, bottom: p.height})
+			}
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if review.draft != 0 {
+		t.Errorf("%s: looking at the window returned a request", screen.name)
+	}
+}
+
+// The pictures are for a person to look at, as in TestTrayScreens.
+func TestInventoryScreens(t *testing.T) {
+	for _, screen := range inventoryScreens() {
+		openInventoryScreen(t, screen, func(p *inventoryControls, show func(int32)) {
+			for _, scale := range []int32{100, 150, 200} {
+				show(96 * scale / 100)
+				saveTrayScreen(t, fmt.Sprintf("%s@%d", screen.name, scale), renderWindow(t, p.hwnd, p.width, p.height))
+			}
+		})
+	}
+}
+
+// Every state has to fit at every scale: inside the window, no overlap, and
+// no text larger than its control.
+func TestInventoryLayout(t *testing.T) {
+	for _, screen := range inventoryScreens() {
+		openInventoryScreen(t, screen, func(p *inventoryControls, show func(int32)) {
+			for _, dpi := range []int32{96, 120, 144, 192} {
+				show(dpi)
+				name := fmt.Sprintf("%s at %d dpi", screen.name, dpi)
+				area := trayRect{right: p.width, bottom: p.height}
+				checkInventoryControls(t, name, p, p.hwnd, area, []uintptr{p.heading, p.host, p.tabs[0], p.tabs[1], p.tabs[2], p.list, p.detail,
+					p.caption, p.bindingLabel, p.binding, p.purposeLabel, p.purpose, p.review})
+				details := p.within(p.hwnd, p.detail)
+				if p.offset != 0 {
+					t.Errorf("%s: the details don’t start at the top", name)
+				}
+				checkInventoryControls(t, name, p, p.detail, trayRect{right: details.right - details.left, bottom: p.content},
+					append(append([]uintptr{p.title, p.summary}, p.labels[:]...), p.values[:]...))
+				if details.bottom-details.top < 4*p.px(20) {
+					t.Errorf("%s: only %d px for the details", name, details.bottom-details.top)
+				}
+				for _, h := range append([]uintptr{p.title}, p.values[:]...) {
+					if !trayVisible(h) {
+						continue
+					}
+					// Windows would scroll a field that is too low for its text.
+					lines, _, _ := traySend.Call(h, 0xba, 0, 0)
+					_, line := p.measure("Ag", p.texts[h], 0)
+					if r := p.within(p.detail, h); int32(lines)*line > r.bottom-r.top {
+						t.Errorf("%s: %q needs %d lines, has %d px", name, windowText(h), lines, r.bottom-r.top)
+					}
+				}
+				if p.content > details.bottom-details.top {
+					if _, _, ok := p.scrollBar(p.detail); !ok {
+						t.Errorf("%s: the details continue without a scroll bar", name)
+					}
+				}
+			}
+		})
+	}
+}
+
+func checkInventoryControls(t *testing.T, name string, p *inventoryControls, window uintptr, area trayRect, controls []uintptr) {
+	t.Helper()
+	var seen []uintptr
+	for _, h := range controls {
+		if !trayVisible(h) {
+			continue
+		}
+		r, text := p.within(window, h), windowText(h)
+		if r.left < area.left || r.top < area.top || r.right > area.right || r.bottom > area.bottom || r.right <= r.left || r.bottom <= r.top {
+			t.Errorf("%s: %q at %v leaves %v", name, text, r, area)
+		}
+		for _, other := range seen {
+			if o := p.within(window, other); r.left < o.right && o.left < r.right && r.top < o.bottom && o.top < r.bottom {
+				t.Errorf("%s: %q at %v covers %q at %v", name, text, r, windowText(other), o)
+			}
+		}
+		seen = append(seen, h)
+		if window != p.hwnd || h == p.list || h == p.detail {
+			continue
+		}
+		if wide, _, _ := traySend.Call(h, 0x15f, 0, 0); h == p.binding && int32(wide) > r.right-r.left { // CB_GETDROPPEDWIDTH
+			r.right = r.left + int32(wide) // The open list has the whole text, and so has the preview.
+		}
+		wrap := int32(0)
+		if h == p.caption {
+			wrap = r.right - r.left
+		}
+		if width, height := p.measure(text, p.texts[h], wrap); width > r.right-r.left || height > r.bottom-r.top {
+			t.Errorf("%s: %q needs %dx%d, has %v", name, text, width, height, r)
+		}
+	}
+}
+
+// Two certificates of one name must look different in the list, for the eye
+// and for a screen reader.
+func TestInventoryRowsTellCertificatesApart(t *testing.T) {
+	openInventoryScreen(t, inventoryScreen{name: "rows"}, func(p *inventoryControls, show func(int32)) {
+		show(96)
+		if _, _, ok := p.scrollBar(p.list); ok || p.listTop != 0 {
+			t.Error("seven certificates don’t fit the window as it opens")
+		}
+		seen := map[inventoryRow]bool{}
+		for i, row := range p.rows {
+			if seen[row] {
+				t.Errorf("row %d looks like another one: %+v", i, row)
+			}
+			seen[row] = true
+			var b [512]uint16
+			traySend.Call(p.list, 0x189, uintptr(i), uintptr(unsafe.Pointer(&b[0]))) // LB_GETTEXT
+			spoken := windows.UTF16ToString(b[:])
+			for _, part := range []string{row.name, row.use, row.note, row.expired} {
+				if !strings.Contains(spoken, part) {
+					t.Errorf("row %d is read as %q without %q", i, spoken, part)
+				}
+			}
+		}
+		if r := p.rows[5]; r.use != "Used by LDAPS" || !strings.Contains(r.note, "15 Mar 2027") || !strings.Contains(r.note, "YR1") {
+			t.Errorf("wrong facts: %+v", r)
+		}
+		if r := p.rows[4]; !strings.HasPrefix(r.expired, "Expired 30 Nov 2026") || strings.Contains(r.note, "Expires") || r.use != "" {
+			t.Errorf("expired certificate is not marked: %+v", r)
+		}
+		long := p.rows[3].name
+		if short := p.elide(long, fontStrong, 120); short == long || !strings.HasPrefix(short, "55e1") || !strings.HasSuffix(short, "1c") || !strings.Contains(short, "…") {
+			t.Errorf("a long name loses its end: %q", short)
+		}
+		chooseRow(p, 3)
+		if windowText(p.title) != long {
+			t.Error("the details don’t have the full name")
+		}
+		// Only the NTDS store holds it: no service was seen with it.
+		p.view.inventory.Discovery.Uses = []requesttrack.Use{{Provider: "ldaps", Place: "NTDS candidate", Fingerprint: p.view.inventory.Certificates[0].Fingerprint}}
+		p.changeSection(0)
+		if p.rows[0].use != "" || !strings.Contains(inventoryDetails(p), "use not confirmed") {
+			t.Error("a candidate is presented as in use")
+		}
+	})
+}
+
+func TestInventoryRequestHintNamesWhatIsMissing(t *testing.T) {
+	openInventoryScreen(t, inventoryScreen{name: "hint"}, func(p *inventoryControls, show func(int32)) {
+		show(96)
+		for _, step := range []struct {
+			h, n  uintptr
+			hint  string
+			ready bool
+		}{
+			{p.binding, 0, "choose a service and a purpose", false},
+			{p.binding, 1, "choose a purpose", false},
+			{p.purpose, 1, "Ready to review", true},
+			{p.binding, 0, "choose a service.", false},
+			{p.binding, 3, "Ready to review", true},
+			{p.purpose, 0, "choose a purpose", false},
+		} {
+			chooseEntry(p, step.h, step.n)
+			enabled, _, _ := user32.NewProc("IsWindowEnabled").Call(p.review)
+			if text := windowText(p.caption); !strings.Contains(text, step.hint) || (enabled != 0) != step.ready || p.canReview() != step.ready {
+				t.Errorf("after %+v: %q, enabled %d", step, text, enabled)
+			}
+		}
+		chooseEntry(p, p.purpose, 2)
+		chooseRow(p, 0) // Looking at another certificate drops the request.
+		if p.canReview() || !strings.Contains(windowText(p.caption), "choose a service and a purpose") {
+			t.Error("hint kept an old choice")
+		}
+	})
+	for _, tt := range []struct{ offer, reason, want string }{
+		{"", offerOff, "Suggestions are off"},
+		{"", "", "aren’t available"},
+		{"auto,windows_store", "", "matches exactly one service"},
+		{"auto,iis", "", "matches exactly one service"},
+	} {
+		openInventoryScreen(t, inventoryScreen{name: "no choice", view: func(v *inventoryView) {
+			v.choices, v.status.RequestDestinations, v.status.RequestOffer = nil, tt.offer, tt.reason
+		}}, func(p *inventoryControls, _ func(int32)) {
+			if text := windowText(p.caption); !strings.Contains(text, tt.want) || trayVisible(p.review) {
+				t.Errorf("%+v: %q", tt, text)
+			}
+		})
+	}
+}
+
+// Pointing at an entry of an open list is no choice yet, as in the tray.
+func TestInventoryOpenListShowsTheChoiceThatCounts(t *testing.T) {
+	const at = 40<<16 | 20 // inside the second entry of the list
+	openInventoryScreen(t, inventoryScreen{name: "open list"}, func(p *inventoryControls, show func(int32)) {
+		show(96)
+		if p.dropped() || p.lists[0] == 0 || p.lists[1] == 0 {
+			t.Fatal("no lists")
+		}
+		trayFocus.Call(p.binding)
+		traySend.Call(p.binding, 0x14f, 1, 0)   // CB_SHOWDROPDOWN
+		traySend.Call(p.lists[0], 0x200, 0, at) // WM_MOUSEMOVE
+		if !p.dropped() || p.chosenEntry(p.binding) != "Choose a service" || !strings.Contains(windowText(p.caption), "a service and a purpose") {
+			t.Errorf("pointing counts as a choice: %q, %q", p.chosenEntry(p.binding), windowText(p.caption))
+		}
+		var r trayRect
+		trayClientRect.Call(p.lists[0], uintptr(unsafe.Pointer(&r)))
+		saveTrayScreen(t, "open-list@100", renderWindow(t, p.lists[0], r.right, r.bottom))
+		traySend.Call(p.binding, 0x100, 27, 0)
+		if p.dropped() || p.chosenEntry(p.binding) != "Choose a service" || p.canReview() {
+			t.Error("Escape kept the entry under the pointer")
+		}
+		traySend.Call(p.binding, 0x14f, 1, 0)
+		traySend.Call(p.lists[0], 0x200, 0, at)
+		traySend.Call(p.lists[0], 0x201, 1, at)
+		traySend.Call(p.lists[0], 0x202, 0, at)
+		if label := p.view.choices[0].label(); p.dropped() || p.chosenEntry(p.binding) != label || !strings.Contains(windowText(p.caption), "choose a purpose") {
+			t.Errorf("a click shows %q, %q", p.chosenEntry(p.binding), windowText(p.caption))
+		}
+	})
+}
+
+// Tab follows the order on screen, and focus is always shown.
+func TestInventoryKeyboard(t *testing.T) {
+	openInventoryScreen(t, inventoryScreen{name: "keyboard"}, func(p *inventoryControls, show func(int32)) {
+		show(96)
+		chooseEntry(p, p.binding, 2)
+		chooseEntry(p, p.purpose, 1)
+		next := user32.NewProc("GetNextDlgTabItem")
+		trayShow.Call(p.hwnd, 0)
+		order := []uintptr{p.tabs[0], p.list}
+		for _, h := range p.values {
+			if trayVisible(h) {
+				order = append(order, h)
+			}
+		}
+		order = append(order, p.binding, p.purpose, p.review, p.tabs[0])
+		for i := range order[1:] {
+			if h, _, _ := next.Call(p.hwnd, order[i], 0); h != order[i+1] {
+				t.Errorf("Tab from %q reaches %q, not %q", windowText(order[i]), windowText(h), windowText(order[i+1]))
+			}
+		}
+		press := func(key uintptr) uintptr {
+			focus, _, _ := trayFocused.Call()
+			m := trayMessage{hwnd: windows.Handle(focus), message: 0x100, wParam: key, lParam: 1}
+			if !p.handleKeys(&m) {
+				dispatchTrayMessage.Call(uintptr(unsafe.Pointer(&m)))
+			}
+			focus, _, _ = trayFocused.Call()
+			return focus
+		}
+		trayFocus.Call(order[0])
+		for i := range order[1:] {
+			if h := press(9); h != order[i+1] {
+				t.Fatalf("the Tab key at %q reaches %q, not %q", windowText(order[i]), windowText(h), windowText(order[i+1]))
+			}
+			if sel, _, _ := traySend.Call(order[i+1], 0xb0, 0, 0); windowText(order[i+1]) == p.view.inventory.Certificates[5].Fingerprint && sel != 64<<16 {
+				t.Errorf("the Tab key selects %x of the digest", sel)
+			}
+		}
+		last := order[len(order)-5] // a field in the details
+		if trayFocus.Call(last); !p.leaveField(last, true) {
+			t.Error("Shift+Tab stays in a field")
+		} else if focus, _, _ := trayFocused.Call(); focus != order[len(order)-6] {
+			t.Errorf("Shift+Tab from %q reaches %q", windowText(last), windowText(focus))
+		}
+		draw := func() []byte { return renderWindow(t, p.hwnd, p.width, p.height).Pix }
+		traySend.Call(p.hwnd, wmChangeUIState, 1<<16|2, 0)
+		trayFocus.Call(p.hwnd)
+		plain := draw()
+		for _, h := range order[1:] {
+			trayFocus.Call(h)
+			if focus, _, _ := trayFocused.Call(); focus != h {
+				t.Fatalf("%q can’t take the focus", windowText(h))
+			}
+			if bytes.Equal(plain, draw()) {
+				t.Errorf("focus on %q can’t be seen", windowText(h))
+			}
+		}
+		trayFocus.Call(p.tabs[0])
+		if press(0x27); p.mode != 1 { // Right
+			t.Error("an arrow key doesn’t change the section")
+		}
+		trayFocus.Call(p.list)
+		if press(0x28); windowText(p.title) != "LDAPS" || !strings.Contains(inventoryDetails(p), ":3269") {
+			t.Errorf("an arrow key in the list shows %q", inventoryDetails(p))
+		}
+		if press(0x23); !strings.Contains(inventoryDetails(p), "RDP-Tcp") { // End
+			t.Error("End doesn’t reach the last entry")
+		}
+	})
+}
+
+// The digest can be copied, and long details scroll to a field in focus.
+func TestInventoryDetailsScrollAndSelect(t *testing.T) {
+	screens := inventoryScreens()
+	at := slices.IndexFunc(screens, func(s inventoryScreen) bool { return s.name == "many-certificates" })
+	openInventoryScreen(t, screens[at], func(p *inventoryControls, show func(int32)) {
+		show(96)
+		h := inventoryField(p, "SHA-256")
+		if text := windowText(h); text != p.view.inventory.Certificates[36].Fingerprint {
+			t.Fatalf("SHA-256 shows %q", text)
+		}
+		traySend.Call(h, 0xb1, 0, ^uintptr(0)) // EM_SETSEL
+		if sel, _, _ := traySend.Call(h, 0xb0, 0, 0); sel != 64<<16 {
+			t.Errorf("selected %x, not the whole digest", sel)
+		}
+		top, page, total := p.scrollExtent(p.list)
+		if top == 0 || total != 37 || page < 3 {
+			t.Errorf("the list didn’t follow its selection: %d %d %d", top, page, total)
+		}
+		p.scrollTo(p.list, 0)
+		if top, _, _ := p.scrollExtent(p.list); top != 0 {
+			t.Error("the list doesn’t scroll back")
+		}
+		_, thumb, ok := p.scrollBar(p.detail)
+		if !ok {
+			t.Fatal("long details without a scroll bar")
+		}
+		middle := trayPoint{(thumb.left + thumb.right) / 2, (thumb.top + thumb.bottom) / 2}
+		p.dragScroll(0x201, middle)
+		p.dragScroll(0x200, trayPoint{middle.x, p.height})
+		if _, page, total := p.scrollExtent(p.detail); p.offset != total-page || p.offset == 0 {
+			t.Errorf("dragging to the end stops at %d", p.offset)
+		}
+		p.dragScroll(0x202, middle)
+		p.dragScroll(0x215, trayPoint{})
+		p.dragScroll(0x200, middle)
+		if _, page, total := p.scrollExtent(p.detail); p.offset != total-page || p.dragging != 0 {
+			t.Error("the pointer still scrolls after the button came up")
+		}
+		p.reveal(p.values[0])
+		if r := p.within(p.detail, p.values[0]); r.top < 0 {
+			t.Errorf("a field in focus stays out of view: %v", r)
+		}
+		if !p.scrollKey(p.values[0], 0x22, false) || p.offset == 0 || p.scrollKey(p.values[0], 0x28, true) || p.scrollKey(p.list, 0x22, false) {
+			t.Error("Page Down doesn’t scroll the details only")
+		}
+	})
 }
 
 func TestInventoryPendingKeepsReportOnly(t *testing.T) {
@@ -3527,18 +4103,18 @@ func TestInventoryResizePreservesPreview(t *testing.T) {
 			return b
 		}
 		for _, size := range [][2]uintptr{{468, 430}, {280, 320}, {960, 654}} {
-			if ok, _, err := user32.NewProc("SetWindowPos").Call(p.parent, 0, 0, 0, size[0], size[1], 0x16); ok == 0 {
+			if ok, _, err := user32.NewProc("SetWindowPos").Call(p.hwnd, 0, 0, 0, size[0], size[1], 0x16); ok == 0 {
 				t.Error("could not resize window", err)
 			}
-			client := rect(p.parent, "GetClientRect")
+			client := rect(p.hwnd, "GetClientRect")
 			if client.right < 420 || client.bottom < 540 || (size[0] == 960) != (client.right >= 660) {
 				t.Errorf("wrong layout at %v: %+v", size, client)
 			}
-			edit := rect(p.edit, "GetClientRect")
+			edit := rect(p.detail, "GetClientRect")
 			if edit.bottom < 90 || edit.right < 300 {
 				t.Errorf("preview clipped at %v: %+v", size, edit)
 			}
-			if rect(p.edit, "GetWindowRect").bottom > rect(p.caption, "GetWindowRect").top {
+			if rect(p.detail, "GetWindowRect").bottom > rect(p.caption, "GetWindowRect").top {
 				t.Error("caption overlaps preview")
 			}
 			if !p.canReview() || p.draft != draft {
@@ -4243,6 +4819,110 @@ func TestDestinationChoiceOrder(t *testing.T) {
 	}
 }
 
+// The tray names the reason for a short list. It claims a cause only if the
+// service reported it, and an older service gets a text with both.
+func TestDestinationGapIsExplained(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w := &trayWindow{}
+	openTestTray(t, w)
+	for name, tc := range map[string]struct {
+		offer, reason string
+		age           time.Duration
+		gap           offerGap
+		want          []string
+	}{
+		"services offered":    {screenOffer, "", 0, gapNone, []string{"Choose what the certificate is for"}},
+		"only the store":      {"auto,windows_store", "", 0, gapServices, []string{"list no service here", "Inspect host"}},
+		"suggestions off":     {"", offerOff, 0, gapOff, []string{"suggestions are off", "turn them on"}},
+		"not administrator":   {"", offerAccount, 0, gapAccount, []string{"local Windows administrator", "Sign in"}},
+		"old check-in":        {screenOffer, "", 2 * time.Minute, gapStale, []string{"too old", "next one"}},
+		"old check-in wins":   {"", offerOff, 2 * time.Minute, gapStale, []string{"too old"}},
+		"clock set back":      {screenOffer, "", -time.Minute, gapStale, []string{"too old"}},
+		"older service":       {"", "", 0, gapUnexplained, []string{"may be off", "nothing was inspected yet"}},
+		"unknown new reason":  {"", "later", 0, gapUnexplained, []string{"may be off", "nothing was inspected yet"}},
+		"offer beside reason": {screenOffer, offerOff, 0, gapNone, []string{"Choose what the certificate is for"}},
+	} {
+		for _, latest := range []string{"none", "declined"} {
+			p := openTrayScreen(t, w, trayScreen{setup: func(w *trayWindow) {
+				w.panel.page, w.status.RequestDestinations, w.status.RequestOffer = statusRequests, tc.offer, tc.reason
+				w.status.RequestStatus, w.status.LastContact = latest, w.clock.Now().Add(-tc.age)
+			}}, 96, trayRect{right: 1920, bottom: 1040})
+			if p.gap != tc.gap || trayUsable(p.send) {
+				t.Fatalf("%s: gap %d, want %d", name, p.gap, tc.gap)
+			}
+			if row, _ := p.gapText(); latest == "declined" && tc.gap != gapStale {
+				// The earlier decision leads, and the reason stays visible.
+				if !strings.Contains(windowText(p.summary), "declined") || windowText(p.labels[2]) != row[0] || windowText(p.values[2]) != row[1] {
+					t.Errorf("%s: %q with %q %q", name, windowText(p.summary), windowText(p.labels[2]), windowText(p.values[2]))
+				}
+				continue
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(windowText(p.summary), want) {
+					t.Errorf("%s: %q lacks %q", name, windowText(p.summary), want)
+				}
+			}
+			chooseTray(t, p, "auto") // Always possible, whatever the reason.
+			if !trayUsable(p.send) || windowText(p.hint) != "" {
+				t.Errorf("%s: an administrator's choice can't be sent, hint %q", name, windowText(p.hint))
+			}
+		}
+	}
+}
+
+// A choice counts once the list gives it back: by click, Enter or arrow key.
+// Pointing at an entry chooses nothing, and the field must not claim it.
+func TestAdministratorChoiceEnablesSendOnceCommitted(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w := &trayWindow{}
+	openTestTray(t, w)
+	const at = 40<<16 | 20 // inside the second entry of the list
+	type step struct {
+		list         bool // sent to the open list, else to the field
+		msg, w, l    uintptr
+		field        string
+		choice, sent bool
+	}
+	const open, chosen = "Choose a destination…", "An administrator chooses"
+	point := step{true, 0x200, 0, at, open, false, false} // WM_MOUSEMOVE
+	for name, steps := range map[string][]step{
+		"click":                {point, {true, 0x201, 1, at, open, false, false}, {true, 0x202, 0, at, chosen, true, true}},
+		"Enter":                {point, {false, 0x100, 13, 0, chosen, true, true}},
+		"arrow key and Enter":  {{false, 0x100, 0x28, 0, chosen, true, true}, {false, 0x100, 13, 0, chosen, true, true}},
+		"arrow key and Escape": {{false, 0x100, 0x28, 0, chosen, true, true}, {false, 0x100, 27, 0, chosen, true, true}},
+		"pointed, then Escape": {point, {false, 0x100, 27, 0, open, false, false}},
+		"pointed, then closed": {point, {false, 0x14f, 0, 0, open, false, false}},
+	} {
+		p := openTrayScreen(t, w, trayScreen{setup: func(w *trayWindow) {
+			w.panel.page, w.status.RequestOffer = statusRequests, offerOff
+		}}, 96, trayRect{right: 1920, bottom: 1040})
+		trayFocus.Call(p.picker)
+		var info struct {
+			size             uint32
+			field, button    trayRect
+			state            uint32
+			combo, text, box uintptr
+		}
+		info.size = uint32(unsafe.Sizeof(info))
+		if ok, _, err := user32.NewProc("GetComboBoxInfo").Call(p.picker, uintptr(unsafe.Pointer(&info))); ok == 0 {
+			t.Fatal(err)
+		}
+		traySend.Call(p.picker, 0x14f, 1, 0) // CB_SHOWDROPDOWN
+		for i, s := range steps {
+			h := p.picker
+			if s.list {
+				h = info.box
+			}
+			traySend.Call(h, s.msg, s.w, s.l)
+			if got := p.chosenText(p.picker); got != s.field || (p.choice == "auto") != s.choice || trayUsable(p.send) != s.sent || (windowText(p.hint) == "") != s.sent {
+				t.Errorf("%s, step %d: field %q, choice %q, send %t, hint %q", name, i, got, p.choice, trayUsable(p.send), windowText(p.hint))
+			}
+		}
+	}
+}
+
 // What the person chooses maps to the same values on the local pipe as
 // before: an administrator's choice has no destination, a service its key.
 func TestDestinationWireValues(t *testing.T) {
@@ -4404,9 +5084,12 @@ func trayScreenStatus(now time.Time) Status {
 }
 
 // openTestTray registers the window class for a hidden tray window. The
-// caller keeps the goroutine on one thread.
+// cleanup runs after the caller's own unlock, and only the thread that made
+// a window can close it.
 func openTestTray(t *testing.T, w *trayWindow) {
 	t.Helper()
+	runtime.LockOSThread()
+	t.Cleanup(runtime.UnlockOSThread)
 	module, _, _ := getTrayModule.Call(0)
 	name := windows.StringToUTF16Ptr("VERNIMPAgentTrayWindow")
 	class := trayClass{proc: windows.NewCallback(w.windowProc), module: windows.Handle(module), className: name}
@@ -4421,12 +5104,18 @@ func openTestTray(t *testing.T, w *trayWindow) {
 // renderTray draws the hidden native window, with its controls, into memory.
 func renderTray(t *testing.T, p *statusWindow) *image.RGBA {
 	t.Helper()
+	return renderWindow(t, p.hwnd, p.width, p.height)
+}
+
+// renderWindow draws the client area and every control in it.
+func renderWindow(t *testing.T, hwnd uintptr, width, height int32) *image.RGBA {
+	t.Helper()
 	dc, _, _ := gdi32.NewProc("CreateCompatibleDC").Call(0)
 	if dc == 0 {
 		t.Fatal("no memory DC")
 	}
 	defer gdi32.NewProc("DeleteDC").Call(dc)
-	header := trayBitmapHeader{width: p.width, height: -p.height, planes: 1, bitCount: 32}
+	header := trayBitmapHeader{width: width, height: -height, planes: 1, bitCount: 32}
 	header.size = uint32(unsafe.Sizeof(header))
 	var pixels unsafe.Pointer
 	bitmap, _, _ := createTrayDIB.Call(0, uintptr(unsafe.Pointer(&header)), 0, uintptr(unsafe.Pointer(&pixels)), 0, 0)
@@ -4436,11 +5125,26 @@ func renderTray(t *testing.T, p *statusWindow) *image.RGBA {
 	defer deleteTrayBitmap.Call(bitmap)
 	old, _, _ := statusSelect.Call(dc, bitmap)
 	defer statusSelect.Call(dc, old)
-	traySend.Call(p.hwnd, 0x317, dc, 0x1e) // WM_PRINT with children, client and background
+	traySend.Call(hwnd, 0x14, dc, 0)     // WM_ERASEBKGND
+	traySend.Call(hwnd, 0x318, dc, 0x1c) // WM_PRINTCLIENT
+	var origin trayPoint
+	user32.NewProc("ClientToScreen").Call(hwnd, uintptr(unsafe.Pointer(&origin)))
+	next := user32.NewProc("GetWindow")
+	for h, _, _ := next.Call(hwnd, 5); h != 0; h, _, _ = next.Call(h, 2) { // GW_CHILD, GW_HWNDNEXT
+		var r trayRect
+		user32.NewProc("GetWindowRect").Call(h, uintptr(unsafe.Pointer(&r)))
+		if trayVisible(h) {
+			saved, _, _ := gdi32.NewProc("SaveDC").Call(dc)
+			gdi32.NewProc("SetViewportOrgEx").Call(dc, uintptr(r.left-origin.x), uintptr(r.top-origin.y), 0)
+			gdi32.NewProc("IntersectClipRect").Call(dc, 0, 0, uintptr(r.right-r.left), uintptr(r.bottom-r.top))
+			traySend.Call(h, 0x317, dc, 0x1e) // WM_PRINT with children, client, frame and background
+			gdi32.NewProc("RestoreDC").Call(dc, saved)
+		}
+	}
 	gdi32.NewProc("GdiFlush").Call()
-	out := image.NewRGBA(image.Rect(0, 0, int(p.width), int(p.height)))
-	for i, c := range unsafe.Slice((*uint32)(pixels), int(p.width*p.height)) {
-		out.SetRGBA(i%int(p.width), i/int(p.width), color.RGBA{uint8(c >> 16), uint8(c >> 8), uint8(c), 255})
+	out := image.NewRGBA(image.Rect(0, 0, int(width), int(height)))
+	for i, c := range unsafe.Slice((*uint32)(pixels), int(width*height)) {
+		out.SetRGBA(i%int(width), i/int(width), color.RGBA{uint8(c >> 16), uint8(c >> 8), uint8(c), 255})
 	}
 	return out
 }
@@ -4488,6 +5192,9 @@ func trayScreens() []trayScreen {
 	form := func(offer string) func(*trayWindow) {
 		return func(w *trayWindow) { w.panel.page, w.status.RequestDestinations = statusRequests, offer }
 	}
+	gap := func(offer, reason string) func(*trayWindow) {
+		return func(w *trayWindow) { form(offer)(w); w.status.RequestOffer = reason }
+	}
 	screens := []trayScreen{
 		{name: "status-connected", setup: page(statusOverview)},
 		{name: "status-inspect-only", setup: func(w *trayWindow) { w.status.Mode = "inspect" }},
@@ -4503,6 +5210,14 @@ func trayScreens() []trayScreen {
 		{name: "system", setup: page(statusSystem)},
 		{name: "system-versions-differ", setup: func(w *trayWindow) { w.panel.page, w.trayVersion = statusSystem, "0.1.34" }},
 		{name: "requests-form-no-offer", setup: form("")},
+		{name: "requests-form-suggestions-off", setup: gap("", offerOff)},
+		{name: "requests-form-not-administrator", setup: gap("", offerAccount)},
+		{name: "requests-form-old-check-in", setup: func(w *trayWindow) {
+			gap(screenOffer, "")(w)
+			w.status.LastContact = w.clock.Now().Add(-3 * time.Minute)
+		}},
+		{name: "requests-form-no-service", setup: gap("auto,windows_store", "")},
+		{name: "requests-form-declined-and-off", setup: func(w *trayWindow) { gap("", offerOff)(w); w.status.RequestStatus = "declined" }},
 		{name: "requests-form-nothing-chosen", setup: form(screenOffer)},
 		{name: "requests-form-pending", setup: func(w *trayWindow) { form(screenOffer)(w); w.status.RequestStatus = "pending" }},
 		{name: "requests-form-history", setup: func(w *trayWindow) {
@@ -5479,5 +6194,123 @@ func TestUninstallRemovesTrayHistory(t *testing.T) {
 	}
 	if _, err := os.Stat(identity); err != nil {
 		t.Fatal("removed the host identity")
+	}
+}
+
+func TestTrayHistoryInterruptedSave(t *testing.T) {
+	t.Parallel()
+	h := newHistoryHost(t)
+	p := h.paths()
+	temp := filepath.Join(h.state, "agent-request-history.json.tmp")
+	other := temp + ".other"
+	legacy := filepath.Join(h.state, ".agent-update-123456")
+	for _, path := range []string{other, legacy} {
+		if err := os.WriteFile(path, []byte("unrelated"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Even a complete, valid file is not a receipt until the rename commits.
+	h.start().remember(storedOwner, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+	if err := os.Rename(p.requestHistory(), temp); err != nil {
+		t.Fatal(err)
+	}
+	service := h.start()
+	if len(service.recent) != 0 || len(h.logs) != 0 {
+		t.Fatal("interpreted an uncommitted history")
+	}
+	requireGone := func(path string) {
+		t.Helper()
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was not removed: %v", filepath.Base(path), err)
+		}
+	}
+	requireGone(temp)
+	requireGone(p.requestHistory())
+	for _, phase := range []string{"save", "uninstall"} {
+		if err := os.WriteFile(temp, []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if phase == "save" {
+			service.remember(storedOwner, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+			if _, ok := decodeHistoryFile(h.file()); !ok || len(h.logs) != 0 {
+				t.Fatal("save did not recover")
+			}
+		} else {
+			for range 2 {
+				if err := removeServiceFiles(p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireGone(p.requestHistory())
+		}
+		requireGone(temp)
+		for _, path := range []string{other, legacy} {
+			if b, err := os.ReadFile(path); err != nil || string(b) != "unrelated" {
+				t.Fatalf("%s changed %s", phase, filepath.Base(path))
+			}
+		}
+	}
+}
+
+func TestTrayHistoryFailedCommitCleansTemp(t *testing.T) {
+	t.Parallel()
+	h := newHistoryHost(t)
+	service := h.start()
+	service.remember(storedOwner, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+	before := h.file()
+	// Hold the destination without delete sharing so the rename fails.
+	f, err := os.Open(h.paths().requestHistory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.remember(storedOwner, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(h.file(), before) || !slices.Equal(h.logs, []string{"request_history_write_failed"}) {
+		t.Fatalf("expected failed commit without changing history, logs %v", h.logs)
+	}
+	if entries, err := os.ReadDir(h.state); err != nil || len(entries) != 1 {
+		t.Fatalf("failed commit left a temporary file: %v, %v", entries, err)
+	}
+	service.remember(storedOwner, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+	if !bytes.Equal(service.read(storedOwner), h.start().read(storedOwner)) {
+		t.Fatal("next successful save lost a receipt")
+	}
+}
+
+func TestTrayHistoryRefusesUnsafeTemp(t *testing.T) {
+	for _, kind := range []string{"directory", "hard link"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			h := newHistoryHost(t)
+			p := h.paths()
+			temp := p.requestHistory() + ".tmp"
+			h.start().remember(storedOwner, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+			before := h.file()
+			if kind == "directory" {
+				if err := os.Mkdir(temp, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Link(p.requestHistory(), temp); err != nil {
+				t.Fatal(err)
+			}
+			service := h.start()
+			if len(service.recent) != 1 || !slices.Equal(h.logs, []string{"request_history_cleanup_failed"}) {
+				t.Fatalf("expected only a cleanup failure, logs %v", h.logs)
+			}
+			for range 2 {
+				service.remember(storedOwner, h.clock.Now(), newTrayTag(), "", "", sendAccepted)
+			}
+			if !bytes.Equal(before, h.file()) || !slices.Equal(h.logs, []string{"request_history_cleanup_failed", "request_history_write_failed"}) {
+				t.Fatalf("unsafe temp did not block writes, logs %v", h.logs)
+			}
+			if err := removeServiceFiles(p); err == nil {
+				t.Fatal("uninstall accepted an unsafe temporary file")
+			}
+			if _, err := os.Lstat(temp); err != nil || !bytes.Equal(before, h.file()) {
+				t.Fatal("uninstall changed the unsafe entry or the saved history")
+			}
+		})
 	}
 }

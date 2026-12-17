@@ -63,6 +63,7 @@
       sign_in: '#settings/signin',
       system: ['restored', 'backup_stale'].includes(a.condition) ? '#settings/backup' : /^update_/.test(a.condition) ? '#settings/updates' : '#alerts',
     })[a.objectType] || '#alerts';
+  V.alertHref = objectHref;
   const OBJECT_WORDS = { certificate: 'certificate', consumer: 'consumer', ca_profile: 'CA profile', dns_profile: 'DNS provider', connection_profile: 'target connection', deployment: 'delivery', job: 'job', worker_host: 'host', agent_release: 'update settings', release: 'platform updates', sign_in: 'sign-in settings', acme_profile_account: 'ACME profile' };
   /** Where the button of an alert leads, in words: the update alerts lead to the updates page, not to "it". */
   const objectWord = (a) =>

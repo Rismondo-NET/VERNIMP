@@ -299,10 +299,9 @@ func TestDeviceRequestCodeComesOnlyWithAuthenticatedPoll(t *testing.T) {
 
 	d := activeDevice(t, w, s, "codes.lab.test")
 	idle := pollCode(t, w, d) // 204: nothing to do
-	if d.RequestDestinations != "auto" || d.RequestStatus != "none" {
+	if d.RequestDestinations != "auto,windows_store" || d.RequestStatus != "none" {
 		t.Fatal("204 poll lacks default destinations or empty request status")
 	}
-	changeOption(w.admin(), "windowsDestinations", true, 200)
 
 	// A poll that hands out work carries a code as well.
 	w.admin().must(202, "POST", "/api/v1/hosts/"+d.ID+"/inspect", nil)
@@ -314,7 +313,7 @@ func TestDeviceRequestCodeComesOnlyWithAuthenticatedPoll(t *testing.T) {
 		t.Fatalf("poll with an offered operation: status %d, %v; want 200", status, err)
 	}
 	if d.RequestDestinations != "auto,windows_store" || d.RequestStatus != "none" {
-		t.Fatal("200 poll lacks enabled destinations or empty request status")
+		t.Fatal("200 poll lacks default destinations or empty request status")
 	}
 	if !workerdouble.ValidRequestCode(code) {
 		t.Fatalf("200 poll answer has no well-formed request code (%d characters)", len(code))
@@ -333,7 +332,6 @@ func TestGuestDeviceRequestWithoutSignInAndNoReplay(t *testing.T) {
 	code := pollCode(t, w, d)
 
 	// A Windows code cannot suggest a service, even after inspection.
-	changeOption(w.admin(), "windowsDestinations", true, 200)
 	status, data, _ := guest(w, deviceBody(d.Name, code, "windows_ldaps"), nil, code)
 	if status != http.StatusConflict || !bytes.Contains(data, []byte("not offered for this host now")) {
 		t.Fatalf("windows_ldaps before an inspection: status %d, %s", status, data)
@@ -487,7 +485,6 @@ func inspectWindows(t *testing.T, w *world, s *httptest.Server, d *workerdouble.
 
 func TestDeviceRequestUsesLatestWindowsServiceInspection(t *testing.T) {
 	w, s := deviceWorld(t)
-	changeOption(w.admin(), "windowsDestinations", true, 200)
 	win := activeDevice(t, w, s, "directory.lab.test")
 	win.PayloadVersion = "1.1.31"
 	wd := &workerDelivery{world: w, worker: win, listener: s}
@@ -692,7 +689,6 @@ func TestDeviceRequestDecisionsAreAdminOnlyAndHaveNoSideEffects(t *testing.T) {
 	w, s := deviceWorld(t)
 	d := activeDevice(t, w, s, "decide.lab.test")
 	code := pollCode(t, w, d)
-	changeOption(w.admin(), "windowsDestinations", true, 200)
 	status, _, err := d.RequestCertificate(w.ctx, "windows_store")
 	wantWorkerStatus(t, http.StatusAccepted, status, err)
 	changeOption(w.admin(), "windowsDestinations", false, 200)

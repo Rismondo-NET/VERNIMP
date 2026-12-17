@@ -17,7 +17,7 @@ try { Assert-WorkerRuntime; Assert-WorkerAdmin } catch { Write-Host $_.Exception
 try {
     $directory = Get-WorkerDirectory
     $serviceInstalled = $null -ne (Get-WorkerLocalService 'VERNIMPAgent')
-    Assert-WorkerStateTree $directory -ServiceInstalled:$serviceInstalled
+    Assert-WorkerStateTree $directory -ServiceInstalled:$serviceInstalled -AllowHistoryRename
     Initialize-WorkerTls # the hold file is read by the C# decoder
     $context = @{ Directory = $directory; Clock = New-WorkerClock }
     if ($LdapsSetup) {

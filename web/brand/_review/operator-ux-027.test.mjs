@@ -162,7 +162,7 @@ test('Redeploy and Allow delivery have no default button; Redeploy names the ins
   assert.match(certs, /confirm: 'Redeploy',\s*noDefault: true,/);
   assert.match(certs, /is already installed here\. Redeploying it installs the same version again; nothing is ordered\./);
   assert.match(hosts, /noDefault: delivering,/);
-  assert.match(approvals, /spec\.noDefault && \['action-submit', 'modal-title'\]\.includes\(target\)/);
+  assert.match(approvals, /\(spec\.noDefault \|\| spec\.readFirst\) && \['action-submit', 'modal-title'\]\.includes\(target\)/);
 });
 
 test('consumer admin zone: Pause is offered once', () => {

@@ -705,6 +705,7 @@
     },
   };
   V.history = { resultKey, resultLabel };
+  V.jobWords = (kind) => KIND_WORDS[kind] || kind;
 
   V.actions.register('verify-audit', async (el) => {
     const target = $('#verify-result');

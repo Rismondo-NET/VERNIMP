@@ -13,11 +13,43 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-// The limits of the form that creates each kind of certificate.
-const (
-	maxRenewBeforeDays       = 60
-	maxManualRenewBeforeDays = 365
-)
+const maxRenewBeforeDays = 365
+
+// RenewalTimingRange describes whole days before expiry, not the zero value
+// that selects automatic timing. Manual CSR preparation always needs days.
+type RenewalTimingRange struct {
+	Min           int    `json:"min"`
+	Max           int    `json:"max"`
+	AutomaticOnly bool   `json:"automaticOnly"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+// UnissuedRenewalRange applies before the first issuance and to manual CSR
+// preparation, which is independent of the issued lifetime.
+func UnissuedRenewalRange() RenewalTimingRange {
+	return RenewalTimingRange{Min: 1, Max: maxRenewBeforeDays}
+}
+
+// Round both ends inward: a partial day of required headroom counts as a
+// whole day, but a partial day available before expiry does not.
+func overrideRange(v store.Version, ordered time.Time, disagree, setback bool) (RenewalTimingRange, time.Time) {
+	const day = 24 * time.Hour
+	floor, ceiling := overrideBounds(v, ordered, disagree, setback)
+	low := int((v.NotAfter.Sub(ceiling) + day - 1) / day)
+	high := min(maxRenewBeforeDays, int(v.NotAfter.Sub(floor)/day))
+	if low > high {
+		reason := "The renewal window is too short for a whole number of days. Use automatic timing."
+		if low > maxRenewBeforeDays {
+			reason = fmt.Sprintf("Renewal must start more than %d days before expiry. Use automatic timing.", maxRenewBeforeDays)
+		}
+		return RenewalTimingRange{AutomaticOnly: true, Reason: reason}, floor
+	}
+	return RenewalTimingRange{Min: low, Max: high}, floor
+}
+
+func (r RenewalTimingRange) allows(days int) bool {
+	return !r.AutomaticOnly && days >= r.Min && days <= r.Max
+}
 
 // SetRenewalTiming changes how many days before expiry a certificate renews,
 // or with zero returns it to automatic timing. A certificate signed by hand
@@ -80,26 +112,29 @@ func (a Acting) SetRenewalTiming(ctx context.Context, id string, current, days i
 // every renewal within bounds of the lifetime and falls back to automatic
 // timing for a number outside them, which nobody asked for here.
 func (s *Service) checkRenewalTiming(ctx context.Context, q store.Querier, c store.Certificate, days int) error {
-	id := c.ID
 	ca, err := store.GetCAProfile(ctx, q, c.CAProfileID)
 	if err != nil {
 		return err
 	}
 	if ca.Source == store.CASourceManual {
-		if days < 1 || days > maxManualRenewBeforeDays {
-			return invalid("choose 1 to %d days before expiry", maxManualRenewBeforeDays)
+		if !UnissuedRenewalRange().allows(days) {
+			return invalid("choose 1 to %d days before expiry", maxRenewBeforeDays)
 		}
 		return nil
 	}
-	if days < 0 || days > maxRenewBeforeDays {
-		return invalid("choose automatic timing or 1 to %d days before expiry", maxRenewBeforeDays)
-	}
+	return s.checkManagedTiming(ctx, q, c.ID, days)
+}
+
+func (s *Service) checkManagedTiming(ctx context.Context, q store.Querier, id string, days int) error {
 	if days == 0 {
 		return nil
 	}
 	v, err := store.LatestVersion(ctx, q, id)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil // The lifetime is known once the CA has issued.
+		if !UnissuedRenewalRange().allows(days) {
+			return invalid("choose automatic timing or 1 to %d days before expiry", maxRenewBeforeDays)
+		}
+		return nil
 	}
 	if err != nil {
 		return err
@@ -110,28 +145,15 @@ func (s *Service) checkRenewalTiming(ctx context.Context, q store.Querier, c sto
 	}
 	disagree := !v.ClockDisagreement.IsZero() || clockDisagrees(ordered, v.NotBefore, v.NotAfter)
 	setback := !v.ClockSetback.IsZero() || s.Clock.Now().Before(ordered.Add(-clockStepTolerance))
-	_, bounded, _ := fractionPlan(v.NotBefore, v.NotAfter, ordered, disagree, setback)
-	const day = 24 * time.Hour
-	low, high := 0, 0
-	for d := 1; d <= maxRenewBeforeDays; d++ {
-		if t := v.NotAfter.Add(-time.Duration(d) * day); bounded(t).Equal(t) {
-			if low == 0 {
-				low = d
-			}
-			high = d
-		}
-	}
-	valid := int(v.NotAfter.Sub(v.NotBefore) / day)
+	r, _ := overrideRange(v, ordered, disagree, setback)
 	switch {
-	case low == 0 && bounded(v.NotAfter.Add(-maxRenewBeforeDays*day)).Before(v.NotAfter.Add(-maxRenewBeforeDays*day)):
-		// Long-lived: its last sixth is longer than the days offered here.
-		return invalid("this certificate is valid for %d days and renews earlier than %d days before expiry. Use automatic timing", valid, maxRenewBeforeDays)
-	case low == 0:
-		return invalid("this certificate lives too short for a number of days. Use automatic timing")
-	case low == high && days != low:
-		return invalid("choose %d days before expiry or automatic timing. The certificate's lifetime allows no other number", low)
-	case days < low || days > high:
-		return invalid("choose %d to %d days before expiry. This certificate is valid for %d days", low, high, valid)
+	case r.allows(days):
+		return nil
+	case r.AutomaticOnly:
+		return invalid("%s", r.Reason)
+	case r.Min == r.Max:
+		return invalid("choose %d days before expiry or automatic timing", r.Min)
+	default:
+		return invalid("choose %d to %d days before expiry. This certificate is valid for %d days", r.Min, r.Max, int(v.NotAfter.Sub(v.NotBefore)/(24*time.Hour)))
 	}
-	return nil
 }

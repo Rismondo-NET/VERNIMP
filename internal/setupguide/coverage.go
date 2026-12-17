@@ -33,7 +33,7 @@ api:PUT /api/v1/settings/access-policy
 setting:PUT /api/v1/settings/access-policy#feature
 setting:PUT /api/v1/settings/access-policy#enabled
 `},
-	{step: "excluded", reason: "A Windows destination override requires an enrolled host that has reported its platform. Set it in Hosts after enrollment.", items: `
+	{step: "excluded", reason: "Windows tray suggestions start on, and the linked Users page turns them off. An exception for one computer requires an enrolled host that has reported its platform. Set it in Hosts after enrollment.", items: `
 setting:PUT /api/v1/settings/access-policy#hostId
 setting:PUT /api/v1/settings/access-policy#choice
 `},

@@ -786,9 +786,11 @@ func (p *statusWindow) directContent() statusContent {
 
 func (p *statusWindow) formContent(c statusContent) statusContent {
 	c.summary = "Choose what the certificate is for. Sending a request installs nothing."
-	if p.offer == "" {
-		c.summary = "No destinations are offered here right now. To send, select that an administrator chooses."
+	row, why := p.gapText()
+	if why != "" {
+		c.summary = why
 	}
+	form := c.summary
 	switch p.latest {
 	case "pending":
 		c.summary = "A request from this computer is waiting for review. A new one can’t be added until it’s decided."
@@ -805,10 +807,39 @@ func (p *statusWindow) formContent(c statusContent) statusContent {
 			c.summary = "Check your last request below. If it’s still unknown, ask an administrator before resending."
 		}
 	}
+	if c.summary != form {
+		c.rows[2] = row // The sentence above belongs to the earlier request.
+	}
 	if p.choice == "" {
 		c.hint = "To send, choose a destination first."
+		if p.offer == "" {
+			c.hint = "To send, choose “An administrator chooses” first."
+		}
 	}
 	return c
+}
+
+// gapText says why the list names no service and what helps, as a detail and
+// as a sentence. It states a cause only where the service reported one.
+func (p *statusWindow) gapText() (row [2]string, text string) {
+	switch p.gap {
+	case gapServices:
+		return [2]string{"Services", "None found by an inspection"},
+			"The inspection results in VERNIMP list no service here. To update them, ask a VERNIMP administrator to run Inspect host."
+	case gapOff:
+		return [2]string{"Suggestions", "Off for this computer"},
+			"Windows tray suggestions are off for this computer. To choose a destination, ask a VERNIMP administrator to turn them on."
+	case gapAccount:
+		return [2]string{"Suggestions", "Only for local administrators"},
+			"Only a local Windows administrator can choose a destination here. Sign in to Windows with such an account to choose one."
+	case gapStale:
+		return [2]string{"Suggestions", "Waiting for the next check-in"},
+			"The last check-in is too old to list destinations. They return after the next one, usually within a minute."
+	case gapUnexplained:
+		return [2]string{"Suggestions", "None offered"},
+			"No destinations are offered. Suggestions may be off, or nothing was inspected yet. Ask a VERNIMP administrator."
+	}
+	return [2]string{}, ""
 }
 
 // trackedContent shows one earlier request of this tray.
@@ -1012,7 +1043,7 @@ func (w *trayWindow) updateStatus() {
 	if latest != "" && (outcome == sendPending || !s.LastContact.After(submittedAt)) {
 		latest = "checking"
 	}
-	offer := offeredDestinations(s, w.clock.Now())
+	offer, gap := offeredDestinations(s, w.clock.Now()), destinationGap(s, w.clock.Now())
 	availability := sendAvailability(s, w.clock.Now())
 	now := w.clock.Now()
 	if p.review.draft != 0 && !p.reviewExpired && !p.review.available(s, now) {
@@ -1033,7 +1064,7 @@ func (w *trayWindow) updateStatus() {
 	}
 	code, validity := w.requestCodeView()
 	if p.drawn && p.last == v && p.contrast == contrast && p.origin == origin && p.canRequest == (err == nil) &&
-		p.code == code && p.validity == validity && p.outcome == outcome && p.availability == availability && p.offer == offer && p.latest == latest && p.history == history {
+		p.code == code && p.validity == validity && p.outcome == outcome && p.availability == availability && p.offer == offer && p.gap == gap && p.latest == latest && p.history == history {
 		return
 	}
 	if !p.drawn || p.icon == 0 || p.last.glyph != v.glyph || p.contrast != contrast {
@@ -1047,7 +1078,7 @@ func (w *trayWindow) updateStatus() {
 	p.drawn = true
 	p.last, p.contrast, p.origin, p.canRequest = v, contrast, origin, err == nil
 	p.outcome, p.availability = outcome, availability
-	p.latest = latest
+	p.latest, p.gap = latest, gap
 	p.setHistory(history)
 	if outcome != sendReady {
 		p.choice = submittedChoice(submitted)

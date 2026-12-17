@@ -14,7 +14,7 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
   const certificate = { id: 'cert', name: 'Corp wildcard', names: ['*.example.test'], environment: 'lab', state: 'valid',
     versions: [{ id: 'v1', number: 1, issuedAt: at, notAfter: expires, fingerprint: 'a'.repeat(64) }], currentVersion: 1, notAfter: expires,
     actions: { forceRenew: { allowed: true } }, dnsProfiles: [], caProfile: 'CA', caProfileId: 'ca', keyPolicy: 'ecdsa-p256', totalBindings: 1,
-    renewalSource: 'ari', renewalStartsAt: '2027-01-21T09:00:00Z',
+    renewalSource: 'ari', renewalStartsAt: '2027-01-21T09:00:00Z', renewalTimingRange: { min: 15, max: 81, automaticOnly: false },
     destinations: [{ id: 'gw', name: 'Gateway', adapterType: 'test', adapter: 'Test server', environment: 'lab', bindings: [binding] }] };
   const session = { user: { id: 'u', name: 'Administrator', role: 'admin', source: 'local' }, version: 'test', serverTime: at };
   const answers = { health: { status: 'ok', bootstrapRequired: false }, session, 'console/names': { names: [] }, 'setup-guide': { finished: true },
@@ -143,7 +143,7 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
 
   // The days before expiry: what is set now, the server's range when it refuses, then the schedule on the page.
   const timing = 'certificates/cert/renewal-timing';
-  await show(certificate, [api('PUT', timing, { code: 400, body: { error: 'choose 15 to 60 days before expiry. This certificate is valid for 90 days' } })]);
+  await show(certificate, [api('PUT', timing, { code: 400, body: { error: 'choose 15 to 80 days before expiry. This certificate is valid for 90 days' } })]);
   await press('.facts [data-action=show-renewal]');
   await opened('Renewal options');
   await press('#modal [data-action=renewal-timing]');
@@ -152,28 +152,57 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
   assert.equal(await page.eval(`document.querySelector('#renewal-timing-renewalMode').value`), 'auto');
   await page.fill('#renewal-timing-renewalMode', 'override');
   await page.wait(`document.querySelector('#renewal-timing-renewBeforeDays')?.getClientRects().length > 0`, 'the days', 5000);
-  await page.fill('#renewal-timing-renewBeforeDays', '5');
+  assert.match(await page.text('#renewal-timing-renewBeforeDays-hint'), /15 to 81 days before expiry/);
+  await page.fill('#renewal-timing-renewBeforeDays', '75');
   await looks('renewal-timing');
+  for (const days of ['14', '82']) {
+    await page.fill('#renewal-timing-renewBeforeDays', days);
+    await press('#renewal-timing-submit');
+    assert.match(await page.text('#renewal-timing-renewBeforeDays-error'), /between 15 and 81/);
+    assert.equal(sent('PUT', timing).length, 0);
+  }
+  // The current version can change after the form opens. The server rechecks the range.
+  await page.fill('#renewal-timing-renewBeforeDays', '81');
   await press('#renewal-timing-submit');
-  await page.wait(`/^Choose 15 to 60 days before expiry/.test(document.querySelector('#renewal-timing-error').textContent)`, 'the refused days', 5000);
+  await page.wait(`/^Choose 15 to 80 days before expiry/.test(document.querySelector('#renewal-timing-error').textContent)`, 'the refused days', 5000);
+  assert.match(await page.text('#renewal-timing-renewBeforeDays-hint'), /Reload the certificate/);
   await looks('renewal-timing-refused');
-  await serve({ ...certificate, renewBeforeDays: 30, renewalSource: 'override', renewalStartsAt: '2027-01-21T08:00:00Z' }, [api('PUT', timing, { code: 204, text: '' })]);
-  await page.fill('#renewal-timing-renewBeforeDays', '30');
+  await serve({ ...certificate, renewBeforeDays: 75, renewalSource: 'override', renewalStartsAt: '2026-12-07T08:00:00Z' }, [api('PUT', timing, { code: 204, text: '' })]);
+  await page.fill('#renewal-timing-renewBeforeDays', '75');
   await page.click('#renewal-timing-submit');
   await closed();
   await page.wait(`document.querySelector('#toast')?.textContent.includes('Renewal timing saved.')`, 'the saved timing', 5000);
-  assert.deepEqual(JSON.parse(sent('PUT', timing).at(-1).body), { renewBeforeDays: 30, currentRenewBeforeDays: 0 });
+  assert.deepEqual(JSON.parse(sent('PUT', timing).at(-1).body), { renewBeforeDays: 75, currentRenewBeforeDays: 0 });
   await press('.facts [data-action=show-renewal]');
   await opened('Renewal options');
-  assert.match(await page.text('#modal'), /Set to 30 days before expiry\./);
+  assert.match(await page.text('#modal'), /Set to 75 days before expiry\./);
   await press('#modal [data-action=renewal-timing]');
   await opened('Change renewal timing');
-  assert.deepEqual(await page.eval(`['renewalMode', 'renewBeforeDays'].map((name) => document.querySelector('#renewal-timing-' + name).value)`), ['override', '30']);
+  assert.deepEqual(await page.eval(`['renewalMode', 'renewBeforeDays'].map((name) => document.querySelector('#renewal-timing-' + name).value)`), ['override', '75']);
   // Back to automatic timing.
   await page.fill('#renewal-timing-renewalMode', 'auto');
   await page.click('#renewal-timing-submit');
   await closed();
-  assert.deepEqual(JSON.parse(sent('PUT', timing).at(-1).body), { renewBeforeDays: 0, currentRenewBeforeDays: 30 });
+  assert.deepEqual(JSON.parse(sent('PUT', timing).at(-1).body), { renewBeforeDays: 0, currentRenewBeforeDays: 75 });
+
+  const fallback = { ...certificate, renewBeforeDays: 365, renewalOverrideDoesNotFit: true, renewalSource: 'fraction',
+    renewalTimingRange: { min: 0, max: 0, automaticOnly: true, reason: 'The renewal window is too short for a whole number of days. Use automatic timing.' } };
+  await show({ ...fallback, paused: true });
+  assert.match(await page.text('.facts'), /does not fit this certificate/);
+  await show(fallback, [api('PUT', timing, { code: 204, text: '' })]);
+  assert.match(await page.text('.facts'), /does not fit this certificate/);
+  if (capture) await page.shot('renewal-fallback', { viewport: true });
+  await press('.facts [data-action=show-renewal]');
+  await opened('Renewal options');
+  await press('#modal [data-action=renewal-timing]');
+  await opened('Change renewal timing');
+  assert.match(await page.text('#modal'), /too short.*Use automatic timing/);
+  assert.equal(await page.exists('input#renewal-timing-renewBeforeDays, #renewal-timing-renewalMode'), false);
+  assert.equal(await focused(), 'modal-title');
+  await looks('renewal-timing-automatic');
+  await page.click('#renewal-timing-submit');
+  await closed();
+  assert.deepEqual(JSON.parse(sent('PUT', timing).at(-1).body), { renewBeforeDays: 0, currentRenewBeforeDays: 365 });
   phase('timing');
 
   const open = async (title = 'Rename Corp wildcard') => {

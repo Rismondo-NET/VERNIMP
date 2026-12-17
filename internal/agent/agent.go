@@ -68,7 +68,15 @@ type Reply struct {
 	RequestCode         string `json:"request_code,omitempty"`
 	RequestDestinations string `json:"request_destinations,omitempty"`
 	RequestStatus       string `json:"request_status,omitempty"`
+	// SuggestionsOff: the answer listed "auto" alone. The server adds the
+	// certificate store whenever it lets this computer suggest a destination.
+	SuggestionsOff bool `json:"-"`
 }
+
+const (
+	offerOff     = "off"     // VERNIMP takes no suggestions from this computer.
+	offerAccount = "account" // Only a local Windows administrator can suggest.
+)
 
 // Exchange serially runs one command. Errors mean the local backend failed.
 // HTTP and transient transport failures use Reply so the loop can retry them.
@@ -91,6 +99,9 @@ type Status struct {
 	// Only the installed tray of a local administrator receives the list and scope.
 	RequestScope        string `json:"request_scope,omitempty"`
 	RequestDestinations string `json:"request_destinations,omitempty"`
+	// Why the list is missing, where this service knows it: offerOff or
+	// offerAccount. Display only. An older service leaves it out.
+	RequestOffer string `json:"request_offer,omitempty"`
 	// Latest device request for this host. Independent of a particular send.
 	RequestStatus string `json:"request_status,omitempty"`
 	// LdapsSetup: the phase of an unfinished first LDAPS setup on this host,
@@ -143,9 +154,10 @@ func (l *Loop) Status() Status {
 	if s.Condition == "connected" && l.clock.Now().Sub(s.LastContact) > 15*time.Minute {
 		s.Condition = "disconnected"
 	}
-	if s.RequestDestinations != "" {
+	if s.RequestDestinations != "" || s.RequestOffer != "" {
 		if code, _ := l.RequestCode(); code == "" {
 			s.RequestDestinations = ""
+			s.RequestOffer = ""
 			s.RequestScope = ""
 		}
 	}
@@ -247,7 +259,9 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 	}
 	l.requests.observePoll(answer, l.clock.Now())
 	if answer.Status != http.StatusOK && answer.Status != http.StatusNoContent {
-		l.publish(func(s *Status) { s.RequestDestinations, s.RequestStatus, s.RequestScope = "", "", "" })
+		l.publish(func(s *Status) {
+			s.RequestDestinations, s.RequestOffer, s.RequestStatus, s.RequestScope = "", "", "", ""
+		})
 	}
 	switch answer.Status {
 	case http.StatusBadRequest:
@@ -276,6 +290,10 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 			s.UpdatePolicy = updatePolicy(answer.UpdatePolicy)
 			s.ConsoleURL = consoleOrigin(answer.ConsoleURL)
 			s.RequestDestinations = answer.RequestDestinations
+			s.RequestOffer = ""
+			if answer.SuggestionsOff {
+				s.RequestOffer = offerOff
+			}
 			s.RequestScope = answer.RequestScope
 			s.RequestStatus = answer.RequestStatus
 			s.LastContact = l.clock.Now().UTC()

@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
@@ -140,14 +143,16 @@ func DiagnosticsWindow(c clock.Clock, id string) (uint32, error) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return 0, errors.New("local inspection requires Windows administrator access")
 	}
+	useTrayDPI() // Before the first window or metric of this process.
 	freeTrayConsole.Call()
 	var selection draftReview
 	err := runInventoryWindow(func() inventoryView {
 		var view inventoryView
 
 		if err := readDiagnostics(io.Discard, c, &view); err != nil {
-			return inventoryView{text: "Could not read the local certificates and bindings.\n\n" + err.Error()}
+			return inventoryView{text: inventoryFailure(err)}
 		}
+		view.at = c.Now()
 		if !requesttrack.Valid(id) {
 			view.choices = nil
 		}
@@ -161,6 +166,14 @@ func DiagnosticsWindow(c clock.Clock, id string) (uint32, error) {
 	return uint32(selection.draft), err
 }
 
+// inventoryFailure turns the reason into a sentence with a next step.
+func inventoryFailure(err error) string {
+	reason := err.Error()
+	first, size := utf8.DecodeRuneInString(reason)
+	reason = string(unicode.ToUpper(first)) + strings.TrimSuffix(reason[size:], ".") + "."
+	return reason + "\n\nNothing was sent. Close this window, wait a minute, then open it again from the tray."
+}
+
 func runInventoryWindow(read func() inventoryView, selection *draftReview, hidden func(*inventoryControls)) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -172,26 +185,41 @@ func runInventoryWindow(read func() inventoryView, selection *draftReview, hidde
 	// inspection goroutine can supply the text for a ready notification.
 	result := make(chan inventoryView, 1)
 	callback := windows.NewCallback(func(hwnd uintptr, msg uint32, w, l uintptr) uintptr {
+		if controls.detail != 0 && hwnd == controls.detail {
+			return controls.detailProc(msg, w, l)
+		}
 		switch msg {
 		case 0x14: // WM_ERASEBKGND
-			var r trayRect
-			user32.NewProc("GetClientRect").Call(hwnd, uintptr(unsafe.Pointer(&r)))
-			t := statusColors(controls.contrast)
-			statusRect(w, r, t.canvas)
-			statusRect(w, trayRect{20, 115, r.right - 20, 116}, t.secondary)
-			span := min(int32(196), (r.right-40)/3)
-			x := 20 + int32(controls.mode)*span
-			statusRect(w, trayRect{x, 113, x + span - 8, 116}, t.accent)
+			controls.paintBackground(w)
 			return 1
-		case 0x134, 0x138, 0x133, 0x135: // CTLCOLOR list box, static, edit and radio
+		case 0x134, 0x138: // WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC
 			return controls.colors(w, l)
+		case 0x2b: // WM_DRAWITEM: an entry changed. Its control draws itself.
+			controls.redrawList(w)
+			return 1
+		case trayHover:
+			if _, own := controls.texts[w]; own {
+				controls.hover(w, l == 1)
+			}
+			return 0
+		case trayPaintPicker:
+			controls.paintControl(w, l)
+			return 0
 		case 0x1a, 0x15: // settings or system colours changed
-			controls.contrast = trayHighContrast()
-			user32.NewProc("InvalidateRect").Call(hwnd, 0, 1)
+			if controls.hwnd != 0 {
+				controls.styleFrame()
+				trayRedraw.Call(hwnd, 0, 0, 0x85) // invalidate, erase and include children
+			}
+		case 0x2e0: // WM_DPICHANGED: the window moved to a display with another scale.
+			controls.rescale(windowDPI(hwnd))
+			return 0
 		case wmSize:
-			if w != 1 && controls.parent != 0 { // SIZE_MINIMIZED has no usable client area.
+			if w != 1 && controls.hwnd != 0 { // SIZE_MINIMIZED has no usable client area.
 				controls.resizePane()
 			}
+			return 0
+		case 0x200, 0x201, 0x202, 0x215: // pointer moved, button down and up, capture lost
+			controls.dragScroll(msg, trayPoint{int32(int16(l)), int32(int16(l >> 16))})
 			return 0
 		case ready:
 			select {
@@ -202,6 +230,8 @@ func runInventoryWindow(read func() inventoryView, selection *draftReview, hidde
 					if !closed {
 						postTrayMessage.Call(hwnd, wmClose, 0, 0)
 					}
+				} else if focus, _, _ := trayFocused.Call(); focus == hwnd {
+					trayFocus.Call(controls.list)
 				}
 			default:
 			}
@@ -209,7 +239,6 @@ func runInventoryWindow(read func() inventoryView, selection *draftReview, hidde
 		case 0x111: // WM_COMMAND
 			if w >= inventoryTab && w < inventoryTab+3 && l != 0 && l == controls.tabs[w-inventoryTab] {
 				controls.changeSection(int(w - inventoryTab))
-				user32.NewProc("InvalidateRect").Call(hwnd, 0, 1)
 				return 0
 			}
 			if l != 0 && l == controls.list && w>>16 == 1 {
@@ -217,14 +246,15 @@ func runInventoryWindow(read func() inventoryView, selection *draftReview, hidde
 				return 0
 			}
 			if w == 1 { // Enter on the focused Review button only.
-				focus, _, _ := user32.NewProc("GetFocus").Call()
+				focus, _, _ := trayFocused.Call()
 				if focus != 0 && focus == controls.review {
 					traySend.Call(focus, 0xf5, 0, 0)
 				}
 				return 0
 			}
-			if w>>16 == 1 && l != 0 && (l == controls.binding || l == controls.purpose) {
-				controls.preview()
+			if l != 0 && (l == controls.binding || l == controls.purpose) {
+				controls.pickerCommand(l, w>>16)
+				return 0
 			}
 			if w == inventoryReview && l != 0 && l == controls.review && controls.canReview() {
 				c := controls.view.choices[controls.selected]
@@ -243,7 +273,7 @@ func runInventoryWindow(read func() inventoryView, selection *draftReview, hidde
 	module, _, _ := getTrayModule.Call(0)
 	name := windows.StringToUTF16Ptr("VernimpLocalInventory")
 	cursor, _, _ := user32.NewProc("LoadCursorW").Call(0, 32512)
-	cls := trayClass{proc: callback, module: windows.Handle(module), cursor: windows.Handle(cursor), className: name, background: 6}
+	cls := trayClass{proc: callback, module: windows.Handle(module), cursor: windows.Handle(cursor), className: name}
 	cls.size = uint32(unsafe.Sizeof(cls))
 	if ok, _, err := registerTrayClass.Call(uintptr(unsafe.Pointer(&cls))); ok == 0 {
 		return err
@@ -251,36 +281,29 @@ func runInventoryWindow(read func() inventoryView, selection *draftReview, hidde
 	defer func() { unregisterTrayClass.Call(uintptr(unsafe.Pointer(name)), module) }()
 	const useDefault = 0x80000000
 	hwnd, _, err := createTrayWindow.Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("VERNIMP  ·  Certificates and bindings on this computer"))),
-		0x02cf0000, useDefault, 0, 960, 654, 0, 0, module, 0)
+		0x02cf0000, useDefault, 0, inventoryWidth, inventoryHeight, 0, 0, module, 0)
 	if hwnd == 0 {
 		return err
 	}
+	defer controls.freePane() // After the window, whose controls use the fonts.
 	defer func() {
 		if !closed {
 			destroyTrayWindow.Call(hwnd)
 		}
 	}()
-	// A native read-only edit provides scrolling, selection and screen reader access.
-	edit, _, err := createTrayWindow.Call(0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("EDIT"))),
-		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Reading local certificates and service bindings…"))),
-		0x50210944, 0, 0, 0, 0, hwnd, 10, module, 0) // ES_NOHIDESEL
-	if edit == 0 {
-		return err
-	}
-	traySend.Call(edit, 0xc5, 2<<20, 0) // EM_SETLIMITTEXT
-	font := statusFont(-17, 400)
-	if font != 0 {
-		defer deleteTrayBitmap.Call(font)
-		traySend.Call(edit, 0x30, font, 1)
-	}
-	defer controls.freePane()
-	if !controls.create(hwnd, module, edit, font) {
+	if !controls.create(hwnd, module) {
 		return errors.New("cannot create the local request controls")
 	}
+	if hidden == nil {
+		controls.openingSize()
+	}
+	controls.loading()
 	controls.resizePane()
 	if hidden == nil {
-		user32.NewProc("ShowWindow").Call(hwnd, windows.SW_SHOWNORMAL)
-		user32.NewProc("SetFocus").Call(controls.list)
+		// Windows decides from the last input whether focus starts out visible.
+		traySend.Call(hwnd, wmChangeUIState, 3, 0) // UIS_INITIALIZE
+		trayShow.Call(hwnd, windows.SW_SHOWNORMAL)
+		trayFocus.Call(hwnd) // The list takes over once it has something to show.
 	}
 	go func() {
 		result <- read()
@@ -295,11 +318,7 @@ func runInventoryWindow(read func() inventoryView, selection *draftReview, hidde
 		if n == 0 {
 			break
 		}
-		if m.message == 0x100 && m.wParam == 27 {
-			destroyTrayWindow.Call(hwnd)
-			continue
-		}
-		if handled, _, _ := trayDialogMessage.Call(hwnd, uintptr(unsafe.Pointer(&m))); handled != 0 {
+		if controls.handleKeys(&m) {
 			continue
 		}
 		user32.NewProc("TranslateMessage").Call(uintptr(unsafe.Pointer(&m)))

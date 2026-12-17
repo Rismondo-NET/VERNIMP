@@ -335,6 +335,59 @@ paths:
           description: Team access saved
         default:
           $ref: '#/components/responses/Error'
+  /api/v1/search:
+    get:
+      summary: Search the objects the current user can list
+      description: >-
+        Open to every signed-in user and read-only. Each kind follows the rights and the owner filter of its own list
+        endpoint: certificate and archived certificates (GET /api/v1/certificates), consumer and service
+        (GET /api/v1/consumers), monitored_endpoint, host, connection, request, job, alert and approval. ca_profile,
+        dns_profile, team and notification_channel are for global administrators. searched names the kinds that were
+        searched. A kind the role cannot list is left out of it and gets the same answer as one that does not exist.
+        Totals count visible objects only.
+
+
+        Every word has to occur in an object, and at least one in its name or another value that identifies it, such as
+        a DNS name, address or ID. At least 8 hex digits, with or without colons, spaces or dashes and in any case, also
+        find the certificate that has a current or earlier version with a SHA-256 fingerprint or serial number starting
+        with them. A complete serial number is found at any length. service finds a binding by host name, IP address or
+        host:port of the endpoints it is checked at.
+
+
+        Archived certificates are included for administrators and marked. Permanently deleted ones are not certificates
+        any more and are left out. Their jobs and approvals stay in those lists and are found there. Only open alerts and
+        the latest 500 jobs, approvals and requests are searched.
+      operationId: search
+      parameters:
+        - {name: q, in: query, required: true, description: 'What to look for, 2 characters to 256 bytes.', schema: {type: string, minLength: 2, maxLength: 256}}
+        - {name: kind, in: query, description: Search this kind only., schema: {$ref: '#/components/schemas/SearchKind'}}
+        - {name: limit, in: query, description: Results per kind., schema: {type: integer, minimum: 1, maximum: 50, default: 5}}
+        - {name: offset, in: query, description: Results to skip. Needs kind., schema: {type: integer, minimum: 0, maximum: 1000000, default: 0}}
+      responses:
+        '200':
+          description: Matches by kind. Kinds without a match are left out.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [searched, groups]
+                properties:
+                  searched: {type: array, items: {$ref: '#/components/schemas/SearchKind'}}
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [kind, total, results]
+                      properties:
+                        kind: {$ref: '#/components/schemas/SearchKind'}
+                        total: {type: integer, minimum: 1, description: All visible matches of this kind.}
+                        results: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/SearchResult'}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/team-access:
     get:
       summary: List the current user's team grants and permitted profile choices
@@ -2681,7 +2734,7 @@ paths:
       operationId: put_settings_access_policy
       description: >-
         Fresh administrator confirmation and the current revision are required. Server limits always apply.
-        windowsDestinations enables Windows tray suggestions by default for local administrators. Initially off.
+        windowsDestinations enables Windows tray suggestions by default for local administrators. Initially on.
         windowsGroup creates a group or replaces the named group's choice and complete membership by ID.
         Only active, unsuspended hosts with an unexpired enrollment and a Windows check-in can join.
         Eligibility is checked again on save. A host can belong to one group.
@@ -4904,8 +4957,9 @@ paths:
                 renewBeforeDays:
                   type: integer
                   minimum: 0
+                  maximum: 365
                   default: 0
-                  description: Optional explicit override in days. Zero leaves renewal timing automatic; a value outside the issued validity falls back to the validity fraction.
+                  description: Optional whole days before expiry. Zero uses automatic timing. An explicit start must wait at least the longer of one day and one tenth of the lifetime after NotBefore and leave at least the longer of three days and one sixth of the lifetime before expiry. The order time can narrow this window. A value that does not fit the issued version falls back to the validity fraction and sets renewalOverrideDoesNotFit.
                 environment:
                   type: string
                   enum:
@@ -5218,7 +5272,7 @@ paths:
   /api/v1/certificates/{id}/archived:
     put:
       summary: Remove an unbound certificate from active inventory or restore it paused
-      description: Requires the exact display name. Refuses active bindings and unresolved work. Keeps history, versions and keys. No revocation, key erasure or target change.
+      description: Requires the exact display name. Refuses active bindings and unresolved work. Keeps history, versions and keys. No revocation, key erasure or target change. A certificate that was deleted permanently cannot be restored and returns 409.
       operationId: put_certificates_id_archived
       x-role: admin
       parameters:
@@ -5262,6 +5316,97 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/certificates/{id}/deletion:
+    get:
+      summary: Review the permanent deletion of an archived certificate
+      description: >-
+        Lists what the deletion would remove and everything that still needs the certificate, each with where to resolve it.
+        Changes nothing. For a global administrator in a console session. Team managers and MCP tokens are refused.
+        A certificate that is already deleted returns 409.
+      operationId: getCertificateDeletion
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: What the deletion would remove and what holds it.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CertificateDeletion'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Delete an archived certificate permanently
+      description: >-
+        Deletes every private key this server holds for the certificate and removes its definition, so its display name is free
+        again. This cannot be undone and makes every rollback to these versions impossible. Nothing is revoked and no device
+        is changed. Backups made before the deletion still contain the keys, encrypted, and restoring one brings the certificate back.
+        Issued versions with fingerprints and serials, deliveries, orders, revocations, approvals and the audit log stay.
+        Requires a global administrator in a console session, typedName, the review of the last preview and a fresh password or
+        directory confirmation. A certificate or CA profile in production also spends a single-use certificate_delete approval
+        naming the certificate. A standing approval cannot cover it.
+
+
+        Refused with 409, changing nothing, while anything listed in holds exists, when the certificate changed since the
+        preview, during a platform update and on a restored server on hold. All of this is checked again in the transaction
+        that deletes. Recorded as certificate.deleted with the name, owner team, fingerprints and serials.
+      operationId: deleteCertificate
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [review, typedName]
+              properties:
+                review: {type: string, description: The review of the last preview.}
+                typedName: {type: string, description: The display name of the certificate.}
+                password: {type: string, writeOnly: true, description: 'The administrator''s local or LDAP password, typed again.'}
+                reauthId: {type: string, description: A completed directory confirmation for exactly this deletion.}
+      responses:
+        '204': {description: Deleted.}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/certificates/{id}/deletion/reauth:
+    post:
+      summary: Start a directory sign-in to confirm a permanent deletion
+      description: >-
+        For a Microsoft administrator. After the fresh sign-in, send the same review and typedName with reauthId to
+        POST /api/v1/certificates/{id}/deletion. The confirmation is valid for that certificate and review only. A deletion
+        that would be refused returns its refusal here, before anybody is asked to sign in.
+      operationId: reauthCertificateDeletion
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [review, typedName]
+              properties:
+                review: {type: string, description: The review of the last preview.}
+                typedName: {type: string, description: The display name of the certificate.}
+      responses:
+        '200':
+          description: Directory confirmation started
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SignInReauth'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/certificates/{id}/name:
     put:
       summary: Rename a certificate
@@ -5347,9 +5492,13 @@ paths:
         owner team. Zero returns it to automatic timing. For a manually signed certificate the days say when its next CSR is
         prepared, from 1 to 365, and automatic timing does not exist. No order or delivery starts with this request. The
         scheduler uses the new days at its next check, so a start that has already passed is due at once. Approvals apply as
-        before, and a standing approval keeps covering the certificate. Once a version exists, days outside the range the
-        scheduler follows for its lifetime return 400 with the allowed range, and so does any number for a lifetime whose
-        renewal period ends more than 60 days before expiry. A stale currentRenewBeforeDays, an archived
+        before, and a standing approval keeps covering the certificate. For non-manual certificates choose 1 to 365 whole
+        days. Once a version exists, the start must be at least one tenth of its lifetime or one day after NotBefore,
+        whichever is longer, and leave at least one sixth of its lifetime or three days before expiry, whichever is longer.
+        When the clocks agree, the minimum age runs from the later of NotBefore and the order time, up to the last
+        permitted start. Automatic timing keeps its ordinary one-third minimum age. Clock checks and order limits can delay
+        an order. See renewalTimingRange on the certificate. A number outside the window returns 400 with the allowed
+        range or a reason to use automatic timing. A stale currentRenewBeforeDays, an archived
         certificate, one renewed by an ACME client or external CSR, or a restored server on hold returns 409. A change is
         recorded as certificate.renewal_timing_set.
       operationId: setRenewalTiming
@@ -5366,7 +5515,7 @@ paths:
               additionalProperties: false
               required: [renewBeforeDays, currentRenewBeforeDays]
               properties:
-                renewBeforeDays: {type: integer, minimum: 0, maximum: 365, description: 'Days before expiry, at most 60 unless the certificate is signed manually. Zero for automatic timing.'}
+                renewBeforeDays: {type: integer, minimum: 0, maximum: 365, description: 'Days before expiry within renewalTimingRange. Zero for automatic timing unless signed manually.'}
                 currentRenewBeforeDays: {type: integer, minimum: 0, description: The days shown when the change was started.}
       responses:
         '204': {description: 'Changed, or the days were already the requested ones.'}
@@ -8801,7 +8950,7 @@ paths:
             Vernimp-Request-Code: {schema: {type: string, pattern: '^[A-HJ-NP-Z2-9]{10}$'}, description: Optional one-use request code for the local user. Expires after ten minutes.}
             Vernimp-Request-Destinations:
               schema: {type: string, pattern: '^auto(,windows_store)?(,windows_ldaps)?(,iis)?(,rdp_listener)?(,rdgw)?(,winrm_https)?(,sstp)?(,rds_role)?$'}
-              description: Optional Windows request hints with the code. Missing or invalid means auto only.
+              description: Optional Windows request hints with the code. Only auto means that suggestions are off for this host. Missing or invalid means auto only.
             Vernimp-Request-Inventory:
               schema: {type: string, pattern: '^[0-9a-f]{64}$'}
               description: Optional scope for a Windows proposal. Bound to this enrollment and inspection. Omit proposals if absent or malformed.
@@ -8823,7 +8972,7 @@ paths:
             Vernimp-Request-Code: {schema: {type: string, pattern: '^[A-HJ-NP-Z2-9]{10}$'}, description: Optional one-use request code for the local user. Expires after ten minutes.}
             Vernimp-Request-Destinations:
               schema: {type: string, pattern: '^auto(,windows_store)?(,windows_ldaps)?(,iis)?(,rdp_listener)?(,rdgw)?(,winrm_https)?(,sstp)?(,rds_role)?$'}
-              description: Optional Windows request hints with the code. Missing or invalid means auto only.
+              description: Optional Windows request hints with the code. Only auto means that suggestions are off for this host. Missing or invalid means auto only.
             Vernimp-Request-Inventory:
               schema: {type: string, pattern: '^[0-9a-f]{64}$'}
               description: Optional scope for a Windows proposal. Bound to this enrollment and inspection. Omit proposals if absent or malformed.
@@ -12614,6 +12763,34 @@ components:
               pattern: '^[a-f0-9]{64}$'
             rows:
               type: integer
+    SearchKind:
+      type: string
+      enum: [certificate, consumer, service, monitored_endpoint, host, connection, request, job, alert, approval, ca_profile, dns_profile, team, notification_channel]
+    SearchResult:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: {type: string, description: ID of the object. For a service this is the binding ID.}
+        name: {type: string, description: Its name. The host and port of the matching endpoint for a service and the title for an alert.}
+        detail: {type: string, description: The value that matched or places the object. For a service the consumer and certificate.}
+        environment: {type: string, enum: [lab, staging, production, unassigned]}
+        state: {type: string, description: State of a host or work item and severity of an alert. Left out for an active standing approval because its scope is not checked here.}
+        type: {type: string, description: 'Kind of job, request, CA, DNS provider or channel, condition of an alert, or action of an approval.'}
+        archived: {type: boolean, description: An archived certificate.}
+        version:
+          type: object
+          additionalProperties: false
+          description: The newest certificate version that matched by fingerprint or serial number.
+          required: [id, number, matched]
+          properties:
+            id: {type: string}
+            number: {type: integer, minimum: 1}
+            matched: {type: string, enum: [fingerprint, serial]}
+        consumerId: {type: string, description: Consumer of a service.}
+        certificateId: {type: string}
+        objectType: {type: string, description: Type of the object an alert is about.}
+        objectId: {type: string}
     BackupStatus:
       type: object
       additionalProperties: false
@@ -12735,6 +12912,16 @@ components:
           type: boolean
           default: false
           description: Preview for an ACME preauthorized-only certificate. Only with an ACME caProfileId. No DNS challenge is planned.
+    RenewalTimingRange:
+      type: object
+      additionalProperties: false
+      description: Inclusive whole days before expiry for the current version. Before issuance and for manual CSR preparation the range is 1 to 365. When only automatic timing fits, both bounds are zero and reason explains why. Omitted for ACME client and external CSR enrollments.
+      required: [min, max, automaticOnly]
+      properties:
+        min: {type: integer, minimum: 0, maximum: 365}
+        max: {type: integer, minimum: 0, maximum: 365}
+        automaticOnly: {type: boolean}
+        reason: {type: string}
     RenewalWindow:
       type: object
       nullable: true
@@ -13313,7 +13500,7 @@ components:
               fresh: {type: boolean}
         recentConfirmation:
           type: object
-          description: A successful interactive approval confirmation for a local or Microsoft account. It lasts ten minutes from confirmedAt in the same session and role. Reuse does not extend it. It can confirm multiple separately submitted approvals unless confirmationRules marks the action fresh. Standing approvals, reconfirm_standing, remove_end_date, export_key and initialize_binding cannot use it. A local renewalConfirm choice can separately confirm eligible standing approvals. Sign-in choices never open this window. LDAP sessions never return or use it.
+          description: A successful interactive approval confirmation for a local or Microsoft account. It lasts ten minutes from confirmedAt in the same session and role. Reuse does not extend it. It can confirm multiple separately submitted approvals unless confirmationRules marks the action fresh. Standing approvals, reconfirm_standing, remove_end_date, export_key, initialize_binding and certificate_delete cannot use it. A local renewalConfirm choice can separately confirm eligible standing approvals. Sign-in choices never open this window. LDAP sessions never return or use it.
           additionalProperties: false
           required: [method, confirmedAt, expiresAt]
           properties:
@@ -15059,6 +15246,42 @@ components:
         templates:
           type: array
           items: {$ref: '#/components/schemas/CertificateTemplate'}
+    CertificateDeletion:
+      type: object
+      additionalProperties: false
+      required: [certificateId, name, versions, keys, monitoredEndpoints, holds, review]
+      properties:
+        certificateId: {type: string}
+        name: {type: string}
+        versions:
+          type: array
+          description: The issued versions, newest first. Their records stay. Their private keys do not.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, number, fingerprint, serial, notAfter, valid]
+            properties:
+              id: {type: string}
+              number: {type: integer}
+              fingerprint: {type: string}
+              serial: {type: string}
+              notAfter: {type: string, format: date-time}
+              valid: {type: boolean, description: Neither expired nor known to be revoked. Copies of it stay valid at the CA after the deletion.}
+        keys: {type: integer, description: 'Private keys in the vault that are deleted, including those of orders and signing requests that never became a version.'}
+        monitoredEndpoints: {type: integer, description: Monitored endpoints that stay monitored without a certificate to compare with.}
+        holds:
+          type: array
+          description: What has to be resolved before the certificate can be deleted. Empty when nothing is in the way.
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, message]
+            properties:
+              kind:
+                type: string
+                enum: [not_archived, binding, binding_switch, job, ca_order, certificate_request, signing_request, enrollment, approval, console_certificate, notification_rule]
+              message: {type: string, description: What it is and where to resolve it.}
+        review: {type: string, description: Binds the deletion to this name and these versions and keys.}
     Certificate:
       type: object
       additionalProperties: false
@@ -15111,6 +15334,8 @@ components:
           type: string
         renewBeforeDays:
           type: integer
+        renewalTimingRange:
+          $ref: '#/components/schemas/RenewalTimingRange'
         paused:
           type: boolean
         state:
@@ -15143,6 +15368,7 @@ components:
           enum: [renew, deliver, both]
           description: Which part of the next unattended cycle lacks approval. Only present when approvalNeededBy is set.
         archived: {type: boolean, description: Removed from active inventory with scheduling paused. Restoring leaves scheduling paused.}
+        deleted: {type: boolean, description: Deleted permanently. Only the history is left and its name is free. Omitted otherwise. Lists never include deleted certificates.}
         currentVersion:
           type: integer
         verifiedBindings:
@@ -15209,7 +15435,7 @@ components:
         caProfileId: {type: string}
         dnsProfileIds: {type: array, maxItems: 16, items: {type: string}}
         keyPolicy: {type: string, enum: [rsa-3072, ecdsa-p256, rsa-4096, ecdsa-p384]}
-        renewBeforeDays: {type: integer, minimum: 0, maximum: 60, description: Zero for automatic timing.}
+        renewBeforeDays: {type: integer, minimum: 0, maximum: 365, description: 'Zero for automatic timing or whole days within the original certificate’s renewalTimingRange. The issued revision is checked again against its own lifetime.'}
         names: {type: array, minItems: 1, maxItems: 100, items: {type: string}}
         templateId: {type: string}
         templateVersionId: {type: string}
@@ -15332,6 +15558,8 @@ components:
           type: string
         renewBeforeDays:
           type: integer
+        renewalTimingRange:
+          $ref: '#/components/schemas/RenewalTimingRange'
         paused:
           type: boolean
         state:
@@ -15364,6 +15592,7 @@ components:
           enum: [renew, deliver, both]
           description: Which part of the next unattended cycle lacks approval. Only present when approvalNeededBy is set.
         archived: {type: boolean, description: Removed from active inventory with scheduling paused. Restoring leaves scheduling paused.}
+        deleted: {type: boolean, description: Deleted permanently. Only the history is left and its name is free. Omitted otherwise. Lists never include deleted certificates.}
         currentVersion:
           type: integer
         verifiedBindings:
@@ -16002,7 +16231,7 @@ components:
             chainPem: {type: string}
         versionId:
           type: string
-          description: Exact version for ca_revoke, acme_revoke_version or export_key. Supply certificateId for the last two.
+          description: Exact version for ca_revoke, acme_revoke_version or export_key. Supply certificateId for the last two. certificate_delete takes certificateId alone.
         consumerId:
           type: string
         bindingId:
