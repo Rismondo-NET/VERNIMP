@@ -55,7 +55,10 @@ func CheckLocalChange(ctx context.Context, q store.Querier, actor store.User, ac
 		return u, authz.ErrRole
 	}
 	// A directory administrator cannot take away the last recovery password.
-	return u, mayDisable(ctx, q, u, true)
+	if err := mayDisable(ctx, q, u, true); err != nil {
+		return u, err
+	}
+	return u, requirePlatformAdmin(ctx, q, actor.ID)
 }
 
 // CheckAccountSession binds confirmation to the still-enabled actor inside
@@ -135,6 +138,12 @@ func (s *Service) ChangeLocal(ctx context.Context, actor store.User, token, acti
 			return err
 		}
 		if action == ChangeRole || action == RetireAccount {
+			if action == RetireAccount {
+				role = ""
+			}
+			if err := s.localRole(ctx, tx, id, role); err != nil {
+				return err
+			}
 			if approvals == nil {
 				return authz.ErrRole
 			}

@@ -118,6 +118,9 @@ func (f *Federation) ConfigureLDAP(ctx context.Context, actor string, config lda
 		defer credential.Zero()
 	}
 	return f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
+		if err := legacySettingsWrite(ctx, tx); err != nil {
+			return err
+		}
 		old, err := store.GetLDAPSignIn(ctx, tx)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
@@ -207,6 +210,9 @@ func (f *Federation) SetLDAPActive(ctx context.Context, actor string, version in
 		}
 		settings, err := readLDAPSettings(row)
 		if err != nil {
+			return err
+		}
+		if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
 			return err
 		}
 		if err := f.maySetLDAPActive(ctx, tx, settings, active); err != nil {
@@ -329,6 +335,18 @@ func (f *Federation) TestLDAP(ctx context.Context, actor, token, source, login s
 		if row.Version != s.Version || row.Config != s.Config {
 			return settingConflict("LDAP settings changed during the test; test again")
 		}
+		target, err := store.AccessTarget(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if target != "" {
+			if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
+				return err
+			}
+			if _, err := resolveLDAP(ctx, tx, s, &who); err != nil {
+				return err
+			}
+		}
 		config, err := json.Marshal(ldapStoredConfig{Config: s.Directory, GroupIDs: who.GroupIDs})
 		if err != nil {
 			return err
@@ -375,15 +393,17 @@ func (f *Federation) LoginLDAP(ctx context.Context, login string, password vault
 		return Session{}, err
 	}
 	who, err := f.checkLDAP(ctx, s, login, password, false)
-	if err == ldap.NoRole {
+	var session Session
+	unassigned := err == ldap.NoRole
+	if err == nil {
+		session, err = f.openLDAPSession(ctx, s, who, source)
+	}
+	if unassigned || err == errNoLDAPAssignment {
+		err = ldap.NoRole
 		// A valid bind without a mapping ends any access that identity had.
 		if clearErr := f.dropLDAPAccess(ctx, s.Version, who.Subject); clearErr != nil {
 			err = clearErr
 		}
-	}
-	var session Session
-	if err == nil {
-		session, err = f.openLDAPSession(ctx, s, who, source)
 	}
 	f.Service.count(err == nil, keys...)
 	if err != nil {
@@ -424,6 +444,9 @@ func (f *Federation) dropLDAPAccess(ctx context.Context, version int64, subject 
 		if err := store.DeleteUserSessions(ctx, tx, u.ID); err != nil {
 			return err
 		}
+		if err := f.Service.snapshot(ctx, tx, u.ID, nil); err != nil {
+			return err
+		}
 		if err := store.ClearDirectoryVerification(ctx, tx, u.ID); err != nil {
 			return err
 		}
@@ -438,6 +461,10 @@ func (f *Federation) openLDAPSession(ctx context.Context, s LDAPSettings, who ld
 	}
 	err = f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
 		if err := f.ldapVersionStill(ctx, tx, s.Version); err != nil {
+			return err
+		}
+		claims, err := resolveLDAP(ctx, tx, s, &who)
+		if err != nil {
 			return err
 		}
 		u, err := store.GetUserByIdentity(ctx, tx, store.LDAPIdentityTenant, who.Subject)
@@ -466,6 +493,9 @@ func (f *Federation) openLDAPSession(ctx context.Context, s LDAPSettings, who ld
 				}
 				u.IDPLogin = who.Login
 			}
+		}
+		if err := f.Service.snapshot(ctx, tx, u.ID, claims); err != nil {
+			return err
 		}
 		groups := make([]string, 0, len(who.MatchedGroups))
 		for _, matched := range who.MatchedGroups {
@@ -506,13 +536,14 @@ func (f *Federation) ReauthenticateLDAP(ctx context.Context, user store.User, to
 	if who.Subject != "" && who.Subject != user.IDPSubject {
 		err = ldap.AccountRestriction
 	}
-	if err == ldap.NoRole {
+	if err == nil {
+		err = f.confirmLDAP(ctx, s, user, who, token, source, purpose)
+	}
+	if err == ldap.NoRole || err == errNoLDAPAssignment {
+		err = ldap.NoRole
 		if clearErr := f.dropLDAPAccess(ctx, s.Version, user.IDPSubject); clearErr != nil {
 			err = clearErr
 		}
-	}
-	if err == nil {
-		err = f.confirmLDAP(ctx, s, user, who, token, source, purpose)
 	}
 	f.Service.count(err == nil, keys...)
 	var reason ldap.Cause
@@ -536,6 +567,13 @@ func (f *Federation) confirmLDAP(ctx context.Context, settings LDAPSettings, ori
 		}
 		if user.IDPSubject != who.Subject {
 			return ldap.AccountRestriction
+		}
+		claims, err := resolveLDAP(ctx, tx, settings, &who)
+		if err != nil {
+			return err
+		}
+		if err := f.Service.snapshot(ctx, tx, user.ID, claims); err != nil {
+			return err
 		}
 		if err := f.Service.directoryFacts(ctx, tx, &user, who.Login, who.Role); err != nil {
 			return err

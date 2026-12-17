@@ -24,6 +24,14 @@ func accountSignInPolicy(ctx context.Context, q store.Querier, u store.User) (bo
 	if u.Disabled || !authz.ValidAccountRole(authz.Role(u.Role)) {
 		return false, 0, nil
 	}
+	if u.External() {
+		if err := checkProjection(ctx, q, u); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				return false, 0, nil
+			}
+			return false, 0, err
+		}
+	}
 	if UserSource(u) == SourceLDAP {
 		return store.GetLDAPSessionPolicy(ctx, q)
 	}
@@ -34,7 +42,8 @@ func accountSignInPolicy(ctx context.Context, q store.Querier, u store.User) (bo
 	if u.External() {
 		return settings.Active && u.IDPTenant == settings.TenantID, settings.SessionMinutes, nil
 	}
-	return !localRestricted(settings) || authz.Role(u.Role) == authz.Admin, 0, nil
+	allowed, err := localPolicy(ctx, q, u, localRestricted(settings))
+	return allowed, 0, err
 }
 
 // CheckMCPAccount applies the current console sign-in policy and the directory
