@@ -174,7 +174,8 @@ func (f fixture) pack(t *testing.T) (Record, string) {
 	must(t, err)
 	snap, err := store.OpenSnapshot(f.ctx, snapshot)
 	must(t, err)
-	m := Manifest{FormatVersion: formatVersion, ServerVersion: "test", CreatedAt: f.clk.Now().UTC()}
+	// Exercise the authenticated pre-ledger format independently of Create.
+	m := Manifest{FormatVersion: preLedgerFormat, ServerVersion: "test", CreatedAt: f.clk.Now().UTC()}
 	m.SchemaVersion, err = store.SchemaVersion(f.ctx, snap.SQL())
 	must(t, err)
 	m.InstanceID, _, err = store.GetInstance(f.ctx, snap.SQL())
@@ -188,7 +189,7 @@ func (f fixture) pack(t *testing.T) (Record, string) {
 	path := filepath.Join(f.out, name)
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	must(t, err)
-	must(t, errors.Join(writeArchive(f.ctx, file, m, snapshot, anchor, f.vault), file.Close()))
+	must(t, errors.Join(writeArchive(f.ctx, file, m, snapshot, &sidecars{anchor: anchor}, f.vault), file.Close()))
 	st, err := os.Stat(path)
 	must(t, err)
 	return Record{CreatedAt: m.CreatedAt, Name: name, SizeBytes: st.Size(), ChainHead: m.ChainHead, Authenticated: true}, path
@@ -253,7 +254,7 @@ func TestRestoreRefusalsLeaveDestinationUntouched(t *testing.T) {
 		archive string
 		raw     []byte
 		m       Manifest
-		anchor  []byte
+		anchor  *sidecars
 	)
 	withBackupSlot(func() {
 		f = newFixture(t, "")

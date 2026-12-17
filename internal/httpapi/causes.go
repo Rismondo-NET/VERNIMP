@@ -340,6 +340,19 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", "Delivery is on hold"
 	case cause.NotificationChannelUnusable:
 		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", "Notification channel needs an edit"
+	case cause.ErasureLedgerInvalid, cause.ErasureWALUnconfirmed, cause.ErasuresAfterBackupUnknown:
+		// The sentence says what happened; the alert's message, with the
+		// backup time or the reason, follows as a fact.
+		title := map[string]string{
+			cause.ErasureLedgerInvalid:       "Record of deleted keys needs repair",
+			cause.ErasureWALUnconfirmed:      "Deleted key may remain on disk",
+			cause.ErasuresAfterBackupUnknown: "Deleted keys may be back after restore",
+		}[kind]
+		severity = "warning"
+		if kind == cause.ErasureLedgerInvalid {
+			severity = "error"
+		}
+		return newCause(cause.Cause{Code: kind, Evidence: map[string]any{"detail": a.Message}}, false, severity), severity, title
 	case "restored", "not_contacted_since_restore", "backup_stale":
 		title := map[string]string{"restored": "Restore quarantine", "not_contacted_since_restore": "Device not contacted since restore", "backup_stale": "Backup needed"}[kind]
 		return newCause(cause.Cause{Code: kind, Evidence: map[string]any{"detail": a.Message, "objectId": a.ObjectID}}, false, "warning"), "warning", title
