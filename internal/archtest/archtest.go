@@ -468,6 +468,7 @@ func checkGo(path string, src []byte) []Violation {
 	}
 	if !testSupport {
 		checkTenancy(path, file, imports, add)
+		checkProcessState(path, file, imports, add)
 	}
 
 	inHandlers := !isTest && strings.HasPrefix(path, "internal/httpapi/")

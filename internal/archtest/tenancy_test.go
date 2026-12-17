@@ -6,6 +6,23 @@ import (
 	"testing/fstest"
 )
 
+func TestReviewedBoundaryBypasses(t *testing.T) {
+	checkBoundary(t, RuleCellResolve, map[string]string{
+		"internal/app/monitoring.go":   `type g interface { Resolve(ID) }; func f(){g.Resolve(r,id)}`,
+		"internal/tenancy/registry.go": `func f(){pkg.Guard.Resolve(r,id)}`,
+	}, nil)
+	const db = "import db \"" + module + "internal/store\"\n"
+	checkBoundary(t, RuleStoreOpen, map[string]string{
+		"internal/lifecycle/raw.go":       `import raw "database/sql"; func f(){raw.Open("sqlite",path)}`,
+		"internal/lifecycle/connector.go": `import "database/sql"; func f(){sql.OpenDB(c)}`,
+		"internal/lifecycle/dot.go":       `import . "database/sql"; func f(){Open("sqlite",path)}`,
+		"internal/app/app.go":             db + `func (decoy) buildPlatform(){db.Open(ctx,path)}`,
+		"internal/tenancy/registry.go":    db + `func helper(){db.Open(ctx,path)}`,
+	}, map[string]string{
+		"internal/store/store.go": `import "database/sql";func openSQLite(){sql.Open("sqlite",dsn)}`,
+	})
+}
+
 func TestTenancyBoundaries(t *testing.T) {
 	clean(t, RuleStoreOpen, RulePlatformImport, RuleCellResolve)
 }
@@ -37,15 +54,15 @@ func checkBoundary(t *testing.T, rule string, bad, good map[string]string) {
 func TestStoreOpenBoundary(t *testing.T) {
 	const db = "import db \"" + module + "internal/store\"\n"
 	checkBoundary(t, RuleStoreOpen, map[string]string{
-		"internal/issuer/open.go":     db + `func open(){ db.Open(ctx, path) }`,
-		"internal/issuer/existing.go": db + `var acquire = db.OpenExisting`,
-		"internal/issuer/readonly.go": db + `func read(){ db.OpenReadOnly(ctx, path) }`,
-		"internal/issuer/snapshot.go": db + `var snapshot = db.OpenSnapshot`,
-		"internal/issuer/dot.go":      `import . "` + module + `internal/store"; var open = Open`,
-		"internal/app/app.go":         db + `func proveExistingKey(){ db.Open(ctx, path) }`,
-		"internal/backup/restore.go":  db + `func newPath(){ db.OpenSnapshot(ctx, path) }`,
+		"internal/issuer/open.go":      db + `func open(){ db.Open(ctx, path) }`,
+		"internal/issuer/existing.go":  db + `var acquire = db.OpenExisting`,
+		"internal/issuer/readonly.go":  db + `func read(){ db.OpenReadOnly(ctx, path) }`,
+		"internal/issuer/snapshot.go":  db + `var snapshot = db.OpenSnapshot`,
+		"internal/issuer/dot.go":       `import . "` + module + `internal/store"; var open = Open`,
+		"internal/app/app.go":          db + `func proveExistingKey(){ db.Open(ctx, path) }`,
+		"internal/backup/restore.go":   db + `func newPath(){ db.OpenSnapshot(ctx, path) }`,
+		"internal/tenancy/registry.go": db + `var open = db.Open`,
 	}, map[string]string{
-		"internal/tenancy/registry.go":         db + `var open = db.Open`,
 		"internal/backup/backup.go":            db + `func Create(){ db.OpenExisting(ctx, path) }`,
 		"internal/issuer/work.go":              db + `func work(){ db.GetTeam(ctx, q, id) }`,
 		"internal/issuer/file.go":              `import "os"; var open = os.Open`,
@@ -82,7 +99,9 @@ func TestCellResolveBoundary(t *testing.T) {
 	}, map[string]string{
 		"internal/app/app.go":               `func (a *App) RunUntilReload(){ a.registry.Resolve(id) }`,
 		"internal/edge/dispatch.go":         `func route(){ r.Resolve(id) }`,
-		"internal/issuer/plan.go":           `import plan "` + module + `internal/dnsplan"; func check(){ plan.Resolve(ctx, names, ps, cn); s.Guard.Resolve(ctx, host); g.Resolve(ctx, host) }`,
+		"internal/issuer/plan.go":           `import plan "` + module + `internal/dnsplan"; func check(){ plan.Resolve(ctx, names, ps, cn) }`,
+		"internal/lifecycle/objects.go":     `func check(){s.Guard.Resolve(ctx,host)}`,
+		"internal/authz/authz.go":           `func check(){g.Resolve(ctx,host)}`,
 		"internal/netguard/guard.go":        `func (g *Guard) Resolve(ctx C, host string) {}`,
 		"internal/tenancy/registry_test.go": `func test(){ r.Resolve(id) }`,
 	})

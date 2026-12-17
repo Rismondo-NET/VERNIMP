@@ -9,6 +9,19 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
+func TestForTenant(t *testing.T) {
+	var buf bytes.Buffer
+	root := New(&buf, slog.LevelInfo)
+	a, b := ForTenant(root, "combined"), ForTenant(root, "other")
+	a.Info("job finished")
+	b.Error("scheduler failed")
+	root.Info("process")
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 3 || !strings.Contains(lines[0], `"tenant_id":"combined"`) || !strings.Contains(lines[1], `"tenant_id":"other"`) || strings.Contains(lines[2], "tenant_id") {
+		t.Fatal("incorrect tenant attribution")
+	}
+}
+
 func TestLoggerRejectsSecrets(t *testing.T) {
 	const canary = "CANARY-log-71ac"
 	s := vault.SecretString(canary)

@@ -1,0 +1,68 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
+)
+
+func TestCombinedBackgroundLogs(t *testing.T) {
+	site := newInitializedSite(t)
+	a := site.open()
+	defer func() { requireDestination(t, a.Close()) }()
+	// An unregistered job exercises the engine's failure log without any I/O to a target.
+	_, _, err := a.Engine.Submit(t.Context(), engine.JobSpec{Kind: "test-unknown", IdempotencyKey: "unregistered"})
+	requireDestination(t, err)
+	if n, err := a.Engine.Tick(t.Context()); n != 1 || err != nil {
+		t.Fatalf("job: %d %v", n, err)
+	}
+	a.Engine.Wait()
+	a.Engine.CanRun = func(context.Context) (bool, error) { return false, errors.New("test gate unavailable") }
+	ctx, cancel := context.WithCancel(t.Context())
+	s := processwork.NewScheduler(site.clk)
+	stop := a.registerBackground(ctx, s, time.Second)
+	joined := make(chan struct{})
+	go func() { defer close(joined); s.Run(ctx) }()
+	defer func() { cancel(); <-joined; stop() }()
+	eventually(t, "combined job and scheduler logs", func() bool {
+		var job, schedule bool
+		for _, line := range strings.Split(site.logs.String(), "\n") {
+			if strings.Count(line, `"tenant_id":"combined"`) != 1 {
+				continue
+			}
+			job = job || strings.Contains(line, `"msg":"job finished"`)
+			schedule = schedule || strings.Contains(line, `"msg":"engine tick failed"`)
+		}
+		return job && schedule
+	})
+}
+
+// Run each registration alone on the real scheduler for the clock-boundary tests.
+func (a *App) retryDestinationBackfill(parent context.Context) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	s := processwork.NewScheduler(a.Service.Clock)
+	g := s.Group(ctx)
+	defer g.Stop()
+	pass := a.destinationPass()
+	g.Add("destinations", 0, func(ctx context.Context) time.Duration {
+		d := pass(ctx)
+		if d == 0 {
+			cancel()
+		}
+		return d
+	})
+	s.Run(ctx)
+}
+
+func (a *App) monitorScheduler(ctx context.Context, interval time.Duration) func() {
+	s := processwork.NewScheduler(a.Service.Clock)
+	g := s.Group(ctx)
+	g.Every("heartbeat", 0, 5*time.Second, a.heartbeatPass(interval))
+	return func() { defer g.Stop(); s.Run(ctx) }
+}

@@ -17,19 +17,22 @@ const (
 type storeOwner struct{ file, function, opener string }
 
 var storeOwners = map[storeOwner]string{
-	{"internal/app/app.go", "buildPlatform", "Open"}:                           "own the combined database under the instance lock",
-	{"internal/app/app.go", "proveExistingKey", "OpenReadOnly"}:                "prove the KEK before any database changes",
-	{"cmd/vernimpd/backup.go", "checkExternalBackup", "OpenReadOnly"}:          "offline backup preflight",
-	{"internal/backup/backup.go", "Create", "OpenExisting"}:                    "back up an existing live installation without migrations",
-	{"internal/backup/backup.go", "describe", "OpenSnapshot"}:                  "read the backup manifest from the copy",
-	{"internal/backup/issuingca.go", "proveIssuingCAKeys", "OpenSnapshot"}:     "verify issuing keys against the snapshot",
-	{"internal/backup/restore.go", "proveKey", "OpenSnapshot"}:                 "check the restore key before installation",
-	{"internal/backup/restore.go", "markRestore", "OpenExisting"}:              "mark the restored database",
-	{"internal/backup/update.go", "markUpdateRollback", "OpenExisting"}:        "mark the rolled back database",
-	{"internal/installer/native_linux.go", "databaseInstance", "OpenSnapshot"}: "check the copied installation identity",
-	{"internal/updater/helper.go", "classifyLive", "OpenReadOnly"}:             "compare the live head during update recovery",
-	{"internal/rehearsal/source.go", "seed", "Open"}:                           "build an isolated rehearsal source",
-	{"internal/rehearsal/rehearsal.go", "inspect", "OpenSnapshot"}:             "verify the isolated restore",
+	// The registry currently receives open handles; no function there opens one.
+	{"internal/store/store.go", "openSQLite", "sql.Open"}:                                "open the configured SQLite connection",
+	{"internal/store/store.go", "OpenMigrationReference", "sql.Open"}:                    "construct the reference schema",
+	{"internal/app/app.go", "(*App).buildPlatform", "Open"}:                              "own the combined database under the instance lock",
+	{"internal/app/app.go", "proveExistingKey", "OpenReadOnly"}:                          "prove the KEK before any database changes",
+	{"cmd/vernimpd/backup.go", "checkExternalBackup", "OpenReadOnly"}:                    "offline backup preflight",
+	{"internal/backup/backup.go", "Create", "OpenExisting"}:                              "back up an existing live installation without migrations",
+	{"internal/backup/backup.go", "describe", "OpenSnapshot"}:                            "read the backup manifest from the copy",
+	{"internal/backup/issuingca.go", "proveIssuingCAKeys", "OpenSnapshot"}:               "verify issuing keys against the snapshot",
+	{"internal/backup/restore.go", "proveKey", "OpenSnapshot"}:                           "check the restore key before installation",
+	{"internal/backup/restore.go", "markRestore", "OpenExisting"}:                        "mark the restored database",
+	{"internal/backup/update.go", "markUpdateRollback", "OpenExisting"}:                  "mark the rolled back database",
+	{"internal/installer/native_linux.go", "linuxHost.databaseInstance", "OpenSnapshot"}: "check the copied installation identity",
+	{"internal/updater/helper.go", "classifyLive", "OpenReadOnly"}:                       "compare the live head during update recovery",
+	{"internal/rehearsal/source.go", "seed", "Open"}:                                     "build an isolated rehearsal source",
+	{"internal/rehearsal/rehearsal.go", "inspect", "OpenSnapshot"}:                       "verify the isolated restore",
 }
 
 func installationPackage(p string) bool {
@@ -44,7 +47,7 @@ func installationPackage(p string) bool {
 }
 
 func checkTenancyImport(file, path, local string, pos token.Pos, add func(string, token.Pos, string)) {
-	if path == module+"internal/store" && local == "." {
+	if (path == module+"internal/store" || path == "database/sql") && local == "." {
 		add(RuleStoreOpen, pos, "dot import hides database openers")
 	}
 	if !installationPackage(path) {
@@ -57,23 +60,56 @@ func checkTenancyImport(file, path, local string, pos token.Pos, add func(string
 	add(RulePlatformImport, pos, "receive bound dependencies instead of importing "+path)
 }
 
-func storeOpener(name string) bool {
-	switch name {
-	case "Open", "OpenExisting", "OpenReadOnly", "OpenSnapshot":
-		return true
+func storeOpener(path, name string) string {
+	switch path {
+	case module + "internal/store":
+		switch name {
+		case "Open", "OpenExisting", "OpenReadOnly", "OpenSnapshot":
+			return name
+		}
+	case "database/sql":
+		// Check the opener, not just literal drivers: the DSN or driver may
+		// be computed and the function itself may be passed as a value.
+		if name == "Open" || name == "OpenDB" {
+			return "sql." + name
+		}
 	}
-	return false
+	return ""
+}
+
+func ownerName(fn *ast.FuncDecl) string {
+	if fn.Recv == nil {
+		return fn.Name.Name
+	}
+	if len(fn.Recv.List) == 1 {
+		switch recv := fn.Recv.List[0].Type.(type) {
+		case *ast.Ident:
+			return recv.Name + "." + fn.Name.Name
+		case *ast.StarExpr:
+			if id, ok := recv.X.(*ast.Ident); ok {
+				return "(*" + id.Name + ")." + fn.Name.Name
+			}
+		}
+	}
+	return "" // Unrecognised methods never inherit a free function's exception.
 }
 
 // These are the two unrelated Resolve signatures present in the tree. Do
 // not exempt all two-argument expressions: Registry method expressions can
 // also have two arguments, including when the type is an alias.
-func networkResolve(sel *ast.SelectorExpr, argc int, imports map[string]string) bool {
+func networkResolve(file string, sel *ast.SelectorExpr, argc int, imports map[string]string) bool {
 	switch receiver := sel.X.(type) {
 	case *ast.Ident:
-		return argc == 4 && imports[receiver.Name] == module+"internal/dnsplan" || argc == 2 && receiver.Name == "g"
+		if argc == 4 && imports[receiver.Name] == module+"internal/dnsplan" {
+			return true
+		}
+		return argc == 2 && receiver.Name == "g" && (file == "internal/authz/authz.go" || file == "internal/netguard/destination.go")
 	case *ast.SelectorExpr:
-		return argc == 2 && receiver.Sel.Name == "Guard"
+		switch file {
+		case "internal/lifecycle/binding_endpoints.go", "internal/lifecycle/device_addresses.go", "internal/lifecycle/objects.go":
+			s, ok := receiver.X.(*ast.Ident)
+			return argc == 2 && ok && s.Name == "s" && receiver.Sel.Name == "Guard"
+		}
 	}
 	return false
 }
@@ -82,15 +118,15 @@ func checkTenancy(file string, src *ast.File, imports map[string]string, add fun
 	for _, decl := range src.Decls {
 		var name string
 		if fn, ok := decl.(*ast.FuncDecl); ok {
-			name = fn.Name.Name
+			name = ownerName(fn)
 		}
-		edge := file == "internal/app/app.go" && name == "RunUntilReload" || file[:strings.LastIndex(file, "/")+1] == "internal/edge/"
+		edge := file == "internal/app/app.go" && name == "(*App).RunUntilReload" || file[:strings.LastIndex(file, "/")+1] == "internal/edge/"
 		// Inspect references as well as calls, including method values.
 		var otherResolve *ast.SelectorExpr
 		ast.Inspect(decl, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.CallExpr:
-				if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Resolve" && networkResolve(sel, len(x.Args), imports) {
+				if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Resolve" && networkResolve(file, sel, len(x.Args), imports) {
 					otherResolve = sel
 				}
 			case *ast.SelectorExpr:
@@ -98,9 +134,11 @@ func checkTenancy(file string, src *ast.File, imports map[string]string, add fun
 					add(RuleCellResolve, x.Pos(), "resolve the cell only at the edge")
 				}
 				pkg, ok := x.X.(*ast.Ident)
-				if ok && imports[pkg.Name] == module+"internal/store" && storeOpener(x.Sel.Name) &&
-					file != "internal/tenancy/registry.go" && storeOwners[storeOwner{file, name, x.Sel.Name}] == "" {
-					add(RuleStoreOpen, x.Pos(), "use the bound database instead of store."+x.Sel.Name)
+				if ok {
+					opener := storeOpener(imports[pkg.Name], x.Sel.Name)
+					if opener != "" && storeOwners[storeOwner{file, name, opener}] == "" {
+						add(RuleStoreOpen, x.Pos(), "use the bound database instead of "+pkg.Name+"."+x.Sel.Name)
+					}
 				}
 			}
 			return true
