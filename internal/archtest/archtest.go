@@ -50,6 +50,11 @@ const (
 	// the service, the engine or the deployer directly, or writes to the store,
 	// would be a route that applies those rules by itself, and routes diverge.
 	RuleEntry = "single-entry"
+	// RuleRouteScope requires an explicit classification (scope and source) at
+	// each route, agent action, protocol entry and MCP tool, and refuses HTTP
+	// servers, muxes and pattern registrations outside the classified places
+	// (route_scope.go). The inventory test in internal/httpapi checks the values.
+	RuleRouteScope = "route-scope"
 	// RuleShipped keeps the test doubles and the development server out of what is
 	// installed: no package a shipped command reaches, however indirectly, may
 	// import them. They hold fake directories and CAs, and a guard that lets
@@ -464,7 +469,15 @@ func checkGo(path string, src []byte) []Violation {
 	adapterSource := strings.HasPrefix(path, "internal/adapters/") && !isTest &&
 		!strings.HasPrefix(path[strings.LastIndex(path, "/")+1:], "write")
 
+	shipped := shippedSource(path)
+
 	ast.Inspect(file, func(n ast.Node) bool {
+		if inHandlers {
+			checkRouteScope(n, add)
+		}
+		if shipped {
+			checkListeners(path, n, imports, add)
+		}
 		switch x := n.(type) {
 		case *ast.SelectorExpr:
 			pkg, _ := x.X.(*ast.Ident)
