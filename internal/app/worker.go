@@ -62,12 +62,7 @@ func (a *App) startWorker() (*http.Server, <-chan error, error) {
 }
 
 func (a *App) sweepWorkers(ctx context.Context) {
-	for ctx.Err() == nil {
-		if err := a.Service.Workers.Sweep(ctx); err != nil && ctx.Err() == nil {
-			a.Log.Error("worker channel sweep failed")
-		}
-		if err := a.Service.Clock.Sleep(ctx, 10*time.Second); err != nil {
-			return
-		}
+	if err := a.Service.Workers.Sweep(ctx); err != nil && ctx.Err() == nil {
+		a.Log.Error("worker channel sweep failed")
 	}
 }

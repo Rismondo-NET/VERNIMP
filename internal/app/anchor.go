@@ -254,14 +254,8 @@ func (a *App) anchorUnusable(ctx context.Context, lines int) error {
 	return a.raiseChain(ctx, msg)
 }
 
-// keepAnchoring stores the head at intervals until ctx ends.
-func (a *App) keepAnchoring(ctx context.Context) {
-	for {
-		if err := a.Service.Clock.Sleep(ctx, anchorEvery); err != nil {
-			return
-		}
-		if err := a.writeAnchor(ctx); err != nil && ctx.Err() == nil {
-			a.Log.Error("storing the audit head failed", "error", err.Error())
-		}
+func (a *App) anchorPass(ctx context.Context) {
+	if err := a.writeAnchor(ctx); err != nil && ctx.Err() == nil {
+		a.Log.Error("storing the audit head failed", "error", err.Error())
 	}
 }

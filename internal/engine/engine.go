@@ -23,6 +23,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -225,6 +226,7 @@ type Engine struct {
 	// Random returns [0,1) for jitter.
 	Random func() float64
 
+	share     *processwork.Share
 	handlers  map[string]Handler
 	mu        sync.Mutex
 	inflight  map[string]string // job id -> lock key of the jobs running in this process
@@ -234,7 +236,12 @@ type Engine struct {
 
 // New builds an engine.
 func New(db *store.DB, clk clock.Clock, aud *audit.Writer, log *slog.Logger) *Engine {
-	return &Engine{DB: db, Clock: clk, Audit: aud, Log: log, Policy: DefaultPolicy, Concurrency: 4,
+	return NewWithBudget(db, clk, aud, log, new(processwork.Budget))
+}
+
+// NewWithBudget registers one cell with the daemon's job and device limits.
+func NewWithBudget(db *store.DB, clk clock.Clock, aud *audit.Writer, log *slog.Logger, budget *processwork.Budget) *Engine {
+	return &Engine{DB: db, Clock: clk, Audit: aud, Log: log, Policy: DefaultPolicy, Concurrency: processwork.Capacity, share: budget.Register(),
 		Random: rand.Float64, handlers: map[string]Handler{}, inflight: map[string]string{}}
 }
 
@@ -604,6 +611,7 @@ func (e *Engine) NextDue(ctx context.Context) (time.Time, bool, error) {
 func (e *Engine) Tick(ctx context.Context) (int, error) {
 	jobs, err := e.due(ctx)
 	if err != nil || len(jobs) == 0 {
+		e.share.Withdraw()
 		return 0, err
 	}
 	workers := max(e.Concurrency, 1)
@@ -615,7 +623,11 @@ func (e *Engine) Tick(ctx context.Context) (int, error) {
 		_, alreadyRunning := e.inflight[j.ID]
 		busy := alreadyRunning || e.lockHeld(j.LockKey)
 		if !full && !busy {
-			e.inflight[j.ID] = j.LockKey
+			if e.share.Try() {
+				e.inflight[j.ID] = j.LockKey
+			} else {
+				full = true
+			}
 		}
 		e.mu.Unlock()
 		if full {
@@ -625,15 +637,8 @@ func (e *Engine) Tick(ctx context.Context) (int, error) {
 			continue
 		}
 		started++
-		finish := func() {
-			e.mu.Lock()
-			delete(e.inflight, j.ID)
-			e.mu.Unlock()
-		}
 		if workers == 1 {
-			err := e.runSafely(ctx, j)
-			finish()
-			if err != nil {
+			if err := e.runAdmitted(ctx, j); err != nil {
 				errs = append(errs, err)
 			}
 			continue
@@ -641,14 +646,24 @@ func (e *Engine) Tick(ctx context.Context) (int, error) {
 		e.running.Add(1)
 		go func() {
 			defer e.running.Done()
-			err := e.runSafely(ctx, j)
-			finish()
-			if err != nil && ctx.Err() == nil {
+			if err := e.runAdmitted(ctx, j); err != nil && ctx.Err() == nil {
 				e.Log.Error("job pass failed", "job", j.ID, "kind", j.Kind, "error", err.Error())
 			}
 		}()
 	}
 	return started, errors.Join(errs...)
+}
+
+// Keep cleanup scoped to one job, even for inline ticks. Release admission
+// after runSafely's device unlock and before the worker signals completion.
+func (e *Engine) runAdmitted(ctx context.Context, j Job) error {
+	defer func() {
+		e.mu.Lock()
+		e.share.Release()
+		delete(e.inflight, j.ID)
+		e.mu.Unlock()
+	}()
+	return e.runSafely(ctx, j)
 }
 
 // TryReadLock reserves the same lock used by a job for a synchronous read.
@@ -690,6 +705,12 @@ func (e *Engine) lockHeld(key string) bool {
 // context first; the jobs leave their open intents for the next start.
 func (e *Engine) Wait() { e.running.Wait() }
 
+// Stop releases this engine's share. The caller must first join its tickers.
+func (e *Engine) Stop() {
+	e.Wait()
+	e.share.Close()
+}
+
 // Running reports how many jobs are running in this process.
 func (e *Engine) Running() int {
 	e.mu.Lock()
@@ -701,6 +722,8 @@ func (e *Engine) Running() int {
 // failure, not the process's: the job is parked for a person with the panic as
 // its cause, and its open intent is reconciled when it is retried.
 func (e *Engine) runSafely(ctx context.Context, j Job) (err error) {
+	ctx, unlock := e.share.Begin(ctx)
+	defer unlock()
 	defer func() {
 		r := recover()
 		if r == nil {

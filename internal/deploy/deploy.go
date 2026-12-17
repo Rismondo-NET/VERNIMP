@@ -35,6 +35,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -446,10 +447,9 @@ func (d *Deployer) CheckDevicePort(ctx context.Context, conn store.ConnectionPro
 // another device than the one recorded, or as one another profile reaches.
 const ConditionDeviceIdentity = "device_identity"
 
-// checkIdentity reads what the device says it is. The first answer is recorded
-// for the profile (and takes the profile's jobs to the device's lock); every
-// later one must be the same, or the call is stopped with an alert before
-// anything is written.
+// checkIdentity validates and persists the authenticated identity before a
+// target escapes. The local queue stays keyed by profile even on first contact.
+// Hold the additional process lock through the end of the entire job pass.
 func (d *Deployer) checkIdentity(ctx context.Context, conn store.ConnectionProfile, t adapters.Target) error {
 	a, err := d.Adapters.Get(conn.Adapter)
 	if err != nil {
@@ -464,7 +464,15 @@ func (d *Deployer) checkIdentity(ctx context.Context, conn store.ConnectionProfi
 		}
 		return err
 	}
+	if said == "" {
+		return remote.Errorf(remote.Terminal, "the device did not report an identity")
+	}
 	identity := conn.Adapter + ":" + said
+	if conn.DeviceIdentity == "" || conn.DeviceIdentity == identity {
+		if err := processwork.LockDevice(ctx, identity); err != nil {
+			return err
+		}
+	}
 	stop := func(code, message string, evidence map[string]any) error {
 		if err := d.Audit.RaiseAlert(ctx, d.DB.SQL(), "connection_profile", conn.ID, ConditionDeviceIdentity, message); err != nil {
 			return err

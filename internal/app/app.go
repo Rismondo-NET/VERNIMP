@@ -48,9 +48,11 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/logging"
 	"github.com/Rismondo-NET/VERNIMP/internal/monitor"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/notify"
+	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -219,6 +221,7 @@ type App struct {
 	Platform      *tenancy.Platform
 	*tenancy.Cell // the one cell wired for the daemon and offline commands
 	registry      *tenancy.Registry
+	budget        processwork.Budget
 	Issuer        *acme.Issuer
 	Deployer      *deploy.Deployer
 	Approvals     *approval.Service
@@ -401,7 +404,8 @@ func (a *App) buildPlatform(ctx context.Context, opt Options) error {
 func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments, scanAllowlist netguard.AddressList, defaultURL, publicURL string) error {
 	cfg, platform, cell := a.Config, a.Platform, a.Cell
 	db, keys, aud := cell.DB, cell.Keys, cell.Audit
-	clk, log := opt.Clock, opt.Log
+	clk, log := opt.Clock, logging.ForTenant(opt.Log, string(cell.ID))
+	a.Log = log
 	if len(opt.PersistentAdapters) != 0 {
 		list := make([]adapters.Adapter, 0, len(opt.PersistentAdapters))
 		for _, factory := range opt.PersistentAdapters {
@@ -411,7 +415,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	}
 	guard := &netguard.Guard{LoopbackForTests: opt.LoopbackForTests}
 	envs.LiveDevices = &authz.DeviceNetworks{}
-	eng := engine.New(db, clk, aud, log)
+	eng := engine.NewWithBudget(db, clk, aud, log, &a.budget)
 	eng.CanRun = func(ctx context.Context) (bool, error) {
 		paused, err := backup.Quarantined(ctx, db.SQL())
 		return !paused, err
@@ -634,7 +638,7 @@ func (a *App) installBootstrap(ctx context.Context) error {
 
 // Close releases the database.
 func (a *App) Close() error {
-	a.Engine.Wait()
+	a.Engine.Stop()
 	// The refusals counted but not yet written are written now.
 	flushErr := a.Audit.Flush(context.Background(), true)
 	anchorErr := a.writeAnchor(context.Background())
@@ -725,38 +729,14 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 		a.consoleListener.Store(tcp.Addr().(*net.TCPAddr))
 	}
 	var wg sync.WaitGroup
-	monitor := a.monitorScheduler(ctx, interval)
-	wg.Add(1)
-	go func() { defer wg.Done(); monitor() }()
-	wg.Go(func() { a.retryDestinationBackfill(ctx) })
+	scheduler := processwork.NewScheduler(a.Service.Clock)
+	stopCell := a.registerBackground(ctx, scheduler, interval)
+	wg.Go(func() { scheduler.Run(ctx) })
 	if a.updateGate != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); a.checkUpdates(ctx) }()
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		a.Service.Run(ctx, interval)
-	}()
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		a.Service.Notifications.Run(ctx, interval, func(error) { a.Log.Error("notification scheduler failed") })
-	}()
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		a.keepAnchoring(ctx)
-	}()
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		a.watchSignInCertificate(ctx)
-	}()
-	if a.Service.Workers != nil {
-		wg.Add(1)
-		go func() { defer wg.Done(); a.sweepWorkers(ctx) }()
-	}
+	wg.Go(func() { a.watchSignInCertificate(ctx) })
 	if a.Config.TLSCert == "" || a.Config.WorkerListen != "" {
 		wg.Add(1)
 		go func() {
@@ -798,7 +778,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 		<-workerDone
 	}
 	wg.Wait()
-	a.Engine.Wait()
+	stopCell()
 	err = errors.Join(err, workerErr)
 	return reload && process.Err() == nil && err == nil, err
 }
