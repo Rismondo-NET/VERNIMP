@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -33,22 +34,29 @@ func newSplit(t *testing.T, ids ...string) splitLab {
 	must(t, store.SetDatabaseRole(f.ctx, f.db.SQL(), combined, preparing))
 	must(t, store.SetDatabaseRole(f.ctx, f.db.SQL(), preparing, store.DatabaseRole{Role: "platform"}))
 	for _, id := range ids {
-		c := newFixture(t, "")
-		must(t, store.SetDatabaseRole(f.ctx, c.db.SQL(), combined, store.DatabaseRole{Role: "tenant", TenantID: id, PlatformInstanceID: f.id}))
-		schema, err := store.SchemaVersion(f.ctx, c.db.SQL())
-		must(t, err)
-		must(t, store.CreateTenant(f.ctx, f.db.SQL(), store.Tenant{ID: id, Name: id, Created: f.clk.Now(), SchemaVersion: schema}))
-		// Independently generated tenant keys are also available as fixture files
-		// so the original single-file Restore can be exercised without exporting a ring.
-		key := vault.NewSecret(c.key)
-		envelope, err := f.vault.Seal(hex.EncodeToString([]byte(id))+":1", "tenant-kek/v1", key)
-		key.Zero()
-		must(t, err)
-		must(t, store.CreateTenantKey(f.ctx, f.db.SQL(), id, 1, envelope, f.clk.Now()))
-		l.tenants[id] = c
-		l.opt.cells[id] = setCell{db: c.db, aud: c.aud, generation: 1}
+		l.addTenant(t, id)
 	}
 	return l
+}
+
+func (l splitLab) addTenant(t *testing.T, id string) {
+	t.Helper()
+	f := l.fixture
+	combined := store.DatabaseRole{Role: "combined"}
+	c := newFixture(t, "")
+	must(t, store.SetDatabaseRole(f.ctx, c.db.SQL(), combined, store.DatabaseRole{Role: "tenant", TenantID: id, PlatformInstanceID: f.id}))
+	schema, err := store.SchemaVersion(f.ctx, c.db.SQL())
+	must(t, err)
+	must(t, store.CreateTenant(f.ctx, f.db.SQL(), store.Tenant{ID: id, Name: id, Created: f.clk.Now(), SchemaVersion: schema}))
+	// Independently generated tenant keys are also available as fixture files
+	// so the original single-file Restore can be exercised without exporting a ring.
+	key := vault.NewSecret(c.key)
+	envelope, err := f.vault.Seal(hex.EncodeToString([]byte(id))+":1", "tenant-kek/v1", key)
+	key.Zero()
+	must(t, err)
+	must(t, store.CreateTenantKey(f.ctx, f.db.SQL(), id, 1, envelope, f.clk.Now()))
+	l.tenants[id] = c
+	l.opt.cells[id] = setCell{db: c.db, aud: c.aud, generation: 1}
 }
 
 func (l splitLab) run(t *testing.T, want error) {
@@ -74,12 +82,16 @@ func (l splitLab) latest(t *testing.T, state string) (store.BackupSet, []store.B
 	if state != "pending" {
 		manifest, err := makeManifest(sets[0].ID, l.id, rows)
 		must(t, err)
-		must(t, manifest.check(l.out, l.vault))
+		must(t, manifest.check(l.out, l.reader(sets[0].ID)))
 		if manifest.Complete != (state == "complete") {
 			t.Fatal("manifest disagrees with results")
 		}
 	}
 	return sets[0], rows
+}
+
+func (l splitLab) reader(id string) *backupSet {
+	return &backupSet{platform: l.db, installation: l.vault, id: id, instance: l.id, opt: l.opt}
 }
 
 func (l splitLab) path(m store.BackupSetMember) string {
@@ -108,7 +120,7 @@ func TestBackupSetStandalone(t *testing.T) {
 	}
 	manifest, err := makeManifest(set.ID, l.id, members)
 	must(t, err)
-	if manifest.check(l.out, a.vault) == nil {
+	if manifest.check(l.out, &backupSet{installation: a.vault}) == nil {
 		t.Fatal("tenant authenticated set")
 	}
 	for _, m := range members {
@@ -205,13 +217,25 @@ func TestBackupSetFailureIsLocal(t *testing.T) {
 		check(a, "open", i)
 		check(b, "", 0)
 	}
+	other := b.dbPath + ".audit-anchor"
+	must(t, os.Rename(other, other+".held"))
+	l.clk.Advance(time.Hour)
+	l.run(t, errIncomplete)
+	check(a, "open", 3)
+	check(b, "open", 1)
 	must(t, os.Rename(anchor+".held", anchor))
+	l.clk.Advance(time.Hour)
+	l.run(t, errIncomplete)
+	check(a, "closed", 3)
+	check(b, "open", 2)
+	check(l.fixture, "open", 4)
+	must(t, os.Rename(other+".held", other))
 	l.clk.Advance(time.Hour)
 	l.run(t, nil)
 	l.latest(t, "complete")
-	check(a, "closed", 2)
-	check(l.fixture, "closed", 2)
-	check(b, "", 0)
+	check(a, "closed", 3)
+	check(l.fixture, "closed", 4)
+	check(b, "closed", 2)
 }
 
 func (l splitLab) interrupt(t *testing.T, step string) {
@@ -294,18 +318,16 @@ func TestBackupSetReadback(t *testing.T) {
 	raw[len(raw)-1] ^= 1
 	must(t, os.WriteFile(path, raw, 0600))
 	l.run(t, errArchive)
+	l.checkPark(t, set.ID, "the publication evidence could not be verified", 1)
 	raw[len(raw)-1] ^= 1
 	must(t, os.WriteFile(path, raw, 0600))
 	name := l.path(members[0])
-	must(t, os.Rename(name, name+".away"))
-	l.run(t, os.ErrNotExist)
-	l.latest(t, "pending")
-	must(t, os.Rename(name+".away", name))
+	l.clk.Advance(time.Hour)
 	l.run(t, nil)
 	l.latest(t, "complete")
 	check := func(want error) {
 		t.Helper()
-		if err := verifySet(l.ctx, l.out, set.ID, l.id, l.vault, members); !errors.Is(err, want) {
+		if err := l.reader(set.ID).verifySet(l.ctx, members); !errors.Is(err, want) {
 			t.Fatalf("retained set check %v, want %v", err, want)
 		}
 	}
@@ -326,18 +348,238 @@ func TestBackupSetPendingEvidence(t *testing.T) {
 	l := newSplit(t, "amber", "blue")
 	l.interrupt(t, "Verified archive published:")
 	set, _ := l.latest(t, "pending")
-	opt := l.opt
-	opt.Out = t.TempDir()
-	if _, err := Create(l.ctx, opt); !errors.Is(err, store.ErrConflict) {
-		t.Fatal("resumed into a different directory")
-	}
 	orig, err := store.LastBackupIntent(l.ctx, l.db.SQL(), set.ID, "publish", "amber")
 	must(t, err)
 	must(t, store.BackupIntent(l.ctx, l.db.SQL(), set.ID, "publish", "amber", strings.Replace(orig, "\"Actor\":\"\"", "\"Actor\":\"different\"", 1), l.clk.Now()))
 	l.run(t, errArchive)
-	must(t, store.BackupIntent(l.ctx, l.db.SQL(), set.ID, "publish", "amber", orig, l.clk.Now()))
+	l.checkPark(t, set.ID, "the publication evidence could not be verified", 1)
+	l.clk.Advance(time.Hour)
 	l.run(t, nil)
 	l.latest(t, "complete")
+}
+
+// Rotate the synthetic platform's two fixture secrets and wrapped tenant keys.
+// The current key file is still the one used by Create for each new archive.
+func (l *splitLab) rotate(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "next")
+	key := randomKey(t, path)
+	v, err := vault.New(2, key)
+	clear(key)
+	must(t, err)
+	t.Cleanup(v.Zero)
+	must(t, v.AddKey(1, l.key))
+	must(t, (&keystore.Keystore{Vault: v, Clock: l.clk}).RewrapTenantKeys(l.ctx, l.db))
+	must(t, l.db.Tx(l.ctx, func(tx *sql.Tx) error {
+		for _, purpose := range []string{keystore.PurposeKEKCheck, keystore.PurposeCertificateKey} {
+			r, err := store.FirstSecret(l.ctx, tx, purpose)
+			if err != nil {
+				return err
+			}
+			next, err := v.Rewrap(r.ObjectID, r.Purpose, r.Sealed)
+			if err != nil {
+				return err
+			}
+			if _, err = tx.Exec(`UPDATE secrets SET key_version=?,wrapped_dek=?,ciphertext=? WHERE id=?`, next.KeyVersion, next.WrappedDEK, next.Ciphertext, r.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	l.opt.KEKVersion, l.opt.KEKFile = 2, path
+	l.opt.retained = map[uint32]*vault.Vault{1: l.vault}
+	l.vault = v
+}
+
+func TestBackupSetRotation(t *testing.T) {
+	limitBackup(t)
+	l := newSplit(t, "amber")
+	must(t, store.SetTenantRetention(l.ctx, l.db.SQL(), "amber", 1))
+	l.run(t, nil)
+	first, members := l.latest(t, "complete")
+	l.rotate(t)
+	old := l.reader(first.ID)
+	var err error
+	old.plan, err = store.LastBackupIntent(l.ctx, l.db.SQL(), first.ID, "plan", l.id)
+	must(t, err)
+	must(t, old.verifySet(l.ctx, members))
+	for _, m := range members {
+		a, err := old.prepared(l.ctx, m.Target)
+		must(t, err)
+		if a.KeyVersion != 1 {
+			t.Fatal("wrong publication verifier")
+		}
+	}
+	l.clk.Advance(48 * time.Hour)
+	l.run(t, nil)
+	second, newer := l.latest(t, "complete")
+	current := l.reader(second.ID)
+	current.opt.retained = nil
+	must(t, current.verifySet(l.ctx, newer))
+	current.plan, err = store.LastBackupIntent(l.ctx, l.db.SQL(), second.ID, "plan", l.id)
+	must(t, err)
+	a, err := current.prepared(l.ctx, "amber")
+	must(t, err)
+	if a.KeyVersion != 2 {
+		t.Fatal("new publication did not use rotated key")
+	}
+	if _, err := os.Stat(l.path(members[0])); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("expired member not pruned after rotation")
+	}
+	if _, err = memberFile(l.ctx, l.out, newer[0]); err != nil {
+		t.Fatal("rotated survivor missing")
+	}
+}
+
+func TestBackupSetMissingVerifier(t *testing.T) {
+	limitBackup(t)
+	l := newSplit(t, "amber")
+	must(t, store.SetTenantRetention(l.ctx, l.db.SQL(), "amber", 1))
+	l.run(t, nil)
+	first, members := l.latest(t, "complete")
+	l.rotate(t)
+	retained := l.opt.retained
+	l.opt.retained = nil
+	old := l.reader(first.ID)
+	var err error
+	old.plan, err = store.LastBackupIntent(l.ctx, l.db.SQL(), first.ID, "plan", l.id)
+	must(t, err)
+	check := func(err error) {
+		t.Helper()
+		if !errors.Is(err, missingSetKey(1)) || errors.Is(err, errArchive) || !strings.Contains(err.Error(), "installation key version 1 is unavailable") {
+			t.Fatal("missing key version not distinguished from damage")
+		}
+	}
+	check(old.verifySet(l.ctx, members))
+	_, err = old.prepared(l.ctx, "amber")
+	check(err)
+	l.clk.Advance(48 * time.Hour)
+	rec, err := Create(l.ctx, l.opt)
+	check(err)
+	if cause.Of(err).Code != "backup_retention_failed" || !rec.Authenticated {
+		t.Fatal("retention error hid a successful backup")
+	}
+	l.latest(t, "complete")
+	l.opt.retained = retained
+	must(t, l.reader(first.ID).verifySet(l.ctx, members))
+	l.clk.Advance(time.Hour)
+	l.run(t, nil)
+	if _, err = os.Stat(l.path(members[0])); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("retention did not recover")
+	}
+}
+
+func (l splitLab) checkPark(t *testing.T, id, reason string, n int) {
+	t.Helper()
+	q := l.db.SQL()
+	s, err := store.GetBackupSet(l.ctx, q, id)
+	must(t, err)
+	if s.State != "incomplete" || !s.Finished.Equal(l.clk.Now()) {
+		t.Fatal("abandonment not terminal")
+	}
+	members, err := store.ListBackupSetMembers(l.ctx, q, id)
+	must(t, err)
+	for _, m := range members {
+		if m.State == "pending" {
+			t.Fatal("unresolved member after abandonment")
+		}
+	}
+	var rows, count, opens, events, outcomes int
+	var message string
+	must(t, q.QueryRow(`SELECT count(*),occurrences,message FROM alerts WHERE condition=? AND state='open'`, abandonedCondition).Scan(&rows, &count, &message))
+	must(t, q.QueryRow(`SELECT count(*) FROM audit_log WHERE action='alert.opened' AND json_extract(detail,'$.condition')=?`, abandonedCondition).Scan(&opens))
+	must(t, q.QueryRow(`SELECT count(*) FROM audit_log WHERE action='backup.set_abandoned' AND json_extract(detail,'$.setId')=? AND json_extract(detail,'$.reason')=?`, id, reason).Scan(&events))
+	must(t, q.QueryRow(`SELECT count(*) FROM journal WHERE job_id=? AND event='outcome' AND outcome='abandoned' AND detail=?`, "backup-set:"+id, reason).Scan(&outcomes))
+	if rows != 1 || count != n || opens != 1 || events != 1 || outcomes != 1 || message != "An interrupted backup was abandoned because "+reason+". The next backup will start a new set." {
+		t.Fatal("incorrect abandonment reason, history or alert")
+	}
+}
+
+func TestBackupSetPark(t *testing.T) {
+	limitBackup(t)
+	for _, tc := range []struct{ name, reason string }{
+		{"server", "the server version changed"}, {"installation", "the installation key version changed"},
+		{"tenantKey", "the tenant key inventory changed"}, {"roster", "the tenant roster changed"},
+		{"destination", "the output folder changed"}, {"generation", "a tenant generation changed"},
+		{"missing", "a confirmed archive is missing"}, {"altered", "the publication evidence could not be verified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newSplit(t, "amber")
+			must(t, store.SetTenantRetention(l.ctx, l.db.SQL(), "amber", 1))
+			l.interrupt(t, "Backup members recorded.")
+			before, members := l.latest(t, "pending")
+			oldRoot := l.out
+			switch tc.name {
+			case "server":
+				l.opt.ServerVersion = "changed"
+			case "installation":
+				l.rotate(t)
+			case "tenantKey":
+				must(t, (&keystore.Keystore{Vault: l.vault, Clock: l.clk}).RotateTenantKey(l.ctx, l.db, l.tenants["amber"].db, "amber", 2))
+			case "roster":
+				l.addTenant(t, "blue")
+			case "destination":
+				l.out = t.TempDir()
+				l.opt.Out = l.out
+			case "generation":
+				tenant, err := store.GetTenant(l.ctx, l.db.SQL(), "amber")
+				must(t, err)
+				must(t, l.db.Tx(l.ctx, func(tx *sql.Tx) error {
+					return store.PublishTenantGeneration(l.ctx, tx, "amber", 1, 2, tenant.SchemaVersion)
+				}))
+				c := l.opt.cells["amber"]
+				c.generation = 2
+				l.opt.cells["amber"] = c
+			case "missing":
+				must(t, os.Rename(l.path(members[0]), l.path(members[0])+".away"))
+			case "altered":
+				must(t, os.WriteFile(l.path(members[0]), []byte("changed"), 0600))
+			}
+			l.clk.Advance(time.Hour)
+			l.run(t, errAbandoned)
+			l.checkPark(t, before.ID, tc.reason, 1)
+			l.clk.Advance(48 * time.Hour)
+			l.run(t, nil)
+			after, _ := l.latest(t, "complete")
+			if before.ID == after.ID {
+				t.Fatal("reused abandoned set")
+			}
+			if open, err := store.HasOpenAlert(l.ctx, l.db.SQL(), abandonedCondition); err != nil || open {
+				t.Fatal("stale abandonment alert")
+			}
+			for _, m := range members {
+				if m.Target == "amber" && (tc.name == "missing" || tc.name == "altered") {
+					continue
+				}
+				if _, err := memberFile(l.ctx, oldRoot, m); err != nil {
+					t.Fatal("abandoned archive lost")
+				}
+			}
+		})
+	}
+}
+
+func TestBackupSetParkAtomic(t *testing.T) {
+	limitBackup(t)
+	l := newSplit(t, "amber")
+	for i, version := range []string{"next", "later"} {
+		l.clk.Advance(time.Hour)
+		l.interrupt(t, "Backup roster recorded.")
+		set, _ := l.latest(t, "pending")
+		l.opt.ServerVersion = version
+		if i == 0 {
+			_, err := l.db.SQL().Exec(`CREATE TRIGGER hold_alert BEFORE INSERT ON alerts BEGIN SELECT RAISE(ABORT,'fixture'); END`)
+			must(t, err)
+			if _, err = Create(l.ctx, l.opt); err == nil || errors.Is(err, errAbandoned) || strings.Contains(err.Error(), "fixture") {
+				t.Fatal("claimed or exposed failed park")
+			}
+			l.latest(t, "pending")
+			_, err = l.db.SQL().Exec(`DROP TRIGGER hold_alert`)
+			must(t, err)
+		}
+		l.run(t, errAbandoned)
+		l.checkPark(t, set.ID, "the server version changed", i+1)
+	}
 }
 
 func TestBackupSetWrongBinding(t *testing.T) {

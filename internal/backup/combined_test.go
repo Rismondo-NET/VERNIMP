@@ -2,6 +2,7 @@ package backup
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -49,6 +50,16 @@ func TestCombinedBackupContract(t *testing.T) {
 	must(t, err)
 	if len(files) != 1 || files[0].Name() != rec.Name || path == prior {
 		t.Fatal("combined layout or pruning changed")
+	}
+	var actor, action, kind, object, outcome, detail string
+	must(t, f.db.SQL().QueryRow(`SELECT actor,action,object_type,object_id,outcome,detail FROM audit_log WHERE seq=?`, head.Seq+1).Scan(&actor, &action, &kind, &object, &outcome, &detail))
+	wantDetail, err := json.Marshal(map[string]any{
+		"name": rec.Name, "size_bytes": expected.Len(), "created_at": m.CreatedAt,
+		"head_seq": head.Seq, "head_hash": head.Hash, "head_rows": head.Rows, "authenticated": true,
+	})
+	must(t, err)
+	if actor != "cli" || action != "backup.created" || kind != "instance" || object != f.id || outcome != "ok" || detail != string(wantDetail) {
+		t.Fatal("combined backup audit event changed")
 	}
 	status, err := ReadStatus(f.ctx, f.db.SQL(), f.clk)
 	must(t, err)

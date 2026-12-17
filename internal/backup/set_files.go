@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -40,14 +41,36 @@ func ensureDir(dir string) error {
 	return nil
 }
 
-// A journal row is written only for a fully verified, synced archive, before
-// its no-clobber link. The digest covers the trailer too. Matching these exact
-// bytes is sufficient on restart; a valid older archive is not a substitute.
+type missingSetKey uint32
+
+func (k missingSetKey) Error() string {
+	return fmt.Sprintf("installation key version %d is unavailable for backup verification", uint32(k))
+}
+
+// Vault.MAC uses that handle's current version. Never try unrelated keys or
+// fall back to the live version if the requested verifier has been retired.
+func (s *backupSet) verifier(version uint32) (*vault.Vault, error) {
+	if version == 0 {
+		return nil, errArchive
+	}
+	if s.installation.CurrentVersion() == version {
+		return s.installation, nil
+	}
+	v := s.opt.retained[version]
+	if v == nil || v.CurrentVersion() != version {
+		return nil, missingSetKey(version)
+	}
+	return v, nil
+}
+
+// Journal the verified, synced archive before linking. The digest covers the
+// trailer too; a valid older archive is not a substitute on restart.
 type preparedArchive struct {
-	Record Record
-	SHA256 [32]byte
-	Actor  string
-	Tag    []byte
+	KeyVersion uint32 `json:"keyVersion"`
+	Record     Record
+	SHA256     [32]byte
+	Actor      string
+	Tag        []byte
 }
 
 // Bind readback evidence to this exact set and tenant. A member row or a
@@ -58,7 +81,11 @@ func (s *backupSet) tag(target string, a preparedArchive) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.installation.MAC("backup set publication v1", raw)
+	v, err := s.verifier(a.KeyVersion)
+	if err != nil {
+		return nil, err
+	}
+	return v.MAC("backup set publication v1", raw)
 }
 
 func (s *backupSet) prepared(ctx context.Context, target string) (preparedArchive, error) {
@@ -71,7 +98,10 @@ func (s *backupSet) prepared(ctx context.Context, target string) (preparedArchiv
 		return a, errArchive
 	}
 	tag, err := s.tag(target, a)
-	if err != nil || !hmac.Equal(a.Tag, tag) {
+	if err != nil {
+		return a, err
+	}
+	if !hmac.Equal(a.Tag, tag) {
 		return a, errArchive
 	}
 	return a, nil
@@ -83,7 +113,7 @@ func (p *publication) prepare(ctx context.Context, path string, r Record) error 
 	if err != nil {
 		return err
 	}
-	a := preparedArchive{Record: r, Actor: s.opt.Actor}
+	a := preparedArchive{KeyVersion: s.installation.CurrentVersion(), Record: r, Actor: s.opt.Actor}
 	if _, err = hex.Decode(a.SHA256[:], []byte(hash)); err != nil {
 		return err
 	}
@@ -196,11 +226,12 @@ const maxSetManifest = 1 << 20
 const setDomain = "backup set manifest v1"
 
 type setManifest struct {
-	Version  int         `json:"version"`
-	ID       string      `json:"id"`
-	Platform string      `json:"platform"`
-	Complete bool        `json:"complete"`
-	Members  []setMember `json:"members"`
+	Version    int         `json:"version"`
+	KeyVersion uint32      `json:"keyVersion"`
+	ID         string      `json:"id"`
+	Platform   string      `json:"platform"`
+	Complete   bool        `json:"complete"`
+	Members    []setMember `json:"members"`
 }
 type setMember struct {
 	Target   string `json:"target"`
@@ -239,6 +270,7 @@ func makeManifest(id, instance string, members []store.BackupSetMember) (setMani
 }
 
 func (m setManifest) encode(v *vault.Vault) ([]byte, error) {
+	m.KeyVersion = v.CurrentVersion()
 	body, err := json.Marshal(m)
 	if err != nil || len(body) > maxSetManifest-sha256.Size {
 		return nil, errArchive
@@ -250,19 +282,15 @@ func (m setManifest) encode(v *vault.Vault) ([]byte, error) {
 	return append(body, tag...), nil
 }
 
-// Compare the complete canonical authenticated representation with the
-// expected roster. No parsing, path selection or allocation from untrusted JSON.
-func (m setManifest) check(root string, v *vault.Vault) error {
-	want, err := m.encode(v)
-	if err != nil {
-		return err
-	}
+// Only the key selector is read from bounded, untrusted JSON. Compare the
+// complete authenticated encoding against the trusted roster, including it.
+func (m setManifest) check(root string, s *backupSet) error {
 	path := filepath.Join(root, m.ID+".vset")
 	st, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	if !st.Mode().IsRegular() || st.Size() != int64(len(want)) {
+	if !st.Mode().IsRegular() || st.Size() <= sha256.Size || st.Size() > maxSetManifest {
 		return errArchive
 	}
 	f, err := os.Open(path)
@@ -275,7 +303,27 @@ func (m setManifest) check(root string, v *vault.Vault) error {
 		return errArchive
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxSetManifest+1))
-	if err != nil || !hmac.Equal(raw, want) {
+	if err != nil {
+		return err
+	}
+	if int64(len(raw)) != st.Size() {
+		return errArchive
+	}
+	var header struct {
+		KeyVersion uint32 `json:"keyVersion"`
+	}
+	if json.Unmarshal(raw[:len(raw)-sha256.Size], &header) != nil {
+		return errArchive
+	}
+	v, err := s.verifier(header.KeyVersion)
+	if err != nil {
+		return err
+	}
+	want, err := m.encode(v)
+	if err != nil {
+		return err
+	}
+	if !hmac.Equal(raw, want) {
 		return errArchive
 	}
 	return nil
@@ -283,12 +331,13 @@ func (m setManifest) check(root string, v *vault.Vault) error {
 
 // verifySet checks a retained set without creating or repairing anything.
 // The caller supplies the expected installation and the persisted roster.
-func verifySet(ctx context.Context, root, id, instance string, v *vault.Vault, members []store.BackupSetMember) error {
-	m, err := makeManifest(id, instance, members)
+func (s *backupSet) verifySet(ctx context.Context, members []store.BackupSetMember) error {
+	m, err := makeManifest(s.id, s.instance, members)
 	if err != nil {
 		return err
 	}
-	if err = m.check(root, v); err != nil {
+	root := s.opt.Out
+	if err = m.check(root, s); err != nil {
 		return err
 	}
 	for _, item := range members {
@@ -311,11 +360,7 @@ func (s *backupSet) publishManifest(ctx context.Context, members []store.BackupS
 	}
 	for _, item := range members {
 		if item.State == "success" {
-			a, err := s.prepared(ctx, item.Target)
-			if err != nil || a.Record.Name != item.Archive || a.SHA256 != item.SHA256 {
-				return m, errArchive
-			}
-			if _, err := memberFile(ctx, s.opt.Out, item); err != nil {
+			if err := s.confirmed(ctx, item); err != nil {
 				return m, err
 			}
 		}
@@ -343,7 +388,7 @@ func (s *backupSet) publishManifest(ctx context.Context, members []store.BackupS
 	} else if err != nil {
 		return m, err
 	}
-	if checkErr := verifySet(ctx, s.opt.Out, s.id, s.instance, s.installation, members); checkErr != nil && !errors.Is(checkErr, errIncomplete) {
+	if checkErr := s.verifySet(ctx, members); checkErr != nil && !errors.Is(checkErr, errIncomplete) {
 		return m, errors.Join(linkErr, checkErr)
 	}
 	return m, syncDir(s.opt.Out)
@@ -397,7 +442,7 @@ func (s *backupSet) pruneTenant(ctx context.Context, t store.Tenant) error {
 		if err != nil {
 			return err
 		}
-		if err = m.check(s.opt.Out, s.installation); err != nil {
+		if err = m.check(s.opt.Out, s); err != nil {
 			errs = append(errs, err)
 			continue
 		}

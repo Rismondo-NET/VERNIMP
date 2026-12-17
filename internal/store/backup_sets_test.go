@@ -57,4 +57,20 @@ func TestBackupSetIntentAndRetentionHistory(t *testing.T) {
 	if _, err := LastBackupIntent(ctx, q, "third", "publish", "a"); !errors.Is(err, ErrNotFound) {
 		t.Fatal("crossed targets")
 	}
+	park := func() error {
+		return db.Tx(ctx, func(tx *sql.Tx) error { return AbandonBackupSet(ctx, tx, "third", "test plan changed", T(10)) })
+	}
+	platformOK(t, park())
+	if !errors.Is(park(), ErrConflict) {
+		t.Fatal("abandoned twice")
+	}
+	pending, err = PendingBackupSets(ctx, q)
+	platformOK(t, err)
+	rows, err := ListBackupSetMembers(ctx, q, "third")
+	platformOK(t, err)
+	history, err = SuccessfulBackups(ctx, q, "a")
+	platformOK(t, err)
+	if len(pending) != 0 || len(history) != 2 || len(rows) != 2 || rows[0].State != "success" || rows[0].Archive != "example-third" || rows[1].State != "failed" {
+		t.Fatal("abandonment changed history or exposed a member to pruning")
+	}
 }

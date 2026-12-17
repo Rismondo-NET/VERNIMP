@@ -35,6 +35,40 @@ type backupSet struct {
 
 const platformTarget = "platform"
 const incompleteCondition = "backup_set_incomplete"
+const abandonedCondition = "backup_set_abandoned"
+
+var errAbandoned = errors.New("the interrupted backup set was abandoned; the next backup will start a new set")
+var errSetRetention = errors.New("backup set retention failed")
+
+// Store separate fingerprints so a changed plan has an actionable cause,
+// without putting a directory, server string or wrapped key in the journal.
+type setPlan struct {
+	Instance, Destination, Server, Roster, Generations, Keys string
+	KeyVersion                                               uint32
+}
+
+func planChange(old, next string) string {
+	var a, b setPlan
+	if json.Unmarshal([]byte(old), &a) != nil || json.Unmarshal([]byte(next), &b) != nil || a.Instance != b.Instance {
+		return "the original plan could not be verified"
+	}
+	switch {
+	case a.Destination != b.Destination:
+		return "the output folder changed"
+	case a.Server != b.Server:
+		return "the server version changed"
+	case a.KeyVersion != b.KeyVersion:
+		return "the installation key version changed"
+	case a.Roster != b.Roster:
+		return "the tenant roster changed"
+	case a.Generations != b.Generations:
+		return "a tenant generation changed"
+	case a.Keys != b.Keys:
+		return "the tenant key inventory changed"
+	default:
+		return "the original plan could not be verified"
+	}
+}
 
 var setIDPattern = regexp.MustCompile(`^set_[a-f0-9]{24}$`)
 var errIncomplete = errors.New("backup set is incomplete")
@@ -62,7 +96,8 @@ func (s *backupSet) inventory(ctx context.Context, q store.Querier) ([]string, s
 	}
 	defer rows.Close()
 	targets := []string{platformTarget}
-	parts := []any{id, root, s.opt.ServerVersion, s.installation.CurrentVersion()}
+	var generations []int
+	var keys []any
 	for rows.Next() {
 		var target, state string
 		var gen, version, wrapping int
@@ -72,14 +107,28 @@ func (s *backupSet) inventory(ctx context.Context, q store.Querier) ([]string, s
 		}
 		if targets[len(targets)-1] != target {
 			targets = append(targets, target)
+			generations = append(generations, gen)
 		}
-		parts = append(parts, target, gen, version, state, wrapping, digest(dek), digest(box))
+		keys = append(keys, target, version, state, wrapping, digest(dek), digest(box))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, "", err
 	}
-	raw, err := json.Marshal(parts)
-	return targets, digest(raw), err
+	roster, err := json.Marshal(targets)
+	if err != nil {
+		return nil, "", err
+	}
+	gens, err := json.Marshal(generations)
+	if err != nil {
+		return nil, "", err
+	}
+	inventory, err := json.Marshal(keys)
+	if err != nil {
+		return nil, "", err
+	}
+	raw, err := json.Marshal(setPlan{Instance: id, Destination: digest([]byte(root)), Server: digest([]byte(s.opt.ServerVersion)),
+		KeyVersion: s.installation.CurrentVersion(), Roster: digest(roster), Generations: digest(gens), Keys: digest(inventory)})
+	return targets, string(raw), err
 }
 
 func (s *backupSet) begin(ctx context.Context, tx *sql.Tx) error {
@@ -103,8 +152,14 @@ func (s *backupSet) begin(ctx context.Context, tx *sql.Tx) error {
 	case 1:
 		s.id = pending[0].ID
 		want, err := store.LastBackupIntent(ctx, tx, s.id, "plan", s.instance)
-		if err != nil || !setIDPattern.MatchString(s.id) || want != plan {
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if !setIDPattern.MatchString(s.id) {
 			return store.ErrConflict
+		}
+		if want != plan {
+			return parkReason(planChange(want, plan))
 		}
 		members, err := store.ListBackupSetMembers(ctx, tx, s.id)
 		if err != nil {
@@ -118,7 +173,7 @@ func (s *backupSet) begin(ctx context.Context, tx *sql.Tx) error {
 			delete(expected, m.Target)
 		}
 		if len(expected) != 0 || len(members) != len(targets) {
-			return store.ErrConflict
+			return parkReason("the recorded roster does not match the plan")
 		}
 		return nil
 	default:
@@ -132,6 +187,66 @@ func (s *backupSet) run(ctx context.Context) error {
 		return err
 	}
 	defer lock.Release()
+	err = s.execute(ctx)
+	var reason parkReason
+	if !errors.As(err, &reason) {
+		return err
+	}
+	// Keep the set lock through the terminal transaction. A failed alert or
+	// audit rolls the transition back so the next invocation can retry it.
+	if parkErr := s.platform.Tx(ctx, func(tx *sql.Tx) error {
+		if err := store.AbandonBackupSet(ctx, tx, s.id, reason.Error(), s.opt.Clock.Now()); err != nil {
+			return err
+		}
+		aud := audit.New(s.platform, s.opt.Clock)
+		if err := aud.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "backup.set_abandoned", ObjectType: "system", ObjectID: backupID,
+			Detail: map[string]any{"setId": s.id, "reason": reason.Error()}}); err != nil {
+			return err
+		}
+		return aud.RaiseAlert(ctx, tx, "system", backupID, abandonedCondition, "An interrupted backup was abandoned because "+reason.Error()+". The next backup will start a new set.")
+	}); parkErr != nil {
+		return parkErr
+	}
+	return errors.Join(errAbandoned, err)
+}
+
+// Only fixed, safe reasons can be journaled. Transient I/O, database errors
+// and cancellation keep the original set pending for reconciliation.
+type parkReason string
+
+func (r parkReason) Error() string { return string(r) }
+
+func evidenceError(err error) error {
+	var missing missingSetKey
+	switch {
+	case errors.As(err, &missing):
+		return errors.Join(parkReason(missing.Error()), err)
+	case errors.Is(err, errArchive), errors.Is(err, store.ErrNotFound):
+		return errors.Join(parkReason("the publication evidence could not be verified"), err)
+	}
+	return err
+}
+
+func (s *backupSet) confirmed(ctx context.Context, m store.BackupSetMember) error {
+	a, err := s.prepared(ctx, m.Target)
+	if err != nil {
+		return evidenceError(err)
+	}
+	if a.Record.Name != m.Archive || a.SHA256 != m.SHA256 {
+		return evidenceError(errArchive)
+	}
+	if m.Target == platformTarget {
+		s.record = a.Record
+	}
+	_, err = memberFile(ctx, s.opt.Out, m)
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.Join(parkReason("a confirmed archive is missing"), err)
+	}
+	return evidenceError(err)
+}
+
+func (s *backupSet) execute(ctx context.Context) error {
+	var err error
 	s.instance, _, err = store.GetInstance(ctx, s.platform.SQL())
 	if err != nil {
 		return err
@@ -157,20 +272,13 @@ func (s *backupSet) run(ctx context.Context) error {
 	for _, m := range members {
 		switch m.State {
 		case "success":
-			a, err := s.prepared(ctx, m.Target)
-			if err != nil || a.Record.Name != m.Archive || a.SHA256 != m.SHA256 {
-				return errArchive
-			}
-			if m.Target == platformTarget {
-				s.record = a.Record
-			}
-			if _, err := memberFile(ctx, s.opt.Out, m); err != nil {
+			if err := s.confirmed(ctx, m); err != nil {
 				return err
 			}
 		case "pending":
 			done, err := s.recover(ctx, m)
 			if err != nil {
-				return err
+				return evidenceError(err)
 			}
 			if !done {
 				if m.Target == platformTarget {
@@ -210,12 +318,12 @@ func (s *backupSet) run(ctx context.Context) error {
 	}
 	manifest, err := s.publishManifest(ctx, members)
 	if err != nil {
-		return err
+		return evidenceError(err)
 	}
 	s.opt.Progress.say("Backup set manifest verified.")
 	var alerts error
 	for _, m := range members {
-		if m.Target == platformTarget || (!manifest.Complete && m.State != "failed") {
+		if m.Target == platformTarget {
 			continue
 		}
 		c, err := s.cell(ctx, m.Target)
@@ -224,7 +332,7 @@ func (s *backupSet) run(ctx context.Context) error {
 			continue
 		}
 		alerts = errors.Join(alerts, c.db.Tx(ctx, func(tx *sql.Tx) error {
-			if manifest.Complete {
+			if m.State == "success" {
 				return c.aud.CloseAlert(ctx, tx, "system", backupID, incompleteCondition)
 			}
 			// The platform commit can fail after the cell commit. Count a set once.
@@ -244,6 +352,9 @@ func (s *backupSet) run(ctx context.Context) error {
 		}
 		aud := audit.New(s.platform, s.opt.Clock)
 		if manifest.Complete {
+			if err := aud.CloseAlert(ctx, tx, "system", backupID, abandonedCondition); err != nil {
+				return err
+			}
 			return aud.CloseAlert(ctx, tx, "system", backupID, incompleteCondition)
 		}
 		return aud.RaiseAlert(ctx, tx, "system", backupID, incompleteCondition, "The backup set is incomplete. Check the failed databases and run another backup.")
@@ -254,7 +365,13 @@ func (s *backupSet) run(ctx context.Context) error {
 	if !manifest.Complete {
 		alerts = errors.Join(alerts, errIncomplete)
 	}
-	return errors.Join(alerts, s.prune(ctx))
+	if err := s.prune(ctx); err != nil {
+		if alerts == nil {
+			return errors.Join(errSetRetention, err)
+		}
+		return errors.Join(alerts, err)
+	}
+	return alerts
 }
 
 func (s *backupSet) cell(ctx context.Context, target string) (setCell, error) {

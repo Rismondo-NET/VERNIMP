@@ -25,7 +25,6 @@ var storeOwners = map[storeOwner]string{
 	{"internal/backup/backup.go", "createArchive", "OpenSnapshot"}:             "check the file identity, secrets and deletion witnesses of a backup member",
 	{"internal/backup/issuingca.go", "proveIssuingCAKeys", "OpenSnapshot"}:     "verify issuing keys against the snapshot",
 	{"internal/backup/restore.go", "proveKey", "OpenSnapshot"}:                 "check the restore key before installation",
-	{"internal/backup/backup.go", "Create", "OpenSnapshot"}:                    "read the deletions the snapshot witnesses",
 	{"internal/backup/restore.go", "restoreErasures", "OpenExisting"}:          "apply recorded deletions to the staged database",
 	{"internal/backup/restore.go", "ResumeUpdateErasures", "OpenExisting"}:     "finish recorded deletions after an update rollback",
 	{"internal/backup/restore.go", "markRestore", "OpenExisting"}:              "mark the restored database",

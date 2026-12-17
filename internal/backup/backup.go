@@ -49,6 +49,9 @@ type CreateOptions struct {
 
 	// Only tests can supply split bindings until the registry owns separate files.
 	cells map[string]setCell
+	// Borrowed, read-only MAC verifiers, one vault per retained installation
+	// version. The caller owns their lifetime; Create owns only the live key.
+	retained map[uint32]*vault.Vault
 }
 
 // Record is the immutable history of one verified backup created by this instance.
@@ -84,7 +87,21 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 	if opt.cells != nil {
 		s := backupSet{opt: opt, platform: live, installation: v}
 		if err := s.run(ctx); err != nil {
-			return s.record, wrap("backup_file_failed", "the backup set could not be completed or verified", err)
+			var missing missingSetKey
+			switch {
+			case errors.Is(err, errSetRetention):
+				msg := "the backup succeeded, but the retention pass did not finish"
+				if errors.As(err, &missing) {
+					msg += ": " + missing.Error()
+				}
+				return s.record, wrap("backup_retention_failed", msg, err)
+			case errors.As(err, &missing):
+				return s.record, wrap("backup_key_unavailable", missing.Error(), err)
+			case errors.Is(err, errAbandoned):
+				return s.record, wrap("backup_file_failed", errAbandoned.Error(), err)
+			default:
+				return s.record, wrap("backup_file_failed", "the backup set could not be completed or verified", err)
+			}
 		}
 		return s.record, nil
 	}
