@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/netip"
 	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 )
 
 type TenantNetwork struct {
@@ -72,4 +74,40 @@ func ListTenantNetworks(ctx context.Context, q Querier, id string) ([]TenantNetw
 
 func DeleteTenantNetwork(ctx context.Context, q Querier, n TenantNetwork) error {
 	return platformChange(q.ExecContext(ctx, `DELETE FROM tenant_networks WHERE tenant_id=? AND environment=? AND purpose=? AND prefix=?`, n.TenantID, n.Environment, n.Purpose, n.Prefix.Masked().String()))
+}
+
+// LoadTenantNetworks returns what the cell of tenant id may reach at private
+// addresses. Read it from the platform database. The default tenant is
+// unrestricted, and so is a combined installation, which has no registry row
+// for the cell it serves: both keep today's rules. Every other tenant gets its
+// rows of tenant_networks and nothing else; a tenant without rows reaches no
+// private destination. A missing or deleted tenant is an error, never an
+// unrestricted answer.
+func LoadTenantNetworks(ctx context.Context, q Querier, id string) (netguard.TenantNetworks, error) {
+	t, err := GetTenant(ctx, q, id)
+	if errors.Is(err, ErrNotFound) {
+		role, roleErr := GetDatabaseRole(ctx, q)
+		if roleErr == nil && role.Role == "combined" {
+			return netguard.UnrestrictedNetworks(), nil
+		}
+		return netguard.TenantNetworks{}, ErrNotFound
+	}
+	if err != nil {
+		return netguard.TenantNetworks{}, err
+	}
+	if t.State == "deleted" {
+		return netguard.TenantNetworks{}, ErrNotFound
+	}
+	if t.Default {
+		return netguard.UnrestrictedNetworks(), nil
+	}
+	rows, err := ListTenantNetworks(ctx, q, id)
+	if err != nil {
+		return netguard.TenantNetworks{}, err
+	}
+	ranges := make([]netguard.TenantRange, len(rows))
+	for i, r := range rows {
+		ranges[i] = netguard.TenantRange{Purpose: netguard.Purpose(r.Purpose), Environment: r.Environment, Prefix: r.Prefix}
+	}
+	return netguard.RestrictedNetworks(ranges)
 }

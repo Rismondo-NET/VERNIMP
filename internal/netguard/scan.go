@@ -12,9 +12,10 @@ import (
 
 // ScanDialer pins endpoints to the dedicated scan address list. It never uses
 // device permissions or a host-name exception. Skip DNS too when scanning has
-// not been enabled.
-func (g *Guard) ScanDialer(allowed AddressList) *Dialer {
-	d := g.Dialer(Policy{Within: &allowed})
+// not been enabled. tenant limits the list further to the discovery ranges of
+// the cell's tenant; nil (the combined cell) leaves the list as it is.
+func (g *Guard) ScanDialer(allowed AddressList, tenant *TenantScope) *Dialer {
+	d := g.Dialer(Policy{Within: &allowed, Tenant: tenant, Purpose: PurposeDiscovery})
 	if len(allowed.Prefixes) == 0 {
 		d.resolver = noScanDNS{}
 	}

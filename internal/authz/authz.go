@@ -127,6 +127,9 @@ type Environments struct {
 	// only the application's options carry it, and the repository rules forbid
 	// naming it outside tests and the code that wires it.
 	LoopbackForTests bool
+	// TenantNetworks limits device addresses to the device ranges of the
+	// cell's tenant, on top of the lists above. nil is the combined cell.
+	TenantNetworks *netguard.TenantScope
 }
 
 // Validated refuses lists that overlap: an address that is in two environments'
@@ -178,7 +181,8 @@ func (p Environments) InstalledDevices(environment string) *netguard.AddressList
 // DevicePolicy is what a device of the environment may reach. The creation
 // check and every connection at run time use this same policy.
 func (p Environments) DevicePolicy(environment string, allowLoopback bool) netguard.Policy {
-	policy := netguard.Policy{Within: p.Devices(environment), AllowLoopback: allowLoopback || p.LoopbackForTests, PrivateOnly: environment == store.EnvLab}
+	policy := netguard.Policy{Within: p.Devices(environment), AllowLoopback: allowLoopback || p.LoopbackForTests, PrivateOnly: environment == store.EnvLab,
+		Tenant: p.TenantNetworks, Purpose: netguard.PurposeDevice, Environment: environment}
 	if p.LiveDevices != nil {
 		policy.CurrentWithin = func() *netguard.AddressList { return p.Devices(environment) }
 	}
@@ -247,7 +251,7 @@ func (p Environments) ResolveDevice(ctx context.Context, g *netguard.Guard, envi
 func (p Environments) checkDeviceAddresses(environment, host string, addrs []netip.Addr, allowLoopback bool) error {
 	policy := p.DevicePolicy(environment, allowLoopback)
 	list := policy.Within
-	var loopback, blocked, outside, public, other bool
+	var loopback, blocked, outside, public, other, tenant bool
 	inside := false
 	for _, a := range addrs {
 		listed := list.Allows(host, a)
@@ -255,6 +259,8 @@ func (p Environments) checkDeviceAddresses(environment, host string, addrs []net
 		err := policy.Check(host, a)
 		switch {
 		case err == nil:
+		case errors.Is(err, netguard.ErrTenantNetwork):
+			tenant = true
 		case a.Unmap().IsLoopback() && !policy.AllowLoopback:
 			loopback = true
 		case errors.Is(err, netguard.ErrBlockedAddress):
@@ -268,6 +274,10 @@ func (p Environments) checkDeviceAddresses(environment, host string, addrs []net
 		}
 	}
 	switch {
+	case tenant:
+		// A tenant learns neither the provider's ranges nor which address
+		// was refused. The lead may add a cause code for this rule.
+		return fmt.Errorf("%w: the management host is outside the networks of this tenant", ErrEnvironment)
 	case loopback:
 		return deviceRefusal(cause.DeviceAddressLoopback, environment, "the management host resolves to this server itself")
 	case blocked:

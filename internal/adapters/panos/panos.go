@@ -52,6 +52,8 @@ func (*Adapter) Manifest() adapters.Manifest {
 		},
 		Type: Type, DisplayName: "Palo Alto PAN-OS",
 		Capabilities: adapters.Capabilities{
+			// Identity reports what the device is: claimable for one tenant.
+			ClaimNamespace:     Type,
 			ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true,
 			BindingScopeShared: true, BindingAffectsControlChannel: true,
 		},

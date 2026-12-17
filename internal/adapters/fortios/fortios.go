@@ -87,6 +87,8 @@ func (a *Adapter) Manifest() adapters.Manifest {
 			"Allow inventory and reference reads, certificate import and updates to the selected settings. Check the actual privileges on your firmware. Keep the previous certificate available for rollback.",
 		},
 		Capabilities: adapters.Capabilities{
+			// Identity reports what the device is: claimable for one tenant.
+			ClaimNamespace:               Type,
 			ReceivesPrivateKey:           true,
 			BindingAffectsControlChannel: true,
 			BindingScopeShared:           true,

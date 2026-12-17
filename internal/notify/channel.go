@@ -97,6 +97,9 @@ type Kind interface {
 type transport struct {
 	guard *netguard.Guard
 	clk   clock.Clock
+	// tenant limits private destinations to the notification ranges of the
+	// cell's tenant. nil is the combined cell.
+	tenant *netguard.TenantScope
 }
 
 func (t transport) tls(host, roots string) *tls.Config {
@@ -267,7 +270,9 @@ func (t transport) destination(ctx context.Context, host string, p profile) (*ne
 	if err != nil {
 		return nil, netguard.ErrRefused
 	}
-	d := t.guard.Dialer(netguard.DestinationPolicy(host, private))
+	policy := netguard.DestinationPolicy(host, private)
+	policy.Tenant, policy.Purpose = t.tenant, netguard.PurposeNotification
+	d := t.guard.Dialer(policy)
 	return d, d.Pin(ctx, host)
 }
 

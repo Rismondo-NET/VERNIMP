@@ -37,7 +37,7 @@ func (a *Adapter) Manifest() adapters.Manifest {
 		Type: kind, DisplayName: name,
 		Setup:        []string{setup, "Use the direct Web UI address and its current public certificate. VERNIMP updates the pin when it changes the Web UI certificate.", "Allow reading the host ID, certificates, settings and import jobs, importing certificates, changing the UI certificate and restarting the Web UI. A restart can interrupt open sessions."},
 		BindingKinds: []adapters.BindingKind{{Kind: WebUI, Description: "TrueNAS Web UI and API over HTTPS", Params: []string{}, AffectsControlChannel: true, EndpointFromTarget: true}},
-		Capabilities: adapters.Capabilities{ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingAffectsControlChannel: true, VerificationPropagationDelay: 30 * time.Second},
+		Capabilities: adapters.Capabilities{ClaimNamespace: Type, ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingAffectsControlChannel: true, VerificationPropagationDelay: 30 * time.Second},
 	}
 }
 
