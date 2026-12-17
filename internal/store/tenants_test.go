@@ -213,6 +213,7 @@ func TestTenantLastEnabledLocalAdmin(t *testing.T) {
 	for _, other := range []User{
 		{ID: "directory", Username: "external", Role: "admin", IDPTenant: "example", IDPSubject: "subject", Created: T(1)},
 		{ID: "disabled", Username: "inactive", Role: "admin", Disabled: true, Created: T(1)},
+		{ID: "stale", Username: "misprojected", Role: "viewer", Created: T(1)},
 	} {
 		t.Run(other.ID, func(t *testing.T) {
 			ctx, q := t.Context(), open(t).SQL()
@@ -236,17 +237,22 @@ func TestTenantMappingLimits(t *testing.T) {
 		add := func(target string, i int) error {
 			return CreateTenantRoleMapping(ctx, tx, TenantRoleMapping{DirectoryClaim{"entra", "group", fmt.Sprint(i)}, target, fmt.Sprintf("Group %d", i), "admin", T(1)})
 		}
-		for i := range 32 {
-			if err := add("a", i); err != nil {
+		targets := []string{"a", PlatformTarget}
+		for i := range 30 {
+			id := fmt.Sprintf("limit-%d", i)
+			if err := CreateTenant(ctx, tx, Tenant{ID: id, Name: id, SchemaVersion: 98, Created: T(1)}); err != nil {
 				return err
 			}
+			targets = append(targets, id)
 		}
-		if !errors.Is(add("a", 32), ErrConflict) {
-			return errors.New("accepted mapping 33")
-		}
-		for i := range 1024 - 32 {
-			if err := add("platform", i); err != nil {
-				return err
+		for _, target := range targets {
+			for i := range 32 {
+				if err := add(target, i); err != nil {
+					return err
+				}
+			}
+			if !errors.Is(add(target, 32), ErrConflict) {
+				return fmt.Errorf("accepted mapping 33 for %s", target)
 			}
 		}
 		if !errors.Is(add("b", 1), ErrConflict) {

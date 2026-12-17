@@ -95,12 +95,14 @@ func (s *Service) CombinedWith(db *store.DB) bool {
 	return db != nil && s.DB == db && s.cellDB == db
 }
 
+var errCombinedDB = errors.New("authn: a combined transaction requires one database")
+
 // combinedTx keeps session changes atomic with team grants, MCP revocations
 // and approval callbacks. Never substitute a second transaction or silently
 // run the cell half on a different database.
 func (s *Service) combinedTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	if !s.CombinedWith(s.DB) {
-		return errors.New("authn: a combined transaction requires one database")
+		return errCombinedDB
 	}
 	return s.DB.Tx(ctx, fn)
 }
@@ -197,7 +199,13 @@ func (s *Service) CreateUser(ctx context.Context, actor, username string, passwo
 		return u, err
 	}
 	return u, s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
+			return err
+		}
 		if err := store.CreateUser(ctx, tx, u); err != nil {
+			return err
+		}
+		if err := s.localRole(ctx, tx, u.ID, u.Role); err != nil {
 			return err
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "user.created", ObjectType: "user", ObjectID: u.ID,
@@ -252,6 +260,9 @@ func (s *Service) Bootstrap(ctx context.Context, token vault.Secret, username st
 			return ErrBootstrap
 		}
 		if err := store.CreateUser(ctx, tx, u); err != nil {
+			return err
+		}
+		if err := s.localRole(ctx, tx, u.ID, u.Role); err != nil {
 			return err
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: u.ID, Action: "bootstrap.used", ObjectType: "user", ObjectID: u.ID,
@@ -436,7 +447,11 @@ func (s *Service) LoginWithChoices(ctx context.Context, username string, passwor
 	if err != nil {
 		return out, err
 	}
-	if u.Role != string(authz.Admin) && localRestricted(settings) {
+	allowed, err := localPolicy(ctx, s.DB.SQL(), u, localRestricted(settings))
+	if err != nil {
+		return out, err
+	}
+	if !allowed {
 		// Only someone who knows the password learns that it is not enough.
 		if err := s.Audit.Aggregate(ctx, audit.Event{Actor: u.ID, Action: "session.sign_in", Outcome: audit.OutcomeDenied,
 			Detail: map[string]any{"reason": "local_sign_in_restricted", "source": source}}); err != nil {
@@ -468,6 +483,19 @@ func (s *Service) openSession(ctx context.Context, out Session, source string) e
 		if u.Disabled || u.Role != out.User.Role || u.External() || u.PasswordHash != out.User.PasswordHash {
 			return ErrCredentials
 		}
+		target, err := store.AccessTarget(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if target != "" {
+			allowed, _, err := accountSignInPolicy(ctx, tx, u)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return ErrBreakGlassOnly
+			}
+		}
 		return s.storeSession(ctx, tx, out, map[string]any{"source": source})
 	})
 }
@@ -490,6 +518,9 @@ func (s *Service) SetDisabled(ctx context.Context, actor, id string, disabled bo
 			return err
 		}
 		if err := mayDisable(ctx, tx, u, disabled); err != nil {
+			return err
+		}
+		if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
 			return err
 		}
 		if err := store.SetUserDisabled(ctx, tx, id, disabled); err != nil {
@@ -523,10 +554,19 @@ func mayDisable(ctx context.Context, q store.Querier, u store.User, disabled boo
 	if u.Retired {
 		return errRetired
 	}
-	if !disabled || u.Disabled || u.External() || u.Role != string(authz.Admin) {
+	if !disabled {
+		// No-access projections share the account's disabled bit in this cell.
+		// Re-enabling must not restore a role without a corresponding grant.
+		return checkProjection(ctx, q, u)
+	}
+	if u.Disabled || u.External() {
 		return nil
 	}
-	n, err := store.CountLocalAdmins(ctx, q)
+	admin, err := recoveryAdmin(ctx, q, u)
+	if err != nil || !admin {
+		return err
+	}
+	n, err := recoveryCount(ctx, q)
 	if err == nil && n <= 1 {
 		return ErrLastAdmin
 	}
@@ -620,7 +660,7 @@ func sessionAllowed(ctx context.Context, q store.Querier, sess store.Session, u 
 // Authenticate resolves a session cookie to its user.
 func (s *Service) Authenticate(ctx context.Context, token string) (store.User, error) {
 	var u store.User
-	if token == "" || len(token) > 128 {
+	if s.cellDB == nil || token == "" || len(token) > 128 {
 		return u, ErrSession
 	}
 	h := digest(token)
