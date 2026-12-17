@@ -33,7 +33,7 @@ var storeOwners = map[storeOwner]string{
 	{"internal/updater/helper.go", "classifyLive", "OpenReadOnly"}:                       "compare the live head during update recovery",
 	{"internal/rehearsal/source.go", "seed", "Open"}:                                     "build an isolated rehearsal source",
 	{"internal/rehearsal/rehearsal.go", "inspect", "OpenSnapshot"}:                       "verify the isolated restore",
-	{"internal/backup/backup.go", "Create", "OpenSnapshot"}:                              "read the deletions the snapshot witnesses",
+	{"internal/backup/backup.go", "createArchive", "OpenSnapshot"}:                       "check the file identity, secrets and deletion witnesses of a backup member",
 	{"internal/backup/restore.go", "restoreErasures", "OpenExisting"}:                    "apply recorded deletions to the staged database",
 	{"internal/backup/restore.go", "ResumeUpdateErasures", "OpenExisting"}:               "finish recorded deletions after an update rollback",
 	{"internal/erasure/erasure.go", "ledger.checkCandidate", "OpenReadOnly"}:             "read a database that a restore is about to replace, with its log",
