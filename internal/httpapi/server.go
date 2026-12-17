@@ -150,273 +150,297 @@ type route struct {
 	public       bool
 	action       authz.Action // empty: any signed-in user
 	handle       func(*call) (int, any, error)
+	// scope and via classify the data the route touches and how a tenant
+	// would be selected for it (route_scope.go). Neither has a valid zero value.
+	scope routeScope
+	via   routeSource
 }
 
-// Route is a method and path template.
-type Route struct{ Method, Path string }
+// Route is a method and path template. Its classification is internal: it is
+// not part of the API contract and appears in no response or log.
+type Route struct {
+	Method, Path string
+	scope        routeScope
+	via          routeSource
+}
 
-// Routes lists every API endpoint.
+// Routes lists every API endpoint, in registration order. Listeners and console
+// files outside the API contract are inventoried in nonAPIRoutes.
 func Routes() []Route {
 	var s Server
-	out := []Route{{http.MethodGet, "/mcp"}, {http.MethodPost, "/mcp"}, {http.MethodGet, "/metrics"}}
+	out := []Route{
+		// GET /mcp reads the MCP settings and answers 405 before it checks a
+		// token (mcp_transport.go:93-100), so no token selects its tenant.
+		// PR 12 settles which settings it reads and proves the order at run
+		// time; until then it is classified like POST /mcp.
+		{http.MethodGet, "/mcp", scopeTenant, viaMCPToken},
+		{http.MethodPost, "/mcp", scopeTenant, viaMCPToken},
+		{http.MethodGet, "/metrics", scopeTenant, viaMetricsToken},
+	}
 	for _, r := range s.routes() {
-		out = append(out, Route{r.method, r.path})
+		out = append(out, Route{r.method, r.path, r.scope, r.via})
 	}
 	for _, r := range workerRoutes {
-		out = append(out, Route{http.MethodPost, workerPrefix + r.action})
+		out = append(out, Route{http.MethodPost, workerPrefix + r.action, r.scope, r.via})
 	}
+	// Every ACME endpoint, the directory and the nonce included, looks the
+	// profile up before it answers (acmeserver.Server.ServeHTTP).
 	const acme = "/acme/{profile}/"
-	out = append(out, Route{http.MethodGet, acme + "directory"}, Route{http.MethodGet, acme + "new-nonce"}, Route{http.MethodHead, acme + "new-nonce"})
+	out = append(out,
+		Route{http.MethodGet, acme + "directory", scopeTenant, viaACMEProfile},
+		Route{http.MethodGet, acme + "new-nonce", scopeTenant, viaACMEProfile},
+		Route{http.MethodHead, acme + "new-nonce", scopeTenant, viaACMEProfile})
 	for _, path := range []string{"new-account", "account/{id}", "orders/{id}", "new-order", "order/{id}", "authz/{id}", "challenge/{id}", "finalize/{id}", "certificate/{id}", "revoke-cert", "key-change"} {
-		out = append(out, Route{http.MethodPost, acme + path})
+		out = append(out, Route{http.MethodPost, acme + path, scopeTenant, viaACMEProfile})
 	}
-	out = append(out, Route{http.MethodGet, workerPrefix + workerAgentPath + "{version}"},
-		Route{http.MethodGet, workerPrefix + workerAgentProofPath + "{version}"})
+	for _, d := range workerDownloads {
+		out = append(out, Route{http.MethodGet, workerPrefix + d.path + "{version}", d.route.scope, d.route.via})
+	}
 	return out
 }
 
 func (s *Server) routes() []route {
 	get, post, put, del := http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete
 	return append([]route{
-		{get, "/api/v1/health", true, "", s.health},
-		{get, "/api/v1/internal-ca", true, "", s.internalCA},
-		{get, "/api/v1/console/names", false, authz.Read, s.consoleNames},
-		{get, "/api/v1/settings/console-address", false, authz.Manage, s.getConsoleAddress},
-		{get, "/api/v1/settings/device-addresses", false, authz.Manage, s.getDeviceAddresses},
-		{post, "/api/v1/settings/device-addresses/check", false, authz.Manage, s.checkDeviceAddress},
-		{post, "/api/v1/settings/device-addresses/reauth", false, authz.Manage, s.reauthDeviceAddresses},
-		{put, "/api/v1/settings/device-addresses", false, authz.Manage, s.changeDeviceAddresses},
-		{put, "/api/v1/settings/console-address", false, authz.Manage, s.setConsoleAddress},
-		{post, "/api/v1/bootstrap", true, "", s.bootstrap},
-		{post, "/api/v1/session", true, "", s.signIn},
-		{get, "/api/v1/session", false, "", s.session},
-		{del, "/api/v1/session", false, "", s.signOut},
-		{post, "/api/v1/session/password", false, "", s.localChange(authn.ChangePassword)},
-		{get, "/api/v1/setup-guide", false, authz.Manage, s.readSetupGuide},
-		{put, "/api/v1/setup-guide", false, authz.Manage, s.saveSetupGuide},
-		{post, "/api/v1/setup-guide/finish", false, authz.Manage, s.finishSetupGuide},
+		{get, "/api/v1/health", true, "", s.health, scopePlatform, viaNone},
+		{get, "/api/v1/internal-ca", true, "", s.internalCA, scopePlatform, viaNone},
+		{get, "/api/v1/console/names", false, authz.Read, s.consoleNames, scopePlatform, viaNone},
+		{get, "/api/v1/settings/console-address", false, authz.Manage, s.getConsoleAddress, scopePlatform, viaNone},
+		{get, "/api/v1/settings/device-addresses", false, authz.Manage, s.getDeviceAddresses, scopeTenant, viaSession},
+		{post, "/api/v1/settings/device-addresses/check", false, authz.Manage, s.checkDeviceAddress, scopeTenant, viaSession},
+		{post, "/api/v1/settings/device-addresses/reauth", false, authz.Manage, s.reauthDeviceAddresses, scopeTenant, viaSession},
+		{put, "/api/v1/settings/device-addresses", false, authz.Manage, s.changeDeviceAddresses, scopeTenant, viaSession},
+		{put, "/api/v1/settings/console-address", false, authz.Manage, s.setConsoleAddress, scopePlatform, viaNone},
+		{post, "/api/v1/bootstrap", true, "", s.bootstrap, scopePlatform, viaNone},
+		{post, "/api/v1/session", true, "", s.signIn, scopePlatform, viaNone},
+		{get, "/api/v1/session", false, "", s.session, scopePlatform, viaNone},
+		{del, "/api/v1/session", false, "", s.signOut, scopePlatform, viaNone},
+		{post, "/api/v1/session/password", false, "", s.localChange(authn.ChangePassword), scopePlatform, viaNone},
+		{get, "/api/v1/setup-guide", false, authz.Manage, s.readSetupGuide, scopeTenant, viaSession},
+		{put, "/api/v1/setup-guide", false, authz.Manage, s.saveSetupGuide, scopeTenant, viaSession},
+		{post, "/api/v1/setup-guide/finish", false, authz.Manage, s.finishSetupGuide, scopeTenant, viaSession},
 
-		{get, "/api/v1/users", false, authz.Manage, s.listUsers},
-		{post, "/api/v1/users", false, authz.Manage, s.createUser},
-		{post, "/api/v1/users/{id}/reset-password", false, authz.Manage, s.localChange(authn.ResetPassword)},
-		{post, "/api/v1/users/{id}/role", false, authz.Manage, s.localChange(authn.ChangeRole)},
-		{post, "/api/v1/users/{id}/retire", false, authz.Manage, s.localChange(authn.RetireAccount)},
-		{get, "/api/v1/settings/access-policy", false, authz.Manage, s.getAccessPolicy},
-		{put, "/api/v1/settings/access-policy", false, authz.Manage, s.setAccessPolicy},
-		{get, "/api/v1/teams", false, authz.Manage, s.listTeams},
-		{get, "/api/v1/team-access", false, "", s.teamAccess},
+		{get, "/api/v1/users", false, authz.Manage, s.listUsers, scopePlatform, viaNone},
+		{post, "/api/v1/users", false, authz.Manage, s.createUser, scopePlatform, viaNone},
+		{post, "/api/v1/users/{id}/reset-password", false, authz.Manage, s.localChange(authn.ResetPassword), scopePlatform, viaNone},
+		{post, "/api/v1/users/{id}/role", false, authz.Manage, s.localChange(authn.ChangeRole), scopePlatform, viaNone},
+		{post, "/api/v1/users/{id}/retire", false, authz.Manage, s.localChange(authn.RetireAccount), scopePlatform, viaNone},
+		{get, "/api/v1/settings/access-policy", false, authz.Manage, s.getAccessPolicy, scopeTenant, viaSession},
+		{put, "/api/v1/settings/access-policy", false, authz.Manage, s.setAccessPolicy, scopeTenant, viaSession},
+		{get, "/api/v1/teams", false, authz.Manage, s.listTeams, scopeTenant, viaSession},
+		{get, "/api/v1/team-access", false, "", s.teamAccess, scopeTenant, viaSession},
 		// Every signed-in user; search applies the rights of each list it covers.
-		{get, "/api/v1/search", false, "", s.search},
-		{post, "/api/v1/teams", false, authz.Manage, s.saveTeam},
-		{put, "/api/v1/teams/{id}", false, authz.Manage, s.saveTeam},
-		{post, "/api/v1/device-requests/options", true, "", s.deviceRequestOptions},
-		{post, "/api/v1/device-requests", true, "", s.submitDeviceRequest},
-		{get, "/api/v1/device-requests", false, authz.Manage, s.listDeviceRequests},
-		{post, "/api/v1/device-requests/{id}/decision", false, authz.Manage, s.decideDeviceRequest},
-		{get, "/api/v1/requests/options", false, authz.Requests, s.requestPortalOptions},
-		{get, "/api/v1/requests", false, authz.Requests, s.listPortalRequests},
-		{post, "/api/v1/requests", false, authz.Requests, s.submitPortalRequest},
-		{get, "/api/v1/requests/{id}", false, authz.Requests, s.getPortalRequest},
-		{post, "/api/v1/requests/{id}/approve", false, authz.Requests, s.approvePortalRequest},
-		{post, "/api/v1/requests/{id}/reject", false, authz.Requests, s.rejectPortalRequest},
-		{get, "/api/v1/requests/{id}/certificate-chain", false, authz.Requests, s.downloadPortalCertificate},
+		{get, "/api/v1/search", false, "", s.search, scopeTenant, viaSession},
+		{post, "/api/v1/teams", false, authz.Manage, s.saveTeam, scopeTenant, viaSession},
+		{put, "/api/v1/teams/{id}", false, authz.Manage, s.saveTeam, scopeTenant, viaSession},
+		{post, "/api/v1/device-requests/options", true, "", s.deviceRequestOptions, scopeTenant, viaDeviceCode},
+		{post, "/api/v1/device-requests", true, "", s.submitDeviceRequest, scopeTenant, viaDeviceCode},
+		{get, "/api/v1/device-requests", false, authz.Manage, s.listDeviceRequests, scopeTenant, viaSession},
+		{post, "/api/v1/device-requests/{id}/decision", false, authz.Manage, s.decideDeviceRequest, scopeTenant, viaSession},
+		{get, "/api/v1/requests/options", false, authz.Requests, s.requestPortalOptions, scopeTenant, viaSession},
+		{get, "/api/v1/requests", false, authz.Requests, s.listPortalRequests, scopeTenant, viaSession},
+		{post, "/api/v1/requests", false, authz.Requests, s.submitPortalRequest, scopeTenant, viaSession},
+		{get, "/api/v1/requests/{id}", false, authz.Requests, s.getPortalRequest, scopeTenant, viaSession},
+		{post, "/api/v1/requests/{id}/approve", false, authz.Requests, s.approvePortalRequest, scopeTenant, viaSession},
+		{post, "/api/v1/requests/{id}/reject", false, authz.Requests, s.rejectPortalRequest, scopeTenant, viaSession},
+		{get, "/api/v1/requests/{id}/certificate-chain", false, authz.Requests, s.downloadPortalCertificate, scopeTenant, viaSession},
 
-		{get, "/api/v1/ca-profiles", false, authz.Read, s.listCAProfiles},
-		{post, "/api/v1/ca-profiles", false, authz.Manage, s.createCAProfile},
-		{put, "/api/v1/ca-profiles/{id}", false, authz.Manage, s.updateCAProfile},
-		{post, "/api/v1/ca-profiles/{id}/test", false, authz.Manage, s.testCAProfile},
-		{del, "/api/v1/ca-profiles/{id}", false, authz.Manage, s.deleteCAProfile},
-		{post, "/api/v1/ca-profiles/adcs", false, authz.Manage, s.createADCSProfile},
-		{put, "/api/v1/ca-profiles/{id}/adcs", false, authz.Manage, s.updateADCSProfile},
-		{post, "/api/v1/ca-profiles/{id}/reset", false, authz.Manage, s.resetCAProfile},
-		{put, "/api/v1/ca-profiles/{id}/eab", false, authz.Manage, s.setCAProfileEAB},
-		{get, "/api/v1/ca-profiles/{id}/templates", false, authz.Read, s.listCertificateTemplates},
-		{post, "/api/v1/ca-profiles/{id}/templates", false, authz.Manage, s.saveCertificateTemplate},
-		{get, "/api/v1/ca-profiles/{id}/templates/{templateId}", false, authz.Read, s.getCertificateTemplate},
-		{put, "/api/v1/ca-profiles/{id}/templates/{templateId}", false, authz.Manage, s.saveCertificateTemplate},
-		{del, "/api/v1/ca-profiles/{id}/templates/{templateId}", false, authz.Manage, s.deleteCertificateTemplate},
-		{post, "/api/v1/ca-profiles/{id}/template-assignments", false, authz.Manage, s.assignCertificateTemplates},
-		{post, "/api/v1/issuing-cas/{id}/template-logon", false, authz.Manage, s.enableCATemplateLogon},
-		{get, "/api/v1/ca-catalogue", false, authz.Read, s.listCACatalogue},
-		{post, "/api/v1/issuing-cas", false, authz.Manage, s.createIssuingRoot},
-		{post, "/api/v1/issuing-cas/subordinate", false, authz.Manage, s.createIssuingSubordinate},
-		{get, "/api/v1/issuing-cas/{id}", false, authz.Read, s.issuingCA},
-		{get, "/api/v1/issuing-cas/{id}/change-plan", false, authz.Read, s.caChangePlan},
-		{get, "/api/v1/issuing-cas/{id}/csr", false, authz.Read, s.issuingCACSR},
-		{get, "/api/v1/issuing-cas/{id}/publications/{file}", false, authz.Read, s.downloadIssuingPublication},
-		{put, "/api/v1/issuing-cas/{id}/signed-certificate", false, authz.Manage, s.putIssuingCACertificate},
-		{post, "/api/v1/issuing-cas/{id}/activate", false, authz.Manage, s.activateIssuingRoot},
-		{post, "/api/v1/issuing-cas/{id}/prepare-activation", false, authz.Manage, s.prepareIssuingRootActivation},
-		{post, "/api/v1/issuing-cas/{id}/retry-crl", false, authz.Manage, s.retryIssuingCRL},
-		{post, "/api/v1/issuing-cas/{id}/renewal", false, authz.Manage, s.renewIssuingCA},
-		{get, "/api/v1/issuing-cas/{id}/revocations", false, authz.Read, s.listIssuingRevocations},
-		{post, "/api/v1/issuing-cas/{id}/revocations", false, authz.Manage, s.revokeIssuingVersion},
-		{get, "/api/v1/dns-profiles", false, authz.Read, s.listDNSProfiles},
-		{post, "/api/v1/dns-profiles", false, authz.Manage, s.createDNSProfile},
-		{put, "/api/v1/dns-profiles/{id}/zones", false, authz.Manage, s.setDNSZones},
-		{del, "/api/v1/dns-profiles/{id}", false, authz.Manage, s.deleteDNSProfile},
-		{get, "/api/v1/settings/issuance", false, authz.Manage, s.issuanceSettings},
-		{put, "/api/v1/settings/issuance", false, authz.Manage, s.saveIssuanceSettings},
-		{put, "/api/v1/dns-profiles/{id}/credential", false, authz.Manage, s.setDNSCredential},
-		{post, "/api/v1/dns-profiles/{id}/test", false, authz.Manage, s.testDNSProfile},
-		{post, "/api/v1/dns-profiles/{id}/test-cleanup", false, authz.Manage, s.acknowledgeDNSTestCleanup},
-		{get, "/api/v1/dns-providers", false, authz.Read, s.listDNSProviders},
-		{get, "/api/v1/connection-profiles", false, authz.Read, s.listConnectionProfiles},
-		{post, "/api/v1/connection-profiles", false, authz.Manage, s.createConnectionProfile},
-		{post, "/api/v1/connection-profiles/inspect-certificate", false, authz.Manage, s.inspectConnectionCertificate},
-		{put, "/api/v1/connection-profiles/{id}/available-teams", false, authz.Manage, s.setConnectionTeams},
-		{http.MethodPatch, "/api/v1/connection-profiles/{id}", false, authz.Manage, s.updateConnectionProfile},
-		{del, "/api/v1/connection-profiles/{id}", false, authz.Manage, s.deleteConnectionProfile},
-		{put, "/api/v1/connection-profiles/{id}/credential", false, authz.Manage, s.setConnectionCredential},
-		{get, "/api/v1/connection-profiles/{id}/credential-certificate", false, authz.Manage, s.connectionCertificate},
-		{post, "/api/v1/connection-profiles/{id}/credential-certificate/prepare", false, authz.Manage, s.prepareConnectionCertificate},
-		{get, "/api/v1/connection-profiles/{id}/credential-certificate/prepared", false, authz.Manage, s.preparedConnectionCertificate},
-		{del, "/api/v1/connection-profiles/{id}/credential-certificate/prepared", false, authz.Manage, s.discardConnectionCertificate},
-		{post, "/api/v1/connection-profiles/{id}/credential-certificate/activate", false, authz.Manage, s.activateConnectionCertificate},
-		{post, "/api/v1/connection-profiles/{id}/test-connection", false, authz.Manage, s.testConnectionCertificate},
-		{post, "/api/v1/connection-profiles/{id}/inventory", false, authz.Manage, s.connectionInventory},
-		{get, "/api/v1/connection-profiles/{id}/pins", false, authz.Read, s.getConnectionPins},
-		{put, "/api/v1/connection-profiles/{id}/pins", false, authz.Manage, s.putConnectionPins},
-		{get, "/api/v1/adapters", false, authz.Read, s.listAdapters},
+		{get, "/api/v1/ca-profiles", false, authz.Read, s.listCAProfiles, scopeTenant, viaSession},
+		{post, "/api/v1/ca-profiles", false, authz.Manage, s.createCAProfile, scopeTenant, viaSession},
+		{put, "/api/v1/ca-profiles/{id}", false, authz.Manage, s.updateCAProfile, scopeTenant, viaSession},
+		{post, "/api/v1/ca-profiles/{id}/test", false, authz.Manage, s.testCAProfile, scopeTenant, viaSession},
+		{del, "/api/v1/ca-profiles/{id}", false, authz.Manage, s.deleteCAProfile, scopeTenant, viaSession},
+		{post, "/api/v1/ca-profiles/adcs", false, authz.Manage, s.createADCSProfile, scopeTenant, viaSession},
+		{put, "/api/v1/ca-profiles/{id}/adcs", false, authz.Manage, s.updateADCSProfile, scopeTenant, viaSession},
+		{post, "/api/v1/ca-profiles/{id}/reset", false, authz.Manage, s.resetCAProfile, scopeTenant, viaSession},
+		{put, "/api/v1/ca-profiles/{id}/eab", false, authz.Manage, s.setCAProfileEAB, scopeTenant, viaSession},
+		{get, "/api/v1/ca-profiles/{id}/templates", false, authz.Read, s.listCertificateTemplates, scopeTenant, viaSession},
+		{post, "/api/v1/ca-profiles/{id}/templates", false, authz.Manage, s.saveCertificateTemplate, scopeTenant, viaSession},
+		{get, "/api/v1/ca-profiles/{id}/templates/{templateId}", false, authz.Read, s.getCertificateTemplate, scopeTenant, viaSession},
+		{put, "/api/v1/ca-profiles/{id}/templates/{templateId}", false, authz.Manage, s.saveCertificateTemplate, scopeTenant, viaSession},
+		{del, "/api/v1/ca-profiles/{id}/templates/{templateId}", false, authz.Manage, s.deleteCertificateTemplate, scopeTenant, viaSession},
+		{post, "/api/v1/ca-profiles/{id}/template-assignments", false, authz.Manage, s.assignCertificateTemplates, scopeTenant, viaSession},
+		{post, "/api/v1/issuing-cas/{id}/template-logon", false, authz.Manage, s.enableCATemplateLogon, scopeTenant, viaSession},
+		{get, "/api/v1/ca-catalogue", false, authz.Read, s.listCACatalogue, scopeTenant, viaSession},
+		{post, "/api/v1/issuing-cas", false, authz.Manage, s.createIssuingRoot, scopeTenant, viaSession},
+		{post, "/api/v1/issuing-cas/subordinate", false, authz.Manage, s.createIssuingSubordinate, scopeTenant, viaSession},
+		{get, "/api/v1/issuing-cas/{id}", false, authz.Read, s.issuingCA, scopeTenant, viaSession},
+		{get, "/api/v1/issuing-cas/{id}/change-plan", false, authz.Read, s.caChangePlan, scopeTenant, viaSession},
+		{get, "/api/v1/issuing-cas/{id}/csr", false, authz.Read, s.issuingCACSR, scopeTenant, viaSession},
+		{get, "/api/v1/issuing-cas/{id}/publications/{file}", false, authz.Read, s.downloadIssuingPublication, scopeTenant, viaSession},
+		{put, "/api/v1/issuing-cas/{id}/signed-certificate", false, authz.Manage, s.putIssuingCACertificate, scopeTenant, viaSession},
+		{post, "/api/v1/issuing-cas/{id}/activate", false, authz.Manage, s.activateIssuingRoot, scopeTenant, viaSession},
+		{post, "/api/v1/issuing-cas/{id}/prepare-activation", false, authz.Manage, s.prepareIssuingRootActivation, scopeTenant, viaSession},
+		{post, "/api/v1/issuing-cas/{id}/retry-crl", false, authz.Manage, s.retryIssuingCRL, scopeTenant, viaSession},
+		{post, "/api/v1/issuing-cas/{id}/renewal", false, authz.Manage, s.renewIssuingCA, scopeTenant, viaSession},
+		{get, "/api/v1/issuing-cas/{id}/revocations", false, authz.Read, s.listIssuingRevocations, scopeTenant, viaSession},
+		{post, "/api/v1/issuing-cas/{id}/revocations", false, authz.Manage, s.revokeIssuingVersion, scopeTenant, viaSession},
+		{get, "/api/v1/dns-profiles", false, authz.Read, s.listDNSProfiles, scopeTenant, viaSession},
+		{post, "/api/v1/dns-profiles", false, authz.Manage, s.createDNSProfile, scopeTenant, viaSession},
+		{put, "/api/v1/dns-profiles/{id}/zones", false, authz.Manage, s.setDNSZones, scopeTenant, viaSession},
+		{del, "/api/v1/dns-profiles/{id}", false, authz.Manage, s.deleteDNSProfile, scopeTenant, viaSession},
+		{get, "/api/v1/settings/issuance", false, authz.Manage, s.issuanceSettings, scopeTenant, viaSession},
+		{put, "/api/v1/settings/issuance", false, authz.Manage, s.saveIssuanceSettings, scopeTenant, viaSession},
+		{put, "/api/v1/dns-profiles/{id}/credential", false, authz.Manage, s.setDNSCredential, scopeTenant, viaSession},
+		{post, "/api/v1/dns-profiles/{id}/test", false, authz.Manage, s.testDNSProfile, scopeTenant, viaSession},
+		{post, "/api/v1/dns-profiles/{id}/test-cleanup", false, authz.Manage, s.acknowledgeDNSTestCleanup, scopeTenant, viaSession},
+		{get, "/api/v1/dns-providers", false, authz.Read, s.listDNSProviders, scopeTenant, viaSession},
+		{get, "/api/v1/connection-profiles", false, authz.Read, s.listConnectionProfiles, scopeTenant, viaSession},
+		{post, "/api/v1/connection-profiles", false, authz.Manage, s.createConnectionProfile, scopeTenant, viaSession},
+		{post, "/api/v1/connection-profiles/inspect-certificate", false, authz.Manage, s.inspectConnectionCertificate, scopeTenant, viaSession},
+		{put, "/api/v1/connection-profiles/{id}/available-teams", false, authz.Manage, s.setConnectionTeams, scopeTenant, viaSession},
+		{http.MethodPatch, "/api/v1/connection-profiles/{id}", false, authz.Manage, s.updateConnectionProfile, scopeTenant, viaSession},
+		{del, "/api/v1/connection-profiles/{id}", false, authz.Manage, s.deleteConnectionProfile, scopeTenant, viaSession},
+		{put, "/api/v1/connection-profiles/{id}/credential", false, authz.Manage, s.setConnectionCredential, scopeTenant, viaSession},
+		{get, "/api/v1/connection-profiles/{id}/credential-certificate", false, authz.Manage, s.connectionCertificate, scopeTenant, viaSession},
+		{post, "/api/v1/connection-profiles/{id}/credential-certificate/prepare", false, authz.Manage, s.prepareConnectionCertificate, scopeTenant, viaSession},
+		{get, "/api/v1/connection-profiles/{id}/credential-certificate/prepared", false, authz.Manage, s.preparedConnectionCertificate, scopeTenant, viaSession},
+		{del, "/api/v1/connection-profiles/{id}/credential-certificate/prepared", false, authz.Manage, s.discardConnectionCertificate, scopeTenant, viaSession},
+		{post, "/api/v1/connection-profiles/{id}/credential-certificate/activate", false, authz.Manage, s.activateConnectionCertificate, scopeTenant, viaSession},
+		{post, "/api/v1/connection-profiles/{id}/test-connection", false, authz.Manage, s.testConnectionCertificate, scopeTenant, viaSession},
+		{post, "/api/v1/connection-profiles/{id}/inventory", false, authz.Manage, s.connectionInventory, scopeTenant, viaSession},
+		{get, "/api/v1/connection-profiles/{id}/pins", false, authz.Read, s.getConnectionPins, scopeTenant, viaSession},
+		{put, "/api/v1/connection-profiles/{id}/pins", false, authz.Manage, s.putConnectionPins, scopeTenant, viaSession},
+		{get, "/api/v1/adapters", false, authz.Read, s.listAdapters, scopeTenant, viaSession},
 
-		{get, "/api/v1/certificates", false, authz.Read, s.listCertificates},
-		{post, "/api/v1/certificates", false, authz.Manage, s.createCertificate},
-		{get, "/api/v1/certificates/{id}", false, authz.Read, s.getCertificate},
-		{put, "/api/v1/certificates/{id}/owner-team", false, authz.Manage, s.setCertificateOwnerTeam},
-		{get, "/api/v1/certificates/{id}/dns-plan", false, authz.Read, s.getDNSPlan},
-		{post, "/api/v1/certificates/{id}/dns-plan/caa", false, authz.Deploy, s.refreshCAA},
-		{post, "/api/v1/dns-plan", false, authz.Deploy, s.previewDNSPlan},
-		{post, "/api/v1/certificates/{id}/issue", false, authz.Issue, s.issue},
-		{post, "/api/v1/certificates/{id}/force-renew", false, authz.ForceRenew, s.forceRenew},
-		{put, "/api/v1/certificates/{id}/paused", false, authz.Manage, s.pauseCertificate},
-		{put, "/api/v1/certificates/{id}/name", false, authz.Manage, s.renameCertificate},
-		{post, "/api/v1/certificates/{id}/name/reauth", false, authz.Manage, s.reauthCertificateRename},
-		{put, "/api/v1/certificates/{id}/renewal-timing", false, authz.Manage, s.setRenewalTiming},
-		{put, "/api/v1/certificates/{id}/archived", false, authz.Manage, s.archiveCertificate},
-		{get, "/api/v1/certificates/{id}/deletion", false, authz.Manage, s.certificateDeletion},
-		{post, "/api/v1/certificates/{id}/deletion/reauth", false, authz.Manage, s.reauthCertificateDeletion},
-		{post, "/api/v1/certificates/{id}/deletion", false, authz.Manage, s.deleteCertificate},
-		{post, "/api/v1/certificates/{id}/replacement", false, authz.Manage, s.replaceCertificateNames},
-		{post, "/api/v1/certificates/{id}/revisions/preview", false, authz.Manage, s.previewCertificateRevision},
-		{post, "/api/v1/certificates/{id}/revisions", false, authz.Manage, s.createCertificateRevision},
+		{get, "/api/v1/certificates", false, authz.Read, s.listCertificates, scopeTenant, viaSession},
+		{post, "/api/v1/certificates", false, authz.Manage, s.createCertificate, scopeTenant, viaSession},
+		{get, "/api/v1/certificates/{id}", false, authz.Read, s.getCertificate, scopeTenant, viaSession},
+		{put, "/api/v1/certificates/{id}/owner-team", false, authz.Manage, s.setCertificateOwnerTeam, scopeTenant, viaSession},
+		{get, "/api/v1/certificates/{id}/dns-plan", false, authz.Read, s.getDNSPlan, scopeTenant, viaSession},
+		{post, "/api/v1/certificates/{id}/dns-plan/caa", false, authz.Deploy, s.refreshCAA, scopeTenant, viaSession},
+		{post, "/api/v1/dns-plan", false, authz.Deploy, s.previewDNSPlan, scopeTenant, viaSession},
+		{post, "/api/v1/certificates/{id}/issue", false, authz.Issue, s.issue, scopeTenant, viaSession},
+		{post, "/api/v1/certificates/{id}/force-renew", false, authz.ForceRenew, s.forceRenew, scopeTenant, viaSession},
+		{put, "/api/v1/certificates/{id}/paused", false, authz.Manage, s.pauseCertificate, scopeTenant, viaSession},
+		{put, "/api/v1/certificates/{id}/name", false, authz.Manage, s.renameCertificate, scopeTenant, viaSession},
+		{post, "/api/v1/certificates/{id}/name/reauth", false, authz.Manage, s.reauthCertificateRename, scopeTenant, viaSession},
+		{put, "/api/v1/certificates/{id}/renewal-timing", false, authz.Manage, s.setRenewalTiming, scopeTenant, viaSession},
+		{put, "/api/v1/certificates/{id}/archived", false, authz.Manage, s.archiveCertificate, scopeTenant, viaSession},
+		{get, "/api/v1/certificates/{id}/deletion", false, authz.Manage, s.certificateDeletion, scopeTenant, viaSession},
+		{post, "/api/v1/certificates/{id}/deletion/reauth", false, authz.Manage, s.reauthCertificateDeletion, scopeTenant, viaSession},
+		{post, "/api/v1/certificates/{id}/deletion", false, authz.Manage, s.deleteCertificate, scopeTenant, viaSession},
+		{post, "/api/v1/certificates/{id}/replacement", false, authz.Manage, s.replaceCertificateNames, scopeTenant, viaSession},
+		{post, "/api/v1/certificates/{id}/revisions/preview", false, authz.Manage, s.previewCertificateRevision, scopeTenant, viaSession},
+		{post, "/api/v1/certificates/{id}/revisions", false, authz.Manage, s.createCertificateRevision, scopeTenant, viaSession},
 
-		{put, "/api/v1/discovery/networks", false, authz.Manage, s.setDiscoveryNetworks},
-		{get, "/api/v1/discovery/sources", false, authz.Read, s.discoverySources},
-		{get, "/api/v1/discovery/scan-jobs", false, authz.Read, s.discoveryScanJobs},
-		{post, "/api/v1/discovery/scan-jobs", false, authz.Manage, s.createDiscoveryScan},
-		{put, "/api/v1/discovery/scan-jobs/{id}", false, authz.Manage, s.updateDiscoveryScan},
-		{del, "/api/v1/discovery/scan-jobs/{id}", false, authz.Manage, s.deleteDiscoveryScan},
-		{post, "/api/v1/discovery/scan-jobs/{id}/run", false, authz.Deploy, s.runDiscoveryScan},
-		{get, "/api/v1/discovery/scan-runs/{id}", false, authz.Read, s.discoveryScanRun},
-		{get, "/api/v1/discovery/summary", false, authz.Read, s.discoverySummary},
-		{get, "/api/v1/discovery/sightings", false, authz.Read, s.discoverySightings},
-		{get, "/api/v1/discovery/sightings/{id}", false, authz.Read, s.discoverySighting},
-		{post, "/api/v1/discovery/sightings/{id}/claim", false, authz.Manage, s.claimDiscovery},
-		{post, "/api/v1/discovery/sightings/{id}/import-key", false, authz.Manage, s.importDiscoveryKey},
-		{get, "/api/v1/discovery/managed", false, authz.Read, s.discoveryManaged},
-		{get, "/api/v1/discovery/policy", false, authz.Read, s.discoveryPolicy},
-		{put, "/api/v1/discovery/policy", false, authz.Manage, s.setDiscoveryPolicy},
-		{post, "/api/v1/discovery/ct-sources", false, authz.Manage, s.createCTSource},
-		{put, "/api/v1/discovery/ct-sources/{id}", false, authz.Manage, s.updateCTSource},
-		{get, "/api/v1/discovery/ct-watches", false, authz.Read, s.listCTWatches},
-		{post, "/api/v1/discovery/ct-watches", false, authz.Manage, s.createCTWatch},
-		{put, "/api/v1/discovery/ct-watches/{id}", false, authz.Manage, s.updateCTWatch},
-		{del, "/api/v1/discovery/ct-watches/{id}", false, authz.Manage, s.deleteCTWatch},
-		{post, "/api/v1/discovery/ct-watches/{id}/poll", false, authz.Deploy, s.pollCTWatch},
-		{get, "/api/v1/discovery/ct-watches/{id}/issuances", false, authz.Read, s.getCTFindings},
-		{put, "/api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement", false, authz.Manage, s.putCTAcknowledgement},
-		{del, "/api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement", false, authz.Manage, s.deleteCTAcknowledgement},
+		{put, "/api/v1/discovery/networks", false, authz.Manage, s.setDiscoveryNetworks, scopeTenant, viaSession},
+		{get, "/api/v1/discovery/sources", false, authz.Read, s.discoverySources, scopeTenant, viaSession},
+		{get, "/api/v1/discovery/scan-jobs", false, authz.Read, s.discoveryScanJobs, scopeTenant, viaSession},
+		{post, "/api/v1/discovery/scan-jobs", false, authz.Manage, s.createDiscoveryScan, scopeTenant, viaSession},
+		{put, "/api/v1/discovery/scan-jobs/{id}", false, authz.Manage, s.updateDiscoveryScan, scopeTenant, viaSession},
+		{del, "/api/v1/discovery/scan-jobs/{id}", false, authz.Manage, s.deleteDiscoveryScan, scopeTenant, viaSession},
+		{post, "/api/v1/discovery/scan-jobs/{id}/run", false, authz.Deploy, s.runDiscoveryScan, scopeTenant, viaSession},
+		{get, "/api/v1/discovery/scan-runs/{id}", false, authz.Read, s.discoveryScanRun, scopeTenant, viaSession},
+		{get, "/api/v1/discovery/summary", false, authz.Read, s.discoverySummary, scopeTenant, viaSession},
+		{get, "/api/v1/discovery/sightings", false, authz.Read, s.discoverySightings, scopeTenant, viaSession},
+		{get, "/api/v1/discovery/sightings/{id}", false, authz.Read, s.discoverySighting, scopeTenant, viaSession},
+		{post, "/api/v1/discovery/sightings/{id}/claim", false, authz.Manage, s.claimDiscovery, scopeTenant, viaSession},
+		{post, "/api/v1/discovery/sightings/{id}/import-key", false, authz.Manage, s.importDiscoveryKey, scopeTenant, viaSession},
+		{get, "/api/v1/discovery/managed", false, authz.Read, s.discoveryManaged, scopeTenant, viaSession},
+		{get, "/api/v1/discovery/policy", false, authz.Read, s.discoveryPolicy, scopeTenant, viaSession},
+		{put, "/api/v1/discovery/policy", false, authz.Manage, s.setDiscoveryPolicy, scopeTenant, viaSession},
+		{post, "/api/v1/discovery/ct-sources", false, authz.Manage, s.createCTSource, scopeTenant, viaSession},
+		{put, "/api/v1/discovery/ct-sources/{id}", false, authz.Manage, s.updateCTSource, scopeTenant, viaSession},
+		{get, "/api/v1/discovery/ct-watches", false, authz.Read, s.listCTWatches, scopeTenant, viaSession},
+		{post, "/api/v1/discovery/ct-watches", false, authz.Manage, s.createCTWatch, scopeTenant, viaSession},
+		{put, "/api/v1/discovery/ct-watches/{id}", false, authz.Manage, s.updateCTWatch, scopeTenant, viaSession},
+		{del, "/api/v1/discovery/ct-watches/{id}", false, authz.Manage, s.deleteCTWatch, scopeTenant, viaSession},
+		{post, "/api/v1/discovery/ct-watches/{id}/poll", false, authz.Deploy, s.pollCTWatch, scopeTenant, viaSession},
+		{get, "/api/v1/discovery/ct-watches/{id}/issuances", false, authz.Read, s.getCTFindings, scopeTenant, viaSession},
+		{put, "/api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement", false, authz.Manage, s.putCTAcknowledgement, scopeTenant, viaSession},
+		{del, "/api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement", false, authz.Manage, s.deleteCTAcknowledgement, scopeTenant, viaSession},
 
-		{get, "/api/v1/consumers", false, authz.Read, s.listConsumers},
-		{post, "/api/v1/consumers", false, authz.Manage, s.createConsumer},
-		{get, "/api/v1/consumers/{id}", false, authz.Read, s.getConsumer},
-		{del, "/api/v1/consumers/{id}", false, authz.Manage, s.removeConsumer},
-		{post, "/api/v1/consumers/{id}/archive", false, authz.Manage, s.archiveConsumer},
-		{put, "/api/v1/consumers/{id}/name", false, authz.Manage, s.renameConsumer},
-		{get, "/api/v1/consumers/{id}/delivery-window", false, authz.Manage, s.previewDeliveryWindow},
-		{put, "/api/v1/consumers/{id}/delivery-window", false, authz.Manage, s.setDeliveryWindow},
-		{post, "/api/v1/consumers/{id}/move", false, authz.Manage, s.moveConsumer},
-		{put, "/api/v1/consumers/{id}/owner-team", false, authz.Manage, s.setConsumerOwnerTeam},
-		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/switch-preview", false, authz.Manage, s.previewBindingSwitch},
-		{put, "/api/v1/consumers/{id}/bindings/{bindingId}/certificate", false, authz.Manage, s.switchBinding},
-		{post, "/api/v1/consumers/{id}/bindings", false, authz.Manage, s.createBinding},
-		{put, "/api/v1/consumers/{id}/bindings/{bindingId}/endpoints", false, authz.Manage, s.setBindingEndpoints},
-		{del, "/api/v1/consumers/{id}/bindings/{bindingId}", false, authz.Manage, s.removeBinding},
-		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/probe", false, authz.Deploy, s.probeBinding},
+		{get, "/api/v1/consumers", false, authz.Read, s.listConsumers, scopeTenant, viaSession},
+		{post, "/api/v1/consumers", false, authz.Manage, s.createConsumer, scopeTenant, viaSession},
+		{get, "/api/v1/consumers/{id}", false, authz.Read, s.getConsumer, scopeTenant, viaSession},
+		{del, "/api/v1/consumers/{id}", false, authz.Manage, s.removeConsumer, scopeTenant, viaSession},
+		{post, "/api/v1/consumers/{id}/archive", false, authz.Manage, s.archiveConsumer, scopeTenant, viaSession},
+		{put, "/api/v1/consumers/{id}/name", false, authz.Manage, s.renameConsumer, scopeTenant, viaSession},
+		{get, "/api/v1/consumers/{id}/delivery-window", false, authz.Manage, s.previewDeliveryWindow, scopeTenant, viaSession},
+		{put, "/api/v1/consumers/{id}/delivery-window", false, authz.Manage, s.setDeliveryWindow, scopeTenant, viaSession},
+		{post, "/api/v1/consumers/{id}/move", false, authz.Manage, s.moveConsumer, scopeTenant, viaSession},
+		{put, "/api/v1/consumers/{id}/owner-team", false, authz.Manage, s.setConsumerOwnerTeam, scopeTenant, viaSession},
+		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/switch-preview", false, authz.Manage, s.previewBindingSwitch, scopeTenant, viaSession},
+		{put, "/api/v1/consumers/{id}/bindings/{bindingId}/certificate", false, authz.Manage, s.switchBinding, scopeTenant, viaSession},
+		{post, "/api/v1/consumers/{id}/bindings", false, authz.Manage, s.createBinding, scopeTenant, viaSession},
+		{put, "/api/v1/consumers/{id}/bindings/{bindingId}/endpoints", false, authz.Manage, s.setBindingEndpoints, scopeTenant, viaSession},
+		{del, "/api/v1/consumers/{id}/bindings/{bindingId}", false, authz.Manage, s.removeBinding, scopeTenant, viaSession},
+		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/probe", false, authz.Deploy, s.probeBinding, scopeTenant, viaSession},
 		// The first setup of one binding: global administrators only, never a
 		// team role; the start needs a fresh confirmation (binding_initialization.go).
-		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/preflights", false, authz.Manage, s.preflightBinding},
-		{get, "/api/v1/consumers/{id}/bindings/{bindingId}/preflights/{jobId}", false, authz.Read, s.bindingPreflight},
-		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/initialization/preview", false, authz.Manage, s.previewBindingInitialization},
-		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/initialization", false, authz.Manage, s.startBindingInitialization},
-		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth", false, authz.Manage, s.reauthBindingInitialization},
-		{post, "/api/v1/consumers/{id}/preview", false, authz.Deploy, s.preview},
-		{post, "/api/v1/consumers/{id}/import", false, authz.Manage, s.importOnly},
-		{post, "/api/v1/consumers/{id}/rollback", false, authz.Rollback, s.rollback},
-		{post, "/api/v1/consumers/{id}/deploy", false, authz.Deploy, s.deployLatest},
-		{post, "/api/v1/consumers/{id}/redeploy", false, authz.Deploy, s.redeploy},
-		{put, "/api/v1/consumers/{id}/paused", false, authz.Manage, s.pauseConsumer},
+		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/preflights", false, authz.Manage, s.preflightBinding, scopeTenant, viaSession},
+		{get, "/api/v1/consumers/{id}/bindings/{bindingId}/preflights/{jobId}", false, authz.Read, s.bindingPreflight, scopeTenant, viaSession},
+		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/initialization/preview", false, authz.Manage, s.previewBindingInitialization, scopeTenant, viaSession},
+		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/initialization", false, authz.Manage, s.startBindingInitialization, scopeTenant, viaSession},
+		{post, "/api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth", false, authz.Manage, s.reauthBindingInitialization, scopeTenant, viaSession},
+		{post, "/api/v1/consumers/{id}/preview", false, authz.Deploy, s.preview, scopeTenant, viaSession},
+		{post, "/api/v1/consumers/{id}/import", false, authz.Manage, s.importOnly, scopeTenant, viaSession},
+		{post, "/api/v1/consumers/{id}/rollback", false, authz.Rollback, s.rollback, scopeTenant, viaSession},
+		{post, "/api/v1/consumers/{id}/deploy", false, authz.Deploy, s.deployLatest, scopeTenant, viaSession},
+		{post, "/api/v1/consumers/{id}/redeploy", false, authz.Deploy, s.redeploy, scopeTenant, viaSession},
+		{put, "/api/v1/consumers/{id}/paused", false, authz.Manage, s.pauseConsumer, scopeTenant, viaSession},
 
-		{get, "/api/v1/deployments", false, authz.Read, s.listDeployments},
-		{get, "/api/v1/deployments/{id}", false, authz.Read, s.getDeployment},
-		{post, "/api/v1/deployments/{id}/retry", false, authz.Deploy, s.retryDeployment},
-		{post, "/api/v1/deployments/{id}/rollback", false, authz.Rollback, s.rollbackDeployment},
-		{post, "/api/v1/deployments/{id}/retire", false, authz.Manage, s.retireDeployment},
-		{post, "/api/v1/deployments/{id}/stop", false, authz.Manage, s.stopDeployment},
-		{post, "/api/v1/deployments/{id}/upload-resolution", false, authz.Manage, s.resolveUpload},
-		{get, "/api/v1/jobs", false, authz.Read, s.listJobs},
-		{get, "/api/v1/jobs/{id}", false, authz.Read, s.getJob},
-		{post, "/api/v1/jobs/{id}/retry", false, authz.Deploy, s.retryJob},
-		{post, "/api/v1/jobs/{id}/adcs-recovery", false, authz.ForceRenew, s.recoverADCSRequest},
+		{get, "/api/v1/deployments", false, authz.Read, s.listDeployments, scopeTenant, viaSession},
+		{get, "/api/v1/deployments/{id}", false, authz.Read, s.getDeployment, scopeTenant, viaSession},
+		{post, "/api/v1/deployments/{id}/retry", false, authz.Deploy, s.retryDeployment, scopeTenant, viaSession},
+		{post, "/api/v1/deployments/{id}/rollback", false, authz.Rollback, s.rollbackDeployment, scopeTenant, viaSession},
+		{post, "/api/v1/deployments/{id}/retire", false, authz.Manage, s.retireDeployment, scopeTenant, viaSession},
+		{post, "/api/v1/deployments/{id}/stop", false, authz.Manage, s.stopDeployment, scopeTenant, viaSession},
+		{post, "/api/v1/deployments/{id}/upload-resolution", false, authz.Manage, s.resolveUpload, scopeTenant, viaSession},
+		{get, "/api/v1/jobs", false, authz.Read, s.listJobs, scopeTenant, viaSession},
+		{get, "/api/v1/jobs/{id}", false, authz.Read, s.getJob, scopeTenant, viaSession},
+		{post, "/api/v1/jobs/{id}/retry", false, authz.Deploy, s.retryJob, scopeTenant, viaSession},
+		{post, "/api/v1/jobs/{id}/adcs-recovery", false, authz.ForceRenew, s.recoverADCSRequest, scopeTenant, viaSession},
 
-		{get, "/api/v1/policy", false, authz.Read, s.getPolicy},
-		{put, "/api/v1/policy", false, authz.Manage, s.setPolicy},
-		{get, "/api/v1/retention", false, authz.Manage, s.retentionReport},
-		{put, "/api/v1/retention", false, authz.Manage, s.setRetention},
+		{get, "/api/v1/policy", false, authz.Read, s.getPolicy, scopeTenant, viaSession},
+		{put, "/api/v1/policy", false, authz.Manage, s.setPolicy, scopeTenant, viaSession},
+		{get, "/api/v1/retention", false, authz.Manage, s.retentionReport, scopeTenant, viaSession},
+		{put, "/api/v1/retention", false, authz.Manage, s.setRetention, scopeTenant, viaSession},
 
-		{get, "/api/v1/approvals", false, authz.Read, s.listApprovals},
-		{post, "/api/v1/approvals", false, authz.Manage, s.createApproval},
-		{post, "/api/v1/approvals/preview", false, authz.Read, s.previewApproval},
-		{post, "/api/v1/approvals/{id}/revoke", false, authz.Manage, s.revokeApproval},
-		{post, "/api/v1/approvals/{id}/confirm", false, authz.Manage, s.confirmStandingApproval},
-		{post, "/api/v1/approvals/{id}/confirm/reauth", false, authz.Manage, s.reauthStandingApproval},
+		{get, "/api/v1/approvals", false, authz.Read, s.listApprovals, scopeTenant, viaSession},
+		{post, "/api/v1/approvals", false, authz.Manage, s.createApproval, scopeTenant, viaSession},
+		{post, "/api/v1/approvals/preview", false, authz.Read, s.previewApproval, scopeTenant, viaSession},
+		{post, "/api/v1/approvals/{id}/revoke", false, authz.Manage, s.revokeApproval, scopeTenant, viaSession},
+		{post, "/api/v1/approvals/{id}/confirm", false, authz.Manage, s.confirmStandingApproval, scopeTenant, viaSession},
+		{post, "/api/v1/approvals/{id}/confirm/reauth", false, authz.Manage, s.reauthStandingApproval, scopeTenant, viaSession},
 
-		{get, "/api/v1/notification-channel-kinds", false, authz.Read, s.notificationKinds},
-		{get, "/api/v1/notification-channels", false, authz.Read, s.notificationChannels},
-		{post, "/api/v1/notification-channels", false, authz.Manage, s.createNotificationChannel},
-		{get, "/api/v1/notification-channels/{id}", false, authz.Read, s.notificationChannel},
-		{put, "/api/v1/notification-channels/{id}", false, authz.Manage, s.updateNotificationChannel},
-		{del, "/api/v1/notification-channels/{id}", false, authz.Manage, s.deleteNotificationChannel},
-		{post, "/api/v1/notification-channels/{id}/test", false, authz.Manage, s.testNotificationChannel},
-		{get, "/api/v1/notification-rules", false, authz.Read, s.notificationRules},
-		{post, "/api/v1/notification-rules", false, authz.Manage, s.createNotificationRule},
-		{get, "/api/v1/notification-rules/{id}", false, authz.Read, s.notificationRule},
-		{put, "/api/v1/notification-rules/{id}", false, authz.Manage, s.updateNotificationRule},
-		{del, "/api/v1/notification-rules/{id}", false, authz.Manage, s.deleteNotificationRule},
-		{get, "/api/v1/notification-outbox", false, authz.Read, s.notificationOutbox},
+		{get, "/api/v1/notification-channel-kinds", false, authz.Read, s.notificationKinds, scopeTenant, viaSession},
+		{get, "/api/v1/notification-channels", false, authz.Read, s.notificationChannels, scopeTenant, viaSession},
+		{post, "/api/v1/notification-channels", false, authz.Manage, s.createNotificationChannel, scopeTenant, viaSession},
+		{get, "/api/v1/notification-channels/{id}", false, authz.Read, s.notificationChannel, scopeTenant, viaSession},
+		{put, "/api/v1/notification-channels/{id}", false, authz.Manage, s.updateNotificationChannel, scopeTenant, viaSession},
+		{del, "/api/v1/notification-channels/{id}", false, authz.Manage, s.deleteNotificationChannel, scopeTenant, viaSession},
+		{post, "/api/v1/notification-channels/{id}/test", false, authz.Manage, s.testNotificationChannel, scopeTenant, viaSession},
+		{get, "/api/v1/notification-rules", false, authz.Read, s.notificationRules, scopeTenant, viaSession},
+		{post, "/api/v1/notification-rules", false, authz.Manage, s.createNotificationRule, scopeTenant, viaSession},
+		{get, "/api/v1/notification-rules/{id}", false, authz.Read, s.notificationRule, scopeTenant, viaSession},
+		{put, "/api/v1/notification-rules/{id}", false, authz.Manage, s.updateNotificationRule, scopeTenant, viaSession},
+		{del, "/api/v1/notification-rules/{id}", false, authz.Manage, s.deleteNotificationRule, scopeTenant, viaSession},
+		{get, "/api/v1/notification-outbox", false, authz.Read, s.notificationOutbox, scopeTenant, viaSession},
 
-		{get, "/api/v1/alerts", false, authz.Read, s.listAlerts},
-		{post, "/api/v1/alerts/clear", false, authz.Read, s.clearAlerts},
-		{get, "/api/v1/audit", false, authz.Read, s.listAudit},
-		{get, "/api/v1/audit/verify", false, authz.Manage, s.verifyAudit},
-		{get, "/api/v1/reports/certificates", false, authz.Read, s.reportCertificates},
-		{get, "/api/v1/reports/expiry.ics", false, authz.Read, s.reportExpiry},
-		{get, "/api/v1/reports/audit", false, authz.Read, s.reportAudit},
-		{get, "/api/v1/backup-status", false, authz.Read, s.backupStatus},
-		{post, "/api/v1/backups", false, authz.Manage, s.createBackup},
-		{get, "/api/v1/settings/monitoring", false, authz.Read, s.monitoringStatus},
-		{put, "/api/v1/settings/heartbeat", false, authz.Manage, s.setHeartbeat},
-		{put, "/api/v1/settings/metrics", false, authz.Manage, s.setMetricsSettings},
-		{post, "/api/v1/settings/metrics-token", false, authz.Manage, s.rotateMetricsToken},
-		{del, "/api/v1/settings/metrics-token", false, authz.Manage, s.revokeMetricsToken},
-		{get, "/api/v1/updates", false, authz.Read, s.updateStatus},
-		{get, "/api/v1/updates/expiry-warnings", false, authz.Read, s.heldExpiryWarnings},
-		{put, "/api/v1/updates/policy", false, authz.Manage, s.updatePolicy},
-		{post, "/api/v1/updates/check", false, authz.Manage, s.updateCheck},
-		{post, "/api/v1/updates/prepare", false, authz.Manage, s.updateRequest("prepare")},
-		{post, "/api/v1/updates/install", false, authz.Manage, s.updateRequest("install")},
-		{post, "/api/v1/updates/cancel", false, authz.Manage, s.updateRequest("cancel")},
-		{post, "/api/v1/restore/acknowledge", false, authz.Manage, s.acknowledgeRestore},
+		{get, "/api/v1/alerts", false, authz.Read, s.listAlerts, scopeTenant, viaSession},
+		{post, "/api/v1/alerts/clear", false, authz.Read, s.clearAlerts, scopeTenant, viaSession},
+		{get, "/api/v1/audit", false, authz.Read, s.listAudit, scopeTenant, viaSession},
+		{get, "/api/v1/audit/verify", false, authz.Manage, s.verifyAudit, scopeTenant, viaSession},
+		{get, "/api/v1/reports/certificates", false, authz.Read, s.reportCertificates, scopeTenant, viaSession},
+		{get, "/api/v1/reports/expiry.ics", false, authz.Read, s.reportExpiry, scopeTenant, viaSession},
+		{get, "/api/v1/reports/audit", false, authz.Read, s.reportAudit, scopeTenant, viaSession},
+		{get, "/api/v1/backup-status", false, authz.Read, s.backupStatus, scopeTenant, viaSession},
+		{post, "/api/v1/backups", false, authz.Manage, s.createBackup, scopePlatform, viaNone},
+		{get, "/api/v1/settings/monitoring", false, authz.Read, s.monitoringStatus, scopeTenant, viaSession},
+		{put, "/api/v1/settings/heartbeat", false, authz.Manage, s.setHeartbeat, scopeTenant, viaSession},
+		{put, "/api/v1/settings/metrics", false, authz.Manage, s.setMetricsSettings, scopeTenant, viaSession},
+		{post, "/api/v1/settings/metrics-token", false, authz.Manage, s.rotateMetricsToken, scopeTenant, viaSession},
+		{del, "/api/v1/settings/metrics-token", false, authz.Manage, s.revokeMetricsToken, scopeTenant, viaSession},
+		{get, "/api/v1/updates", false, authz.Read, s.updateStatus, scopePlatform, viaNone},
+		{get, "/api/v1/updates/expiry-warnings", false, authz.Read, s.heldExpiryWarnings, scopeTenant, viaSession},
+		{put, "/api/v1/updates/policy", false, authz.Manage, s.updatePolicy, scopePlatform, viaNone},
+		{post, "/api/v1/updates/check", false, authz.Manage, s.updateCheck, scopePlatform, viaNone},
+		{post, "/api/v1/updates/prepare", false, authz.Manage, s.updateRequest("prepare"), scopePlatform, viaNone},
+		{post, "/api/v1/updates/install", false, authz.Manage, s.updateRequest("install"), scopePlatform, viaNone},
+		{post, "/api/v1/updates/cancel", false, authz.Manage, s.updateRequest("cancel"), scopePlatform, viaNone},
+		{post, "/api/v1/restore/acknowledge", false, authz.Manage, s.acknowledgeRestore, scopeTenant, viaSession},
 	}, slices.Concat(s.workerAdminRoutes(), s.signInRoutes(), s.mcpAdminRoutes(), s.monitorRoutes(), s.enrollmentRoutes())...)
 }
 
@@ -425,26 +449,9 @@ var causeBundle, causeBundleModified = web.MustCauseBundle()
 // Handler builds the HTTP handler. The API and the console files have separate
 // muxes, so no console path can shadow an API path.
 func (s *Server) Handler() http.Handler {
-	api := http.NewServeMux()
 	routes := s.routes()
-	for _, rt := range routes {
-		api.Handle(rt.method+" "+rt.path, s.endpoint(rt))
-	}
+	api, console := s.muxes(routes)
 	mcp := s.mcpHandler(routes)
-	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "not found")
-	})
-	console := http.NewServeMux()
-	if s.Brand != nil {
-		console.Handle("GET /brand/", http.StripPrefix("/brand/", files(s.Brand)))
-	}
-	if s.Static != nil {
-		const name = "cause-labels.js"
-		console.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
-			http.ServeContent(w, r, name, causeBundleModified, bytes.NewReader(causeBundle))
-		})
-		console.Handle("GET /", files(s.Static))
-	}
 	return s.secure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS != nil && len(r.TLS.PeerCertificates) != 0 {
 			writeError(w, http.StatusUnauthorized, "client certificates are not accepted on the console")
@@ -468,6 +475,32 @@ func (s *Server) Handler() http.Handler {
 		}
 		console.ServeHTTP(w, r)
 	}))
+}
+
+// muxes registers the API routes and the console files. Every pattern
+// registered here is inventoried with a classification: the API routes in
+// Routes, the rest in nonAPIRoutes (route_scope.go). The inventory test asks
+// these muxes which pattern answers each inventoried path.
+func (s *Server) muxes(routes []route) (api, console *http.ServeMux) {
+	api = http.NewServeMux()
+	for _, rt := range routes {
+		api.Handle(rt.method+" "+rt.path, s.endpoint(rt))
+	}
+	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not found")
+	})
+	console = http.NewServeMux()
+	if s.Brand != nil {
+		console.Handle("GET /brand/", http.StripPrefix("/brand/", files(s.Brand)))
+	}
+	if s.Static != nil {
+		const name = "cause-labels.js"
+		console.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
+			http.ServeContent(w, r, name, causeBundleModified, bytes.NewReader(causeBundle))
+		})
+		console.Handle("GET /", files(s.Static))
+	}
+	return api, console
 }
 
 // files serves a directory without listings or paths that start with an

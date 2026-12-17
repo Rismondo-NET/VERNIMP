@@ -18,13 +18,13 @@ func (s *Server) mcpCredentials() mcp.Credentials {
 
 func (s *Server) mcpAdminRoutes() []route {
 	return []route{
-		{http.MethodGet, "/api/v1/settings/mcp", false, authz.Read, s.getMCPSettings},
-		{http.MethodPut, "/api/v1/settings/mcp", false, authz.Manage, s.setMCPSettings},
-		{http.MethodPost, "/api/v1/settings/mcp/reauth", false, authz.Manage, s.reauthMCPSettings},
-		{http.MethodGet, "/api/v1/mcp/tokens", false, authz.Read, s.listMCPTokens},
-		{http.MethodPost, "/api/v1/mcp/tokens", false, authz.Read, s.createMCPToken},
-		{http.MethodPost, "/api/v1/mcp/tokens/reauth", false, authz.Read, s.reauthMCPToken},
-		{http.MethodDelete, "/api/v1/mcp/tokens/{id}", false, authz.Read, s.revokeMCPToken},
+		{http.MethodGet, "/api/v1/settings/mcp", false, authz.Read, s.getMCPSettings, scopeTenant, viaSession},
+		{http.MethodPut, "/api/v1/settings/mcp", false, authz.Manage, s.setMCPSettings, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/settings/mcp/reauth", false, authz.Manage, s.reauthMCPSettings, scopeTenant, viaSession},
+		{http.MethodGet, "/api/v1/mcp/tokens", false, authz.Read, s.listMCPTokens, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/mcp/tokens", false, authz.Read, s.createMCPToken, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/mcp/tokens/reauth", false, authz.Read, s.reauthMCPToken, scopeTenant, viaSession},
+		{http.MethodDelete, "/api/v1/mcp/tokens/{id}", false, authz.Read, s.revokeMCPToken, scopeTenant, viaSession},
 	}
 }
 

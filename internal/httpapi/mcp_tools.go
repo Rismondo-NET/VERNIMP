@@ -15,6 +15,8 @@ import (
 
 type mcpTool struct {
 	mcp.Tool
+	scope   routeScope
+	via     routeSource
 	route   string
 	idArg   string
 	mutates bool
@@ -32,40 +34,40 @@ func (s *Server) mcpTools() []mcpTool {
 	str := func(description string, maxLength int) mcp.Property {
 		return mcp.Property{Type: "string", MinLength: 1, MaxLength: maxLength, Description: description}
 	}
-	tool := func(name, description, route, idArg string, properties map[string]mcp.Property, required ...string) mcpTool {
+	tool := func(scope routeScope, via routeSource, name, description, route, idArg string, properties map[string]mcp.Property, required ...string) mcpTool {
 		if properties == nil {
 			properties = map[string]mcp.Property{}
 		}
 		return mcpTool{Tool: mcp.Tool{Name: name, Description: description, InputSchema: mcp.InputSchema{
 			Type: "object", Properties: properties, Required: required}},
-			route: route, idArg: idArg}
+			route: route, idArg: idArg, scope: scope, via: via}
 	}
 	certID := str("Certificate ID from list_certificates", 128)
 	consumerID := str("Consumer ID from list_consumers", 128)
 	jobID := str("Job ID from list_jobs", 128)
 	key := str("Reuse the same key when repeating a request after an interrupted response", 128)
 
-	cert := tool("get_certificate", "Get one certificate by exact name or ID, including its versions, bindings, delivery state and renewal plan.",
+	cert := tool(scopeTenant, viaMCPToken, "get_certificate", "Get one certificate by exact name or ID, including its versions, bindings, delivery state and renewal plan.",
 		"GET /api/v1/certificates/{id}", "id", map[string]mcp.Property{"id": certID, "name": str("Exact certificate name", 256)})
 	cert.run = s.mcpGetCertificate
-	alerts := tool("list_alerts", "List alerts. Returns open alerts unless state is set to closed.",
+	alerts := tool(scopeTenant, viaMCPToken, "list_alerts", "List alerts. Returns open alerts unless state is set to closed.",
 		"GET /api/v1/alerts", "", map[string]mcp.Property{"state": {Type: "string", Enum: []string{"open", "closed"}}})
 	alerts.run = mcpListAlerts
-	renew := tool("renew_certificate", "Queue a forced renewal. Requires administrator privileges and follows the MCP approval policy.",
+	renew := tool(scopeTenant, viaMCPToken, "renew_certificate", "Queue a forced renewal. Requires administrator privileges and follows the MCP approval policy.",
 		"POST /api/v1/certificates/{id}/force-renew", "certificateId", map[string]mcp.Property{
 			"certificateId": certID, "idempotencyKey": key}, "certificateId")
 	renew.mutates = true
-	deliver := tool("deliver", "Queue delivery of a certificate to every binding of that certificate on the consumer. The optional binding selects the certificate without narrowing the delivery. Returns the bindings in scope at submission.",
+	deliver := tool(scopeTenant, viaMCPToken, "deliver", "Queue delivery of a certificate to every binding of that certificate on the consumer. The optional binding selects the certificate without narrowing the delivery. Returns the bindings in scope at submission.",
 		"POST /api/v1/consumers/{id}/deploy", "consumerId", map[string]mcp.Property{
 			"consumerId": consumerID, "certificateId": certID, "bindingId": str("Optional binding of this certificate on the consumer", 128),
 			"versionNumber":  {Type: "integer", Minimum: 1, Description: "Certificate version number, defaults to newest"},
 			"idempotencyKey": key,
 		}, "consumerId", "certificateId")
 	deliver.mutates, deliver.run = true, s.mcpDeliver
-	retry := tool("retry_job", "Retry a failed or parked job. The original job's role and the MCP approval policy apply.",
+	retry := tool(scopeTenant, viaMCPToken, "retry_job", "Retry a failed or parked job. The original job's role and the MCP approval policy apply.",
 		"POST /api/v1/jobs/{id}/retry", "id", map[string]mcp.Property{"id": jobID}, "id")
 	retry.mutates = true
-	host := tool("add_host", "Start host enrollment and return its one-time enrollment code and expiry.",
+	host := tool(scopeTenant, viaMCPToken, "add_host", "Start host enrollment and return its one-time enrollment code and expiry.",
 		"POST /api/v1/hosts/enrolments", "", map[string]mcp.Property{
 			"hostname": str("Host name", 253), "address": str("Address from which the host connects", 253),
 			"environment": {Type: "string", Enum: []string{"lab", "staging", "production"}},
@@ -73,16 +75,16 @@ func (s *Server) mcpTools() []mcpTool {
 	host.mutates, host.run = true, mcpAddHost
 
 	return []mcpTool{
-		tool("list_certificates", "List certificate names, expiry, renewal start, environment, CA profile and verified and total binding counts.",
+		tool(scopeTenant, viaMCPToken, "list_certificates", "List certificate names, expiry, renewal start, environment, CA profile and verified and total binding counts.",
 			"GET /api/v1/certificates", "", nil),
 		cert,
-		tool("list_consumers", "List certificate consumers.", "GET /api/v1/consumers", "", nil),
-		tool("get_consumer", "Get a consumer, its bindings and delivery state.",
+		tool(scopeTenant, viaMCPToken, "list_consumers", "List certificate consumers.", "GET /api/v1/consumers", "", nil),
+		tool(scopeTenant, viaMCPToken, "get_consumer", "Get a consumer, its bindings and delivery state.",
 			"GET /api/v1/consumers/{id}", "id", map[string]mcp.Property{"id": consumerID}, "id"),
-		tool("list_hosts", "List enrolled worker hosts and enrollment state.", "GET /api/v1/hosts", "", nil),
+		tool(scopeTenant, viaMCPToken, "list_hosts", "List enrolled worker hosts and enrollment state.", "GET /api/v1/hosts", "", nil),
 		alerts,
-		tool("list_jobs", "List recent jobs, newest first.", "GET /api/v1/jobs", "", nil),
-		tool("get_job", "Get a job and its steps.", "GET /api/v1/jobs/{id}", "id", map[string]mcp.Property{"id": jobID}, "id"),
+		tool(scopeTenant, viaMCPToken, "list_jobs", "List recent jobs, newest first.", "GET /api/v1/jobs", "", nil),
+		tool(scopeTenant, viaMCPToken, "get_job", "Get a job and its steps.", "GET /api/v1/jobs/{id}", "id", map[string]mcp.Property{"id": jobID}, "id"),
 		renew, deliver, retry, host,
 	}
 }
