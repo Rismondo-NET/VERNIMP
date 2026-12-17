@@ -5341,10 +5341,12 @@ paths:
       summary: Delete an archived certificate permanently
       description: >-
         Deletes every private key this server holds for the certificate and removes its definition, so its display name is free
-        again. This cannot be undone and makes every rollback to these versions impossible. Nothing is revoked and no device
-        is changed. Before deleting a key, the server records its ID, not the key, in the erasure ledger next to the database.
-        Older backups still contain the encrypted keys. Restore, update rollback and startup reapply verified deletions.
-        Without a newer ledger, a restore may bring back keys deleted since the backup and opens erasures_after_backup_unknown.
+        again. The console cannot undo the deletion or roll back to these versions. Nothing is revoked and no device
+        is changed. This operation records each key ID, not the key, in the erasure ledger next to the database before deletion.
+        Older backups can still contain encrypted keys. Ledger-aware restore, update rollback and startup reapply verified deletions.
+        Offline restore and update rollback reject an incomplete destination ledger before publication, even if only the final
+        newline is missing. An ordinary restore without a newer ledger may bring back keys deleted since the backup and opens
+        erasures_after_backup_unknown.
         Issued versions with fingerprints and serials, deliveries, orders, revocations, approvals and the audit log stay.
         Requires a global administrator in a console session, typedName, the review of the last preview and a fresh password or
         directory confirmation. A certificate or CA profile in production also spends a single-use certificate_delete approval
@@ -5353,10 +5355,11 @@ paths:
 
         Refused with 409, changing nothing, while anything listed in holds exists, when the certificate changed since the
         preview, during a platform update and on a restored server on hold. All of this is checked again in the transaction
-        that deletes. Also refused with 409, changing nothing, while the erasure ledger cannot be trusted; the alert
-        erasure_ledger_invalid opens. The server starts without applying untrusted entries. Renewals and deliveries continue,
-        but backups are refused. An offline restore or update rollback stops before publication. The next start or permanent
-        deletion checks again, completes pending deletions if the ledger verifies and closes the alert.
+        that deletes. Also refused with 409, without deleting the certificate or its keys, while the erasure ledger cannot
+        be trusted. The server must record erasure_ledger_invalid to start in this state. Renewals and deliveries continue,
+        but backups are refused. An offline restore or update rollback stops before publication. Live startup repairs an
+        interrupted append only after checking the complete entries against the database history. The next start or admitted
+        permanent deletion checks again, completes pending deletions if the ledger verifies and closes the alert.
         Recorded as certificate.deleted with the name, owner team, fingerprints and serials, and as key.erased for each key.
 
 

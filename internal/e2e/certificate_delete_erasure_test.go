@@ -1,6 +1,8 @@
 package e2e_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -102,6 +104,18 @@ func TestDeletedKeysStayDeletedWhenAnOlderBackupIsRestored(t *testing.T) {
 	w.expect(c.must(200, "GET", "/api/v1/audit/verify", nil), "ok", true)
 }
 
+func checkErasureAlert(c *client, condition string) {
+	c.w.t.Helper()
+	a := openAlertFor(c, erasure.AlertObjectID, condition)
+	raw, err := json.Marshal(a)
+	backupOK(c.w.t, err)
+	path, err := json.Marshal(c.w.cfg.Database)
+	backupOK(c.w.t, err)
+	if a == nil || bytes.Contains(raw, path[1:len(path)-1]) {
+		c.w.t.Fatal("missing erasure alert or database path in alert response")
+	}
+}
+
 // Without a newer ledger, an older backup brings deleted keys back; the
 // restored server says so until the restore is acknowledged.
 func TestRestoreWithoutNewerLedgerWarnsAboutLaterDeletions(t *testing.T) {
@@ -113,6 +127,7 @@ func TestRestoreWithoutNewerLedgerWarnsAboutLaterDeletions(t *testing.T) {
 		t.Fatalf("%d warnings", n)
 	}
 	c = w.admin()
+	checkErasureAlert(c, backup.ConditionErasuresUnknown)
 	c.must(204, "POST", "/api/v1/restore/acknowledge", map[string]any{"inventoryReviewed": true})
 	if n := w.count(`SELECT count(*) FROM alerts WHERE condition=? AND state='open'`, backup.ConditionErasuresUnknown); n != 0 {
 		t.Fatal("acknowledging the restore did not close the warning")
@@ -139,6 +154,7 @@ func TestDeleteCertificateDegradedStartupAndRepair(t *testing.T) {
 	w.open()
 	c = w.admin()
 	c.must(409, "POST", path+"/deletion", deletionBody(c, path))
+	checkErasureAlert(c, erasure.ConditionInvalid)
 	openAlerts := func() int {
 		return w.count(`SELECT count(*) FROM alerts WHERE condition=? AND state='open'`, erasure.ConditionInvalid)
 	}

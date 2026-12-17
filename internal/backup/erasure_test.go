@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 func fixtureKey(t *testing.T, f fixture) (erasure.Key, store.SecretRow) {
@@ -156,6 +158,53 @@ func TestErasurePhysicalAndArchiveBoundaries(t *testing.T) {
 	}
 }
 
+func TestRestoreRefusesIncompleteDestinationLedger(t *testing.T) {
+	limitBackup(t)
+	f := newFixture(t, "")
+	first, _ := fixtureKey(t, f)
+	ks := &keystore.Keystore{Vault: f.vault, Clock: f.clk}
+	owner := store.NewID("ord")
+	id, err := ks.Put(f.ctx, f.db.SQL(), owner, keystore.PurposeCertificateKey, vault.SecretString("invented test value"))
+	must(t, err)
+	_, old, _ := f.make(t, 0)
+	destroy(t, f, ks, first)
+	destroy(t, f, ks, erasure.Key{SecretID: id})
+	raw, err := os.ReadFile(f.dbPath + erasure.Suffix)
+	must(t, err)
+	last := bytes.LastIndexByte(raw[:len(raw)-1], '\n') + 1
+	for name, cut := range map[string]int{"newline": len(raw) - 1, "mid-line": last + (len(raw)-last)/2, "partial-header": 5, "empty": 0} {
+		t.Run(name, func(t *testing.T) {
+			dst := filepath.Join(t.TempDir(), "restored.db")
+			must(t, os.WriteFile(dst+erasure.Suffix, raw[:cut], 0o600))
+			_, err := Restore(f.ctx, RestoreOptions{Database: dst, KEKFile: f.keyPath, Clock: f.clk, From: old})
+			if err == nil {
+				db, err := store.Open(f.ctx, dst)
+				must(t, err)
+				defer db.Close()
+				degraded, err := erasure.Start(f.ctx, db, ks, audit.New(db, f.clk))
+				must(t, err)
+				_, keyErr := ks.Get(f.ctx, db.SQL(), id, owner, keystore.PurposeCertificateKey)
+				var alerts int
+				must(t, db.SQL().QueryRow(`SELECT count(*) FROM alerts WHERE state='open' AND condition IN (?,?)`, erasure.ConditionInvalid, ConditionErasuresUnknown).Scan(&alerts))
+				t.Fatalf("unexpected publication: second test key readable=%v, degraded=%v, erasure alerts=%d", keyErr == nil, degraded, alerts)
+			}
+			if !errors.Is(err, erasure.ErrLedger) {
+				t.Fatalf("want untrusted ledger: %v", err)
+			}
+			for _, suffix := range []string{"", ".audit-anchor"} {
+				if _, err := os.Lstat(dst + suffix); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("published despite incomplete ledger")
+				}
+			}
+			got, err := os.ReadFile(dst + erasure.Suffix)
+			must(t, err)
+			if !bytes.Equal(got, raw[:cut]) {
+				t.Fatal("changed the supplied ledger")
+			}
+		})
+	}
+}
+
 func TestErasureInvalidInsideAuthenticatedArchive(t *testing.T) {
 	limitBackup(t)
 	f := newFixture(t, "")
@@ -179,6 +228,36 @@ func TestErasureInvalidInsideAuthenticatedArchive(t *testing.T) {
 			t.Fatal("published despite invalid archive ledger")
 		}
 	}
+}
+
+func TestBackupRefusesPendingErasureWithoutCorruptionAlert(t *testing.T) {
+	limitBackup(t)
+	f := newFixture(t, "")
+	k, _ := fixtureKey(t, f)
+	ks := &keystore.Keystore{Vault: f.vault, Clock: f.clk}
+	interrupted := errors.New("interrupted after intent")
+	err := f.db.Tx(f.ctx, func(tx *sql.Tx) error {
+		if err := erasure.Record(f.ctx, tx, f.dbPath, ks, f.aud, []erasure.Key{k}); err != nil {
+			return err
+		}
+		return interrupted
+	})
+	if !errors.Is(err, interrupted) {
+		t.Fatalf("fixture: %v", err)
+	}
+	_, err = Create(f.ctx, CreateOptions{Database: f.dbPath, KEKFile: f.keyPath, Out: f.out, Clock: f.clk, ServerVersion: "test"})
+	if err == nil || errors.Is(err, erasure.ErrLedger) || !strings.Contains(err.Error(), "whose deletion is not complete") {
+		t.Fatalf("expected pending snapshot refusal: %v", err)
+	}
+	var n int
+	must(t, f.db.SQL().QueryRow(`SELECT count(*) FROM alerts WHERE condition=?`, erasure.ConditionInvalid).Scan(&n))
+	if n != 0 || archiveCount(t, f.out) != 0 {
+		t.Fatal("valid pending intent caused a corruption alert or archive publication")
+	}
+	_, err = store.GetSecret(f.ctx, f.db.SQL(), k.SecretID)
+	must(t, err)
+	must(t, erasure.Replay(f.ctx, f.db, ks, f.aud))
+	f.make(t, 0)
 }
 
 func TestBackupReportsUntrustedLedgerAndRecovers(t *testing.T) {

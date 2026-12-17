@@ -42,7 +42,8 @@ var (
 	secretID = regexp.MustCompile(`^sec_[a-f0-9]{24}$`)
 	// token is what a version ID or a fingerprint may look like in the ledger:
 	// no spaces, no line breaks, bounded.
-	token = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
+	token       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
+	partialLine = regexp.MustCompile(`^[A-Za-z0-9_.: -]+$`)
 )
 
 // Key identifies one sealed certificate key. VersionID and Fingerprint (of
@@ -60,9 +61,8 @@ func (k Key) valid() bool {
 // ledger is a parsed, authenticated ledger. raw is the authenticated part,
 // beginning with the header; valid is how many bytes of the file that part
 // occupies (0 when there is no file, or when a crash interrupted its creation).
-// A final line without a line break is an append that never finished: its
-// intent never became durable, so no deletion can have followed it. It is
-// ignored, and cut off by the next append.
+// Only live recovery can treat an unfinished line as an interrupted append,
+// after checking the database's witnesses. Offline it may be a short copy.
 type ledger struct {
 	raw   []byte
 	valid int64
@@ -74,6 +74,11 @@ type ledger struct {
 }
 
 func empty() ledger { return ledger{raw: []byte(header), seen: map[string]bool{}} }
+
+// An absent ledger is distinct from a supplied file with no complete header.
+func (l ledger) incomplete() bool {
+	return l.info != nil && (l.valid == 0 || l.size != l.valid)
+}
 
 // tag authenticates one entry and, through the previous tag, every entry
 // before it. It is bound to the installation, even if two installations
@@ -104,13 +109,16 @@ func parse(raw []byte, instance string, v *vault.Vault) (ledger, error) {
 	valid := len(header)
 	for rest := raw[valid:]; len(rest) > 0; {
 		line, tail, complete := bytes.Cut(rest, []byte{'\n'})
-		if !complete {
-			break // an append that never finished
-		}
-		rest = tail
 		if len(line) > maxLine || instance == "" {
 			return ledger{}, ErrLedger
 		}
+		if !complete {
+			if !partialLine.Match(line) {
+				return ledger{}, ErrLedger
+			}
+			break
+		}
+		rest = tail
 		fields := strings.Split(string(line), " ")
 		if len(fields) != 5 {
 			return ledger{}, ErrLedger
@@ -136,6 +144,12 @@ func parse(raw []byte, instance string, v *vault.Vault) (ledger, error) {
 	return l, nil
 }
 
+// safeMode checks the link itself, not its target. Unix permission bits
+// have no equivalent meaning on Windows.
+func safeMode(mode os.FileMode, windows bool) bool {
+	return mode.IsRegular() && (windows || mode.Perm()&0o077 == 0)
+}
+
 // read parses the ledger at path. A missing file is normal before the first
 // deletion; the database's own audit rows tell that apart from a lost file.
 func read(path, instance string, v *vault.Vault) (ledger, error) {
@@ -143,7 +157,7 @@ func read(path, instance string, v *vault.Vault) (ledger, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return empty(), nil
 	}
-	if err != nil || !st.Mode().IsRegular() || st.Size() > MaxSize || (runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0) {
+	if err != nil || !safeMode(st.Mode(), runtime.GOOS == "windows") || st.Size() > MaxSize {
 		return ledger{}, ErrLedger
 	}
 	f, err := os.Open(path)
@@ -225,6 +239,12 @@ func (l ledger) appendIntents(path, instance string, v *vault.Vault, keys []Key,
 	if err != nil {
 		return err
 	}
+	return l.writeTail(path, lines)
+}
+
+// writeTail replaces only the unfinished suffix under the live writer lock.
+// With no new lines this trims a torn entry or completes the initial header.
+func (l ledger) writeTail(path string, lines []byte) error {
 	if l.valid == 0 {
 		lines = append([]byte(header), lines...)
 	}
@@ -253,7 +273,9 @@ func (l ledger) appendIntents(path, instance string, v *vault.Vault, keys []Key,
 			}
 		}
 	}
-	_, err = f.WriteAt(lines, l.valid)
+	if len(lines) > 0 {
+		_, err = f.WriteAt(lines, l.valid)
+	}
 	if errors.Join(err, f.Sync(), f.Close()) != nil || syncParent(path) != nil {
 		return ErrLedger
 	}

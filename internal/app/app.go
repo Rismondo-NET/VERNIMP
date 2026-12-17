@@ -355,15 +355,6 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 		lock.Release()
 		return nil, err
 	}
-	// A damaged record of deleted keys does not stop the start: its alert is
-	// open, and permanent deletion and backups refuse until it verifies.
-	if degraded, err := erasure.Start(ctx, db, keys, aud); err != nil {
-		db.Close()
-		lock.Release()
-		return nil, fmt.Errorf("certificate key erasure recovery: %w", err)
-	} else if degraded && log != nil {
-		log.Warn("the record of deleted certificate keys failed its check; permanent deletion and backups are refused until an intact copy is back", "condition", erasure.ConditionInvalid)
-	}
 	selected, savedDefault, err := store.GetServerConsoleAddress(ctx, db.SQL())
 	if err != nil {
 		db.Close()
@@ -431,6 +422,15 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 	notifications.Adapters = opt.Adapters
 	svc.Notifications = notifications
 	aud.Observe(notifications.Observe)
+	// Reconcile before serving or running jobs, with the observer in place
+	// for both the opening of an alert and its resolution after repair.
+	if degraded, err := erasure.Start(ctx, db, keys, aud); err != nil {
+		db.Close()
+		lock.Release()
+		return nil, fmt.Errorf("certificate key erasure recovery: %w", err)
+	} else if degraded && log != nil {
+		log.Warn("the record of deleted certificate keys failed its check; permanent deletion and backups are refused until an intact copy is back", "condition", erasure.ConditionInvalid, "path", db.Path()+erasure.Suffix)
+	}
 	auth := authn.New(db, clk, aud)
 	a := &App{Config: cfg, DB: db, Audit: aud, Keys: keys, Engine: eng, Issuer: issuer, Deployer: deployer, Service: svc, Approvals: approvals, Auth: auth, Log: log, lock: lock}
 	requestDigest := func(data []byte) (string, error) {

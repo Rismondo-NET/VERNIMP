@@ -80,6 +80,21 @@ func TestErasureOnActualStartupAndRestore(t *testing.T) {
 	if !errors.Is(err, interrupted) {
 		t.Fatalf("interrupt: %v", err)
 	}
+	// Queue notifications locally without starting a sender or configuring an endpoint.
+	_, err = a.DB.SQL().Exec(`INSERT INTO notification_channels(id,name,kind,settings) VALUES ('ch','Synthetic','webhook','{}');
+		INSERT INTO notification_rules(id,name,spec,since_ms) VALUES ('rule','Every change','{"events":["failure","warning","resolved"],"delivery":"immediately"}',0);
+		INSERT INTO notification_rule_channels(rule_id,channel_id) VALUES ('rule','ch')`)
+	check(err)
+	checkNotifications := func(a *App, open, resolved int) {
+		t.Helper()
+		var states, openings, resolutions int
+		check(a.DB.SQL().QueryRow(`SELECT count(*) FROM notification_alert_state WHERE object_type=? AND object_id=? AND condition=?`, erasure.AlertObjectType, erasure.AlertObjectID, erasure.ConditionInvalid).Scan(&states))
+		check(a.DB.SQL().QueryRow(`SELECT count(*) FILTER (WHERE event IN ('failure','warning')), count(*) FILTER (WHERE event='resolved')
+			FROM notification_outbox WHERE channel_id='ch' AND json_extract(payload,'$.cause.code')=?`, erasure.ConditionInvalid).Scan(&openings, &resolutions))
+		if states != open || openings != 1 || resolutions != resolved {
+			t.Errorf("notification state=%d opened=%d resolved=%d, want %d/1/%d", states, openings, resolutions, open, resolved)
+		}
+	}
 	check(a.Close())
 	intact := s.read(s.cfg.Database + erasure.Suffix)
 	damaged := append([]byte(nil), intact...)
@@ -93,6 +108,7 @@ func TestErasureOnActualStartupAndRestore(t *testing.T) {
 	}
 	for range 2 {
 		a = s.open()
+		checkNotifications(a, 1, 0)
 		if openAlerts(a) != 1 {
 			t.Fatal("want exactly one alert about the damaged ledger")
 		}
@@ -118,6 +134,7 @@ func TestErasureOnActualStartupAndRestore(t *testing.T) {
 	if _, err = store.GetSecret(ctx, a.DB.SQL(), pending); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("the pending intent was not completed after the repair")
 	}
+	checkNotifications(a, 0, 1)
 	if openAlerts(a) != 0 {
 		t.Fatal("the alert stayed open after the repair")
 	}

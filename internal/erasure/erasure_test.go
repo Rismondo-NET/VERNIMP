@@ -8,6 +8,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -281,8 +283,134 @@ func TestUntrustedLedgerRefusesAndDeletesNothing(t *testing.T) {
 	}
 }
 
-// An append cut short by a crash never preceded a deletion. It is ignored and
-// cut off by the next append; the ledger stays usable without help.
+func TestLedgerFileGuards(t *testing.T) {
+	l := newLab(t)
+	refuse := func(path string) {
+		t.Helper()
+		if _, err := read(path, l.instance, l.ks.Vault); !errors.Is(err, ErrLedger) {
+			t.Fatal("expected refusal of unsafe ledger")
+		}
+	}
+	refuse(t.TempDir())
+	for _, mode := range []os.FileMode{os.ModeSymlink, os.ModeNamedPipe, os.ModeDevice, os.ModeSocket, os.ModeDir} {
+		if safeMode(mode|0o600, true) || safeMode(mode|0o600, false) {
+			t.Errorf("accepted non-regular mode %v", mode)
+		}
+	}
+	must(t, os.WriteFile(l.path, []byte(header), 0o600))
+	_, err := read(l.path, l.instance, l.ks.Vault)
+	must(t, err)
+	// Windows may require special privileges to create symlinks. Exercise
+	// both mode policies everywhere, and the actual Unix files on Linux.
+	for _, mode := range []os.FileMode{0o640, 0o604, 0o644} {
+		if safeMode(mode, false) || !safeMode(mode, true) {
+			t.Errorf("unexpected permission policy for %v", mode)
+		}
+		if runtime.GOOS != "windows" {
+			must(t, os.Chmod(l.path, mode))
+			refuse(l.path)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		must(t, os.Chmod(l.path, 0o600))
+		must(t, os.Symlink(l.path, l.path+".link"))
+		refuse(l.path + ".link")
+	}
+	must(t, os.Truncate(l.path, MaxSize+1))
+	refuse(l.path)
+}
+
+func TestLedgerEntryGuards(t *testing.T) {
+	l := newLab(t)
+	k := l.key()
+	// Authenticate both entries so a MAC failure cannot mask a duplicate.
+	dup, err := empty().entries(l.instance, l.ks.Vault, []Key{k, k}, 1)
+	must(t, err)
+	long := append(bytes.Repeat([]byte("a"), maxLine+1), '\n')
+	for _, body := range [][]byte{dup, long} {
+		must(t, os.WriteFile(l.path, append([]byte(header), body...), 0o600))
+		if _, err := read(l.path, l.instance, l.ks.Vault); !errors.Is(err, ErrLedger) {
+			t.Fatal("accepted duplicate or oversized line")
+		}
+	}
+	if _, err := parse(append([]byte(header), long[:maxLine]...), l.instance, l.ks.Vault); err != nil {
+		t.Fatal("rejected a partial line at the byte limit")
+	}
+	full := empty()
+	full.valid = MaxSize
+	path := filepath.Join(t.TempDir(), "full")
+	if err := full.appendIntents(path, l.instance, l.ks.Vault, []Key{k}, 1); err == nil || !strings.Contains(err.Error(), "size limit") {
+		t.Fatal("expected capacity refusal before writing")
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("created file despite size limit")
+	}
+}
+
+func TestCheckCandidateReadsWALWitness(t *testing.T) {
+	l := newLab(t)
+	k := l.key()
+	l.db.SQL().SetMaxOpenConns(1)
+	_, err := l.db.SQL().Exec(`PRAGMA wal_autocheckpoint=0`)
+	must(t, err)
+	must(t, checkpoint(l.ctx, l.db))
+	before, err := os.ReadFile(l.db.Path())
+	must(t, err)
+	must(t, l.erase(nil, k))
+	after, err := os.ReadFile(l.db.Path())
+	must(t, err)
+	wal, err := os.Stat(l.db.Path() + "-wal")
+	must(t, err)
+	if wal.Size() == 0 || !bytes.Equal(before, after) {
+		t.Fatal("fixture: deletion witness must be in WAL only")
+	}
+	if err := empty().checkCandidate(l.ctx, l.db.Path(), l.instance); !errors.Is(err, ErrLedger) {
+		t.Fatalf("missed candidate WAL witness: %v", err)
+	}
+	intact, err := read(l.path, l.instance, l.ks.Vault)
+	must(t, err)
+	must(t, intact.checkCandidate(l.ctx, l.db.Path(), l.instance))
+}
+
+func TestInvalidIncompleteTail(t *testing.T) {
+	l := newLab(t)
+	for name, tail := range map[string][]byte{"oversized": bytes.Repeat([]byte("a"), maxLine+1), "binary": {'s', 0, 0xff}, "punctuation": []byte("sec_!")} {
+		t.Run(name, func(t *testing.T) {
+			raw := append([]byte(header), tail...)
+			must(t, os.WriteFile(l.path, raw, 0o600))
+			if _, err := parse(raw, l.instance, l.ks.Vault); !errors.Is(err, ErrLedger) {
+				t.Error("accepted invalid tail")
+			}
+			if degraded, err := Start(l.ctx, l.db, l.ks, l.aud); err != nil || !degraded {
+				t.Errorf("expected degraded startup: %v, %v", degraded, err)
+			}
+			got, err := os.ReadFile(l.path)
+			must(t, err)
+			if !bytes.Equal(got, raw) {
+				t.Fatal("changed an untrusted file")
+			}
+		})
+	}
+}
+
+func TestStartPreservesWitnessedPartialEntry(t *testing.T) {
+	l := newLab(t)
+	must(t, l.erase(nil, l.key()))
+	raw, err := os.ReadFile(l.path)
+	must(t, err)
+	cut := raw[:len(raw)-1]
+	must(t, os.WriteFile(l.path, cut, 0o600))
+	if degraded, err := Start(l.ctx, l.db, l.ks, l.aud); err != nil || !degraded {
+		t.Fatal("missing a committed witness must degrade startup")
+	}
+	got, err := os.ReadFile(l.path)
+	must(t, err)
+	if !bytes.Equal(got, cut) {
+		t.Fatal("discarded an entry before checking history")
+	}
+}
+
+// A live append interrupted before commitment is repaired on startup.
 func TestInterruptedAppendIsIgnoredAndRepaired(t *testing.T) {
 	l := newLab(t)
 	first := l.key()
@@ -295,7 +423,14 @@ func TestInterruptedAppendIsIgnoredAndRepaired(t *testing.T) {
 	line, err := half.entries(l.instance, l.ks.Vault, []Key{torn}, 1)
 	must(t, err)
 	must(t, os.WriteFile(l.path, append(append([]byte{}, raw...), line[:len(line)/2]...), 0o600))
-	must(t, Replay(l.ctx, l.db, l.ks, l.aud))
+	if degraded, err := Start(l.ctx, l.db, l.ks, l.aud); err != nil || degraded {
+		t.Fatalf("start after interrupted append: %v, %v", degraded, err)
+	}
+	clean, err := os.ReadFile(l.path)
+	must(t, err)
+	if !bytes.Equal(clean, raw) {
+		t.Error("startup left the incomplete tail on disk")
+	}
 	if !l.present(torn) || l.entries() != 1 {
 		t.Fatal("an unfinished append was treated as an intent")
 	}
@@ -310,6 +445,11 @@ func TestInterruptedAppendIsIgnoredAndRepaired(t *testing.T) {
 	fresh := newLab(t)
 	must(t, os.WriteFile(fresh.path, []byte(header[:5]), 0o600))
 	must(t, Replay(fresh.ctx, fresh.db, fresh.ks, fresh.aud))
+	clean, err = os.ReadFile(fresh.path)
+	must(t, err)
+	if string(clean) != header {
+		t.Error("startup did not finish the interrupted header")
+	}
 	must(t, fresh.erase(nil, fresh.key()))
 	if fresh.entries() != 1 {
 		t.Fatal("the ledger was not created over an interrupted creation")
@@ -405,6 +545,32 @@ func TestRecordRefusesBeforeWritingAnything(t *testing.T) {
 	}
 }
 
+func (l *lab) checkPublicAlert(condition string) {
+	l.t.Helper()
+	if l.count(`SELECT count(*) FROM alerts WHERE condition=? AND state='open' AND message<>'' AND instr(message,?)=0`, condition, l.db.Path()) != 1 {
+		l.t.Errorf("%s: missing alert or exposed database path", condition)
+	}
+	if l.count(`SELECT count(*) FROM audit_log WHERE action='alert.opened' AND object_id=? AND json_extract(detail,'$.condition')=? AND instr(detail,?)=0`, AlertObjectID, condition, l.db.Path()) != 1 {
+		l.t.Errorf("%s: missing audit row or exposed database path", condition)
+	}
+}
+
+func TestInvalidLedgerAlertHasNoPath(t *testing.T) {
+	l := newLab(t)
+	diagnostic := &os.PathError{Op: "open", Path: l.db.Path(), Err: errors.New("synthetic driver detail")}
+	err := Report(l.ctx, l.db, l.aud, errors.Join(ErrLedger, diagnostic))
+	if !errors.Is(err, ErrLedger) || !errors.Is(err, diagnostic) || err.Error() != ErrLedger.Error() {
+		t.Fatal("missing ledger failure or exposed diagnostic")
+	}
+	l.checkPublicAlert(ConditionInvalid)
+	for _, failure := range []error{diagnostic, errors.Join(errWALUnconfirmed, diagnostic)} {
+		msg := checkpointMessage(failure)
+		if strings.Contains(msg, diagnostic.Path) || strings.Contains(msg, diagnostic.Err.Error()) {
+			t.Fatal("checkpoint alert exposed a diagnostic")
+		}
+	}
+}
+
 // A WAL that cannot be emptied after a committed deletion opens one alert; the
 // next confirmed emptying, at the next deletion or start, closes it.
 func TestUnconfirmedWALTruncationOpensAndClosesAlert(t *testing.T) {
@@ -431,6 +597,7 @@ func TestUnconfirmedWALTruncationOpensAndClosesAlert(t *testing.T) {
 		l.count(`SELECT count(*) FROM audit_log WHERE action='alert.opened'`) != 1 {
 		t.Fatal("want one open alert")
 	}
+	l.checkPublicAlert(ConditionWALUnconfirmed)
 	must(t, tx.Rollback())
 	// The next start retries and closes it.
 	must(t, Replay(l.ctx, l.db, l.ks, l.aud))

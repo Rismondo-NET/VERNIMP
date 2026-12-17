@@ -177,7 +177,7 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 	// The ledger verified, so an alert about it is out of date. The archive is
 	// published already; failing to close the alert does not undo that.
 	if err := audit.New(live, opt.Clock).CloseAlert(context.WithoutCancel(ctx), live.SQL(), erasure.AlertObjectType, erasure.AlertObjectID, erasure.ConditionInvalid); err != nil {
-		opt.Progress.say("The alert about the record of deleted certificate keys could not be closed; the next start closes it: " + err.Error())
+		opt.Progress.say("The alert about the record of deleted certificate keys could not be closed. VERNIMP checks the record again at the next start.")
 	}
 	actor := opt.Actor
 	if actor == "" {

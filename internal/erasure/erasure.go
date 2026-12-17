@@ -96,19 +96,30 @@ func (l ledger) checkCandidate(ctx context.Context, path, instance string) error
 // then nobody would learn that the installation runs degraded.
 var errAlertNotRecorded = errors.New("erasure: the alert about the untrusted record of deleted keys could not be written")
 
+// As in backup.failure, expose only a fixed message, not the underlying
+// filesystem or database error. Keep the chain for matching and diagnostics.
+type ledgerFailure struct{ inner error }
+
+func (e ledgerFailure) Unwrap() error { return e.inner }
+func (e ledgerFailure) Error() string {
+	if errors.Is(e.inner, errAlertNotRecorded) {
+		return errAlertNotRecorded.Error()
+	}
+	return ErrLedger.Error()
+}
+
 // Report opens, or updates in place, the one alert about an untrusted ledger
 // when err is ErrLedger. Callers can match both the error and the alert cause.
 func Report(ctx context.Context, db *store.DB, aud *audit.Writer, err error) error {
 	if !errors.Is(err, ErrLedger) {
 		return err
 	}
-	err = cause.With(err, ConditionInvalid, nil)
-	msg := "The file " + db.Path() + Suffix + " failed its check. Until an intact copy is back, VERNIMP refuses permanent deletion and backups; " +
-		"renewals and deliveries go on. See the runbook, Certificate key erasure."
+	const msg = "VERNIMP could not verify the record of deleted certificate keys. Permanent deletion and backups are paused. " +
+		"Renewals and deliveries continue. Restore an intact copy as described in the runbook under Certificate key erasure."
 	if aerr := aud.RaiseAlert(ctx, db.SQL(), AlertObjectType, AlertObjectID, ConditionInvalid, msg); aerr != nil {
-		return errors.Join(err, errAlertNotRecorded, aerr)
+		err = errors.Join(err, errAlertNotRecorded, aerr)
 	}
-	return err
+	return cause.With(ledgerFailure{err}, ConditionInvalid, nil)
 }
 
 // Record writes the intent to delete keys, inside the caller's write
@@ -284,15 +295,26 @@ func replayIn(ctx context.Context, tx *sql.Tx, v *vault.Vault, aud *audit.Writer
 		return 0, err
 	}
 	if rollback {
+		if l.incomplete() {
+			return 0, ErrLedger
+		}
 		if err := l.checkCandidate(ctx, database, instance); err != nil {
+			return 0, err
+		}
+	}
+	if l.incomplete() {
+		// Live only, after checkHistory. Sync the repair even if this was
+		// the very first append and there is no complete entry to replay.
+		if err := l.writeTail(path, nil); err != nil {
+			return 0, err
+		}
+	} else if len(l.keys) > 0 {
+		if err := l.flush(path); err != nil {
 			return 0, err
 		}
 	}
 	if len(l.keys) == 0 {
 		return 0, nil
-	}
-	if err := l.flush(path); err != nil {
-		return 0, err
 	}
 	if err := apply(ctx, tx, aud, l.keys); err != nil {
 		return 0, err
@@ -396,9 +418,17 @@ func Truncate(ctx context.Context, db *store.DB, aud *audit.Writer) error {
 	if err == nil {
 		return aud.CloseAlert(ctx, db.SQL(), AlertObjectType, AlertObjectID, ConditionWALUnconfirmed)
 	}
-	msg := "VERNIMP could not confirm that the database's temporary log (" + db.Path() + "-wal) was cleared after a certificate key was deleted: " + err.Error() +
-		". Until it is, that file can still hold the encrypted key. VERNIMP tries again at the next permanent deletion and at the next start."
-	return errors.Join(err, aud.RaiseAlert(ctx, db.SQL(), AlertObjectType, AlertObjectID, ConditionWALUnconfirmed, msg))
+	return errors.Join(err, aud.RaiseAlert(ctx, db.SQL(), AlertObjectType, AlertObjectID, ConditionWALUnconfirmed, checkpointMessage(err)))
+}
+
+// Only a known cause can contribute text to the public alert. The original
+// checkpoint error is returned to the caller for logging, not for display.
+func checkpointMessage(err error) string {
+	msg := "VERNIMP deleted the certificate key, but the database's temporary log may still contain an encrypted copy. "
+	if errors.Is(err, errWALUnconfirmed) {
+		msg += "Another connection was still reading the database. "
+	}
+	return msg + "VERNIMP tries to clear the log again at the next permanent deletion and at the next start."
 }
 
 // Snapshot returns the ledger to put into a backup of snapshot, read after
@@ -479,6 +509,9 @@ func Restore(ctx context.Context, db *store.DB, v *vault.Vault, aud *audit.Write
 	local, err := read(path, instance, v)
 	if err != nil {
 		return false, err
+	}
+	if local.incomplete() {
+		return false, ErrLedger // an offline copy must be complete, even if shorter
 	}
 	chosen := archive
 	newer := len(local.raw) > len(archive.raw)
