@@ -154,9 +154,9 @@ func (p *inventoryControls) expiry(at time.Time, layout string) string {
 	case at.IsZero():
 		return "Expiry unknown"
 	case p.expired(at):
-		return "Expired " + at.Local().Format(layout)
+		return "Expired " + at.In(time.Local).Format(layout)
 	}
-	return "Expires " + at.Local().Format(layout)
+	return "Expires " + at.In(time.Local).Format(layout)
 }
 
 // A certificate in the NTDS store is only a candidate. Windows chooses.

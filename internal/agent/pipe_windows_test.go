@@ -3547,7 +3547,7 @@ func inspectionScreen(t *testing.T) inventoryView {
 		{digest(1), day(2027, 6, 1), details{Name: host, Issuer: "Lab Issuing CA 01", CN: host, DNS: []string{host, "ad.lab.example"}}},
 		{digest(2), day(2031, 4, 19), details{Name: "dc01", Issuer: "dc01", CN: "dc01"}},
 		{digest(3), day(2027, 1, 8), details{Name: host, Issuer: "Lab Issuing CA 01", CN: host, DNS: []string{host}}},
-		{digest(4), day(2027, 12, 2), details{Name: "55e12ab8-ba32-4156-bfb5-74e31a7aad1c", Issuer: "MS-Organization-P2P-Access [2026]", CN: "55e12ab8-ba32-4156-bfb5-74e31a7aad1c"}},
+		{digest(4), day(2027, 12, 2), details{Name: "lab-device-0004-access-certificate.lab.example", Issuer: "Lab Device Access", CN: "lab-device-0004-access-certificate.lab.example"}},
 		{digest(5), day(2026, 11, 30), details{Name: host, Issuer: "R11", CN: host, DNS: []string{host}}},
 		{digest(6), day(2027, 3, 15), details{Name: host, Issuer: "YR1", CN: host, DNS: []string{host}}},
 		{digest(7), day(2027, 9, 14), details{Name: host, Issuer: "Lab Issuing CA 02", CN: host, DNS: []string{host, "ad.lab.example", "gc.ad.lab.example", "ldaps.ad.lab.example"}, More: true}},
@@ -3846,7 +3846,7 @@ func TestInventoryRowsTellCertificatesApart(t *testing.T) {
 			t.Errorf("expired certificate is not marked: %+v", r)
 		}
 		long := p.rows[3].name
-		if short := p.elide(long, fontStrong, 120); short == long || !strings.HasPrefix(short, "55e1") || !strings.HasSuffix(short, "1c") || !strings.Contains(short, "…") {
+		if short := p.elide(long, fontStrong, 120); short == long || !strings.HasPrefix(short, "lab-") || !strings.HasSuffix(short, "le") || !strings.Contains(short, "…") {
 			t.Errorf("a long name loses its end: %q", short)
 		}
 		chooseRow(p, 3)
