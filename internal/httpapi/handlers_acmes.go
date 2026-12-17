@@ -12,21 +12,21 @@ func (s *Server) enrollmentRoutes() []route {
 	const profiles = "/api/v1/acme-profiles"
 	const profile = profiles + "/{id}"
 	return []route{
-		{http.MethodGet, profiles, false, authz.Read, s.acmeProfiles},
-		{http.MethodPost, profiles, false, authz.ManageEnrollment, s.createACMEProfile},
-		{http.MethodPost, profile + "/cert-manager", false, authz.ManageEnrollment, s.previewCertManager},
-		{http.MethodPost, profile + "/activate", false, authz.ManageEnrollment, s.activateACMEProfile},
-		{http.MethodGet, profile + "/eab", false, authz.ManageEnrollment, s.acmeKeys},
-		{http.MethodPost, profile + "/eab", false, authz.ManageEnrollment, s.createACMEKey},
-		{http.MethodDelete, profile + "/eab/{key}", false, authz.ManageEnrollment, s.revokeACMEKey},
-		{http.MethodGet, profile + "/accounts", false, authz.Read, s.acmeAccounts},
-		{http.MethodPost, profile + "/accounts/{account}/deactivate", false, authz.ManageEnrollment, s.deactivateACMEAccount},
-		{http.MethodPost, profile + "/accounts/{account}/renew-grant", false, authz.ManageEnrollment, s.renewACMEGrant},
-		{http.MethodGet, profile + "/orders", false, authz.Read, s.acmeOrders},
-		{http.MethodPost, "/api/v1/csr-requests", false, authz.SignCSR, s.prepareCSR},
-		{http.MethodGet, "/api/v1/csr-requests/{id}", false, authz.Read, s.csrRequest},
-		{http.MethodPost, "/api/v1/csr-requests/{id}/sign", false, authz.SignCSR, s.signCSR},
-		{http.MethodGet, "/api/v1/csr-requests/{id}/certificate/{format}", false, authz.Read, s.downloadCSR},
+		{http.MethodGet, profiles, false, authz.Read, s.acmeProfiles, scopeTenant, viaSession},
+		{http.MethodPost, profiles, false, authz.ManageEnrollment, s.createACMEProfile, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/cert-manager", false, authz.ManageEnrollment, s.previewCertManager, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/activate", false, authz.ManageEnrollment, s.activateACMEProfile, scopeTenant, viaSession},
+		{http.MethodGet, profile + "/eab", false, authz.ManageEnrollment, s.acmeKeys, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/eab", false, authz.ManageEnrollment, s.createACMEKey, scopeTenant, viaSession},
+		{http.MethodDelete, profile + "/eab/{key}", false, authz.ManageEnrollment, s.revokeACMEKey, scopeTenant, viaSession},
+		{http.MethodGet, profile + "/accounts", false, authz.Read, s.acmeAccounts, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/accounts/{account}/deactivate", false, authz.ManageEnrollment, s.deactivateACMEAccount, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/accounts/{account}/renew-grant", false, authz.ManageEnrollment, s.renewACMEGrant, scopeTenant, viaSession},
+		{http.MethodGet, profile + "/orders", false, authz.Read, s.acmeOrders, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/csr-requests", false, authz.SignCSR, s.prepareCSR, scopeTenant, viaSession},
+		{http.MethodGet, "/api/v1/csr-requests/{id}", false, authz.Read, s.csrRequest, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/csr-requests/{id}/sign", false, authz.SignCSR, s.signCSR, scopeTenant, viaSession},
+		{http.MethodGet, "/api/v1/csr-requests/{id}/certificate/{format}", false, authz.Read, s.downloadCSR, scopeTenant, viaSession},
 	}
 }
 
