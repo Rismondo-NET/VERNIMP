@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -21,6 +22,9 @@ func (s *Server) checkTenantTab(c *call, rt route) bool {
 		writeJSON(c.w, http.StatusConflict, map[string]string{"code": "tenant_changed", "error": "This tab shows another tenant. Reload the page."})
 		return false
 	}
+	if s.SessionCell != nil {
+		return true
+	} // splitRoute restricts platform access to session operations
 	// No tenant dispatch until the edge can verify a second cell. Even some
 	// platform handlers read cell data. Only session operations are independent.
 	if rt.scope == scopePlatform && (rt.path == "/api/v1/session" || rt.path == "/api/v1/session/switch") {
@@ -48,6 +52,9 @@ func (s *Server) switchTenant(c *call) (int, any, error) {
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
+	}
+	if s.SessionCell != nil && (!slices.Contains(c.tenant.TenantIDs, in.TenantID) || s.SessionCell(c.r.Context(), in.TenantID) == nil) {
+		return failed(store.ErrNotFound)
 	}
 	next, err := s.Auth.SwitchTenant(c.r.Context(), c.token, c.tenant.ActiveTenantID, in.TenantID)
 	if errors.Is(err, authn.ErrSession) {

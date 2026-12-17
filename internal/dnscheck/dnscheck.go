@@ -36,7 +36,10 @@ const maxCNAMEChain = 8
 
 // Resolver is configured by the operator, never by a certificate or a profile.
 type Resolver struct {
-	Guard *netguard.Guard
+	// Private DNS has no tenant grant purpose. Apply this even to configured
+	// pins and host resolvers, after resolver selection and before dialing.
+	PublicOnly bool
+	Guard      *netguard.Guard
 	// Recursive are the resolvers (host:port) that answer CNAME and NS
 	// questions. Empty means the host's resolvers, when HostResolvers gives
 	// any; with none of either, CNAMEs are not followed and zones are not looked
@@ -161,6 +164,9 @@ func (r *Resolver) exchange(ctx context.Context, server string, policy netguard.
 	}
 	ctx, cancel := clock.WithTimeout(ctx, timeout)
 	defer cancel()
+	if r.PublicOnly {
+		policy.PublicOnly, policy.AllowLoopback = true, false
+	}
 	conn, err := r.Guard.Dialer(policy).DialContext(ctx, "tcp", server)
 	if err != nil {
 		kind := remote.Retryable

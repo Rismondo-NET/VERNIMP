@@ -392,6 +392,10 @@ func (s *Service) checkDNSCredential(ctx context.Context, tx *sql.Tx, p store.DN
 	}
 	// Building the provider validates the credential's shape; nothing is called.
 	config := dnsprovider.Env{Zones: zones, Guard: s.Guard, Policy: netguard.Policy{AllowLoopback: loopback, PublicOnly: env != store.EnvLab}, Now: s.Clock.Now}
+	if env == store.EnvLab && s.Environments.TenantNetworks != nil {
+		config.Policy.Tenant = s.Environments.TenantNetworks
+		config.Policy.Purpose, config.Policy.Environment = netguard.PurposeDevice, env
+	}
 	client, err := def.New(credential, config)
 	if err != nil {
 		return invalid("%v", err)

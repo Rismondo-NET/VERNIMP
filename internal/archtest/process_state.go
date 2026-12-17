@@ -56,11 +56,10 @@ func staticProcessValue(expr ast.Expr, imports map[string]string) bool {
 func reviewedState(path, name string) bool {
 	names := map[string]string{
 		// Coordination/cache exceptions, not general mutable registries.
-		"internal/acme/issuer.go":              "changingTXT", // transient TXT reservations; move to issuer before split stores
-		"internal/backup/schema.go":            "references",  // embedded migration reference only; no snapshot or result
-		"internal/scep/lab.go":                 "configure",   // library defaults once, dedicated lab only
-		"internal/adapters/builtin/builtin.go": "byType",      // init-time factories
-		"internal/cause/cause.go":              "sentences",   // init-time formatters
+		"internal/backup/schema.go":            "references", // embedded migration reference only; no snapshot or result
+		"internal/scep/lab.go":                 "configure",  // library defaults once, dedicated lab only
+		"internal/adapters/builtin/builtin.go": "byType",     // init-time factories
+		"internal/cause/cause.go":              "sentences",  // init-time formatters
 		// Build identity, embedded files, fixed parsers and command defaults.
 		"cmd/vernimp-agent/main_linux.go":   "version",
 		"cmd/vernimp-agent/main_windows.go": "version",

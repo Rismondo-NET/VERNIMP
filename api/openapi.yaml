@@ -9,7 +9,12 @@ info:
     of the rendered page on every cookie-authenticated read and write. Only GET /api/v1/session (including HEAD)
     can omit it to discover the current selection. A missing, repeated or mismatched assertion returns HTTP 409
     with code tenant_changed and an error message before any handler runs. Reload rather than replaying the request.
-    The header never selects a tenant. Combined installations neither require nor use it.'
+    The header never selects a tenant. Combined installations neither require nor use it.
+    In the explicit multi-cell test harness only, the authenticated session selects exactly one active cell.
+    Unsupported routes (including combined-only confirmations and non-session tenant protocols) return 404
+    before the tab check. Loss of membership or suspension invalidates the session (401). A valid session
+    whose selected cell is quarantined receives 503 on tenant operations; it can still switch or sign out.
+    An unavailable or unauthorized switch destination returns 404. No installed daemon enables this mode.'
 security:
 - session: []
 paths:

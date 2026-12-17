@@ -69,6 +69,7 @@ type Service struct {
 	mu sync.Mutex
 	// Only the service that prepared the offline fixture may use its
 	// projection. Opening a platform file at startup does not activate it.
+	split              bool // platform-only sessions; no combined mutations or grant reader
 	preparedProjection string
 	failures           map[string]*failure
 	// hashing bounds concurrent Argon2 runs, which each use 64 MiB.
@@ -451,7 +452,7 @@ func (s *Service) LoginWithChoices(ctx context.Context, username string, passwor
 	if err != nil {
 		return out, err
 	}
-	allowed, err := localSessionAllowed(ctx, s.DB.SQL(), u, localRestricted(settings))
+	allowed, err := s.localSessionAllowed(ctx, s.DB.SQL(), u, localRestricted(settings))
 	if err != nil {
 		return out, err
 	}
@@ -487,7 +488,7 @@ func (s *Service) openSession(ctx context.Context, out *Session, source string) 
 		if u.Disabled || u.Role != out.User.Role || u.External() || u.PasswordHash != out.User.PasswordHash {
 			return ErrCredentials
 		}
-		target, err := sessionTarget(ctx, tx)
+		target, err := s.sessionProjection(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -496,7 +497,7 @@ func (s *Service) openSession(ctx context.Context, out *Session, source string) 
 			if err != nil {
 				return err
 			}
-			allowed, err := localSessionAllowed(ctx, tx, u, localRestricted(settings))
+			allowed, err := s.localSessionAllowed(ctx, tx, u, localRestricted(settings))
 			if err != nil {
 				return err
 			}

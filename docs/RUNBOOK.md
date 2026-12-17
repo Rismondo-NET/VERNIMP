@@ -52,7 +52,11 @@ For separate recovery, use **Review delivery and rollback** or open the exact de
 
 ## Tenant sessions (test fixtures only)
 
-Installed systems still use one combined database. There is no switch to enable, no new setup step and no new header to send. The console selector and multiple running cells are not available.
+Installed systems still use one combined database. There is no switch to enable, no new setup step and no new header to send. Multiple cells are available **only** to the in-process test harness through `app.Options.Split`, not through daemon flags, configuration, setup or deployment. There is no activation command or console selector.
+
+A split fixture must already have an active platform beside the configured database, a default registry entry, and previously provisioned tenant files, keys and audit evidence. The split opener does not provision, migrate or repair these files. A failed platform check stops startup. For a failed cell, look for the platform alert `tenant_unavailable`. Check the registry generation and installation link, the matching key and database, and the last trusted audit head. Restore a verified matching set offline, then restart to retry. Do not remove the anchor, replace keys or reissue a certificate to clear the alert. Healthy cells continue independently. A successful reopen closes that alert.
+
+The split harness supports local sign-in and selected session APIs only. It refuses mixed confirmation transactions, worker operations, inbound ACME, public CA files, MCP, metrics and directory sign-in. Non-default tenants do not inherit private resolver settings, lab or private CA exceptions, or platform-only capabilities. An empty network assignment grants no private range. A device claim conflict stops delivery; investigate the platform alert rather than retrying against another tenant.
 
 In a prepared test fixture, sign-in selects the last tenant entered if still allowed, otherwise the first active assignment by ID. Read `GET /api/v1/session` to get `activeTenantId` and the permitted `tenantIds`. A platform administrator can enter every active tenant. Keep the ID the tab loaded and send it as `X-VERNIMP-Tenant` on authenticated reads and writes, in addition to the normal CSRF header on writes. This header can only refuse a request.
 

@@ -35,6 +35,12 @@ func (s *Server) platformDB() store.Querier { return s.Auth.DB.SQL() }
 
 // Server holds what the handlers need.
 type Server struct {
+	// SessionCell is set only on the split platform edge. A cell never has
+	// a resolver and cannot traverse to a peer.
+	SessionCell   func(context.Context, string) *Server
+	CellID        string
+	boundOnce     sync.Once
+	bound         map[string]route
 	UpdateDrained func(context.Context) bool
 	Auth          *authn.Service
 	// SignIn is the sign-in with a directory.
@@ -465,6 +471,12 @@ func (s *Server) Handler() http.Handler {
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			api.ServeHTTP(w, r)
+			return
+		}
+		// Split is API only. No console assets or non-session protocol can
+		// select a cell until those edges have a verified routing source.
+		if s.SessionCell != nil || s.CellID != "" || (s.Auth != nil && s.Auth.PlatformOnly()) {
+			http.NotFound(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/acme/") && s.Enrollment != nil {

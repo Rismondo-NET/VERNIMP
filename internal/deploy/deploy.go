@@ -113,6 +113,9 @@ type Submitter interface {
 
 // Deployer is the engine handler.
 type Deployer struct {
+	// ClaimDevice is a narrow platform operation; never lend the platform DB
+	// or its vault to a tenant. Nil only on combined installations.
+	ClaimDevice  func(ctx context.Context, namespace, identity string) error
 	DB           *store.DB
 	Clock        clock.Clock
 	Keys         *keystore.Keystore
@@ -469,6 +472,12 @@ func (d *Deployer) checkIdentity(ctx context.Context, conn store.ConnectionProfi
 	}
 	identity := conn.Adapter + ":" + said
 	if conn.DeviceIdentity == "" || conn.DeviceIdentity == identity {
+		// Recheck existing pins too: a pre-split pin is not a platform claim.
+		if ns, ok := d.Adapters.ClaimNamespace(conn.Adapter); ok && d.Environments.TenantNetworks != nil {
+			if d.ClaimDevice == nil || d.ClaimDevice(ctx, ns, said) != nil {
+				return remote.Errorf(remote.Terminal, "the device claim could not be verified; contact the platform administrator")
+			}
+		}
 		if err := processwork.LockDevice(ctx, identity); err != nil {
 			return err
 		}

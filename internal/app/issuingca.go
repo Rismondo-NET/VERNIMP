@@ -50,7 +50,7 @@ func (a *App) plainPKI(r *http.Request) *http.Response {
 	resp.Header.Set("Cache-Control", "no-store")
 	resp.Header.Set("X-Content-Type-Options", "nosniff")
 	match := pkiFile.FindStringSubmatch(r.URL.Path)
-	if match == nil {
+	if match == nil || a.splitCells != nil {
 		return resp
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {

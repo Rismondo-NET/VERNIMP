@@ -10,6 +10,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn/directory"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -26,13 +27,19 @@ type TenantSession struct {
 // The default identifies the projection, not the session. Unlike AccessTarget,
 // allow a suspended default to exist while signing in to another active tenant.
 func sessionTarget(ctx context.Context, q store.Querier) (string, error) {
+	return sessionTargetFor(ctx, q, false)
+}
+
+// Only a platform-only session service may read an activated platform. The
+// projection and directory paths still accept preparation fixtures only.
+func sessionTargetFor(ctx context.Context, q store.Querier, split bool) (string, error) {
 	var role, target string
 	var preparing bool
 	err := q.QueryRowContext(ctx, `SELECT role,preparing,coalesce((SELECT id FROM tenants WHERE is_default=1),'') FROM database_role WHERE singleton=1`).Scan(&role, &preparing, &target)
-	if err != nil || role == "combined" {
+	if err != nil || (role == "combined" && !split) {
 		return "", err
 	}
-	if role != "platform" || !preparing || target == "" {
+	if role != "platform" || preparing == split || target == "" {
 		return "", ErrSession
 	}
 	return target, nil
@@ -65,8 +72,8 @@ func signInRole(ctx context.Context, q store.Querier, target string, facts []sto
 	return "", nil
 }
 
-func localSessionAllowed(ctx context.Context, q store.Querier, u store.User, restricted bool) (bool, error) {
-	target, err := sessionTarget(ctx, q)
+func (s *Service) localSessionAllowed(ctx context.Context, q store.Querier, u store.User, restricted bool) (bool, error) {
+	target, err := s.sessionProjection(ctx, q)
 	if err != nil {
 		return false, err
 	}
@@ -138,12 +145,20 @@ func bindTenant(ctx context.Context, tx *sql.Tx, hash, target string) error {
 	return nil
 }
 
-// A database role alone is not an activation mechanism. There is no startup
-// caller of PrepareTenantAccess or configuration switch for this fixture.
+// NewPlatform binds only identity and session state. Team grants are read
+// after dispatch, never from a platform projection or an arbitrary default.
+func NewPlatform(db *store.DB, clk clock.Clock, aud *audit.Writer) *Service {
+	s := NewForCell(db, nil, clk, aud)
+	s.split = true
+	return s
+}
+
+func (s *Service) PlatformOnly() bool { return s.split && s.cellDB == nil }
+
 func (s *Service) sessionProjection(ctx context.Context, q store.Querier) (string, error) {
-	target, err := sessionTarget(ctx, q)
-	if err != nil || target == "" {
-		return "", err
+	target, err := sessionTargetFor(ctx, q, s.PlatformOnly())
+	if err != nil || target == "" || s.PlatformOnly() {
+		return target, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -161,6 +176,10 @@ func (s *Service) bindLogin(ctx context.Context, tx *sql.Tx, out *Session) error
 	out.TenantSession, err = enter(ctx, tx, &out.User, projection, "", true)
 	if err != nil {
 		return err
+	}
+	if s.split {
+		out.Projected = false
+		out.User.TeamGrants = nil
 	}
 	if out.User.Role != string(authz.Admin) || !out.Projected {
 		out.choices = LoginChoices{}
@@ -252,10 +271,10 @@ func (s *Service) tenantIdentity(ctx context.Context, q store.Querier, hash stri
 // AuthenticateSession reads the binding and its current grants together. The
 // combined path keeps its existing lookup, idle touch and team reader.
 func (s *Service) AuthenticateSession(ctx context.Context, token string) (store.User, TenantSession, error) {
-	if s.cellDB == nil || token == "" || len(token) > 128 {
+	if (s.cellDB == nil && !s.split) || token == "" || len(token) > 128 {
 		return store.User{}, TenantSession{}, ErrSession
 	}
-	projection, err := sessionTarget(ctx, s.DB.SQL())
+	projection, err := s.sessionProjection(ctx, s.DB.SQL())
 	if err != nil {
 		return store.User{}, TenantSession{}, err
 	}
@@ -275,6 +294,10 @@ func (s *Service) AuthenticateSession(ctx context.Context, token string) (store.
 		}
 		if err != nil {
 			return err
+		}
+		if s.split {
+			id.Projected = false
+			id.user.TeamGrants = nil
 		}
 		if id.Projected {
 			id.user.TeamGrants, err = store.TeamGrants(ctx, tx, id.user)
@@ -335,6 +358,10 @@ func (s *Service) SwitchTenant(ctx context.Context, token, from, to string) (Ses
 		next.TenantSession, err = enter(ctx, tx, &next.User, id.projection, to, false)
 		if err != nil {
 			return err
+		}
+		if s.split {
+			next.Projected = false
+			next.User.TeamGrants = nil
 		}
 		next.Expires = id.row.Expires
 		if err := endTenantSession(ctx, tx, old); err != nil {

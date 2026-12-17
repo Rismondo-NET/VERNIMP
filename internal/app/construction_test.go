@@ -38,6 +38,19 @@ func TestCombinedConstruction(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := a.Platform
+	role, err := store.GetDatabaseRole(t.Context(), p.DB.SQL())
+	if err != nil || role.Role != "combined" {
+		t.Fatalf("combined role: %v", err)
+	}
+	rows, err := store.ListTenants(t.Context(), p.DB.SQL())
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("combined startup requires no registered tenants: %v", err)
+	}
+	for _, id := range []tenancy.TenantID{"", "unknown"} {
+		if cell, err := a.registry.Resolve(id); cell != nil || !errors.Is(err, tenancy.ErrUnavailable) {
+			t.Fatal("combined startup admitted an unregistered ID")
+		}
+	}
 	c, err := a.registry.Resolve(tenancy.Combined)
 	if err != nil || c != a.Cell || c.DB != p.DB || c.Keys != p.Keys || c.Keys.Vault != p.Vault || c.Audit != p.Audit ||
 		p.Auth != a.Auth || p.Auth.DB != p.DB || c.API.Auth != p.Auth || c.API.SignIn.Service != p.Auth || c.API.SignIn.Keys != p.Keys ||

@@ -479,6 +479,9 @@ func checkGo(path string, src []byte) []Violation {
 	shipped := shippedSource(path)
 
 	ast.Inspect(file, func(n ast.Node) bool {
+		if !isTest {
+			checkSplitActivation(path, n, imports, add)
+		}
 		if inHandlers {
 			checkRouteScope(n, add)
 		}
