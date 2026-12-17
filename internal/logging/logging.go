@@ -22,6 +22,14 @@ func New(w io.Writer, level slog.Level) *slog.Logger {
 	return slog.New(Guard(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level})))
 }
 
+// ForTenant binds the opaque construction-time ID, never a name or request field.
+func ForTenant(log *slog.Logger, id string) *slog.Logger {
+	if log == nil {
+		return nil
+	}
+	return log.With("tenant_id", id)
+}
+
 // Guard wraps a handler with the secret check.
 func Guard(next slog.Handler) slog.Handler { return &guard{next: next} }
 

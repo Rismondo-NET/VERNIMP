@@ -90,9 +90,13 @@ func (a *App) updateDestinationAlert(ctx context.Context, tx *sql.Tx, condition,
 	return a.Audit.RaiseAlertEpisode(ctx, tx, "system", "destinations", condition, message, nil)
 }
 
-func (a *App) retryDestinationBackfill(ctx context.Context) {
-	clk := a.Service.Clock
-	for delay := 15 * time.Second; ctx.Err() == nil; delay = min(delay*2, 2*time.Minute) {
+func (a *App) destinationPass() func(context.Context) time.Duration {
+	var delay time.Duration
+	return func(ctx context.Context) time.Duration {
+		if delay != 0 {
+			a.tryDestinationBackfill(ctx)
+		}
+		delay = min(max(15*time.Second, delay*2), 2*time.Minute)
 		var pending bool
 		err := a.DB.SQL().QueryRowContext(ctx, `SELECT
 			EXISTS(SELECT 1 FROM notification_channels WHERE deleted=0 AND private_addresses_pending=1 AND private_addresses_unusable=0)
@@ -100,17 +104,14 @@ func (a *App) retryDestinationBackfill(ctx context.Context) {
 			OR EXISTS(SELECT 1 FROM alerts WHERE object_type='system' AND object_id='destinations'
 				AND condition IN (?,?) AND state='open')`, cause.DestinationAddressesPending, cause.NotificationChannelUnusable).Scan(&pending)
 		if err == nil && !pending {
-			return
+			return 0
 		}
 		jitter := time.Duration(rand.Int64N(int64(delay / 4)))
 		wait := delay + jitter
 		if delay == 2*time.Minute {
 			wait = delay - jitter // keep varying the wait at the cap
 		}
-		if err := clk.Sleep(ctx, wait); err != nil {
-			return
-		}
-		a.tryDestinationBackfill(ctx)
+		return wait
 	}
 }
 
@@ -132,9 +133,8 @@ type schedulerResult struct {
 	healthy bool
 }
 
-// monitorScheduler runs separately from the scheduler, so a stuck scheduler
-// can cause a failure signal instead of looking healthy until it returns.
-func (a *App) monitorScheduler(ctx context.Context, interval time.Duration) func() {
+// The watchdog uses its own lane so a stuck schedule cannot conceal failure.
+func (a *App) heartbeatPass(interval time.Duration) func(context.Context) {
 	clk := a.Service.Clock
 	started := clk.Now()
 	grace := max(time.Minute, 3*interval)
@@ -152,14 +152,7 @@ func (a *App) monitorScheduler(ctx context.Context, interval time.Duration) func
 		}
 		return seen.healthy && clk.Now().Sub(seen.at) < grace && a.API.Healthy(ctx), true
 	}
-	return func() {
-		for ctx.Err() == nil {
-			a.tryHeartbeat(ctx, check)
-			if err := clk.Sleep(ctx, 5*time.Second); err != nil {
-				return
-			}
-		}
-	}
+	return func(ctx context.Context) { a.tryHeartbeat(ctx, check) }
 }
 
 func (a *App) tryHeartbeat(ctx context.Context, check heartbeat.Health) {
