@@ -35,6 +35,36 @@ func Match(mappings []store.GroupRole, includes func(string) bool) Result {
 	return result
 }
 
+// Targets holds direct grants only. A tenant administrator is never implicitly
+// a platform administrator. Call RoleFor for a known tenant, not for discovery.
+type Targets map[string]authz.Role
+
+func (t Targets) RoleFor(target string) authz.Role {
+	if target == "" {
+		return ""
+	}
+	if t[store.PlatformTarget] == authz.Admin {
+		return authz.Admin
+	}
+	return t[target]
+}
+
+// MatchTargets keeps the provider and claim kind in the key: an app role is
+// not a group, even if their values happen to be identical.
+func MatchTargets(mappings []store.TenantRoleMapping, facts []store.DirectoryClaim) Targets {
+	verified := make(map[store.DirectoryClaim]bool, len(facts))
+	for _, c := range facts {
+		verified[c] = true
+	}
+	out := Targets{}
+	for _, m := range mappings {
+		if verified[m.DirectoryClaim] && m.Target != "" && (m.Target != store.PlatformTarget || m.Role == string(authz.Admin)) {
+			out[m.Target] = Highest(out[m.Target], authz.Role(m.Role))
+		}
+	}
+	return out
+}
+
 // Validate checks fields common to both providers. Each provider checks its own identifiers.
 func Validate(mappings []store.GroupRole) error {
 	if len(mappings) > 32 {

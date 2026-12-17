@@ -143,6 +143,9 @@ func (f *Federation) Configure(ctx context.Context, actor, tenant, client, local
 		if err != nil {
 			return err
 		}
+		if err := legacySettingsWrite(ctx, tx); err != nil {
+			return err
+		}
 		previousLabel := s.LoginLabel
 		changed, err := f.applySettings(&s, tenant, client, localSignIn, sessionMinutes, roles, opts)
 		if err != nil {
@@ -300,7 +303,7 @@ func normalizeEntraRoles(in *store.EntraRoles) (*store.EntraRoles, error) {
 
 // fallback keeps a way in without the provider.
 func fallback(ctx context.Context, q store.Querier) error {
-	n, err := store.CountLocalAdmins(ctx, q)
+	n, err := recoveryCount(ctx, q)
 	if err != nil {
 		return err
 	}
@@ -319,6 +322,13 @@ func (f *Federation) restrict(ctx context.Context, tx *sql.Tx, s store.SignInSet
 	if err := fallback(ctx, tx); err != nil {
 		return err
 	}
+	target, err := store.AccessTarget(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if target != "" {
+		return store.RestrictToPlatformAdmins(ctx, tx, f.Service.Clock.Now())
+	}
 	if err := store.DeleteRestrictedSessions(ctx, tx); err != nil {
 		return err
 	}
@@ -330,6 +340,9 @@ func (f *Federation) Deactivate(ctx context.Context, actor string) error {
 	return f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
 		s, err := signInSettings(ctx, tx)
 		if err != nil {
+			return err
+		}
+		if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
 			return err
 		}
 		if err := mayDeactivate(s); err != nil {
@@ -403,6 +416,9 @@ func (f *Federation) Prepare(ctx context.Context, actor string) error {
 		if err != nil {
 			return err
 		}
+		if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
+			return err
+		}
 		if err := mayPrepare(s); err != nil {
 			return err
 		}
@@ -422,6 +438,9 @@ func (f *Federation) Discard(ctx context.Context, actor string) error {
 	return f.Service.DB.Tx(ctx, func(tx *sql.Tx) error {
 		s, err := signInSettings(ctx, tx)
 		if err != nil {
+			return err
+		}
+		if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
 			return err
 		}
 		if s.Protocol == store.SignInProtocolSAML {
@@ -504,6 +523,9 @@ func (f *Federation) Activate(ctx context.Context, actor string) error {
 	err := f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
 		s, err := signInSettings(ctx, tx)
 		if err != nil {
+			return err
+		}
+		if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
 			return err
 		}
 		if err := f.mayActivate(ctx, tx, s); err != nil {
@@ -806,6 +828,8 @@ type Arrival struct {
 	Purpose, FlowID string
 	// Problem is empty on success.
 	Problem string
+	// RefusalMessage is prepared-mode guidance, not a new public options code.
+	RefusalMessage string
 	// Session is the new session of a successful sign-in.
 	Session *Session
 }
@@ -845,6 +869,12 @@ func (f *Federation) Complete(ctx context.Context, in Callback) (Arrival, error)
 	err = f.complete(ctx, flow, in, &out)
 	if err == nil {
 		return out, nil
+	}
+	if errors.Is(err, ErrIncompleteGroups) {
+		out.RefusalMessage = ErrIncompleteGroups.Error()
+		if _, known := ProblemCode(err); !known {
+			err = entraid.Refuse(entraid.GroupOverage)
+		}
 	}
 	var problem *entraid.Problem
 	failure := entraid.Internal
@@ -958,7 +988,23 @@ func (f *Federation) complete(ctx context.Context, flow store.SignInFlow, in Cal
 	if err != nil {
 		return err
 	}
-	matched, err := entraid.ResolveRole(who, EntraRolePolicy(s))
+	target, err := store.AccessTarget(ctx, f.db())
+	if err != nil {
+		return err
+	}
+	var matched directory.Result
+	if target == "" {
+		matched, err = entraid.ResolveRole(who, EntraRolePolicy(s))
+	} else {
+		facts, e := entraClaims(s.Protocol, who, true)
+		if e != nil {
+			return e
+		}
+		if flow.Purpose == PurposeTest {
+			target = store.PlatformTarget
+		}
+		matched.Role, err = verifiedRole(ctx, f.db(), target, facts, "")
+	}
 	if err != nil {
 		return err
 	}
@@ -1006,6 +1052,9 @@ func (f *Federation) unassigned(ctx context.Context, flow store.SignInFlow, who 
 			return err
 		}
 		detail["user"] = u.ID
+		if err := f.Service.snapshot(ctx, tx, u.ID, nil); err != nil {
+			return err
+		}
 		if err := store.DeleteUserSessions(ctx, tx, u.ID); err != nil {
 			return err
 		}
@@ -1047,7 +1096,26 @@ func (s *Service) directoryFacts(ctx context.Context, tx *sql.Tx, u *store.User,
 }
 
 func (f *Federation) signIn(ctx context.Context, flow store.SignInFlow, who entraid.Identity, role authz.Role, hasRole bool, source string, out *Arrival) error {
+	if f.Service.cellDB == nil {
+		return errCombinedDB
+	}
 	if !hasRole {
+		target, err := store.AccessTarget(ctx, f.db())
+		if err != nil {
+			return err
+		}
+		if target != "" {
+			// A team assignment alone is not a tenant assignment. Validate
+			// completeness before treating the identity as unassigned.
+			s, err := f.Settings(ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := entraClaims(s.Protocol, who, true); err != nil {
+				return err
+			}
+			return f.unassigned(ctx, flow, who)
+		}
 		groups, err := entraTeamGroups(ctx, f.Service.cellDB.SQL(), who)
 		if err != nil {
 			return err
@@ -1069,6 +1137,24 @@ func (f *Federation) signIn(ctx context.Context, flow store.SignInFlow, who entr
 		// Deactivated or changed while the code was being redeemed.
 		if !s.Active || s.Version != flow.ConfigVersion {
 			return entraid.Refuse(entraid.SettingsChanged)
+		}
+		if s.TenantID != who.Tenant {
+			return entraid.Refuse(entraid.WrongTenant)
+		}
+		target, err := store.AccessTarget(ctx, tx)
+		if err != nil {
+			return err
+		}
+		claims, err := entraClaims(s.Protocol, who, target != "")
+		if err != nil {
+			return err
+		}
+		role, err := verifiedRole(ctx, tx, target, claims, role)
+		if err != nil {
+			return err
+		}
+		if role == "" {
+			return entraid.Refuse(entraid.NoRole)
 		}
 		groups, err := entraTeamGroups(ctx, tx, who)
 		if err != nil {
@@ -1103,6 +1189,9 @@ func (f *Federation) signIn(ctx context.Context, flow store.SignInFlow, who entr
 			if err := f.facts(ctx, tx, &u, who, role); err != nil {
 				return err
 			}
+		}
+		if err := f.Service.snapshot(ctx, tx, u.ID, claims); err != nil {
+			return err
 		}
 		if err := f.Service.recordTeamSignIn(ctx, tx, &u, groups); err != nil {
 			return err
@@ -1174,6 +1263,26 @@ func (f *Federation) tested(ctx context.Context, flow store.SignInFlow, who entr
 		if id, _ := candidate(s); id != flow.CredentialID || s.Version != flow.ConfigVersion {
 			return entraid.Refuse(entraid.SettingsChanged)
 		}
+		target, err := store.AccessTarget(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if target != "" {
+			if err := requirePlatformAdmin(ctx, tx, actor.ID); err != nil {
+				return err
+			}
+			claims, err := entraClaims(s.Protocol, who, true)
+			if err != nil {
+				return err
+			}
+			role, err := verifiedRole(ctx, tx, store.PlatformTarget, claims, "")
+			if err != nil {
+				return err
+			}
+			if role != authz.Admin {
+				return entraid.Refuse(entraid.NotAdmin)
+			}
+		}
 		// New accounts are created on first real sign-in. An existing account
 		// that is disabled locally cannot prove administrator access.
 		account, err := store.GetUserByIdentity(ctx, tx, who.Tenant, who.Subject)
@@ -1220,6 +1329,24 @@ func (f *Federation) confirmed(ctx context.Context, flow store.SignInFlow, who e
 		}
 		if !s.Active || s.Version != flow.ConfigVersion {
 			return entraid.Refuse(entraid.SettingsChanged)
+		}
+		target, err := store.AccessTarget(ctx, tx)
+		if err != nil {
+			return err
+		}
+		claims, err := entraClaims(s.Protocol, who, target != "")
+		if err != nil {
+			return err
+		}
+		role, err := verifiedRole(ctx, tx, target, claims, role)
+		if err != nil {
+			return err
+		}
+		if role == "" {
+			return entraid.Refuse(entraid.NoRole)
+		}
+		if err := f.Service.snapshot(ctx, tx, u.ID, claims); err != nil {
+			return err
 		}
 		if err := f.facts(ctx, tx, &u, who, role); err != nil {
 			return err

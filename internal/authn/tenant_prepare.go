@@ -1,0 +1,134 @@
+package authn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn/entraid"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+// PrepareTenantAccess belongs to the offline platform copy, never startup of
+// the original combined file. It owns creation of the default tenant: that
+// immutable identity commits with the grants and is the completion marker.
+// Retrying must not recreate a grant removed after the first successful run.
+func (s *Service) PrepareTenantAccess(ctx context.Context, id, name string) error {
+	return s.combinedTx(ctx, func(tx *sql.Tx) error {
+		r, err := store.GetDatabaseRole(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if r.Role != "platform" || !r.Preparing || id == "" {
+			return store.ErrConflict
+		}
+		all, err := store.ListTenants(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if len(all) > 0 {
+			for _, t := range all {
+				if t.Default && t.ID == id && t.State == "active" {
+					return fallback(ctx, tx)
+				}
+			}
+			return store.ErrConflict
+		}
+		version, err := store.SchemaVersion(ctx, tx)
+		if err != nil {
+			return err
+		}
+		now := s.Clock.Now()
+		if err := store.CreateTenant(ctx, tx, store.Tenant{ID: id, Name: name, Default: true, SchemaVersion: version, Created: now}); err != nil {
+			return err
+		}
+		users, err := store.ListUsers(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, u := range users {
+			if u.External() || u.Retired {
+				continue
+			}
+			if err := store.CreateTenantMember(ctx, tx, store.TenantMember{UserID: u.ID, Target: id, Role: u.Role, Created: now}); err != nil {
+				return err
+			}
+			if u.Role == string(authz.Admin) {
+				if err := store.CreateTenantMember(ctx, tx, store.TenantMember{UserID: u.ID, Target: store.PlatformTarget, Role: u.Role, Created: now}); err != nil {
+					return err
+				}
+			}
+		}
+		if err := fallback(ctx, tx); err != nil {
+			return err
+		}
+		add := func(source, kind, value, label, role string) error {
+			m := store.TenantRoleMapping{DirectoryClaim: store.DirectoryClaim{Source: source, Kind: kind, Value: value}, Target: id, DisplayName: strings.TrimSpace(label), Role: role, Created: now}
+			if err := store.CreateTenantRoleMapping(ctx, tx, m); err != nil {
+				return err
+			}
+			if role == string(authz.Admin) {
+				m.Target = store.PlatformTarget
+				return store.CreateTenantRoleMapping(ctx, tx, m)
+			}
+			return nil
+		}
+		cfg, err := signInSettings(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if cfg.TenantID != "" {
+			policy := EntraRolePolicy(cfg)
+			if policy.AppRoles {
+				for _, app := range []string{entraid.RoleViewer, entraid.RoleOperator, entraid.RoleAdmin} {
+					role, _ := entraid.Role([]string{app})
+					if err := add(SourceDirectory, "app_role", app, app, string(role)); err != nil {
+						return err
+					}
+				}
+			}
+			if policy.GroupMapping {
+				for _, g := range policy.Groups {
+					if err := add(SourceDirectory, "group", strings.ToLower(g.Group), g.DisplayName, g.Role); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		row, err := store.GetLDAPSignIn(ctx, tx)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		l, err := readLDAPSettings(row)
+		if err != nil {
+			return err
+		}
+		for _, g := range l.Directory.Groups {
+			pin := l.groupIDs[g.Group]
+			if pin == "" {
+				return store.ErrConflict
+			}
+			if err := add(SourceLDAP, "group", pin, g.DisplayName, g.Role); err != nil {
+				return err
+			}
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "access.prepared", ObjectType: "tenant", ObjectID: id})
+	})
+}
+
+// Provider configuration is the combined authority only. In the prepared
+// copy it is input metadata (including the LDAP DN-to-pin enrollment), never
+// a second way to write target grants.
+func legacySettingsWrite(ctx context.Context, tx *sql.Tx) error {
+	target, err := store.AccessTarget(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if target != "" {
+		return store.ErrConflict
+	}
+	return nil
+}

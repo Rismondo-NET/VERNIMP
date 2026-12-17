@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net"
 	"os"
@@ -15,6 +17,8 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
+	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -50,6 +54,46 @@ func TestCombinedConstruction(t *testing.T) {
 	checkReleased(t, a, s)
 }
 
+// Only the platform has a trust anchor; only the cell has a registration.
+// Poll authentication must not need the signing keys.
+func TestWorkerPollAcrossHandles(t *testing.T) {
+	ctx := t.Context()
+	platform := newInitializedSite(t).open()
+	defer platform.Close()
+	cell := newSeededSite(t).open()
+	defer cell.Close()
+	if _, err := store.GetInternalCA(ctx, cell.DB.SQL()); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected no cell CA: %v", err)
+	}
+	key, err := pki.GenerateKey(pki.ECDSAP256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host, address, id = "poll.example.test", "127.0.0.1", "wrk_1abc2345def67890"
+	csr, err := pki.NewCSR(key, []string{host})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := platform.Auth.Clock
+	cert, err := platform.CA.IssueWorker(id, csr, clk.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	if _, err := cell.DB.SQL().ExecContext(ctx, `INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr,serial,expires_ms)
+		VALUES(?,?,?,'lab',?,'active',?,?,?,?)`, id, host, address, hex.EncodeToString(fp[:]), store.Ms(clk.Now()), csr, cert.SerialNumber.Text(16), store.Ms(cert.NotAfter)); err != nil {
+		t.Fatal(err)
+	}
+	channel := workerchan.Channel{DB: cell.DB, Clock: clk, CA: &internalca.Authority{DB: platform.DB}}
+	if _, err := channel.Authenticate(ctx, cert, address); err != nil {
+		t.Fatalf("registered worker: %v", err)
+	}
+	channel.CA.DB = nil
+	if _, err := channel.Authenticate(ctx, cert, address); !errors.Is(err, workerchan.ErrAuth) {
+		t.Fatalf("missing platform handle: %v", err)
+	}
+}
+
 // On an empty fixture the first clock read stamps the KEK proof. Cancel
 // during that write or immediately after its commit, before the address read.
 type proofClock struct {
@@ -70,10 +114,10 @@ func TestFailedConstructionReleasesResources(t *testing.T) {
 		locked, opened bool
 	}{
 		{"config", "scan_allow_cidrs", false, false},
-		{"vault", "", false, false},
-		{"preflight", "", false, false},
+		{"vault", "vault: read key file", false, false},
+		{"preflight", context.Canceled.Error(), false, false},
 		{"open", "context canceled", true, false},
-		{"KEK proof", "", true, true},
+		{"KEK proof", context.Canceled.Error(), true, true},
 		{"address", "read console address", true, true},
 		{"issuance", "read issuance settings", true, true},
 		{"updates", "repository", true, true},
