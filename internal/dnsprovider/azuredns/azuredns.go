@@ -85,7 +85,9 @@ func definition(arm, authority string) dnsprovider.Definition {
 				dnsprovider.Choice{Value: "certificate", Label: "Certificate"},
 				dnsprovider.Choice{Value: "client-secret", Label: "Client secret"},
 				dnsprovider.Choice{Value: "managed-identity", Label: "Managed identity"},
-			)},
+			),
+				// The managed identity is the server's own Azure identity.
+				PlatformIdentityValues: []string{"managed-identity"}},
 			{Name: "certificate_pem", Description: "Public certificate", Hint: "Paste the PEM certificate registered in Microsoft Entra.", Multiline: true, ShowWhen: &dnsprovider.FieldCondition{Field: "authentication", Value: "certificate"}},
 			{Name: "private_key_pkcs8", Description: "Matching private key", Hint: "Paste a PKCS#8 PEM key or base64-encoded PKCS#8 DER.", Secret: true, Multiline: true, ShowWhen: &dnsprovider.FieldCondition{Field: "authentication", Value: "certificate"}},
 			{Name: "client_secret", Description: "Application client secret", Secret: true, ShowWhen: &dnsprovider.FieldCondition{Field: "authentication", Value: "client-secret"}},

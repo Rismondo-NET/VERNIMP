@@ -125,6 +125,11 @@ type Field struct {
 	EmptyHint string
 	Number    *NumberRange
 	ShowWhen  *FieldCondition
+	// PlatformIdentityValues (requires_platform_identity) are the values of
+	// this field that make the provider act with the server's own identity,
+	// such as a managed identity. A profile that selects one is usable in the
+	// default tenant only.
+	PlatformIdentityValues []string
 }
 
 type NumberRange struct {
@@ -175,6 +180,12 @@ type Definition struct {
 	LabOnly       bool // may only be used by profiles in the lab environment
 	JournaledOnly bool // writes need an issuance job and cannot run in an inline test
 	Delegated     bool // previous releases may have journaled the alias of a limited account
+	// RequiresPlatformIdentity (requires_platform_identity): every profile of
+	// this provider acts with the server's own identity. Default tenant only.
+	RequiresPlatformIdentity bool
+	// tenantScoped marks a copy made by Registry.ForTenant for a tenant other
+	// than the default: credentials that select the server's identity are refused.
+	tenantScoped bool
 	// CheckRecord checks the resolved owner locally, including CNAME targets.
 	CheckRecord func(fqdn, zone string) error
 	// Fields are the members of the credential object. Empty means the
@@ -183,10 +194,53 @@ type Definition struct {
 	New    func(credential vault.Secret, env Env) (Provider, error)
 }
 
+// ErrPlatformIdentity refuses, outside the default tenant, a profile that would
+// act with the server's own identity.
+var ErrPlatformIdentity = errors.New("This authentication uses the server's own identity and is available only to the provider. Choose another authentication")
+
+// UsesPlatformIdentity reports whether a profile with this credential acts with
+// the server's own identity. It reads only the members of fields that declare
+// PlatformIdentityValues. An unreadable credential counts as using it.
+func (d Definition) UsesPlatformIdentity(credential vault.Secret) bool {
+	if d.RequiresPlatformIdentity {
+		return true
+	}
+	var members map[string]json.RawMessage
+	for _, f := range d.Fields {
+		if len(f.PlatformIdentityValues) == 0 {
+			continue
+		}
+		if members == nil && json.Unmarshal(credential.Reveal(), &members) != nil {
+			return true
+		}
+		// encoding/json matches member names without regard to case, so
+		// every spelling of the field is judged, and the default when none is set.
+		values := []string{f.Default}
+		for name, raw := range members {
+			if !strings.EqualFold(name, f.Name) || string(raw) == "null" {
+				continue
+			}
+			var s string
+			if json.Unmarshal(raw, &s) != nil {
+				return true
+			}
+			values = append(values, s)
+		}
+		if slices.ContainsFunc(values, func(v string) bool { return slices.Contains(f.PlatformIdentityValues, v) }) {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckFields reports a credential object that names a field the provider does
 // not have or lacks a required one. It reads the credential only to look at
-// the names of its members, never their values.
+// the names of its members, never their values, except for the fields that
+// select the server's own identity in a tenant other than the default.
 func (d Definition) CheckFields(credential vault.Secret) error {
+	if d.tenantScoped && d.UsesPlatformIdentity(credential) {
+		return ErrPlatformIdentity
+	}
 	if len(d.Fields) == 0 {
 		return nil
 	}
@@ -256,6 +310,50 @@ func (r *Registry) IDs() []string {
 		out = append(out, id)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// ForTenant returns the providers a tenant's cell may use. The default tenant
+// (and the combined installation) gets r itself. Every other tenant gets a copy
+// without providers that always use the server's identity; in the others, the
+// values that select it are not offered, and CheckFields and New refuse them.
+func (r *Registry) ForTenant(defaultTenant bool) *Registry {
+	if defaultTenant || r == nil {
+		return r
+	}
+	out := &Registry{defs: map[string]Definition{}}
+	for id, d := range r.defs {
+		if d.RequiresPlatformIdentity {
+			continue
+		}
+		scoped := false
+		fields := slices.Clone(d.Fields)
+		for i, f := range fields {
+			if len(f.PlatformIdentityValues) == 0 {
+				continue
+			}
+			scoped = true
+			if choices, refused := f.Choices, f.PlatformIdentityValues; choices != nil {
+				fields[i].Choices = func(ctx context.Context) ([]Choice, error) {
+					all, err := choices(ctx)
+					return slices.DeleteFunc(all, func(c Choice) bool { return slices.Contains(refused, c.Value) }), err
+				}
+			}
+		}
+		if scoped {
+			d.Fields, d.tenantScoped = fields, true
+			if build := d.New; build != nil {
+				check := d
+				d.New = func(credential vault.Secret, env Env) (Provider, error) {
+					if check.UsesPlatformIdentity(credential) {
+						return nil, ErrPlatformIdentity
+					}
+					return build(credential, env)
+				}
+			}
+		}
+		out.defs[id] = d
+	}
 	return out
 }
 

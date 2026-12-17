@@ -100,6 +100,7 @@ func reviewedState(path, name string) bool {
 		"internal/netguard/destination.go":              "privateNetworks destinationSpecialRanges",
 		"internal/netguard/netguard.go":                 "ErrBlockedAddress ErrAddressPin ErrAddressOutside ErrPublicOnly ErrLoopback ErrPrivateOnly metadata cgnat thisNet nat64 siit sixToFour v4Compat localNAT64 teredo",
 		"internal/netguard/reviewed.go":                 "ErrReviewedAddressClaimed",
+		"internal/netguard/tenant.go":                   "ErrTenantNetwork",
 		"internal/notify/http_transport.go":             "trustedRoots",
 		"internal/notify/syslog.go":                     "sdEscape cefHeader cefValue",
 		"internal/pki/import.go":                        "ErrPFXPassword",

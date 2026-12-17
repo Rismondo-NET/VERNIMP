@@ -36,6 +36,8 @@ func (*Adapter) Manifest() adapters.Manifest {
 			AffectsControlChannel: true, EndpointFromTarget: true,
 		}},
 		Capabilities: adapters.Capabilities{
+			// Identity reports what the device is: claimable for one tenant.
+			ClaimNamespace:     "vcenter",
 			ApplyObserveOnly:   true,
 			ReceivesPrivateKey: true, BindingAffectsControlChannel: true,
 			CanRollback: true, SupportsDryRun: true,

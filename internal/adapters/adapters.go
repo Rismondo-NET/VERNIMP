@@ -52,7 +52,27 @@ type Capabilities struct {
 	// CanConfirmUploadNotApplied permits an administrator to settle an unknown
 	// upload after a fresh read still shows the recorded previous selection.
 	CanConfirmUploadNotApplied bool `json:"can_confirm_upload_not_applied,omitempty"`
+	// ChangesPlatform (changes_platform): delivering here changes the
+	// installation itself, such as the console's own certificate. Such a
+	// target belongs to the default tenant only. Not published in the API yet.
+	ChangesPlatform bool `json:"-"`
+	// RequiresPlatformIdentity (requires_platform_identity): the adapter acts
+	// with the server's own cloud or host identity instead of a credential of
+	// the profile. Default tenant only. Not published in the API yet.
+	RequiresPlatformIdentity bool `json:"-"`
+	// ClaimNamespace, when set, says that Identity reports what the device is,
+	// not where or how it is reached (a serial number, a hardware or
+	// installation UUID), stable across addresses, credentials and
+	// reinstallation of VERNIMP, so it can be claimed for one tenant
+	// (store.ClaimDevice). Adapter types that reach the same devices with
+	// the same identity share a namespace, so a second type cannot bypass a
+	// claim. Empty: the identity is not claimed.
+	ClaimNamespace string `json:"-"`
 }
+
+// PlatformOnly reports whether a target of this manifest may exist only in
+// the default tenant.
+func (c Capabilities) PlatformOnly() bool { return c.ChangesPlatform || c.RequiresPlatformIdentity }
 
 // BindingKind is one selectable place for a certificate.
 type BindingKind struct {
@@ -637,6 +657,34 @@ func (r *Registry) register(a Adapter) {
 		}
 	}
 	r.byType[m.Type] = a
+}
+
+// ForTenant returns the adapters a tenant's cell may use. The default tenant
+// (and the combined installation) gets r itself; every other tenant gets a
+// copy without the adapters whose manifest declares a platform capability, so
+// such a target cannot be created, delivered to or probed there.
+func (r *Registry) ForTenant(defaultTenant bool) *Registry {
+	if defaultTenant || r == nil {
+		return r
+	}
+	var keep []Adapter
+	for _, a := range r.byType {
+		if !a.Manifest().Capabilities.PlatformOnly() {
+			keep = append(keep, a)
+		}
+	}
+	return NewRegistry(keep...)
+}
+
+// ClaimNamespace returns the namespace a device identity of this adapter is
+// claimed in, and false when the adapter's identity is not claimable.
+func (r *Registry) ClaimNamespace(adapter string) (string, bool) {
+	a, err := r.Get(adapter)
+	if err != nil {
+		return "", false
+	}
+	ns := a.Manifest().Capabilities.ClaimNamespace
+	return ns, ns != ""
 }
 
 // Get returns the adapter of a type.

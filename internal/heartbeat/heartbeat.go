@@ -38,7 +38,10 @@ type Service struct {
 	Guard *netguard.Guard
 	Keys  *keystore.Keystore
 	Audit *audit.Writer
-	roots *x509.CertPool // local TLS doubles; nil uses the server's system trust
+	// TenantNetworks limits private heartbeat destinations to the heartbeat
+	// ranges of the cell's tenant. nil is the combined cell.
+	TenantNetworks *netguard.TenantScope
+	roots          *x509.CertPool // local TLS doubles; nil uses the server's system trust
 }
 
 type Settings struct {
@@ -252,7 +255,9 @@ func (s *Service) ping(ctx context.Context, endpoint *url.URL, addresses []strin
 	if err != nil {
 		return 0, "heartbeat_policy_refused"
 	}
-	dialer := s.Guard.Dialer(netguard.DestinationPolicy(endpoint.Hostname(), private))
+	policy := netguard.DestinationPolicy(endpoint.Hostname(), private)
+	policy.Tenant, policy.Purpose = s.TenantNetworks, netguard.PurposeHeartbeat
+	dialer := s.Guard.Dialer(policy)
 	if err := dialer.Pin(ctx, endpoint.Hostname()); err != nil {
 		if errors.Is(err, netguard.ErrBlockedAddress) {
 			return 0, "heartbeat_address_blocked"

@@ -53,7 +53,7 @@ func (s *Service) ProbeEndpoint(ctx context.Context, host string, port int, prot
 	if err != nil {
 		return nil, "", err
 	}
-	got := s.probeWithName(ctx, s.Guard.ScanDialer(policy.Allowed), scanEndpoint{Host: host, ScanPort: ScanPort{Port: port, Protocol: protocol}}, t, name)
+	got := s.probeWithName(ctx, s.Guard.ScanDialer(policy.Allowed, s.TenantNetworks), scanEndpoint{Host: host, ScanPort: ScanPort{Port: port, Protocol: protocol}}, t, name)
 	return got.sighting, got.code, ctx.Err()
 }
 

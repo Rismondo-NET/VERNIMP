@@ -40,6 +40,9 @@ type Service struct {
 	Guard     *netguard.Guard
 	Keys      *keystore.Keystore
 	Allowlist netguard.AddressList
+	// TenantNetworks limits scans to the discovery ranges of the cell's
+	// tenant. nil is the combined cell: the allowlist alone decides.
+	TenantNetworks *netguard.TenantScope
 }
 
 type Source struct {

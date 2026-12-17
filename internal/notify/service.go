@@ -43,10 +43,15 @@ func New(db *store.DB, clk clock.Clock, aud *audit.Writer, keys *keystore.Keysto
 	if err != nil {
 		return nil, err
 	}
-	return &Service{db: db, clk: clk, aud: aud, keys: keys, wire: transport{guard, clk}, publicURL: base, kinds: []Kind{
+	return &Service{db: db, clk: clk, aud: aud, keys: keys, wire: transport{guard: guard, clk: clk}, publicURL: base, kinds: []Kind{
 		smtpKind{}, webhookKind{}, teamsKind{}, slackKind{}, syslogKind{}, ntfyKind{}, gotifyKind{},
 	}, tickToken: make(chan struct{}, 1)}, nil
 }
+
+// LimitToTenant hands the service the ranges of the tenant its cell serves.
+// Call it during construction, before the service sends anything. Without it
+// (the combined cell) private destinations follow the channel's own list.
+func (s *Service) LimitToTenant(scope *netguard.TenantScope) { s.wire.tenant = scope }
 
 func (s *Service) Definitions() []Definition {
 	out := make([]Definition, 0, len(s.kinds))

@@ -35,7 +35,7 @@ var (
 
 // Refusal returns only a fixed marker, never the surrounding transport error.
 func Refusal(err error) error {
-	for _, marker := range []error{ErrAddressPin, ErrAddressOutside, ErrPublicOnly, ErrLoopback, ErrPrivateOnly, ErrBlockedAddress, ErrRefused} {
+	for _, marker := range []error{ErrTenantNetwork, ErrAddressPin, ErrAddressOutside, ErrPublicOnly, ErrLoopback, ErrPrivateOnly, ErrBlockedAddress, ErrRefused} {
 		if errors.Is(err, marker) {
 			return marker
 		}
@@ -71,6 +71,13 @@ type Policy struct {
 	// CurrentWithin lets a device dialer refuse an outdated configuration,
 	// including when it already pinned an answer before a withdrawal.
 	CurrentWithin func() *AddressList
+	// Tenant, when set, limits non-public destinations to the ranges of the
+	// tenant the object belongs to, for Purpose (and Environment, for device
+	// ranges). Loopback is refused for a restricted tenant whatever the rest
+	// of the policy says. nil is the combined cell and changes nothing.
+	Tenant      *TenantScope
+	Purpose     Purpose
+	Environment string
 }
 
 // Always forbidden, whatever the policy: cloud metadata and platform
@@ -141,6 +148,9 @@ func (p Policy) Check(host string, addr netip.Addr) error {
 	}
 	if cgnat.Contains(a) {
 		return block("is in the shared address space 100.64.0.0/10")
+	}
+	if err := p.tenantCheck(addr); err != nil {
+		return marked(err)
 	}
 	if p.PrivateWithin != nil && destinationSpecialPurpose(a) {
 		return block("is in a special-purpose range")
@@ -255,6 +265,11 @@ func (d *Dialer) resolve(ctx context.Context, host string) (netip.Addr, error) {
 		return netip.Addr{}, fmt.Errorf("%w: device addresses changed. Check the destination again", ErrRefused)
 	}
 	if a, ok := d.pinned[host]; ok {
+		// A pinned answer is judged again against the tenant's current
+		// ranges, so a withdrawn range stops a dialer that is still in use.
+		if err := d.policy.tenantCheck(a); err != nil {
+			return netip.Addr{}, fmt.Errorf("%w: %s (%s)", err, host, a)
+		}
 		return a, nil
 	}
 	var addrs []netip.Addr

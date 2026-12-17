@@ -36,7 +36,7 @@ func (*Adapter) Manifest() adapters.Manifest {
 		Type: Type, DisplayName: "Citrix NetScaler ADC",
 		BindingKinds: []adapters.BindingKind{{Kind: KindCertKey, Description: "Existing SSL certkey, including all its virtual servers and services", Params: []string{ParamName}}},
 		ConfigSchema: []adapters.Field{},
-		Capabilities: adapters.Capabilities{ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingScopeShared: true},
+		Capabilities: adapters.Capabilities{ClaimNamespace: Type, ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingScopeShared: true},
 	}
 }
 

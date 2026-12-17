@@ -42,6 +42,8 @@ func (*Adapter) Manifest() adapters.Manifest {
 			{Kind: KindRADIUS, Description: "RADIUS EAP server certificate (read-back only)", ReadBackOnly: true},
 		},
 		Capabilities: adapters.Capabilities{
+			// Identity reports what the device is: claimable for one tenant.
+			ClaimNamespace:     Type,
 			ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingScopeShared: true,
 			CompensateOnProbeMismatch: true,
 			LossyRollbackNotice:       "To undo the first replacement, restore the previous certificate and private key from your PacketFence backup.",

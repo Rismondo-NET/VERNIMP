@@ -84,7 +84,8 @@ func (*Adapter) Manifest() adapters.Manifest {
 			Description: "A host name of this console (one entry of allowed_hosts) served with the certificate"}},
 		// The key stays inside this server, but it is the key that terminates TLS
 		// for the console, so pairing is decided like any other key-receiving target.
-		Capabilities: adapters.Capabilities{ReceivesPrivateKey: true, CanRollback: true, InProcess: true},
+		// It replaces the console's own certificate: default tenant only.
+		Capabilities: adapters.Capabilities{ReceivesPrivateKey: true, CanRollback: true, InProcess: true, ChangesPlatform: true},
 	}
 }
 

@@ -71,6 +71,8 @@ func (*Adapter) Manifest() adapters.Manifest {
 			}},
 		}},
 		Capabilities: adapters.Capabilities{
+			// Identity reports what the device is: claimable for one tenant.
+			ClaimNamespace:     "redfish",
 			ApplyObserveNote:   "Some controllers only switch after a manual BMC reset.",
 			ReceivesPrivateKey: true, BindingAffectsControlChannel: true,
 			CanRollback: true, SupportsDryRun: true,

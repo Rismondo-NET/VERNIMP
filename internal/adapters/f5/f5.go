@@ -33,7 +33,7 @@ func (*Adapter) Manifest() adapters.Manifest {
 		Type: Type, DisplayName: "F5 BIG-IP",
 		BindingKinds: []adapters.BindingKind{{Kind: KindClientSSL, Description: "Existing client SSL profile (/partition/name). Staged certificate and key uploads stay on the device.", Params: []string{ParamProfile}}},
 		ConfigSchema: []adapters.Field{},
-		Capabilities: adapters.Capabilities{ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingScopeShared: true},
+		Capabilities: adapters.Capabilities{ClaimNamespace: Type, ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingScopeShared: true},
 	}
 }
 

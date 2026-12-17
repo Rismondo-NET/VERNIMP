@@ -159,7 +159,7 @@ func (s *Service) run(ctx context.Context, job engine.Job) error {
 	if err != nil {
 		return err
 	}
-	dialer := s.Guard.ScanDialer(policy.Allowed)
+	dialer := s.Guard.ScanDialer(policy.Allowed, s.TenantNetworks)
 	spacing := time.Duration((1000+in.RatePerSecond-1)/in.RatePerSecond) * time.Millisecond
 	slots := make(chan struct{}, in.Concurrency)
 	runCtx, cancel := context.WithCancel(ctx)
