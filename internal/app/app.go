@@ -638,7 +638,7 @@ func (a *App) installBootstrap(ctx context.Context) error {
 
 // Close releases the database.
 func (a *App) Close() error {
-	a.Engine.Wait()
+	a.Engine.Stop()
 	// The refusals counted but not yet written are written now.
 	flushErr := a.Audit.Flush(context.Background(), true)
 	anchorErr := a.writeAnchor(context.Background())

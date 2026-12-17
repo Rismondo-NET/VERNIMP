@@ -637,16 +637,8 @@ func (e *Engine) Tick(ctx context.Context) (int, error) {
 			continue
 		}
 		started++
-		finish := func() {
-			e.mu.Lock()
-			e.share.Release()
-			delete(e.inflight, j.ID)
-			e.mu.Unlock()
-		}
 		if workers == 1 {
-			err := e.runSafely(ctx, j)
-			finish()
-			if err != nil {
+			if err := e.runAdmitted(ctx, j); err != nil {
 				errs = append(errs, err)
 			}
 			continue
@@ -654,14 +646,24 @@ func (e *Engine) Tick(ctx context.Context) (int, error) {
 		e.running.Add(1)
 		go func() {
 			defer e.running.Done()
-			err := e.runSafely(ctx, j)
-			finish()
-			if err != nil && ctx.Err() == nil {
+			if err := e.runAdmitted(ctx, j); err != nil && ctx.Err() == nil {
 				e.Log.Error("job pass failed", "job", j.ID, "kind", j.Kind, "error", err.Error())
 			}
 		}()
 	}
 	return started, errors.Join(errs...)
+}
+
+// Keep cleanup scoped to one job, even for inline ticks. Release admission
+// after runSafely's device unlock and before the worker signals completion.
+func (e *Engine) runAdmitted(ctx context.Context, j Job) error {
+	defer func() {
+		e.mu.Lock()
+		e.share.Release()
+		delete(e.inflight, j.ID)
+		e.mu.Unlock()
+	}()
+	return e.runSafely(ctx, j)
 }
 
 // TryReadLock reserves the same lock used by a job for a synchronous read.

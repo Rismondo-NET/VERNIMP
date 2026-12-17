@@ -134,6 +134,32 @@ func TestTurnsOutnumberCapacity(t *testing.T) {
 	}
 }
 
+func TestDevicePassRelease(t *testing.T) {
+	var b Budget
+	s := b.Register()
+	ctx, unlock := s.Begin(t.Context())
+	if err := LockDevice(ctx, "one"); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if ctx.Value(passKey{}).(*pass).identity != "" {
+		t.Error("finished pass retained its identity")
+	}
+	next, release := s.Begin(t.Context())
+	if err := LockDevice(next, "one"); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if b.devices["one"] == nil {
+		t.Fatal("old unlock released the next owner's reservation")
+	}
+	release()
+	release()
+	if LockDevice(ctx, "one") == nil {
+		t.Fatal("finished pass accepted a stale re-entry")
+	}
+}
+
 func TestDeviceCancelAndReuse(t *testing.T) {
 	var b Budget
 	s := b.Register()

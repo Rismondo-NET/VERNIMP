@@ -23,5 +23,7 @@ func (a *App) registerBackground(ctx context.Context, scheduler *processwork.Sch
 	if a.Service.Workers != nil {
 		g.Every("workers", 0, 10*time.Second, a.sweepWorkers)
 	}
-	return func() { g.Stop(); a.Engine.Stop() }
+	// A listener can stop while the cell stays open for manual ticks or
+	// another Run. Drain its work here; only App.Close retires the share.
+	return func() { g.Stop(); a.Engine.Wait() }
 }

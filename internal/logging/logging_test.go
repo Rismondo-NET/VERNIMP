@@ -22,6 +22,20 @@ func TestForTenant(t *testing.T) {
 	}
 }
 
+func TestForTenantRejectsSecret(t *testing.T) {
+	var buf bytes.Buffer
+	log := ForTenant(New(&buf, slog.LevelInfo), "combined")
+	const marker = "synthetic-tenant-log-marker"
+	log.Info("drop this message", "payload", vault.SecretString(marker), "other", "drop this too")
+	out := buf.String()
+	if strings.Contains(out, marker) || strings.Contains(out, "drop this") || strings.Contains(out, `"payload"`) {
+		t.Fatal("rejected tenant record retained its message or attributes")
+	}
+	if strings.Count(out, rejected) != 1 || strings.Count(out, `"tenant_id":"combined"`) != 1 {
+		t.Fatal("missing tenant-scoped rejection")
+	}
+}
+
 func TestLoggerRejectsSecrets(t *testing.T) {
 	const canary = "CANARY-log-71ac"
 	s := vault.SecretString(canary)

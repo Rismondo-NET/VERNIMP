@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,78 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 )
+
+func TestListenerStopKeepsCellAdmission(t *testing.T) {
+	a := newInitializedSite(t).open()
+	closed := false
+	defer func() {
+		if !closed {
+			requireDestination(t, a.Close())
+		}
+	}()
+	run := func(what string, observed func() bool) {
+		t.Helper()
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		requireDestination(t, err)
+		defer l.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- a.Run(ctx, l) }()
+		defer func() { cancel(); requireDestination(t, <-done) }()
+		eventually(t, what, observed)
+	}
+	// Unknown jobs finish locally as failed; no external calls are needed.
+	submit := func(key string) {
+		t.Helper()
+		_, _, err := a.Engine.Submit(t.Context(), engine.JobSpec{Kind: "test-unknown", IdempotencyKey: key})
+		requireDestination(t, err)
+	}
+	submit("held")
+	canRun := a.Engine.CanRun
+	checked := make(chan struct{}, 1)
+	a.Engine.CanRun = func(context.Context) (bool, error) {
+		select {
+		case checked <- struct{}{}:
+		default:
+		}
+		return false, nil
+	}
+	run("first listener's gated tick", func() bool { return len(checked) != 0 })
+	a.Engine.CanRun = canRun
+	if n, err := a.Engine.Tick(t.Context()); n != 1 || err != nil {
+		t.Fatalf("manual tick after listener stopped: started %d, want 1: %v", n, err)
+	}
+	a.Engine.Wait()
+	submit("restart")
+	run("second listener dispatch", func() bool {
+		j, err := a.Engine.JobByKey(t.Context(), "restart")
+		return err == nil && j.State == engine.JobFailed
+	})
+
+	// One probe plus the open cell permits three slots. After Close a new
+	// peer replaces the cell: a leaked or double-removed share changes that count.
+	probe := a.budget.Register()
+	defer probe.Close()
+	checkShare := func() {
+		t.Helper()
+		for range processwork.Capacity - 1 {
+			if !probe.Try() {
+				t.Fatal("extra budget registration")
+			}
+			defer probe.Release()
+		}
+		if probe.Try() {
+			probe.Release()
+			t.Fatal("missing budget registration")
+		}
+	}
+	checkShare()
+	closed = true
+	requireDestination(t, a.Close())
+	peer := a.budget.Register()
+	defer peer.Close()
+	checkShare()
+}
 
 func TestCombinedBackgroundLogs(t *testing.T) {
 	site := newInitializedSite(t)

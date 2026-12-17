@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
@@ -47,6 +48,106 @@ func TestMissingDeviceIdentity(t *testing.T) {
 	w.must(err)
 	if got.DeviceIdentity != "" {
 		t.Fatal("recorded a fabricated identity")
+	}
+}
+
+// The synthetic Identity is local and never consults Done. Observe the wait
+// select in LockDevice without sleeping or adding hooks to the lock itself.
+type deviceWaitProbe struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (p deviceWaitProbe) Done() <-chan struct{} {
+	select {
+	case p.waiting <- struct{}{}:
+	default:
+	}
+	return p.Context.Done()
+}
+
+func TestDuplicateDeviceFirstContact(t *testing.T) {
+	w := newInitWorld(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	w.eng.Concurrency = 2
+	first, release := make(chan struct{}), make(chan struct{})
+	waiting := make(chan struct{}, 1)
+	defer func() { cancel(); w.eng.Stop() }()
+	w.eng.Register("contact", writeProbe{step: engine.Step{Name: "identify", Do: func(ctx context.Context, j engine.Job) error {
+		if j.IdempotencyKey == "second" {
+			p, err := store.GetConnectionProfile(ctx, w.db.SQL(), j.SubjectID)
+			if err != nil {
+				return err
+			}
+			err = w.d.checkIdentity(deviceWaitProbe{ctx, waiting}, p, adapters.Target{})
+			if processwork.LockDevice(ctx, "other") == nil {
+				t.Error("second pass reached its result without holding the device")
+			}
+			return err
+		}
+		if _, err := w.d.target(ctx, j.SubjectID); err != nil {
+			return err
+		}
+		if j.IdempotencyKey == "first" {
+			close(first)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}}})
+	start := func(id, key string) {
+		t.Helper()
+		p, err := store.GetConnectionProfile(ctx, w.db.SQL(), id)
+		w.must(err)
+		_, _, err = w.eng.Submit(ctx, engine.JobSpec{Kind: "contact", SubjectID: id, LockKey: LockKey(p), IdempotencyKey: key})
+		w.must(err)
+		if n, err := w.eng.Tick(ctx); n != 1 || err != nil {
+			t.Fatalf("%s started %d: %v", key, n, err)
+		}
+	}
+	await := func(ch <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-clock.Real().After(5 * time.Second):
+			t.Fatal(what)
+		}
+	}
+	drain := func() {
+		done := make(chan struct{})
+		go func() { w.eng.Wait(); close(done) }()
+		await(done, "device lock not released")
+	}
+	for _, id := range []string{"one", "two"} {
+		w.must(store.CreateConnectionProfile(ctx, w.db.SQL(), store.ConnectionProfile{ID: id, Name: id, Adapter: synthType, Host: id + ".example.test", Port: 443, Environment: store.EnvLab, Created: w.clk.Now()}))
+	}
+	start("one", "first")
+	await(first, "first target unavailable")
+	start("two", "second")
+	await(waiting, "second contact did not wait for the device")
+	close(release)
+	drain()
+	second, err := w.eng.JobByKey(ctx, "second")
+	w.must(err)
+	if second.State != engine.JobFailed || second.CauseCode != cause.DeviceSharedByProfiles {
+		t.Fatalf("duplicate: state=%s cause=%s", second.State, second.CauseCode)
+	}
+	p, err := store.GetConnectionProfile(ctx, w.db.SQL(), "two")
+	w.must(err)
+	if p.DeviceIdentity != "" {
+		t.Fatal("duplicate profile claimed the identity")
+	}
+	start("one", "again")
+	drain()
+	for _, key := range []string{"first", "again"} {
+		j, err := w.eng.JobByKey(ctx, key)
+		w.must(err)
+		if j.State != engine.JobSucceeded {
+			t.Fatalf("%s: %s", key, j.State)
+		}
 	}
 }
 

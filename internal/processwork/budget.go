@@ -115,6 +115,7 @@ type passKey struct{}
 type pass struct {
 	budget   *Budget
 	identity string
+	released bool
 }
 
 func (s *Share) Begin(ctx context.Context) (context.Context, func()) {
@@ -123,9 +124,11 @@ func (s *Share) Begin(ctx context.Context) (context.Context, func()) {
 		b := p.budget
 		b.mu.Lock()
 		defer b.mu.Unlock()
+		p.released = true
 		if p.identity != "" {
 			close(b.devices[p.identity])
 			delete(b.devices, p.identity)
+			p.identity = ""
 		}
 	}
 }
@@ -141,6 +144,10 @@ func LockDevice(ctx context.Context, identity string) error {
 	b := p.budget
 	for {
 		b.mu.Lock()
+		if p.released {
+			b.mu.Unlock()
+			return errors.New("device reservation ended with the job pass")
+		}
 		if identity == "" || (p.identity != "" && p.identity != identity) {
 			b.mu.Unlock()
 			return errors.New("device identity missing or changed during job pass")
