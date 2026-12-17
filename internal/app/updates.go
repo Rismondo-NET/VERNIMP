@@ -66,7 +66,7 @@ func (g *updateGate) handler(next http.Handler, health bool) http.Handler {
 }
 
 func (a *App) wireUpdates(opt Options, guard *netguard.Guard) error {
-	u := &updates.Service{DB: a.DB, Audit: a.Audit, Keys: a.Keys, Clock: a.Service.Clock, Version: opt.Version, Repository: a.Config.UpdateRepository, CanCheck: a.Service.CheckUpdateAllowed, CanInstall: a.Service.CanInstallUpdate}
+	u := &updates.Service{DB: a.Platform.DB, Audit: a.Platform.Audit, Keys: a.Platform.Keys, Clock: a.Service.Clock, Version: opt.Version, Repository: a.Config.UpdateRepository, CanCheck: a.Service.CheckUpdateAllowed, CanInstall: a.Service.CanInstallUpdate}
 	a.Service.Updates = u
 	if !opt.ManagedUpdates {
 		return nil

@@ -38,12 +38,14 @@ func accountSignInPolicy(ctx context.Context, q store.Querier, u store.User) (bo
 }
 
 // CheckMCPAccount applies the current console sign-in policy and the directory
-// role verification window to an already authenticated MCP credential.
-func CheckMCPAccount(ctx context.Context, q store.Querier, p store.MCPIdentity, days int, now time.Time) error {
+// role verification window to an already authenticated cell credential.
+// The transport supplies the platform reader. Approval admission must pass
+// its combined write transaction to recheck that policy at commit time.
+func CheckMCPAccount(ctx context.Context, platform store.Querier, p store.MCPIdentity, days int, now time.Time) error {
 	if grants, ok := ctx.Value(mcpTeamsKey{}).([]store.TeamGrant); ok && !slices.Equal(grants, p.User.TeamGrants) {
 		return ErrSession
 	}
-	allowed, _, err := accountSignInPolicy(ctx, q, p.User)
+	allowed, _, err := accountSignInPolicy(ctx, platform, p.User)
 	if err != nil {
 		return err
 	}

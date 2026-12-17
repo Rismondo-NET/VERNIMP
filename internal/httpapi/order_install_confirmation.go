@@ -24,7 +24,7 @@ func (s *Server) loginConfirmationContext(c *call, password secretField, reauthI
 	if c.token == "" || approval.IsMCP(ctx) {
 		return ctx, errForbidden
 	}
-	current, err := check(ctx, s.db(), c.token, c.user)
+	current, err := check(ctx, s.platformDB(), c.token, c.user)
 	if err != nil {
 		return ctx, err
 	}

@@ -462,6 +462,12 @@ func checkGo(path string, src []byte) []Violation {
 			add(RuleExec, imp.Pos(), "product code outside host process adapters starts no processes")
 		}
 		out = append(out, checkImport(path, p, fset.Position(imp.Pos()).Line, testSupport, inCmd)...)
+		if !testSupport {
+			checkTenancyImport(path, p, local, imp.Pos(), add)
+		}
+	}
+	if !testSupport {
+		checkTenancy(path, file, imports, add)
 	}
 
 	inHandlers := !isTest && strings.HasPrefix(path, "internal/httpapi/")
