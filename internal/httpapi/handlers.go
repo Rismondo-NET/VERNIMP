@@ -62,7 +62,7 @@ func (s *Server) db() store.Querier { return s.Service.DB.SQL() }
 // health is open to everyone. bootstrapRequired is true while no administrator
 // exists, which is what lets a console offer the first-run page.
 func (s *Server) health(c *call) (int, any, error) {
-	n, err := store.CountAdmins(c.r.Context(), s.db())
+	n, err := store.CountAdmins(c.r.Context(), s.platformDB())
 	if err != nil {
 		return failed(err)
 	}
@@ -70,7 +70,7 @@ func (s *Server) health(c *call) (int, any, error) {
 	if s.InternalCA != nil {
 		body["internalCaFingerprint"] = s.InternalCA.Fingerprint()
 	}
-	if id, _, err := store.GetInstance(c.r.Context(), s.db()); err == nil {
+	if id, _, err := store.GetInstance(c.r.Context(), s.platformDB()); err == nil {
 		body["instanceId"] = id
 	}
 	if offset, err := s.largestClockOffset(c.r.Context()); err != nil {
@@ -222,7 +222,7 @@ func (s *Server) signIn(c *call) (int, any, error) {
 // setSessionChoices reports the sign-in choices this session may still use.
 // A choice that was not made, or no longer applies, is left out.
 func (s *Server) setSessionChoices(c *call, view *sessionView, token string, u store.User) error {
-	choices, err := s.Auth.SessionConfirmations(c.r.Context(), s.db(), token, u)
+	choices, err := s.Auth.SessionConfirmations(c.r.Context(), s.platformDB(), token, u)
 	if err != nil {
 		return err
 	}
@@ -243,7 +243,7 @@ func (s *Server) session(c *call) (int, any, error) {
 	if err := s.setSessionChoices(c, &out, c.token, c.user); err != nil {
 		return failed(err)
 	}
-	proof, err := s.Auth.RecentConfirmation(c.r.Context(), s.db(), c.token, c.user)
+	proof, err := s.Auth.RecentConfirmation(c.r.Context(), s.platformDB(), c.token, c.user)
 	if err != nil {
 		return failed(err)
 	}
@@ -262,7 +262,7 @@ func (s *Server) signOut(c *call) (int, any, error) {
 }
 
 func (s *Server) listUsers(c *call) (int, any, error) {
-	users, err := store.ListUsers(c.r.Context(), s.db())
+	users, err := store.ListUsers(c.r.Context(), s.platformDB())
 	if err != nil {
 		return failed(err)
 	}

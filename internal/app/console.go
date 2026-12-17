@@ -61,7 +61,7 @@ func consoleHosts(allowed []string) ([]string, error) {
 //
 // It returns when the next renewal is due.
 func (a *App) ensureConsoleCertificate(ctx context.Context) (due time.Time, issued bool, err error) {
-	row, err := store.GetConsoleCertificate(ctx, a.DB.SQL())
+	row, err := store.GetConsoleCertificate(ctx, a.Platform.DB.SQL())
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return time.Time{}, false, err
 	}
@@ -112,7 +112,7 @@ func (a *App) ensureConsoleCertificate(ctx context.Context) (due time.Time, issu
 }
 
 func (a *App) loadConsoleKey(ctx context.Context, row store.ConsoleCertificate) (*tls.Certificate, error) {
-	key, err := a.Keys.Get(ctx, a.DB.SQL(), row.KeySecretID, consoleObject, consolePurpose)
+	key, err := a.Platform.Keys.Get(ctx, a.Platform.DB.SQL(), row.KeySecretID, consoleObject, consolePurpose)
 	if err != nil {
 		return nil, err
 	}
@@ -129,8 +129,8 @@ func (a *App) issueConsoleCertificate(ctx context.Context, hosts, unsigned []str
 		return nil, time.Time{}, err
 	}
 	var row store.ConsoleCertificate
-	err = a.DB.Tx(ctx, func(tx *sql.Tx) error {
-		sid, err := a.Keys.Put(ctx, tx, consoleObject, consolePurpose, issued.Key)
+	err = a.Platform.DB.Tx(ctx, func(tx *sql.Tx) error {
+		sid, err := a.Platform.Keys.Put(ctx, tx, consoleObject, consolePurpose, issued.Key)
 		if err != nil {
 			return err
 		}
@@ -149,7 +149,7 @@ func (a *App) issueConsoleCertificate(ctx context.Context, hosts, unsigned []str
 		if len(unsigned) > 0 {
 			detail["notSignable"] = unsigned
 		}
-		return a.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "console_certificate.issued", ObjectType: "console_certificate",
+		return a.Platform.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "console_certificate.issued", ObjectType: "console_certificate",
 			ObjectID: issued.Serial, Detail: detail})
 	})
 	if err != nil {
@@ -173,7 +173,7 @@ func (a *App) refreshConsoleCertificate(ctx context.Context) (next time.Duration
 			msg += " The current certificate stays in use and runs out on " + cur.Leaf.NotAfter.UTC().Format("2006-01-02") + "."
 		}
 		msg += " The server tries again every hour."
-		if aerr := a.Audit.RaiseAlert(ctx, a.DB.SQL(), "system", "console", ConditionConsoleCertificate, msg); aerr != nil {
+		if aerr := a.Platform.Audit.RaiseAlert(ctx, a.Platform.DB.SQL(), "system", "console", ConditionConsoleCertificate, msg); aerr != nil {
 			a.Log.Error("opening the console certificate alert failed", "error", aerr.Error())
 		}
 		a.Log.Error("renewing the console certificate failed", "error", err.Error())
@@ -183,12 +183,12 @@ func (a *App) refreshConsoleCertificate(ctx context.Context) (next time.Duration
 	if end := a.CA.Certificate().NotAfter; end.Sub(now) < 2*ConsoleRenewBefore {
 		msg := "The internal CA's certificate runs out on " + end.UTC().Format("2006-01-02") +
 			". The console's certificate cannot last beyond that date, and this release cannot replace the CA."
-		if aerr := a.Audit.RaiseAlert(ctx, a.DB.SQL(), "system", "console", ConditionConsoleCertificate, msg); aerr != nil {
+		if aerr := a.Platform.Audit.RaiseAlert(ctx, a.Platform.DB.SQL(), "system", "console", ConditionConsoleCertificate, msg); aerr != nil {
 			a.Log.Error("opening the console certificate alert failed", "error", aerr.Error())
 		}
 		return min(max(due.Sub(now), time.Minute), consoleLongest), nil
 	}
-	if aerr := a.Audit.CloseAlert(ctx, a.DB.SQL(), "system", "console", ConditionConsoleCertificate); aerr != nil {
+	if aerr := a.Platform.Audit.CloseAlert(ctx, a.Platform.DB.SQL(), "system", "console", ConditionConsoleCertificate); aerr != nil {
 		a.Log.Error("closing the console certificate alert failed", "error", aerr.Error())
 	}
 	a.checkConsoleNames(ctx)

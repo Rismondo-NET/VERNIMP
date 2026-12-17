@@ -118,7 +118,7 @@ func (s *Server) updateRequest(action string) func(*call) (int, any, error) {
 		}
 		if err := s.as(c).RequestUpdate(ctx, action, in.Version, in.ReleaseID, func() error {
 			if in.ConfirmWithSession {
-				return approval.CheckConfirmation(ctx, s.db())
+				return approval.CheckConfirmation(ctx, s.platformDB())
 			}
 			return s.confirmPerson(c, in.Password, in.ReauthID, authn.PurposeUpdateInstall, installRequest{in.Version, in.ReleaseID})
 		}); err != nil {

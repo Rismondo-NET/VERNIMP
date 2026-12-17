@@ -61,9 +61,10 @@ var userName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // Service authenticates users.
 type Service struct {
-	DB    *store.DB
-	Clock clock.Clock
-	Audit *audit.Writer
+	DB     *store.DB // platform: identities, sessions, bootstrap and sign-in policy
+	cellDB *store.DB // team grants and the tenant side of combined transactions
+	Clock  clock.Clock
+	Audit  *audit.Writer
 
 	mu       sync.Mutex
 	failures map[string]*failure
@@ -72,15 +73,36 @@ type Service struct {
 	dummy   string
 }
 
-// New builds the service.
+// New builds a service with a single combined store.
 func New(db *store.DB, clk clock.Clock, aud *audit.Writer) *Service {
-	s := &Service{DB: db, Clock: clk, Audit: aud, failures: map[string]*failure{}, hashing: make(chan struct{}, 4)}
+	return NewForCell(db, db, clk, aud)
+}
+
+// NewForCell binds platform authentication to one cell's team grants.
+func NewForCell(platform, cell *store.DB, clk clock.Clock, aud *audit.Writer) *Service {
+	s := &Service{DB: platform, cellDB: cell, Clock: clk, Audit: aud, failures: map[string]*failure{}, hashing: make(chan struct{}, 4)}
 	// The hash that is checked for a name without a password has to take as
 	// long as a real one; its password is made up and forgotten.
 	unknown := make([]byte, 32)
 	_, _ = rand.Read(unknown)
 	s.dummy, _ = s.hash(vault.NewSecret(unknown))
 	return s
+}
+
+// CombinedWith lets construction verify both bindings without exposing the
+// grant reader to callers of the platform service.
+func (s *Service) CombinedWith(db *store.DB) bool {
+	return db != nil && s.DB == db && s.cellDB == db
+}
+
+// combinedTx keeps session changes atomic with team grants, MCP revocations
+// and approval callbacks. Never substitute a second transaction or silently
+// run the cell half on a different database.
+func (s *Service) combinedTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	if !s.CombinedWith(s.DB) {
+		return errors.New("authn: a combined transaction requires one database")
+	}
+	return s.DB.Tx(ctx, fn)
 }
 
 func (s *Service) hash(password vault.Secret) (string, error) {
@@ -462,7 +484,7 @@ func directorySession(minutes int) time.Duration {
 // the change; its error undoes everything.
 func (s *Service) SetDisabled(ctx context.Context, actor, id string, disabled bool, also func(*sql.Tx, store.User) error) (store.User, error) {
 	var u store.User
-	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err := s.combinedTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		if u, err = store.GetUser(ctx, tx, id); err != nil {
 			return err
@@ -624,7 +646,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (store.User, e
 			return u, err
 		}
 	}
-	u.TeamGrants, err = store.TeamGrants(ctx, s.DB.SQL(), u)
+	u.TeamGrants, err = store.TeamGrants(ctx, s.cellDB.SQL(), u)
 	if err != nil {
 		return u, err
 	}

@@ -1,0 +1,89 @@
+package archtest
+
+import (
+	"slices"
+	"testing"
+	"testing/fstest"
+)
+
+func TestTenancyBoundaries(t *testing.T) {
+	clean(t, RuleStoreOpen, RulePlatformImport, RuleCellResolve)
+}
+
+func checkBoundary(t *testing.T, rule string, bad, good map[string]string) {
+	t.Helper()
+	tree := fstest.MapFS{}
+	var want []string
+	for path, src := range bad {
+		tree[path] = &fstest.MapFile{Data: []byte("package fixture\n" + src)}
+		want = append(want, path)
+	}
+	for path, src := range good {
+		tree[path] = &fstest.MapFile{Data: []byte("package fixture\n" + src)}
+	}
+	found, err := Check(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if broken := rules(t, found, RuleUnparsed); len(broken) != 0 {
+		t.Fatalf("unparsed fixtures: %v", broken)
+	}
+	slices.Sort(want)
+	if got := rules(t, found, rule); !slices.Equal(got, want) {
+		t.Errorf("%s reported %v, want %v", rule, got, want)
+	}
+}
+
+func TestStoreOpenBoundary(t *testing.T) {
+	const db = "import db \"" + module + "internal/store\"\n"
+	checkBoundary(t, RuleStoreOpen, map[string]string{
+		"internal/issuer/open.go":     db + `func open(){ db.Open(ctx, path) }`,
+		"internal/issuer/existing.go": db + `var acquire = db.OpenExisting`,
+		"internal/issuer/readonly.go": db + `func read(){ db.OpenReadOnly(ctx, path) }`,
+		"internal/issuer/snapshot.go": db + `var snapshot = db.OpenSnapshot`,
+		"internal/issuer/dot.go":      `import . "` + module + `internal/store"; var open = Open`,
+		"internal/app/app.go":         db + `func proveExistingKey(){ db.Open(ctx, path) }`,
+		"internal/backup/restore.go":  db + `func newPath(){ db.OpenSnapshot(ctx, path) }`,
+	}, map[string]string{
+		"internal/tenancy/registry.go":         db + `var open = db.Open`,
+		"internal/backup/backup.go":            db + `func Create(){ db.OpenExisting(ctx, path) }`,
+		"internal/issuer/work.go":              db + `func work(){ db.GetTeam(ctx, q, id) }`,
+		"internal/issuer/file.go":              `import "os"; var open = os.Open`,
+		"internal/issuer/work_test.go":         db + `var open = db.Open`,
+		"internal/testutil/dbfixture/fresh.go": db + `var open = db.Open`,
+	})
+}
+
+func TestPlatformImportBoundary(t *testing.T) {
+	const registry = `import reg "` + module + `internal/tenancy"`
+	checkBoundary(t, RulePlatformImport, map[string]string{
+		"internal/engine/job.go":        registry,
+		"internal/httpapi/handler.go":   `import _ "` + module + `internal/platform/store"`,
+		"internal/lifecycle/service.go": `import . "` + module + `internal/platformstore"`,
+		"internal/issuer/issue.go":      `import "` + module + `internal/store/platform"`,
+		"internal/app/tenant/task.go":   `import "` + module + `internal/tenancy/registry"`,
+	}, map[string]string{
+		"internal/app/wire.go":          registry,
+		"internal/edge/dispatch.go":     registry,
+		"internal/tenancy/registry.go":  `import "` + module + `internal/platform/store"`,
+		"internal/lifecycle/op.go":      `import "` + module + `internal/store"`,
+		"internal/lifecycle/op_test.go": registry,
+	})
+}
+
+func TestCellResolveBoundary(t *testing.T) {
+	checkBoundary(t, RuleCellResolve, map[string]string{
+		"internal/engine/job.go":       `func run(){ services.cells.Resolve(id) }`,
+		"internal/app/background.go":   `var lookup = r.Resolve`,
+		"internal/tenancy/registry.go": `func inner(){ r.Resolve(id) }`,
+		"internal/issuer/issue.go":     `func act(){ (*reg.Registry).Resolve(r, id) }`,
+		"internal/edgecase/task.go":    `func act(){ registry().Resolve(id) }`,
+		"internal/edge/sub/task.go":    `func act(){ Alias.Resolve(r, id) }`,
+	}, map[string]string{
+		"internal/app/app.go":               `func (a *App) RunUntilReload(){ a.registry.Resolve(id) }`,
+		"internal/edge/dispatch.go":         `func route(){ r.Resolve(id) }`,
+		"internal/issuer/plan.go":           `import plan "` + module + `internal/dnsplan"; func check(){ plan.Resolve(ctx, names, ps, cn); s.Guard.Resolve(ctx, host); g.Resolve(ctx, host) }`,
+		"internal/netguard/guard.go":        `func (g *Guard) Resolve(ctx C, host string) {}`,
+		"internal/tenancy/registry_test.go": `func test(){ r.Resolve(id) }`,
+	})
+}

@@ -115,7 +115,7 @@ func (s *Server) mcpHandler(routes []route) http.Handler {
 			return
 		}
 		if err == nil {
-			err = authn.CheckMCPAccount(ctx, s.db(), identity, settings.DirectoryVerificationDays, now)
+			err = authn.CheckMCPAccount(ctx, s.platformDB(), identity, settings.DirectoryVerificationDays, now)
 		}
 		if errors.Is(err, authn.ErrSession) {
 			s.refuseMCP(w, r, nil)

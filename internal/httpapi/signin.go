@@ -173,7 +173,7 @@ func (s *Server) signInOptions(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	out.LDAP, _, err = store.GetLDAPSessionPolicy(c.r.Context(), s.db())
+	out.LDAP, _, err = store.GetLDAPSessionPolicy(c.r.Context(), s.platformDB())
 	if err != nil {
 		return failed(err)
 	}
@@ -595,7 +595,7 @@ func (s *Server) refused(c *call, change administration) error {
 	ctx := c.r.Context()
 	switch change.Action {
 	case authn.ResetPassword, authn.ChangeRole, authn.RetireAccount:
-		_, err := authn.CheckLocalChange(ctx, s.db(), c.user, change.Action, change.UserID, change.Role)
+		_, err := authn.CheckLocalChange(ctx, s.platformDB(), c.user, change.Action, change.UserID, change.Role)
 		return err
 	case changeAccess:
 		_, err := s.as(c).AccessPolicy(ctx, change.Policy)
@@ -724,7 +724,7 @@ func (s *Server) viewApprovals(all []approval.Approval, names map[string]string)
 // userApprovals says what is in force of what a user gave, so that a person sees
 // what disabling the user does before doing it.
 func (s *Server) userApprovals(c *call) (int, any, error) {
-	if _, err := store.GetUser(c.r.Context(), s.db(), c.id()); err != nil {
+	if _, err := store.GetUser(c.r.Context(), s.platformDB(), c.id()); err != nil {
 		return failed(err)
 	}
 	given, err := s.as(c).ApprovalsGivenBy(c.r.Context(), c.id())
@@ -844,7 +844,7 @@ func (s *Server) actionConfirmation(c *call, password secretField, reauthID, pur
 	var err error
 	window := usesApprovalWindow(c.user, purpose)
 	if window && !approval.RuleFor(action).Fresh && reauthID == "" && password.value.IsZero() {
-		proof, err = s.Auth.RecentConfirmation(ctx, s.db(), c.token, c.user)
+		proof, err = s.Auth.RecentConfirmation(ctx, s.platformDB(), c.token, c.user)
 		if err != nil {
 			return ctx, err
 		}
