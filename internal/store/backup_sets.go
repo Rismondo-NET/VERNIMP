@@ -52,16 +52,44 @@ func ListBackupSets(ctx context.Context, q Querier) ([]BackupSet, error) {
 	return platformList(ctx, q, scanBackupSet, `SELECT id,state,created_ms,finished_ms FROM backup_sets ORDER BY created_ms DESC,id`)
 }
 
+func PendingBackupSets(ctx context.Context, q Querier) ([]BackupSet, error) {
+	return platformList(ctx, q, scanBackupSet, `SELECT id,state,created_ms,finished_ms FROM backup_sets WHERE state='pending' ORDER BY created_ms,id`)
+}
+
+func scanBackupMember(r platformRow) (BackupSetMember, error) {
+	var m BackupSetMember
+	var digest []byte
+	var finished sql.NullInt64
+	err := r.Scan(&m.SetID, &m.Target, &m.State, &m.Archive, &digest, &finished)
+	copy(m.SHA256[:], digest)
+	m.Finished = FromNullMs(finished)
+	return m, err
+}
+
 func ListBackupSetMembers(ctx context.Context, q Querier, id string) ([]BackupSetMember, error) {
-	return platformList(ctx, q, func(r platformRow) (BackupSetMember, error) {
-		var m BackupSetMember
-		var digest []byte
-		var finished sql.NullInt64
-		err := r.Scan(&m.SetID, &m.Target, &m.State, &m.Archive, &digest, &finished)
-		copy(m.SHA256[:], digest)
-		m.Finished = FromNullMs(finished)
-		return m, err
-	}, `SELECT set_id,target,state,coalesce(archive,''),sha256,finished_ms FROM backup_set_members WHERE set_id=? ORDER BY target`, id)
+	return platformList(ctx, q, scanBackupMember, `SELECT set_id,target,state,coalesce(archive,''),sha256,finished_ms FROM backup_set_members WHERE set_id=? ORDER BY target`, id)
+}
+
+// SuccessfulBackups includes good members of incomplete sets. Never prune
+// while the coordinator still needs a member for pending-set readback.
+func SuccessfulBackups(ctx context.Context, q Querier, target string) ([]BackupSetMember, error) {
+	return platformList(ctx, q, scanBackupMember, `SELECT m.set_id,m.target,m.state,m.archive,m.sha256,m.finished_ms
+		FROM backup_set_members m JOIN backup_sets s ON s.id=m.set_id
+		WHERE m.target=? AND m.state='success' AND s.state<>'pending' ORDER BY m.finished_ms DESC,m.set_id DESC`, target)
+}
+
+// BackupIntent records a planned operation, not a result. In particular 0102
+// correctly reserves archive and sha256 on the member for confirmed success.
+func BackupIntent(ctx context.Context, q Querier, id, step, key, detail string, at time.Time) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO journal(job_id,step,attempt,event,idempotency_key,detail,at_ms)
+		VALUES(?,?,1,'intent',?,?,?)`, "backup-set:"+id, step, key, detail, Ms(at))
+	return err
+}
+
+func LastBackupIntent(ctx context.Context, q Querier, id, step, key string) (string, error) {
+	var detail string
+	err := q.QueryRowContext(ctx, `SELECT detail FROM journal WHERE job_id=? AND step=? AND idempotency_key=? AND event='intent' ORDER BY id DESC LIMIT 1`, "backup-set:"+id, step, key).Scan(&detail)
+	return detail, notFound(err)
 }
 
 func FinishBackupMember(ctx context.Context, q Querier, m BackupSetMember) error {
