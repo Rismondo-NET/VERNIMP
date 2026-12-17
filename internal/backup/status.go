@@ -10,6 +10,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -206,8 +207,19 @@ func Acknowledge(ctx context.Context, db *store.DB, aud *audit.Writer, actor str
 		if err := aud.CloseAlert(ctx, tx, "system", restoreID, ConditionRestored); err != nil {
 			return err
 		}
+		// The warning about keys deleted after the backup says that this
+		// acknowledgement closes it.
+		erasures, err := alertOpen(ctx, tx, erasure.AlertObjectID, ConditionErasuresUnknown)
+		if err != nil {
+			return err
+		}
+		if erasures {
+			if err := aud.CloseAlertWithReason(ctx, tx, erasure.AlertObjectType, erasure.AlertObjectID, ConditionErasuresUnknown, "restore acknowledged"); err != nil {
+				return err
+			}
+		}
 		return aud.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "backup.restore_acknowledged", ObjectType: "system", ObjectID: restoreID,
-			Detail: map[string]any{"inventory_reviewed": true, "revocations_reconciled": required && revocationsReconciled}})
+			Detail: map[string]any{"inventory_reviewed": true, "revocations_reconciled": required && revocationsReconciled, "erasures_unknown_acknowledged": erasures}})
 	})
 }
 

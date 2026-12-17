@@ -13,6 +13,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -28,11 +29,13 @@ type RestoreOptions struct {
 	Clock                   clock.Clock
 	Progress                Step
 	Own                     func(*os.File) error
+	// RestoreUpdate only: its staging directory is not the live data directory.
+	RollbackDatabase string
 }
 
 // Restore verifies the archive and key before touching the destination. It
-// writes the quarantine and fork record into the staged DB, then publishes the
-// anchor first and the DB last, without replacing any existing file.
+// writes the quarantine and fork record into the staged DB and reconciles
+// erasures before publishing the anchor and DB without replacing either.
 func Restore(ctx context.Context, opt RestoreOptions) (Manifest, error) {
 	return restore(ctx, opt, "", "")
 }
@@ -66,11 +69,11 @@ func restore(ctx context.Context, opt RestoreOptions, instance, version string) 
 	if err != nil {
 		return m, wrap("restore_key_unavailable", "the configured key-encryption key file could not be loaded", err)
 	}
-	m, anchor, err := verify(ctx, opt.Clock, opt.From, snapshot, v, opt.AllowUnauthenticated)
+	m, files, err := verify(ctx, opt.Clock, opt.From, snapshot, v, opt.AllowUnauthenticated)
 	if err != nil {
 		return m, err
 	}
-	if instance != "" && (m.InstanceID != instance || m.ServerVersion != version || m.FormatVersion != formatVersion) {
+	if instance != "" && (m.InstanceID != instance || m.ServerVersion != version || m.FormatVersion == legacyFormat) {
 		return m, errors.New("backup does not identify this update's original instance and version")
 	}
 	if m.FormatVersion == legacyFormat {
@@ -129,12 +132,19 @@ func restore(ctx context.Context, opt RestoreOptions, instance, version string) 
 	} else if err := markUpdateRollback(ctx, opt.Clock, stageDB, m); err != nil {
 		return m, err
 	}
+	destination := opt.Database
+	if instance != "" && opt.RollbackDatabase != "" {
+		destination = opt.RollbackDatabase
+	}
+	if err := restoreErasures(ctx, opt, stageDB, destination, v, files.ledger, m.CreatedAt, instance != ""); err != nil {
+		return m, err
+	}
 	// A VACUUM INTO database is standalone, but confirm no SQLite sidecar is
 	// needed after committing the restore edits and closing the staged handle.
 	if err := noSidecars(stageDB); err != nil {
 		return m, err
 	}
-	if err := os.WriteFile(stageAnchor, anchor, 0o600); err != nil {
+	if err := os.WriteFile(stageAnchor, files.anchor, 0o600); err != nil {
 		return m, fileError(err)
 	}
 	for _, p := range []string{stageDB, stageAnchor} {
@@ -178,6 +188,58 @@ func restore(ctx context.Context, opt RestoreOptions, instance, version string) 
 		opt.Progress.say("Restored backup taken at " + m.CreatedAt.UTC().Format(time.RFC3339Nano) + ". Revocations and leaf issuance after that time are unknown.")
 	}
 	return m, nil
+}
+
+// ConditionErasuresUnknown is open after an ordinary restore when no ledger
+// longer than the archive's own was supplied: keys deleted after the backup
+// may be back. Acknowledging the restore closes it.
+const ConditionErasuresUnknown = cause.ErasuresAfterBackupUnknown
+
+// restoreErasures applies the erasure ledger to the staged database. update
+// marks the updater's restore: its live ledger is the authority, so it raises
+// no warning about unknown later deletions.
+func restoreErasures(ctx context.Context, opt RestoreOptions, stageDB, destination string, v *vault.Vault, ledger []byte, cutoff time.Time, update bool) error {
+	db, err := store.OpenExisting(ctx, stageDB)
+	if err != nil {
+		return fileError(err)
+	}
+	aud := audit.New(db, opt.Clock)
+	newer, err := erasure.Restore(ctx, db, v, aud, ledger, destination, update && opt.RollbackDatabase != "", opt.Own)
+	if err == nil && !newer && !update {
+		msg := "Certificate keys deleted after the backup of " + cutoff.UTC().Format(time.RFC3339) + " may be back: no newer record of deleted keys was supplied with the restore. " +
+			"Check deletions since then against your own records before restored keys are used. Acknowledging the restore closes this warning."
+		opt.Progress.say(msg)
+		err = aud.RaiseAlert(ctx, db.SQL(), erasure.AlertObjectType, erasure.AlertObjectID, ConditionErasuresUnknown, msg)
+	}
+	if err = errors.Join(err, db.Close()); err != nil {
+		if errors.Is(err, erasure.ErrLedger) {
+			opt.Progress.say(erasure.ErrLedger.Error())
+			return erasure.ErrLedger
+		}
+		return wrap("restore_quarantine_failed", "could not reconcile certificate key erasures in the staged database", err)
+	}
+	return nil
+}
+
+// ResumeUpdateErasures rechecks an unpublished rollback receipt under the
+// updater's live instance lock. Never move an uncheckpointed staged DB.
+func ResumeUpdateErasures(ctx context.Context, opt RestoreOptions) error {
+	if opt.Database == "" || opt.RollbackDatabase == "" || opt.Database == opt.RollbackDatabase || opt.Clock == nil {
+		return errors.New("rollback erasure recovery requires distinct staged and live paths and a clock")
+	}
+	v, err := loadKey(opt.KEKFile, opt.KEKVersion)
+	if err != nil {
+		return err
+	}
+	db, err := store.OpenExisting(ctx, opt.Database)
+	if err != nil {
+		return err
+	}
+	err = erasure.ResumeRollback(ctx, db, &keystore.Keystore{Vault: v, Clock: opt.Clock}, audit.New(db, opt.Clock), opt.RollbackDatabase)
+	if err = errors.Join(err, db.Close()); err != nil {
+		return err
+	}
+	return noSidecars(opt.Database)
 }
 
 func destinationEmpty(db string) error {
@@ -313,7 +375,7 @@ func markRestore(ctx context.Context, clk clock.Clock, path string, m Manifest) 
 		}
 		if err := aud.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "backup.restored", ObjectType: "instance", ObjectID: m.InstanceID,
 			Detail: map[string]any{"fork_head_seq": m.ChainHead.Seq, "fork_head_hash": m.ChainHead.Hash, "approvals_ended": ended,
-				"authenticated": m.FormatVersion == formatVersion, "backup_created_at": m.CreatedAt.UTC().Format(time.RFC3339Nano),
+				"authenticated": m.FormatVersion != legacyFormat, "backup_created_at": m.CreatedAt.UTC().Format(time.RFC3339Nano),
 				"device_addresses_held": addressesHeld, "mcp_disabled": true, "mcp_tokens_revoked": mcpRevoked, "mcp_approval_modes_reset": true}}); err != nil {
 			return err
 		}

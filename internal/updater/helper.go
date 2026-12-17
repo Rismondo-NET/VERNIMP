@@ -216,7 +216,8 @@ func writeResult(r helperResult) error {
 // directory (and removed again); the live database is opened read-only. The
 // classes follow from the audit chain: a database restored from the archive
 // contains the archive's head row and nothing after it except the rollback
-// marker and the record that the backup itself was taken; one the candidate has used has a newer schema or later records.
+// marker, its erasure recovery records and the record that the backup itself
+// was taken; one the candidate has used has a newer schema or later records.
 func inspectFiles(ctx context.Context, clk clock.Clock, cfg app.Config, t transaction, dir, archive, key string) (*Facts, error) {
 	f := &Facts{Class: "unknown"}
 	if st, err := os.Lstat(archive); err != nil || !st.Mode().IsRegular() {
@@ -278,7 +279,11 @@ func classifyLive(ctx context.Context, path string, a archiveHead, f *Facts) {
 		return
 	}
 	_ = q.QueryRowContext(ctx, `SELECT seq,hash FROM audit_log WHERE seq=?`, a.Seq).Scan(&head, &at)
-	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE seq>? AND action NOT IN ('update.rollback_restored','backup.created')`, a.Seq).Scan(&extra); err != nil {
+	// Only the offline restore's erasure records after its rollback marker are
+	// part of the rollback. A deletion by the candidate is always a new record.
+	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE seq>? AND action NOT IN ('update.rollback_restored','backup.created')
+		AND NOT (seq > (SELECT coalesce(min(seq),9223372036854775807) FROM audit_log WHERE seq>? AND action='update.rollback_restored')
+		AND actor='system:erasure' AND action IN ('key.erasure_reapplied','key.erasure_preserved'))`, a.Seq, a.Seq).Scan(&extra); err != nil {
 		return
 	}
 	switch {
@@ -416,8 +421,8 @@ func restorePublished(work string, rec restoreReceipt) (bool, error) {
 func restoreIn(ctx context.Context, clk clock.Clock, cfg app.Config, t transaction, dir, archive, key string) (restoreReceipt, error) {
 	var rec restoreReceipt
 	// The marker points at one complete authenticated restore alongside the live
-	// database. Before the marker is written, any incomplete attempt remains
-	// quarantined in its private subdirectory; no live file has been touched.
+	// database. Before the marker is written the live DB is untouched. An
+	// authenticated extension of the live ledger may already be durable.
 	marker := filepath.Join(dir, "restore-ready")
 	rec, have, err := readReceipt(dir)
 	if err != nil {
@@ -429,7 +434,7 @@ func restoreIn(ctx context.Context, clk clock.Clock, cfg app.Config, t transacti
 			return rec, e
 		}
 		db := filepath.Join(stage, "database")
-		m, e := backup.RestoreUpdate(ctx, backup.RestoreOptions{Database: db, From: archive, KEKFile: key, KEKVersion: cfg.KEKVersion, Clock: clk}, t.Instance, t.Version)
+		m, e := backup.RestoreUpdate(ctx, backup.RestoreOptions{Database: db, RollbackDatabase: cfg.Database, From: archive, KEKFile: key, KEKVersion: cfg.KEKVersion, Clock: clk}, t.Instance, t.Version)
 		if e != nil {
 			return rec, e
 		}
@@ -444,6 +449,16 @@ func restoreIn(ctx context.Context, clk clock.Clock, cfg app.Config, t transacti
 	}
 	name := rec.Stage
 	stage := filepath.Join(dir, name)
+	if have {
+		db := filepath.Join(stage, "database")
+		if published, e := restorePublished(dir, rec); e != nil {
+			return rec, e
+		} else if !published {
+			if e = backup.ResumeUpdateErasures(ctx, backup.RestoreOptions{Database: db, RollbackDatabase: cfg.Database, KEKFile: key, KEKVersion: cfg.KEKVersion, Clock: clk}); e != nil {
+				return rec, e
+			}
+		}
+	}
 	for _, suffix := range []string{"-wal", "-shm", "-journal", ".audit-anchor", ""} {
 		previous := filepath.Join(dir, "failed.db"+suffix)
 		live := cfg.Database + suffix
