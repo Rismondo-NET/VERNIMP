@@ -5342,7 +5342,9 @@ paths:
       description: >-
         Deletes every private key this server holds for the certificate and removes its definition, so its display name is free
         again. This cannot be undone and makes every rollback to these versions impossible. Nothing is revoked and no device
-        is changed. Backups made before the deletion still contain the keys, encrypted, and restoring one brings the certificate back.
+        is changed. Before deleting a key, the server records its ID, not the key, in the erasure ledger next to the database.
+        Older backups still contain the encrypted keys. Restore, update rollback and startup reapply verified deletions.
+        Without a newer ledger, a restore may bring back keys deleted since the backup and opens erasures_after_backup_unknown.
         Issued versions with fingerprints and serials, deliveries, orders, revocations, approvals and the audit log stay.
         Requires a global administrator in a console session, typedName, the review of the last preview and a fresh password or
         directory confirmation. A certificate or CA profile in production also spends a single-use certificate_delete approval
@@ -5351,7 +5353,17 @@ paths:
 
         Refused with 409, changing nothing, while anything listed in holds exists, when the certificate changed since the
         preview, during a platform update and on a restored server on hold. All of this is checked again in the transaction
-        that deletes. Recorded as certificate.deleted with the name, owner team, fingerprints and serials.
+        that deletes. Also refused with 409, changing nothing, while the erasure ledger cannot be trusted; the alert
+        erasure_ledger_invalid opens. The server starts without applying untrusted entries. Renewals and deliveries continue,
+        but backups are refused. An offline restore or update rollback stops before publication. The next start or permanent
+        deletion checks again, completes pending deletions if the ledger verifies and closes the alert.
+        Recorded as certificate.deleted with the name, owner team, fingerprints and serials, and as key.erased for each key.
+
+
+        If the transaction fails after recording the key IDs, the certificate stays archived. The server retries the recorded
+        deletions immediately and on startup with a verified ledger. Delete the certificate again to finish. When emptying SQLite's write-ahead log
+        afterwards cannot be confirmed, the answer is still 204 and the alert erasure_wal_unconfirmed opens until a later deletion
+        or start confirms it.
       operationId: deleteCertificate
       x-role: admin
       parameters:
@@ -8164,6 +8176,9 @@ paths:
         The server rechecks the active global administrator when recording the request. A 409 can
         occur after publication. Check manualBackup.lastResult and the archive on the server
         before requesting another backup. Only a recorded success updates lastBackup.
+        If the erasure ledger cannot be verified, no archive is published and the server opens
+        erasure_ledger_invalid. A backup also refuses to publish a snapshot that still contains
+        a key marked for deletion. A backup cannot finish an interrupted deletion.
       operationId: post_backups
       x-role: admin
       parameters:
@@ -8206,7 +8221,7 @@ paths:
   /api/v1/restore/acknowledge:
     post:
       summary: Release restore quarantine after reviewing all live targets
-      description: Confirm the host clock is synchronised before acknowledgement. CRL publication resumes, with a one-time seven-day margin on the CRL number of each restored signing key. Restored consumers remain paused until individually resumed. This does not contact any target.
+      description: Confirm the host clock is synchronised before acknowledgement. CRL publication resumes, with a one-time seven-day margin on the CRL number of each restored signing key. Restored consumers remain paused until individually resumed. Also closes the warning erasures_after_backup_unknown, which says that certificate keys deleted after the backup may be back. This does not contact any target.
       operationId: post_restore_acknowledge
       x-role: admin
       parameters:

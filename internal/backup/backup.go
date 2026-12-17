@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -56,7 +58,7 @@ type Record struct {
 }
 
 // Create snapshots the source without taking the server's instance lock. The
-// source handle is opened without migrations; only the success audit mutates it.
+// source is not migrated. Success audits and ledger failure alerts use it.
 func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 	var out Record
 	if opt.Clock == nil || opt.Database == "" || opt.Out == "" || opt.ServerVersion == "" || opt.KEKFile == "" || opt.Keep < 0 {
@@ -109,14 +111,22 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 	if err != nil {
 		return out, fileError(err)
 	}
-	m.SHA256 = map[string]string{databaseName: sha, anchorName: digest(anchor)}
+	snap, err := store.OpenSnapshot(ctx, snapshot)
+	if err != nil {
+		return out, fileError(err)
+	}
+	ledger, err := erasure.Snapshot(ctx, snap, opt.Database, v)
+	if err = errors.Join(err, snap.Close()); err != nil {
+		return out, erasure.Report(ctx, live, audit.New(live, opt.Clock), err)
+	}
+	m.SHA256 = map[string]string{databaseName: sha, anchorName: digest(anchor), erasureName: digest(ledger)}
 	name := namePrefix(m) + strings.TrimPrefix(store.NewID("archive"), "archive_") + ".vbackup"
 	archive := filepath.Join(stage, name)
 	f, err := os.OpenFile(archive, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return out, fileError(err)
 	}
-	err = writeArchive(ctx, f, m, snapshot, anchor, v)
+	err = writeArchive(ctx, f, m, snapshot, &sidecars{anchor: anchor, ledger: ledger}, v)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -138,16 +148,37 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 	if err != nil {
 		return out, fileError(err)
 	}
-	// Use a hard link, not a rename that can overwrite an existing file.
-	// Publish only after the entire archive has been verified and flushed.
-	if err := os.Link(archive, filepath.Join(opt.Out, name)); err != nil {
-		return out, fileError(err)
+	// Exclude an intent between the last comparison and publication, even
+	// for a scheduled backup running in another process. Never publish an
+	// older snapshot after permanent deletion has already reported success.
+	if err = ctx.Err(); err != nil {
+		return out, err
+	}
+	err = live.Tx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
+		if err := erasure.CheckPublication(ctx, tx, opt.Database, v, ledger); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := os.Link(archive, filepath.Join(opt.Out, name)); err != nil {
+			return fileError(err)
+		}
+		return nil
+	})
+	if err != nil {
+		return out, erasure.Report(ctx, live, audit.New(live, opt.Clock), err)
 	}
 	out = Record{CreatedAt: m.CreatedAt, Name: name, SizeBytes: st.Size(), ChainHead: m.ChainHead, Authenticated: true}
 	if err := syncDir(opt.Out); err != nil {
 		return out, fileError(err)
 	}
 	opt.Progress.say("Verified archive published: " + name)
+	// The ledger verified, so an alert about it is out of date. The archive is
+	// published already; failing to close the alert does not undo that.
+	if err := audit.New(live, opt.Clock).CloseAlert(context.WithoutCancel(ctx), live.SQL(), erasure.AlertObjectType, erasure.AlertObjectID, erasure.ConditionInvalid); err != nil {
+		opt.Progress.say("The alert about the record of deleted certificate keys could not be closed; the next start closes it: " + err.Error())
+	}
 	actor := opt.Actor
 	if actor == "" {
 		actor = "cli"
@@ -230,7 +261,7 @@ func describe(ctx context.Context, clk clock.Clock, path string, anchor []byte, 
 	if m.SchemaVersion < 1 || m.SchemaVersion > latest {
 		return m, schemaError(m.SchemaVersion, latest)
 	}
-	if err := verifySchema(ctx, db.SQL(), m.SchemaVersion, m.FormatVersion == formatVersion); err != nil {
+	if err := verifySchema(ctx, db.SQL(), m.SchemaVersion, m.FormatVersion != legacyFormat); err != nil {
 		return m, err
 	}
 	var check string
@@ -251,8 +282,8 @@ func describe(ctx context.Context, clk clock.Clock, path string, anchor []byte, 
 	return m, nil
 }
 
-func verify(ctx context.Context, clk clock.Clock, from, dst string, v *vault.Vault, allowLegacy bool) (Manifest, []byte, error) {
-	m, anchor, err := unpack(ctx, from, dst, v, allowLegacy)
+func verify(ctx context.Context, clk clock.Clock, from, dst string, v *vault.Vault, allowLegacy bool) (Manifest, *sidecars, error) {
+	m, files, err := unpack(ctx, from, dst, v, allowLegacy)
 	if err != nil {
 		var coded cause.Causer
 		if errors.As(err, &coded) {
@@ -267,7 +298,7 @@ func verify(ctx context.Context, clk clock.Clock, from, dst string, v *vault.Vau
 	if m.SchemaVersion > latest {
 		return m, nil, schemaError(m.SchemaVersion, latest)
 	}
-	observed, err := describe(ctx, clk, dst, anchor, m)
+	observed, err := describe(ctx, clk, dst, files.anchor, m)
 	if err != nil {
 		return m, nil, err
 	}
@@ -277,7 +308,7 @@ func verify(ctx context.Context, clk clock.Clock, from, dst string, v *vault.Vau
 	if observed.SchemaVersion != m.SchemaVersion || observed.InstanceID != m.InstanceID {
 		return m, nil, wrap("backup_archive_invalid", "the backup manifest does not identify the enclosed SQLite database", errArchive)
 	}
-	return m, anchor, nil
+	return m, files, nil
 }
 
 func schemaError(version, latest int) error {

@@ -41,6 +41,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/dnscheck"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
@@ -353,6 +354,15 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 		db.Close()
 		lock.Release()
 		return nil, err
+	}
+	// A damaged record of deleted keys does not stop the start: its alert is
+	// open, and permanent deletion and backups refuse until it verifies.
+	if degraded, err := erasure.Start(ctx, db, keys, aud); err != nil {
+		db.Close()
+		lock.Release()
+		return nil, fmt.Errorf("certificate key erasure recovery: %w", err)
+	} else if degraded && log != nil {
+		log.Warn("the record of deleted certificate keys failed its check; permanent deletion and backups are refused until an intact copy is back", "condition", erasure.ConditionInvalid)
 	}
 	selected, savedDefault, err := store.GetServerConsoleAddress(ctx, db.SQL())
 	if err != nil {
