@@ -59,6 +59,7 @@ func archivedCertificate(t *testing.T) certificateDeletion {
 	r.s.Keys = &keystore.Keystore{Vault: sealed, Clock: r.clk}
 	r.s.Approvals = &approval.Service{DB: r.db, Clock: r.clk, Audit: r.s.Audit}
 	r.s.Engine = engine.New(r.db, r.clk, r.s.Audit, slog.New(slog.DiscardHandler))
+	r.must(store.CreateInstance(ctx, q, store.NewID("inst"), at))
 	r.must(store.CreateUser(ctx, q, store.User{ID: "usr_admin", Username: "admin", Role: "admin"}))
 	r.must(store.CreateCAProfile(ctx, q, store.CAProfile{ID: "ca", Name: "ca", Environment: store.EnvLab, Created: at}))
 	key := func(object string) string {

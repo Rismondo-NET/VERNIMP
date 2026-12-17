@@ -41,6 +41,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/dnscheck"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
@@ -421,6 +422,15 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 	notifications.Adapters = opt.Adapters
 	svc.Notifications = notifications
 	aud.Observe(notifications.Observe)
+	// Reconcile before serving or running jobs, with the observer in place
+	// for both the opening of an alert and its resolution after repair.
+	if degraded, err := erasure.Start(ctx, db, keys, aud); err != nil {
+		db.Close()
+		lock.Release()
+		return nil, fmt.Errorf("certificate key erasure recovery: %w", err)
+	} else if degraded && log != nil {
+		log.Warn("the record of deleted certificate keys failed its check; permanent deletion and backups are refused until an intact copy is back", "condition", erasure.ConditionInvalid, "path", db.Path()+erasure.Suffix)
+	}
 	auth := authn.New(db, clk, aud)
 	a := &App{Config: cfg, DB: db, Audit: aud, Keys: keys, Engine: eng, Issuer: issuer, Deployer: deployer, Service: svc, Approvals: approvals, Auth: auth, Log: log, lock: lock}
 	requestDigest := func(data []byte) (string, error) {
