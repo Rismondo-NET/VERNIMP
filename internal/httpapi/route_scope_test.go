@@ -176,7 +176,7 @@ func inventoryWith(crossings map[string]crossing) (rows, problems []string) {
 	return rows, problems
 }
 
-const routeScopesFile = "testdata/route-scopes.txt"
+const routeScopesFile = "route_scope_reviewed_test.go"
 
 // TestRouteScopeSnapshot compares the inventory with the reviewed list. The
 // test never writes the file: a change of classification is a decision.
@@ -212,13 +212,9 @@ func TestRouteScopeSnapshot(t *testing.T) {
 
 func reviewedRows(t *testing.T) []string {
 	t.Helper()
-	data, err := os.ReadFile(routeScopesFile)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var reviewed []string
-	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
-		if line != "" && !strings.HasPrefix(line, "#") {
+	for _, line := range strings.Split(reviewedRouteScopes, "\n") {
+		if line != "" {
 			reviewed = append(reviewed, line)
 		}
 	}
