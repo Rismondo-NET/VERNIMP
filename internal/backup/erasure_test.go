@@ -112,19 +112,19 @@ func TestErasurePhysicalAndArchiveBoundaries(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, archive    string
-		local            bool
+		keepsLedger      bool
 		replays, unknown int
 	}{
 		{"older-with-newer-ledger", old, true, 1, 0}, {"fresh-host", fresh, false, 0, 1}, {"old-without-ledger", old, false, 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dst := filepath.Join(t.TempDir(), "restored.db")
-			if tc.local {
+			if tc.keepsLedger {
 				must(t, os.WriteFile(dst+erasure.Suffix, ledger, 0o600))
 			}
 			_, err := Restore(f.ctx, RestoreOptions{Database: dst, KEKFile: f.keyPath, Clock: f.clk, From: tc.archive})
 			must(t, err)
-			if tc.local || tc.archive == fresh {
+			if tc.keepsLedger || tc.archive == fresh {
 				check(dst)
 				if !bytes.Equal(read(dst+erasure.Suffix), ledger) {
 					t.Fatal("lost ledger")
@@ -147,7 +147,7 @@ func TestErasurePhysicalAndArchiveBoundaries(t *testing.T) {
 				t.Fatalf("got %d warnings", n)
 			}
 			_, err = store.GetSecret(f.ctx, db.SQL(), k.SecretID)
-			if tc.local || tc.archive == fresh {
+			if tc.keepsLedger || tc.archive == fresh {
 				if !errors.Is(err, store.ErrNotFound) {
 					t.Fatal("restored erased secret")
 				}
