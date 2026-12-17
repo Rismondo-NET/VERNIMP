@@ -7,6 +7,39 @@ import (
 	"testing"
 )
 
+func TestAddKeyExistingVersion(t *testing.T) {
+	var first, second [KeySize]byte
+	defer clear(first[:])
+	defer clear(second[:])
+	for _, b := range [][]byte{first[:], second[:]} {
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, err := New(2, second[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Zero()
+	if err := v.AddKey(1, first[:]); err != nil {
+		t.Fatal(err)
+	}
+	for version, key := range map[uint32][]byte{1: first[:], 2: second[:]} {
+		original := v.keys[version]
+		defer original.Zero()
+		if err := v.AddKey(version, key); err != nil || v.keys[version].p != original.p {
+			t.Errorf("identical registration replaced version %d", version)
+		}
+		other := bytes.Clone(key)
+		other[0] ^= 1
+		err := v.AddKey(version, other)
+		clear(other)
+		if err == nil || v.keys[version].p != original.p || !bytes.Equal(original.Reveal(), key) || v.CurrentVersion() != 2 {
+			t.Errorf("conflicting registration not refused unchanged for version %d", version)
+		}
+	}
+}
+
 func TestKeyringRewrapAndZero(t *testing.T) {
 	var old, next [KeySize]byte
 	defer clear(old[:])

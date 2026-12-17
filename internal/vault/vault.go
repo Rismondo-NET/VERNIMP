@@ -64,11 +64,17 @@ func Load(path string, version uint32) (*Vault, error) {
 	return New(version, raw)
 }
 
-// AddKey registers an older key version so existing ciphertext stays readable
-// until it has been re-wrapped.
+// AddKey registers a key without changing the current version. Registering
+// identical bytes again is a no-op; a version cannot be rebound to another key.
 func (v *Vault) AddKey(version uint32, kek []byte) error {
 	if len(kek) != KeySize {
 		return errors.New("vault: bad key size")
+	}
+	if existing, ok := v.keys[version]; ok {
+		if !hmac.Equal(existing.Reveal(), kek) {
+			return errors.New("vault: key version already registered with a different key")
+		}
+		return nil
 	}
 	v.keys[version] = NewSecret(kek)
 	return nil

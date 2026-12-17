@@ -3,6 +3,7 @@ package keystore
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"reflect"
 	"testing"
@@ -147,6 +148,19 @@ func TestTenantRotationRefusals(t *testing.T) {
 	ctx := t.Context()
 	f := fixture(t)
 	f.seedSecrets(t)
+	if err := f.k.RotateTenantKey(ctx, f.platform, f.platform, "a", 2); !errors.Is(err, store.ErrConflict) {
+		t.Fatal("same database accepted")
+	}
+	for _, target := range []uint32{0, 1} {
+		if err := f.k.RotateTenantKey(ctx, f.platform, f.cell, "a", target); !errors.Is(err, store.ErrConflict) {
+			t.Fatal("invalid initial target accepted")
+		}
+	}
+	exec(t, f.cell, `UPDATE database_role SET platform_instance_id='other'`)
+	if err := f.k.RotateTenantKey(ctx, f.platform, f.cell, "a", 2); err == nil {
+		t.Fatal("wrong platform instance accepted")
+	}
+	exec(t, f.cell, `UPDATE database_role SET platform_instance_id='instance'`)
 	if err := f.k.RotateTenantKey(ctx, f.platform, f.cell, "b", 2); err == nil {
 		t.Fatal("wrong tenant accepted")
 	}
@@ -168,6 +182,153 @@ func TestTenantRotationRefusals(t *testing.T) {
 	exec(t, f.cell, `UPDATE secrets SET wrapped_dek=?,ciphertext=? WHERE id='middle'`, row.Sealed.WrappedDEK, row.Sealed.Ciphertext)
 	f.checkSecrets(t, 1, 1)
 	must(t, f.k.RotateTenantKey(ctx, f.platform, f.cell, "a", 2))
+	f.checkSecrets(t, 2, 2)
+}
+
+func TestTenantRotationHistory(t *testing.T) {
+	ctx := t.Context()
+	f := fixture(t)
+	f.seedSecrets(t)
+	var samples []vault.Sealed
+	for _, target := range []uint32{2, 3} {
+		samples = append(samples, sealSample(t, f.load(t, "a")))
+		must(t, f.k.RotateTenantKey(ctx, f.platform, f.cell, "a", target))
+		f.restart(t)
+		f.checkSecrets(t, target, target)
+	}
+	v := f.load(t, "a")
+	for _, sample := range samples {
+		checkSample(t, v, sample)
+	}
+}
+
+func TestCellSecretVersionRange(t *testing.T) {
+	ctx := t.Context()
+	f := fixture(t)
+	f.seedSecrets(t)
+	v := f.load(t, "a")
+	// Both would narrow to the authentic version 1 without the range check.
+	for _, version := range []int64{1 - 1<<32, 1 + 1<<32} {
+		exec(t, f.cell, `UPDATE secrets SET key_version=? WHERE id='middle'`, version)
+		for _, walk := range []func(context.Context, *sql.Tx, *vault.Vault) error{store.CheckCellSecrets, store.RewrapCellSecrets} {
+			if err := f.cell.Tx(ctx, func(tx *sql.Tx) error { return walk(ctx, tx, v) }); err == nil {
+				t.Fatalf("accepted out-of-range version %d", version)
+			}
+		}
+	}
+}
+
+func TestReplaceTenantWrappingStaleBoxes(t *testing.T) {
+	ctx := t.Context()
+	f := fixture(t)
+	k := installation(t, 2, generated(t))
+	must(t, k.Vault.AddKey(1, f.root.Reveal()))
+	old := f.sealed(t, "a", 1)
+	next, err := k.Vault.Rewrap(tenantObject("a", 1), tenantPurpose, old)
+	must(t, err)
+	for _, box := range []string{"wrapped_dek", "ciphertext"} {
+		stale := f.sealed(t, "a", 1)
+		if box == "wrapped_dek" {
+			stale.WrappedDEK[0] ^= 1
+		} else {
+			stale.Ciphertext[0] ^= 1
+		}
+		err := f.platform.Tx(ctx, func(tx *sql.Tx) error {
+			return store.ReplaceTenantWrapping(ctx, tx, "a", 1, stale, next)
+		})
+		if !errors.Is(err, store.ErrConflict) || !reflect.DeepEqual(old, f.sealed(t, "a", 1)) {
+			t.Fatalf("did not refuse stale %s unchanged", box)
+		}
+	}
+}
+
+func TestStaleInstallationCreate(t *testing.T) {
+	ctx := t.Context()
+	f := fixture(t)
+	k := installation(t, 2, generated(t))
+	must(t, k.Vault.AddKey(1, f.root.Reveal()))
+	must(t, k.RewrapTenantKeys(ctx, f.platform))
+	must(t, store.CreateTenant(ctx, f.platform.SQL(), store.Tenant{ID: "c", Name: "sample-c", SchemaVersion: 102, Created: store.T(1)}))
+	if err := f.k.CreateTenantKey(ctx, f.platform, "c"); !errors.Is(err, store.ErrConflict) {
+		t.Fatal("stale installation created a tenant key")
+	}
+	must(t, k.CreateTenantKey(ctx, f.platform, "c"))
+	if f.sealed(t, "c", 1).KeyVersion != 2 {
+		t.Fatal("wrong installation version on newly provisioned tenant")
+	}
+}
+
+func TestConcurrentTenantRotation(t *testing.T) {
+	for _, op := range []string{"same-target", "installation-rewrap"} {
+		t.Run(op, func(t *testing.T) {
+			ctx := t.Context()
+			f := fixture(t)
+			f.seedSecrets(t)
+			peer, err := store.OpenExisting(ctx, f.platformPath)
+			must(t, err)
+			defer peer.Close()
+			root := generated(t)
+			next := installation(t, 2, root)
+			must(t, next.Vault.AddKey(1, f.root.Reveal()))
+			// The old handle can still read v2, so authentication alone cannot
+			// prevent a stale write if installation rewrap wins after intent.
+			must(t, f.k.Vault.AddKey(2, root.Reveal()))
+			intent, resume := make(chan struct{}), make(chan struct{})
+			done := make(chan error, 1)
+			first := true
+			f.platform.AfterCommit(func(context.Context) {
+				if first {
+					first = false
+					close(intent)
+					<-resume
+				}
+			})
+			go func() { done <- f.k.RotateTenantKey(ctx, f.platform, f.cell, "a", 2) }()
+			select {
+			case err := <-done:
+				t.Fatalf("rotation stopped before intent: %v", err)
+			case <-intent:
+			}
+			if op == "same-target" {
+				err = f.k.RotateTenantKey(ctx, peer, f.cell, "a", 2)
+			} else {
+				err = next.RewrapTenantKeys(ctx, peer)
+			}
+			close(resume)
+			rotationErr := <-done
+			must(t, err)
+			if op == "same-target" {
+				must(t, rotationErr)
+			} else {
+				if !errors.Is(rotationErr, store.ErrConflict) {
+					t.Fatal("stale installation allowed to publish after rewrap")
+				}
+				f.k = installation(t, 2, root) // new key only
+				f.checkSecrets(t, 1, 1)
+				checkJournal(t, f.platform, "rotate-tenant-key", false)
+				checkJournal(t, f.platform, "rewrap-tenant-keys", true)
+				must(t, f.k.RotateTenantKey(ctx, f.platform, f.cell, "a", 2))
+			}
+			checkJournal(t, f.platform, "rotate-tenant-key", true)
+			f.checkSecrets(t, 2, 2)
+		})
+	}
+}
+
+func TestCellRewrapRefusesDowngrade(t *testing.T) {
+	ctx := t.Context()
+	f := fixture(t)
+	f.seedSecrets(t)
+	old := f.load(t, "a")
+	must(t, f.k.RotateTenantKey(ctx, f.platform, f.cell, "a", 2))
+	key, err := f.k.Vault.Open(tenantObject("a", 2), tenantPurpose, f.sealed(t, "a", 2))
+	must(t, err)
+	defer key.Zero()
+	must(t, old.AddKey(2, key.Reveal()))
+	err = f.cell.Tx(ctx, func(tx *sql.Tx) error { return store.RewrapCellSecrets(ctx, tx, old) })
+	if !errors.Is(err, store.ErrConflict) {
+		t.Fatal("store did not refuse cell downgrade")
+	}
 	f.checkSecrets(t, 2, 2)
 }
 
@@ -220,6 +381,12 @@ func TestInstallationRewrapRestart(t *testing.T) {
 			checkJournal(t, f.platform, "rewrap-tenant-keys", at == "outcome")
 			if at == "outcome" {
 				f.k = installation(t, 2, root)
+			} else {
+				higher := installation(t, 3, generated(t))
+				must(t, higher.Vault.AddKey(1, f.root.Reveal()))
+				if err := higher.RewrapTenantKeys(t.Context(), f.platform); !errors.Is(err, store.ErrConflict) {
+					t.Fatal("advanced past pending installation rewrap")
+				}
 			}
 			f.checkSecrets(t, 2, 2)
 			checkSample(t, f.load(t, "b"), otherSample)

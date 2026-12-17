@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/logging"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -131,7 +132,15 @@ func TestTenantKeyIsolationAndAuthentication(t *testing.T) {
 	a, b := f.load(t, "a"), f.load(t, "b")
 	sample := sealSample(t, a)
 	checkSample(t, f.load(t, "a"), sample)
+	mac := func(v *vault.Vault) []byte {
+		sum, err := v.MAC("test", []byte("same input"))
+		must(t, err)
+		return sum
+	}
 	for _, other := range []*vault.Vault{b, f.k.Vault} {
+		if bytes.Equal(mac(a), mac(other)) {
+			t.Fatal("shared MAC across key domains")
+		}
 		if s, err := other.Open("object", "purpose", sample); !errors.Is(err, vault.ErrOpen) || !s.IsZero() {
 			t.Fatal("foreign envelope opened")
 		}
@@ -175,6 +184,31 @@ func TestTenantKeyIsolationAndAuthentication(t *testing.T) {
 	refuse(f.k)
 }
 
+func TestTenantKeyRequiresPlatform(t *testing.T) {
+	ctx := t.Context()
+	f := fixture(t)
+	q := f.cell.SQL()
+	// Give the wrong file a valid row to load and an eligible tenant to
+	// provision, so missing metadata cannot mask a missing role check.
+	for _, id := range []string{"a", "b"} {
+		must(t, store.CreateTenant(ctx, q, store.Tenant{ID: id, Name: "sample-" + id, SchemaVersion: 102, Created: store.T(1)}))
+	}
+	must(t, store.CreateTenantKey(ctx, q, "a", 1, f.sealed(t, "a", 1), store.T(1)))
+	role, err := store.GetDatabaseRole(ctx, q)
+	must(t, err)
+	for _, name := range []string{"tenant", "combined"} {
+		if name == "combined" {
+			must(t, store.SetDatabaseRole(ctx, q, role, store.DatabaseRole{Role: name}))
+		}
+		if err := f.k.CreateTenantKey(ctx, f.cell, "b"); err == nil {
+			t.Fatalf("created a tenant key in a %s file", name)
+		}
+		if v, err := f.k.LoadTenantVault(ctx, f.cell, "a"); err == nil || v != nil {
+			t.Fatalf("loaded a tenant key from a %s file", name)
+		}
+	}
+}
+
 func TestTenantRecovery(t *testing.T) {
 	ctx := t.Context()
 	f := fixture(t)
@@ -213,7 +247,9 @@ func TestTenantRecovery(t *testing.T) {
 	for i := range len(data) {
 		refuse("a", data[:i], code)
 	}
+	refuse("", data, code)
 	refuse("a", append(bytes.Clone(data), 0), code)
+	refuse("a", append(bytes.Clone(data), make([]byte, recordSize)...), code)
 	for _, versions := range [][2]uint32{{0, 1}, {1, 1}, {2, 1}} {
 		invalid, err := encodeRecovery("a", keySet{{versions[0], generated(t)}, {versions[1], generated(t)}}, code)
 		must(t, err)
@@ -259,8 +295,18 @@ func TestTenantKeyLogRedaction(t *testing.T) {
 	_, wrongRoot := installation(t, 1, generated(t)).LoadTenantVault(ctx, f.platform, "a")
 	var buf bytes.Buffer
 	logger := logging.New(&buf, slog.LevelInfo)
+	w := audit.New(f.platform, f.k.Clock)
 	for _, value := range []any{v, f.k, code} {
 		logger.Info("guard", "value", value)
+		err := w.Append(ctx, audit.Event{Actor: "system", Action: "guard", Detail: map[string]any{"value": value}})
+		if !errors.Is(err, audit.ErrSecretInAudit) {
+			t.Fatal("audit writer did not refuse a sensitive value")
+		}
+	}
+	var count int
+	must(t, f.platform.SQL().QueryRowContext(ctx, `SELECT count(*) FROM audit_log`).Scan(&count))
+	if count != 0 {
+		t.Fatal("rejected audit event persisted")
 	}
 	if strings.Count(buf.String(), "log record rejected") != 3 {
 		t.Fatal("structured logger did not reject sensitive values")

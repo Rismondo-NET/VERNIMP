@@ -17,11 +17,14 @@ type TenantKey struct {
 }
 
 // CreateTenantKey accepts only a sealed envelope. The caller binds it to the
-// tenant and version. RotateTenantKey handles subsequent versions.
+// tenant and version. Check the installation-wide wrapping floor at insertion
+// so neither provisioning nor RotateTenantKey can publish with a stale handle.
 func CreateTenantKey(ctx context.Context, q Querier, id string, version uint32, sealed vault.Sealed, now time.Time) error {
 	return platformChange(q.ExecContext(ctx, `INSERT INTO tenant_keys(tenant_id,version,wrapping_version,wrapped_dek,ciphertext,state,created_ms)
 		SELECT id,?,?,?,?,'active',? FROM tenants WHERE id=? AND state<>'deleted'
-		AND NOT EXISTS(SELECT 1 FROM tenant_keys WHERE tenant_id=? AND version>=?)`, version, sealed.KeyVersion, sealed.WrappedDEK, sealed.Ciphertext, Ms(now), id, id, version))
+		AND NOT EXISTS(SELECT 1 FROM tenant_keys WHERE tenant_id=? AND version>=?)
+		AND NOT EXISTS(SELECT 1 FROM tenant_keys WHERE wrapping_version>?)`,
+		version, sealed.KeyVersion, sealed.WrappedDEK, sealed.Ciphertext, Ms(now), id, id, version, sealed.KeyVersion))
 }
 
 func GetSealedTenantKey(ctx context.Context, q Querier, id string, version uint32) (vault.Sealed, error) {
@@ -97,8 +100,13 @@ func walkCellSecrets(ctx context.Context, tx *sql.Tx, v *vault.Vault, rewrap boo
 	ids, err := platformList(ctx, tx, func(r platformRow) (string, error) {
 		var id string
 		var version uint32 // reject out-of-range values before GetSecret narrows them
-		err := r.Scan(&id, &version)
-		return id, err
+		if err := r.Scan(&id, &version); err != nil {
+			return "", err
+		}
+		if rewrap && version > v.CurrentVersion() {
+			return "", ErrConflict
+		}
+		return id, nil
 	}, `SELECT id,key_version FROM secrets ORDER BY id`)
 	if err != nil {
 		return err
