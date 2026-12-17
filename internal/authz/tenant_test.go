@@ -61,3 +61,18 @@ func TestForTenantKeepsDefaultAndNarrowsOthers(t *testing.T) {
 		t.Fatalf("default tenant refused: %v", err)
 	}
 }
+
+func TestForTenantWithoutScopeReachesNoPrivateAddress(t *testing.T) {
+	devices, err := netguard.ParseAddressList([]string{"10.40.0.0/16"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := Environments{ProductionDevices: devices}.ForTenant(false, nil)
+	if other.TenantNetworks == nil {
+		t.Fatal("a tenant without a scope kept the combined cell's rules")
+	}
+	err = other.DevicePolicy("production", false).Check("fw.example.test", netip.MustParseAddr("10.40.1.1"))
+	if !errors.Is(err, netguard.ErrTenantNetwork) {
+		t.Fatalf("a tenant without a scope reached a private address: %v", err)
+	}
+}

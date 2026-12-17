@@ -12,11 +12,16 @@ import (
 // directories, staging DNS zones and staging directories that are not public
 // CAs of the catalogue. Its DNS and CA profiles are then classified as
 // production, so the production gate applies to them. scope limits device
-// addresses to the tenant's device ranges; nil keeps today's rules.
+// addresses to the tenant's device ranges; nil keeps today's rules for the
+// default tenant only. Another tenant without a scope gets one without
+// ranges, so a forgotten scope reaches no private address instead of all.
 func (p Environments) ForTenant(defaultTenant bool, scope *netguard.TenantScope) Environments {
 	p.TenantNetworks = scope
 	if defaultTenant {
 		return p
+	}
+	if scope == nil {
+		p.TenantNetworks = netguard.NewTenantScope(netguard.TenantNetworks{})
 	}
 	p.PrivateACMEDirectories = nil
 	p.StagingZones = nil
