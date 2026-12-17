@@ -94,12 +94,23 @@ func (s *Server) MatchHost(hostport string) (string, bool) {
 // path are recorded: headers, query and body may hold credentials.
 func (s *Server) record(r *http.Request, actor string, status int) {
 	path := r.URL.Path
+	if s.SessionCell != nil || s.CellID != "" {
+		path = r.Pattern
+	} // templates only; never record supplied object IDs
 	if len(path) > 200 {
 		path = path[:200]
 	}
 	if err := s.Audit.Aggregate(r.Context(), audit.Event{Actor: actor, Action: "request.denied", Outcome: audit.OutcomeDenied,
 		Detail: map[string]any{"method": r.Method, "path": path, "status": status, "source": source(r)}}); err != nil {
-		s.Log.Error("audit of a denied request failed", "error", err.Error())
+		s.logAuditFailure("audit of a denied request failed", err)
+	}
+}
+
+func (s *Server) logAuditFailure(message string, err error) {
+	if s.SessionCell != nil || s.CellID != "" {
+		s.Log.Error(message)
+	} else {
+		s.Log.Error(message, "error", err.Error())
 	}
 }
 
@@ -120,7 +131,14 @@ func source(r *http.Request) string {
 // endpoint wraps one route with origin, session, CSRF and role checks.
 func (s *Server) endpoint(rt route) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Both are request-local. Never mutate the server or route captured by
+		// the mux, even when two tabs dispatch concurrently.
+		s, rt := s, rt
 		w.Header().Set("Cache-Control", "no-store")
+		if s.CellID != "" || (s.Auth != nil && s.Auth.PlatformOnly() && s.SessionCell == nil) || (s.SessionCell != nil && !splitRoute(rt)) {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
 		changing := r.Method != http.MethodGet && r.Method != http.MethodHead
 		browser := browserRoutes[rt.method+" "+rt.path]
 		if browser && changing {
@@ -183,6 +201,25 @@ func (s *Server) endpoint(rt route) http.Handler {
 					s.deny(w, r, c.user.ID, http.StatusForbidden, "the CSRF token is missing or wrong; reload the page")
 					return
 				}
+			}
+			if s.SessionCell != nil && rt.scope == scopeTenant {
+				cell := s.SessionCell(r.Context(), c.tenant.ActiveTenantID)
+				if cell == nil || cell.CellID == "" || cell.CellID != c.tenant.ActiveTenantID || cell.Auth != s.Auth || c.token == "" {
+					writeError(w, http.StatusServiceUnavailable, "This tenant is not available.")
+					return
+				}
+				bound, ok := cell.sessionRoute(rt)
+				if !ok {
+					writeError(w, http.StatusNotFound, "not found")
+					return
+				}
+				s, rt = cell, bound
+				grants, err := store.TeamGrants(r.Context(), s.db(), c.user)
+				if err != nil {
+					s.fail(c, err)
+					return
+				}
+				c.user.TeamGrants = grants
 			}
 			if rt.action != "" && !authz.Allow(authz.Role(c.user.Role), rt.action) && !allowTeamRoute(c, rt) {
 				setMCPError(w, "role_forbidden")
@@ -280,7 +317,7 @@ func (s *Server) fail(c *call, err error) {
 		if errors.As(err, &req) {
 			setMCPApproval(c.w, req)
 			if aerr := s.Service.Approvals.Refused(c.r.Context(), actor, req); aerr != nil {
-				s.Log.Error("audit of a refused production action failed", "error", aerr.Error())
+				s.logAuditFailure("audit of a refused production action failed", aerr)
 			}
 		}
 		s.deny(c.w, c.r, actor, http.StatusForbidden, err.Error())
@@ -319,7 +356,11 @@ func (s *Server) fail(c *call, err error) {
 			writeError(c.w, http.StatusBadGateway, e.Error())
 			return
 		}
-		s.Log.Error("request failed", "method", c.r.Method, "path", c.r.URL.Path, "error", err.Error())
+		if s.SessionCell != nil || s.CellID != "" {
+			s.Log.Error("request failed", "route", c.r.Pattern)
+		} else {
+			s.Log.Error("request failed", "method", c.r.Method, "path", c.r.URL.Path, "error", err.Error())
+		}
 		writeError(c.w, http.StatusInternalServerError, "internal error")
 	}
 }

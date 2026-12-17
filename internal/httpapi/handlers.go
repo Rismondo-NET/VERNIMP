@@ -73,6 +73,9 @@ func (s *Server) health(c *call) (int, any, error) {
 	if id, _, err := store.GetInstance(c.r.Context(), s.platformDB()); err == nil {
 		body["instanceId"] = id
 	}
+	if s.SessionCell != nil {
+		return ok(body)
+	} // no customer health in platform readiness
 	if offset, err := s.largestClockOffset(c.r.Context()); err != nil {
 		return failed(err)
 	} else if offset != nil {

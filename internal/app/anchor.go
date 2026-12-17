@@ -58,7 +58,7 @@ func (a *App) writeAnchor(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, werr := fmt.Fprintf(f, "%d %s %d\n", h.Seq, h.Hash, a.Service.Clock.Now().Unix())
+	_, werr := fmt.Fprintf(f, "%d %s %d\n", h.Seq, h.Hash, a.Keys.Clock.Now().Unix())
 	// The line has to be on disk before it counts: a partial last line after a
 	// crash would otherwise be read as evidence of tampering.
 	var serr error
@@ -117,7 +117,15 @@ func (a *App) anchorFirstRow(ctx context.Context) {
 		return
 	}
 	if err := a.writeAnchor(context.WithoutCancel(ctx)); err != nil && !errors.Is(err, audit.ErrChainBroken) {
-		a.Log.Error("storing the first audit head failed", "error", err.Error())
+		a.logAnchorFailure("storing the first audit head failed", err)
+	}
+}
+
+func (a *App) logAnchorFailure(message string, err error) {
+	if a.splitCells != nil || a.sharedBudget != nil {
+		a.Log.Error(message)
+	} else {
+		a.Log.Error(message, "error", err.Error())
 	}
 }
 
@@ -166,6 +174,9 @@ func (a *App) checkAnchor(ctx context.Context) error {
 // flag is set first: raising the alert is itself a commit.
 func (a *App) raiseChain(ctx context.Context, message string) error {
 	a.chainAlert.Store(true)
+	if a.sharedBudget != nil {
+		return a.Platform.Audit.RaiseAlert(ctx, a.Platform.DB.SQL(), "tenant", string(a.ID), cellUnavailable, "The tenant audit chain failed verification. Restore a verified copy and restart the service.")
+	}
 	return a.Audit.RaiseAlert(ctx, a.DB.SQL(), "system", "audit", ConditionAuditChain, message)
 }
 
@@ -256,6 +267,6 @@ func (a *App) anchorUnusable(ctx context.Context, lines int) error {
 
 func (a *App) anchorPass(ctx context.Context) {
 	if err := a.writeAnchor(ctx); err != nil && ctx.Err() == nil {
-		a.Log.Error("storing the audit head failed", "error", err.Error())
+		a.logAnchorFailure("storing the audit head failed", err)
 	}
 }

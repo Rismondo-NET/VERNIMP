@@ -192,6 +192,9 @@ func LoadConfig(path string) (Config, error) {
 
 // Options are the parts that are not configuration.
 type Options struct {
+	// Split opens an already active platform and existing cells. Never read
+	// from configuration; neither the daemon nor offline commands set it.
+	Split    bool
 	Clock    clock.Clock
 	Adapters *adapters.Registry
 	// PersistentAdapters construct adapters that need the opened store.
@@ -222,11 +225,15 @@ type App struct {
 	*tenancy.Cell // the one cell wired for the daemon and offline commands
 	registry      *tenancy.Registry
 	budget        processwork.Budget
-	Issuer        *acme.Issuer
-	Deployer      *deploy.Deployer
-	Approvals     *approval.Service
-	Auth          *authn.Service // same service as Platform.Auth for existing callers
-	Log           *slog.Logger
+	// splitCells is non-nil only on the platform owner. Child runtimes do
+	// not have a registry or any references to their siblings.
+	splitCells   []*App
+	sharedBudget *processwork.Budget
+	Issuer       *acme.Issuer
+	Deployer     *deploy.Deployer
+	Approvals    *approval.Service
+	Auth         *authn.Service // same service as Platform.Auth for existing callers
+	Log          *slog.Logger
 	// A committed change requests a drain. The handler that requested it
 	// must be able to finish writing its response before we return.
 	consoleAddressReload <-chan struct{}
@@ -341,6 +348,13 @@ func (a *App) start(ctx context.Context, opt Options) error {
 			_ = a.release()
 		}
 	}()
+	if opt.Split {
+		if err := a.startSplit(ctx, opt, envs, scanAllowlist, defaultURL); err != nil {
+			return errors.New("split platform unavailable")
+		}
+		started = true
+		return nil
+	}
 	if err := a.buildPlatform(ctx, opt); err != nil {
 		return err
 	}
@@ -394,6 +408,9 @@ func (a *App) buildPlatform(ctx context.Context, opt Options) error {
 	}
 	p := &tenancy.Platform{DB: db, Vault: v, Keys: keys, Audit: audit.New(db, opt.Clock)}
 	a.Platform = p
+	if role, err := store.GetDatabaseRole(ctx, db.SQL()); err != nil || role.Role != "combined" {
+		return tenancy.ErrUnavailable
+	}
 	if err := keys.CheckKEK(ctx, db); err != nil {
 		return err
 	}
@@ -415,8 +432,18 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	}
 	guard := &netguard.Guard{LoopbackForTests: opt.LoopbackForTests}
 	envs.LiveDevices = &authz.DeviceNetworks{}
-	eng := engine.NewWithBudget(db, clk, aud, log, &a.budget)
+	budget := &a.budget
+	if opt.Split {
+		budget = a.sharedBudget
+		opt.Adapters = opt.Adapters.ForTenant(cell.Default)
+		opt.DNS = opt.DNS.ForTenant(cell.Default)
+	}
+	eng := engine.NewWithBudget(db, clk, aud, log, budget)
+	cell.Engine = eng // cleanup owns the budget share even on a later failure
 	eng.CanRun = func(ctx context.Context) (bool, error) {
+		if opt.Split && !cell.Available() {
+			return false, nil
+		}
 		paused, err := backup.Quarantined(ctx, db.SQL())
 		return !paused, err
 	}
@@ -426,6 +453,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		hostResolvers = dnscheck.SystemResolvers
 	}
 	resolver := &dnscheck.Resolver{Guard: guard, Recursive: cfg.DNSResolvers, HostResolvers: hostResolvers, ZoneServers: cfg.DNSZoneServers}
+	resolver.PublicOnly = opt.Split && !cell.Default
 	opt.DNS = opt.DNS.WithChallengeJournal(db.SQL())
 	issuer := &acme.Issuer{DB: db, Clock: clk, Keys: keys, Guard: guard, DNS: opt.DNS, Audit: aud, Log: log, Environments: envs, Approvals: approvals, Resolver: resolver}
 	deployer := &deploy.Deployer{DB: db, Clock: clk, Keys: keys, Guard: guard, Adapters: opt.Adapters,
@@ -459,6 +487,11 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	if err != nil {
 		return err
 	}
+	if opt.Split {
+		svc.Discovery.TenantNetworks = envs.TenantNetworks
+		notifications.LimitToTenant(envs.TenantNetworks)
+		deployer.ClaimDevice = deviceClaim(platform, string(cell.ID))
+	}
 	notifications.Adapters = opt.Adapters
 	svc.Notifications = notifications
 	aud.Observe(notifications.Observe)
@@ -466,6 +499,8 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	// for both the opening of an alert and its resolution after repair.
 	if degraded, err := erasure.Start(ctx, db, keys, aud); err != nil {
 		return fmt.Errorf("certificate key erasure recovery: %w", err)
+	} else if degraded && opt.Split {
+		return tenancy.ErrUnavailable
 	} else if degraded && log != nil {
 		log.Warn("the record of deleted certificate keys failed its check; permanent deletion and backups are refused until an intact copy is back", "condition", erasure.ConditionInvalid, "path", db.Path()+erasure.Suffix)
 	}
@@ -484,6 +519,17 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	}
 	// Keep the read-only projection stable without reordering installer data.
 	slices.Sort(svc.HostSettings.AllowedHosts)
+	if opt.Split {
+		// No combined backup, installation changes, worker listener or inbound
+		// enrollment before their own split protocols exist.
+		a.API.CellID = string(cell.ID)
+		a.API.ConsoleNames, svc.AgentConsoleOptions = nil, nil
+		a.API.WorkerAdoptionDisabled = true
+		a.wireMonitoring(guard, opt.Version)
+		svc.Heartbeat.TenantNetworks = envs.TenantNetworks
+		eng.Register(acme.Kind, svc.IssuanceHandler())
+		return nil
+	}
 	svc.ConsoleBackup = lifecycle.NewConsoleBackup(cfg.Database, cfg.KEKFile, cfg.KEKVersion, opt.Version, a.chainAlert.Load)
 	reload := make(chan struct{}, 1)
 	a.consoleAddressReload = reload
@@ -557,6 +603,13 @@ func (a *App) reconcileStart(ctx context.Context) error {
 	if err := a.checkAnchor(ctx); err != nil {
 		return fmt.Errorf("audit anchor: %w", err)
 	}
+	if err := a.reconcileCell(ctx); err != nil {
+		return err
+	}
+	return a.finishCombined(ctx)
+}
+
+func (a *App) reconcileCell(ctx context.Context) error {
 	if err := a.Service.LoadDeviceAddresses(ctx); err != nil {
 		return fmt.Errorf("device addresses: %w", err)
 	}
@@ -569,6 +622,10 @@ func (a *App) reconcileStart(ctx context.Context) error {
 	if err := a.Service.ReconcileBindingAlerts(ctx); err != nil {
 		return fmt.Errorf("binding alerts: %w", err)
 	}
+	return nil
+}
+
+func (a *App) finishCombined(ctx context.Context) error {
 	// The head is stored now, not only after ten minutes or at a clean
 	// shutdown, and again as soon as the first audit row exists: a crash soon
 	// after the first administrator was made would otherwise be read, at the next
@@ -597,6 +654,17 @@ func proveExistingKey(ctx context.Context, path string, keys *keystore.Keystore)
 	db, err := store.OpenReadOnly(ctx, path)
 	if err != nil {
 		return err
+	}
+	// Pre-role installations still need their ordinary migrations. Once a role
+	// exists, reject split stores before opening them for a combined upgrade.
+	var hasRole bool
+	if err := db.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='database_role')`).Scan(&hasRole); err != nil {
+		return errors.Join(err, db.Close())
+	}
+	if hasRole {
+		if role, err := store.GetDatabaseRole(ctx, db.SQL()); err != nil || role.Role != "combined" {
+			return errors.Join(tenancy.ErrUnavailable, db.Close())
+		}
 	}
 	_, err = keys.ProveKEK(ctx, db.SQL())
 	return errors.Join(err, db.Close())
@@ -638,19 +706,37 @@ func (a *App) installBootstrap(ctx context.Context) error {
 
 // Close releases the database.
 func (a *App) Close() error {
-	a.Engine.Stop()
+	var childErr error
+	if a.splitCells == nil {
+		a.Engine.Stop()
+	} else {
+		for _, child := range a.splitCells {
+			childErr = errors.Join(childErr, child.releaseChild(true))
+		}
+		a.splitCells = a.splitCells[:0]
+	}
 	// The refusals counted but not yet written are written now.
 	flushErr := a.Audit.Flush(context.Background(), true)
 	anchorErr := a.writeAnchor(context.Background())
-	return errors.Join(flushErr, anchorErr, a.release())
+	err := errors.Join(childErr, flushErr, anchorErr, a.release())
+	if a.splitCells != nil && err != nil {
+		return tenancy.ErrUnavailable
+	}
+	return err
 }
 
 // The cell borrows the platform database. Close it exactly once, before
 // releasing the instance lock, including on a partially constructed App.
 func (a *App) release() error {
 	var err error
+	for _, child := range a.splitCells {
+		err = errors.Join(err, child.releaseChild(false))
+	}
 	if a.Platform != nil {
-		err = a.Platform.DB.Close()
+		err = errors.Join(err, a.Platform.DB.Close())
+		if a.splitCells != nil {
+			a.Platform.Vault.Zero()
+		}
 	}
 	return errors.Join(err, a.lock.Release())
 }
@@ -670,8 +756,10 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	// The managed certificates first: until they are loaded, a name they cover
 	// looks uncovered, and console_names would open and close again, with its
 	// notifications, at every start.
-	if err := a.reloadManaged(ctx); err != nil {
-		a.Log.Error("the certificates selected for the console could not be read", "error", err.Error())
+	if a.splitCells == nil {
+		if err := a.reloadManaged(ctx); err != nil {
+			a.Log.Error("the certificates selected for the console could not be read", "error", err.Error())
+		}
 	}
 	if a.Config.TLSCert != "" {
 		cert, err := tls.LoadX509KeyPair(a.Config.TLSCert, a.Config.TLSKey)
@@ -695,11 +783,17 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	if names := uncoveredNames(a.ConsoleNames(ctx)); len(names) > 0 {
 		a.Log.Warn("the console has no certificate for these names", "names", strings.Join(names, ", "))
 	}
-	cell, err := a.registry.Resolve(tenancy.Combined)
-	if err != nil {
-		return false, err
+	api := a.API
+	if a.splitCells == nil {
+		cell, err := a.registry.Resolve(tenancy.Combined)
+		if err != nil {
+			return false, err
+		}
+		api = cell.API
+	} else if api.SessionCell == nil {
+		return false, tenancy.ErrUnavailable
 	}
-	handler := cell.API.Handler()
+	handler := api.Handler()
 	if a.updateGate != nil {
 		handler = a.updateGate.handler(handler, true)
 	}
@@ -730,13 +824,15 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	}
 	var wg sync.WaitGroup
 	scheduler := processwork.NewScheduler(a.Service.Clock)
-	stopCell := a.registerBackground(ctx, scheduler, interval)
+	stopCell := a.registerAll(ctx, scheduler, interval)
 	wg.Go(func() { scheduler.Run(ctx) })
 	if a.updateGate != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); a.checkUpdates(ctx) }()
 	}
-	wg.Go(func() { a.watchSignInCertificate(ctx) })
+	if a.API.SignIn != nil {
+		wg.Go(func() { a.watchSignInCertificate(ctx) })
+	}
 	if a.Config.TLSCert == "" || a.Config.WorkerListen != "" {
 		wg.Add(1)
 		go func() {

@@ -76,6 +76,7 @@ const (
 // intent: it owns at most one live order and sends at most one finalise that
 // the CA accepts.
 type Issuer struct {
+	changingTXT  sync.Map // transient reservations belong to this cell
 	DB           *store.DB
 	Clock        clock.Clock
 	Keys         *keystore.Keystore
@@ -371,7 +372,8 @@ func (s *Issuer) recordProfiles(ctx context.Context, orderID string) ([]string, 
 
 func (s *Issuer) endpointPolicy(environment string, loopback bool) netguard.Policy {
 	if environment == store.EnvLab {
-		return netguard.Policy{Within: s.Environments.InstalledDevices(environment), AllowLoopback: loopback, PrivateOnly: true}
+		return netguard.Policy{Within: s.Environments.InstalledDevices(environment), AllowLoopback: loopback, PrivateOnly: true,
+			Tenant: s.Environments.TenantNetworks, Purpose: netguard.PurposeDevice, Environment: environment}
 	}
 	return netguard.Policy{PublicOnly: true}
 }
@@ -1008,14 +1010,12 @@ func (s *Issuer) authorize(ctx context.Context, job engine.Job) error {
 // Engine workers and the sweep run concurrently in this process. Serialize
 // just the matching TXT value, without holding a DB transaction over DNS I/O.
 // A busy worker journals a wait and a busy sweep tries again on its next pass.
-var changingTXT sync.Map
-
 func (s *Issuer) reserveTXT(profile, name, value string) (func(), error) {
 	key := struct{ profile, name, value string }{profile, name, value}
-	if _, busy := changingTXT.LoadOrStore(key, struct{}{}); busy {
+	if _, busy := s.changingTXT.LoadOrStore(key, struct{}{}); busy {
 		return nil, &engine.Wait{After: s.spread(), Reason: "another DNS challenge update is in progress"}
 	}
-	return func() { changingTXT.Delete(key) }, nil
+	return func() { s.changingTXT.Delete(key) }, nil
 }
 
 func (s *Issuer) presentRecord(ctx context.Context, orderID string, target dnsplan.Assignment, value string, profile store.DNSProfile, prov dnsprovider.Provider) error {

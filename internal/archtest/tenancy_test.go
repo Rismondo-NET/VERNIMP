@@ -51,6 +51,26 @@ func checkBoundary(t *testing.T, rule string, bad, good map[string]string) {
 	}
 }
 
+func TestSplitActivationOnlyInTests(t *testing.T) {
+	clean(t, RuleSplitActivation)
+	const appImport = `import a "` + module + `internal/app"; `
+	checkBoundary(t, RuleSplitActivation, map[string]string{
+		"cmd/server/literal.go":       appImport + `var opt = a.Options{Split: enabled}`,
+		"internal/app/positional.go":  `var opt = Options{true, clock}`,
+		"cmd/server/positional.go":    appImport + `var opt = a.Options{true, clock}`,
+		"internal/testutil/helper.go": `func f(){ opt.Split = true }`,
+		"internal/app/multiple.go":    `func f(){ _, (opt.Split) = values() }`,
+		"internal/app/indirect.go":    `var p = &opt.Split`,
+		"internal/app/range.go":       `func f(){ for _, opt.Split = range flags {} }`,
+	}, map[string]string{
+		"internal/app/app.go":        `func f(){ if opt.Split { start() } }`,
+		"cmd/server/main.go":         appImport + `var opt = a.Options{Clock: clock}`,
+		"internal/app/text.go":       `func f(){ strings.Split("Split: true", ":") }`,
+		"internal/app/cells_test.go": `func f(){ opt.Split = true }`,
+		"internal/e2e/cells_test.go": appImport + `var opt = a.Options{Split: true}`,
+	})
+}
+
 func TestStoreOpenBoundary(t *testing.T) {
 	const db = "import db \"" + module + "internal/store\"\n"
 	checkBoundary(t, RuleStoreOpen, map[string]string{

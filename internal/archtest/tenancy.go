@@ -7,17 +7,72 @@ import (
 )
 
 const (
-	RuleStoreOpen      = "store-open"
-	RulePlatformImport = "platform-import"
-	RuleCellResolve    = "cell-resolve"
+	RuleStoreOpen       = "store-open"
+	RulePlatformImport  = "platform-import"
+	RuleCellResolve     = "cell-resolve"
+	RuleSplitActivation = "split-activation"
 )
+
+// Reserve writes to the field name, not a particular receiver spelling: options
+// can be aliased, embedded or returned by another package. Reads and calls such
+// as strings.Split are not activation. Even test helpers must live in _test.go.
+func checkSplitActivation(file string, n ast.Node, imports map[string]string, add func(string, token.Pos, string)) {
+	const reason = "set app.Options.Split only in _test.go files"
+	checkTarget := func(e ast.Expr) {
+		for {
+			p, ok := e.(*ast.ParenExpr)
+			if !ok {
+				break
+			}
+			e = p.X
+		}
+		if sel, ok := e.(*ast.SelectorExpr); ok && sel.Sel.Name == "Split" {
+			add(RuleSplitActivation, sel.Pos(), reason)
+		}
+	}
+	switch x := n.(type) {
+	case *ast.KeyValueExpr:
+		if id, ok := x.Key.(*ast.Ident); ok && id.Name == "Split" {
+			add(RuleSplitActivation, id.Pos(), reason)
+		}
+	case *ast.AssignStmt:
+		for _, lhs := range x.Lhs {
+			checkTarget(lhs)
+		}
+	case *ast.RangeStmt:
+		checkTarget(x.Key)
+		checkTarget(x.Value)
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			checkTarget(x.X) // a pointer would allow a later indirect write
+		}
+	case *ast.CompositeLit:
+		// A positional Options literal also supplies Split.
+		if len(x.Elts) == 0 {
+			return
+		}
+		if _, keyed := x.Elts[0].(*ast.KeyValueExpr); keyed {
+			return
+		}
+		switch typ := x.Type.(type) {
+		case *ast.Ident:
+			if typ.Name == "Options" && (strings.HasPrefix(file, "internal/app/") || imports["."] == module+"internal/app") {
+				add(RuleSplitActivation, x.Pos(), reason)
+			}
+		case *ast.SelectorExpr:
+			if pkg, ok := typ.X.(*ast.Ident); ok && imports[pkg.Name] == module+"internal/app" && typ.Sel.Name == "Options" {
+				add(RuleSplitActivation, x.Pos(), reason)
+			}
+		}
+	}
+}
 
 // Exceptions name the individual owner, not every file in an administrative
 // package. Moving an open or changing its mode requires a fresh review.
 type storeOwner struct{ file, function, opener string }
 
 var storeOwners = map[storeOwner]string{
-	// The registry currently receives open handles; no function there opens one.
+	{"internal/app/cells.go", "openLinked", "OpenExisting"}:                              "own an existing split platform or tenant under its instance lock, without creating or migrating it",
 	{"internal/store/store.go", "openSQLite", "sql.Open"}:                                "open the configured SQLite connection",
 	{"internal/store/store.go", "OpenMigrationReference", "sql.Open"}:                    "construct the reference schema",
 	{"internal/app/app.go", "(*App).buildPlatform", "Open"}:                              "own the combined database under the instance lock",
