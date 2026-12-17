@@ -57,10 +57,15 @@ type managedHost struct {
 	// staged release so the server can relay it to agents.
 	saveSignature func(version string, proof *updates.Signature) error
 	stageRelease  func(tree, version, manifest string) error
+	// report describes this executable in every status file root writes; nil
+	// (a test host, or an executable that could not be read) writes the status
+	// exactly as before reports existed.
+	report *Report
 }
 
 func newManagedHost(h *installer.UpdateHost, sys unitSystem, clk clock.Clock, t Timing) managedHost {
 	m := managedHost{inst: h, sys: sys, cfg: h.Config, clk: clk, timing: t, paths: defaultPaths(), arch: runtime.GOARCH, nonce: randomNonce}
+	m.report = selfReport()
 	m.trust, m.saveRotation, m.saveSignature = updates.LoadTrust, h.WriteReleaseRotation, h.WriteReleaseSignature
 	m.source = func() (releaseSource, error) {
 		return updates.NewGitHub(h.Config.UpdateRepository, clk, &netguard.Guard{})
@@ -231,7 +236,7 @@ func (h managedHost) Save(s State) error {
 }
 
 func (h managedHost) status(s State) error {
-	b, err := updates.MarshalStatus(s.Status, s.PublisherProof)
+	b, err := marshalStatus(s.Status, s.PublisherProof, h.report)
 	if err != nil {
 		return err
 	}
@@ -417,16 +422,47 @@ func matchRelease(b *installer.Bundle, c updates.Candidate) error {
 }
 
 func (h managedHost) Step(ctx context.Context, s State) (string, error) {
-	err := h.step(ctx, s)
+	var archive string
+	var err error
+	if s.Phase == PhaseBackup {
+		archive, err = h.backup(ctx, s)
+	} else {
+		err = h.step(ctx, s)
+	}
 	if err != nil && (s.Phase == PhaseUndoStop || s.Phase == PhaseUndoLink || s.Phase == PhaseUndoData || s.Phase == PhaseUndoStart || s.Phase == PhaseUndoReady || s.Phase == PhaseUndoRelease || s.Phase == PhaseAbortStart || s.Phase == PhaseAbortReady || s.Phase == PhaseAbortRelease) && ctx.Err() == nil {
 		// Leaving the old version running after an unconfirmed restore defeats
 		// the recovery boundary. Even when stop is uncertain the hold remains.
 		err = errors.Join(err, h.inst.Hold(true), h.inst.AllowBoot(false), h.inst.Control(ctx, "stop", daemon))
 	}
 	if err == nil && s.Phase == PhaseBackup {
-		return "before.vbackup", nil
+		return archive, nil
 	}
 	return "", err
+}
+
+// recordedArchive says that name is a pre-update archive a helper reports and
+// root records: the single archive of one database, or the receipt of a set.
+func recordedArchive(name string) bool {
+	return name == "before.vbackup" || name == setReceiptFile
+}
+
+// setArchive is the transaction's Archive for a restore or an inspection: the
+// set receipt when the journal recorded one, otherwise empty, as before sets.
+func setArchive(recorded string) string {
+	if recorded == setReceiptFile {
+		return recorded
+	}
+	return ""
+}
+
+// backup runs the backup helper and returns the archive it reports.
+func (h managedHost) backup(ctx context.Context, s State) (string, error) {
+	t := transaction{ID: s.RequestID, Instance: h.inst.Instance(), Version: s.Previous, Action: actionBackup, Retain: true, Keep: retained(s)}
+	res, err := h.runHelper(ctx, installer.UpdateBackup, t, h.timing.Backup)
+	if err != nil {
+		return "", err
+	}
+	return res.Archive, nil
 }
 
 // awaitReady waits for the health probe. A start that is slow but alive (the
@@ -498,8 +534,7 @@ func (h managedHost) step(ctx context.Context, s State) error {
 		}
 		return errors.Join(h.inst.Control(ctx, "stop", timer), h.inst.Control(ctx, "stop", regularBackup), h.inst.Control(ctx, "stop", daemon))
 	case PhaseBackup:
-		t := transaction{ID: s.RequestID, Instance: h.inst.Instance(), Version: s.Previous, Action: actionBackup, Retain: true, Keep: retained(s)}
-		_, err := h.runHelper(ctx, installer.UpdateBackup, t, h.timing.Backup)
+		_, err := h.backup(ctx, s)
 		return err
 	case PhaseSwitch:
 		if err := h.verifyPrepared(s); err != nil {
@@ -544,10 +579,10 @@ func (h managedHost) step(ctx context.Context, s State) error {
 	case PhaseUndoLink:
 		return h.activate(ctx, s.Previous, s.PreviousManifest)
 	case PhaseUndoData:
-		if s.Archive != "before.vbackup" {
+		if !recordedArchive(s.Archive) {
 			return errors.New("no recorded backup for undo")
 		}
-		t := transaction{ID: s.RequestID, Instance: h.inst.Instance(), Version: s.Previous, Action: actionRestore}
+		t := transaction{ID: s.RequestID, Instance: h.inst.Instance(), Version: s.Previous, Action: actionRestore, Archive: setArchive(s.Archive)}
 		_, err := h.runHelper(ctx, installer.UpdateRestore, t, h.timing.Restore)
 		return err
 	case PhaseUndoReady, PhaseAbortReady:
@@ -681,7 +716,7 @@ func (h managedHost) runHelper(ctx context.Context, unit string, t transaction, 
 				}
 				res, rerr := h.readResult(t, started)
 				if rerr == nil {
-					if t.Action == actionBackup && res.Archive != "before.vbackup" {
+					if t.Action == actionBackup && !recordedArchive(res.Archive) {
 						return none, errHelperResult
 					}
 					return res, nil

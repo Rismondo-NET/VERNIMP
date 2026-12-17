@@ -1,7 +1,15 @@
 package archtest
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -25,6 +33,64 @@ func TestReviewedBoundaryBypasses(t *testing.T) {
 
 func TestTenancyBoundaries(t *testing.T) {
 	clean(t, RuleStoreOpen, RulePlatformImport, RuleCellResolve)
+}
+
+// TestTenancyBoundaries checks openers against the reviewed list. Check the
+// reverse too, without modifying the shared list used by other tests.
+func TestEveryStoreOwnerStillUsesItsOpener(t *testing.T) {
+	root := os.DirFS("../..")
+	files := make(map[string]bool)
+	used := make(map[storeOwner]bool)
+	for owner := range storeOwners {
+		file := owner.file
+		if files[file] || strings.HasSuffix(file, "_test.go") || strings.HasPrefix(file, "internal/testutil/") {
+			continue
+		}
+		files[file] = true
+		src, err := fs.ReadFile(root, file)
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), file, src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		imports := make(map[string]string)
+		for _, imp := range f.Imports {
+			p, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			local := path.Base(p)
+			if imp.Name != nil {
+				local = imp.Name.Name
+			}
+			imports[local] = p
+		}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			for sel := range ast.Preorder(fn) {
+				x, ok := sel.(*ast.SelectorExpr)
+				if !ok {
+					continue
+				}
+				if pkg, ok := x.X.(*ast.Ident); ok {
+					if opener := storeOpener(imports[pkg.Name], x.Sel.Name); opener != "" {
+						used[storeOwner{file, ownerName(fn), opener}] = true
+					}
+				}
+			}
+		}
+	}
+	for owner := range storeOwners {
+		if !used[owner] {
+			t.Errorf("stale store owner: %s %s no longer uses %s", owner.file, owner.function, owner.opener)
+		}
+	}
 }
 
 func checkBoundary(t *testing.T, rule string, bad, good map[string]string) {

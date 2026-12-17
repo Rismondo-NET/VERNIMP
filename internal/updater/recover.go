@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
@@ -70,8 +71,8 @@ func (h managedHost) observe(ctx context.Context, s State) Observation {
 	}
 	// A unit that ended in failure stays "failed" until reset-failed; nothing
 	// is running then, so it does not stop the inspection.
-	if o.Hold && stopped(o.Daemon) && stopped(o.Helpers[installer.UpdateRestore]) && stopped(o.Helpers[installer.UpdateBackup]) && s.Archive == "before.vbackup" && s.Previous != "" {
-		t := transaction{ID: s.RequestID, Instance: h.inst.Instance(), Version: s.Previous, Action: actionInspect}
+	if o.Hold && stopped(o.Daemon) && stopped(o.Helpers[installer.UpdateRestore]) && stopped(o.Helpers[installer.UpdateBackup]) && recordedArchive(s.Archive) && s.Previous != "" {
+		t := transaction{ID: s.RequestID, Instance: h.inst.Instance(), Version: s.Previous, Action: actionInspect, Archive: setArchive(s.Archive)}
 		res, err := h.runHelper(ctx, installer.UpdateRestore, t, h.timing.Restore)
 		switch {
 		case err != nil:
@@ -139,7 +140,7 @@ func decide(o Observation, choice string) []string {
 	if o.Inventory != s.Installed || o.InventoryManifest != s.InstalledManifest {
 		refuse("the installer inventory (%s) is not the release the journal says is installed (%s): the update may have committed", o.Inventory, s.Installed)
 	}
-	if s.Archive != "before.vbackup" {
+	if !recordedArchive(s.Archive) {
 		refuse("the journal records no pre-update archive; if the update never reached the new release (the failed step is an abort step), use abort")
 	}
 	if o.Facts == nil {
@@ -149,6 +150,9 @@ func decide(o Observation, choice string) []string {
 	}
 	switch choice {
 	case ChoiceForward:
+		if s.unfinishedSetRestore() {
+			refuse(unfinishedSetReason)
+		}
 		if s.Candidate == nil || o.CandidateErr != "" {
 			refuse("the new release tree is not intact: %s", o.CandidateErr)
 		}
@@ -159,7 +163,9 @@ func decide(o Observation, choice string) []string {
 		if o.PreviousErr != "" {
 			refuse("the previous release tree is not intact: %s", o.PreviousErr)
 		}
-		if o.Facts != nil && o.Facts.ArchiveOK && o.Facts.Class != "backup" && o.Facts.Class != "new" && o.Facts.Class != "missing" {
+		// "mixed" is a set whose rollback stopped half way: every file descends
+		// from its archive, and only finishing the rollback makes it one set again.
+		if o.Facts != nil && o.Facts.ArchiveOK && o.Facts.Class != "backup" && o.Facts.Class != "new" && o.Facts.Class != "missing" && o.Facts.Class != "mixed" {
 			refuse("the database files are %s; restoring over them would discard files that do not descend from the backup", o.Facts.Class)
 		}
 	}
@@ -242,6 +248,17 @@ func describe(out io.Writer, o Observation) {
 	p("  database files:   %s (schema %d, audit head %d; the backup has schema %d, head %d)", f.Class, f.Schema, f.HeadSeq, f.ArchiveSchema, f.ArchiveHeadSeq)
 	if f.Detail != "" && f.ArchiveOK {
 		p("                    %s", f.Detail)
+	}
+	if len(f.Members) > 0 {
+		// A set: the numbers above are the platform's.
+		classes := make([]string, 0, len(f.Members))
+		for class := range f.Members {
+			classes = append(classes, class)
+		}
+		slices.Sort(classes)
+		for _, class := range classes {
+			p("  set members:      %d %s", f.Members[class], class)
+		}
 	}
 }
 

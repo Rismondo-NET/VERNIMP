@@ -184,6 +184,32 @@ func TestRecoverForwardRunsTheForwardChainFromTheSwitch(t *testing.T) {
 	}
 }
 
+func TestSetRollbackRestrictionSurvivesFailedRetriesUntilProof(t *testing.T) {
+	rec, s := recoveryState(t)
+	s.Archive = setReceiptFile
+	m := Machine{Host: rec, Clock: clock.Real()}
+	for _, phase := range []string{PhaseUndoStop, PhaseUndoLink, PhaseUndoStart} {
+		before := len(rec.phases)
+		if err := m.Recover(t.Context(), s, ChoiceForward); err == nil || len(rec.phases) != before {
+			t.Fatalf("forward allowed after %s", s.Failed)
+		}
+		rec.failures[phase] = 1
+		must(t, m.Recover(t.Context(), s, ChoiceRollback))
+		s = rec.load(t)
+		if s.Phase != PhaseRecovery || s.Failed != phase {
+			t.Fatalf("expected recovery at %s, got %s/%s", phase, s.Phase, s.Failed)
+		}
+		o := goodObservation()
+		o.Journal = s
+		if no := decide(o, ChoiceRollback); len(no) != 0 {
+			t.Fatalf("rollback after %s: %v", phase, no)
+		}
+		if no := decide(o, ChoiceForward); (len(no) == 0) != rec.restored {
+			t.Fatalf("after %s, proved=%t, forward refusals: %v", phase, rec.restored, no)
+		}
+	}
+}
+
 func TestRecoverRollbackRunsTheUndoChainAndEndsFailed(t *testing.T) {
 	rec, s := recoveryState(t)
 	if err := (Machine{Host: rec, Clock: clock.Real()}).Recover(t.Context(), s, ChoiceRollback); err != nil {

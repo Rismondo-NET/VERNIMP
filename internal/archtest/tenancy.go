@@ -86,6 +86,7 @@ var storeOwners = map[storeOwner]string{
 	{"internal/backup/update.go", "markUpdateRollback", "OpenExisting"}:                  "mark the rolled back database",
 	{"internal/installer/native_linux.go", "linuxHost.databaseInstance", "OpenSnapshot"}: "check the copied installation identity",
 	{"internal/updater/helper.go", "classifyLive", "OpenReadOnly"}:                       "compare the live head during update recovery",
+	{"internal/updater/helper_set.go", "readFile", "OpenReadOnly"}:                       "read roles, instances and the registry of a set before the update",
 	{"internal/rehearsal/source.go", "seed", "Open"}:                                     "build an isolated rehearsal source",
 	{"internal/rehearsal/rehearsal.go", "inspect", "OpenSnapshot"}:                       "verify the isolated restore",
 	{"internal/backup/backup.go", "createArchive", "OpenSnapshot"}:                       "check the file identity, secrets and deletion witnesses of a backup member",

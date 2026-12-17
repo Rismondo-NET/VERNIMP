@@ -53,6 +53,9 @@ type State struct {
 	Instance string `json:"instance,omitempty"`
 	// Failed is the phase whose failure sent the journal to Recovery required.
 	Failed string `json:"failed,omitempty"`
+	// SetRestorePending carries a failed rollback_data across a retry that
+	// can itself fail at rollback_stop or rollback_link, replacing Failed.
+	SetRestorePending bool `json:"setRestorePending,omitempty"`
 	// Choice is the recovery choice an operator journalled ("forward" or
 	// "rollback"); it stays as the record of how the recovery ended.
 	Choice string `json:"recoveryChoice,omitempty"`
@@ -249,6 +252,9 @@ func (m Machine) resume(ctx context.Context, s *State) error {
 				}
 			}
 			switch s.Phase {
+			case PhaseUndoData:
+				// The helper has proved every restored member.
+				s.SetRestorePending = false
 			case PhaseBackup:
 				s.Archive = result
 			case PhaseCommit:
@@ -322,6 +328,14 @@ func abortPhase(p string) bool {
 	return p == PhaseAbortStart || p == PhaseAbortReady || p == PhaseAbortRelease
 }
 
+// A uniform audit class cannot prove that all members were published.
+// Only a successful rollback_data step clears this journal restriction.
+func (s State) unfinishedSetRestore() bool {
+	return s.Archive == setReceiptFile && (s.Failed == PhaseUndoData || s.SetRestorePending)
+}
+
+const unfinishedSetReason = "the database set rollback is unfinished; complete rollback before starting a release"
+
 // Recover moves a journal out of Recovery required, and runs the chosen chain.
 // The caller has already observed the host (see Decide); this checks only what
 // the journal itself must say.
@@ -335,12 +349,16 @@ func (m Machine) Recover(ctx context.Context, s State, choice string) error {
 	var first string
 	switch choice {
 	case ChoiceForward, ChoiceRollback:
-		if s.Archive != "before.vbackup" {
+		if !recordedArchive(s.Archive) {
 			return errors.New("the journal does not name the pre-update archive")
 		}
 		if choice == ChoiceForward {
+			if s.unfinishedSetRestore() {
+				return errors.New(unfinishedSetReason)
+			}
 			first, s.Cause = PhaseSwitch, ""
 		} else {
+			s.SetRestorePending = s.unfinishedSetRestore()
 			first, s.Cause = PhaseUndoStop, updates.RecoveryResolved
 		}
 	case ChoiceAbort:

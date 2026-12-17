@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
@@ -54,6 +56,10 @@ type transaction struct {
 	Nonce                         string   `json:",omitempty"`
 	Retain                        bool     `json:",omitempty"`
 	Keep                          []string `json:",omitempty"`
+	// Archive is set only for the restore or inspection of a set: root's journal
+	// recorded before.vset as the pre-update archive. Empty is the single
+	// archive of a combined installation, as it always was.
+	Archive string `json:",omitempty"`
 }
 
 // helperResult is what the helper writes, as the service account, when its work
@@ -72,7 +78,8 @@ type helperResult struct {
 type Facts struct {
 	// Class is "backup" (the live database is the pre-update one, possibly with the
 	// rollback marker), "new" (it holds the candidate's migrations or later
-	// records), "missing" (no live database file) or "unknown".
+	// records), "missing" (no live database file), "mixed" (a set whose files
+	// are partly restored) or "unknown".
 	Class string
 	// ArchiveOK says that the pre-update archive was found, authenticated with the
 	// key-encryption key and names this instance and the previous version.
@@ -82,6 +89,10 @@ type Facts struct {
 	HeadSeq, ArchiveHeadSeq   int64
 	ArchiveVersion            string
 	Detail                    string
+	// Members counts the classes of the files of a set (absent for one
+	// database). Class "mixed" says that every file descends from its archive
+	// but only some are restored: only a rollback may resolve that.
+	Members map[string]int `json:",omitempty"`
 }
 
 // RunHelper is invoked by fixed systemd units under the service UID, with no
@@ -126,8 +137,30 @@ func RunHelper(ctx context.Context, clk clock.Clock, action string) error {
 		return err
 	}
 	defer lock.Release()
-	archive := filepath.Join(dir, "before.vbackup")
 	result := helperResult{ID: t.ID, Action: t.Action, Nonce: t.Nonce, OK: true}
+	if err = runAction(ctx, clk, cfg, t, dir, key, &result); err != nil {
+		result.OK = false
+		_ = writeResult(result)
+		return err
+	}
+	result.FinishedAt = clk.Now().UTC()
+	return writeResult(result)
+}
+
+// runAction does the transaction's work under the configured database's lock.
+// A combined installation (one database) takes exactly the path it always took:
+// one archive, before.vbackup, beside the receipts of one file. Several database
+// files (platform and tenants) are a set (helper_set.go); which one this is comes
+// from the files, never from the transaction alone.
+func runAction(ctx context.Context, clk clock.Clock, cfg app.Config, t transaction, dir, key string, result *helperResult) error {
+	set, err := findSet(ctx, clk, cfg, t, dir, key, productionKeys)
+	if err != nil {
+		return err
+	}
+	if set != nil {
+		return set.run(ctx, result)
+	}
+	archive := filepath.Join(dir, "before.vbackup")
 	switch t.Action {
 	case actionBackup:
 		if err = takeBackup(ctx, clk, cfg, t, dir, archive, key); err == nil {
@@ -141,29 +174,43 @@ func RunHelper(ctx context.Context, clk clock.Clock, action string) error {
 	case actionInspect:
 		result.Facts, err = inspectFiles(ctx, clk, cfg, t, dir, archive, key)
 	}
-	if err != nil {
-		result.OK = false
-		_ = writeResult(result)
-		return err
-	}
-	result.FinishedAt = clk.Now().UTC()
-	return writeResult(result)
+	return err
+}
+
+// fileMember is one database file of the helper's work: the live database, the
+// key-encryption key file and version that open its archive, the instance the
+// archive must name, and the directory that holds its archive and receipts. A
+// combined installation has exactly one, whose directory is the transaction's.
+type fileMember struct {
+	database, key, instance string
+	kekVersion              uint32
+	dir, archive            string
+}
+
+func combinedMember(cfg app.Config, t transaction, dir, archive, key string) fileMember {
+	return fileMember{database: cfg.Database, key: key, kekVersion: cfg.KEKVersion, instance: t.Instance, dir: dir, archive: archive}
 }
 
 func takeBackup(ctx context.Context, clk clock.Clock, cfg app.Config, t transaction, dir, archive, key string) error {
-	if st, e := os.Lstat(archive); e == nil && st.Mode().IsRegular() {
+	return backupFile(ctx, clk, t.Version, combinedMember(cfg, t, dir, archive, key))
+}
+
+// backupFile writes the member's pre-update archive once. An archive that is
+// already there is kept: the update has not started while the backup step runs.
+func backupFile(ctx context.Context, clk clock.Clock, version string, m fileMember) error {
+	if st, e := os.Lstat(m.archive); e == nil && st.Mode().IsRegular() {
 		return nil
 	} else if !errors.Is(e, fs.ErrNotExist) {
 		return errors.New("unsafe backup receipt")
 	}
-	r, err := backup.Create(ctx, backup.CreateOptions{Database: cfg.Database, Out: dir, ServerVersion: t.Version, KEKFile: key, KEKVersion: cfg.KEKVersion, Clock: clk})
+	r, err := backup.Create(ctx, backup.CreateOptions{Database: m.database, Out: m.dir, ServerVersion: version, KEKFile: m.key, KEKVersion: m.kekVersion, Clock: clk})
 	if err != nil {
 		return err
 	}
 	if !archiveName.MatchString(r.Name) {
 		return errors.New("invalid backup receipt")
 	}
-	return durableMove(filepath.Join(dir, r.Name), archive)
+	return durableMove(filepath.Join(m.dir, r.Name), m.archive)
 }
 
 // pruneTransactions removes the transaction directories (update_*, below the
@@ -219,24 +266,47 @@ func writeResult(r helperResult) error {
 // marker, its erasure recovery records and the record that the backup itself
 // was taken; one the candidate has used has a newer schema or later records.
 func inspectFiles(ctx context.Context, clk clock.Clock, cfg app.Config, t transaction, dir, archive, key string) (*Facts, error) {
+	return inspectFile(ctx, clk, t.Version, combinedMember(cfg, t, dir, archive, key))
+}
+
+func inspectFile(ctx context.Context, clk clock.Clock, version string, mb fileMember) (*Facts, error) {
 	f := &Facts{Class: "unknown"}
-	if st, err := os.Lstat(archive); err != nil || !st.Mode().IsRegular() {
+	if st, err := os.Lstat(mb.archive); err != nil || !st.Mode().IsRegular() {
 		f.Detail = "the pre-update archive is missing"
 		return f, nil
 	}
-	scratch, err := os.MkdirTemp(dir, "inspect-")
+	m, err := authenticateArchive(ctx, clk, version, mb)
 	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(scratch)
-	m, err := backup.RestoreUpdate(ctx, backup.RestoreOptions{Database: filepath.Join(scratch, "database"), From: archive, KEKFile: key, KEKVersion: cfg.KEKVersion, Clock: clk}, t.Instance, t.Version)
-	if err != nil {
+		if !errors.Is(err, errArchiveUnusable) {
+			return nil, err
+		}
 		f.Detail = "the pre-update archive could not be authenticated for this instance and version"
 		return f, nil
 	}
 	f.ArchiveOK, f.ArchiveInstance, f.ArchiveVersion, f.ArchiveSchema, f.ArchiveHeadSeq = true, m.InstanceID, m.ServerVersion, m.SchemaVersion, m.ChainHead.Seq
-	classifyLive(ctx, cfg.Database, archiveHead{m.InstanceID, m.SchemaVersion, m.ChainHead.Seq, m.ChainHead.Hash}, f)
+	classifyLive(ctx, mb.database, archiveHead{m.InstanceID, m.SchemaVersion, m.ChainHead.Seq, m.ChainHead.Hash}, f)
 	return f, nil
+}
+
+var errArchiveUnusable = errors.New("the pre-update archive could not be authenticated for this instance and version")
+
+// authenticateArchive restores the member's archive into a scratch directory
+// beside it, which is removed again: the archive opens with its key, names the
+// member's instance and the previous version, and its database, schema and
+// audit anchor verify. Nothing live is read or changed. A failure to make the
+// scratch directory is returned as it is; every other failure is
+// errArchiveUnusable.
+func authenticateArchive(ctx context.Context, clk clock.Clock, version string, mb fileMember) (backup.Manifest, error) {
+	scratch, err := os.MkdirTemp(mb.dir, "inspect-")
+	if err != nil {
+		return backup.Manifest{}, err
+	}
+	defer os.RemoveAll(scratch)
+	m, err := backup.RestoreUpdate(ctx, backup.RestoreOptions{Database: filepath.Join(scratch, "database"), From: mb.archive, KEKFile: mb.key, KEKVersion: mb.kekVersion, Clock: clk}, mb.instance, version)
+	if err != nil {
+		return m, errArchiveUnusable
+	}
+	return m, nil
 }
 
 // archiveHead is what the live database is compared with: the instance, the
@@ -279,11 +349,20 @@ func classifyLive(ctx context.Context, path string, a archiveHead, f *Facts) {
 		return
 	}
 	_ = q.QueryRowContext(ctx, `SELECT seq,hash FROM audit_log WHERE seq=?`, a.Seq).Scan(&head, &at)
-	// Only the offline restore's erasure records after its rollback marker are
-	// part of the rollback. A deletion by the candidate is always a new record.
-	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE seq>? AND action NOT IN ('update.rollback_restored','backup.created')
-		AND NOT (seq > (SELECT coalesce(min(seq),9223372036854775807) FROM audit_log WHERE seq>? AND action='update.rollback_restored')
-		AND actor='system:erasure' AND action IN ('key.erasure_reapplied','key.erasure_preserved'))`, a.Seq, a.Seq).Scan(&extra); err != nil {
+	// markUpdateRollback can append one metrics revocation between the
+	// archived head and its marker in the same transaction. A later
+	// revocation is new work, even if it has the same actor and action.
+	// Erasure reconciliation, by contrast, follows the rollback marker.
+	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM audit_log AS e
+		WHERE e.seq > ?1 AND e.action NOT IN ('update.rollback_restored','backup.created')
+		AND NOT (e.seq = ?1+1 AND e.prev_hash = ?2 AND e.actor='system:update'
+			AND e.action='metrics.token_revoked' AND e.object_type='system' AND e.object_id='metrics' AND e.outcome='ok' AND e.detail='{}'
+			AND EXISTS (SELECT 1 FROM audit_log AS m WHERE m.seq=e.seq+1 AND m.prev_hash=e.hash
+				AND m.actor='system:update' AND m.action='update.rollback_restored' AND m.outcome='ok'
+				AND m.object_type='instance' AND m.object_id=?3
+				AND json_extract(m.detail,'$.fork_head_seq')=?1 AND json_extract(m.detail,'$.fork_head_hash')=?2))
+		AND NOT (e.seq > (SELECT coalesce(min(seq),9223372036854775807) FROM audit_log WHERE seq>?1 AND action='update.rollback_restored')
+		AND e.actor='system:erasure' AND e.action IN ('key.erasure_reapplied','key.erasure_preserved'))`, a.Seq, a.Hash, a.Instance).Scan(&extra); err != nil {
 		return
 	}
 	switch {
@@ -354,17 +433,34 @@ func readReceipt(work string) (restoreReceipt, bool, error) {
 // crash is idempotent: a generation whose staged database has not yet been
 // published is finished, never replaced.
 func rollbackFiles(ctx context.Context, clk clock.Clock, cfg app.Config, t transaction, dir, archive, key string) error {
-	work, gen := workDirectory(dir)
-	if rec, have, err := readReceipt(work); err != nil {
+	m := combinedMember(cfg, t, dir, archive, key)
+	work, rec, err := stageFile(ctx, clk, t.Version, m)
+	if err != nil {
 		return err
+	}
+	if err = publishFile(m, work, rec); err != nil {
+		return err
+	}
+	return proveFile(ctx, m, rec)
+}
+
+// stageFile is the first half of a member's rollback and changes no live file:
+// it chooses the generation (see rollbackFiles), and makes sure that the
+// generation holds a complete, authenticated restore and its restore-ready
+// receipt. A restore staged earlier and not yet published is resumed, never
+// replaced.
+func stageFile(ctx context.Context, clk clock.Clock, version string, m fileMember) (string, restoreReceipt, error) {
+	work, gen := workDirectory(m.dir)
+	if rec, have, err := readReceipt(work); err != nil {
+		return work, rec, err
 	} else if have {
 		published, err := restorePublished(work, rec)
 		if err != nil {
-			return err
+			return work, rec, err
 		}
 		_, e := os.Lstat(filepath.Join(work, "failed.db"))
 		if e != nil && !errors.Is(e, fs.ErrNotExist) {
-			return e
+			return work, rec, e
 		}
 		// A generation whose staged database has been published is done, whether or
 		// not it had a live file to set aside: if the live database is not that
@@ -374,7 +470,7 @@ func rollbackFiles(ctx context.Context, clk clock.Clock, cfg app.Config, t trans
 		// absent makes a new generation then.
 		classify := func() string {
 			f := &Facts{}
-			classifyLive(ctx, cfg.Database, rec.Head, f)
+			classifyLive(ctx, m.database, rec.Head, f)
 			return f.Class
 		}
 		again := false
@@ -386,18 +482,21 @@ func rollbackFiles(ctx context.Context, clk clock.Clock, cfg app.Config, t trans
 			again = class != "backup" && class != "missing"
 		}
 		if again {
-			work = filepath.Join(dir, "g"+strconv.Itoa(gen+1))
+			work = filepath.Join(m.dir, "g"+strconv.Itoa(gen+1))
 			if err := os.Mkdir(work, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-				return err
+				return work, rec, err
 			}
 		}
 	}
-	rec, err := restoreIn(ctx, clk, cfg, t, work, archive, key)
-	if err != nil {
-		return err
-	}
+	rec, err := stageIn(ctx, clk, version, m, work)
+	return work, rec, err
+}
+
+// proveFile ends every member's rollback, whether it did the work or found it
+// done: the live database must be the archive's.
+func proveFile(ctx context.Context, m fileMember, rec restoreReceipt) error {
 	f := &Facts{}
-	classifyLive(ctx, cfg.Database, rec.Head, f)
+	classifyLive(ctx, m.database, rec.Head, f)
 	if f.Class != "backup" {
 		return errors.New("the restored database does not match the pre-update archive")
 	}
@@ -405,7 +504,7 @@ func rollbackFiles(ctx context.Context, clk clock.Clock, cfg app.Config, t trans
 }
 
 // restorePublished says that the generation's staged database has been moved to
-// the live path: restoreIn publishes the staged database last, so its absence
+// the live path: publishFile publishes the staged database last, so its absence
 // from the staging directory is the sign that the restore was completed.
 func restorePublished(work string, rec restoreReceipt) (bool, error) {
 	_, err := os.Lstat(filepath.Join(work, rec.Stage, "database"))
@@ -418,11 +517,11 @@ func restorePublished(work string, rec restoreReceipt) (bool, error) {
 	return false, nil
 }
 
-func restoreIn(ctx context.Context, clk clock.Clock, cfg app.Config, t transaction, dir, archive, key string) (restoreReceipt, error) {
-	var rec restoreReceipt
-	// The marker points at one complete authenticated restore alongside the live
-	// database. Before the marker is written the live DB is untouched. An
-	// authenticated extension of the live ledger may already be durable.
+// stageIn makes the generation directory dir hold one complete authenticated
+// restore and the marker that points at it, beside the live database. Before
+// the marker is written the live DB is untouched. An authenticated extension
+// of the live ledger may already be durable.
+func stageIn(ctx context.Context, clk clock.Clock, version string, mb fileMember, dir string) (restoreReceipt, error) {
 	marker := filepath.Join(dir, "restore-ready")
 	rec, have, err := readReceipt(dir)
 	if err != nil {
@@ -434,7 +533,7 @@ func restoreIn(ctx context.Context, clk clock.Clock, cfg app.Config, t transacti
 			return rec, e
 		}
 		db := filepath.Join(stage, "database")
-		m, e := backup.RestoreUpdate(ctx, backup.RestoreOptions{Database: db, RollbackDatabase: cfg.Database, From: archive, KEKFile: key, KEKVersion: cfg.KEKVersion, Clock: clk}, t.Instance, t.Version)
+		m, e := backup.RestoreUpdate(ctx, backup.RestoreOptions{Database: db, RollbackDatabase: mb.database, From: mb.archive, KEKFile: mb.key, KEKVersion: mb.kekVersion, Clock: clk}, mb.instance, version)
 		if e != nil {
 			return rec, e
 		}
@@ -443,61 +542,64 @@ func restoreIn(ctx context.Context, clk clock.Clock, cfg app.Config, t transacti
 		if e == nil {
 			e = writeReceipt(dir, marker, raw)
 		}
-		if e != nil {
+		return rec, e
+	}
+	db := filepath.Join(dir, rec.Stage, "database")
+	if published, e := restorePublished(dir, rec); e != nil {
+		return rec, e
+	} else if !published {
+		if e = backup.ResumeUpdateErasures(ctx, backup.RestoreOptions{Database: db, RollbackDatabase: mb.database, KEKFile: mb.key, KEKVersion: mb.kekVersion, Clock: clk}); e != nil {
 			return rec, e
 		}
 	}
-	name := rec.Stage
-	stage := filepath.Join(dir, name)
-	if have {
-		db := filepath.Join(stage, "database")
-		if published, e := restorePublished(dir, rec); e != nil {
-			return rec, e
-		} else if !published {
-			if e = backup.ResumeUpdateErasures(ctx, backup.RestoreOptions{Database: db, RollbackDatabase: cfg.Database, KEKFile: key, KEKVersion: cfg.KEKVersion, Clock: clk}); e != nil {
-				return rec, e
-			}
-		}
-	}
+	return rec, nil
+}
+
+// publishFile is the second half of a member's rollback: it moves the live
+// files of the database aside (once: a file already set aside is never
+// replaced) and then publishes the staged anchor and database, the database
+// last. Every step is a durable rename that a re-entry recognises.
+func publishFile(mb fileMember, dir string, rec restoreReceipt) error {
+	stage := filepath.Join(dir, rec.Stage)
 	for _, suffix := range []string{"-wal", "-shm", "-journal", ".audit-anchor", ""} {
 		previous := filepath.Join(dir, "failed.db"+suffix)
-		live := cfg.Database + suffix
-		if _, err = os.Lstat(previous); errors.Is(err, fs.ErrNotExist) {
+		live := mb.database + suffix
+		if _, err := os.Lstat(previous); errors.Is(err, fs.ErrNotExist) {
 			// If a previous crash already published this restored file but left no
 			// original file, do not move the restored file aside on re-entry.
 			if suffix == "" || suffix == ".audit-anchor" {
 				if _, e := os.Lstat(filepath.Join(stage, "database"+suffix)); errors.Is(e, fs.ErrNotExist) {
 					continue
 				} else if e != nil {
-					return rec, e
+					return e
 				}
 			}
 			if _, e := os.Lstat(live); e == nil {
 				if e = durableMove(live, previous); e != nil {
-					return rec, e
+					return e
 				}
 			} else if !errors.Is(e, fs.ErrNotExist) {
-				return rec, e
+				return e
 			}
 		} else if err != nil {
-			return rec, err
+			return err
 		}
 	}
 	for _, suffix := range []string{".audit-anchor", ""} {
-		from, to := filepath.Join(stage, "database"+suffix), cfg.Database+suffix
-		if _, err = os.Lstat(from); errors.Is(err, fs.ErrNotExist) {
+		from, to := filepath.Join(stage, "database"+suffix), mb.database+suffix
+		if _, err := os.Lstat(from); errors.Is(err, fs.ErrNotExist) {
 			if st, e := os.Lstat(to); e != nil || !st.Mode().IsRegular() {
-				return rec, errors.New("restore result cannot be confirmed")
+				return errors.New("restore result cannot be confirmed")
 			}
 		} else if err != nil {
-			return rec, err
+			return err
 		} else if _, e := os.Lstat(to); !errors.Is(e, fs.ErrNotExist) {
-			return rec, errors.New("restored data destination is not empty")
+			return errors.New("restored data destination is not empty")
 		} else if e = durableMove(from, to); e != nil {
-			return rec, e
+			return e
 		}
 	}
-	return rec, nil
+	return nil
 }
 
 func writeReceipt(dir, to string, data []byte) error {
@@ -520,10 +622,26 @@ func durableMove(from, to string) error {
 	if err := os.Rename(from, to); err != nil {
 		return err
 	}
-	return errors.Join(syncDir(filepath.Dir(from)), syncDir(filepath.Dir(to)))
+	if err := errors.Join(syncDir(filepath.Dir(from)), syncDir(filepath.Dir(to))); err != nil {
+		return err
+	}
+	if hook := afterMove.Load(); hook != nil {
+		return (*hook)(to)
+	}
+	return nil
 }
 
+// afterMove is nil outside tests. A test sets it once to stop the helper right
+// after a chosen durable rename, as a crash at that point would.
+var afterMove atomic.Pointer[func(to string) error]
+
 func syncDir(dir string) error {
+	// The helper runs on Linux. Windows FlushFileBuffers does not take a
+	// directory handle; there the tests of the file logic run without it, as
+	// the backup package does.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	f, err := os.Open(dir)
 	if err != nil {
 		return err
