@@ -986,3 +986,244 @@ func TestEmbeddedBridgeKnowsTheAgentProofAction(t *testing.T) {
 		t.Fatalf("agent_proof before a lease = %+v, %v", reply, err)
 	}
 }
+
+func TestUpdateTempNameIsExact(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]bool{
+		".agent-update-1": true, ".agent-update-4294967295": true, ".agent-update-0123456789": true,
+		".agent-update-": false, ".agent-update-12a": false, ".agent-update-123.tmp": false, ".agent-update-12345678901": false,
+		"agent-update-123": false, "x.agent-update-1": false, ".AGENT-UPDATE-1": false, ".agent-update- 1": false,
+		"agent-update.json": false, "agent-update-ack": false, "agent-update-refusal": false, "agent-request-history.json.tmp": false,
+	} {
+		if updateTempName(name) != want {
+			t.Errorf("%q: want %v", name, want)
+		}
+	}
+	// What writeUpdateFile really creates matches.
+	dir := t.TempDir()
+	temp, err := os.CreateTemp(dir, updateTempPrefix+"*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := temp.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !updateTempName(filepath.Base(temp.Name())) {
+		t.Fatalf("%s is not recognised", filepath.Base(temp.Name()))
+	}
+}
+
+// An interrupted protected write leaves its random temporary file beside the
+// target. After the state directory passed validation, the cleanup removes
+// such files from it, and nothing else: no lookalike, nothing below, nothing a
+// link leads to, and no file somebody still has open. (A directory or link in
+// the real state directory already fails validation; startState covers that.)
+func TestCleanupAfterValidationRemovesInterruptedUpdateTemps(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	state, outside := filepath.Join(root, "state"), filepath.Join(root, "outside")
+	for _, dir := range []string{state, outside, filepath.Join(state, ".agent-update-5"), filepath.Join(state, "agent-code")} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("invented"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := []string{".agent-update-123", ".agent-update-4294967295"}
+	kept := []string{".agent-update-", ".agent-update-12a", ".agent-update-123.tmp", ".agent-update-12345678901", "agent-update-123",
+		"agent-update.json", "agent-update-ack", "agent-request-history.json.tmp", ".agent-update-5/inside", "agent-code/.agent-update-9"}
+	for _, name := range append(slices.Clone(gone), kept...) {
+		write(filepath.Join(state, filepath.FromSlash(name)))
+	}
+	// A hard link to a file elsewhere and a junction to a directory elsewhere.
+	write(filepath.Join(outside, "keep.bin"))
+	if err := os.Link(filepath.Join(outside, "keep.bin"), filepath.Join(state, ".agent-update-7")); err != nil {
+		t.Fatal(err)
+	}
+	junction := filepath.Join(state, ".agent-update-8")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", junction, outside).CombinedOutput(); err != nil {
+		t.Fatalf("mklink: %v %s", err, out)
+	}
+	// A temporary file that is still being written.
+	inUse := filepath.Join(state, ".agent-update-6")
+	open, err := os.OpenFile(inUse, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var logs []string
+	cleanStateTemps(agentPaths{state: state}, openMigrationLock, func(code string) { logs = append(logs, code) })
+	if !slices.Equal(logs, []string{"update_temp_cleanup_failed"}) {
+		t.Fatalf("logs %v, want one cleanup failure", logs)
+	}
+	for _, name := range gone {
+		if _, err := os.Lstat(filepath.Join(state, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was left: %v", name, err)
+		}
+	}
+	for _, name := range append(kept, ".agent-update-6", ".agent-update-7", ".agent-update-8") {
+		if _, err := os.Lstat(filepath.Join(state, filepath.FromSlash(name))); err != nil {
+			t.Errorf("%s was removed: %v", name, err)
+		}
+	}
+	if info, err := os.Lstat(junction); err != nil || info.Mode()&os.ModeIrregular == 0 && info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the junction changed: %v, %v", info, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(outside, "keep.bin")); err != nil || string(raw) != "invented" {
+		t.Errorf("the file behind the links changed: %q, %v", raw, err)
+	}
+	if _, err := open.Write([]byte("still writing")); err != nil {
+		t.Fatalf("the writer lost its file: %v", err)
+	}
+
+	// Once the writer is gone, the next start removes its leftover. The
+	// directory and the links stay refused.
+	if err := open.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logs = nil
+	cleanStateTemps(agentPaths{state: state}, openMigrationLock, func(code string) { logs = append(logs, code) })
+	if _, err := os.Lstat(inUse); !errors.Is(err, os.ErrNotExist) || !slices.Equal(logs, []string{"update_temp_cleanup_failed"}) {
+		t.Fatalf("after the writer closed: %v, logs %v", err, logs)
+	}
+	if err := os.Remove(junction); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(state, ".agent-update-7")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(state, ".agent-update-5")); err != nil {
+		t.Fatal(err)
+	}
+	logs = nil
+	cleanStateTemps(agentPaths{state: state}, openMigrationLock, func(code string) { logs = append(logs, code) })
+	if len(logs) != 0 {
+		t.Fatalf("a clean directory logged %v", logs)
+	}
+	// Without the directory there is no lock to take: nothing is tried and
+	// the sweep is deferred.
+	cleanStateTemps(agentPaths{state: filepath.Join(root, "missing")}, openMigrationLock, func(code string) { logs = append(logs, code) })
+	if !slices.Equal(logs, []string{"update_temp_cleanup_deferred"}) {
+		t.Fatalf("a missing directory logged %v", logs)
+	}
+}
+
+// startStateFixture is a state directory with two eligible leftovers.
+func startStateFixture(t *testing.T) (agentPaths, []string) {
+	t.Helper()
+	state := t.TempDir()
+	var temps []string
+	for _, name := range []string{".agent-update-11", ".agent-update-22"} {
+		path := filepath.Join(state, name)
+		if err := os.WriteFile(path, []byte("invented"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		temps = append(temps, path)
+	}
+	return agentPaths{state: state}, temps
+}
+
+// The service start validates the state tree first and stays fail-closed: a
+// rejected tree stops the start before any cleanup, without a cleanup event.
+func TestStartStateStopsBeforeCleanupOnAnInvalidTree(t *testing.T) {
+	t.Parallel()
+	p, temps := startStateFixture(t)
+	refused := errors.New("invented: state tree refused")
+	var logs []string
+	locked := false
+	err := startState(p, func(agentPaths) error { return refused },
+		func(string) (func(), error) { locked = true; return func() {}, nil },
+		func(code string) { logs = append(logs, code) })
+	if !errors.Is(err, refused) || locked || len(logs) != 0 {
+		t.Fatalf("start = %v, lock tried %v, logs %v", err, locked, logs)
+	}
+	for _, path := range temps {
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("a rejected tree was cleaned: %v", err)
+		}
+	}
+}
+
+// A valid tree with one busy temporary file: the cleanup logs once, removes
+// the other leftover and the start continues. The busy file is held by a
+// reader that would even allow deletion: the cleanup shares nothing, so any
+// other handle keeps the file.
+func TestStartStateContinuesPastABusyTemp(t *testing.T) {
+	t.Parallel()
+	p, temps := startStateFixture(t)
+	name, err := windows.UTF16PtrFromString(temps[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := windows.CreateFile(name, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	validated := false
+	err = startState(p, func(agentPaths) error { validated = true; return nil }, openMigrationLock,
+		func(code string) { logs = append(logs, code) })
+	if err != nil || !validated || !slices.Equal(logs, []string{"update_temp_cleanup_failed"}) {
+		t.Fatalf("start = %v, validated %v, logs %v", err, validated, logs)
+	}
+	if _, err := os.Lstat(temps[0]); err != nil {
+		t.Fatalf("the file a reader holds was removed: %v", err)
+	}
+	if _, err := os.Lstat(temps[1]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the other leftover stayed: %v", err)
+	}
+	if err := windows.CloseHandle(reader); err != nil {
+		t.Fatal(err)
+	}
+	logs = nil
+	if err := startState(p, func(agentPaths) error { return nil }, openMigrationLock, func(code string) { logs = append(logs, code) }); err != nil || len(logs) != 0 {
+		t.Fatalf("next start = %v, logs %v", err, logs)
+	}
+	if _, err := os.Lstat(temps[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the released leftover stayed: %v", err)
+	}
+}
+
+// Whoever holds the install lock may have closed a temporary file it is about
+// to rename. The cleanup tries the lock once, never waits, and defers the
+// sweep to the next start. A later pass with the lock free removes the files.
+func TestUpdateTempCleanupDefersWhileTheInstallLockIsHeld(t *testing.T) {
+	t.Parallel()
+	p, temps := startStateFixture(t)
+	release, err := openMigrationLock(filepath.Join(p.state, installLockName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cleanStateTemps(p, openMigrationLock, func(code string) { logs = append(logs, code) })
+	}()
+	// A blocking attempt would never return while the lock is held here.
+	<-done
+	if !slices.Equal(logs, []string{"update_temp_cleanup_deferred"}) {
+		t.Fatalf("logs %v, want one deferral", logs)
+	}
+	for _, path := range temps {
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("a deferred sweep removed %s: %v", path, err)
+		}
+	}
+	release()
+	logs = nil
+	cleanStateTemps(p, openMigrationLock, func(code string) { logs = append(logs, code) })
+	if len(logs) != 0 {
+		t.Fatalf("the later pass logged %v", logs)
+	}
+	for _, path := range temps {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the later pass left %s: %v", path, err)
+		}
+	}
+}

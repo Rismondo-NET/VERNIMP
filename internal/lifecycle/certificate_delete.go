@@ -310,6 +310,15 @@ func (s *Service) deleteCertificateKeys(ctx context.Context, tx *sql.Tx, actor s
 func (s *Service) certificateDeletionScope(ctx context.Context, q store.Querier, c store.Certificate) (approval.Scope, error) {
 	scope := approval.Scope{Action: approval.ActionCertificateDelete, Certificate: c.ID, CAProfile: c.CAProfileID}
 	if s.Monitor == nil {
+		// Only the monitor knows the root that signed a manual version. Without
+		// it a manual certificate's scope is unknown, never lab by default.
+		ca, err := store.GetCAProfile(ctx, q, c.CAProfileID)
+		if err != nil {
+			return scope, err
+		}
+		if ca.Source == store.CASourceManual {
+			return scope, errors.New("the roots of manual versions cannot be checked: the monitor is not available")
+		}
 		return scope, nil
 	}
 	versions, err := store.ListVersions(ctx, q, c.ID)

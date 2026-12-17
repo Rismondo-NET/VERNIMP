@@ -404,7 +404,7 @@
     if (idle) {
       if (settled) {
         [tone, words] = STATE['Up to date'];
-        if (real(s.changedAt)) checked = [checked, `Updated to ${s.installedVersion} ${when(s.changedAt)}`];
+        if (real(s.changedAt)) checked = [checked, html`Updated to ${s.installedVersion} ${when(s.changedAt)}`];
       }
       if (s.checkCauseCode === DEVELOPMENT_TRUST) [tone, words] = ['info', 'Managed updates unavailable'];
       else if (checkCause) [tone, words] = ['warning', 'Could not check for updates'];

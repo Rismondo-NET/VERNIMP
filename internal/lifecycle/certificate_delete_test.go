@@ -420,3 +420,17 @@ func TestDeleteCertificateInProductionSpendsItsApproval(t *testing.T) {
 		}
 	}
 }
+
+// Without the monitor nobody can tell whether the root that signed a manual
+// version is production, so such a deletion is refused rather than taken as lab.
+func TestDeleteCertificateOfAManualCANeedsTheMonitor(t *testing.T) {
+	t.Parallel()
+	r := archivedCertificate(t)
+	r.exec(`UPDATE ca_profiles SET source=? WHERE id='ca'`, store.CASourceManual)
+	admin := r.as(authz.Admin)
+	err := admin.DeleteCertificate(r.confirmedPerson(false), gone, r.review())
+	if err == nil || !strings.Contains(err.Error(), "monitor is not available") {
+		t.Fatalf("deleting a manual certificate without the monitor: %v", err)
+	}
+	r.intact()
+}

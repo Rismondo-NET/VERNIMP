@@ -26,10 +26,11 @@ type VersionIndex struct {
 }
 
 // Find returns the versions whose fingerprint or serial starts with digits, in
-// the order they were issued. A serial is also found by all of its digits when
-// they are too few for a prefix. The caller decides which certificates may be
-// seen.
-func (x *VersionIndex) Find(ctx context.Context, q Querier, digits string, prefix bool) ([]VersionMark, error) {
+// the order they were issued. A prefix needs at least minPrefix digits; for a
+// serial they are counted without its leading zeros. A serial is also found by
+// all of its digits when they are too few for a prefix. The caller decides
+// which certificates may be seen.
+func (x *VersionIndex) Find(ctx context.Context, q Querier, digits string, minPrefix int) ([]VersionMark, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	rows, err := q.QueryContext(ctx, `SELECT rowid,id,certificate_id,lower(fingerprint),lower(serial) FROM versions WHERE rowid>? ORDER BY rowid`, x.last)
@@ -50,9 +51,10 @@ func (x *VersionIndex) Find(ctx context.Context, q Querier, digits string, prefi
 	}
 	// A serial is stored without leading zeros, and shown with them elsewhere.
 	serial := strings.TrimLeft(digits, "0")
+	fingerprintPrefix, serialPrefix := len(digits) >= minPrefix, serial != "" && len(serial) >= minPrefix
 	var out []VersionMark
 	for _, m := range x.marks {
-		if prefix && (strings.HasPrefix(m.Fingerprint, digits) || serial != "" && strings.HasPrefix(m.Serial, serial)) || serial != "" && m.Serial == serial {
+		if fingerprintPrefix && strings.HasPrefix(m.Fingerprint, digits) || serialPrefix && strings.HasPrefix(m.Serial, serial) || serial != "" && m.Serial == serial {
 			out = append(out, m)
 		}
 	}
@@ -108,11 +110,6 @@ func WatchedEndpoints(ctx context.Context, q Querier) ([]WatchedEndpoint, error)
 		out = append(out, e)
 	}
 	return out, rows.Err()
-}
-
-// RecentApprovalIDs returns the newest approvals first, at most SearchRecent.
-func RecentApprovalIDs(ctx context.Context, q Querier) ([]string, error) {
-	return texts(ctx, q, `SELECT id FROM approvals ORDER BY rowid DESC LIMIT ?`, SearchRecent)
 }
 
 // RequestSummary is a certificate request without its CSR and progress.

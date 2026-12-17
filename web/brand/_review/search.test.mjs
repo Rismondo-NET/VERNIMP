@@ -219,6 +219,17 @@ await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
   await close();
   phase('team');
 
+  // Viewers and operators are not told that settings or archived certificates are searched.
+  for (const role of ['viewer', 'operator']) {
+    await serve({ session: { ...session, user: { ...session.user, role } } });
+    await load('#certificates', 'Certificates');
+    await open();
+    assert.match(await page.text('#task-scope'), /what VERNIMP manages, except settings and archived certificates\./, role);
+    // The digit rule matches the server: a short complete serial is found, leading zeros make no prefix.
+    assert.match(await page.text('#task-scope'), /Enter a complete serial number, or the first 8 or more digits of a serial number or fingerprint\. Leading zeros of a serial number are not counted\./, role);
+    await close();
+  }
+
   // The alerts drawer: nothing open, only cleared ones, and a list.
   const alert = (id, cleared) => ({ id, objectType: 'certificate', objectId: 'cert_portal', objectName: 'Customer portal', condition: 'needs_attention', severity: 'error', title: 'Customer portal could not be renewed',
     message: 'The CA refused the order.', state: 'open', openedAt: at, updatedAt: at, occurrences: 1, ...(cleared ? { cleared: true } : {}) });
