@@ -33,7 +33,7 @@ type Sealed struct {
 
 // Vault seals and opens secrets. Create it with New or Load.
 type Vault struct {
-	keys    map[uint32][]byte
+	keys    map[uint32]Secret
 	current uint32
 }
 
@@ -42,9 +42,7 @@ func New(version uint32, kek []byte) (*Vault, error) {
 	if len(kek) != KeySize {
 		return nil, fmt.Errorf("vault: key-encryption key must be %d bytes, got %d", KeySize, len(kek))
 	}
-	k := make([]byte, KeySize)
-	copy(k, kek)
-	return &Vault{keys: map[uint32][]byte{version: k}, current: version}, nil
+	return &Vault{keys: map[uint32]Secret{version: NewSecret(kek)}, current: version}, nil
 }
 
 // Load reads the key-encryption key from path. The file holds exactly 32 raw
@@ -72,11 +70,21 @@ func (v *Vault) AddKey(version uint32, kek []byte) error {
 	if len(kek) != KeySize {
 		return errors.New("vault: bad key size")
 	}
-	k := make([]byte, KeySize)
-	copy(k, kek)
-	v.keys[version] = k
+	v.keys[version] = NewSecret(kek)
 	return nil
 }
+
+// Zero destroys an unpublished or retired vault. The owner must first drain
+// all users; like AddKey this must not race readers.
+func (v *Vault) Zero() {
+	for _, key := range v.keys {
+		key.Zero()
+	}
+	clear(v.keys)
+}
+
+// Format keeps even diagnostic formatting from inspecting key material.
+func (Vault) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte("[redacted]")) }
 
 // MAC returns a keyed digest (HMAC-SHA-256) of data, under a key derived from
 // the current key-encryption key for this one purpose. It is for recognising a
@@ -91,7 +99,7 @@ func (v *Vault) MAC(purpose string, data []byte) ([]byte, error) {
 	if !ok || purpose == "" {
 		return nil, errors.New("vault: no key or no purpose for a keyed digest")
 	}
-	key, err := hkdf.Key(sha256.New, kek, nil, "vernimp keyed digest: "+purpose, KeySize)
+	key, err := hkdf.Key(sha256.New, kek.Reveal(), nil, "vernimp keyed digest: "+purpose, KeySize)
 	if err != nil {
 		return nil, fmt.Errorf("vault: derive digest key: %w", err)
 	}
@@ -161,7 +169,7 @@ func (v *Vault) Seal(objectID, purpose string, s Secret) (Sealed, error) {
 		return Sealed{}, err
 	}
 	defer zero(dek)
-	wrapped, err := gcmSeal(v.keys[v.current], dek, ad)
+	wrapped, err := gcmSeal(v.keys[v.current].Reveal(), dek, ad)
 	if err != nil {
 		return Sealed{}, err
 	}
@@ -179,7 +187,7 @@ func (v *Vault) Open(objectID, purpose string, sl Sealed) (Secret, error) {
 		return Secret{}, ErrOpen
 	}
 	ad := aad(objectID, purpose, sl.KeyVersion)
-	dek, err := gcmOpen(kek, sl.WrappedDEK, ad)
+	dek, err := gcmOpen(kek.Reveal(), sl.WrappedDEK, ad)
 	if err != nil {
 		return Secret{}, ErrOpen
 	}
@@ -193,15 +201,15 @@ func (v *Vault) Open(objectID, purpose string, sl Sealed) (Secret, error) {
 	return s, nil
 }
 
-// Rewrap re-seals only the data key under the current key version. The secret
-// itself is not decrypted into the caller's memory beyond the data key.
+// Rewrap keeps the data key, but re-encrypts both boxes because both bind
+// the key version. Plaintext stays inside this call and is wiped on return.
 func (v *Vault) Rewrap(objectID, purpose string, sl Sealed) (Sealed, error) {
 	kek, ok := v.keys[sl.KeyVersion]
 	if !ok {
 		return Sealed{}, ErrOpen
 	}
 	oldAD := aad(objectID, purpose, sl.KeyVersion)
-	dek, err := gcmOpen(kek, sl.WrappedDEK, oldAD)
+	dek, err := gcmOpen(kek.Reveal(), sl.WrappedDEK, oldAD)
 	if err != nil {
 		return Sealed{}, ErrOpen
 	}
@@ -214,7 +222,7 @@ func (v *Vault) Rewrap(objectID, purpose string, sl Sealed) (Sealed, error) {
 	}
 	defer zero(pt)
 	newAD := aad(objectID, purpose, v.current)
-	wrapped, err := gcmSeal(v.keys[v.current], dek, newAD)
+	wrapped, err := gcmSeal(v.keys[v.current].Reveal(), dek, newAD)
 	if err != nil {
 		return Sealed{}, err
 	}
