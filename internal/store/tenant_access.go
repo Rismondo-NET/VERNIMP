@@ -43,28 +43,28 @@ type DirectoryClaim struct{ Source, Kind, Value string }
 
 type TenantRoleMapping struct {
 	DirectoryClaim
-	Target, Role string
-	Created      time.Time
+	Target, DisplayName, Role string
+	Created                   time.Time
 }
 
 // Both save limits and the insert share a write statement. A platform mapping
 // counts toward the installation limit but is not a tenant mapping.
 func CreateTenantRoleMapping(ctx context.Context, q Querier, m TenantRoleMapping) error {
-	return platformChange(q.ExecContext(ctx, `INSERT INTO tenant_role_mappings(target,tenant_id,source,kind,value,role,created_ms)
-		SELECT ?,nullif(?,'platform'),?,?,?,?,? WHERE (SELECT count(*) FROM tenant_role_mappings)<1024
+	return platformChange(q.ExecContext(ctx, `INSERT INTO tenant_role_mappings(target,tenant_id,source,kind,value,display_name,role,created_ms)
+		SELECT ?,nullif(?,'platform'),?,?,?,?,?,? WHERE (SELECT count(*) FROM tenant_role_mappings)<1024
 		AND (?='platform' OR (EXISTS(SELECT 1 FROM tenants WHERE id=? AND state<>'deleted')
 		AND (SELECT count(*) FROM tenant_role_mappings WHERE target=?)<32))`,
-		m.Target, m.Target, m.Source, m.Kind, m.Value, m.Role, Ms(m.Created), m.Target, m.Target, m.Target))
+		m.Target, m.Target, m.Source, m.Kind, m.Value, m.DisplayName, m.Role, Ms(m.Created), m.Target, m.Target, m.Target))
 }
 
 func ListTenantRoleMappings(ctx context.Context, q Querier, target string) ([]TenantRoleMapping, error) {
 	return platformList(ctx, q, func(r platformRow) (TenantRoleMapping, error) {
 		var m TenantRoleMapping
 		var created int64
-		err := r.Scan(&m.Target, &m.Source, &m.Kind, &m.Value, &m.Role, &created)
+		err := r.Scan(&m.Target, &m.Source, &m.Kind, &m.Value, &m.DisplayName, &m.Role, &created)
 		m.Created = T(created)
 		return m, err
-	}, `SELECT target,source,kind,value,role,created_ms FROM tenant_role_mappings WHERE target=? ORDER BY source,kind,value`, target)
+	}, `SELECT target,source,kind,value,display_name,role,created_ms FROM tenant_role_mappings WHERE target=? ORDER BY source,kind,value`, target)
 }
 
 func RemoveTenantRoleMapping(ctx context.Context, q Querier, target string, c DirectoryClaim) error {

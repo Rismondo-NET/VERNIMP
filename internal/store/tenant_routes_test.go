@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -11,6 +12,12 @@ import (
 func TestTenantRoutesAndClaims(t *testing.T) {
 	db := platformFixture(t)
 	ctx, q := t.Context(), db.SQL()
+	if err := CreateTenantRoute(ctx, q, TenantRoute{Kind: "agent_host", TenantID: "a", Created: T(2)}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("zero digest: %v", err)
+	}
+	if err := CreateDeviceClaim(ctx, q, DeviceClaim{TenantID: "a", Created: T(2)}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("zero MAC: %v", err)
+	}
 	kinds := []string{"agent_host", "enrollment_code", "bulk_code", "enrollment_receipt", "device_code", "mcp_token", "metrics_token", "acme_profile", "issuing_ca"}
 	for _, kind := range kinds {
 		digest := sha256.Sum256([]byte(kind))
@@ -58,6 +65,51 @@ func TestTenantRoutesAndClaims(t *testing.T) {
 	platformOK(t, CreateDeviceClaim(ctx, q, c))
 }
 
+func TestTenantTombstoneDependencies(t *testing.T) {
+	db := platformFixture(t)
+	ctx, q := t.Context(), db.SQL()
+	platformOK(t, CreateUser(ctx, q, User{ID: "u", Username: "example", Role: "viewer", Created: T(1)}))
+	platformOK(t, CreateTenantMember(ctx, q, TenantMember{"u", "b", "viewer", T(2)}))
+	platformOK(t, CreateTenantRoleMapping(ctx, q, TenantRoleMapping{DirectoryClaim{"ldap", "group", "g"}, "b", "Readers", "viewer", T(2)}))
+	platformOK(t, CreateTenantKey(ctx, q, "b", 1, testEnvelope(t, 1), T(2)))
+	route := TenantRoute{"agent_host", "b", sha256.Sum256([]byte("example")), T(2)}
+	platformOK(t, CreateTenantRoute(ctx, q, route))
+	platformOK(t, CreateDeviceClaim(ctx, q, DeviceClaim{TenantID: "b", IdentityMAC: [32]byte{7}, Created: T(2)}))
+	platformOK(t, db.Tx(ctx, func(tx *sql.Tx) error {
+		return CreateTenantNetwork(ctx, tx, TenantNetwork{"b", "", "discovery", netip.MustParsePrefix("203.0.113.0/24"), T(2)})
+	}))
+	end := T(5).Add(30 * 24 * time.Hour)
+	_, err := q.ExecContext(ctx, `INSERT INTO sessions(id_hash,user_id,csrf_hash,created_ms,expires_ms,last_seen_ms,active_tenant_id)
+		VALUES('h','u','c',3,?,3,'b')`, Ms(end)+1)
+	platformOK(t, err)
+	if id, err := LookupTenantRoute(ctx, q, route.Kind, route.Digest); err != nil || id != "b" {
+		t.Fatalf("active route: %q, %v", id, err)
+	}
+	platformOK(t, ChangeTenantState(ctx, q, "b", "active", "suspended", T(4)))
+	platformOK(t, ChangeTenantState(ctx, q, "b", "suspended", "deleting", T(5)))
+	if _, err := LookupTenantRoute(ctx, q, route.Kind, route.Digest); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleting route: %v", err)
+	}
+	tombstone := func() error {
+		return db.Tx(ctx, func(tx *sql.Tx) error { return TombstoneTenant(ctx, tx, "b", end) })
+	}
+	checkRows := func(want int) {
+		t.Helper()
+		for _, table := range []string{"tenant_keys", "tenant_members", "tenant_role_mappings", "tenant_routes", "tenant_networks", "device_claims"} {
+			if got := len(readMigrationRows(t, db, "SELECT 1 FROM "+table+" WHERE tenant_id='b'").rows); got != want {
+				t.Errorf("%s: %d rows, want %d", table, got, want)
+			}
+		}
+	}
+	if err := tombstone(); !errors.Is(err, ErrConflict) {
+		t.Fatalf("tombstone with selected session: %v", err)
+	}
+	checkRows(1)
+	migrationFixtures(t, db, `UPDATE sessions SET active_tenant_id=NULL WHERE id_hash='h'`)
+	platformOK(t, tombstone())
+	checkRows(0)
+}
+
 func TestTenantBackupSets(t *testing.T) {
 	db := platformFixture(t)
 	ctx, q := t.Context(), db.SQL()
@@ -102,7 +154,7 @@ func TestTenantBackupSets(t *testing.T) {
 	if rows, err := ListBackupSetMembers(ctx, q, "single"); err != nil || len(rows) != 1 || rows[0] != ok {
 		t.Fatal("lost archive identity after deletion")
 	}
-	if tenant, err := GetTenant(ctx, q, "b"); err != nil || tenant.BackupRetentionDays != 21 {
+	if tenant, err := GetTenant(ctx, q, "b"); err != nil || tenant.ID != "b" || tenant.State != "deleted" || tenant.BackupRetentionDays != 21 {
 		t.Fatal("lost retention policy after deletion")
 	}
 }

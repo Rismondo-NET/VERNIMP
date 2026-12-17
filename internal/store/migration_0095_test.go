@@ -32,6 +32,21 @@ func checkTableClasses(t *testing.T, db *DB) error {
 func TestPlatformTableClasses(t *testing.T) {
 	db := open(t)
 	platformOK(t, checkTableClasses(t, db))
+	// Team facts are tenant data even though their only FK is to users.
+	if tableClasses["verified_team_groups"] != tenantOnly {
+		t.Error("team verification belongs to the tenant")
+	}
+	for child, class := range tableClasses {
+		if class == tenantOnly {
+			continue
+		}
+		for _, fk := range readMigrationRows(t, db, `PRAGMA foreign_key_list("`+child+`")`).rows {
+			parent := strings.ToLower(fk[2].(string))
+			if tableClasses[parent] == tenantOnly {
+				t.Errorf("%s.%s references tenant-only table %s", child, fk[3], parent)
+			}
+		}
+	}
 	migrationFixtures(t, db, `CREATE TABLE notification_unclassified(id INTEGER PRIMARY KEY)`)
 	if err := checkTableClasses(t, db); err == nil || !strings.Contains(err.Error(), "notification_unclassified") {
 		t.Fatalf("unclassified table escaped: %v", err)
@@ -39,6 +54,11 @@ func TestPlatformTableClasses(t *testing.T) {
 }
 
 func TestPlatformSchemaUpgrade94(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { checkPlatformUpgrade94(t, false) })
+	t.Run("resume-after-0098", func(t *testing.T) { checkPlatformUpgrade94(t, true) })
+}
+
+func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 	ctx := t.Context()
 	old, err := OpenMigrationReference(ctx, 94, nil)
 	platformOK(t, err)
@@ -53,6 +73,16 @@ func TestPlatformSchemaUpgrade94(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "upgrade.db")
 	_, err = old.SQL().ExecContext(ctx, `VACUUM INTO ?`, path)
 	platformOK(t, err)
+	if interrupt {
+		partial, err := OpenExisting(ctx, path)
+		platformOK(t, err)
+		platformOK(t, partial.migrateThrough(ctx, 98, nil))
+		version, err := SchemaVersion(ctx, partial.SQL())
+		platformOK(t, partial.Close())
+		if err != nil || version != 98 {
+			t.Fatalf("interrupted schema %d: %v", version, err)
+		}
+	}
 	db, err := Open(ctx, path)
 	platformOK(t, err)
 	defer db.Close()
@@ -114,6 +144,59 @@ func TestPlatformSchemaUpgrade94(t *testing.T) {
 		t.Fatal("opened a future schema")
 	} else if !strings.Contains(err.Error(), "newer than this release") {
 		t.Fatal(err)
+	}
+}
+
+func TestPlatformStorageConstraints(t *testing.T) {
+	db := platformFixture(t)
+	// Each update starts from valid rows, including optional values in their
+	// populated state. Match CHECK errors, not a failed FK or a malformed query.
+	migrationFixtures(t, db, `UPDATE database_role SET role='tenant',tenant_id='b',platform_instance_id='instance';
+		INSERT INTO users(id,username,password_hash,role,created_ms) VALUES('u','sample','','viewer',1);
+		INSERT INTO tenant_keys VALUES('b',1,1,randomblob(60),randomblob(60),'active',1,2);
+		INSERT INTO tenant_members VALUES('u','b','b','admin',1);
+		INSERT INTO tenant_role_mappings VALUES('b','b','ldap','group','g','Team','admin',1);
+		INSERT INTO platform_verified_groups VALUES('u','ldap','group','g',1);
+		INSERT INTO tenant_routes VALUES('agent_host',randomblob(32),'b',1);
+		INSERT INTO tenant_networks VALUES('b','','heartbeat','192.0.2.0/24',1);
+		INSERT INTO device_claims VALUES(randomblob(32),'b',1);
+		INSERT INTO backup_sets VALUES('snapshot','complete',1,2);
+		INSERT INTO backup_set_members VALUES('snapshot','b','b','success','example.vbackup',randomblob(32),2)`)
+	refuse := func(query string, value any) {
+		t.Helper()
+		if _, err := db.SQL().ExecContext(t.Context(), query, value); err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
+			t.Errorf("%s (%T): expected CHECK failure, got %v", query, value, err)
+		}
+	}
+	for _, field := range []string{
+		"database_role.tenant_id", "database_role.platform_instance_id", "tenants.id", "tenants.name",
+		"tenant_members.user_id", "tenant_members.target", "tenant_role_mappings.target", "tenant_role_mappings.value",
+		"tenant_role_mappings.display_name", "platform_verified_groups.user_id", "platform_verified_groups.value",
+		"tenant_networks.prefix", "backup_sets.id", "backup_set_members.target", "backup_set_members.archive",
+	} {
+		table, column, _ := strings.Cut(field, ".")
+		for _, bad := range []any{"", " leading", "trailing ", []byte("blob")} {
+			refuse("UPDATE "+table+" SET "+column+"=?", bad)
+		}
+	}
+	refuse(`UPDATE database_role SET tenant_id=?`, "PLATFORM")
+	for table, columns := range map[string]string{
+		"tenants":                  "created_ms state_ms generation schema_version backup_retention_days",
+		"tenant_keys":              "created_ms recovery_ms version wrapping_version",
+		"tenant_members":           "created_ms",
+		"tenant_role_mappings":     "created_ms",
+		"platform_verified_groups": "verified_ms",
+		"tenant_routes":            "created_ms",
+		"tenant_networks":          "created_ms",
+		"device_claims":            "created_ms",
+		"backup_sets":              "created_ms finished_ms",
+		"backup_set_members":       "finished_ms",
+	} {
+		for _, column := range strings.Fields(columns) {
+			for _, bad := range []any{"not an integer", 1.5} {
+				refuse("UPDATE "+table+" SET "+column+"=?", bad)
+			}
+		}
 	}
 }
 

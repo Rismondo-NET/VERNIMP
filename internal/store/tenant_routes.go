@@ -15,6 +15,9 @@ type TenantRoute struct {
 }
 
 func CreateTenantRoute(ctx context.Context, q Querier, r TenantRoute) error {
+	if r.Digest == [32]byte{} {
+		return ErrConflict
+	}
 	return platformChange(q.ExecContext(ctx, `INSERT INTO tenant_routes(kind,digest,tenant_id,created_ms)
 		SELECT ?,?,id,? FROM tenants WHERE id=? AND state<>'deleted'`, r.Kind, r.Digest[:], Ms(r.Created), r.TenantID))
 }
@@ -51,6 +54,9 @@ type DeviceClaim struct {
 }
 
 func CreateDeviceClaim(ctx context.Context, q Querier, c DeviceClaim) error {
+	if c.IdentityMAC == [32]byte{} {
+		return ErrConflict
+	}
 	return platformChange(q.ExecContext(ctx, `INSERT INTO device_claims(identity_mac,tenant_id,created_ms)
 		SELECT ?,id,? FROM tenants WHERE id=? AND state<>'deleted'`, c.IdentityMAC[:], Ms(c.Created), c.TenantID))
 }

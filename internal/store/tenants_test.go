@@ -39,7 +39,13 @@ func platformFixture(t *testing.T) *DB {
 func TestTenantRegistry(t *testing.T) {
 	db := platformFixture(t)
 	ctx, q := t.Context(), db.SQL()
-	for _, v := range []Tenant{{ID: "c", Name: "sample-a"}, {ID: "platform", Name: "other"}, {ID: "c", Name: "other", Default: true}, {ID: "c", Name: "other", State: "deleted"}} {
+	if err := CreateTenant(ctx, q, Tenant{ID: "c", Name: "SAMPLE-A", SchemaVersion: 94, Created: T(1)}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("case-only name collision: %v", err)
+	}
+	for _, v := range []Tenant{
+		{ID: "c", Name: "sample-a"}, {ID: "platform", Name: "other"}, {ID: "PlAtFoRm", Name: "other"},
+		{ID: "c", Name: "other", Default: true}, {ID: "c", Name: "other", State: "deleted"},
+	} {
 		v.SchemaVersion = 94
 		platformRefused(t, CreateTenant(ctx, q, v))
 	}
@@ -155,12 +161,21 @@ func TestTenantAccessTargets(t *testing.T) {
 	}
 	group := DirectoryClaim{"ldap", "group", "group-1"}
 	app := DirectoryClaim{"entra", "app_role", "app-1"}
-	m := TenantRoleMapping{group, "a", "scoped", T(2)}
+	m := TenantRoleMapping{group, "a", "Team One", "scoped", T(2)}
+	for _, label := range []string{"", " ", " Team One", "Team One "} {
+		invalid := m
+		invalid.DisplayName = label
+		platformRefused(t, CreateTenantRoleMapping(ctx, q, invalid))
+	}
 	platformOK(t, CreateTenantRoleMapping(ctx, q, m))
-	platformRefused(t, CreateTenantRoleMapping(ctx, q, m))
-	platformRefused(t, CreateTenantRoleMapping(ctx, q, TenantRoleMapping{app, "platform", "operator", T(2)}))
-	platformOK(t, CreateTenantRoleMapping(ctx, q, TenantRoleMapping{app, "platform", "admin", T(2)}))
-	platformOK(t, CreateTenantRoleMapping(ctx, q, TenantRoleMapping{group, "b", "requester", T(2)}))
+	duplicate := m
+	duplicate.DisplayName = "Renamed"
+	if err := CreateTenantRoleMapping(ctx, q, duplicate); !errors.Is(err, ErrConflict) {
+		t.Fatalf("label changed mapping identity: %v", err)
+	}
+	platformRefused(t, CreateTenantRoleMapping(ctx, q, TenantRoleMapping{app, "platform", "Operators", "operator", T(2)}))
+	platformOK(t, CreateTenantRoleMapping(ctx, q, TenantRoleMapping{app, "platform", "Administrators", "admin", T(2)}))
+	platformOK(t, CreateTenantRoleMapping(ctx, q, TenantRoleMapping{group, "b", "Requesters", "requester", T(2)}))
 	platformOK(t, RemoveTenantRoleMapping(ctx, q, "b", group))
 	if mappings, err := ListTenantRoleMappings(ctx, q, "a"); err != nil || len(mappings) != 1 || mappings[0] != m {
 		t.Fatal("mapping target changed")
@@ -194,12 +209,32 @@ func TestTenantAccessTargets(t *testing.T) {
 	}
 }
 
+func TestTenantLastEnabledLocalAdmin(t *testing.T) {
+	for _, other := range []User{
+		{ID: "directory", Username: "external", Role: "admin", IDPTenant: "example", IDPSubject: "subject", Created: T(1)},
+		{ID: "disabled", Username: "inactive", Role: "admin", Disabled: true, Created: T(1)},
+	} {
+		t.Run(other.ID, func(t *testing.T) {
+			ctx, q := t.Context(), open(t).SQL()
+			local := User{ID: "local", Username: "recovery", Role: "admin", Created: T(1)}
+			for _, u := range []User{local, other} {
+				platformOK(t, CreateUser(ctx, q, u))
+				platformOK(t, CreateTenantMember(ctx, q, TenantMember{u.ID, PlatformTarget, "admin", T(2)}))
+			}
+			if err := RemoveTenantMember(ctx, q, local.ID, PlatformTarget); !errors.Is(err, ErrConflict) {
+				t.Fatalf("last enabled local admin removal: %v", err)
+			}
+			platformOK(t, RemoveTenantMember(ctx, q, other.ID, PlatformTarget))
+		})
+	}
+}
+
 func TestTenantMappingLimits(t *testing.T) {
 	db := platformFixture(t)
 	ctx := t.Context()
 	platformOK(t, db.Tx(ctx, func(tx *sql.Tx) error {
 		add := func(target string, i int) error {
-			return CreateTenantRoleMapping(ctx, tx, TenantRoleMapping{DirectoryClaim{"entra", "group", fmt.Sprint(i)}, target, "admin", T(1)})
+			return CreateTenantRoleMapping(ctx, tx, TenantRoleMapping{DirectoryClaim{"entra", "group", fmt.Sprint(i)}, target, fmt.Sprintf("Group %d", i), "admin", T(1)})
 		}
 		for i := range 32 {
 			if err := add("a", i); err != nil {
@@ -233,18 +268,34 @@ func TestTenantNetworkIsolation(t *testing.T) {
 	if got, err := ListTenantNetworks(ctx, db.SQL(), "a"); err != nil || len(got) != 1 || got[0].Prefix.String() != "192.0.2.0/25" {
 		t.Fatal("noncanonical network")
 	}
-	n.Purpose = "discovery"
+	n.Purpose, n.Environment = "discovery", ""
 	platformOK(t, add(n))
 	platformOK(t, DeleteTenantNetwork(ctx, db.SQL(), n))
-	n.TenantID, n.Environment = "b", EnvStaging
+	n.TenantID = "b"
+	if err := add(n); !errors.Is(err, ErrConflict) {
+		t.Fatalf("cross-purpose overlap: %v", err)
+	}
+	platformOK(t, ChangeTenantState(ctx, db.SQL(), "a", "active", "suspended", T(4)))
+	if err := add(n); !errors.Is(err, ErrConflict) {
+		t.Fatalf("suspended owner lost its range: %v", err)
+	}
+	platformOK(t, ChangeTenantState(ctx, db.SQL(), "a", "suspended", "active", T(5)))
+	n.Purpose, n.Environment = "device", EnvStaging
 	for _, s := range []string{"192.0.2.0/24", "192.0.2.0/25", "192.0.2.127/32"} {
 		n.Prefix = netip.MustParsePrefix(s)
 		if err := add(n); !errors.Is(err, ErrConflict) {
 			t.Fatalf("overlap %s: %v", s, err)
 		}
 	}
-	n.Prefix = netip.MustParsePrefix("::ffff:192.0.2.7/128")
-	platformRefused(t, add(n))
+	for _, prefix := range []string{
+		"::ffff:192.0.2.7/128", "::/96", "64:ff9b::/96", "64:ff9b:1::/48",
+		"::ffff:0:0:0/96", "2002::/16", "2001::/32", "::/0", "2000::/3",
+	} {
+		n.Prefix = netip.MustParsePrefix(prefix)
+		if err := add(n); err == nil || errors.Is(err, ErrConflict) {
+			t.Fatalf("expected non-native prefix refusal for %s: %v", prefix, err)
+		}
+	}
 	n.Prefix = netip.MustParsePrefix("192.0.2.128/25")
 	platformOK(t, add(n))
 	n.Prefix = netip.MustParsePrefix("2001:db8::/48")
@@ -254,10 +305,31 @@ func TestTenantNetworkIsolation(t *testing.T) {
 	platformRefused(t, add(n))
 	n.Prefix = netip.Prefix{}
 	platformRefused(t, add(n))
-	migrationFixtures(t, db, `UPDATE tenant_networks SET prefix='invalid' WHERE tenant_id='a'`)
 	n.TenantID = "b"
 	n.Prefix = netip.MustParsePrefix("198.51.100.0/24")
-	platformRefused(t, add(n))
+	for _, prefix := range []string{"192.0.2.7/25", "invalid"} {
+		_, err := db.SQL().ExecContext(ctx, `UPDATE tenant_networks SET prefix=? WHERE tenant_id='a'`, prefix)
+		platformOK(t, err)
+		_, err = ListTenantNetworks(ctx, db.SQL(), "a")
+		platformRefused(t, err)
+		platformRefused(t, add(n))
+	}
+}
+
+func TestTenantNetworkEnvironments(t *testing.T) {
+	ctx, q := t.Context(), platformFixture(t).SQL()
+	for _, purpose := range []string{"device", "discovery", "notification", "heartbeat"} {
+		for _, env := range []any{nil, "", EnvLab, EnvStaging, EnvProduction, "other"} {
+			_, err := q.ExecContext(ctx, `INSERT INTO tenant_networks VALUES('a',?,?,'192.0.2.0/24',1)`, env, purpose)
+			valid := env == ""
+			if purpose == "device" {
+				valid = env == EnvLab || env == EnvStaging || env == EnvProduction
+			}
+			if (err == nil) != valid {
+				t.Errorf("purpose %s, environment %v: valid=%t, got %v", purpose, env, valid, err)
+			}
+		}
+	}
 }
 
 func TestTenantNetworkConcurrentReservation(t *testing.T) {
@@ -268,7 +340,7 @@ func TestTenantNetworkConcurrentReservation(t *testing.T) {
 		go func() {
 			<-start
 			done <- db.Tx(ctx, func(tx *sql.Tx) error {
-				return CreateTenantNetwork(ctx, tx, TenantNetwork{id, EnvLab, "heartbeat", netip.MustParsePrefix(prefix), T(1)})
+				return CreateTenantNetwork(ctx, tx, TenantNetwork{id, "", "heartbeat", netip.MustParsePrefix(prefix), T(1)})
 			})
 		}()
 	}
