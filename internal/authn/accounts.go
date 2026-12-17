@@ -104,7 +104,7 @@ func (s *Service) ChangeLocal(ctx context.Context, actor store.User, token, acti
 			return out, err
 		}
 	}
-	err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err = s.combinedTx(ctx, func(tx *sql.Tx) error {
 		if err := s.CheckAccountSession(ctx, tx, actor, token); err != nil {
 			return err
 		}

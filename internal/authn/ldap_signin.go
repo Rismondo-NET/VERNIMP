@@ -117,7 +117,7 @@ func (f *Federation) ConfigureLDAP(ctx context.Context, actor string, config lda
 		}
 		defer credential.Zero()
 	}
-	return f.Service.DB.Tx(ctx, func(tx *sql.Tx) error {
+	return f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
 		old, err := store.GetLDAPSignIn(ctx, tx)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
@@ -197,7 +197,7 @@ func (f *Federation) CheckLDAPActive(ctx context.Context, version int64, active 
 }
 
 func (f *Federation) SetLDAPActive(ctx context.Context, actor string, version int64, active bool) error {
-	return f.Service.DB.Tx(ctx, func(tx *sql.Tx) error {
+	return f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
 		row, err := store.GetLDAPSignIn(ctx, tx)
 		if err != nil {
 			return err
@@ -410,7 +410,7 @@ func (f *Federation) ldapVersionStill(ctx context.Context, q store.Querier, vers
 }
 
 func (f *Federation) dropLDAPAccess(ctx context.Context, version int64, subject string) error {
-	return f.Service.DB.Tx(ctx, func(tx *sql.Tx) error {
+	return f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
 		if err := f.ldapVersionStill(ctx, tx, version); err != nil {
 			return err
 		}
@@ -436,7 +436,7 @@ func (f *Federation) openLDAPSession(ctx context.Context, s LDAPSettings, who ld
 	if err != nil {
 		return Session{}, err
 	}
-	err = f.Service.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err = f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
 		if err := f.ldapVersionStill(ctx, tx, s.Version); err != nil {
 			return err
 		}

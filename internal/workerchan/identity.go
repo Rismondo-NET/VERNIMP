@@ -629,11 +629,11 @@ type Peer struct {
 }
 
 func (c *Channel) Authenticate(ctx context.Context, cert *x509.Certificate, address string) (Peer, error) {
-	if cert == nil || c.CA == nil || !cert.BasicConstraintsValid || cert.IsCA || len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
+	if cert == nil || c.CA == nil || c.CA.DB == nil || !cert.BasicConstraintsValid || cert.IsCA || len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
 		return Peer{}, ErrAuth
 	}
 	// Issuer identity is public; no CA private key need be loaded on poll.
-	row, err := store.GetInternalCA(ctx, c.DB.SQL())
+	row, err := store.GetInternalCA(ctx, c.CA.DB.SQL())
 	if err != nil {
 		return Peer{}, ErrUnavailable
 	}

@@ -138,7 +138,7 @@ func (f *Federation) Configure(ctx context.Context, actor, tenant, client, local
 	if err != nil {
 		return err
 	}
-	return f.Service.DB.Tx(ctx, func(tx *sql.Tx) error {
+	return f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
 		s, err := signInSettings(ctx, tx)
 		if err != nil {
 			return err
@@ -327,7 +327,7 @@ func (f *Federation) restrict(ctx context.Context, tx *sql.Tx, s store.SignInSet
 
 // Deactivate ends the sign-in with the directory and every session it made.
 func (f *Federation) Deactivate(ctx context.Context, actor string) error {
-	return f.Service.DB.Tx(ctx, func(tx *sql.Tx) error {
+	return f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
 		s, err := signInSettings(ctx, tx)
 		if err != nil {
 			return err
@@ -501,7 +501,7 @@ func (f *Federation) mayActivate(ctx context.Context, q store.Querier, s store.S
 
 // Activate puts the tested certificate and the directory sign-in into force.
 func (f *Federation) Activate(ctx context.Context, actor string) error {
-	err := f.Service.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err := f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
 		s, err := signInSettings(ctx, tx)
 		if err != nil {
 			return err
@@ -990,7 +990,7 @@ func (f *Federation) complete(ctx context.Context, flow store.SignInFlow, in Cal
 // unassigned ends what a person without a role still has.
 func (f *Federation) unassigned(ctx context.Context, flow store.SignInFlow, who entraid.Identity) error {
 	detail := map[string]any{"objectId": who.Subject}
-	err := f.Service.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err := f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
 		s, err := signInSettings(ctx, tx)
 		if err != nil {
 			return err
@@ -1048,7 +1048,7 @@ func (s *Service) directoryFacts(ctx context.Context, tx *sql.Tx, u *store.User,
 
 func (f *Federation) signIn(ctx context.Context, flow store.SignInFlow, who entraid.Identity, role authz.Role, hasRole bool, source string, out *Arrival) error {
 	if !hasRole {
-		groups, err := entraTeamGroups(ctx, f.db(), who)
+		groups, err := entraTeamGroups(ctx, f.Service.cellDB.SQL(), who)
 		if err != nil {
 			return err
 		}
@@ -1061,7 +1061,7 @@ func (f *Federation) signIn(ctx context.Context, flow store.SignInFlow, who entr
 	if err != nil {
 		return err
 	}
-	err = f.Service.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err = f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
 		s, err := signInSettings(ctx, tx)
 		if err != nil {
 			return err

@@ -174,7 +174,7 @@ func Init(ctx context.Context, cfg Config, opt InitOptions) (err error) {
 	}
 	out.line("instance id", map[bool]string{true: "created", false: "exists"}[created], instanceID)
 
-	ca, created, err := a.CAs.Ensure(ctx, instanceID)
+	ca, created, err := a.Platform.InternalCA.Ensure(ctx, instanceID)
 	if err != nil {
 		return err
 	}
@@ -217,7 +217,7 @@ type adminState struct{ word, detail string }
 // no administrator and no valid token yet (or newToken asks for another), and
 // returns it; only its hash is stored. It returns "" and says why otherwise.
 func (a *App) ensureFirstAdminToken(ctx context.Context, newToken bool) (string, adminState, error) {
-	admins, err := store.CountAdmins(ctx, a.DB.SQL())
+	admins, err := store.CountAdmins(ctx, a.Platform.DB.SQL())
 	if err != nil {
 		return "", adminState{}, err
 	}
@@ -228,7 +228,7 @@ func (a *App) ensureFirstAdminToken(ctx context.Context, newToken bool) (string,
 		return "", adminState{"exists", "an administrator account has been made; no token is issued"}, nil
 	}
 	now := a.Service.Clock.Now()
-	if b, err := store.GetBootstrap(ctx, a.DB.SQL()); err == nil && !b.Used && now.Before(b.Expires) && !newToken {
+	if b, err := store.GetBootstrap(ctx, a.Platform.DB.SQL()); err == nil && !b.Used && now.Before(b.Expires) && !newToken {
 		return "", adminState{"token issued earlier", "still valid until " + b.Expires.UTC().Format(time.RFC3339) +
 			"; it cannot be shown again, run init with -new-token for another"}, nil
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -239,7 +239,7 @@ func (a *App) ensureFirstAdminToken(ctx context.Context, newToken bool) (string,
 		return "", adminState{}, err
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
-	if err := a.Auth.InstallBootstrap(ctx, vault.SecretString(token), InitTokenLifetime); err != nil {
+	if err := a.Platform.Auth.InstallBootstrap(ctx, vault.SecretString(token), InitTokenLifetime); err != nil {
 		return "", adminState{}, err
 	}
 	return token, adminState{"token issued", "valid until " + now.Add(InitTokenLifetime).UTC().Format(time.RFC3339)}, nil
@@ -248,7 +248,7 @@ func (a *App) ensureFirstAdminToken(ctx context.Context, newToken bool) (string,
 // ensureInstance returns the id of this installation, making one when there is
 // none.
 func (a *App) ensureInstance(ctx context.Context) (id string, created bool, err error) {
-	id, _, err = store.GetInstance(ctx, a.DB.SQL())
+	id, _, err = store.GetInstance(ctx, a.Platform.DB.SQL())
 	if err == nil {
 		return id, false, nil
 	}
@@ -256,14 +256,14 @@ func (a *App) ensureInstance(ctx context.Context) (id string, created bool, err 
 		return "", false, err
 	}
 	id = store.NewID("inst")
-	err = a.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err = a.Platform.DB.Tx(ctx, func(tx *sql.Tx) error {
 		if err := store.CreateInstance(ctx, tx, id, a.Service.Clock.Now()); err != nil {
 			return err
 		}
-		return a.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "instance.created", ObjectType: "instance", ObjectID: id})
+		return a.Platform.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "instance.created", ObjectType: "instance", ObjectID: id})
 	})
 	if errors.Is(err, store.ErrConflict) {
-		id, _, err = store.GetInstance(ctx, a.DB.SQL())
+		id, _, err = store.GetInstance(ctx, a.Platform.DB.SQL())
 		return id, false, err
 	}
 	return id, err == nil, err
@@ -277,7 +277,7 @@ func (a *App) EnsureInternalCA(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ca, _, err := a.CAs.Ensure(ctx, id)
+	ca, _, err := a.Platform.InternalCA.Ensure(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -287,7 +287,7 @@ func (a *App) EnsureInternalCA(ctx context.Context) error {
 
 // InstanceID is the id of this installation: "" before init.
 func (a *App) InstanceID(ctx context.Context) string {
-	id, _, err := store.GetInstance(ctx, a.DB.SQL())
+	id, _, err := store.GetInstance(ctx, a.Platform.DB.SQL())
 	if err != nil {
 		return ""
 	}

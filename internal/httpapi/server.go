@@ -29,6 +29,10 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/web"
 )
 
+// platformDB reads installation data through Auth, never the cell service.
+// Rechecks inside a combined write use the caller's transaction instead.
+func (s *Server) platformDB() store.Querier { return s.Auth.DB.SQL() }
+
 // Server holds what the handlers need.
 type Server struct {
 	UpdateDrained func(context.Context) bool
