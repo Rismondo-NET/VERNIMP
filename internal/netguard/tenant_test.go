@@ -97,7 +97,7 @@ func TestTenantRangesDecideByPurposeAndEnvironment(t *testing.T) {
 
 func TestTenantWithoutRangesHasNoPrivateDestination(t *testing.T) {
 	for name, n := range map[string]TenantNetworks{"zero": {}, "empty": mustRestricted(t, nil)} {
-		for _, a := range []string{"10.0.0.1", "192.168.1.1", "172.16.0.1", "fd00::1", "127.0.0.1"} {
+		for _, a := range []string{"10.0.0.1", "192.168.44.1", "172.16.0.1", "fd00::1", "127.0.0.1"} {
 			if err := n.Allows(PurposeNotification, "", netip.MustParseAddr(a)); !errors.Is(err, ErrTenantNetwork) {
 				t.Errorf("%s: %s allowed", name, a)
 			}
