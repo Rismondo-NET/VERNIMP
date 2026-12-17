@@ -135,6 +135,7 @@ func reviewedState(path, name string) bool {
 		"internal/setupguide/coverage.go":               "coverage",
 		"internal/setupguide/progress.go":               "order",
 		"internal/store/models.go":                      "Stages",
+		"internal/store/table_classes.go":               "tableClasses",
 		"internal/workerchan/agent_update_causes.go":    "updateCauseSentences ErrAgentUpdateReleaseChanged ErrAgentUpdateReleaseHalted ErrAgentProofMissing",
 		"internal/workerchan/agent_update_retry.go":     "agentOfferBackoff",
 		"internal/workerchan/binding_initialization.go": "settledReads closedSetupReasons silentSetupReasons",
