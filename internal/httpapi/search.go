@@ -264,7 +264,7 @@ func (s *Server) searchCertificates(c *call, q searchQuery) ([]searchResult, err
 	}
 	marked := map[string]store.VersionMark{}
 	if q.digits != "" {
-		found, err := s.versions.Find(ctx, s.db(), q.digits, len(q.digits) >= searchMinDigits)
+		found, err := s.versions.Find(ctx, s.db(), q.digits, searchMinDigits)
 		if err != nil {
 			return nil, err
 		}
@@ -556,8 +556,15 @@ func (s *Server) searchAlerts(c *call, q searchQuery) ([]searchResult, error) {
 }
 
 func (s *Server) searchApprovals(c *call, q searchQuery) ([]searchResult, error) {
+	return s.searchApprovalsIn(c, q, s.db())
+}
+
+// searchApprovalsIn reads the recent approvals and their names from db, one
+// statement each however many approvals there are. A team-scoped reader still
+// checks each approval's objects through the owner checks of team_access.go.
+func (s *Server) searchApprovalsIn(c *call, q searchQuery, db store.Querier) ([]searchResult, error) {
 	ctx := c.r.Context()
-	recent, err := store.RecentApprovalIDs(ctx, s.db())
+	recent, err := approval.Recent(ctx, db, store.SearchRecent)
 	if err != nil {
 		return nil, err
 	}
@@ -565,12 +572,8 @@ func (s *Server) searchApprovals(c *call, q searchQuery) ([]searchResult, error)
 	now := s.Service.Clock.Now()
 	var views []approvalView
 	var ids []string
-	for _, id := range recent {
-		grant, err := s.Service.Approvals.Get(ctx, s.db(), id)
-		if err != nil {
-			return nil, err
-		}
-		v := approvalView{ID: id, Kind: grant.Kind, State: grant.Status(now), Action: grant.Action, CertificateID: grant.CertificateID, Objects: grant.Objects}
+	for _, grant := range recent {
+		v := approvalView{ID: grant.ID, Kind: grant.Kind, State: grant.Status(now), Action: grant.Action, CertificateID: grant.CertificateID, Objects: grant.Objects}
 		if !global {
 			var visible bool
 			if v, visible, err = s.teamApprovalView(c, grant); err != nil {
@@ -584,7 +587,7 @@ func (s *Server) searchApprovals(c *call, q searchQuery) ([]searchResult, error)
 			ids = append(ids, ref.ID)
 		}
 	}
-	names, err := s.objectNames(c, ids)
+	names, err := s.objectNamesIn(c, db, ids)
 	if err != nil {
 		return nil, err
 	}

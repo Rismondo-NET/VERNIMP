@@ -1132,7 +1132,11 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 		"forceRenew": allowed(renewalPermission == nil, renewalReason),
 		"issue":      allowed(issuePermission == nil && !valid, issueReason),
 	}
-	if cert.Archived {
+	if cert.Deleted {
+		for _, action := range []string{"issue", "forceRenew"} {
+			out.Actions[action] = allowed(false, "This certificate was deleted permanently. Only its history is left.")
+		}
+	} else if cert.Archived {
 		for _, action := range []string{"issue", "forceRenew"} {
 			out.Actions[action] = allowed(false, "Restore this certificate before ordering another version.")
 		}
@@ -2414,7 +2418,11 @@ type alertView struct {
 
 // objectNames resolves only the objects referenced by the response.
 func (s *Server) objectNames(c *call, ids []string) (map[string]string, error) {
-	rows, err := s.db().QueryContext(c.r.Context(), `
+	return s.objectNamesIn(c, s.db(), ids)
+}
+
+func (s *Server) objectNamesIn(c *call, db store.Querier, ids []string) (map[string]string, error) {
+	rows, err := db.QueryContext(c.r.Context(), `
 		WITH wanted(id) AS (SELECT DISTINCT value FROM json_each(?) WHERE value<>'')
 		SELECT id,name,id FROM certificates WHERE id IN wanted UNION ALL
 		SELECT id,COALESCE(removed_name,name),'' FROM consumers WHERE id IN wanted UNION ALL

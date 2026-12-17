@@ -435,6 +435,17 @@ func (s *Service) Get(ctx context.Context, q store.Querier, id string) (Approval
 	return scan(q.QueryRowContext(ctx, `SELECT `+cols+` FROM approvals WHERE id=?`, id))
 }
 
+// Recent returns at most limit approvals, the most recently stored first, in
+// one statement. Each is read as Get reads it: without List's standing display.
+// It only reads, and needs nothing of a Service.
+func Recent(ctx context.Context, q store.Querier, limit int) ([]Approval, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+cols+` FROM approvals ORDER BY rowid DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows)
+}
+
 // List returns every approval, newest first.
 func (s *Service) List(ctx context.Context) ([]Approval, error) {
 	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT `+cols+` FROM approvals ORDER BY created_ms DESC, id`)

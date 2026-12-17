@@ -23,7 +23,11 @@ func TestVersionIndexReadsOnlyWhatWasAdded(t *testing.T) {
 	var index VersionIndex
 	find := func(digits string, prefix bool) string {
 		t.Helper()
-		marks, err := index.Find(ctx, q, digits, prefix)
+		minPrefix := 8
+		if !prefix {
+			minPrefix = len(digits) + 1
+		}
+		marks, err := index.Find(ctx, q, digits, minPrefix)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,6 +64,22 @@ func TestVersionIndexReadsOnlyWhatWasAdded(t *testing.T) {
 	if got := find("aabbccdd", true); got != "v1 v2 v3" || len(index.marks) != 3 {
 		t.Errorf("after one more: %q, %d kept", got, len(index.marks))
 	}
+	// Leading zeros pad a short serial; they do not make it long enough for a
+	// prefix. 00000001 is serial 1 only, not every serial that starts with 1.
+	add("v4", "c3", "eeff", "1a2b3c4d5e")
+	for digits, want := range map[string]string{"00000001": "v3", "000000001a2b3c4d": "v4", "1a2b3c4d": "v4"} {
+		marks, err := index.Find(ctx, q, digits, 8)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, m := range marks {
+			ids = append(ids, m.ID)
+		}
+		if got := strings.Join(ids, " "); got != want {
+			t.Errorf("%s: found %q, want %q", digits, got, want)
+		}
+	}
 	for i, want := range []int{1, 2, 1} {
 		if n, err := VersionNumber(ctx, q, index.marks[i]); err != nil || n != want {
 			t.Errorf("number of %s: %d, %v", index.marks[i].ID, n, err)
@@ -92,6 +112,21 @@ func TestSearchReadsGrowingTablesByIndex(t *testing.T) {
 		rows.Close()
 		if !strings.Contains(plan.String(), want) {
 			t.Errorf("%s\nreads %s", query, plan.String())
+		}
+	}
+}
+
+// Only a certificate row is shortened. A user or host whose display name ends
+// like an empty tombstone keeps it.
+func TestCertificateDisplayNameNeedsTheCertificate(t *testing.T) {
+	for _, tt := range []struct{ id, name, want string }{
+		{"cert_1", "Web (deleted cert_1)", "Web (deleted)"},
+		{"cert_1", "Web (deleted cert_2)", "Web (deleted cert_2)"},
+		{"", "Kim (deleted )", "Kim (deleted )"},
+		{"", "Kim", "Kim"},
+	} {
+		if got := CertificateDisplayName(tt.id, tt.name); got != tt.want {
+			t.Errorf("%q, %q: %q, want %q", tt.id, tt.name, got, tt.want)
 		}
 	}
 }

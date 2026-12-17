@@ -269,7 +269,8 @@
       <h2 id="modal-title">Find a task or object</h2>
       <input id="task-query" type="search" aria-label="Search" autocomplete="off" spellcheck="false" maxlength="256"
         placeholder="Name, address, fingerprint or serial number" aria-controls="task-results" aria-describedby="task-scope" />
-      <p class="muted" id="task-scope">Search tasks, pages and ${V.ui.role() === 'scoped' ? 'what belongs to your teams' : 'everything VERNIMP manages'}. A fingerprint or serial number needs at least its first 8 digits.</p>
+      <p class="muted" id="task-scope">Search tasks, pages and ${{ scoped: 'what belongs to your teams', admin: 'everything VERNIMP manages' }[V.ui.role()]
+        ?? 'what VERNIMP manages, except settings and archived certificates'}. Enter a complete serial number, or the first 8 or more digits of a serial number or fingerprint. Leading zeros of a serial number are not counted.</p>
       <p class="muted" role="status" aria-atomic="true"></p>
       <button type="button" id="task-retry" hidden>Try again</button>
       <div id="task-results"><div id="task-pages"></div><div id="task-objects"></div></div>
