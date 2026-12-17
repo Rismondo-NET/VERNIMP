@@ -1888,8 +1888,20 @@ func operatorDelivered(ctx context.Context, q store.Querier, versionID, consumer
 
 // Run schedules and executes until ctx ends.
 func (s *Service) Run(ctx context.Context, interval time.Duration) {
-	var nextCredentialExpiryCheck time.Time
+	pass := s.SchedulerPass(interval)
 	for {
+		pass(ctx)
+		if err := s.Clock.Sleep(ctx, interval); err != nil {
+			return
+		}
+	}
+}
+
+// SchedulerPass returns one serial callback per run. The caller waits interval
+// after completion, never between starts. Only the hourly expiry cursor persists.
+func (s *Service) SchedulerPass(interval time.Duration) func(context.Context) {
+	var nextCredentialExpiryCheck time.Time
+	return func(ctx context.Context) {
 		release, allowed := func() (func(), bool) {
 			if s.UpdateWork != nil {
 				return s.UpdateWork()
@@ -1916,9 +1928,6 @@ func (s *Service) Run(ctx context.Context, interval time.Duration) {
 			if err != nil && ctx.Err() == nil {
 				s.Log.Error("local expiry check failed")
 			}
-		}
-		if err := s.Clock.Sleep(ctx, interval); err != nil {
-			return
 		}
 	}
 }
