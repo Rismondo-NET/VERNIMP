@@ -130,11 +130,22 @@ func TestDeletingAnArchivedCertificate(t *testing.T) {
 	for _, approvalBody := range []map[string]any{
 		{"kind": "single_use", "action": "certificate_delete", "password": adminPassword, "objects": []map[string]any{{"type": "certificate", "id": w.certID}}},
 		{"kind": "single_use", "action": "issue", "password": adminPassword, "objects": []map[string]any{{"type": "certificate", "id": w.certID}}},
+		{"kind": "standing", "certificateId": w.certID, "scopeHash": "invented", "actions": []string{"renew"}, "reason": "planned", "password": adminPassword},
 	} {
-		c.must(400, "POST", approvals, approvalBody)
+		// A standing approval is refused as for a certificate that never existed.
+		msg, _ := c.must(400, "POST", approvals, approvalBody)["error"].(string)
+		if !strings.Contains(msg, "deleted permanently") && !strings.Contains(msg, "unknown certificate") {
+			t.Fatalf("%v %v: refused for another reason: %s", approvalBody["kind"], approvalBody["action"], msg)
+		}
 	}
 	c.must(409, "PUT", path+"/name", map[string]any{"name": "Back", "currentName": "lab wildcard (deleted)"})
 	c.must(409, "POST", path+"/issue", nil)
+	// The page says why it cannot order another version: not "restore it".
+	for _, action := range []string{"issue", "forceRenew"} {
+		if a := w.get(path)["actions"].(map[string]any)[action].(map[string]any); a["allowed"] != false || !strings.Contains(a["reason"].(string), "deleted permanently") {
+			t.Fatalf("%s on a deleted certificate: %v", action, a)
+		}
+	}
 	next := c.must(201, "POST", "/api/v1/certificates", map[string]any{"name": "lab wildcard", "names": []string{"*.lab.example.test"},
 		"caProfileId": w.caID, "dnsProfileId": w.dnsID, "environment": "lab"})
 	if next["id"] == w.certID {

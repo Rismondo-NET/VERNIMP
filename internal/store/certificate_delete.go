@@ -10,9 +10,12 @@ import (
 
 // A certificate that was deleted permanently keeps its row as the historical
 // identity of its versions, deliveries, orders and audit events. The row gives
-// up its name: deletedName cannot be typed, because a display name never
-// contains a parenthesis, and it is unique because it contains the ID. Joins
-// that print the name therefore still say which certificate it was.
+// up its name for one that ends in its ID. The ID is random and assigned at
+// creation, so a name given before it existed cannot end the same way, and
+// renaming refuses parentheses. Some creation paths, such as a manual
+// certificate, accept parentheses in the first name. The ID also keeps the
+// name unique. Joins that print the name therefore still say which
+// certificate it was.
 func deletedSuffix(id string) string { return " (deleted " + id + ")" }
 
 // markDeleted reads the state back from the row. Only an archived certificate

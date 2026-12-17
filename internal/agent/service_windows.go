@@ -102,7 +102,10 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 	if err != nil {
 		return err
 	}
-	if err := checkState(paths); err != nil {
+	// Validate the state tree, then remove what interrupted writes left.
+	if err := startState(paths, checkState, openMigrationLock, func(code string) {
+		_ = appendTaskOutcome(paths.state, s.clock.Now(), "service_start", code)
+	}); err != nil {
 		return err
 	}
 	// Discard an interrupted history save before waiting for activation.

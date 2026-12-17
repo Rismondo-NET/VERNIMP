@@ -38,31 +38,10 @@ func newHistoryStore(p agentPaths, log func(code string)) *historyStore {
 }
 
 // The service and uninstall have checked the state directory and its ancestors.
-// Never inspect the contents or remove by pattern: older random names are also
-// used by the updater. Delete only the single-link file on the checked handle.
+// Never inspect the contents. Delete only the single-link file on the checked
+// handle. Leftovers of the updater's random names are removeUpdateTemps' work.
 func removeHistoryTemp(history string) error {
-	name, err := windows.UTF16PtrFromString(history + ".tmp")
-	if err != nil {
-		return err
-	}
-	h, err := windows.CreateFile(name, windows.DELETE|windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if updateMissing(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer windows.CloseHandle(h)
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		return err
-	}
-	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 || info.NumberOfLinks != 1 {
-		return errors.New("unexpected temporary history file type or link")
-	}
-	deleteFile := byte(1) // FILE_DISPOSITION_INFO.DeleteFile
-	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &deleteFile, 1)
+	return removeOwnTemp(history+".tmp", windows.FILE_SHARE_READ)
 }
 
 // Only the serial submit pipe writes. A fresh exclusive create inherits the

@@ -203,6 +203,13 @@ test('daily checks off hides a retry timestamp left by an earlier failure', () =
   assert.match(refused.render(), /Next check<\/dt><dd>Not scheduled/);
 });
 
+test('a finished update names the release and when it was installed', () => {
+  const { render } = fixture({ state: 'Update complete', installedVersion: '1.0.1', lastCheck: '2027-01-08T11:40:00Z', changedAt: '2027-01-08T11:45:00Z' });
+  const markup = render();
+  assert.match(markup, /Updated to 1\.0\.1 <time[^>]*datetime="2027-01-08T11:45:00/);
+  assert.doesNotMatch(markup, /\[object Object\]/);
+});
+
 test('permission loss, a hold or stale settings after opening the editor prevent the write', async () => {
   for (const change of [
     (f) => { f.V.app.session.user.role = 'operator'; },

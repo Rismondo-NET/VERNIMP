@@ -354,7 +354,8 @@ paths:
         Every word has to occur in an object, and at least one in its name or another value that identifies it, such as
         a DNS name, address or ID. At least 8 hex digits, with or without colons, spaces or dashes and in any case, also
         find the certificate that has a current or earlier version with a SHA-256 fingerprint or serial number starting
-        with them. A complete serial number is found at any length. service finds a binding by host name, IP address or
+        with them. Leading zeros of a serial number do not count toward the 8 digits: 00000001 finds only serial number
+        1, as a complete serial number. A complete serial number is found at any length. service finds a binding by host name, IP address or
         host:port of the endpoints it is checked at.
 
 
@@ -5409,8 +5410,8 @@ paths:
         erasures_after_backup_unknown.
         Issued versions with fingerprints and serials, deliveries, orders, revocations, approvals and the audit log stay.
         Requires a global administrator in a console session, typedName, the review of the last preview and a fresh password or
-        directory confirmation. A certificate or CA profile in production also spends a single-use certificate_delete approval
-        naming the certificate. A standing approval cannot cover it.
+        directory confirmation. A certificate or CA profile in production, or a manual version signed by a root of another
+        environment than the certificate, also spends a single-use certificate_delete approval naming the certificate. A standing approval cannot cover it.
 
 
         Refused with 409, changing nothing, while anything listed in holds exists, when the certificate changed since the
@@ -5593,7 +5594,7 @@ paths:
                 renewBeforeDays: {type: integer, minimum: 0, maximum: 365, description: 'Days before expiry within renewalTimingRange. Zero for automatic timing unless signed manually.'}
                 currentRenewBeforeDays: {type: integer, minimum: 0, description: The days shown when the change was started.}
       responses:
-        '204': {description: 'Changed, or the days were already the requested ones.'}
+        '204': {description: 'Changed, or the requested days were already set and still fit the latest version. Days already set that no longer fit are refused with 400, like any other days that do not fit.'}
         '400': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
@@ -12870,7 +12871,7 @@ components:
         detail: {type: string, description: The value that matched or places the object. For a service the consumer and certificate.}
         environment: {type: string, enum: [lab, staging, production, unassigned]}
         state: {type: string, description: State of a host or work item and severity of an alert. Left out for an active standing approval because its scope is not checked here.}
-        type: {type: string, description: 'Kind of job, request, CA, DNS provider or channel, condition of an alert, or action of an approval.'}
+        type: {type: string, description: 'Kind of job, request, CA, DNS provider or channel, condition of an alert, or action of an approval; standing for a standing approval.'}
         archived: {type: boolean, description: An archived certificate.}
         version:
           type: object
