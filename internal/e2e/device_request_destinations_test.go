@@ -74,9 +74,11 @@ func requireOffered(t *testing.T, w *world, d *workerdouble.Double, want ...stri
 func TestDeviceRequestDestinationsAreTheOfferedOnesOnBothRoutes(t *testing.T) {
 	w, s := deviceWorld(t)
 
-	// Windows: only auto by default. Local administrators can suggest the store
-	// or a service inspection read once the console enables suggestions.
+	// Windows: local administrators can suggest the store or a service the
+	// inspection read. Only auto is left once the console turns that off.
 	win := activeDevice(t, w, s, "uninspected.lab.test")
+	requireOffered(t, w, win, "auto", "windows_store")
+	changeOption(w.admin(), "windowsDestinations", false, 200)
 	requireOffered(t, w, win, "auto")
 	changeOption(w.admin(), "windowsDestinations", true, 200)
 	requireOffered(t, w, win, "auto", "windows_store")

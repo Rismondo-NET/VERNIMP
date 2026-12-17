@@ -136,8 +136,13 @@
     setConnectionCredential: ['PUT', '/api/v1/connection-profiles/{id}/credential'],
     adapters: ['GET', '/api/v1/adapters'],
     certificates: ['GET', '/api/v1/certificates'],
+    search: ['GET', '/api/v1/search?q={q}'],
+    searchMore: ['GET', '/api/v1/search?q={q}&kind={kind}&limit=50&offset={offset}'],
     certificateInventory: ['GET', '/api/v1/certificates?include=archived'],
     archiveCertificate: ['PUT', '/api/v1/certificates/{id}/archived'],
+    certificateDeletion: ['GET', '/api/v1/certificates/{id}/deletion'],
+    reauthCertificateDeletion: ['POST', '/api/v1/certificates/{id}/deletion/reauth'],
+    deleteCertificate: ['POST', '/api/v1/certificates/{id}/deletion'],
     previewCertificateRevision: ['POST', '/api/v1/certificates/{id}/revisions/preview'],
     createCertificateRevision: ['POST', '/api/v1/certificates/{id}/revisions'],
     replaceCertificateNames: ['POST', '/api/v1/certificates/{id}/replacement'],
@@ -397,9 +402,9 @@ ${JSON.stringify(body)}`);
 
   /**
    * @param {keyof typeof ENDPOINTS} name
-   * @param {{params?: Record<string, string>, body?: unknown, idempotencyKey?: string}} [options]
+   * @param {{params?: Record<string, string>, body?: unknown, idempotencyKey?: string, signal?: AbortSignal}} [options]
    */
-  async function call(name, { params = {}, body, idempotencyKey } = {}) {
+  async function call(name, { params = {}, body, idempotencyKey, signal } = {}) {
     const [method, template] = ENDPOINTS[name];
     if (sample) {
       if (method !== 'GET')
@@ -416,6 +421,7 @@ ${JSON.stringify(body)}`);
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
 
+    const timeout = AbortSignal.timeout(name === 'createBackup' ? 60000 : TIMEOUT_MS);
     let response;
     let text = '';
     try {
@@ -426,7 +432,7 @@ ${JSON.stringify(body)}`);
         credentials: 'same-origin',
         cache: 'no-store',
         redirect: 'error',
-        signal: AbortSignal.timeout(name === 'createBackup' ? 60000 : TIMEOUT_MS),
+        signal: signal && AbortSignal.any ? AbortSignal.any([signal, timeout]) : timeout,
       });
       if (BINARY.has(name) && response.ok && response.headers.get('Content-Type')?.split(';')[0] === 'application/pkix-cert')
         return await response.arrayBuffer();

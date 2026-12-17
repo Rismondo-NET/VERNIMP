@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -443,5 +444,31 @@ func TestRevisingOnlyTheNamePointsToRename(t *testing.T) {
 	_, id, err := r.as(authz.Admin).ReviseCertificate(t.Context(), "original", in, "")
 	if err == nil || id != "" || !strings.Contains(err.Error(), "use Rename") {
 		t.Fatalf("%q %v", id, err)
+	}
+}
+
+// Somebody who lost team access after the first check learns nothing in the
+// write transaction, not even which names are taken: rights are checked there
+// before the name.
+func TestRenameCertificateRechecksRightsBeforeTheName(t *testing.T) {
+	t.Parallel()
+	r := certificateRename(t)
+	ctx, q, admin := t.Context(), r.db.SQL(), r.as(authz.Admin)
+	r.must(store.CreateCertificate(ctx, q, store.Certificate{ID: "cert2", Name: "Taken", CAProfileID: "ca", Names: []string{"other.test"},
+		KeyPolicy: "ecdsa-p256", Environment: store.EnvProduction, Created: r.clk.Now()}))
+	lost, err := withTeamAuthorization(ctx, q, func(_ context.Context, q store.Querier) (string, error) {
+		if _, inTx := q.(*sql.Tx); inTx {
+			return "", authz.ErrRole // The membership ended between the first check and the write.
+		}
+		return "team", nil
+	})
+	r.must(err)
+	for _, name := range []string{"Taken", "Fresh"} {
+		if err := admin.RenameCertificate(lost, renameTo("cert", "Mistake", name)); !errors.Is(err, authz.ErrRole) || errors.Is(err, ErrConflict) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if got := r.certificate().Name; got != "Mistake" || len(r.certificateAudit()) != 0 {
+		t.Fatalf("a refused rename changed or audited something: %q", got)
 	}
 }

@@ -105,6 +105,10 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 	if err := checkState(paths); err != nil {
 		return err
 	}
+	// Discard an interrupted history save before waiting for activation.
+	store := newHistoryStore(paths, func(code string) {
+		_ = appendTaskOutcome(paths.state, s.clock.Now(), "request_history", code)
+	})
 	if err := prepareCode(paths); err != nil {
 		return err
 	}
@@ -139,9 +143,6 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 		}()
 		defer func() { stopEntry(); <-entryDone }()
 		loop.condition("connecting")
-		store := newHistoryStore(paths, func(code string) {
-			_ = appendTaskOutcome(paths.state, s.clock.Now(), "request_history", code)
-		})
 		return submissions.serve(runCtx, s.clock, allowTray, loop.Run, &loop.tracking, loop.Status(), store)
 	}
 	// Only the installed tray of an interactive session receives the request code.

@@ -80,6 +80,7 @@ type Server struct {
 	anonymous                       *ratelimit.Limiter // requests without a valid session, before the session lookup
 	dnsPlans                        *ratelimit.Limiter // saved and draft DNS plans can do resolver I/O
 	auditExports                    atomic.Int32
+	versions                        store.VersionIndex // fingerprints and serials for search
 }
 
 // Limits are the per-source limits applied before authentication. A zero field
@@ -204,6 +205,8 @@ func (s *Server) routes() []route {
 		{put, "/api/v1/settings/access-policy", false, authz.Manage, s.setAccessPolicy},
 		{get, "/api/v1/teams", false, authz.Manage, s.listTeams},
 		{get, "/api/v1/team-access", false, "", s.teamAccess},
+		// Every signed-in user; search applies the rights of each list it covers.
+		{get, "/api/v1/search", false, "", s.search},
 		{post, "/api/v1/teams", false, authz.Manage, s.saveTeam},
 		{put, "/api/v1/teams/{id}", false, authz.Manage, s.saveTeam},
 		{post, "/api/v1/device-requests/options", true, "", s.deviceRequestOptions},
@@ -290,6 +293,9 @@ func (s *Server) routes() []route {
 		{post, "/api/v1/certificates/{id}/name/reauth", false, authz.Manage, s.reauthCertificateRename},
 		{put, "/api/v1/certificates/{id}/renewal-timing", false, authz.Manage, s.setRenewalTiming},
 		{put, "/api/v1/certificates/{id}/archived", false, authz.Manage, s.archiveCertificate},
+		{get, "/api/v1/certificates/{id}/deletion", false, authz.Manage, s.certificateDeletion},
+		{post, "/api/v1/certificates/{id}/deletion/reauth", false, authz.Manage, s.reauthCertificateDeletion},
+		{post, "/api/v1/certificates/{id}/deletion", false, authz.Manage, s.deleteCertificate},
 		{post, "/api/v1/certificates/{id}/replacement", false, authz.Manage, s.replaceCertificateNames},
 		{post, "/api/v1/certificates/{id}/revisions/preview", false, authz.Manage, s.previewCertificateRevision},
 		{post, "/api/v1/certificates/{id}/revisions", false, authz.Manage, s.createCertificateRevision},

@@ -2148,7 +2148,7 @@
 
   const accessSettings = {
     requests: ['Certificate requests', 'Allow requests from the portal and enrolled agents. Turning this off blocks new submissions and approvals.'],
-    windowsDestinations: ['Windows tray suggestions', 'Let local Windows administrators suggest a destination for new requests. When off, a console administrator chooses. Group defaults apply before this setting. Individual host settings take precedence. All requests still need review.'],
+    windowsDestinations: ['Windows tray suggestions', 'Let local Windows administrators suggest a destination for new requests. Starts on. When off, a console administrator chooses. Group defaults apply before this setting. Individual host settings take precedence. All requests still need review.'],
     preauthorization: ['Automatic review', 'Use exact server rules for eligible nonproduction requests. Turning this off requires a person to review new requests.'],
     adoption: ['Enrollment without a code', 'Allow hosts to ask to join without a code. An administrator must still approve each host. Turning this off also blocks pending adoptions.'],
     unassigned: ['Hosts outside known networks', 'Allow code-free requests from addresses outside the configured environments. Review the address and choose an environment before adoption.'],

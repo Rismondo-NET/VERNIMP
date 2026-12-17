@@ -28,6 +28,9 @@ var confirmationRules = map[string]ConfirmationRule{
 
 	// CreateInitializeBinding also refuses a reused confirmation itself.
 	ActionInitializeBinding: {Fresh: true},
+
+	// Destroys every private key of the certificate. Nothing brings them back.
+	ActionCertificateDelete: {TypedName: true, Fresh: true},
 }
 
 func RuleFor(action string) ConfirmationRule { return confirmationRules[action] }

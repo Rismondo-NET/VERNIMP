@@ -290,6 +290,9 @@ func ResetRestoredMCP(ctx context.Context, tx *sql.Tx, now time.Time) (int64, er
 
 func FindCertificateByName(ctx context.Context, q Querier, name string) (Certificate, error) {
 	c, err := scanCert(q.QueryRowContext(ctx, `SELECT `+certCols+` FROM certificates WHERE name=?`, name))
+	if err == nil && c.Deleted {
+		return Certificate{}, ErrNotFound
+	}
 	return c, notFound(err)
 }
 

@@ -297,8 +297,7 @@
           { ...env, derivedValue: true, column: 'right', options: env.options.filter((o) => rank(o.value) >= minimum),
             hint: 'Use the current environment or higher. Production requires new approvals.' },
           { ...identity.key(v), column: 'right', value: c.keyPolicy },
-          { name: 'renewBeforeDays', label: 'Renewal days before expiry', column: 'right', type: 'number', min: 1, max: 60,
-            value: c.renewBeforeDays || '', hint: 'Leave blank for automatic renewal or enter 1 to 60 days.' },
+          V.renewalDaysField(c, true),
         ];
       },
       async onSubmit(v) {

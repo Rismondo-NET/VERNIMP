@@ -145,6 +145,7 @@ var notSettings = map[string]string{
 	"dns-plan":        "A diagnostic preview for the names and providers in a draft certificate.",
 	"jobs":            "Running work, its results and retries.",
 	"reports":         "Read-only exports of current state and history.",
+	"search":          "Read-only search across objects that already exist; it has nothing to set up.",
 	"session":         "Sign-in, sign-out and personal password changes belong to the current session.",
 }
 

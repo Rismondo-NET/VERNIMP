@@ -8,6 +8,8 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Vernimp.Windows {
     // Read only the collector's fixed file in the protected worker directory.
@@ -120,22 +122,15 @@ namespace Vernimp.Windows {
             bool presented = false;
             try {
                 using (var client = new TcpClient(AddressFamily.InterNetwork)) {
-                    IAsyncResult connect = client.BeginConnect(IPAddress.Loopback, port, null, null);
-                    using (var wait = connect.AsyncWaitHandle) {
-                        if (!wait.WaitOne(2500)) return ProbeUnknown;
-                        client.EndConnect(connect);
-                    }
+                    WaitFor(client.ConnectAsync(IPAddress.Loopback, port), 2500);
                     var counted = new CountingStream(client.GetStream());
                     using (var tls = new SslStream(counted, false, (sender, cert, chain, errors) => { presented |= cert != null; return cert != null; })) {
-                        IAsyncResult handshake = tls.BeginAuthenticateAsClient(name, new X509CertificateCollection(), SslProtocols.None, false, null, null);
-                        using (var wait = handshake.AsyncWaitHandle) {
-                            if (!wait.WaitOne(4000)) return ProbeUnknown;
-                            try { tls.EndAuthenticateAsClient(handshake); }
-                            catch (Exception e) {
-                                if ((e is IOException || e is AuthenticationException) && !presented &&
-                                    counted.BytesWritten > 0 && counted.BytesRead == 0 && counted.Closed) return ProbeClosedWithoutCertificate;
-                                return ProbeUnknown;
-                            }
+                        Task handshake = tls.AuthenticateAsClientAsync(name, new X509CertificateCollection(), SslProtocols.None, false);
+                        try { WaitFor(handshake, 4000); }
+                        catch (Exception e) {
+                            if ((e is IOException || e is AuthenticationException) && !presented &&
+                                counted.BytesWritten > 0 && counted.BytesRead == 0 && counted.Closed) return ProbeClosedWithoutCertificate;
+                            return ProbeUnknown;
                         }
                         if (!presented || tls.RemoteCertificate == null) return ProbeUnknown;
                         raw = tls.RemoteCertificate.GetRawCertData();
@@ -189,21 +184,27 @@ namespace Vernimp.Windows {
 
         private static byte[] LocalLeaf(string name, int port, RemoteCertificateValidationCallback validation) {
             using (var client = new TcpClient(AddressFamily.InterNetwork)) {
-                IAsyncResult connect = client.BeginConnect(IPAddress.Loopback, port, null, null);
-                using (var wait = connect.AsyncWaitHandle) {
-                    if (!wait.WaitOne(2500)) throw new TimeoutException();
-                    client.EndConnect(connect);
-                }
+                WaitFor(client.ConnectAsync(IPAddress.Loopback, port), 2500);
                 using (var tls = new SslStream(client.GetStream(), false, validation)) {
-                    IAsyncResult handshake = tls.BeginAuthenticateAsClient(name, new X509CertificateCollection(), SslProtocols.None, false, null, null);
-                    using (var wait = handshake.AsyncWaitHandle) {
-                        if (!wait.WaitOne(4000)) throw new TimeoutException();
-                        tls.EndAuthenticateAsClient(handshake);
-                    }
+                    WaitFor(tls.AuthenticateAsClientAsync(name, new X509CertificateCollection(), SslProtocols.None, false), 4000);
                     if (tls.RemoteCertificate == null) throw new InvalidOperationException();
                     return tls.RemoteCertificate.GetRawCertData();
                 }
             }
+        }
+
+        private static void WaitFor(Task operation, int timeoutMs) {
+            // A completed operation can be shared. Wait without taking ownership
+            // of its wait handle; unwrap faults for the TLS classifier above.
+            if (Task.WaitAny(new[] { operation }, timeoutMs) >= 0) {
+                operation.GetAwaiter().GetResult();
+                return;
+            }
+            // The caller disposes the stream/client on timeout, aborting pending
+            // I/O. Observe its eventual fault without waiting another timeout.
+            operation.ContinueWith(t => t.Exception.Handle(e => true), CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            throw new TimeoutException();
         }
 
         [DllImport("crypt32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]

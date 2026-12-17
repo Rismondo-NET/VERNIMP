@@ -124,6 +124,35 @@ func offeredDestinations(s Status, now time.Time) string {
 	return destinationOffer(s.RequestDestinations)
 }
 
+// offerGap says why the list names no service. The tray tells the person.
+type offerGap byte
+
+const (
+	gapNone        offerGap = iota
+	gapServices             // The store is offered. No inspection found a service.
+	gapOff                  // Suggestions are off for this computer.
+	gapAccount              // This Windows account can't suggest.
+	gapStale                // The last check-in is too old.
+	gapUnexplained          // An older service or server gave no reason.
+)
+
+func destinationGap(s Status, now time.Time) offerGap {
+	offer := offeredDestinations(s, now)
+	switch {
+	case offer == "auto,windows_store":
+		return gapServices
+	case offer != "":
+		return gapNone
+	case now.Before(s.LastContact) || now.Sub(s.LastContact) > time.Minute:
+		return gapStale
+	case s.RequestOffer == offerOff:
+		return gapOff
+	case s.RequestOffer == offerAccount:
+		return gapAccount
+	}
+	return gapUnexplained
+}
+
 func offersDestination(offer, key string) bool {
 	for item := range strings.SplitSeq(offer, ",") {
 		if item != "" && item == key {
@@ -161,11 +190,14 @@ func trayStatus(s Status, now time.Time, h windows.Handle, allow trayAuthorizati
 	s.RequestHistory = false
 	s.RequestDestinations = offeredDestinations(s, now)
 	s.RequestStatus = recentRequestStatus(s, now)
-	if s.RequestTracking || s.RequestDestinations != "" || s.RequestStatus != "" {
+	if s.RequestTracking || s.RequestDestinations != "" || s.RequestOffer != "" || s.RequestStatus != "" {
 		client, err := allow(h)
 		if err != nil {
 			s.RequestTracking = false
+			s.RequestOffer = ""
 			s.RequestStatus = ""
+		} else if !client.admin && s.RequestDestinations != "" {
+			s.RequestOffer = offerAccount
 		}
 		s.RequestHistory = s.RequestTracking && client.historyOwner().valid()
 		if err != nil || !client.admin {

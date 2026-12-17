@@ -16,6 +16,7 @@ type inventoryView struct {
 	text      string
 	status    Status
 	choices   []inventoryChoice
+	at        time.Time // end of the inspection
 }
 
 type inventoryChoice struct {
@@ -42,7 +43,7 @@ func (r localInventory) requestChoices(s Status, now time.Time) []inventoryChoic
 }
 
 func (c inventoryChoice) label() string {
-	return fmt.Sprintf("[%d]  %s  ·  %s", c.number, destinationLabel(c.destination), c.place)
+	return destinationLabel(c.destination) + "  ·  " + c.place
 }
 
 // The installed child returns a bounded selection as its exit status. Only
@@ -90,11 +91,15 @@ func (d inventoryDraft) label() string {
 	return fmt.Sprintf("%s %05X", purpose, d&0xfffff)
 }
 
-func (c inventoryChoice) preview(host string, draft inventoryDraft) string {
-	return fmt.Sprintf("Proposal · %s · not sent\nHost          %s\nService       %s\nSHA-256       %s\n\n"+
-		"Review in the tray before sending. The console will use the purpose and a digest\n"+
-		"to find this certificate and service in its latest inspection. No private key is sent.\n\n",
-		draft.label(), host, c.label(), c.fingerprint)
+func (c inventoryChoice) preview(host, certificate string, draft inventoryDraft) [][2]string {
+	return [][2]string{
+		{"Proposal", draft.label() + "  ·  not sent"},
+		{"Computer", host},
+		{"Service", c.label()},
+		{"Certificate", certificate},
+		{"SHA-256", c.fingerprint},
+		{"", "Review it in the tray before you send it. The console uses the purpose and a digest to find this certificate and service in its latest inspection. No private key is sent."},
+	}
 }
 
 func (d inventoryDraft) proposal(selection string) string {

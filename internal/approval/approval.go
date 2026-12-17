@@ -68,6 +68,7 @@ const (
 	ActionACMEEAB                 = "acme_eab_create"
 	ActionACMERenewGrant          = "acme_grant_renew"
 	ActionACMEEnroll              = "acme_enroll"
+	ActionCertificateDelete       = "certificate_delete"
 )
 
 // StandingActions are the only actions a standing approval can allow. Everything
@@ -233,7 +234,7 @@ func (s Scope) Named() []Ref {
 		}
 	case ActionCATemplateLogon:
 		add("ca_profile", s.CAProfile)
-	case ActionImportExisting:
+	case ActionImportExisting, ActionCertificateDelete:
 		add("certificate", s.Certificate)
 	case ActionExportKey:
 		add("certificate", s.Certificate)
@@ -1138,7 +1139,7 @@ var allActions = []string{ActionIssue, ActionForceRenew, ActionReissueDeliver, A
 	ActionImportExisting, ActionExportKey,
 	ActionRetireImport, ActionImportOnly, ActionPair, ActionPinChange, ActionCredentialReplace, ActionDNSTest, ActionConfirmWorker, ActionEnableWorkerDelivery,
 	ActionAgentUpdate, ActionCAActivate, ActionCARevoke, ActionACMERevoke, ActionADCSResubmit, ActionConfirmUploadNotApplied,
-	ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionTemplateAssign, ActionCATemplateLogon}
+	ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionTemplateAssign, ActionCATemplateLogon, ActionCertificateDelete}
 
 func ADCSResubmitScope(job, certificate, ca, host string) Scope {
 	return Scope{Action: ActionADCSResubmit, Job: job, Certificate: certificate, CAProfile: ca, WorkerHost: host, RequireSingleUse: true}
@@ -1258,6 +1259,9 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 					}
 				}
 			}
+			if in.Action == ActionCertificateDelete && (IsMCP(ctx) || len(in.Objects) != 1 || in.Objects[0].Type != "certificate") {
+				return invalid("approve the permanent deletion of one certificate in the console")
+			}
 			if in.Action == ActionReissueDeliver {
 				return s.draftReissue(ctx, q, &a, in.Objects)
 			}
@@ -1335,6 +1339,15 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 				if n == 0 {
 					return invalid("%s %s does not exist", o.Type, o.ID)
 				}
+				// What is left of a deleted certificate is history. Nothing can
+				// be approved for it.
+				if o.Type == "certificate" {
+					if cert, err := store.GetCertificate(ctx, q, o.ID); err != nil {
+						return err
+					} else if cert.Deleted {
+						return invalid("certificate %s was deleted permanently", o.ID)
+					}
+				}
 				a.Objects = append(a.Objects, o)
 			}
 			if in.RenewalJobID != "" {
@@ -1402,7 +1415,7 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 				return invalid("the standing approval end date must be in the future")
 			}
 			cert, err := store.GetCertificate(ctx, q, in.CertificateID)
-			if err != nil {
+			if err != nil || cert.Deleted {
 				return invalid("unknown certificate")
 			}
 			a.standing.Scope, err = standingScope(ctx, q, cert)

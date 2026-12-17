@@ -82,15 +82,24 @@ const compactTitle = 19
 
 var statusType = [fontCount]struct{ size, weight int32 }{{15, 400}, {15, 600}, {13, 400}, {24, 600}, {16, 700}, {20, 600}}
 
+// statusSurface is what every agent window needs to draw in the same design.
+type statusSurface struct {
+	hwnd     uintptr
+	dpi      int32
+	contrast bool
+	fonts    [fontCount]uintptr
+	primary  uintptr // the one main action
+	hot      uintptr // under the pointer
+}
+
 type statusWindow struct {
+	statusSurface
 	review              draftReview
 	notice              trayNotice
 	reviewExpired       bool
 	metrics             trayMetrics
-	dpi                 int32
 	width, height       int32 // device pixels
 	compact             bool
-	hwnd                uintptr
 	brand, product      uintptr
 	heading, summary    uintptr
 	hint, close         uintptr
@@ -101,16 +110,14 @@ type statusWindow struct {
 	back, codeHelp                    uintptr
 	picker, historyPicker             uintptr
 
-	fonts     [fontCount]uintptr
 	texts     map[uintptr]int // control to font
-	primary   uintptr
-	hot       uintptr
 	separator int32
 	tone      trayTone
 
 	history        trayHistory
 	historyReady   bool
 	offer          string
+	gap            offerGap
 	choice         string   // "" until the person chooses, "auto" for an administrator
 	choices        []string // keys in picker order
 	latest         string
@@ -120,7 +127,6 @@ type statusWindow struct {
 	icon           windows.Handle
 	code, validity string
 	page           int
-	contrast       bool
 	last           trayView
 	origin         string
 	canRequest     bool
@@ -129,7 +135,7 @@ type statusWindow struct {
 	markKey        [3]uint32
 }
 
-func (p *statusWindow) px(n int32) int32 {
+func (p *statusSurface) px(n int32) int32 {
 	if p.dpi == 0 {
 		return n
 	}
@@ -167,6 +173,10 @@ func (w *trayWindow) displayDPI(hwnd uintptr) int32 {
 	if w.testDPI != 0 {
 		return w.testDPI
 	}
+	return windowDPI(hwnd)
+}
+
+func windowDPI(hwnd uintptr) int32 {
 	if get := user32.NewProc("GetDpiForWindow"); get.Find() == nil {
 		if dpi, _, _ := get.Call(hwnd); dpi >= 96 && dpi <= 960 {
 			return int32(dpi)
@@ -199,7 +209,21 @@ func (w *trayWindow) closeStatus() {
 	p.freeFonts()
 }
 
-func (p *statusWindow) freeFonts() {
+// makeFonts replaces the fonts without releasing those still in use.
+func (p *statusSurface) makeFonts(title int32) bool {
+	for i, f := range statusType {
+		if i == fontTitle {
+			f.size = title
+		}
+		p.fonts[i] = statusFont(-p.px(f.size), uintptr(f.weight))
+		if p.fonts[i] == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *statusSurface) freeFonts() {
 	for i, f := range p.fonts {
 		if f != 0 {
 			deleteTrayBitmap.Call(f)
@@ -330,16 +354,14 @@ func (p *statusWindow) fit(area trayRect) bool {
 	}
 	p.width, p.height = p.px(p.metrics.width), p.px(p.metrics.height)
 	p.drawn = false
-	previous := *p
-	for i, f := range statusType {
-		if i == fontTitle && p.compact {
-			f.size = compactTitle
-		}
-		p.fonts[i] = statusFont(-p.px(f.size), uintptr(f.weight))
-		if p.fonts[i] == 0 {
-			previous.freeFonts()
-			return false
-		}
+	previous := p.statusSurface
+	title := statusType[fontTitle].size
+	if p.compact {
+		title = compactTitle
+	}
+	if !p.makeFonts(title) {
+		previous.freeFonts()
+		return false
 	}
 	for h, font := range p.texts {
 		traySend.Call(h, 0x30, p.fonts[font], 0) // WM_SETFONT
@@ -389,13 +411,13 @@ func (w *trayWindow) rescale() {
 	w.updateStatus()
 }
 
-func (p *statusWindow) move(h uintptr, r trayRect) {
+func (p *statusSurface) move(h uintptr, r trayRect) {
 	trayPlace.Call(h, 0, uintptr(r.left), uintptr(r.top), uintptr(r.right-r.left), uintptr(r.bottom-r.top), 0x1c) // no z-order, activation or redraw
 }
 
 // measure returns the size of a text in one of the window's fonts, wrapped
 // at width unless that is zero.
-func (p *statusWindow) measure(text string, font int, width int32) (int32, int32) {
+func (p *statusSurface) measure(text string, font int, width int32) (int32, int32) {
 	dc, _, _ := user32.NewProc("GetDC").Call(p.hwnd)
 	if dc == 0 {
 		return 0, 0

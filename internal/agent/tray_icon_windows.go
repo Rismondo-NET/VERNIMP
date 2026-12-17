@@ -58,7 +58,24 @@ func makeTrayIcon(glyph trayGlyph, highContrast bool) windows.Handle {
 
 func sizedTrayIcon(glyph trayGlyph, highContrast bool, size int) windows.Handle {
 	art, ok := trayArtwork(glyph, highContrast)
-	if !ok || size < 16 || size > 128 {
+	if !ok {
+		return 0
+	}
+	return artIcon(art, size)
+}
+
+// brandIcon is the mark alone, for a window that shows no agent status.
+func brandIcon(highContrast bool, size int) windows.Handle {
+	art, ok := trayArtwork(trayOffline, highContrast)
+	if !ok {
+		return 0
+	}
+	art.plain = true
+	return artIcon(art, size)
+}
+
+func artIcon(art trayArt, size int) windows.Handle {
+	if size < 16 || size > 128 {
 		return 0
 	}
 	header := trayBitmapHeader{width: int32(size), height: -int32(size), planes: 1, bitCount: 32}
@@ -233,6 +250,19 @@ func statusArtwork(glyph trayGlyph, contrast bool, size int, canvas uint32) []ui
 	if !ok {
 		return nil
 	}
+	return artPixels(art, size, canvas)
+}
+
+func brandArtwork(contrast bool, size int, canvas uint32) []uint32 {
+	art, ok := trayArtwork(trayOffline, contrast)
+	if !ok {
+		return nil
+	}
+	art.plain = true
+	return artPixels(art, size, canvas)
+}
+
+func artPixels(art trayArt, size int, canvas uint32) []uint32 {
 	pixels := make([]uint32, size*size)
 	for y := range size {
 		for x := range size {

@@ -128,43 +128,58 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
     }
   }
 
-  await page.eval('window.calls = []');
+  await page.eval(`(() => {
+    const lists = Vernimp.api.call;
+    const group = (kind, results) => ({kind, total: results.length, results});
+    Vernimp.api.call = async (method, opts) => {
+      if (method !== 'search') return lists(method, opts);
+      window.calls.push(method);
+      if (window.slow) await new Promise(resolve => { window.complete = resolve; });
+      if (window.fail) throw new Error('private error');
+      const named = (kind, results) => group(kind, results.filter(r => r.name.toLowerCase().includes(opts.params.q)));
+      return {searched: ['certificate', 'consumer', 'host'], groups: [named('consumer', [{id:'c', name:'Needle <img>', environment:'lab'}]),
+        named('host', [{id:'h', name:'needle-host.example.test', environment:'lab'}])].filter(g => g.total)};
+    };
+    window.calls = [];
+  })()`);
+  const idle = () => page.wait("!document.querySelector('#task-objects').inert", 'the answer', 3000);
+  const asked = () => page.wait("window.calls.includes('search')", 'the question', 3000);
   await open();
   assert.deepEqual(await page.eval('window.calls'), []);
   await page.fill('#task-query', 'needle');
-  assert.equal(await page.eval("document.querySelectorAll('#task-results a').length"), 4);
+  await asked();
+  await idle();
+  assert.equal(await page.eval("document.querySelectorAll('#task-results a').length"), 2);
   assert.equal(await page.exists('#task-results img'), false);
   assert.match(await page.text('#task-results'), /Needle <img>/);
-  await page.fill('#task-query', 'device');
-  assert.match(await page.text('.task-finder [role=status]'), /10 per inventory/);
-  assert.deepEqual(await page.eval('window.calls.sort()'), ['certificates', 'connectionProfiles', 'consumers', 'hosts']);
+  assert.deepEqual(await page.eval('window.calls'), ['search']);
   await page.key('Escape', 27);
 
-  await page.eval('window.slow = window.fail = true');
+  // A late answer keeps the focus on the page it was moved to, and a failure shows no server text.
+  await page.eval('window.slow = true; window.calls = []');
   await open();
-  await page.fill('#task-query', 'needle');
-  assert.match(await page.text('.task-finder [role=status]'), /Searching inventories.*Could not load connections/);
-  assert.doesNotMatch(await page.text('.task-finder'), /private error/);
+  await page.fill('#task-query', 'host');
+  await asked();
   await page.key('ArrowDown', 40);
   const focused = await page.eval('document.activeElement.hash');
   assert.ok(focused);
-  await page.eval('window.complete()');
+  await page.eval('window.fail = true; window.complete()');
+  await page.wait("!document.querySelector('#task-retry').hidden", 'the failure', 3000);
   assert.equal(await page.eval('document.activeElement.hash'), focused);
-  assert.ok(await page.exists('#task-results a[href="#hosts/h"]'));
+  assert.match(await page.text('.task-finder'), /could not be searched/);
+  assert.doesNotMatch(await page.text('.task-finder'), /private error/);
   await page.key('Escape', 27);
 
+  // An answer for the person who was signed in before is not shown to the next one.
+  await page.eval('window.calls = []');
   await open();
   await page.fill('#task-query', 'needle');
+  await asked();
+  await page.eval(`window.late = window.complete; window.fail = window.slow = false; Vernimp.app.session = {user:{role:'scoped',id:'team'}}; window.late()`);
+  await page.eval('new Promise(done => setTimeout(done, 100))');
+  assert.equal(await page.exists('#task-objects a'), false);
   await page.key('Escape', 27);
-  await page.eval(`window.slow = window.fail = false;
-    Vernimp.app.session = {user:{role:'scoped',id:'team'}};
-    window.calls = [];`);
   await open();
-  await page.fill('#task-query', 'needle');
-  await page.eval('window.complete()');
-  assert.deepEqual(await page.eval('window.calls.sort()'), ['certificates', 'consumers', 'hosts', 'teamAccess']);
-  assert.doesNotMatch(await page.text('#task-results'), /192\.0\.2\.1|Needle gateway/);
-  assert.equal(await page.exists('#task-results a[href="#hosts/h"]'), false);
   await page.fill('#task-query', 'needle-host');
   await page.key('Enter', 13, '\r');
   await page.wait("location.hash === '#hosts?host=h' && document.querySelector('#main tbody tr')", 'team host summary', 3000);
@@ -172,11 +187,6 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
   assert.doesNotMatch(await page.text('#main'), /other\.example|192\.0\.2\.1|Inspect host/);
   await go('consumers', '#consumer-filter');
   assert.equal(await page.eval("document.querySelector('#consumer-state').value"), '', 'new session gets no prior filters');
-  await page.eval('window.calls = []; window.noTeams = true');
-  await open();
-  await page.fill('#task-query', 'needle');
-  assert.deepEqual(await page.eval('window.calls'), ['teamAccess']);
-  assert.equal(await page.exists('#task-results a'), false);
   assert.deepEqual(page.problems, []);
   assert.ok(page.requests.every(req => req.method === 'GET' && req.url.startsWith('file:')));
 });

@@ -18,7 +18,7 @@ func init() {
 
 func revisionDraft(w *world) map[string]any {
 	return map[string]any{"name": "Revised lab certificate", "ownerTeamId": "", "environment": "lab", "caProfileId": w.caID,
-		"dnsProfileIds": []string{w.dnsID}, "names": []string{"fw.lab.example.test"}, "keyPolicy": "ecdsa-p256", "renewBeforeDays": 10}
+		"dnsProfileIds": []string{w.dnsID}, "names": []string{"fw.lab.example.test"}, "keyPolicy": "ecdsa-p256", "renewBeforeDays": 75}
 }
 
 func TestCertificateRevisionAPI(t *testing.T) {
@@ -33,6 +33,9 @@ func TestCertificateRevisionAPI(t *testing.T) {
 	path := original + "/revisions"
 	draft := revisionDraft(w)
 	c.must(400, "POST", path, map[string]any{"definition": draft})
+	outside := revisionDraft(w)
+	outside["renewBeforeDays"] = 10
+	c.must(400, "POST", path+"/preview", outside)
 	plan := c.must(200, "POST", path+"/preview", draft)
 	impacts := objects(plan["bindings"])
 	if len(impacts) != 1 || impacts[0]["receivesKey"] != true || !reflect.DeepEqual(impacts[0]["uncovered"], []any{"vpn.lab.example.test"}) {

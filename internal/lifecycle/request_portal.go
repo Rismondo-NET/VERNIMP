@@ -270,6 +270,15 @@ func (a Acting) CertificateRequests(ctx context.Context) ([]store.CertificateReq
 	return store.ListCertificateRequests(ctx, a.s.DB.SQL(), a.who.ID, a.teamScope().RequestReviewTeams(), authz.Allow(a.who.Role, authz.Manage))
 }
 
+// RecentCertificateRequests returns the newest of the same requests for search,
+// without their CSR and progress.
+func (a Acting) RecentCertificateRequests(ctx context.Context) ([]store.RequestSummary, error) {
+	if err := a.allow(authz.Requests); err != nil {
+		return nil, err
+	}
+	return store.RecentCertificateRequests(ctx, a.s.DB.SQL(), a.who.ID, a.teamScope().RequestReviewTeams(), authz.Allow(a.who.Role, authz.Manage))
+}
+
 func (a Acting) CertificateRequest(ctx context.Context, id string) (store.CertificateRequest, error) {
 	if err := a.allow(authz.Requests); err != nil {
 		return store.CertificateRequest{}, err

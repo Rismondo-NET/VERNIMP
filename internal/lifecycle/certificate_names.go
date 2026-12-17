@@ -61,6 +61,9 @@ func replacementSource(ctx context.Context, q store.Querier, id string) (store.C
 	if err != nil {
 		return c, err
 	}
+	if c.Deleted {
+		return c, errDeleted()
+	}
 	if c.Archived {
 		return c, conflictf("restore this certificate from Archived certificates before preparing a replacement")
 	}

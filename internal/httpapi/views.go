@@ -146,6 +146,8 @@ type placeView struct {
 }
 
 type certificateView struct {
+	RenewalTimingRange *lifecycle.RenewalTimingRange `json:"renewalTimingRange,omitempty"`
+
 	ACMEPreauthorizedOnly bool `json:"acmePreauthorizedOnly,omitempty"`
 	acmeserver.InventorySource
 	KeyDeliveryRestricted     bool               `json:"keyDeliveryRestricted,omitempty"`
@@ -179,6 +181,7 @@ type certificateView struct {
 	ApprovalNeededBy          *string            `json:"approvalNeededBy"`
 	ApprovalGap               string             `json:"approvalGap,omitempty"`
 	Archived                  bool               `json:"archived,omitempty"`
+	Deleted                   bool               `json:"deleted,omitempty"`
 	CurrentVersion            int                `json:"currentVersion"`
 	VerifiedBindings          int                `json:"verifiedBindings"`
 	// UnprobedBindings are bound by a delivery of the newest version that
@@ -471,7 +474,7 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 	q := s.Service.DB.SQL()
 	v := certificateView{ID: c.ID, OwnerTeamID: c.OwnerTeamID, Name: c.Name, Names: list(c.Names), Environment: c.Environment, KeyPolicy: c.KeyPolicy,
 		ACMEPreauthorizedOnly: c.ACMEPreauthorizedOnly,
-		RenewBeforeDays:       c.RenewBeforeDays, Paused: c.Paused, Archived: c.Archived}
+		RenewBeforeDays:       c.RenewBeforeDays, Paused: c.Paused, Archived: c.Archived, Deleted: c.Deleted}
 	source, err := acmeserver.CertificateSource(ctx, q, c.ID)
 	if err != nil {
 		return v, err
@@ -540,6 +543,7 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 		if err != nil {
 			return v, err
 		}
+		v.RenewalTimingRange = &plan.TimingRange
 		start := plan.OrderAt()
 		if !start.IsZero() {
 			renewal = &start
@@ -559,6 +563,9 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 			// Only disclose which action is missing, never a hidden team's bindings.
 			v.ApprovalGap = need.ActionGap()
 		}
+	} else if source.Source == "" {
+		r := lifecycle.UnissuedRenewalRange()
+		v.RenewalTimingRange = &r
 	}
 	v.State = reports.CertificateState(sn.now, expiry, renewal, c.Paused, source.Source != "", revoked)
 	bindings := sn.bindingCounts[c.ID]

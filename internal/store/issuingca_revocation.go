@@ -23,7 +23,7 @@ func GetIssuingRevocationTarget(ctx context.Context, q Querier, id string) (Issu
 	err := q.QueryRowContext(ctx, `SELECT `+issuingRevocationTargetCols+issuingRevocationJoin+` WHERE v.id=?`, id).
 		Scan(&target.VersionID, &target.CertificateID, &target.CertificateName, &target.CAProfileID, &target.GenerationID,
 			&target.Serial, &target.Generation, &expiry)
-	target.NotAfter = T(expiry)
+	target.NotAfter, target.CertificateName = T(expiry), CertificateDisplayName(target.CertificateID, target.CertificateName)
 	return target, notFound(err)
 }
 
@@ -43,6 +43,7 @@ func scanIssuingRevocation(row interface{ Scan(...any) error }) (IssuingRevocati
 	var published, number sql.NullInt64
 	err := row.Scan(&r.VersionID, &r.CertificateID, &r.CertificateName, &r.CAProfileID, &r.GenerationID, &r.Serial, &r.Generation,
 		&expiry, &r.ReasonCode, &revoked, &published, &number)
+	r.CertificateName = CertificateDisplayName(r.CertificateID, r.CertificateName)
 	r.NotAfter, r.Revoked, r.Published, r.CRLNumber = T(expiry), T(revoked), FromNullMs(published), number.Int64
 	return r, notFound(err)
 }

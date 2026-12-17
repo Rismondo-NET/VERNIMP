@@ -51,6 +51,9 @@ func templateAssignmentScope(ctx context.Context, q store.Querier, caID string, 
 		if err != nil {
 			return sc, nil, err
 		}
+		if c.Deleted {
+			return sc, nil, errDeleted()
+		}
 		if c.CAProfileID != caID {
 			return sc, nil, invalid("all certificates must belong to this CA profile")
 		}

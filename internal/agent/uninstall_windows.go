@@ -142,9 +142,11 @@ func relaunchElevated() (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	const noCloseProcess, noAsync = 0x40, 0x100
+	// noUI keeps the shell from showing its own failure dialog; the
+	// caller reports the failure. The UAC prompt is unaffected.
+	const noCloseProcess, noAsync, noUI = 0x40, 0x100, 0x400
 	info := shellExecuteInfo{
-		mask:       noCloseProcess | noAsync,
+		mask:       noCloseProcess | noAsync | noUI,
 		verb:       windows.StringToUTF16Ptr("runas"),
 		file:       windows.StringToUTF16Ptr(exe),
 		parameters: windows.StringToUTF16Ptr(uninstallInteractiveCommand),

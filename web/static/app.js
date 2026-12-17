@@ -153,6 +153,8 @@
     if (a === 'reports' && !b) return { name: 'reports', params: { month: selected.get('month') } };
     if (a === 'certificates' && b && !c && selected.get('remove') === '1' && V.ui.may('manage') && !api.isSample())
       return { name: 'certificate', params: { id: b, remove: true } };
+    if (a === 'certificates' && b && !c && /^[A-Za-z0-9_.-]{1,128}$/.test(selected.get('version') || ''))
+      return { name: 'certificate', params: { id: b, version: selected.get('version') } };
     if (a === 'certificates' && b && !c && (selected.has('consumer') || consoleName) && V.ui.may('manage'))
       return { name: 'certificate', params: { id: b, ...pairing(), consumer: selected.get('consumer'), consoleName } };
     if (TOP.includes(a) && !b) return { name: a, params: {} };
@@ -230,7 +232,7 @@
         ['Create manual CSR', 'Prepare a certificate signing request for an external issuer', V.monitor.manualHref()],
       );
       if (!api.isSample()) tasks.push(
-        ['Remove a certificate', 'Choose More, then Remove to archive it. This does not delete keys or revoke issued copies.', '#certificates'],
+        ['Remove a certificate', 'Choose More, then Remove to archive it. An archived certificate can then be deleted permanently.', '#certificates'],
         ['Console address', 'HTTPS certificate, MCP, Windows agent links, sign-in and public_url', '#settings/address'],
         ['Device addresses', 'Allowed IP addresses for devices, checks and agents', '#settings/devices'],
         ['Network ranges', 'Review allowed addresses for Discovery', '#discovery/sources'],
@@ -263,18 +265,18 @@
   function findTask() {
     if (!app.session || app.expired || $('#shell').hidden || $('#find-task').hidden || $('#modal').open) return;
     const tasks = taskRoutes();
-    const scope = V.ui.role() === 'scoped' ? 'tasks, pages, team certificates, consumers and hosts'
-      : 'tasks, pages, certificates, consumers, hosts and connections';
     const root = openModal(html`<section class="task-finder">
       <h2 id="modal-title">Find a task or object</h2>
-      <input id="task-query" type="search" aria-label="Search ${scope}" autocomplete="off" spellcheck="false" maxlength="256"
-        placeholder="Search by name, DNS name or task" aria-controls="task-results" aria-describedby="task-scope" />
-      <p class="muted" id="task-scope">Search ${scope}.</p>
-      <p class="muted" role="status" aria-atomic="true"></p><ul id="task-results"></ul>
+      <input id="task-query" type="search" aria-label="Search" autocomplete="off" spellcheck="false" maxlength="256"
+        placeholder="Name, address, fingerprint or serial number" aria-controls="task-results" aria-describedby="task-scope" />
+      <p class="muted" id="task-scope">Search tasks, pages and ${V.ui.role() === 'scoped' ? 'what belongs to your teams' : 'everything VERNIMP manages'}. A fingerprint or serial number needs at least its first 8 digits.</p>
+      <p class="muted" role="status" aria-atomic="true"></p>
+      <button type="button" id="task-retry" hidden>Try again</button>
+      <div id="task-results"><div id="task-pages"></div><div id="task-objects"></div></div>
     </section>`);
     const query = $('#task-query', root);
     const results = $('#task-results', root);
-    V.inventory.finder(root, tasks);
+    const finder = V.inventory.finder(root, tasks);
     results.addEventListener('click', (event) => {
       const link = event.target.closest('a');
       if (link && link.hash === location.hash) closeModal();
@@ -286,10 +288,10 @@
         closeModal();
       } else if (event.key === 'Enter' && event.target === query) {
         event.preventDefault();
-        results.querySelector('a')?.click();
+        finder.open();
       } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
         event.preventDefault();
-        const links = [...results.querySelectorAll('a')];
+        const links = finder.stops();
         const next = event.key === 'ArrowDown' ? links.indexOf(event.target) + 1
           : (event.target === query ? links.length : links.indexOf(event.target)) - 1;
         (links[next] || query).focus();
@@ -460,6 +462,15 @@
       );
     }
     window.scrollTo(0, 0);
+    // Search leads to one version of a certificate.
+    const match = focus && main.querySelector('[data-match]');
+    if (match) {
+      const row = match.closest('tr');
+      row.tabIndex = -1;
+      row.scrollIntoView({ block: 'center' });
+      row.focus({ preventScroll: true });
+      return;
+    }
     if (focus) (restoreFocus && main.querySelector(restoreFocus) || main).focus({ preventScroll: true });
   }
 

@@ -103,11 +103,12 @@ func (sn *snapshot) loadConsumers(ctx context.Context, q store.Querier, certific
 	return nil
 }
 
-// The CA plan and explicit fleet delivery history need the visible inventory.
-// Neither needs to load all delivery plans into the snapshot.
-func (s *Server) snapshotFrom(ctx context.Context, q store.Querier) (*snapshot, error) {
+// The CA plan needs the visible inventory, and the explicit fleet delivery
+// history also what deleted certificates left behind. Neither needs to load all
+// delivery plans into the snapshot.
+func (s *Server) snapshotFrom(ctx context.Context, q store.Querier, list func(context.Context, store.Querier) ([]store.Certificate, error)) (*snapshot, error) {
 	sn := s.newSnapshot()
-	certs, err := store.ListCertificates(ctx, q)
+	certs, err := list(ctx, q)
 	if err != nil {
 		return nil, err
 	}

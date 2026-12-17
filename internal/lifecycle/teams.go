@@ -152,6 +152,9 @@ func (a Acting) SetOwnerTeam(ctx context.Context, objectType, id, teamID string)
 			if err != nil {
 				return err
 			}
+			if object.Deleted {
+				return errDeleted()
+			}
 			previous, set = object.OwnerTeamID, store.SetCertificateOwner
 		case "consumer":
 			object, err := store.GetConsumer(ctx, tx, id)

@@ -35,8 +35,7 @@ func TestSetRenewalTiming(t *testing.T) {
 			t.Fatalf("%s: a refused change was kept", label)
 		}
 	}
-	// The newest version is valid for 90 days. Renewal keeps to the part of
-	// the lifetime between a third and five sixths.
+	// At 90 days the explicit minimum age is nine days.
 	at := r.clk.Now()
 	r.must(store.CreateVersion(ctx, q, store.Version{ID: "v2", CertificateID: "cert", OrderID: "order2", Fingerprint: "second", Created: at,
 		NotBefore: at, NotAfter: at.Add(90 * day)}))
@@ -46,9 +45,9 @@ func TestSetRenewalTiming(t *testing.T) {
 	refuse("operator", r.as(authz.Operator), 12, 30, "", authz.ErrRole)
 	refuse("reader of the owner team", r.as(authz.Scoped, store.TeamGrant{TeamID: "team", Access: authz.TeamRead}), 12, 30, "", authz.ErrRole)
 	refuse("stale", admin, 0, 30, "to 12 days before expiry", ErrConflict)
-	refuse("negative", admin, 12, -1, "1 to 60 days", ErrInvalid)
-	refuse("over the limit", admin, 12, 61, "1 to 60 days", ErrInvalid)
-	refuse("too late in the lifetime", admin, 12, 14, "choose 15 to 60 days before expiry. This certificate is valid for 90 days", ErrInvalid)
+	refuse("negative", admin, 12, -1, "15 to 81 days", ErrInvalid)
+	refuse("over the limit", admin, 12, 366, "15 to 81 days", ErrInvalid)
+	refuse("too late in the lifetime", admin, 12, 14, "choose 15 to 81 days before expiry", ErrInvalid)
 
 	definition := r.certificate()
 	r.must(admin.SetRenewalTiming(ctx, "cert", 12, 30))
@@ -101,7 +100,7 @@ func TestSetRenewalTiming(t *testing.T) {
 		NotBefore: at, NotAfter: at.Add(365 * day)}))
 	for _, days := range []int{30, 60} {
 		err := admin.SetRenewalTiming(ctx, "cert", 0, days)
-		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "valid for 365 days and renews earlier than 60 days before expiry") {
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "choose 61 to 328 days before expiry") {
 			t.Fatalf("long lifetime, %d days: %v", days, err)
 		}
 	}
@@ -145,18 +144,23 @@ func TestSetRenewalTimingFollowsShorterLifetimes(t *testing.T) {
 	at, current := r.clk.Now(), 12
 	for _, tt := range []struct {
 		valid, low, high int
-		below            string
+		allowed          string
 	}{
-		{200, 34, 60, "choose 34 to 60 days before expiry. This certificate is valid for 200 days"},
-		{100, 17, 60, "choose 17 to 60 days before expiry. This certificate is valid for 100 days"},
-		{47, 8, 31, "choose 8 to 31 days before expiry. This certificate is valid for 47 days"},
-		{6, 3, 4, "choose 3 to 4 days before expiry. This certificate is valid for 6 days"},
+		{500, 84, 365, "choose 84 to 365 days before expiry"},
+		{398, 67, 358, "choose 67 to 358 days before expiry"},
+		{365, 61, 328, "choose 61 to 328 days before expiry"},
+		{200, 34, 180, "choose 34 to 180 days before expiry"},
+		{100, 17, 90, "choose 17 to 90 days before expiry"},
+		{90, 15, 81, "choose 15 to 81 days before expiry"},
+		{47, 8, 42, "choose 8 to 42 days before expiry"},
+		{10, 3, 9, "choose 3 to 9 days before expiry"},
+		{6, 3, 5, "choose 3 to 5 days before expiry"},
 	} {
 		id := "valid-" + time.Duration(tt.valid).String()
 		r.must(store.CreateVersion(ctx, q, store.Version{ID: id, CertificateID: "cert", OrderID: "order-" + id, Fingerprint: id, Created: at,
 			NotBefore: at, NotAfter: at.Add(time.Duration(tt.valid) * day)}))
 		for _, bad := range []int{tt.low - 1, tt.high + 1} {
-			if err := admin.SetRenewalTiming(ctx, "cert", current, bad); !errors.Is(err, ErrInvalid) || (bad < tt.low && !strings.Contains(err.Error(), tt.below)) {
+			if err := admin.SetRenewalTiming(ctx, "cert", current, bad); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tt.allowed) {
 				t.Fatalf("%d days valid, %d days before expiry: %v", tt.valid, bad, err)
 			}
 		}
@@ -167,7 +171,7 @@ func TestSetRenewalTimingFollowsShorterLifetimes(t *testing.T) {
 			r.must(err)
 			plan, err := r.s.datedPlan(ctx, r.certificate(), v)
 			r.must(err)
-			if want := v.NotAfter.Add(-time.Duration(days) * day); plan.Source != "override" || !plan.Starts.Equal(want) || plan.OverrideDoesNotFit {
+			if want := v.NotAfter.Add(-time.Duration(days) * day); plan.Source != "override" || !plan.Starts.Equal(want) || !plan.OrderAt().Equal(want) || plan.OverrideDoesNotFit {
 				t.Fatalf("%d days valid, %d days before expiry: plan %+v", tt.valid, days, plan)
 			}
 		}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -667,6 +668,7 @@ type Certificate struct {
 	RenewBeforeDays   int
 	Paused            bool
 	Archived          bool
+	Deleted           bool // Only the historical identity is left, see DeleteCertificate.
 	Environment       string
 	Created           time.Time
 	TemplateID        string
@@ -702,6 +704,7 @@ func scanCert(r interface{ Scan(...any) error }) (Certificate, error) {
 	decodeJSON(dnsIDs, &c.DNSProfileIDs)
 	c.Paused, c.Created = paused != 0, T(cr)
 	c.OwnerTeamID = owner.String
+	c.markDeleted()
 	return c, err
 }
 
@@ -722,8 +725,16 @@ func GetCertificate(ctx context.Context, q Querier, id string) (Certificate, err
 	return c, notFound(err)
 }
 
-// ListCertificates lists certificate entries.
+// ListCertificates lists certificate entries, archived ones included. Deleted
+// certificates are history, not entries.
 func ListCertificates(ctx context.Context, q Querier) ([]Certificate, error) {
+	all, err := ListRecordedCertificates(ctx, q)
+	return slices.DeleteFunc(all, func(c Certificate) bool { return c.Deleted }), err
+}
+
+// ListRecordedCertificates is ListCertificates with the identities that deleted
+// certificates leave behind, for views of what happened.
+func ListRecordedCertificates(ctx context.Context, q Querier) ([]Certificate, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+certCols+` FROM certificates ORDER BY name`)
 	if err != nil {
 		return nil, err

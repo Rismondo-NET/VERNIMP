@@ -47,6 +47,7 @@
     acme_revoke_version: 'Revoke an ACME certificate version',
     ca_revoke: 'Revoke an issued certificate version',
     ca_template_logon: 'Allow Kerberos KDC authentication and smart card logon on a CA',
+    certificate_delete: 'Delete the certificate and its private keys permanently',
     certificate_template_assign: 'Change the template version used by the selected certificates',
     acme_profile_activate: 'Activate an ACME enrollment profile',
     acme_eab_create: 'Create a production EAB credential',
@@ -486,7 +487,7 @@
         // An action that sends private keys has no default button: Enter right after opening confirms nothing.
         // Focus starts on the heading; Tab reaches Cancel before the confirm button.
         // A redraw (details read, a recheck) keeps that: the heading it had is focused again, never the confirm button.
-        const title = spec.noDefault && ['action-submit', 'modal-title'].includes(target) && document.getElementById('modal-title');
+        const title = (spec.noDefault || spec.readFirst) && ['action-submit', 'modal-title'].includes(target) && document.getElementById('modal-title');
         if (title) { title.tabIndex = -1; title.focus(); }
         else if (target) document.getElementById(target)?.focus();
       }
@@ -582,7 +583,7 @@
           state.error = V.forms.explain(error, { write: false });
           return draw({ focus: 'approval-recheck' });
         }
-        draw({ focus: typedName() ? 'approval-confirm' : state.phase === 'needs' && !sessionOrder() && !proof() && !V.confirm.microsoft() ? 'approval-password' : 'action-submit' });
+        draw({ focus: spec.readFirst ? 'modal-title' : typedName() ? 'approval-confirm' : state.phase === 'needs' && !sessionOrder() && !proof() && !V.confirm.microsoft() ? 'approval-password' : 'action-submit' });
         if (state.phase !== 'free' || spec.detailsRequired) await loadDetails();
       }
 

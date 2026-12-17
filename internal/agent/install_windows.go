@@ -469,6 +469,9 @@ func removeAgentService(c clock.Clock, p agentPaths) error {
 // The state directory outlives the agent. Its activation marker and the tray
 // request history do not.
 func removeServiceFiles(p agentPaths) error {
+	if err := removeHistoryTemp(p.requestHistory()); err != nil {
+		return err
+	}
 	for _, path := range []string{p.active(), p.requestHistory()} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

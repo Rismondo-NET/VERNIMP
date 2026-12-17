@@ -2052,7 +2052,7 @@ func (s *Server) redeploy(c *call) (int, any, error)     { return s.deliver(c, t
 
 func (s *Server) listDeployments(c *call) (int, any, error) {
 	ctx := c.r.Context()
-	sn, err := s.snapshotFrom(ctx, s.db())
+	sn, err := s.snapshotFrom(ctx, s.db(), store.ListRecordedCertificates)
 	if err != nil {
 		return failed(err)
 	}
@@ -2416,20 +2416,20 @@ type alertView struct {
 func (s *Server) objectNames(c *call, ids []string) (map[string]string, error) {
 	rows, err := s.db().QueryContext(c.r.Context(), `
 		WITH wanted(id) AS (SELECT DISTINCT value FROM json_each(?) WHERE value<>'')
-		SELECT id,name FROM certificates WHERE id IN wanted UNION ALL
-		SELECT id,COALESCE(removed_name,name) FROM consumers WHERE id IN wanted UNION ALL
-		SELECT id,name FROM ca_profiles WHERE id IN wanted UNION ALL
-		SELECT id,name FROM dns_profiles WHERE id IN wanted UNION ALL
-		SELECT id,name FROM connection_profiles WHERE id IN wanted UNION ALL
-		SELECT id,COALESCE(NULLIF(display_name,''),username) FROM users WHERE id IN wanted UNION ALL
-		SELECT id,name FROM notification_channels WHERE id IN wanted UNION ALL
-		SELECT id,name FROM acmes_profiles WHERE id IN wanted UNION ALL
-		SELECT id,hostname FROM worker_hosts WHERE id IN wanted UNION ALL
-		SELECT v.id,t.name || ', version ' || v.version FROM certificate_template_versions v
+		SELECT id,name,id FROM certificates WHERE id IN wanted UNION ALL
+		SELECT id,COALESCE(removed_name,name),'' FROM consumers WHERE id IN wanted UNION ALL
+		SELECT id,name,'' FROM ca_profiles WHERE id IN wanted UNION ALL
+		SELECT id,name,'' FROM dns_profiles WHERE id IN wanted UNION ALL
+		SELECT id,name,'' FROM connection_profiles WHERE id IN wanted UNION ALL
+		SELECT id,COALESCE(NULLIF(display_name,''),username),'' FROM users WHERE id IN wanted UNION ALL
+		SELECT id,name,'' FROM notification_channels WHERE id IN wanted UNION ALL
+		SELECT id,name,'' FROM acmes_profiles WHERE id IN wanted UNION ALL
+		SELECT id,hostname,'' FROM worker_hosts WHERE id IN wanted UNION ALL
+		SELECT v.id,t.name || ', version ' || v.version,'' FROM certificate_template_versions v
 			JOIN certificate_templates t ON t.id=v.template_id WHERE v.id IN wanted UNION ALL
-		SELECT v.id,c.name FROM versions v JOIN certificates c ON c.id=v.certificate_id WHERE v.id IN wanted UNION ALL
-		SELECT d.id,c.name FROM deployments d JOIN certificates c ON c.id=d.certificate_id WHERE d.id IN wanted UNION ALL
-		SELECT j.id,c.name FROM jobs j LEFT JOIN deployments d ON d.id=j.subject_id
+		SELECT v.id,c.name,c.id FROM versions v JOIN certificates c ON c.id=v.certificate_id WHERE v.id IN wanted UNION ALL
+		SELECT d.id,c.name,c.id FROM deployments d JOIN certificates c ON c.id=d.certificate_id WHERE d.id IN wanted UNION ALL
+		SELECT j.id,c.name,c.id FROM jobs j LEFT JOIN deployments d ON d.id=j.subject_id
 			JOIN certificates c ON c.id=COALESCE(d.certificate_id,j.subject_id) WHERE j.id IN wanted`, store.JSONString(ids))
 	if err != nil {
 		return nil, err
@@ -2437,11 +2437,11 @@ func (s *Server) objectNames(c *call, ids []string) (map[string]string, error) {
 	defer rows.Close()
 	out := map[string]string{}
 	for rows.Next() {
-		var id, name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var id, name, certificate string
+		if err := rows.Scan(&id, &name, &certificate); err != nil {
 			return nil, err
 		}
-		out[id] = name
+		out[id] = store.CertificateDisplayName(certificate, name)
 	}
 	return out, rows.Err()
 }
@@ -2486,6 +2486,15 @@ func (s *Server) listAlerts(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	out, err := s.alertViews(c, alerts)
+	if err != nil {
+		return failed(err)
+	}
+	return ok(map[string]any{"alerts": out})
+}
+
+// alertViews describes those of the alerts that the caller may see.
+func (s *Server) alertViews(c *call, alerts []store.Alert) ([]alertView, error) {
 	ids := make([]string, 0, len(alerts))
 	approvalCertificates := map[string]string{}
 	for _, a := range alerts {
@@ -2493,7 +2502,7 @@ func (s *Server) listAlerts(c *call) (int, any, error) {
 		if a.ObjectType == "approval" {
 			grant, err := s.Service.Approvals.Get(c.r.Context(), s.db(), a.ObjectID)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return failed(err)
+				return nil, err
 			}
 			approvalCertificates[a.ObjectID] = grant.CertificateID
 			ids = append(ids, grant.CertificateID)
@@ -2504,24 +2513,24 @@ func (s *Server) listAlerts(c *call) (int, any, error) {
 	}
 	names, err := s.objectNames(c, ids)
 	if err != nil {
-		return failed(err)
+		return nil, err
 	}
 	cleared, err := store.ClearedAlerts(c.r.Context(), s.db(), c.user.ID)
 	if err != nil {
-		return failed(err)
+		return nil, err
 	}
 	out := []alertView{}
 	for _, a := range alerts {
 		visible, err := s.visibleTeamResource(c, a.ObjectType, a.ObjectID)
 		if err != nil {
-			return failed(err)
+			return nil, err
 		}
 		if !visible {
 			continue
 		}
 		cv, severity, title, err := s.describeAlert(c.r.Context(), a)
 		if err != nil {
-			return failed(err)
+			return nil, err
 		}
 		v := alertView{ID: a.ID, Cause: cv, Severity: severity, ObjectType: a.ObjectType, ObjectID: a.ObjectID, ObjectName: names[a.ObjectID],
 			Title: title, Condition: a.Condition, State: a.State, Message: a.Message, Occurrences: a.Occurrences,
@@ -2542,7 +2551,7 @@ func (s *Server) listAlerts(c *call) (int, any, error) {
 		}
 		out = append(out, v)
 	}
-	return ok(map[string]any{"alerts": out})
+	return out, nil
 }
 
 type auditEntry struct {

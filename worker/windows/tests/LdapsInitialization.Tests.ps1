@@ -555,29 +555,66 @@ using System;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Reflection;
 namespace VernimpTest {
     public sealed class LoopbackPeer : IDisposable {
         private readonly TcpListener listener;
         private readonly Thread thread;
         public int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
         // mode: "close" closes after reading the client hello; "reset" resets; "answer" sends bytes then closes; "silent" holds the connection.
-        public LoopbackPeer(string mode) {
+        public LoopbackPeer(string mode) : this(mode, 1) { }
+        private LoopbackPeer(string mode, int count) {
             listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
             thread = new Thread(() => {
                 try {
-                    using (TcpClient c = listener.AcceptTcpClient()) {
-                        var s = c.GetStream();
-                        var buffer = new byte[4096];
-                        s.Read(buffer, 0, buffer.Length);
-                        if (mode == "answer") { s.Write(new byte[] { 0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28 }, 0, 7); }
-                        if (mode == "reset") { c.LingerState = new LingerOption(true, 0); }
-                        if (mode == "silent") { Thread.Sleep(6000); }
+                    for (int i = 0; i < count; i++) {
+                        using (TcpClient c = listener.AcceptTcpClient()) {
+                            var s = c.GetStream();
+                            var buffer = new byte[4096];
+                            if (s.Read(buffer, 0, buffer.Length) == 0) continue;
+                            if (mode == "answer") { s.Write(new byte[] { 0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28 }, 0, 7); }
+                            if (mode == "reset") { c.LingerState = new LingerOption(true, 0); }
+                            if (mode == "silent") {
+                                // Withhold the response and verify the timed-out client closes its socket.
+                                c.ReceiveTimeout = 10000;
+                                try { while (s.Read(buffer, 0, buffer.Length) != 0) { } }
+                                catch (System.IO.IOException e) {
+                                    var se = e.InnerException as SocketException;
+                                    if (se == null || (se.SocketErrorCode != SocketError.ConnectionReset && se.SocketErrorCode != SocketError.ConnectionAborted)) throw;
+                                }
+                                clientClosed = true;
+                            }
+                        }
                     }
                 } catch { }
             });
             thread.IsBackground = true;
             thread.Start();
+        }
+        private bool clientClosed;
+        public bool SawClientClose() { return thread.Join(3000) && clientClosed; }
+
+        public static int[] ProbeBurst(MethodInfo probe) {
+            const int lanes = 4, rounds = 4;
+            var results = new int[lanes * rounds];
+            using (var peer = new LoopbackPeer("reset", results.Length))
+            using (var gate = new Barrier(lanes)) {
+                var tasks = new Task[lanes];
+                for (int i = 0; i < lanes; i++) {
+                    int lane = i;
+                    tasks[i] = Task.Factory.StartNew(() => {
+                        gate.SignalAndWait();
+                        for (int j = 0; j < rounds; j++) {
+                            object[] args = { "dc.lab.example", peer.Port, null };
+                            results[lane * rounds + j] = (int)probe.Invoke(null, args);
+                        }
+                    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                }
+                Task.WaitAll(tasks);
+            }
+            return results;
         }
         public void Dispose() { try { listener.Stop(); } catch { } }
     }
@@ -602,6 +639,28 @@ namespace VernimpTest {
         try { $r = Invoke-Probe $peer.Port } finally { $peer.Dispose() }
         $r.Outcome | Should -Be ([Vernimp.Windows.DirectoryCertificate]::ProbeClosedWithoutCertificate)
     }
+    It 'classifies concurrent and back-to-back resets without interfering with other probes' {
+        $outcomes = [VernimpTest.LoopbackPeer]::ProbeBurst($script:probe)
+        $outcomes.Count | Should -Be 16
+        foreach ($outcome in $outcomes) {
+            $outcome | Should -Be ([Vernimp.Windows.DirectoryCertificate]::ProbeClosedWithoutCertificate)
+        }
+    }
+    It 'preserves the result of every probe when successful connects share a completion' {
+        # Loopback does not promise synchronous completion. Put the unchanged probe
+        # body in the fixture namespace so only TcpClient's connect timing differs.
+        if (!('VernimpTest.CompletedConnect.DirectoryCertificate' -as [type])) {
+            $source = [IO.File]::ReadAllText((Join-Path $base 'WindowsTargets.cs'))
+            $client = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'fixtures/CompletedConnect.cs'))
+            Add-Type -TypeDefinition ($source.Replace('namespace Vernimp.Windows {', 'namespace VernimpTest.CompletedConnect {') + "`n" + $client)
+        }
+        $probe = [VernimpTest.CompletedConnect.DirectoryCertificate].GetMethod('Probe', [Reflection.BindingFlags]'NonPublic,Static')
+        $outcomes = [VernimpTest.LoopbackPeer]::ProbeBurst($probe)
+        $outcomes.Count | Should -Be 16
+        foreach ($outcome in $outcomes) {
+            $outcome | Should -Be ([Vernimp.Windows.DirectoryCertificate]::ProbeClosedWithoutCertificate)
+        }
+    }
     It 'calls a peer that answered anything unknown' {
         $peer = [VernimpTest.LoopbackPeer]::new('answer')
         try { $r = Invoke-Probe $peer.Port } finally { $peer.Dispose() }
@@ -613,8 +672,10 @@ namespace VernimpTest {
     }
     It 'calls a timeout unknown' {
         $peer = [VernimpTest.LoopbackPeer]::new('silent')
-        try { $r = Invoke-Probe $peer.Port } finally { $peer.Dispose() }
-        $r.Outcome | Should -Be ([Vernimp.Windows.DirectoryCertificate]::ProbeUnknown)
+        try {
+            (Invoke-Probe $peer.Port).Outcome | Should -Be ([Vernimp.Windows.DirectoryCertificate]::ProbeUnknown)
+            $peer.SawClientClose() | Should -BeTrue
+        } finally { $peer.Dispose() }
     }
     It 'turns a failure to probe into unknown' {
         (Read-WorkerLdapsProbe '').outcome | Should -BeExactly 'unknown' -Because 'an empty name is refused before any connection is made'

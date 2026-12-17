@@ -361,9 +361,10 @@ func decodeBridgeReply(data []byte, reply *Reply) bool {
 	if reply.Failure != "" || (reply.Status != 200 && reply.Status != 204) || requestStatusLabel(reply.RequestStatus) == "" {
 		reply.RequestStatus = ""
 	}
+	reply.SuggestionsOff = reply.RequestDestinations == "auto"
 	reply.RequestDestinations = destinationOffer(reply.RequestDestinations)
 	if reply.RequestCode == "" || reply.Failure != "" || (reply.Status != 200 && reply.Status != 204) {
-		reply.RequestDestinations = ""
+		reply.RequestDestinations, reply.SuggestionsOff = "", false
 	}
 	if reply.RequestDestinations == "" || !requesttrack.Digest(reply.RequestScope) {
 		reply.RequestScope = ""

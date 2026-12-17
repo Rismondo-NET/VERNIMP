@@ -214,6 +214,84 @@ function New-WorkerContext { return @{} }
         ($output | Out-String) | Should -Not -Match 'private scheduler detail|One-use enrollment code'
         [IO.Directory]::Exists((Join-Path $fixture 'empty')) | Should -BeFalse
     }
+    It '<operator> handles a history rename during the ACL check' -TestCases @(
+        @{ operator = 'Status-Worker.ps1' }, @{ operator = 'Clear-WorkerHold.ps1' }
+    ) {
+        param($operator)
+        $fixture = New-Directory
+        $state = [IO.Directory]::CreateDirectory((Join-Path $fixture 'state')).FullName
+        foreach ($file in (Get-WorkerReleaseFiles $base)) {
+            [IO.File]::Copy((Join-Path $base $file), (Join-Path $fixture $file))
+        }
+        # Run the real entry point and tree walk. Simulate the rename between
+        # Get-Item and Get-Acl. Stop at the first call after the walk.
+        [IO.File]::AppendAllText((Join-Path $fixture 'Windows.ps1'), @'
+
+function Assert-WorkerRuntime {}
+function Assert-WorkerAdmin {}
+function Get-WorkerDirectory { Join-Path $PSScriptRoot 'state' }
+function Get-WorkerLocalService { @{ Status = 'Running' } }
+function Get-Acl([string] $LiteralPath) {
+    if ([IO.Directory]::Exists($LiteralPath)) {
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+        return $acl
+    }
+    [IO.File]::Move($LiteralPath, (Join-Path $PSScriptRoot 'committed'))
+    Microsoft.PowerShell.Security\Get-Acl -LiteralPath $LiteralPath -ErrorAction Stop
+}
+'@)
+        [IO.File]::AppendAllText((Join-Path $fixture 'Wire.ps1'), "`r`nfunction Initialize-WorkerTls { Write-Host 'tree checked'; exit 0 }`r`n")
+        $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        foreach ($name in @('.agent-update-123456','agent-request-history.json.tmp.other','agent-request-history.json','agent-request-history.json.tmp')) {
+            $path = Join-Path $state $name
+            [IO.File]::WriteAllText($path, 'fixture')
+            $output = & $shell -NoLogo -NoProfile -NonInteractive -File (Join-Path $fixture $operator) 2>&1
+            $expected = if ($name -ceq 'agent-request-history.json.tmp') { 0 } else { 1 }
+            $LASTEXITCODE | Should -Be $expected -Because ($name + ': ' + ($output | Out-String))
+            if (!$expected) { ($output | Out-String) | Should -Match 'tree checked' }
+            $committed = Join-Path $fixture 'committed'
+            [IO.File]::Exists($committed) | Should -BeTrue
+            [IO.File]::Delete($committed)
+        }
+    }
+    It 'rechecks the next save after a missing item and does not relax other state walks' {
+        $state = New-Directory
+        $temp = Join-Path $state 'agent-request-history.json.tmp'
+        [IO.File]::WriteAllText($temp, 'new save')
+        $script:historyChecks = 0
+        Mock Assert-WorkerAcl {
+            if ($Root) { return }
+            $script:historyChecks++
+            if ($script:historyChecks -le 2) { throw [IO.FileNotFoundException]::new('renamed') }
+            throw 'state_acl'
+        }
+        { Assert-WorkerStateTree $state } | Should -Throw '*renamed*'
+        { Assert-WorkerStateTree $state -AllowHistoryRename } | Should -Throw '*state_acl*'
+        $script:historyChecks | Should -Be 3
+    }
+    It 'checks a present history temp and refuses unsafe ACLs, links, directories and access errors' {
+        $state = New-Directory
+        $temp = Join-Path $state 'agent-request-history.json.tmp'
+        [IO.File]::WriteAllText($temp, 'partial')
+        Mock Assert-WorkerAcl {} -ParameterFilter { $Root }
+        $script:historyAcl = [Security.AccessControl.FileSecurity]::new()
+        $script:historyAcl.SetSecurityDescriptorSddlForm('O:SYD:(A;;FA;;;SY)(A;;FA;;;BA)')
+        Mock Get-Acl { $script:historyAcl } -ParameterFilter { $LiteralPath -ceq $temp }
+        Assert-WorkerStateTree $state -AllowHistoryRename
+        Should -Invoke Get-Acl -Exactly -Times 1 -ParameterFilter { $LiteralPath -ceq $temp }
+        foreach ($descriptor in @('O:WDD:(A;;FA;;;SY)(A;;FA;;;BA)', 'O:SYD:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;WD)')) {
+            $script:historyAcl.SetSecurityDescriptorSddlForm($descriptor)
+            { Assert-WorkerStateTree $state -AllowHistoryRename } | Should -Throw '*state_acl*'
+        }
+        Mock Get-Acl { throw [UnauthorizedAccessException]::new('denied') } -ParameterFilter { $LiteralPath -ceq $temp }
+        { Assert-WorkerStateTree $state -AllowHistoryRename } | Should -Throw '*denied*'
+        Mock Get-Item { [pscustomobject]@{ Attributes = [IO.FileAttributes]::ReparsePoint } } -ParameterFilter { $LiteralPath -ceq $temp }
+        { Assert-WorkerStateTree $state -AllowHistoryRename } | Should -Throw '*state_reparse_point*'
+        [IO.File]::Delete($temp)
+        $null = [IO.Directory]::CreateDirectory($temp)
+        { Assert-WorkerStateTree $state -AllowHistoryRename -ServiceInstalled } | Should -Throw '*state_subdirectory*'
+    }
     It 'checks the Windows service before allowing its code folder for local hold inspection (<scenario>)' -TestCases @(
         @{ scenario = 'service'; expected = 0 }
         @{ scenario = 'task'; expected = 1 }
@@ -248,6 +326,78 @@ function Get-WorkerLocalService([string] $Name) {
         if (!$expected) { ($output | Out-String) | Should -Match 'No IIS write is held' }
         ($output | Out-String) | Should -Not -Match 'unavailable service details'
         [IO.File]::Exists((Join-Path $state 'holds.json')) | Should -BeFalse
+    }
+    It 'reports worker status only after service and code checks (<scenario>)' -TestCases @(
+        @{ scenario = 'service'; expected = 0 }
+        @{ scenario = 'task with code'; expected = 1 }
+        @{ scenario = 'task without code'; expected = 0 }
+        @{ scenario = 'query error'; expected = 1 }
+        @{ scenario = 'unsafe code ACL'; expected = 1 }
+        @{ scenario = 'nested directory'; expected = 1 }
+    ) {
+        param($scenario,$expected)
+        $fixture = New-Directory
+        $state = [IO.Directory]::CreateDirectory((Join-Path $fixture 'state')).FullName
+        # No directory in the query-error case: treating failure as absence
+        # would otherwise look like a correct refusal of the code directory.
+        if ($scenario -notin @('task without code','query error')) {
+            $code = [IO.Directory]::CreateDirectory((Join-Path $state 'agent-code')).FullName
+            Write-WorkerText (Join-Path $code 'Binary-Worker.ps1') "throw 'never load service code'"
+            if ($scenario -eq 'nested directory') { $null = [IO.Directory]::CreateDirectory((Join-Path $code 'nested')) }
+        }
+        foreach ($file in (Get-WorkerReleaseFiles $base)) {
+            [IO.File]::Copy((Join-Path $base $file), (Join-Path $fixture $file))
+        }
+        Write-WorkerText (Join-Path $fixture 'scenario') $scenario
+        # Keep the real service lookup, tree walk, ACL validation and Status
+        # formatting. Supply synthetic host state and security descriptors.
+        [IO.File]::AppendAllText((Join-Path $fixture 'State.ps1'), @'
+
+$script:scenario = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'scenario'))
+function Assert-WorkerRuntime {}
+function Assert-WorkerAdmin {}
+function Get-WorkerDirectory { Join-Path $PSScriptRoot 'state' }
+function Get-Service([string] $Name) {
+    if ($Name -cne 'VERNIMPAgent') { throw 'incorrect service' }
+    if ($script:scenario -eq 'query error') { throw 'unavailable service details' }
+    if ($script:scenario -notlike 'task *') { return @{ Status = 'Stopped' } }
+}
+function Get-Item([string] $LiteralPath, [switch] $Force) {
+    if ($LiteralPath -like 'Registry::*') { return }
+    Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath -Force:$Force -ErrorAction Stop
+}
+function Get-Acl([string] $LiteralPath) {
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $sddl = 'O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+    if ($script:scenario -eq 'unsafe code ACL' -and [IO.Path]::GetFileName($LiteralPath) -ceq 'agent-code') {
+        $sddl += '(A;OICI;FR;;;WD)'
+    }
+    $acl.SetSecurityDescriptorSddlForm($sddl)
+    return $acl
+}
+function Initialize-WorkerTls {}
+function Read-WorkerIdentityState { @{ client = 'enrolled'; public_key = 'fixture' } }
+function Get-WorkerAgentVersion { 'fixture' }
+function Read-WorkerMode { $true }
+function Get-WorkerSystemLoggingPolicy { @{ ModuleLogging = $false; ScriptBlockLogging = $false; Transcription = $false } }
+function Read-WorkerIisHolds { @{ ip = '127.0.0.1'; port = '443'; since = 'fixture'; reason = 'check_not_completed' } }
+function Open-WorkerJournal {}
+function Get-WorkerLdapsInitStatus {}
+'@)
+        $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        $output = & $shell -NoLogo -NoProfile -NonInteractive -File (Join-Path $fixture 'Status-Worker.ps1') 2>&1
+        $text = $output | Out-String
+        $LASTEXITCODE | Should -Be $expected -Because $text
+        $text | Should -Not -Match 'unavailable service details'
+        if ($expected) {
+            $text.Trim() | Should -BeExactly 'Worker state is missing or unreadable, or directory permissions are unsafe.'
+        } else {
+            $text | Should -Match 'Local state: enrolled'
+            $text | Should -Match 'Local mode: read-only'
+            $text | Should -Match 'IIS writes held: 127\.0\.0\.1:443'
+            $text | Should -Match 'Public key SHA-256: fixture'
+            $text | Should -Not -Match 'directory permissions are unsafe'
+        }
     }
     It 'still rejects <subdir> even during a service consent change' -TestCases @(
         @{ subdir = 'foreign' }, @{ subdir = 'agent-code\nested' }

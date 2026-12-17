@@ -74,7 +74,8 @@ func (s *Service) unusedProfile(ctx context.Context, tx *sql.Tx, typ, id string)
 			}
 		}
 		checks = append(checks,
-			check{`SELECT 1 FROM certificates WHERE ca_profile_id=?`, "a certificate still uses this CA. Keep its profile for renewal and history"},
+			check{`SELECT 1 FROM certificates c WHERE c.ca_profile_id=? AND NOT (c.archived=1 AND c.name LIKE '% (deleted '||c.id||')')`, "a certificate still uses this CA. Keep its profile for renewal and history"},
+			check{`SELECT 1 FROM certificates WHERE ca_profile_id=?`, "the history of a deleted certificate needs this CA. Keep its profile"},
 			check{`SELECT 1 FROM team_ca_profiles WHERE ca_profile_id=?`, "review this CA in Settings → Teams and remove its assignment first"},
 			check{`SELECT 1 FROM certificate_templates WHERE ca_profile_id=?`, "review the templates on this CA and remove unused templates first"},
 			check{`SELECT 1 FROM acme_orders WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM adcs_requests WHERE ca_profile_id=?1`, "order history needs this CA. Keep its profile"},

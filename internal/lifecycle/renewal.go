@@ -102,6 +102,7 @@ type RenewalPlan struct {
 	Source             string
 	ARI                acme.RenewalInfo
 	OverrideDoesNotFit bool
+	TimingRange        RenewalTimingRange
 	// floor is the earliest ordinary renewal time. early says the CA asks for a
 	// replacement before it and this one is allowed; blocked says it asks and
 	// one was already made, so this version waits for its ordinary time.
@@ -161,12 +162,19 @@ const clockStepTolerance = acme.ClockStepTolerance
 // On a clock that the CA's time shows to be wrong (shift != 0, ahead or behind)
 // the CA-dated times are moved onto it and the hold does not apply: it is for a
 // clock whose error nobody can state. A move to a later time stops at latest.
+// Explicit days still keep a twelfth between orders unless a set-back has made
+// the previous order time unreliable.
 func (p RenewalPlan) OrderAt() time.Time {
 	if p.Starts.IsZero() {
 		return time.Time{}
 	}
 	if p.shift != 0 {
 		t := p.Starts.Add(p.shift)
+		// A day's backdating can consume the entire explicit minimum age on
+		// the CA clock. Even a trusted shift must not chain fresh orders.
+		if p.Source == "override" && !p.setback {
+			t = later(t, p.ordered.Add(p.validity/12))
+		}
 		// A CA time that puts the order later is not believed past the latest
 		// time on this clock alone: the header may have gone wrong since the
 		// certificate that could contradict it was issued. A clock that really is
@@ -251,25 +259,36 @@ func (s *Service) observeRenewalClock(ctx context.Context, v store.Version, now 
 	return ordered, disagreement, setback, err
 }
 
+// renewalBounds keeps the order-based minimum age within the CA's bounds
+// when the clocks agree. A crossed window has no room for explicit days;
+// automatic timing still uses the CA-dated floor in that case.
+func renewalBounds(notBefore, notAfter, ordered time.Time, disagree, setback bool, minimumAge time.Duration) (floor, ceiling time.Time) {
+	floor = notBefore.Add(minimumAge)
+	ceiling = notAfter.Add(-max(notAfter.Sub(notBefore)/6, 3*24*time.Hour))
+	if !disagree && !setback && !ceiling.Before(floor) {
+		floor = later(notBefore, ordered).Add(minimumAge)
+		if floor.After(ceiling) {
+			floor = ceiling
+		}
+	}
+	return floor, ceiling
+}
+
+// Only a deliberate choice of days can use the earlier floor. Validation and
+// scheduling use the same window, including the evidence about this order.
+func overrideBounds(v store.Version, ordered time.Time, disagree, setback bool) (time.Time, time.Time) {
+	age := max(v.NotAfter.Sub(v.NotBefore)/10, 24*time.Hour)
+	return renewalBounds(v.NotBefore, v.NotAfter, ordered, disagree, setback, age)
+}
+
 // fractionPlan is the plan from the CA's dates and the clock evidence alone,
-// without ARI or an override. It returns the plan and the bound that every
-// ordinary time is held to.
+// without ARI or an override. Its bound also applies to automatic timing from
+// a template or an ordinary ARI window.
 func fractionPlan(notBefore, notAfter, ordered time.Time, disagree, setback bool) (RenewalPlan, func(time.Time) time.Time, bool) {
-	const day = 24 * time.Hour
 	validity := notAfter.Sub(notBefore)
-	floor := notBefore.Add(validity / 3)
-	ceiling := notAfter.Add(-max(validity/6, 3*day))
+	floor, ceiling := renewalBounds(notBefore, notAfter, ordered, disagree, setback, validity/3)
 	short := ceiling.Before(floor)
 	ceiling = later(ceiling, floor)
-	// A disagreeing order time never moves the CA-based floor or ceiling. When
-	// the clocks agree, retain the order-based floor within the CA's bounds.
-	if !disagree && !setback {
-		f := later(notBefore, ordered).Add(validity / 3)
-		if f.After(ceiling) {
-			f = ceiling
-		}
-		floor = f
-	}
 	bounded := func(t time.Time) time.Time {
 		if t.After(ceiling) {
 			return ceiling
@@ -284,11 +303,10 @@ func fractionPlan(notBefore, notAfter, ordered time.Time, disagree, setback bool
 
 // paced holds repeated unattended orders without moving the plan. A clock that
 // is ahead of the CA's by any amount that matters makes a new version look
-// older than it is, and a persistent offset would renew each new version after
-// less than a third of its lifetime. The hold is a third of the lifetime on
-// the clock that placed the order, which is what the clocks-agree case already
-// waits. It does not apply once a set-back has been seen (the offset the order
-// carried is gone), nor to an early replacement the CA asked for.
+// older than it is. Keep the full third on the clock that placed the order
+// even when explicit days would normally allow less. The hold does not apply
+// after a set-back (the order's offset is gone) or to an early replacement
+// the CA asked for.
 func (p RenewalPlan) paced() RenewalPlan {
 	if p.disagree && !p.setback && !p.early {
 		p.holdUntil = p.ordered.Add(p.validity / 3)
@@ -395,7 +413,7 @@ func (s *Service) manualRenewalPlan(ctx context.Context, c store.Certificate, v 
 	if err != nil || ca.Source != store.CASourceManual {
 		return RenewalPlan{}, false, err
 	}
-	return RenewalPlan{Source: store.CASourceManual, Starts: v.NotAfter.Add(-time.Duration(c.RenewBeforeDays) * 24 * time.Hour)}, true, nil
+	return RenewalPlan{Source: store.CASourceManual, TimingRange: UnissuedRenewalRange(), Starts: v.NotAfter.Add(-time.Duration(c.RenewBeforeDays) * 24 * time.Hour)}, true, nil
 }
 
 func (s *Service) datedPlanWithEvidence(ctx context.Context, c store.Certificate, v store.Version, ordered time.Time, disagree, setback bool) (RenewalPlan, error) {
@@ -403,15 +421,15 @@ func (s *Service) datedPlanWithEvidence(ctx context.Context, c store.Certificate
 	validity := v.NotAfter.Sub(v.NotBefore)
 	p, bounded, short := fractionPlan(v.NotBefore, v.NotAfter, ordered, disagree, setback)
 	floor := p.floor
+	allowed, earliest := overrideRange(v, ordered, disagree, setback)
+	p.TimingRange = allowed
 	if c.RenewBeforeDays > 0 {
-		// Bound the days before multiplying into a time.Duration.
-		if c.RenewBeforeDays <= int(validity/day) {
-			t := v.NotAfter.Add(-time.Duration(c.RenewBeforeDays) * day)
-			if bounded(t).Equal(t) {
-				p.Starts, p.Source = t, "override"
-			}
+		if allowed.allows(c.RenewBeforeDays) {
+			p.Starts = v.NotAfter.Add(-time.Duration(c.RenewBeforeDays) * day)
+			p.Source, p.floor = "override", earliest
+			return p.paced(), nil
 		}
-		p.OverrideDoesNotFit = p.Source != "override"
+		p.OverrideDoesNotFit = true
 	} else if ca, err := store.GetCAProfile(ctx, s.DB.SQL(), c.CAProfileID); err != nil {
 		return p, err
 	} else if h, ok := s.issuers().bySource(ca.Source).(issuerRenewalPeriod); ok {
