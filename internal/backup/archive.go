@@ -18,17 +18,20 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 const (
-	legacyFormat  = 1
-	formatVersion = 2
-	manifestName  = "manifest.json"
-	databaseName  = "database.sqlite"
-	anchorName    = "audit-anchor"
-	maxManifest   = 16 << 10
-	maxAnchor     = 64 << 20
+	legacyFormat    = 1
+	preLedgerFormat = 2
+	formatVersion   = 3
+	erasureName     = "erasures"
+	manifestName    = "manifest.json"
+	databaseName    = "database.sqlite"
+	anchorName      = "audit-anchor"
+	maxManifest     = 16 << 10
+	maxAnchor       = 64 << 20
 	// Leave room for growth but bound work on untrusted input. No compression:
 	// restore requires at most as much staging space as the archive holds.
 	maxDatabase = int64(8<<30 - 1) // largest size representable by USTAR
@@ -63,10 +66,12 @@ func (r contextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
+type sidecars struct{ anchor, ledger []byte }
+
 // The file is strict, uncompressed tar, followed by SHA-256 of every tar
 // byte, then a MAC over the raw manifest and that digest. Legacy format 1
 // ends after SHA-256. Only tests create that format now.
-func writeArchive(ctx context.Context, w io.Writer, m Manifest, dbPath string, anchor []byte, v *vault.Vault) error {
+func writeArchive(ctx context.Context, w io.Writer, m Manifest, dbPath string, files *sidecars, v *vault.Vault) error {
 	h := sha256.New()
 	tarw := tar.NewWriter(io.MultiWriter(w, h))
 	raw, err := json.Marshal(m)
@@ -89,8 +94,12 @@ func writeArchive(ctx context.Context, w io.Writer, m Manifest, dbPath string, a
 	}{
 		{manifestName, int64(len(raw)), bytes.NewReader(raw)},
 		{databaseName, st.Size(), db},
-		{anchorName, int64(len(anchor)), bytes.NewReader(anchor)},
+		{anchorName, int64(len(files.anchor)), bytes.NewReader(files.anchor)},
+		{erasureName, int64(len(files.ledger)), bytes.NewReader(files.ledger)},
 	} {
+		if member.name == erasureName && m.FormatVersion < formatVersion {
+			continue
+		}
 		if err := tarw.WriteHeader(&tar.Header{Name: member.name, Size: member.n, Mode: 0o600, Typeflag: tar.TypeReg, Format: tar.FormatUSTAR}); err != nil {
 			return err
 		}
@@ -145,9 +154,18 @@ func readManifest(tr *tar.Reader) (Manifest, []byte, error) {
 	if _, err := d.Token(); err != io.EOF {
 		return m, nil, errArchive
 	}
-	if (m.FormatVersion != formatVersion && m.FormatVersion != legacyFormat) || m.SchemaVersion < 1 || !instancePattern.MatchString(m.InstanceID) ||
+	members := 2
+	if m.FormatVersion == formatVersion {
+		members++
+		if !digestPattern.MatchString(m.SHA256[erasureName]) {
+			return m, nil, errArchive
+		}
+	} else if m.FormatVersion != preLedgerFormat && m.FormatVersion != legacyFormat {
+		return m, nil, errArchive
+	}
+	if m.SchemaVersion < 1 || !instancePattern.MatchString(m.InstanceID) ||
 		m.CreatedAt.IsZero() || m.ServerVersion == "" || m.ChainHead.Seq < 1 || int64(m.ChainHead.Rows) != m.ChainHead.Seq ||
-		!digestPattern.MatchString(m.ChainHead.Hash) || len(m.SHA256) != 2 ||
+		!digestPattern.MatchString(m.ChainHead.Hash) || len(m.SHA256) != members ||
 		!digestPattern.MatchString(m.SHA256[databaseName]) || !digestPattern.MatchString(m.SHA256[anchorName]) {
 		return m, nil, errArchive
 	}
@@ -157,7 +175,7 @@ func readManifest(tr *tar.Reader) (Manifest, []byte, error) {
 // unpack checks every byte and extracts only the SQLite member to dst, whose
 // location is chosen by the caller (never by the archive). Both are staged in
 // a private directory. An empty archive or any trailing bytes are refused.
-func unpack(ctx context.Context, path, dst string, v *vault.Vault, allowLegacy bool) (Manifest, []byte, error) {
+func unpack(ctx context.Context, path, dst string, v *vault.Vault, allowLegacy bool) (Manifest, *sidecars, error) {
 	var m Manifest
 	f, err := os.Open(path)
 	if err != nil {
@@ -165,7 +183,7 @@ func unpack(ctx context.Context, path, dst string, v *vault.Vault, allowLegacy b
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() < sha256.Size || st.Size() > maxDatabase+maxAnchor+maxManifest+(1<<20) {
+	if err != nil || !st.Mode().IsRegular() || st.Size() < sha256.Size || st.Size() > maxDatabase+maxAnchor+erasure.MaxSize+maxManifest+(1<<20) {
 		return m, nil, errArchive
 	}
 	section := io.NewSectionReader(f, 0, st.Size())
@@ -192,7 +210,7 @@ func unpack(ctx context.Context, path, dst string, v *vault.Vault, allowLegacy b
 	if _, err := f.ReadAt(trailer[:trailerSize], end); err != nil {
 		return m, nil, errArchive
 	}
-	if m.FormatVersion == formatVersion {
+	if m.FormatVersion != legacyFormat {
 		mac, err := archiveMAC(v, raw, trailer[:sha256.Size])
 		if err != nil || !hmac.Equal(mac, trailer[sha256.Size:]) {
 			return m, nil, wrap("backup_archive_authentication_failed", "the backup authentication does not match; the archive is damaged or changed, or the original key and version were not supplied", err)
@@ -211,6 +229,16 @@ func unpack(ctx context.Context, path, dst string, v *vault.Vault, allowLegacy b
 	if err != nil || digest(anchor) != m.SHA256[anchorName] {
 		return m, nil, errArchive
 	}
+	var ledger []byte
+	if m.FormatVersion == formatVersion {
+		if _, err = header(tarR, erasureName, erasure.MaxSize); err != nil {
+			return m, nil, err
+		}
+		ledger, err = io.ReadAll(tarR)
+		if err != nil || digest(ledger) != m.SHA256[erasureName] {
+			return m, nil, errArchive
+		}
+	}
 	if _, err = tarR.Next(); err != io.EOF {
 		return m, nil, errArchive
 	}
@@ -224,7 +252,7 @@ func unpack(ctx context.Context, path, dst string, v *vault.Vault, allowLegacy b
 	if n, err := f.ReadAt(make([]byte, 1), st.Size()); n != 0 || err != io.EOF {
 		return m, nil, errArchive
 	}
-	return m, anchor, nil
+	return m, &sidecars{anchor: anchor, ledger: ledger}, nil
 }
 
 func extractDB(r io.Reader, path, want string) error {

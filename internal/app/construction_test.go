@@ -154,10 +154,11 @@ func TestFailedConstructionReleasesResources(t *testing.T) {
 					return dnsprovider.Definition{ID: "fixture"}
 				}
 			case "destinations", "supersessions", "bindings", "anchor head":
-				// On an empty site these four commits are device policy,
-				// destination alerts, delivery supersession and binding alerts.
+				// On an empty site the erasure reconcile commits first; the next
+				// four commits are device policy, destination alerts, delivery
+				// supersession and binding alerts.
 				// Cancel *after* the preceding commit and assert the named error.
-				remaining := map[string]int{"destinations": 1, "supersessions": 2, "bindings": 3, "anchor head": 4}[tc.step]
+				remaining := map[string]int{"destinations": 2, "supersessions": 3, "bindings": 4, "anchor head": 5}[tc.step]
 				opt.Adapters = adapters.NewRegistry()
 				opt.PersistentAdapters = []func(*store.DB) adapters.Adapter{func(db *store.DB) adapters.Adapter {
 					db.AfterCommit(func(context.Context) {
