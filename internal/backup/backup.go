@@ -46,6 +46,12 @@ type CreateOptions struct {
 	Keep       int
 	Clock      clock.Clock
 	Progress   Step
+
+	// Only tests can supply split bindings until the registry owns separate files.
+	cells map[string]setCell
+	// Borrowed, read-only MAC verifiers, one vault per retained installation
+	// version. The caller owns their lifetime; Create owns only the live key.
+	retained map[uint32]*vault.Vault
 }
 
 // Record is the immutable history of one verified backup created by this instance.
@@ -57,8 +63,9 @@ type Record struct {
 	Authenticated bool       `json:"authenticated"`
 }
 
-// Create snapshots the source without taking the server's instance lock. The
-// source is not migrated. Success audits and ledger failure alerts use it.
+// Create is the common backup-set entry for the timer, hook and console. A
+// combined installation still produces exactly one archive, with no set writes.
+// Never migrate the source or take the running server's instance lock.
 func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 	var out Record
 	if opt.Clock == nil || opt.Database == "" || opt.Out == "" || opt.ServerVersion == "" || opt.KEKFile == "" || opt.Keep < 0 {
@@ -68,6 +75,7 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 	if err != nil {
 		return out, wrap("backup_key_unavailable", "the configured key-encryption key file could not be loaded", err)
 	}
+	defer v.Zero()
 	live, err := store.OpenExisting(ctx, opt.Database)
 	if err != nil {
 		return out, wrap("backup_source_unavailable", "the existing database could not be opened", err)
@@ -76,6 +84,32 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 	if ok, err := (&keystore.Keystore{Vault: v}).ProveKEK(ctx, live.SQL()); err != nil || !ok {
 		return out, wrap("backup_key_unverified", "the configured key-encryption key could not be proved against the source database", err)
 	}
+	if opt.cells != nil {
+		s := backupSet{opt: opt, platform: live, installation: v}
+		if err := s.run(ctx); err != nil {
+			var missing missingSetKey
+			switch {
+			case errors.Is(err, errSetRetention):
+				msg := "the backup succeeded, but the retention pass did not finish"
+				if errors.As(err, &missing) {
+					msg += ": " + missing.Error()
+				}
+				return s.record, wrap("backup_retention_failed", msg, err)
+			case errors.As(err, &missing):
+				return s.record, wrap("backup_key_unavailable", missing.Error(), err)
+			case errors.Is(err, errAbandoned):
+				return s.record, wrap("backup_file_failed", errAbandoned.Error(), err)
+			default:
+				return s.record, wrap("backup_file_failed", "the backup set could not be completed or verified", err)
+			}
+		}
+		return s.record, nil
+	}
+	return createArchive(ctx, opt, live, v, nil)
+}
+
+func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *vault.Vault, member *publication) (Record, error) {
+	var out Record
 	// Read the anchor first: a concurrent anchor append cannot then name a
 	// commit from after the SQLite snapshot. Ignore a partial final line.
 	anchor, err := readAnchor(opt.Database + ".audit-anchor")
@@ -115,6 +149,9 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 	if err != nil {
 		return out, fileError(err)
 	}
+	if err := member.checkSnapshot(ctx, snap, m, v); err != nil {
+		return out, wrap("backup_source_unavailable", "the snapshot does not match the backup source", errors.Join(err, snap.Close()))
+	}
 	ledger, err := erasure.Snapshot(ctx, snap, opt.Database, v)
 	if err = errors.Join(err, snap.Close()); err != nil {
 		return out, erasure.Report(ctx, live, audit.New(live, opt.Clock), err)
@@ -148,6 +185,15 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 	if err != nil {
 		return out, fileError(err)
 	}
+	verified := Record{CreatedAt: m.CreatedAt, Name: name, SizeBytes: st.Size(), ChainHead: m.ChainHead, Authenticated: true}
+	if member != nil {
+		if err := proveIssuingCAKeys(ctx, snapshot, v); err != nil {
+			return out, err
+		}
+		if err := member.prepare(ctx, archive, verified); err != nil {
+			return out, err
+		}
+	}
 	// Exclude an intent between the last comparison and publication, even
 	// for a scheduled backup running in another process. Never publish an
 	// older snapshot after permanent deletion has already reported success.
@@ -169,7 +215,7 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 	if err != nil {
 		return out, erasure.Report(ctx, live, audit.New(live, opt.Clock), err)
 	}
-	out = Record{CreatedAt: m.CreatedAt, Name: name, SizeBytes: st.Size(), ChainHead: m.ChainHead, Authenticated: true}
+	out = verified
 	if err := syncDir(opt.Out); err != nil {
 		return out, fileError(err)
 	}
@@ -179,12 +225,7 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 	if err := audit.New(live, opt.Clock).CloseAlert(context.WithoutCancel(ctx), live.SQL(), erasure.AlertObjectType, erasure.AlertObjectID, erasure.ConditionInvalid); err != nil {
 		opt.Progress.say("The alert about the record of deleted certificate keys could not be closed. VERNIMP checks the record again at the next start.")
 	}
-	actor := opt.Actor
-	if actor == "" {
-		actor = "cli"
-	}
-	err = audit.New(live, opt.Clock).Append(ctx, audit.Event{Actor: actor, Action: createdAction, ObjectType: "instance", ObjectID: m.InstanceID,
-		Detail: map[string]any{"name": name, "size_bytes": st.Size(), "created_at": m.CreatedAt, "head_seq": m.ChainHead.Seq, "head_hash": m.ChainHead.Hash, "head_rows": m.ChainHead.Rows, "authenticated": true}})
+	err = audit.New(live, opt.Clock).Append(ctx, out.event(opt.Actor, m.InstanceID))
 	if err != nil {
 		return out, wrap("backup_audit_failed", "the verified archive exists, but its success could not be recorded in the live audit log", err)
 	}
@@ -197,6 +238,14 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 		opt.Progress.say(fmt.Sprintf("Retention removed %d older archive(s).", n))
 	}
 	return out, nil
+}
+
+func (r Record) event(actor, instance string) audit.Event {
+	if actor == "" {
+		actor = "cli"
+	}
+	return audit.Event{Actor: actor, Action: createdAction, ObjectType: "instance", ObjectID: instance,
+		Detail: map[string]any{"name": r.Name, "size_bytes": r.SizeBytes, "created_at": r.CreatedAt, "head_seq": r.ChainHead.Seq, "head_hash": r.ChainHead.Hash, "head_rows": r.ChainHead.Rows, "authenticated": true}}
 }
 
 func readAnchor(path string) ([]byte, error) {
