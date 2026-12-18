@@ -44,6 +44,7 @@ var (
 )
 
 type Channel struct {
+	routes          *cellRoutes
 	DisableAdoption bool
 	// DisableUnassignedAdoption refuses code-free requests from source
 	// addresses outside every configured environment. Adoption from a known
@@ -312,6 +313,9 @@ func (c *Channel) CreateEnrolment(ctx context.Context, actor, hostname, address,
 		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "worker.enrolment_created", ObjectType: "worker_host", ObjectID: hostname,
 			Detail: audit.MCPDetail(ctx, map[string]any{"address": address, "environment": environment})})
 	})
+	if err == nil && c.routes != nil {
+		err = c.routes.publish(ctx, key("enrollment_code", d))
+	}
 	if err != nil {
 		code.Zero()
 		return vault.Secret{}, time.Time{}, err
@@ -349,6 +353,20 @@ func (c *Channel) pending(ctx context.Context, hostname, address, d string, rece
 	csr, err := internalca.ParseWorkerCSR(der)
 	if err != nil {
 		return Certificate{}, ErrInvalid
+	}
+	if r := c.routes; r != nil {
+		r.index.pending.Lock()
+		defer r.index.pending.Unlock()
+		// A receipt is client-selected. Refuse a duplicate before consuming
+		// the code, including a receipt held by an offline tenant.
+		k := key("enrollment_receipt", rd)
+		var used bool
+		if adopt || !r.available() || r.index.enrollmentOwner(ctx, d) != r.id {
+			return Certificate{}, ErrAuth
+		}
+		if r.index.ca.DB.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tenant_routes WHERE kind=? AND digest=?)`, k.kind, k.digest[:]).Scan(&used) != nil || used {
+			return Certificate{}, ErrAuth
+		}
 	}
 	id, fp := store.NewID("wrk"), spki(csr.RawSubjectPublicKeyInfo)
 	err = c.DB.Tx(ctx, func(tx *sql.Tx) error {
@@ -389,6 +407,9 @@ func (c *Channel) pending(ctx context.Context, hostname, address, d string, rece
 		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: id, Action: "worker.pending", ObjectType: "worker_host", ObjectID: id,
 			Detail: detail})
 	})
+	if err == nil && c.routes != nil {
+		err = c.routes.publish(ctx, key("agent_host", id), key("enrollment_receipt", rd))
+	}
 	return Certificate{ID: id, State: "pending"}, err
 }
 
@@ -404,6 +425,9 @@ func (c *Channel) Claim(ctx context.Context, address string, receipt vault.Secre
 	}
 	if err != nil {
 		return Certificate{}, err
+	}
+	if c.routes != nil && (!c.routes.owns(ctx, key("agent_host", h.ID)) || !c.routes.owns(ctx, key("enrollment_receipt", d)) || !c.addressAllowed(h.Host)) {
+		return Certificate{}, ErrAuth
 	}
 	if h.Address != address {
 		return Certificate{}, ErrSource
@@ -460,6 +484,9 @@ func (c *Channel) Confirm(ctx context.Context, actor, id, fingerprint, adapter, 
 			return err
 		}
 		now := c.Clock.Now()
+		if c.routes != nil && (!c.routes.owns(ctx, key("agent_host", id)) || !c.addressAllowed(h.Host)) {
+			return ErrConflict
+		}
 		if h.State != "pending" || h.Fingerprint != fingerprint || !now.Before(h.Created.Add(ClaimValidity)) || (h.EnrollmentMethod == "adoption" && c.DisableAdoption) ||
 			(h.Unassigned && c.DisableUnassignedAdoption) {
 			return ErrConflict
@@ -629,27 +656,40 @@ type Peer struct {
 }
 
 func (c *Channel) Authenticate(ctx context.Context, cert *x509.Certificate, address string) (Peer, error) {
-	if cert == nil || c.CA == nil || c.CA.DB == nil || !cert.BasicConstraintsValid || cert.IsCA || len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
+	if cert == nil || c.CA == nil || c.CA.DB == nil {
 		return Peer{}, ErrAuth
 	}
-	// Issuer identity is public; no CA private key need be loaded on poll.
-	row, err := store.GetInternalCA(ctx, c.CA.DB.SQL())
-	if err != nil {
-		return Peer{}, ErrUnavailable
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM([]byte(row.CertPEM)) {
-		return Peer{}, ErrUnavailable
-	}
-	if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: c.Clock.Now(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
-		return Peer{}, ErrAuth
+	if err := verifyWorker(ctx, c.CA, cert, c.Clock.Now()); err != nil {
+		return Peer{}, err
 	}
 	p := Peer{cert.Subject.CommonName, cert.SerialNumber.Text(16), spki(cert.RawSubjectPublicKeyInfo), address, cert.NotAfter}
-	_, err = c.peer(ctx, c.DB.SQL(), p)
+	_, err := c.peer(ctx, c.DB.SQL(), p)
 	return p, err
 }
 
+func verifyWorker(ctx context.Context, ca *internalca.Authority, cert *x509.Certificate, now time.Time) error {
+	if cert == nil || !cert.BasicConstraintsValid || cert.IsCA || len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
+		return ErrAuth
+	}
+	// Issuer identity is public; no CA private key need be loaded on poll.
+	row, err := store.GetInternalCA(ctx, ca.DB.SQL())
+	if err != nil {
+		return ErrUnavailable
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(row.CertPEM)) {
+		return ErrUnavailable
+	}
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		return ErrAuth
+	}
+	return nil
+}
+
 func (c *Channel) peer(ctx context.Context, q store.Querier, p Peer) (identity, error) {
+	if c.routes != nil && !c.routes.owns(ctx, key("agent_host", p.id)) {
+		return identity{}, ErrAuth
+	}
 	h, err := get(ctx, q, p.id)
 	if errors.Is(err, store.ErrNotFound) {
 		return h, ErrAuth

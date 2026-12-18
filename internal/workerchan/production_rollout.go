@@ -122,6 +122,16 @@ func productionAgentSlotAvailable(ctx context.Context, q store.Querier) (bool, e
 	return active < policy.ParallelLimit, err
 }
 
+// A cell can clear only its own halt. A platform stop is a veto; never
+// expose the installation row's host or update identifiers to the cell.
+func (c *Channel) releaseHalted(ctx context.Context, q store.Querier, target AgentUpdateTarget) (bool, error) {
+	halted, err := productionAgentReleaseHalted(ctx, q, target)
+	if halted || err != nil || c.routes == nil {
+		return halted, err
+	}
+	return productionAgentReleaseHalted(ctx, c.routes.index.ca.DB.SQL(), target)
+}
+
 func productionAgentReleaseHalted(ctx context.Context, q store.Querier, target AgentUpdateTarget) (bool, error) {
 	var halted bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM production_agent_release_halts WHERE version=? AND sha256=?)`, target.Version, target.SHA256).Scan(&halted)

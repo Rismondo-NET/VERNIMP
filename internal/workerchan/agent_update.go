@@ -121,7 +121,7 @@ func (c *Channel) AgentUpdateStatus(ctx context.Context, id string) (AgentUpdate
 	}
 	out.UpdateAvailable = newerAgentRelease(h, h.AgentVersion, out.Available)
 	if h.Environment == store.EnvProduction && out.Available != "" && h.AgentUpdatePolicy != "off" {
-		halted, err := productionAgentReleaseHalted(ctx, q, AgentUpdateTarget{Version: out.Available, SHA256: out.AvailableSHA256})
+		halted, err := c.releaseHalted(ctx, q, AgentUpdateTarget{Version: out.Available, SHA256: out.AvailableSHA256})
 		if err != nil {
 			return out, err
 		}
@@ -288,7 +288,7 @@ func (c *Channel) QueueAgentUpdate(ctx context.Context, actor, id string, target
 			return ErrConflict
 		}
 		if h.Environment == store.EnvProduction {
-			halted, err := productionAgentReleaseHalted(ctx, tx, AgentUpdateTarget{Version: artifact.Version, SHA256: artifact.SHA256})
+			halted, err := c.releaseHalted(ctx, tx, AgentUpdateTarget{Version: artifact.Version, SHA256: artifact.SHA256})
 			if err != nil {
 				return err
 			}
@@ -380,7 +380,7 @@ func (c *Channel) authorizeAgentUpdate(ctx context.Context, tx *sql.Tx, h identi
 		}
 	}
 	if h.Environment == store.EnvProduction {
-		halted, err := productionAgentReleaseHalted(ctx, tx, AgentUpdateTarget{Version: r.Version, SHA256: r.sha256})
+		halted, err := c.releaseHalted(ctx, tx, AgentUpdateTarget{Version: r.Version, SHA256: r.sha256})
 		if err != nil {
 			return err
 		}
@@ -469,6 +469,9 @@ func (c *Channel) reconcileAgentUpdate(ctx context.Context, tx *sql.Tx, h identi
 	if p.UpdateID != "" {
 		r, err := readAgentUpdate(tx.QueryRowContext(ctx, `SELECT `+agentUpdateCols+` FROM worker_agent_updates WHERE host_id=? AND id=?`, h.ID, p.UpdateID))
 		if errors.Is(err, sql.ErrNoRows) {
+			if c.routes != nil {
+				return false, ErrLease
+			}
 			// A restore can predate the attempt. The original image can
 			// resume work after reporting rollback, with no row to update.
 			if p.RolledBack || p.Committed {

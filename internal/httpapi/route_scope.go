@@ -47,7 +47,6 @@ const (
 	viaEnrollmentReceipt routeSource = "enrollment-receipt" // collecting the agent certificate
 	viaDeviceCode        routeSource = "device-code"        // requests from the tray, without a session
 	viaMCPToken          routeSource = "mcp-token"
-	viaMetricsToken      routeSource = "metrics-token"
 	viaACMEProfile       routeSource = "acme-profile" // /acme/{profile}/
 	viaIssuingCA         routeSource = "issuing-ca"   // CA ID in the plain /pki/ file name
 )
@@ -62,6 +61,8 @@ type crossing struct {
 
 // Shared reasons, one per call path that several routes take.
 const (
+	profileLookup = "reads tenant_routes and active tenants for the ACME profile (serveEnrollment, public_entry.go)"
+	issuerLookup  = "reads tenant_routes and active tenants for the publishing CA (plainPKI, app/issuingca.go)"
 	// reauthFlow: a tenant re-authentication route starts a directory
 	// confirmation, which is stored in the platform's sign-in flows.
 	reauthFlow = "starts a directory confirmation in sign_in_flows (Federation.StartConfirmation, authn/federation.go:647)"
@@ -104,6 +105,24 @@ const (
 // internal_ca, agent_console_address and platform_updates. A crossing that
 // reaches another platform table through those handlers is not excluded.
 var crossings = map[string]crossing{
+	"GET /acme/{profile}/directory":         {scopePlatform, profileLookup},
+	"GET /acme/{profile}/new-nonce":         {scopePlatform, profileLookup},
+	"HEAD /acme/{profile}/new-nonce":        {scopePlatform, profileLookup},
+	"POST /acme/{profile}/account/{id}":     {scopePlatform, profileLookup},
+	"POST /acme/{profile}/authz/{id}":       {scopePlatform, profileLookup},
+	"POST /acme/{profile}/certificate/{id}": {scopePlatform, profileLookup},
+	"POST /acme/{profile}/challenge/{id}":   {scopePlatform, profileLookup},
+	"POST /acme/{profile}/finalize/{id}":    {scopePlatform, profileLookup},
+	"POST /acme/{profile}/key-change":       {scopePlatform, profileLookup},
+	"POST /acme/{profile}/new-account":      {scopePlatform, profileLookup},
+	"POST /acme/{profile}/new-order":        {scopePlatform, profileLookup},
+	"POST /acme/{profile}/order/{id}":       {scopePlatform, profileLookup},
+	"POST /acme/{profile}/orders/{id}":      {scopePlatform, profileLookup},
+	"POST /acme/{profile}/revoke-cert":      {scopePlatform, profileLookup},
+	"GET /pki/ca_{id}-g{generation}.crl":    {scopePlatform, issuerLookup},
+	"GET /pki/ca_{id}-g{generation}.crt":    {scopePlatform, issuerLookup},
+	"HEAD /pki/ca_{id}-g{generation}.crl":   {scopePlatform, issuerLookup},
+	"HEAD /pki/ca_{id}-g{generation}.crt":   {scopePlatform, issuerLookup},
 	// Identities live in the platform file; changing one acts in the cell.
 	"POST /api/v1/session/password":                  {scopeTenant, "revokes the user's MCP tokens (authn/accounts.go:134 via accounts.go:54)"},
 	"POST /api/v1/users":                             {scopeTenant, ldapConfirmation},
@@ -143,7 +162,8 @@ var crossings = map[string]crossing{
 	"PUT /api/v1/settings/access-policy":  {scopePlatform, "checks the account's session and user in the same transaction (accounts.go:93, authn/accounts.go:67-71)"},
 	"GET /api/v1/updates/expiry-warnings": {scopePlatform, "reads the platform update hold (lifecycle/held_expiry.go:60)"},
 	"GET /api/v1/users/{id}/approvals":    {scopePlatform, "reads the user from the platform's users (signin.go:727)"},
-	"POST /mcp":                           {scopePlatform, "checks the token's account against sign_in_settings or ldap_sign_in (mcp_transport.go:118, authn/mcp.go:23-42)"},
+	"POST /mcp":                           {scopePlatform, "checks sign-in policy and in split reads tenant_routes and current membership (mcpHandler, authn.RestrictMCPRead)"},
+	"GET /metrics":                        {scopeTenant, "combined only: reads certificate inventory including IDs and optional names (metrics.Service.collect, reports.Inventory)"},
 	// The agent channel is trusted through the installation's internal CA.
 	"POST /worker/v1/poll":                 {scopePlatform, agentAuthentication + "; reads agent_console_address (worker.go:656, lifecycle/console_address.go:158-163)"},
 	"POST /worker/v1/certificate-requests": {scopePlatform, agentAuthentication},

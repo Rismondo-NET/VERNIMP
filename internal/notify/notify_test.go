@@ -15,6 +15,16 @@ func TestNotificationLinksToTheConnectionDetail(t *testing.T) {
 	}
 }
 
+func TestCellMessageHintStaysInFragment(t *testing.T) {
+	s := &Service{publicURL: "https://console.example.test"}
+	s.SetMessageHint("opaque")
+	for kind, route := range map[string]string{"certificate": "certificates/item", "approval": "approvals", "discovery_ct_watch": "discovery/ct-watches/item", "unknown": "alerts"} {
+		if got := s.link(Object{Type: kind, ID: "item", Name: "customer"}); got != s.publicURL+"/#"+route+"?linkHint=opaque" {
+			t.Errorf("wrong fragment for %s", kind)
+		}
+	}
+}
+
 func TestNotificationRejectsUnsafeHeadersAndConsoleURL(t *testing.T) {
 	t.Parallel()
 	m := Message{ID: "nmsg_abc", Subject: "Subject\r\nBcc: outsider@example.test"}

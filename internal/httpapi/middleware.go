@@ -135,7 +135,8 @@ func (s *Server) endpoint(rt route) http.Handler {
 		// the mux, even when two tabs dispatch concurrently.
 		s, rt := s, rt
 		w.Header().Set("Cache-Control", "no-store")
-		if s.CellID != "" || (s.Auth != nil && s.Auth.PlatformOnly() && s.SessionCell == nil) || (s.SessionCell != nil && !splitRoute(rt)) {
+		child := s.CellID != "" || (s.Auth != nil && s.Auth.PlatformOnly() && s.SessionCell == nil)
+		if (child && !s.internalMCPRead(w, r, rt)) || (s.SessionCell != nil && !splitRoute(rt)) {
 			writeError(w, http.StatusNotFound, "not found")
 			return
 		}

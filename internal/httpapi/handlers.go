@@ -133,6 +133,7 @@ type userView struct {
 type sessionView struct {
 	ActiveTenantID      string   `json:"activeTenantId,omitempty"`
 	TenantIDs           []string `json:"tenantIds,omitempty"`
+	LinkTenantID        string   `json:"linkTenantId,omitempty"`
 	RenewalConfirm      bool     `json:"renewalConfirm,omitempty"`
 	OrderInstallConfirm bool     `json:"orderInstallConfirm,omitempty"`
 	// HostAdoptionConfirm: this administrator chose at sign-in to confirm the
@@ -245,6 +246,23 @@ func setSessionCookie(c *call, token string) {
 
 func (s *Server) session(c *call) (int, any, error) {
 	out := s.sessionView(c.user, c.token, c.tenant)
+	// Only match hints against this authenticated user's current assignments.
+	// No registry lookup or session change; switching still requires CSRF.
+	if hints, present := c.r.URL.Query()["linkHint"]; s.SessionCell != nil && present {
+		if len(hints) != 1 || len(hints[0]) != 64 || s.MessageHint == nil {
+			return failed(store.ErrNotFound)
+		}
+		for _, id := range c.tenant.TenantIDs {
+			hint, err := s.MessageHint(id)
+			if err == nil && hint == hints[0] {
+				out.LinkTenantID = id
+				break
+			}
+		}
+		if out.LinkTenantID == "" {
+			return failed(store.ErrNotFound)
+		}
+	}
 	out.ConfirmationRules = approval.ConfirmationRules()
 	if err := s.setSessionChoices(c, &out, c.token, c.user); err != nil {
 		return failed(err)

@@ -1,6 +1,42 @@
 package httpapi
 
-import "strings"
+import (
+	"context"
+	"net/http"
+	"strings"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+// entryCell accepts only a digest derived by a protocol handler. This lookup
+// never substitutes for checking the credential or object in the returned cell.
+func (s *Server) entryCell(ctx context.Context, kind string, digest [32]byte) *Server {
+	if s.SessionCell == nil || s.CellID != "" || s.Auth == nil || !s.Auth.PlatformOnly() {
+		return nil
+	}
+	id, err := store.LookupTenantRoute(ctx, s.platformDB(), kind, digest)
+	if err != nil || id == "" {
+		return nil
+	}
+	cell := s.SessionCell(ctx, id)
+	if cell == nil || cell.CellID != id || cell.Auth != s.Auth || cell.SessionCell != nil || cell.Service == nil {
+		return nil
+	}
+	return cell
+}
+
+// Host routes are open to a session in split mode but stay closed to MCP: no
+// host tool was reviewed for a token that is bound to a cell.
+func splitMCPRead(rt route) bool {
+	return rt.scope == scopeTenant && rt.method == http.MethodGet && rt.action == authz.Read && !agentAdminPath(rt.path) && splitRoute(rt)
+}
+
+func (s *Server) internalMCPRead(w http.ResponseWriter, r *http.Request, rt route) bool {
+	_, internal := w.(*mcpResponse)
+	_, authenticated := mcpCaller(r)
+	return internal && authenticated && s.CellID != "" && s.SessionCell == nil && r.Method == rt.method && splitMCPRead(rt)
+}
 
 // Fail closed for non-session protocols and operations whose current atomic
 // check spans both stores. In particular, never use a stale session/proof
@@ -14,9 +50,32 @@ func splitRoute(rt route) bool {
 		}
 		return false
 	}
-	// These protocols have neither a split listener nor split enrollment.
-	// Don't let a session provision or operate one through its admin API.
-	for _, root := range []string{"/api/v1/hosts", "/api/v1/settings/production-agent-updates", "/api/v1/acme-profiles"} {
+	// Agents: only the device handoff and reviewed session handlers. The
+	// three CA crossings use the installation authority, not a cell CA.
+	if rt.scope == scopeTenant && rt.via == viaDeviceCode && rt.public && rt.method == "POST" {
+		return rt.path == "/api/v1/device-requests" || rt.path == "/api/v1/device-requests/options"
+	}
+	if agentAdminPath(rt.path) {
+		if rt.scope != scopeTenant || rt.via != viaSession || rt.public {
+			return false
+		}
+		switch rt.method + " " + rt.path {
+		case "GET /api/v1/hosts", "GET /api/v1/hosts/{id}", "GET /api/v1/hosts/{id}/inventory",
+			"POST /api/v1/hosts/enrolments", "POST /api/v1/hosts/{id}/confirm", "POST /api/v1/hosts/{id}/reject",
+			"POST /api/v1/hosts/{id}/revoke", "POST /api/v1/hosts/{id}/reinstate",
+			"GET /api/v1/hosts/enrollment-codes", "POST /api/v1/hosts/enrollment-codes",
+			"DELETE /api/v1/hosts/enrollment-codes/{id}", "DELETE /api/v1/hosts/enrollment-codes/{id}/record",
+			"POST /api/v1/hosts/{id}/agent-update-policy", "POST /api/v1/hosts/{id}/agent-update",
+			"POST /api/v1/hosts/automatic-agent-updates", "GET /api/v1/settings/production-agent-updates",
+			"POST /api/v1/settings/production-agent-updates", "POST /api/v1/settings/production-agent-updates/clear-halt",
+			"POST /api/v1/settings/production-agent-updates/release-slot":
+			return true
+		}
+		return false
+	}
+	// Installing the ACME listener must not also open CSR signing. Metrics
+	// credentials belong to the provider, never to a tenant session.
+	for _, root := range []string{"/api/v1/csr-requests", "/api/v1/settings/metrics", "/api/v1/settings/metrics-token"} {
 		if rt.path == root || strings.HasPrefix(rt.path, root+"/") {
 			return false
 		}
@@ -25,9 +84,17 @@ func splitRoute(rt route) bool {
 	return rt.scope == scopeTenant && rt.via == viaSession && !rt.public && !mixed
 }
 
+func agentAdminPath(path string) bool {
+	return path == "/api/v1/hosts" || strings.HasPrefix(path, "/api/v1/hosts/") || path == "/api/v1/settings/production-agent-updates" || strings.HasPrefix(path, "/api/v1/settings/production-agent-updates/")
+}
+
 // A method value closes over the receiver at registration. Rebind the whole
 // entry, not just the DB or principal; idempotency and audit use it too.
 func (s *Server) sessionRoute(want route) (route, bool) {
+	if agentAdminPath(want.path) && s.WorkerPort == "" {
+		var closed route
+		return closed, false
+	}
 	s.boundOnce.Do(func() {
 		s.bound = make(map[string]route)
 		for _, rt := range s.routes() {

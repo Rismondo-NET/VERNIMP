@@ -11,8 +11,11 @@ info:
     with code tenant_changed and an error message before any handler runs. Reload rather than replaying the request.
     The header never selects a tenant. Combined installations neither require nor use it.
     In the explicit multi-cell test harness only, the authenticated session selects exactly one active cell.
-    Unsupported routes (including combined-only confirmations and non-session tenant protocols) return 404
-    before the tab check. Loss of membership or suspension invalidates the session (401). A valid session
+    In that harness, MCP and ACME use indexed credentials or profile IDs instead of session selection.
+    The fixture must provision routes separately; creating a profile or issuer does not publish it.
+    Plain HTTP GET and HEAD /pki/ca_{id}-g{generation}.crt and .crl use the issuing CA ID and verify
+    generation ownership locally. Missing and misrouted files return 404; there is no directory listing.
+    Unsupported routes (including combined-only confirmations and CSR signing) return 404 before the tab check. Loss of membership or suspension invalidates the session (401). A valid session
     whose selected cell is quarantined receives 503 on tenant operations; it can still switch or sign out.
     An unavailable or unauthorized switch destination returns 404. No installed daemon enables this mode.'
 security:
@@ -22,6 +25,8 @@ paths:
     post:
       summary: Show destination hints for a valid local request code
       description: >-
+        In split mode both options and submission use the temporary code to select one active cell,
+        never the hostname or selected console tenant. A restart invalidates the code.
         Lists destinations for a local code. Windows codes offer only auto. Only the authenticated Windows agent
         can suggest another destination when the administrator permits it. A Linux host is offered auto, plus files,
         nginx, tomcat or openclaw only when the local scope it reported grants paths and, where the profile needs one, a unit for
@@ -532,6 +537,10 @@ paths:
     get:
       summary: Read an ACME directory
       operationId: acmeDirectory
+      description: |
+        In split fixtures, the profile in every ACME URL selects one cell. Missing or foreign
+        profiles, accounts and resources return the same 404 problem without Link or Replay-Nonce.
+        Non-default cells cannot perform network proof validation.
       security: []
       responses:
         '200':
@@ -1352,7 +1361,10 @@ paths:
       operationId: get_metrics
       summary: Scrape Prometheus metrics on the console listener
       description: |
-        Requires the current scrape token. Only available after an administrator generates a token.
+        Split fixtures require a separate platform bearer and return only the label-free gauge
+        vernimp_active_tenants (active registry entries, not availability). No per-tenant series
+        or object labels are emitted. Tenant metrics settings and token management are closed.
+        In combined installations, an administrator generates the current scrape token.
         The vernimp_engine_jobs gauge counts due and scheduled queued jobs and jobs recorded as running
         (state label values due, scheduled, running). The vernimp_engine_oldest_queue_wait_seconds gauge
         gives the elapsed time since the earliest due next run among queued jobs in each priority class
@@ -1944,7 +1956,11 @@ paths:
       summary: VERNIMP Model Context Protocol
       operationId: post_mcp
       description: >
-        JSON-RPC 2.0 over Streamable HTTP, protocol 2025-06-18. Enabled in Settings › MCP.
+        JSON-RPC 2.0 over Streamable HTTP, protocol 2025-06-18. Split fixtures expose only
+        permitted read tools (no hosts) using a preprovisioned local cell token. The bearer
+        selects one cell; a missing, inactive or stale route and invalid credentials return
+        the same 401. The following catalogue and settings apply to combined installations.
+        Enabled in Settings › MCP.
         Discovery uses initialize, notifications/initialized, tools/list and tools/call.
         Step 1 tools are list_certificates, get_certificate, list_consumers, get_consumer, list_hosts,
         list_alerts, list_jobs, get_job, renew_certificate, deliver, retry_job and add_host.
@@ -2588,7 +2604,17 @@ paths:
       operationId: get_session
       parameters:
       - $ref: '#/components/parameters/TenantAssertion'
+      - name: linkHint
+        in: query
+        description: Opaque message fragment hint. Split fixtures only; never selects a tenant or grants access.
+        schema: {type: string, pattern: '^[0-9a-f]{64}$'}
       responses:
+        '404':
+          description: Unknown, malformed or inaccessible message hint.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '409':
           $ref: '#/components/responses/TenantChanged'
         '200':
@@ -8927,6 +8953,11 @@ paths:
   /worker/v1/enrol:
     post:
       summary: Submit a CSR and enrollment code; worker listener only
+      description: >-
+        In split mode, submit without a client certificate. The code selects one active tenant;
+        the host name and source cannot select a tenant. Non-default hosts must connect directly
+        from a permitted private address that is not local to the server. Enrollment without a
+        code is disabled (403). An unknown, inactive or refused bootstrap returns 401.
       security: []
       parameters: [{$ref: '#/components/parameters/WorkerVersion'}]
       requestBody:
@@ -8959,6 +8990,10 @@ paths:
   /worker/v1/claim:
     post:
       summary: Claim the previously submitted worker identity
+      description: >-
+        In split mode, submit without a client certificate. The receipt selects the active cell.
+        Subsequent authenticated worker requests, including update downloads, use only the
+        verified certificate's host route. Unresolved or inactive tenant routes return 401.
       security: []
       parameters: [{$ref: '#/components/parameters/WorkerVersion'}]
       requestBody:
@@ -13578,6 +13613,9 @@ components:
         activeTenantId:
           type: string
           description: Current selection. Omitted in combined mode.
+        linkTenantId:
+          type: string
+          description: Current assignment matching linkHint, if supplied in split mode. A switch still requires explicit confirmation by the caller and POST /api/v1/session/switch.
         tenantIds:
           type: array
           description: Active tenants the caller may enter, ordered by ID. Omitted in combined mode.

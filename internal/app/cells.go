@@ -2,16 +2,21 @@ package app
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/edge"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
@@ -19,11 +24,13 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/logging"
+	"github.com/Rismondo-NET/VERNIMP/internal/metrics"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 const cellUnavailable = "tenant_unavailable"
@@ -79,7 +86,15 @@ func (a *App) verifySplitAudit(ctx context.Context) error {
 
 func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environments, scan netguard.AddressList, defaultURL string) error {
 	cfg := a.Config
-	if cfg.WorkerListen != "" || opt.ManagedUpdates {
+	if cfg.WorkerListen != "" {
+		if err := CheckListenAddress(cfg.WorkerListen, false); err != nil {
+			return err
+		}
+		if ad, err := opt.Adapters.Get(opt.WorkerAdapter); err != nil || !ad.Manifest().Capabilities.AsyncExternalActor {
+			return tenancy.ErrUnavailable
+		}
+	}
+	if opt.ManagedUpdates {
 		return tenancy.ErrUnavailable
 	}
 	v, err := vault.Load(cfg.KEKFile, cfg.KEKVersion)
@@ -127,6 +142,11 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	}
 	publicURL := effectiveConsoleURL(cfg, defaultURL, selected, saved)
 	a.API = &httpapi.Server{Service: a.Service, Auth: p.Auth, Audit: p.Audit, Clock: opt.Clock, Log: opt.Log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, PublicURL: publicURL, Static: dirFS(cfg.StaticDir), Brand: dirFS(cfg.BrandDir)}
+	a.API.MetricsScrape = metrics.Process(db, opt.Clock, p.Audit, a.API.RefuseMetrics)
+	a.API.MessageHint = func(id string) (string, error) {
+		digest, err := v.MAC("notification tenant hint v1", []byte(id))
+		return hex.EncodeToString(digest), err
+	}
 	if ca, err := p.InternalCA.Load(ctx); err == nil {
 		a.useInternalCA(ca)
 	} else if !errors.Is(err, internalca.ErrNotFound) {
@@ -134,6 +154,12 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	}
 	if err := store.EnsureDeviceClaimKey(ctx, db, v, opt.Clock.Now()); err != nil {
 		return err
+	}
+	if cfg.WorkerListen != "" {
+		a.API.AgentIndex, err = workerchan.NewAgentIndex(ctx, p.InternalCA)
+		if err != nil {
+			return err
+		}
 	}
 	var cells []*tenancy.Cell
 	for _, row := range rows {
@@ -236,6 +262,18 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 	if err := b.wireCell(ctx, opt, envs, scan, defaultURL, publicURL); err != nil {
 		return nil, err
 	}
+	if a.API.AgentIndex != nil {
+		if err := a.bindCellAgents(ctx, b, opt); err != nil {
+			return nil, err
+		}
+	}
+	hint, err := a.API.MessageHint(row.ID)
+	if err != nil {
+		return nil, err
+	}
+	b.Service.Notifications.SetMessageHint(hint)
+	// Inbound ACME owns a nonce key and validation queue in this cell only.
+	b.API.Enrollment = b.Service.EnableEnrollment(publicURL, cfg.ACMEValidationResolvers, cfg.ACMEGrantWarningDays)
 	if err := b.reconcileCell(ctx); err != nil {
 		return nil, err
 	}
@@ -244,6 +282,71 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 	}
 	ok = true
 	return b, nil
+}
+
+// Split agents share only the listener, installation CA and release files.
+func (a *App) bindCellAgents(ctx context.Context, b *App, opt Options) error {
+	svc, envs := b.Service, b.Service.Environments
+	_, b.API.WorkerPort, _ = net.SplitHostPort(a.Config.WorkerListen)
+	b.API.WorkerNames = a.workerNames
+	b.API.WorkerUnassignedAdoptionDisabled = true
+	ch := &workerchan.Channel{DB: b.DB, Clock: opt.Clock, Audit: b.Audit, Keys: b.Keys, CA: a.Platform.InternalCA, Approvals: b.Approvals, AgentReleases: agentrelease.Running(), DisableAdoption: true, DisableUnassignedAdoption: true}
+	ch.CheckAddress = func(environment, address string) error {
+		addr, err := netip.ParseAddr(address)
+		if err != nil || (!b.Default && !remoteAgent(addr)) {
+			return workerchan.ErrSource
+		}
+		return envs.DevicePolicy(environment, environment == store.EnvLab).Check(address, addr)
+	}
+	ch.CheckSource = func(environment, address, reviewed string) error {
+		if !b.Default && (reviewed != "" || ch.CheckAddress(environment, address) != nil) {
+			return workerchan.ErrSource
+		}
+		return svc.WorkerSourceAllowed(environment, address, reviewed)
+	}
+	if err := a.API.AgentIndex.Bind(ctx, ch, b.API.CellID, b.Available); err != nil {
+		return err
+	}
+	svc.Workers, svc.WorkerAdapter, b.Deployer.Workers = ch, opt.WorkerAdapter, ch
+	b.Engine.Register(workerchan.InspectionKind, ch.InspectionHandler())
+	b.Engine.Register(workerchan.PreflightJobKind, ch.PreflightHandler())
+	b.Approvals.Preflights = ch
+	if opt.WorkerDNS != nil {
+		b.Issuer.DNS = dnsprovider.NewRegistry(append(opt.DNS.Definitions(), opt.WorkerDNS(ch, b.Engine))...)
+		svc.DNS = b.Issuer.DNS
+		ch.CheckDNSPolicy = func(p store.DNSProfile) error {
+			d, err := svc.DNS.Lookup(p.Provider)
+			if err != nil {
+				return err
+			}
+			return envs.CheckDNS(p.Environment, d.LabOnly, p.Zones)
+		}
+	}
+	return nil
+}
+
+// The dedicated listener needs direct private routing, not a proxy. Compare
+// the observed peer with every local unicast address, not the claimed name.
+func remoteAgent(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsPrivate() || addr.Zone() != "" {
+		return false
+	}
+	local, err := net.InterfaceAddrs()
+	if err != nil || len(local) == 0 {
+		return false
+	}
+	for _, item := range local {
+		n, ok := item.(*net.IPNet)
+		if !ok {
+			return false
+		}
+		ip, ok := netip.AddrFromSlice(n.IP)
+		if !ok || addr == ip.Unmap() {
+			return false
+		}
+	}
+	return true
 }
 
 func deviceClaim(p *tenancy.Platform, id string) func(context.Context, string, string) error {

@@ -31,6 +31,22 @@ type Service struct {
 	Audit   *audit.Writer
 	Version string
 	Refuse  http.HandlerFunc // console admission and audit for invalid credentials
+	process bool
+}
+
+// Process is the provider's one platform scrape. Domain separation prevents a
+// copied combined or tenant credential row granting access to process totals.
+func Process(db *store.DB, clk clock.Clock, aud *audit.Writer, refuse http.HandlerFunc) *Service {
+	return &Service{DB: db, Clock: clk, Audit: aud, Refuse: refuse, process: true}
+}
+
+func (s *Service) digest(token []byte) [32]byte {
+	if !s.process {
+		return sha256.Sum256(token)
+	}
+	data := append([]byte("vernimp/process-metrics/v1\x00"), token...)
+	defer clear(data)
+	return sha256.Sum256(data)
 }
 
 type Status struct {
@@ -71,7 +87,7 @@ func (s *Service) Rotate(ctx context.Context, actor string) (vault.Secret, error
 	defer clear(raw[:])
 	token := base64.RawURLEncoding.AppendEncode(nil, raw[:])
 	defer clear(token)
-	hash := sha256.Sum256(token)
+	hash := s.digest(token)
 	if err := s.change(ctx, actor, hash[:], "metrics.token_rotated"); err != nil {
 		return vault.Secret{}, err
 	}
@@ -110,7 +126,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	auth := r.Header.Values("Authorization")
 	scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-	hash := sha256.Sum256([]byte(token))
+	hash := s.digest([]byte(token))
 	if len(auth) != 1 || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare(stored, hash[:]) != 1 {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="vernimp metrics"`)
 		if s.Refuse != nil {
@@ -137,6 +153,15 @@ func label(value string) string { return "\"" + labelEscape.Replace(value) + "\"
 
 func (s *Service) collect(ctx context.Context) ([]byte, error) {
 	q, now := s.DB.SQL(), s.Clock.Now()
+	if s.process {
+		// Never run a combined collector and filter its output. This fixed,
+		// label-free count reads only platform registry state, not cell data.
+		var active int
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM tenants WHERE state='active'`).Scan(&active); err != nil {
+			return nil, err
+		}
+		return fmt.Appendf(nil, "# TYPE vernimp_active_tenants gauge\nvernimp_active_tenants %d\n", active), nil
+	}
 	var includeNames bool
 	if err := q.QueryRowContext(ctx, `SELECT include_certificate_names FROM metrics_access WHERE id=1`).Scan(&includeNames); err != nil {
 		return nil, err

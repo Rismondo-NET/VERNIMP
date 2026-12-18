@@ -4,9 +4,20 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
+
+func (s *Server) deviceCell(c *call, code secretField) *Server {
+	if s.SessionCell == nil {
+		return s
+	}
+	if s.AgentIndex == nil || (c.r.TLS != nil && len(c.r.TLS.PeerCertificates) != 0) {
+		return nil
+	}
+	return s.agentCell(c.r.Context(), s.AgentIndex.Device(c.r.Context(), code.value))
+}
 
 func (s *Server) deviceRequestOptions(c *call) (int, any, error) {
 	var body struct {
@@ -17,6 +28,10 @@ func (s *Server) deviceRequestOptions(c *call) (int, any, error) {
 	defer body.Code.value.Zero()
 	if err := decode(c, &body); err != nil {
 		return 0, nil, err
+	}
+	s = s.deviceCell(c, body.Code)
+	if s == nil {
+		return 0, nil, authz.ErrRole
 	}
 	destinations, err := s.Service.As(lifecycle.DeviceRequestActor()).DeviceDestinations(c.r.Context(), body.Hostname, body.Code.value)
 	if err != nil {
@@ -40,6 +55,10 @@ func (s *Server) submitDeviceRequest(c *call) (int, any, error) {
 	defer body.Code.value.Zero()
 	if err := decode(c, &body); err != nil {
 		return 0, nil, err
+	}
+	s = s.deviceCell(c, body.Code)
+	if s == nil {
+		return 0, nil, authz.ErrRole
 	}
 	err := s.Service.As(lifecycle.DeviceRequestActor()).RequestFromDevice(c.r.Context(), body.Hostname, body.Code.value, body.Destination, source(c.r))
 	if errors.Is(err, workerchan.ErrInvalid) {

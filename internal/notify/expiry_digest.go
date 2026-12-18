@@ -69,7 +69,7 @@ func (s *Service) scheduleExpiryDigest(ctx context.Context, tx *sql.Tx, r Rule, 
 	}
 	if r.SendEmpty || len(window.Expired)+len(window.UpcomingExpiries)+len(window.RenewalAttention) != 0 {
 		m := Message{Version: 1, Event: ExpiryDigest, EventID: prefix + fmt.Sprint(store.Ms(due)), OccurredAt: due,
-			Subject: "VERNIMP expiry digest: " + r.Name, URL: s.publicURL + "/#reports", ExpiryWindow: &window}
+			Subject: "VERNIMP expiry digest: " + r.Name, URL: s.consoleLink("reports"), ExpiryWindow: &window}
 		for _, channel := range r.ChannelIDs {
 			if _, err := s.queueRule(ctx, tx, r, channel, m); err != nil {
 				return err

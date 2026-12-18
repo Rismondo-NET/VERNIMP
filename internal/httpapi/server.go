@@ -26,6 +26,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 	"github.com/Rismondo-NET/VERNIMP/web"
 )
 
@@ -38,6 +39,7 @@ type Server struct {
 	// SessionCell is set only on the split platform edge. A cell never has
 	// a resolver and cannot traverse to a peer.
 	SessionCell   func(context.Context, string) *Server
+	MessageHint   func(string) (string, error) // platform only; never a routing source
 	CellID        string
 	boundOnce     sync.Once
 	bound         map[string]route
@@ -71,6 +73,7 @@ type Server struct {
 	// PublicURL is the console's HTTPS origin as people open it (public_url),
 	// offered as a link on the page of a refused host name. Empty: no link.
 	PublicURL              string
+	AgentIndex             *workerchan.AgentIndex // split edge only
 	WorkerPort             string
 	WorkerNames            func() []string
 	WorkerAdoptionDisabled bool
@@ -186,7 +189,9 @@ func Routes() []Route {
 		// time; until then it is classified like POST /mcp.
 		{http.MethodGet, "/mcp", scopeTenant, viaMCPToken},
 		{http.MethodPost, "/mcp", scopeTenant, viaMCPToken},
-		{http.MethodGet, "/metrics", scopeTenant, viaMetricsToken},
+		// The scrape token selects no cell. Combined includes tenant inventory;
+		// split serves only platform counts, never a per-cell scrape.
+		{http.MethodGet, "/metrics", scopePlatform, viaNone},
 	}
 	for _, r := range s.routes() {
 		out = append(out, Route{r.method, r.path, r.scope, r.via})
@@ -473,14 +478,13 @@ func (s *Server) Handler() http.Handler {
 			api.ServeHTTP(w, r)
 			return
 		}
-		// Split is API only. No console assets or non-session protocol can
-		// select a cell until those edges have a verified routing source.
-		if s.SessionCell != nil || s.CellID != "" || (s.Auth != nil && s.Auth.PlatformOnly()) {
+		// Never expose a child listener or an unbound platform service.
+		if s.CellID != "" || (s.Auth != nil && s.Auth.PlatformOnly() && s.SessionCell == nil) {
 			http.NotFound(w, r)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/acme/") && s.Enrollment != nil {
-			s.Enrollment.ServeHTTP(w, r)
+		if strings.HasPrefix(r.URL.Path, "/acme/") && (s.SessionCell != nil || s.Enrollment != nil) {
+			s.serveEnrollment(w, r)
 			return
 		}
 		if r.URL.Path == "/mcp" {
@@ -489,6 +493,10 @@ func (s *Server) Handler() http.Handler {
 		}
 		if r.URL.Path == "/metrics" {
 			s.serveMetrics(w, r)
+			return
+		}
+		if s.SessionCell != nil {
+			http.NotFound(w, r)
 			return
 		}
 		console.ServeHTTP(w, r)
