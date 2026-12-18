@@ -412,6 +412,10 @@ func (a Acting) WorkerRequest(ctx context.Context, action, address string, leaf 
 		// work lease already committed by PollBinary.
 		if policy, err := a.s.effectiveRequestPolicy(ctx, a.s.DB.SQL()); err == nil && !policy.Disabled {
 			out.RequestCode = a.s.deviceCodes.issue(a.s.Clock.Now(), leaf.Subject.CommonName, peer)
+			if !out.RequestCode.IsZero() && !c.PublishDevice(ctx, out.RequestCode) {
+				out.RequestCode.Zero()
+				out.RequestCode = vault.Secret{}
+			}
 			if in.AgentPoll.Linux == nil {
 				out.RequestDestinations, err = workerchan.WindowsRequestDestinations(ctx, a.s.DB.SQL(), leaf.Subject.CommonName)
 				if err != nil {

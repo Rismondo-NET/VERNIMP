@@ -30,8 +30,8 @@ DELETE /api/v1/notification-rules/{id} tenant session
 DELETE /api/v1/session platform none
 DELETE /api/v1/settings/metrics-token tenant session
 GET / public none
-GET /acme/{profile}/directory tenant acme-profile
-GET /acme/{profile}/new-nonce tenant acme-profile
+GET /acme/{profile}/directory tenant acme-profile +platform
+GET /acme/{profile}/new-nonce tenant acme-profile +platform
 GET /api/v1/acme-profiles tenant session
 GET /api/v1/acme-profiles/{id}/accounts tenant session
 GET /api/v1/acme-profiles/{id}/eab tenant session
@@ -137,14 +137,14 @@ GET /api/v1/users/{id}/approvals tenant session +platform
 GET /brand/ public none
 GET /cause-labels.js public none
 GET /mcp tenant mcp-token
-GET /metrics tenant metrics-token
-GET /pki/ca_{id}-g{generation}.crl tenant issuing-ca
-GET /pki/ca_{id}-g{generation}.crt tenant issuing-ca
+GET /metrics platform none +tenant
+GET /pki/ca_{id}-g{generation}.crl tenant issuing-ca +platform
+GET /pki/ca_{id}-g{generation}.crt tenant issuing-ca +platform
 GET /worker/v1/agent-proof/{version} tenant agent-certificate +platform
 GET /worker/v1/agent/{version} tenant agent-certificate +platform
-HEAD /acme/{profile}/new-nonce tenant acme-profile
-HEAD /pki/ca_{id}-g{generation}.crl tenant issuing-ca
-HEAD /pki/ca_{id}-g{generation}.crt tenant issuing-ca
+HEAD /acme/{profile}/new-nonce tenant acme-profile +platform
+HEAD /pki/ca_{id}-g{generation}.crl tenant issuing-ca +platform
+HEAD /pki/ca_{id}-g{generation}.crt tenant issuing-ca +platform
 MCP tool=add_host tenant mcp-token -> POST /api/v1/hosts/enrolments
 MCP tool=deliver tenant mcp-token -> POST /api/v1/consumers/{id}/deploy, POST /api/v1/consumers/{id}/redeploy
 MCP tool=get_certificate tenant mcp-token -> GET /api/v1/certificates/{id}
@@ -158,17 +158,17 @@ MCP tool=list_jobs tenant mcp-token -> GET /api/v1/jobs
 MCP tool=renew_certificate tenant mcp-token -> POST /api/v1/certificates/{id}/force-renew
 MCP tool=retry_job tenant mcp-token -> POST /api/v1/jobs/{id}/retry
 PATCH /api/v1/connection-profiles/{id} tenant session
-POST /acme/{profile}/account/{id} tenant acme-profile
-POST /acme/{profile}/authz/{id} tenant acme-profile
-POST /acme/{profile}/certificate/{id} tenant acme-profile
-POST /acme/{profile}/challenge/{id} tenant acme-profile
-POST /acme/{profile}/finalize/{id} tenant acme-profile
-POST /acme/{profile}/key-change tenant acme-profile
-POST /acme/{profile}/new-account tenant acme-profile
-POST /acme/{profile}/new-order tenant acme-profile
-POST /acme/{profile}/order/{id} tenant acme-profile
-POST /acme/{profile}/orders/{id} tenant acme-profile
-POST /acme/{profile}/revoke-cert tenant acme-profile
+POST /acme/{profile}/account/{id} tenant acme-profile +platform
+POST /acme/{profile}/authz/{id} tenant acme-profile +platform
+POST /acme/{profile}/certificate/{id} tenant acme-profile +platform
+POST /acme/{profile}/challenge/{id} tenant acme-profile +platform
+POST /acme/{profile}/finalize/{id} tenant acme-profile +platform
+POST /acme/{profile}/key-change tenant acme-profile +platform
+POST /acme/{profile}/new-account tenant acme-profile +platform
+POST /acme/{profile}/new-order tenant acme-profile +platform
+POST /acme/{profile}/order/{id} tenant acme-profile +platform
+POST /acme/{profile}/orders/{id} tenant acme-profile +platform
+POST /acme/{profile}/revoke-cert tenant acme-profile +platform
 POST /api/v1/acme-profiles tenant session
 POST /api/v1/acme-profiles/{id}/accounts/{account}/deactivate tenant session
 POST /api/v1/acme-profiles/{id}/accounts/{account}/renew-grant tenant session

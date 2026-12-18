@@ -674,6 +674,15 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 			return err
 		}
 		if agentPoll.RollbackRefused {
+			if c.routes != nil {
+				var known bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_agent_updates WHERE host_id=? AND id=?)`, h.ID, agentPoll.UpdateID).Scan(&known); err != nil {
+					return err
+				}
+				if !known {
+					return ErrLease
+				}
+			}
 			// Classify a refusal before expiring this poll's lease. An
 			// expiry by an earlier sweep is corrected by the same report.
 			if err := c.recordAgentRollbackRefusal(ctx, tx, h.ID, version, agentPoll.UpdateID); err != nil {

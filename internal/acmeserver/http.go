@@ -78,6 +78,15 @@ func (res response) write(w http.ResponseWriter) {
 	}
 }
 
+// Missing is shared by the split edge and a selected profile. Neither a
+// directory URL nor a fresh challenge nonce accompanies a routing miss.
+func Missing(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Del("Replay-Nonce")
+	w.Header().Del("Link")
+	response{body: missingResource}.write(w)
+}
+
 func (s *Server) writeProblem(w http.ResponseWriter, route, profile string, err error) {
 	var p *Problem
 	if !errors.As(err, &p) {
@@ -85,6 +94,10 @@ func (s *Server) writeProblem(w http.ResponseWriter, route, profile string, err 
 		if errors.Is(err, store.ErrNotFound) {
 			p = missingResource
 		}
+	}
+	if s.ca.Environments.TenantNetworks != nil && (p == missingResource || p == unauthorized || p == missingAccount) {
+		Missing(w)
+		return
 	}
 	s.opts.Log.Warn("ACME request failed", "route", route, "profile", profile, "error_class", p.Type)
 	res := response{body: p}

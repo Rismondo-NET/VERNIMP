@@ -2,6 +2,7 @@ package authn
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"time"
@@ -44,6 +45,43 @@ func accountSignInPolicy(ctx context.Context, q store.Querier, u store.User) (bo
 	}
 	allowed, err := localPolicy(ctx, q, u, localRestricted(settings))
 	return allowed, 0, err
+}
+
+// RestrictMCPRead intersects a cell credential with current platform authority.
+// The cell already intersected saved and current team grants. Never import
+// grants from the platform or promote a scoped token to global access. Split
+// directory sign-in isn't wired, so directory credentials remain closed too.
+func (s *Service) RestrictMCPRead(ctx context.Context, tenant string, p *store.MCPIdentity) error {
+	if !s.PlatformOnly() || tenant == "" || p.User.External() {
+		return ErrSession
+	}
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		u, err := store.GetUser(ctx, tx, p.User.ID)
+		if err != nil || u.Disabled || u.Retired || u.External() {
+			return ErrSession
+		}
+		settings, err := signInSettings(ctx, tx)
+		if err != nil {
+			return err
+		}
+		allowed, err := s.localSessionAllowed(ctx, tx, u, localRestricted(settings))
+		if err != nil || !allowed {
+			return ErrSession
+		}
+		access, err := storedAccess(ctx, tx, u)
+		if err != nil {
+			return err
+		}
+		role := access.RoleFor(tenant)
+		if role == authz.Scoped || (authz.Allow(role, authz.Read) && p.User.Role == string(authz.Scoped)) {
+			p.User.Role = string(authz.Scoped)
+		} else if authz.Allow(role, authz.Read) && authz.Allow(authz.Role(p.User.Role), authz.Read) {
+			p.User.Role = string(authz.Viewer)
+		} else {
+			return ErrSession
+		}
+		return nil
+	})
 }
 
 // CheckMCPAccount applies the current console sign-in policy and the directory

@@ -64,6 +64,13 @@ func New(ca *issuingca.Authority, eng *engine.Engine, opt Options) *Server {
 	} else {
 		opt.Origin = strings.TrimRight(opt.Origin, "/")
 	}
+	// The existing proof transport is private-only. Without a dedicated
+	// tenant grant its intersection with public-only is empty. Disable the
+	// whole transport (including resolver dials), even for persisted jobs.
+	if scope := ca.Environments.TenantNetworks; scope != nil && !scope.Networks().Unrestricted() {
+		opt.Validate = nil
+		opt.ValidationConfigured = func() bool { return false }
+	}
 	s := &Server{ca: ca, engine: eng, opts: opt, source: &ratelimit.Limiter{Clock: ca.Clock, Burst: 120, Every: 200 * time.Millisecond, MaxKeys: 4096}}
 	fillRandom(s.nonces.key[:])
 	s.nonces.used = make(map[[32]byte]int64)

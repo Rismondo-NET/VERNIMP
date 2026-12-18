@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net"
@@ -50,7 +51,7 @@ func (a *App) plainPKI(r *http.Request) *http.Response {
 	resp.Header.Set("Cache-Control", "no-store")
 	resp.Header.Set("X-Content-Type-Options", "nosniff")
 	match := pkiFile.FindStringSubmatch(r.URL.Path)
-	if match == nil || a.splitCells != nil {
+	if match == nil || a.API.CellID != "" {
 		return resp
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -62,7 +63,26 @@ func (a *App) plainPKI(r *http.Request) *http.Response {
 	defer cancel()
 	wantCRL := match[2] == "crl"
 	now := a.Service.Clock.Now()
-	der, crlNext, serveUntil, err := store.IssuingCAPublication(ctx, a.DB.SQL(), match[1], wantCRL, now)
+	var der []byte
+	var crlNext, serveUntil time.Time
+	var err error
+	if a.splitCells != nil {
+		if r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
+			return resp
+		}
+		caID, _, _ := strings.Cut(match[1], "-g")
+		tenant, lookupErr := store.LookupTenantRoute(ctx, a.Platform.DB.SQL(), "issuing_ca", sha256.Sum256([]byte(caID)))
+		if lookupErr != nil || a.API.SessionCell == nil {
+			return resp
+		}
+		cell := a.API.SessionCell(ctx, tenant)
+		if cell == nil || cell.CellID != tenant || cell.Auth != a.Auth || cell.SessionCell != nil || cell.Service == nil {
+			return resp
+		}
+		der, crlNext, serveUntil, err = store.CellPublication(ctx, cell.Service.DB, caID, match[1], wantCRL, now)
+	} else {
+		der, crlNext, serveUntil, err = store.IssuingCAPublication(ctx, a.DB.SQL(), match[1], wantCRL, now)
+	}
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			resp.StatusCode = http.StatusServiceUnavailable

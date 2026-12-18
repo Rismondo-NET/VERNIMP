@@ -27,6 +27,19 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
 )
 
+// Reuse the edge's live registry check, never a session, tenant header or
+// body field. Only the installation index can supply id here.
+func (s *Server) agentCell(ctx context.Context, id string) *Server {
+	if id == "" || s.SessionCell == nil || s.AgentIndex == nil || s.CellID != "" {
+		return nil
+	}
+	cell := s.SessionCell(ctx, id)
+	if cell == nil || cell.CellID != id || cell.Auth != s.Auth || cell.Service == nil || cell.WorkerPort == "" {
+		return nil
+	}
+	return cell
+}
+
 func (s *Server) workerAdminRoutes() []route {
 	return []route{
 		{http.MethodGet, "/api/v1/agent-packages/{platform}", false, authz.Manage, s.agentPackage, scopePlatform, viaNone},
@@ -436,8 +449,9 @@ var workerDownloads = []workerDownload{
 
 // WorkerHandler runs only on the separate TLS listener. Do not serve a console
 // route or allow URL rewriting here, even for a worker with a valid certificate.
-func (s *Server) WorkerHandler() http.Handler {
+func (edge *Server) WorkerHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s := edge
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Vernimp-Worker-Versions", workerchan.Version)
@@ -516,7 +530,7 @@ func (s *Server) WorkerHandler() http.Handler {
 		if len(r.TLS.PeerCertificates) != 0 {
 			leaf = r.TLS.PeerCertificates[0]
 		}
-		result, err := s.Service.As(lifecycle.WorkerActor()).WorkerRequest(r.Context(), route.action, src, leaf, func() (lifecycle.WorkerInput, error) {
+		decodeInput := func() (lifecycle.WorkerInput, error) {
 			if readErr != nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
 				return lifecycle.WorkerInput{}, workerchan.ErrInvalid
 			}
@@ -532,8 +546,66 @@ func (s *Server) WorkerHandler() http.Handler {
 			}
 			r.Body = io.NopCloser(bytes.NewReader(raw))
 			return decodeWorker(&call{w: w, r: r}, route.action)
-		})
+		}
+		if s.CellID != "" || s.SessionCell != nil || s.AgentIndex != nil || (s.Auth != nil && s.Auth.PlatformOnly()) {
+			refuse := func() {
+				edge.workerRefused(w, r, src, route.action, http.StatusUnauthorized, "worker authentication required")
+			}
+			if s.CellID != "" || s.AgentIndex == nil || s.SessionCell == nil || route.scope != scopeTenant {
+				refuse()
+				return
+			}
+			var id string
+			switch route.via {
+			case viaAgentCertificate:
+				id = s.AgentIndex.Host(r.Context(), leaf)
+			case viaEnrollmentCode, viaEnrollmentReceipt:
+				// Never let a presented host identity change cells by supplying
+				// another bootstrap credential. Installed clients bootstrap without TLS client auth.
+				if leaf != nil {
+					refuse()
+					return
+				}
+				in, err := decodeInput()
+				defer in.Code.Zero()
+				defer in.Receipt.Zero()
+				if err != nil {
+					refuse()
+					return
+				}
+				if in.Adoption {
+					s.workerRefused(w, r, src, route.action, http.StatusForbidden, "worker adoption is disabled")
+					return
+				}
+				if route.via == viaEnrollmentCode {
+					id = s.AgentIndex.Bootstrap(r.Context(), in.Code, false)
+				} else {
+					id = s.AgentIndex.Bootstrap(r.Context(), in.Receipt, true)
+				}
+				decodeInput = func() (lifecycle.WorkerInput, error) { return in, nil }
+			}
+			s = edge.agentCell(r.Context(), id)
+			if s == nil {
+				refuse()
+				return
+			}
+			if bootstrap {
+				// Successful bootstraps use the cell's budget instead of
+				// depleting the shared source budget behind one address.
+				s.limiters()
+				if ok, _ := s.workerBootstrap.Allow(src); !ok {
+					refuse()
+					return
+				}
+			}
+		}
+		result, err := s.Service.As(lifecycle.WorkerActor()).WorkerRequest(r.Context(), route.action, src, leaf, decodeInput)
 		if err != nil {
+			if edge.AgentIndex != nil && bootstrap {
+				s.workerBootstrap.Refund(src)
+				edge.workerRefused(w, r, src, route.action, http.StatusUnauthorized, "worker authentication required")
+				return
+			}
 			status, msg := http.StatusServiceUnavailable, "worker channel is unavailable"
 			switch {
 			case errors.Is(err, workerchan.ErrSuspended) && route.action == "poll":
@@ -558,7 +630,7 @@ func (s *Server) WorkerHandler() http.Handler {
 			s.workerRefused(w, r, src, route.action, status, msg)
 			return
 		}
-		if !bootstrap && route.action != "agent" && route.action != "agent_proof" {
+		if (bootstrap && edge.AgentIndex != nil) || (!bootstrap && route.action != "agent" && route.action != "agent_proof") {
 			limiter.Refund(key)
 		}
 		switch v := result.(type) {

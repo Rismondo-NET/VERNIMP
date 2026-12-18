@@ -16,7 +16,7 @@ func (s *Service) observeCertificateRequest(ctx context.Context, tx *sql.Tx, a a
 	}
 	m := Message{Version: 1, Event: event, EventID: a.ObjectID + ":" + a.Action, OccurredAt: at,
 		Subject: subject, Object: &Object{Type: "request", ID: a.ObjectID, Name: "Certificate request"},
-		NextAction: "Open Requests in the console to see the status.", URL: s.publicURL + "/#requests"}
+		NextAction: "Open Requests in the console to see the status.", URL: s.consoleLink("requests")}
 	if certificate := stringField(a.Detail, "certificateId"); certificate != "" {
 		m.CertificateIDs = []string{certificate}
 	}

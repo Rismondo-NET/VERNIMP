@@ -56,13 +56,24 @@ Installed systems still use one combined database. There is no switch to enable,
 
 A split fixture must already have an active platform beside the configured database, a default registry entry, and previously provisioned tenant files, keys and audit evidence. The split opener does not provision, migrate or repair these files. A failed platform check stops startup. For a failed cell, look for the platform alert `tenant_unavailable`. Check the registry generation and installation link, the matching key and database, and the last trusted audit head. Restore a verified matching set offline, then restart to retry. Do not remove the anchor, replace keys or reissue a certificate to clear the alert. Healthy cells continue independently. A successful reopen closes that alert.
 
-The split harness supports local sign-in and selected session APIs only. It refuses mixed confirmation transactions, worker operations, inbound ACME, public CA files, MCP, metrics and directory sign-in. Non-default tenants do not inherit private resolver settings, lab or private CA exceptions, or platform-only capabilities. An empty network assignment grants no private range. A device claim conflict stops delivery; investigate the platform alert rather than retrying against another tenant.
+The split harness supports local sign-in and selected session APIs. For supported worker operations, see [Agents in split installations (test configuration only)](#agents-in-split-installations-test-configuration-only). The harness refuses mixed confirmation transactions, CSR signing and directory sign-in. Non-default tenants do not inherit private resolver settings, lab or private CA exceptions, or platform-only capabilities. An empty network assignment grants no private range. A device claim conflict stops delivery; investigate the platform alert rather than retrying against another tenant.
 
 In a prepared test fixture, sign-in selects the last tenant entered if still allowed, otherwise the first active assignment by ID. Read `GET /api/v1/session` to get `activeTenantId` and the permitted `tenantIds`. A platform administrator can enter every active tenant. Keep the ID the tab loaded and send it as `X-VERNIMP-Tenant` on authenticated reads and writes, in addition to the normal CSRF header on writes. This header can only refuse a request.
 
 To change the selection, send `POST /api/v1/session/switch` with the old tab ID in the header and the destination `tenantId` in JSON. Use the replacement cookie and CSRF token. The original expiry still applies. All sign-in choices, the recent approval window and pending confirmations for that session end. Review the destination and confirm again. The platform audit records `session.tenant_entered` and `session.tenant_switched`.
 
 On `409 tenant_changed`, discard the old form and reload. Do not retry it with a different header. After a lost switch response, read the session again; sign in if it returns 401. Loss of active access also requires a fresh sign-in. A tenant without a wired cell cannot serve customer data; the session can still switch back or sign out.
+
+### Other entry points in split fixtures
+
+These are not setup options. The harness needs a prepared platform index and cell data. Installed systems keep their existing URLs, clients, tokens, metrics and message links.
+
+- **MCP:** `POST /mcp` uses the bearer digest, never a tab or query parameter. Provision a local account, cell credential and matching route in the fixture. The cell checks its enabled setting, token and team grants; the platform checks current sign-in policy and membership. Missing, revoked, expired and unroutable credentials give the same 401. Only permitted reads are offered. Directory tokens, host tools, mutations and token creation are unavailable.
+- **ACME and public files:** Use the profile directory URL and the published HTTP `.crt` and `.crl` URLs as issued. A missing or misrouted profile, account, order, challenge or CA generation gives 404. Non-default cells cannot validate proofs: the validator requires private destinations and there is no tenant grant for that purpose. Do not grant another kind of network access to work around this.
+- **Index provisioning and recovery:** Cell creation APIs do not publish routes. Before using a new profile or issuer, the fixture must register the digest of its server-generated ID under `acme_profile` or `issuing_ca` respectively. Without a matching route the public URL returns 404. For a mismatch, stop the fixture and reconcile the platform index offline against verified cell ownership. Never redirect a conflicting entry, repeat issuance or recreate a CA to repair the index. There is no automatic rebuild.
+- **Metrics:** A separately provisioned platform scrape credential enables `GET /metrics`. Cell and combined scrape tokens do not apply. Only `vernimp_active_tenants` is exposed, a label-free count of active registry entries, not a health check. Tenant sessions cannot change the scrape credential.
+- **Heartbeat:** Check heartbeat status and network permissions in the affected cell. Its endpoint, schedule and results are independent of other cells.
+- **Message links:** The fragment carries an opaque `linkHint`. After sign-in, pass it to `GET /api/v1/session?linkHint=…` to obtain `linkTenantId` for a current assignment. Unknown and inaccessible hints return the same 404. If that ID differs from the active tenant, ask before switching using the normal session switch above. Never open the object in the old tenant. The harness provides the API, not a browser switch prompt.
 
 ## Change a password or remove local access
 
@@ -82,6 +93,14 @@ Disabling, retiring or removing global administrator access revokes unused singl
 - For an **ACME enrollment grant**, check the linked enrollment profile and expiry. Replace the grant through the profile using a new single-use approval or revoke it. The 90-day limit still applies. Re-confirmation and removal of the end date are unavailable.
 
 Restoring global administrator access closes the account's outstanding review alerts. It does not restore revoked approvals, sessions or tokens.
+
+## Agents in split installations (test configuration only)
+
+Combined installations keep their current listener, enrollment codes, installed identities and update protocol. Do not reinstall agents. The following only applies to the separate platform and tenant databases; it is not an activation procedure.
+
+- Create the code and confirm the pending key fingerprint in the intended tenant under **Hosts**. Adoption without a code is disabled for all split tenants. Non-default agents require a direct connection from a private device address permitted for that tenant and environment. Do not use a relay, proxy, address translation or a host on the server itself. If local interface addresses cannot be determined, non-default enrollment is refused.
+- On an interrupted enrollment, check the tenant's pending hosts before issuing a replacement code. Restart repairs the index from committed cell records. Retry collection with the original receipt within 24 hours. A lost one-time code cannot be displayed again; retire an unused bulk code. Never copy an identity or edit routing rows to move a host.
+- A suspended, deleted or unavailable tenant cannot use the channel. Check tenant availability and the platform tenant alert before replacing credentials. After restart, obtain a new device request code from the agent. Requests and update offers belong to the host's tenant. Production update halts apply locally; a platform halt on the same version and digest also blocks production offers and downloads. A tenant cannot clear a platform halt.
 
 ## Pause requests or enrollment without a code
 

@@ -39,7 +39,7 @@ func (c *Channel) automaticAgentCandidate(ctx context.Context, q store.Querier, 
 	}
 	target := AgentUpdateTarget{Version: a.Version, SHA256: a.SHA256}
 	if h.Environment == store.EnvProduction {
-		halted, err := productionAgentReleaseHalted(ctx, q, target)
+		halted, err := c.releaseHalted(ctx, q, target)
 		if err != nil || halted {
 			return false, updateCause(updateReleaseHalted), err
 		}

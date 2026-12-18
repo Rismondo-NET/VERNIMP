@@ -297,18 +297,30 @@ func (s *Service) throttle(ctx context.Context, tx *sql.Tx, o Object, condition 
 	return n == 1, err
 }
 
+// SetMessageHint binds an opaque platform-derived hint during construction.
+// It stays in the fragment, never in an HTTP request for console assets.
+func (s *Service) SetMessageHint(hint string) { s.linkHint = hint }
+
+func (s *Service) consoleLink(route string) string {
+	link := s.publicURL + "/#" + route
+	if s.linkHint != "" {
+		link += "?linkHint=" + url.QueryEscape(s.linkHint)
+	}
+	return link
+}
+
 func (s *Service) link(o Object) string {
 	if o.Type == "discovery_ct_watch" {
-		return s.publicURL + "/#discovery/ct-watches/" + url.PathEscape(o.ID)
+		return s.consoleLink("discovery/ct-watches/" + url.PathEscape(o.ID))
 	}
 	route := map[string]string{"certificate": "certificates", "consumer": "consumers", "deployment": "deployments", "connection_profile": "consumers/connections", "notification_channel": "settings/notifications", "approval": "approvals", "monitored_endpoint": "discovery/monitored-endpoints"}[o.Type]
 	if route == "" {
-		return s.publicURL + "/#alerts"
+		return s.consoleLink("alerts")
 	}
 	if o.Type == "notification_channel" || o.Type == "approval" {
-		return s.publicURL + "/#" + route
+		return s.consoleLink(route)
 	}
-	return s.publicURL + "/#" + route + "/" + url.PathEscape(o.ID)
+	return s.consoleLink(route + "/" + url.PathEscape(o.ID))
 }
 
 func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, condition string, detail map[string]any) (Message, error) {

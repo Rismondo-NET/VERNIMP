@@ -42,7 +42,6 @@ var sourcePlace = map[routeSource]func(e classified) bool{
 	viaEnrollmentCode:    func(e classified) bool { return e.path == workerPrefix+"enrol" },
 	viaEnrollmentReceipt: func(e classified) bool { return e.path == workerPrefix+"claim" },
 	viaMCPToken:          func(e classified) bool { return e.path == "/mcp" },
-	viaMetricsToken:      func(e classified) bool { return e.path == "/metrics" },
 	viaACMEProfile:       func(e classified) bool { return strings.HasPrefix(e.path, "/acme/{profile}/") },
 	viaIssuingCA:         func(e classified) bool { return strings.HasPrefix(e.path, "/pki/ca_{id}-") },
 }

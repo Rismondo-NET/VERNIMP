@@ -129,6 +129,9 @@ func (c *Channel) CreateBulkCode(ctx context.Context, actor, name, environment s
 		}
 		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "worker.bulk_code_created", ObjectType: "worker_bulk_code", ObjectID: b.ID, Detail: audit.MCPDetail(ctx, detail)})
 	})
+	if err == nil && c.routes != nil {
+		err = c.routes.publish(ctx, key("bulk_code", hash))
+	}
 	if err != nil {
 		code.Zero()
 		return BulkCode{}, vault.Secret{}, err

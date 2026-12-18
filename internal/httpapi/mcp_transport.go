@@ -62,18 +62,32 @@ func setMCPError(w http.ResponseWriter, code string) {
 	}
 }
 
-func (s *Server) mcpHandler(routes []route) http.Handler {
+type mcpCatalogue struct {
+	tools  []mcp.Tool
+	byName map[string]mcpTool
+	api    map[string]route
+}
+
+func (s *Server) mcpCatalogue(routes []route) mcpCatalogue {
 	tools := s.mcpTools()
 	catalogue := make([]mcp.Tool, 0, len(tools))
 	byName := make(map[string]mcpTool, len(tools))
 	api := make(map[string]route, len(routes))
-	for _, tool := range tools {
-		catalogue = append(catalogue, tool.Tool)
-		byName[tool.Name] = tool
-	}
 	for _, rt := range routes {
 		api[rt.method+" "+rt.path] = rt
 	}
+	for _, tool := range tools {
+		if s.CellID != "" && (tool.mutates || !splitMCPRead(api[tool.route]) || tool.scope != scopeTenant || tool.via != viaMCPToken) {
+			continue
+		}
+		catalogue = append(catalogue, tool.Tool)
+		byName[tool.Name] = tool
+	}
+	return mcpCatalogue{catalogue, byName, api}
+}
+
+func (s *Server) mcpHandler(routes []route) http.Handler {
+	catalogue := s.mcpCatalogue(routes)
 	limiter := &ratelimit.Limiter{Burst: 20, Every: 100 * time.Millisecond}
 	if s.Service != nil {
 		limiter.Clock = s.Service.Clock
@@ -85,6 +99,36 @@ func (s *Server) mcpHandler(routes []route) http.Handler {
 			return
 		}
 		ctx := r.Context()
+		if s.SessionCell != nil {
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", "POST")
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			if origins := r.Header.Values("Origin"); len(origins) > 0 && (len(origins) != 1 || origins[0] != s.consoleOrigin(r)) {
+				s.deny(w, r, "anonymous", http.StatusForbidden, "request origin is refused")
+				return
+			}
+			digest, ok := mcp.BearerDigest(r.Header.Values("Authorization"))
+			if !ok {
+				s.refuseMCP(w, r, nil)
+				return
+			}
+			cell := s.entryCell(ctx, "mcp_token", digest)
+			if cell == nil {
+				s.refuseMCP(w, r, nil)
+				return
+			}
+			now := cell.Service.Clock.Now()
+			identity, err := store.CellMCPRead(ctx, cell.Service.DB, digest, now)
+			if err != nil || s.Auth.RestrictMCPRead(ctx, cell.CellID, &identity) != nil || !mcpReadable(identity.User) {
+				s.refuseMCP(w, r, nil)
+				return
+			}
+			// Both tool callbacks and API methods close over the selected cell.
+			cell.serveMCP(w, r, limiter, identity, now, cell.mcpCatalogue(cell.routes()))
+			return
+		}
 		settings, err := store.GetMCPSettings(ctx, s.db())
 		if err != nil {
 			s.fail(&call{w: w, r: r}, err)
@@ -129,35 +173,48 @@ func (s *Server) mcpHandler(routes []route) http.Handler {
 			s.fail(&call{w: w, r: r}, err)
 			return
 		}
-		tokenID, user := identity.TokenID, identity.User
-		scope := authz.Scope{Global: authz.Role(user.Role), Teams: user.TeamGrants}
-		if !authz.Allow(scope.Global, authz.Read) && !scope.MayUseTeamAction(authz.Read) {
-			s.deny(w, r, user.ID, http.StatusForbidden, "the MCP token has no current access")
+		if !mcpReadable(identity.User) {
+			s.deny(w, r, identity.User.ID, http.StatusForbidden, "the MCP token has no current access")
 			return
 		}
-		if allowed, wait := limiter.Allow(tokenID); !allowed {
-			w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
-			writeError(w, http.StatusTooManyRequests, "MCP token rate limit reached")
-			return
-		}
-		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || mt != "application/json" {
-			writeError(w, http.StatusUnsupportedMediaType, "the request body must be application/json")
-			return
-		}
-		if version := r.Header.Get("MCP-Protocol-Version"); version != "" && version != mcp.ProtocolVersion {
-			writeError(w, http.StatusBadRequest, "unsupported MCP protocol version")
-			return
-		}
-		if err := s.mcpCredentials().RecordUse(ctx, tokenID, now); err != nil {
-			s.fail(&call{w: w, r: r, user: user}, err)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-		mcp.Serve(w, r, s.Version, catalogue, func(name string, args mcp.Arguments) (json.RawMessage, bool) {
-			tool := byName[name]
-			return s.invokeMCP(r, api[tool.routeFor(args)], identity, tool, args)
-		})
+		s.serveMCP(w, r, limiter, identity, now, catalogue)
+	})
+}
+
+func mcpReadable(user store.User) bool {
+	scope := authz.Scope{Global: authz.Role(user.Role), Teams: user.TeamGrants}
+	return authz.Allow(scope.Global, authz.Read) || scope.MayUseTeamAction(authz.Read)
+}
+
+func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, limiter *ratelimit.Limiter, identity store.MCPIdentity, now time.Time, catalogue mcpCatalogue) {
+	ctx := r.Context()
+	tokenID, user := identity.TokenID, identity.User
+	key := tokenID
+	if s.CellID != "" {
+		key = s.CellID + ":" + tokenID
+	}
+	if allowed, wait := limiter.Allow(key); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+		writeError(w, http.StatusTooManyRequests, "MCP token rate limit reached")
+		return
+	}
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "the request body must be application/json")
+		return
+	}
+	if version := r.Header.Get("MCP-Protocol-Version"); version != "" && version != mcp.ProtocolVersion {
+		writeError(w, http.StatusBadRequest, "unsupported MCP protocol version")
+		return
+	}
+	if err := s.mcpCredentials().RecordUse(ctx, tokenID, now); err != nil {
+		s.fail(&call{w: w, r: r, user: user}, err)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	mcp.Serve(w, r, s.Version, catalogue.tools, func(name string, args mcp.Arguments) (json.RawMessage, bool) {
+		tool := catalogue.byName[name]
+		return s.invokeMCP(r, catalogue.api[tool.routeFor(args)], identity, tool, args)
 	})
 }
 

@@ -28,6 +28,7 @@ type Service struct {
 	keys       *keystore.Keystore
 	wire       transport
 	publicURL  string
+	linkHint   string
 	kinds      []Kind
 	// There is one scheduler per database. The token serializes concurrent tick
 	// calls without making their cancellation wait on the network.

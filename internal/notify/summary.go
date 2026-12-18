@@ -87,7 +87,7 @@ func (s *Service) scheduleRule(ctx context.Context, tx *sql.Tx, r Rule, now time
 		d.OpenAlerts = withoutChannel(d.OpenAlerts, channel)
 		d.CollectedEvents = withoutChannel(d.CollectedEvents, channel)
 		m := Message{Version: 1, Event: Summary, EventID: eventID(r.ID, due), OccurredAt: due, Subject: "VERNIMP summary: " + r.Name,
-			URL: s.publicURL + "/#alerts", Summary: &d}
+			URL: s.consoleLink("alerts"), Summary: &d}
 		if _, err := s.queueRule(ctx, tx, r, channel, m); err != nil {
 			return err
 		}
