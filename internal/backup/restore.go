@@ -31,6 +31,22 @@ type RestoreOptions struct {
 	Own                     func(*os.File) error
 	// RestoreUpdate only: its staging directory is not the live data directory.
 	RollbackDatabase string
+	// Set only by RestoreTenant. Standalone extraction has no trusted platform.
+	platform *store.DB
+	tenant   string
+}
+
+// RestoreTenant is for an offline split restore. The caller holds the platform
+// stable through publication. Startup repeats the check before admission.
+func RestoreTenant(ctx context.Context, opt RestoreOptions, platform *store.DB, tenant string) (Manifest, error) {
+	if platform == nil || tenant == "" || opt.AllowUnauthenticated || opt.Clock == nil {
+		return Manifest{}, store.ErrConflict
+	}
+	if err := verifyPlatformChain(ctx, platform, opt.Clock); err != nil {
+		return Manifest{}, err
+	}
+	opt.platform, opt.tenant = platform, tenant
+	return Restore(ctx, opt)
 }
 
 // Restore verifies the archive and key before touching the destination. It
@@ -126,7 +142,7 @@ func restore(ctx context.Context, opt RestoreOptions, instance, version string) 
 		return m, fileError(err)
 	}
 	if instance == "" {
-		if err := markRestore(ctx, opt.Clock, stageDB, m); err != nil {
+		if err := markRestore(ctx, opt, stageDB, m); err != nil {
 			return m, wrap("restore_quarantine_failed", "the staged database could not be put into restore quarantine", err)
 		}
 	} else if err := markUpdateRollback(ctx, opt.Clock, stageDB, m); err != nil {
@@ -325,13 +341,38 @@ func finishFile(path string, own func(*os.File) error) error {
 	return errors.Join(f.Sync(), f.Close())
 }
 
-func markRestore(ctx context.Context, clk clock.Clock, path string, m Manifest) error {
+func markRestore(ctx context.Context, opt RestoreOptions, path string, m Manifest) error {
+	clk := opt.Clock
 	db, err := store.OpenExisting(ctx, path)
 	if err != nil {
 		return err
 	}
 	aud := audit.New(db, clk)
 	err = db.Tx(ctx, func(tx *sql.Tx) error {
+		if opt.platform != nil {
+			q := opt.platform.SQL()
+			instance, _, err := store.GetInstance(ctx, q)
+			if err != nil || instance == "" {
+				return store.ErrConflict
+			}
+			role, err := store.GetDatabaseRole(ctx, q)
+			if err != nil || role != (store.DatabaseRole{Role: "platform"}) {
+				return store.ErrConflict
+			}
+			role, err = store.GetDatabaseRole(ctx, tx)
+			if err != nil || role != (store.DatabaseRole{Role: "tenant", TenantID: opt.tenant, PlatformInstanceID: instance}) {
+				return store.ErrConflict
+			}
+			row, err := store.GetTenant(ctx, q, opt.tenant)
+			if err != nil || row.State == "deleted" {
+				return store.ErrConflict
+			}
+			if err := audit.CheckTenantHead(ctx, q, opt.tenant, tx); errors.Is(err, audit.ErrChainBroken) {
+				return errors.Join(err, audit.New(opt.platform, clk).RaiseAlert(ctx, q, "tenant", opt.tenant, "tenant_unavailable", "The restore candidate does not contain the platform audit checkpoint. Restore a matching backup before restarting the cell."))
+			} else if err != nil {
+				return err
+			}
+		}
 		const actor = "system:restore"
 		// Active permissions end; job references are also detached so that a
 		// historical, spent single-use approval cannot authorize a resumed job.

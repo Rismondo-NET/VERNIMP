@@ -109,6 +109,10 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 		return err
 	}
 	p := &tenancy.Platform{DB: db, Keys: keys, Vault: v, Audit: audit.New(db, opt.Clock)}
+	// Mark the writer as platform-only before any startup events. Populate
+	// the bindings once after admission, before serving requests.
+	journals := make(map[string]audit.TenantJournal)
+	p.Audit.BindTenantJournals(journals)
 	a.Platform, a.lock = p, lock
 	a.Config.Database = platformPath
 	a.splitCells = make([]*App, 0)
@@ -183,6 +187,10 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	if err != nil {
 		return err
 	}
+	for _, child := range a.splitCells {
+		journals[string(child.ID)] = audit.TenantJournal{Writer: child.Audit, Generation: child.Generation, Default: child.Default,
+			Ready: func() bool { return !a.chainAlert.Load() && !child.chainAlert.Load() }}
+	}
 	a.API.SessionCell = edge.Sessions(a.registry)
 	return a.writeAnchor(ctx)
 }
@@ -208,6 +216,9 @@ func cellPath(base string, row store.Tenant) (string, error) {
 
 func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance string, row store.Tenant, envs authz.Environments, scan netguard.AddressList, defaultURL, publicURL string) (*App, error) {
 	p := a.Platform
+	if held, err := tenantChainHeld(ctx, p.DB.SQL(), row.ID); err != nil || held {
+		return nil, tenancy.ErrUnavailable
+	}
 	latest, err := store.LatestSchemaVersion()
 	if err != nil || row.SchemaVersion != latest {
 		return nil, tenancy.ErrUnavailable
@@ -259,7 +270,13 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 	if err := b.verifySplitAudit(ctx); err != nil {
 		return nil, err
 	}
+	if err := audit.CheckTenantHead(ctx, p.DB.SQL(), row.ID, db.SQL()); err != nil {
+		return nil, tenancy.ErrUnavailable
+	}
 	if err := b.wireCell(ctx, opt, envs, scan, defaultURL, publicURL); err != nil {
+		return nil, err
+	}
+	if err := b.Audit.ReplayExits(ctx, p.DB.SQL(), row.ID); err != nil {
 		return nil, err
 	}
 	if a.API.AgentIndex != nil {
@@ -371,8 +388,12 @@ func (a *App) releaseChild(flush bool) error {
 		a.Engine.Stop()
 	}
 	var err error
-	if flush && !a.chainAlert.Load() {
-		err = errors.Join(a.Audit.Flush(context.Background(), true), a.writeAnchor(context.Background()))
+	if flush {
+		if !a.chainAlert.Load() {
+			err = a.Audit.Flush(context.Background(), true)
+		}
+		// On a stopped cell this only retries an outstanding platform hold.
+		err = errors.Join(err, a.writeAnchor(context.Background()))
 	}
 	a.Keys.Vault.Zero()
 	return errors.Join(err, a.DB.Close(), a.lock.Release())

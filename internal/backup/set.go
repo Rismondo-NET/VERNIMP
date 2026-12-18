@@ -10,6 +10,7 @@ import (
 	"regexp"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -227,16 +228,33 @@ func evidenceError(err error) error {
 	return err
 }
 
-func (s *backupSet) confirmed(ctx context.Context, m store.BackupSetMember) error {
+func (s *backupSet) checkedRecord(ctx context.Context, m store.BackupSetMember) (Record, error) {
 	a, err := s.prepared(ctx, m.Target)
+	if err != nil {
+		return Record{}, err
+	}
+	if a.Record.Name != m.Archive || a.SHA256 != m.SHA256 {
+		return Record{}, errArchive
+	}
+	if m.Target != platformTarget {
+		h, err := audit.TenantHead(ctx, s.platform.SQL(), m.Target, s.id)
+		if err != nil {
+			return Record{}, err
+		}
+		if h != a.Record.ChainHead {
+			return Record{}, errArchive
+		}
+	}
+	return a.Record, nil
+}
+
+func (s *backupSet) confirmed(ctx context.Context, m store.BackupSetMember) error {
+	record, err := s.checkedRecord(ctx, m)
 	if err != nil {
 		return evidenceError(err)
 	}
-	if a.Record.Name != m.Archive || a.SHA256 != m.SHA256 {
-		return evidenceError(errArchive)
-	}
 	if m.Target == platformTarget {
-		s.record = a.Record
+		s.record = record
 	}
 	_, err = memberFile(ctx, s.opt.Out, m)
 	if errors.Is(err, os.ErrNotExist) {
@@ -245,7 +263,21 @@ func (s *backupSet) confirmed(ctx context.Context, m store.BackupSetMember) erro
 	return evidenceError(err)
 }
 
+func verifyPlatformChain(ctx context.Context, db *store.DB, clk clock.Clock) error {
+	anchor, err := readAnchor(db.Path() + ".audit-anchor")
+	if err != nil {
+		return audit.ErrChainBroken
+	}
+	if _, err := audit.New(db, clk).Head(ctx); err != nil {
+		return err
+	}
+	return validateAnchor(ctx, db, anchor)
+}
+
 func (s *backupSet) execute(ctx context.Context) error {
+	if err := verifyPlatformChain(ctx, s.platform, s.opt.Clock); err != nil {
+		return err
+	}
 	var err error
 	s.instance, _, err = store.GetInstance(ctx, s.platform.SQL())
 	if err != nil {
@@ -294,6 +326,10 @@ func (s *backupSet) execute(ctx context.Context) error {
 	}
 	var unresolved error
 	for _, target := range todo {
+		if target == platformTarget && unresolved != nil {
+			// A resumed platform snapshot must include every successful checkpoint.
+			return unresolved
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -432,6 +468,9 @@ func (p *publication) checkSnapshot(ctx context.Context, db *store.DB, m Manifes
 	role, err := store.GetDatabaseRole(ctx, db.SQL())
 	if err != nil || role != (store.DatabaseRole{Role: "tenant", TenantID: p.target, PlatformInstanceID: p.set.instance}) || m.InstanceID == p.set.instance {
 		return store.ErrConflict
+	}
+	if err := audit.CheckTenantHead(ctx, p.set.platform.SQL(), p.target, db.SQL()); err != nil {
+		return err
 	}
 	return db.Tx(ctx, func(tx *sql.Tx) error { return store.CheckCellSecrets(ctx, tx, v) })
 }

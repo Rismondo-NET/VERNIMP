@@ -15,8 +15,13 @@ func WithActingTeam(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, actingTeamKey{}, id)
 }
 
+// WithoutActingTeam prevents tenant-local attribution crossing a boundary.
+func WithoutActingTeam(ctx context.Context) context.Context {
+	return context.WithValue(ctx, actingTeamKey{}, "")
+}
+
 func attributeTeam(ctx context.Context, event Event) Event {
-	if team, ok := ctx.Value(actingTeamKey{}).(string); ok {
+	if team, ok := ctx.Value(actingTeamKey{}).(string); ok && team != "" {
 		event.Detail = maps.Clone(event.Detail)
 		if event.Detail == nil {
 			event.Detail = make(map[string]any)

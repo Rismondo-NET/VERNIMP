@@ -33,6 +33,9 @@ func workerListenerWithConfiguredConsole(t *testing.T, failInternal bool) {
 		s.cfg.AllowedHosts = append(s.cfg.AllowedHosts, "not a host name")
 	}
 	other := newSeededSite(t)
+	// The cached site's clock can predate this test by more than the CA's
+	// backdating window. Issue both identities on the same test timeline.
+	other.clk = clock.NewFake(s.clk.Now())
 	other.mustInit()
 	otherApp := other.open()
 	issued, err := otherApp.CA.IssueServer([]string{"127.0.0.1"}, s.clk.Now(), 24*time.Hour)

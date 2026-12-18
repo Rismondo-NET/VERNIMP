@@ -251,9 +251,10 @@ type App struct {
 	lock      *instancelock.Lock
 	anchored  atomic.Int64 // sequence number of the head last stored outside the database
 	anchorMu  sync.Mutex
-	// chainAlert is true while the audit-chain alert is open: nothing is added to
-	// the anchor file and the chain is not walked after every commit, see
-	// writeAnchor.
+	// pendingHold is guarded by anchorMu. Only a split child can have one.
+	pendingHold *tenantHold
+	// chainAlert stops anchor writes and chain walks. On a split child the
+	// stop lasts for its lifetime, independent of persistence and release.
 	chainAlert atomic.Bool
 	updateGate *updateGate
 }
