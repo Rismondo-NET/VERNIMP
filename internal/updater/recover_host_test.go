@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/installer"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 )
@@ -49,6 +51,24 @@ func recoveryHost(t *testing.T, facts Facts) (managedHost, *fakeInstaller, *fake
 
 func scriptInspect(sys *fakeSystem) {
 	sys.unit(installer.UpdateRestore).script = runOf("inspect-1", 1, okEnd())
+}
+
+func TestManualRecoverySavesUpdaterReport(t *testing.T) {
+	_, s := recoveryState(t)
+	h := newManagedHost(&installer.UpdateHost{}, nil, clock.Real(), DefaultTiming())
+	inst := newFakeInstaller()
+	h.inst = inst
+	// Stop the retry before release activation. Both choice and recovery
+	// status are saved through the same host that RunRecover constructs.
+	inst.failures["Control stop "+daemon] = errUnit
+	must(t, (Machine{Host: h, Clock: h.clk}).Recover(t.Context(), s, ChoiceRollback))
+	var got statusWithReport
+	must(t, json.Unmarshal(inst.status, &got))
+	want := selfReport()
+	if inst.writes != 2 || got.State != updates.Recovery || got.Updater == nil || want == nil ||
+		got.Updater.Executable != want.Executable || got.Updater.Capabilities == nil || !slices.Equal(got.Updater.Capabilities, want.Capabilities) {
+		t.Fatalf("recovery writes=%d state=%s report=%+v", inst.writes, got.State, got.Updater)
+	}
 }
 
 func TestRecoverStatusShowsWhatIsPossibleAndRefusedWithoutChangingAnything(t *testing.T) {
