@@ -219,7 +219,14 @@ func (s *backupSet) recover(ctx context.Context, m store.BackupSetMember) (bool,
 		return false, err
 	}
 	m.State, m.Finished = "success", s.opt.Clock.Now()
-	return true, store.FinishBackupMember(ctx, s.platform.SQL(), m)
+	return true, s.platform.Tx(ctx, func(tx *sql.Tx) error {
+		if m.Target != platformTarget {
+			if err := audit.New(s.platform, s.opt.Clock).RecordTenantHead(ctx, tx, m.Target, s.id, a.Record.ChainHead); err != nil {
+				return err
+			}
+		}
+		return store.FinishBackupMember(ctx, tx, m)
+	})
 }
 
 const maxSetManifest = 1 << 20
@@ -340,9 +347,17 @@ func (s *backupSet) verifySet(ctx context.Context, members []store.BackupSetMemb
 	if err = m.check(root, s); err != nil {
 		return err
 	}
+	reader := *s
+	reader.plan, err = store.LastBackupIntent(ctx, s.platform.SQL(), s.id, "plan", s.instance)
+	if err != nil {
+		return err
+	}
 	for _, item := range members {
 		if item.State == "success" {
 			if _, err = memberFile(ctx, root, item); err != nil {
+				return err
+			}
+			if _, err := reader.checkedRecord(ctx, item); err != nil {
 				return err
 			}
 		}

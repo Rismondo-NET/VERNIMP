@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +19,8 @@ import (
 // ConditionAuditChain is the alert condition of an audit chain that does not
 // match the head that was stored outside the database.
 const ConditionAuditChain = "audit_chain"
+
+const ConditionTenantAuditChain = "tenant_audit_chain"
 
 // anchorEvery is how often the head of the audit chain is stored outside the
 // database.
@@ -37,13 +40,13 @@ func (a *App) writeAnchor(ctx context.Context) error {
 	a.anchorMu.Lock()
 	defer a.anchorMu.Unlock()
 	if a.chainAlert.Load() {
-		return nil
+		return a.persistTenantHold(ctx)
 	}
 	h, err := a.Audit.Head(ctx)
 	if errors.Is(err, audit.ErrChainBroken) {
 		// Found while running: the first time that is said, and from then on
 		// the chain is not walked again for the anchor.
-		if rerr := a.raiseChain(ctx, err.Error()); rerr != nil {
+		if rerr := a.raiseChainLocked(ctx, err.Error()); rerr != nil {
 			return errors.Join(err, rerr)
 		}
 		return err
@@ -173,11 +176,89 @@ func (a *App) checkAnchor(ctx context.Context) error {
 // raiseChain opens the audit-chain alert and stops the anchor from moving. The
 // flag is set first: raising the alert is itself a commit.
 func (a *App) raiseChain(ctx context.Context, message string) error {
-	a.chainAlert.Store(true)
+	a.anchorMu.Lock()
+	defer a.anchorMu.Unlock()
+	return a.raiseChainLocked(ctx, message)
+}
+
+func (a *App) raiseChainLocked(ctx context.Context, message string) error {
+	stopped := a.chainAlert.Swap(true)
 	if a.sharedBudget != nil {
-		return a.Platform.Audit.RaiseAlert(ctx, a.Platform.DB.SQL(), "tenant", string(a.ID), cellUnavailable, "The tenant audit chain failed verification. Restore a verified copy and restart the service.")
+		if !stopped {
+			a.pendingHold = &tenantHold{}
+		}
+		return a.persistTenantHold(ctx)
 	}
 	return a.Audit.RaiseAlert(ctx, a.DB.SQL(), "system", "audit", ConditionAuditChain, message)
+}
+
+// Closing an alert preserves its occurrence count. Remember the occurrence we
+// intend to open before writing, so even a commit followed by a lost response
+// and an operator release is distinguishable from a rollback.
+type tenantHold struct{ occurrence int64 }
+
+// Called under anchorMu. The immediate transaction serializes read-back and
+// opening with ReleaseTenantChain. Never read or write the stopped cell here.
+func (a *App) persistTenantHold(ctx context.Context) error {
+	hold := a.pendingHold
+	if hold == nil {
+		return nil
+	}
+	ctx = context.WithoutCancel(ctx)
+	id := string(a.ID)
+	err := a.Platform.DB.Tx(ctx, func(tx *sql.Tx) error {
+		held, count, err := tenantChainStatus(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if held || (hold.occurrence != 0 && count >= hold.occurrence) {
+			hold.occurrence = count
+			return nil
+		}
+		hold.occurrence = count + 1
+		return a.Platform.Audit.RaiseAlert(ctx, tx, "tenant", id, ConditionTenantAuditChain, "The tenant audit chain failed verification. Restore a verified copy offline, release the quarantine and restart the service.")
+	})
+	if err == nil {
+		a.pendingHold = nil
+	}
+	return err
+}
+
+func tenantChainStatus(ctx context.Context, q store.Querier, id string) (bool, int64, error) {
+	var held bool
+	var count int64
+	err := q.QueryRowContext(ctx, `SELECT state='open',occurrences FROM alerts WHERE object_type='tenant' AND object_id=? AND condition=?`, id, ConditionTenantAuditChain).Scan(&held, &count)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, 0, nil
+	}
+	return held, count, err
+}
+
+func tenantChainHeld(ctx context.Context, q store.Querier, id string) (bool, error) {
+	held, _, err := tenantChainStatus(ctx, q, id)
+	return held, err
+}
+
+// ReleaseTenantChain is an operator action on the split root after offline
+// recovery. It permits a fresh startup check; it neither trusts a new head nor
+// changes the registry or clears the running child's in-memory stop flag.
+func (a *App) ReleaseTenantChain(ctx context.Context, actor, id string) error {
+	if a.splitCells == nil || a.chainAlert.Load() || actor == "" || id == "" {
+		return store.ErrConflict
+	}
+	return a.Platform.DB.Tx(ctx, func(tx *sql.Tx) error {
+		held, err := tenantChainHeld(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !held {
+			return ErrNoChainAlert
+		}
+		if err := a.Platform.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "audit.tenant_quarantine_released", ObjectType: "tenant", ObjectID: id}); err != nil {
+			return err
+		}
+		return a.Platform.Audit.CloseAlert(ctx, tx, "tenant", id, ConditionTenantAuditChain)
+	})
 }
 
 // chainAlertOpen reads whether the alert is open in the database, which is how

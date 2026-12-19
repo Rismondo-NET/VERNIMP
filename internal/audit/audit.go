@@ -64,6 +64,7 @@ type Writer struct {
 	clk       clock.Clock
 	agg       aggregator
 	observers []Observer
+	tenants   map[string]TenantJournal // split platform only; fixed before serving
 	// walks counts the times the whole chain was verified, so that a test can
 	// tell whether something walks it more often than it should.
 	walks atomic.Int64
@@ -94,7 +95,10 @@ func (w *Writer) Append(ctx context.Context, e Event) error {
 // and its audit row commit together. The transaction must be one started by
 // store.DB.Tx (immediate), which keeps the chain linear.
 func (w *Writer) AppendTx(ctx context.Context, tx *sql.Tx, e Event) error {
-	e = attributeTeam(ctx, e)
+	// An acting team belongs to the cell, never to the split platform.
+	if w.tenants == nil {
+		e = attributeTeam(ctx, e)
+	}
 	at := w.clk.Now()
 	if err := w.appendTx(ctx, tx, e, at); err != nil {
 		return err

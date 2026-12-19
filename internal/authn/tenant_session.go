@@ -178,6 +178,16 @@ func (s *Service) bindLogin(ctx context.Context, tx *sql.Tx, out *Session) error
 		return err
 	}
 	if s.split {
+		target, err := s.Audit.LoginTenant(ctx, tx, out.ActiveTenantID, out.TenantIDs)
+		if err != nil {
+			return err
+		}
+		if target != out.ActiveTenantID {
+			out.TenantSession, err = enter(ctx, tx, &out.User, projection, target, false)
+			if err != nil {
+				return err
+			}
+		}
 		out.Projected = false
 		out.User.TeamGrants = nil
 	}
@@ -186,6 +196,9 @@ func (s *Service) bindLogin(ctx context.Context, tx *sql.Tx, out *Session) error
 	}
 	if err := bindTenant(ctx, tx, digest(out.Token), out.ActiveTenantID); err != nil {
 		return err
+	}
+	if s.split {
+		return s.Audit.SessionEntry(ctx, tx, out.User.ID, "", out.ActiveTenantID)
 	}
 	return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: out.User.ID, Action: "session.tenant_entered", ObjectType: "tenant", ObjectID: out.ActiveTenantID})
 }
@@ -231,6 +244,7 @@ type tenantIdentity struct {
 	user       store.User
 	row        store.Session
 	projection string
+	lostTenant string
 }
 
 func (s *Service) tenantIdentity(ctx context.Context, q store.Querier, hash string) (tenantIdentity, error) {
@@ -265,6 +279,9 @@ func (s *Service) tenantIdentity(ctx context.Context, q store.Querier, hash stri
 		return id, err
 	}
 	id.TenantSession, err = enter(ctx, q, &id.user, projection, active, false)
+	if errors.Is(err, ErrSession) {
+		id.lostTenant = active
+	}
 	return id, err
 }
 
@@ -290,7 +307,13 @@ func (s *Service) AuthenticateSession(ctx context.Context, token string) (store.
 		if errors.Is(err, ErrSession) && id.row.UserID != "" {
 			// Commit the invalidation before reporting refusal. A later regrant
 			// must not revive an observed-invalid session or its confirmations.
-			return endTenantSession(ctx, tx, hash)
+			if err := endTenantSession(ctx, tx, hash); err != nil {
+				return err
+			}
+			if id.lostTenant != "" {
+				return s.Audit.AppendTx(audit.WithoutActingTeam(ctx), tx, audit.Event{Actor: id.row.UserID, Action: "session.ended", ObjectType: "tenant", ObjectID: id.lostTenant, Detail: map[string]any{"reason": "tenant_access_lost"}})
+			}
+			return nil
 		}
 		if err != nil {
 			return err
@@ -373,6 +396,9 @@ func (s *Service) SwitchTenant(ctx context.Context, token, from, to string) (Ses
 		}
 		if err := bindTenant(ctx, tx, hash, to); err != nil {
 			return err
+		}
+		if s.split {
+			return s.Audit.SessionEntry(ctx, tx, next.User.ID, from, to)
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: next.User.ID, Action: "session.tenant_switched", ObjectType: "tenant", ObjectID: to, Detail: map[string]any{"from": from}})
 	})
