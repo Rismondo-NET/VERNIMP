@@ -42,6 +42,9 @@ func RestoreTenant(ctx context.Context, opt RestoreOptions, platform *store.DB, 
 	if platform == nil || tenant == "" || opt.AllowUnauthenticated || opt.Clock == nil {
 		return Manifest{}, store.ErrConflict
 	}
+	if err := checkRestoreRegister(ctx, platform); err != nil {
+		return Manifest{}, err
+	}
 	if err := verifyPlatformChain(ctx, platform, opt.Clock); err != nil {
 		return Manifest{}, err
 	}
@@ -251,11 +254,20 @@ func ResumeUpdateErasures(ctx context.Context, opt RestoreOptions) error {
 	if err != nil {
 		return err
 	}
-	err = erasure.ResumeRollback(ctx, db, &keystore.Keystore{Vault: v, Clock: opt.Clock}, audit.New(db, opt.Clock), opt.RollbackDatabase)
+	err = checkRestoreRegister(ctx, db)
+	if err == nil {
+		err = erasure.ResumeRollback(ctx, db, &keystore.Keystore{Vault: v, Clock: opt.Clock}, audit.New(db, opt.Clock), opt.RollbackDatabase)
+	}
 	if err = errors.Join(err, db.Close()); err != nil {
 		return err
 	}
 	return noSidecars(opt.Database)
+}
+
+func checkRestoreRegister(ctx context.Context, db *store.DB) error {
+	return db.Tx(ctx, func(tx *sql.Tx) error {
+		return store.CheckNoSplitAttempt(ctx, tx, true)
+	})
 }
 
 func destinationEmpty(db string) error {
@@ -308,7 +320,7 @@ func proveKey(ctx context.Context, path string, v *vault.Vault) error {
 	if err != nil || !ok {
 		return wrap("restore_key_unverifiable", "there is no readable sealed secret in the snapshot with which to verify the key-encryption key", err)
 	}
-	return nil
+	return checkRestoreRegister(ctx, db)
 }
 
 func copySnapshot(ctx context.Context, from, to, hash string) error {

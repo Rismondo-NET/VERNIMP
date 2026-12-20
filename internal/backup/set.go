@@ -275,6 +275,14 @@ func verifyPlatformChain(ctx context.Context, db *store.DB, clk clock.Clock) err
 }
 
 func (s *backupSet) execute(ctx context.Context) error {
+	if err := checkRestoreRegister(ctx, s.platform); err != nil {
+		return err
+	}
+	for _, cell := range s.opt.cells {
+		if cell.db == nil || checkRestoreRegister(ctx, cell.db) != nil {
+			return store.ErrConflict
+		}
+	}
 	if err := verifyPlatformChain(ctx, s.platform, s.opt.Clock); err != nil {
 		return err
 	}

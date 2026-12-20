@@ -807,6 +807,8 @@ The test orders once using DNS-01 and checks TXT cleanup. It queues one renewal 
 
 ## Restore an archive
 
+Ordinary backup, restore and update rollback cannot complete a tenant conversion. A recorded attempt blocks these operations even if its phase says it finished. Keep the affected installation offline and preserve the database, sidecars, audit anchors, erasure ledger and external recovery records together. Do not clear the register or repeat a conversion. For offline recovery, use a verified backup from before admission with its matching key and account for any later key deletions.
+
 1. Retire the original instance or isolate the rehearsal network. Prevent two schedulers from acting on the same inventory.
 2. Collect the verified release, original configuration, authenticated backup, original key-encryption key and its version. Keep keys out of logs, tickets and shell arguments.
 3. On a replacement host, provision compatible binaries, the matching service account and systemd units from verified media or your host backup. Stop the service, backup timer and all other writers. Check that the selected installation has no pending update. Do not copy transaction markers from a failed host.

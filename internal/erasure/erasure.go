@@ -85,6 +85,21 @@ func (l ledger) checkCandidate(ctx context.Context, path, instance string) error
 		return ctx.Err()
 	}
 	defer candidate.Close()
+	// A readable conversion must never be replaced by an ordinary rollback,
+	// even if the instance row has been damaged or removed.
+	if err := candidate.Tx(ctx, func(tx *sql.Tx) error {
+		var count int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM main.sqlite_schema").Scan(&count); err != nil {
+			var sqliteErr interface{ Code() int }
+			if errors.As(err, &sqliteErr) && sqliteErr.Code() == 26 { // SQLITE_NOTADB
+				return ctx.Err()
+			}
+			return err
+		}
+		return store.CheckNoSplitAttempt(ctx, tx, true)
+	}); err != nil {
+		return err
+	}
 	id, _, err := store.GetInstance(ctx, candidate.SQL())
 	if err != nil || id != instance {
 		return ctx.Err()
