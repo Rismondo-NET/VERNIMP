@@ -52,6 +52,8 @@ For separate recovery, use **Review delivery and rollback** or open the exact de
 
 ## Tenant sessions (test fixtures only)
 
+Ordinary startup refuses a combined database with a recorded tenant conversion attempt, even if the attempt appears terminal. A recorded intent, a backup, or a completed database row alone does not establish a safe restart. Keep the service stopped, preserve the original files, sidecars, audit anchors, staging directory, backup and coordinator records together, and escalate for offline inspection. Do not clear the register, remove files or repeat the conversion. No installed recovery command is available yet.
+
 Installed systems still use one combined database. There is no switch to enable, no new setup step and no new header to send. Multiple cells are available **only** to the in-process test harness through `app.Options.Split`, not through daemon flags, configuration, setup or deployment. There is no activation command or console selector.
 
 A split fixture must already have an active platform beside the configured database, a default registry entry, and previously provisioned tenant files, keys and audit evidence. The split opener does not provision, migrate or repair these files. A failed platform check stops startup. For a failed cell, look for the platform alert `tenant_unavailable`. Check the registry generation and installation link, the matching key and database, and the last trusted audit head. Restore a verified matching set offline, then restart to retry. Do not remove the anchor, replace keys or reissue a certificate to clear the alert. Healthy cells continue independently. A successful reopen closes that alert.
@@ -222,6 +224,8 @@ When replacing a standing approval, compare the current destinations and actions
 The confirmation box lists current destinations or actions you are removing and any earlier end date. A historical ID alone needs no removal confirmation. If some destinations on a system remain unchecked, the dialog explains that automatic delivery to that system still needs approval. A standing approval cannot authorize first-time LDAPS setup or unblock a platform update.
 
 ## A prepared platform update is waiting
+
+Before upgrading to schema 0103, verify a backup and access to its matching key. Even with an empty conversion register, an earlier server cannot open the upgraded database. Rolling back requires the matching pre-upgrade data and version. Later changes may be lost. Never delete migration records or audit history to force a downgrade.
 
 Open **Settings → Platform updates**. While installation is waiting, the verified download stays available. **Refresh status** checks again without requesting a restart.
 

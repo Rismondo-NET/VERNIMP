@@ -61,6 +61,7 @@ var tableClasses = map[string]tableClass{
 	"access_policy":                  everyFile,
 	"production_agent_release_halts": everyFile,
 
+	"split_attempts":                  tenantOnly, // Historical evidence stays with the original audit chain.
 	"observations":                    tenantOnly,
 	"notification_renewals":           tenantOnly,
 	"notification_renewal_bindings":   tenantOnly,

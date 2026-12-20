@@ -388,6 +388,13 @@ func (a *App) buildPlatform(ctx context.Context, opt Options) error {
 	if err != nil {
 		return err
 	}
+	// A rejected migration or failed lock can return before the platform
+	// exists. Do not leave the installation key to the garbage collector.
+	defer func() {
+		if a.Platform == nil || a.Platform.Vault != v {
+			v.Zero()
+		}
+	}()
 	keys := &keystore.Keystore{Vault: v, Clock: opt.Clock}
 	// Refuse a bad key without changing the DB, anchor, or instance lock.
 	if err := proveExistingKey(ctx, cfg.Database, keys); err != nil {
@@ -666,6 +673,9 @@ func proveExistingKey(ctx context.Context, path string, keys *keystore.Keystore)
 		if role, err := store.GetDatabaseRole(ctx, db.SQL()); err != nil || role.Role != "combined" {
 			return errors.Join(tenancy.ErrUnavailable, db.Close())
 		}
+	}
+	if err := requireNoSplitAttempt(ctx, db, true); err != nil {
+		return errors.Join(err, db.Close())
 	}
 	_, err = keys.ProveKEK(ctx, db.SQL())
 	return errors.Join(err, db.Close())
