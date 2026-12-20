@@ -811,6 +811,8 @@ Ordinary backup, restore and update rollback cannot complete a tenant conversion
 
 During update rollback, keep the current database and its SQLite sidecars together. If the updater cannot inspect the database or finds an unexpected file type at the WAL path, it can stop before replacement. Keep the service stopped and preserve the original files. Check storage access and the matching erasure ledger before recovery. Never remove a WAL to make rollback proceed. A missing database or a standalone file that SQLite identifies as a non-database can still be replaced.
 
+The updater checks the conversion register, installation identity and deletion history in one read transaction. An unreadable installation identity stops the rollback. If the identity row is missing or the identifier is blank, the updater still checks the deletion history against the selected ledger. Preserve the current database and its sidecars for offline inspection if either check fails.
+
 1. Retire the original instance or isolate the rehearsal network. Prevent two schedulers from acting on the same inventory.
 2. Collect the verified release, original configuration, authenticated backup, original key-encryption key and its version. Keep keys out of logs, tickets and shell arguments.
 3. On a replacement host, provision compatible binaries, the matching service account and systemd units from verified media or your host backup. Stop the service, backup timer and all other writers. Check that the selected installation has no pending update. Do not copy transaction markers from a failed host.
