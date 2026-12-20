@@ -52,17 +52,20 @@ func agentAdmin(t *testing.T, c cellClient, id string) cellClient {
 	return c.enter(t, "/api/v1/session/switch", map[string]string{"tenantId": id})
 }
 
-const betaIP = "10.219.47.22"
+// Keep the simulated peer and both network policies in the same private subnet.
+var betaPeer = netip.AddrFrom4([4]byte{10, 87, 2, 17})
+var betaIP = betaPeer.String()
+var betaNetwork = netip.PrefixFrom(betaPeer, 24).Masked()
 
 func splitAgents(t *testing.T) (*world, func() cellClient) {
 	w, opt := cellWorld(t)
 	w.cfg.WorkerListen = "127.0.0.1:0"
-	w.cfg.LabNetworks = append(w.cfg.LabNetworks, "10.219.47.0/24")
+	w.cfg.LabNetworks = append(w.cfg.LabNetworks, betaNetwork.String())
 	opt.Adapters, opt.WorkerAdapter = adapters.NewRegistry(fortios.New(), hostagent.New()), hostagent.Type
 	db, err := store.OpenExisting(w.ctx, filepath.Join(w.dir, "platform.db"))
 	cellOK(t, err)
 	cellOK(t, db.Tx(w.ctx, func(tx *sql.Tx) error {
-		return store.CreateTenantNetwork(w.ctx, tx, store.TenantNetwork{TenantID: "beta", Environment: "lab", Purpose: "device", Prefix: netip.MustParsePrefix("10.219.47.0/24"), Created: w.clk.Now()})
+		return store.CreateTenantNetwork(w.ctx, tx, store.TenantNetwork{TenantID: "beta", Environment: "lab", Purpose: "device", Prefix: betaNetwork, Created: w.clk.Now()})
 	}))
 	cellOK(t, db.Close())
 	return w, func() cellClient {
