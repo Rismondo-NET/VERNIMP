@@ -222,7 +222,10 @@ func serve(ctx context.Context, cfg app.Config, opt app.Options, ready func(net.
 		return false, err
 	}
 	defer func() { err = errors.Join(err, a.Close()) }()
-	a.API.Enrollment = a.Service.EnableEnrollment(a.API.PublicURL, cfg.ACMEValidationResolvers, cfg.ACMEGrantWarningDays)
+	// Split cells already own their enrollment servers. The platform only routes requests.
+	if !opt.Split {
+		a.API.Enrollment = a.Service.EnableEnrollment(a.API.PublicURL, cfg.ACMEValidationResolvers, cfg.ACMEGrantWarningDays)
+	}
 	l, err := listen("tcp", cfg.Listen)
 	if err != nil {
 		return false, err
