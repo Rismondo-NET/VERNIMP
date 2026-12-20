@@ -210,6 +210,33 @@ func (v *Vault) Open(objectID, purpose string, sl Sealed) (Secret, error) {
 // Rewrap keeps the data key, but re-encrypts both boxes because both bind
 // the key version. Plaintext stays inside this call and is wiped on return.
 func (v *Vault) Rewrap(objectID, purpose string, sl Sealed) (Sealed, error) {
+	return v.rewrap(v, objectID, purpose, sl)
+}
+
+// RewrapTo transfers a sealed value to an independent key ring, preserving its
+// data key and binding. Version numbers are local to each ring: equal versions
+// still require two fresh boxes. The rings must share no keys, including
+// retained versions. Neither ring is modified or merged.
+func (v *Vault) RewrapTo(target *Vault, objectID, purpose string, sl Sealed) (Sealed, error) {
+	if v == nil || target == nil || v == target || sl.KeyVersion == 0 ||
+		v.current == 0 || target.current == 0 ||
+		v.keys[v.current].Len() != KeySize || target.keys[target.current].Len() != KeySize ||
+		objectID == "" || purpose == "" || strings.ContainsRune(objectID, 0) || strings.ContainsRune(purpose, 0) {
+		return Sealed{}, ErrOpen
+	}
+	// Retained keys count too: a different version must not disguise shared
+	// key material in either domain.
+	for _, sourceKey := range v.keys {
+		for _, targetKey := range target.keys {
+			if hmac.Equal(sourceKey.Reveal(), targetKey.Reveal()) {
+				return Sealed{}, ErrOpen
+			}
+		}
+	}
+	return v.rewrap(target, objectID, purpose, sl)
+}
+
+func (v *Vault) rewrap(target *Vault, objectID, purpose string, sl Sealed) (Sealed, error) {
 	kek, ok := v.keys[sl.KeyVersion]
 	if !ok {
 		return Sealed{}, ErrOpen
@@ -220,6 +247,9 @@ func (v *Vault) Rewrap(objectID, purpose string, sl Sealed) (Sealed, error) {
 		return Sealed{}, ErrOpen
 	}
 	defer zero(dek)
+	if v != target && len(dek) != KeySize {
+		return Sealed{}, ErrOpen
+	}
 	// The ciphertext is bound to the old key version in its associated data, so
 	// it is re-encrypted too (still under the same data key, fresh nonce).
 	pt, err := gcmOpen(dek, sl.Ciphertext, oldAD)
@@ -227,8 +257,8 @@ func (v *Vault) Rewrap(objectID, purpose string, sl Sealed) (Sealed, error) {
 		return Sealed{}, ErrOpen
 	}
 	defer zero(pt)
-	newAD := aad(objectID, purpose, v.current)
-	wrapped, err := gcmSeal(v.keys[v.current].Reveal(), dek, newAD)
+	newAD := aad(objectID, purpose, target.current)
+	wrapped, err := gcmSeal(target.keys[target.current].Reveal(), dek, newAD)
 	if err != nil {
 		return Sealed{}, err
 	}
@@ -236,7 +266,7 @@ func (v *Vault) Rewrap(objectID, purpose string, sl Sealed) (Sealed, error) {
 	if err != nil {
 		return Sealed{}, err
 	}
-	return Sealed{KeyVersion: v.current, WrappedDEK: wrapped, Ciphertext: ct}, nil
+	return Sealed{KeyVersion: target.current, WrappedDEK: wrapped, Ciphertext: ct}, nil
 }
 
 func zero(b []byte) {
