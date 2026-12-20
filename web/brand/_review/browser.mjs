@@ -98,6 +98,7 @@ export function browserCommands(socket, notify, timeout = 30000) {
 /** Network activity for one attached page. The harness replays events with a synthetic clock. */
 export function pageNetwork() {
   const inFlight = new Map();
+  let replies = 0;
   const loaders = new Map();
   const heldIds = new Set();
 
@@ -122,12 +123,17 @@ export function pageNetwork() {
       inFlight.set(p.requestId, { frameId: p.frameId, loaderId: p.loaderId });
     }
     if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+      const request = inFlight.get(p.requestId);
+      if (request && method === 'Network.loadingFailed' && p.canceled === true && p.errorText === 'net::ERR_ABORTED') {
+        request.aborted = true;
+      }
       inFlight.delete(p.requestId);
       heldIds.delete(p.requestId);
     }
   }
 
   function hasActiveRequest() {
+    if (replies) return true;
     for (const id of inFlight.keys()) if (!heldIds.has(id)) return true;
     return false;
   }
@@ -142,7 +148,29 @@ export function pageNetwork() {
     return waited;
   }
 
-  return { observe, heldIds, waitForIdle };
+  async function fulfill(networkId, send) {
+    // Keep this request object, not just its ID. A redirect can reuse the
+    // ID while the previous command is still awaiting its reply.
+    const request = networkId && inFlight.get(networkId);
+    const duplicate = request?.claimed;
+    if (request) request.claimed = true;
+    replies++;
+    try {
+      return await send();
+    } catch (error) {
+      // Edge can discard the interception while the response is in transit.
+      // Never retry it or forgive another protocol or page error.
+      if (error.message !== 'Fetch.fulfillRequest: Invalid InterceptionId.') throw error;
+      if (!duplicate && request?.aborted) return;
+      error.interceptionState = !request ? 'untracked' : duplicate ? 'duplicate'
+        : inFlight.get(networkId) === request ? 'active' : 'retired';
+      throw error;
+    } finally {
+      replies--;
+    }
+  }
+
+  return { observe, heldIds, waitForIdle, fulfill };
 }
 
 /**
@@ -239,7 +267,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const cdp = (method, params) => send(method, params, sessionId);
     const state = { problems: [], requests: [], rules: [], origin: '' };
-    const { observe, heldIds, waitForIdle } = pageNetwork();
+    const { observe, heldIds, waitForIdle, fulfill } = pageNetwork();
     let intercepting = false;
     const onMessage = (message) => {
       if (message.sessionId !== sessionId) return;
@@ -251,7 +279,10 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       if (message.method === 'Network.requestWillBeSent') {
         state.requests.push({ url: p.request.url, method: p.request.method, headers: p.request.headers, body: p.request.postData });
       }
-      if (message.method === 'Fetch.requestPaused') handlePaused(p).catch((e) => state.problems.push('interception: ' + e.message));
+      if (message.method === 'Fetch.requestPaused') handlePaused(p).catch((e) => {
+        const detail = e.interceptionState ? ' (' + e.interceptionState + ')' : '';
+        state.problems.push('interception: ' + e.message + detail);
+      });
     };
     listeners.add(onMessage);
     for (const d of ['Page', 'Runtime', 'Log', 'Network']) await cdp(`${d}.enable`);
@@ -260,6 +291,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
 
     async function handlePaused(p) {
       const url = p.request.url;
+      const respond = (params) => fulfill(p.networkId, () => cdp('Fetch.fulfillRequest', params));
       const response = p.responseStatusCode !== undefined;
       const rule = state.rules.find((r) => r.match(url, p.request.method) && (r.rewrite || r.holdResponse ? response : !response));
       if (!rule) return cdp(response ? 'Fetch.continueResponse' : 'Fetch.continueRequest', { requestId: p.requestId });
@@ -280,7 +312,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       if (rule.fail) return cdp('Fetch.failRequest', { requestId: p.requestId, errorReason: 'ConnectionRefused' });
       if (rule.fulfill) {
         const f = rule.fulfill;
-        return cdp('Fetch.fulfillRequest', {
+        return respond({
           requestId: p.requestId, responseCode: f.code ?? 200,
           responseHeaders: [{ name: 'Content-Type', value: f.text !== undefined ? 'text/plain; charset=utf-8' : 'application/json' }, ...(f.headers || [])],
           body: Buffer.from(f.text !== undefined ? f.text : JSON.stringify(f.body)).toString('base64'),
@@ -288,7 +320,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       }
       const { body, base64Encoded } = await cdp('Fetch.getResponseBody', { requestId: p.requestId });
       const original = JSON.parse(base64Encoded ? Buffer.from(body, 'base64').toString() : body);
-      return cdp('Fetch.fulfillRequest', {
+      return respond({
         requestId: p.requestId, responseCode: p.responseStatusCode, responseHeaders: p.responseHeaders.filter((h) => h.name.toLowerCase() !== 'content-length'),
         body: Buffer.from(JSON.stringify(rule.rewrite(original))).toString('base64'),
       });
@@ -302,6 +334,9 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       clear() { state.problems = []; state.requests = []; },
       /** Interception rules: { match(url, method), fail | fulfill: {code, body} | rewrite(json) | holdResponse: Promise | requestHeaders: {name: value} }. */
       async rules(rules) {
+        // Let the previous fixture finish its replies before replacing handlers.
+        // A deliberately held response does not count as an active request.
+        if (intercepting) await waitForIdle();
         state.rules = rules;
         // After clearing the rules, pass requests through until the target closes.
         // Disabling Fetch can race with the continuation of an already-paused request.
@@ -311,6 +346,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
         }
       },
       async goto(url) {
+        if (intercepting) await waitForIdle();
         state.origin = new URL(url).origin;
         await cdp('Page.navigate', { url });
         await page.settle();

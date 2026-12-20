@@ -2,6 +2,7 @@ package keystore
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -318,5 +319,40 @@ func TestTenantKeyLogRedaction(t *testing.T) {
 				t.Fatal("sensitive bytes in output")
 			}
 		}
+	}
+}
+
+func TestTenantVaultTransaction(t *testing.T) {
+	f := fixture(t)
+	ctx := t.Context()
+	must(t, store.CreateTenant(ctx, f.platform.SQL(), store.Tenant{ID: "fresh", Name: "Fresh", SchemaVersion: 102, Created: store.T(1)}))
+	stop := errors.New("test rollback")
+	create := func(tx *sql.Tx) error {
+		v, err := f.k.CreateTenantVaultTx(ctx, tx, "fresh")
+		if err != nil {
+			return err
+		}
+		v.Zero()
+		return nil
+	}
+	err := f.platform.Tx(ctx, func(tx *sql.Tx) error {
+		if err := create(tx); err != nil {
+			return err
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("rollback: %v", err)
+	}
+	keys, err := store.ListTenantKeys(ctx, f.platform.SQL(), "fresh")
+	must(t, err)
+	if len(keys) != 0 {
+		t.Fatal("rolled back key persisted")
+	}
+	must(t, f.platform.Tx(ctx, create))
+	f.restart(t)
+	f.load(t, "fresh")
+	if err := f.platform.Tx(ctx, create); err == nil {
+		t.Fatal("replaced existing key")
 	}
 }

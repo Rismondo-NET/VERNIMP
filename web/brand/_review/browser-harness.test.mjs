@@ -108,6 +108,60 @@ function networkFixture() {
   };
 }
 
+test('a late fulfillment is obsolete only when Edge cancelled that same request', async () => {
+  const invalid = 'Fetch.fulfillRequest: Invalid InterceptionId.';
+  for (const mode of ['cancelled', 'failed', 'other', 'missing', 'finished', 'redirect', 'unrelated', 'late', 'different error', 'duplicate']) {
+    const net = pageNetwork();
+    const start = () => net.observe('Network.requestWillBeSent', { requestId: 'target', frameId: 'main', loaderId: 'one' });
+    const cancel = () => net.observe('Network.loadingFailed', {
+      requestId: mode === 'other' ? 'other' : 'target',
+      canceled: mode !== 'failed', errorText: mode === 'unrelated' ? 'net::ERR_FAILED' : 'net::ERR_ABORTED',
+    });
+    start();
+    if (mode === 'late') cancel();
+    if (mode === 'duplicate') await net.fulfill('target', async () => {});
+    const failure = new Error(mode === 'different error' ? 'Fetch.fulfillRequest: Edge disconnected' : invalid);
+    let calls = 0;
+    const result = net.fulfill(mode === 'missing' ? undefined : 'target', async () => {
+      calls++;
+      if (mode === 'redirect') start();
+      if (mode === 'finished') net.observe('Network.loadingFinished', { requestId: 'target' });
+      else cancel();
+      throw failure;
+    });
+    if (mode === 'cancelled') await result;
+    else await assert.rejects(result, (error) => error === failure, mode);
+    assert.equal(calls, 1, mode);
+  }
+});
+
+test('switching fixtures waits for the response command even after the network finishes', async () => {
+  const net = pageNetwork();
+  const pending = Promise.withResolvers();
+  net.observe('Network.requestWillBeSent', { requestId: 'old', frameId: 'main', loaderId: 'one' });
+  const sending = net.fulfill('old', () => pending.promise);
+  net.observe('Network.loadingFinished', { requestId: 'old' });
+  let elapsed = 0;
+  assert.equal(await net.waitForIdle(() => elapsed, async (ms) => {
+    elapsed += ms;
+    pending.resolve();
+    await sending;
+  }), true);
+  assert.equal(elapsed, 10);
+  assert.equal(await net.waitForIdle(), false);
+});
+
+test('an unmatched response failure reports a fixed reason and releases the pending command', async () => {
+  const net = pageNetwork();
+  const fail = async () => { throw new Error('Fetch.fulfillRequest: Invalid InterceptionId.'); };
+  await assert.rejects(net.fulfill('unknown', fail), { interceptionState: 'untracked' });
+  net.observe('Network.requestWillBeSent', { requestId: 'current' });
+  await assert.rejects(net.fulfill('current', fail), { interceptionState: 'active' });
+  await assert.rejects(net.fulfill('current', fail), { interceptionState: 'duplicate' });
+  net.observe('Network.loadingFinished', { requestId: 'current' });
+  assert.equal(await net.waitForIdle(), false);
+});
+
 test('a missing terminal event from a replaced document does not delay later settles', async () => {
   const page = networkFixture();
   page.commit('old');
