@@ -217,6 +217,10 @@ if ($ShardSpec) {
     $files = @($spec.Files)
     if ($files.Count -eq 0) { throw "Shard spec $ShardSpec contained no test files." }
     $config = New-PesterConfiguration
+    # Pester 5.9.1 probes the same HKCU parent in every process. On Windows
+    # PowerShell that probe can fail before the first test runs. No worker
+    # tests use TestRegistry:. Keep TestDrive and the host-state checks.
+    $config.TestRegistry.Enabled = $false
     $config.Run.Path = $files
     $config.Run.PassThru = $true
     $config.Output.Verbosity = 'Normal'
