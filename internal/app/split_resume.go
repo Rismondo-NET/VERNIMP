@@ -66,6 +66,24 @@ func (s splitStop) path(i int) (string, error) {
 }
 
 func (s splitStop) acquireStopped() (*splitStartPair, error) {
+	pair, err := s.lockStopped()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.captureStopped(pair); err != nil {
+		_ = pair.release()
+		return nil, err
+	}
+	return pair, nil
+}
+
+// lockStopped binds the stopped inventory before any files are opened.
+// Repair may need to supply a missing file. Startup still requires an exact
+// capture of every database and anchor under these same locks.
+func (s splitStop) lockStopped() (*splitStartPair, error) {
+	if len(s.Files) < 2 {
+		return nil, tenancy.ErrUnavailable
+	}
 	locks, err := s.Origin.lockPair()
 	if err != nil {
 		return nil, err
@@ -108,24 +126,28 @@ func (s splitStop) acquireStopped() (*splitStartPair, error) {
 			}
 		}
 	}
+	ok = true
+	return pair, nil
+}
+
+func (s splitStop) captureStopped(pair *splitStartPair) error {
 	for i, item := range s.Files {
 		path, err := s.path(i)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		pin := pair.added[path]
 		if i < 2 {
 			pin = &reloadCell{}
 		}
 		if pin == nil || !noStoppedSidecars(path) || pin.capture(path) != nil || pin.mainHash != item.Main || pin.anchorHash != item.Anchor {
-			return nil, tenancy.ErrUnavailable
+			return tenancy.ErrUnavailable
 		}
 		if i < 2 {
 			pair.files[path] = pin.file
 		}
 	}
-	ok = true
-	return pair, nil
+	return nil
 }
 
 func (s splitStop) unchanged(pair *splitStartPair) bool {

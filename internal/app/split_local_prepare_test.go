@@ -191,6 +191,9 @@ func TestPrepareLocalConversion(t *testing.T) {
 				t.Fatal("foreign enrollment accepted")
 			}
 			splitCheck(t, launch.CheckRestart(ctx, s.cfg, s.clk))
+			if name == "new" {
+				checkStoppedRepair(t, launch, s.cfg, s.clk, stop)
+			}
 			verify(launch)
 			if launch.CheckFirst(ctx, s.cfg, s.clk) == nil || launch.CheckStop(ctx, s.cfg, s.clk, launch.Previous) == nil {
 				t.Fatal("stop accepted as new evidence")

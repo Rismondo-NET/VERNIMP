@@ -58,13 +58,39 @@ While the service is stopped, run `vernimpd tenant-check-start -config FILE -aut
 
 The provisioner supplies a private directory (0700) containing only an empty `supervisor.lock` and the initial `ready.json` (both 0600). The supervisor renames the launch record to `in-use.json` and syncs the directory before starting a child. It publishes the next record only after checking the child's successful exit and the corresponding stop evidence. Treat any leftover `in-use.json` or `next.json` as an interrupted operation. Preserve all records for offline inspection. Never rename a claim back or copy in an older launch record.
 
-During a supervised stop, an active tenant can retain queued jobs, retries and polls with a matching schedule, and an open ACME order with its queued issuance job and already created DNS records. The engine must drain first. Running jobs, unresolved external effects, orders being created or finalized and pending worker operations can prevent a clean stop. Check these before planned maintenance. Suspension and ordinary registry reload still require idle tenants.
+During a supervised stop, an active tenant can retain queued jobs and retries or polls with a matching schedule. A known retry or waiting step can remain after a job is parked, failed or cancelled. It does not schedule another attempt. An open ACME order may remain with its queued or parked issuance job and already created DNS records. TXT records can stay visible while the server is offline and authorizations may expire. Check the order and approvals on return. Do not start a second issuance to clear a pending operation. Suspension and ordinary registry reload still require idle tenants.
 
 If publication was interrupted after a clean stop, keep the service stopped and exclude concurrent maintenance. Verify the independent mount and preserve the original evidence. Only when the authority directory contains exactly `supervisor.lock`, `in-use.json` and `ready.json`, run `vernimpd tenant-finalize-stop -config FILE -authority DIRECTORY` on Linux with the original absolute paths and matching binary. This command checks the already published successor against the claim, the immediately preceding entry in the independent history and the stopped databases. On success it removes only the old claim. Start the supervisor separately.
 
 If verification fails, the result is uncertain. Inspect the directory again before taking any action. A lone claim, a staged `next.json` or a pending local stop cannot establish that the service exited cleanly. Leave those installations offline. Do not retry the command or delete evidence by hand.
 
-Before stopping the supervisor, verify that every tenant is idle. Queued work, delayed retries, open orders or pending DNS cleanup can prevent the next launch record even during a normal stop. Do not rotate the installation key during the rehearsal. The existing stop history requires the original key version. Send SIGTERM to the supervisor and allow the child to drain. After a crash, forced stop or power loss, a lone `in-use.json` blocks restart. There is no supported way to recover that launch without a verified successor. Never manufacture a successor or reuse a claim. Windows refuses this entry before claiming a launch record.
+Before stopping the supervisor, check all tenants for running jobs, unresolved effects, orders being created or finalized, pending worker operations and DNS cleanup. These can prevent the next launch record even during a normal stop. Do not rotate the installation key during the rehearsal. The existing stop history requires the original key version. Send SIGTERM to the supervisor and allow the child to drain. After a crash, forced stop or power loss, a lone `in-use.json` blocks restart. There is no supported way to recover that launch without a verified successor. Never manufacture a successor or reuse a claim. Windows refuses this entry before claiming a launch record.
+
+#### Copy or repair the last confirmed stop on Linux
+
+Stop the service and exclude all maintenance, storage replacement and other writers. Check that the independent authority holds only the lock and the current `ready.json` after a clean stop. These commands do not handle a first launch, an interrupted generation or a missing authority. Keep the installation key and the independent history separately protected. Neither is included in the copy.
+
+Mount a private encrypted filesystem at `/srv/vernimp-backup`, separate from both the database and `/srv/vernimp`. Its root must belong to root without group or public write permission. Protect its parent. Create an empty directory on that volume owned by `vernimp` with mode 0700. Use its name alone in place of `stop-1` below. Use 1 to 64 lowercase letters, digits, hyphens or underscores, starting with a letter or digit.
+
+```sh
+systemd-run --wait --collect --unit=vernimp-tenant-export.service \
+  -p User=vernimp -p Group=vernimp -p UMask=0077 \
+  -p LoadCredential=kek:/etc/vernimp/kek \
+  -- /opt/vernimp/current/vernimpd tenant-export-stop -copy stop-1
+```
+
+Require exit status zero. The export contains the platform, a separate database per tenant, their audit anchors and a stop digest. Protect the entire set as confidential. It contains session and directory data. The digest helps identify a copy. Only the independent external history authorizes its use.
+
+If exactly one database or audit anchor is absent before the next start, the matching export can supply it. Preserve all remaining files. Never delete or rename a damaged file to make it qualify. Check for storage faults first. Use the same name as for export.
+
+```sh
+systemd-run --wait --collect --unit=vernimp-tenant-repair.service \
+  -p User=vernimp -p Group=vernimp -p UMask=0077 \
+  -p LoadCredential=kek:/etc/vernimp/kek \
+  -- /opt/vernimp/current/vernimpd tenant-repair-stop -copy stop-1
+```
+
+Repair checks every exported file and all surviving files against the current stop. It refuses to overwrite an existing destination. It requires atomic no-replace rename on the data filesystem. After success run the independent start check before starting the service. On any failure keep the service offline and preserve partial files. A write may already have completed. Neither operation grants a start or restores an earlier generation. After the next start the old copy is ineligible for repair. Apply the retention and erasure policy to expired copies.
 
 #### Linux supervisor service rehearsal
 

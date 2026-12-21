@@ -14,6 +14,8 @@ func (serviceAuthority) validStorage(string, app.Config, app.TenantLaunch) bool 
 
 func runTenantSetup(context.Context, []string) error { return errTenantChild }
 
+func runTenantCopy(context.Context, []string) error { return errTenantChild }
+
 func runTenantConversion(context.Context, string, string, *os.File, *os.File) error {
 	return errTenantChild
 }

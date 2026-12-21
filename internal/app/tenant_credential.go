@@ -10,10 +10,13 @@ const (
 	TenantPrepareKey  = "/run/credentials/vernimp-tenant-prepare.service/kek"
 	TenantCheckKey    = "/run/credentials/vernimp-tenant-check.service/kek"
 	TenantFinalizeKey = "/run/credentials/vernimp-tenant-finalize.service/kek"
+	TenantExportKey   = "/run/credentials/vernimp-tenant-export.service/kek"
+	TenantRepairKey   = "/run/credentials/vernimp-tenant-repair.service/kek"
 )
 
 func tenantOfflineKey(path string) bool {
-	return path == TenantPrepareKey || path == TenantCheckKey || path == TenantFinalizeKey
+	return path == TenantPrepareKey || path == TenantCheckKey || path == TenantFinalizeKey ||
+		path == TenantExportKey || path == TenantRepairKey
 }
 
 // WithTenantCredential selects only a fixed systemd credential. The source

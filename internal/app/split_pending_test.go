@@ -93,6 +93,17 @@ func TestSplitPendingRestart(t *testing.T) {
 		}
 	}()
 	original := a.splitCells[0]
+	if !original.admission.closeIdle() {
+		t.Fatal("cannot fence original")
+	}
+	if stop, err := storage.stop(ctx, a); !errors.Is(err, tenancy.ErrUnavailable) ||
+		stop.digest() != [32]byte{} || original.admission.open() || a.initialPair == nil {
+		t.Fatal("pre-fenced original accepted for stop")
+	}
+	original.admission.reopen()
+	parked := runCheckpointJob(t, original, "park")
+	replaced := runCheckpointJob(t, original, "retry")
+	splitCheck(t, original.Engine.Cancel(ctx, replaced.ID, "system", "replaced"))
 	worker := &pendingJob{}
 	original.Engine.Register("fixture", worker)
 	var jobs []engine.Job
@@ -149,7 +160,7 @@ func TestSplitPendingRestart(t *testing.T) {
 			if !cell.Default && cycle == 0 {
 				pendingOpenOrder(t, cell)
 				refuseState(t, a, added, "active", "suspended")
-				_, err := cell.DB.SQL().ExecContext(ctx, `UPDATE steps SET state='unknown' WHERE job_id='issuing'`)
+				_, err := cell.DB.SQL().ExecContext(ctx, `UPDATE steps SET state='unknown' WHERE job_id='issuing' AND name='validate'`)
 				splitCheck(t, err)
 				if stop, err := storage.stop(ctx, a); !errors.Is(err, tenancy.ErrUnavailable) || stop.digest() != [32]byte{} {
 					t.Fatal("unknown sibling outcome was checkpointed")
@@ -157,7 +168,7 @@ func TestSplitPendingRestart(t *testing.T) {
 				if a.initialPair == nil || !cell.admission.open() || !original.admission.open() {
 					t.Fatal("negative stop lost runtime ownership or admission")
 				}
-				_, err = cell.DB.SQL().ExecContext(ctx, `UPDATE steps SET state='waiting' WHERE job_id='issuing' AND state='unknown'`)
+				_, err = cell.DB.SQL().ExecContext(ctx, `UPDATE steps SET state='waiting' WHERE job_id='issuing' AND name='validate' AND state='unknown'`)
 				splitCheck(t, err)
 			} else if !cell.Default {
 				var matches bool
@@ -196,6 +207,21 @@ func TestSplitPendingRestart(t *testing.T) {
 			t.Fatal("delayed work did not finish exactly once on its owner")
 		}
 	}
+	for id, state := range map[string]string{parked.ID: engine.JobNeedsAttention, replaced.ID: engine.JobCancelled} {
+		got, err := original.Engine.Job(ctx, id)
+		splitCheck(t, err)
+		if got.State != state {
+			t.Fatal("inactive job resumed after restart")
+		}
+	}
+	// Advance the sibling to the scheduled ACME poll. Its missing account
+	// stops the real validation handler before any connection can be opened.
+	clk.Advance(24 * time.Hour)
+	for _, cell := range a.splitCells {
+		if !cell.Default {
+			checkPendingValidation(t, cell)
+		}
+	}
 }
 
 func checkPendingPins(t *testing.T, storage splitRuntimeStore, config Config, opt Options, digest [32]byte) {
@@ -229,6 +255,7 @@ func checkPendingPins(t *testing.T, storage splitRuntimeStore, config Config, op
 			record.Files[i] = saved
 		}
 	}
+	checkPendingSnapshot(t, record, config, opt)
 }
 
 // Persist only the order state needed for the checkpoint. There are no
@@ -242,10 +269,13 @@ func pendingOpenOrder(t *testing.T, cell *App) {
 		`INSERT INTO dns_profiles(id,name,provider,credential_secret_id,environment,created_ms) VALUES('dns-check','Check','fixture','','lab',1)`,
 		`INSERT INTO certificates(id,name,names,ca_profile_id,key_policy,environment,created_ms,paused)
 			VALUES('leaf','Check','["leaf.example.test"]','ca-check','{}','lab',1,1)`,
-		`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms)
-			VALUES('issuing','issue','issuing','certificate','leaf','queued',1,1,1)`,
+		`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms,params)
+			VALUES('issuing','issue','issuing','certificate','leaf','queued',1,1,1,'{"certificate_id":"leaf"}')`,
 		`INSERT INTO steps(job_id,seq,name,state,idempotency_key,outcome,next_run_ms)
-			VALUES('issuing',1,'poll','waiting','poll','waiting',1)`,
+			VALUES('issuing',0,'account','succeeded','issuing/account','succeeded',0),
+			('issuing',1,'order','succeeded','issuing/order','succeeded',0),
+			('issuing',2,'authorize','succeeded','issuing/authorize','succeeded',0),
+			('issuing',3,'validate','waiting','issuing/validate','waiting',1)`,
 		`INSERT INTO acme_orders(id,certificate_id,job_id,ca_profile_id,state,order_url,finalize_url,key_secret_id,created_ms,updated_ms)
 			VALUES('ord','leaf','issuing','ca-check','open','https://ca.example.test/order','https://ca.example.test/final','fixture',1,1)`,
 		`INSERT INTO dns_records(id,order_id,dns_profile_id,name,value,state,created_ms,updated_ms)
@@ -256,7 +286,7 @@ func pendingOpenOrder(t *testing.T, cell *App) {
 	}
 	_, err := cell.DB.SQL().ExecContext(ctx, `UPDATE jobs SET next_run_ms=? WHERE id='issuing'`, due)
 	splitCheck(t, err)
-	_, err = cell.DB.SQL().ExecContext(ctx, `UPDATE steps SET next_run_ms=? WHERE job_id='issuing'`, due)
+	_, err = cell.DB.SQL().ExecContext(ctx, `UPDATE steps SET next_run_ms=? WHERE job_id='issuing' AND name='validate'`, due)
 	splitCheck(t, err)
 }
 
@@ -313,12 +343,13 @@ func TestSplitPendingBoundaries(t *testing.T) {
 	cell.admission.reopen()
 	for _, tc := range []struct{ name, change string }{
 		{"running", `UPDATE jobs SET state='running' WHERE id='issuing'`},
-		{"parked", `UPDATE jobs SET state='needs_attention' WHERE id='issuing'`},
+		{"cancelled-open-order", `UPDATE jobs SET state='cancelled' WHERE id='issuing'`},
+		{"failed-open-order", `UPDATE jobs SET state='failed' WHERE id='issuing'`},
 		{"wrong-certificate", `UPDATE jobs SET subject_id='other' WHERE id='issuing'`},
-		{"step-intended", `UPDATE steps SET state='intended' WHERE job_id='issuing'`},
-		{"step-unknown", `UPDATE steps SET state='unknown' WHERE job_id='issuing'`},
-		{"unknown-outcome", `UPDATE steps SET outcome='unknown' WHERE job_id='issuing'`},
-		{"retry-drift", `UPDATE steps SET next_run_ms=1 WHERE job_id='issuing'`},
+		{"step-intended", `UPDATE steps SET state='intended' WHERE job_id='issuing' AND name='validate'`},
+		{"step-unknown", `UPDATE steps SET state='unknown' WHERE job_id='issuing' AND name='validate'`},
+		{"unknown-outcome", `UPDATE steps SET outcome='unknown' WHERE job_id='issuing' AND name='validate'`},
+		{"retry-drift", `UPDATE steps SET next_run_ms=1 WHERE job_id='issuing' AND name='validate'`},
 		{"creating", `UPDATE acme_orders SET state='creating'`},
 		{"finalizing", `UPDATE acme_orders SET state='finalizing'`},
 		{"finalize-sent", `UPDATE acme_orders SET finalize_sent_ms=1`},

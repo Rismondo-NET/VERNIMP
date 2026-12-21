@@ -366,13 +366,18 @@ func (a *App) migratedHeads(ctx context.Context, pair *splitStartPair, checkpoin
 	}
 	var original *App
 	for _, child := range a.splitCells {
+		// drainForHandoff rejects a pre-fenced original and pinReloadCells
+		// requires it to remain active. Only added cells can be suspended.
+		pin := pair.added[child.DB.Path()]
+		active := child.Default || (pin != nil && pin.active)
+		if child.admission.open() || !child.drainedForHandoff(ctx, checkpoint && active) {
+			return zero, tenancy.ErrUnavailable
+		}
 		if child.Default {
 			original = child
 			continue
 		}
-		pin := pair.added[child.DB.Path()]
-		if pin == nil || child.admission.open() || !child.drainedForHandoff(ctx, checkpoint && pin.active) ||
-			child.Audit.Flush(ctx, true) != nil || child.Audit.CheckAnchor(ctx, pin.head.Seq, pin.head.Hash) != nil {
+		if pin == nil || child.Audit.Flush(ctx, true) != nil || child.Audit.CheckAnchor(ctx, pin.head.Seq, pin.head.Hash) != nil {
 			return zero, tenancy.ErrUnavailable
 		}
 		head, err := child.Audit.Head(ctx)
@@ -381,8 +386,7 @@ func (a *App) migratedHeads(ctx context.Context, pair *splitStartPair, checkpoin
 		}
 		pin.head = head
 	}
-	if original == nil || string(original.ID) != pair.tenant || original.Generation != 1 ||
-		original.admission.open() || !original.drainedForHandoff(ctx, checkpoint) {
+	if original == nil || string(original.ID) != pair.tenant || original.Generation != 1 {
 		return zero, tenancy.ErrUnavailable
 	}
 	for _, owner := range []*App{original, a} {

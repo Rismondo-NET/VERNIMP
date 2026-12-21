@@ -40,6 +40,8 @@ func main() {
 	switch {
 	case len(os.Args) > 1 && os.Args[1] == "tenant-prepare":
 		err = runTenantSetup(ctx, os.Args[2:])
+	case len(os.Args) > 1 && (os.Args[1] == "tenant-export-stop" || os.Args[1] == "tenant-repair-stop"):
+		err = runTenantCopy(ctx, os.Args[1:])
 	case len(os.Args) > 1 && os.Args[1] == "tenant-convert":
 		if len(os.Args) != 6 || os.Args[2] != "-config" || os.Args[4] != "-authority" {
 			err = errTenantChild

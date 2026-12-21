@@ -9,7 +9,7 @@ import (
 
 func TestTenantCredentialSelection(t *testing.T) {
 	cfg := app.Config{Database: "/var/lib/vernimp/vernimp.db", KEKFile: app.TenantServiceKey, KEKSourceFile: "/etc/vernimp/kek"}
-	keys := []string{app.TenantServiceKey, app.TenantCheckKey, app.TenantFinalizeKey, app.TenantPrepareKey}
+	keys := []string{app.TenantServiceKey, app.TenantCheckKey, app.TenantFinalizeKey, app.TenantPrepareKey, app.TenantExportKey, app.TenantRepairKey}
 	for _, key := range keys {
 		for _, dirKey := range append(keys, "/other/unit/kek", "") {
 			got, err := selectTenantCredential(cfg, tenantConfigPath, key, filepath.Dir(dirKey))
@@ -21,10 +21,12 @@ func TestTenantCredentialSelection(t *testing.T) {
 		if _, err := selectTenantCredential(cfg, "/other/config", key, filepath.Dir(key)); err == nil {
 			t.Fatal("unexpected configuration path")
 		}
-		bad := cfg
-		bad.KEKFile = app.TenantPrepareKey
-		if _, err := selectTenantCredential(bad, tenantConfigPath, key, filepath.Dir(key)); err == nil {
-			t.Fatal("offline credential in config")
+		for _, offline := range keys[1:] {
+			bad := cfg
+			bad.KEKFile = offline
+			if _, err := selectTenantCredential(bad, tenantConfigPath, key, filepath.Dir(key)); err == nil {
+				t.Fatal("offline credential in config")
+			}
 		}
 	}
 	local := app.Config{Database: filepath.Join(t.TempDir(), "state.db"), KEKFile: filepath.Join(t.TempDir(), "key")}
