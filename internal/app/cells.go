@@ -51,7 +51,7 @@ func openLinked(ctx context.Context, path string, want store.DatabaseRole, keys 
 		role, rerr := store.GetDatabaseRole(ctx, db.SQL())
 		version, verr := store.SchemaVersion(ctx, db.SQL())
 		latest, lerr := store.LatestSchemaVersion()
-		if rerr == nil && role == want && verr == nil && lerr == nil && version == latest {
+		if rerr == nil && role == want && verr == nil && lerr == nil && version == latest && requireNoSplitAttempt(ctx, db, false) == nil {
 			if proved, err := keys.ProveKEK(ctx, db.SQL()); err == nil && proved {
 				return db, lock, nil
 			}
