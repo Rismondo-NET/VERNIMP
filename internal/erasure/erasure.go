@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
@@ -70,6 +71,9 @@ var errRollbackCandidate = errors.New("cannot verify the current database for up
 // require restoration. An inaccessible database or ambiguous WAL is no proof
 // that the installation lacks a deletion or a recorded conversion.
 func (l ledger) checkCandidate(ctx context.Context, path, instance string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -101,6 +105,9 @@ func (l ledger) checkCandidate(ctx context.Context, path, instance string) error
 		if errors.Is(err, store.ErrConflict) {
 			return store.ErrConflict
 		}
+		if errors.Is(err, ErrLedger) {
+			return ErrLedger
+		}
 		return errRollbackCandidate
 	}
 	candidate, err := open(ctx, path)
@@ -116,15 +123,23 @@ func (l ledger) checkCandidate(ctx context.Context, path, instance string) error
 			return err
 		}
 		schemaRead = true
-		return store.CheckNoSplitAttempt(ctx, tx, true)
+		if err := store.CheckNoSplitAttempt(ctx, tx, true); err != nil {
+			return err
+		}
+		// Read all evidence from the same snapshot. Only an identified
+		// different installation has an unrelated deletion history.
+		id, _, err := store.GetInstance(ctx, tx)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err == nil && strings.TrimSpace(id) != "" && id != instance {
+			return ctx.Err()
+		}
+		return l.checkHistory(ctx, tx)
 	}); err != nil {
 		return refuse(err)
 	}
-	id, _, err := store.GetInstance(ctx, candidate.SQL())
-	if err != nil || id != instance {
-		return ctx.Err()
-	}
-	return l.checkHistory(ctx, candidate.SQL())
+	return ctx.Err()
 }
 
 // errAlertNotRecorded joins ErrLedger when its alert could not be written:

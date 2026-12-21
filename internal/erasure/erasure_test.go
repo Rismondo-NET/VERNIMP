@@ -347,6 +347,112 @@ func TestLedgerEntryGuards(t *testing.T) {
 	}
 }
 
+func TestCheckCandidateInstanceRead(t *testing.T) {
+	t.Run("missing instance row", func(t *testing.T) {
+		l := newLab(t)
+		_, err := l.db.SQL().Exec("DELETE FROM instance")
+		must(t, err)
+		must(t, empty().checkCandidate(l.ctx, l.db.Path(), l.instance))
+	})
+	t.Run("missing instance with deletion", func(t *testing.T) {
+		l := newLab(t)
+		must(t, l.erase(nil, l.key()))
+		_, err := l.db.SQL().Exec("DELETE FROM instance")
+		must(t, err)
+		if !errors.Is(empty().checkCandidate(l.ctx, l.db.Path(), l.instance), ErrLedger) {
+			t.Fatal("missing instance hid a deletion")
+		}
+	})
+	t.Run("blank instance with deletion", func(t *testing.T) {
+		l := newLab(t)
+		must(t, l.erase(nil, l.key()))
+		_, err := l.db.SQL().Exec("UPDATE instance SET instance_id=''")
+		must(t, err)
+		if !errors.Is(empty().checkCandidate(l.ctx, l.db.Path(), l.instance), ErrLedger) {
+			t.Fatal("blank instance hid a deletion")
+		}
+	})
+	t.Run("different installation", func(t *testing.T) {
+		l := newLab(t)
+		must(t, l.erase(nil, l.key()))
+		must(t, empty().checkCandidate(l.ctx, l.db.Path(), store.NewID("inst")))
+	})
+	t.Run("corrupt instance page", func(t *testing.T) {
+		l := newLab(t)
+		must(t, l.erase(nil, l.key()))
+		must(t, checkpoint(l.ctx, l.db))
+		var page, size int
+		must(t, l.db.SQL().QueryRow("SELECT rootpage FROM main.sqlite_schema WHERE name='instance'").Scan(&page))
+		must(t, l.db.SQL().QueryRow("PRAGMA page_size").Scan(&size))
+		data, err := os.ReadFile(l.db.Path())
+		must(t, err)
+		path := filepath.Join(t.TempDir(), "candidate.db")
+		must(t, os.WriteFile(path, data, 0600))
+		if !errors.Is(empty().checkCandidate(l.ctx, path, l.instance), ErrLedger) {
+			t.Fatal("fixture did not retain the deletion witness")
+		}
+		// Invalidate only the instance b-tree in a disposable copy. The
+		// schema, migration register and audit witness must remain readable.
+		offset := (page - 1) * size
+		if page <= 1 || size <= 0 || offset >= len(data) || data[offset] != 13 {
+			t.Fatal("expected a leaf table page")
+		}
+		data[offset] = 0
+		must(t, os.WriteFile(path, data, 0600))
+		db, err := store.OpenSnapshot(l.ctx, path)
+		must(t, err)
+		must(t, db.Tx(l.ctx, func(tx *sql.Tx) error {
+			return store.CheckNoSplitAttempt(l.ctx, tx, true)
+		}))
+		_, _, readErr := store.GetInstance(l.ctx, db.SQL())
+		var code interface{ Code() int }
+		if !errors.As(readErr, &code) || code.Code()&255 != 11 || !errors.Is(empty().checkHistory(l.ctx, db.SQL()), ErrLedger) {
+			t.Fatal("expected isolated SQLite corruption with a readable deletion witness")
+		}
+		must(t, db.Close())
+		if err := empty().checkCandidate(l.ctx, path, l.instance); err == nil {
+			t.Fatal("rollback permitted after SQLite corruption")
+		} else if err != errRollbackCandidate {
+			t.Fatal("unreadable instance did not block rollback with a fixed error")
+		}
+	})
+	t.Run("instance schema change in WAL", func(t *testing.T) {
+		l := newLab(t)
+		must(t, checkpoint(l.ctx, l.db))
+		_, err := l.db.SQL().Exec("ALTER TABLE instance RENAME COLUMN created_ms TO missing_created_ms")
+		must(t, err)
+		wal, err := os.Lstat(l.db.Path() + "-wal")
+		must(t, err)
+		if !wal.Mode().IsRegular() || wal.Size() == 0 {
+			t.Fatal("expected a populated WAL")
+		}
+		if err := empty().checkCandidate(l.ctx, l.db.Path(), l.instance); err == nil {
+			t.Fatal("rollback permitted after instance read error with WAL")
+		} else if err != errRollbackCandidate {
+			t.Fatal("instance read error with WAL did not block rollback")
+		}
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		l := newLab(t)
+		ctx, cancel := context.WithCancel(l.ctx)
+		cancel()
+		if !errors.Is(empty().checkCandidate(ctx, l.db.Path(), l.instance), context.Canceled) {
+			t.Fatal("lost cancellation")
+		}
+		if !errors.Is(empty().checkCandidate(ctx, filepath.Join(t.TempDir(), "missing.db"), l.instance), context.Canceled) {
+			t.Fatal("lost cancellation before recovery")
+		}
+	})
+	t.Run("register conflict", func(t *testing.T) {
+		l := newLab(t)
+		_, err := l.db.SQL().Exec("ALTER TABLE split_attempts RENAME TO unavailable_attempts")
+		must(t, err)
+		if !errors.Is(empty().checkCandidate(l.ctx, l.db.Path(), l.instance), store.ErrConflict) {
+			t.Fatal("lost register conflict")
+		}
+	})
+}
+
 func TestCheckCandidateStandaloneDamage(t *testing.T) {
 	l := newLab(t)
 	path := filepath.Join(t.TempDir(), "candidate.db")
