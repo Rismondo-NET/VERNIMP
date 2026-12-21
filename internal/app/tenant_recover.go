@@ -102,11 +102,18 @@ func (l TenantLaunch) RecoverCheckpoint(ctx context.Context, cfg Config, clk clo
 	return next, nil
 }
 
-func safeCrashFiles(path string) bool {
+func noCrashConflict(path string) bool {
 	for _, suffix := range []string{"-journal", ".erasures"} {
 		if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
 			return false
 		}
+	}
+	return true
+}
+
+func safeCrashFiles(path string) bool {
+	if !noCrashConflict(path) {
+		return false
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		p := path + suffix

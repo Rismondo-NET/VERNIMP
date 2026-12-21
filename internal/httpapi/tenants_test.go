@@ -82,4 +82,16 @@ func TestTenantRegistrySessionOnly(t *testing.T) {
 	if _, body, err := s.listTenants(c); err == nil || body != nil || err.Error() != "cannot read tenant registry" {
 		t.Fatal("read failure did not fail closed")
 	}
+	c.r = httptest.NewRequestWithContext(t.Context(), "GET", tenantsPath, nil)
+	calls := 0
+	s.CheckpointStatus = func() string { calls++; return "pending" }
+	c.tenant.PlatformAdmin = false
+	if _, body, err := s.listTenants(c); err == nil || body != nil || calls != 0 {
+		t.Fatal("checkpoint exposed without a platform grant")
+	}
+	c.tenant.PlatformAdmin = true
+	status, body, err := s.listTenants(c)
+	if err != nil || status != 200 || calls != 1 || body.(map[string]any)["recoveryCheckpoint"] != "pending" {
+		t.Fatal("missing supervised checkpoint state")
+	}
 }

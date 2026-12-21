@@ -41,6 +41,7 @@ type Server struct {
 	SessionCell      func(context.Context, string) *Server
 	PrepareTenant    authn.TenantPreparer
 	TenantTransition authn.TenantTransition
+	CheckpointStatus func() string // supervised service only, never authorizes recovery
 	SplitRequest     func(http.Handler) http.Handler
 	MessageHint      func(string) (string, error) // platform only; never a routing source
 	CellID           string

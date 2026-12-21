@@ -68,6 +68,10 @@ Before stopping the supervisor, check all tenants for running jobs, unresolved e
 
 #### Recover an idle checkpoint after a hard stop
 
+Before maintenance, a platform administrator can read `recoveryCheckpoint` from `GET /api/v1/tenants`. The installed supervisor reports `published` after recording an idle image, `pending` when no current checkpoint has been confirmed, and `blocked` on a storage failure. This observation can change immediately. The service logs a warning after a minute without observing publication. Check running work, file sizes and the external mount. Use a clean stop even when the last observation was `published`.
+
+The service waits up to three seconds for each live publication or invalidation. Failure blocks further commits and initiates shutdown. An underlying filesystem operation may still be outstanding. Verify that every process has exited and storage has settled before examining the independent records. Never resume VM memory snapshots. Rolling back both the evidence and the VM defeats the protection.
+
 The installed Linux service can record an authenticated checkpoint under `/srv/vernimp/records` while the installation is idle. It covers the current claim, platform, every registered tenant, database images including committed WAL pages and audit anchors. Database files and WAL stay inside the VM. The service invalidates the checkpoint before a database commit. A failed invalidation blocks commits. The last clean start record alone cannot prove that a later deletion survived a VM restore.
 
 Stop and fence the entire service, including any previous VM and child process. Exclude all other writers and preserve the original files. Verify the independent mount and the matching binary and credentials. Only proceed with exactly `supervisor.lock` and `in-use.json` in the authority directory. The offline unit checks the current independent receipt, replays each WAL into a private copy on the data volume and compares the complete image before checkpointing originals. Allow space for the largest database and its WAL. The current limit is 64 MiB per database image and per sidecar.
@@ -79,7 +83,7 @@ systemd-run --wait --collect --unit=vernimp-tenant-recover.service \
   -- /opt/vernimp/current/vernimpd tenant-recover-stop
 ```
 
-Require exit status zero and a new `ready.json` with no outstanding claim before starting the service separately. The command cannot recover an unconfirmed change. A crash during work, after invalidation but before a fresh checkpoint, or with a pending deletion ledger can leave no usable receipt. Keep the installation offline on refusal. Preserve any partial publication and confidential `.vernimp-recovery-*` directories for inspection. Never fall back to an older checkpoint or copy a database over a mismatch.
+Require exit status zero and a new `ready.json` with no outstanding claim before starting the service separately. The command cannot recover an unconfirmed change. A crash during work, after invalidation but before a fresh checkpoint, or with a pending deletion ledger can leave no usable receipt. If recovery is interrupted after recording the stop but before publishing its successor, the pending history entry alone cannot authorize startup. Keep the installation offline on refusal. Preserve any partial publication and confidential `.vernimp-recovery-*` directories for inspection. Never fall back to an older checkpoint or copy a database over a mismatch.
 
 #### Copy or repair the last confirmed stop on Linux
 
@@ -108,6 +112,12 @@ systemd-run --wait --collect --unit=vernimp-tenant-repair.service \
 Repair checks every exported file and all surviving files against the current stop. It refuses to overwrite an existing destination. It requires atomic no-replace rename on the data filesystem. After success run the independent start check before starting the service. On any failure keep the service offline and preserve partial files. A write may already have completed. Neither operation grants a start or restores an earlier generation. After the next start the old copy is ineligible for repair. Apply the retention and erasure policy to expired copies.
 
 #### Linux supervisor service rehearsal
+
+For a fresh installation use the [Linux installation guide](installation/README.md) with an answers file from the outset. Use the standard data directory and include both `"prepare_tenant_service": true` and `"update_repository": ""` for preflight and installation. The ordinary defaults enable an immediate update check and daily backups. Either can change the history required for conversion. With this option the installer starts only the combined server for bootstrap. It leaves the backup timer and updater units disabled, including when resuming interrupted setup. Confirm that the installer reports this. If you abandon the conversion, restore ordinary maintenance only after verifying that the installation is still combined and has no pending conversion.
+
+Complete administrator creation and stop at the sign-in screen. Do not sign in or start the setup guide. Check for pending work and follow the shutdown procedure below. Preserve an independently verified offline copy of the stopped database and anchor and separately protect the key. An ordinary backup command records an event and can disqualify this source. Select the `first` profile. If an update check, backup or sign-in has already happened, preserve the history and check eligibility before proceeding.
+
+Permanent certificate deletion is available only in combined mode. Tenant mode refuses both the confirmation and the deletion request. A pending deletion ledger also prevents a confirmed restart. Never remove a ledger to clear a refusal.
 
 Use a disposable installation with synthetic data. Leave the base service unchanged on combined installations. The installer offers an explicit `tenant-service` command for the standard Linux layout. It requires an intact installed stable release matching the recorded manifest, the `vernimp` account, the default database and credential paths, and no existing service overrides. Keep the ordinary updater, scheduled backup and restore units disabled for the split installation. They cannot maintain the complete set of tenant databases and independent records.
 

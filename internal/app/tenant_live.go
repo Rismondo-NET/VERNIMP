@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
@@ -24,6 +25,63 @@ type liveCheckpoint struct {
 	dirty         chan struct{}
 	changes       uint64
 	armed, failed bool
+	status        atomic.Uint32
+}
+
+const (
+	livePending uint32 = iota
+	livePublished
+	liveBlocked
+)
+
+// This observation must not wait on a stalled filesystem or open a
+// database. Only the offline command can verify recovery eligibility.
+func (c *liveCheckpoint) observation() string {
+	switch c.status.Load() {
+	case livePublished:
+		return "published"
+	case liveBlocked:
+		return "blocked"
+	default:
+		return "pending"
+	}
+}
+
+// A filesystem call can outlive its context. Bound the writer's wait,
+// never the durability requirement. On failure abandon the receipt and
+// veto all future commits. The service must exit without releasing keys
+// or locks in-process in that case, just as for undrained requests.
+func (c *liveCheckpoint) persist(ctx context.Context, write func(context.Context) bool) bool {
+	if c.failed {
+		return false
+	}
+	c.status.Store(livePending)
+	scope, cancel := clock.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	ok := boundedReceipt(scope, write)
+	if !ok {
+		c.failed = true
+		c.status.Store(liveBlocked)
+	}
+	return ok
+}
+
+func boundedReceipt(ctx context.Context, write func(context.Context) bool) bool {
+	result := make(chan bool, 1)
+	go func() {
+		ok := false
+		defer func() {
+			_ = recover()
+			result <- ok
+		}()
+		ok = ctx.Err() == nil && write(ctx)
+	}()
+	select {
+	case ok := <-result:
+		return ok && ctx.Err() == nil
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // SQLite calls this before making a change durable. Never call back into
@@ -37,8 +95,7 @@ func (c *liveCheckpoint) beforeCommit() bool {
 	}
 	c.changes++
 	if c.armed {
-		if !c.receipt.Invalidate() {
-			c.failed = true
+		if !c.persist(context.Background(), func(context.Context) bool { return c.receipt.Invalidate() }) {
 			return false
 		}
 		c.armed = false
@@ -128,13 +185,11 @@ func (c *liveCheckpoint) capture(a *App, ctx context.Context) bool {
 		return true
 	}
 	// Finish an exclusive publication even if a stop signal arrives.
-	write, finish := clock.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer finish()
-	if c.receipt.Publish(write, data) != nil {
-		c.failed = true
+	if !c.persist(ctx, func(write context.Context) bool { return c.receipt.Publish(write, data) == nil }) {
 		return false
 	}
 	c.armed = true
+	c.status.Store(livePublished)
 	return true
 }
 
@@ -165,7 +220,7 @@ func (a *App) liveImage(ctx context.Context) (splitStop, bool) {
 	for _, owner := range append([]*App{a}, cells...) {
 		path := owner.DB.Path()
 		info, err := os.Lstat(path)
-		if err != nil || !pair.matches(path, info) || owner.chainAlert.Load() {
+		if err != nil || !pair.matches(path, info) || owner.chainAlert.Load() || !noCrashConflict(path) {
 			return zero, false
 		}
 		item := stoppedDatabase{Role: store.DatabaseRole{Role: "platform"}}

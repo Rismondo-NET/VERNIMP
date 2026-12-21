@@ -243,6 +243,7 @@ func (c *command) run(ctx context.Context, args []string) error {
 		a = s.Answers
 	}
 	var named settingsAnswers
+	var prepareTenant *bool
 	if answerFile != "" {
 		data, err := c.readAnswersFile(answerFile, i.root)
 		if err != nil {
@@ -251,11 +252,13 @@ func (c *command) run(ctx context.Context, args []string) error {
 		given := struct {
 			*Answers
 			settingsAnswers
+			PrepareTenant *bool `json:"prepare_tenant_service"`
 		}{Answers: &a}
 		if decode(data, &given) != nil {
-			return errors.New("answers must be a JSON object with only listen, allowed_hosts, data_dir, update_repository, device_allow_cidrs and scan_allow_cidrs")
+			return errors.New("answers must be a JSON object with only listen, allowed_hosts, data_dir, update_repository, device_allow_cidrs, scan_allow_cidrs and prepare_tenant_service")
 		}
 		named = given.settingsAnswers
+		prepareTenant = given.PrepareTenant
 	} else if name == "install" && s == nil {
 		if err := c.prompt(&a); err != nil {
 			return err
@@ -263,6 +266,19 @@ func (c *command) run(ctx context.Context, args []string) error {
 	}
 	if err := a.validate(); err != nil {
 		return err
+	}
+	first := s != nil && s.PreparingTenant
+	if prepareTenant != nil {
+		if s != nil && *prepareTenant != first {
+			return errors.New("tenant preparation can be selected only on a fresh installation")
+		}
+		first = *prepareTenant
+	}
+	if first {
+		if a.DataDir != defaultData || s == nil && named.UpdateRepository == nil || named.UpdateRepository != nil && *named.UpdateRepository != "" {
+			return errors.New("tenant preparation requires the standard data directory and an explicitly empty update_repository on first install")
+		}
+		c.say("Preparing for offline tenant conversion. Automatic backups and updates will remain disabled. Stop after creating the administrator, before signing in.\n")
 	}
 	if err := validateSettings(a.config(), freshSet(named)); err != nil {
 		return fmt.Errorf("STOP: %w. Nothing was changed", err)
@@ -284,7 +300,7 @@ func (c *command) run(ctx context.Context, args []string) error {
 		_, err := c.preflight(ctx, i, b, a, named, s, force)
 		return err
 	}
-	return c.install(ctx, i, b, a, named, answerFile != "", force, s)
+	return c.install(ctx, i, b, a, named, answerFile != "", force, s, first)
 }
 
 // judgeInstallNames applies the name rule to a new installation; with ask, a

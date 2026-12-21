@@ -39,7 +39,11 @@ func (s *Server) listTenants(c *call) (int, any, error) {
 	if err != nil {
 		return failed(errors.New("cannot read tenant registry"))
 	}
-	return tenantRegistryResponse(rows)
+	status, body, err := tenantRegistryResponse(rows)
+	if err == nil && s.CheckpointStatus != nil {
+		body.(map[string]any)["recoveryCheckpoint"] = s.CheckpointStatus()
+	}
+	return status, body, err
 }
 
 func (s *Server) renameTenant(c *call) (int, any, error) {

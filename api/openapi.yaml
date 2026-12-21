@@ -2679,6 +2679,10 @@ paths:
                 additionalProperties: false
                 required: [tenants]
                 properties:
+                  recoveryCheckpoint:
+                    type: string
+                    enum: [pending, published, blocked]
+                    description: Last observed checkpoint state on the supervised service. A commit can invalidate it immediately. Only offline verification can authorize recovery.
                   tenants:
                     type: array
                     items:

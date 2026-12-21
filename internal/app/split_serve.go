@@ -25,12 +25,44 @@ func (s splitRuntimeStore) serve(ctx context.Context, a *App, opt Options, liste
 		return confirmed, false, tenancy.ErrUnavailable
 	}
 	if opt.live != nil {
-		stop, e := opt.live.monitor(ctx, a, opt.Clock)
+		run, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop, e := opt.live.monitor(run, a, opt.Clock)
 		if e != nil {
+			opt.Log.Error("tenant checkpoint unavailable at startup; keep stopped and check the external start storage")
 			return confirmed, false, tenancy.ErrUnavailable
 		}
-		reload, err = a.RunUntilReload(ctx, listener)
+		a.API.CheckpointStatus = opt.live.observation
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			var pending time.Time
+			warned := false
+			for opt.Clock.Sleep(run, time.Second) == nil {
+				switch opt.live.status.Load() {
+				case liveBlocked:
+					cancel()
+					return
+				case livePublished:
+					pending = time.Time{}
+					warned = false
+				default:
+					now := opt.Clock.Now()
+					if pending.IsZero() {
+						pending = now
+					}
+					if !warned && now.Sub(pending) >= time.Minute {
+						opt.Log.Warn("no tenant recovery checkpoint observed for one minute; check work, database size and external storage before stopping")
+						warned = true
+					}
+				}
+			}
+		}()
+		reload, err = a.RunUntilReload(run, listener)
+		cancel()
+		<-done
 		if !stop() {
+			opt.Log.Error("tenant checkpoint storage failed; commits blocked; keep stopped and inspect the external start storage")
 			return confirmed, false, tenancy.ErrUnavailable
 		}
 		opt.live = nil
