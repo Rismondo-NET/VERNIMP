@@ -80,8 +80,13 @@ Invoke-Step 'e2e worker coverage and failure propagation' {
 # Go discovers subtests dynamically, so validate all observed run/pass pairs.
 $testGroups = [ordered]@{
     app = @(
-        '^TestSplit(FlipWorker|FlipRefusals|OriginalProcessExit|ConfirmInterruption|CoordinatorRestart)$'
-        '^Test(Split|PrepareLocalConversion$|PrepareTenantSource$)'
+        # Each migration scenario starts real child processes. Bound the work
+        # per race run even while the end-to-end workers share the host.
+        '^TestSplitFlipWorker$'
+        '^TestSplitFlipRefusals$'
+        '^TestSplit(OriginalProcessExit|ConfirmInterruption|CoordinatorRestart)$'
+        '^Test(SplitTerminalProcessExit|PrepareLocalConversion|PrepareTenantSource)$'
+        '^TestSplit'
     )
     authn = @('^TestSplitSAMLGuestViewer', '^TestSplitSAMLGuest')
     store = @('^Test\w*Split\w*SAML', '^Test\w*Split')
@@ -120,8 +125,11 @@ function Invoke-GroupedGoTests([string] $Component) {
     }
     if (!$complete) { throw 'Incomplete Go inventory.' }
     $passed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $ordinal = 0
     foreach ($group in $groups) {
         if (!$group.Count) { throw 'Empty Go test group.' }
+        $ordinal++
+        Write-Host "$Component group $ordinal/$($groups.Count) starting ($($group.Count) tests)."
         $pattern = '^(' + ($group -join '|') + ')$'
         $pending = [Collections.Generic.HashSet[string]]::new($group, [StringComparer]::Ordinal)
         $running = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -129,7 +137,9 @@ function Invoke-GroupedGoTests([string] $Component) {
         $finished = $false
         $events = 0
         $started = $false
+        $timer = [System.Diagnostics.Stopwatch]::StartNew()
         $lines = @(go test @flags -json -run $pattern $package 2>$null)
+        $timer.Stop()
         if ($LASTEXITCODE -ne 0) {
             # Never print arbitrary test output from the event stream.
             if ($lines -cmatch '"Output"\s*:\s*"panic: test timed out after ') {
@@ -171,7 +181,7 @@ function Invoke-GroupedGoTests([string] $Component) {
             }
         }
         if (!$finished -or $pending.Count -or $running.Count) { throw 'Incomplete Go test group.' }
-        Write-Host "$Component group $($group.Count) tests, $events including subtests."
+        Write-Host "$Component group $ordinal/$($groups.Count) passed, $events including subtests in $($timer.ElapsedMilliseconds) ms."
     }
     if (!$passed.IsSupersetOf($all)) { throw 'Incomplete Go test coverage.' }
     $names = [string[]]@($passed)
@@ -188,6 +198,24 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
     $stubPackage = "example.invalid/internal/$Target"
     $local:LASTEXITCODE = 0
     $patterns = [Collections.Generic.List[string]]::new()
+    $inventory = @(
+        'TestSplitFlipWorker'
+        if ($Target -eq 'app') {
+            'TestSplitFlipRefusals'
+            'TestSplitOriginalProcessExit'
+            'TestSplitConfirmInterruption'
+            'TestSplitCoordinatorRestart'
+            'TestSplitTerminalProcessExit'
+            'TestPrepareLocalConversion'
+            'TestPrepareTenantSource'
+        }
+        'TestSplitFlipWorkerExtra'
+        'TestSplitSAMLGuestSample'
+        'TestSplitSAMLGuestViewerSample'
+        'TestOrdinary'
+        'ExampleServer'
+        'FuzzReader'
+    )
     function go {
         if ($args[0] -ceq 'list') { return $stubPackage }
         if ($args[0] -cne 'test' -or $args -cnotcontains '-count=1' -or
@@ -195,13 +223,7 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
             throw 'Unexpected Go test flags.'
         }
         if ($args -ccontains '-list') {
-            'TestSplitFlipWorker'
-            'TestSplitFlipWorkerExtra'
-            'TestSplitSAMLGuestSample'
-            'TestSplitSAMLGuestViewerSample'
-            'TestOrdinary'
-            'ExampleServer'
-            'FuzzReader'
+            $inventory
             'BenchmarkRead'
             if ($Fault -eq 'duplicateListing') { 'TestOrdinary' }
             if ($Fault -eq 'noFooter') { return }
@@ -225,7 +247,7 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
             Set-Variable -Scope 1 -Name LASTEXITCODE -Value 1
             return
         }
-        foreach ($test in 'TestSplitFlipWorker','TestSplitFlipWorkerExtra','TestSplitSAMLGuestSample','TestSplitSAMLGuestViewerSample','TestOrdinary','ExampleServer','FuzzReader') {
+        foreach ($test in $inventory) {
             if ($test -cnotmatch $pattern) { continue }
             if ($test -eq 'TestOrdinary') {
                 if ($Fault -eq 'missing') { continue }
@@ -253,10 +275,13 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
     }
     Invoke-GroupedGoTests $Target 6>$null
     if ($Target -eq 'app') {
-        if ($patterns.Count -ne 3 -or
+        if ($patterns.Count -ne 6 -or
             $patterns[0] -cne '^(TestSplitFlipWorker)$' -or
-            $patterns[1] -cne '^(TestSplitFlipWorkerExtra|TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample)$' -or
-            $patterns[2] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
+            $patterns[1] -cne '^(TestSplitFlipRefusals)$' -or
+            $patterns[2] -cne '^(TestSplitOriginalProcessExit|TestSplitConfirmInterruption|TestSplitCoordinatorRestart)$' -or
+            $patterns[3] -cne '^(TestSplitTerminalProcessExit|TestPrepareLocalConversion|TestPrepareTenantSource)$' -or
+            $patterns[4] -cne '^(TestSplitFlipWorkerExtra|TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample)$' -or
+            $patterns[5] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
             throw 'Incorrect group selection.'
         }
     } elseif ($Target -eq 'store') {
