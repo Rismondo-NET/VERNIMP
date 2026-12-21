@@ -403,7 +403,10 @@ func (a *App) bindCellAgents(ctx context.Context, b *App, opt Options) error {
 	b.Engine.Register(workerchan.PreflightJobKind, ch.PreflightHandler())
 	b.Approvals.Preflights = ch
 	if opt.WorkerDNS != nil {
-		b.Issuer.DNS = dnsprovider.NewRegistry(append(opt.DNS.Definitions(), opt.WorkerDNS(ch, b.Engine))...)
+		defs := append(opt.DNS.Definitions(), opt.WorkerDNS(ch, b.Engine))
+		// Rebuilding from the installation options must preserve the same
+		// identity restrictions and challenge journal as wireCell.
+		b.Issuer.DNS = dnsprovider.NewRegistry(defs...).ForTenant(b.Default).WithChallengeJournal(b.DB.SQL())
 		svc.DNS = b.Issuer.DNS
 		ch.CheckDNSPolicy = func(p store.DNSProfile) error {
 			d, err := svc.DNS.Lookup(p.Provider)

@@ -924,6 +924,8 @@ When you choose **Delete permanently…** for an archived certificate, VERNIMP r
 
 At startup, at the end of a restore and on permanent deletion, VERNIMP checks the ledger. If it verifies, VERNIMP deletes any listed key that the database still holds. An offline restore or update rollback stops before publishing the database if the check fails. History shows the deletion itself as `key.erased`, next to `certificate.deleted`. A key deleted again shows as `key.erasure_reapplied`. `key.erasure_preserved` records that the last key in the ledger was already absent.
 
+A backup stops if the erasure ledger is empty or ends with an incomplete entry. This applies both when the snapshot is taken and before publication. Keep the original file in place. If an append was interrupted on the live installation, restart the original server and check the erasure alert and History. The server verifies the database history before repairing an interrupted append. If the alert remains open, keep the files for investigation. Never trim a copy to make a backup or restore pass.
+
 Keep the ledger:
 
 - Treat it like the audit anchor. Do not edit, shorten, rotate or replace it. After deleting certificates, copy it together with a new backup to your off-host storage.
