@@ -58,6 +58,7 @@ func TestSplitAttemptConstraints(t *testing.T) {
 	insert(next, installation, other, "completed", make([]byte, 16384), true)
 	fresh := NewID("split")
 	insert(fresh, installation, splitAttemptApproval(t, db, fresh), "admitted", body, true)
+	platformOK(t, CheckSplitInventory(ctx, splitUsersReader(t, db)))
 }
 
 func TestSplitAttemptOneOpenPerFile(t *testing.T) {
@@ -85,6 +86,59 @@ func TestSplitAttemptOneOpenPerFile(t *testing.T) {
 	}
 }
 
+func TestSplitAttemptPlatformIsolation(t *testing.T) {
+	ctx := t.Context()
+	if tableClasses["split_attempts"] != tenantOnly {
+		t.Fatal("split attempt history belongs only to the original file")
+	}
+	// Deliberately corrupt only a disposable target. With the parent present,
+	// the existing empty-approvals check would mask a missing register check.
+	orphan := func(t *testing.T, db *DB) {
+		t.Helper()
+		conn, err := db.SQL().Conn(t.Context())
+		platformOK(t, err)
+		defer conn.Close()
+		_, err = conn.ExecContext(t.Context(), `PRAGMA foreign_keys=OFF`)
+		platformOK(t, err)
+		_, insertErr := conn.ExecContext(t.Context(), insertSplitAttemptFixture, NewID("split"), NewID("inst"), NewID("apv"), []byte{1}, "completed", 2, 3, 4)
+		_, err = conn.ExecContext(t.Context(), `PRAGMA foreign_keys=ON`)
+		platformOK(t, err)
+		platformOK(t, insertErr)
+	}
+
+	source, target := splitUsersPair(t)
+	attempt := NewID("split")
+	grant := splitAttemptApproval(t, source, attempt)
+	_, err := source.SQL().ExecContext(ctx, insertSplitAttemptFixture, attempt, NewID("inst"), grant, []byte{1}, "admitted", 2, 2, 0)
+	platformOK(t, err)
+	src := splitUsersReader(t, source)
+	platformOK(t, CheckSplitInventory(ctx, src))
+	tx := inventoryTx(t, target.SQL())
+	platformOK(t, StageSplitUsers(ctx, src, tx))
+	var clean bool
+	platformOK(t, tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM main.split_attempts)
+		AND NOT EXISTS(SELECT 1 FROM main.approvals)`).Scan(&clean))
+	if !clean {
+		t.Fatal("attempt or approval copied to platform")
+	}
+	platformOK(t, tx.Rollback())
+	orphan(t, target)
+	tx = inventoryTx(t, target.SQL())
+	if StageSplitUsers(ctx, src, tx) != ErrConflict {
+		t.Fatal("staged users alongside original-file history")
+	}
+	splitUsersCount(t, tx, 0)
+	platformOK(t, tx.Rollback())
+
+	combined, platform := splitAccessPair(t)
+	from := splitUsersReader(t, combined)
+	platformOK(t, CheckSplitAccess(ctx, from, splitUsersReader(t, platform), "default", "g"))
+	orphan(t, platform)
+	if CheckSplitAccess(ctx, from, splitUsersReader(t, platform), "default", "g") != ErrConflict {
+		t.Fatal("accepted original-file history on staged platform")
+	}
+}
+
 func TestSplitAttemptProgress(t *testing.T) {
 	db := open(t)
 	id, installation := NewID("split"), NewID("inst")
@@ -107,10 +161,8 @@ func TestSplitAttemptProgress(t *testing.T) {
 		{"admission-time-drift", "admitted", 2, 3, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tx, err := db.SQL().BeginTx(t.Context(), nil)
-			platformOK(t, err)
-			t.Cleanup(func() { _ = tx.Rollback() })
-			_, err = tx.ExecContext(t.Context(), insertSplitAttemptFixture, id, installation, grant, []byte{1}, tc.phase, tc.admitted, tc.changed, tc.revision)
+			tx := inventoryTx(t, db.SQL())
+			_, err := tx.ExecContext(t.Context(), insertSplitAttemptFixture, id, installation, grant, []byte{1}, tc.phase, tc.admitted, tc.changed, tc.revision)
 			platformRefused(t, err)
 		})
 	}

@@ -144,7 +144,7 @@ func TestConsoleCertificateFollowsAllowedHosts(t *testing.T) {
 	ensure(t, a)
 	serial := current(t, a).SerialNumber.String()
 	a.Close()
-	s.cfg.AllowedHosts = []string{"console.lab.test", "192.168.218.24", "127.0.0.1", "new.console.lab.test"}
+	s.cfg.AllowedHosts = []string{"console.lab.test", siteIPv4().String(), "127.0.0.1", "new.console.lab.test"}
 	a = s.open()
 	if _, issued := ensure(t, a); !issued {
 		t.Fatal("a new allowed host did not get a new certificate")
@@ -272,12 +272,12 @@ func TestServerServesTheInternalCAsCertificateAndReloadsItWithoutARestart(t *tes
 		t.Fatalf("the console's certificate does not verify against the internal CA: %v", err)
 	}
 	// For its names and nothing else.
-	for _, name := range []string{"192.168.218.24", "127.0.0.1"} {
+	for _, name := range []string{siteIPv4().String(), "127.0.0.1"} {
 		if _, err := s.dial(addr, name, roots); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	for _, name := range []string{"other.lab.test", "192.168.218.25", "lab.test"} {
+	for _, name := range []string{"other.lab.test", siteIPv4().Next().String(), "lab.test"} {
 		if _, err := s.dial(addr, name, roots); err == nil {
 			t.Errorf("the certificate verifies for %s", name)
 		}
@@ -310,7 +310,7 @@ func TestServerServesTheInternalCAsCertificateAndReloadsItWithoutARestart(t *tes
 		t.Errorf("renewed certificate ends %v, the old one %v", second.NotAfter, first.NotAfter)
 	}
 	// HTTPS still answers with it.
-	if _, err := s.dial(addr, "192.168.218.24", roots); err != nil {
+	if _, err := s.dial(addr, siteIPv4().String(), roots); err != nil {
 		t.Errorf("after the renewal: %v", err)
 	}
 }

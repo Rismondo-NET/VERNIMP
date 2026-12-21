@@ -135,6 +135,7 @@ var setupAreas = []string{
 }
 
 var notSettings = map[string]string{
+	"tenants":         "Tenant provisioning requires offline Linux preparation, separate recovery storage and tenant-service installation outside interactive setup.",
 	"device-requests": "operators review agent requests after enrollment",
 	"requests":        "the request portal is used after local users or directory groups are assigned the Requester role",
 	"team-access":     "The current operator's effective scope and available profile choices.",

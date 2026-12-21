@@ -31,6 +31,11 @@ func splitCheck(t *testing.T, err error) {
 
 func splitSite(t *testing.T, n int) (*site, Options) {
 	t.Helper()
+	return splitSiteWithDefault(t, n, "cell-000")
+}
+
+func splitSiteWithDefault(t *testing.T, n int, defaultID string) (*site, Options) {
+	t.Helper()
 	ctx := t.Context()
 	s := newInitializedSite(t)
 	base := filepath.Dir(s.cfg.Database)
@@ -53,6 +58,9 @@ func splitSite(t *testing.T, n int) (*site, Options) {
 	splitCheck(t, store.SetDatabaseRole(ctx, p.SQL(), combined, prepare))
 	for i := range n {
 		id := fmt.Sprintf("cell-%03d", i)
+		if i == 0 {
+			id = defaultID
+		}
 		splitCheck(t, store.CreateTenant(ctx, p.SQL(), store.Tenant{ID: id, Name: id, Default: i == 0, SchemaVersion: schema, Created: s.clk.Now()}))
 		splitCheck(t, k.CreateTenantKey(ctx, p, id))
 		ring, err := k.LoadTenantVault(ctx, p, id)
@@ -66,6 +74,9 @@ func splitSite(t *testing.T, n int) (*site, Options) {
 		cell, err := store.OpenExisting(ctx, name)
 		splitCheck(t, err)
 		splitCheck(t, store.SetDatabaseRole(ctx, cell.SQL(), combined, store.DatabaseRole{Role: "tenant", TenantID: id, PlatformInstanceID: instance}))
+		if i == 0 && defaultID != "cell-000" {
+			splitCheck(t, store.CreateInstance(ctx, cell.SQL(), store.NewID("inst"), s.clk.Now()))
+		}
 		splitCheck(t, (&keystore.Keystore{Vault: ring, Clock: s.clk}).CheckKEK(ctx, cell))
 		splitCheck(t, cell.Close())
 		ring.Zero()
@@ -77,6 +88,7 @@ func splitSite(t *testing.T, n int) (*site, Options) {
 }
 
 func TestAnchorLogDetail(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"combined", "platform", "cell"} {
 		t.Run(mode, func(t *testing.T) {
 			s := newSeededSite(t)
@@ -111,6 +123,7 @@ func TestAnchorLogDetail(t *testing.T) {
 }
 
 func TestSplitLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, opt := splitSite(t, 2)
 	if a, err := New(ctx, s.cfg, constructionOptions(s)); err == nil {
@@ -206,7 +219,33 @@ func (l *splitListener) Accept() (net.Conn, error) {
 	return l.Listener.Accept()
 }
 
+func TestSplitDefaultGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, opt := splitSite(t, 1)
+	base := filepath.Dir(s.cfg.Database)
+	const id = "cell-000"
+	path := filepath.Join(base, "tenants", id, "2", "cell.db")
+	splitCheck(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	splitCheck(t, os.Rename(s.cfg.Database, path))
+	p, err := store.OpenExisting(ctx, filepath.Join(base, "platform.db"))
+	splitCheck(t, err)
+	row, err := store.GetTenant(ctx, p.SQL(), id)
+	splitCheck(t, err)
+	splitCheck(t, p.Tx(ctx, func(tx *sql.Tx) error {
+		return store.PublishTenantGeneration(ctx, tx, id, 1, 2, row.SchemaVersion)
+	}))
+	splitCheck(t, p.Close())
+	a, err := New(ctx, s.cfg, opt)
+	splitCheck(t, err)
+	defer func() { splitCheck(t, a.Close()) }()
+	if len(a.splitCells) != 1 || !a.splitCells[0].Default || a.splitCells[0].Generation != 2 || a.splitCells[0].Config.Database != path || a.API.SessionCell(ctx, id) == nil {
+		t.Fatal("server did not admit the published default generation")
+	}
+}
+
 func TestSplitRetiredCell(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, opt := splitSite(t, 2)
 	a, err := New(ctx, s.cfg, opt)
@@ -231,6 +270,7 @@ func TestSplitRetiredCell(t *testing.T) {
 }
 
 func TestSplitQuarantine(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, opt := splitSite(t, 5)
 	path := func(id string) string {

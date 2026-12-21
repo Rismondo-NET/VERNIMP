@@ -211,26 +211,48 @@ func HoldStuckNow(dir string, now time.Time) bool {
 }
 
 func ReadStatus(dir string) (Status, error) {
+	s, _, err := ReadStatusWithReport(dir)
+	return s, err
+}
+
+// UpdaterReport describes the executable that wrote the status, which may no
+// longer be installed. It is not part of the public Status response.
+type UpdaterReport struct {
+	Executable   string   `json:"executableSha256"`
+	Capabilities []string `json:"capabilities"`
+}
+
+// ReadStatusWithReport reads both fields from one bounded snapshot. A missing
+// or malformed optional report is unknown, not a failure of status recovery.
+// Callers still have to establish file provenance and check the installed binary.
+func ReadStatusWithReport(dir string) (Status, *UpdaterReport, error) {
 	var s statusRecord
 	f, err := os.Open(filepath.Join(dir, StatusFile))
 	if err != nil {
-		return Status{}, err
+		return Status{}, nil, err
 	}
 	defer f.Close()
 	const limit = MaxRequest + SignatureLimit
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil || len(b) > limit || json.Unmarshal(b, &s) != nil {
-		return Status{}, errors.New("invalid updater status")
+		return Status{}, nil, errors.New("invalid updater status")
 	}
 	if s.Candidate != nil {
 		s.Candidate.Proof = s.PublisherProof
 	}
-	return s.Status, nil
+	var report UpdaterReport
+	if len(s.Updater) == 0 || json.Unmarshal(s.Updater, &report) != nil || !reportDigest.MatchString(report.Executable) || report.Capabilities == nil {
+		return s.Status, nil, nil
+	}
+	return s.Status, &report, nil
 }
+
+var reportDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type statusRecord struct {
 	Status
-	PublisherProof *Signature `json:"publisherSignature,omitempty"`
+	Updater        json.RawMessage `json:"updater,omitempty"`
+	PublisherProof *Signature      `json:"publisherSignature,omitempty"`
 }
 
 func MarshalStatus(s Status, proof *Signature) ([]byte, error) {

@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -53,7 +54,21 @@ func TestManagedProbeTracksExpiryOfUnmanagedServedLeaf(t *testing.T) {
 	d := w.get("/api/v1/deployments/" + dep.ID)
 	history := objects(d["observations"])
 	w.expect(history[len(history)-1], "servedNotAfter", want)
-	w.setEndpoints(binding, endpoint{closedPort(t), "auth.lab.example.test"})
+	// Keep the port reserved throughout the probe. Another parallel fixture
+	// could serve a real TLS leaf on a port released before the probe.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	backupOK(t, err)
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	w.setEndpoints(binding, endpoint{listener.Addr().(*net.TCPAddr).Port, "auth.lab.example.test"})
 	absent := objects(w.probeBinding(binding)["endpoints"])[0]
 	if absent["servedNotAfter"] != nil || absent["servedFingerprint"] != nil {
 		t.Fatal("unobserved leaf inherited a prior observation")

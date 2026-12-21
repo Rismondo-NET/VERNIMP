@@ -54,14 +54,16 @@ func TestPlatformTableClasses(t *testing.T) {
 }
 
 func TestPlatformSchemaUpgrade94(t *testing.T) {
+	t.Parallel()
 	t.Run("direct", func(t *testing.T) { checkPlatformUpgrade94(t, false) })
 	t.Run("resume-after-0098", func(t *testing.T) { checkPlatformUpgrade94(t, true) })
 }
 
 func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 	ctx := t.Context()
-	old, err := OpenMigrationReference(ctx, 94, nil)
-	platformOK(t, err)
+	// Only the empty pre-upgrade schema is a copy. Keep the fresh reference
+	// below independent of the upgrade path, including for the resumed case.
+	old := openReferenceAt(t, ctx, 94)
 	defer old.Close()
 	migrationFixtures(t, old, `INSERT INTO instance VALUES(1,'inst_test',1);
 		INSERT INTO users(id,username,password_hash,role,created_ms) VALUES('u','sample','','viewer',2);
@@ -71,7 +73,7 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		VALUES(3,'u','example','sample','object','ok','{}','','head');
 		INSERT INTO device_addresses VALUES('192.0.2.10','lab','allowed')`)
 	path := filepath.Join(t.TempDir(), "upgrade.db")
-	_, err = old.SQL().ExecContext(ctx, `VACUUM INTO ?`, path)
+	_, err := old.SQL().ExecContext(ctx, `VACUUM INTO ?`, path)
 	platformOK(t, err)
 	if interrupt {
 		partial, err := OpenExisting(ctx, path)

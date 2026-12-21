@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/installer/units"
 )
 
 // unitFile is a systemd unit or drop-in: section name to the lines of that
@@ -22,10 +24,15 @@ func parseUnit(t *testing.T, path string) unitFile {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return parseUnitText(t, path, string(raw))
+}
+
+func parseUnitText(t *testing.T, path, raw string) unitFile {
+	t.Helper()
 	u := unitFile{}
 	section := ""
 	var pending string
-	for n, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+	for n, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		line = strings.TrimSpace(line)
 		if pending != "" {
 			line = pending + line
@@ -75,6 +82,43 @@ const (
 	hardeningPath = "../../deploy/vernimpd.hardening.conf"
 	examplePath   = "../../deploy/vernimpd.example.json"
 )
+
+func TestTenantSupervisorDropIn(t *testing.T) {
+	t.Parallel()
+	unit := parseUnit(t, unitPath)
+	override := parseUnitText(t, "tenant service override", units.Tenant)
+	const binary = "/opt/vernimp/current/vernimpd "
+	const args = " -config /etc/vernimp/vernimpd.json -authority /srv/vernimp/authority"
+	if unit.one(t, "Service", "LoadCredential") != "kek:/etc/vernimp/kek" ||
+		unit.one(t, "Service", "ProtectSystem") != "strict" ||
+		unit.one(t, "Service", "ExecStart") != binary+"-config /etc/vernimp/vernimpd.json -managed-updates" {
+		t.Fatal("review the base service and credential binding")
+	}
+	// No shell, fallback executable, writable update inbox, or changes
+	// to the base service's credentials, user and system call policy.
+	want := unitFile{
+		"Unit": {
+			{"RequiresMountsFor", "/srv/vernimp"},
+			{"BindsTo", "srv-vernimp.mount"},
+			{"After", "srv-vernimp.mount"},
+			{"AssertPathIsMountPoint", "/srv/vernimp"},
+		},
+		"Service": {
+			{"ExecStart", ""},
+			{"ExecStartPre", binary + "tenant-check-start" + args},
+			{"ExecStart", binary + "tenant-supervisor" + args},
+			{"ReadWritePaths", ""},
+			{"ReadWritePaths", "/srv/vernimp/authority /srv/vernimp/history /srv/vernimp/first /srv/vernimp/records"},
+			{"Restart", "no"},
+			{"KillMode", "mixed"},
+			{"TimeoutStartSec", "150s"},
+			{"TimeoutStopSec", "330s"},
+		},
+	}
+	if !reflect.DeepEqual(override, want) {
+		t.Fatal("unexpected supervisor command, storage, shutdown policy or sandbox override")
+	}
+}
 
 func TestServiceUnitHasTheSandboxAndNoSecret(t *testing.T) {
 	t.Parallel()

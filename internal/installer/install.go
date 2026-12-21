@@ -396,6 +396,9 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 		return err
 	}
 	defer lock.Close()
+	if err := c.requireCombinedService(); err != nil {
+		return err
+	}
 	s, err := c.state()
 	if err != nil {
 		return err

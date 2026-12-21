@@ -18,6 +18,7 @@ import (
 	"strconv"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
+	"github.com/Rismondo-NET/VERNIMP/internal/cellpath"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -228,13 +229,33 @@ func readFile(ctx context.Context, p string, registry bool) (fileFacts, error) {
 	return f, nil
 }
 
+// The updater's v1 paths require generated IDs and at most nine generation
+// digits, even though the server accepts more general local components.
+func setCellPath(base string, row store.Tenant) (string, error) {
+	if !tenantIDRE.MatchString(row.ID) || row.Generation > 999999999 {
+		return "", errSetMismatch
+	}
+	file, err := cellpath.CellPath(base, row)
+	if err != nil {
+		return "", errSetMismatch
+	}
+	rel, err := filepath.Rel(filepath.Dir(base), file)
+	if err != nil || !filepath.IsLocal(rel) || rel == platformFile {
+		return "", errSetMismatch
+	}
+	return filepath.ToSlash(rel), nil
+}
+
+func linkedDefault(own fileFacts, instance string) bool {
+	return own.role.Role == "tenant" && !own.role.Preparing && own.role.PlatformInstanceID == instance && tenantIDRE.MatchString(own.role.TenantID)
+}
+
 // discoverSet reads the set from the files, read-only: nil for a combined
 // installation. Paths follow the design's layout and are never taken from a
 // file's content alone: every member is opened and must say that it is the
 // tenant (or the platform) the registry names, linked to this installation.
-// The default tenant is the configured database; a registry that says it was
-// restored into another generation is not a layout this helper knows, and is
-// refused.
+// The configured database identifies the original default even after a
+// restore. Only the generation published by the registry belongs to the set.
 func discoverSet(ctx context.Context, cfg app.Config, t transaction) (*setPlan, error) {
 	data := filepath.Dir(cfg.Database)
 	if _, err := os.Lstat(filepath.Join(data, platformFile)); errors.Is(err, fs.ErrNotExist) {
@@ -249,7 +270,7 @@ func discoverSet(ctx context.Context, cfg app.Config, t transaction) (*setPlan, 
 	if own.role.Role == "combined" {
 		return nil, nil
 	}
-	if own.role.Role != "tenant" || own.role.Preparing || own.role.PlatformInstanceID != t.Instance || own.role.TenantID == "" {
+	if !linkedDefault(own, t.Instance) {
 		return nil, errSetMismatch
 	}
 	platform, err := readFile(ctx, filepath.Join(data, platformFile), true)
@@ -268,15 +289,13 @@ func discoverSet(ctx context.Context, cfg app.Config, t transaction) (*setPlan, 
 		if tn.State == "deleted" {
 			continue
 		}
-		if !tenantIDRE.MatchString(tn.ID) || tn.Generation < 1 {
+		if tn.Default != (tn.ID == own.role.TenantID) || tn.Default && found {
 			return nil, errSetMismatch
 		}
-		rel := "tenants/" + tn.ID + "/" + strconv.Itoa(tn.Generation) + "/cell.db"
-		if tn.ID == own.role.TenantID {
-			if tn.Generation != 1 {
-				return nil, errSetMismatch
-			}
-			rel, found = filepath.Base(cfg.Database), true
+		found = found || tn.Default
+		rel, err := setCellPath(cfg.Database, tn)
+		if err != nil {
+			return nil, err
 		}
 		f, err := readFile(ctx, filepath.Join(data, filepath.FromSlash(rel)), false)
 		if err != nil {
@@ -308,12 +327,13 @@ func compareStrings(a, b string) int {
 // validPlan checks a plan read back from a file: the shapes the discovery
 // makes and nothing else, so that a changed file cannot point the helper at
 // another path.
-func (s *fileSet) validPlan(p setPlan) bool {
+func (s *fileSet) validPlan(ctx context.Context, p setPlan) bool {
 	if p.Version != setFormat || p.ID != s.t.ID || len(p.Members) < 2 {
 		return false
 	}
 	own := filepath.Base(s.cfg.Database)
 	defaults := 0
+	var later []string
 	for i, m := range p.Members {
 		last := i == len(p.Members)-1
 		if last != (m.Name == platformMember) || m.Instance == "" {
@@ -328,17 +348,33 @@ func (s *fileSet) validPlan(p setPlan) bool {
 		if !tenantIDRE.MatchString(m.Tenant) || m.Name != tenantMemberName(m.Tenant) || m.Instance == s.t.Instance || i > 0 && p.Members[i-1].Name >= m.Name {
 			return false
 		}
-		if sub := cellPathRE.FindStringSubmatch(m.Path); sub == nil || sub[1] != m.Tenant {
-			if m.Path != own {
+		row := store.Tenant{ID: m.Tenant, Generation: 1, Default: m.Path == own}
+		if row.Default {
+			defaults++
+		} else {
+			sub := cellPathRE.FindStringSubmatch(m.Path)
+			if sub == nil || sub[1] != m.Tenant {
 				return false
 			}
-			defaults++
+			row.Generation, _ = strconv.Atoi(sub[2]) // one to nine decimal digits
+			if row.Generation > 1 {
+				later = append(later, m.Tenant)
+			}
 		}
-		if path.Clean(m.Path) != m.Path || !filepath.IsLocal(filepath.FromSlash(m.Path)) {
+		rel, err := setCellPath(s.cfg.Database, row)
+		if err != nil || rel != m.Path || path.Clean(m.Path) != m.Path || !filepath.IsLocal(filepath.FromSlash(m.Path)) {
 			return false
 		}
 	}
-	return defaults == 1
+	if defaults != 0 || len(later) == 0 {
+		return defaults == 1
+	}
+	// V1 has no default flag. When no member uses the configured path, the
+	// original default is not being replaced and must still identify a later
+	// generation in this authenticated roster. Never require the live platform
+	// or any file being restored: it may be between renames.
+	original, err := readFile(ctx, s.cfg.Database, false)
+	return err == nil && linkedDefault(original, s.t.Instance) && slices.Contains(later, original.role.TenantID)
 }
 
 // file resolves one member to the files of the per-file logic. It refuses when
@@ -436,7 +472,7 @@ func (s *fileSet) backup(ctx context.Context) error {
 		return errSetMismatch
 	}
 	if _, e := os.Lstat(filepath.Join(s.dir, setReceiptFile)); e == nil {
-		r, err := s.readReceipt()
+		r, err := s.readReceipt(ctx)
 		if err != nil {
 			return err
 		}
@@ -538,7 +574,7 @@ func (s *fileSet) sign(r setReceipt) ([]byte, error) {
 // readReceipt reads before.vset and accepts it only when its tag verifies, it
 // names this transaction, installation and previous version, and its members
 // have the shapes a discovery makes.
-func (s *fileSet) readReceipt() (setReceipt, error) {
+func (s *fileSet) readReceipt(ctx context.Context) (setReceipt, error) {
 	var r setReceipt
 	raw, err := readSmall(filepath.Join(s.dir, setReceiptFile))
 	if err != nil {
@@ -563,7 +599,7 @@ func (s *fileSet) readReceipt() (setReceipt, error) {
 		return r, errSetReceipt
 	}
 	if r.Version != setFormat || r.ID != s.t.ID || r.Instance != s.t.Instance || r.Server != s.t.Version ||
-		!s.validPlan(setPlan{Version: r.Version, ID: r.ID, Members: members(r)}) {
+		!s.validPlan(ctx, setPlan{Version: r.Version, ID: r.ID, Members: members(r)}) {
 		return r, errSetReceipt
 	}
 	for _, m := range r.Members {
@@ -594,7 +630,7 @@ func (s *fileSet) checkArchives(r setReceipt, files []fileMember) error {
 // crash at any rename continues where the files say it stopped, and the run
 // ends only when every live database is proved to be its archive's.
 func (s *fileSet) rollback(ctx context.Context) error {
-	r, err := s.readReceipt()
+	r, err := s.readReceipt(ctx)
 	if err != nil {
 		return err
 	}
@@ -640,7 +676,7 @@ func (s *fileSet) rollback(ctx context.Context) error {
 // only a rollback may resolve. The single-file fields are the platform's.
 func (s *fileSet) inspect(ctx context.Context) (*Facts, error) {
 	f := &Facts{Class: "unknown"}
-	r, err := s.readReceipt()
+	r, err := s.readReceipt(ctx)
 	if err != nil {
 		f.Detail = errSetReceipt.Error()
 		return f, nil

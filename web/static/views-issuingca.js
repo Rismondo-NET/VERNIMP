@@ -140,9 +140,9 @@
               const download = (extension) => apiPath(ca.id) + '/publications/' + g.generation + '.' + extension;
               return [
                 html`<strong>${g.generation}</strong><small>${g.active ? 'Current' : 'Previous'}</small><small>CA expires ${V.ui.date(g.notAfter)}</small>`,
-                html`<a href="${download('crt')}" download aria-label="Download CA certificate for generation ${g.generation}">Download certificate</a>
+                html`${V.app?.session?.activeTenantId ? V.fileButton('caCRT', 'Download certificate', { id: ca.id, generation: g.generation, description: `Download CA certificate for generation ${g.generation}` }) : html`<a href="${download('crt')}" download aria-label="Download CA certificate for generation ${g.generation}">Download certificate</a>`}
                   <small class="break"><code>${g.issuerUrl}</code></small>
-                  <a href="${download('crl')}" download aria-label="Download revocation list for generation ${g.generation}">Download CRL</a>
+                  ${V.app?.session?.activeTenantId ? V.fileButton('caCRL', 'Download CRL', { id: ca.id, generation: g.generation, description: `Download revocation list for generation ${g.generation}` }) : html`<a href="${download('crl')}" download aria-label="Download revocation list for generation ${g.generation}">Download CRL</a>`}
                   <small class="break"><code>${g.crlUrl}</code></small>`,
                 html`${Date.parse(g.crlNextUpdate) <= clock.now() ? chip('error', 'Past next update') : chip('success', 'Current')}
                   <small>CRL ${g.crlNumber} · signed ${dateTime(g.crlThisUpdate)}</small><small>Next update ${dateTime(g.crlNextUpdate)}</small>`,
@@ -266,7 +266,7 @@
           ? linkButton('Continue to certificate', resume, 'primary')
           : html`<p>Activate this CA to use it for the first certificate.</p>${linkButton('Back to certificate setup', resume)}`}</div>`}
         ${ca.pendingGeneration && panel('Certificate signing request', html`<p>Download the CSR for generation ${ca.pendingGeneration}. Have your signing CA issue the requested certificate, then return with the signed certificate and its chain to the root.</p>
-          <div class="actions">${linkButton('Download CSR', apiPath(ca.id) + '/csr')}</div>`)}
+          <div class="actions">${V.app?.session?.activeTenantId ? V.fileButton('caCSR', 'Download CSR', { id: ca.id }) : linkButton('Download CSR', apiPath(ca.id) + '/csr')}</div>`)}
         ${V.templates.renderTemplatePanel({ ...ca, source: 'vernimp' })}
         ${machineTLSPanel(ca, profiles)}
         ${publicationPanel(ca)}
@@ -355,7 +355,7 @@
       const { openModal, closeModal } = V.ui;
       const root = openModal(html`<h2 id="modal-title">Upload signed certificate for ${ca.name}</h2>
         <p>Download the CSR and have the signing CA issue a certificate. Upload the signed certificate and its parent chain in signing order, ending with the root.</p>
-        <div class="actions">${linkButton('Download CSR', apiPath(ca.id) + '/csr')}</div>
+        <div class="actions">${V.app?.session?.activeTenantId ? V.fileButton('caCSR', 'Download CSR', { id: ca.id }) : linkButton('Download CSR', apiPath(ca.id) + '/csr')}</div>
         <div id="issuing-ca-upload"></div>`, { wide: true });
       views['issuing-ca-upload'].bind(root, ca, {}, {
         onSaved: () => context.reload(), close: closeModal,

@@ -204,8 +204,15 @@ func (s *Server) startSignIn(c *call) (int, any, error) {
 		}
 		return redirect(c, address.String()+authn.SignInStartPath+"?canonical=1")
 	}
-	departure, err := s.SignIn.StartSignIn(c.r.Context())
+	start := s.SignIn.StartSignIn
+	if s.splitEdge() {
+		start = s.SignIn.StartSplitSAML
+	}
+	departure, err := start(c.r.Context())
 	if err != nil {
+		if s.splitEdge() {
+			return problemPage(c, authn.ProblemNotConfigured)
+		}
 		return s.redirectProblem(c, err)
 	}
 	s.setBindingCookie(c, departure.Cookie)
@@ -245,8 +252,18 @@ func (s *Server) signInCallback(c *call) (int, any, error) {
 	if cookies := c.r.CookiesNamed(authn.SignInCookie); len(cookies) == 1 {
 		in.Cookie = cookies[0].Value
 	}
-	arrival, err := s.SignIn.Complete(c.r.Context(), in)
+	complete := s.SignIn.Complete
+	if s.splitEdge() {
+		if len(form) != 2 || in.Cookie == "" || in.SAMLResponse == "" || in.State == "" || c.r.URL.RawQuery != "" || s.atRegisteredAddress(c) != nil || s.SplitSAML == nil {
+			return problemPage(c, authn.ProblemExpired)
+		}
+		complete = s.SplitSAML
+	}
+	arrival, err := complete(c.r.Context(), in)
 	if err != nil {
+		if s.splitEdge() {
+			return problemPage(c, authn.ProblemExpired)
+		}
 		s.Log.Error("sign-in failed", "path", c.r.URL.Path, "error", err.Error())
 		if arrival.Problem == "" {
 			arrival.Problem = authn.ProblemInternal

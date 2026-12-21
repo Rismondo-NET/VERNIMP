@@ -13,6 +13,7 @@ import (
 )
 
 func TestSplitOlderCellAndMatchingAnchor(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, opt := splitSite(t, 2)
 	a, err := New(ctx, s.cfg, opt)
@@ -59,6 +60,7 @@ func TestSplitOlderCellAndMatchingAnchor(t *testing.T) {
 }
 
 func TestSplitDurableChainHold(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, opt := splitSite(t, 2)
 	a, err := New(ctx, s.cfg, opt)
@@ -116,6 +118,7 @@ func TestSplitDurableChainHold(t *testing.T) {
 }
 
 func TestSplitChainHoldRetry(t *testing.T) {
+	t.Parallel()
 	const id = "cell-000"
 	for _, mode := range []string{"anchor", "stop", "still failing", "commit unknown", "released"} {
 		t.Run(mode, func(t *testing.T) {
@@ -188,6 +191,7 @@ func TestSplitChainHoldRetry(t *testing.T) {
 }
 
 func TestSplitReleaseTeamContext(t *testing.T) {
+	t.Parallel()
 	ctx := audit.WithActingTeam(t.Context(), "fixture-team")
 	s, opt := splitSite(t, 1)
 	a, err := New(ctx, s.cfg, opt)
@@ -207,6 +211,7 @@ func TestSplitReleaseTeamContext(t *testing.T) {
 }
 
 func TestSplitAccessAudit(t *testing.T) {
+	t.Parallel()
 	s, opt := splitSite(t, 2)
 	ctx := audit.WithActingTeam(t.Context(), "fixture-private-team")
 	a, err := New(ctx, s.cfg, opt)

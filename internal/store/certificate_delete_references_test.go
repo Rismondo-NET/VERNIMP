@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -17,11 +16,7 @@ type secretColumn struct{ table, column string }
 func secretColumns(t *testing.T) []secretColumn {
 	t.Helper()
 	ctx := t.Context()
-	db, err := Open(ctx, filepath.Join(t.TempDir(), "schema.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := open(t)
 	rows, err := db.SQL().QueryContext(ctx, `SELECT m.name, c.name,
 			EXISTS(SELECT 1 FROM pragma_foreign_key_list(m.name) f WHERE f."from"=c.name COLLATE NOCASE AND f."table"='secrets' COLLATE NOCASE)
 		FROM sqlite_schema m JOIN pragma_table_xinfo(m.name) c
@@ -136,11 +131,7 @@ var certificateKeyFixtures = map[secretColumn]string{
 // certificate key column names one of them.
 func TestCertificateKeyFunctionsCoverEveryColumn(t *testing.T) {
 	ctx := t.Context()
-	db, err := Open(ctx, filepath.Join(t.TempDir(), "keys.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := open(t)
 	conn := db.SQL()
 	exec := func(q string, args ...any) {
 		t.Helper()

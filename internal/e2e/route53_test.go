@@ -135,7 +135,10 @@ func TestRoute53JournaledIssueLostResponseAndScheduledRenewal(t *testing.T) {
 			return reply(400, "")
 		}
 	})
-	world := dnsWorldWith(t, worldOptions{dnsProviders: []dnsprovider.Definition{route53.DefinitionForTest(double)}})
+	world := dnsWorldWith(t, worldOptions{
+		dnsProviders:        []dnsprovider.Definition{route53.DefinitionForTest(double)},
+		reuseAuthorizations: true,
+	})
 	mu.Lock()
 	w = world
 	mu.Unlock()
@@ -184,6 +187,9 @@ func TestRoute53JournaledIssueLostResponseAndScheduledRenewal(t *testing.T) {
 	}
 	w.restart()
 	w.clk.Set(v.NotAfter.AddDate(0, 0, -10))
+	// Advancing the scheduler does not advance Pebble's clock. Require a
+	// second DNS validation even with a CA that reuses every valid grant.
+	w.ca.ExpireAuthorizations(t, v.Serial)
 	w.drive()
 	if w.versionCount() != 2 || w.fingerprint() == first || w.ca.Requests(pebbletest.PathFinalize) != 2 {
 		t.Fatalf("unexpected renewal\n%s", w.jobs())

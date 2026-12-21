@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver (no cgo)
@@ -36,6 +37,8 @@ type DB struct {
 	path string
 	// afterCommit, when set, runs after every transaction that committed.
 	afterCommit func(context.Context)
+	// A dedicated offline writer cannot retry compaction, even on error.
+	compactStarted atomic.Bool
 }
 
 // AfterCommit sets a function that runs after each committed transaction. It is

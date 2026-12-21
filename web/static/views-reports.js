@@ -466,34 +466,103 @@
     <div id="report-detail">${reviewPanel(selected, now, params.filter)}</div>`;
   }
 
+  // Parse only into inert template content. Rebuild the two server templates from text and
+  // known display elements; never attach a response node, script, stylesheet or event attribute.
+  const reportTags = new Set('main header h1 h2 p div button span strong small bdi table colgroup col thead tbody tr th td section a footer'.split(' '));
+  function copyReport(node, doc, depth = 0) {
+    if (node.nodeType === 3) return doc.createTextNode(node.textContent);
+    if (depth > 24 || !reportTags.has(node.localName)) throw new Error('Unexpected report structure');
+    const copy = doc.createElement(node.localName);
+    for (const attr of ['aria-label', 'aria-labelledby', 'aria-describedby', 'scope', 'colspan', 'data-label']) {
+      if (node.hasAttribute(attr)) copy.setAttribute(attr, node.getAttribute(attr));
+    }
+    if (/^(services|service-\d+|identity-\d+|report-end|report-print)$/.test(node.id)) copy.id = node.id;
+    if (/^(print-help( report-actions)?|print-context|report-totals|service-identity)$/.test(node.className)) copy.className = node.className;
+    if (node.getAttribute('tabindex') === '-1') copy.tabIndex = -1;
+    if (node.localName === 'a' && /^#(services|service-\d+)$/.test(node.getAttribute('href'))) {
+      // A relative hash in about:blank can navigate back to the console instead.
+      copy.href = 'about:blank' + node.getAttribute('href');
+    }
+    if (node.localName === 'button') copy.disabled = true;
+    for (const child of node.childNodes) copy.append(copyReport(child, doc, depth + 1));
+    return copy;
+  }
+
+  V.reportPreview = (tenant) => {
+    const tab = window.open('', '_blank');
+    if (!tab) return null;
+    tab.opener = null;
+    const doc = tab.document;
+    const active = () => {
+      try { return !tab.closed && tab.document === doc; } catch { return false; }
+    };
+    doc.documentElement.dataset.theme = document.documentElement.dataset.theme;
+    doc.title = `Reports · Tenant: ${tenant}`;
+    doc.body.textContent = 'Loading report…';
+    return {
+      close() { if (active()) tab.close(); },
+      show(source, kind) {
+        if (!active()) return;
+        const history = kind === 'historyPrint';
+        const title = history ? 'Live check history' : 'Certificate compliance';
+        const template = document.createElement('template');
+        template.innerHTML = source;
+        const main = template.content.querySelector('main');
+        if (main?.querySelector('header h1')?.textContent !== title || !main.lastElementChild?.matches('footer#report-end'))
+          throw new Error('Incomplete report');
+        const report = copyReport(main, doc);
+        report.querySelector('h1').append(` · Tenant: ${tenant}`);
+        for (const context of report.querySelectorAll('.print-context th')) context.append(` · Tenant: ${tenant}`);
+        const print = report.querySelector('button#report-print');
+        if (print && typeof tab.print === 'function') {
+          print.addEventListener('click', () => { if (active()) tab.print(); });
+          print.disabled = false;
+        }
+        doc.documentElement.lang = 'en';
+        doc.title = `${title} · Tenant: ${tenant}`;
+        for (const href of ['/theme.css', '/reports.css']) {
+          const css = doc.createElement('link');
+          css.rel = 'stylesheet';
+          css.href = href;
+          doc.head.append(css);
+        }
+        doc.body.className = history ? 'compliance check-history' : 'compliance';
+        doc.body.replaceChildren(report);
+      },
+    };
+  };
+
   function downloads(sample) {
-    const link = (format, subject, path) => sample
+    const split = !sample && V.app?.session?.activeTenantId;
+    const link = (format, subject, path, kind) => sample
       ? html`<button disabled>${format}</button>`
+      : split ? V.fileButton(kind, format, { description: `Download ${subject} (${format})` })
       : html`<a class="button" href="${path}" aria-label="Download ${subject} (${format})" download>${format}</a>`;
     return html`${sample && html`<p class="muted">Downloads are available on a signed-in instance.</p>`}
       <div class="report-downloads">
         <div class="report-download-row">
           <div><h3>Certificate inventory</h3><p>All visible certificates, including those outside the table filter. Includes renewal dates and binding verification counts.</p></div>
           <div class="report-download-actions">
-            ${link('CSV', 'certificate inventory', '/api/v1/reports/certificates?format=csv')}
-            ${link('JSON', 'certificate inventory', '/api/v1/reports/certificates?format=json')}
+            ${link('CSV', 'certificate inventory', '/api/v1/reports/certificates?format=csv', 'inventoryCSV')}
+            ${link('JSON', 'certificate inventory', '/api/v1/reports/certificates?format=json', 'inventoryJSON')}
           </div>
         </div>
         <div class="report-download-row">
           <div><h3>Certificate compliance</h3><p>Review expiry, renewal, outdated versions and chain trust for all visible certificates. Open the report to print or save a PDF.</p></div>
           <div class="report-download-actions">
             ${sample ? html`<button disabled>Print / PDF</button>`
+              : split ? V.fileButton('compliancePrint', 'Print / PDF', { description: 'Print / PDF for certificate compliance (opens in a new tab)' })
               : html`<a class="button" href="/api/v1/reports/certificates?view=compliance&amp;format=html" target="_blank" rel="noopener" aria-label="Print / PDF for certificate compliance (opens in a new tab)">Print / PDF</a>`}
-            ${link('CSV', 'certificate compliance', '/api/v1/reports/certificates?view=compliance&format=csv')}
+            ${link('CSV', 'certificate compliance', '/api/v1/reports/certificates?view=compliance&format=csv', 'complianceCSV')}
           </div>
         </div>
         <div class="report-download-row">
           <div><h3>Expiry calendar</h3><p>Import the next 90 days of certificate expiries, renewal starts, and CSR dates.</p></div>
           <div class="report-download-actions">
-            ${link('iCalendar', 'expiry calendar', '/api/v1/reports/expiry.ics')}
+            ${link('iCalendar', 'expiry calendar', '/api/v1/reports/expiry.ics', 'expiryICS')}
           </div>
         </div>
-        <form class="report-range report-history" action="/api/v1/reports/certificates" method="get" rel="noopener" aria-labelledby="history-title">
+        <form class="report-range report-history" ${!split && html`action="/api/v1/reports/certificates" method="get"`} rel="noopener" aria-labelledby="history-title">
           <fieldset class="report-download-row" ${sample && html`disabled`} aria-describedby="history-range">
             <legend class="visually-hidden">Live check history date range and format</legend>
             <input type="hidden" name="view" value="history" />
@@ -513,7 +582,7 @@
           </fieldset>
           <p id="history-error" class="field-error" role="alert"></p>
         </form>
-        ${may('read') && html`<form class="report-range report-audit" action="/api/v1/reports/audit" method="get" aria-labelledby="report-audit-title">
+        ${may('read') && html`<form class="report-range report-audit" ${!split && html`action="/api/v1/reports/audit" method="get"`} aria-labelledby="report-audit-title">
           <fieldset class="report-download-row" ${sample && html`disabled`} aria-describedby="report-audit-range">
             <legend class="visually-hidden">Audit date range and format</legend>
             <div class="report-audit-description">
@@ -721,7 +790,16 @@
           const message = start === null ? '' : start >= end ? 'Choose a start date before the end date.'
             : history && start > now ? 'Choose a start date in the past.'
             : end - start > 366 * day ? 'Choose a date range of 366 days or fewer.' : '';
-          if (!message) return;
+          if (!message) {
+            if (!V.app?.session?.activeTenantId && !V.app?.tenantClosed) return;
+            event.preventDefault();
+            const submit = event.submitter;
+            const kind = submit?.value === 'csv' ? (history ? 'historyCSV' : 'auditCSV')
+              : history && submit?.value === 'html' ? 'historyPrint'
+              : !history && submit?.value === 'jsonl' ? 'auditJSONL' : null;
+            if (kind) V.exportFile(submit, { kind, from: from.value, to: to.value });
+            return;
+          }
           event.preventDefault();
           problem.textContent = message;
           from.setAttribute('aria-invalid', 'true');

@@ -20,6 +20,10 @@ var emptySchemaBytes = sync.OnceValues(func() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return emptySchemaFrom(snaps)
+})
+
+func emptySchemaFrom(snaps map[int][]byte) ([]byte, error) {
 	latest, err := LatestSchemaVersion()
 	if err != nil {
 		return nil, err
@@ -43,22 +47,29 @@ var emptySchemaBytes = sync.OnceValues(func() ([]byte, error) {
 		return nil, err
 	}
 	return os.ReadFile(path)
-})
+}
 
 // referenceSnapshots builds one sequential migration chain once per test binary
 // and snapshots clean empty database bytes at the pre-migration schema versions
 // needed by migration tests. Each test copies its snapshot to an isolated file
 // and executes its target migration and all subsequent migrations for real.
 var referenceSnapshots = sync.OnceValues(func() (map[int][]byte, error) {
-	ctx := context.Background()
 	latest, err := LatestSchemaVersion()
 	if err != nil {
 		return nil, err
 	}
-	want := []int{10, 13, 15, 18, 30, 36, 41, 43, 52, 53, 57, 60, 62, 63, 64, 65, 66, 67, 68, 69}
+	want := []int{
+		10, 13, 15, 18, 30, 36, 41, 43, 52, 53, 57, 60, 62, 63, 64, 65, 66, 67, 68, 69,
+		71, 79, 81, 82, 83, 93, 94,
+	}
 	if latest > want[len(want)-1] {
 		want = append(want, latest)
 	}
+	return buildReferenceSnapshots(want)
+})
+
+func buildReferenceSnapshots(want []int) (map[int][]byte, error) {
+	ctx := context.Background()
 	dir, err := os.MkdirTemp("", "vernimp-store-refs-")
 	if err != nil {
 		return nil, err
@@ -87,7 +98,7 @@ var referenceSnapshots = sync.OnceValues(func() (map[int][]byte, error) {
 		out[v] = raw
 	}
 	return out, nil
-})
+}
 
 func seedReferenceFile(t *testing.T, version int, path string) {
 	t.Helper()
@@ -146,6 +157,11 @@ func open(t *testing.T) *DB {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return openStoreImage(t, data)
+}
+
+func openStoreImage(t *testing.T, data []byte) *DB {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "v.db")
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)

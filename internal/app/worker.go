@@ -47,7 +47,7 @@ func (a *App) workerServer() *http.Server {
 	}, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10}
 }
 
-func (a *App) startWorker() (*http.Server, <-chan error, error) {
+func (a *App) startWorker(requests *runtimeRequests) (*http.Server, <-chan error, error) {
 	if a.Config.WorkerListen == "" || a.CA == nil || a.console.Load() == nil {
 		return nil, nil, nil
 	}
@@ -56,6 +56,7 @@ func (a *App) startWorker() (*http.Server, <-chan error, error) {
 		return nil, nil, err
 	}
 	srv := a.workerServer()
+	requests.protect(srv)
 	done := make(chan error, 1)
 	go func() { done <- srv.ServeTLS(l, "", "") }()
 	return srv, done, nil

@@ -117,8 +117,21 @@ func checkBoundary(t *testing.T, rule string, bad, good map[string]string) {
 	}
 }
 
-func TestSplitActivationOnlyInTests(t *testing.T) {
+func TestSplitActivationRequiresSupervisor(t *testing.T) {
 	clean(t, RuleSplitActivation)
+	const path = "internal/app/tenant_service.go"
+	const start = "func (l TenantLaunch) Serve(){ "
+	const open = "; a, err := l.open(ctx,cfg,opt) }"
+	for _, bad := range []string{
+		start + "opt.Split = cfg.Flag" + open,
+		start + "opt.Split = true; serve()" + open,
+		start + "opt.Split = true; opt.Split = true" + open,
+		start + "func(){ opt.Split = true" + open + "() }",
+		"func (l Other) Serve(){ opt.Split = true" + open,
+		"func (l TenantLaunch) Other(){ opt.Split = true" + open,
+	} {
+		checkBoundary(t, RuleSplitActivation, map[string]string{path: bad}, nil)
+	}
 	const appImport = `import a "` + module + `internal/app"; `
 	checkBoundary(t, RuleSplitActivation, map[string]string{
 		"cmd/server/literal.go":       appImport + `var opt = a.Options{Split: enabled}`,
@@ -130,6 +143,7 @@ func TestSplitActivationOnlyInTests(t *testing.T) {
 		"internal/app/range.go":       `func f(){ for _, opt.Split = range flags {} }`,
 	}, map[string]string{
 		"internal/app/app.go":        `func f(){ if opt.Split { start() } }`,
+		path:                         start + "opt.Split = true" + open,
 		"cmd/server/main.go":         appImport + `var opt = a.Options{Clock: clock}`,
 		"internal/app/text.go":       `func f(){ strings.Split("Split: true", ":") }`,
 		"internal/app/cells_test.go": `func f(){ opt.Split = true }`,
@@ -140,14 +154,15 @@ func TestSplitActivationOnlyInTests(t *testing.T) {
 func TestStoreOpenBoundary(t *testing.T) {
 	const db = "import db \"" + module + "internal/store\"\n"
 	checkBoundary(t, RuleStoreOpen, map[string]string{
-		"internal/issuer/open.go":      db + `func open(){ db.Open(ctx, path) }`,
-		"internal/issuer/existing.go":  db + `var acquire = db.OpenExisting`,
-		"internal/issuer/readonly.go":  db + `func read(){ db.OpenReadOnly(ctx, path) }`,
-		"internal/issuer/snapshot.go":  db + `var snapshot = db.OpenSnapshot`,
-		"internal/issuer/dot.go":       `import . "` + module + `internal/store"; var open = Open`,
-		"internal/app/app.go":          db + `func proveExistingKey(){ db.Open(ctx, path) }`,
-		"internal/backup/restore.go":   db + `func newPath(){ db.OpenSnapshot(ctx, path) }`,
-		"internal/tenancy/registry.go": db + `var open = db.Open`,
+		"internal/issuer/open.go":       db + `func open(){ db.Open(ctx, path) }`,
+		"internal/issuer/existing.go":   db + `var acquire = db.OpenExisting`,
+		"internal/issuer/readonly.go":   db + `func read(){ db.OpenReadOnly(ctx, path) }`,
+		"internal/issuer/snapshot.go":   db + `var snapshot = db.OpenSnapshot`,
+		"internal/issuer/dot.go":        `import . "` + module + `internal/store"; var open = Open`,
+		"internal/app/app.go":           db + `func proveExistingKey(){ db.Open(ctx, path) }`,
+		"internal/app/split_publish.go": db + `func (a splitBackupAttempt) readPreparing(){ db.OpenExisting(ctx, path) }`,
+		"internal/backup/restore.go":    db + `func newPath(){ db.OpenSnapshot(ctx, path) }`,
+		"internal/tenancy/registry.go":  db + `var open = db.Open`,
 	}, map[string]string{
 		"internal/backup/backup.go":            db + `func Create(){ db.OpenExisting(ctx, path) }`,
 		"internal/issuer/work.go":              db + `func work(){ db.GetTeam(ctx, q, id) }`,
@@ -155,6 +170,64 @@ func TestStoreOpenBoundary(t *testing.T) {
 		"internal/issuer/work_test.go":         db + `var open = db.Open`,
 		"internal/testutil/dbfixture/fresh.go": db + `var open = db.Open`,
 	})
+	const restart = "internal/app/split_restart.go"
+	const resume = "internal/app/split_resume.go"
+	const stop = "internal/app/split_stop.go"
+	checkBoundary(t, RuleStoreOpen, map[string]string{
+		stop: db + `func (a *App) stoppedSuspension(){ db.OpenExisting(ctx, path) }`,
+	}, nil)
+	checkBoundary(t, RuleStoreOpen, map[string]string{
+		stop: db + `func (a *App) stopMigrated(){ db.OpenSnapshot(ctx, path) }`,
+	}, nil)
+	checkBoundary(t, RuleStoreOpen, nil, map[string]string{
+		stop: db + `func (a *App) stoppedSuspension(){ db.OpenSnapshot(ctx, path) }`,
+	})
+	checkBoundary(t, RuleStoreOpen, map[string]string{
+		resume: db + `func (s splitStop) verifyStopped(){ db.OpenExisting(ctx, path) }`,
+	}, nil)
+	checkBoundary(t, RuleStoreOpen, nil, map[string]string{
+		resume: db + `func (s splitStop) verifyStopped(){ db.OpenSnapshot(ctx, path) }`,
+	})
+	checkBoundary(t, RuleStoreOpen, map[string]string{
+		restart: db + `func (p splitRestartPaths) checkProposal(){ db.OpenExisting(ctx, path) }`,
+	}, nil)
+	checkBoundary(t, RuleStoreOpen, nil, map[string]string{
+		restart: db + `func (p splitRestartPaths) checkProposal(){ db.OpenReadOnly(ctx, path) }`,
+	})
+	const confirm = "internal/app/split_confirm.go"
+	checkBoundary(t, RuleStoreOpen, map[string]string{
+		confirm: db + `func (o *splitWriterExit) confirmFlip(){ db.OpenExisting(ctx, path) }`,
+	}, nil)
+	checkBoundary(t, RuleStoreOpen, map[string]string{
+		confirm: db + `func (o splitPreparedObservation) confirmFlip(){ db.OpenReadOnly(ctx, path) }`,
+	}, nil)
+	checkBoundary(t, RuleStoreOpen, nil, map[string]string{
+		confirm: db + `func (o *splitWriterExit) confirmFlip(){ db.OpenReadOnly(ctx, path) }`,
+	})
+	const worker = "internal/app/split_worker.go"
+	for _, call := range []string{
+		"(a splitBackupAttempt) flipOriginal(){ db.OpenExisting(ctx, path) }",
+		"(a splitBackupAttempt) writeFlip(){ db.Open(ctx, path) }",
+		"(a splitBackupAttempt) writeFlip(){ db.OpenReadOnly(ctx, path) }",
+		"(a other) writeFlip(){ db.OpenExisting(ctx, path) }",
+		"(a other) flipOriginal(){ db.OpenReadOnly(ctx, path) }",
+	} {
+		checkBoundary(t, RuleStoreOpen, map[string]string{worker: db + "func " + call}, nil)
+	}
+	checkBoundary(t, RuleStoreOpen, nil, map[string]string{worker: db + `
+		func (a splitBackupAttempt) flipOriginal(){ db.OpenReadOnly(ctx, path) }
+		func (a splitBackupAttempt) writeFlip(){ db.OpenExisting(ctx, path) }`})
+	const compact = "internal/app/split_compact.go"
+	for _, call := range []string{
+		"compactOriginal(){ db.Open(ctx, path) }",
+		"checkCompactSources(){ db.OpenExisting(ctx, path) }",
+		"other(){ db.OpenReadOnly(ctx, path) }",
+	} {
+		checkBoundary(t, RuleStoreOpen, map[string]string{compact: db + "func (a splitBackupAttempt) " + call}, nil)
+	}
+	checkBoundary(t, RuleStoreOpen, nil, map[string]string{compact: db + `
+		func (a splitBackupAttempt) compactOriginal(){ db.OpenExisting(ctx, path) }
+		func (a splitBackupAttempt) checkCompactSources(){ db.OpenReadOnly(ctx, path) }`})
 }
 
 func TestPlatformImportBoundary(t *testing.T) {

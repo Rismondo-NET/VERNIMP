@@ -40,6 +40,12 @@
 
   function parseRoute(hash) {
     const [path, query] = hash.replace(/^#\/?/, '').split('?', 2);
+    if (V.ui.tenantDirectoryReadOnly?.()) {
+      const id = /^certificates\/([a-z0-9_-]+)$/i.exec(path)?.[1];
+      if (!query && id && !['new', 'incident', 'sign-csr'].includes(id))
+        return { name: 'certificate', params: { id } };
+      return { name: 'certificates', params: {}, redirect: '#certificates' };
+    }
     const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
     const selected = new URLSearchParams(query);
     // `requested` is the destination a device request asked for; it travels with the pairing so every
@@ -49,6 +55,8 @@
       requested: requestedDestination.test(selected.get('requested') || '') ? selected.get('requested') : '' });
     const [a, b, c, d] = parts;
     const role = V.app.session?.user?.role;
+    if (a === 'settings' && b === 'tenants' && !c && V.ui.canManageTenants())
+      return { name: 'settings-tenants', params: {} };
     if (role === 'requester' && (a !== 'requests' || b)) {
       return { name: 'requests', params: {}, redirect: '#requests' };
     }
@@ -176,17 +184,19 @@
 
   // ---- chrome ---------------------------------------------------------------------------------
   const teamSections = new Set(['certificates', 'consumers', 'deployments', 'jobs', 'alerts', 'approvals', 'hosts', 'requests']);
-  const sectionVisible = (role, section) => role === 'requester' ? section === 'requests'
+  const sectionVisible = (role, section) => V.ui.tenantDirectoryReadOnly?.() ? section === 'certificates'
+    : role === 'requester' ? section === 'requests'
     : role !== 'scoped' || teamSections.has(section);
 
   function chrome(view, name) {
     const role = V.ui.role();
     const section = /^#consumers\/connections(?:[/?]|$)/.test(location.hash) ? 'connections' : view.section;
-    const home = role === 'requester' ? 'requests' : role === 'scoped' ? 'certificates' : 'overview';
+    const limited = V.ui.tenantDirectoryReadOnly?.() === true;
+    const home = limited ? 'certificates' : role === 'requester' ? 'requests' : role === 'scoped' ? 'certificates' : 'overview';
     const brand = $('.shell .brand');
     brand.href = '#' + home;
     brand.setAttribute('aria-label', 'VERNIMP, ' + home);
-    $('#find-task').hidden = role === 'requester';
+    $('#find-task').hidden = limited || role === 'requester';
     document.querySelectorAll('#main-navigation a').forEach((link) => {
       link.hidden = !sectionVisible(role, link.dataset.section);
       const active = !link.hidden && link.dataset.section === section;
@@ -196,13 +206,14 @@
     });
     document.querySelectorAll('#main-navigation .nav-group').forEach((group) => {
       group.hidden = !group.querySelector('a:not([hidden])');
-      $('.nav-heading', group).hidden = role === 'requester';
+      $('.nav-heading', group).hidden = limited || role === 'requester';
     });
     const parent = $('#breadcrumb-parent');
     parent.hidden = !view.parent;
     if (view.parent) put(parent, html`<a href="#${view.parent[0]}">${view.parent[1]}</a><span class="divider" aria-hidden="true">/</span>`);
     $('#breadcrumb-page').textContent = name;
-    document.title = `${name} · VERNIMP`;
+    const tenant = app.session?.activeTenantId;
+    document.title = tenant ? `${name} · ${tenant} · VERNIMP` : `${name} · VERNIMP`;
   }
 
   // Page shortcuts and inventory results only navigate. The destination checks access again.
@@ -224,6 +235,7 @@
   };
   function taskRoutes() {
     const tasks = [];
+    if (V.ui.canManageTenants()) tasks.push(['Tenants', 'Review status and rename tenants', '#settings/tenants']);
     if (V.ui.may('manage')) {
       tasks.push(
         ['New certificate', 'Choose names and a certificate authority', '#certificates/new'],
@@ -333,13 +345,37 @@
   }
 
   async function navigate({ focus = false, restoreFocus = '' } = {}) {
-    const hash = V.model.canonicalHash(location.hash);
+    if (app.tenantClosed) return;
+    const original = location.hash;
+    const hash = V.model.canonicalHash(original);
     const active = V.ui.activeEditor();
     if (active) {
       if (hash === active.hash) return;
       history.replaceState(null, '', active.hash || location.pathname + location.search);
       V.ui.requestModalClose(hash || '#overview');
       return;
+    }
+    // A message fragment never chooses a tenant. Resolve it before loading even a
+    // preview of the linked object, including hash navigation in an already open tab.
+    const hints = app.session?.activeTenantId && new URLSearchParams(hash.split('?')[1]).getAll('linkHint');
+    if (hints?.length) {
+      const token = ++current.token;
+      const linkHint = hints[0];
+      let target;
+      if (hints.length === 1 && /^[0-9a-f]{64}$/.test(linkHint)) {
+        try {
+          target = (await api.call('session', { params: { linkHint } })).linkTenantId;
+        } catch { /* Unknown and inaccessible links have the same result. */ }
+      }
+      if (token !== current.token || app.expired || location.hash !== original) return;
+      if (!target || !app.session.tenantIds?.includes(target))
+        return tenantNotice('Link unavailable', 'The console could not verify which tenant this link belongs to.');
+      if (target !== app.session.activeTenantId) {
+        history.replaceState(null, '', '#overview');
+        await navigate({ focus: true });
+        if (token + 1 === current.token && app.session?.tenantIds?.includes(target)) chooseTenant(target);
+        return;
+      }
     }
     const route = parseRoute(hash);
     if (route.redirect || hash !== location.hash) history.replaceState(null, '', route.redirect || hash);
@@ -519,6 +555,8 @@
       }
       return;
     }
+    // Invalidate prior registry reads and callbacks before a manual replacement.
+    if (force && current.name === 'settings-tenants') return navigate();
     // A view can suspend automatic redraw while someone reads a moving result set.
     const holding = () => !force && (view.form || typing() || waitingForSignIn() || view.holdRefresh?.(current.params));
     if (holding()) return;
@@ -576,7 +614,7 @@
   let loadingUpdatePage = false;
   async function updateBanner() {
     const session = app.session;
-    if (!session || app.expired || !V.ui.may('read')) return;
+    if (!session || session.tenantDirectoryReadOnly === true || app.expired || !V.ui.may('read')) return;
     // On Platform updates, keep the page, banner and open drawer on the same
     // read. If navigation is still loading, it already owns that read.
     if (loadingUpdatePage) return;
@@ -854,6 +892,48 @@
     } else start();
   });
   V.actions.register('cancel-editor', () => V.ui.requestModalClose());
+
+  V.fileButton = (kind, label, { id, generation, description = label, primary = false } = {}) => html`
+    <button type="button" class="${primary ? 'primary' : ''}" data-action="tenant-file" data-kind="${kind}"
+      data-id="${id}" data-generation="${generation}" aria-label="${description}">${label}</button>`;
+
+  V.exportFile = async (button, params) => {
+    const session = app.session;
+    const currentSession = () => session === app.session && !app.expired && !app.tenantClosed;
+    if (!session?.activeTenantId || !currentSession() || button.disabled || api.isSample()) return;
+    button.disabled = true;
+    let preview;
+    try {
+      if (params.kind === 'compliancePrint' || params.kind === 'historyPrint') {
+        preview = V.reportPreview(session.activeTenantId);
+        if (!preview) return toast('Allow a new tab for Reports, then choose Print / PDF again.', { tone: 'error' });
+      }
+      const result = await api.call('tenantFile', { params });
+      if (!currentSession()) return;
+      if (preview) {
+        preview.show(result.report, params.kind);
+        preview = null;
+      } else {
+        const link = document.createElement('a');
+        link.download = result.filename;
+        const url = URL.createObjectURL(result.blob);
+        try {
+          link.href = url;
+          link.click();
+        } finally {
+          // As with manual CSR downloads, allow the browser to start reading before revocation.
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+      }
+    } catch {
+      if (currentSession()) toast(preview ? 'Could not open a complete report. Check your access and date range.'
+        : 'Could not download the file. Check your access or choose a smaller report.', { tone: 'error' });
+    } finally {
+      preview?.close();
+      button.disabled = false;
+    }
+  };
+  V.actions.register('tenant-file', (el) => V.exportFile(el, el.dataset));
 
   function onClick(event) {
     const el = event.target.closest('[data-action]');
@@ -1184,11 +1264,13 @@
     let flow = null;
     let why = '';
     try {
-      await api.call('session');
+      app.session = await api.call('session');
+      if (app.session.tenantDirectoryReadOnly === true) return enter(app.session);
       flow = await api.call('signInFlow', { params: { id } });
     } catch (error) {
       why = error.status === 401 ? 'Your session in the console has ended. Sign in there again, then repeat the change.' : V.forms.explain(error, { write: false });
     }
+    if (app.tenantClosed) return;
     const ok = flow?.status === 'confirmed' || flow?.status === 'used';
     const test = flow?.purpose === 'test';
     showGate(html`<div class="gate-panel" id="flow-returned" role="status">
@@ -1200,11 +1282,105 @@
   }
   V.actions.register('close-window', () => window.close());
 
+  // The session is the only source of choices. Registry visibility is not permission to enter.
+  function tenantContext(session) {
+    const node = $('#tenant-context');
+    const id = session.activeTenantId;
+    node.hidden = !id;
+    const label = html`<strong><span>Tenant</span><bdi>${id}</bdi></strong>`;
+    const context = !id ? '' : session.tenantIds?.some((other) => other !== id)
+      ? html`<button type="button" data-action="choose-tenant" aria-haspopup="dialog" aria-label="Switch tenant. Current tenant: ${id}">${label}<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></button>`
+      : label;
+    put(node, V.ui.canManageTenants() && !sectionVisible(session.user.role, 'settings')
+      ? html`${context}<a class="button" href="#settings/tenants">Manage tenants</a>` : context);
+  }
+
+  V.actions.register('choose-tenant', () => chooseTenant());
+  function chooseTenant(linked = '') {
+    const session = app.session;
+    if (!session?.activeTenantId || app.expired || $('#modal').open) return;
+    const choices = session.tenantIds?.filter((id) => id !== session.activeTenantId);
+    if (!choices?.length) return;
+    const root = openModal(html`<form class="tenant-choice">
+      <h2 id="modal-title">Switch tenant</h2>
+      ${linked && html`<p class="break">This link belongs to <bdi>${linked}</bdi>. Switch to that tenant, then open the link again.</p>`}
+      <label>New tenant<select required autofocus><option value="">Choose a tenant</option>
+        ${choices.map((id) => html`<option value="${id}" ${id === linked && 'selected'}>${id}</option>`)}</select></label>
+      <p>Switching closes this page, discards unsaved changes and clears your confirmations.</p>
+      <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
+        <button type="submit" class="primary">Switch tenant</button></div></form>`);
+    const form = $('form', root);
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      if (session === app.session && !app.expired && form.isConnected && $('#modal').open)
+        return switchTenant($('select', form).value);
+    };
+  }
+
+  // End the document, not just the route: editors, cached lookups, pending reads and
+  // confirmation callbacks must never acquire the next tenant's authority.
+  function retireTenant() {
+    app.tenantClosed = true;
+    app.expired = true;
+    app.session = null;
+    $('#shell').hidden = true;
+    resetAlerts();
+    heldView = null;
+    api.forgetSession();
+    Object.assign(current, { name: '', params: {}, hash: '', data: null, json: '', token: current.token + 1, loadedAt: 0, pendingRead: null });
+    closeModal();
+    V.ui.clearEditorDraft();
+    V.ui.hideToast();
+    for (const id of ['main', 'banners', 'tenant-context', 'breadcrumb-page', 'breadcrumb-parent']) put($('#' + id), '');
+    document.title = 'VERNIMP';
+    history.replaceState(null, '', '#overview');
+  }
+
+  function tenantNotice(heading, detail) {
+    if (!app.tenantClosed) retireTenant();
+    showGate(html`<div class="gate-panel tenant-choice" role="alert"><h1>${heading}</h1><p>${detail}</p>
+      <button class="primary" type="button" data-action="load-tenant" autofocus>Load current tenant</button></div>`);
+  }
+  function loadTenant(session) {
+    // The URL may have changed again while the switch was in flight.
+    history.replaceState(null, '', session?.tenantDirectoryReadOnly === true ? '#certificates' : '#overview');
+    location.reload();
+  }
+  V.actions.register('load-tenant', loadTenant);
+  api.on('tenantChanged', () => tenantNotice('The active tenant changed',
+    'Another tab may have switched tenants. Load the current tenant to continue or switch back. Review the action again before submitting it.'));
+
+  async function switchTenant(tenantId) {
+    const session = app.session;
+    if (!session?.activeTenantId || app.expired || tenantId === session.activeTenantId || !session.tenantIds.includes(tenantId)) return;
+    const request = api.call('switchTenant', { body: { tenantId } });
+    retireTenant();
+    showGate(html`<div class="gate-panel" role="status"><h1>Switching tenant…</h1></div>`);
+    try {
+      const next = await request;
+      if (next?.activeTenantId !== tenantId || !next.csrfToken || next.csrfToken === session.csrfToken)
+        return tenantNotice('Switch not confirmed', 'Load the current tenant to check which tenant is active.');
+      loadTenant(session);
+    } catch (error) {
+      if (error.code === 'tenant_changed') return; // already explained by the shared handler
+      if (error.status === 401) return tenantNotice('Your session ended', 'Load the console and sign in again.');
+      if (error.outcomeUnknown) return tenantNotice('Switch not confirmed', 'Load the current tenant to check which tenant is active.');
+      tenantNotice('Could not switch tenant', 'Load the current tenant to see which tenants you can still access.');
+    }
+  }
+
   /** The shell for a signed-in session. */
   async function enter(session) {
     // Both local and directory sign-in can return with different permissions.
     // Rebuild the entire page before revealing anything from the old session.
+    if (app.tenantClosed) return;
     const before = app.session?.user;
+    if (app.session && (app.session.activeTenantId !== session.activeTenantId ||
+        (app.session.tenantDirectoryReadOnly === true) !== (session.tenantDirectoryReadOnly === true) ||
+        app.session.platformAdmin !== session.platformAdmin || (app.expired && current.name === 'settings-tenants'))) {
+      retireTenant();
+      return location.reload();
+    }
     if (app.expired && (!before || before.id !== session.user.id || before.role !== session.user.role)) {
       V.ui.clearEditorDraft();
       return location.reload();
@@ -1215,7 +1391,9 @@
     if (!app.pageVersion && app.mode === 'live' && session.version) app.pageVersion = session.version;
     const resumed = app.expired;
     app.expired = false;
-    if (!resumed && !requestHost() && await V.setupGuide.shouldOpen()) history.replaceState(null, '', '#settings/setup');
+    if (!session.activeTenantId && !resumed && !requestHost() && await V.setupGuide.shouldOpen()) history.replaceState(null, '', '#settings/setup');
+    if (app.tenantClosed) return;
+    tenantContext(session);
     clock.sync(session.serverTime);
     hideGate();
     $('#shell').hidden = false;
@@ -1228,7 +1406,7 @@
     $('#operator-access').title = access.source ? `${access.roleName}, signed in with ${access.source}` : access.roleName;
     $('#mode-chip').hidden = app.mode !== 'sample';
     $('#sign-out').hidden = app.mode !== 'live';
-    $('#change-password').hidden = app.mode !== 'live' || session.user.source !== 'local';
+    $('#change-password').hidden = app.mode !== 'live' || session.user.source !== 'local' || !!session.activeTenantId;
     // The role is said once, next to the name; the footer keeps the version.
     const who = app.mode === 'sample' ? 'Sample data' : `Version ${session.version || 'unknown'}`;
     $('#sidebar-status').textContent = who;
@@ -1247,6 +1425,10 @@
   }
 
   function signedOut(options) {
+    if (app.session?.activeTenantId) {
+      retireTenant();
+      return location.reload();
+    }
     api.forgetSession();
     V.ui.clearEditorDraft();
     app.session = null;
@@ -1283,6 +1465,7 @@
   }
 
   async function start() {
+    if (app.tenantClosed) return;
     clearTimeout(retryTimer);
     clearInterval(countdown);
     if (sampleRequested()) {
@@ -1313,12 +1496,13 @@
     try {
       await enter(await api.call('session'));
       // A refusal that arrives in a window that is already signed in is said, not lost.
-      if (problem) {
+      if (problem && !V.ui.tenantDirectoryReadOnly?.()) {
         const said = (await api.call('authOptions', { params: { problem } }).catch(() => null))?.problem?.message;
         if (said) toast(said);
       }
       return;
     } catch (error) {
+      if (app.tenantClosed) return;
       if (error.updateHold) return showHeld(error);
       if (error.status === 401) {
         // A server that says it still needs its first administrator goes straight to that form.

@@ -101,7 +101,11 @@ func restore(ctx context.Context, opt RestoreOptions, instance, version string) 
 		opt.Progress.say("Archive authentication verified with the separate key-encryption key.")
 	}
 	opt.Progress.say("Archive checksums, database schema and audit anchor verified.")
-	if err := proveKey(ctx, snapshot, v); err != nil {
+	// Reject recorded conversions on the verified snapshot before touching
+	// the destination. An isolated conversion rehearsal never publishes it.
+	if err := proveKey(ctx, snapshot, v, func(db *store.DB) error {
+		return checkRestoreRegister(ctx, db)
+	}); err != nil {
 		return m, err
 	}
 	if err := proveIssuingCAKeys(ctx, snapshot, v); err != nil {
@@ -148,7 +152,7 @@ func restore(ctx context.Context, opt RestoreOptions, instance, version string) 
 		if err := markRestore(ctx, opt, stageDB, m); err != nil {
 			return m, wrap("restore_quarantine_failed", "the staged database could not be put into restore quarantine", err)
 		}
-	} else if err := markUpdateRollback(ctx, opt.Clock, stageDB, m); err != nil {
+	} else if err := markUpdateRollback(ctx, opt.Clock, stageDB, m, nil); err != nil {
 		return m, err
 	}
 	destination := opt.Database
@@ -307,7 +311,8 @@ func loadKey(path string, version uint32) (*vault.Vault, error) {
 	return vault.Load(path, version)
 }
 
-func proveKey(ctx context.Context, path string, v *vault.Vault) error {
+// inspect may borrow the immutable snapshot only after the KEK proof succeeds.
+func proveKey(ctx context.Context, path string, v *vault.Vault, inspect func(*store.DB) error) error {
 	db, err := store.OpenSnapshot(ctx, path)
 	if err != nil {
 		return fileError(err)
@@ -320,7 +325,10 @@ func proveKey(ctx context.Context, path string, v *vault.Vault) error {
 	if err != nil || !ok {
 		return wrap("restore_key_unverifiable", "there is no readable sealed secret in the snapshot with which to verify the key-encryption key", err)
 	}
-	return checkRestoreRegister(ctx, db)
+	if inspect != nil {
+		return inspect(db)
+	}
+	return nil
 }
 
 func copySnapshot(ctx context.Context, from, to, hash string) error {

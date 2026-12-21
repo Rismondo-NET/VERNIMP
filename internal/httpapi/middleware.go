@@ -136,7 +136,7 @@ func (s *Server) endpoint(rt route) http.Handler {
 		s, rt := s, rt
 		w.Header().Set("Cache-Control", "no-store")
 		child := s.CellID != "" || (s.Auth != nil && s.Auth.PlatformOnly() && s.SessionCell == nil)
-		if (child && !s.internalMCPRead(w, r, rt)) || (s.SessionCell != nil && !splitRoute(rt)) {
+		if (child && !s.internalMCPRead(w, r, rt)) || (s.SessionCell != nil && !splitRoute(rt) && !s.splitSAMLRoute(rt)) {
 			writeError(w, http.StatusNotFound, "not found")
 			return
 		}
@@ -203,6 +203,11 @@ func (s *Server) endpoint(rt route) http.Handler {
 					return
 				}
 			}
+			external := s.SessionCell != nil && c.user.External()
+			if external && !s.allowSplitSAML(c, rt) {
+				writeError(w, http.StatusForbidden, "your role does not allow this")
+				return
+			}
 			if s.SessionCell != nil && rt.scope == scopeTenant {
 				cell := s.SessionCell(r.Context(), c.tenant.ActiveTenantID)
 				if cell == nil || cell.CellID == "" || cell.CellID != c.tenant.ActiveTenantID || cell.Auth != s.Auth || c.token == "" {
@@ -215,12 +220,15 @@ func (s *Server) endpoint(rt route) http.Handler {
 					return
 				}
 				s, rt = cell, bound
-				grants, err := store.TeamGrants(r.Context(), s.db(), c.user)
-				if err != nil {
-					s.fail(c, err)
-					return
+				c.user.TeamGrants = nil
+				if !external {
+					grants, err := store.TeamGrants(r.Context(), s.db(), c.user)
+					if err != nil {
+						s.fail(c, err)
+						return
+					}
+					c.user.TeamGrants = grants
 				}
-				c.user.TeamGrants = grants
 			}
 			if rt.action != "" && !authz.Allow(authz.Role(c.user.Role), rt.action) && !allowTeamRoute(c, rt) {
 				setMCPError(w, "role_forbidden")

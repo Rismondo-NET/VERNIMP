@@ -46,6 +46,15 @@ function Invoke-Step {
 
 Invoke-Step 'go version' { go version }
 
+# A filter inherited via go env can silently omit a child while the
+# containing test passes. Check the effective setting before any test.
+Invoke-Step 'unfiltered Go tests' {
+    $effective = go env GOFLAGS 2>$null
+    if ($LASTEXITCODE -ne 0 -or "$effective" -cmatch '(?:^|[\s"''])--?(?:test\.)?(?:skip|run|list|short|failfast|bench|fuzz)(?:=|[\s"'']|$)') {
+        throw 'Full QA requires unfiltered Go test selection.'
+    }
+}
+
 Invoke-Step 'format' {
     $unformatted = @(gofmt -l cmd internal worker tools/winres)
     if ($LASTEXITCODE -eq 0 -and $unformatted.Count -gt 0) {
@@ -64,6 +73,237 @@ Invoke-Step 'release packager bridge argument' {
 }
 Invoke-Step 'e2e worker coverage and failure propagation' {
     & (Join-Path $PSScriptRoot 'test-e2e-shards.ps1')
+    $global:LASTEXITCODE = 0
+}
+
+# Split only at top-level names. Every listed test must run exactly once.
+# Go discovers subtests dynamically, so validate all observed run/pass pairs.
+$testGroups = [ordered]@{
+    app = @(
+        '^TestSplit(FlipWorker|FlipRefusals|OriginalProcessExit|ConfirmInterruption|CoordinatorRestart)$'
+        '^Test(Split|PrepareLocalConversion$|PrepareTenantSource$)'
+    )
+    authn = @('^TestSplitSAMLGuestViewer', '^TestSplitSAMLGuest')
+    store = @('^Test\w*Split\w*SAML', '^Test\w*Split')
+}
+
+function Invoke-GroupedGoTests([string] $Component) {
+    $flags = @('-count=1', '-timeout=10m')
+    if ($IsLinux) {
+        $flags += '-race'
+        if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') { $flags += '-parallel=3' }
+    }
+    $package = "./internal/$Component"
+    $name = go list $package 2>$null
+    if ($LASTEXITCODE -ne 0 -or @($name).Count -ne 1 -or $name -cnotlike "*/internal/$Component") { throw 'Cannot identify the Go package.' }
+    $listing = @(go test @flags -list '.*' $package 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate Go tests.' }
+    $all = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    # First match wins. Always include a final group for the remaining tests.
+    $rules = $testGroups[$Component]
+    $groups = [Collections.Generic.List[object]]::new()
+    for ($i = 0; $i -le $rules.Count; $i++) {
+        $groups.Add([Collections.Generic.List[string]]::new())
+    }
+    $footer = '^ok\s+' + [regex]::Escape($name) + '\s+\d+(?:\.\d+)?s$'
+    $complete = $false
+    foreach ($test in $listing) {
+        if ($complete) { throw 'Trailing Go inventory entry.' }
+        if ($test -cmatch $footer) { $complete = $true; continue }
+        if ($test -cmatch '^Benchmark\w*$') { continue }
+        if ($test -cnotmatch '^(Test|Example|Fuzz)\w*$' -or !$all.Add($test)) {
+            throw 'Unexpected or duplicate entry in the Go inventory.'
+        }
+        $i = 0
+        while ($i -lt $rules.Count -and $test -cnotmatch $rules[$i]) { $i++ }
+        $groups[$i].Add($test)
+    }
+    if (!$complete) { throw 'Incomplete Go inventory.' }
+    $passed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($group in $groups) {
+        if (!$group.Count) { throw 'Empty Go test group.' }
+        $pattern = '^(' + ($group -join '|') + ')$'
+        $pending = [Collections.Generic.HashSet[string]]::new($group, [StringComparer]::Ordinal)
+        $running = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $paused = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $finished = $false
+        $events = 0
+        $started = $false
+        $lines = @(go test @flags -json -run $pattern $package 2>$null)
+        if ($LASTEXITCODE -ne 0) {
+            # Never print arbitrary test output from the event stream.
+            if ($lines -cmatch '"Output"\s*:\s*"panic: test timed out after ') {
+                throw 'Go test group reached its time limit.'
+            }
+            throw 'Go test command failed.'
+        }
+        foreach ($line in $lines) {
+            try { $item = ConvertFrom-Json -AsHashtable -InputObject $line -ErrorAction Stop }
+            catch { throw 'Malformed Go test event.' }
+            $id = $item.Test
+            if ($item.Package -cne $name -or $finished -or $item.Action -cnotin 'start','run','pause','cont','output','pass','attr' -or
+                $item.Output -cmatch 'WARNING:\s+DATA RACE') {
+                throw 'Unexpected Go event or test failure.'
+            }
+            if ($item.Action -ceq 'start') {
+                if ($started -or $id) { throw 'Invalid Go package start.' }
+                $started = $true
+            } elseif (!$started) {
+                throw 'Missing Go package start.'
+            } elseif ($id) {
+                if ($item.Action -ceq 'run' -and (!$pending.Contains($id.Split('/')[0]) -or !$running.Add($id) -or $passed.Contains($id))) {
+                    throw 'Unexpected Go test.'
+                }
+                if (($item.Action -ceq 'pause' -and (!$running.Contains($id) -or !$paused.Add($id))) -or
+                    ($item.Action -ceq 'cont' -and !$paused.Remove($id)) -or
+                    ($item.Action -ceq 'pass' -and $paused.Contains($id))) {
+                    throw 'Invalid Go test pause or continuation.'
+                }
+                if ($item.Action -ceq 'pass') {
+                    if (!$running.Remove($id) -or !$passed.Add($id)) { throw 'Unexpected Go PASS.' }
+                    if (!$id.Contains('/') -and !$pending.Remove($id)) { throw 'Unassigned Go test.' }
+                    $events++
+                }
+            } elseif ($item.Action -ceq 'pass') {
+                $finished = $true
+            } elseif ($item.Action -cne 'output') {
+                throw 'Go test name missing.'
+            }
+        }
+        if (!$finished -or $pending.Count -or $running.Count) { throw 'Incomplete Go test group.' }
+        Write-Host "$Component group $($group.Count) tests, $events including subtests."
+    }
+    if (!$passed.IsSupersetOf($all)) { throw 'Incomplete Go test coverage.' }
+    $names = [string[]]@($passed)
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($names -join "`n") + "`n")
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $hash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') }
+    finally { $sha.Dispose() }
+    Write-Host "$Component coverage verified for $($all.Count) tests, $($passed.Count) including subtests. SHA256 $hash"
+}
+
+# Test the inventory and the event checks with a synthetic Go command.
+function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
+    $stubPackage = "example.invalid/internal/$Target"
+    $local:LASTEXITCODE = 0
+    $patterns = [Collections.Generic.List[string]]::new()
+    function go {
+        if ($args[0] -ceq 'list') { return $stubPackage }
+        if ($args[0] -cne 'test' -or $args -cnotcontains '-count=1' -or
+            $args -cnotcontains '-timeout=10m' -or ($IsLinux -and $args -cnotcontains '-race')) {
+            throw 'Unexpected Go test flags.'
+        }
+        if ($args -ccontains '-list') {
+            'TestSplitFlipWorker'
+            'TestSplitFlipWorkerExtra'
+            'TestSplitSAMLGuestSample'
+            'TestSplitSAMLGuestViewerSample'
+            'TestOrdinary'
+            'ExampleServer'
+            'FuzzReader'
+            'BenchmarkRead'
+            if ($Fault -eq 'duplicateListing') { 'TestOrdinary' }
+            if ($Fault -eq 'noFooter') { return }
+            if ($Fault -eq 'wrongFooter') { "ok example.invalid/internal/other 0.001s"; return }
+            "ok $stubPackage 0.001s"
+            if ($Fault -eq 'twoFooters') { "ok $stubPackage 0.001s" }
+            return
+        }
+        function Send-Event([string] $Action, [string] $Test) {
+            @{ Package = $stubPackage; Action = $Action; Test = $Test } | ConvertTo-Json -Compress
+        }
+        $pattern = $args[1 + [Array]::IndexOf($args, '-run')]
+        $patterns.Add($pattern)
+        if ($Fault -eq 'package') { $stubPackage = 'example.invalid/internal/other' }
+        if ($Fault -eq 'malformed') { '{untrusted-marker' }
+        if ($Fault -ne 'noStart') { Send-Event start }
+        if ($Fault -eq 'unknown') { Send-Event 'untrusted-marker' }
+        if ($Fault -eq 'race') { @{ Package = $stubPackage; Action = 'output'; Output = 'WARNING: DATA RACE' } | ConvertTo-Json -Compress }
+        if ($Fault -eq 'timeout') {
+            '{"Output":"panic: test timed out after 10m0s"}'
+            Set-Variable -Scope 1 -Name LASTEXITCODE -Value 1
+            return
+        }
+        foreach ($test in 'TestSplitFlipWorker','TestSplitFlipWorkerExtra','TestSplitSAMLGuestSample','TestSplitSAMLGuestViewerSample','TestOrdinary','ExampleServer','FuzzReader') {
+            if ($test -cnotmatch $pattern) { continue }
+            if ($test -eq 'TestOrdinary') {
+                if ($Fault -eq 'missing') { continue }
+                if ($Fault -eq 'unexpected') { Send-Event run TestExtra }
+                if ($Fault -eq 'failed') { Send-Event fail $test }
+                if ($Fault -eq 'skipped') { Send-Event skip 'untrusted-marker' }
+            }
+            Send-Event run $test
+            Send-Event run "$test/child"
+            if ($Fault -eq 'unknownPause') { Send-Event pause TestOther }
+            if ($Fault -eq 'notPaused') { Send-Event cont "$test/child" }
+            Send-Event pause "$test/child"
+            Send-Event run "$test/sibling"
+            Send-Event pause "$test/sibling"
+            Send-Event cont "$test/sibling"
+            Send-Event pass "$test/sibling"
+            if ($Fault -ne 'noResume') { Send-Event cont "$test/child" }
+            if ($Fault -ne 'unfinished') { Send-Event pass "$test/child" }
+            Send-Event pass $test
+            if ($Fault -eq 'duplicate') { Send-Event pass $test }
+        }
+        if ($Fault -ne 'truncated') { Send-Event pass }
+        if ($Fault -eq 'trailing') { Send-Event start }
+        if ($Fault -eq 'exit') { Set-Variable -Scope 1 -Name LASTEXITCODE -Value 1 }
+    }
+    Invoke-GroupedGoTests $Target 6>$null
+    if ($Target -eq 'app') {
+        if ($patterns.Count -ne 3 -or
+            $patterns[0] -cne '^(TestSplitFlipWorker)$' -or
+            $patterns[1] -cne '^(TestSplitFlipWorkerExtra|TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample)$' -or
+            $patterns[2] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
+            throw 'Incorrect group selection.'
+        }
+    } elseif ($Target -eq 'store') {
+        if ($patterns.Count -ne 3 -or
+            $patterns[0] -cne '^(TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample)$' -or
+            $patterns[1] -cne '^(TestSplitFlipWorker|TestSplitFlipWorkerExtra)$' -or
+            $patterns[2] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
+            throw 'Incorrect group selection.'
+        }
+    } elseif ($patterns.Count -ne 3 -or $patterns[0] -cne '^(TestSplitSAMLGuestViewerSample)$' -or
+        $patterns[1] -cne '^(TestSplitSAMLGuestSample)$') {
+        throw 'Incorrect group selection.'
+    }
+}
+
+Invoke-Step 'Go test coverage and failure propagation' {
+    foreach ($target in $testGroups.Keys) { Invoke-GroupCoverageCase '' $target }
+    $expected = @{
+        noFooter = 'Incomplete Go inventory.'
+        twoFooters = 'Trailing Go inventory entry.'
+        wrongFooter = 'Unexpected or duplicate entry in the Go inventory.'
+        duplicateListing = 'Unexpected or duplicate entry in the Go inventory.'
+        missing = 'Incomplete Go test group.'
+        unexpected = 'Unexpected Go test.'
+        unfinished = 'Incomplete Go test group.'
+        duplicate = 'Unexpected Go PASS.'
+        truncated = 'Incomplete Go test group.'
+        exit = 'Go test command failed.'
+        timeout = 'Go test group reached its time limit.'
+        malformed = 'Malformed Go test event.'
+        noStart = 'Missing Go package start.'
+    }
+    foreach ($case in 'failed','skipped','trailing','package','unknown','race') {
+        $expected[$case] = 'Unexpected Go event or test failure.'
+    }
+    foreach ($case in 'unknownPause','notPaused','noResume') {
+        $expected[$case] = 'Invalid Go test pause or continuation.'
+    }
+    foreach ($target in $testGroups.Keys) {
+        foreach ($case in $expected.Keys) {
+            try { Invoke-GroupCoverageCase $case $target } catch {
+                if ($_.Exception.Message -ceq $expected[$case]) { continue }
+                throw "Unexpected rejection for $target control $case."
+            }
+            throw "Accepted an invalid $target run ($case)."
+        }
+    }
     $global:LASTEXITCODE = 0
 }
 
@@ -97,8 +337,18 @@ if ($IsLinux -and $env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
     # process without changing the Go scheduler or the package time limit.
     $goFlags += '-parallel=3'
 }
-$testArgs = @('test', '-count=1', '-timeout', '10m') + $goFlags + $suiteFlags + ($packages -cnotlike '*/internal/e2e')
 $suiteWatch = [System.Diagnostics.Stopwatch]::StartNew()
+if ($IsLinux) {
+    foreach ($component in $testGroups.Keys) {
+        $suffix = "*/internal/$component"
+        if (@($packages -clike $suffix).Count -ne 1) {
+            throw "Expected exactly one internal/$component package."
+        }
+        Invoke-Step "$component (race detector, $($testGroups[$component].Count+1) groups)" { Invoke-GroupedGoTests $component }
+        $packages = @($packages -cnotlike $suffix)
+    }
+}
+$testArgs = @('test', '-count=1', '-timeout', '10m') + $goFlags + $suiteFlags + ($packages -cnotlike '*/internal/e2e')
 Invoke-Step $suite { go @testArgs }
 if (!$E2EInMatrix) {
     $shardArgs = @{ Parallel = $E2EParallel }

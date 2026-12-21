@@ -10,7 +10,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-func markUpdateRollback(ctx context.Context, clk clock.Clock, path string, m Manifest) error {
+func markUpdateRollback(ctx context.Context, clk clock.Clock, path string, m Manifest, platform *updateRehearsal) error {
 	db, err := store.OpenExisting(ctx, path)
 	if err != nil {
 		return err
@@ -21,6 +21,11 @@ func markUpdateRollback(ctx context.Context, clk clock.Clock, path string, m Man
 			return err
 		} else if held {
 			return QuarantineError()
+		}
+		if platform != nil {
+			if err := platform.reconcile(ctx, tx, aud); err != nil {
+				return err
+			}
 		}
 		mcpRevoked, err := store.ResetRestoredMCP(ctx, tx, clk.Now())
 		if err != nil {

@@ -278,6 +278,9 @@ func (s *Service) tenantIdentity(ctx context.Context, q store.Querier, hash stri
 	if err := tenantPolicy(ctx, q, id.user, id.row, s.Clock.Now()); err != nil {
 		return id, err
 	}
+	if s.split && !platformSAMLSessionAllowed(ctx, q, id.user) {
+		return id, ErrSession
+	}
 	id.TenantSession, err = enter(ctx, q, &id.user, projection, active, false)
 	if errors.Is(err, ErrSession) {
 		id.lostTenant = active
@@ -406,4 +409,41 @@ func (s *Service) SwitchTenant(ctx context.Context, token, from, to string) (Ses
 		return Session{}, err
 	}
 	return next, nil
+}
+
+func (s *Service) RenameTenant(ctx context.Context, token, active, target, previous, next string) error {
+	return s.registryChange(ctx, token, active, func(tx *sql.Tx, actor string) error {
+		if err := store.RenameTenant(ctx, tx, target, previous, next); err != nil {
+			return err
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "tenant.renamed", ObjectType: "tenant", ObjectID: target})
+	})
+}
+
+func (s *Service) ChangeTenantRetention(ctx context.Context, token, active, target string, previous, next int) error {
+	return s.registryChange(ctx, token, active, func(tx *sql.Tx, actor string) error {
+		if err := store.ChangeTenantRetention(ctx, tx, target, previous, next); err != nil {
+			return err
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "tenant.retention_changed", ObjectType: "tenant", ObjectID: target, Detail: map[string]any{"previousDays": previous, "days": next}})
+	})
+}
+
+func (s *Service) registryChange(ctx context.Context, token, active string, change func(*sql.Tx, string) error) error {
+	if !s.split || token == "" || len(token) > 128 || active == "" {
+		return ErrSession
+	}
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		id, err := s.tenantIdentity(ctx, tx, digest(token))
+		if err != nil {
+			return err
+		}
+		if id.ActiveTenantID != active {
+			return ErrSession
+		}
+		if !id.PlatformAdmin {
+			return authz.ErrRole
+		}
+		return change(tx, id.user.ID)
+	})
 }

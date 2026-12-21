@@ -52,14 +52,38 @@ func TestReferenceSchemaReuse(t *testing.T) {
 	}
 }
 
+func TestReferenceSchemaCompleteReuse(t *testing.T) {
+	limitBackup(t)
+	var cache schemaCache
+	history := map[int]string{1: "0001_init.sql", 2: "0002_notify.sql", 3: "0003_renewal.sql", 4: "0004_backup.sql"}
+	first, err := cache.expected(t.Context(), 4, history, false)
+	must(t, err)
+	complete := maps.Clone(history)
+	delete(history, 3)
+	_, err = cache.expected(t.Context(), 4, history, true)
+	must(t, err)
+	if _, err := cache.expected(t.Context(), 4, history, false); cause.Of(err).Code != "backup_schema_invalid" {
+		t.Fatal("authenticated gap or caller mutation contaminated strict reference")
+	}
+	again, err := cache.expected(t.Context(), 4, complete, false)
+	must(t, err)
+	if len(first) == 0 || len(again) == 0 || &first[0] != &again[0] {
+		t.Fatal("strict reference rebuilt after authenticated verification")
+	}
+}
+
 func TestReferenceSchemaAlwaysReadsSnapshot(t *testing.T) {
 	limitBackup(t)
 	db, err := store.OpenMigrationReference(t.Context(), 4, nil)
 	must(t, err)
 	defer db.Close()
 	must(t, verifySchema(t.Context(), db.SQL(), 4, true))
+	must(t, verifySchema(t.Context(), db.SQL(), 4, false))
 	_, err = db.SQL().Exec("CREATE TABLE unexpected (id INTEGER)")
 	must(t, err)
+	if err := verifySchema(t.Context(), db.SQL(), 4, false); cause.Of(err).Code != "backup_schema_invalid" {
+		t.Fatal("strict verification missed snapshot drift after warmup")
+	}
 	if err := verifySchema(t.Context(), db.SQL(), 4, true); cause.Of(err).Code != "backup_schema_invalid" {
 		t.Fatalf("snapshot schema change accepted after warmup: %v", err)
 	}

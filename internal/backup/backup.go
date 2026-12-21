@@ -47,11 +47,14 @@ type CreateOptions struct {
 	Clock      clock.Clock
 	Progress   Step
 
-	// Only tests can supply split bindings until the registry owns separate files.
+	// Ordinary Create callers cannot supply split bindings. The offline
+	// update entry builds its own bindings from pinned database handles.
 	cells map[string]setCell
 	// Borrowed, read-only MAC verifiers, one vault per retained installation
 	// version. The caller owns their lifetime; Create owns only the live key.
 	retained map[uint32]*vault.Vault
+	// Only CreateCombined binds the full write stream to a migration result.
+	migration *combinedPublication
 }
 
 // Record is the immutable history of one verified backup created by this instance.
@@ -110,8 +113,10 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 
 func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *vault.Vault, member *publication) (Record, error) {
 	var out Record
-	if err := checkRestoreRegister(ctx, live); err != nil {
-		return out, err
+	if opt.migration == nil {
+		if err := checkRestoreRegister(ctx, live); err != nil {
+			return out, err
+		}
 	}
 	// Read the anchor first: a concurrent anchor append cannot then name a
 	// commit from after the SQLite snapshot. Ignore a partial final line.
@@ -119,8 +124,10 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 	if err != nil {
 		return out, wrap("backup_anchor_invalid", "the source audit anchor is missing or unreadable", err)
 	}
-	if err := os.MkdirAll(opt.Out, 0o700); err != nil {
-		return out, fileError(err)
+	if opt.migration == nil {
+		if err := os.MkdirAll(opt.Out, 0o700); err != nil {
+			return out, fileError(err)
+		}
 	}
 	stage, err := os.MkdirTemp(opt.Out, ".vernimp-backup-")
 	if err != nil {
@@ -152,11 +159,18 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 	if err != nil {
 		return out, fileError(err)
 	}
-	if err := checkRestoreRegister(ctx, snap); err != nil {
-		return out, errors.Join(err, snap.Close())
+	if opt.migration == nil {
+		if err := checkRestoreRegister(ctx, snap); err != nil {
+			return out, errors.Join(err, snap.Close())
+		}
 	}
 	if err := member.checkSnapshot(ctx, snap, m, v); err != nil {
 		return out, wrap("backup_source_unavailable", "the snapshot does not match the backup source", errors.Join(err, snap.Close()))
+	}
+	if p := opt.migration; p != nil {
+		if err := p.checkSnapshot(ctx, snap, m); err != nil {
+			return out, errors.Join(err, snap.Close())
+		}
 	}
 	ledger, err := erasure.Snapshot(ctx, snap, opt.Database, v)
 	if err = errors.Join(err, snap.Close()); err != nil {
@@ -169,7 +183,11 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 	if err != nil {
 		return out, fileError(err)
 	}
-	err = writeArchive(ctx, f, m, snapshot, &sidecars{anchor: anchor, ledger: ledger}, v)
+	var dst io.Writer = f
+	if p := opt.migration; p != nil {
+		dst = io.MultiWriter(f, p.stream)
+	}
+	err = writeArchive(ctx, dst, m, snapshot, &sidecars{anchor: anchor, ledger: ledger}, v)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -180,10 +198,17 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 	if err := os.Remove(snapshot); err != nil {
 		return out, fileError(err)
 	}
-	if _, _, err := verify(ctx, opt.Clock, archive, snapshot, v, false); err != nil {
+	_, checked, err := verify(ctx, opt.Clock, archive, snapshot, v, false)
+	if err != nil {
 		return out, err
 	}
-	if err := proveKey(ctx, snapshot, v); err != nil {
+	if p := opt.migration; p != nil {
+		if checked.archiveSHA256 != p.digest() {
+			return out, errArchive
+		}
+		p.verified = checked.archiveInfo
+	}
+	if err := proveKey(ctx, snapshot, v, nil); err != nil {
 		return out, err
 	}
 	opt.Progress.say("Archive authentication, checksums, snapshot and audit chain verified.")
@@ -192,11 +217,18 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 		return out, fileError(err)
 	}
 	verified := Record{CreatedAt: m.CreatedAt, Name: name, SizeBytes: st.Size(), ChainHead: m.ChainHead, Authenticated: true}
-	if member != nil {
+	if member != nil || opt.migration != nil {
 		if err := proveIssuingCAKeys(ctx, snapshot, v); err != nil {
 			return out, err
 		}
+	}
+	if member != nil {
 		if err := member.prepare(ctx, archive, verified); err != nil {
+			return out, err
+		}
+	}
+	if p := opt.migration; p != nil {
+		if err := p.prepare(ctx, archive, verified); err != nil {
 			return out, err
 		}
 	}
@@ -207,13 +239,17 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 		return out, err
 	}
 	err = live.Tx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
-		if err := store.CheckNoSplitAttempt(ctx, tx, true); err != nil {
-			return err
-		}
 		if err := erasure.CheckPublication(ctx, tx, opt.Database, v, ledger); err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if p := opt.migration; p != nil {
+			if err := p.checkBoundary(ctx, tx); err != nil {
+				return err
+			}
+		} else if err := store.CheckNoSplitAttempt(ctx, tx, true); err != nil {
 			return err
 		}
 		if err := os.Link(archive, filepath.Join(opt.Out, name)); err != nil {
@@ -228,13 +264,25 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 	if err := syncDir(opt.Out); err != nil {
 		return out, fileError(err)
 	}
+	if p := opt.migration; p != nil {
+		// Migration evidence is separate from ordinary freshness and retention.
+		opt.Progress.say("Migration archive linked; confirmation pending.")
+		if err := p.confirm(ctx, out); err != nil {
+			return Record{}, err
+		}
+		return out, nil
+	}
 	opt.Progress.say("Verified archive published: " + name)
 	// The ledger verified, so an alert about it is out of date. The archive is
 	// published already; failing to close the alert does not undo that.
 	if err := audit.New(live, opt.Clock).CloseAlert(context.WithoutCancel(ctx), live.SQL(), erasure.AlertObjectType, erasure.AlertObjectID, erasure.ConditionInvalid); err != nil {
 		opt.Progress.say("The alert about the record of deleted certificate keys could not be closed. VERNIMP checks the record again at the next start.")
 	}
-	err = audit.New(live, opt.Clock).Append(ctx, out.event(opt.Actor, m.InstanceID))
+	event := out.event(opt.Actor, m.InstanceID)
+	if member != nil && member.set.update != nil {
+		event.Action = updateArchiveAction
+	}
+	err = audit.New(live, opt.Clock).Append(ctx, event)
 	if err != nil {
 		return out, wrap("backup_audit_failed", "the verified archive exists, but its success could not be recorded in the live audit log", err)
 	}

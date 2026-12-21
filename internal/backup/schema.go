@@ -32,6 +32,16 @@ func schemaObjects(ctx context.Context, q store.Querier) ([]schemaObject, error)
 	return objects, rows.Err()
 }
 
+// VerifyCurrentSchema checks an installation against the complete embedded
+// migration history and its schema objects, without migrating the source.
+func VerifyCurrentSchema(ctx context.Context, q store.Querier) error {
+	latest, err := store.LatestSchemaVersion()
+	if err != nil {
+		return err
+	}
+	return verifySchema(ctx, q, latest, false)
+}
+
 func verifySchema(ctx context.Context, snapshot store.Querier, version int, authenticated bool) error {
 	rows, err := snapshot.QueryContext(ctx, `SELECT version,name FROM schema_migrations ORDER BY version`)
 	if err != nil {
@@ -64,9 +74,8 @@ func verifySchema(ctx context.Context, snapshot store.Querier, version int, auth
 	return nil
 }
 
-// Keep only the most recent embedded reference, never a snapshot or a
-// verification result. Entries are immutable. Concurrent misses may build
-// independently so one caller's cancellation cannot affect another.
+// Keep the most recent embedded reference per history policy, never a snapshot
+// or verification result. Immutable entries allow independent concurrent misses.
 type schemaReference struct {
 	version int
 	history map[int]string
@@ -74,7 +83,8 @@ type schemaReference struct {
 }
 
 type schemaCache struct {
-	last atomic.Pointer[schemaReference]
+	complete      atomic.Pointer[schemaReference]
+	authenticated atomic.Pointer[schemaReference]
 }
 
 var references schemaCache
@@ -83,11 +93,13 @@ func (c *schemaCache) expected(ctx context.Context, version int, installed map[i
 	// A legacy archive must not be able to drop schema objects by claiming a
 	// gap. Authenticated snapshots may preserve a real package-number gap.
 	var selection map[int]string
+	slot := &c.complete
 	if authenticated {
-		if prior := c.last.Load(); prior != nil && prior.version == version && maps.Equal(prior.history, installed) {
-			return prior.objects, nil
-		}
+		slot = &c.authenticated
 		selection = installed
+	}
+	if prior := slot.Load(); prior != nil && prior.version == version && maps.Equal(prior.history, installed) {
+		return prior.objects, nil
 	}
 	ref, err := store.OpenMigrationReference(ctx, version, selection)
 	if err != nil {
@@ -123,8 +135,6 @@ func (c *schemaCache) expected(ctx context.Context, version int, installed map[i
 	if err != nil {
 		return nil, err
 	}
-	if authenticated {
-		c.last.Store(&schemaReference{version: version, history: maps.Clone(installed), objects: expected})
-	}
+	slot.Store(&schemaReference{version: version, history: maps.Clone(installed), objects: expected})
 	return expected, nil
 }

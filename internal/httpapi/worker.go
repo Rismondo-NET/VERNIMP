@@ -450,6 +450,10 @@ var workerDownloads = []workerDownload{
 // WorkerHandler runs only on the separate TLS listener. Do not serve a console
 // route or allow URL rewriting here, even for a worker with a valid certificate.
 func (edge *Server) WorkerHandler() http.Handler {
+	return edge.wrapRequest(edge.workerListener())
+}
+
+func (edge *Server) workerListener() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s := edge
 		w.Header().Set("Cache-Control", "no-store")

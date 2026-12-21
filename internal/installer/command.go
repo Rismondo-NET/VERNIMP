@@ -34,6 +34,8 @@ const usage = `Usage: vernimp-installer COMMAND [flags]
                 --rebind-data binds the instance to its data directory after a restore or
                 storage move (service stopped; type the instance ID).
   status        Report installed version, paths, systemd states and drift without writing.
+  tenant-service Install the supervisor drop-in after offline conversion on Linux.
+                 Requires stopped services and disabled triggers. Does not start the service.
   reconfigure   Change allowed_hosts, public_url, update_repository and device_allow_cidrs
                 (--answers FILE, or a terminal), restarting vernimpd if it is running.
                 --answers also accepts the optional host policy scan_allow_cidrs.
@@ -110,7 +112,7 @@ func (c *command) run(ctx context.Context, args []string) error {
 		f.BoolVar(&purge, "purge", false, "")
 	case "repair":
 		f.BoolVar(&rebindData, "rebind-data", false, "")
-	case "status":
+	case "status", "tenant-service":
 	case "reconfigure":
 		f.StringVar(&answerFile, "answers", "", "")
 		f.BoolVar(&adopt, "adopt", false, "")
@@ -186,6 +188,9 @@ func (c *command) run(ctx context.Context, args []string) error {
 	}
 	if name == "status" {
 		return c.status(ctx, i.arch)
+	}
+	if name == "tenant-service" {
+		return c.tenantService(ctx, i)
 	}
 	if name == "reconfigure" {
 		return c.reconfigure(ctx, reconfigureRequest{answers: answerFile, adopt: adopt, terminal: purgeTerminal(c.stdin), allowNameFirst: allowNameFirst})

@@ -253,7 +253,31 @@ func (w *Writer) CheckAnchor(ctx context.Context, seq int64, hash string) error 
 // Verify walks the whole chain and recomputes every hash.
 func (w *Writer) Verify(ctx context.Context) (Verification, error) {
 	w.walks.Add(1)
-	rows, err := w.db.SQL().QueryContext(ctx, `SELECT seq,ts_ms,actor,action,object_type,object_id,outcome,detail,prev_hash,hash FROM audit_log ORDER BY seq`)
+	return verifyChain(ctx, w.db.SQL())
+}
+
+// CheckSnapshot verifies a complete audit chain and an external anchor in
+// the caller's transaction. It never repairs the journal or changes alerts.
+func CheckSnapshot(ctx context.Context, tx *sql.Tx, seq int64, hash string) error {
+	v, err := verifyChain(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !v.OK || seq < 1 || seq > v.HeadSeq {
+		return ErrChainBroken
+	}
+	var anchored string
+	if err := tx.QueryRowContext(ctx, `SELECT hash FROM audit_log WHERE seq=?`, seq).Scan(&anchored); err != nil {
+		return err
+	}
+	if anchored != hash {
+		return ErrChainBroken
+	}
+	return nil
+}
+
+func verifyChain(ctx context.Context, q store.Querier) (Verification, error) {
+	rows, err := q.QueryContext(ctx, `SELECT seq,ts_ms,actor,action,object_type,object_id,outcome,detail,prev_hash,hash FROM audit_log ORDER BY seq`)
 	if err != nil {
 		return Verification{}, err
 	}

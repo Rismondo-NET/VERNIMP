@@ -1,0 +1,164 @@
+package app
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/idfixture"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/samldouble"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+)
+
+// Exercise the actual supervised restart with both generations, the platform
+// password, the configured HTTPS host and the browser route inventory.
+func checkTenantSAML(t *testing.T, a *App, password, target string) {
+	t.Helper()
+	ctx := t.Context()
+	secret := vault.SecretString(password)
+	defer secret.Zero()
+	admin, err := a.Auth.Login(ctx, "admin", secret, "192.0.2.77")
+	splitCheck(t, err)
+	if a.API.SignIn == nil || a.API.SplitSAML == nil {
+		t.Fatal("tenant sign-in was not bound")
+	}
+	origin := strings.TrimSuffix(a.API.SignIn.RedirectURI, authn.SignInCallbackPath)
+	handler := a.API.Handler()
+	directory, subject, group := idfixture.UUID(94), idfixture.UUID(95), idfixture.UUID(96)
+	idp := samldouble.New(t, directory, a.API.Clock.Now())
+	const path = "/api/v1/tenants/saml"
+	status := func(version int64, active bool) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, "GET", origin+path, nil)
+		req.Header.Set(httpapi.TenantHeader, admin.ActiveTenantID)
+		req.AddCookie(&http.Cookie{Name: httpapi.CookieName, Value: admin.Token})
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		var got struct {
+			Version  int64
+			Active   bool
+			Callback string
+		}
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &got) != nil || got.Version != version || got.Active != active || got.Callback != a.API.SignIn.RedirectURI {
+			t.Fatal("incorrect configuration readback")
+		}
+	}
+	status(0, false)
+	config := func(version int64, disable bool, credential string, want int) {
+		t.Helper()
+		input := map[string]any{"password": credential, "expectedVersion": version, "disable": disable}
+		if !disable {
+			input["tenantId"] = directory
+			input["entityId"] = "https://audience.example.test"
+			input["signingCertificate"] = idp.CertificatePEM()
+			input["groups"] = []authn.TenantSAMLGroup{{Group: group, Target: target}, {Group: idfixture.UUID(97), Target: "platform"}}
+		}
+		body, err := json.Marshal(input)
+		splitCheck(t, err)
+		req := httptest.NewRequestWithContext(ctx, "POST", origin+path, strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", origin)
+		req.Header.Set(httpapi.TenantHeader, admin.ActiveTenantID)
+		req.Header.Set(httpapi.CSRFHeader, admin.CSRF)
+		req.AddCookie(&http.Cookie{Name: httpapi.CookieName, Value: admin.Token})
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != want {
+			t.Fatalf("SAML configuration %d returned %d, want %d", version, res.Code, want)
+		}
+	}
+	config(0, false, password, 200)
+	config(0, false, password, 409)
+	status(1, true)
+	login := func(subject, group string) *http.Cookie {
+		t.Helper()
+		start := httptest.NewRecorder()
+		handler.ServeHTTP(start, httptest.NewRequestWithContext(ctx, "GET", origin+authn.SignInStartPath, nil))
+		if start.Code != 303 || len(start.Result().Cookies()) != 1 {
+			t.Fatalf("sign-in start %d, no binding", start.Code)
+		}
+		request := samldouble.ParseRequest(t, start.Header().Get("Location"))
+		assertion := idp.Response(t, samldouble.Login{RequestID: request.ID, EntityID: request.Issuer, ACS: request.ACS, IssueInstant: a.API.Clock.Now(), ObjectID: subject, Name: "Guest", Groups: []string{group}, SignBoth: true})
+		callback := func(extra string) *http.Cookie {
+			t.Helper()
+			form := url.Values{"RelayState": {request.RelayState}, "SAMLResponse": {assertion}}
+			req := httptest.NewRequestWithContext(ctx, "POST", origin+authn.SignInCallbackPath, strings.NewReader(form.Encode()+extra))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.AddCookie(start.Result().Cookies()[0])
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			if res.Code != 303 {
+				t.Fatalf("callback response %d", res.Code)
+			}
+			for _, cookie := range res.Result().Cookies() {
+				if cookie.Name == httpapi.CookieName && cookie.Value != "" {
+					if !cookie.Secure || !cookie.HttpOnly || res.Header().Get("Location") != "/" {
+						t.Fatal("invalid session handoff")
+					}
+					return cookie
+				}
+			}
+			return nil
+		}
+		if callback("&code=extra") != nil {
+			t.Fatal("mixed callback accepted")
+		}
+		guest := callback("")
+		if guest == nil {
+			t.Fatal("signed callback refused")
+		}
+		if callback("") != nil {
+			t.Fatal("replayed callback accepted")
+		}
+		return guest
+	}
+	guest := login(subject, group)
+	user, session, err := a.Auth.AuthenticateSession(ctx, guest.Value)
+	splitCheck(t, err)
+	if !authn.IsSplitSAMLUser(user) || user.Role != "viewer" || session.PlatformAdmin || session.ActiveTenantID != target || len(session.TenantIDs) != 1 {
+		t.Fatal("unbound guest")
+	}
+	read := func(endpoint, tab string, want int) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, "GET", origin+"/api/v1/"+endpoint, nil)
+		req.AddCookie(guest)
+		req.Header.Set(httpapi.TenantHeader, tab)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != want {
+			t.Fatalf("%s status %d, want %d", endpoint, res.Code, want)
+		}
+		if endpoint == "session" && !strings.Contains(res.Body.String(), `"tenantDirectoryReadOnly":true`) {
+			t.Fatal("missing directory read restriction")
+		}
+	}
+	read("session", target, 200)
+	read("certificates", target, 200)
+	if a.initialPair.tenant == target {
+		t.Fatal("missing independent tenant")
+	}
+	read("certificates", a.initialPair.tenant, 409)
+	read("tenants", target, 403)
+	read("hosts", target, 403)
+	viewer := guest
+	guest = login(idfixture.UUID(98), idfixture.UUID(97))
+	_, all, err := a.Auth.AuthenticateSession(ctx, guest.Value)
+	splitCheck(t, err)
+	if !all.PlatformAdmin || len(all.TenantIDs) != 2 {
+		t.Fatal("missing platform scope")
+	}
+	read("session", all.ActiveTenantID, 200)
+	read("tenants", all.ActiveTenantID, 200)
+	read("tenants/saml", all.ActiveTenantID, 403)
+	read("hosts", all.ActiveTenantID, 403)
+	config(1, true, password, 200)
+	status(2, false)
+	read("certificates", all.ActiveTenantID, 401)
+	guest = viewer
+	read("certificates", target, 401)
+}

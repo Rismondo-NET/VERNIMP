@@ -34,6 +34,7 @@ var errPlainHTTP = errors.New("app: the client spoke plain HTTP and was answered
 // Accept, and the server's handshake deadline ends it.
 type httpRedirector struct {
 	net.Listener
+	requests *runtimeRequests
 	// match says whether a Host header is one of the allowed names and returns
 	// the configured spelling of that name.
 	match func(hostport string) (string, bool)
@@ -86,6 +87,12 @@ func (c *sniffConn) Read(p []byte) (int, error) {
 
 // answer reads the rest of the request head, within its bound, and replies.
 func (c *sniffConn) answer(head []byte) {
+	if g := c.l.requests; g != nil {
+		if !g.enter() {
+			return
+		}
+		defer g.leave()
+	}
 	for !bytes.Contains(head, []byte("\r\n\r\n")) && len(head) < maxPlainHead {
 		buf := make([]byte, maxPlainHead-len(head))
 		n, err := c.Conn.Read(buf)
@@ -114,7 +121,11 @@ func (c *sniffConn) answer(head []byte) {
 		return
 	}
 	if c.l.pki != nil {
-		if response := c.l.pki(req); response != nil {
+		// Plain PKI bypasses both HTTP handlers. Keep any selected cell
+		// admitted through the response write as on the TLS listener.
+		scoped, finish := withTenantRequest(req)
+		defer finish()
+		if response := c.l.pki(scoped); response != nil {
 			_ = response.Write(c.Conn)
 			return
 		}
@@ -153,8 +164,8 @@ func (c *sniffConn) refuse(headOnly bool) {
 }
 
 // redirectListener wraps the console's listener.
-func (a *App) redirectListener(l net.Listener) net.Listener {
-	return &httpRedirector{Listener: l, match: a.API.MatchHost, refusal: httpapi.RefusalPage(a.API.PublicURL), pki: a.plainPKI,
+func (a *App) redirectListener(l net.Listener, requests *runtimeRequests) net.Listener {
+	return &httpRedirector{Listener: l, requests: requests, match: a.API.MatchHost, refusal: httpapi.RefusalPage(a.API.PublicURL), pki: a.plainPKI,
 		denied: func(remote, method, path string) {
 			if len(path) > 200 {
 				path = path[:200]

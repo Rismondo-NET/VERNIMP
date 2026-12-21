@@ -80,6 +80,7 @@ type Server struct {
 	DNSAddress    string
 
 	dnsSrv *challtestsrv.ChallSrv
+	orders *db.MemoryStore
 
 	mu             sync.Mutex
 	requests       []string
@@ -93,6 +94,32 @@ type Server struct {
 	profilesHidden bool
 	date           func() time.Time
 	noDate         bool
+}
+
+// ExpireAuthorizations ages the authorizations of an issued certificate
+// between orders. Even at 0% reuse, Pebble v2.10.3 reuses on a draw of zero.
+func (s *Server) ExpireAuthorizations(t testing.TB, serial string) {
+	t.Helper()
+	// Pebble indexes whole bytes. Stored hex serials omit leading zeroes.
+	if len(serial)%2 != 0 {
+		serial = "0" + serial
+	}
+	order, err := s.orders.GetOrderByIssuedSerial(serial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order.RLock()
+	defer order.RUnlock()
+	if len(order.AuthorizationObjects) == 0 {
+		t.Fatal("pebbletest: issued order has no authorizations")
+	}
+	expired := time.Unix(1, 0).UTC()
+	for _, authz := range order.AuthorizationObjects {
+		authz.Lock()
+		authz.ExpiresDate = expired
+		authz.Expires = expired.Format(time.RFC3339)
+		authz.Unlock()
+	}
 }
 
 // SetDate makes the Date header of every response the CA's clock as now reports
@@ -170,6 +197,7 @@ func startWith(t testing.TB, validity time.Duration, eabKeys map[string]string, 
 
 	quiet := log.New(io.Discard, "", 0)
 	store := db.NewMemoryStore()
+	s.orders = store
 	profile := ca.Profile{Description: "test"}
 	if validity > 0 {
 		// Pebble uses an inclusive end (NotAfter = NotBefore + period - 1s).

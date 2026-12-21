@@ -8,24 +8,39 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
 )
 
+// A scheduler tick may dispatch asynchronously. The hold covers the tick;
+// after excluding new ticks, suspension separately checks the engine's jobs.
+func (a *App) enterBackground() bool {
+	if !a.admission.enter() {
+		return false
+	}
+	if a.ID == tenancy.Combined || (a.Available != nil && a.Available()) {
+		return true
+	}
+	a.admission.leave()
+	return false
+}
+
 // registerBackground binds each callback to its own cell. Install the watchdog
 // hook before dispatch starts. Keep installation work outside the cell group.
 func (a *App) registerBackground(ctx context.Context, scheduler *processwork.Scheduler, interval time.Duration) func() {
 	g := scheduler.Group(ctx)
-	active := func() bool { return a.ID == tenancy.Combined || (a.Available != nil && a.Available()) }
 	every := func(lane string, period time.Duration, pass func(context.Context)) {
 		g.Every(lane, 0, period, func(ctx context.Context) {
-			if active() {
-				pass(ctx)
+			if !a.enterBackground() {
+				return
 			}
+			defer a.admission.leave()
+			pass(ctx)
 		})
 	}
 	every("heartbeat", 5*time.Second, a.heartbeatPass(interval))
 	destinations := a.destinationPass()
 	g.Add("destinations", 0, func(ctx context.Context) time.Duration {
-		if !active() {
+		if !a.enterBackground() {
 			return interval
 		}
+		defer a.admission.leave()
 		return destinations(ctx)
 	})
 	every("schedule", interval, a.Service.SchedulerPass(interval))
@@ -34,7 +49,15 @@ func (a *App) registerBackground(ctx context.Context, scheduler *processwork.Sch
 			a.Log.Error("notification scheduler failed")
 		}
 	})
-	g.Every("anchor", anchorEvery, anchorEvery, a.anchorPass)
+	// Audit quarantine must still retry its outstanding platform hold even
+	// when Available is false. Only a state transition blocks this lane.
+	g.Every("anchor", anchorEvery, anchorEvery, func(ctx context.Context) {
+		if !a.admission.enter() {
+			return
+		}
+		defer a.admission.leave()
+		a.anchorPass(ctx)
+	})
 	if a.Service.Workers != nil {
 		every("workers", 10*time.Second, a.sweepWorkers)
 	}

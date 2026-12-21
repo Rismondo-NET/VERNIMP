@@ -38,18 +38,22 @@ func (s *Server) platformDB() store.Querier { return s.Auth.DB.SQL() }
 type Server struct {
 	// SessionCell is set only on the split platform edge. A cell never has
 	// a resolver and cannot traverse to a peer.
-	SessionCell   func(context.Context, string) *Server
-	MessageHint   func(string) (string, error) // platform only; never a routing source
-	CellID        string
-	boundOnce     sync.Once
-	bound         map[string]route
-	UpdateDrained func(context.Context) bool
-	Auth          *authn.Service
+	SessionCell      func(context.Context, string) *Server
+	PrepareTenant    authn.TenantPreparer
+	TenantTransition authn.TenantTransition
+	SplitRequest     func(http.Handler) http.Handler
+	MessageHint      func(string) (string, error) // platform only; never a routing source
+	CellID           string
+	boundOnce        sync.Once
+	bound            map[string]route
+	UpdateDrained    func(context.Context) bool
+	Auth             *authn.Service
 	// SignIn is the sign-in with a directory.
-	SignIn  *authn.Federation
-	Service *lifecycle.Service
-	Audit   *audit.Writer
-	Log     *slog.Logger
+	SignIn    *authn.Federation
+	SplitSAML func(context.Context, authn.Callback) (authn.Arrival, error)
+	Service   *lifecycle.Service
+	Audit     *audit.Writer
+	Log       *slog.Logger
 	// AllowedHosts are the host names the server answers to (without port).
 	AllowedHosts []string
 	Version      string
@@ -57,6 +61,9 @@ type Server struct {
 	MetricsScrape http.Handler
 	// Static is the console, Brand its assets; either may be nil.
 	Static, Brand fs.FS
+	// MigratedConsole serves only the compiled public files on a bound
+	// platform. It grants no API or tenant access.
+	MigratedConsole bool
 	// Clock times the per-source limits. Limits override the defaults.
 	Clock      clock.Clock
 	Limits     Limits
@@ -232,6 +239,13 @@ func (s *Server) routes() []route {
 		{get, "/api/v1/session", false, "", s.session, scopePlatform, viaNone},
 		{del, "/api/v1/session", false, "", s.signOut, scopePlatform, viaNone},
 		{post, "/api/v1/session/switch", false, "", s.switchTenant, scopePlatform, viaNone},
+		{get, tenantsPath, false, "", s.listTenants, scopePlatform, viaNone},
+		{get, tenantSAMLPath, false, "", s.configureTenantSAML, scopePlatform, viaNone},
+		{post, tenantSAMLPath, false, "", s.configureTenantSAML, scopePlatform, viaNone},
+		{post, createTenantPath, false, "", s.createTenant, scopePlatform, viaNone},
+		{post, renameTenantPath, false, "", s.renameTenant, scopePlatform, viaNone},
+		{post, retentionTenantPath, false, "", s.changeTenantRetention, scopePlatform, viaNone},
+		{post, stateTenantPath, false, "", s.changeTenantState, scopePlatform, viaNone},
 		{post, "/api/v1/session/password", false, "", s.localChange(authn.ChangePassword), scopePlatform, viaNone},
 		{get, "/api/v1/setup-guide", false, authz.Manage, s.readSetupGuide, scopeTenant, viaSession},
 		{put, "/api/v1/setup-guide", false, authz.Manage, s.saveSetupGuide, scopeTenant, viaSession},
@@ -466,7 +480,25 @@ var causeBundle, causeBundleModified = web.MustCauseBundle()
 // Handler builds the HTTP handler. The API and the console files have separate
 // muxes, so no console path can shadow an API path.
 func (s *Server) Handler() http.Handler {
+	return s.wrapRequest(s.consoleHandler())
+}
+
+func (s *Server) wrapRequest(h http.Handler) http.Handler {
+	if s.SplitRequest != nil {
+		return s.SplitRequest(h)
+	}
+	return h
+}
+
+func (s *Server) consoleHandler() http.Handler {
 	routes := s.routes()
+	// Preserve the ordinary /api/ fallback, even for anonymous requests,
+	// unless this listener is the split platform edge.
+	if !s.splitEdge() {
+		routes = slices.DeleteFunc(routes, func(rt route) bool {
+			return rt.path == tenantsPath || rt.path == createTenantPath || rt.path == renameTenantPath || rt.path == retentionTenantPath || rt.path == stateTenantPath
+		})
+	}
 	api, console := s.muxes(routes)
 	mcp := s.mcpHandler(routes)
 	return s.secure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -496,8 +528,11 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if s.SessionCell != nil {
-			http.NotFound(w, r)
-			return
+			if !s.MigratedConsole || !s.splitEdge() {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
 		}
 		console.ServeHTTP(w, r)
 	}))
@@ -516,15 +551,19 @@ func (s *Server) muxes(routes []route) (api, console *http.ServeMux) {
 		writeError(w, http.StatusNotFound, "not found")
 	})
 	console = http.NewServeMux()
-	if s.Brand != nil {
-		console.Handle("GET /brand/", http.StripPrefix("/brand/", files(s.Brand)))
+	static, brand := s.Static, s.Brand
+	if s.splitEdge() && s.MigratedConsole {
+		static, brand = web.ConsoleFiles()
 	}
-	if s.Static != nil {
+	if brand != nil {
+		console.Handle("GET /brand/", http.StripPrefix("/brand/", files(brand)))
+	}
+	if static != nil {
 		const name = "cause-labels.js"
 		console.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
 			http.ServeContent(w, r, name, causeBundleModified, bytes.NewReader(causeBundle))
 		})
-		console.Handle("GET /", files(s.Static))
+		console.Handle("GET /", files(static))
 	}
 	return api, console
 }

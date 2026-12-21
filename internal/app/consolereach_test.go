@@ -530,7 +530,7 @@ func TestTheConsolePresentsAManagedCertificateBySNIAndTheInternalCAOtherwise(t *
 	for _, n := range a.ConsoleNames(ctx) {
 		byName[n.Name] = n
 	}
-	for name, want := range map[string]string{"console.lab.test": httpapi.NameInternalCA, "192.168.218.24": httpapi.NameInternalCA, "127.0.0.1": httpapi.NameInternalCA,
+	for name, want := range map[string]string{"console.lab.test": httpapi.NameInternalCA, siteIPv4().String(): httpapi.NameInternalCA, "127.0.0.1": httpapi.NameInternalCA,
 		"console.example.org": httpapi.NameNone, "other.example.org": httpapi.NameNone} {
 		if byName[name].Certificate != want {
 			t.Errorf("%s: %q, want %q", name, byName[name].Certificate, want)
@@ -691,7 +691,7 @@ func TestANameTheInternalCACannotSignDoesNotFailTheRenewalOfTheOthers(t *testing
 	if renewed.SerialNumber.String() == serial {
 		t.Fatal("not renewed")
 	}
-	if renewed.VerifyHostname("console.lab.test") != nil || renewed.VerifyHostname("192.168.218.24") != nil || renewed.VerifyHostname("console.example.org") == nil {
+	if renewed.VerifyHostname("console.lab.test") != nil || renewed.VerifyHostname(siteIPv4().String()) != nil || renewed.VerifyHostname("console.example.org") == nil {
 		t.Errorf("the renewed certificate names %v %v", renewed.DNSNames, renewed.IPAddresses)
 	}
 	var names, certificate int
@@ -746,18 +746,18 @@ func TestStartupSaysWhichNamesHaveNoCertificate(t *testing.T) {
 
 func TestCAPermitsReadsNameConstraintsLikeAVerifier(t *testing.T) {
 	t.Parallel()
-	_, local, _ := net.ParseCIDR("192.168.0.0/16")
+	_, local, _ := net.ParseCIDR("192.0.2.0/24")
 	ca := &x509.Certificate{PermittedDNSDomains: []string{"vernimp.invalid", "console.lab.test", ".only-below.test"}, PermittedIPRanges: []*net.IPNet{local}}
 	for host, want := range map[string]bool{
 		"console.lab.test": true, "a.console.lab.test": true, "Console.Lab.Test": true, "lab.test": false, "xconsole.lab.test": false,
 		"only-below.test": false, "a.only-below.test": true, "console.example.org": false,
-		"192.168.218.24": true, "10.0.0.1": false, "[192.168.203.28]": true,
+		"192.0.2.17": true, "198.51.100.1": false, "[192.0.2.28]": true,
 	} {
 		if got := caPermits(ca, host); got != want {
 			t.Errorf("%s: %v, want %v", host, got, want)
 		}
 	}
-	if !caPermits(&x509.Certificate{}, "anything.example") || !caPermits(&x509.Certificate{}, "10.1.1.1") {
+	if !caPermits(&x509.Certificate{}, "anything.example") || !caPermits(&x509.Certificate{}, "198.51.100.4") {
 		t.Error("an unconstrained CA is read as constrained")
 	}
 }

@@ -19,6 +19,7 @@ func TestSplitMCPChildEndpoint(t *testing.T) {
 		want int
 	}{
 		{"GET /api/v1/certificates", http.StatusNoContent},
+		{"GET /api/v1/tenants", http.StatusNotFound},
 		{"POST /api/v1/certificates/{id}/force-renew", http.StatusNotFound},
 	} {
 		t.Run(tc.key, func(t *testing.T) {

@@ -235,7 +235,11 @@ func TestScopedGlobalRouteRefusals(t *testing.T) {
 			continue
 		}
 		path := strings.NewReplacer("{id}", "other", "{bindingId}", "unowned", "{file}", "1.crl").Replace(route.Path)
-		user.must(403, route.Method, path, nil)
+		if minimumRole[key] == "platform-admin" {
+			user.must(404, route.Method, path, nil) // not mounted in combined mode
+		} else {
+			user.must(403, route.Method, path, nil)
+		}
 	}
 }
 

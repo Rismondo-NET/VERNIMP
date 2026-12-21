@@ -38,6 +38,44 @@ func main() {
 	defer stop()
 	var err error
 	switch {
+	case len(os.Args) > 1 && os.Args[1] == "tenant-prepare":
+		err = runTenantSetup(ctx, os.Args[2:])
+	case len(os.Args) > 1 && os.Args[1] == "tenant-convert":
+		if len(os.Args) != 6 || os.Args[2] != "-config" || os.Args[4] != "-authority" {
+			err = errTenantChild
+		} else {
+			err = runTenantConversion(ctx, os.Args[3], os.Args[5], os.Stdin, os.Stdout)
+		}
+	case len(os.Args) > 1 && os.Args[1] == "tenant-check-start":
+		if len(os.Args) != 6 || os.Args[2] != "-config" || os.Args[4] != "-authority" {
+			err = errTenantChild
+		} else {
+			err = checkTenantStart(ctx, os.Args[3], os.Args[5])
+		}
+	case len(os.Args) > 1 && os.Args[1] == "tenant-finalize-stop":
+		if len(os.Args) != 6 || os.Args[2] != "-config" || os.Args[4] != "-authority" {
+			err = errTenantChild
+		} else {
+			err = finalizeTenantStop(ctx, os.Args[3], os.Args[5])
+		}
+	case len(os.Args) > 1 && os.Args[1] == "tenant-supervisor":
+		if len(os.Args) != 6 || os.Args[2] != "-config" || os.Args[4] != "-authority" {
+			err = errTenantChild
+		} else {
+			err = superviseTenants(ctx, os.Args[3], os.Args[5], supervisedProcess())
+		}
+	case len(os.Args) > 1 && os.Args[1] == "tenant-writer":
+		if len(os.Args) != 4 || os.Args[2] != "-config" {
+			err = errTenantChild
+		} else {
+			err = runTenantWriter(ctx, os.Args[3], os.Stdin, os.Stdout, clock.Real())
+		}
+	case len(os.Args) > 1 && os.Args[1] == "tenant-service":
+		if len(os.Args) != 4 || os.Args[2] != "-config" {
+			err = errTenantChild
+		} else {
+			err = runTenantChild(ctx, os.Args[3], os.Stdin, os.Stdout, os.Stderr, net.Listen)
+		}
 	case len(os.Args) == 2 && (os.Args[1] == "-version" || os.Args[1] == "--version"):
 		_, err = fmt.Fprintf(os.Stdout, "vernimpd %s (commit %s)\n", version, commit)
 	case len(os.Args) > 1 && os.Args[1] == "backup":

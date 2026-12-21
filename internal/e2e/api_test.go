@@ -89,6 +89,11 @@ var minimumRole = map[string]string{
 	"GET /api/v1/users":                               "admin",
 	"POST /api/v1/users":                              "admin",
 	"GET /api/v1/teams":                               "admin",
+	"GET /api/v1/tenants":                             "platform-admin",
+	"POST /api/v1/tenants/create":                     "platform-admin",
+	"POST /api/v1/tenants/rename":                     "platform-admin",
+	"POST /api/v1/tenants/retention":                  "platform-admin",
+	"POST /api/v1/tenants/state":                      "platform-admin",
 	"POST /api/v1/teams":                              "admin",
 	"PUT /api/v1/teams/{id}":                          "admin",
 	"PUT /api/v1/certificates/{id}/owner-team":        "admin",
@@ -417,6 +422,15 @@ func TestAuthorizationMatrix(t *testing.T) {
 		if method != "GET" && !strings.HasSuffix(path, "/issue") && !strings.HasSuffix(path, "/force-renew") &&
 			!strings.HasSuffix(path, "/reset") && !strings.HasSuffix(path, "/retry") {
 			body = map[string]any{}
+		}
+		if needs == "platform-admin" {
+			// This matrix runs in combined mode. No local role mounts the
+			// split registry; exerciseTenantRegistry checks the separate grant.
+			anonymous.must(404, method, path, body)
+			for _, c := range clients {
+				c.must(404, method, path, body)
+			}
+			continue
 		}
 		if status, _ := anonymous.do(method, path, body, nil); status != 401 {
 			t.Errorf("anonymous %s: %d, want 401", key, status)
