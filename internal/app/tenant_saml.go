@@ -51,7 +51,7 @@ func (a *App) signInPlatformSAML(parent context.Context, in authn.Callback) (aut
 	plan := authn.SplitSAMLSignInPlan{PlatformHead: head}
 	plan.Check = func(request context.Context, pt *sql.Tx, target authn.SAMLRevocationTarget, u store.User) error {
 		c := cells[target.TenantID]
-		if c == nil || !authn.IsSplitSAMLUser(u) || c.Approvals == nil || c.Approvals.DB != c.DB || !c.idleForSuspension(request) ||
+		if c == nil || !authn.IsSplitSAMLUser(u) || c.Approvals == nil || c.Approvals.DB != c.DB || c.Engine.Running() != 0 || c.chainAlert.Load() ||
 			!pinned(a.Platform.DB) || !pinned(c.DB) || !a.Platform.Audit.MatchesTenant(request, pt, target.TenantID, c.DB, c.Audit) ||
 			!splitPlatformReady(request, pt, a.initialPair.activationHash) {
 			return store.ErrConflict
@@ -77,14 +77,18 @@ func (a *App) signInPlatformSAML(parent context.Context, in authn.Callback) (aut
 			}
 			b := store.SplitCellDirectoryBinding{CellInstanceID: instance, PlatformInstanceID: target.PlatformInstanceID, TenantID: target.TenantID, UserID: u.ID, Source: authn.SourceDirectory, IDPTenant: u.IDPTenant, IDPSubject: u.IDPSubject}
 			actual, err := splitSnapshotHead(request, tx)
+			// A viewer never takes ownership of a scheduled job. Check its
+			// journal in the same snapshot as the identity and audit head.
+			// Running work and unresolved effects still prevent sign-in.
 			// CheckSplitCellDirectoryAbsent includes the approval actors and
 			// confirmedBy references. A reconcile check would require an
 			// existing directory account in the cell, which is forbidden here.
 			var conflict bool
 			if err != nil || actual != expected || audit.CheckSnapshot(request, tx, actual.Seq, actual.Hash) != nil ||
 				a.checkDirectoryGeneration(request, pt, tx, target, b, true) != nil ||
+				!handoffWorkSafe(request, tx, true) ||
 				tx.QueryRowContext(request, "SELECT EXISTS(SELECT 1 FROM main.users WHERE CAST(username AS TEXT)=? COLLATE NOCASE)", u.Username).Scan(&conflict) != nil || conflict ||
-				store.CheckSplitCellDirectoryAbsent(request, tx, b, authn.SourceDirectory) != nil || !pinned(c.DB) {
+				store.CheckSplitCellDirectoryAbsent(request, tx, b, authn.SourceDirectory) != nil || !pinned(c.DB) || c.Engine.Running() != 0 {
 				return store.ErrConflict
 			}
 			return nil

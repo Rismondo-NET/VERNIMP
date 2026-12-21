@@ -15,7 +15,8 @@ import (
 // SplitSAMLSignInPlan belongs to the owner of the pinned platform. Hold
 // publication, restore and account changes fenced through the result. Check
 // must establish physical binding, journal readiness and independent absence
-// of account, username, references, approvals and pending work in each cell.
+// of account, username, references, approvals and unresolved effects in each
+// cell. A known scheduled retry does not give the viewer any job authority.
 // It runs inside the platform writer and must never mutate or commit it.
 type SplitSAMLSignInPlan struct {
 	PlatformHead audit.Head                                                             `json:"-"`

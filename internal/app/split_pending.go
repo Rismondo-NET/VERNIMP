@@ -20,8 +20,8 @@ func (a *App) drainedForHandoff(ctx context.Context, checkpoint bool) bool {
 	return handoffWorkSafe(ctx, q, checkpoint)
 }
 
-// Only an active tenant entering a supervised stop can retain known pending
-// work. Runnable jobs must agree with their step's timer. Parking, failure
+// A supervised stop or a read-only directory sign-in can accept known
+// pending work. Runnable jobs must agree with their step's timer. Parking, failure
 // and cancellation leave old step timers behind, but do not schedule work.
 // A parked issuer can retain its open order for an authorized retry.
 // Nothing here resolves an intent, changes a timer or calls the scheduler.

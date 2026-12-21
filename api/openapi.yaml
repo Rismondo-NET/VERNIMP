@@ -2793,6 +2793,10 @@ paths:
       description: |
         Available on the supervised tenant service at its registered HTTPS address.
         Confirm the local administrator password and supply the complete replacement.
+        Each Microsoft group object ID may appear only once across all targets.
+        Sign-in checks every tenant. A scheduled retry with a matching journal
+        can remain queued. Running work, unresolved operations, an unavailable
+        tenant or a concurrent sign-in can prevent a new session.
         Use version zero for the first configuration. Each successful change ends all
         directory sessions. To turn access off send only password, expectedVersion
         and disable set to true. A local login remains available.

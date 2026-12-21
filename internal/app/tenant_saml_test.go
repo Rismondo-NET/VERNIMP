@@ -84,12 +84,14 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 	config(0, false, password, 200)
 	config(0, false, password, 409)
 	status(1, true)
+	attempt := 0
 	exchange := func(subject, group string, allow bool) *http.Cookie {
 		t.Helper()
+		attempt++
 		start := httptest.NewRecorder()
 		handler.ServeHTTP(start, httptest.NewRequestWithContext(ctx, "GET", origin+authn.SignInStartPath, nil))
 		if start.Code != 303 || len(start.Result().Cookies()) != 1 {
-			t.Fatalf("sign-in start %d, no binding", start.Code)
+			t.Fatalf("sign-in attempt %d, start %d, no binding", attempt, start.Code)
 		}
 		request := samldouble.ParseRequest(t, start.Header().Get("Location"))
 		assertion := idp.Response(t, samldouble.Login{RequestID: request.ID, EntityID: request.Issuer, ACS: request.ACS, IssueInstant: a.API.Clock.Now(), ObjectID: subject, Name: "Guest", Groups: []string{group}, SignBoth: true})
@@ -103,6 +105,9 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 			handler.ServeHTTP(res, req)
 			if res.Code != 303 {
 				t.Fatalf("callback response %d", res.Code)
+			}
+			if res.Header().Get("Location") == "/?problem="+authn.ProblemBusy {
+				t.Fatal("login rate limit masked the callback outcome")
 			}
 			for _, cookie := range res.Result().Cookies() {
 				if cookie.Name == httpapi.CookieName && cookie.Value != "" {
@@ -119,7 +124,7 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 		}
 		guest := callback("")
 		if (guest != nil) != allow {
-			t.Fatal("unexpected signed callback outcome")
+			t.Fatalf("unexpected signed callback outcome at attempt %d", attempt)
 		}
 		if callback("") != nil {
 			t.Fatal("replayed callback accepted")
@@ -130,7 +135,48 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 		t.Helper()
 		return exchange(subject, group, true)
 	}
+	// A scheduled retry in another tenant must not lock every guest out.
+	// Keep the signed exchange and the ordinary session checks below.
+	var other *App
+	for _, cell := range a.splitCells {
+		if string(cell.ID) == a.initialPair.tenant {
+			other = cell
+		}
+	}
+	if other == nil || string(other.ID) == target {
+		t.Fatal("expected a separate tenant")
+	}
+	change := func(query string) {
+		t.Helper()
+		result, err := other.DB.SQL().ExecContext(ctx, query)
+		splitCheck(t, err)
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			t.Fatal("unexpected change to pending work")
+		}
+	}
+	clk := a.API.Clock.(*clock.Fake)
+	blocked := func() {
+		t.Helper()
+		exchange(subject, group, false)
+		// Refill the ordinary per-source budget after each rejected flow.
+		clk.Advance(time.Minute)
+	}
+	change(`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms)
+		VALUES('login-test','test','login-test','host','test','running',10,1,1)`)
+	blocked()
+	change(`UPDATE jobs SET state='queued' WHERE id='login-test'`)
+	change(`INSERT INTO steps(job_id,seq,name,state,idempotency_key,outcome,next_run_ms)
+		VALUES('login-test',0,'check','unknown','login-test/check','unknown',10)`)
+	blocked()
+	change(`UPDATE steps SET state='retry',outcome='failed_retryable',next_run_ms=11 WHERE job_id='login-test'`)
+	blocked()
+	change(`UPDATE steps SET next_run_ms=10 WHERE job_id='login-test'`)
+	if other.idleForSuspension(ctx) {
+		t.Fatal("scheduled work must still block suspension")
+	}
 	guest := login(subject, group)
+	change(`DELETE FROM steps WHERE job_id='login-test' AND state='retry' AND outcome='failed_retryable' AND next_run_ms=10`)
+	change(`DELETE FROM jobs WHERE id='login-test' AND state='queued' AND next_run_ms=10`)
 	user, session, err := a.Auth.AuthenticateSession(ctx, guest.Value)
 	splitCheck(t, err)
 	if !authn.IsSplitSAMLUser(user) || user.Role != "viewer" || session.PlatformAdmin || session.ActiveTenantID != target || len(session.TenantIDs) != 1 {
@@ -267,7 +313,6 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 	detail(guest.Value, false)
 	// A verified loss of assignment revokes the viewer. An explicit local
 	// recovery must never revive a cookie or silently grant a different role.
-	clk := a.API.Clock.(*clock.Fake)
 	clk.Advance(time.Minute)
 	exchange(subject, idfixture.UUID(99), false)
 	directoryAdmin := guest
