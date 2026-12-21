@@ -2772,8 +2772,16 @@ paths:
                   version: {type: integer, minimum: 0}
                   active: {type: boolean}
                   callback: {type: string, format: uri}
+        '401':
+          $ref: '#/components/responses/Error'
         '403':
-          description: The local platform administrator role or registered address was refused.
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
     post:
       summary: Configure Microsoft SAML group assignments as a local platform administrator
       operationId: post_tenants_saml
@@ -2818,12 +2826,27 @@ paths:
       responses:
         '200':
           description: The new settings version and active state.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [version, active]
+                properties:
+                  version: {type: integer, minimum: 1}
+                  active: {type: boolean}
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
-          description: A current administrator session and password are required.
+          $ref: '#/components/responses/Error'
         '403':
-          description: The platform role or browser binding was refused.
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
         '409':
-          description: Version conflict or invalid configuration.
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/v1/tenants/rename:
     post:
       summary: Rename an active or suspended tenant as a local platform administrator

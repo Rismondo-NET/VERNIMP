@@ -122,6 +122,10 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	w.exercised[create] = exerciseTenantCreate(t).exercised[create]
 	stateKey := "POST " + tenantStateURL
 	w.exercised[stateKey] = exerciseTenantState(t).exercised[stateKey]
+	saml := exerciseTenantSAMLConfiguration(t)
+	for _, key := range []string{"GET " + tenantSAMLURL, "POST " + tenantSAMLURL} {
+		w.exercised[key] = saml.exercised[key]
+	}
 	registry := exerciseTenantRegistry(t)
 	for _, key := range []string{"GET /api/v1/tenants", "POST /api/v1/tenants/rename", "POST /api/v1/tenants/retention"} {
 		w.exercised[key] = registry.exercised[key]

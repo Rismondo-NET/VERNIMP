@@ -10,6 +10,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/idfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/samldouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -182,6 +183,45 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 	post("certificates", all.ActiveTenantID, "{}", 403)
 	post("tenants/saml", all.ActiveTenantID, `{"disable":true,"expectedVersion":1}`, 403)
 	status(1, true)
+	for _, op := range []string{"create", "rename", "retention", "state"} {
+		post("tenants/"+op, all.ActiveTenantID, "{}", 403)
+	}
+	if admin.ActiveTenantID != all.ActiveTenantID {
+		t.Fatal("local and directory administrator sessions must read the same cell")
+	}
+	cell := a.API.SessionCell(ctx, all.ActiveTenantID)
+	q := cell.Service.DB.SQL()
+	ca := store.CAProfile{ID: store.NewID("ca"), Name: "Synthetic issuer", Environment: store.EnvStaging, DirectoryURL: "https://ca.example.test/directory", Created: a.API.Clock.Now()}
+	splitCheck(t, store.CreateCAProfile(ctx, q, ca))
+	makeCert := func(label string) string {
+		id := store.NewID("crt")
+		splitCheck(t, store.CreateCertificate(ctx, q, store.Certificate{ID: id, Name: label, Names: []string{label + ".example.test"}, CAProfileID: ca.ID, KeyPolicy: "ecdsa-p256", Environment: store.EnvStaging, RenewBeforeDays: 30, Created: a.API.Clock.Now(), DNSProfileIDs: []string{}, ACMEPreauthorizedOnly: true}))
+		return id
+	}
+	orig, rev := makeCert("original"), makeCert("revision")
+	splitCheck(t, store.LinkCertificateRevision(ctx, q, orig, rev))
+	detail := func(token string, local bool) {
+		t.Helper()
+		w := guestRequest(t, ctx, handler, origin, token)("GET", "certificates/"+orig, all.ActiveTenantID, "", 200)
+		var data struct {
+			ID            string
+			RevisionLinks []struct{ ID string }
+			Actions       map[string]struct{ Allowed bool }
+		}
+		splitCheck(t, json.Unmarshal(w.Body.Bytes(), &data))
+		action, ok := data.Actions["issue"]
+		if data.ID != orig || !ok || action.Allowed != local {
+			t.Fatal("wrong issue permission")
+		}
+		if local && (len(data.RevisionLinks) != 1 || data.RevisionLinks[0].ID != rev) {
+			t.Fatal("local admin did not see revision")
+		}
+		if !local && (len(data.RevisionLinks) != 0 || strings.Contains(w.Body.String(), rev)) {
+			t.Fatal("admin-only revision exposed")
+		}
+	}
+	detail(admin.Token, true)
+	detail(guest.Value, false)
 	config(1, true, password, 200)
 	status(2, false)
 	read("certificates", all.ActiveTenantID, 401)

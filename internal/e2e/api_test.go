@@ -90,6 +90,8 @@ var minimumRole = map[string]string{
 	"POST /api/v1/users":                              "admin",
 	"GET /api/v1/teams":                               "admin",
 	"GET /api/v1/tenants":                             "platform-admin",
+	"GET /api/v1/tenants/saml":                        "platform-admin",
+	"POST /api/v1/tenants/saml":                       "platform-admin",
 	"POST /api/v1/tenants/create":                     "platform-admin",
 	"POST /api/v1/tenants/rename":                     "platform-admin",
 	"POST /api/v1/tenants/retention":                  "platform-admin",
