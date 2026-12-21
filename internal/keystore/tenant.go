@@ -53,15 +53,33 @@ func checkPlatform(ctx context.Context, q store.Querier) error {
 // the platform file (including during preparation), never the combined file.
 func (k *Keystore) CreateTenantKey(ctx context.Context, platform *store.DB, id string) error {
 	return platform.Tx(ctx, func(tx *sql.Tx) error {
-		if err := checkPlatform(ctx, tx); err != nil {
-			return err
-		}
-		sl, err := k.newEnvelope(id, 1)
-		if err != nil {
-			return err
-		}
-		return store.CreateTenantKey(ctx, tx, id, 1, sl, k.Clock.Now())
+		return k.createTenantKeyTx(ctx, tx, id)
 	})
+}
+
+func (k *Keystore) createTenantKeyTx(ctx context.Context, tx *sql.Tx, id string) error {
+	if err := checkPlatform(ctx, tx); err != nil {
+		return err
+	}
+	sl, err := k.newEnvelope(id, 1)
+	if err != nil {
+		return err
+	}
+	return store.CreateTenantKey(ctx, tx, id, 1, sl, k.Clock.Now())
+}
+
+// CreateTenantVaultTx prepares a new cell under the registry transaction.
+// The caller must discard the vault before leaving the transaction.
+func (k *Keystore) CreateTenantVaultTx(ctx context.Context, tx *sql.Tx, id string) (*vault.Vault, error) {
+	if err := k.createTenantKeyTx(ctx, tx, id); err != nil {
+		return nil, err
+	}
+	keys, err := k.readKeys(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer keys.zero()
+	return keys.build()
 }
 
 type tenantKey struct {
