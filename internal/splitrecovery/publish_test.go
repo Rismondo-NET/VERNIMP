@@ -114,6 +114,7 @@ func TestPublishRoundTrip(t *testing.T) {
 }
 
 func TestPublishBindings(t *testing.T) {
+	t.Parallel()
 	ctx, f := t.Context(), readyPublish(t)
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()

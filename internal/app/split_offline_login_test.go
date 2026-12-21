@@ -16,12 +16,15 @@ import (
 
 func TestPrepareTenantSource(t *testing.T) {
 	t.Parallel()
+	password := store.NewID("test")
+	seed := prepareRegisterSite(t, password)
 	for _, mode := range []string{"first", "existing", "manual", "cancel", "wrong", "notempty", "wronguser", "active", "wrongprofile", "untrusted"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var s *site
-			pass := store.NewID("test")
+			pass := password
 			used := mode == "existing" || mode == "manual" || mode == "untrusted"
 			switch mode {
 			case "existing":
@@ -31,7 +34,7 @@ func TestPrepareTenantSource(t *testing.T) {
 				s, in, _ = manualSite(t)
 				pass = in.Password
 			default:
-				s = prepareRegisterSite(t, pass).copySite(t)
+				s = seed.copySite(t)
 			}
 			cfg := s.cfg
 			username := "admin"

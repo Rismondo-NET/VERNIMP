@@ -10,6 +10,7 @@ import (
 )
 
 func TestCompactDisputed(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{compactReservationFile, compactReceiptFile} {
 		for _, fault := range []string{"tag", "wrong purpose", "noncanonical", "different chain", "truncated", "oversized", "directory"} {
 			t.Run(name+"/"+fault, func(t *testing.T) {

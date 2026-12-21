@@ -60,6 +60,7 @@ func TestPublishConcurrent(t *testing.T) {
 }
 
 func TestPublishDuringPublication(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{publishReservationPending, publishReservationFile, publishReceiptPending, publishReceiptFile} {
 		receipt := name == publishReceiptPending || name == publishReceiptFile
 		faults := []string{"none", "predecessor lost"}

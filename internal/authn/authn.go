@@ -42,6 +42,7 @@ const (
 	argonTime    = 2
 	argonMemory  = 64 * 1024 // KiB
 	argonThreads = 4
+	argonSaltLen = 16
 	argonKeyLen  = 32
 )
 
@@ -85,11 +86,12 @@ func New(db *store.DB, clk clock.Clock, aud *audit.Writer) *Service {
 // NewForCell binds platform authentication to one cell's team grants.
 func NewForCell(platform, cell *store.DB, clk clock.Clock, aud *audit.Writer) *Service {
 	s := &Service{DB: platform, cellDB: cell, Clock: clk, Audit: aud, failures: map[string]*failure{}, hashing: make(chan struct{}, 4)}
-	// The hash that is checked for a name without a password has to take as
-	// long as a real one; its password is made up and forgotten.
-	unknown := make([]byte, 32)
-	_, _ = rand.Read(unknown)
-	s.dummy, _ = s.hash(vault.NewSecret(unknown))
+	// A missing password needs the full verification cost at login. There
+	// is no password to derive a key from at startup. Use a fresh salt and
+	// a random comparison value with the same format as a local credential.
+	var dummy [argonSaltLen + argonKeyLen]byte
+	rand.Read(dummy[:])
+	s.dummy = encodePasswordHash(dummy[:argonSaltLen], dummy[argonSaltLen:])
 	return s
 }
 
@@ -112,15 +114,19 @@ func (s *Service) combinedTx(ctx context.Context, fn func(*sql.Tx) error) error 
 }
 
 func (s *Service) hash(password vault.Secret) (string, error) {
-	salt := make([]byte, 16)
+	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
 	s.hashing <- struct{}{}
 	key := argon2.IDKey(password.Reveal(), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	<-s.hashing
+	return encodePasswordHash(salt, key), nil
+}
+
+func encodePasswordHash(salt, key []byte) string {
 	b := base64.RawStdEncoding
-	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, argonMemory, argonTime, argonThreads, b.EncodeToString(salt), b.EncodeToString(key)), nil
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, argonMemory, argonTime, argonThreads, b.EncodeToString(salt), b.EncodeToString(key))
 }
 
 func (s *Service) verify(encoded string, password vault.Secret) bool {

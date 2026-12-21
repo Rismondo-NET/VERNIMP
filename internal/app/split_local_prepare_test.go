@@ -35,9 +35,11 @@ func TestPrepareLocalConversion(t *testing.T) {
 		splitCheck(t, in.Launch.WriteConversion(t.Context(), cfg, clock.NewFake(time.UnixMilli(in.Now)), "0.1.37", in.Attempt, r, os.Stdout))
 		os.Exit(0)
 	}
+	t.Parallel()
 	for _, name := range []string{"new", "existing", "manual"} {
 		used := name != "new"
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			var s *site
 			var password string

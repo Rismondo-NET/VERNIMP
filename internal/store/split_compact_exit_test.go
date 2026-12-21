@@ -108,15 +108,7 @@ func runCompactExit(t *testing.T, stage string, code int) compactExitPin {
 // open, bypassing deferred closes. No interruption is inside a SQL statement.
 func compactExitWriter(t *testing.T, stage string) {
 	ctx := t.Context()
-	// This process runs only one exit case. Apply every migration locally,
-	// but materialize only the latest schema, not the upgrade-test snapshots.
-	latest, err := LatestSchemaVersion()
-	platformOK(t, err)
-	snaps, err := buildReferenceSnapshots([]int{latest})
-	platformOK(t, err)
-	data, err := emptySchemaFrom(snaps)
-	platformOK(t, err)
-	f := populateInactiveFixture(t, openStoreImage(t, data), openStoreImage(t, data))
+	f := newInactiveFixture(t)
 	path := f.db.Path()
 	lock, err := instancelock.AcquireOffline(path+".lock", nil)
 	platformOK(t, err)

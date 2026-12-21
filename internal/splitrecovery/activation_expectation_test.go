@@ -74,6 +74,7 @@ func (f activationFixture) expectedBytes(t *testing.T, receipt []byte) []byte {
 }
 
 func TestActivationExpectationRoundTrip(t *testing.T) {
+	t.Parallel()
 	for _, when := range []string{"at F", "later", "after deadline"} {
 		t.Run(when, func(t *testing.T) {
 			ctx, f := t.Context(), proposedActivation(t)

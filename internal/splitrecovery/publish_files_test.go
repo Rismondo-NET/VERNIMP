@@ -10,6 +10,7 @@ import (
 )
 
 func TestPublishPredecessors(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := publishFixture{confirmedCompact(t), [32]byte{1}, [32]byte{2}}
 	f.rejectPublish(t, ctx)
@@ -75,6 +76,7 @@ func TestPublishNoReconstruction(t *testing.T) {
 }
 
 func TestPublishDisputed(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{compactReceiptFile, publishReservationFile, publishReceiptFile} {
 		for _, fault := range []string{"tag", "wrong purpose", "noncanonical", "other pair", "truncated", "oversized", "directory"} {
 			t.Run(name+"/"+fault, func(t *testing.T) {

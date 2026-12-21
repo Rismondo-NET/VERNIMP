@@ -106,7 +106,7 @@ type initializedSiteSeed struct {
 // the default site configuration and captures the resulting closed database,
 // audit anchor and test KEK. Each test copies those bytes into its own isolated
 // t.TempDir so it opens a completely independent database without repeating
-// Init's Argon2id dummy hash and CA key generation on every test.
+// CA key generation on every test.
 var initializedSiteTemplate = sync.OnceValues(func() (initializedSiteSeed, error) {
 	dir, err := os.MkdirTemp("", "vernimp-app-init-")
 	if err != nil {

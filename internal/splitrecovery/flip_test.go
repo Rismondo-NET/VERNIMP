@@ -104,6 +104,7 @@ func TestFlipRoundTrip(t *testing.T) {
 }
 
 func TestFlipRequiredBindings(t *testing.T) {
+	t.Parallel()
 	v, w := intentVault(t, 1), testFlip(t)
 	for name, change := range map[string]func(*FlipWitness){
 		"order":                func(x *FlipWitness) { x.Ref.OrderSHA256 = [32]byte{} },

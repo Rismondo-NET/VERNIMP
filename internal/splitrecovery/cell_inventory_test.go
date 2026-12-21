@@ -7,11 +7,14 @@ import (
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 func cellInventoryDB(t *testing.T) *store.DB {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "fixture.db"))
+	path := filepath.Join(t.TempDir(), "fixture.db")
+	dbfixture.Seed(t, path)
+	db, err := store.Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

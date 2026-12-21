@@ -172,6 +172,7 @@ func TestRuntimeSlotBinding(t *testing.T) {
 }
 
 func TestRuntimeSlotDrift(t *testing.T) {
+	t.Parallel()
 	for _, fault := range []string{"gap", "extra", "replay", "old MAC", "sequence", "previous", "version", "consumption", "duplicate", "noncanonical", "enrollment"} {
 		t.Run(fault, func(t *testing.T) {
 			ctx, s := t.Context(), runtimeTestSlot(t)

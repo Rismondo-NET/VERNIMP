@@ -10,6 +10,7 @@ import (
 )
 
 func TestActivationExpectationDisputed(t *testing.T) {
+	t.Parallel()
 	for _, fault := range []string{"tag", "purpose", "noncanonical", "receipt without tag", "oversize", "directory", "altered publication", "different publication", "abort", "pending receipt", "claim"} {
 		t.Run(fault, func(t *testing.T) {
 			ctx, f := t.Context(), publishedActivation(t)

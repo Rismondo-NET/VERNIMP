@@ -74,6 +74,7 @@ func (f completionFixture) completionBytes(t *testing.T, activation []byte) []by
 }
 
 func TestCompletionExpectationRoundTrip(t *testing.T) {
+	t.Parallel()
 	for _, when := range []string{"at A", "later", "after deadline"} {
 		t.Run(when, func(t *testing.T) {
 			ctx, f := t.Context(), proposedCompletion(t)

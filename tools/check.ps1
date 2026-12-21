@@ -255,6 +255,26 @@ function Invoke-GoGroupBatch([string] $Root, [int] $PackageLimit) {
     Assert-CompletedPackages $components $completed
 }
 
+# Exercise the real parallel wrapper with a local stand-in for the Go runner.
+# The two workers must receive both the package plan and the diagnostic helper.
+function Test-GoGroupBatch {
+    function Invoke-GroupedGoTests([string] $Component) {
+        if ($testGroups[$Component].Count -ne 1 -or
+            (Get-GroupFailure 'synthetic' @() @()) -cne 'command') {
+            throw 'Missing parallel worker dependency.'
+        }
+        if ($Component -ceq 'broken') { throw 'Synthetic package failure.' }
+    }
+    $testGroups = [ordered]@{ first = @('a'); second = @('b') }
+    Invoke-GoGroupBatch $root 2 6>$null
+    $testGroups = [ordered]@{ first = @('a'); broken = @('b') }
+    try { Invoke-GoGroupBatch $root 2 6>$null } catch {
+        if ($_.Exception.Message -in 'Synthetic package failure.', 'Incomplete package results.') { return }
+        throw
+    }
+    throw 'Accepted a failed parallel package.'
+}
+
 # Test the inventory and the event checks with a synthetic Go command.
 function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
     $stubPackage = "example.invalid/internal/$Target"
@@ -373,6 +393,7 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
 }
 
 Invoke-Step 'Go test coverage and failure propagation' {
+    Test-GoGroupBatch
     $plan = @('app','authn')
     Assert-CompletedPackages $plan @('authn','app')
     foreach ($bad in @(), @('app'), @('app','app'), @('app','unknown'), @('APP','authn'), @('app','authn',1)) {

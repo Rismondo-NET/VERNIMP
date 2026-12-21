@@ -10,6 +10,7 @@ import (
 )
 
 func TestCompletionExpectationDisputed(t *testing.T) {
+	t.Parallel()
 	for _, fault := range []string{"tag", "domain", "noncanonical", "activation without tag", "oversize", "directory",
 		"activation tag", "other activation", "pending activation", "missing receipt", "abort", "claim"} {
 		t.Run(fault, func(t *testing.T) {
