@@ -210,14 +210,26 @@ func (v *Vault) Open(objectID, purpose string, sl Sealed) (Secret, error) {
 // Rewrap keeps the data key, but re-encrypts both boxes because both bind
 // the key version. Plaintext stays inside this call and is wiped on return.
 func (v *Vault) Rewrap(objectID, purpose string, sl Sealed) (Sealed, error) {
-	return v.rewrap(v, objectID, purpose, sl)
+	return v.rewrap(v, objectID, purpose, sl, false)
 }
 
 // RewrapTo transfers a sealed value to an independent key ring, preserving its
 // data key and binding. Version numbers are local to each ring: equal versions
 // still require two fresh boxes. The rings must share no keys, including
-// retained versions. Neither ring is modified or merged.
+// retained versions. Neither ring is modified or merged. Use ResealTo
+// across tenant boundaries, where old copies must not share the data key.
 func (v *Vault) RewrapTo(target *Vault, objectID, purpose string, sl Sealed) (Sealed, error) {
+	return v.transferTo(target, objectID, purpose, sl, false)
+}
+
+// ResealTo authenticates the original envelope and generates a new data
+// key under the destination ring. This does not revoke the old envelope
+// or rotate the credential inside it. The caller must drain both rings.
+func (v *Vault) ResealTo(target *Vault, objectID, purpose string, sl Sealed) (Sealed, error) {
+	return v.transferTo(target, objectID, purpose, sl, true)
+}
+
+func (v *Vault) transferTo(target *Vault, objectID, purpose string, sl Sealed, fresh bool) (Sealed, error) {
 	if v == nil || target == nil || v == target || sl.KeyVersion == 0 ||
 		v.current == 0 || target.current == 0 ||
 		v.keys[v.current].Len() != KeySize || target.keys[target.current].Len() != KeySize ||
@@ -233,10 +245,10 @@ func (v *Vault) RewrapTo(target *Vault, objectID, purpose string, sl Sealed) (Se
 			}
 		}
 	}
-	return v.rewrap(target, objectID, purpose, sl)
+	return v.rewrap(target, objectID, purpose, sl, fresh)
 }
 
-func (v *Vault) rewrap(target *Vault, objectID, purpose string, sl Sealed) (Sealed, error) {
+func (v *Vault) rewrap(target *Vault, objectID, purpose string, sl Sealed, fresh bool) (Sealed, error) {
 	kek, ok := v.keys[sl.KeyVersion]
 	if !ok {
 		return Sealed{}, ErrOpen
@@ -250,13 +262,22 @@ func (v *Vault) rewrap(target *Vault, objectID, purpose string, sl Sealed) (Seal
 	if v != target && len(dek) != KeySize {
 		return Sealed{}, ErrOpen
 	}
-	// The ciphertext is bound to the old key version in its associated data, so
-	// it is re-encrypted too (still under the same data key, fresh nonce).
+	// Authenticate the ciphertext against the source binding before either
+	// preserving the data key or sealing under a fresh one.
 	pt, err := gcmOpen(dek, sl.Ciphertext, oldAD)
 	if err != nil {
 		return Sealed{}, ErrOpen
 	}
 	defer zero(pt)
+	if fresh {
+		value := NewSecret(pt)
+		defer value.Zero()
+		result, err := target.Seal(objectID, purpose, value)
+		if err != nil {
+			return Sealed{}, ErrOpen
+		}
+		return result, nil
+	}
 	newAD := aad(objectID, purpose, target.current)
 	wrapped, err := gcmSeal(target.keys[target.current].Reveal(), dek, newAD)
 	if err != nil {

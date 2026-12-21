@@ -60,6 +60,35 @@ func refuseTransfer(t *testing.T, source, target *Vault, object, purpose string,
 	if !bytes.Equal(sl.WrappedDEK, wrapped) || !bytes.Equal(sl.Ciphertext, ciphertext) {
 		t.Fatal("refused transfer changed the input")
 	}
+	got, err = source.ResealTo(target, object, purpose, sl)
+	if err != ErrOpen || got.KeyVersion != 0 || got.WrappedDEK != nil || got.Ciphertext != nil ||
+		!bytes.Equal(sl.WrappedDEK, wrapped) || !bytes.Equal(sl.Ciphertext, ciphertext) {
+		t.Fatal("invalid reseal was accepted or changed input")
+	}
+}
+
+func TestResealToFreshDataKey(t *testing.T) {
+	for _, version := range []uint32{1, 2} {
+		source, target := transferVault(t, 1, nil), transferVault(t, version, nil)
+		before, want := transferSample(t, source)
+		previous := transferDEK(t, source, before)
+		for range 2 {
+			after, err := source.ResealTo(target, "object", "purpose", before)
+			if err != nil || after.KeyVersion != version {
+				t.Fatal("transfer failed")
+			}
+			current := transferDEK(t, target, after)
+			if bytes.Equal(previous, current) || bytes.Equal(transferDEK(t, source, before), current) {
+				t.Fatal("data key reused")
+			}
+			previous = current
+			got, err := target.Open("object", "purpose", after)
+			defer got.Zero()
+			if err != nil || !bytes.Equal(got.Reveal(), want.Reveal()) {
+				t.Fatal("value changed")
+			}
+		}
+	}
 }
 
 func TestRewrapToIndependentRings(t *testing.T) {
@@ -121,6 +150,10 @@ func TestRewrapToRetainedSource(t *testing.T) {
 	if err != nil || after.KeyVersion != 2 || !bytes.Equal(transferDEK(t, old, before), transferDEK(t, target, after)) {
 		t.Fatal("did not use the recorded source and active target versions")
 	}
+	fresh, err := source.ResealTo(target, "object", "purpose", before)
+	if err != nil || fresh.KeyVersion != 2 || bytes.Equal(transferDEK(t, old, before), transferDEK(t, target, fresh)) {
+		t.Fatal("reseal did not replace the retained data key")
+	}
 	source.Zero()
 	if source.AddKey(1, key) != nil {
 		t.Fatal("cannot restore retained version")
@@ -132,6 +165,11 @@ func TestRewrapToRetainedSource(t *testing.T) {
 	defer got.Zero()
 	if err != nil || !bytes.Equal(got.Reveal(), want.Reveal()) {
 		t.Fatal("target depends on source ring")
+	}
+	resealed, err := target.Open("object", "purpose", fresh)
+	defer resealed.Zero()
+	if err != nil || !bytes.Equal(resealed.Reveal(), want.Reveal()) {
+		t.Fatal("resealed value depends on source ring")
 	}
 }
 
