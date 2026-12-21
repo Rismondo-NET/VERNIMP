@@ -350,7 +350,9 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 		if err != nil {
 			return Answers{}, err
 		}
-		if prepareTenant && (s.Phase != pending && s.Phase != initialized || recorded.UpdateRepository != "") {
+		// A non-purging uninstall retains the preparation intent. Reinstall
+		// must still pass checkRemoved and keep maintenance disabled.
+		if prepareTenant && (s.Phase != pending && s.Phase != initialized && s.Phase != removed || recorded.UpdateRepository != "") {
 			return Answers{}, errTenantLayout
 		}
 		if explicit && (!reflect.DeepEqual(candidate, s.Answers) || !named.apply(recorded).equal(recorded)) {

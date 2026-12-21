@@ -115,6 +115,20 @@ Repair checks every exported file and all surviving files against the current st
 
 For a fresh installation use the [Linux installation guide](installation/README.md) with an answers file from the outset. Use the standard data directory and include both `"prepare_tenant_service": true` and `"update_repository": ""` for preflight and installation. The ordinary defaults enable an immediate update check and daily backups. Either can change the history required for conversion. With this option the installer starts only the combined server for bootstrap. It leaves the backup timer and updater units disabled, including when resuming interrupted setup. Confirm that the installer reports this. If you abandon the conversion, restore ordinary maintenance only after verifying that the installation is still combined and has no pending conversion.
 
+If setup was interrupted, resume with the original archive and recorded answers. An uninstall that keeps the data also keeps an unfinished preparation. Reinstall without changing the answers. Do not purge to clear the preparation flag. Check that the installer confirms the backup timer and updater remain disabled.
+
+To abandon preparation **before running tenant-prepare**, first confirm that installation completed, the combined server starts normally, no conversion was attempted and no update is pending. For the standard public update source, run the following as root. Use the installer's interactive `reconfigure` command to set `update_repository` to `Rismondo-NET/VERNIMP`, retaining the existing names and network settings. Review the proposed changes before confirming. Enable the updater service for boot without starting an update manually.
+
+```sh
+/opt/vernimp/current/vernimp-installer reconfigure
+systemctl enable vernimp-updater.service
+systemctl enable --now vernimp-updater.path vernimpd-backup.timer
+systemctl is-enabled vernimp-updater.service vernimp-updater.path vernimpd-backup.timer
+systemctl is-active vernimp-updater.path vernimpd-backup.timer
+```
+
+Verify readiness and check the next backup and update check. If conversion might have started, keep maintenance stopped and preserve the files for offline inspection.
+
 Complete administrator creation and stop at the sign-in screen. Do not sign in or start the setup guide. Check for pending work and follow the shutdown procedure below. Preserve an independently verified offline copy of the stopped database and anchor and separately protect the key. An ordinary backup command records an event and can disqualify this source. Select the `first` profile. If an update check, backup or sign-in has already happened, preserve the history and check eligibility before proceeding.
 
 Permanent certificate deletion is available only in combined mode. Tenant mode refuses both the confirmation and the deletion request. A pending deletion ledger also prevents a confirmed restart. Never remove a ledger to clear a refusal.

@@ -20,7 +20,7 @@ func TestFreshTenantPreparation(t *testing.T) {
 		giveAnswers(h, answers)
 		return h
 	}
-	check := func(h *fakeHost, out string) {
+	check := func(t *testing.T, h *fakeHost, out string) {
 		t.Helper()
 		if h.states[units[0]].active != "active" || !strings.Contains(out, "Automatic backups and updates are disabled") {
 			t.Fatal("missing startup or maintenance warning")
@@ -35,7 +35,7 @@ func TestFreshTenantPreparation(t *testing.T) {
 	h := fixture()
 	out, err := runHost(h, "", args...)
 	require(t, err)
-	check(h, out)
+	check(t, h, out)
 	for _, bad := range []string{`{"prepare_tenant_service":true}`, `{"prepare_tenant_service":true,"update_repository":"example/test"}`, `{"prepare_tenant_service":true,"update_repository":"","data_dir":"/srv/custom"}`} {
 		x := fixture()
 		giveAnswers(x, bad)
@@ -64,5 +64,26 @@ func TestFreshTenantPreparation(t *testing.T) {
 	}
 	out, err = runHost(x, "", args[:3]...)
 	require(t, err)
-	check(x, out)
+	check(t, x, out)
+
+	t.Run("retained after interruption", func(t *testing.T) {
+		y := fixture()
+		y.fail = stop + 1
+		if _, err := runHost(y, "", args...); !errors.Is(err, errInterrupt) {
+			t.Fatal("expected interruption before removal")
+		}
+		y.fail = 0
+		_, err := runHost(y, "", "uninstall")
+		require(t, err)
+		giveAnswers(y, `{"prepare_tenant_service":false}`)
+		if _, err := runHost(y, "", args...); err == nil {
+			t.Fatal("lost preparation after removal")
+		}
+		out, err := runHost(y, "", args[:3]...)
+		require(t, err)
+		check(t, y, out)
+		if y.initCount != 1 {
+			t.Fatal("initialized twice after retained uninstall")
+		}
+	})
 }
