@@ -98,6 +98,7 @@ export function browserCommands(socket, notify, timeout = 30000) {
 /** Network activity for one attached page. The harness replays events with a synthetic clock. */
 export function pageNetwork() {
   const inFlight = new Map();
+  let replies = 0;
   const loaders = new Map();
   const heldIds = new Set();
 
@@ -132,6 +133,7 @@ export function pageNetwork() {
   }
 
   function hasActiveRequest() {
+    if (replies) return true;
     for (const id of inFlight.keys()) if (!heldIds.has(id)) return true;
     return false;
   }
@@ -150,14 +152,21 @@ export function pageNetwork() {
     // Keep this request object, not just its ID. A redirect can reuse the
     // ID while the previous command is still awaiting its reply.
     const request = networkId && inFlight.get(networkId);
-    if (!request || request.claimed) return send();
-    request.claimed = true;
+    const duplicate = request?.claimed;
+    if (request) request.claimed = true;
+    replies++;
     try {
       return await send();
     } catch (error) {
       // Edge can discard the interception while the response is in transit.
       // Never retry it or forgive another protocol or page error.
-      if (!request.aborted || error.message !== 'Fetch.fulfillRequest: Invalid InterceptionId.') throw error;
+      if (error.message !== 'Fetch.fulfillRequest: Invalid InterceptionId.') throw error;
+      if (!duplicate && request?.aborted) return;
+      error.interceptionState = !request ? 'untracked' : duplicate ? 'duplicate'
+        : inFlight.get(networkId) === request ? 'active' : 'retired';
+      throw error;
+    } finally {
+      replies--;
     }
   }
 
@@ -270,7 +279,10 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       if (message.method === 'Network.requestWillBeSent') {
         state.requests.push({ url: p.request.url, method: p.request.method, headers: p.request.headers, body: p.request.postData });
       }
-      if (message.method === 'Fetch.requestPaused') handlePaused(p).catch((e) => state.problems.push('interception: ' + e.message));
+      if (message.method === 'Fetch.requestPaused') handlePaused(p).catch((e) => {
+        const detail = e.interceptionState ? ' (' + e.interceptionState + ')' : '';
+        state.problems.push('interception: ' + e.message + detail);
+      });
     };
     listeners.add(onMessage);
     for (const d of ['Page', 'Runtime', 'Log', 'Network']) await cdp(`${d}.enable`);
@@ -322,6 +334,9 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       clear() { state.problems = []; state.requests = []; },
       /** Interception rules: { match(url, method), fail | fulfill: {code, body} | rewrite(json) | holdResponse: Promise | requestHeaders: {name: value} }. */
       async rules(rules) {
+        // Let the previous fixture finish its replies before replacing handlers.
+        // A deliberately held response does not count as an active request.
+        if (intercepting) await waitForIdle();
         state.rules = rules;
         // After clearing the rules, pass requests through until the target closes.
         // Disabling Fetch can race with the continuation of an already-paused request.
@@ -331,6 +346,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
         }
       },
       async goto(url) {
+        if (intercepting) await waitForIdle();
         state.origin = new URL(url).origin;
         await cdp('Page.navigate', { url });
         await page.settle();
