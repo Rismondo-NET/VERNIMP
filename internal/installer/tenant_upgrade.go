@@ -45,6 +45,9 @@ const (
 	upgradeRollback = "rollback"
 	upgradeCancel   = "cancel"
 	upgradeConfirm  = "confirm"
+	// forwardOnly is read-only: it succeeds only if the old stop has been
+	// consumed for exactly this upgrade, so the way back is closed.
+	upgradeForwardOnly = "forward-only"
 
 	tenantStepLimit = time.Hour
 )
@@ -52,7 +55,7 @@ const (
 // tenantUpgradeVerb names the vernimpd command of one upgrade step.
 func tenantUpgradeVerb(step string) string {
 	switch step {
-	case upgradeStage, upgradeCommit, upgradeRollback, upgradeCancel, upgradeConfirm:
+	case upgradeStage, upgradeCommit, upgradeRollback, upgradeCancel, upgradeConfirm, upgradeForwardOnly:
 		return "tenant-upgrade-" + step
 	}
 	return ""
@@ -122,7 +125,7 @@ func approvedTenantUpgrade(args []string) bool {
 		return false
 	}
 	from, target, archive := args[n-4], args[n-3], args[n-2]
-	for _, step := range []string{upgradeStage, upgradeCommit, upgradeRollback, upgradeCancel, upgradeConfirm} {
+	for _, step := range []string{upgradeStage, upgradeCommit, upgradeRollback, upgradeCancel, upgradeConfirm, upgradeForwardOnly} {
 		if want := tenantUpgradeArgs(step, from, target, archive); want != nil && slices.Equal(args, want) {
 			return true
 		}
@@ -353,6 +356,11 @@ func (c *command) tenantUpgrade(ctx context.Context, h tenantUpgradeHost, arch s
 			backupVolume(h, tenantUpgradeCopy(s.Version, b.Version, media.identity.Archive)) != nil {
 			return errTenantLayout
 		}
+		// The copy directory is named by the archive alone. A non-empty one
+		// left by an earlier, rolled-back attempt is never reused.
+		if dir := tenantUpgradeCopy(s.Version, b.Version, media.identity.Archive); !c.emptyOrAbsent(dir) {
+			return fmt.Errorf("a cold copy of an earlier attempt with this archive exists in %s; keep it, move it aside within %s as root, then rerun", dir, tenantBackupRoot)
+		}
 		j = &tenantUpgradeState{Schema: 1, Phase: upgradePrepare, From: s.Version, FromManifest: s.Manifest,
 			Target: b.Version, Archive: media.identity.Archive, Manifest: media.manifest}
 		if err = c.writeTenantUpgrade(j); err != nil {
@@ -364,7 +372,12 @@ func (c *command) tenantUpgrade(ctx context.Context, h tenantUpgradeHost, arch s
 	if rollback {
 		return c.rollbackTenantUpgrade(ctx, h, arch, j)
 	}
-	if j.Phase == upgradeRollback || j.Phase == upgradeCancel {
+	if j.Phase == upgradeRollback {
+		if err = c.resumeForward(ctx, h, arch, b, j); err != nil {
+			return err
+		}
+	}
+	if j.Phase == upgradeCancel {
 		return errTenantRollbackOpen
 	}
 	if j.Phase == upgradePrepare || j.Phase == upgradeStage {
@@ -430,6 +443,29 @@ func (c *command) switchTenantUpgrade(ctx context.Context, h tenantUpgradeHost, 
 	}
 	if err = c.moveInstallation(h, s, j.Target, j.Manifest, files); err != nil {
 		return err
+	}
+	j.Phase = upgradeCommit
+	return c.writeTenantUpgrade(j)
+}
+
+// resumeForward leaves a refused rollback for the forward way only when the
+// new program, read-only, confirms the old stop was consumed for exactly this
+// upgrade. Before that the installation must still be the target in full.
+func (c *command) resumeForward(ctx context.Context, h tenantUpgradeHost, arch string, b *Bundle, j *tenantUpgradeState) error {
+	s, err := c.state()
+	if err != nil || s == nil || s.Version != j.Target || s.Manifest != j.Manifest ||
+		!c.tenantLayout(ctx, h, arch, true) || !c.sameUnits(b) {
+		return errTenantRollbackOpen
+	}
+	if link, err := h.inspect(current); err != nil || link.target != path.Join("releases", j.Target) {
+		return errTenantRollbackOpen
+	}
+	if _, err = placedRelease(h, arch, j.Target, j.Manifest); err != nil {
+		return errTenantRollbackOpen
+	}
+	if c.prepareUpgradeCopy(ctx, h, tenantUpgradeCopy(j.From, j.Target, j.Archive)) != nil ||
+		c.runUpgradeStep(ctx, h, upgradeForwardOnly, j) != nil {
+		return errTenantRollbackOpen
 	}
 	j.Phase = upgradeCommit
 	return c.writeTenantUpgrade(j)
@@ -550,4 +586,12 @@ func (c *command) finishTenantUpgrade(ctx context.Context, h tenantUpgradeHost) 
 		return errTenantUpgradeWrite
 	}
 	return nil
+}
+
+func (c *command) emptyOrAbsent(dir string) bool {
+	if _, err := c.host.inspect(dir); errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	empty, err := c.host.empty(dir)
+	return err == nil && empty
 }

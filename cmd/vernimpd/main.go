@@ -43,7 +43,8 @@ func main() {
 	case len(os.Args) > 1 && os.Args[1] == "tenant-recover-stop":
 		err = recoverTenantStop(ctx, os.Args[2:])
 	case len(os.Args) > 1 && (os.Args[1] == "tenant-upgrade-stage" || os.Args[1] == "tenant-upgrade-commit" ||
-		os.Args[1] == "tenant-upgrade-rollback" || os.Args[1] == "tenant-upgrade-confirm" || os.Args[1] == "tenant-upgrade-cancel"):
+		os.Args[1] == "tenant-upgrade-rollback" || os.Args[1] == "tenant-upgrade-confirm" ||
+		os.Args[1] == "tenant-upgrade-forward-only" || os.Args[1] == "tenant-upgrade-cancel"):
 		err = runTenantUpgrade(ctx, os.Args[1:])
 	case len(os.Args) > 1 && (os.Args[1] == "tenant-export-stop" || os.Args[1] == "tenant-repair-stop"):
 		err = runTenantCopy(ctx, os.Args[1:])

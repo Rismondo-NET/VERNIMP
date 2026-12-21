@@ -169,6 +169,7 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 			return splitLocalProfile{}, false
 		}
 		hashes[hash] = true
+		acme.at(seq, hash)
 		switch action {
 		case "session.sign_in":
 			if signedIn || !splitLocalLoginDetail(detail) {

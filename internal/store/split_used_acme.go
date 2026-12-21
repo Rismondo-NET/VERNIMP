@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -37,7 +38,19 @@ type splitACMEHistory struct {
 	// A standing grant excluded a binding being paired; the next event
 	// must create exactly that binding.
 	excluding string
+	// The event being replayed, set by at().
+	seq  int
+	hash string
+	// A console backup the admin requested in the previous event; the next
+	// event must be its backup.created naming exactly that chain head.
+	backupSeq        int
+	backupHash, inst string
+	backups          []string
 }
+
+// at records the sequence and hash of the event about to be replayed. The
+// caller calls it for every event, also those other profiles replay.
+func (h *splitACMEHistory) at(seq int, hash string) { h.seq, h.hash = seq, hash }
 
 type splitACMEObject struct {
 	Kind     string                     `json:"kind"`
@@ -49,6 +62,8 @@ type splitACMEObject struct {
 	Aband    int                        `json:"abandoned"` // ca_profile: acme.order.abandoned count
 	Approved string                     `json:"approved"`  // binding: approval spent for it
 	Ident    bool                       `json:"identified"`
+	// connection_profile: the pin list of the last connection.pins.* event.
+	Pins json.RawMessage `json:"pins,omitempty"`
 }
 
 type splitACMEApproval struct {
@@ -145,30 +160,37 @@ func splitACMEText(m map[string]json.RawMessage, key string) (string, bool) {
 	return s, json.Unmarshal(m[key], &s) == nil && len(m[key]) > 0 && m[key][0] == '"'
 }
 
-// splitACMEPrefixes names the ID form each created object type has.
-var splitACMEPrefixes = map[string]string{
-	"ca_profile": "ca_", "dns_profile": "dns_", "connection_profile": "con_",
-	"consumer": "cns_", "certificate": "crt_", "binding": "bnd_",
-}
-
-// splitACMECreated lists the exact detail members the reviewed creators
-// write. A connection profile with an assertion or fixed credential, a team
-// owner, a template, a replacement or an MCP origin has more members and is
-// refused.
-var splitACMECreated = map[string][]string{
-	"ca_profile":         {"catalogue", "directory_url", "eab", "environment", "name", "private_directory"},
-	"dns_profile":        {"environment", "name", "provider", "zones"},
-	"connection_profile": {"adapter", "environment", "host", "name", "port"},
-	"consumer":           {"adapter", "name"},
-	"certificate":        {"dns_plan", "dns_profiles", "environment", "name", "names"},
-	"binding":            {"certificate", "consumer", "first_delivery", "kind", "params", "receives_private_key"},
+// splitACMECreated names the ID prefix of each created object type and the
+// exact detail members its reviewed creator writes (lifecycle/objects.go).
+// A connection profile with an assertion or fixed credential, a team owner,
+// a template, a replacement or an MCP origin has more members and is refused.
+func splitACMECreated(kind string) (prefix string, members []string, ok bool) {
+	switch kind {
+	case "ca_profile":
+		return "ca_", []string{"catalogue", "directory_url", "eab", "environment", "name", "private_directory"}, true
+	case "dns_profile":
+		return "dns_", []string{"environment", "name", "provider", "zones"}, true
+	case "connection_profile":
+		return "con_", []string{"adapter", "environment", "host", "name", "port"}, true
+	case "consumer":
+		// doCreateConsumer always records the environment taken from the device.
+		return "cns_", []string{"adapter", "environment", "name"}, true
+	case "certificate":
+		return "crt_", []string{"dns_plan", "dns_profiles", "environment", "name", "names"}, true
+	case "binding":
+		return "bnd_", []string{"certificate", "consumer", "first_delivery", "kind", "params", "receives_private_key"}, true
+	}
+	return "", nil, false
 }
 
 // splitACMERefs lists what an object of each type names in its detail.
 // References must name an object created earlier in the history. A
 // certificate's CA and DNS profiles are bound through its row.
-var splitACMERefs = map[string][][2]string{
-	"binding": {{"consumer", "consumer"}, {"certificate", "certificate"}},
+func splitACMERefs(kind string) [][2]string {
+	if kind == "binding" {
+		return [][2]string{{"consumer", "consumer"}, {"certificate", "certificate"}}
+	}
+	return nil
 }
 
 // event applies one event in sequence order. The caller checked the hash
@@ -188,8 +210,11 @@ func (h *splitACMEHistory) event(actor, action, kind, id, outcome, detail string
 	if h.excluding != "" && action != "binding.created" && action != "approval.pairing_excluded" {
 		return false
 	}
+	if h.backupSeq != 0 && action != "backup.created" {
+		return false
+	}
 	if obj, ok := strings.CutSuffix(action, ".created"); ok && admin && obj == kind {
-		if _, known := splitACMECreated[kind]; known {
+		if _, _, known := splitACMECreated(kind); known {
 			return h.created(kind, id, detail, ts, prev)
 		}
 	}
@@ -236,6 +261,8 @@ func (h *splitACMEHistory) event(actor, action, kind, id, outcome, detail string
 		}
 		a.Expired, a.ExpTS = true, ts
 		return true
+	case "backup.requested", "backup.created":
+		return admin && kind == "instance" && h.backup(action, id, detail)
 	case "job.submitted":
 		return kind == "job" && h.jobSubmitted(actor, id, detail, ts, prev)
 	case "job.succeeded", "job.failed", "job.cancelled":
@@ -261,14 +288,15 @@ func (h *splitACMEHistory) event(actor, action, kind, id, outcome, detail string
 }
 
 func (h *splitACMEHistory) created(kind, id, detail string, ts, prev int64) bool {
-	if !splitAdminID(id, splitACMEPrefixes[kind]) || h.objects[id] != nil || len(h.objects) >= splitACMEMaxObjects {
+	prefix, members, known := splitACMECreated(kind)
+	if !known || !splitAdminID(id, prefix) || h.objects[id] != nil || len(h.objects) >= splitACMEMaxObjects {
 		return false
 	}
-	m, ok := splitACMEDetail(detail, splitACMECreated[kind])
+	m, ok := splitACMEDetail(detail, members)
 	if !ok {
 		return false
 	}
-	for _, ref := range splitACMERefs[kind] {
+	for _, ref := range splitACMERefs(kind) {
 		target, ok := splitACMEText(m, ref[0])
 		if o := h.objects[target]; !ok || o == nil || o.Kind != ref[1] {
 			return false
@@ -291,6 +319,38 @@ func (h *splitACMEHistory) created(kind, id, detail string, ts, prev int64) bool
 	}
 	h.objects[id] = o
 	h.order = append(h.order, id)
+	return true
+}
+
+// backup replays a console backup (lifecycle/console_backup.go and
+// backup.Create): backup.requested with an empty detail, immediately followed
+// by backup.created whose authenticated chain head is that request. A failed
+// or unconfirmed backup is refused. The instance is bound in rows.
+func (h *splitACMEHistory) backup(action, id, detail string) bool {
+	if !splitAdminID(id, "inst_") || h.spent != "" || h.excluding != "" {
+		return false
+	}
+	if action == "backup.requested" {
+		if h.backupSeq != 0 || detail != "{}" || h.seq < 2 {
+			return false
+		}
+		h.backupSeq, h.backupHash, h.inst = h.seq, h.hash, id
+		return true
+	}
+	m, ok := splitACMEDetail(detail, []string{"authenticated", "created_at", "head_hash", "head_rows", "head_seq", "name", "size_bytes"})
+	name, okName := splitACMEText(m, "name")
+	created, okCreated := splitACMEText(m, "created_at")
+	head, okHead := splitACMEText(m, "head_hash")
+	var seq, rows, size int64
+	if !ok || !okName || !okCreated || !okHead || h.backupSeq == 0 || h.seq != h.backupSeq+1 || id != h.inst ||
+		string(m["authenticated"]) != "true" || json.Unmarshal(m["head_seq"], &seq) != nil || json.Unmarshal(m["head_rows"], &rows) != nil ||
+		json.Unmarshal(m["size_bytes"], &size) != nil || seq != int64(h.backupSeq) || rows != seq || head != h.backupHash ||
+		size <= 0 || created == "" || !strings.HasPrefix(name, "vernimp-"+id+"-") || !strings.HasSuffix(name, ".vbackup") ||
+		strings.ContainsAny(name, `/\:`) || len(name) > 255 {
+		return false
+	}
+	h.backups = append(h.backups, id)
+	h.backupSeq, h.backupHash, h.inst = 0, "", ""
 	return true
 }
 
@@ -415,7 +475,9 @@ func (h *splitACMEHistory) system(action, kind, id, detail string, ts, prev int6
 		o := h.orders[order]
 		key := [2]string{order, name}
 		r := h.records[key]
-		if !ok || !okName || name == "" || o == nil || o.State != "" {
+		// The issuer removes the challenge records after version.issued
+		// (acme/issuer.go), so a removal may follow the order becoming valid.
+		if !ok || !okName || name == "" || o == nil || o.State != "" && (action == "dns.record.created" || o.State != "valid") {
 			return false
 		}
 		if action == "dns.record.created" {
@@ -456,6 +518,32 @@ func (h *splitACMEHistory) system(action, kind, id, detail string, ts, prev int6
 			return false
 		}
 		h.deploys[id] = true
+	case "acme.caa.unchecked":
+		// preflightCAA warns about names it could not check, during the
+		// certificate's open issue job. Nothing else is written with it.
+		m, ok := splitACMEDetail(detail, []string{"job", "warnings"})
+		job, _ := splitACMEText(m, "job")
+		var warnings []string
+		j := h.jobs[job]
+		if !ok || object("certificate") == nil || j == nil || j.State != "" || j.Subject != id || j.Type != "certificate" ||
+			json.Unmarshal(m["warnings"], &warnings) != nil || len(warnings) == 0 || len(warnings) > 100 {
+			return false
+		}
+	case "connection.pins.handover", "connection.pins.replaced":
+		// The deployer accepts a further management key and then retires the
+		// old one while a delivery replaces the device's own certificate.
+		o := object("connection_profile")
+		m, ok := splitACMEDetail(detail, []string{"pins"})
+		var pins []string
+		if o == nil || !ok || json.Unmarshal(m["pins"], &pins) != nil || len(pins) == 0 || len(pins) > 16 || !h.delivering() {
+			return false
+		}
+		for i, pin := range pins {
+			if len(pin) != 64 || strings.Trim(pin, "0123456789abcdef") != "" || slices.Contains(pins[:i], pin) {
+				return false
+			}
+		}
+		o.Pins = m["pins"]
 	case "binding.probed":
 		return object("binding") != nil && splitACMEBounded(detail)
 	case "connection_profile.device_identified":
@@ -470,6 +558,16 @@ func (h *splitACMEHistory) system(action, kind, id, detail string, ts, prev int6
 		return false
 	}
 	return true
+}
+
+// delivering reports an open delivery job.
+func (h *splitACMEHistory) delivering() bool {
+	for _, j := range h.jobs {
+		if j.State == "" && j.Type == "deployment" {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *splitACMEHistory) splitACMEOrderFor(m map[string]json.RawMessage, cert string) *splitACMEOrder {
@@ -506,7 +604,7 @@ func splitACMEBounded(detail string) bool {
 // finish closes the replay: every job, order and record reached its end and
 // no approval spend is left without its job or binding.
 func (h *splitACMEHistory) finish() bool {
-	if h.spent != "" || h.excluding != "" {
+	if h.spent != "" || h.excluding != "" || h.backupSeq != 0 {
 		return false
 	}
 	for _, j := range h.jobs {
@@ -559,8 +657,10 @@ func splitACMEOwned(id, owner, purpose string) string {
 
 // Each query compares one table with the history list passed as ?1 and
 // requires that every row matches exactly one history entry and vice versa.
-var splitACMERows = map[string]string{
-	"ca_profiles": `WITH h AS (SELECT value v FROM json_each(?1))
+func splitACMERowsSQL(table string) string {
+	switch table {
+	case "ca_profiles":
+		return `WITH h AS (SELECT value v FROM json_each(?1))
 	SELECT (SELECT count(*) FROM main.ca_profiles WHERE source='acme')=(SELECT count(*) FROM h)
 	AND NOT EXISTS(SELECT 1 FROM main.ca_profiles WHERE source NOT IN ('acme','manual'))
 	AND (SELECT count(*) FROM h JOIN main.ca_profiles c ON c.id=json_extract(h.v,'$.id') COLLATE BINARY
@@ -578,22 +678,24 @@ var splitACMERows = map[string]string{
 		AND (c.account_key_secret_id='' OR ` + "ACCOUNTKEY" + `)
 		AND (c.eab_hmac_secret_id='' OR ` + "EABKEY" + `)
 		AND typeof(c.created_ms)='integer' AND c.created_ms BETWEEN json_extract(h.v,'$.prev') AND json_extract(h.v,'$.ts')
-	)=(SELECT count(*) FROM h)`,
+	)=(SELECT count(*) FROM h)`
 
-	"dns_profiles": `WITH h AS (SELECT value v FROM json_each(?1))
+	case "dns_profiles":
+		return `WITH h AS (SELECT value v FROM json_each(?1))
 	SELECT (SELECT count(*) FROM main.dns_profiles)=(SELECT count(*) FROM h)
 	AND (SELECT count(*) FROM h JOIN main.dns_profiles p ON p.id=json_extract(h.v,'$.id') COLLATE BINARY
 		WHERE typeof(p.id)='text' AND p.name=json_extract(h.v,'$.d.name') COLLATE BINARY
 		AND p.provider=json_extract(h.v,'$.d.provider') COLLATE BINARY
 		AND p.environment=json_extract(h.v,'$.d.environment')
-		AND json_valid(p.zones) AND json(p.zones)=json(json_extract(h.v,'$.d.zones'))
+		AND json_valid(p.zones) AND json(p.zones)=(h.v -> '$.d.zones')
 		AND (p.allow_loopback=0 OR p.environment='lab') AND p.status='ok' AND p.status_detail=''
 		AND (p.credential_secret_id='' OR ` + "DNSKEY" + `)
 		AND typeof(p.created_ms)='integer' AND p.created_ms BETWEEN json_extract(h.v,'$.prev') AND json_extract(h.v,'$.ts')
-	)=(SELECT count(*) FROM h)`,
+	)=(SELECT count(*) FROM h)`
 
 	// A device profile dialled by host and port with a plain device token.
-	"connection_profiles": `WITH h AS (SELECT value v FROM json_each(?1))
+	case "connection_profiles":
+		return `WITH h AS (SELECT value v FROM json_each(?1))
 	SELECT (SELECT count(*) FROM main.connection_profiles)=(SELECT count(*) FROM h)
 	AND (SELECT count(*) FROM h JOIN main.connection_profiles p ON p.id=json_extract(h.v,'$.id') COLLATE BINARY
 		WHERE typeof(p.id)='text' AND p.name=json_extract(h.v,'$.d.name') COLLATE BINARY
@@ -603,29 +705,34 @@ var splitACMERows = map[string]string{
 		AND p.credential_certificate_pem='' AND p.connection_config IN ('{}','null')
 		AND (p.allow_loopback=0 OR p.environment='lab') AND p.status='ok' AND p.status_detail=''
 		AND (p.device_identity<>'')=json_extract(h.v,'$.identified')
+		AND json_valid(p.pins) AND json_type(p.pins)='array'
+		AND (json_type(h.v,'$.pins') IS NULL OR json(p.pins)=(h.v -> '$.pins'))
 		AND (p.auth_secret_id='' OR ` + "DEVICEKEY" + `)
 		AND typeof(p.created_ms)='integer' AND p.created_ms BETWEEN json_extract(h.v,'$.prev') AND json_extract(h.v,'$.ts')
-	)=(SELECT count(*) FROM h)`,
+	)=(SELECT count(*) FROM h)`
 
-	"consumers": `WITH h AS (SELECT value v FROM json_each(?1))
+	case "consumers":
+		return `WITH h AS (SELECT value v FROM json_each(?1))
 	SELECT (SELECT count(*) FROM main.consumers)=(SELECT count(*) FROM h)
 	AND (SELECT count(*) FROM h JOIN main.consumers c ON c.id=json_extract(h.v,'$.id') COLLATE BINARY
 		JOIN main.connection_profiles p ON p.id=c.connection_profile_id
 		WHERE typeof(c.id)='text' AND c.name=json_extract(h.v,'$.d.name') COLLATE BINARY
 		AND c.adapter=json_extract(h.v,'$.d.adapter') COLLATE BINARY AND c.adapter=p.adapter COLLATE BINARY
+		AND c.environment=json_extract(h.v,'$.d.environment')
 		AND c.environment=p.environment AND c.paused=0 AND c.config='{}' AND c.removed_name IS NULL AND c.owner_team_id IS NULL
 		AND typeof(c.created_ms)='integer' AND c.created_ms BETWEEN json_extract(h.v,'$.prev') AND json_extract(h.v,'$.ts')
-	)=(SELECT count(*) FROM h)`,
+	)=(SELECT count(*) FROM h)`
 
 	// Manual certificates are bound by their own profile.
-	"certificates": `WITH h AS (SELECT value v FROM json_each(?1))
+	case "certificates":
+		return `WITH h AS (SELECT value v FROM json_each(?1))
 	SELECT (SELECT count(*) FROM main.certificates c JOIN main.ca_profiles a ON a.id=c.ca_profile_id WHERE a.source='acme')=(SELECT count(*) FROM h)
 	AND (SELECT count(*) FROM h JOIN main.certificates c ON c.id=json_extract(h.v,'$.id') COLLATE BINARY
 		JOIN main.ca_profiles a ON a.id=c.ca_profile_id AND a.source='acme'
 		WHERE typeof(c.id)='text' AND c.name=json_extract(h.v,'$.d.name') COLLATE BINARY
-		AND json_valid(c.names) AND json(c.names)=json(json_extract(h.v,'$.d.names'))
+		AND json_valid(c.names) AND json(c.names)=(h.v -> '$.d.names')
 		AND c.environment=json_extract(h.v,'$.d.environment') AND c.environment=a.environment
-		AND json_valid(c.dns_profile_ids) AND coalesce(json(c.dns_profile_ids),'')=coalesce(json(json_extract(h.v,'$.d.dns_profiles')),'')
+		AND json_valid(c.dns_profile_ids) AND json(c.dns_profile_ids)=(h.v -> '$.d.dns_profiles')
 		AND NOT EXISTS(SELECT 1 FROM json_each(c.dns_profile_ids) d WHERE json_valid(c.dns_profile_ids) AND json_type(c.dns_profile_ids)='array'
 			AND NOT EXISTS(SELECT 1 FROM main.dns_profiles p WHERE p.id=d.value AND p.environment=c.environment))
 		AND typeof(c.renew_before_days)='integer' AND c.renew_before_days BETWEEN 0 AND 365
@@ -633,11 +740,12 @@ var splitACMERows = map[string]string{
 		AND c.owner_team_id IS NULL AND c.template_id IS NULL AND c.template_version_id IS NULL AND c.identity IS NULL
 		AND typeof(c.created_ms)='integer' AND c.created_ms BETWEEN json_extract(h.v,'$.prev') AND json_extract(h.v,'$.ts')
 		AND a.created_ms<=c.created_ms
-	)=(SELECT count(*) FROM h)`,
+	)=(SELECT count(*) FROM h)`
 
 	// A binding that hands over the private key or acts on production was
 	// paired with an approval spent for exactly this binding.
-	"bindings": `WITH h AS (SELECT value v FROM json_each(?1))
+	case "bindings":
+		return `WITH h AS (SELECT value v FROM json_each(?1))
 	SELECT (SELECT count(*) FROM main.bindings)=(SELECT count(*) FROM h)
 	AND NOT EXISTS(SELECT 1 FROM main.binding_switches)
 	AND (SELECT count(*) FROM h JOIN main.bindings b ON b.id=json_extract(h.v,'$.id') COLLATE BINARY
@@ -646,23 +754,24 @@ var splitACMERows = map[string]string{
 		AND b.certificate_id=json_extract(h.v,'$.d.certificate') COLLATE BINARY
 		AND b.connection_profile_id=n.connection_profile_id COLLATE BINARY AND n.environment=c.environment
 		AND b.kind=json_extract(h.v,'$.d.kind') COLLATE BINARY
-		AND json_valid(b.params) AND json(b.params)=json(json_extract(h.v,'$.d.params'))
+		AND json_valid(b.params) AND json(b.params)=(h.v -> '$.d.params')
 		AND b.first_delivery=json_extract(h.v,'$.d.first_delivery') COLLATE BINARY
 		AND json_valid(b.endpoints) AND json_type(b.endpoints)='array'
 		AND json_type(h.v,'$.d.receives_private_key') IN ('true','false')
 		AND ((json_extract(h.v,'$.d.receives_private_key')=0 AND c.environment<>'production')
 			OR json_extract(h.v,'$.approved')<>'')
 		AND typeof(b.created_ms)='integer' AND b.created_ms BETWEEN json_extract(h.v,'$.prev') AND json_extract(h.v,'$.ts')
-	)=(SELECT count(*) FROM h)`,
+	)=(SELECT count(*) FROM h)`
 
 	// Closed grants only. The split's own grant is checked by its phase.
-	"approvals": `WITH h AS (SELECT value v FROM json_each(?1))
+	case "approvals":
+		return `WITH h AS (SELECT value v FROM json_each(?1))
 	SELECT (SELECT count(*) FROM main.approvals WHERE action<>'activate_tenant_separation')=(SELECT count(*) FROM h)
 	AND (SELECT count(*) FROM h JOIN main.approvals a ON a.id=json_extract(h.v,'$.id') COLLATE BINARY
 		WHERE typeof(a.id)='text' AND a.kind=json_extract(h.v,'$.d.kind') AND a.action=json_extract(h.v,'$.d.action') COLLATE BINARY
 		AND a.certificate_id=json_extract(h.v,'$.d.certificate') COLLATE BINARY
-		AND json_valid(a.binding_ids) AND json(a.binding_ids)=json(json_extract(h.v,'$.d.bindings'))
-		AND json_valid(a.actions) AND json(a.actions)=json(json_extract(h.v,'$.d.actions'))
+		AND json_valid(a.binding_ids) AND json(a.binding_ids)=(h.v -> '$.d.bindings')
+		AND json_valid(a.actions) AND json(a.actions)=(h.v -> '$.d.actions')
 		AND a.created_by=?2 COLLATE BINARY AND a.auto=0 AND a.via='' AND a.superseded_by=''
 		AND typeof(a.created_ms)='integer' AND a.created_ms BETWEEN json_extract(h.v,'$.prev') AND json_extract(h.v,'$.ts')
 		AND typeof(a.expires_ms)='integer'
@@ -701,10 +810,11 @@ var splitACMERows = map[string]string{
 		AND NOT EXISTS(SELECT 1 FROM main.jobs j WHERE j.approval_id=a.id AND a.certificate_id<>''
 			AND j.subject_id<>a.certificate_id AND NOT EXISTS(SELECT 1 FROM main.deployments d
 				WHERE d.id=j.subject_id AND d.certificate_id=a.certificate_id))
-	)=(SELECT count(*) FROM h)`,
+	)=(SELECT count(*) FROM h)`
 
 	// Terminal jobs only, each submitted once, with the approval spent for it.
-	"jobs": `WITH h AS (SELECT value v FROM json_each(?1))
+	case "jobs":
+		return `WITH h AS (SELECT value v FROM json_each(?1))
 	SELECT (SELECT count(*) FROM main.jobs)=(SELECT count(*) FROM h)
 	AND (SELECT count(*) FROM h JOIN main.jobs j ON j.id=json_extract(h.v,'$.id') COLLATE BINARY
 		WHERE typeof(j.id)='text' AND j.kind=json_extract(h.v,'$.kind') COLLATE BINARY
@@ -716,9 +826,10 @@ var splitACMERows = map[string]string{
 	)=(SELECT count(*) FROM h)
 	AND NOT EXISTS(SELECT 1 FROM main.steps s LEFT JOIN main.jobs j ON j.id=s.job_id
 		WHERE j.id IS NULL OR s.state NOT IN ('succeeded','failed_terminal','pending'))
-	AND NOT EXISTS(SELECT 1 FROM main.journal l LEFT JOIN main.jobs j ON j.id=l.job_id WHERE j.id IS NULL)`,
+	AND NOT EXISTS(SELECT 1 FROM main.journal l LEFT JOIN main.jobs j ON j.id=l.job_id WHERE j.id IS NULL)`
 
-	"acme_orders": `WITH h AS (SELECT value v FROM json_each(?1))
+	case "acme_orders":
+		return `WITH h AS (SELECT value v FROM json_each(?1))
 	SELECT (SELECT count(*) FROM main.acme_orders)=(SELECT count(*) FROM h)
 	AND (SELECT count(*) FROM h JOIN main.acme_orders o ON o.id=json_extract(h.v,'$.id') COLLATE BINARY
 		JOIN main.certificates c ON c.id=o.certificate_id JOIN main.ca_profiles a ON a.id=o.ca_profile_id AND a.source='acme'
@@ -728,18 +839,20 @@ var splitACMERows = map[string]string{
 		AND (o.key_secret_id='' OR ` + "ORDERKEY" + `)
 		AND typeof(o.created_ms)='integer' AND o.created_ms BETWEEN json_extract(h.v,'$.prev') AND json_extract(h.v,'$.ts')
 		AND typeof(o.updated_ms)='integer' AND o.updated_ms>=o.created_ms
-	)=(SELECT count(*) FROM h)`,
+	)=(SELECT count(*) FROM h)`
 
-	"dns_records": `WITH h AS (SELECT value v FROM json_each(?1))
+	case "dns_records":
+		return `WITH h AS (SELECT value v FROM json_each(?1))
 	SELECT (SELECT count(*) FROM main.dns_records)=(SELECT count(*) FROM h)
 	AND (SELECT count(*) FROM h JOIN main.dns_records r ON r.order_id=json_extract(h.v,'$.order') COLLATE BINARY
 		AND r.name=json_extract(h.v,'$.name') COLLATE BINARY
 		WHERE r.dns_profile_id=json_extract(h.v,'$.profile') COLLATE BINARY AND r.state='removed'
 		AND typeof(r.created_ms)='integer' AND typeof(r.updated_ms)='integer' AND r.updated_ms>=r.created_ms
-	)=(SELECT count(*) FROM h)`,
+	)=(SELECT count(*) FROM h)`
 
 	// An issued version holds its order's key and keeps the CA's record.
-	"versions": `WITH h AS (SELECT value v FROM json_each(?1))
+	case "versions":
+		return `WITH h AS (SELECT value v FROM json_each(?1))
 	SELECT (SELECT count(*) FROM main.versions v JOIN main.acme_orders o ON o.id=v.order_id)=(SELECT count(*) FROM h)
 	AND (SELECT count(*) FROM h JOIN main.versions v ON v.id=json_extract(h.v,'$.id') COLLATE BINARY
 		JOIN main.acme_orders o ON o.id=v.order_id AND o.state='valid' AND o.certificate_id=v.certificate_id
@@ -753,10 +866,11 @@ var splitACMERows = map[string]string{
 		AND typeof(v.not_before_ms)='integer' AND typeof(v.not_after_ms)='integer' AND v.not_before_ms<v.not_after_ms
 	)=(SELECT count(*) FROM h)
 	AND (SELECT count(*) FROM main.acme_orders WHERE state='valid')=(SELECT count(*) FROM h)
-	AND NOT EXISTS(SELECT 1 FROM main.renewal_info r LEFT JOIN main.versions v ON v.id=r.version_id WHERE v.id IS NULL)`,
+	AND NOT EXISTS(SELECT 1 FROM main.renewal_info r LEFT JOIN main.versions v ON v.id=r.version_id WHERE v.id IS NULL)`
 
 	// Finished deliveries of the history's versions to its bindings.
-	"deployments": `WITH h AS (SELECT value v FROM json_each(?1))
+	case "deployments":
+		return `WITH h AS (SELECT value v FROM json_each(?1))
 	SELECT (SELECT count(*) FROM main.deployments)=(SELECT count(*) FROM h)
 	AND (SELECT count(*) FROM h JOIN main.deployments d ON d.id=h.v COLLATE BINARY
 		JOIN main.versions v ON v.id=d.version_id AND v.certificate_id=d.certificate_id
@@ -772,7 +886,9 @@ var splitACMERows = map[string]string{
 		WHERE b.id IS NULL OR x.state NOT IN ('planned','bound','verified','restored'))
 	AND NOT EXISTS(SELECT 1 FROM main.deployment_binding_evidence x LEFT JOIN main.deployments d ON d.id=x.deployment_id WHERE d.id IS NULL)
 	AND NOT EXISTS(SELECT 1 FROM main.observations o LEFT JOIN main.deployments d ON d.id=o.deployment_id
-		LEFT JOIN main.bindings b ON b.id=o.binding_id WHERE d.id IS NULL OR b.id IS NULL)`,
+		LEFT JOIN main.bindings b ON b.id=o.binding_id WHERE d.id IS NULL OR b.id IS NULL)`
+	}
+	return ""
 }
 
 // The remaining stock tables carry no history of their own. They must be
@@ -781,13 +897,23 @@ const splitACMEClosed = `SELECT NOT EXISTS(SELECT 1 FROM main.alerts WHERE state
 	AND NOT EXISTS(SELECT 1 FROM main.alert_clearances c LEFT JOIN main.alerts a ON a.id=c.alert_id
 		WHERE a.id IS NULL OR c.user_id<>?1 COLLATE BINARY)
 	AND NOT EXISTS(SELECT 1 FROM main.ca_time_observations o LEFT JOIN main.ca_profiles a ON a.id=o.ca_profile_id
-		WHERE a.id IS NULL OR a.source<>'acme')`
+		WHERE a.id IS NULL OR a.source<>'acme')
+	AND NOT EXISTS(SELECT 1 FROM main.certificate_caa_evidence e LEFT JOIN main.certificates c ON c.id=e.certificate_id
+		LEFT JOIN main.ca_profiles a ON a.id=c.ca_profile_id
+		WHERE a.source IS NOT 'acme' OR typeof(e.checked_ms)<>'integer' OR e.checked_ms<c.created_ms
+			OR typeof(e.results)<>'text' OR NOT json_valid(e.results) OR json_type(e.results) NOT IN ('array','null'))
+	AND NOT EXISTS(SELECT 1 FROM json_each(?2) b WHERE b.value IS NOT (SELECT CASE r.role WHEN 'tenant' THEN r.platform_instance_id
+		ELSE (SELECT i.instance_id FROM main.instance i WHERE i.id=1) END FROM main.database_role r WHERE r.singleton=1) COLLATE BINARY)`
 
 // splitACMEStockTables are the tables an ACME stock may occupy. Their
 // counts come from this history or, for tables without their own events,
 // from rows the queries above have bound.
-var splitACMEStockTables = []string{"steps", "journal", "renewal_info", "deployment_bindings",
-	"deployment_binding_evidence", "observations", "alerts", "alert_clearances", "ca_time_observations"}
+// certificate_caa_evidence holds the last CAA preflight (acme/caa.go); it
+// is bound by splitACMEClosed to an ACME certificate of the history.
+func splitACMEStockTables() []string {
+	return []string{"certificate_caa_evidence", "steps", "journal", "renewal_info", "deployment_bindings",
+		"deployment_binding_evidence", "observations", "alerts", "alert_clearances", "ca_time_observations"}
+}
 
 func splitACMERowsQuery(table string) string {
 	key := splitACMEOwned
@@ -797,7 +923,7 @@ func splitACMERowsQuery(table string) string {
 		"DNSKEY", key("p.credential_secret_id", "p.id", "dns-credential"),
 		"DEVICEKEY", key("p.auth_secret_id", "p.id", "device-token"),
 		"ORDERKEY", key("o.key_secret_id", "o.id", "certificate-key"),
-	).Replace(splitACMERows[table])
+	).Replace(splitACMERowsSQL(table))
 }
 
 // rows binds the replayed history to the snapshot and records the counts
@@ -830,7 +956,9 @@ func (h *splitACMEHistory) rows(ctx context.Context, tx *sql.Tx, p *splitLocalPr
 			return false
 		}
 	}
-	if !inactiveCheck(ctx, tx, splitACMEClosed, h.admin) {
+	// A console backup names the installation: in the cell that is the
+	// platform's instance, recorded as the role's platform link.
+	if !inactiveCheck(ctx, tx, splitACMEClosed, h.admin, jsonString(append([]string{}, h.backups...))) {
 		return false
 	}
 	counts := map[string]int{
@@ -849,7 +977,7 @@ func (h *splitACMEHistory) rows(ctx context.Context, tx *sql.Tx, p *splitLocalPr
 		}
 	}
 	counts["versions"] = len(h.versions)
-	for _, table := range splitACMEStockTables {
+	for _, table := range splitACMEStockTables() {
 		var n int
 		if tx.QueryRowContext(ctx, `SELECT count(*) FROM main."`+table+`"`).Scan(&n) != nil {
 			return false

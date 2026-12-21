@@ -27,6 +27,8 @@ type tenantFixture struct {
 	// committed is the service's published new ready; lostAnswer makes a
 	// failed commit report an error after it took effect.
 	committed, lostAnswer bool
+	// consumed: a commit stopped between consuming the old stop and publishing.
+	consumed, consumeOnly bool
 }
 
 func (h *tenantFixture) runningFrom(string) error {
@@ -51,13 +53,22 @@ func (h *tenantFixture) tenantUpgrade(_ context.Context, args []string, _ time.D
 		}
 		return errors.New("not committed")
 	case "tenant-upgrade-rollback":
-		if h.committed {
+		if h.committed || h.consumed {
 			return errors.New("refused")
 		}
+	case "tenant-upgrade-forward-only":
+		if h.committed || h.consumed {
+			return nil
+		}
+		return errors.New("way back open")
 	}
 	var err error
 	if h.upgradeError != nil {
 		err = h.upgradeError(args)
+	}
+	if verb == "tenant-upgrade-commit" && h.consumeOnly {
+		h.consumed = true
+		return errors.New("interrupted after consuming")
 	}
 	if verb == "tenant-upgrade-commit" && (err == nil || h.lostAnswer) {
 		h.committed = true
@@ -451,7 +462,7 @@ func TestTenantUpgradeRefusals(t *testing.T) {
 func TestTenantUpgradeCommands(t *testing.T) {
 	t.Parallel()
 	sum := strings.Repeat("c", 64)
-	for _, step := range []string{upgradeStage, upgradeCommit, upgradeRollback, upgradeCancel, upgradeConfirm} {
+	for _, step := range []string{upgradeStage, upgradeCommit, upgradeRollback, upgradeCancel, upgradeConfirm, upgradeForwardOnly} {
 		args := tenantUpgradeArgs(step, "1.2.3", "1.2.4", sum)
 		_, err := hostCommandEnvironment("/usr/bin/systemd-run", args)
 		require(t, err)
@@ -546,7 +557,7 @@ func TestTenantUpgradeRollbackResumes(t *testing.T) {
 		t.Fatalf("resume rollback: %v (%s)", err, out)
 	}
 	want := []string{"tenant-upgrade-stage", "tenant-upgrade-commit", "tenant-upgrade-confirm", "tenant-upgrade-rollback",
-		"tenant-upgrade-confirm", "tenant-upgrade-rollback", "tenant-upgrade-cancel", "tenant-upgrade-cancel"}
+		"tenant-upgrade-forward-only", "tenant-upgrade-confirm", "tenant-upgrade-rollback", "tenant-upgrade-cancel", "tenant-upgrade-cancel"}
 	if !slices.Equal(upgradeVerbs(h), want) {
 		t.Fatalf("unexpected steps %v", upgradeVerbs(h))
 	}
@@ -596,5 +607,58 @@ func TestTenantUpgradeRollbackEdges(t *testing.T) {
 	}
 	if _, found := h.files[tenantUpgradeJournal]; found {
 		t.Fatal("journal left")
+	}
+}
+
+// B2: a commit consumed the old stop but did not publish; the refused
+// rollback leaves the forward way open only after the read-only proof.
+func TestTenantUpgradeForwardAfterRefusedRollback(t *testing.T) {
+	t.Parallel()
+	h, args := upgradeFixture(t, "1.2.4")
+	h.consumeOnly = true
+	if _, err := h.upgrade(args); err == nil || !h.consumed {
+		t.Fatal("expected an interrupted commit")
+	}
+	back := append(slices.Clone(args), "--rollback")
+	if _, err := h.upgrade(back); err == nil || h.files[current].target != "releases/1.2.4" {
+		t.Fatal("rollback not refused")
+	}
+	// Without proof, or with the target no longer in place, still blocked.
+	h.consumed = false
+	if _, err := h.upgrade(args); !errors.Is(err, errTenantRollbackOpen) {
+		t.Fatalf("forward without proof: %v", err)
+	}
+	h.consumed = true
+	h.states[units[0]] = unitState{active: "active", enabled: "disabled"}
+	asked := len(h.upgrades)
+	if _, err := h.upgrade(args); !errors.Is(err, errTenantRollbackOpen) || len(h.upgrades) != asked {
+		t.Fatal("forward step asked with a running service")
+	}
+	h.states[units[0]] = unitState{active: "inactive", enabled: "disabled"}
+	h.consumeOnly = false
+	out, err := h.upgrade(args)
+	want := []string{"tenant-upgrade-stage", "tenant-upgrade-commit", "tenant-upgrade-confirm", "tenant-upgrade-rollback",
+		"tenant-upgrade-forward-only", "tenant-upgrade-forward-only", "tenant-upgrade-commit"}
+	if err != nil || !slices.Equal(upgradeVerbs(h), want) || !h.committed {
+		t.Fatalf("forward: %v %v (%s)", err, upgradeVerbs(h), out)
+	}
+	if _, found := h.files[tenantUpgradeJournal]; found {
+		t.Fatal("journal left")
+	}
+}
+
+// A non-empty copy of an earlier, rolled-back attempt is never reused.
+func TestTenantUpgradeRefusesLeftoverCopy(t *testing.T) {
+	t.Parallel()
+	h, args := upgradeFixture(t, "1.2.4")
+	dir := tenantUpgradeCopy(testVersion, "1.2.4", args[6])
+	h.files[dir] = fakeEntry{fileState: fileState{mode: fs.ModeDir | 0700, owner: serviceOwner}}
+	h.files[dir+"/platform.db"] = fakeEntry{fileState: fileState{mode: 0600, owner: serviceOwner, links: 1}}
+	if _, err := h.upgrade(args); err == nil || len(h.upgrades) != 0 || len(h.writes) != 0 {
+		t.Fatalf("reused leftover copy: %v", err)
+	}
+	delete(h.files, dir+"/platform.db")
+	if out, err := h.upgrade(args); err != nil {
+		t.Fatalf("empty leftover: %v (%s)", err, out)
 	}
 }

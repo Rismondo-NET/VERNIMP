@@ -141,6 +141,13 @@ func checkTenantUpgrade(t *testing.T, l TenantLaunch, cfg Config, opt Options) (
 	splitCheck(t, os.WriteFile(cfg.Database, data, 0600))
 	refuse(l.UpgradedStop(ctx, cfg, clk, target, pkg))
 	unspent(l)
+	export := t.TempDir()
+	splitCheck(t, os.Chmod(export, 0700))
+	splitCheck(t, l.ExportStopped(ctx, cfg, clk, export, yes))
+	reject(l.CheckUpgradeForwardOnly(ctx, cfg, clk, target, pkg, yes))
+	refuse(l.CommitTenantUpgrade(ctx, cfg, clk, target, pkg, t.TempDir(), yes))
+	splitCheck(t, l.RollbackTenantSchema(ctx, cfg, clk, target, pkg, yes))
+	unspent(l)
 
 	// Lose the lock right before consumption. The record may remain, the
 	// old stop stays pending, and a retry reuses the identical record.
@@ -192,10 +199,15 @@ func checkTenantUpgrade(t *testing.T, l TenantLaunch, cfg Config, opt Options) (
 		t.Fatal("successor record missing before consumption")
 	}
 	splitCheck(t, os.Rename(successor, successor+".held"))
+	reject(l.CheckUpgradeForwardOnly(ctx, cfg, clk, target, pkg, yes))
 	refuse(l.CompleteUpgrade(ctx, cfg, clk, target, pkg, yes))
 	splitCheck(t, os.Rename(successor+".held", successor))
 	reject(l.CheckRestart(ctx, cfg, clk))
-	next, err := l.CompleteUpgrade(ctx, cfg, clk, target, pkg, yes)
+	reject(l.RollbackTenantSchema(ctx, cfg, clk, target, pkg, yes))
+	reject(l.CheckUpgradeForwardOnly(ctx, cfg, clk, target, sha256.Sum256(nil), yes))
+	splitCheck(t, l.CheckUpgradeForwardOnly(ctx, cfg, clk, target, pkg, yes))
+	refuse(l.UpgradedStop(ctx, cfg, clk, target, pkg))
+	next, err := l.CommitTenantUpgrade(ctx, cfg, clk, target, pkg, export, yes)
 	splitCheck(t, err)
 	if records() != before+1 || filepath.Join(l.Records, stopRecordName(next)) != successor {
 		t.Fatal("completion did not publish the record written before consumption")
@@ -231,6 +243,9 @@ func checkTenantUpgrade(t *testing.T, l TenantLaunch, cfg Config, opt Options) (
 	}
 	upgraded := l
 	upgraded.Version, upgraded.Previous = target, next
+	splitCheck(t, l.CheckUpgradeForwardOnly(ctx, cfg, clk, target, pkg, yes))
+	splitCheck(t, upgraded.CheckUpgradeResult(ctx, cfg, clk, l.Version, pkg))
+	reject(upgraded.CheckUpgradeResult(ctx, cfg, clk, l.Version, sha256.Sum256(nil)))
 	splitCheck(t, upgraded.CheckLaunch(ctx, cfg, clk, target))
 	if upgraded.CheckLaunch(ctx, cfg, clk, l.Version) == nil {
 		t.Fatal("old program accepted the upgraded stop")
@@ -266,7 +281,10 @@ func checkTenantUpgrade(t *testing.T, l TenantLaunch, cfg Config, opt Options) (
 	}
 	splitCheck(t, upgraded.CheckRestart(ctx, cfg, clk))
 	refuse(upgraded.CompleteUpgrade(ctx, cfg, clk, "0.2.0", pkg3, yes))
-	third, err := upgraded.UpgradeStopped(ctx, cfg, clk, "0.2.0", pkg3, yes)
+	copy3 := t.TempDir()
+	splitCheck(t, os.Chmod(copy3, 0700))
+	splitCheck(t, upgraded.ExportStopped(ctx, cfg, clk, copy3, yes))
+	third, err := upgraded.CommitTenantUpgrade(ctx, cfg, clk, "0.2.0", pkg3, copy3, yes)
 	splitCheck(t, err)
 	if records() != before+1 {
 		t.Fatal("retry did not reuse the identical record")

@@ -60,6 +60,9 @@ func sourceSchema(ctx context.Context, path string, minimum int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if state.version == latest && !state.complete {
+		return 0, refuse("incomplete current schema", nil)
+	}
 	if err := file.recheck(); err != nil {
 		return 0, err
 	}

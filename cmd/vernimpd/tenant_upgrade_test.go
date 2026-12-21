@@ -13,7 +13,7 @@ func TestUpgradeAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range []string{"tenant-upgrade-confirm", "tenant-upgrade-rollback", "tenant-upgrade-commit"} {
+	for _, step := range []string{"tenant-upgrade-confirm", "tenant-upgrade-forward-only", "tenant-upgrade-rollback", "tenant-upgrade-commit"} {
 		args[0] = step
 		if v, err := parseTenantUpgrade(args, args[2]); err != nil || v != u {
 			t.Fatal("target operation does not match stage")

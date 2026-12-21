@@ -26,7 +26,7 @@ func parseTenantUpgrade(args []string, running string) (tenantUpgrade, error) {
 		if running != args[1] {
 			return tenantUpgrade{}, errTenantChild
 		}
-	case "tenant-upgrade-commit", "tenant-upgrade-rollback", "tenant-upgrade-confirm":
+	case "tenant-upgrade-commit", "tenant-upgrade-rollback", "tenant-upgrade-confirm", "tenant-upgrade-forward-only":
 		if running != args[2] {
 			return tenantUpgrade{}, errTenantChild
 		}

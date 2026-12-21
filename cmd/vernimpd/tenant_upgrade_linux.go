@@ -61,7 +61,7 @@ func runTenantUpgrade(ctx context.Context, args []string) error {
 	if err != nil || ctx == nil || ctx.Err() != nil {
 		return errTenantChild
 	}
-	commit := args[0] == "tenant-upgrade-commit" || args[0] == "tenant-upgrade-rollback" || args[0] == "tenant-upgrade-confirm"
+	commit := args[0] != "tenant-upgrade-stage" && args[0] != "tenant-upgrade-cancel"
 	if !u.installed(commit) || !operatorStorage(tenantMount) || !operatorStorage(tenantCopyMount) {
 		return errTenantChild
 	}
@@ -74,7 +74,7 @@ func runTenantUpgrade(ctx context.Context, args []string) error {
 
 func (u tenantUpgrade) execute(ctx context.Context, a serviceAuthority, verb string, commit bool) error {
 	claim := u.claimName()
-	if (verb == "tenant-upgrade-commit" || verb == "tenant-upgrade-confirm") && a.current(supervisorReady) {
+	if (verb == "tenant-upgrade-commit" || verb == "tenant-upgrade-confirm" || verb == "tenant-upgrade-forward-only") && a.current(supervisorReady) {
 		next, err := a.read(supervisorReady)
 		if err != nil || next.Version != u.to || !installedTenantLayout(next, a.path) {
 			return errTenantChild
@@ -172,6 +172,16 @@ func (u tenantUpgrade) execute(ctx context.Context, a serviceAuthority, verb str
 	}
 	if !stable() || !a.matches(claim, old) {
 		return errTenantChild
+	}
+	if verb == "tenant-upgrade-forward-only" {
+		held := func() bool {
+			return stable() && a.matches(claim, old) && (a.current(claim) ||
+				a.current(claim, supervisorNext) || a.current(claim, supervisorReady))
+		}
+		if old.CheckUpgradeForwardOnly(ctx, cfg, clk, u.to, u.archive, held) != nil {
+			return errTenantChild
+		}
+		return nil
 	}
 	digest, e := old.UpgradedStop(ctx, cfg, clk, u.to, u.archive)
 	if e != nil && guard() {

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -31,22 +32,23 @@ func (u *tenantUpgrade) readSchema() error {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if err != nil || !stopFileMode(st.Mode(), runtime.GOOS == "windows") || st.Size() != 64 {
+	if err != nil || !stopFileMode(st.Mode(), runtime.GOOS == "windows") || st.Size() != 96 {
 		return tenancy.ErrUnavailable
 	}
 	f, err := u.dir.Open(name)
 	if err != nil {
 		return tenancy.ErrUnavailable
 	}
-	var raw [64]byte
+	var raw [96]byte
 	info, e := f.Stat()
 	_, readErr := io.ReadFull(f, raw[:])
-	if errors.Join(e, readErr, f.Close()) != nil || !os.SameFile(info, st) || info.Size() != 64 {
+	if errors.Join(e, readErr, f.Close()) != nil || !os.SameFile(info, st) || info.Size() != int64(len(raw)) {
 		return tenancy.ErrUnavailable
 	}
 	sum := [32]byte(raw[:32])
-	mac, err := u.slot.Key.MAC("tenant-schema-v1", append(attempt[:], sum[:]...))
-	if err != nil || !hmac.Equal(mac, raw[32:]) {
+	stage := [32]byte(raw[32:64])
+	mac, err := u.slot.Key.MAC("tenant-schema-v1", append(attempt[:], raw[:64]...))
+	if err != nil || stage == [32]byte{} || !hmac.Equal(mac, raw[64:]) {
 		return tenancy.ErrUnavailable
 	}
 	got, err := u.records.read(u.dir, sum)
@@ -62,19 +64,19 @@ func (u *tenantUpgrade) readSchema() error {
 	if u.next.digest() != sum {
 		return tenancy.ErrUnavailable
 	}
-	u.schema = attempt
+	u.schema = stage
 	u.want = sum
 	return nil
 }
 
-func (u *tenantUpgrade) pinSchema(ctx context.Context, members []schemaswap.Member, guard func() bool) error {
+func (u *tenantUpgrade) pinSchema(ctx context.Context, members []schemaswap.Member, stage [32]byte, guard func() bool) error {
 	attempt := u.want
 	original, err := stopDirectoryInfo(u.dir)
 	if err != nil {
 		return tenancy.ErrUnavailable
 	}
 	for i, m := range members {
-		p := schemaswap.StagePath(m.Path, attempt)
+		p := schemaswap.StagePath(m.Path, stage)
 		info, e := os.Lstat(p)
 		if e != nil || !noStoppedSidecars(p) || ctx.Err() != nil {
 			return tenancy.ErrUnavailable
@@ -85,25 +87,32 @@ func (u *tenantUpgrade) pinSchema(ctx context.Context, members []schemaswap.Memb
 		}
 		u.next.Files[i].Main = sum
 	}
-	digest, err := writeStopRecord(u.dir, u.next)
-	if err != nil || !u.records.confirmLocal(original, digest) || digest != u.next.digest() || !guard() {
+	digest := u.next.digest()
+	if written, e := writeStopRecord(u.dir, u.next); e != nil || written != digest {
+		if _, e := u.records.read(u.dir, digest); e != nil {
+			return tenancy.ErrUnavailable
+		}
+	}
+	if !u.records.confirmLocal(original, digest) || !guard() {
 		return tenancy.ErrUnavailable
 	}
-	mac, e := u.slot.Key.MAC("tenant-schema-v1", append(attempt[:], digest[:]...))
+	body := append(digest[:], stage[:]...)
+	mac, e := u.slot.Key.MAC("tenant-schema-v1", append(attempt[:], body...))
 	if e != nil || len(mac) != 32 {
 		return tenancy.ErrUnavailable
 	}
 	// If power fails during the write, the original set is still intact.
 	// A partial file must never look like an exchange already started.
 	name := schemaReceipt(attempt)
-	f, e := u.dir.OpenFile(name+".pending", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	pending := name + "." + hex.EncodeToString(stage[:]) + ".pending"
+	f, e := u.dir.OpenFile(pending, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {
 		return tenancy.ErrUnavailable
 	}
-	n, werr := f.Write(append(digest[:], mac...))
-	if errors.Join(werr, f.Sync(), f.Close()) != nil || n != 64 || !guard() ||
-		!publishStoppedCopy(u.dir, name+".pending", name) || !syncStopDirectory(u.dir) || u.readSchema() != nil ||
-		u.schema != attempt || u.want != digest || !u.records.confirmLocal(original, digest) {
+	n, werr := f.Write(append(body, mac...))
+	if errors.Join(werr, f.Sync(), f.Close()) != nil || n != 96 || !guard() ||
+		!publishStoppedCopy(u.dir, pending, name) || !syncStopDirectory(u.dir) || u.readSchema() != nil ||
+		u.schema != stage || u.want != digest || !u.records.confirmLocal(original, digest) {
 		return tenancy.ErrUnavailable
 	}
 	return nil
@@ -165,17 +174,26 @@ func (l TenantLaunch) changeSchema(ctx context.Context, cfg Config, clk clock.Cl
 			return tenancy.ErrUnavailable
 		}
 		if schema == latest {
+			for _, m := range members[1:] {
+				if v, err := backup.TenantSourceSchema(ctx, m.Path); err != nil || v != latest {
+					return tenancy.ErrUnavailable
+				}
+			}
 			return nil
 		}
-		if schemaswap.Prepare(ctx, members, u.want, current) != nil {
+		// Before publication, only disposable copies may have changed.
+		// Never reuse a partially migrated copy or delete an unknown file.
+		// Once published, the authenticated receipt fixes the exact paths.
+		var stage [32]byte
+		if _, err := rand.Read(stage[:]); err != nil || schemaswap.Prepare(ctx, members, stage, current) != nil {
 			return tenancy.ErrUnavailable
 		}
 		cells := make(map[string]string, len(members)-1)
 		for i, m := range members[1:] {
-			cells[u.old.Files[i+1].Role.TenantID] = schemaswap.StagePath(m.Path, u.want)
+			cells[u.old.Files[i+1].Role.TenantID] = schemaswap.StagePath(m.Path, stage)
 		}
-		if !current() || backup.UpgradeTenantCopies(ctx, schemaswap.StagePath(members[0].Path, u.want), cells) != nil ||
-			!u.old.unchanged(pair) || !current() || u.pinSchema(ctx, members, current) != nil {
+		if !current() || backup.UpgradeTenantCopies(ctx, schemaswap.StagePath(members[0].Path, stage), cells) != nil ||
+			!u.old.unchanged(pair) || !current() || u.pinSchema(ctx, members, stage, current) != nil {
 			return tenancy.ErrUnavailable
 		}
 	}

@@ -272,6 +272,23 @@ func (l TenantLaunch) checkUpgraded(ctx context.Context, clk clock.Clock, u *ten
 // still matches the old stop under its locks after a full check. Publication
 // refuses a digest the slot has seen, so this can succeed at most once.
 func (l TenantLaunch) CompleteUpgrade(ctx context.Context, cfg Config, clk clock.Clock, target string, pkg [32]byte, guard func() bool) (next [32]byte, err error) {
+	return l.completeUpgrade(ctx, cfg, clk, target, pkg, guard, true)
+}
+
+// CheckUpgradeForwardOnly proves that this exact operation has already
+// consumed the predecessor. It never publishes or spends a stop.
+func (l TenantLaunch) CheckUpgradeForwardOnly(ctx context.Context, cfg Config, clk clock.Clock, target string, pkg [32]byte, guard func() bool) error {
+	if guard == nil || !guard() {
+		return tenancy.ErrUnavailable
+	}
+	if _, err := l.UpgradedStop(ctx, cfg, clk, target, pkg); err == nil && guard() {
+		return nil
+	}
+	_, err := l.completeUpgrade(ctx, cfg, clk, target, pkg, guard, false)
+	return err
+}
+
+func (l TenantLaunch) completeUpgrade(ctx context.Context, cfg Config, clk clock.Clock, target string, pkg [32]byte, guard func() bool, publish bool) (next [32]byte, err error) {
 	var zero [32]byte
 	if guard == nil || !l.upgradeArgs(ctx, cfg, clk, target, pkg) || !guard() {
 		return zero, tenancy.ErrUnavailable
@@ -313,8 +330,13 @@ func (l TenantLaunch) CompleteUpgrade(ctx context.Context, cfg Config, clk clock
 		return zero, tenancy.ErrUnavailable
 	}
 	original, err := stopDirectoryInfo(u.dir)
-	if err != nil || !u.records.confirmLocal(original, u.want) || !gap() || !guard() || !u.next.unchanged(pair) ||
-		u.slot.Publish(ctx, l.Previous, u.want) != nil || u.slot.CheckPendingAfter(ctx, l.Previous, u.want) != nil ||
+	if err != nil || !u.records.confirmLocal(original, u.want) || !gap() || !guard() || !u.next.unchanged(pair) {
+		return zero, tenancy.ErrUnavailable
+	}
+	if !publish {
+		return zero, nil
+	}
+	if u.slot.Publish(ctx, l.Previous, u.want) != nil || u.slot.CheckPendingAfter(ctx, l.Previous, u.want) != nil ||
 		!u.records.confirmLocal(original, u.want) || !u.next.unchanged(pair) {
 		return zero, tenancy.ErrUnavailable
 	}
