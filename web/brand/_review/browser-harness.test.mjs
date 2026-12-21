@@ -108,6 +108,33 @@ function networkFixture() {
   };
 }
 
+test('a late fulfillment is obsolete only when Edge cancelled that same request', async () => {
+  const invalid = 'Fetch.fulfillRequest: Invalid InterceptionId.';
+  for (const mode of ['cancelled', 'failed', 'other', 'missing', 'finished', 'redirect', 'unrelated', 'late', 'different error', 'duplicate']) {
+    const net = pageNetwork();
+    const start = () => net.observe('Network.requestWillBeSent', { requestId: 'target', frameId: 'main', loaderId: 'one' });
+    const cancel = () => net.observe('Network.loadingFailed', {
+      requestId: mode === 'other' ? 'other' : 'target',
+      canceled: mode !== 'failed', errorText: mode === 'unrelated' ? 'net::ERR_FAILED' : 'net::ERR_ABORTED',
+    });
+    start();
+    if (mode === 'late') cancel();
+    if (mode === 'duplicate') await net.fulfill('target', async () => {});
+    const failure = new Error(mode === 'different error' ? 'Fetch.fulfillRequest: Edge disconnected' : invalid);
+    let calls = 0;
+    const result = net.fulfill(mode === 'missing' ? undefined : 'target', async () => {
+      calls++;
+      if (mode === 'redirect') start();
+      if (mode === 'finished') net.observe('Network.loadingFinished', { requestId: 'target' });
+      else cancel();
+      throw failure;
+    });
+    if (mode === 'cancelled') await result;
+    else await assert.rejects(result, (error) => error === failure, mode);
+    assert.equal(calls, 1, mode);
+  }
+});
+
 test('a missing terminal event from a replaced document does not delay later settles', async () => {
   const page = networkFixture();
   page.commit('old');
