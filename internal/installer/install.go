@@ -146,6 +146,15 @@ func executable(name string) fs.FileMode {
 }
 
 func (c *command) copyRelease(b *Bundle) error {
+	if err := c.placeRelease(b); err != nil {
+		return err
+	}
+	return c.host.link(current, path.Join("releases", b.Version))
+}
+
+// placeRelease copies a verified bundle beside the current one without
+// switching to it. Existing files are compared, never overwritten.
+func (c *command) placeRelease(b *Bundle) error {
 	releaseDir := path.Join(releases, b.Version)
 	for _, d := range []string{optDir, releases, releaseDir} {
 		if err := c.host.mkdir(d, 0o755, rootOwner); err != nil {
@@ -183,7 +192,7 @@ func (c *command) copyRelease(b *Bundle) error {
 	if local.Digest() != b.Digest() {
 		return errors.New("the copied release does not match the verified source manifest")
 	}
-	return c.host.link(current, path.Join("releases", b.Version))
+	return nil
 }
 
 // RenderUnit adapts a release unit file to the recorded data directory. The

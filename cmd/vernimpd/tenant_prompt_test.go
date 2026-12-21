@@ -21,6 +21,9 @@ func TestTenantSetupArgs(t *testing.T) {
 		t.Fatal("valid selection")
 	}
 	args[7] = "existing"
+	if _, err := parseTenantSetup(append(args, "-installed")); err == nil {
+		t.Fatal("accepted nonstandard installed layout")
+	}
 	s, e = parseTenantSetup(args)
 	if e != nil || !s.used {
 		t.Fatal("existing profile")

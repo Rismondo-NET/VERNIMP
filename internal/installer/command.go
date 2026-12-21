@@ -36,6 +36,13 @@ const usage = `Usage: vernimp-installer COMMAND [flags]
   status        Report installed version, paths, systemd states and drift without writing.
   tenant-service Install the supervisor drop-in after offline conversion on Linux.
                  Requires stopped services and disabled triggers. Does not start the service.
+  tenant-upgrade Change an installed tenant service to a newer stable release with the same
+                 units (--archive FILE --expect-sha256 HEX, --signature FILE with signing keys,
+                 --release DIR defaults to the current directory). Run the target's installer.
+                 Requires stopped services, disabled triggers and /srv/vernimp-backup on its
+                 own volume. Rerun the same command to resume. Does not start the service.
+                 --rollback, with the same release and archive, returns an unfinished upgrade
+                 to the old release if the service confirms the way back is still open.
   reconfigure   Change allowed_hosts, public_url, update_repository and device_allow_cidrs
                 (--answers FILE, or a terminal), restarting vernimpd if it is running.
                 --answers also accepts the optional host policy scan_allow_cidrs.
@@ -95,7 +102,7 @@ func (c *command) run(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	f.SetOutput(io.Discard) // Unknown flag values may contain secrets; do not echo them.
 	var release, answerFile, arch, archive, expected, signature, pins, rotation string
-	var force, purge, rebindData, adopt, allowNameFirst, allowDev bool
+	var force, purge, rebindData, adopt, allowNameFirst, allowDev, rollback bool
 	switch name {
 	case "preflight", "install":
 		f.StringVar(&release, "release", ".", "")
@@ -113,6 +120,12 @@ func (c *command) run(ctx context.Context, args []string) error {
 	case "repair":
 		f.BoolVar(&rebindData, "rebind-data", false, "")
 	case "status", "tenant-service":
+	case "tenant-upgrade":
+		f.BoolVar(&rollback, "rollback", false, "")
+		f.StringVar(&release, "release", ".", "")
+		f.StringVar(&archive, "archive", "", "")
+		f.StringVar(&expected, "expect-sha256", "", "")
+		f.StringVar(&signature, "signature", "", "")
 	case "reconfigure":
 		f.StringVar(&answerFile, "answers", "", "")
 		f.BoolVar(&adopt, "adopt", false, "")
@@ -191,6 +204,9 @@ func (c *command) run(ctx context.Context, args []string) error {
 	}
 	if name == "tenant-service" {
 		return c.tenantService(ctx, i)
+	}
+	if name == "tenant-upgrade" {
+		return c.tenantUpgradeCommand(ctx, i, release, archive, expected, signature, rollback)
 	}
 	if name == "reconfigure" {
 		return c.reconfigure(ctx, reconfigureRequest{answers: answerFile, adopt: adopt, terminal: purgeTerminal(c.stdin), allowNameFirst: allowNameFirst})

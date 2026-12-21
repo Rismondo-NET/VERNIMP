@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -26,6 +27,9 @@ type splitStop struct {
 	Version string
 	ID      string
 	Files   []stoppedDatabase // platform, original, then tenants in ID order
+	// Offline version changes since the plan, oldest first. Omitted when
+	// empty so the canonical bytes of every earlier stop stay unchanged.
+	Upgrades []splitUpgrade `json:",omitempty"`
 }
 
 type stoppedDatabase struct {
@@ -110,7 +114,7 @@ func (a *App) stopMigrated(ctx context.Context) (stop splitStop, err error) {
 		return cells[i].ID < cells[j].ID
 	})
 	owners := append([]*App{a}, cells...)
-	stop = splitStop{splitRuntimeStore: pair.storage, First: pair.first, Version: pair.version, ID: store.NewID("stop")}
+	stop = splitStop{splitRuntimeStore: pair.storage, First: pair.first, Version: pair.version, ID: store.NewID("stop"), Upgrades: slices.Clone(pair.upgrades)}
 	for _, owner := range owners {
 		path := owner.DB.Path()
 		if info, e := os.Lstat(path); e != nil || !pair.matches(path, info) {

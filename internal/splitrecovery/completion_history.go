@@ -66,7 +66,7 @@ func readCompletionRecord(ctx context.Context, dir string, installation *vault.V
 	}
 	defer root.Close()
 	version := installation.CurrentVersion()
-	want, err := flipReservationBody(dir, version, w)
+	want, err := flipReservationBytes(dir, version, w, true)
 	if err != nil || forwardPrefix(root, "") != expectCompletion+1 {
 		return refuse()
 	}

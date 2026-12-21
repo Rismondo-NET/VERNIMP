@@ -29,9 +29,13 @@ type restartRefEnvelope struct {
 }
 
 func restartRefBody(dir string, version uint32, ref FlipRef) ([]byte, error) {
+	return restartRefBytes(dir, version, ref, false)
+}
+
+func restartRefBytes(dir string, version uint32, ref FlipRef, historical bool) ([]byte, error) {
 	digest := sha256.Sum256([]byte(dir))
 	// Reject direct aliases; hashes cannot prove physical storage isolation.
-	if !ref.validWith(digest, sha256.Sum256([]byte(filepath.Join(dir, restartRefFile))),
+	if !ref.validate(historical, digest, sha256.Sum256([]byte(filepath.Join(dir, restartRefFile))),
 		sha256.Sum256([]byte(filepath.Join(dir, restartRefPending)))) {
 		return nil, errRestartRef
 	}
@@ -119,7 +123,7 @@ func readRestartRef(root *os.Root, dir string, installation *vault.Vault, instal
 	if err != nil || json.Unmarshal(body, &env) != nil || env.Ref.Plan.InstallationID != installationID {
 		return FlipRef{}, errRestartRef
 	}
-	want, err := restartRefBody(dir, installation.CurrentVersion(), env.Ref)
+	want, err := restartRefBytes(dir, installation.CurrentVersion(), env.Ref, true)
 	if err != nil || !hmac.Equal(body, want) || !restartSlot(root, dir, restartRefFile) {
 		return FlipRef{}, errRestartRef
 	}

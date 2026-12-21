@@ -58,6 +58,38 @@ func checkStoppedRepair(t *testing.T, l TenantLaunch, cfg Config, clk clock.Cloc
 	}
 	splitCheck(t, l.ExportStopped(ctx, cfg, clk, dir, yes))
 	reject(l.ExportStopped(ctx, cfg, clk, dir, yes))
+	// The read-only revalidation accepts only the complete, unchanged copy.
+	splitCheck(t, l.CheckStoppedCopy(ctx, cfg, clk, dir, yes))
+	reject(l.CheckStoppedCopy(ctx, cfg, clk, dir, no))
+	reject(stale.CheckStoppedCopy(ctx, cfg, clk, dir, yes))
+	reject(l.CheckStoppedCopy(ctx, cfg, clk, private(), yes))
+	reject(l.CheckStoppedCopy(ctx, cfg, clk, partial, yes))
+	copied := filepath.Join(dir, "tenant-"+stop.Files[1].Role.TenantID+".db")
+	saved, err := os.ReadFile(copied)
+	splitCheck(t, err)
+	saved[len(saved)-1] ^= 1
+	splitCheck(t, os.WriteFile(copied, saved, 0600))
+	reject(l.CheckStoppedCopy(ctx, cfg, clk, dir, yes))
+	reject(l.CheckUpgradeSource(ctx, cfg, clk, dir, yes))
+	saved[len(saved)-1] ^= 1
+	splitCheck(t, os.WriteFile(copied, saved, 0600))
+	splitCheck(t, l.CheckStoppedCopy(ctx, cfg, clk, dir, yes))
+	// The schema-independent source check compares originals with the copy.
+	splitCheck(t, l.CheckUpgradeSource(ctx, cfg, clk, dir, yes))
+	reject(l.CheckUpgradeSource(ctx, cfg, clk, dir, no))
+	reject(stale.CheckUpgradeSource(ctx, cfg, clk, dir, yes))
+	reject(l.CheckUpgradeSource(ctx, cfg, clk, partial, yes))
+	original, err := os.ReadFile(cfg.Database + ".audit-anchor")
+	splitCheck(t, err)
+	original[0] ^= 1
+	splitCheck(t, os.WriteFile(cfg.Database+".audit-anchor", original, 0600))
+	reject(l.CheckUpgradeSource(ctx, cfg, clk, dir, yes))
+	original[0] ^= 1
+	splitCheck(t, os.WriteFile(cfg.Database+".audit-anchor", original, 0600))
+	splitCheck(t, os.WriteFile(cfg.Database+"-wal", nil, 0600))
+	reject(l.CheckUpgradeSource(ctx, cfg, clk, dir, yes))
+	splitCheck(t, os.Remove(cfg.Database+"-wal"))
+	splitCheck(t, l.CheckUpgradeSource(ctx, cfg, clk, dir, yes))
 	reject(repair())
 	files, err := os.ReadDir(dir)
 	splitCheck(t, err)

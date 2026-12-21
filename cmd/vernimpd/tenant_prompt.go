@@ -23,9 +23,9 @@ import (
 type tenantPrompt func(context.Context, string, bool) ([]byte, error)
 
 var (
-	errSetupPreflight = errors.New("tenant rehearsal stopped before sign-in. Check the terminal, profile, configuration, mount and writable temporary storage")
-	errSetupLogin     = errors.New("tenant rehearsal stopped during sign-in or backup. Inspect the stopped source, audit log and cold copy before any further action")
-	errSetupReview    = errors.New("tenant rehearsal stopped before approval. The sign-in and cold copy remain. Keep the installation offline")
+	errSetupPreflight = errors.New("tenant preparation stopped before sign-in. Check the terminal, profile, configuration, mount and writable temporary storage")
+	errSetupLogin     = errors.New("tenant preparation stopped during sign-in or backup. Inspect the stopped source, audit log and cold copy before any further action")
+	errSetupReview    = errors.New("tenant preparation stopped before approval. The sign-in and cold copy remain. Keep the installation offline")
 	errSetupUnknown   = errors.New("tenant conversion outcome unknown. Keep the service stopped and inspect the original and independent records. Do not retry")
 )
 
@@ -56,7 +56,7 @@ func tenantScratchReady(base string) bool {
 
 type tenantSetup struct {
 	config, root, cold string
-	used               bool
+	used, installed    bool
 }
 
 // Catch an occupied or incomplete layout before creating a session. The
@@ -91,6 +91,14 @@ func (s tenantSetup) vacant() bool {
 }
 
 func parseTenantSetup(args []string) (tenantSetup, error) {
+	installed := len(args) == 9 && args[8] == "-installed"
+	if installed {
+		args = args[:8]
+		if args[1] != tenantConfigPath || args[3] != tenantMount ||
+			filepath.Dir(args[5]) != tenantCopyMount || !tenantCopyName.MatchString(filepath.Base(args[5])) {
+			return tenantSetup{}, errTenantChild
+		}
+	}
 	if len(args) != 8 || args[0] != "-config" || args[2] != "-root" || args[4] != "-cold" || args[6] != "-profile" ||
 		args[7] != "first" && args[7] != "existing" {
 		return tenantSetup{}, errTenantChild
@@ -107,7 +115,7 @@ func parseTenantSetup(args []string) (tenantSetup, error) {
 	if inside(args[3], args[5]) || inside(args[5], args[3]) || inside(args[3], args[1]) || inside(args[5], args[1]) {
 		return tenantSetup{}, errTenantChild
 	}
-	return tenantSetup{args[1], args[3], args[5], args[7] == "existing"}, nil
+	return tenantSetup{args[1], args[3], args[5], args[7] == "existing", installed}, nil
 }
 
 func (s tenantSetup) attempt() string {

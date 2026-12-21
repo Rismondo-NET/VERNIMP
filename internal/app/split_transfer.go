@@ -18,10 +18,12 @@ func transferSplitSecrets(ctx context.Context, source, writer *sql.Tx, installat
 		return tenancy.ErrUnavailable
 	}
 	plan, err := store.ReadSplitSecretPlan(ctx, source)
-	if err != nil || !sameSplitEnvelopes(ctx, source, writer, plan) || !checkSplitVersions(ctx, source, writer, plan, from) {
+	if err != nil || !sameSplitEnvelopes(ctx, source, writer, plan) || !checkSplitVersions(ctx, source, writer, plan, from) ||
+		!checkSplitACMEAccounts(ctx, source, writer, from) {
 		return tenancy.ErrUnavailable
 	}
-	if err := store.RewrapSplitSecrets(ctx, writer, installation, from, to); err != nil || !checkSplitVersions(ctx, source, writer, plan, to) {
+	if err := store.RewrapSplitSecrets(ctx, writer, installation, from, to); err != nil || !checkSplitVersions(ctx, source, writer, plan, to) ||
+		!checkSplitACMEAccounts(ctx, source, writer, to) {
 		return tenancy.ErrUnavailable
 	}
 	return nil

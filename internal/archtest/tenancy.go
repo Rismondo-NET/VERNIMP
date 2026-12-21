@@ -151,6 +151,8 @@ var storeOwners = map[storeOwner]string{
 	{"internal/app/tenant_directory_guest.go", "openGuestReader", "OpenReadOnly"}:             "fresh guest checks under admission and publication fences on pinned platform or cell files",
 
 	{"cmd/vernimpd/backup.go", "checkExternalBackup", "OpenReadOnly"}:                    "offline backup preflight",
+	{"internal/backup/upgrade_copies.go", "migrateCopy", "Open"}:                         "migrate an authenticated offline copy under the supervisor lock",
+	{"internal/backup/upgrade_copies.go", "inspectCopy", "OpenSnapshot"}:                 "verify a closed offline copy before and after the schema step",
 	{"internal/backup/backup.go", "Create", "OpenExisting"}:                              "back up an existing live installation without migrations",
 	{"internal/backup/backup.go", "describe", "OpenSnapshot"}:                            "read the backup manifest from the copy",
 	{"internal/backup/issuingca.go", "proveIssuingCAKeys", "OpenSnapshot"}:               "verify issuing keys against the snapshot",

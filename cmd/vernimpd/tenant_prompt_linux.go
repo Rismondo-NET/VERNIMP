@@ -42,16 +42,31 @@ func (s tenantSetup) prepare(ctx context.Context, a serviceAuthority, ask tenant
 		!a.current() || !s.vacant() || !operatorStorage(s.root) || !checkTenantScratch() {
 		return errTenantChild
 	}
+	installed := func() bool {
+		if !s.installed {
+			return true
+		}
+		var child, root unix.Stat_t
+		return cfg.KEKFile == app.TenantPrepareKey && installedRelease(version) &&
+			operatorStorage(tenantCopyMount) && separateTenantVolume(tenantCopyMount, cfg.Database) &&
+			separateTenantVolume(tenantCopyMount, tenantMount) && unix.Lstat(s.cold, &child) == nil &&
+			unix.Stat(tenantCopyMount, &root) == nil && child.Dev == root.Dev && child.Mode&unix.S_IFMT == unix.S_IFDIR &&
+			child.Mode&07777 == 0700 && child.Uid == uint32(os.Geteuid())
+	}
 	unchanged := func() bool {
 		now, e := loadTenantConfig(s.config, app.TenantPrepareKey)
-		return e == nil && reflect.DeepEqual(now, cfg) && a.current() && operatorStorage(s.root) &&
+		return e == nil && reflect.DeepEqual(now, cfg) && a.current() && operatorStorage(s.root) && installed() &&
 			separateTenantVolume(s.root, cfg.Database) && separateTenantVolume(s.root, s.cold) && a.validStorage(s.config, cfg, s.launch(""))
 	}
-	if !separateTenantVolume(s.root, cfg.Database) || !separateTenantVolume(s.root, s.cold) || !a.validStorage(s.config, cfg, s.launch("")) {
+	if !unchanged() {
 		return errTenantChild
 	}
-	ready, err := ask(ctx, "Isolated rehearsal only. A denied password can permanently exclude this copy from conversion.\nType REHEARSE to use this test installation: ", false)
-	if err != nil || !bytes.Equal(ready, []byte("REHEARSE")) {
+	message, choice := "Isolated rehearsal only. A denied password can permanently exclude this copy from conversion.\nType REHEARSE to use this test installation: ", "REHEARSE"
+	if s.installed {
+		message, choice = "Converting the installed service. A denied password can permanently block conversion.\nType OPERATE to confirm exclusive access, independent start records and a verified pre-conversion backup: ", "OPERATE"
+	}
+	ready, err := ask(ctx, message, false)
+	if err != nil || !bytes.Equal(ready, []byte(choice)) {
 		return errTenantChild
 	}
 	username, err := ask(ctx, "Local administrator username: ", false)

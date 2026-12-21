@@ -89,7 +89,7 @@ func (s splitStop) lockStopped() (*splitStartPair, error) {
 		return nil, err
 	}
 	pair := &splitStartPair{locks: locks, first: s.First, origin: s.Origin, storage: s.splitRuntimeStore, activationHash: s.First.Platform.Hash,
-		version: s.Version, tenant: s.Files[1].Role.TenantID, expected: splitStartExpectation{
+		version: s.Version, upgrades: slices.Clone(s.Upgrades), tenant: s.Files[1].Role.TenantID, expected: splitStartExpectation{
 			Plan: s.First.Plan, Platform: s.Files[0].Head, Cell: s.Files[1].Head},
 		files: make(map[string]os.FileInfo), added: make(map[string]*reloadCell)}
 	ok := false
@@ -167,7 +167,7 @@ func (s splitStop) unchanged(pair *splitStartPair) bool {
 // observed checkpoint. No writable sidecars or migration on this path.
 func (s splitStop) verifyStopped(ctx context.Context, pair *splitStartPair, keys *keystore.Keystore) (ok bool) {
 	ref, err := splitrecovery.ReadRestartRef(ctx, filepath.Join(s.Origin.State, "restart"), keys.Vault, s.Origin.Installation)
-	if err != nil || ref.Digest != s.First.Plan || ref.Plan.ServerVersion != s.Version {
+	if err != nil || ref.Digest != s.First.Plan || !s.lineage(ref.Plan.ServerVersion) {
 		return false
 	}
 	w, err := splitrecovery.ReadFlipWitness(ctx, s.Origin.Attempt, keys.Vault, ref)

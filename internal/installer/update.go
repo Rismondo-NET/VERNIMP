@@ -154,6 +154,12 @@ func (c *command) noInterruptedUpdate() error {
 	if err := c.requireCombinedService(); err != nil {
 		return err
 	}
+	return c.noUpdatePhase()
+}
+
+// noUpdatePhase reads only the root update journal. A tenant installation
+// uses it directly: requireCombinedService refuses there by design.
+func (c *command) noUpdatePhase() error {
 	if _, err := c.host.inspect(UpdaterJournal); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {

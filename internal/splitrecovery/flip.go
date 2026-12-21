@@ -73,6 +73,10 @@ type flipEnvelope struct {
 }
 
 func (w FlipWitness) valid() bool {
+	return w.validate(false)
+}
+
+func (w FlipWitness) validate(historical bool) bool {
 	r := w.Ref
 	p, i := r.Plan, r.Prepared.Intent
 	if w.Generation != 1 || w.Phase != "staging_started" || w.Revision != 3 || w.RetainedCount <= 0 ||
@@ -84,15 +88,19 @@ func (w FlipWitness) valid() bool {
 		f.Hash == i.ChainHead.Hash || f.Hash == p.H0.Hash {
 		return false
 	}
-	return r.validWith(w.RetainedSHA256, w.RetainedReferencesSHA256, w.CombinedProjectionMAC,
+	return r.validate(historical, w.RetainedSHA256, w.RetainedReferencesSHA256, w.CombinedProjectionMAC,
 		w.CellUsersMAC, w.CellReferencesMAC, w.CellInventoryMAC, w.PlatformInventoryMAC)
 }
 
 // Validate the reference independently of F. Additional commitments from the
 // enclosing record must be nonzero and distinct from each other and the Ref.
 func (r FlipRef) validWith(extra ...[sha256.Size]byte) bool {
+	return r.validate(false, extra...)
+}
+
+func (r FlipRef) validate(historical bool, extra ...[sha256.Size]byte) bool {
 	p, i := r.Prepared, r.Prepared.Intent
-	if r.Plan.CheckIntent(i, r.Digest, i.ChainHead) != nil || !p.validBoundaries() ||
+	if r.Plan.checkIntent(i, r.Digest, i.ChainHead, historical) != nil || !p.validBoundaries() ||
 		p.CombinedHead.Hash == r.Plan.H0.Hash || p.PlatformHead.Hash == r.Plan.H0.Hash {
 		return false
 	}
@@ -149,7 +157,7 @@ func ReadFlipWitness(ctx context.Context, dir string, installation *vault.Vault,
 	var env flipEnvelope
 	if err != nil || json.Unmarshal(body, &env) != nil || env.Format != flipFormat ||
 		env.KeyVersion != installation.CurrentVersion() || env.DirectorySHA256 != sha256.Sum256([]byte(dir)) ||
-		env.Witness.Ref != expected || !env.Witness.valid() {
+		env.Witness.Ref != expected || !env.Witness.validate(true) {
 		return FlipWitness{}, flipFailure(ctx)
 	}
 	canonical, err := json.Marshal(env)

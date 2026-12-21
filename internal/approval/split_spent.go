@@ -22,7 +22,11 @@ type SpentSplit struct {
 // splitApprovalRefs is shared with the future issuer. These references are
 // specific to the migration and are not generic approval object types.
 func splitApprovalRefs(p splitrecovery.Plan, digest string) ([]Ref, error) {
-	d, err := p.Digest()
+	return planRefs(p, digest, p.Digest)
+}
+
+func planRefs(p splitrecovery.Plan, digest string, compute func() (string, error)) ([]Ref, error) {
+	d, err := compute()
 	if err != nil || d != digest {
 		return nil, ErrInvalid
 	}
@@ -47,7 +51,7 @@ func CheckSpentSplit(ctx context.Context, tx *sql.Tx, expected SpentSplit) error
 		expected.ExpiresMS-expected.CreatedMS > MaxSingleUseTTL.Milliseconds() {
 		return ErrInvalid
 	}
-	refs, err := splitApprovalRefs(p, expected.Digest)
+	refs, err := planRefs(p, expected.Digest, p.HistoricalDigest)
 	if err != nil {
 		return ErrInvalid
 	}

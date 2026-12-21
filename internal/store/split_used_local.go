@@ -44,7 +44,7 @@ func checkSplitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, first
 }
 
 // CheckSplitUsedLocalTeams rechecks the used local profile's teams and any
-// manual certificate against the original preview boundary, including after
+// manual certificates against the original preview boundary, including after
 // the session is consumed.
 // The caller authenticates the combined snapshot, schema, actor, chain and
 // H0 in this transaction and checks any later events independently.
@@ -76,7 +76,13 @@ const splitUsedSession = `SELECT EXISTS(SELECT 1 FROM main.sessions s
 
 type splitLocalProfile struct {
 	h0, teams int
-	manual    bool
+	// Rows contributed by manual certificates: one CA profile per used
+	// environment, one certificate and manual profile each, and one request,
+	// version and key envelope per upload.
+	manualProfiles, manualCertificates, manualVersions int
+	// Rows contributed by the ACME stock, per table, as split_used_acme.go
+	// derived and bound them.
+	acme map[string]int
 }
 
 // Keep the original H0=5 and H0=6 rules intact. A longer history must
@@ -88,8 +94,11 @@ func splitOriginalProfile(ctx context.Context, tx *sql.Tx, role string) (splitLo
 	}
 	var actor string
 	var head int
+	// Earlier grants of the ACME stock precede the split's own approval;
+	// only that one marks the boundary.
 	if tx.QueryRowContext(ctx, `SELECT p.created_by, a.seq-1 FROM main.approvals p
 		JOIN main.audit_log a ON a.action='approval.created' AND a.object_id=p.id
+			AND p.action='activate_tenant_separation' AND a.actor=p.created_by
 		JOIN main.audit_log e ON e.seq=a.seq-1
 		WHERE a.seq=7 OR (a.seq>=9 AND typeof(a.ts_ms)='integer'
 		AND e.ts_ms<=p.created_ms AND p.created_ms<=a.ts_ms
@@ -106,7 +115,10 @@ func splitOriginalProfile(ctx context.Context, tx *sql.Tx, role string) (splitLo
 // Each selected row must occupy the next sequence. Filtering out a malformed
 // row therefore leaves a gap. Each profile separately binds the event
 // details to the corresponding records in the same snapshot.
-const splitUsedEventChecks = ` WHERE e.seq BETWEEN 6 AND ?2 AND e.actor=?1 COLLATE BINARY AND e.outcome='ok'
+// The engine records issuance and delivery as "system"; replay checks
+// which actions each actor and outcome may carry.
+const splitUsedEventChecks = ` WHERE e.seq BETWEEN 6 AND ?2 AND (e.actor=?1 COLLATE BINARY OR e.actor='system' COLLATE BINARY)
+	AND e.outcome IN ('ok','failed') AND typeof(e.actor)='text' AND typeof(e.outcome)='text'
 	AND typeof(e.ts_ms)='integer' AND typeof(b.ts_ms)='integer' AND e.ts_ms>=b.ts_ms AND b.ts_ms>0
 	AND typeof(b.hash)='text' AND b.hash<>'' AND e.prev_hash=b.hash COLLATE BINARY
 	AND typeof(e.hash)='text' AND e.hash<>b.hash AND length(e.hash)=64 AND instr(e.hash,char(0))=0
@@ -114,15 +126,22 @@ const splitUsedEventChecks = ` WHERE e.seq BETWEEN 6 AND ?2 AND e.actor=?1 COLLA
 	AND typeof(e.detail)='text' AND length(CAST(e.detail AS BLOB))<=32768`
 
 const splitUsedEvents = `SELECT e.seq,e.action,e.object_id,e.detail,
-	coalesce(t.name,''),coalesce(t.allowed_name_patterns,'')
+	coalesce(t.name,''),coalesce(t.allowed_name_patterns,''),e.ts_ms,b.ts_ms,e.hash,e.actor,e.object_type,e.outcome
 	FROM main.audit_log e JOIN main.audit_log b ON b.seq=e.seq-1
 	LEFT JOIN main.teams t ON e.action='team.create' AND e.object_id=t.id COLLATE BINARY
 	LEFT JOIN main.team_member_sources m ON m.team_id=t.id AND m.source='local'
 		AND m.principal=?1 COLLATE BINARY AND m.access='manage'` + splitUsedEventChecks + `
-	AND ((e.action IN ('session.sign_in','session.sign_out') AND e.object_type='user' AND e.object_id=?1)
+	AND (((e.action IN ('session.sign_in','session.sign_out') AND e.object_type='user' AND e.object_id=?1)
 		OR (e.action='team.create' AND e.object_type='team' AND m.team_id IS NOT NULL
 		AND typeof(t.id)='text' AND typeof(t.name)='text' AND length(CAST(t.name AS BLOB))<=64
-		AND typeof(t.allowed_name_patterns)='text' AND length(CAST(t.allowed_name_patterns AS BLOB))<=26000))
+		AND typeof(t.allowed_name_patterns)='text' AND length(CAST(t.allowed_name_patterns AS BLOB))<=26000)
+		OR (e.action IN ('manual.csr.created','manual.csr.downloaded','manual.csr.cancelled',
+			'version.manual_uploaded','version.downloaded')
+		AND e.object_type='certificate' AND typeof(e.object_id)='text'))
+		AND e.actor=?1 COLLATE BINARY AND e.outcome='ok'
+	OR (e.action NOT IN ('session.sign_in','session.sign_out','team.create','manual.csr.created','manual.csr.downloaded',
+			'manual.csr.cancelled','version.manual_uploaded','version.downloaded')
+		AND typeof(e.action)='text' AND typeof(e.object_type)='text' AND typeof(e.object_id)='text'))
 	ORDER BY e.seq`
 
 func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, first bool) (splitLocalProfile, bool) {
@@ -130,30 +149,26 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 		!inactiveCheck(ctx, tx, `SELECT count(*)=1 AND id=? FROM main.users`, actor) {
 		return splitLocalProfile{}, false
 	}
-	if head == 11 {
-		var manual bool
-		if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.audit_log WHERE seq=7 AND action='manual.csr.created')
-			OR EXISTS(SELECT 1 FROM main.manual_certificate_requests)`).Scan(&manual) != nil {
-			return splitLocalProfile{}, false
-		}
-		if manual {
-			return splitLocalProfile{h0: head, manual: true}, splitUsedManual(ctx, tx, actor)
-		}
-	}
 	rows, err := tx.QueryContext(ctx, splitUsedEvents, actor, head)
 	if err != nil {
 		return splitLocalProfile{}, false
 	}
 	defer rows.Close()
 	seen := make(map[string]bool)
+	hashes := make(map[string]bool)
+	manual := newSplitManualHistory()
+	acme := newSplitACMEHistory(actor)
 	last := 5
 	signedIn := false
 	for rows.Next() {
 		var seq int
-		var action, id, detail, name, patterns string
-		if rows.Scan(&seq, &action, &id, &detail, &name, &patterns) != nil || seq != last+1 {
+		var ts, prev int64
+		var action, id, detail, name, patterns, hash, by, kind, outcome string
+		if rows.Scan(&seq, &action, &id, &detail, &name, &patterns, &ts, &prev, &hash, &by, &kind, &outcome) != nil ||
+			seq != last+1 || hashes[hash] {
 			return splitLocalProfile{}, false
 		}
+		hashes[hash] = true
 		switch action {
 		case "session.sign_in":
 			if signedIn || !splitLocalLoginDetail(detail) {
@@ -170,13 +185,42 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 				return splitLocalProfile{}, false
 			}
 			seen[id] = true
+		case "manual.csr.created", "manual.csr.downloaded", "manual.csr.cancelled", "version.manual_uploaded", "version.downloaded":
+			// Manual-certificate work by the same admin inside a session.
+			// The history is replayed here and bound to the rows below.
+			if !signedIn || !manual.event(action, id, detail, ts, prev) {
+				return splitLocalProfile{}, false
+			}
 		default:
-			return splitLocalProfile{}, false
+			// The ACME stock: the admin's objects and grants in a session and
+			// the engine's issuance and delivery for them.
+			if !acme.event(by, action, kind, id, outcome, detail, ts, prev, signedIn) {
+				return splitLocalProfile{}, false
+			}
 		}
 		last = seq
 	}
-	return splitLocalProfile{h0: head, teams: len(seen)}, last == head && signedIn && rows.Err() == nil && ctx.Err() == nil
+	if last != head || !signedIn || rows.Err() != nil || rows.Close() != nil || ctx.Err() != nil {
+		return splitLocalProfile{}, false
+	}
+	p := splitLocalProfile{h0: head, teams: len(seen)}
+	if !manual.empty() || !inactiveCheck(ctx, tx, splitManualAbsent) {
+		if manual.empty() || !manual.rows(ctx, tx, &p) {
+			return splitLocalProfile{}, false
+		}
+	}
+	// Always bound, also when empty: no stock row may exist without history.
+	if !acme.rows(ctx, tx, &p) || !p.stockTotals(ctx, tx) {
+		return splitLocalProfile{}, false
+	}
+	return p, true
 }
+
+// Without manual history, no manual row may exist. Certificate keys are
+// counted against both profiles by stockTotals.
+const splitManualAbsent = `SELECT NOT EXISTS(SELECT 1 FROM main.manual_certificate_requests)
+	AND NOT EXISTS(SELECT 1 FROM main.manual_certificate_profiles)
+	AND NOT EXISTS(SELECT 1 FROM main.ca_profiles WHERE source='manual')`
 
 var splitTeamName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$`)
 

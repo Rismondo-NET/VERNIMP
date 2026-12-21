@@ -29,7 +29,11 @@ type flipReservationEnvelope struct {
 // Build the expectation without consulting migration.flip or any attempt file.
 // w.valid includes the B/Q boundaries without needing CheckPrepared here.
 func flipReservationBody(dir string, version uint32, w FlipWitness) ([]byte, error) {
-	if !w.valid() {
+	return flipReservationBytes(dir, version, w, false)
+}
+
+func flipReservationBytes(dir string, version uint32, w FlipWitness, historical bool) ([]byte, error) {
+	if !w.validate(historical) {
 		return nil, errFlipReservation
 	}
 	canonical, err := json.Marshal(w)

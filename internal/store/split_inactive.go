@@ -165,7 +165,7 @@ func inactiveInventory(ctx context.Context, tx *sql.Tx, role string, p splitLoca
 		}
 	}
 	return splitProfileTables(ctx, tx, func(name string) (int, bool) {
-		return counts[name] + p.manualCount(name), name != "sqlite_sequence" && name != "schema_migrations"
+		return counts[name] + p.stockCount(name), name != "sqlite_sequence" && name != "schema_migrations"
 	})
 }
 

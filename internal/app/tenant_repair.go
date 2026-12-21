@@ -17,6 +17,8 @@ const (
 	exportStop stoppedOperation = iota + 1
 	repairOne
 	repairMissing
+	checkCopy
+	checkSource
 )
 
 // ExportStopped makes a cold copy for the current unspent generation only.
@@ -25,6 +27,21 @@ const (
 // copy must remain private. Never distribute it with the installation key.
 func (l TenantLaunch) ExportStopped(ctx context.Context, cfg Config, clk clock.Clock, dir string, guard func() bool) error {
 	return l.copyStopped(ctx, cfg, clk, dir, guard, exportStop)
+}
+
+// CheckStoppedCopy rereads a complete export of the current unspent stop
+// after the same full restart check. It writes nothing and spends nothing.
+func (l TenantLaunch) CheckStoppedCopy(ctx context.Context, cfg Config, clk clock.Clock, dir string, guard func() bool) error {
+	return l.copyStopped(ctx, cfg, clk, dir, guard, checkCopy)
+}
+
+// CheckUpgradeSource is for a target program that cannot inspect the old
+// schema. It applies every external binding of CheckStoppedCopy and pins all
+// original files and anchors to the unspent stop, but replaces the database
+// inspection with a full comparison against a cold copy. Only an export made
+// by the old program with its complete check gives that copy any meaning.
+func (l TenantLaunch) CheckUpgradeSource(ctx context.Context, cfg Config, clk clock.Clock, dir string, guard func() bool) error {
+	return l.copyStopped(ctx, cfg, clk, dir, guard, checkSource)
 }
 
 // RepairStopped supplies exactly one absent file. Neither operation consumes,
@@ -42,7 +59,7 @@ func (l TenantLaunch) RepairMissingStopped(ctx context.Context, cfg Config, clk 
 }
 
 func (l TenantLaunch) copyStopped(ctx context.Context, cfg Config, clk clock.Clock, dir string, guard func() bool, op stoppedOperation) (err error) {
-	if op != exportStop && op != repairOne && op != repairMissing {
+	if op != exportStop && op != repairOne && op != repairMissing && op != checkCopy && op != checkSource {
 		return tenancy.ErrUnavailable
 	}
 	if ctx == nil || ctx.Err() != nil || clk == nil || guard == nil || l.First != "" || !l.validFor(cfg, l.Version) || !guard() {
@@ -143,13 +160,17 @@ func (l TenantLaunch) copyStopped(ctx context.Context, cfg Config, clk clock.Clo
 	if !confirmed() {
 		return tenancy.ErrUnavailable
 	}
-	if op != exportStop && !copy.repair(ctx, confirmed, op == repairMissing) {
+	if (op == repairOne || op == repairMissing) && !copy.repair(ctx, confirmed, op == repairMissing) {
 		return tenancy.ErrUnavailable
 	}
-	if record.captureStopped(pair) != nil || !record.verifyStopped(ctx, pair, keys) || !record.unchanged(pair) || !confirmed() {
+	if record.captureStopped(pair) != nil || op != checkSource && !record.verifyStopped(ctx, pair, keys) ||
+		!record.unchanged(pair) || !confirmed() {
 		return tenancy.ErrUnavailable
 	}
 	if op == exportStop && !copy.export(ctx, func() bool { return record.unchanged(pair) && confirmed() }) {
+		return tenancy.ErrUnavailable
+	}
+	if (op == checkCopy || op == checkSource) && (!copy.check(ctx) || !record.unchanged(pair) || !confirmed()) {
 		return tenancy.ErrUnavailable
 	}
 	// Reopen the original independent storage. A replaced credential, receipt

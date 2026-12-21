@@ -39,7 +39,7 @@ func (s splitPreviewSource) reconstruct(ctx context.Context, tx *sql.Tx, p split
 		store.CheckNoSplitAttempt(ctx, tx, false) != nil {
 		return invalid, tenancy.ErrUnavailable
 	}
-	if blockers, err := combinedBlockers(ctx, tx, s.path, s.keys); err != nil || len(blockers) != 0 || !s.manualOK(ctx, tx) {
+	if blockers, err := combinedBlockers(ctx, tx, s.path, s.keys); err != nil || len(blockers) != 0 || !s.certificatesOK(ctx, tx) {
 		return invalid, tenancy.ErrUnavailable
 	}
 	p.SchemaVersion = snap.SchemaVersion
@@ -110,7 +110,7 @@ func (s splitPreviewSource) checkWriter(ctx context.Context, tx *sql.Tx, p split
 		!ownsPlatformTx(ctx, tx, s.path) || !splitDestinationVacant(filepath.Dir(s.path)) {
 		return tenancy.ErrUnavailable
 	}
-	if s.verifySplitWriter(ctx, tx) != nil || store.CheckNoSplitAttempt(ctx, tx, false) != nil || !s.manualOK(ctx, tx) {
+	if s.verifySplitWriter(ctx, tx) != nil || store.CheckNoSplitAttempt(ctx, tx, false) != nil || !s.certificatesOK(ctx, tx) {
 		return tenancy.ErrUnavailable
 	}
 	if head, err := splitSnapshotHead(ctx, tx); err != nil || head != p.H0 || !s.anchorAt(ctx, tx, p.H0) {

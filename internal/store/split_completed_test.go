@@ -37,7 +37,7 @@ func (f completedFixture) finish(t *testing.T) *sql.Tx {
 func (f completedFixture) appendCompletion(t *testing.T, tx *sql.Tx, change map[string]any) {
 	t.Helper()
 	var digest string
-	platformOK(t, tx.QueryRowContext(t.Context(), `SELECT json_extract(objects,'$[4].id') FROM main.approvals`).Scan(&digest))
+	platformOK(t, tx.QueryRowContext(t.Context(), `SELECT json_extract(objects,'$[4].id') FROM main.approvals WHERE action='activate_tenant_separation'`).Scan(&digest))
 	detail := map[string]any{"version": 1, "plan_sha256": digest, "flip_seq": 11, "flip_hash": "fixture",
 		"platform_seq": 3, "platform_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 	e := map[string]any{

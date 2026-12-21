@@ -9,7 +9,7 @@ import (
 
 func TestTenantCredentialSelection(t *testing.T) {
 	cfg := app.Config{Database: "/var/lib/vernimp/vernimp.db", KEKFile: app.TenantServiceKey, KEKSourceFile: "/etc/vernimp/kek"}
-	keys := []string{app.TenantServiceKey, app.TenantCheckKey, app.TenantFinalizeKey, app.TenantPrepareKey, app.TenantExportKey, app.TenantRepairKey, app.TenantRecoverKey}
+	keys := []string{app.TenantServiceKey, app.TenantCheckKey, app.TenantFinalizeKey, app.TenantPrepareKey, app.TenantExportKey, app.TenantRepairKey, app.TenantRecoverKey, app.TenantUpgradeKey}
 	for _, key := range keys {
 		for _, dirKey := range append(keys, "/other/unit/kek", "") {
 			got, err := selectTenantCredential(cfg, tenantConfigPath, key, filepath.Dir(dirKey))

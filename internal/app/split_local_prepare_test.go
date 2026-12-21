@@ -202,6 +202,7 @@ func TestPrepareLocalConversion(t *testing.T) {
 			}
 			if name == "new" {
 				launch = checkLiveCheckpoint(t, launch, s.cfg, opt)
+				launch, opt.Version = checkTenantUpgrade(t, launch, s.cfg, opt)
 			}
 			next, err := launch.open(ctx, s.cfg, opt)
 			splitCheck(t, err)

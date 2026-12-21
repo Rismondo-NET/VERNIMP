@@ -189,6 +189,7 @@ type splitStartPair struct {
 	expected       splitStartExpectation
 	activationHash string
 	version        string
+	upgrades       []splitUpgrade // carried into every later stop
 	tenant         string
 	files          map[string]os.FileInfo
 	pending        sync.Map // path -> *reloadCell, not proof of registry commit

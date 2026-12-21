@@ -40,7 +40,7 @@ func PrepareTenantSource(ctx context.Context, cfg Config, clk clock.Clock, cold,
 				return tenancy.ErrUnavailable
 			}
 			blockers, e := combinedBlockers(ctx, tx, s.path, s.keys)
-			if e != nil || len(blockers) != 0 || !s.manualOK(ctx, tx) {
+			if e != nil || len(blockers) != 0 || !s.certificatesOK(ctx, tx) {
 				return tenancy.ErrUnavailable
 			}
 			u, e := store.GetUserByName(ctx, tx, username)

@@ -55,6 +55,10 @@ func ValidPlanTarget(name, version string) bool {
 // Canonical returns the exact v1 digest input. The fixed fields are not
 // caller options. H is intentionally absent: the admission events bind D.
 func (p Plan) Canonical() ([]byte, error) {
+	return p.canonical(false)
+}
+
+func (p Plan) canonical(historical bool) ([]byte, error) {
 	if !p.at(p.H0).valid() || !ValidPlanTarget(p.TenantName, p.ServerVersion) ||
 		!intentHash.MatchString(p.ProjectionSHA256) || p.ProjectionSHA256 == audit.GenesisHash ||
 		p.PreviewMS <= 0 || p.DeadlineMS <= p.PreviewMS || p.H0.Rows > math.MaxInt-5 {
@@ -62,7 +66,9 @@ func (p Plan) Canonical() ([]byte, error) {
 	}
 	// The embedded schema only. Leave room above H0 for admission and backup.
 	latest, err := store.LatestSchemaVersion()
-	if err != nil || p.SchemaVersion != latest {
+	// A sealed conversion record survives software upgrades. Only its
+	// authenticated readers may reproduce an older digest, never admission.
+	if err != nil || p.SchemaVersion != latest && (!historical || p.SchemaVersion < 103 || p.SchemaVersion > latest) {
 		return nil, errPlan
 	}
 	body, err := json.Marshal(struct {
@@ -79,7 +85,17 @@ func (p Plan) Canonical() ([]byte, error) {
 
 // Digest returns D as lowercase SHA-256 hex. This is not a MAC or a grant.
 func (p Plan) Digest() (string, error) {
-	body, err := p.Canonical()
+	return p.digest(false)
+}
+
+// HistoricalDigest reproduces a spent approval's digest after a schema
+// upgrade. A new approval must always use Digest.
+func (p Plan) HistoricalDigest() (string, error) {
+	return p.digest(true)
+}
+
+func (p Plan) digest(historical bool) (string, error) {
+	body, err := p.canonical(historical)
 	if err != nil {
 		return "", err
 	}
@@ -91,7 +107,16 @@ func (p Plan) Digest() (string, error) {
 // head H after approval.created, approval.used and migration.authorized.
 // It checks shape and equality, not those events, the chain or the deadline.
 func (p Plan) CheckIntent(i Intent, expectedDigest string, h audit.Head) error {
-	d, err := p.Digest()
+	return p.checkIntent(i, expectedDigest, h, false)
+}
+
+// CheckHistoricalIntent checks an authenticated order, never a new intent.
+func (p Plan) CheckHistoricalIntent(i Intent, expectedDigest string, h audit.Head) error {
+	return p.checkIntent(i, expectedDigest, h, true)
+}
+
+func (p Plan) checkIntent(i Intent, expectedDigest string, h audit.Head, historical bool) error {
+	d, err := p.digest(historical)
 	if err != nil || d != expectedDigest || !validHead(h) || h.Seq-p.H0.Seq != 3 ||
 		h.Hash == p.H0.Hash || i != p.at(h) {
 		return errPlan

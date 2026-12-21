@@ -50,7 +50,7 @@ func (p SplitPhase) valid(order SplitOrder) bool {
 // It neither reseals the order nor performs a transition. The caller owns the
 // returned tag and must Zero it after use.
 func SealSplitPhase(installation *vault.Vault, order SplitOrder, phase SplitPhase) (vault.Secret, error) {
-	if installation == nil || installation.CurrentVersion() == 0 || !phase.valid(order) || !order.valid() {
+	if installation == nil || installation.CurrentVersion() == 0 || !phase.valid(order) || !order.validate(phase.Phase == "completed") {
 		return vault.Secret{}, ErrInvalid
 	}
 	version := installation.CurrentVersion()

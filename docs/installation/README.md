@@ -6,7 +6,7 @@ This guide takes you from a downloaded release to a signed-in console with backu
 
 ## Before you start
 
-For a new supervised tenant installation, read the [tenant procedure](../RUNBOOK.md#linux-supervisor-service-rehearsal) before running the installer. The default update check changes the history required by the first-tenant conversion. Use the standard data directory and include both `"prepare_tenant_service": true` and `"update_repository": ""` in the answers file for preflight and installation. This starts the combined server with the backup timer and updater disabled. Create the first administrator and stop at the sign-in screen. Take a verified offline copy before proceeding. The rest of this guide assumes combined mode.
+For a new supervised tenant installation, read the [tenant procedure](../RUNBOOK.md#linux-supervisor-service) before running the installer. The default update check changes the history required by the first-tenant conversion. Use the standard data directory and include both `"prepare_tenant_service": true` and `"update_repository": ""` in the answers file for preflight and installation. This starts the combined server with the backup timer and updater disabled. Create the first administrator and stop at the sign-in screen. Take a verified offline copy before proceeding. The rest of this guide assumes combined mode.
 
 **Host.** VERNIMP runs on Linux amd64 with systemd as PID 1.
 

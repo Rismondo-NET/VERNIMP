@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
@@ -28,6 +29,39 @@ func (h linuxHost) tenantCheck(ctx context.Context) error {
 	run, cancel := clock.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	cmd, err := hostCommand(run, "/usr/bin/systemd-run", tenantProbeArgs()...)
+	if err != nil {
+		return err
+	}
+	return cmd.Run()
+}
+
+var _ tenantUpgradeHost = linuxHost{}
+
+func (h linuxHost) runningFrom(dir string) error {
+	self, err := os.Stat("/proc/self/exe")
+	if err != nil {
+		return errTenantLayout
+	}
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return errTenantLayout
+	}
+	installer, err := os.Stat(filepath.Join(root, "vernimp-installer"))
+	if err != nil || !os.SameFile(self, installer) {
+		return errTenantLayout
+	}
+	return nil
+}
+
+// tenantUpgrade runs one approved upgrade step as the service user. Only the
+// systemd-run exit status is used; its output may name tenant details.
+func (h linuxHost) tenantUpgrade(ctx context.Context, args []string, limit time.Duration) error {
+	if !approvedTenantUpgrade(args) {
+		return errTenantLayout
+	}
+	run, cancel := clock.WithTimeout(ctx, limit+time.Minute)
+	defer cancel()
+	cmd, err := hostCommand(run, "/usr/bin/systemd-run", args...)
 	if err != nil {
 		return err
 	}

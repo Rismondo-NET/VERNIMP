@@ -99,8 +99,9 @@ func checkManualSignedVariants(t *testing.T, src splitPreviewSource, tx *sql.Tx,
 			chain := []*x509.Certificate{root.cert}
 			switch name {
 			case "production":
-				// An unknown anchor is classified as production. There is no
-				// explicit production list.
+				// An unknown anchor is classified as production by default.
+				// Without an explicit production anchor that is never enough,
+				// and the certificate itself is staging.
 				candidate.anchors = authz.IssuingCAAnchors{Staging: []string{pki.SPKIFingerprint(other.cert)}}
 				class = store.EnvProduction
 			case "lab":
@@ -185,7 +186,9 @@ func checkManualSignedVariants(t *testing.T, src splitPreviewSource, tx *sql.Tx,
 			if !checkSplitLeaf(ctx, tx, src.keys.Vault, version) {
 				t.Fatal("inconsistent signed leaf metadata or sealed key")
 			}
-			if candidate.manualOK(ctx, tx) != (name == "valid") {
+			// A completed upload through an intermediate is a valid case the
+			// single-issuer check used to exclude on purpose.
+			if candidate.manualOK(ctx, tx) != (name == "valid" || name == "intermediate") {
 				t.Fatal("unexpected signed manual evidence decision")
 			}
 		})

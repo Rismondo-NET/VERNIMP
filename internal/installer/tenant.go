@@ -65,8 +65,15 @@ func (c *command) requireCombinedService() error {
 
 // The authority and all evidence beneath the mount are read by vernimpd as
 // the service user, never by the installer running as root.
-func (c *command) tenantLayout(ctx context.Context, h tenantHost, arch string) bool {
-	if ctx.Err() != nil || c.noInterruptedUpdate() != nil || h.trustedParent(tenantDropDir) != nil ||
+//
+// With dropIn the supervisor drop-in must already be installed exactly as this
+// installer would write it; without, it must be absent.
+func (c *command) tenantLayout(ctx context.Context, h tenantHost, arch string, dropIn bool) bool {
+	journal := c.noInterruptedUpdate
+	if dropIn {
+		journal = c.noUpdatePhase
+	}
+	if ctx.Err() != nil || journal() != nil || h.trustedParent(tenantDropDir) != nil ||
 		h.trustedParent(tenantRoot+"/authority") != nil {
 		return false
 	}
@@ -108,6 +115,9 @@ func (c *command) tenantLayout(ctx context.Context, h tenantHost, arch string) b
 			return false
 		}
 	}
+	if dropIn {
+		return tenantDropIntact(h) && tenantStopped(ctx, h, true)
+	}
 	if _, e := h.inspect(tenantDropDir); !errors.Is(e, fs.ErrNotExist) {
 		if e != nil || h.trustedParent(tenantDrop) != nil {
 			return false
@@ -118,6 +128,24 @@ func (c *command) tenantLayout(ctx context.Context, h tenantHost, arch string) b
 		}
 	}
 	return tenantStopped(ctx, h, false)
+}
+
+// tenantDropIntact accepts only the one drop-in, byte for byte as published.
+func tenantDropIntact(h tenantHost) bool {
+	if h.trustedParent(tenantDrop) != nil {
+		return false
+	}
+	entries, err := h.entries(tenantDropDir)
+	if err != nil || len(entries) != 1 || entries[0] != path.Base(tenantDrop) {
+		return false
+	}
+	got, err := h.readTrusted(tenantDrop, int64(len(tenantUnit))+1, func(st fileState) error {
+		if !st.mode.IsRegular() || st.links != 1 || st.owner != rootOwner || chmodBits(st.mode) != 0644 {
+			return errTenantLayout
+		}
+		return nil
+	})
+	return err == nil && string(got) == tenantUnit
 }
 
 func tenantStopped(ctx context.Context, h tenantHost, installed bool) bool {
@@ -156,7 +184,7 @@ func (c *command) tenantService(ctx context.Context, i systemInfo) (err error) {
 			c.say("Tenant supervisor installed. The service remains disabled and stopped. Verify the effective unit and independent storage before starting it.\n")
 		}
 	}()
-	if !c.tenantLayout(ctx, h, i.arch) {
+	if !c.tenantLayout(ctx, h, i.arch, false) {
 		return errTenantLayout
 	}
 	if h.tenantCheck(ctx) != nil {
@@ -164,7 +192,7 @@ func (c *command) tenantService(ctx context.Context, i systemInfo) (err error) {
 	}
 	// A check can take time. Revalidate under the same installer lock before
 	// publishing. The service runs its own preflight on every actual start.
-	if !c.tenantLayout(ctx, h, i.arch) {
+	if !c.tenantLayout(ctx, h, i.arch, false) {
 		return errTenantLayout
 	}
 	data := []byte(tenantUnit)

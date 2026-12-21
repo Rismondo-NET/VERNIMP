@@ -40,11 +40,19 @@ type splitOrderEnvelope struct {
 }
 
 func (o SplitOrder) valid() bool {
+	return o.validate(false)
+}
+
+func (o SplitOrder) validate(historical bool) bool {
 	s := o.Spent
 	p := s.Plan
 	// Validate the plan, recompute D and match every intent field, including
 	// the shape and distance of H from H0. Neither head is read from a journal.
-	if p.CheckIntent(o.Intent, s.Digest, o.Intent.ChainHead) != nil ||
+	check := p.CheckIntent
+	if historical {
+		check = p.CheckHistoricalIntent
+	}
+	if check(o.Intent, s.Digest, o.Intent.ChainHead) != nil ||
 		s.Actor != p.AdminID || s.AttemptID != p.AttemptID {
 		return false
 	}
@@ -92,7 +100,7 @@ func OpenSplitOrder(installation *vault.Vault, expected SplitOrderRef, body []by
 	var env splitOrderEnvelope
 	if json.Unmarshal(body, &env) != nil || env.Format != splitOrderFormat || env.KeyVersion != installation.CurrentVersion() ||
 		env.Order.Intent.IntentRef != expected.IntentRef || env.Order.Spent.Digest != expected.Digest ||
-		env.Order.Intent.ChainHead != expected.ChainHead || !env.Order.valid() {
+		env.Order.Intent.ChainHead != expected.ChainHead || !env.Order.validate(true) {
 		return SplitOrder{}, ErrInvalid
 	}
 	canonical, err := json.Marshal(env)

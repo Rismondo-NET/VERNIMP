@@ -49,18 +49,26 @@ func manualSplitFixture(t *testing.T, f inactiveFixture, tx *sql.Tx) []splitLogi
 
 func TestSplitUsedManualPhases(t *testing.T) {
 	t.Parallel()
+	manualSplitPhases(t, manualSplitFixture)
+}
+
+// manualSplitPhases carries one manual history through preview, admission,
+// B, Q, F, the compact reader and C. H0, F and C follow the history length.
+func manualSplitPhases(t *testing.T, build func(*testing.T, inactiveFixture, *sql.Tx) []splitLoginEvent) {
 	ctx := t.Context()
 	f := splitBootstrapOnly(t, open(t))
 	f.staged = open(t)
 	tx := inventoryTx(t, f.db.SQL())
-	prev := appendUsedSplit(t, tx, manualSplitFixture(t, f, tx))
+	events := build(t, f, tx)
+	h0 := int64(5 + len(events))
+	prev := appendUsedSplit(t, tx, events)
 	checkUsedSplit(t, tx, nil)
 	platformOK(t, tx.Commit())
 	reader := splitUsersReader(t, f.db)
 	checkUsedSplit(t, reader, nil)
-	platformOK(t, CheckSplitUsedLocalTeams(ctx, reader, splitAdminNamed, 11))
+	platformOK(t, CheckSplitUsedLocalTeams(ctx, reader, splitAdminNamed, h0))
 	if CheckSplitFirstLocalHistory(ctx, reader, splitAdminNamed) != ErrConflict ||
-		CheckSplitUsedLocalTeams(ctx, reader, splitAdminNamed, 10) != ErrConflict {
+		CheckSplitUsedLocalTeams(ctx, reader, splitAdminNamed, h0-1) != ErrConflict {
 		t.Fatal("wrong history boundary accepted")
 	}
 	platformOK(t, reader.Rollback())
@@ -75,7 +83,7 @@ func TestSplitUsedManualPhases(t *testing.T) {
 	f.appendBackupEvents(t, tx)
 	platformOK(t, tx.Commit())
 	f = stageInactiveFixture(t, f)
-	platformOK(t, CheckSplitUsedLocalTeams(ctx, f.source, splitAdminNamed, 11))
+	platformOK(t, CheckSplitUsedLocalTeams(ctx, f.source, splitAdminNamed, h0))
 	f.check(t, f.platform, DatabaseRole{Role: "platform", Preparing: true}, nil)
 	b := DatabaseRole{Role: "combined"}
 	f.check(t, f.source, b, nil)
@@ -84,8 +92,8 @@ func TestSplitUsedManualPhases(t *testing.T) {
 		"trust":   "UPDATE manual_certificate_requests SET chain_trust='untrusted'",
 		"owner":   "UPDATE secrets SET object_id='other' WHERE purpose='certificate-key'",
 		"key":     "UPDATE versions SET key_secret_id='other'",
-		"request": "UPDATE versions SET order_id='other'",
-		"version": "UPDATE manual_certificate_requests SET version_id=NULL",
+		"request": "UPDATE versions SET order_id='other' WHERE rowid=(SELECT min(rowid) FROM versions)",
+		"version": "UPDATE manual_certificate_requests SET version_id=NULL WHERE rowid=(SELECT min(rowid) FROM manual_certificate_requests)",
 		"source":  "UPDATE ca_profiles SET source='acme'",
 		"extra":   "INSERT INTO ca_profiles(id,name,directory_url,environment,created_ms) VALUES('extra','Other','','staging',2)",
 	}
@@ -104,7 +112,7 @@ func TestSplitUsedManualPhases(t *testing.T) {
 		t.Run("C/"+fault, func(t *testing.T) {
 			c := completionFor(img.openCell(t))
 			tx := c.finish(t)
-			c.appendCompletion(t, tx, map[string]any{"seq": 18, "flip_seq": 17})
+			c.appendCompletion(t, tx, map[string]any{"seq": h0 + 7, "flip_seq": h0 + 6})
 			var want error
 			if q := drift[fault]; q != "" {
 				_, err := tx.ExecContext(t.Context(), q)

@@ -33,7 +33,7 @@ func checkSplitSourceVersions(ctx context.Context, tx *sql.Tx, plan store.SplitS
 			return false
 		}
 		v, err := store.GetVersion(ctx, tx, id)
-		if err != nil || v.ID != id || v.OrderID == "" || v.CertificateID == "" || plan[v.KeySecretID] != store.SplitSecretTenant || !checkSplitLeaf(ctx, tx, ring, v) {
+		if err != nil || v.ID != id || v.OrderID == "" || v.CertificateID == "" || !splitVersionKeyPlanned(plan, v) || !checkSplitLeaf(ctx, tx, ring, v) {
 			return false
 		}
 	}
@@ -74,7 +74,7 @@ func checkSplitVersions(ctx context.Context, source, writer *sql.Tx, plan store.
 			return false
 		}
 		before, err := store.GetVersion(ctx, source, a)
-		if err != nil || before.ID != a || before.OrderID == "" || before.CertificateID == "" || plan[before.KeySecretID] != store.SplitSecretTenant {
+		if err != nil || before.ID != a || before.OrderID == "" || before.CertificateID == "" || !splitVersionKeyPlanned(plan, before) {
 			return false
 		}
 		after, err := store.GetVersion(ctx, writer, b)
@@ -101,6 +101,9 @@ func checkSplitLeaf(ctx context.Context, tx *sql.Tx, ring *vault.Vault, v store.
 		if err != nil || string(pki.EncodeCertificatesPEM(chain...)) != v.ChainPEM {
 			return false
 		}
+	}
+	if v.KeySecretID == "" {
+		return checkSplitKeylessLeaf(ctx, tx, leaf, v)
 	}
 	keys := keystore.Keystore{Vault: ring}
 	secret, err := keys.Get(ctx, tx, v.KeySecretID, v.OrderID, keystore.PurposeCertificateKey)

@@ -12,23 +12,27 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-// IssuingCAAnchors lists the root SPKI fingerprints explicitly trusted for the
-// two nonproduction environments.
+// IssuingCAAnchors lists the SPKI fingerprints explicitly trusted per
+// environment. Lab and staging list roots. Production lists the anchors an
+// operator explicitly trusts for existing manual production uploads; it never
+// turns an unknown root into a trusted one, and an unknown root still carries
+// production safeguards.
 type IssuingCAAnchors struct {
-	Lab     []string `json:"lab,omitempty"`
-	Staging []string `json:"staging,omitempty"`
+	Lab        []string `json:"lab,omitempty"`
+	Staging    []string `json:"staging,omitempty"`
+	Production []string `json:"production,omitempty"`
 }
 
 func (a IssuingCAAnchors) fingerprints() (map[string]string, error) {
 	out := map[string]string{}
-	for env, list := range map[string][]string{store.EnvLab: a.Lab, store.EnvStaging: a.Staging} {
+	for env, list := range map[string][]string{store.EnvLab: a.Lab, store.EnvStaging: a.Staging, store.EnvProduction: a.Production} {
 		for _, raw := range list {
 			fp := strings.ToLower(raw)
 			if decoded, err := hex.DecodeString(fp); err != nil || len(decoded) != 32 {
 				return nil, errors.New("issuing CA trust anchors must be SHA-256 SPKI fingerprints in hex")
 			}
 			if previous := out[fp]; previous != "" && previous != env {
-				return nil, errors.New("an issuing CA trust anchor cannot belong to both lab and staging")
+				return nil, errors.New("an issuing CA trust anchor can belong to one environment only")
 			}
 			out[fp] = env
 		}

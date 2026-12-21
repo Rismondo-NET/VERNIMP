@@ -9,7 +9,7 @@ func TestTenantCredentialBinding(t *testing.T) {
 	if service.binding() == [32]byte{} {
 		t.Fatal("no binding")
 	}
-	for _, k := range []string{TenantPrepareKey, TenantCheckKey, TenantFinalizeKey, TenantExportKey, TenantRepairKey, TenantRecoverKey} {
+	for _, k := range []string{TenantPrepareKey, TenantCheckKey, TenantFinalizeKey, TenantExportKey, TenantRepairKey, TenantRecoverKey, TenantUpgradeKey} {
 		offline, err := cfg.WithTenantCredential(k)
 		if err != nil {
 			t.Fatal(err)

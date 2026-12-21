@@ -79,7 +79,6 @@ Invoke-Step 'e2e worker coverage and failure propagation' {
 # Split only at top-level names. Every listed test must run exactly once.
 # Go discovers subtests dynamically, so validate all observed run/pass pairs.
 $testGroups = [ordered]@{
-    # Start the longest suite alongside the mostly serial recovery package.
     app = @(
         # Each migration scenario starts real child processes. Bound the work
         # per race run even while the end-to-end workers share the host.
@@ -94,6 +93,15 @@ $testGroups = [ordered]@{
     authn = @('^TestSplitSAMLGuestViewerSession', '^TestSplitSAMLGuestViewer', '^TestSplitSAMLGuest')
     store = @('^Test\w*Split\w*SAML', '^Test\w*Split\w*(Projection|Inactive|Access|Authority|Inventory|Users)', '^Test\w*Split')
 }
+
+# Groups longest first, from their durations in a Linux race run with two
+# packages at a time. Each package is built and listed once; then two lanes
+# take the next group whenever one finishes, so large groups of one package
+# spread over both lanes instead of queueing behind each other.
+$groupQueue = @(
+    'store/3', 'authn/1', 'authn/2', 'app/2', 'app/5', 'app/4', 'app/6', 'app/7', 'app/1'
+    'store/1', 'authn/4', 'app/3', 'authn/3', 'splitrecovery/2', 'store/4', 'store/2', 'splitrecovery/1'
+)
 
 # Only report a top-level name from the selected inventory. Subtest names,
 # assertion text and child output can contain private fixture values.
@@ -117,7 +125,8 @@ function Get-GroupFailure([string] $Package, [string[]] $Names, [string[]] $Line
     return "$reason ($($known -join ', '))"
 }
 
-function Invoke-GroupedGoTests([string] $Component) {
+# Enumerate a package once. Every listed name belongs to exactly one group.
+function Get-GoTestPlan([string] $Component) {
     $flags = @('-count=1', '-timeout=10m')
     if ($IsLinux) {
         $flags += '-race'
@@ -149,75 +158,79 @@ function Invoke-GroupedGoTests([string] $Component) {
         $groups[$i].Add($test)
     }
     if (!$complete) { throw 'Incomplete Go inventory.' }
-    $passed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    $ordinal = 0
+    $sets = [Collections.Generic.List[string[]]]::new()
     foreach ($group in $groups) {
         if (!$group.Count) { throw 'Empty Go test group.' }
-        $ordinal++
-        Write-Host "$Component group $ordinal/$($groups.Count) starting ($($group.Count) tests)."
-        $pattern = '^(' + ($group -join '|') + ')$'
-        $pending = [Collections.Generic.HashSet[string]]::new($group, [StringComparer]::Ordinal)
-        $running = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        $paused = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        $finished = $false
-        $events = 0
-        $started = $false
-        $timer = [System.Diagnostics.Stopwatch]::StartNew()
-        $lines = @(go test @flags -json -run $pattern $package 2>$null)
-        $timer.Stop()
-        if ($LASTEXITCODE -ne 0) {
-            # Never print arbitrary test output from the event stream.
-            $failure = Get-GroupFailure $name $group $lines
-            Write-Host "$Component group $ordinal/$($groups.Count) failed after $($timer.ElapsedMilliseconds) ms: $failure"
-            if ($lines -cmatch '"Output"\s*:\s*"panic: test timed out after ') {
-                throw 'Go test group reached its time limit.'
-            }
-            throw 'Go test command failed.'
-        }
-        foreach ($line in $lines) {
-            try { $item = ConvertFrom-Json -AsHashtable -InputObject $line -ErrorAction Stop }
-            catch { throw 'Malformed Go test event.' }
-            $id = $item.Test
-            if ($item.Package -cne $name -or $finished -or $item.Action -cnotin 'start','run','pause','cont','output','pass','attr' -or
-                $item.Output -cmatch 'WARNING:\s+DATA RACE') {
-                throw 'Unexpected Go event or test failure.'
-            }
-            if ($item.Action -ceq 'start') {
-                if ($started -or $id) { throw 'Invalid Go package start.' }
-                $started = $true
-            } elseif (!$started) {
-                throw 'Missing Go package start.'
-            } elseif ($id) {
-                if ($item.Action -ceq 'run' -and (!$pending.Contains($id.Split('/')[0]) -or !$running.Add($id) -or $passed.Contains($id))) {
-                    throw 'Unexpected Go test.'
-                }
-                if (($item.Action -ceq 'pause' -and (!$running.Contains($id) -or !$paused.Add($id))) -or
-                    ($item.Action -ceq 'cont' -and !$paused.Remove($id)) -or
-                    ($item.Action -ceq 'pass' -and $paused.Contains($id))) {
-                    throw 'Invalid Go test pause or continuation.'
-                }
-                if ($item.Action -ceq 'pass') {
-                    if (!$running.Remove($id) -or !$passed.Add($id)) { throw 'Unexpected Go PASS.' }
-                    if (!$id.Contains('/') -and !$pending.Remove($id)) { throw 'Unassigned Go test.' }
-                    $events++
-                }
-            } elseif ($item.Action -ceq 'pass') {
-                $finished = $true
-            } elseif ($item.Action -cne 'output') {
-                throw 'Go test name missing.'
-            }
-        }
-        if (!$finished -or $pending.Count -or $running.Count) { throw 'Incomplete Go test group.' }
-        Write-Host "$Component group $ordinal/$($groups.Count) passed, $events including subtests in $($timer.ElapsedMilliseconds) ms."
+        $sets.Add($group.ToArray())
     }
-    if (!$passed.IsSupersetOf($all)) { throw 'Incomplete Go test coverage.' }
-    $names = [string[]]@($passed)
-    [Array]::Sort($names, [StringComparer]::Ordinal)
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($names -join "`n") + "`n")
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { $hash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') }
-    finally { $sha.Dispose() }
-    Write-Host "$Component coverage verified for $($all.Count) tests, $($passed.Count) including subtests. SHA256 $hash"
+    return @{ Component = $Component; Package = $package; Name = "$name"; Flags = $flags; Groups = $sets.ToArray() }
+}
+
+# Run one group of a plan. Output: every name that passed, subtests included.
+function Invoke-GoTestGroup([hashtable] $Plan, [int] $Ordinal) {
+    $Component = $Plan.Component
+    $name = $Plan.Name
+    $flags = $Plan.Flags
+    $count = $Plan.Groups.Count
+    if ($Ordinal -lt 1 -or $Ordinal -gt $count) { throw 'Unknown Go test group.' }
+    $group = $Plan.Groups[$Ordinal - 1]
+    Write-Host "$Component group $Ordinal/$count starting ($($group.Count) tests)."
+    $pattern = '^(' + ($group -join '|') + ')$'
+    $pending = [Collections.Generic.HashSet[string]]::new([string[]]$group, [StringComparer]::Ordinal)
+    $running = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $paused = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $passed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $finished = $false
+    $events = 0
+    $started = $false
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
+    $lines = @(go test @flags -json -run $pattern $Plan.Package 2>$null)
+    $timer.Stop()
+    if ($LASTEXITCODE -ne 0) {
+        # Never print arbitrary test output from the event stream.
+        $failure = Get-GroupFailure $name $group $lines
+        Write-Host "$Component group $Ordinal/$count failed after $($timer.ElapsedMilliseconds) ms: $failure"
+        if ($lines -cmatch '"Output"\s*:\s*"panic: test timed out after ') {
+            throw 'Go test group reached its time limit.'
+        }
+        throw 'Go test command failed.'
+    }
+    foreach ($line in $lines) {
+        try { $item = ConvertFrom-Json -AsHashtable -InputObject $line -ErrorAction Stop }
+        catch { throw 'Malformed Go test event.' }
+        $id = $item.Test
+        if ($item.Package -cne $name -or $finished -or $item.Action -cnotin 'start','run','pause','cont','output','pass','attr' -or
+            $item.Output -cmatch 'WARNING:\s+DATA RACE') {
+            throw 'Unexpected Go event or test failure.'
+        }
+        if ($item.Action -ceq 'start') {
+            if ($started -or $id) { throw 'Invalid Go package start.' }
+            $started = $true
+        } elseif (!$started) {
+            throw 'Missing Go package start.'
+        } elseif ($id) {
+            if ($item.Action -ceq 'run' -and (!$pending.Contains($id.Split('/')[0]) -or !$running.Add($id) -or $passed.Contains($id))) {
+                throw 'Unexpected Go test.'
+            }
+            if (($item.Action -ceq 'pause' -and (!$running.Contains($id) -or !$paused.Add($id))) -or
+                ($item.Action -ceq 'cont' -and !$paused.Remove($id)) -or
+                ($item.Action -ceq 'pass' -and $paused.Contains($id))) {
+                throw 'Invalid Go test pause or continuation.'
+            }
+            if ($item.Action -ceq 'pass') {
+                if (!$running.Remove($id) -or !$passed.Add($id)) { throw 'Unexpected Go PASS.' }
+                if (!$id.Contains('/') -and !$pending.Remove($id)) { throw 'Unassigned Go test.' }
+                $events++
+            }
+        } elseif ($item.Action -ceq 'pass') {
+            $finished = $true
+        } elseif ($item.Action -cne 'output') {
+            throw 'Go test name missing.'
+        }
+    }
+    if (!$finished -or $pending.Count -or $running.Count) { throw 'Incomplete Go test group.' }
+    Write-Host "$Component group $Ordinal/$count passed, $events including subtests in $($timer.ElapsedMilliseconds) ms."
+    $passed
 }
 
 function Assert-CompletedPackages([string[]] $Expected, [object[]] $Completed) {
@@ -229,50 +242,159 @@ function Assert-CompletedPackages([string[]] $Expected, [object[]] $Completed) {
     if ($pending.Count) { throw 'Incomplete package results.' }
 }
 
-function Invoke-GoGroupBatch([string] $Root, [int] $PackageLimit) {
-    $components = [string[]]@($testGroups.Keys)
-    $limit = [Math]::Min(2, $PackageLimit)
-    # Each worker gets its own functions from this script. Only the two
-    # fixed function bodies are parsed, never test output or package names.
-    $failureBody = ${function:Get-GroupFailure}.ToString()
-    $runnerBody = ${function:Invoke-GroupedGoTests}.ToString()
-    $completed = @($components | ForEach-Object -ThrottleLimit $limit -Parallel {
-        $ErrorActionPreference = 'Stop'
-        $PSNativeCommandUseErrorActionPreference = $false
-        $component = $_
-        Set-Location -LiteralPath $using:Root
-        $testGroups = $using:testGroups
-        ${function:Get-GroupFailure} = [scriptblock]::Create($using:failureBody)
-        ${function:Invoke-GroupedGoTests} = [scriptblock]::Create($using:runnerBody)
-        Write-Host "== $component (race detector, $($testGroups[$component].Count+1) groups)"
-        $watch = [Diagnostics.Stopwatch]::StartNew()
-        Invoke-GroupedGoTests $component
-        Write-Host "$component completed in $($watch.ElapsedMilliseconds) ms."
-        # A terminated runspace can leave its peers running. Require a
-        # completion from each package after its coverage checks succeeded.
-        $component
-    })
-    Assert-CompletedPackages $components $completed
+# Each group of each package ran once, and every listed name passed in it.
+# A terminated runspace can leave its peers running, so a missing result fails.
+function Assert-GroupedCoverage([object[]] $Plans, [object[]] $Results) {
+    $keys = [Collections.Generic.List[string]]::new()
+    foreach ($plan in $Plans) {
+        for ($i = 1; $i -le $plan.Groups.Count; $i++) { $keys.Add("$($plan.Component)/$i") }
+    }
+    $done = [Collections.Generic.List[object]]::new()
+    foreach ($result in $Results) { $done.Add($result.Key) }
+    Assert-CompletedPackages $keys.ToArray() $done.ToArray()
+    foreach ($plan in $Plans) {
+        $prefix = "$($plan.Component)/"
+        $all = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($group in $plan.Groups) { foreach ($test in $group) { $null = $all.Add($test) } }
+        $passed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($result in $Results) {
+            if (!$result.Key.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
+            foreach ($id in $result.Passed) {
+                if ($id -isnot [string] -or !$all.Contains($id.Split('/')[0]) -or !$passed.Add($id)) {
+                    throw 'Unexpected Go PASS.'
+                }
+            }
+        }
+        if (!$passed.IsSupersetOf($all)) { throw 'Incomplete Go test coverage.' }
+        $names = [string[]]@($passed)
+        [Array]::Sort($names, [StringComparer]::Ordinal)
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($names -join "`n") + "`n")
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $hash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') }
+        finally { $sha.Dispose() }
+        Write-Host "$($plan.Component) coverage verified for $($all.Count) tests, $($passed.Count) including subtests. SHA256 $hash"
+    }
 }
 
-# Exercise the real parallel wrapper with a local stand-in for the Go runner.
-# The two workers must receive both the package plan and the diagnostic helper.
-function Test-GoGroupBatch {
-    function Invoke-GroupedGoTests([string] $Component) {
-        if ($testGroups[$Component].Count -ne 1 -or
-            (Get-GroupFailure 'synthetic' @() @()) -cne 'command') {
-            throw 'Missing parallel worker dependency.'
+# The queue names every group of every package once, and nothing else.
+function Assert-GroupQueue {
+    $keys = [Collections.Generic.List[string]]::new()
+    foreach ($component in $testGroups.Keys) {
+        for ($i = 1; $i -le $testGroups[$component].Count + 1; $i++) { $keys.Add("$component/$i") }
+    }
+    try { Assert-CompletedPackages $keys.ToArray() ([object[]]$groupQueue) }
+    catch { throw 'Invalid group queue.' }
+}
+
+# The same steps as the batch, one after another, for the synthetic checks.
+function Invoke-GroupedGoTests([string] $Component) {
+    $plan = Get-GoTestPlan $Component
+    $results = @(for ($i = 1; $i -le $plan.Groups.Count; $i++) {
+        [pscustomobject]@{ Key = "$Component/$i"; Passed = [string[]]@(Invoke-GoTestGroup $plan $i) }
+    })
+    Assert-GroupedCoverage @($plan) $results
+}
+
+function Invoke-GoGroupBatch([string] $Root, [int] $PackageLimit) {
+    Assert-GroupQueue
+    $components = [string[]]@($testGroups.Keys)
+    $limit = [Math]::Min(2, $PackageLimit)
+    # Each worker gets its own functions from this script. Only these fixed
+    # function bodies are parsed, never test output or package names.
+    $failureBody = ${function:Get-GroupFailure}.ToString()
+    $planBody = ${function:Get-GoTestPlan}.ToString()
+    $groupBody = ${function:Invoke-GoTestGroup}.ToString()
+    # Build and enumerate each package once.
+    $plans = @($components | ForEach-Object -ThrottleLimit $limit -Parallel {
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $false
+        Set-Location -LiteralPath $using:Root
+        $testGroups = $using:testGroups
+        ${function:Get-GoTestPlan} = [scriptblock]::Create($using:planBody)
+        $plan = Get-GoTestPlan $_
+        Write-Host "== $_ (race detector, $($plan.Groups.Count) groups)"
+        $plan
+    })
+    $byComponent = [Collections.Generic.Dictionary[string, hashtable]]::new([StringComparer]::Ordinal)
+    foreach ($plan in $plans) {
+        if ($plan -isnot [hashtable] -or $plan.Component -cnotin $components -or $byComponent.ContainsKey($plan.Component)) {
+            throw 'Unexpected package plan.'
         }
-        if ($Component -ceq 'broken') { throw 'Synthetic package failure.' }
+        $byComponent[$plan.Component] = $plan
+    }
+    if ($byComponent.Count -ne $components.Count) { throw 'Incomplete package plans.' }
+    # Then run the groups in queue order. A lane takes the next group as soon
+    # as its previous one finishes, so both stay busy until the end.
+    $results = @($groupQueue | ForEach-Object -ThrottleLimit $limit -Parallel {
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $false
+        Set-Location -LiteralPath $using:Root
+        ${function:Get-GroupFailure} = [scriptblock]::Create($using:failureBody)
+        ${function:Invoke-GoTestGroup} = [scriptblock]::Create($using:groupBody)
+        $key = $_
+        $component, $ordinal = $key.Split('/')
+        $plan = ($using:byComponent)[$component]
+        [pscustomobject]@{ Key = $key; Passed = [string[]]@(Invoke-GoTestGroup $plan ([int]$ordinal)) }
+    })
+    Assert-GroupedCoverage ([object[]]$plans) $results
+}
+
+# Exercise the real parallel wrapper with local stand-ins for the Go runner.
+# The workers must receive the plans, the queue and the diagnostic helper.
+function Test-GoGroupBatch {
+    function Get-GoTestPlan([string] $Component) {
+        if ($testGroups[$Component].Count -ne 1) { throw 'Missing parallel worker dependency.' }
+        return @{ Component = $Component; Package = "./internal/$Component"; Name = "example.invalid/internal/$Component"; Flags = @()
+            Groups = [string[][]]@([string[]]@("Test${Component}A", "Test${Component}B"), [string[]]@("Test${Component}C")) }
+    }
+    function Invoke-GoTestGroup([hashtable] $Plan, [int] $Ordinal) {
+        if ((Get-GroupFailure 'synthetic' @() @()) -cne 'command') { throw 'Missing parallel worker dependency.' }
+        $names = $Plan.Groups[$Ordinal - 1]
+        switch -CaseSensitive ($Plan.Component) {
+            'broken' { if ($Ordinal -eq 2) { throw 'Synthetic package failure.' } }
+            'twice' { if ($Ordinal -eq 2) { $Plan.Groups[0][0] } }
+            'short' { if ($Ordinal -eq 1) { $names = $names[0] } }
+            'unlisted' { if ($Ordinal -eq 1) { 'TestOther' } }
+        }
+        $names
+        foreach ($test in $names) { "$test/child" }
     }
     $testGroups = [ordered]@{ first = @('a'); second = @('b') }
+    $groupQueue = @('second/2', 'first/1', 'second/1', 'first/2')
     Invoke-GoGroupBatch $root 2 6>$null
-    $testGroups = [ordered]@{ first = @('a'); broken = @('b') }
-    try { Invoke-GoGroupBatch $root 2 6>$null } catch {
-        if ($_.Exception.Message -in 'Synthetic package failure.', 'Incomplete package results.') { return }
-        throw
+    Invoke-GoGroupBatch $root 1 6>$null
+    $expected = [ordered]@{
+        'first/1 first/2 second/1' = 'Invalid group queue.'
+        'first/1 first/2 second/1 second/2 first/1' = 'Invalid group queue.'
+        'first/1 first/2 second/1 second/3' = 'Invalid group queue.'
+        'first/1 first/2 second/1 Second/2' = 'Invalid group queue.'
+        'first/1 first/2 broken/1 broken/2' = 'Synthetic package failure.'
+        'first/1 first/2 twice/1 twice/2' = 'Unexpected Go PASS.'
+        'first/1 first/2 unlisted/1 unlisted/2' = 'Unexpected Go PASS.'
+        'first/1 first/2 short/1 short/2' = 'Incomplete Go test coverage.'
     }
-    throw 'Accepted a failed parallel package.'
+    foreach ($case in $expected.Keys) {
+        $groupQueue = $case -split ' '
+        $other = $groupQueue[2].Split('/')[0]
+        $testGroups = [ordered]@{ first = @('a'); ($other.ToLowerInvariant()) = @('b') }
+        try { Invoke-GoGroupBatch $root 2 6>$null } catch {
+            if ($_.Exception.Message -ceq $expected[$case] -or
+                ($other -ceq 'broken' -and $_.Exception.Message -ceq 'Incomplete package results.')) { continue }
+            throw "Unexpected rejection of the synthetic batch ($case): $($_.Exception.Message)"
+        }
+        throw "Accepted an invalid synthetic batch ($case)."
+    }
+    $plan = @{ Component = 'first'; Groups = [string[][]]@([string[]]@('TestA'), [string[]]@('TestB')) }
+    $one = [pscustomobject]@{ Key = 'first/1'; Passed = [string[]]@('TestA') }
+    $two = [pscustomobject]@{ Key = 'first/2'; Passed = [string[]]@('TestB') }
+    Assert-GroupedCoverage @($plan) @($two, $one) 6>$null
+    foreach ($bad in @(, @($one)), @($one, $two, [pscustomobject]@{ Key = 'first/3'; Passed = [string[]]@() }), @($one, 'first/2')) {
+        try { Assert-GroupedCoverage @($plan) $bad 6>$null } catch {
+            if ($_.Exception.Message -in 'Incomplete package results.', 'Unexpected package result.') { continue }
+            throw
+        }
+        throw 'Accepted an invalid group result.'
+    }
 }
 
 # Test the inventory and the event checks with a synthetic Go command.
@@ -393,6 +515,7 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
 }
 
 Invoke-Step 'Go test coverage and failure propagation' {
+    Assert-GroupQueue
     Test-GoGroupBatch
     $plan = @('app','authn')
     Assert-CompletedPackages $plan @('authn','app')

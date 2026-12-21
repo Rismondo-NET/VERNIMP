@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -216,7 +217,7 @@ func (a *App) liveImage(ctx context.Context) (splitStop, bool) {
 	if len(cells) == 0 || !cells[0].Default {
 		return zero, false
 	}
-	stop := splitStop{splitRuntimeStore: pair.storage, First: pair.first, Version: pair.version, ID: store.NewID("stop")}
+	stop := splitStop{splitRuntimeStore: pair.storage, First: pair.first, Version: pair.version, ID: store.NewID("stop"), Upgrades: slices.Clone(pair.upgrades)}
 	for _, owner := range append([]*App{a}, cells...) {
 		path := owner.DB.Path()
 		info, err := os.Lstat(path)

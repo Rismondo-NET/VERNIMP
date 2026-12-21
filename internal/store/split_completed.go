@@ -63,7 +63,7 @@ func completedInventory(ctx context.Context, tx *sql.Tx, completionSeq int, p sp
 		case "teams", "team_member_sources":
 			want = p.teams
 		}
-		want += p.manualCount(name)
+		want += p.stockCount(name)
 		if class == platformOnly && want != 0 {
 			return false
 		}
@@ -101,7 +101,7 @@ const completedAudit = `WITH completion AS (
 	SELECT *,json_extract(detail,'$.platform_hash') AS platform_hash FROM main.audit_log WHERE seq=?4
 )
 SELECT EXISTS(SELECT 1 FROM completion c JOIN main.audit_log f ON f.seq=c.seq-1, main.approvals a
-	WHERE c.actor='system:migration' AND c.action='migration.completed'
+	WHERE a.action='activate_tenant_separation' AND c.actor='system:migration' AND c.action='migration.completed'
 	AND c.object_type='split_attempt' AND c.object_id=?1 COLLATE BINARY AND c.outcome='ok'
 	AND typeof(c.ts_ms)='integer' AND c.ts_ms=?2 AND typeof(f.ts_ms)='integer' AND f.ts_ms BETWEEN ?3 AND c.ts_ms
 	AND c.prev_hash=f.hash COLLATE BINARY AND typeof(f.hash)='text' AND f.hash<>''

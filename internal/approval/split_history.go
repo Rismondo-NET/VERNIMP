@@ -23,7 +23,7 @@ func CheckSplitHistory(ctx context.Context, tx *sql.Tx, expected SpentSplit, aut
 		expected.UsedMS-authenticatedMS > InitializeConfirmationMaxAge.Milliseconds() {
 		return ErrInvalid
 	}
-	refs, err := splitApprovalRefs(p, expected.Digest)
+	refs, err := planRefs(p, expected.Digest, p.HistoricalDigest)
 	if err != nil {
 		return ErrInvalid
 	}
