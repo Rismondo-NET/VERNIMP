@@ -20,7 +20,9 @@ func (k *Keystore) ProveKEK(ctx context.Context, q store.Querier) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	if _, err := k.Vault.Open(row.ObjectID, row.Purpose, row.Sealed); err != nil {
+	value, err := k.Vault.Open(row.ObjectID, row.Purpose, row.Sealed)
+	value.Zero()
+	if err != nil {
 		return false, ErrWrongKEK
 	}
 	return true, nil

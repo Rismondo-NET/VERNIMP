@@ -122,6 +122,10 @@ export function pageNetwork() {
       inFlight.set(p.requestId, { frameId: p.frameId, loaderId: p.loaderId });
     }
     if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+      const request = inFlight.get(p.requestId);
+      if (request && method === 'Network.loadingFailed' && p.canceled === true && p.errorText === 'net::ERR_ABORTED') {
+        request.aborted = true;
+      }
       inFlight.delete(p.requestId);
       heldIds.delete(p.requestId);
     }
@@ -142,7 +146,22 @@ export function pageNetwork() {
     return waited;
   }
 
-  return { observe, heldIds, waitForIdle };
+  async function fulfill(networkId, send) {
+    // Keep this request object, not just its ID. A redirect can reuse the
+    // ID while the previous command is still awaiting its reply.
+    const request = networkId && inFlight.get(networkId);
+    if (!request || request.claimed) return send();
+    request.claimed = true;
+    try {
+      return await send();
+    } catch (error) {
+      // Edge can discard the interception while the response is in transit.
+      // Never retry it or forgive another protocol or page error.
+      if (!request.aborted || error.message !== 'Fetch.fulfillRequest: Invalid InterceptionId.') throw error;
+    }
+  }
+
+  return { observe, heldIds, waitForIdle, fulfill };
 }
 
 /**
@@ -239,7 +258,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const cdp = (method, params) => send(method, params, sessionId);
     const state = { problems: [], requests: [], rules: [], origin: '' };
-    const { observe, heldIds, waitForIdle } = pageNetwork();
+    const { observe, heldIds, waitForIdle, fulfill } = pageNetwork();
     let intercepting = false;
     const onMessage = (message) => {
       if (message.sessionId !== sessionId) return;
@@ -260,6 +279,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
 
     async function handlePaused(p) {
       const url = p.request.url;
+      const respond = (params) => fulfill(p.networkId, () => cdp('Fetch.fulfillRequest', params));
       const response = p.responseStatusCode !== undefined;
       const rule = state.rules.find((r) => r.match(url, p.request.method) && (r.rewrite || r.holdResponse ? response : !response));
       if (!rule) return cdp(response ? 'Fetch.continueResponse' : 'Fetch.continueRequest', { requestId: p.requestId });
@@ -280,7 +300,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       if (rule.fail) return cdp('Fetch.failRequest', { requestId: p.requestId, errorReason: 'ConnectionRefused' });
       if (rule.fulfill) {
         const f = rule.fulfill;
-        return cdp('Fetch.fulfillRequest', {
+        return respond({
           requestId: p.requestId, responseCode: f.code ?? 200,
           responseHeaders: [{ name: 'Content-Type', value: f.text !== undefined ? 'text/plain; charset=utf-8' : 'application/json' }, ...(f.headers || [])],
           body: Buffer.from(f.text !== undefined ? f.text : JSON.stringify(f.body)).toString('base64'),
@@ -288,7 +308,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       }
       const { body, base64Encoded } = await cdp('Fetch.getResponseBody', { requestId: p.requestId });
       const original = JSON.parse(base64Encoded ? Buffer.from(body, 'base64').toString() : body);
-      return cdp('Fetch.fulfillRequest', {
+      return respond({
         requestId: p.requestId, responseCode: p.responseStatusCode, responseHeaders: p.responseHeaders.filter((h) => h.name.toLowerCase() !== 'content-length'),
         body: Buffer.from(JSON.stringify(rule.rewrite(original))).toString('base64'),
       });
