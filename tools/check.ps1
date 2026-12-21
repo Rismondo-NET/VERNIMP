@@ -79,9 +79,7 @@ Invoke-Step 'e2e worker coverage and failure propagation' {
 # Split only at top-level names. Every listed test must run exactly once.
 # Go discovers subtests dynamically, so validate all observed run/pass pairs.
 $testGroups = [ordered]@{
-    # In CI the end-to-end workers start alongside this suite. Run the
-    # in-process sign-in tests first, ahead of the timed child exchanges.
-    authn = @('^TestSplitSAMLGuestViewer', '^TestSplitSAMLGuest')
+    # Start the longest suite alongside the mostly serial recovery package.
     app = @(
         # Each migration scenario starts real child processes. Bound the work
         # per race run even while the end-to-end workers share the host.
@@ -92,7 +90,9 @@ $testGroups = [ordered]@{
         '^Test(SplitTerminalProcessExit|PrepareLocalConversion|PrepareTenantSource)$'
         '^TestSplit'
     )
-    store = @('^Test\w*Split\w*SAML', '^Test\w*Split')
+    splitrecovery = @('^Test\w*(Projection|Flip)')
+    authn = @('^TestSplitSAMLGuestViewerSession', '^TestSplitSAMLGuestViewer', '^TestSplitSAMLGuest')
+    store = @('^Test\w*Split\w*SAML', '^Test\w*Split\w*(Projection|Inactive|Access|Authority|Inventory|Users)', '^Test\w*Split')
 }
 
 # Only report a top-level name from the selected inventory. Subtest names,
@@ -220,6 +220,41 @@ function Invoke-GroupedGoTests([string] $Component) {
     Write-Host "$Component coverage verified for $($all.Count) tests, $($passed.Count) including subtests. SHA256 $hash"
 }
 
+function Assert-CompletedPackages([string[]] $Expected, [object[]] $Completed) {
+    $pending = [Collections.Generic.HashSet[string]]::new($Expected, [StringComparer]::Ordinal)
+    if (!$pending.Count -or $pending.Count -ne $Expected.Count) { throw 'Invalid package plan.' }
+    foreach ($item in $Completed) {
+        if ($item -isnot [string] -or !$pending.Remove($item)) { throw 'Unexpected package result.' }
+    }
+    if ($pending.Count) { throw 'Incomplete package results.' }
+}
+
+function Invoke-GoGroupBatch([string] $Root, [int] $PackageLimit) {
+    $components = [string[]]@($testGroups.Keys)
+    $limit = [Math]::Min(2, $PackageLimit)
+    # Each worker gets its own functions from this script. Only the two
+    # fixed function bodies are parsed, never test output or package names.
+    $failureBody = ${function:Get-GroupFailure}.ToString()
+    $runnerBody = ${function:Invoke-GroupedGoTests}.ToString()
+    $completed = @($components | ForEach-Object -ThrottleLimit $limit -Parallel {
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $component = $_
+        Set-Location -LiteralPath $using:Root
+        $testGroups = $using:testGroups
+        ${function:Get-GroupFailure} = [scriptblock]::Create($using:failureBody)
+        ${function:Invoke-GroupedGoTests} = [scriptblock]::Create($using:runnerBody)
+        Write-Host "== $component (race detector, $($testGroups[$component].Count+1) groups)"
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        Invoke-GroupedGoTests $component
+        Write-Host "$component completed in $($watch.ElapsedMilliseconds) ms."
+        # A terminated runspace can leave its peers running. Require a
+        # completion from each package after its coverage checks succeeded.
+        $component
+    })
+    Assert-CompletedPackages $components $completed
+}
+
 # Test the inventory and the event checks with a synthetic Go command.
 function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
     $stubPackage = "example.invalid/internal/$Target"
@@ -239,6 +274,8 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
         'TestSplitFlipWorkerExtra'
         'TestSplitSAMLGuestSample'
         'TestSplitSAMLGuestViewerSample'
+        if ($Target -eq 'authn') { 'TestSplitSAMLGuestViewerSessionSample' }
+        if ($Target -eq 'store') { 'TestCheckSplitInactiveSample' }
         'TestOrdinary'
         'ExampleServer'
         'FuzzReader'
@@ -313,19 +350,38 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
             throw 'Incorrect group selection.'
         }
     } elseif ($Target -eq 'store') {
-        if ($patterns.Count -ne 3 -or
+        if ($patterns.Count -ne 4 -or
             $patterns[0] -cne '^(TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample)$' -or
-            $patterns[1] -cne '^(TestSplitFlipWorker|TestSplitFlipWorkerExtra)$' -or
-            $patterns[2] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
+            $patterns[1] -cne '^(TestCheckSplitInactiveSample)$' -or
+            $patterns[2] -cne '^(TestSplitFlipWorker|TestSplitFlipWorkerExtra)$' -or
+            $patterns[3] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
             throw 'Incorrect group selection.'
         }
-    } elseif ($patterns.Count -ne 3 -or $patterns[0] -cne '^(TestSplitSAMLGuestViewerSample)$' -or
-        $patterns[1] -cne '^(TestSplitSAMLGuestSample)$') {
+    } elseif ($Target -eq 'splitrecovery') {
+        if ($patterns.Count -ne 2 -or
+            $patterns[0] -cne '^(TestSplitFlipWorker|TestSplitFlipWorkerExtra)$' -or
+            $patterns[1] -cne '^(TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample|TestOrdinary|ExampleServer|FuzzReader)$') {
+            throw 'Incorrect group selection.'
+        }
+    } elseif ($patterns.Count -ne 4 -or
+        $patterns[0] -cne '^(TestSplitSAMLGuestViewerSessionSample)$' -or
+        $patterns[1] -cne '^(TestSplitSAMLGuestViewerSample)$' -or
+        $patterns[2] -cne '^(TestSplitSAMLGuestSample)$' -or
+        $patterns[3] -cne '^(TestSplitFlipWorker|TestSplitFlipWorkerExtra|TestOrdinary|ExampleServer|FuzzReader)$') {
         throw 'Incorrect group selection.'
     }
 }
 
 Invoke-Step 'Go test coverage and failure propagation' {
+    $plan = @('app','authn')
+    Assert-CompletedPackages $plan @('authn','app')
+    foreach ($bad in @(), @('app'), @('app','app'), @('app','unknown'), @('APP','authn'), @('app','authn',1)) {
+        try { Assert-CompletedPackages $plan $bad } catch {
+            if ($_.Exception.Message -in 'Incomplete package results.','Unexpected package result.') { continue }
+            throw
+        }
+        throw 'Accepted an invalid package result.'
+    }
     $sample = @(
         'not-json'
         '{"Package":"other","Action":"fail","Test":"TestOther"}'
@@ -410,8 +466,10 @@ if ($IsLinux) {
         if (@($packages -clike $suffix).Count -ne 1) {
             throw "Expected exactly one internal/$component package."
         }
-        Invoke-Step "$component (race detector, $($testGroups[$component].Count+1) groups)" { Invoke-GroupedGoTests $component }
         $packages = @($packages -cnotlike $suffix)
+    }
+    Invoke-Step 'grouped Go packages (race detector)' {
+        Invoke-GoGroupBatch $root $packageLimit
     }
 }
 $testArgs = @('test', '-count=1', '-timeout', '10m') + $goFlags + $suiteFlags + ($packages -cnotlike '*/internal/e2e')
