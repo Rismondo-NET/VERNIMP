@@ -79,17 +79,42 @@ Invoke-Step 'e2e worker coverage and failure propagation' {
 # Split only at top-level names. Every listed test must run exactly once.
 # Go discovers subtests dynamically, so validate all observed run/pass pairs.
 $testGroups = [ordered]@{
+    # In CI the end-to-end workers start alongside this suite. Run the
+    # in-process sign-in tests first, ahead of the timed child exchanges.
+    authn = @('^TestSplitSAMLGuestViewer', '^TestSplitSAMLGuest')
     app = @(
         # Each migration scenario starts real child processes. Bound the work
         # per race run even while the end-to-end workers share the host.
         '^TestSplitFlipWorker$'
         '^TestSplitFlipRefusals$'
-        '^TestSplit(OriginalProcessExit|ConfirmInterruption|CoordinatorRestart)$'
+        '^TestSplit(OriginalProcessExit|ConfirmInterruption)$'
+        '^TestSplitCoordinatorRestart$'
         '^Test(SplitTerminalProcessExit|PrepareLocalConversion|PrepareTenantSource)$'
         '^TestSplit'
     )
-    authn = @('^TestSplitSAMLGuestViewer', '^TestSplitSAMLGuest')
     store = @('^Test\w*Split\w*SAML', '^Test\w*Split')
+}
+
+# Only report a top-level name from the selected inventory. Subtest names,
+# assertion text and child output can contain private fixture values.
+function Get-GroupFailure([string] $Package, [string[]] $Names, [string[]] $Lines) {
+    $reason = 'command'
+    $failed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($line in $Lines) {
+        try { $item = ConvertFrom-Json -AsHashtable -InputObject $line -ErrorAction Stop }
+        catch { continue }
+        if ($item -isnot [Collections.IDictionary] -or $item.Package -cne $Package) { continue }
+        if ($item.Action -ceq 'fail' -and $item.Test -is [string]) {
+            $null = $failed.Add($item.Test.Split('/')[0])
+        }
+        if ($item.Action -cne 'output' -or $item.Output -isnot [string]) { continue }
+        if ($item.Output -cmatch 'WARNING:\s+DATA RACE') { $reason = 'race' }
+        elseif ($reason -eq 'command' -and $item.Output -cmatch 'context deadline exceeded') { $reason = 'deadline' }
+        elseif ($reason -eq 'command' -and $item.Output -cmatch 'writer missed boundary') { $reason = 'child exchange' }
+    }
+    $known = @($Names | Where-Object { $failed.Contains($_) })
+    if (!$known.Count) { return $reason }
+    return "$reason ($($known -join ', '))"
 }
 
 function Invoke-GroupedGoTests([string] $Component) {
@@ -142,6 +167,8 @@ function Invoke-GroupedGoTests([string] $Component) {
         $timer.Stop()
         if ($LASTEXITCODE -ne 0) {
             # Never print arbitrary test output from the event stream.
+            $failure = Get-GroupFailure $name $group $lines
+            Write-Host "$Component group $ordinal/$($groups.Count) failed after $($timer.ElapsedMilliseconds) ms: $failure"
             if ($lines -cmatch '"Output"\s*:\s*"panic: test timed out after ') {
                 throw 'Go test group reached its time limit.'
             }
@@ -275,13 +302,14 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
     }
     Invoke-GroupedGoTests $Target 6>$null
     if ($Target -eq 'app') {
-        if ($patterns.Count -ne 6 -or
+        if ($patterns.Count -ne 7 -or
             $patterns[0] -cne '^(TestSplitFlipWorker)$' -or
             $patterns[1] -cne '^(TestSplitFlipRefusals)$' -or
-            $patterns[2] -cne '^(TestSplitOriginalProcessExit|TestSplitConfirmInterruption|TestSplitCoordinatorRestart)$' -or
-            $patterns[3] -cne '^(TestSplitTerminalProcessExit|TestPrepareLocalConversion|TestPrepareTenantSource)$' -or
-            $patterns[4] -cne '^(TestSplitFlipWorkerExtra|TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample)$' -or
-            $patterns[5] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
+            $patterns[2] -cne '^(TestSplitOriginalProcessExit|TestSplitConfirmInterruption)$' -or
+            $patterns[3] -cne '^(TestSplitCoordinatorRestart)$' -or
+            $patterns[4] -cne '^(TestSplitTerminalProcessExit|TestPrepareLocalConversion|TestPrepareTenantSource)$' -or
+            $patterns[5] -cne '^(TestSplitFlipWorkerExtra|TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample)$' -or
+            $patterns[6] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
             throw 'Incorrect group selection.'
         }
     } elseif ($Target -eq 'store') {
@@ -298,6 +326,19 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
 }
 
 Invoke-Step 'Go test coverage and failure propagation' {
+    $sample = @(
+        'not-json'
+        '{"Package":"other","Action":"fail","Test":"TestOther"}'
+        '{"Package":"p","Action":"fail","Test":"TestUnknown"}'
+        '{"Package":"p","Action":"fail","Test":"TestKnown/private-marker"}'
+        '{"Package":"p","Action":"fail","Test":"TestKnown"}'
+        '{"Package":"p","Action":"output","Output":"private-marker: writer missed boundary"}'
+    )
+    $names = @('TestKnown','TestOther')
+    if ((Get-GroupFailure 'p' $names $sample) -cne 'child exchange (TestKnown)' -or
+        (Get-GroupFailure 'p' $names @()) -cne 'command') {
+        throw 'Unexpected failure summary.'
+    }
     foreach ($target in $testGroups.Keys) { Invoke-GroupCoverageCase '' $target }
     $expected = @{
         noFooter = 'Incomplete Go inventory.'
