@@ -73,7 +73,11 @@ func runTenantCopy(ctx context.Context, args []string) error {
 				return errTenantChild
 			}
 		case app.TenantRepairKey:
-			if l.RepairStopped(scope, cfg, clk, dir, guard) != nil {
+			repair := l.RepairStopped
+			if args[1] == repairMissing {
+				repair = l.RepairMissingStopped
+			}
+			if repair(scope, cfg, clk, dir, guard) != nil {
 				return errTenantChild
 			}
 		default:

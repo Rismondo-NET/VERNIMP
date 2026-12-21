@@ -149,4 +149,85 @@ func checkStoppedRepair(t *testing.T, l TenantLaunch, cfg Config, clk clock.Cloc
 		t.Fatal("lost competing publication")
 	}
 	splitCheck(t, root.Close())
+	checkMissingSet(t, l, cfg, clk, stop, dir)
+}
+
+func checkMissingSet(t *testing.T, l TenantLaunch, cfg Config, clk clock.Clock, stop splitStop, dir string) {
+	t.Helper()
+	ctx := t.Context()
+	yes := func() bool { return true }
+	repair := func() error { return l.RepairMissingStopped(ctx, cfg, clk, dir, yes) }
+	reject := func(err error) {
+		t.Helper()
+		if !errors.Is(err, tenancy.ErrUnavailable) {
+			t.Fatal("expected set repair to fail closed")
+		}
+	}
+	reject(repair())
+	var paths []string
+	for i := range stop.Files {
+		path, err := stop.path(i)
+		splitCheck(t, err)
+		paths = append(paths, path, path+".audit-anchor")
+	}
+	missing := func(names []string) {
+		t.Helper()
+		for _, path := range names {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("unexpected repair publication")
+			}
+		}
+	}
+	for _, path := range paths {
+		splitCheck(t, os.Rename(path, path+".preserved"))
+	}
+	splitCheck(t, os.WriteFile(paths[0], []byte("damaged"), 0600))
+	reject(repair())
+	missing(paths[1:])
+	if data, err := os.ReadFile(paths[0]); err != nil || string(data) != "damaged" {
+		t.Fatal("damaged survivor replaced")
+	}
+	splitCheck(t, os.Remove(paths[0]))
+	reject(l.RepairStopped(ctx, cfg, clk, dir, yes))
+	stale := l
+	stale.Previous[0] ^= 1
+	reject(stale.RepairMissingStopped(ctx, cfg, clk, dir, yes))
+	wal := paths[0] + "-wal"
+	splitCheck(t, os.WriteFile(wal, nil, 0600))
+	reject(repair())
+	splitCheck(t, os.Remove(wal))
+	member := filepath.Join(dir, "platform.db")
+	splitCheck(t, os.Rename(member, member+".saved"))
+	reject(repair())
+	splitCheck(t, os.Rename(member+".saved", member))
+	// The platform is published last. A bad platform copy must prevent
+	// even the first tenant anchor from being published.
+	original, err := os.ReadFile(member)
+	splitCheck(t, err)
+	original[0] ^= 1
+	splitCheck(t, os.WriteFile(member, original, 0600))
+	reject(repair())
+	original[0] ^= 1
+	splitCheck(t, os.WriteFile(member, original, 0600))
+	missing(paths)
+
+	// Losing the supervisor guard after the first publication must leave
+	// all other destinations absent. The partial set cannot start.
+	last := paths[len(paths)-1]
+	reject(l.RepairMissingStopped(ctx, cfg, clk, dir, func() bool {
+		_, err := os.Lstat(last)
+		return errors.Is(err, os.ErrNotExist)
+	}))
+	published, err := os.Lstat(last)
+	splitCheck(t, err)
+	missing(paths[:len(paths)-1])
+	reject(l.CheckRestart(ctx, cfg, clk))
+	splitCheck(t, repair())
+	after, err := os.Lstat(last)
+	splitCheck(t, err)
+	if !os.SameFile(published, after) {
+		t.Fatal("partial publication overwritten")
+	}
+	splitCheck(t, l.CheckRestart(ctx, cfg, clk))
+	reject(repair())
 }

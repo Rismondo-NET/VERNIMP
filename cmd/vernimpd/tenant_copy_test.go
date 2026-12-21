@@ -9,6 +9,19 @@ import (
 )
 
 func TestTenantCopyCommand(t *testing.T) {
+	key, name, err := parseTenantCopy([]string{"tenant-repair-stop", "-all-missing-from", "stop-2"})
+	if err != nil || key != app.TenantRepairKey || name != "stop-2" {
+		t.Fatal("explicit set repair rejected")
+	}
+	for _, args := range [][]string{
+		{"tenant-export-stop", "-all-missing-from", "stop-2"},
+		{"tenant-repair-stop", "-all-missing-from", "../other"},
+		{"tenant-repair-stop", "-copy", "stop-2", "-all-missing-from"},
+	} {
+		if _, _, err := parseTenantCopy(args); err == nil {
+			t.Fatal("invalid set repair accepted")
+		}
+	}
 	for command, want := range map[string]string{"tenant-export-stop": app.TenantExportKey, "tenant-repair-stop": app.TenantRepairKey} {
 		name := "stop-1_a"
 		key, got, err := parseTenantCopy([]string{command, "-copy", name})

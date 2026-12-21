@@ -109,7 +109,16 @@ systemd-run --wait --collect --unit=vernimp-tenant-repair.service \
   -- /opt/vernimp/current/vernimpd tenant-repair-stop -copy stop-1
 ```
 
-Repair checks every exported file and all surviving files against the current stop. It refuses to overwrite an existing destination. It requires atomic no-replace rename on the data filesystem. After success run the independent start check before starting the service. On any failure keep the service offline and preserve partial files. A write may already have completed. Neither operation grants a start or restores an earlier generation. After the next start the old copy is ineligible for repair. Apply the retention and erasure policy to expired copies.
+The `-copy` option refuses more than one missing file. If several databases or audit anchors are absent, inventory the loss first. Confirm the original directories, lock files, independent history, installation key, conversion evidence and mounts are intact. Reserve enough space to stage all missing files. Keep the service fenced. To supply all absent files from the same confirmed stop, use the following command.
+
+```sh
+systemd-run --wait --collect --unit=vernimp-tenant-repair.service \
+  -p User=vernimp -p Group=vernimp -p UMask=0077 \
+  -p LoadCredential=kek:/etc/vernimp/kek \
+  -- /opt/vernimp/current/vernimpd tenant-repair-stop -all-missing-from stop-1
+```
+
+Repair checks every exported file and all surviving files against the current stop. It refuses to overwrite an existing destination. It stages the missing files before publishing any of them. Each rename requires atomic no-replace support on the data filesystem. A failure can leave some files published and confidential `.repair_*` files in the original directories. Keep the service offline, preserve the partial files and inspect the destinations and independent history before taking further action. Never manually promote a temporary file. After a successful repair run the independent start check before starting the service. Neither operation grants a start or restores an earlier generation. After the next start the old copy is ineligible for repair. Apply the retention and erasure policy to expired copies.
 
 #### Linux supervisor service rehearsal
 

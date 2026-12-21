@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -90,50 +92,83 @@ func (c stoppedCopy) export(ctx context.Context, confirm func() bool) bool {
 	return errors.Join(e, out.Sync(), out.Close()) == nil && syncStopDirectory(c.root) && c.check(ctx) && confirm()
 }
 
-// Require one missing name, not a damaged or uninspectable existing file.
-// All siblings, including the other half of the same pair, must match.
-func (c stoppedCopy) gap(ctx context.Context) (stoppedCopyFile, bool) {
-	var missing stoppedCopyFile
+// A damaged or uninspectable file is never a gap. Check every survivor
+// before staging and again before publishing any database or anchor.
+func (c stoppedCopy) gaps(ctx context.Context) ([]stoppedCopyFile, bool) {
+	var missing []stoppedCopyFile
 	for i, f := range c.files {
-		if i%2 == 0 && !noStoppedSidecars(f.path) {
-			return stoppedCopyFile{}, false
+		if ctx.Err() != nil || i%2 == 0 && !noStoppedSidecars(f.path) {
+			return nil, false
 		}
 		_, err := os.Lstat(f.path)
-		if errors.Is(err, os.ErrNotExist) && missing.path == "" {
-			missing = f
+		if errors.Is(err, os.ErrNotExist) {
+			missing = append(missing, f)
 			continue
 		}
 		if err != nil || !readStoppedCopy(ctx, f.path, f.hash, false, io.Discard) {
-			return stoppedCopyFile{}, false
+			return nil, false
 		}
 	}
-	return missing, missing.path != ""
+	return missing, true
 }
 
-func (c stoppedCopy) repair(ctx context.Context, confirmed func() bool) (ok bool) {
-	f, valid := c.gap(ctx)
-	if !valid || !c.check(ctx) || !confirmed() {
+type stagedRepair struct {
+	file stoppedCopyFile
+	dir  os.FileInfo
+	tmp  string
+}
+
+func (c stoppedCopy) repair(ctx context.Context, confirmed func() bool, all bool) bool {
+	missing, valid := c.gaps(ctx)
+	if !valid || len(missing) == 0 || !all && len(missing) != 1 || !c.check(ctx) || !confirmed() {
 		return false
 	}
-	dir := filepath.Dir(f.path)
+	staged := make([]stagedRepair, 0, len(missing))
+	for _, f := range missing {
+		if !confirmed() {
+			return false
+		}
+		dir := filepath.Dir(f.path)
+		dst, err := os.OpenRoot(dir)
+		if err != nil {
+			return false
+		}
+		info, e := dst.Stat(".")
+		tmp := "." + store.NewID("repair")
+		ok := e == nil && writeStoppedCopy(ctx, dst, dir, tmp, filepath.Join(c.dir, f.name), f.hash, true)
+		if dst.Close() != nil || !ok {
+			return false
+		}
+		staged = append(staged, stagedRepair{f, info, tmp})
+	}
+	again, valid := c.gaps(ctx)
+	if !valid || !slices.Equal(again, missing) || !confirmed() {
+		return false
+	}
+	// The platform is first in the inventory. Publish in reverse so each
+	// missing anchor precedes its database and the platform comes last.
+	for i := len(staged) - 1; i >= 0; i-- {
+		if !staged[i].publish(ctx, confirmed) {
+			return false
+		}
+	}
+	remaining, valid := c.gaps(ctx)
+	return valid && len(remaining) == 0 && confirmed()
+}
+
+func (r stagedRepair) publish(ctx context.Context, confirmed func() bool) (ok bool) {
+	dir := filepath.Dir(r.file.path)
 	dst, err := os.OpenRoot(dir)
 	if err != nil {
 		return false
 	}
 	defer func() { ok = dst.Close() == nil && ok }()
-	tmp := "." + store.NewID("repair")
-	if !writeStoppedCopy(ctx, dst, dir, tmp, filepath.Join(c.dir, f.name), f.hash, true) || !confirmed() {
-		return false
-	}
-	// Never remove a partial file or overwrite an intervening destination.
-	again, valid := c.gap(ctx)
-	if !valid || again != f || !confirmed() || !readStoppedCopy(ctx, filepath.Join(dir, tmp), f.hash, true, io.Discard) {
-		return false
-	}
 	opened, e := dst.Stat(".")
 	named, err := os.Lstat(dir)
-	return e == nil && err == nil && named.IsDir() && os.SameFile(opened, named) && confirmed() &&
-		publishStoppedCopy(dst, tmp, filepath.Base(f.path)) && syncStopDirectory(dst) && confirmed()
+	return e == nil && err == nil && named.IsDir() && os.SameFile(opened, r.dir) && os.SameFile(opened, named) &&
+		confirmed() && readStoppedCopy(ctx, filepath.Join(dir, r.tmp), r.file.hash, true, io.Discard) &&
+		confirmed() && noStoppedSidecars(strings.TrimSuffix(r.file.path, ".audit-anchor")) &&
+		publishStoppedCopy(dst, r.tmp, filepath.Base(r.file.path)) && syncStopDirectory(dst) && confirmed()
 }
 
 func writeStoppedCopy(ctx context.Context, root *os.Root, dir, name, src string, want [32]byte, fromExport bool) bool {

@@ -11,22 +11,40 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
 )
 
+type stoppedOperation uint8
+
+const (
+	exportStop stoppedOperation = iota + 1
+	repairOne
+	repairMissing
+)
+
 // ExportStopped makes a cold copy for the current unspent generation only.
 // The supervisor must hold its independent lock, protect the directory trees
 // from replacement, and recheck the ready claim and mounts in guard. A partial
 // copy must remain private. Never distribute it with the installation key.
 func (l TenantLaunch) ExportStopped(ctx context.Context, cfg Config, clk clock.Clock, dir string, guard func() bool) error {
-	return l.copyStopped(ctx, cfg, clk, dir, guard, false)
+	return l.copyStopped(ctx, cfg, clk, dir, guard, exportStop)
 }
 
 // RepairStopped supplies exactly one absent file. Neither operation consumes,
 // replaces or regenerates authority. An error may follow publication. Inspect
 // the files and run the independent startup check before any further action.
 func (l TenantLaunch) RepairStopped(ctx context.Context, cfg Config, clk clock.Clock, dir string, guard func() bool) error {
-	return l.copyStopped(ctx, cfg, clk, dir, guard, true)
+	return l.copyStopped(ctx, cfg, clk, dir, guard, repairOne)
 }
 
-func (l TenantLaunch) copyStopped(ctx context.Context, cfg Config, clk clock.Clock, dir string, guard func() bool, repair bool) (err error) {
+// RepairMissingStopped supplies all absent databases and anchors from one
+// authenticated stop. Publication is exclusive per file, not atomic as a set.
+// The service must stay fenced until a fresh independent restart check passes.
+func (l TenantLaunch) RepairMissingStopped(ctx context.Context, cfg Config, clk clock.Clock, dir string, guard func() bool) error {
+	return l.copyStopped(ctx, cfg, clk, dir, guard, repairMissing)
+}
+
+func (l TenantLaunch) copyStopped(ctx context.Context, cfg Config, clk clock.Clock, dir string, guard func() bool, op stoppedOperation) (err error) {
+	if op != exportStop && op != repairOne && op != repairMissing {
+		return tenancy.ErrUnavailable
+	}
 	if ctx == nil || ctx.Err() != nil || clk == nil || guard == nil || l.First != "" || !l.validFor(cfg, l.Version) || !guard() {
 		return tenancy.ErrUnavailable
 	}
@@ -121,17 +139,17 @@ func (l TenantLaunch) copyStopped(ctx context.Context, cfg Config, clk clock.Clo
 	copy := stoppedCopy{root: root, dir: dir, digest: l.Previous, files: files, guard: current}
 	keys := &keystore.Keystore{Vault: slot.Key, Clock: clk}
 	// Export requires the complete restart check before copying. Repair cannot
-	// open SQLite until every byte, including the absent file, is authenticated.
+	// open SQLite until every byte, including all absent files, is authenticated.
 	if !confirmed() {
 		return tenancy.ErrUnavailable
 	}
-	if repair && !copy.repair(ctx, confirmed) {
+	if op != exportStop && !copy.repair(ctx, confirmed, op == repairMissing) {
 		return tenancy.ErrUnavailable
 	}
 	if record.captureStopped(pair) != nil || !record.verifyStopped(ctx, pair, keys) || !record.unchanged(pair) || !confirmed() {
 		return tenancy.ErrUnavailable
 	}
-	if !repair && !copy.export(ctx, func() bool { return record.unchanged(pair) && confirmed() }) {
+	if op == exportStop && !copy.export(ctx, func() bool { return record.unchanged(pair) && confirmed() }) {
 		return tenancy.ErrUnavailable
 	}
 	// Reopen the original independent storage. A replaced credential, receipt
