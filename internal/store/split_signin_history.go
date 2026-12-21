@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/identitysource"
@@ -20,6 +21,63 @@ func (a splitAccount) login(detail string) bool {
 		return ok && splitLocalLoginDetail("{"+raw)
 	}
 	return splitLocalLoginDetail(detail)
+}
+
+var confirmationDiagnostic = regexp.MustCompile(`^[0-9]{4,9}$`)
+
+func (a splitAccount) confirmationDenied(action, detail string, ts int64, anonymousAfterSignOut bool) bool {
+	if !anonymousAfterSignOut && (a.name == "" || a.role != "admin") {
+		return false
+	}
+	if action == "session.reauthenticate.repeated" || action == "request.denied.repeated" {
+		var d struct {
+			Count  int64  `json:"count"`
+			Since  int64  `json:"since_ms"`
+			Source string `json:"source"`
+			Until  int64  `json:"until_ms"`
+			Window int64  `json:"window_seconds"`
+		}
+		return json.Unmarshal([]byte(detail), &d) == nil && detail == jsonString(d) &&
+			d.Count > 0 && d.Since > 0 && d.Since <= d.Until && d.Until <= ts && d.Window > 0 &&
+			splitLocalLoginDetail(jsonString(map[string]string{"source": d.Source}))
+	}
+	if action == "request.denied" {
+		// The HTTP layer also records a rejected confirmation. A revoked
+		// browser's next API call is anonymous and returns 401.
+		var d struct {
+			Method string `json:"method"`
+			Path   string `json:"path"`
+			Source string `json:"source"`
+			Status int    `json:"status"`
+		}
+		if json.Unmarshal([]byte(detail), &d) != nil || detail != jsonString(d) ||
+			!splitLocalLoginDetail(jsonString(map[string]string{"source": d.Source})) {
+			return false
+		}
+		if anonymousAfterSignOut {
+			return d.Status == 401 && d.Method == "GET" && strings.HasPrefix(d.Path, "/api/v1/") && len(d.Path) <= 200
+		}
+		return d.Status == 403 && d.Method == "POST" && (d.Path == "/api/v1/tenant-conversion/sign-out-others" ||
+			d.Path == "/api/v1/tenant-conversion" || d.Path == "/api/v1/auth/reauth")
+	}
+	if action != "session.reauthenticate" || a.disabled || a.retired {
+		return false
+	}
+	if !a.directory {
+		return splitLocalLoginDetail(detail)
+	}
+	var d struct {
+		Diagnostic string `json:"aadsts,omitempty"`
+		Error      string `json:"error"`
+		For        string `json:"for"`
+		Method     string `json:"method"`
+		Reason     string `json:"reason"`
+		Source     string `json:"source"`
+	}
+	return json.Unmarshal([]byte(detail), &d) == nil && detail == jsonString(d) &&
+		d.Method == identitysource.Directory && d.For == "administration" && d.Error == "access_denied" &&
+		d.Reason == "sign_in_cancelled" && (d.Diagnostic == "" || confirmationDiagnostic.MatchString(d.Diagnostic)) &&
+		splitLocalLoginDetail(jsonString(map[string]string{"source": d.Source}))
 }
 
 func (accounts splitAccounts) directoryChange(by, action, id, detail string) bool {

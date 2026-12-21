@@ -153,18 +153,22 @@ func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o
 			reason = "certificates_unverified"
 			return nil
 		}
-		var action string
-		var last int64
-		if tx.QueryRowContext(ctx, "SELECT action,ts_ms FROM main.audit_log WHERE actor<>'system:update' AND action NOT IN ('update.check_intent','update.check_result') ORDER BY seq DESC LIMIT 1").Scan(&action, &last) != nil {
-			return tenancy.ErrUnavailable
-		}
+		// Revoking other browsers never turns their newer login into proof
+		// for this one. Ask for a fresh login when the retained one is older.
 		var plain bool
-		if tx.QueryRowContext(ctx, `SELECT order_install_confirm=0 AND renewal_confirm=0 AND host_adoption_confirm=0
-			AND NOT EXISTS(SELECT 1 FROM main.sessions WHERE expires_ms>?2 AND expires_ms<=?1)
-			FROM main.sessions WHERE expires_ms>?1`, now, last).Scan(&plain) != nil {
+		if tx.QueryRowContext(ctx, `WITH last AS (
+			SELECT seq, action, actor, ts_ms FROM main.audit_log WHERE actor<>'system:update'
+			AND action NOT IN ('update.check_intent','update.check_result','session.others_signed_out')
+			AND NOT (outcome='denied' AND action IN ('session.reauthenticate','session.reauthenticate.repeated','request.denied','request.denied.repeated'))
+			ORDER BY seq DESC LIMIT 1)
+			SELECT last.action='session.sign_in' AND last.actor=s.user_id AND s.created_ms BETWEEN prev.ts_ms AND last.ts_ms
+			AND (prev.action<>'session.sign_in' OR prev.actor<>s.user_id OR s.created_ms>prev.ts_ms)
+			AND s.order_install_confirm=0 AND s.renewal_confirm=0 AND s.host_adoption_confirm=0
+			AND NOT EXISTS(SELECT 1 FROM main.sessions WHERE expires_ms>last.ts_ms AND expires_ms<=?1)
+			FROM main.sessions s JOIN last JOIN main.audit_log prev ON prev.seq=last.seq-1 WHERE s.expires_ms>?1`, now).Scan(&plain) != nil {
 			return tenancy.ErrUnavailable
 		}
-		if action != "session.sign_in" || !plain {
+		if !plain {
 			reason = "sign_in_again"
 			return nil
 		}

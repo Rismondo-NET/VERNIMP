@@ -16,11 +16,18 @@ import (
 func exerciseCoreEndpoints(t *testing.T, w *world) *client {
 	// Exercise the real session, confirmation and API contract without
 	// asking the host installer to stop this test server.
-	w.app.API.TenantConversion = func(_ context.Context, user store.User, token, source, name string, password vault.Secret) string {
+	w.app.API.TenantConversion = func(ctx context.Context, user store.User, token, source, name string, password vault.Secret) string {
 		if user.Username != "admin" || token == "" || source == "" {
 			return "single_admin_required"
 		}
 		if name == "" {
+			others, _, err := w.app.Auth.OtherConversionSessions(ctx, user, token)
+			if err != nil {
+				return "busy"
+			}
+			if len(others) > 0 {
+				return "other_sessions"
+			}
 			return "ready"
 		}
 		if name != "Amber" || !bytes.Equal(password.Reveal(), []byte(adminPassword)) {
@@ -28,8 +35,15 @@ func exerciseCoreEndpoints(t *testing.T, w *world) *client {
 		}
 		return "accepted"
 	}
+	other := w.admin()
 	c := w.admin()
 	const conversion = "/api/v1/tenant-conversion"
+	review := c.must(200, "GET", conversion, nil)
+	if review["reason"] != "other_sessions" {
+		t.Fatal("missing other session")
+	}
+	c.must(204, "POST", conversion+"/sign-out-others", map[string]any{"revision": review["revision"], "ownPassword": adminPassword})
+	other.must(401, "GET", "/api/v1/session", nil)
 	if c.must(200, "GET", conversion, nil)["ready"] != true {
 		t.Fatal("tenant conversion check refused")
 	}

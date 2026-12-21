@@ -2,12 +2,90 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
+
+func TestConversionOtherSessions(t *testing.T) {
+	s := sessionServer(t)
+	s.Log = slog.New(slog.DiscardHandler)
+	s.TenantConversion = func(context.Context, store.User, string, string, string, vault.Secret) string {
+		return "other_sessions"
+	}
+	h := s.Handler()
+	clk := s.Clock.(*clock.Fake)
+	login := func() *http.Cookie {
+		t.Helper()
+		w := sessionRequest(h, "POST", "/api/v1/session", sessionLogin, nil, "")
+		if w.Code != 200 {
+			t.Fatal(w.Code)
+		}
+		return w.Result().Cookies()[0]
+	}
+	login()
+	clk.Advance(authn.SessionLifetime)
+	login()
+	clk.Advance(authn.SessionIdle + time.Second)
+	keep := login()
+	csrf := authn.CSRFToken(keep.Value)
+	read := func(n int) string {
+		t.Helper()
+		w := sessionRequest(h, "GET", conversionPath, "", keep, "")
+		var result struct {
+			Revision      string
+			OtherSessions []authn.ConversionSession
+		}
+		sessionOK(t, json.Unmarshal(w.Body.Bytes(), &result))
+		rows := result.OtherSessions
+		if w.Code != 200 || len(result.Revision) != 64 || len(rows) != n || !rows[n-1].Idle ||
+			rows[n-1].Name != "owner" || rows[n-1].Source != "local" || (n > 1 && rows[0].Idle) {
+			t.Fatal("wrong unexpired session list")
+		}
+		return result.Revision
+	}
+	post := func(revision, header string, want int) {
+		t.Helper()
+		body := store.JSONString(map[string]string{"revision": revision, "ownPassword": "fixture session password"})
+		if got := sessionRequest(h, "POST", conversionPath+"/sign-out-others", body, keep, header).Code; got != want {
+			t.Fatalf("sign-out status %d, want %d", got, want)
+		}
+	}
+	rev := read(1)
+	post(rev, "", 403)
+	other := login()
+	post(rev, csrf, 409)
+	rev = read(2)
+	db := s.Auth.DB.SQL()
+	_, err := db.ExecContext(t.Context(), `CREATE TRIGGER reject_signout BEFORE INSERT ON audit_log
+		WHEN NEW.action='session.others_signed_out' BEGIN SELECT RAISE(ABORT,'audit refused'); END`)
+	sessionOK(t, err)
+	post(rev, csrf, 500)
+	if read(2) != rev {
+		t.Fatal("failed audit changed sessions")
+	}
+	_, err = db.ExecContext(t.Context(), "DROP TRIGGER reject_signout")
+	sessionOK(t, err)
+	post(rev, csrf, 204)
+	if _, err := s.Auth.Authenticate(t.Context(), other.Value); err != authn.ErrSession {
+		t.Fatal("other browser still signed in")
+	}
+	_, err = s.Auth.Authenticate(t.Context(), keep.Value)
+	sessionOK(t, err)
+	var count int
+	sessionOK(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM audit_log WHERE action='session.others_signed_out'
+		AND detail='{"count":2}' AND actor=object_id AND outcome='ok'`).Scan(&count))
+	if count != 1 {
+		t.Fatal("incorrect sign-out audit")
+	}
+}
 
 func TestConsoleConversion(t *testing.T) {
 	s := sessionServer(t)

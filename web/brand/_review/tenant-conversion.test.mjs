@@ -41,22 +41,64 @@ test('combined local and Microsoft Entra administrators can convert', () => {
   assert.equal(sample.V.ui.canConvertTenants(), false);
 });
 
+const blocked = {
+  ready: false, reason: 'other_sessions', revision: 'a'.repeat(64),
+  otherSessions: [
+    { name: '<Example>', source: 'entra', createdAt: '2026-01-02T09:00:00Z', lastSeenAt: '2026-01-02T09:02:00Z', expiresAt: '2026-01-02T21:00:00Z', idle: false },
+    { name: 'Owner', source: 'local', createdAt: '2026-01-02T06:00:00Z', lastSeenAt: '2026-01-02T07:02:00Z', expiresAt: '2026-01-02T18:00:00Z', idle: true },
+  ],
+};
+
 test('a reason that blocks conversion states the cause and the next step', async () => {
   const f = harness(combined());
   const view = f.V.views['settings-tenants'];
-  f.transport.reply = () => answer({ ready: false, reason: 'other_sessions' });
+  f.transport.reply = () => answer(blocked);
   const data = await view.load();
   assert.equal(f.calls[0].url, '/api/v1/tenant-conversion');
   assert.equal(f.calls[0].method, 'GET');
   const page = f.markup(view.render(data));
-  assert.match(page, /Other sessions are signed in/);
-  assert.match(page, /Sign out the other sessions/);
+  assert.match(page, /Other signed-in sessions \(2\)/);
+  assert.match(page, /&lt;Example&gt;.*Microsoft Entra.*Recent.*Owner.*Local account.*Idle/s);
+  for (const row of blocked.otherSessions)
+    for (const t of [row.createdAt, row.lastSeenAt, row.expiresAt]) assert.ok(page.includes(`datetime="${t}"`));
+  assert.ok(!page.includes(blocked.revision));
+  assert.match(page, /Sign out all other sessions/);
   assert.match(page, /Check again/);
   assert.doesNotMatch(page, /convert-tenants/);
+  f.transport.reply = () => answer({ ...blocked, otherSessions: [] });
+  await assert.rejects(view.load(), /incomplete/);
   f.transport.reply = () => answer({ ready: false, reason: 'unheard_of' });
   await assert.rejects(view.load(), /incomplete answer/);
   f.transport.reply = () => answer({ ready: true, reason: 'busy' });
   await assert.rejects(view.load(), /incomplete answer/);
+});
+
+test('sign-out confirms only the reviewed sessions and refuses a stale page', async () => {
+  const f = harness(combined({ user: { id: 'a', role: 'admin', source: 'entra' } }));
+  const view = f.V.views['settings-tenants'];
+  f.transport.reply = () => answer(blocked);
+  const data = f.V.current.data = await view.load();
+  const button = {};
+  let dialog;
+  f.V.confirm = { dialog(spec) { dialog = spec; } };
+  view.bind({ querySelector: () => button }, data);
+  button.onclick();
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual({ ...dialog.change }, { action: 'sign_out_others', revision: blocked.revision });
+  const proof = { reauthId: 'confirmation' };
+  f.transport.reply = () => answer({}, 409);
+  await assert.rejects(dialog.send(proof), /Check again/);
+  f.transport.reply = () => answer({}, 200);
+  await assert.rejects(dialog.send(proof), { status: 200 });
+  f.transport.reply = () => answer(undefined, 204);
+  await dialog.send(proof);
+  assert.equal(f.calls[3].method, 'POST');
+  assert.equal(f.calls[3].url, '/api/v1/tenant-conversion/sign-out-others');
+  assert.deepEqual(JSON.parse(f.calls[3].body), { revision: blocked.revision, ...proof });
+  f.V.forms = { CANCELLED: Symbol() };
+  f.V.current.token++;
+  assert.equal(await dialog.send(proof), f.V.forms.CANCELLED);
+  assert.equal(f.calls.length, 4);
 });
 
 test('a ready answer offers one confirmed change and starts nothing by itself', async () => {
@@ -84,7 +126,7 @@ test('the start request needs the acknowledgement and only 202 counts as accepte
   f.transport.reply = () => answer({ error: 'busy' }, 409);
   await assert.rejects(f.V.api.call('startTenantConversion', { body }), { status: 409 });
   const guest = harness(combined({ activeTenantId: 'north', tenantIds: ['north'], platformAdmin: true }));
-  for (const name of ['tenantConversion', 'startTenantConversion']) await assert.rejects(guest.V.api.call(name, { body }), { status: 403 });
+  for (const name of ['tenantConversion', 'startTenantConversion', 'signOutOthers']) await assert.rejects(guest.V.api.call(name, { body }), { status: 403 });
   assert.equal(guest.calls.length, 0);
 });
 
