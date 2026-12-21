@@ -158,8 +158,9 @@ const splitUsedEvents = `SELECT e.seq,e.action,e.object_id,e.detail,
 	ORDER BY e.seq`
 
 func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, first bool) (splitLocalProfile, bool) {
+	var directoryActor bool
 	if first && head != 6 || !first && head < 8 || head > math.MaxInt-7 || !splitAdminID(actor, "usr_") ||
-		!inactiveCheck(ctx, tx, `SELECT EXISTS(SELECT 1 FROM main.users WHERE id=? AND role='admin' AND disabled=0 AND retired=0 AND idp_subject='')`, actor) {
+		tx.QueryRowContext(ctx, `SELECT idp_subject<>'' FROM main.users WHERE id=? AND role='admin' AND disabled=0 AND retired=0`, actor).Scan(&directoryActor) != nil || (first && directoryActor) {
 		return splitLocalProfile{}, false
 	}
 	// bootstrap.used at seq 5 was checked by splitInitialization. Otherwise
@@ -169,20 +170,28 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 	if booted {
 		start = 6
 	}
-	rows, err := tx.QueryContext(ctx, splitUsedEvents, actor, head, start)
+	accounts, ok := splitAccountStart(ctx, tx)
+	if !ok {
+		return splitLocalProfile{}, false
+	}
+	// Existing stock predates directory sign-in. Keep its original owner
+	// separate from the administrator confirming the conversion.
+	owner := actor
+	if directoryActor {
+		for id := range accounts {
+			owner = id
+		}
+	}
+	rows, err := tx.QueryContext(ctx, splitUsedEvents, owner, head, start)
 	if err != nil {
 		return splitLocalProfile{}, false
 	}
 	defer rows.Close()
 	seen := make(map[string]bool)
 	hashes := make(map[string]bool)
-	accounts, ok := splitAccountStart(ctx, tx)
-	if !ok {
-		return splitLocalProfile{}, false
-	}
 	manual := newSplitManualHistory()
-	acme := newSplitACMEHistory(actor)
-	updater := &splitUpdaterHistory{admin: actor}
+	acme := newSplitACMEHistory(owner)
+	updater := &splitUpdaterHistory{admin: owner}
 	last, anchor, teamSeq := start-1, 0, 0
 	signedIn := false
 	// Logout records identify the account, not the browser. Expiry has no
@@ -191,6 +200,7 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 	var adminLogins []int64
 	var directory splitSignInHistory
 	var session int64
+	var lastLogin int
 	for rows.Next() {
 		var seq int
 		var ts, prev int64
@@ -222,9 +232,21 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 			continue
 		}
 		if by == splitUpdaterActor || strings.HasPrefix(action, "update.") {
+			// An Entra administrator may perform the final catalog check.
+			updateSession := session
+			if directoryActor {
+				updater.admin = owner
+				if by == actor && (action == "update.check_intent" || action == "update.check_result") {
+					updater.admin = actor
+				}
+				updateSession = 0
+				if sessions[by] > 0 && accounts[by].role == "admin" {
+					updateSession = ts
+				}
+			}
 			// No updater event may separate the ACME steps one transaction writes.
 			if acme.spent != "" || acme.excluding != "" || acme.backupSeq != 0 ||
-				!updater.event(by, action, kind, id, outcome, detail, session) {
+				!updater.event(by, action, kind, id, outcome, detail, updateSession) {
 				return splitLocalProfile{}, false
 			}
 			last = seq
@@ -242,6 +264,7 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 			}
 			sessions[by]++
 			if by == actor {
+				lastLogin = seq
 				adminLogins = append(adminLogins, ts)
 				signedIn, session = true, ts
 			}
@@ -282,11 +305,11 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 			}
 		case "setup_guide.changed":
 			if acme.spent != "" || acme.excluding != "" || acme.backupSeq != 0 ||
-				!signedIn || by != actor || outcome != "ok" || kind != "setup_guide" || id != "installation" || detail != splitGuideShown {
+				sessions[by] == 0 || accounts[by].role != "admin" || (by != actor && by != owner) || outcome != "ok" || kind != "setup_guide" || id != "installation" || detail != splitGuideShown {
 				return splitLocalProfile{}, false
 			}
 		case "team.create":
-			if !signedIn || seq == head || seen[id] || !splitUsedTeam(actor, id, name, patterns, detail) {
+			if sessions[owner] == 0 || accounts[owner].role != "admin" || seq == head || seen[id] || !splitUsedTeam(owner, id, name, patterns, detail) {
 				return splitLocalProfile{}, false
 			}
 			seen[id] = true
@@ -294,19 +317,19 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 		case "manual.csr.created", "manual.csr.downloaded", "manual.csr.cancelled", "version.manual_uploaded", "version.downloaded":
 			// Manual-certificate work by the same admin inside a session.
 			// The history is replayed here and bound to the rows below.
-			if !signedIn || !manual.event(action, id, detail, ts, prev) {
+			if sessions[owner] == 0 || accounts[owner].role != "admin" || !manual.event(action, id, detail, ts, prev) {
 				return splitLocalProfile{}, false
 			}
 		default:
 			// The ACME stock: the admin's objects and grants in a session and
 			// the engine's issuance and delivery for them.
-			if !acme.event(by, action, kind, id, outcome, detail, ts, prev, signedIn) {
+			if !acme.event(by, action, kind, id, outcome, detail, ts, prev, sessions[owner] > 0 && accounts[owner].role == "admin") {
 				return splitLocalProfile{}, false
 			}
 		}
 		last = seq
 	}
-	if last != head || !signedIn || !booted || !updater.idle() || anchor == 0 || anchor == teamSeq ||
+	if last != head || (directoryActor && lastLogin != anchor) || !signedIn || !booted || !updater.idle() || anchor == 0 || anchor == teamSeq ||
 		rows.Err() != nil || rows.Close() != nil || ctx.Err() != nil {
 		return splitLocalProfile{}, false
 	}

@@ -26,12 +26,14 @@ function harness(session) {
   return { V, calls, transport, markup };
 }
 
-test('only the combined installation’s local administrator can convert', () => {
+test('combined local and Microsoft Entra administrators can convert', () => {
   const yes = (session) => harness(session).V.ui.canConvertTenants();
   assert.equal(yes(combined()), true);
   assert.equal(yes(combined({ user: { id: 'a', role: 'viewer', source: 'local' } })), false);
   assert.equal(yes(combined({ user: { id: 'a', role: 'scoped', source: 'local' } })), false);
-  assert.equal(yes(combined({ user: { id: 'a', role: 'admin', source: 'entra' } })), false);
+  assert.equal(yes(combined({ user: { id: 'a', role: 'admin', source: 'entra' } })), true);
+  assert.equal(yes(combined({ user: { id: 'a', role: 'viewer', source: 'entra' } })), false);
+  assert.equal(yes(combined({ user: { id: 'a', role: 'admin', source: 'ldap' } })), false);
   assert.equal(yes(combined({ activeTenantId: 'north', tenantIds: ['north'], platformAdmin: true })), false);
   assert.equal(yes(combined({ tenantDirectoryReadOnly: true })), false);
   const sample = harness(combined());
@@ -88,6 +90,17 @@ test('the start request needs the acknowledgement and only 202 counts as accepte
 
 test('Tenants appears in the settings index for the combined administrator only', () => {
   const index = (session) => { const f = harness(session); return f.markup(f.V.views.settings.render()); };
+  assert.match(index(combined({ user: { id: 'a', role: 'admin', source: 'entra' } })), /#settings\/tenants/);
   assert.match(index(combined()), /#settings\/tenants/);
   assert.doesNotMatch(index(combined({ user: { id: 'a', role: 'viewer', source: 'local' } })), /#settings\/tenants/);
+});
+
+test('Microsoft conversion requires its own confirmation and sends no password', async () => {
+  const f = harness(combined({ user: { id: 'a', role: 'admin', source: 'entra' } }));
+  const body = { name: 'Example', acknowledged: true, reauthId: 'confirmation' };
+  await assert.rejects(f.V.api.call('startTenantConversion', { body: { ...body, password: 'wrong' } }), { status: 400 });
+  assert.equal(f.calls.length, 0);
+  f.transport.reply = () => answer({ state: 'accepted' }, 202);
+  await f.V.api.call('startTenantConversion', { body });
+  assert.deepEqual(JSON.parse(f.calls[0].body), body);
 });

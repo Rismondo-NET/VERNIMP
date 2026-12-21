@@ -130,7 +130,9 @@ func (a splitBackupAttempt) flipTx(ctx context.Context, writer *store.DB, tx, so
 		intent.AdminID, intent.AttemptID, intent.ApprovalID).Scan(&intact) != nil || !intact {
 		return errors.New("projected users or register mismatch")
 	}
-	if target.QueryRowContext(ctx, `SELECT length(password_hash)>0 FROM main.users WHERE id=?`, intent.AdminID).Scan(&intact) != nil || !intact {
+	if target.QueryRowContext(ctx, `SELECT (length(password_hash)>0)=(idp_subject='')
+        AND EXISTS(SELECT 1 FROM main.users WHERE idp_subject='' AND role='admin' AND disabled=0 AND retired=0 AND length(password_hash)>0)
+        FROM main.users WHERE id=?`, intent.AdminID).Scan(&intact) != nil || !intact {
 		return errors.New("platform verifier missing")
 	}
 	if err := approval.CheckSplitHistory(ctx, tx, before.order.Spent, before.order.AuthenticatedMS); err != nil {

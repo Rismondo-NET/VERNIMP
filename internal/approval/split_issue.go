@@ -116,7 +116,7 @@ func splitChangedOne(result sql.Result) bool {
 
 func splitIssueSource(ctx context.Context, tx *sql.Tx, p splitrecovery.Plan) bool {
 	// CheckSplitAdministrator (also part of the projection) requires exactly
-	// the named effective local admin. No team scope or MCP attribution.
+	// the named effective admin. No team scope or MCP attribution.
 	if _, limited := authz.ReadableTeams(ctx); limited || len(audit.MCPDetail(ctx, map[string]any{})) != 0 {
 		return false
 	}

@@ -23,6 +23,7 @@ import (
 // The offline supervisor supplies the installation and administrator from
 // the authenticated handoff. Never select a wider profile after a refusal.
 type splitLocalReview struct {
+	directory                                bool
 	database, keyFile, installation, version string
 	admin, name                              string
 	usedLocal                                bool
@@ -130,7 +131,7 @@ func (r splitLocalReview) readSource(ctx context.Context, visit func(splitPrevie
 		}
 	}()
 	source := splitPreviewSource{path: r.database, installation: r.installation, version: r.version,
-		keys: &keystore.Keystore{Vault: key, Clock: r.clock}, usedLocal: r.usedLocal, anchors: r.anchors}
+		keys: &keystore.Keystore{Vault: key, Clock: r.clock}, directory: r.directory, usedLocal: r.usedLocal, anchors: r.anchors}
 	return db.Tx(ctx, func(tx *sql.Tx) error {
 		return visit(source, tx)
 	})
@@ -141,7 +142,7 @@ func (r splitLocalReview) read(ctx context.Context, token string, visit func(spl
 	return r.readSource(ctx, func(source splitPreviewSource, tx *sql.Tx) error {
 		user, e := store.GetUser(ctx, tx, r.admin)
 		if e != nil || user.Disabled || user.Retired || user.Role != string(authz.Admin) ||
-			authn.UserSource(user) != authn.SourceLocal || auth.CheckAccountSession(ctx, tx, user, token) != nil {
+			!source.matchesConversionSource(user) || auth.CheckAccountSession(ctx, tx, user, token) != nil {
 			return tenancy.ErrUnavailable
 		}
 		if ok, e := auth.ConfirmationSessionValid(ctx, tx, token, user); e != nil || !ok {
@@ -149,4 +150,13 @@ func (r splitLocalReview) read(ctx context.Context, token string, visit func(spl
 		}
 		return visit(source, tx)
 	})
+}
+
+// Only an authenticated console order can select directory confirmation.
+// The terminal path always requires a local administrator and password.
+func (s splitPreviewSource) matchesConversionSource(user store.User) bool {
+	if s.directory {
+		return s.usedLocal && authn.UserSource(user) == authn.SourceDirectory
+	}
+	return authn.UserSource(user) == authn.SourceLocal
 }

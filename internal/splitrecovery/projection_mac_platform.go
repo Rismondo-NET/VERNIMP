@@ -197,7 +197,8 @@ const platformBindings = `SELECT
 	AND EXISTS(SELECT 1 FROM main.audit_log WHERE seq=2 AND actor=?4 AND action='access.prepared'
 		AND object_type='tenant' AND object_id=?2 AND outcome='ok' AND hash=?7)
 	AND EXISTS(SELECT 1 FROM main.users WHERE id=?4 AND disabled=0 AND retired=0 AND role='admin' AND team_only=0 AND request_only=0
-		AND idp_tenant='' AND idp_subject='' AND idp_login='')
+		AND idp_login='' AND ((idp_tenant='' AND idp_subject='') OR
+            (?8=1 AND idp_subject<>'' AND idp_tenant=(SELECT tenant_id FROM main.sign_in_settings WHERE active=1))))
 	AND NOT EXISTS(SELECT 1 FROM main.users WHERE idp_login<>'' OR directory_verified_ms IS NOT NULL OR CASE
 		WHEN idp_subject='' THEN idp_tenant<>'' OR (password_hash='')<>(retired=1)
 		ELSE ?8=0 OR password_hash<>'' END)

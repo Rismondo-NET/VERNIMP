@@ -33,7 +33,7 @@ func (s *Service) PrepareMigrationAccess(ctx context.Context, id, name, administ
 
 // PrepareAccountMigration converts a multi-user installation on a fresh
 // offline platform copy. Like PrepareMigrationAccess it is recorded under the
-// named approved administrator, who must be an enabled local administrator.
+// named approved administrator, either local or from the active Entra tenant.
 // Every enabled local administrator becomes a platform administrator, every
 // non-retired local account keeps its role in the first tenant, and directory
 // identities get no static membership: they are admitted only through the
@@ -102,8 +102,12 @@ func (s *Service) prepareTenantAccess(ctx context.Context, id, name, administrat
 		if err != nil {
 			return err
 		}
+		cfg, err := signInSettings(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if mode == accessAccounts && !slices.ContainsFunc(users, func(u store.User) bool {
-			return u.ID == administratorID && !u.External() && !u.Retired && !u.Disabled && u.Role == string(authz.Admin)
+			return u.ID == administratorID && (UserSource(u) == SourceLocal || (UserSource(u) == SourceDirectory && cfg.Active && cfg.TenantID == u.IDPTenant)) && !u.Retired && !u.Disabled && u.Role == string(authz.Admin)
 		}) {
 			return store.ErrConflict
 		}
@@ -137,10 +141,6 @@ func (s *Service) prepareTenantAccess(ctx context.Context, id, name, administrat
 				return store.CreateTenantRoleMapping(ctx, tx, m)
 			}
 			return nil
-		}
-		cfg, err := signInSettings(ctx, tx)
-		if err != nil {
-			return err
 		}
 		if cfg.TenantID != "" {
 			policy := EntraRolePolicy(cfg)

@@ -10,8 +10,9 @@ import (
 // The caller already bound those IDs, the tenant envelope and the two audit
 // heads to the approved attempt. A prepared platform is not a combined source.
 func splitClearAccess(ctx context.Context, tx, source, platform *sql.Tx) bool {
-	const prepared = `SELECT t.id,m.user_id FROM main.tenants t,main.tenant_members m,main.tenant_keys k
-		WHERE m.target='platform' AND (m.user_id=(SELECT actor FROM main.audit_log WHERE seq=2 AND action='access.prepared')
+	const prepared = `SELECT t.id,coalesce((SELECT actor FROM main.audit_log WHERE seq=2 AND action='access.prepared'),m.user_id)
+        FROM main.tenants t,main.tenant_members m,main.tenant_keys k
+		WHERE m.target='platform' AND (EXISTS(SELECT 1 FROM main.audit_log WHERE seq=2 AND action='access.prepared')
  OR (SELECT count(*) FROM main.tenant_members WHERE target='platform')=1) AND t.schema_version=(SELECT max(version) FROM main.schema_migrations)
 		AND (SELECT count(*) FROM main.tenant_keys)=1 AND k.tenant_id=t.id AND k.version=1
 		AND k.state='active' AND k.recovery_ms IS NULL

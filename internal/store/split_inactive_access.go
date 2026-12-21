@@ -123,5 +123,6 @@ const inactivePlatform = `SELECT EXISTS(SELECT 1 FROM main.tenants t
 	AND EXISTS(SELECT 1 FROM main.tenant_members WHERE user_id=u.id AND target=t.id AND tenant_id=t.id AND role='admin')
 	AND EXISTS(SELECT 1 FROM main.audit_log WHERE seq=1 AND actor='system' AND action='platform.preparing'
 		AND object_type='instance' AND object_id=?1 AND outcome='ok')
-	AND EXISTS(SELECT 1 FROM main.audit_log WHERE seq=2 AND actor=u.id AND action='access.prepared'
+	AND EXISTS(SELECT 1 FROM main.audit_log WHERE seq=2 AND action='access.prepared'
+        AND (actor=u.id OR EXISTS(SELECT 1 FROM main.users a WHERE a.id=actor AND a.idp_subject<>'' AND a.role='admin' AND a.disabled=0 AND a.retired=0))
 		AND object_type='tenant' AND object_id=t.id AND outcome='ok'))`

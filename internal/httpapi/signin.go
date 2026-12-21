@@ -24,6 +24,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 // The sign-in with the directory. The two routes a browser navigates to, and
@@ -558,6 +559,8 @@ type confirmation struct {
 // administration is one such change. A user of the directory signs in again for
 // exactly this.
 type administration struct {
+	Name         string `json:"name,omitempty"`
+	Acknowledged bool   `json:"acknowledged,omitempty"`
 	authn.EntraOptions
 	Action                string                  `json:"action"`
 	RequestID             string                  `json:"requestId,omitempty"`
@@ -682,6 +685,19 @@ func (s *Server) reauthAdministration(c *call) (int, any, error) {
 	var in administration
 	if err := decode(c, &in); err != nil {
 		return failed(err)
+	}
+	if in.Action == "convert_tenants" {
+		if !s.canConvertTenant(c) || authn.UserSource(c.user) != authn.SourceDirectory || c.r.TLS == nil || s.atRegisteredAddress(c) != nil || s.TenantConversion == nil {
+			return failed(errForbidden)
+		}
+		if !in.Acknowledged || !tenantDisplayName.MatchString(in.Name) || strings.TrimSpace(in.Name) != in.Name {
+			return failed(errBadRequest)
+		}
+		if reason := s.TenantConversion(c.r.Context(), c.user, c.token, source(c.r), "", vault.Secret{}); reason != "ready" {
+			return 409, map[string]string{"error": "Conversion unavailable.", "reason": reason}, nil
+		}
+		departure, err := f.StartConfirmation(c.r.Context(), authn.PurposeAdministration, c.user, c.token, authn.TenantConversionRequest(in.Name))
+		return s.leaveToConfirm(c, departure, err)
 	}
 	request, known := in.canonical()
 	if !known {

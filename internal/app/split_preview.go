@@ -20,6 +20,7 @@ import (
 // Server-owned inputs only. Preview is advisory: the admitting writer must
 // independently recheck the projection, session, confirmation and authority.
 type splitPreviewSource struct {
+	directory                   bool
 	path, installation, version string
 	keys                        *keystore.Keystore
 	anchors                     authz.IssuingCAAnchors

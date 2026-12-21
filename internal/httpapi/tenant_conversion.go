@@ -11,33 +11,49 @@ import (
 
 const conversionPath = "/api/v1/tenant-conversion"
 
-func (s *Server) convertTenant(c *call) (int, any, error) {
+func (s *Server) canConvertTenant(c *call) bool {
 	ctx := c.r.Context()
 	if s.splitEdge() || s.CellID != "" || c.tenant.ActiveTenantID != "" || c.token == "" || c.user.Role != string(authz.Admin) ||
-		authn.UserSource(c.user) != authn.SourceLocal || approval.IsMCP(ctx) {
-		return failed(errForbidden)
+		(authn.UserSource(c.user) != authn.SourceLocal && authn.UserSource(c.user) != authn.SourceDirectory) || approval.IsMCP(ctx) {
+		return false
 	}
-	if _, limited := authz.ReadableTeams(ctx); limited {
+	_, limited := authz.ReadableTeams(ctx)
+	return !limited
+}
+
+func (s *Server) convertTenant(c *call) (int, any, error) {
+	ctx := c.r.Context()
+	if !s.canConvertTenant(c) {
 		return failed(errForbidden)
 	}
 	var in struct {
 		Name         string      `json:"name"`
+		ReauthID     string      `json:"reauthId"`
 		Password     secretField `json:"password"`
 		Acknowledged bool        `json:"acknowledged"`
 	}
 	post := c.r.Method == "POST"
 	if post {
+		directory := authn.UserSource(c.user) == authn.SourceDirectory
 		defer func() { in.Password.value.Zero() }()
 		if c.r.TLS == nil || decode(c, &in) != nil || !in.Acknowledged || !tenantDisplayName.MatchString(in.Name) || strings.TrimSpace(in.Name) != in.Name ||
-			in.Password.value.Len() == 0 || in.Password.value.Len() > 1024 {
+			directory != (in.ReauthID != "") || directory == (in.Password.value.Len() > 0) || len(in.ReauthID) > 1024 || in.Password.value.Len() > 1024 {
 			return failed(errBadRequest)
 		}
 		if s.TenantConversion != nil {
+			if directory {
+				if s.atRegisteredAddress(c) != nil || s.Auth.SpendTenantConversion(ctx, c.user, c.token, in.Name, in.ReauthID) != nil {
+					return failed(errForbidden)
+				}
+				in.Password.value = vault.SecretString(in.ReauthID)
+			}
 			if reason := s.TenantConversion(ctx, c.user, c.token, source(c.r), "", vault.Secret{}); reason != "ready" {
 				return 409, map[string]string{"error": "Conversion unavailable.", "reason": reason}, nil
 			}
-			if err := s.reauthenticate(c, secretField{value: vault.NewSecret(in.Password.value.Reveal())}); err != nil {
-				return failed(err)
+			if !directory {
+				if err := s.reauthenticate(c, secretField{value: vault.NewSecret(in.Password.value.Reveal())}); err != nil {
+					return failed(err)
+				}
 			}
 		}
 	}

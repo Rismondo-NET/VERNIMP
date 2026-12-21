@@ -477,8 +477,10 @@ ${JSON.stringify(body)}`);
       throw new ApiError('This page is not available.', { status: 403 });
     if (['tenantConversion', 'startTenantConversion'].includes(name) && !V.ui.canConvertTenants())
       throw new ApiError('This page is not available.', { status: 403 });
-    if (name === 'startTenantConversion' && (body?.acknowledged !== true || typeof body.name !== 'string' || typeof body.password !== 'string'))
-      throw new ApiError('Check the name, the password and the confirmation.', { status: 400 });
+    if (name === 'startTenantConversion' && (body?.acknowledged !== true || typeof body.name !== 'string' ||
+        (V.app.session.user.source === 'entra' ? typeof body.reauthId !== 'string' || 'password' in body
+          : typeof body.password !== 'string' || 'reauthId' in body)))
+      throw new ApiError('Check the tenant name and confirmation.', { status: 400 });
     if (name === 'setTenantState' && (!body?.id || body.id === V.app.session.activeTenantId ||
         !(body.previousState === 'active' && body.state === 'suspended' ||
           body.previousState === 'suspended' && body.state === 'active')))

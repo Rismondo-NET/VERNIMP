@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -23,13 +24,16 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
+const consoleOrderLifetime = 2 * time.Minute
+
 const conversionPurpose = "tenant console approval v1"
 
 // Bind the interactive confirmation to the inventory seen at submission.
 // The privileged service receives only a sealed packet over a private socket.
 // The stopped daemon reopens the session, checks the plan and authenticates
-// the password again in the regular single-use admission path.
+// the password or spent Microsoft confirmation again in the regular single-use admission path.
 type consoleOrder struct {
+	Directory                                              bool
 	Installation, Admin, Version, Name, Source, Projection string
 	Head                                                   audit.Head
 	Issued                                                 int64
@@ -55,7 +59,7 @@ func (a *App) consoleConversion(cfg Config, version string) func(context.Context
 			return reason
 		}
 		order := consoleOrder{Admin: user.ID, Version: version, Name: name, Source: source}
-		if reason := a.checkConsoleOrder(ctx, cfg, token, &order); reason != "ready" || name == "" {
+		if reason := a.checkConsoleOrder(ctx, cfg, token, &order, password); reason != "ready" || name == "" {
 			return reason
 		}
 		if !splitrecovery.ValidPlanTarget(name, version) || !validConversionSource(source) {
@@ -66,7 +70,6 @@ func (a *App) consoleConversion(cfg Config, version string) func(context.Context
 			return "busy"
 		}
 		id := "update_" + hex.EncodeToString(nonce[:])
-		order.Issued = a.Platform.Keys.Clock.Now().UnixMilli()
 		packet, err := order.seal(a.Platform.Vault, id, token, password)
 		if err != nil {
 			return "busy"
@@ -76,7 +79,7 @@ func (a *App) consoleConversion(cfg Config, version string) func(context.Context
 		if result == "accepted" || result == "unknown" {
 			// A refused stop can leave this same process alive. Never allow
 			// another submission while the first approval can still be spent.
-			until = time.UnixMilli(order.Issued).Add(2 * time.Minute)
+			until = time.UnixMilli(order.Issued).Add(consoleOrderLifetime)
 		}
 		return result
 	}
@@ -87,7 +90,7 @@ func validConversionSource(source string) bool {
 	return err == nil && addr.Zone() == "" && addr.String() == source
 }
 
-func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o *consoleOrder) string {
+func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o *consoleOrder, credential vault.Secret) string {
 	if !splitDestinationVacant(filepath.Dir(cfg.Database)) {
 		return "recovery_required"
 	}
@@ -105,7 +108,7 @@ func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o
 			return tenancy.ErrUnavailable
 		}
 		user, e := store.GetUser(ctx, tx, o.Admin)
-		if e != nil || user.Disabled || user.Retired || user.External() || user.Role != "admin" {
+		if e != nil || user.Disabled || user.Retired || (authn.UserSource(user) != authn.SourceLocal && authn.UserSource(user) != authn.SourceDirectory) || user.Role != "admin" {
 			reason = "single_admin_required"
 			return nil
 		}
@@ -169,6 +172,15 @@ func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o
 		if e != nil || store.CheckSplitLocalDefaults(ctx, tx) != nil || s.localHistory(ctx, tx, o.Admin) != nil {
 			reason = "history_unsupported"
 			return nil
+		}
+		o.Directory = authn.UserSource(user) == authn.SourceDirectory
+		o.Issued = r.clock.Now().UnixMilli()
+		if o.Directory && o.Name != "" {
+			deadline := time.UnixMilli(o.Issued).Add(consoleOrderLifetime)
+			if a.Platform.Auth.CheckSpentTenantConversion(ctx, tx, user, token, o.Name, string(credential.Reveal()), deadline) != nil {
+				reason = "sign_in_again"
+				return nil
+			}
 		}
 		o.Installation, o.Head, o.Projection = id, h, projection
 		reason = "ready"
@@ -235,14 +247,14 @@ func WithConsoleOrder(ctx context.Context, cfg Config, clk clock.Clock, version,
 		!validConversionSource(o.Source) || !splitrecovery.ValidPlanTarget(o.Name, version) {
 		return false, bad
 	}
-	deadline := time.UnixMilli(o.Issued).Add(2 * time.Minute)
+	deadline := time.UnixMilli(o.Issued).Add(consoleOrderLifetime)
 	now := clk.Now()
 	if now.UnixMilli() < o.Issued || !now.Before(deadline) {
 		return false, bad
 	}
 	token := string(raw[4+n : 4+n+o.TokenBytes])
-	c := LocalConversion{Admin: o.Admin, Name: o.Name, Source: o.Source, Cold: cold, UsedLocal: o.Head.Seq != 6, Deadline: deadline}
-	r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, installation: o.Installation, version: version, admin: o.Admin, name: o.Name, clock: clk, usedLocal: c.UsedLocal, anchors: cfg.IssuingCAAnchors}
+	c := LocalConversion{directory: o.Directory, Admin: o.Admin, Name: o.Name, Source: o.Source, Cold: cold, UsedLocal: o.Head.Seq != 6, Deadline: deadline}
+	r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, installation: o.Installation, version: version, admin: o.Admin, name: o.Name, clock: clk, directory: c.directory, usedLocal: c.UsedLocal, anchors: cfg.IssuingCAAnchors}
 	matches := func(p splitrecovery.Plan) bool {
 		return p.InstallationID == o.Installation && p.AdminID == o.Admin && p.ServerVersion == version && p.TenantName == o.Name &&
 			p.H0 == o.Head && p.ProjectionSHA256 == o.Projection && p.DeadlineMS == deadline.UnixMilli() && clk.Now().Before(deadline)

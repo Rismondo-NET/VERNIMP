@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// CheckSplitAdministrator checks the named local account in the caller's
+// CheckSplitAdministrator checks the named administrator in the caller's
 // combined snapshot, including a writer before it changes identities or role.
 // This neither authenticates the actor nor authorizes a migration. The caller
 // binds both IDs to the approved intent and verifies the file and schema.
@@ -41,7 +41,8 @@ func CheckSplitAdministrator(ctx context.Context, tx *sql.Tx, installationID, ad
 			AND typeof(u.retired)='integer' AND u.retired=0
 			AND typeof(u.team_only)='integer' AND u.team_only=0
 			AND typeof(u.request_only)='integer' AND u.request_only=0
-			AND length(CAST(u.password_hash AS BLOB))=length(?1)+66
+			AND ((u.idp_subject='' AND length(CAST(u.password_hash AS BLOB))=length(?1)+66)
+           OR (u.idp_subject<>'' AND u.password_hash='' AND EXISTS(SELECT 1 FROM main.sign_in_settings WHERE active=1 AND tenant_id=u.idp_tenant)))
 			AND (SELECT count(*) FROM main.users WHERE username COLLATE BINARY=u.username)=1)`
 	var eligible bool
 	if tx.QueryRowContext(ctx, query, prefix, adminID).Scan(&eligible) != nil || !eligible || !migrationAccounts(ctx, tx) || ctx.Err() != nil {

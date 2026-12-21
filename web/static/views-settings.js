@@ -421,10 +421,10 @@
 
   // ---- combined installation: one-time conversion to tenants ---------------------------------
   // The same page and address as the registry. A combined installation has no tenant in its session, so
-  // only its one local administrator sees this. The server decides readiness; the console only words it.
+  // local and Microsoft Entra administrators see this. The server decides readiness; the console only words it.
   const CONVERSION_STEPS = {
     managed_service_required: ['This is not the standard managed installation.', 'Use the standard Linux managed installation with the updater enabled, or stay combined.'],
-    single_admin_required: ['Sign in as an active local administrator.', 'Keep the other accounts. Sign out of all other sessions before converting.'],
+    single_admin_required: ['Sign in as an active local or Microsoft Entra administrator.', 'Keep the other accounts. Sign out of all other sessions before converting.'],
     other_sessions: ['Other sessions are signed in.', 'Sign out the other sessions, then check again.'],
     sign_in_again: ['Your sign-in is too old for this change.', 'Sign out and sign back in without optional confirmations, then check again.'],
     update_check_required: ['Update history isn’t ready for conversion.', 'Finish any pending update, then use Check for updates in Platform updates. If this persists, keep this server in single mode.'],
@@ -474,16 +474,17 @@
       const activeForm = (form) => current() && !pendingConversion && form.isConnected && $('#modal').open;
       $('#convert-tenants', main).onclick = () => {
         if (!current() || pendingConversion) return;
+        const microsoft = V.confirm.microsoft();
         const root = V.ui.openModal(html`<form class="tenant-registry" id="convert-form">
           <h2 id="modal-title">Convert to tenants</h2>
-          <p>The service goes offline during conversion and restarts automatically on success. Sign in again afterwards. A wrong password adds an audit entry that can prevent later conversion.</p>
+          <p>The service goes offline during conversion and restarts automatically on success. Sign in again afterwards.${microsoft ? '' : ' A wrong password adds an audit entry that can prevent later conversion.'}</p>
           <label>Tenant name<input id="convert-name" required autofocus autocomplete="off" aria-describedby="convert-name-help" /></label>
           <p id="convert-name-help">${tenantNameHelp}</p>
-          <label>Current password<input id="convert-password" type="password" required autocomplete="current-password" /></label>
+          ${microsoft ? V.confirm.note() : html`<label>Current password<input id="convert-password" type="password" required autocomplete="current-password" /></label>`}
           <label class="check"><input type="checkbox" id="convert-ack" /><span>I have a current backup. I understand that restoring a complete snapshot of this server can silently bring back old data and deleted keys.</span></label>
           <p role="alert"></p>
           <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
-            <button class="primary" type="submit">Convert and go offline</button></div></form>`);
+            <button class="primary" type="submit">${microsoft ? 'Confirm with Microsoft and go offline' : 'Convert and go offline'}</button></div></form>`);
         const form = $('#convert-form', root);
         $('#convert-name', form).focus();
         const invalid = (selector, message) => {
@@ -496,17 +497,36 @@
           if (sent || !activeForm(form)) return;
           const name = $('#convert-name', form).value.trim();
           const passwordField = $('#convert-password', form);
-          const password = passwordField.value;
+          const password = passwordField?.value;
           if (!validTenantName(name)) return invalid('#convert-name', 'Check the length and characters in the name.');
-          if (!password) return invalid('#convert-password', 'Enter your current password.');
+          if (!microsoft && !password) return invalid('#convert-password', 'Enter your current password.');
           if (!$('#convert-ack', form).checked) return invalid('#convert-ack', 'Confirm the backup and the snapshot risk to continue.');
           sent = true;
-          passwordField.value = '';
+          let proof;
+          if (microsoft) {
+            const submit = $('button[type=submit]', form);
+            submit.disabled = true;
+            try {
+              proof = await V.confirm.proof({ body: { action: 'convert_tenants', name, acknowledged: true }, host: form });
+              if (proof === V.forms.CANCELLED || !activeForm(form)) return;
+              if ($('#convert-name', form).value.trim() !== name || !$('#convert-ack', form).checked)
+                return invalid('#convert-name', 'The details changed. Review them and confirm again.');
+            } catch (error) {
+              if (activeForm(form)) invalid('button[type=submit]', error.message);
+              return;
+            } finally {
+              submit.disabled = false;
+              sent = false;
+            }
+          } else {
+            proof = { password };
+            passwordField.value = '';
+          }
           closeModal();
           put(main, html`<div class="tenant-registry">${conversionHeading()}<p role="status">Sending the request…</p></div>`);
           let outcome = 'unknown';
           try {
-            pendingConversion = api.call('startTenantConversion', { body: { name, password, acknowledged: true } });
+            pendingConversion = api.call('startTenantConversion', { body: { name, ...proof, acknowledged: true } });
             const answer = await pendingConversion;
             if (answer?.state === 'accepted') {
               outcome = 'accepted';

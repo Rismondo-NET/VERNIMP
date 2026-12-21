@@ -141,7 +141,7 @@ func (r splitLocalReview) prepareLocal(ctx context.Context, token, source string
 			return tenancy.ErrUnavailable
 		}
 		s := splitPreviewSource{path: r.database, installation: r.installation, version: r.version,
-			keys: &keystore.Keystore{Vault: ring, Clock: r.clock}, usedLocal: r.usedLocal, anchors: r.anchors}
+			keys: &keystore.Keystore{Vault: ring, Clock: r.clock}, directory: r.directory, usedLocal: r.usedLocal, anchors: r.anchors}
 		var ref approval.SplitOrderRef
 		err = r.withWriter(ctx, current, func(db *store.DB) error {
 			aud := audit.New(db, r.clock)
