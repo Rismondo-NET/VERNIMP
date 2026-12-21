@@ -195,6 +195,9 @@ func CountAdmins(ctx context.Context, q Querier) (int, error) {
 	return n, err
 }
 
+// SessionIdle is the earliest idle expiry used by authentication and audit replay.
+const SessionIdle = 30 * time.Minute
+
 // Session is a server-side session. Only hashes of the secrets are stored.
 type Session struct {
 	IDHash, UserID, CSRFHash   string

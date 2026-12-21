@@ -341,7 +341,9 @@ func prepareProxyStage(t *testing.T, scenario proxyScenario) proxyStageFixture {
 	intent := splitStageIntent{installation: id, tenant: first, name: "First", administrator: actor}
 	journal := audit.New(db, s.clk)
 	splitCheck(t, db.Tx(ctx, func(tx *sql.Tx) error { return intent.recordPreparing(ctx, tx, journal) }))
-	splitCheck(t, intent.prepareDefault(ctx, db, keys, journal))
+	// This fixture verifies the separate guest profile with a single local platform administrator.
+	splitCheck(t, authn.New(db, s.clk, journal).PrepareMigrationAccess(ctx, first, intent.name, actor))
+	splitCheck(t, keys.CreateTenantKey(ctx, db, first))
 	envelope, err := splitCellEnvelope(ctx, db.SQL(), first)
 	splitCheck(t, err)
 	platform := &App{Config: Config{Database: path}, Cell: &tenancy.Cell{DB: db, Keys: keys, Audit: journal}}

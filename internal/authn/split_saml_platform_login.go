@@ -15,12 +15,16 @@ import (
 // SplitSAMLSignInPlan belongs to the owner of the pinned platform. Hold
 // publication, restore and account changes fenced through the result. Check
 // must establish physical binding, journal readiness and independent absence
-// of account, username, references, approvals and unresolved effects in each
-// cell. A known scheduled retry does not give the viewer any job authority.
-// It runs inside the platform writer and must never mutate or commit it.
+// of account, username, references and approvals in each cell. Check gets
+// the verified assignment's target: a tenant ID, or store.PlatformTarget for
+// a platform-wide grant. Only the cells that grant reaches must prove they
+// have no running or unresolved work; a known scheduled retry still gives the
+// viewer no job authority. Identity, revocation and binding evidence is
+// required from every cell. It runs inside the platform writer and must
+// never mutate or commit it.
 type SplitSAMLSignInPlan struct {
-	PlatformHead audit.Head                                                             `json:"-"`
-	Check        func(context.Context, *sql.Tx, SAMLRevocationTarget, store.User) error `json:"-"`
+	PlatformHead audit.Head                                                                     `json:"-"`
+	Check        func(context.Context, *sql.Tx, SAMLRevocationTarget, store.User, string) error `json:"-"`
 }
 
 // SignInSplitSAML is the callback entry. Unlike pure verification it also
@@ -112,8 +116,13 @@ func (d VerifiedSplitSAML) SignIn(ctx context.Context, f *Federation, p SplitSAM
 		if tx.QueryRowContext(ctx, "SELECT total_changes(),(SELECT count(*) FROM main.platform_verified_groups WHERE CAST(user_id AS TEXT)=?)", u.ID).Scan(&before, &prior) != nil || fresh && prior != 0 {
 			return store.ErrConflict
 		}
+		// The grant was resolved from the verified claims in this
+		// transaction. Never pass a target the session cannot enter.
+		if grant.target == "" {
+			return store.ErrConflict
+		}
 		for _, target := range targets {
-			if !e.current(ctx, f) || p.Check(ctx, tx, target, u) != nil {
+			if !e.current(ctx, f) || p.Check(ctx, tx, target, u, grant.target) != nil {
 				return store.ErrConflict
 			}
 		}

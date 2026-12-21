@@ -53,7 +53,10 @@ func (a SplitAuthority) pairIDs() []string {
 
 // The target starts with its own KEK check. After staging the two exact
 // singleton counts and the keyed reads below account for every additional
-// secret. Tenant wrapping envelopes live in tenant_keys, not secrets.
+// secret, except one staged OIDC client key bound by the settings row, which
+// StageMigrationDirectory and CheckMigrationDirectory verify exactly. Before
+// staging no settings row may exist. Tenant wrapping envelopes live in
+// tenant_keys, not secrets.
 func splitAuthorityPairing(ctx context.Context, source, target *sql.Tx, staged bool) (SplitAuthority, error) {
 	if target == nil || source == target {
 		return SplitAuthority{}, ErrConflict
@@ -71,7 +74,7 @@ func splitAuthorityPairing(ctx context.Context, source, target *sql.Tx, staged b
 	}
 	var installation string
 	var probe sql.NullString
-	if err := target.QueryRowContext(ctx, splitAuthorityTarget, ca, console, 1+ca+console).Scan(&installation, &probe); err != nil || !probe.Valid {
+	if err := target.QueryRowContext(ctx, splitAuthorityTarget, ca, console, 1+ca+console, staged).Scan(&installation, &probe); err != nil || !probe.Valid {
 		return SplitAuthority{}, ErrConflict
 	}
 	var matches bool
@@ -101,9 +104,12 @@ WHERE (SELECT count(*) FROM main.instance)=1 AND i.id=1 AND typeof(i.instance_id
 	AND (SELECT count(*) FROM pragma_table_xinfo('secrets','main'))=7
 	AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE type='trigger')
 	AND NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name IN ('internal_ca','console_certificate','secrets'))
-	AND (SELECT count(*) FROM main.internal_ca)=?
-	AND (SELECT count(*) FROM main.console_certificate)=?
-	AND (SELECT count(*) FROM main.secrets)=?
+	AND (SELECT count(*) FROM main.internal_ca)=?1
+	AND (SELECT count(*) FROM main.console_certificate)=?2
+	AND (SELECT count(*) FROM main.secrets)=?3+CASE WHEN ?4 THEN (SELECT count(*) FROM main.sign_in_settings g
+		JOIN main.secrets d ON d.id=g.secret_id WHERE g.id=1 AND g.protocol='oidc'
+		AND d.object_id='` + splitDirectoryObject + `' AND d.purpose='` + splitDirectoryPurpose + `') ELSE 0 END
+	AND (?4 OR NOT EXISTS(SELECT 1 FROM main.sign_in_settings))
 	AND s.object_id='kek-check' AND s.purpose='kek-check'
 	AND typeof(s.id)='text' AND length(s.id)=28 AND instr(s.id,char(0))=0
 	AND substr(s.id,1,4)='sec_' AND substr(s.id,5) NOT GLOB '*[^0-9a-f]*'

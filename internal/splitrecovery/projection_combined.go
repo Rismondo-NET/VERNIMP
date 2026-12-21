@@ -145,8 +145,8 @@ func fullInventoryTable(ctx context.Context, tx *sql.Tx, h hash.Hash, table proj
 		return false
 	}
 	if required != nil {
-		rows, mustHaveRows := required[table.name]
-		if populated != mustHaveRows {
+		rows, listed := required[table.name]
+		if populated != listed && (!listed || rows != projectionAnyRows) {
 			return false
 		}
 		table.rows = rows

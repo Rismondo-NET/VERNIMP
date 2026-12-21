@@ -45,6 +45,9 @@ func splitSecretPlanInTx(ctx context.Context, source *sql.Tx) (SplitSecretPlan, 
 	for _, id := range a.pairIDs() {
 		plan[id] = SplitSecretPlatformPair
 	}
+	if !plan.seedDirectory(ctx, source) {
+		return nil, ErrConflict
+	}
 	for _, ref := range splitAuthorityOtherRefs() {
 		query, ok := splitSecretReference(ref.table, ref.column)
 		if !ok || !plan.checkReferences(ctx, source, query) {
@@ -59,6 +62,24 @@ func splitSecretPlanInTx(ctx context.Context, source *sql.Tx) (SplitSecretPlan, 
 		return nil, ErrConflict
 	}
 	return plan, nil
+}
+
+// The active OIDC client key moves unchanged, like the two platform pairs:
+// rewrap leaves it under the installation KEK and the clear removes it from
+// the tenant. It must not alias the probe or a pair. Any reference outside
+// splitDirectoryExempt then collides with this seed and refuses the plan.
+func (plan SplitSecretPlan) seedDirectory(ctx context.Context, tx *sql.Tx) bool {
+	id, ok := splitDirectoryCredentialInTx(ctx, tx)
+	if !ok {
+		return false
+	}
+	if id != "" {
+		if plan[id] != SplitSecretUnknown {
+			return false
+		}
+		plan[id] = SplitSecretPlatformPair
+	}
+	return true
 }
 
 // Do not overlook a new direct reference even if it aliases a valid ID.
@@ -142,8 +163,11 @@ func splitSecretReference(table, column string) (string, bool) {
 	switch table + "." + column {
 	case "heartbeat_settings.url_secret_id", "notification_secrets.secret_id", "platform_updates.token_id":
 		return `SELECT ` + sid + `,NULL,NULL` + from + nonNull, true
-	case "sign_in_settings.secret_id", "sign_in_settings.pending_secret_id", "sign_in_settings.tested_secret_id",
-		"sign_in_flows.credential_id", "ldap_sign_in.bind_secret_id":
+	case "sign_in_settings.secret_id", "sign_in_settings.tested_secret_id", "sign_in_flows.credential_id":
+		// Except the moved OIDC key (seeded separately) and SAML markers.
+		exempt, _ := splitDirectoryExempt(table + "." + column)
+		return `SELECT ` + sid + `,NULL,NULL` + from + present + ` AND ` + exempt + ` IS NOT 1`, true
+	case "sign_in_settings.pending_secret_id", "ldap_sign_in.bind_secret_id":
 		return `SELECT ` + sid + `,NULL,NULL` + from + present, true
 	case "versions.key_secret_id":
 		owner, purpose, filter = "r.order_id", "'certificate-key'", present

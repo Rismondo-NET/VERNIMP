@@ -18,6 +18,14 @@ import (
 const (
 	projectionFieldLimit = 1 << 20
 	platformMACPurpose   = "offline combined to split preparing platform inventory stream key v1"
+
+	// A converted directory sign-in uses its own keys, so neither stream can
+	// stand in for the other, while local-only evidence keeps its v1 bytes.
+	platformDirectoryMACPurpose = "offline combined to split preparing platform directory inventory stream key v1"
+
+	// projectionAnyRows admits zero or more rows. An empty table is framed
+	// with its descriptor and a zero count, never with a synthetic row.
+	projectionAnyRows = -2
 )
 
 var errProjectionMAC = errors.New("the offline migration inventory could not be confirmed")
@@ -77,8 +85,16 @@ func platformInventoryMAC(ctx context.Context, tx *sql.Tx, installation *vault.V
 	}
 	// Keep Q's original two-field header byte-for-byte. Only the explicit
 	// active entry point can select A; a missing F must never fall back to Q.
+	// The access mode only selects a separate key; the stream binds its event.
+	directory, known := platformAccessMode(ctx, tx)
+	if !known {
+		return refuse()
+	}
 	version := installation.CurrentVersion()
 	purpose := platformMACPurpose
+	if directory {
+		purpose = platformDirectoryMACPurpose
+	}
 	var flip *audit.Head
 	switch mode {
 	case preparingReader:
@@ -95,6 +111,9 @@ func platformInventoryMAC(ctx context.Context, tx *sql.Tx, installation *vault.V
 			return refuse()
 		}
 		purpose, flip = activePlatformMACPurpose, &f
+		if directory {
+			purpose = activePlatformDirectoryMACPurpose
+		}
 	default:
 		return refuse()
 	}
@@ -117,9 +136,9 @@ func platformInventoryMAC(ctx context.Context, tx *sql.Tx, installation *vault.V
 	clear(key)
 	var ok bool
 	if mode == activePlatform {
-		ok = activePlatformInventory(ctx, tx, p, version, f, h)
+		ok = activePlatformInventory(ctx, tx, p, version, f, directory, h)
 	} else {
-		ok = preparingInventory(ctx, tx, p, version, h)
+		ok = preparingInventory(ctx, tx, p, version, directory, h)
 	}
 	if !ok || ctx.Err() != nil {
 		return refuse()
@@ -135,7 +154,7 @@ func platformInventoryMAC(ctx context.Context, tx *sql.Tx, installation *vault.V
 // are bound separately by name and zero count.
 type projectionTable struct {
 	name, fields, order string
-	rows                int64 // -1 means one or more
+	rows                int64 // -1 means one or more, projectionAnyRows zero or more
 }
 
 func projectionNumber(h hash.Hash, v int64) {
@@ -210,7 +229,7 @@ func (t projectionTable) write(ctx context.Context, tx *sql.Tx, h hash.Hash) boo
 			return false
 		}
 	}
-	if rows.Err() != nil || rows.Close() != nil || count == 0 || (t.rows >= 0 && count != t.rows) {
+	if rows.Err() != nil || rows.Close() != nil || (count == 0 && t.rows != projectionAnyRows) || (t.rows >= 0 && count != t.rows) {
 		return false
 	}
 	h.Write([]byte{'E'})

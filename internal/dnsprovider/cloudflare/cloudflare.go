@@ -100,6 +100,8 @@ func Definition(base string) dnsprovider.Definition {
 	return dnsprovider.Definition{
 		ID:          ID,
 		DisplayName: "Cloudflare",
+		Help:        "Checks propagation at the zone’s name servers when available and removes only the TXT record it wrote.",
+		Tested:      "Tested with the Cloudflare API for DNS-01 issuance.",
 		Fields: []dnsprovider.Field{
 			{Name: "api_token", Description: "An API token limited to Zone:DNS:Edit on the zone, and Zone:Zone:Read unless a zone id is given.", Secret: true, Required: true},
 			{Name: "zone_id", Description: "The id of the zone. Optional; valid only for a profile with one zone."},

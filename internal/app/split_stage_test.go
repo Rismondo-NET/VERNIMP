@@ -250,9 +250,9 @@ func (seed stageSite) test(t *testing.T, scenario, blocker string) {
 			for _, target := range []string{store.PlatformTarget, intent.tenant} {
 				members, err := store.ListTenantMembers(ctx, tx, target)
 				splitCheck(t, err)
-				want := map[string]bool{admin.ID: true}
+				want := map[string]bool{admin.ID: true, other.ID: true}
 				if target == intent.tenant {
-					want[other.ID], want[blocked.ID] = true, true
+					want[blocked.ID] = true
 				}
 				for _, member := range members {
 					if !want[member.UserID] || member.Role != "admin" {

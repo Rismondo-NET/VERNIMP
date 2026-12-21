@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -16,22 +17,28 @@ func (c *Channel) RequestHost(ctx context.Context, q store.Querier, p Peer) (Hos
 	return h.Host, err
 }
 
+type requestKind struct{ coverage, destination string }
+
+// windowsRequestKinds are the Windows bindings a request may name besides the
+// store: the inventory coverage key that offers one, and the hint it becomes.
+// The order is the order of the choices offered.
+var windowsRequestKinds = []requestKind{
+	{LDAPSBinding, "windows_ldaps"}, {"iis", "iis"}, {"rdp_listener", "rdp_listener"}, {"rdgw", "rdgw"},
+	{WinRMHTTPSBinding, WinRMHTTPSBinding}, {SSTPBinding, SSTPBinding}, {RDSRoleBinding, RDSRoleBinding},
+}
+
 // ValidRequestDestination restricts a request to a hint for this platform.
 func ValidRequestDestination(platform, destination string) bool {
 	switch destination {
 	case "auto":
-	case "windows_store", "windows_ldaps", "iis", "rdp_listener", "rdgw", "winrm_https", "sstp", "rds_role":
-		if platform != "windows" {
-			return false
-		}
+		return true
 	case "nginx", "tomcat", "openclaw", "files":
-		if platform != "linux" {
-			return false
-		}
-	default:
-		return false
+		return platform == "linux"
 	}
-	return true
+	windows := destination == WindowsStoreBinding || slices.ContainsFunc(windowsRequestKinds, func(k requestKind) bool {
+		return k.destination == destination
+	})
+	return windows && platform == "windows"
 }
 
 // WindowsRequestDestinations reads the latest inventory inside the same
@@ -59,14 +66,18 @@ func WindowsRequestDestinations(ctx context.Context, q store.Querier, id string)
 	if err = json.Unmarshal(raw, &coverage); err != nil {
 		return nil, err
 	}
-	for _, kind := range []string{"ldaps", "iis", "rdp_listener", "rdgw", "winrm_https", "sstp", "rds_role"} {
-		switch coverage[kind] {
+	return append(choices, observedRequestKinds(coverage)...), nil
+}
+
+// observedRequestKinds are the hints for the bindings an inventory read at
+// least in part.
+func observedRequestKinds(coverage map[string]string) []string {
+	var out []string
+	for _, k := range windowsRequestKinds {
+		switch coverage[k.coverage] {
 		case "read", "partial", "truncated":
-			if kind == LDAPSBinding {
-				kind = "windows_ldaps"
-			}
-			choices = append(choices, kind)
+			out = append(out, k.destination)
 		}
 	}
-	return choices, nil
+	return out
 }

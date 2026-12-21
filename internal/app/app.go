@@ -231,7 +231,8 @@ type App struct {
 	// not have a registry or any references to their siblings.
 	splitBase    string // original configured database, before the root takes platform.db
 	splitCells   []*App
-	stateChange  sync.Mutex // per child, never taken by ordinary admissions
+	recovery     *tenantRecoveryPoint // protected by stateChange
+	stateChange  sync.Mutex           // per child, never taken by ordinary admissions
 	admission    tenantAdmission
 	sharedBudget *processwork.Budget
 	Issuer       *acme.Issuer

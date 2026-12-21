@@ -105,6 +105,7 @@ const (
 // internal_ca, agent_console_address and platform_updates. A crossing that
 // reaches another platform table through those handlers is not excluded.
 var crossings = map[string]crossing{
+	"POST /api/v1/tenants/restore":          {scopeTenant, "the platform administrator fences and restores one linked cell (app/tenant_restore.go)"},
 	"GET /acme/{profile}/directory":         {scopePlatform, profileLookup},
 	"GET /acme/{profile}/new-nonce":         {scopePlatform, profileLookup},
 	"HEAD /acme/{profile}/new-nonce":        {scopePlatform, profileLookup},

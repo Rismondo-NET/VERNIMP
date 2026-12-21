@@ -3,6 +3,7 @@ package acme
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"path/filepath"
@@ -110,6 +111,81 @@ func TestLostRegistrationWithoutBindingLooksUpSavedKey(t *testing.T) {
 	}
 	if calls, lookups := ca.Requests(pebbletest.PathAccount), ca.Lookups(); calls != 2 || lookups != 1 {
 		t.Fatalf("got %d account calls with %d lookups, want registration followed by one lookup", calls, lookups)
+	}
+}
+
+// eabIssuer is recoveryIssuer at a CA that registers only with an External
+// Account Binding, the profile holding a generated test credential.
+func eabIssuer(t *testing.T) (*Issuer, engine.Job, *pebbletest.Server) {
+	t.Helper()
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	hmac := base64.RawURLEncoding.EncodeToString(raw)
+	ca := pebbletest.StartEAB(t, 0, map[string]string{"kid-test": hmac})
+	s, job := recoveryIssuer(t, store.CAProfile{DirectoryURL: ca.DirectoryURL, TLSRootsPEM: ca.TLSRootsPEM})
+	secret := vault.SecretString(hmac)
+	id, err := s.Keys.Put(t.Context(), s.DB.SQL(), "ca", PurposeEABKey, secret)
+	secret.Zero()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.SQL().ExecContext(t.Context(), `UPDATE ca_profiles SET eab_kid='kid-test', eab_hmac_secret_id=? WHERE id='ca'`, id); err != nil {
+		t.Fatal(err)
+	}
+	return s, job, ca
+}
+
+// A one-use EAB credential is spent by a registration whose answer is lost.
+// The next attempt asks for the account of the saved key and never sends the
+// credential a second time.
+func TestLostOneUseEABRegistrationIsReadBack(t *testing.T) {
+	ctx := t.Context()
+	s, job, ca := eabIssuer(t)
+	ca.Inject(pebbletest.Fault{Path: pebbletest.PathAccount, Mode: pebbletest.DropAfterServing})
+	if err := s.account(ctx, job); err == nil {
+		t.Fatal("expected a lost registration reply")
+	}
+	if err := s.account(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	p, err := store.GetCAProfile(ctx, s.DB.SQL(), "ca")
+	if err != nil || p.AccountURL == "" {
+		t.Fatalf("account not recovered: %v", err)
+	}
+	if r, l := ca.Registrations(), ca.Lookups(); r != 1 || l != 1 {
+		t.Fatalf("%d registrations with the credential and %d lookups, want 1 and 1", r, l)
+	}
+}
+
+// Review R2-1 meets a one-use credential: the CA refuses the look-up without a
+// binding, so the spent credential goes out once more and is refused. The
+// profile stops with the credential refused; nothing is sent again without a
+// new credential. Recorded as a known limit, not a double registration.
+func TestLostOneUseEABRegistrationAtACAThatWantsABindingToLookUp(t *testing.T) {
+	ctx := t.Context()
+	s, job, ca := eabIssuer(t)
+	ca.Inject(pebbletest.Fault{Path: pebbletest.PathAccount, Mode: pebbletest.DropAfterServing})
+	ca.Inject(pebbletest.Fault{Path: pebbletest.PathAccount, Mode: pebbletest.RespondWith, Status: 403,
+		Body: `{"type":"urn:ietf:params:acme:error:externalAccountRequired","detail":"binding required","status":403}`})
+	ca.Inject(pebbletest.Fault{Path: pebbletest.PathAccount, Mode: pebbletest.RespondWith, Status: 403,
+		Body: `{"type":"urn:ietf:params:acme:error:unauthorized","detail":"binding already used","status":403}`})
+	if err := s.account(ctx, job); err == nil {
+		t.Fatal("expected a lost registration reply")
+	}
+	err := s.account(ctx, job)
+	if got := cause.Of(err); got.Code != cause.CAEABRejected {
+		t.Fatalf("cause %q, err %v", got.Code, err)
+	}
+	if e, ok := remote.As(err); !ok || e.Kind != remote.Unauthorized {
+		t.Fatalf("want an unauthorized refusal, got %v", err)
+	}
+	if r, l := ca.Registrations(), ca.Lookups(); r != 2 || l != 1 {
+		t.Fatalf("%d registrations with the credential and %d lookups, want 2 and 1", r, l)
+	}
+	if p, err := store.GetCAProfile(ctx, s.DB.SQL(), "ca"); err != nil || p.AccountURL != "" || p.AccountKeySecretID == "" {
+		t.Fatalf("want the saved key kept and no account recorded: %v", err)
 	}
 }
 

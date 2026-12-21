@@ -142,6 +142,9 @@ func (a *App) pinReloadCells(ctx context.Context, pair *splitStartPair) (ok bool
 		if err != nil || row.Generation != 1 || row.SchemaVersion != latest || (row.State != "active" && row.State != "suspended") {
 			return false
 		}
+		if held, err := tenantChainHeld(ctx, a.Platform.DB.SQL(), row.ID); err != nil || held {
+			return false
+		}
 		child := loaded[path]
 		delete(loaded, path)
 		if child != nil && (child.Default != row.Default || string(child.ID) != row.ID) {

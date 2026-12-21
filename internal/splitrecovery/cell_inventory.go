@@ -22,7 +22,8 @@ func CheckMigratedCellInventory(ctx context.Context, tx *sql.Tx) error {
 		"internal_ca", "console_certificate", "agent_console_address", "platform_updates",
 		"tenants", "tenant_keys", "tenant_members", "tenant_role_mappings", "platform_verified_groups",
 		"tenant_routes", "tenant_networks", "device_claims", "backup_sets", "backup_set_members",
-		"idempotent_answers", // Every-file cache, discarded alongside platform state.
+		"idempotent_answers",   // Every-file cache, discarded alongside platform state.
+		"verified_team_groups", // Directory sign-in cache; a tenant reverifies after the flip.
 	} {
 		var empty bool
 		err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM main."`+name+`")
@@ -34,8 +35,11 @@ func CheckMigratedCellInventory(ctx context.Context, tx *sql.Tx) error {
 
 	// Check the entire main file, including retained tables. A reader need not
 	// enforce foreign keys on its connection to observe a broken reference.
+	// Directory identities stay on their user rows, but no verification time
+	// and no Entra credential remain: both belong to the platform.
 	const check = `SELECT NOT EXISTS(SELECT 1 FROM main.users
-		WHERE typeof(password_hash)<>'text' OR password_hash<>'' COLLATE BINARY)
+		WHERE typeof(password_hash)<>'text' OR password_hash<>'' COLLATE BINARY OR directory_verified_ms IS NOT NULL)
+		AND NOT EXISTS(SELECT 1 FROM main.secrets WHERE object_id='sign-in' OR purpose='sign_in_certificate')
 		AND NOT EXISTS(SELECT 1 FROM main.pragma_foreign_key_check(NULL,'main'))
 		FROM main.sqlite_schema WHERE type='table' AND name='users'`
 	var clean bool

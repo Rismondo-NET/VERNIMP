@@ -19,6 +19,14 @@ func splitSourceReady(ctx context.Context, source *sql.Tx, table string, want Sp
 // CheckSplitUsers checks the read-only combined snapshot before reserving a
 // destination. It returns no account data and does not authorize staging.
 func CheckSplitUsers(ctx context.Context, source *sql.Tx) error {
+	if CheckMigrationUsers(ctx, source) != nil || !inactiveCheck(ctx, source, splitLocalUsers, splitLocalVerifierPrefix) {
+		return ErrConflict
+	}
+	return nil
+}
+
+// CheckMigrationUsers validates both local and configured Entra identities.
+func CheckMigrationUsers(ctx context.Context, source *sql.Tx) error {
 	_, err := splitUsersSource(ctx, source)
 	return err
 }
@@ -33,8 +41,7 @@ func splitUsersSource(ctx context.Context, source *sql.Tx) (string, error) {
 	}
 	// Reject the entire snapshot rather than filtering unsupported identities
 	// or normalizing ambiguous flags. Only the aggregate leaves SQLite.
-	var valid bool
-	if err := source.QueryRowContext(ctx, splitLocalUsers, splitLocalVerifierPrefix).Scan(&valid); err != nil || !valid || ctx.Err() != nil {
+	if !migrationAccounts(ctx, source) || ctx.Err() != nil {
 		return "", ErrConflict
 	}
 	return installation, nil
@@ -45,12 +52,18 @@ func splitUsersSource(ctx context.Context, source *sql.Tx) (string, error) {
 // and must roll back the target transaction on any error. This neither commits
 // nor grants access. Do not expose driver errors or account data on refusal.
 func StageSplitUsers(ctx context.Context, source, target *sql.Tx) error {
+	return stageSplitUsers(ctx, source, target, false)
+}
+func stageSplitUsers(ctx context.Context, source, target *sql.Tx, migration bool) error {
 	if target == nil || source == target {
 		return ErrConflict
 	}
 	installation, err := splitUsersSource(ctx, source)
 	if err != nil {
 		return err
+	}
+	if !migration && !inactiveCheck(ctx, source, splitLocalUsers, splitLocalVerifierPrefix) {
+		return ErrConflict
 	}
 	if id, ok := splitUsersInstance(ctx, target, "platform", 1); !ok || id != installation {
 		return ErrConflict
@@ -69,7 +82,7 @@ func StageSplitUsers(ctx context.Context, source, target *sql.Tx) error {
 		return ErrConflict
 	}
 
-	rows, err := source.QueryContext(ctx, splitLocalCopyFields+` ORDER BY id`)
+	rows, err := source.QueryContext(ctx, splitLocalCopyFields+splitSAMLLocalOrder)
 	if err != nil {
 		return ErrConflict
 	}

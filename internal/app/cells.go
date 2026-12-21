@@ -13,6 +13,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn/entraid"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/cellpath"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
@@ -266,10 +267,17 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	a.API.PrepareTenant = a.prepareTenant
 	a.API.SplitRequest = a.splitRequest
 	a.API.TenantTransition = a.tenantTransition
+	if a.initialPair != nil && a.initialPair.live != nil {
+		a.API.TenantRestore = a.restoreTenant
+	}
 	a.API.SessionCell = a.admitSession(edge.Sessions(a.registry))
 	if a.initialPair != nil {
-		a.API.SignIn = &authn.Federation{Service: p.Auth, Keys: p.Keys, RedirectURI: signInRedirect(publicURL, cfg)}
-		a.API.SplitSAML = a.signInPlatformSAML
+		provider := &entraid.Client{Guard: &netguard.Guard{LoopbackForTests: opt.LoopbackForTests}, Clock: opt.Clock}
+		a.API.ConvertedSignIn = a.signInConverted
+		a.API.SignIn = &authn.Federation{Service: p.Auth, Keys: p.Keys, Provider: provider, RedirectURI: signInRedirect(publicURL, cfg)}
+		if !a.API.SignIn.ConvertedDirectory(ctx) {
+			a.API.SplitSAML = a.signInPlatformSAML
+		}
 	}
 	return a.writeAnchor(ctx)
 }

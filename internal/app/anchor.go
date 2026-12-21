@@ -54,6 +54,12 @@ func (a *App) writeAnchor(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return a.appendAnchorLocked(h)
+}
+
+// The caller holds anchorMu and has verified the chain. During recovery
+// the local hold stays set until the platform also confirms this head.
+func (a *App) appendAnchorLocked(h audit.Head) error {
 	if h.Seq == a.anchored.Load() {
 		return nil
 	}

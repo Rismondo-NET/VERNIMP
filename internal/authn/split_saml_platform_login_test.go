@@ -14,9 +14,10 @@ import (
 
 type platformLoginSite struct {
 	splitSAMLFixture
-	fed    *Federation
-	cells  map[string]TenantAccess
-	checks int
+	fed        *Federation
+	cells      map[string]TenantAccess
+	checks     int
+	authorized map[string]bool
 }
 
 func newPlatformLogin(t *testing.T, target string) *platformLoginSite {
@@ -56,8 +57,12 @@ func (p *platformLoginSite) plan(t *testing.T) SplitSAMLSignInPlan {
 	t.Helper()
 	head, err := p.service.Audit.Head(t.Context())
 	accessOK(t, err)
-	return SplitSAMLSignInPlan{PlatformHead: head, Check: func(ctx context.Context, tx *sql.Tx, target SAMLRevocationTarget, u store.User) error {
+	return SplitSAMLSignInPlan{PlatformHead: head, Check: func(ctx context.Context, tx *sql.Tx, target SAMLRevocationTarget, u store.User, authorized string) error {
 		p.checks++
+		if p.authorized == nil {
+			p.authorized = map[string]bool{}
+		}
+		p.authorized[authorized] = true
 		c := p.cells[target.TenantID]
 		if !IsSplitSAMLUser(u) || u.IDPTenant != accessDirectory || u.IDPSubject != accessGuest || target.Generation != 1 || target.PlatformInstanceID != p.platformID || !p.service.Audit.MatchesTenant(ctx, tx, target.TenantID, c.DB, c.Audit) {
 			return store.ErrConflict
@@ -109,6 +114,10 @@ func TestSplitSAMLPlatformLogin(t *testing.T) {
 			out, err := d.SignIn(ctx, p.fed, p.plan(t))
 			if err != nil || out.Problem != "" || out.Session == nil || p.checks != 2 {
 				t.Fatalf("initial sign-in refused after %d checks", p.checks)
+			}
+			// Every cell is checked, each with the verified grant's target.
+			if len(p.authorized) != 1 || !p.authorized[target] {
+				t.Fatal("cell checks did not receive the verified grant target")
 			}
 			if again, err := other.SignIn(ctx, p.fed, p.plan(t)); err != store.ErrConflict || again.Session != nil {
 				t.Fatal("duplicate login")

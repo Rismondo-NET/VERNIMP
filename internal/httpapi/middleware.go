@@ -136,7 +136,7 @@ func (s *Server) endpoint(rt route) http.Handler {
 		s, rt := s, rt
 		w.Header().Set("Cache-Control", "no-store")
 		child := s.CellID != "" || (s.Auth != nil && s.Auth.PlatformOnly() && s.SessionCell == nil)
-		if (child && !s.internalMCPRead(w, r, rt)) || (s.SessionCell != nil && !splitRoute(rt) && !s.splitSAMLRoute(rt)) {
+		if (child && !s.internalMCPRead(w, r, rt)) || (s.SessionCell != nil && !splitRoute(rt) && !s.splitSAMLRoute(rt) && !s.convertedRoute(r.Context(), rt)) {
 			writeError(w, http.StatusNotFound, "not found")
 			return
 		}
@@ -203,7 +203,10 @@ func (s *Server) endpoint(rt route) http.Handler {
 					return
 				}
 			}
-			external := s.SessionCell != nil && c.user.External()
+			// A converted directory account is authorized like a local one:
+			// its role comes from the current verified snapshot and mappings.
+			converted := s.SessionCell != nil && c.user.External() && s.allowConverted(c)
+			external := s.SessionCell != nil && c.user.External() && !converted
 			if external && !s.allowSplitSAML(c, rt) {
 				writeError(w, http.StatusForbidden, "your role does not allow this")
 				return

@@ -22,10 +22,8 @@ func checkCellDirectoryCleared(ctx context.Context, tx *sql.Tx, b SplitCellDirec
 	if ctx == nil || !b.valid(directorySource) || !splitSourceReady(ctx, tx, "users", SplitUsers) {
 		return ErrConflict
 	}
-	for _, table := range [...]string{"verified_team_groups", "mcp_tokens"} {
-		if plan, ok := SplitTablePlan(table); !ok || plan != SplitKeepTenant {
-			return ErrConflict
-		}
+	if !splitSourceReady(ctx, tx, "verified_team_groups", SplitDiscard) || !splitSourceReady(ctx, tx, "mcp_tokens", SplitKeepTenant) {
+		return ErrConflict
 	}
 	if !cellWithdrawalReader(ctx, tx) {
 		return ErrConflict

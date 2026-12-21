@@ -18,7 +18,7 @@ func TestSplitTablePlanComplete(t *testing.T) {
 		counts[class]++
 		switch class {
 		case tenantOnly:
-			if got != SplitKeepTenant {
+			if got != SplitKeepTenant && !(name == "verified_team_groups" && got == SplitDiscard) {
 				t.Errorf("tenant-only %s would not stay in the original file", name)
 			}
 		case platformOnly:
@@ -49,10 +49,10 @@ func TestSplitTablePlanComplete(t *testing.T) {
 func TestSplitTablePlanBoundaries(t *testing.T) {
 	for want, names := range map[SplitDisposition][]string{
 		SplitMovePlatform:  {"internal_ca", "console_certificate", "agent_console_address", "platform_updates", "sign_in_settings", "ldap_sign_in"},
-		SplitDiscard:       {"bootstrap", "sessions", "sign_in_flows", "idempotent_answers"},
+		SplitDiscard:       {"bootstrap", "sessions", "sign_in_flows", "idempotent_answers", "platform_verified_groups", "verified_team_groups"},
 		SplitNewPlatform:   {"tenants", "tenant_keys", "tenant_members", "tenant_role_mappings", "device_claims", "tenant_routes"},
-		SplitRequireEmpty:  {"backup_sets", "backup_set_members", "tenant_networks", "platform_verified_groups"},
-		SplitKeepTenant:    {"jobs", "journal", "steps", "split_attempts", "observations", "verified_team_groups", "notification_renewals", "notification_renewal_bindings"},
+		SplitRequireEmpty:  {"backup_sets", "backup_set_members", "tenant_networks"},
+		SplitKeepTenant:    {"jobs", "journal", "steps", "split_attempts", "observations", "notification_renewals", "notification_renewal_bindings"},
 		SplitDatabaseRole:  {"database_role"},
 		SplitSchemaHistory: {"schema_migrations"},
 		SplitSQLiteManaged: {"sqlite_sequence"},

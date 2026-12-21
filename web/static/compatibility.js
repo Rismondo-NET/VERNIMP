@@ -18,10 +18,6 @@
     ['nginx', 'Lab tested on Linux for delivery and live checks. Rollback was tested after a failed configuration test, before reload.'],
     ['ldaps', 'Production delivery reported. Setup and recovery were tested with simulations. Check the certificate on port 636 after delivery.'],
   ]);
-  const dns = new Map([
-    ['cloudflare', 'Tested with the Cloudflare API for DNS-01 issuance.'],
-    ['rfc2136', 'Lab tested with BIND, Knot DNS and PowerDNS for issuance and renewal.'],
-    ['acme-dns', 'Lab tested with acme-dns 2.0.2 for issuance and renewal.'],
-  ]);
-  V.evidence = { device, service, dns };
+  // DNS providers carry their own help and test notes in the server's catalogue (/dns-providers).
+  V.evidence = { device, service };
 })();

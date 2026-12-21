@@ -74,9 +74,57 @@ const preparingEmpty = `
 	discovery_ct_watches discovery_imports discovery_scan_attempts discovery_scan_jobs discovery_sightings
 	monitored_endpoints monitor_observations mcp_tokens console_selections`
 
-// Both mode-checked entry points must stream the exact same preparing Q.
-func preparingInventory(ctx context.Context, tx *sql.Tx, p Prepared, version uint32, h hash.Hash) bool {
+// PrepareMigrationAccess writes exactly this detail at seq 2 when it converts
+// the sign-in settings; a local-only preparation writes the empty object.
+const directoryPreparedDetail = `{"directoryMigration":true}`
+
+// platformAccessMode reads only the bounded seq 2 detail. Any other value is
+// refused; the stream and bindings still check the event and its settings.
+func platformAccessMode(ctx context.Context, tx *sql.Tx) (directory, ok bool) {
+	var detail []byte
+	defer func() { clear(detail) }()
+	if tx.QueryRowContext(ctx, `SELECT CAST(detail AS BLOB) FROM main.audit_log WHERE seq=2
+		AND typeof(detail)='text' AND length(CAST(detail AS BLOB))<=64`).Scan(&detail) != nil {
+		return false, false
+	}
+	switch string(detail) {
+	case "{}":
+		return false, true
+	case directoryPreparedDetail:
+		return true, true
+	}
+	return false, false
+}
+
+// The directory inventory moves exactly the sign-in settings and the role
+// mappings out of the required-empty set. Their Entra credentials make the
+// secret count variable; checkPlatformBindings fixes it to the references.
+// Flows, sessions, verified group caches and LDAP stay required empty.
+func preparingInventoryTables(directory bool) ([]projectionTable, []string) {
 	tables, empty := preparingTables(), strings.Fields(preparingEmpty)
+	if !directory {
+		return tables, empty
+	}
+	for n := range tables {
+		if tables[n].name == "secrets" {
+			tables[n].rows = -1
+		}
+	}
+	tables = append(tables,
+		projectionTable{"sign_in_settings", "id:i version:i tenant_id:t client_id:t local_sign_in:t active:i secret_id:t certificate_pem:t pending_secret_id:t pending_certificate_pem:t tested_secret_id:t tested_ms:i? updated_ms:i session_minutes:i role_sources:t tested_redirect_uri:t tested_subject:t protocol:t login_label:t saml_entity_id:t saml_signing_certificate:t", "id", 1},
+		projectionTable{"tenant_role_mappings", "target:t tenant_id:t? source:t kind:t value:t display_name:t role:t created_ms:i", "target COLLATE BINARY,source COLLATE BINARY,kind COLLATE BINARY,value COLLATE BINARY", projectionAnyRows})
+	kept := empty[:0:0]
+	for _, name := range empty {
+		if name != "sign_in_settings" && name != "tenant_role_mappings" {
+			kept = append(kept, name)
+		}
+	}
+	return tables, kept
+}
+
+// Both mode-checked entry points must stream the exact same preparing Q.
+func preparingInventory(ctx context.Context, tx *sql.Tx, p Prepared, version uint32, directory bool, h hash.Hash) bool {
+	tables, empty := preparingInventoryTables(directory)
 	var ok bool
 	// Reject other roles and installations before reading any verifier bytes.
 	if tx.QueryRowContext(ctx, `SELECT count(*)=?1 AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema)
@@ -102,18 +150,27 @@ func preparingInventory(ctx context.Context, tx *sql.Tx, p Prepared, version uin
 		projectionBytes(h, []byte(table))
 		projectionNumber(h, 0)
 	}
-	return checkPlatformBindings(ctx, tx, p, version)
+	return checkPlatformBindings(ctx, tx, p, version, directory)
 }
 
 // Q and A share the exact Q prefix, tenant, grants, authority and envelope.
 // Each caller fixes the role and row counts and bounds the typed fields first.
-func checkPlatformBindings(ctx context.Context, tx *sql.Tx, p Prepared, version uint32) bool {
+func checkPlatformBindings(ctx context.Context, tx *sql.Tx, p Prepared, version uint32, directory bool) bool {
 	var ok bool
 	latest, err := store.LatestSchemaVersion()
 	i := p.Intent
+	mode := 0
+	if directory {
+		mode = 1
+	}
 	if err != nil || tx.QueryRowContext(ctx, platformBindings, i.InstallationID, i.TenantID, i.TenantName,
-		i.AdminID, latest, version, p.PlatformHead.Hash).Scan(&ok) != nil || !ok ||
+		i.AdminID, latest, version, p.PlatformHead.Hash, mode).Scan(&ok) != nil || !ok ||
 		audit.CheckSnapshot(ctx, tx, p.PlatformHead.Seq, p.PlatformHead.Hash) != nil {
+		return false
+	}
+	// The structural rules above admit no foreign shape. The store compares
+	// every grant and mapping with the rules applied to these exact settings.
+	if directory && store.CheckAccountMigrationPlatform(ctx, tx, i.TenantID, i.AdminID) != nil {
 		return false
 	}
 	var sealed vault.Sealed
@@ -139,14 +196,27 @@ const platformBindings = `SELECT
 		AND object_type='instance' AND object_id=?1 AND outcome='ok')
 	AND EXISTS(SELECT 1 FROM main.audit_log WHERE seq=2 AND actor=?4 AND action='access.prepared'
 		AND object_type='tenant' AND object_id=?2 AND outcome='ok' AND hash=?7)
-	AND EXISTS(SELECT 1 FROM main.users WHERE id=?4 AND disabled=0 AND retired=0 AND role='admin' AND team_only=0 AND request_only=0)
-	AND NOT EXISTS(SELECT 1 FROM main.users WHERE idp_tenant<>'' OR idp_subject<>'' OR idp_login<>'' OR directory_verified_ms IS NOT NULL
-		OR (password_hash='')<>(retired=1))
-	AND EXISTS(SELECT 1 FROM main.tenant_members WHERE user_id=?4 AND target='platform' AND tenant_id IS NULL AND role='admin')
-	AND (SELECT count(*) FROM main.tenant_members)=1+(SELECT count(*) FROM main.users WHERE retired=0)
-	AND NOT EXISTS(SELECT 1 FROM main.users u WHERE u.retired=0 AND NOT EXISTS(
+	AND EXISTS(SELECT 1 FROM main.users WHERE id=?4 AND disabled=0 AND retired=0 AND role='admin' AND team_only=0 AND request_only=0
+		AND idp_tenant='' AND idp_subject='' AND idp_login='')
+	AND NOT EXISTS(SELECT 1 FROM main.users WHERE idp_login<>'' OR directory_verified_ms IS NOT NULL OR CASE
+		WHEN idp_subject='' THEN idp_tenant<>'' OR (password_hash='')<>(retired=1)
+		ELSE ?8=0 OR password_hash<>'' END)
+	AND (SELECT count(*) FROM main.tenant_members)=(SELECT count(*) FROM main.users WHERE idp_subject='' AND retired=0)
+		+(SELECT count(*) FROM main.users WHERE idp_subject='' AND retired=0 AND disabled=0 AND role='admin' AND team_only=0 AND request_only=0)
+	AND NOT EXISTS(SELECT 1 FROM main.users u WHERE u.idp_subject='' AND u.retired=0 AND (NOT EXISTS(
 		SELECT 1 FROM main.tenant_members m WHERE m.user_id=u.id AND m.target=?2 AND m.tenant_id=?2
-		AND m.role=CASE WHEN u.request_only=1 THEN 'requester' WHEN u.team_only=1 THEN 'scoped' ELSE u.role END))
+		AND m.role=CASE WHEN u.request_only=1 THEN 'requester' WHEN u.team_only=1 THEN 'scoped' ELSE u.role END)
+		OR (u.disabled=0 AND u.role='admin' AND u.team_only=0 AND u.request_only=0 AND NOT EXISTS(
+		SELECT 1 FROM main.tenant_members m WHERE m.user_id=u.id AND m.target='platform' AND m.tenant_id IS NULL AND m.role='admin'))))
+	AND (SELECT count(*) FROM main.sign_in_settings)=?8
+	AND NOT EXISTS(SELECT 1 FROM main.tenant_role_mappings m WHERE ?8=0 OR m.source<>'entra'
+		OR NOT ((m.target=?2 AND m.tenant_id=?2) OR (m.target='platform' AND m.tenant_id IS NULL AND m.role='admin'))
+		OR (m.role='admin')<>EXISTS(SELECT 1 FROM main.tenant_role_mappings o WHERE o.source=m.source AND o.kind=m.kind
+			AND o.value=m.value AND o.display_name=m.display_name AND o.role='admin' AND o.created_ms=m.created_ms
+			AND o.target=CASE WHEN m.target='platform' THEN ?2 ELSE 'platform' END))
+	AND (SELECT count(*) FROM main.secrets)=3+(SELECT count(*) FROM (` + signInSecretRefs + `) r WHERE r.id<>'')
+	AND NOT EXISTS(SELECT 1 FROM (` + signInSecretRefs + `) r WHERE r.id<>'' AND NOT EXISTS(SELECT 1 FROM main.secrets s
+		WHERE s.id=r.id AND s.object_id='sign-in' AND s.purpose='sign_in_certificate'))
 	AND EXISTS(SELECT 1 FROM main.secrets WHERE object_id='kek-check' AND purpose='kek-check')
 	AND EXISTS(SELECT 1 FROM main.internal_ca c JOIN main.secrets s ON c.key_secret_id=s.id
 		WHERE c.id=1 AND s.object_id='internal-ca' AND s.purpose='internal-ca-key')
@@ -158,3 +228,11 @@ const platformBindings = `SELECT
 		AND request_id='' AND request_action='' AND request_ms=0 AND request_version='' AND request_resolution=''
 		AND request_installed_version='' AND request_resolved_ms=0)
 	AND NOT EXISTS(SELECT 1 FROM main.pragma_foreign_key_check(NULL,'main'))`
+
+// Distinct Entra credential references of the settings row; ” means none.
+// A SAML test marker in tested_secret_id names no secret. The core secrets
+// above have other purposes, so the count is exact.
+const signInSecretRefs = `SELECT id FROM (SELECT secret_id AS id FROM main.sign_in_settings
+	UNION SELECT pending_secret_id FROM main.sign_in_settings
+	UNION SELECT tested_secret_id FROM main.sign_in_settings)
+	WHERE NOT (id GLOB 'saml:*' AND length(id)=69 AND substr(id,6) NOT GLOB '*[^0-9a-f]*')`

@@ -352,8 +352,10 @@ func TestSplitCoordinatorRestart(t *testing.T) {
 					confirmed := stopWithPreparedTenant(t, runtime, storage, opt)
 					resume := opt
 					resume.initial = nil
+					resume.live = &liveCheckpoint{}
 					owner, err = storage.start(t.Context(), config, resume, confirmed)
 					splitCheck(t, err)
+					checkTenantRestore(t, owner, in.Password, added)
 					checkAddedTenant(t, owner, in.Password, string(cell.ID), added)
 					checkTenantSAML(t, owner, in.Password, added)
 					teams = checkMigratedHTTPS(t, owner, in.Password, string(cell.ID), added)

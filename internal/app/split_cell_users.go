@@ -19,12 +19,12 @@ func splitCellUsersMAC(ctx context.Context, tx *sql.Tx, installation *vault.Vaul
 	if tx == nil || installation == nil || p.Intent.AdminID == "" || ctx.Err() != nil {
 		return zero, tenancy.ErrUnavailable
 	}
-	const query = `SELECT json_array(hex(id),hex(username),hex(display_name),created_ms,hex(role),disabled,retired,team_only,request_only),
-		id=? COLLATE BINARY, typeof(id)='text' AND typeof(username)='text' AND typeof(display_name)='text'
+	const query = `SELECT json_array(hex(id),hex(username),hex(display_name),created_ms,hex(role),disabled,retired,team_only,request_only,hex(idp_tenant),hex(idp_subject)),
+		id=?1 COLLATE BINARY, typeof(id)='text' AND typeof(username)='text' AND typeof(display_name)='text'
 		AND typeof(created_ms)='integer' AND typeof(role)='text' AND typeof(disabled)='integer'
 		AND typeof(retired)='integer' AND typeof(team_only)='integer' AND typeof(request_only)='integer'
-		AND idp_tenant='' AND idp_subject='' AND idp_login='' AND directory_verified_ms IS NULL
-		AND typeof(password_hash)='text' AND (?=0 OR password_hash='' COLLATE BINARY)
+		AND typeof(idp_tenant)='text' AND typeof(idp_subject)='text' AND idp_login='' AND (?2=0 OR directory_verified_ms IS NULL)
+		AND typeof(password_hash)='text' AND (?2=0 OR password_hash='' COLLATE BINARY)
 		FROM main.users ORDER BY id COLLATE BINARY`
 	rows, err := tx.QueryContext(ctx, query, p.Intent.AdminID, projected)
 	if err != nil {

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/identitysource"
 )
 
 // CheckSplitInventory checks the combined source's main tables and the split
@@ -21,6 +23,11 @@ func CheckSplitInventory(ctx context.Context, tx *sql.Tx) error {
 	for name := range tableClasses {
 		action, ok := SplitTablePlan(name)
 		if !ok || action == 0 {
+			return mismatch
+		}
+		if name == "platform_verified_groups" &&
+			!inactiveCheck(ctx, tx, `SELECT NOT EXISTS(SELECT 1 FROM main.platform_verified_groups)`) && !inactiveCheck(ctx, tx, `SELECT NOT EXISTS(SELECT 1 FROM main.platform_verified_groups g
+ WHERE NOT EXISTS(SELECT 1 FROM main.database_role WHERE role='combined' AND preparing=0) OR g.source<>'`+identitysource.Directory+`' OR NOT EXISTS(SELECT 1 FROM main.users u JOIN main.sign_in_settings s ON s.active=1 AND s.tenant_id=u.idp_tenant WHERE u.id=g.user_id AND u.idp_subject<>''))`) {
 			return mismatch
 		}
 		if action != SplitNewPlatform && action != SplitRequireEmpty {

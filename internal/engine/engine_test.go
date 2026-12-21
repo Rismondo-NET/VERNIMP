@@ -327,6 +327,55 @@ func TestCrashLeavesIntentAndRecoveryReconciles(t *testing.T) {
 	}
 }
 
+// A step without Reconcile declares Do safe to repeat. A process that dies
+// after every intent still runs it at most MaxAttempts times, each open intent
+// counting as one attempt, and then parks the job with the outcome unknown
+// instead of calling Do again.
+func TestCrashWithoutReconcileStopsAtAttemptLimit(t *testing.T) {
+	t.Parallel()
+	for _, point := range []CrashPoint{AfterIntent, BeforeOutcome} {
+		t.Run(string(point), func(t *testing.T) {
+			calls := 0
+			h := &script{steps: []Step{{Name: "a", Do: func(context.Context, Job) error { calls++; return nil }}}}
+			e, clk := setup(t, h)
+			e.Policy.MaxAttempts = 3
+			e.Crash = func(_, _ string, at CrashPoint) bool { return at == point }
+			j := submit(t, e, "x")
+			restarts := 0
+			for ; restarts < 10; restarts++ {
+				err := e.RunDue(context.Background())
+				if err == nil {
+					break
+				}
+				if !errors.Is(err, ErrCrashed) {
+					t.Fatalf("restart %d: %v", restarts, err)
+				}
+				clk.Advance(time.Hour)
+			}
+			want := 3
+			if point == AfterIntent {
+				want = 0
+			}
+			steps, err := e.Steps(context.Background(), j.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := state(t, e, j.ID)
+			if restarts != 3 || calls != want || got.State != JobNeedsAttention ||
+				steps[0].State != StepUnknown || steps[0].Attempts != 3 || len(h.finished) != 1 {
+				t.Fatalf("restarts=%d calls=%d job=%s step=%s attempts=%d finished=%v",
+					restarts, calls, got.State, steps[0].State, steps[0].Attempts, h.finished)
+			}
+			// Parked means parked: a later pass calls nothing.
+			clk.Advance(24 * time.Hour)
+			run(t, e)
+			if calls != want || state(t, e, j.ID).State != JobNeedsAttention {
+				t.Fatalf("parked job ran again: calls=%d", calls)
+			}
+		})
+	}
+}
+
 // A restart finds an open intent, and something that has to pass before the
 // step (the gate, the host lookup, a paused consumer) fails for the moment.
 // The step must stay unknown and be read back before any second side effect.

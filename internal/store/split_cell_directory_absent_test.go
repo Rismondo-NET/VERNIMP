@@ -73,6 +73,9 @@ func TestCheckSplitCellDirectoryAbsentBinding(t *testing.T) {
 			wrong := b
 			change(&wrong)
 			checkCellAbsent(t, tx, wrong, ErrConflict)
+			if CheckConvertedCellDirectory(ctx, tx, wrong, cellTestDirectory) != ErrConflict {
+				t.Fatal("converted sign-in accepted wrong binding")
+			}
 		})
 	}
 	ldap := b

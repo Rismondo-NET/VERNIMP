@@ -47,7 +47,7 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 		case "sign_in_settings", "ldap_sign_in", "internal_ca", "console_certificate",
 			"agent_console_address", "platform_updates":
 			return SplitMovePlatform, true
-		case "sessions", "sign_in_flows", "bootstrap":
+		case "sessions", "sign_in_flows", "bootstrap", "platform_verified_groups":
 			// Require an existing recovery admin; never re-enable first-admin enrollment.
 			return SplitDiscard, true
 		case "tenants", "tenant_keys", "tenant_members", "tenant_routes", "device_claims":
@@ -56,7 +56,7 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 		case "tenant_role_mappings":
 			// PrepareMigrationAccess can derive default-tenant mappings from inactive profiles.
 			return SplitNewPlatform, true
-		case "platform_verified_groups", "tenant_networks", "backup_sets", "backup_set_members":
+		case "tenant_networks", "backup_sets", "backup_set_members":
 			return SplitRequireEmpty, true
 		}
 	case everyFile:
@@ -103,8 +103,10 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 		// Enumerate even retained tables: assigning a class alone must not opt
 		// a new table into a migration that has not considered its contents.
 		switch name {
+		case "verified_team_groups":
+			return SplitDiscard, true
 		case "split_attempts", "observations", "notification_renewals", "notification_renewal_bindings",
-			"verified_team_groups", "teams", "team_member_sources", "team_ca_profiles",
+			"teams", "team_member_sources", "team_ca_profiles",
 			"team_dns_profiles", "team_connection_profiles",
 			"certificates", "versions", "certificate_revisions", "certificate_requests",
 			"certificate_public_csrs", "certificate_templates", "certificate_template_versions",

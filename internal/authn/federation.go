@@ -21,6 +21,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authn/entraid"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn/ldap"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/identitysource"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -37,7 +38,7 @@ const (
 	// and no Domain, so no other host of the domain can plant one.
 	SignInCookie = "__Host-vernimp_signin"
 	// User sources say how an account signs in.
-	SourceLocal, SourceDirectory, SourceLDAP = "local", "entra", store.LDAPIdentityTenant
+	SourceLocal, SourceDirectory, SourceLDAP = "local", identitysource.Directory, store.LDAPIdentityTenant
 )
 
 // Purposes of a flow.
@@ -617,7 +618,16 @@ func (f *Federation) depart(ctx context.Context, s store.SignInSettings, flow st
 }
 
 func (f *Federation) departWithSAMLPolicy(ctx context.Context, s store.SignInSettings, flow store.SignInFlow, splitInstance string) (Departure, error) {
+	return f.departWith(ctx, s, flow, splitInstance, false)
+}
+
+// converted binds the flow to the converted-profile callback only: neither
+// Complete nor the split SAML verifiers accept its browser binding.
+func (f *Federation) departWith(ctx context.Context, s store.SignInSettings, flow store.SignInFlow, splitInstance string, converted bool) (Departure, error) {
 	var out Departure
+	if converted && (splitInstance != "" || flow.Purpose != PurposeSignIn || flow.UserID != "" || flow.SessionHash != "") {
+		return out, store.ErrConflict
+	}
 	if f.RedirectURI == "" {
 		return out, entraid.Refuse(entraid.NotConfigured)
 	}
@@ -659,8 +669,14 @@ func (f *Federation) departWithSAMLPolicy(ctx context.Context, s store.SignInSet
 	if err != nil {
 		return out, err
 	}
+	if converted {
+		flow.BindingHash = convertedBinding(cookie, state)
+	}
 	err = f.Service.DB.Tx(ctx, func(tx *sql.Tx) error {
 		if splitInstance != "" && !splitDepartureReady(ctx, tx, s, splitInstance) {
+			return store.ErrConflict
+		}
+		if converted && !convertedDepartureReady(ctx, tx, s) {
 			return store.ErrConflict
 		}
 		if err := store.PruneSignInFlows(ctx, tx, now.Add(-flowMemory)); err != nil {
@@ -896,6 +912,12 @@ func (f *Federation) Complete(ctx context.Context, in Callback) (Arrival, error)
 	}
 	out.Purpose, out.FlowID = flow.Purpose, flow.ID
 	err = f.complete(ctx, flow, in, &out)
+	return f.finish(ctx, flow, in, out, err)
+}
+
+// finish records how a claimed flow ended. A refusal is in the Arrival and
+// audited; the error is for failures of this server.
+func (f *Federation) finish(ctx context.Context, flow store.SignInFlow, in Callback, out Arrival, err error) (Arrival, error) {
 	if err == nil {
 		return out, nil
 	}

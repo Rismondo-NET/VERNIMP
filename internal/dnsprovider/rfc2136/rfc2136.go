@@ -78,6 +78,8 @@ func Definition() dnsprovider.Definition {
 	return dnsprovider.Definition{
 		ID:          ID,
 		DisplayName: "DNS dynamic update (RFC 2136, TSIG)",
+		Help:        "Checks propagation at the zone’s name servers and removes only the TXT value it wrote.",
+		Tested:      "Lab tested with BIND, Knot DNS and PowerDNS for issuance and renewal.",
 		Fields: []dnsprovider.Field{
 			{Name: "server", Description: "host:port of the DNS server that takes dynamic updates (port 53 if omitted). Reached over TCP.", Required: true},
 			{Name: "key_name", Description: "The name of the TSIG key, as in the server's configuration.", Required: true},

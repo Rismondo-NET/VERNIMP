@@ -30,6 +30,14 @@ func checkSplitAccessTarget(ctx context.Context, source, target *sql.Tx, install
 	if !sameSplitUsers(ctx, source, target, false) {
 		return ErrConflict
 	}
+	if inactiveCheck(ctx, target, `SELECT EXISTS(SELECT 1 FROM main.audit_log WHERE seq=2 AND actor=? AND action='access.prepared' AND object_id=?)`, administratorID, tenantID) {
+		var current splitMigrationDirectory
+		defer current.clear()
+		if !current.read(ctx, source) || !sameMigrationDirectory(ctx, &current, target) {
+			return ErrConflict
+		}
+		return CheckAccountMigrationPlatform(ctx, target, tenantID, administratorID)
+	}
 	var exact bool
 	if err := target.QueryRowContext(ctx, splitAccessProjection, tenantID, administratorID).Scan(&exact); err != nil || !exact || ctx.Err() != nil {
 		return ErrConflict
@@ -47,7 +55,7 @@ func sameSplitUsers(ctx context.Context, source, target *sql.Tx, projected bool)
 		// without fetching the already matched platform verifier a second time.
 		reference = splitUserFields + `zeroblob(0) FROM main.users ORDER BY id COLLATE BINARY`
 	}
-	return compareSplitUserRows(ctx, source, target, full, reference)
+	return inactiveCheck(ctx, target, `SELECT NOT EXISTS(SELECT 1 FROM main.users WHERE directory_verified_ms IS NOT NULL)`) && compareSplitUserRows(ctx, source, target, full, reference)
 }
 
 const splitUserFields = `SELECT id,username,role,disabled,created_ms,display_name,team_only,request_only,retired,
@@ -55,7 +63,8 @@ const splitUserFields = `SELECT id,username,role,disabled,created_ms,display_nam
 	AND typeof(role)='text' AND typeof(created_ms)='integer' AND typeof(password_hash)='text'
 	AND typeof(disabled)='integer' AND typeof(retired)='integer'
 	AND typeof(team_only)='integer' AND typeof(request_only)='integer'
-	AND idp_tenant='' AND idp_subject='' AND idp_login='' AND directory_verified_ms IS NULL, `
+	AND typeof(idp_tenant)='text' AND typeof(idp_subject)='text' AND idp_login='' AND (directory_verified_ms IS NULL OR idp_subject<>''),
+ idp_tenant,idp_subject, `
 const splitUserComparison = splitUserFields + `CAST(password_hash AS BLOB) FROM main.users`
 
 func compareSplitUserRows(ctx context.Context, source, target *sql.Tx, full, reference string) bool {
@@ -82,11 +91,12 @@ func sameSplitUser(from, to *sql.Rows) bool {
 		id, username, role, display      string
 		disabled, team, request, retired int
 		created                          int64
-		local                            bool
+		valid                            bool
+		tenant, subject                  string
 	}
 	scan := func(rows *sql.Rows, u *identity, verifier *[]byte) error {
 		return rows.Scan(&u.id, &u.username, &u.role, &u.disabled, &u.created, &u.display,
-			&u.team, &u.request, &u.retired, &u.local, verifier)
+			&u.team, &u.request, &u.retired, &u.valid, &u.tenant, &u.subject, verifier)
 	}
 	var a, b identity
 	var left, right []byte
@@ -94,7 +104,7 @@ func sameSplitUser(from, to *sql.Rows) bool {
 		clear(left)
 		clear(right)
 	}()
-	return scan(from, &a, &left) == nil && scan(to, &b, &right) == nil && a.local && a == b &&
+	return scan(from, &a, &left) == nil && scan(to, &b, &right) == nil && a.valid && a == b &&
 		subtle.ConstantTimeCompare(left, right) == 1
 }
 
@@ -107,7 +117,9 @@ const splitAccessProjection = `WITH expected(user_id,target,tenant_id,role) AS (
 	FROM main.users WHERE retired=0
 	UNION ALL SELECT ?2,'platform',NULL,'admin'
 )
-SELECT (SELECT count(*) FROM main.tenants)=1
+SELECT NOT EXISTS(SELECT 1 FROM main.tenant_role_mappings)
+ AND NOT EXISTS(SELECT 1 FROM main.users WHERE idp_subject<>'') AND ` + splitGrantChecks
+const splitGrantChecks = `(SELECT count(*) FROM main.tenants)=1
 	AND EXISTS(SELECT 1 FROM main.tenants WHERE id=?1 AND instr(id,char(0))=0 AND lower(id)<>'platform'
 		AND is_default=1 AND state='active' AND generation=1)
 	AND EXISTS(SELECT 1 FROM main.users WHERE id=?2 AND role='admin' AND disabled=0 AND retired=0
@@ -115,7 +127,6 @@ SELECT (SELECT count(*) FROM main.tenants)=1
 	AND (SELECT count(*) FROM main.tenant_members)=(SELECT count(*) FROM expected)
 	AND NOT EXISTS(SELECT user_id,target,tenant_id,role FROM expected
 		EXCEPT SELECT user_id,target,tenant_id,role FROM main.tenant_members)
-	AND NOT EXISTS(SELECT 1 FROM main.tenant_role_mappings)
 	AND NOT EXISTS(SELECT 1 FROM main.platform_verified_groups)
 	AND NOT EXISTS(SELECT 1 FROM main.team_member_sources)
 	AND NOT EXISTS(SELECT 1 FROM main.verified_team_groups)

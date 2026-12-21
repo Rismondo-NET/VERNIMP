@@ -7,7 +7,9 @@ import (
 )
 
 // ClearSplitPlatform removes four singletons and the two installation envelopes
-// from the immediate combined writer after rewrap, discard and user projection.
+// from the immediate combined writer after rewrap, discard and user projection,
+// and the directory configuration moved by StageMigrationDirectory: the settings
+// row and, for OIDC, its client key envelope, each exactly as staged.
 // The caller pins the original combined and preparing platform readers, verifies
 // both files, schemas, approved IDs, audit and keys, and must roll back the whole
 // writer on any error. Never commit this intermediate state separately.
@@ -27,6 +29,7 @@ func ClearSplitPlatform(ctx context.Context, tx, source, platform *sql.Tx, insta
 	var rows splitClearRows
 	defer rows.ca.clear()
 	defer rows.console.clear()
+	defer rows.directory.clear()
 	if !rows.prepare(ctx, tx, source, platform, installationID) || !rows.remove(ctx, tx) ||
 		!rows.cleared(ctx, tx, source, platform) || ctx.Err() != nil {
 		return ErrConflict
@@ -39,6 +42,7 @@ type splitClearRows struct {
 	ca, console splitAuthorityPair
 	address     splitClearAddress
 	updates     splitUpdateHistory
+	directory   splitMigrationDirectory
 	plan        SplitSecretPlan
 }
 
@@ -107,18 +111,30 @@ func (r *splitClearRows) prepare(ctx context.Context, tx, source, platform *sql.
 	if err != nil || !maps.Equal(current, r.plan) {
 		return false
 	}
+	// The same configuration and key, still sealed by the installation, in
+	// all three views. The full plan classifies exactly this key as moved.
+	if !r.directory.read(ctx, source) || !r.directory.owned(ctx, source, r.plan) ||
+		!splitDirectoryExclusive(ctx, source, &r.directory) ||
+		!sameMigrationDirectory(ctx, &r.directory, tx) || !sameMigrationDirectory(ctx, &r.directory, platform) ||
+		!splitDirectoryExclusive(ctx, tx, &r.directory) || !splitDirectoryExclusive(ctx, platform, &r.directory) {
+		return false
+	}
 	delete(r.plan, r.InternalCASecretID)
 	delete(r.plan, r.ConsoleSecretID)
+	if r.directory.oidc() {
+		delete(r.plan, r.directory.key.ID)
+	}
 	return r.retained(ctx, tx, source) && ctx.Err() == nil
 }
 
-// Count indirect writes as well as the six direct hits. Both reads also
-// require the original installation and a clean FK check.
+// Count indirect writes as well as the six direct hits and the one or two
+// directory hits. Both reads also require the original installation and a
+// clean FK check.
 func (r *splitClearRows) remove(ctx context.Context, tx *sql.Tx) bool {
 	var before, after int64
 	return tx.QueryRowContext(ctx, splitRewrapReady, r.updates.instance).Scan(&before) == nil &&
 		r.deleteRows(ctx, tx) && tx.QueryRowContext(ctx, splitRewrapReady, r.updates.instance).Scan(&after) == nil &&
-		after-before == 6
+		after-before == 6+r.directory.changes()
 }
 
 // All six predicates use the pinned predecessor, never just an ID or purpose.
@@ -148,7 +164,8 @@ func (r *splitClearRows) deleteRows(ctx context.Context, tx *sql.Tx) bool {
 	return platformChange(tx.ExecContext(ctx, envelope, r.InternalCASecretID, ca.object, ca.purpose,
 		ca.version, ca.wrapped, ca.ciphertext, ca.created)) == nil &&
 		platformChange(tx.ExecContext(ctx, envelope, r.ConsoleSecretID, cc.object, cc.purpose,
-			cc.version, cc.wrapped, cc.ciphertext, cc.created)) == nil
+			cc.version, cc.wrapped, cc.ciphertext, cc.created)) == nil &&
+		r.directory.delete(ctx, tx)
 }
 
 func (r *splitClearRows) cleared(ctx context.Context, tx, source, platform *sql.Tx) bool {
@@ -162,6 +179,12 @@ func (r *splitClearRows) cleared(ctx context.Context, tx, source, platform *sql.
 	if tx.QueryRowContext(ctx, query, len(r.plan), r.InternalCASecretID, r.ConsoleSecretID).Scan(&clean) != nil || !clean {
 		return false
 	}
+	// No envelope may keep the directory key's ID or binding in the tenant.
+	if tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM main.secrets WHERE CAST(object_id AS TEXT)=?
+		OR CAST(purpose AS TEXT)=? OR CAST(id AS TEXT) IS ?)`, splitDirectoryObject, splitDirectoryPurpose,
+		r.directoryID()).Scan(&clean) != nil || !clean {
+		return false
+	}
 	// Read only, from the compiled classification. Never derive a DELETE from it.
 	for name, class := range tableClasses {
 		if class == platformOnly {
@@ -171,4 +194,9 @@ func (r *splitClearRows) cleared(ctx context.Context, tx, source, platform *sql.
 		}
 	}
 	return r.exclusive(ctx, tx, sql.NullString{}) && r.retained(ctx, tx, source) && sameSplitUsers(ctx, tx, platform, true)
+}
+
+// NULL without a moved key: "IS NULL" never matches a NOT NULL id.
+func (r *splitClearRows) directoryID() sql.NullString {
+	return sql.NullString{String: r.directory.key.ID, Valid: r.directory.oidc()}
 }

@@ -99,7 +99,7 @@ func (intent splitStageIntent) matchesPreparation(ctx context.Context, tx *sql.T
 // The preparing event must already be committed. A failure may leave the
 // registry committed without a key; reconcile the private copy, never replay.
 func (intent splitStageIntent) prepareDefault(ctx context.Context, db *store.DB, keys *keystore.Keystore, journal *audit.Writer) error {
-	if err := authn.New(db, keys.Clock, journal).PrepareMigrationAccess(audit.WithoutActingTeam(ctx), intent.tenant, intent.name, intent.administrator); err != nil {
+	if err := authn.New(db, keys.Clock, journal).PrepareAccountMigration(audit.WithoutActingTeam(ctx), intent.tenant, intent.name, intent.administrator); err != nil {
 		return err
 	}
 	return keys.CreateTenantKey(ctx, db, intent.tenant)
@@ -178,7 +178,7 @@ func stagePlatform(ctx context.Context, source *sql.Tx, path string, keys *keyst
 		if err := store.StageSplitAuthority(ctx, source, tx); err != nil {
 			return err
 		}
-		if err := store.StageSplitUsers(ctx, source, tx); err != nil {
+		if err := store.StageMigrationUsers(ctx, source, tx); err != nil {
 			return err
 		}
 		if err := store.StageSplitUpdates(ctx, source, tx); err != nil {
@@ -188,6 +188,9 @@ func stagePlatform(ctx context.Context, source *sql.Tx, path string, keys *keyst
 			return err
 		}
 		if err := stageConsoleAddresses(ctx, source, tx); err != nil {
+			return err
+		}
+		if err := store.StageMigrationDirectory(ctx, source, tx); err != nil {
 			return err
 		}
 		return intent.recordPreparing(ctx, tx, journal)
@@ -339,6 +342,9 @@ func verifyStagedPlatform(ctx context.Context, source *sql.Tx, target string, ke
 			return tenancy.ErrUnavailable
 		}
 		if saml := checks.saml; saml == nil {
+			if store.CheckMigrationDirectory(ctx, source, tx) != nil || !validMigrationCredential(ctx, source, keys) {
+				return tenancy.ErrUnavailable
+			}
 			if err := store.CheckSplitAccess(ctx, source, tx, intent.tenant, intent.administrator); err != nil {
 				return err
 			}

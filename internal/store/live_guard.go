@@ -7,6 +7,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"modernc.org/sqlite"
@@ -31,6 +32,7 @@ func OpenGuardedExisting(ctx context.Context, path string, beforeCommit func() b
 		return nil, err
 	}
 	db.guarded = true
+	db.live = c
 	return db, nil
 }
 
@@ -38,6 +40,22 @@ type liveConnector struct {
 	d            sqlite.Driver
 	dsn          string
 	beforeCommit func() bool
+	// restoring vetoes every commit while a tenant image is written back.
+	restoring atomic.Bool
+	// mu guards the one retained tenant image; see tenant_image.go.
+	mu        sync.Mutex
+	image     []byte
+	imageSum  [32]byte
+	imageDone bool // set by Close; no image is retained afterwards
+}
+
+// Close is called by sql.DB.Close and drops the retained image.
+func (c *liveConnector) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.dropImageLocked()
+	c.imageDone = true
+	return nil
 }
 
 func (c *liveConnector) Driver() driver.Driver { return c }
@@ -64,6 +82,7 @@ type liveDriverConn interface {
 
 type liveConn struct {
 	liveDriverConn
+	owner   *liveConnector
 	refused atomic.Bool
 }
 
@@ -89,7 +108,7 @@ func (c *liveConnector) Open(name string) (driver.Conn, error) {
 	if !ok || conn.RegisterAuthorizer(authorizeLive) != nil {
 		return nil, errors.Join(ErrConflict, raw.Close())
 	}
-	live := &liveConn{liveDriverConn: conn}
+	live := &liveConn{liveDriverConn: conn, owner: c}
 	conn.RegisterCommitHook(func() (result int32) {
 		result = 1
 		defer func() {
@@ -98,7 +117,9 @@ func (c *liveConnector) Open(name string) (driver.Conn, error) {
 				live.refused.Store(true)
 			}
 		}()
-		if !live.refused.Load() && c.beforeCommit() {
+		// Any commit attempt, vetoed or not, makes a retained image stale.
+		c.invalidateImage()
+		if !live.refused.Load() && !c.restoring.Load() && c.beforeCommit() {
 			return 0
 		}
 		return result

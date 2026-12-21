@@ -45,7 +45,7 @@ func checkSplitActive(ctx context.Context, tx *sql.Tx, installationID, attemptID
 	const prefix = "$argon2id$v=19$m=65536,t=2,p=4$"
 	if !splitActiveInventory(ctx, tx) || !inactiveMigrations(ctx, tx, latest) ||
 		!inactiveCheck(ctx, tx, inactiveIdentity, "platform", false, "", "", installationID) ||
-		!inactiveSeeds(ctx, tx, "platform") || !inactiveCheck(ctx, tx, splitLocalUsers, prefix) ||
+		!inactiveSeeds(ctx, tx, "platform") || !inactiveCheck(ctx, tx, splitLocalInput+splitSAMLLocalPart+splitLocalRules, prefix) ||
 		!inactiveCheck(ctx, tx, inactiveAuthority) || !inactiveCheck(ctx, tx, inactivePlatform, installationID, latest) ||
 		!inactiveCheck(ctx, tx, splitPlatformFinishSchema) ||
 		!inactiveCheck(ctx, tx, splitPublishBindings, false, installationID, tenantID, adminID) ||
@@ -66,18 +66,24 @@ func splitActiveInventory(ctx context.Context, tx *sql.Tx) bool {
 		FROM main.sqlite_schema WHERE type='table'`, len(tableClasses)) {
 		return false
 	}
+	counts := make(map[string]int)
+	if !splitPlatformAccounts(ctx, tx, counts) {
+		return false
+	}
 	return splitProfileTables(ctx, tx, func(name string) (int, bool) {
 		switch name {
 		case "schema_migrations", "sqlite_sequence":
 			return 0, false
-		case "database_role", "instance", "users", "tenants", "tenant_keys", "internal_ca", "console_certificate",
+		case "users", "tenant_members", "secrets", "tenant_role_mappings", "sign_in_settings":
+			return counts[name], true
+		case "database_role", "instance", "tenants", "tenant_keys", "internal_ca", "console_certificate",
 			"agent_console_address", "platform_updates", "heartbeat_settings", "metrics_access", "setup_guide",
 			"access_policy", "policy", "discovery_policy", "monitor_policy", "discovery_network_policy",
 			"device_address_policy", "issuance_settings", "worker_agent_update_policy", "mcp_settings":
 			return 1, true
-		case "discovery_sources", "tenant_members":
+		case "discovery_sources":
 			return 2, true
-		case "secrets", "audit_log":
+		case "audit_log":
 			return 3, true
 		}
 		return 0, true

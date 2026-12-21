@@ -114,6 +114,7 @@ func Definition() dnsprovider.Definition {
 	return dnsprovider.Definition{
 		ID:          ID,
 		DisplayName: "acme-dns",
+		Tested:      "Lab tested with acme-dns 2.0.2 for issuance and renewal.",
 		Delegated:   true,
 		Fields: []dnsprovider.Field{
 			{Name: "server", Description: "API address", Hint: "Enter the base URL, for example https://auth.example.net.", Required: true},

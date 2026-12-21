@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -17,7 +18,7 @@ import (
 // immutable identity commits with the grants and is the completion marker.
 // Retrying must not recreate a grant removed after the first successful run.
 func (s *Service) PrepareTenantAccess(ctx context.Context, id, name string) error {
-	return s.prepareTenantAccess(ctx, id, name, "")
+	return s.prepareTenantAccess(ctx, id, name, "", accessDefault)
 }
 
 // PrepareMigrationAccess is for a fresh offline platform copy only. The caller
@@ -27,10 +28,39 @@ func (s *Service) PrepareMigrationAccess(ctx context.Context, id, name, administ
 	if administratorID == "" {
 		return store.ErrConflict
 	}
-	return s.prepareTenantAccess(ctx, id, name, administratorID)
+	return s.prepareTenantAccess(ctx, id, name, administratorID, accessMigration)
 }
 
-func (s *Service) prepareTenantAccess(ctx context.Context, id, name, administratorID string) error {
+// PrepareAccountMigration converts a multi-user installation on a fresh
+// offline platform copy. Like PrepareMigrationAccess it is recorded under the
+// named approved administrator, who must be an enabled local administrator.
+// Every enabled local administrator becomes a platform administrator, every
+// non-retired local account keeps its role in the first tenant, and directory
+// identities get no static membership: they are admitted only through the
+// role mappings (including the platform administrator mappings) after a
+// fresh verified sign-in. With a sign-in configuration present the audit row
+// carries exactly {"directoryMigration":true}, which marks the converted
+// directory profile for the live sign-in.
+func (s *Service) PrepareAccountMigration(ctx context.Context, id, name, administratorID string) error {
+	if administratorID == "" {
+		return store.ErrConflict
+	}
+	return s.prepareTenantAccess(ctx, id, name, administratorID, accessAccounts)
+}
+
+type accessMode int
+
+const (
+	accessDefault accessMode = iota
+	accessMigration
+	accessAccounts
+)
+
+// DirectoryMigrationKey is the only detail of the access.prepared row of a
+// converted multi-user installation with a sign-in configuration.
+const DirectoryMigrationKey = "directoryMigration"
+
+func (s *Service) prepareTenantAccess(ctx context.Context, id, name, administratorID string, mode accessMode) error {
 	err := s.combinedTx(ctx, func(tx *sql.Tx) error {
 		r, err := store.GetDatabaseRole(ctx, tx)
 		if err != nil {
@@ -43,7 +73,7 @@ func (s *Service) prepareTenantAccess(ctx context.Context, id, name, administrat
 		if err != nil {
 			return err
 		}
-		if administratorID != "" {
+		if mode != accessDefault {
 			var occupied bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tenant_members) OR EXISTS(SELECT 1 FROM tenant_role_mappings)`).Scan(&occupied); err != nil {
 				return err
@@ -72,6 +102,11 @@ func (s *Service) prepareTenantAccess(ctx context.Context, id, name, administrat
 		if err != nil {
 			return err
 		}
+		if mode == accessAccounts && !slices.ContainsFunc(users, func(u store.User) bool {
+			return u.ID == administratorID && !u.External() && !u.Retired && !u.Disabled && u.Role == string(authz.Admin)
+		}) {
+			return store.ErrConflict
+		}
 		for _, u := range users {
 			if u.External() || u.Retired {
 				continue
@@ -79,7 +114,11 @@ func (s *Service) prepareTenantAccess(ctx context.Context, id, name, administrat
 			if err := store.CreateTenantMember(ctx, tx, store.TenantMember{UserID: u.ID, Target: id, Role: u.Role, Created: now}); err != nil {
 				return err
 			}
-			if u.Role == string(authz.Admin) && (administratorID == "" || (administratorID == u.ID && !u.Disabled)) {
+			platform := administratorID == "" || (administratorID == u.ID && !u.Disabled)
+			if mode == accessAccounts {
+				platform = !u.Disabled
+			}
+			if u.Role == string(authz.Admin) && platform {
 				if err := store.CreateTenantMember(ctx, tx, store.TenantMember{UserID: u.ID, Target: store.PlatformTarget, Role: u.Role, Created: now}); err != nil {
 					return err
 				}
@@ -93,7 +132,7 @@ func (s *Service) prepareTenantAccess(ctx context.Context, id, name, administrat
 			if err := store.CreateTenantRoleMapping(ctx, tx, m); err != nil {
 				return err
 			}
-			if administratorID == "" && role == string(authz.Admin) {
+			if mode != accessMigration && role == string(authz.Admin) {
 				m.Target = store.PlatformTarget
 				return store.CreateTenantRoleMapping(ctx, tx, m)
 			}
@@ -142,7 +181,15 @@ func (s *Service) prepareTenantAccess(ctx context.Context, id, name, administrat
 		if administratorID != "" {
 			actor = administratorID
 		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "access.prepared", ObjectType: "tenant", ObjectID: id})
+		var detail map[string]any
+		if mode == accessAccounts {
+			if _, err := store.GetSignInSettings(ctx, tx); err == nil {
+				detail = map[string]any{DirectoryMigrationKey: true}
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "access.prepared", ObjectType: "tenant", ObjectID: id, Detail: detail})
 	})
 	if err == nil {
 		s.mu.Lock()

@@ -121,9 +121,11 @@ func TestSplitSAMLPlatformGate(t *testing.T) {
 			case "no check":
 				plan.Check = nil
 			case "bad callback":
-				plan.Check = func(context.Context, *sql.Tx, SAMLRevocationTarget, store.User) error { return store.ErrConflict }
+				plan.Check = func(context.Context, *sql.Tx, SAMLRevocationTarget, store.User, string) error {
+					return store.ErrConflict
+				}
 			case "dml":
-				plan.Check = func(ctx context.Context, tx *sql.Tx, t SAMLRevocationTarget, u store.User) error {
+				plan.Check = func(ctx context.Context, tx *sql.Tx, t SAMLRevocationTarget, u store.User, _ string) error {
 					_, err := tx.ExecContext(ctx, "UPDATE users SET disabled=1")
 					return err
 				}

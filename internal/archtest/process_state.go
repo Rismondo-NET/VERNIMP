@@ -142,6 +142,8 @@ func reviewedState(path, name string) bool {
 		"internal/workerchan/linuxbinding/binding.go":   "pemRoles",
 		"internal/workerchan/reasons.go":                "reasonDetails",
 		"internal/workerchan/windows_roles.go":          "windowsRoleNames",
+		"internal/workerchan/protocol.go":               "windowsCoverage extraCoverage",
+		"internal/workerchan/request_identity.go":       "windowsRequestKinds",
 		// Static routes, templates, assets and backup availability function (test seam).
 		"internal/httpapi/agent_packages.go":      "setupFiles setupKit agentPlatforms",
 		"internal/httpapi/backup.go":              "externalBackupHookAvailable",
@@ -191,6 +193,7 @@ func reviewedState(path, name string) bool {
 		"internal/archtest/archtest.go":    "notShipped handlerReads seamHomes fixedSeamNames fixedSeamFiles wallClock generic ctxDeadline",
 		"internal/archtest/route_scope.go": "listenerFiles classifiedTypes scopeNames viaNames serveFuncs",
 		"internal/archtest/tenancy.go":     "storeOwners",
+		"internal/archtest/registered.go":  "registeredExceptions",
 	}[path]
 	for _, allowed := range strings.Fields(names) {
 		if allowed == name {

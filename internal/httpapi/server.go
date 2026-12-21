@@ -42,6 +42,7 @@ type Server struct {
 	SessionCell      func(context.Context, string) *Server
 	PrepareTenant    authn.TenantPreparer
 	TenantTransition authn.TenantTransition
+	TenantRestore    func(context.Context, string, string, string, string, string) (string, error)
 	CheckpointStatus func() string // supervised service only, never authorizes recovery
 	SplitRequest     func(http.Handler) http.Handler
 	MessageHint      func(string) (string, error) // platform only; never a routing source
@@ -53,9 +54,13 @@ type Server struct {
 	// SignIn is the sign-in with a directory.
 	SignIn    *authn.Federation
 	SplitSAML func(context.Context, authn.Callback) (authn.Arrival, error)
-	Service   *lifecycle.Service
-	Audit     *audit.Writer
-	Log       *slog.Logger
+	// ConvertedSignIn finishes the Entra sign-in (OIDC or SAML) of a converted
+	// multi-user installation on the bound edge. The owner of the live cells
+	// wires it to SignIn.SignInConverted with its fence and cell checks.
+	ConvertedSignIn func(context.Context, authn.Callback) (authn.Arrival, error)
+	Service         *lifecycle.Service
+	Audit           *audit.Writer
+	Log             *slog.Logger
 	// AllowedHosts are the host names the server answers to (without port).
 	AllowedHosts []string
 	Version      string
@@ -249,6 +254,7 @@ func (s *Server) routes() []route {
 		{post, createTenantPath, false, "", s.createTenant, scopePlatform, viaNone},
 		{post, renameTenantPath, false, "", s.renameTenant, scopePlatform, viaNone},
 		{post, retentionTenantPath, false, "", s.changeTenantRetention, scopePlatform, viaNone},
+		{post, restoreTenantPath, false, "", s.restoreTenant, scopePlatform, viaNone},
 		{post, stateTenantPath, false, "", s.changeTenantState, scopePlatform, viaNone},
 		{post, "/api/v1/session/password", false, "", s.localChange(authn.ChangePassword), scopePlatform, viaNone},
 		{get, "/api/v1/setup-guide", false, authz.Manage, s.readSetupGuide, scopeTenant, viaSession},
@@ -500,7 +506,7 @@ func (s *Server) consoleHandler() http.Handler {
 	// unless this listener is the split platform edge.
 	if !s.splitEdge() {
 		routes = slices.DeleteFunc(routes, func(rt route) bool {
-			return rt.path == tenantsPath || rt.path == tenantSAMLPath || rt.path == createTenantPath || rt.path == renameTenantPath || rt.path == retentionTenantPath || rt.path == stateTenantPath
+			return rt.path == tenantsPath || rt.path == tenantSAMLPath || rt.path == createTenantPath || rt.path == renameTenantPath || rt.path == retentionTenantPath || rt.path == stateTenantPath || rt.path == restoreTenantPath
 		})
 	}
 	api, console := s.muxes(routes)
