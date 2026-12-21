@@ -347,6 +347,41 @@ func TestLedgerEntryGuards(t *testing.T) {
 	}
 }
 
+func TestCheckCandidateStandaloneDamage(t *testing.T) {
+	l := newLab(t)
+	path := filepath.Join(t.TempDir(), "candidate.db")
+	must(t, empty().checkCandidate(l.ctx, path, l.instance))
+	must(t, os.WriteFile(path, bytes.Repeat([]byte("damaged"), 128), 0600))
+	must(t, empty().checkCandidate(l.ctx, path, l.instance))
+	must(t, os.WriteFile(path+"-wal", []byte("incomplete"), 0600))
+	if err := empty().checkCandidate(l.ctx, path, l.instance); !errors.Is(err, errRollbackCandidate) {
+		t.Fatal("damaged database with a WAL treated as a standalone file")
+	}
+}
+
+func TestCheckCandidateUnreadableWAL(t *testing.T) {
+	l := newLab(t)
+	must(t, checkpoint(l.ctx, l.db))
+	raw, err := os.ReadFile(l.db.Path())
+	must(t, err)
+	path := filepath.Join(t.TempDir(), "candidate.db")
+	must(t, os.WriteFile(path, raw, 0600))
+	must(t, empty().checkCandidate(l.ctx, path, l.instance))
+	// A directory at the WAL name cannot be a committed recovery log.
+	// A failed open must never look like proof that there was no witness.
+	must(t, os.Mkdir(path+"-wal", 0700))
+	if err := empty().checkCandidate(l.ctx, path, l.instance); err == nil {
+		t.Fatal("rollback permitted with unreadable WAL")
+	} else if !errors.Is(err, errRollbackCandidate) {
+		t.Fatal("unreadable sidecar did not block rollback with a safe error")
+	}
+	after, err := os.ReadFile(path)
+	must(t, err)
+	if !bytes.Equal(raw, after) {
+		t.Fatal("inspection changed the candidate")
+	}
+}
+
 func TestCheckCandidateReadsWALWitness(t *testing.T) {
 	l := newLab(t)
 	k := l.key()

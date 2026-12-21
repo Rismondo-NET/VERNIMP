@@ -62,10 +62,13 @@ func (l ledger) checkHistory(ctx context.Context, q store.Querier) error {
 	return rows.Err()
 }
 
+var errRollbackCandidate = errors.New("cannot verify the current database for update rollback")
+
 // checkCandidate runs only in an update rollback, under the updater's offline
 // lock: the live database about to be replaced must not record a deletion the
-// chosen ledger lacks. A missing or unreadable candidate is itself a reason to
-// restore and is no witness.
+// chosen ledger lacks. A missing candidate or a standalone non-database can
+// require restoration. An inaccessible database or ambiguous WAL is no proof
+// that the installation lacks a deletion or a recorded conversion.
 func (l ledger) checkCandidate(ctx context.Context, path, instance string) error {
 	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -77,12 +80,32 @@ func (l ledger) checkCandidate(ctx context.Context, path, instance string) error
 	// Do not create sidecars during a partly completed move. If the WAL is
 	// still there, read its committed rows too.
 	open := store.OpenReadOnly
-	if _, err := os.Lstat(path + "-wal"); errors.Is(err, os.ErrNotExist) {
+	wal, statErr := os.Lstat(path + "-wal")
+	standalone := errors.Is(statErr, os.ErrNotExist)
+	if standalone {
 		open = store.OpenSnapshot
+	} else if statErr != nil || !wal.Mode().IsRegular() {
+		return errRollbackCandidate
+	}
+	// SQLite can report a non-database at open, begin or first read.
+	// Once the schema has been read, every refusal must be conclusive.
+	schemaRead := false
+	refuse := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var sqliteErr interface{ Code() int }
+		if standalone && !schemaRead && errors.As(err, &sqliteErr) && sqliteErr.Code() == 26 { // SQLITE_NOTADB
+			return nil
+		}
+		if errors.Is(err, store.ErrConflict) {
+			return store.ErrConflict
+		}
+		return errRollbackCandidate
 	}
 	candidate, err := open(ctx, path)
 	if err != nil {
-		return ctx.Err()
+		return refuse(err)
 	}
 	defer candidate.Close()
 	// A readable conversion must never be replaced by an ordinary rollback,
@@ -90,15 +113,12 @@ func (l ledger) checkCandidate(ctx context.Context, path, instance string) error
 	if err := candidate.Tx(ctx, func(tx *sql.Tx) error {
 		var count int
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM main.sqlite_schema").Scan(&count); err != nil {
-			var sqliteErr interface{ Code() int }
-			if errors.As(err, &sqliteErr) && sqliteErr.Code() == 26 { // SQLITE_NOTADB
-				return ctx.Err()
-			}
 			return err
 		}
+		schemaRead = true
 		return store.CheckNoSplitAttempt(ctx, tx, true)
 	}); err != nil {
-		return err
+		return refuse(err)
 	}
 	id, _, err := store.GetInstance(ctx, candidate.SQL())
 	if err != nil || id != instance {
