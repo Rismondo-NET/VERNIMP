@@ -755,19 +755,29 @@ func checkGuestSession(t *testing.T, ctx context.Context, a, c *App, session *au
 		binding.PlatformAdmin || binding.Projected || binding.ActiveTenantID != tenant || len(binding.TenantIDs) != 1 || binding.TenantIDs[0] != tenant {
 		t.Fatal("persisted session did not resolve to the assigned viewer")
 	}
-	// Only the verified session reaches this in-process console. No listener.
+	// A maintenance session has a cell account. Reopening admission alone
+	// must never turn it into a supervised browser identity.
 	c.admission.reopen()
 	defer func() {
 		if !c.admission.closeIdle() {
 			t.Fatal("console request retained admission")
 		}
 	}()
-	h := a.splitRequest(a.API.Handler())
-	origin := "https://" + a.Config.AllowedHosts[0]
+	request := guestRequest(t, ctx, a.splitRequest(a.API.Handler()), "https://"+a.Config.AllowedHosts[0], session.Token)
+	request(http.MethodGet, "session", "", "", http.StatusForbidden)
+	request(http.MethodGet, "certificates", tenant, "", http.StatusForbidden)
+	splitCheck(t, p.Auth.Logout(ctx, session.Token, user))
+	if _, _, err := p.Auth.AuthenticateSession(ctx, session.Token); !errors.Is(err, authn.ErrSession) {
+		t.Fatal("maintenance session still valid after logout")
+	}
+}
+
+func guestRequest(t *testing.T, ctx context.Context, h http.Handler, origin, token string) func(string, string, string, string, int) *httptest.ResponseRecorder {
+	t.Helper()
 	request := func(method, resource, tab, csrf string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, origin+"/api/v1/"+resource, nil).WithContext(ctx)
-		r.AddCookie(&http.Cookie{Name: httpapi.CookieName, Value: session.Token})
+		r.AddCookie(&http.Cookie{Name: httpapi.CookieName, Value: token})
 		r.Header.Set("Origin", origin)
 		if tab != "" {
 			r.Header.Set(httpapi.TenantHeader, tab)
@@ -782,6 +792,13 @@ func checkGuestSession(t *testing.T, ctx context.Context, a, c *App, session *au
 		}
 		return w
 	}
+	return request
+}
+
+func checkSupervisedViewerHTTP(t *testing.T, a *App, origin, token, user, tenant string) {
+	t.Helper()
+	ctx := t.Context()
+	request := guestRequest(t, ctx, a.API.Handler(), origin, token)
 	var view struct {
 		ActiveTenantID, CSRFToken string
 		TenantIDs                 []string
@@ -791,7 +808,7 @@ func checkGuestSession(t *testing.T, ctx context.Context, a, c *App, session *au
 	bootstrap := request(http.MethodGet, "session", "", "", http.StatusOK)
 	if json.Unmarshal(bootstrap.Body.Bytes(), &view) != nil || view.User.ID != user || view.User.Role != "viewer" ||
 		view.User.Source != authn.SourceDirectory || view.ActiveTenantID != tenant || view.PlatformAdmin ||
-		len(view.TenantIDs) != 1 || view.TenantIDs[0] != tenant || view.CSRFToken != session.CSRF {
+		len(view.TenantIDs) != 1 || view.TenantIDs[0] != tenant || view.CSRFToken != authn.CSRFToken(token) {
 		t.Fatal("console did not report the assigned viewer session")
 	}
 	stale := request(http.MethodGet, "session", store.NewID("tenant"), "", http.StatusConflict)
@@ -805,7 +822,7 @@ func checkGuestSession(t *testing.T, ctx context.Context, a, c *App, session *au
 	request(http.MethodGet, "session", tenant, "", http.StatusOK)
 	request(http.MethodDelete, "session", tenant, view.CSRFToken, http.StatusNoContent)
 	request(http.MethodGet, "session", "", "", http.StatusUnauthorized)
-	if _, _, err := p.Auth.AuthenticateSession(ctx, session.Token); !errors.Is(err, authn.ErrSession) {
+	if _, _, err := a.Auth.AuthenticateSession(ctx, token); !errors.Is(err, authn.ErrSession) {
 		t.Fatal("session still valid after logout")
 	}
 }

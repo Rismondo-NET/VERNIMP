@@ -41,7 +41,9 @@ func (s *Server) allowSplitSAML(c *call, rt route) bool {
 			return c.tenant.PlatformAdmin
 		}
 	}
-	return rt.scope == scopeTenant && rt.via == viaSession && rt.action == authz.Read && rt.method == http.MethodGet && (rt.path == "/api/v1/certificates" || rt.path == "/api/v1/certificates/{id}")
+	// Expanded queries can disclose bindings, destinations and job details.
+	return rt.scope == scopeTenant && rt.via == viaSession && rt.action == authz.Read && rt.method == http.MethodGet &&
+		(rt.path == "/api/v1/certificates" || rt.path == "/api/v1/certificates/{id}") && c.r.URL.RawQuery == ""
 }
 
 func (s *Server) configureTenantSAML(c *call) (int, any, error) {

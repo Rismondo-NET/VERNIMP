@@ -72,6 +72,8 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 			t.Fatalf("SAML configuration %d returned %d, want %d", version, res.Code, want)
 		}
 	}
+	config(0, false, password+"-incorrect", 401)
+	status(0, false)
 	config(0, false, password, 200)
 	config(0, false, password, 409)
 	status(1, true)
@@ -145,7 +147,26 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 	read("certificates", a.initialPair.tenant, 409)
 	read("tenants", target, 403)
 	read("hosts", target, 403)
-	viewer := guest
+	post := func(endpoint, tab, body string, want int) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, "POST", origin+"/api/v1/"+endpoint, strings.NewReader(body))
+		req.AddCookie(guest)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", origin)
+		req.Header.Set(httpapi.TenantHeader, tab)
+		req.Header.Set(httpapi.CSRFHeader, authn.CSRFToken(guest.Value))
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != want {
+			t.Fatalf("POST %s status %d, want %d", endpoint, res.Code, want)
+		}
+	}
+	post("session/switch", target, `{"tenantId":"`+a.initialPair.tenant+`"}`, 404)
+	read("certificates", target, 200)
+	read("certificates?include=binding_ids", target, 403)
+	read("certificates/fixture?include=destinations", target, 403)
+	checkSupervisedViewerHTTP(t, a, origin, guest.Value, user.ID, target)
+	viewer := login(subject, group)
 	guest = login(idfixture.UUID(98), idfixture.UUID(97))
 	_, all, err := a.Auth.AuthenticateSession(ctx, guest.Value)
 	splitCheck(t, err)
@@ -156,6 +177,11 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 	read("tenants", all.ActiveTenantID, 200)
 	read("tenants/saml", all.ActiveTenantID, 403)
 	read("hosts", all.ActiveTenantID, 403)
+	read("certificates", all.ActiveTenantID, 200)
+	read("certificates?include=archived", all.ActiveTenantID, 403)
+	post("certificates", all.ActiveTenantID, "{}", 403)
+	post("tenants/saml", all.ActiveTenantID, `{"disable":true,"expectedVersion":1}`, 403)
+	status(1, true)
 	config(1, true, password, 200)
 	status(2, false)
 	read("certificates", all.ActiveTenantID, 401)

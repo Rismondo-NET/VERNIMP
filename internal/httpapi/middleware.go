@@ -221,7 +221,11 @@ func (s *Server) endpoint(rt route) http.Handler {
 				}
 				s, rt = cell, bound
 				c.user.TeamGrants = nil
-				if !external {
+				if external {
+					// Platform administration permits tenant selection only.
+					// Certificate handlers must see viewer rights in every cell.
+					c.user.Role = string(authz.Viewer)
+				} else {
 					grants, err := store.TeamGrants(r.Context(), s.db(), c.user)
 					if err != nil {
 						s.fail(c, err)
