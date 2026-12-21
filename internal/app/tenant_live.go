@@ -1,0 +1,223 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+)
+
+// A live receipt is a proof of an exact idle image, never a successful
+// process exit. Its directory has to share the authority's rollback protection.
+// All live SQLite writers in the generation use the same invalidation fence.
+type liveCheckpoint struct {
+	mu            sync.Mutex
+	receipt       *splitrecovery.LiveReceipt
+	dirty         chan struct{}
+	changes       uint64
+	armed, failed bool
+}
+
+// SQLite calls this before making a change durable. Never call back into
+// SQLite here or while holding mu. An aborted transaction can leave us
+// without a recovery receipt. It cannot leave an obsolete receipt usable.
+func (c *liveCheckpoint) beforeCommit() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.failed {
+		return false
+	}
+	c.changes++
+	if c.armed {
+		if !c.receipt.Invalidate() {
+			c.failed = true
+			return false
+		}
+		c.armed = false
+	}
+	select {
+	case c.dirty <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+func (c *liveCheckpoint) initialize(ctx context.Context, pair *splitStartPair, v *vault.Vault) bool {
+	if pair == nil || pair.live != nil || c.receipt != nil || pair.storage.Origin != pair.origin {
+		return false
+	}
+	s := pair.storage
+	receipt, err := splitrecovery.NewLiveReceipt(s.Records, v, s.binding(), pair.runtimeParent)
+	if err != nil || receipt.CheckEmpty(ctx) != nil {
+		return false
+	}
+	c.receipt = receipt
+	c.dirty = make(chan struct{}, 1)
+	return true
+}
+
+func (c *liveCheckpoint) monitor(ctx context.Context, a *App, clk clock.Clock) (func() bool, error) {
+	pair := a.initialPair
+	if pair == nil || pair.live != c || c.receipt == nil || clk == nil || ctx.Err() != nil {
+		return nil, tenancy.ErrUnavailable
+	}
+	// Capture before the first request. If work cannot be certified, the
+	// ordinary service can still drain and produce its own clean stop.
+	if !c.capture(a, ctx) {
+		return nil, tenancy.ErrUnavailable
+	}
+	run, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			// A fixed two-second scan can repeatedly collide with the
+			// scheduler's default tick. Coalesce each burst of commits.
+			select {
+			case <-run.Done():
+				return
+			case <-c.dirty:
+				if clk.Sleep(run, 150*time.Millisecond) != nil {
+					return
+				}
+			case <-clk.After(5 * time.Second):
+			}
+			if !c.capture(a, run) {
+				return
+			}
+		}
+	}()
+	return func() bool {
+		cancel()
+		<-done
+		return c.beforeCommit()
+	}, nil
+}
+
+func (c *liveCheckpoint) capture(a *App, ctx context.Context) bool {
+	c.mu.Lock()
+	epoch, armed, failed := c.changes, c.armed, c.failed
+	c.mu.Unlock()
+	if failed || armed || ctx.Err() != nil {
+		return !failed
+	}
+	scope, cancel := clock.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	record, ok := a.liveImage(scope)
+	if !ok || scope.Err() != nil {
+		return true
+	}
+	data, e := json.Marshal(record)
+	if e != nil || len(data) > maxStopRecord {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.failed {
+		return false
+	}
+	if epoch != c.changes || ctx.Err() != nil {
+		return true
+	}
+	// Finish an exclusive publication even if a stop signal arrives.
+	write, finish := clock.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer finish()
+	if c.receipt.Publish(write, data) != nil {
+		c.failed = true
+		return false
+	}
+	c.armed = true
+	return true
+}
+
+// Read each database under a writer reservation. A concurrent commit in
+// any cell invalidates this entire pass. Ordinary access never waits for a
+// full scan of all cells under a single cross-database lock.
+func (a *App) liveImage(ctx context.Context) (splitStop, bool) {
+	var zero splitStop
+	pair := a.initialPair
+	if pair == nil || pair.live == nil || a.chainAlert.Load() || !splitPlatformReady(ctx, a.Platform.DB.SQL(), pair.activationHash) {
+		return zero, false
+	}
+	rows, e := store.ListTenants(ctx, a.Platform.DB.SQL())
+	if e != nil || !pair.matchesRegistry(a.splitBase, rows) {
+		return zero, false
+	}
+	cells := append([]*App(nil), a.splitCells...)
+	sort.Slice(cells, func(i, j int) bool {
+		if cells[i].Default != cells[j].Default {
+			return cells[i].Default
+		}
+		return cells[i].ID < cells[j].ID
+	})
+	if len(cells) == 0 || !cells[0].Default {
+		return zero, false
+	}
+	stop := splitStop{splitRuntimeStore: pair.storage, First: pair.first, Version: pair.version, ID: store.NewID("stop")}
+	for _, owner := range append([]*App{a}, cells...) {
+		path := owner.DB.Path()
+		info, err := os.Lstat(path)
+		if err != nil || !pair.matches(path, info) || owner.chainAlert.Load() {
+			return zero, false
+		}
+		item := stoppedDatabase{Role: store.DatabaseRole{Role: "platform"}}
+		if owner != a {
+			if !owner.admission.open() || !owner.drainedForHandoff(ctx, true) {
+				return zero, false
+			}
+			item.Role = store.DatabaseRole{Role: "tenant", TenantID: string(owner.ID), PlatformInstanceID: pair.origin.Installation}
+			if !owner.Default {
+				pin := pair.added[path]
+				if pin == nil || !pin.active || pin.fresh {
+					return zero, false
+				}
+				item.Created = pin.created
+			}
+		}
+		if owner.writeAnchor(ctx) != nil {
+			return zero, false
+		}
+		item.Instance, _, err = store.GetInstance(ctx, owner.DB.SQL())
+		if err != nil || item.Instance == "" {
+			return zero, false
+		}
+		item.Head, err = owner.Audit.Head(ctx)
+		if err != nil || !stoppedAnchor(ctx, owner.DB.SQL(), path, item.Head) {
+			return zero, false
+		}
+		anchor, e := os.Lstat(path + ".audit-anchor")
+		if e != nil {
+			return zero, false
+		}
+		item.Anchor, e = boundedClosedHash(path+".audit-anchor", anchor, anchor.Size())
+		if e != nil {
+			return zero, false
+		}
+		err = owner.DB.WithFrozenImage(ctx, func(sum [32]byte) error { item.Main = sum; return nil })
+		if err != nil || item.Main == [32]byte{} {
+			return zero, false
+		}
+		stop.Files = append(stop.Files, item)
+	}
+	for path, pin := range pair.added {
+		if pin.active {
+			continue
+		}
+		item, ok := a.stoppedSuspension(ctx, path, pin)
+		if !ok {
+			return zero, false
+		}
+		stop.Files = append(stop.Files, item)
+	}
+	additional := stop.Files[2:]
+	sort.Slice(additional, func(i, j int) bool { return additional[i].Role.TenantID < additional[j].Role.TenantID })
+	return stop, len(rows) == len(stop.Files)-1 && ctx.Err() == nil
+}

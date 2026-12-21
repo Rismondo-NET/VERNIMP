@@ -4,12 +4,12 @@ import "testing"
 
 func TestTenantCredentialBinding(t *testing.T) {
 	cfg := Config{Database: "/var/lib/vernimp/vernimp.db", KEKFile: TenantServiceKey, KEKSourceFile: "/etc/vernimp/kek"}
-	l := TenantLaunch{Attempt: "/srv/vernimp/attempt", State: "/srv/vernimp/state", External: "/srv/vernimp/history", Records: "/srv/vernimp/records", Installation: "synthetic", Enrollment: [32]byte{1}}
+	l := TenantLaunch{Attempt: "/var/lib/vernimp-conversion", State: "/srv/vernimp/state", External: "/srv/vernimp/history", Records: "/srv/vernimp/records", Installation: "synthetic", Enrollment: [32]byte{1}}
 	service := l.storage(cfg)
 	if service.binding() == [32]byte{} {
 		t.Fatal("no binding")
 	}
-	for _, k := range []string{TenantPrepareKey, TenantCheckKey, TenantFinalizeKey, TenantExportKey, TenantRepairKey} {
+	for _, k := range []string{TenantPrepareKey, TenantCheckKey, TenantFinalizeKey, TenantExportKey, TenantRepairKey, TenantRecoverKey} {
 		offline, err := cfg.WithTenantCredential(k)
 		if err != nil {
 			t.Fatal(err)

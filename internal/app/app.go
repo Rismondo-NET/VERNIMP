@@ -196,6 +196,7 @@ type Options struct {
 	// from configuration. TenantLaunch sets it only for a supervised run.
 	Split    bool
 	initial  *splitStartRequest // offline supervisor, initial generation only
+	live     *liveCheckpoint // only the supervised service, never an offline writer
 	Clock    clock.Clock
 	Adapters *adapters.Registry
 	// PersistentAdapters construct adapters that need the opened store.

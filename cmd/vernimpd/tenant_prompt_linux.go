@@ -45,9 +45,9 @@ func (s tenantSetup) prepare(ctx context.Context, a serviceAuthority, ask tenant
 	unchanged := func() bool {
 		now, e := loadTenantConfig(s.config, app.TenantPrepareKey)
 		return e == nil && reflect.DeepEqual(now, cfg) && a.current() && operatorStorage(s.root) &&
-			separateTenantVolume(s.root, cfg.Database) && a.validStorage(s.config, cfg, s.launch(""))
+			separateTenantVolume(s.root, cfg.Database) && separateTenantVolume(s.root, s.cold) && a.validStorage(s.config, cfg, s.launch(""))
 	}
-	if !separateTenantVolume(s.root, cfg.Database) || !a.validStorage(s.config, cfg, s.launch("")) {
+	if !separateTenantVolume(s.root, cfg.Database) || !separateTenantVolume(s.root, s.cold) || !a.validStorage(s.config, cfg, s.launch("")) {
 		return errTenantChild
 	}
 	ready, err := ask(ctx, "Isolated rehearsal only. A denied password can permanently exclude this copy from conversion.\nType REHEARSE to use this test installation: ", false)
@@ -175,7 +175,18 @@ func (a serviceAuthority) validStorage(config string, cfg app.Config, l app.Tena
 	if unix.Stat(tenantMount, &volume) != nil {
 		return false
 	}
-	for _, path := range []string{a.path, l.Attempt, l.State, l.Records, l.External, filepath.Join(tenantMount, "first")} {
+	var data unix.Stat_t
+	if unix.Stat(cfg.Database, &data) != nil {
+		return false
+	}
+	for _, path := range []string{l.Attempt, filepath.Join(l.Attempt, "backup")} {
+		var child unix.Stat_t
+		if unix.Lstat(path, &child) != nil || child.Mode&unix.S_IFMT != unix.S_IFDIR || child.Mode&07777 != 0700 ||
+			child.Dev != data.Dev || child.Uid != uint32(os.Geteuid()) {
+			return false
+		}
+	}
+	for _, path := range []string{a.path, l.State, l.Records, l.External, filepath.Join(tenantMount, "first")} {
 		var child unix.Stat_t
 		if unix.Lstat(path, &child) != nil || child.Mode&unix.S_IFMT != unix.S_IFDIR || child.Mode&0777 != 0700 ||
 			child.Dev != volume.Dev || child.Uid != uint32(os.Geteuid()) {

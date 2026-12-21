@@ -198,6 +198,9 @@ func TestPrepareLocalConversion(t *testing.T) {
 			if launch.CheckFirst(ctx, s.cfg, s.clk) == nil || launch.CheckStop(ctx, s.cfg, s.clk, launch.Previous) == nil {
 				t.Fatal("stop accepted as new evidence")
 			}
+			if name == "new" {
+				launch = checkLiveCheckpoint(t, launch, s.cfg, opt)
+			}
 			next, err := launch.open(ctx, s.cfg, opt)
 			splitCheck(t, err)
 			splitCheck(t, next.Close())

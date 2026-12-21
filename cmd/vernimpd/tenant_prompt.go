@@ -67,6 +67,12 @@ func (s tenantSetup) vacant() bool {
 		"state/reserved": nil, "state/restart": nil, "first": nil, "records": nil, "history": nil,
 	} {
 		path := filepath.Join(s.root, dir)
+		switch dir {
+		case "attempt":
+			path = s.attempt()
+		case "attempt/backup":
+			path = filepath.Join(s.attempt(), "backup")
+		}
 		st, err := os.Lstat(path)
 		if err != nil || !st.IsDir() || runtime.GOOS != "windows" && st.Mode().Perm() != 0700 {
 			return false
@@ -104,9 +110,16 @@ func parseTenantSetup(args []string) (tenantSetup, error) {
 	return tenantSetup{args[1], args[3], args[5], args[7] == "existing"}, nil
 }
 
+func (s tenantSetup) attempt() string {
+	if s.root == tenantMount {
+		return app.TenantAttemptDir
+	}
+	return filepath.Join(s.root, "attempt")
+}
+
 func (s tenantSetup) launch(installation string) app.TenantLaunch {
 	return app.TenantLaunch{Version: version, Installation: installation,
-		Attempt: filepath.Join(s.root, "attempt"), State: filepath.Join(s.root, "state"),
+		Attempt: s.attempt(), State: filepath.Join(s.root, "state"),
 		Records: filepath.Join(s.root, "records"), External: filepath.Join(s.root, "history"), First: filepath.Join(s.root, "first")}
 }
 

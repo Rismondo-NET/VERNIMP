@@ -115,6 +115,9 @@ func checkSplitActivation(file string, n ast.Node, imports map[string]string, ad
 type storeOwner struct{ file, function, opener string }
 
 var storeOwners = map[storeOwner]string{
+	{"internal/store/live_guard.go", "OpenGuardedExisting", "sql.OpenDB"}:                  "dedicated connection hooks for each supervised database writer",
+	{"internal/app/cells.go", "openLinked", "OpenGuardedExisting"}:                         "invalidate idle recovery evidence before committing to the supervised database under its instance lock",
+	{"internal/app/tenant_recover.go", "checkpointImage", "OpenExisting"}:                  "verify crash copies and checkpoint matching originals under offline locks",
 	{"internal/app/split_stage.go", "stagePlatform", "Open"}:                               "initialize an exclusively reserved offline platform skeleton, never open the source for writing",
 	{"internal/app/split_stage.go", "verifyStagedPlatform", "OpenReadOnly"}:                "verify the unpublished platform after writer close under its existing offline lock",
 	{"internal/app/tenant_provision.go", "initializeTenantCell", "Open"}:                   "initialize only an exclusively created generation under its offline lock before platform publication",
@@ -195,7 +198,7 @@ func storeOpener(path, name string) string {
 	switch path {
 	case module + "internal/store":
 		switch name {
-		case "Open", "OpenExisting", "OpenReadOnly", "OpenSnapshot":
+		case "Open", "OpenExisting", "OpenGuardedExisting", "OpenReadOnly", "OpenSnapshot":
 			return name
 		}
 	case "database/sql":

@@ -33,8 +33,9 @@ var ErrConflict = errors.New("store: conflict")
 
 // DB wraps the SQLite handle.
 type DB struct {
-	sql  *sql.DB
-	path string
+	sql     *sql.DB
+	path    string
+	guarded bool
 	// afterCommit, when set, runs after every transaction that committed.
 	afterCommit func(context.Context)
 	// A dedicated offline writer cannot retry compaction, even on error.
@@ -79,10 +80,14 @@ func Open(ctx context.Context, path string) (*DB, error) {
 
 // OpenExisting opens a database without creating it or applying migrations.
 func OpenExisting(ctx context.Context, path string) (*DB, error) {
-	return openSQLite(ctx, path, url.Values{
+	return openSQLite(ctx, path, existingOptions())
+}
+
+func existingOptions() url.Values {
+	return url.Values{
 		"mode": {"rw"}, "_txlock": {"immediate"},
 		"_pragma": {"busy_timeout(10000)", "synchronous(FULL)", "foreign_keys(1)", "trusted_schema(0)", "secure_delete(1)"},
-	})
+	}
 }
 
 // OpenReadOnly opens an existing live database without changing the main file
@@ -97,16 +102,27 @@ func OpenSnapshot(ctx context.Context, path string) (*DB, error) {
 	return openSQLite(ctx, path, url.Values{"mode": {"ro"}, "immutable": {"1"}, "_pragma": {"trusted_schema(0)", "query_only(1)"}})
 }
 
-func openSQLite(ctx context.Context, path string, q url.Values) (*DB, error) {
+func sqliteDSN(path string, q url.Values) (string, error) {
 	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return "file:" + (&url.URL{Path: filepath.ToSlash(absolute)}).EscapedPath() + "?" + q.Encode(), nil
+}
+
+func openSQLite(ctx context.Context, path string, q url.Values) (*DB, error) {
+	dsn, err := sqliteDSN(path, q)
 	if err != nil {
 		return nil, err
 	}
-	dsn := "file:" + (&url.URL{Path: filepath.ToSlash(absolute)}).EscapedPath() + "?" + q.Encode()
 	h, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
+	return openPool(ctx, path, h)
+}
+
+func openPool(ctx context.Context, path string, h *sql.DB) (*DB, error) {
 	h.SetMaxOpenConns(4)
 	if err := h.PingContext(ctx); err != nil {
 		_ = h.Close()

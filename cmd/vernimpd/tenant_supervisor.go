@@ -152,7 +152,7 @@ func (a serviceAuthority) retireClaim(old, next app.TenantLaunch) bool {
 		a.root.Remove(supervisorBusy) == nil && a.sync() && a.current(supervisorReady) && a.matches(supervisorReady, next)
 }
 
-// Only the supervisor can publish ready after a confirmed child exit.
+// Finalization only retires a claim after the successor was published.
 // Never infer that exit from next, the runtime journal or a local database.
 // This offline operation cannot publish a launch or run a child.
 func finalizeTenantStop(ctx context.Context, config, dir string) error {

@@ -9,7 +9,7 @@ import (
 
 func TestTenantCredentialSelection(t *testing.T) {
 	cfg := app.Config{Database: "/var/lib/vernimp/vernimp.db", KEKFile: app.TenantServiceKey, KEKSourceFile: "/etc/vernimp/kek"}
-	keys := []string{app.TenantServiceKey, app.TenantCheckKey, app.TenantFinalizeKey, app.TenantPrepareKey, app.TenantExportKey, app.TenantRepairKey}
+	keys := []string{app.TenantServiceKey, app.TenantCheckKey, app.TenantFinalizeKey, app.TenantPrepareKey, app.TenantExportKey, app.TenantRepairKey, app.TenantRecoverKey}
 	for _, key := range keys {
 		for _, dirKey := range append(keys, "/other/unit/kek", "") {
 			got, err := selectTenantCredential(cfg, tenantConfigPath, key, filepath.Dir(dirKey))
@@ -41,6 +41,9 @@ func TestTenantCredentialSelection(t *testing.T) {
 
 func TestInstalledTenantLayout(t *testing.T) {
 	l := (tenantSetup{root: tenantMount}).launch("synthetic")
+	if l.Attempt != "/var/lib/vernimp-conversion" {
+		t.Fatal("migration archive must stay on the data volume")
+	}
 	dir := filepath.Join(tenantMount, "authority")
 	if !installedTenantLayout(l, dir) || installedTenantLayout(l, dir+"-other") {
 		t.Fatal("authority")

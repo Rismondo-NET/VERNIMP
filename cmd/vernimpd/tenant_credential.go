@@ -23,7 +23,7 @@ func loadTenantConfig(path, key string) (app.Config, error) {
 
 func selectTenantCredential(cfg app.Config, path, key, directory string) (app.Config, error) {
 	if cfg.KEKFile == app.TenantPrepareKey || cfg.KEKFile == app.TenantCheckKey || cfg.KEKFile == app.TenantFinalizeKey ||
-		cfg.KEKFile == app.TenantExportKey || cfg.KEKFile == app.TenantRepairKey {
+		cfg.KEKFile == app.TenantExportKey || cfg.KEKFile == app.TenantRepairKey || cfg.KEKFile == app.TenantRecoverKey {
 		return app.Config{}, errTenantChild
 	}
 	if cfg.KEKFile != app.TenantServiceKey {

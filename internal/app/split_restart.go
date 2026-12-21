@@ -179,6 +179,7 @@ type splitStartRequest struct {
 
 // The root holds all locks through shutdown, including cell cleanup.
 type splitStartPair struct {
+	live           *liveCheckpoint
 	storage        splitRuntimeStore
 	runtimeParent  [32]byte
 	locks          *instancelock.LockSet

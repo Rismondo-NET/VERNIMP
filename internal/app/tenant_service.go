@@ -82,6 +82,9 @@ func (l TenantLaunch) Serve(ctx context.Context, cfg Config, opt Options, listen
 	if listen == nil || opt.Split || tenantOfflineKey(cfg.KEKFile) {
 		return digest, false, tenancy.ErrUnavailable
 	}
+	if cfg.KEKFile == TenantServiceKey {
+		opt.live = &liveCheckpoint{}
+	}
 	opt.Split = true
 	a, err := l.open(ctx, cfg, opt)
 	if err != nil || ctx.Err() != nil || a == nil || a.initialPair == nil || a.initialPair.storage != l.storage(cfg) || a.initialPair.runtimeParent != l.Previous {

@@ -24,7 +24,19 @@ func (s splitRuntimeStore) serve(ctx context.Context, a *App, opt Options, liste
 		ctx == nil || ctx.Err() != nil || !opt.Split || opt.ManagedUpdates || opt.Version != a.initialPair.version {
 		return confirmed, false, tenancy.ErrUnavailable
 	}
-	reload, err = a.RunUntilReload(ctx, listener)
+	if opt.live != nil {
+		stop, e := opt.live.monitor(ctx, a, opt.Clock)
+		if e != nil {
+			return confirmed, false, tenancy.ErrUnavailable
+		}
+		reload, err = a.RunUntilReload(ctx, listener)
+		if !stop() {
+			return confirmed, false, tenancy.ErrUnavailable
+		}
+		opt.live = nil
+	} else {
+		reload, err = a.RunUntilReload(ctx, listener)
+	}
 	if err != nil || !reload && ctx.Err() == nil {
 		return confirmed, false, tenancy.ErrUnavailable
 	}

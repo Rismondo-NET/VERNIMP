@@ -64,7 +64,12 @@ func openLinked(ctx context.Context, path string, want store.DatabaseRole, keys 
 		_ = lock.Release()
 		return nil, nil, tenancy.ErrUnavailable
 	}
-	db, err := store.OpenExisting(ctx, path)
+	var db *store.DB
+	if first != nil && first.live != nil {
+		db, err = store.OpenGuardedExisting(ctx, path, first.live.beforeCommit)
+	} else {
+		db, err = store.OpenExisting(ctx, path)
+	}
 	if err == nil {
 		role, rerr := store.GetDatabaseRole(ctx, db.SQL())
 		version, verr := store.SchemaVersion(ctx, db.SQL())
@@ -138,6 +143,13 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 			v.Zero()
 			return tenancy.ErrUnavailable
 		}
+	}
+	if opt.live != nil {
+		if !opt.live.initialize(ctx, a.initialPair, v) {
+			v.Zero()
+			return tenancy.ErrUnavailable
+		}
+		a.initialPair.live = opt.live
 	}
 	platformPath := filepath.Join(filepath.Dir(cfg.Database), "platform.db")
 	db, lock, err := openLinked(ctx, platformPath, store.DatabaseRole{Role: "platform"}, keys, a.initialPair)
