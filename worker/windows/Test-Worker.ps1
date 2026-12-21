@@ -43,6 +43,14 @@ function Invoke-WorkerFastParallelSuite {
         @{ Shell = 'pwsh.exe';       Label = 'ps7';  PureShards = [Math]::Max(1, [Math]::Min(3, [int][Math]::Floor($cpuCount / 6))) }
     )
 
+    # Binary takeover starts a fresh Windows PowerShell for each scenario.
+    # On a four-core runner it can take longer than all other files combined.
+    $weights = Get-WorkerTestShardWeights
+    if ($cpuCount -ge 4) {
+        $weights['Binary-Takeover.Tests.ps1'] = ($weights.Values | Measure-Object -Sum).Sum
+        foreach ($plan in $shellPlans) { $plan.PureShards = [Math]::Max(2, $plan.PureShards) }
+    }
+
     # Keep per-shard TEMP paths short so legacy Windows PowerShell 5.1 / csc.exe
     # callers (e.g. Binary-Takeover) stay well below the 260-character MAX_PATH limit.
     $runRoot = Join-Path ([IO.Path]::GetTempPath()) ('vw-' + [IO.Path]::GetRandomFileName())
@@ -54,7 +62,7 @@ function Invoke-WorkerFastParallelSuite {
     $shardSeq = 0
     try {
         foreach ($plan in $shellPlans) {
-            $shards = @(Split-WorkerTestShards -TestFiles $testFiles -PureShardCount $plan.PureShards)
+            $shards = @(Split-WorkerTestShards -TestFiles $testFiles -PureShardCount $plan.PureShards -Weights $weights)
             Write-Host ("== Worker tests ({0}, fast parallel: {1} shards, {2} files)" -f $plan.Shell, $shards.Count, $testFiles.Count)
             foreach ($shard in $shards) {
                 $shardId = '{0}-s{1}' -f $plan.Label, $shard.Index

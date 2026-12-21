@@ -135,19 +135,20 @@ var setupAreas = []string{
 }
 
 var notSettings = map[string]string{
-	"tenants":         "Tenant provisioning requires offline Linux preparation, separate recovery storage and tenant-service installation outside interactive setup.",
-	"device-requests": "operators review agent requests after enrollment",
-	"requests":        "the request portal is used after local users or directory groups are assigned the Requester role",
-	"team-access":     "The current operator's effective scope and available profile choices.",
-	"alerts":          "Attention and resolution for existing work.",
-	"audit":           "History of recorded actions.",
-	"certificates":    "Issuance and lifecycle operations for individual certificates. The guide's test issuance uses the existing editor.",
-	"deployments":     "Delivery state and follow-up actions on existing bindings.",
-	"dns-plan":        "A diagnostic preview for the names and providers in a draft certificate.",
-	"jobs":            "Running work, its results and retries.",
-	"reports":         "Read-only exports of current state and history.",
-	"search":          "Read-only search across objects that already exist; it has nothing to set up.",
-	"session":         "Sign-in, sign-out and personal password changes belong to the current session.",
+	"tenants":           "Tenant administration is a platform operation after setup.",
+	"tenant-conversion": "Converting an existing installation requires a separate administrator decision and service downtime.",
+	"device-requests":   "operators review agent requests after enrollment",
+	"requests":          "the request portal is used after local users or directory groups are assigned the Requester role",
+	"team-access":       "The current operator's effective scope and available profile choices.",
+	"alerts":            "Attention and resolution for existing work.",
+	"audit":             "History of recorded actions.",
+	"certificates":      "Issuance and lifecycle operations for individual certificates. The guide's test issuance uses the existing editor.",
+	"deployments":       "Delivery state and follow-up actions on existing bindings.",
+	"dns-plan":          "A diagnostic preview for the names and providers in a draft certificate.",
+	"jobs":              "Running work, its results and retries.",
+	"reports":           "Read-only exports of current state and history.",
+	"search":            "Read-only search across objects that already exist; it has nothing to set up.",
+	"session":           "Sign-in, sign-out and personal password changes belong to the current session.",
 }
 
 // Inspect the rendering function for each step and the helpers it calls. For

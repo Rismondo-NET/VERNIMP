@@ -32,12 +32,14 @@ func checkSplitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, first
 	var head int
 	if !ok || CheckSplitAdministrator(ctx, tx, installation, actor) != nil ||
 		!inactiveCheck(ctx, tx, "SELECT count(*)=5"+splitInitialization+")", installation) ||
-		tx.QueryRowContext(ctx, `SELECT count(*) FROM main.audit_log`).Scan(&head) != nil ||
-		!inactiveCheck(ctx, tx, splitUsedSession, actor, head) {
+		tx.QueryRowContext(ctx, `SELECT count(*) FROM main.audit_log`).Scan(&head) != nil {
 		return ErrConflict
 	}
+	// The session belongs to the last activity before any later catalog checks.
+	// Without later automatic checks that is the head, as before.
 	p, ok := splitLoginHistory(ctx, tx, actor, head, first)
-	if !ok || !inactiveInventory(ctx, tx, "combined", p, splitPreview) || ctx.Err() != nil {
+	if !ok || !inactiveCheck(ctx, tx, splitUsedSession, actor, p.anchor, head) ||
+		!inactiveInventory(ctx, tx, "combined", p, splitPreview) || ctx.Err() != nil {
 		return ErrConflict
 	}
 	return nil
@@ -72,10 +74,12 @@ const splitUsedSession = `SELECT EXISTS(SELECT 1 FROM main.sessions s
 	AND typeof(s.expires_ms)='integer' AND s.expires_ms>e.ts_ms
 	AND typeof(s.last_seen_ms)='integer' AND s.last_seen_ms>=s.created_ms AND s.last_seen_ms<s.expires_ms
 	AND s.order_install_confirm=0 AND s.renewal_confirm=0 AND s.host_adoption_confirm=0)
-	AND (SELECT count(*)=1 AND typeof(seq)='integer' AND seq=?2 FROM main.sqlite_sequence WHERE name='audit_log')`
+	AND (SELECT count(*)=1 AND typeof(seq)='integer' AND seq=?3 FROM main.sqlite_sequence WHERE name='audit_log')`
 
 type splitLocalProfile struct {
 	h0, teams int
+	// The last event other than a catalog check or automatic updater result.
+	anchor int
 	// Rows contributed by manual certificates: one CA profile per used
 	// environment, one certificate and manual profile each, and one request,
 	// version and key envelope per upload.
@@ -88,9 +92,15 @@ type splitLocalProfile struct {
 // Keep the original H0=5 and H0=6 rules intact. A longer history must
 // independently prove every extra event up to the exact approval boundary.
 func splitOriginalProfile(ctx context.Context, tx *sql.Tx, role string) (splitLocalProfile, bool) {
-	logins, ok := splitBootstrapLogins(ctx, tx, role)
-	if !ok || logins == 0 {
-		return splitLocalProfile{h0: 5}, ok
+	// Automatic checks before bootstrap.used shift the history: only the
+	// longer, fully replayed profile can carry them.
+	original := role == "platform" || splitBootstrapAt5(ctx, tx) && inactiveCheck(ctx, tx,
+		`SELECT EXISTS(SELECT 1 FROM main.audit_log WHERE seq=6 AND action IN ('approval.created','session.sign_in'))`)
+	if original {
+		logins, ok := splitBootstrapLogins(ctx, tx, role)
+		if !ok || logins == 0 {
+			return splitLocalProfile{h0: 5}, ok
+		}
 	}
 	var actor string
 	var head int
@@ -106,7 +116,7 @@ func splitOriginalProfile(ctx context.Context, tx *sql.Tx, role string) (splitLo
 		ORDER BY a.seq LIMIT 1`).Scan(&actor, &head) != nil {
 		return splitLocalProfile{}, false
 	}
-	if head == 6 {
+	if head == 6 && original {
 		return splitLocalProfile{h0: 6}, true
 	}
 	return splitLoginHistory(ctx, tx, actor, head, false)
@@ -117,7 +127,9 @@ func splitOriginalProfile(ctx context.Context, tx *sql.Tx, role string) (splitLo
 // details to the corresponding records in the same snapshot.
 // The engine records issuance and delivery as "system"; replay checks
 // which actions each actor and outcome may carry.
-const splitUsedEventChecks = ` WHERE e.seq BETWEEN 6 AND ?2 AND (e.actor=?1 COLLATE BINARY OR e.actor='system' COLLATE BINARY)
+const splitUsedEventChecks = ` WHERE e.seq BETWEEN ?3 AND ?2
+	AND (e.actor=?1 COLLATE BINARY OR e.actor='system' COLLATE BINARY OR e.actor='system:update' COLLATE BINARY
+		OR (e.actor='cli' AND e.action='backup.created' AND e.object_type='instance'))
 	AND e.outcome IN ('ok','failed') AND typeof(e.actor)='text' AND typeof(e.outcome)='text'
 	AND typeof(e.ts_ms)='integer' AND typeof(b.ts_ms)='integer' AND e.ts_ms>=b.ts_ms AND b.ts_ms>0
 	AND typeof(b.hash)='text' AND b.hash<>'' AND e.prev_hash=b.hash COLLATE BINARY
@@ -126,7 +138,7 @@ const splitUsedEventChecks = ` WHERE e.seq BETWEEN 6 AND ?2 AND (e.actor=?1 COLL
 	AND typeof(e.detail)='text' AND length(CAST(e.detail AS BLOB))<=32768`
 
 const splitUsedEvents = `SELECT e.seq,e.action,e.object_id,e.detail,
-	coalesce(t.name,''),coalesce(t.allowed_name_patterns,''),e.ts_ms,b.ts_ms,e.hash,e.actor,e.object_type,e.outcome
+	coalesce(t.name,''),coalesce(t.allowed_name_patterns,''),e.ts_ms,b.ts_ms,b.hash,e.hash,e.actor,e.object_type,e.outcome
 	FROM main.audit_log e JOIN main.audit_log b ON b.seq=e.seq-1
 	LEFT JOIN main.teams t ON e.action='team.create' AND e.object_id=t.id COLLATE BINARY
 	LEFT JOIN main.team_member_sources m ON m.team_id=t.id AND m.source='local'
@@ -149,7 +161,14 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 		!inactiveCheck(ctx, tx, `SELECT count(*)=1 AND id=? FROM main.users`, actor) {
 		return splitLocalProfile{}, false
 	}
-	rows, err := tx.QueryContext(ctx, splitUsedEvents, actor, head)
+	// bootstrap.used at seq 5 was checked by splitInitialization. Otherwise
+	// replay from seq 5: only automatic checks or offline backups may precede bootstrap.used.
+	booted := splitBootstrapAt5(ctx, tx)
+	start := 5
+	if booted {
+		start = 6
+	}
+	rows, err := tx.QueryContext(ctx, splitUsedEvents, actor, head, start)
 	if err != nil {
 		return splitLocalProfile{}, false
 	}
@@ -158,34 +177,76 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 	hashes := make(map[string]bool)
 	manual := newSplitManualHistory()
 	acme := newSplitACMEHistory(actor)
-	last := 5
+	updater := &splitUpdaterHistory{admin: actor}
+	last, anchor, teamSeq := start-1, 0, 0
 	signedIn := false
+	var session int64
 	for rows.Next() {
 		var seq int
 		var ts, prev int64
-		var action, id, detail, name, patterns, hash, by, kind, outcome string
-		if rows.Scan(&seq, &action, &id, &detail, &name, &patterns, &ts, &prev, &hash, &by, &kind, &outcome) != nil ||
+		var action, id, detail, name, patterns, predecessor, hash, by, kind, outcome string
+		if rows.Scan(&seq, &action, &id, &detail, &name, &patterns, &ts, &prev, &predecessor, &hash, &by, &kind, &outcome) != nil ||
 			seq != last+1 || hashes[hash] {
 			return splitLocalProfile{}, false
 		}
 		hashes[hash] = true
 		acme.at(seq, hash)
+		if by != splitUpdaterActor && action != "update.check_intent" && action != "update.check_result" {
+			anchor = seq
+		}
+		if !booted && action != "bootstrap.used" && by != splitUpdaterActor && by != "cli" {
+			return splitLocalProfile{}, false
+		}
+		if by == "cli" {
+			// Scheduled and pre-update backups have no interactive request.
+			// Bind their receipt to the immediately preceding audit head.
+			if action != "backup.created" || kind != "instance" || outcome != "ok" ||
+				acme.backupSeq != 0 || acme.spent != "" || acme.excluding != "" {
+				return splitLocalProfile{}, false
+			}
+			acme.backupSeq, acme.backupHash, acme.inst = seq-1, predecessor, id
+			if !acme.backup(action, id, detail) {
+				return splitLocalProfile{}, false
+			}
+			last = seq
+			continue
+		}
+		if by == splitUpdaterActor || strings.HasPrefix(action, "update.") {
+			// No updater event may separate the ACME steps one transaction writes.
+			if acme.spent != "" || acme.excluding != "" || acme.backupSeq != 0 ||
+				!updater.event(by, action, kind, id, outcome, detail, session) {
+				return splitLocalProfile{}, false
+			}
+			last = seq
+			continue
+		}
 		switch action {
+		case "bootstrap.used":
+			if booted || by != actor || kind != "user" || id != actor || outcome != "ok" {
+				return splitLocalProfile{}, false
+			}
+			booted = true
 		case "session.sign_in":
 			if signedIn || !splitLocalLoginDetail(detail) {
 				return splitLocalProfile{}, false
 			}
-			signedIn = true
+			signedIn, session = true, ts
 		case "session.sign_out":
 			if !signedIn || detail != "{}" {
 				return splitLocalProfile{}, false
 			}
-			signedIn = false
+			signedIn, session = false, 0
+		case "setup_guide.changed":
+			if acme.spent != "" || acme.excluding != "" || acme.backupSeq != 0 ||
+				!signedIn || by != actor || outcome != "ok" || kind != "setup_guide" || id != "installation" || detail != splitGuideShown {
+				return splitLocalProfile{}, false
+			}
 		case "team.create":
 			if !signedIn || seq == head || seen[id] || !splitUsedTeam(actor, id, name, patterns, detail) {
 				return splitLocalProfile{}, false
 			}
 			seen[id] = true
+			teamSeq = seq
 		case "manual.csr.created", "manual.csr.downloaded", "manual.csr.cancelled", "version.manual_uploaded", "version.downloaded":
 			// Manual-certificate work by the same admin inside a session.
 			// The history is replayed here and bound to the rows below.
@@ -201,10 +262,11 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 		}
 		last = seq
 	}
-	if last != head || !signedIn || rows.Err() != nil || rows.Close() != nil || ctx.Err() != nil {
+	if last != head || !signedIn || !booted || !updater.idle() || anchor == 0 || anchor == teamSeq ||
+		rows.Err() != nil || rows.Close() != nil || ctx.Err() != nil {
 		return splitLocalProfile{}, false
 	}
-	p := splitLocalProfile{h0: head, teams: len(seen)}
+	p := splitLocalProfile{h0: head, teams: len(seen), anchor: anchor}
 	if !manual.empty() || !inactiveCheck(ctx, tx, splitManualAbsent) {
 		if manual.empty() || !manual.rows(ctx, tx, &p) {
 			return splitLocalProfile{}, false
@@ -215,6 +277,10 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 		return splitLocalProfile{}, false
 	}
 	return p, true
+}
+
+func splitBootstrapAt5(ctx context.Context, tx *sql.Tx) bool {
+	return inactiveCheck(ctx, tx, `SELECT EXISTS(SELECT 1 FROM main.audit_log WHERE seq=5 AND action='bootstrap.used')`)
 }
 
 // Without manual history, no manual row may exist. Certificate keys are

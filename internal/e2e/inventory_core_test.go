@@ -2,16 +2,40 @@ package e2e_test
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/fortiosdouble"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 func exerciseCoreEndpoints(t *testing.T, w *world) *client {
+	// Exercise the real session, confirmation and API contract without
+	// asking the host installer to stop this test server.
+	w.app.API.TenantConversion = func(_ context.Context, user store.User, token, source, name string, password vault.Secret) string {
+		if user.Username != "admin" || token == "" || source == "" {
+			return "single_admin_required"
+		}
+		if name == "" {
+			return "ready"
+		}
+		if name != "Amber" || !bytes.Equal(password.Reveal(), []byte(adminPassword)) {
+			return "credentials_unsupported"
+		}
+		return "accepted"
+	}
 	c := w.admin()
+	const conversion = "/api/v1/tenant-conversion"
+	if c.must(200, "GET", conversion, nil)["ready"] != true {
+		t.Fatal("tenant conversion check refused")
+	}
+	if c.must(202, "POST", conversion, map[string]any{"name": "Amber", "password": adminPassword, "acknowledged": true})["state"] != "accepted" {
+		t.Fatal("tenant conversion request not accepted")
+	}
 	health := c.must(200, "GET", "/api/v1/health", nil)
 	if fp, _ := health["internalCaFingerprint"].(string); len(fp) != 64 || fp != w.app.CA.Fingerprint() {
 		t.Errorf("health does not report the internal CA fingerprint: %v", health)

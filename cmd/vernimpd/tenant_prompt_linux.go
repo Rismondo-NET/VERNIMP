@@ -173,10 +173,18 @@ func promptTenantTTY(ctx context.Context, message string, hidden bool) (reply []
 	return nil, errTenantChild
 }
 
-// Require a different mounted filesystem for the independent history.
+// External history requires a different filesystem. For an explicitly
+// marked local install the ordinary directory separation checks still apply.
 func separateTenantVolume(root, database string) bool {
 	var data, volume unix.Stat_t
-	return unix.Stat(database, &data) == nil && unix.Stat(root, &volume) == nil && data.Dev != volume.Dev
+	if unix.Stat(database, &data) != nil || unix.Stat(root, &volume) != nil || data.Dev == volume.Dev && data.Ino == volume.Ino {
+		return false
+	}
+	if root == tenantMount || root == tenantCopyMount {
+		local, ok := tenantLocalStorage()
+		return ok && (local || data.Dev != volume.Dev)
+	}
+	return data.Dev != volume.Dev
 }
 
 func (a serviceAuthority) validStorage(config string, cfg app.Config, l app.TenantLaunch) bool {
@@ -217,7 +225,15 @@ func operatorStorage(root string) bool {
 	if err != nil || real != root || !filepath.IsAbs(root) || strings.ContainsRune(root, 0) || os.Geteuid() == 0 {
 		return false
 	}
+	local := false
+	if root == tenantMount || root == tenantCopyMount {
+		var ok bool
+		local, ok = tenantLocalStorage()
+		if !ok {
+			return false
+		}
+	}
 	var parent, volume unix.Stat_t
 	return unix.Stat(filepath.Dir(root), &parent) == nil && unix.Stat(root, &volume) == nil &&
-		volume.Mode&unix.S_IFMT == unix.S_IFDIR && parent.Dev != volume.Dev && volume.Uid == 0 && volume.Mode&0022 == 0
+		volume.Mode&unix.S_IFMT == unix.S_IFDIR && (local && parent.Dev == volume.Dev && parent.Uid == 0 && parent.Mode&0022 == 0 || !local && parent.Dev != volume.Dev) && volume.Uid == 0 && volume.Mode&0022 == 0
 }

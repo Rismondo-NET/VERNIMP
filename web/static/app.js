@@ -55,7 +55,7 @@
       requested: requestedDestination.test(selected.get('requested') || '') ? selected.get('requested') : '' });
     const [a, b, c, d] = parts;
     const role = V.app.session?.user?.role;
-    if (a === 'settings' && b === 'tenants' && !c && V.ui.canManageTenants())
+    if (a === 'settings' && b === 'tenants' && !c && (V.ui.canManageTenants() || V.ui.canConvertTenants()))
       return { name: 'settings-tenants', params: {} };
     if (role === 'requester' && (a !== 'requests' || b)) {
       return { name: 'requests', params: {}, redirect: '#requests' };

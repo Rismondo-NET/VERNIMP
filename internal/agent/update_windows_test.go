@@ -981,7 +981,7 @@ func TestEmbeddedBridgeKnowsTheAgentProofAction(t *testing.T) {
 	defer worker.close()
 	// Without an initialized channel and a software lease the bridge refuses
 	// the action by state, not as an unknown command.
-	reply, err := worker.exchange(Request{Action: "agent_proof", BudgetMS: 1000}, 15*time.Second)
+	reply, err := worker.exchange(Request{Action: "agent_proof", BudgetMS: 1000}, time.Minute)
 	if err != nil || reply.Failure != "control_state" {
 		t.Fatalf("agent_proof before a lease = %+v, %v", reply, err)
 	}

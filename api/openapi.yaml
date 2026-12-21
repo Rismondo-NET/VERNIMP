@@ -2658,6 +2658,92 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/tenant-conversion:
+    get:
+      operationId: get_tenant_conversion
+      summary: Check whether this combined installation can convert to local tenant storage
+      description: Requires a local administrator session. A check never starts conversion.
+      responses:
+        '200':
+          description: Eligibility and the first reason for refusal.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready, reason]
+                properties:
+                  ready: {type: boolean}
+                  reason: {type: string, enum: [ready, managed_service_required, single_admin_required, other_sessions, sign_in_again, update_check_required, maintenance_pending, credentials_unsupported, history_unsupported, certificates_unverified, storage_unavailable, recovery_required, busy]}
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: start_tenant_conversion
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      summary: Request offline conversion to the first tenant
+      description: Requires a local administrator session over TLS, CSRF, password and acknowledgement of backup and whole-machine snapshot risks. Never replay after a lost response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, password, acknowledged]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 128}
+                password: {type: string, format: password, writeOnly: true}
+                acknowledged: {type: boolean, enum: [true]}
+      responses:
+        '202':
+          description: Accepted for offline processing. Check the service and sign in again after restart.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state]
+                properties:
+                  state: {type: string, enum: [accepted]}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: Conversion unavailable. Check prerequisites again.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string}
+                  reason: {type: string}
+        '415':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          description: Unknown outcome. Check service status before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/tenants:
     get:
       summary: List registered tenants for a platform administrator in tenant mode

@@ -36,6 +36,7 @@ func (s *Server) platformDB() store.Querier { return s.Auth.DB.SQL() }
 
 // Server holds what the handlers need.
 type Server struct {
+	TenantConversion func(context.Context, store.User, string, string, string, vault.Secret) string
 	// SessionCell is set only on the split platform edge. A cell never has
 	// a resolver and cannot traverse to a peer.
 	SessionCell      func(context.Context, string) *Server
@@ -240,6 +241,8 @@ func (s *Server) routes() []route {
 		{get, "/api/v1/session", false, "", s.session, scopePlatform, viaNone},
 		{del, "/api/v1/session", false, "", s.signOut, scopePlatform, viaNone},
 		{post, "/api/v1/session/switch", false, "", s.switchTenant, scopePlatform, viaNone},
+		{get, conversionPath, false, "", s.convertTenant, scopePlatform, viaNone},
+		{post, conversionPath, false, "", s.convertTenant, scopePlatform, viaNone},
 		{get, tenantsPath, false, "", s.listTenants, scopePlatform, viaNone},
 		{get, tenantSAMLPath, false, "", s.configureTenantSAML, scopePlatform, viaNone},
 		{post, tenantSAMLPath, false, "", s.configureTenantSAML, scopePlatform, viaNone},

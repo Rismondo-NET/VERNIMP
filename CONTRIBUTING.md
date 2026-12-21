@@ -16,6 +16,8 @@ Run the full checks for the platforms your change affects. Keep all tests enable
 
 ### Running the parallel checks
 
+On pull requests to `main`, GitHub Actions runs the package and end-to-end jobs concurrently on standard Ubuntu runners. Four packages have dedicated jobs. The remaining packages run together. Each end-to-end job verifies the full assignment before running its two workers. Windows runners test the console, agent and worker. All jobs must pass. The local command above still runs the complete suite for the current platform.
+
 Set `VERNIMP_LOCAL_QA_FAST=1` before running the checks. On Linux, up to three independent tests run concurrently per package. The E2E test runner builds one race-enabled binary for the selected workers and checks every assigned test name against the results.
 
 On Windows, the console tests share a fresh development server build. Each test file starts its own server. Both PowerShell editions split the worker tests into groups with separate temporary directories. New files run in the group that handles host state until reviewed.

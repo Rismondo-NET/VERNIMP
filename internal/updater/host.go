@@ -183,6 +183,15 @@ func runHost(ctx context.Context, h managedHost) error {
 		return nil
 	}
 	defer r.Token.Zero()
+	if r.Action == updates.TenantConversion {
+		starter, ok := h.inst.(interface {
+			StartTenantConversion(context.Context, string) error
+		})
+		if !ok || r.Version != h.inst.Version() || !state.Status.CanConvert(r.Version) {
+			return errors.New("tenant conversion unavailable")
+		}
+		return starter.StartTenantConversion(ctx, r.ID)
+	}
 	if r.Action == "prepare" && r.HasToken {
 		// The request is consumed, so its token is too: whether the preparation
 		// runs, fails or is refused below (no repository configured, a release

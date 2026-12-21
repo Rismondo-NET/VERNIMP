@@ -6,7 +6,7 @@
   Formatting, module tidiness, build, vet, the repository rules (one clock, no
   skipped tests, architecture), then the Go suite with its duration. Locally,
   this runs all end-to-end shards (use -E2EParallel to run them concurrently).
-  CI uses -E2EInMatrix because its separate matrix runs all shards. The race
+  CI uses -E2EInMatrix or the package matrix with separate E2E jobs. The race
   detector needs cgo and runs on Linux (CI, or this script under WSL).
 #>
 [CmdletBinding(DefaultParameterSetName = 'Local')]
@@ -17,7 +17,13 @@ param(
     [Parameter(ParameterSetName = 'Local')]
     [switch] $E2EParallel,
     [Parameter(Mandatory, ParameterSetName = 'Matrix')]
-    [switch] $E2EInMatrix
+    [switch] $E2EInMatrix,
+    [Parameter(Mandatory, ParameterSetName = 'Hosted')]
+    [int] $PackageJob,
+    [Parameter(Mandatory, ParameterSetName = 'Hosted')]
+    [int] $PackageJobs,
+    [Parameter(Mandatory, ParameterSetName = 'Hosted')]
+    [string] $PackageSuite
 )
 
 $ErrorActionPreference = 'Stop'
@@ -286,9 +292,12 @@ function Assert-GroupQueue {
     catch { throw 'Invalid group queue.' }
 }
 
-# The same steps as the batch, one after another, for the synthetic checks.
-function Invoke-GroupedGoTests([string] $Component) {
+# Run the synthetic checks or one hosted partition sequentially.
+function Invoke-GroupedGoTests([string] $Component, [int[]] $Ordinals) {
     $plan = Get-GoTestPlan $Component
+    if ($Ordinals) {
+        $plan.Groups = @(foreach ($ordinal in $Ordinals) { ,$plan.Groups[$ordinal - 1] })
+    }
     $results = @(for ($i = 1; $i -le $plan.Groups.Count; $i++) {
         [pscustomobject]@{ Key = "$Component/$i"; Passed = [string[]]@(Invoke-GoTestGroup $plan $i) }
     })
@@ -573,6 +582,37 @@ Invoke-Step 'Go test coverage and failure propagation' {
     $global:LASTEXITCODE = 0
 }
 
+# Keep heavy app and store groups on separate runners. Check each partition
+# against the complete queue before selecting any matrix slot.
+$hosted = $PSCmdlet.ParameterSetName -eq 'Hosted'
+if ($hosted) {
+    $E2EInMatrix = $true
+    $partitions = @{
+        app = @(@(2, 3), @(5, 1), @(4, 6), @(7))
+        store = @(@(3), @(1, 2, 4))
+    }
+    Assert-GroupQueue
+    $jobs = @('other')
+    foreach ($component in $testGroups.Keys) {
+        if (!$partitions.ContainsKey($component)) {
+            $jobs += $component
+            continue
+        }
+        $keys = @($groupQueue | Where-Object { $_ -clike "$component/*" })
+        $assigned = @(foreach ($part in $partitions[$component]) {
+            if (!$part.Count) { throw 'Empty package partition.' }
+            foreach ($ordinal in $part) { "$component/$ordinal" }
+        })
+        Assert-CompletedPackages $keys $assigned
+        for ($i = 1; $i -le $partitions[$component].Count; $i++) { $jobs += "$component-$i" }
+    }
+    $jobs += 'backup'
+    if (!$IsLinux -or $PackageJobs -ne $jobs.Count -or
+        $PackageJob -lt 0 -or $PackageJob -ge $jobs.Count -or $jobs[$PackageJob] -cne $PackageSuite) {
+        throw 'Unexpected Go package matrix.'
+    }
+}
+
 $goFlags = @()
 $suiteFlags = @()
 if ($IsLinux) {
@@ -612,9 +652,31 @@ if ($IsLinux) {
         }
         $packages = @($packages -cnotlike $suffix)
     }
-    Invoke-Step 'grouped Go packages (race detector)' {
-        Invoke-GoGroupBatch $root $packageLimit
+    if ($hosted -and $PackageSuite -cmatch '^([a-z]+)-([0-9]+)$') {
+        $component = $Matches[1]
+        $ordinals = $partitions[$component][[int]$Matches[2] - 1]
+        Invoke-Step "$PackageSuite (race detector)" { Invoke-GroupedGoTests $component $ordinals }
+        return
     }
+    if ($hosted -and $PackageSuite -notin 'other','backup') {
+        $testGroups = [ordered]@{ $PackageSuite = $testGroups[$PackageSuite] }
+        $groupQueue = @($groupQueue | Where-Object { $_ -clike "$PackageSuite/*" })
+        Invoke-Step "$PackageSuite (race detector)" { Invoke-GoGroupBatch $root $packageLimit }
+        return
+    }
+    if (!$hosted) {
+        Invoke-Step 'grouped Go packages (race detector)' {
+            Invoke-GoGroupBatch $root $packageLimit
+        }
+    }
+}
+# Backup competes with the rest of the package binaries for the full
+# ten-minute race budget. Give it a dedicated runner on GitHub.
+if ($hosted) {
+    $backup = @($packages -clike '*/internal/backup')
+    if ($backup.Count -ne 1) { throw 'Expected exactly one internal/backup package.' }
+    if ($PackageSuite -ceq 'backup') { $packages = $backup }
+    else { $packages = @($packages -cnotlike '*/internal/backup') }
 }
 $testArgs = @('test', '-count=1', '-timeout', '10m') + $goFlags + $suiteFlags + ($packages -cnotlike '*/internal/e2e')
 Invoke-Step $suite { go @testArgs }

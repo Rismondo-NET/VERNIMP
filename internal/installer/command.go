@@ -39,10 +39,12 @@ const usage = `Usage: vernimp-installer COMMAND [flags]
   tenant-upgrade Change an installed tenant service to a newer stable release with the same
                  units (--archive FILE --expect-sha256 HEX, --signature FILE with signing keys,
                  --release DIR defaults to the current directory). Run the target's installer.
-                 Requires stopped services, disabled triggers and /srv/vernimp-backup on its
-                 own volume. Rerun the same command to resume. Does not start the service.
+                 Requires stopped services, disabled triggers and /srv/vernimp-backup
+                 matching the installation storage mode. Rerun the same command to resume. Does not start the service.
                  --rollback, with the same release and archive, returns an unfinished upgrade
                  to the old release if the service confirms the way back is still open.
+  tenant-console ID Internal: converts to the tenant service with local storage after an
+                 explicit console request. Started only by the updater; not for manual use.
   reconfigure   Change allowed_hosts, public_url, update_repository and device_allow_cidrs
                 (--answers FILE, or a terminal), restarting vernimpd if it is running.
                 --answers also accepts the optional host policy scan_allow_cidrs.
@@ -99,6 +101,21 @@ func (c *command) run(ctx context.Context, args []string) error {
 		return nil
 	}
 	name := args[0]
+	if name == "tenant-console" {
+		// Started only by the updater's conversion unit. The identifier is the
+		// one value accepted; it is not secret.
+		if len(args) != 2 || !consoleID(args[1]) {
+			return errors.New("invalid arguments for tenant-console")
+		}
+		i := c.host.info(ctx)
+		if i.os != "linux" || !i.root {
+			return errors.New("tenant-console runs as root on Linux only")
+		}
+		if err := c.host.checkEntrypoints(""); err != nil {
+			return err
+		}
+		return c.tenantConsole(ctx, i, args[1])
+	}
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	f.SetOutput(io.Discard) // Unknown flag values may contain secrets; do not echo them.
 	var release, answerFile, arch, archive, expected, signature, pins, rotation string

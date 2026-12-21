@@ -356,7 +356,8 @@ func TestEmbeddedBridgeRefusesUnknownCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer worker.close()
-	reply, err := worker.exchange(Request{Action: "unknown"}, 15*time.Second)
+	// The first reply also waits for a cold Windows PowerShell process.
+	reply, err := worker.exchange(Request{Action: "unknown"}, time.Minute)
 	if err != nil || reply.Failure != "control_action" {
 		t.Fatalf("unknown command = %+v, %v", reply, err)
 	}
@@ -6159,10 +6160,19 @@ func TestTrayHistoryFileProtection(t *testing.T) {
 	if err != nil || dacl == nil || dacl.AceCount == 0 {
 		t.Fatalf("history file without access rules: %v", err)
 	}
-	for rule := range strings.SplitSeq(strings.TrimSuffix(sd.String()[strings.Index(sd.String(), "(")+1:], ")"), ")(") {
-		sid := rule[strings.LastIndex(rule, ";")+1:]
-		if !strings.HasPrefix(rule, "A;") || (sid != "SY" && sid != "BA" && sid != me) {
-			t.Fatalf("the write added access: %s", sd)
+	// SDDL can abbreviate the current account (for example, LA).
+	// Compare the actual SIDs, including the account that ran the test.
+	for i := uint16(0); i < dacl.AceCount; i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, uint32(i), &ace); err != nil {
+			t.Fatal(err)
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			t.Fatal("unexpected history access rule")
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
+		if sid != systemSID && sid != adminSID && sid != me {
+			t.Fatal("the write added access")
 		}
 	}
 	// With the real path check, a file that other users can write is refused.

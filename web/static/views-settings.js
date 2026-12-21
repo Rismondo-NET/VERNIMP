@@ -57,7 +57,7 @@
     ]],
   ];
   function visibleSetting([key]) {
-    if (key === 'tenants') return V.ui.canManageTenants();
+    if (key === 'tenants') return V.ui.canManageTenants() || V.ui.canConvertTenants();
     if (['setup', 'teams', 'address', 'devices'].includes(key)) return may('manage') && !api.isSample();
     if (['users', 'signin'].includes(key)) return may('manage');
     return true;
@@ -417,6 +417,130 @@
         };
       };
     },
+  };
+
+  // ---- combined installation: one-time conversion to tenants ---------------------------------
+  // The same page and address as the registry. A combined installation has no tenant in its session, so
+  // only its one local administrator sees this. The server decides readiness; the console only words it.
+  const CONVERSION_STEPS = {
+    managed_service_required: ['This is not the standard managed installation.', 'Use the standard Linux managed installation with the updater enabled, or stay combined.'],
+    single_admin_required: ['This conversion requires a single account, an enabled local administrator.', 'Keep using this installation in single mode if other accounts are present.'],
+    other_sessions: ['Other sessions are signed in.', 'Sign out the other sessions, then check again.'],
+    sign_in_again: ['Your sign-in is too old for this change.', 'Sign out and sign back in without optional confirmations, then check again.'],
+    update_check_required: ['Update history isn’t ready for conversion.', 'Finish any pending update, then use Check for updates in Platform updates. If this persists, keep this server in single mode.'],
+    maintenance_pending: ['Jobs or updates are still pending.', 'Let them finish, then check again.'],
+    credentials_unsupported: ['Directory sign-in or other unsupported credentials are in use.', 'Keep the combined installation.'],
+    history_unsupported: ['Some history can’t be carried over.', 'Stay combined.'],
+    certificates_unverified: ['Issuing CA anchors or the certificate inventory aren’t verified.', 'Verify them, then check again.'],
+    storage_unavailable: ['Free space, standard paths or permissions are not sufficient.', 'Check them, then check again.'],
+    recovery_required: ['A previous conversion needs inspection.', 'Inspect it before anything else. This page can’t start another conversion yet.'],
+    busy: ['Another action is running.', 'Wait for it to finish, then check again.'],
+  };
+  const conversionHeading = (actions = '') => settingsTitle('tenants', 'Convert this combined installation to tenants.', actions);
+  const checkAgain = html`<button type="button" data-action="reload-view">Check again</button>`;
+  let pendingConversion;
+  const conversionView = {
+    async load() {
+      const session = V.app.session;
+      const token = V.current.token;
+      if (pendingConversion) await pendingConversion.catch(() => {});
+      if (session !== V.app.session || token !== V.current.token || !V.ui.canConvertTenants())
+        throw new Error('Reload the console to check your access.');
+      const result = await load('tenantConversion');
+      if (typeof result?.ready !== 'boolean' || typeof result.reason !== 'string' ||
+          result.ready !== (result.reason === 'ready') || (!result.ready && !Object.hasOwn(CONVERSION_STEPS, result.reason)))
+        throw new Error('The conversion check returned an incomplete answer. Check again.');
+      return { ready: result.ready, reason: result.reason };
+    },
+    render({ ready, reason }) {
+      if (!V.ui.canConvertTenants()) return '';
+      const body = ready
+        ? html`<p role="status">This installation can be converted.</p>
+          <ul>
+            <li>The service goes offline during the conversion. Afterwards you sign in again.</li>
+            <li>From then on, updates and backups run offline.</li>
+            <li>Make a current backup first. In an LXC container or VM, restoring a complete snapshot can silently bring back old data and deleted keys. For independent rollback protection, use the external storage procedure in the runbook instead of converting here.</li>
+          </ul>`
+        : html`<p role="status"><strong>${CONVERSION_STEPS[reason][0]}</strong></p><p>${CONVERSION_STEPS[reason][1]}</p>`;
+      return html`<div class="tenant-registry">${conversionHeading(html`${checkAgain}${ready && html`<button type="button" class="primary" id="convert-tenants">Convert to tenants…</button>`}`)}
+        ${body}</div>`;
+    },
+    bind(main, data) {
+      if (!V.ui.canConvertTenants() || data.accepted || !data.ready) return;
+      const { session } = V.app;
+      const { token, hash } = V.current;
+      const current = () => V.ui.canConvertTenants() && V.app.session === session && V.current.token === token && V.current.data === data && location.hash === hash;
+      const activeForm = (form) => current() && !pendingConversion && form.isConnected && $('#modal').open;
+      $('#convert-tenants', main).onclick = () => {
+        if (!current() || pendingConversion) return;
+        const root = V.ui.openModal(html`<form class="tenant-registry" id="convert-form">
+          <h2 id="modal-title">Convert to tenants</h2>
+          <p>The service goes offline during conversion and restarts automatically on success. Sign in again afterwards. A wrong password adds an audit entry that can prevent later conversion.</p>
+          <label>Tenant name<input id="convert-name" required autofocus autocomplete="off" aria-describedby="convert-name-help" /></label>
+          <p id="convert-name-help">${tenantNameHelp}</p>
+          <label>Current password<input id="convert-password" type="password" required autocomplete="current-password" /></label>
+          <label class="check"><input type="checkbox" id="convert-ack" /><span>I have a current backup. I understand that restoring a complete snapshot of this server can silently bring back old data and deleted keys.</span></label>
+          <p role="alert"></p>
+          <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
+            <button class="primary" type="submit">Convert and go offline</button></div></form>`);
+        const form = $('#convert-form', root);
+        $('#convert-name', form).focus();
+        const invalid = (selector, message) => {
+          $('[role=alert]', form).textContent = message;
+          $(selector, form).focus();
+        };
+        let sent = false;
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          if (sent || !activeForm(form)) return;
+          const name = $('#convert-name', form).value.trim();
+          const passwordField = $('#convert-password', form);
+          const password = passwordField.value;
+          if (!validTenantName(name)) return invalid('#convert-name', 'Check the length and characters in the name.');
+          if (!password) return invalid('#convert-password', 'Enter your current password.');
+          if (!$('#convert-ack', form).checked) return invalid('#convert-ack', 'Confirm the backup and the snapshot risk to continue.');
+          sent = true;
+          passwordField.value = '';
+          closeModal();
+          put(main, html`<div class="tenant-registry">${conversionHeading()}<p role="status">Sending the request…</p></div>`);
+          let outcome = 'unknown';
+          try {
+            pendingConversion = api.call('startTenantConversion', { body: { name, password, acknowledged: true } });
+            const answer = await pendingConversion;
+            if (answer?.state === 'accepted') {
+              outcome = 'accepted';
+            }
+          } catch (error) {
+            if (error.status === 409) outcome = Object.hasOwn(CONVERSION_STEPS, error.conversionReason) ? error.conversionReason : 'conflict';
+            else if (error.status === 400 || error.status === 403) outcome = 'rejected';
+          } finally {
+            pendingConversion = null;
+          }
+          if (!current()) return;
+          put(main, html`<div class="tenant-registry">${conversionHeading()}${conversionResult(outcome)}</div>`);
+          $('#conversion-message', main)?.focus();
+        };
+      };
+    },
+  };
+  function conversionResult(outcome) {
+    const words = {
+      accepted: 'Request accepted. The service will go offline during conversion. Sign in again after it restarts and open Settings → Tenants to check the result. Don’t repeat the request.',
+      conflict: 'The server did not accept the request because the installation changed or another action is running. Reload to see the current state. The console doesn’t retry.',
+      rejected: 'The server did not accept the details. Reload and review them, then start again if the page still offers it.',
+      unknown: 'The outcome is unknown. The service may already be going offline. Wait a moment, then reload to see the current state. Don’t repeat the request.',
+    };
+    return html`<p id="conversion-message" role="status" tabindex="-1">${words[outcome] || CONVERSION_STEPS[outcome].join(' ')}</p>
+      ${outcome !== 'accepted' && html`<div class="actions"><button type="button" class="primary" data-action="reload-view">Reload</button></div>`}`;
+  }
+  // One address for both: the registry for a split installation, the conversion for a combined one.
+  const registryView = views['settings-tenants'];
+  const tenantsPage = () => (V.ui.canConvertTenants() ? conversionView : registryView);
+  views['settings-tenants'] = {
+    ...registryView,
+    load: (...args) => tenantsPage().load(...args),
+    render: (...args) => tenantsPage().render(...args),
+    bind: (...args) => tenantsPage().bind(...args),
   };
 
   const STATUS_WORDS = {

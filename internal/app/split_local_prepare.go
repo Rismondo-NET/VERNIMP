@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -95,6 +97,14 @@ func (r splitLocalReview) withWriter(ctx context.Context, current func() bool, v
 	return err
 }
 
+// ErrNotAdmitted reports a refusal known to precede the admission
+// commit. Nothing was committed, published or provisioned.
+var ErrNotAdmitted = errors.New("conversion not admitted")
+
+func notAdmitted() error {
+	return fmt.Errorf("%w: %w", tenancy.ErrUnavailable, ErrNotAdmitted)
+}
+
 // prepareLocal crosses the admission boundary only for an explicitly
 // reconfirmed plan. It never retries. The supervisor receives the observation
 // only after a successful unlock; its borrowed keys die when it returns.
@@ -175,10 +185,10 @@ func (r splitLocalReview) prepareLocal(ctx context.Context, token, source string
 		return err
 	})
 	if err != nil {
-		if admitted {
+		if admitted || errors.Is(err, errAdmissionUnknown) {
 			return errAdmissionUnknown
 		}
-		return err
+		return notAdmitted()
 	}
 	if !admitted || observed.guard == nil || pin == nil || ctx.Err() != nil {
 		return errAdmissionUnknown

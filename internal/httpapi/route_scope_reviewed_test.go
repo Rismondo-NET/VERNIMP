@@ -130,6 +130,7 @@ GET /api/v1/settings/production-agent-updates tenant session
 GET /api/v1/setup-guide tenant session +platform
 GET /api/v1/team-access tenant session
 GET /api/v1/teams tenant session
+GET /api/v1/tenant-conversion platform none
 GET /api/v1/tenants platform none
 GET /api/v1/tenants/saml platform none
 GET /api/v1/updates platform none +tenant
@@ -306,6 +307,7 @@ POST /api/v1/settings/production-agent-updates/clear-halt tenant session
 POST /api/v1/settings/production-agent-updates/release-slot tenant session
 POST /api/v1/setup-guide/finish tenant session +platform
 POST /api/v1/teams tenant session
+POST /api/v1/tenant-conversion platform none
 POST /api/v1/tenants/create platform none
 POST /api/v1/tenants/rename platform none
 POST /api/v1/tenants/retention platform none
