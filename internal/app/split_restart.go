@@ -261,6 +261,10 @@ func (p *splitStartPair) matches(path string, info os.FileInfo) bool {
 // Refuse before consuming the root in either case. Preserve any pre-existing
 // suspension or maintenance fence when unwinding a partial drain.
 func drainForReload(ctx context.Context, cells []*App, ready func() bool) (unlock func()) {
+	return drainForHandoff(ctx, cells, false, ready)
+}
+
+func drainForHandoff(ctx context.Context, cells []*App, checkpoint bool, ready func() bool) (unlock func()) {
 	var locked, fenced []*App
 	release := func() {
 		for _, child := range locked {
@@ -280,7 +284,8 @@ func drainForReload(ctx context.Context, cells []*App, ready func() bool) (unloc
 			return nil
 		}
 		locked = append(locked, child)
-		if child.admission.open() {
+		active := child.admission.open()
+		if active {
 			if !child.admission.closeIdle() {
 				return nil
 			}
@@ -288,7 +293,7 @@ func drainForReload(ctx context.Context, cells []*App, ready func() bool) (unloc
 		} else if child.Default {
 			return nil
 		}
-		if !child.idleForSuspension(ctx) {
+		if !child.drainedForHandoff(ctx, checkpoint && active) {
 			return nil
 		}
 	}
@@ -302,11 +307,21 @@ func drainForReload(ctx context.Context, cells []*App, ready func() bool) (unloc
 // After a successful drain it consumes the root even on failure. Process
 // exit loses the handoff and still requires independent offline recovery.
 func (a *App) reloadMigrated(ctx context.Context, opt Options) (*App, error) {
+	return a.handoffMigrated(ctx, opt, false)
+}
+
+// Only serve may perform this handoff after joining the scheduler and
+// listener. The new ownership set goes directly into a supervised stop.
+func (a *App) reloadForStop(ctx context.Context, opt Options) (*App, error) {
+	return a.handoffMigrated(ctx, opt, true)
+}
+
+func (a *App) handoffMigrated(ctx context.Context, opt Options, checkpoint bool) (*App, error) {
 	pair := a.initialPair
 	if pair == nil || ctx == nil || ctx.Err() != nil || !opt.Split || opt.Version != pair.version {
 		return nil, tenancy.ErrUnavailable
 	}
-	unlock := drainForReload(ctx, a.splitCells, func() bool { return a.pinReloadCells(ctx, pair) })
+	unlock := drainForHandoff(ctx, a.splitCells, checkpoint, func() bool { return a.pinReloadCells(ctx, pair) })
 	if unlock == nil {
 		return nil, tenancy.ErrUnavailable
 	}
@@ -321,7 +336,7 @@ func (a *App) reloadMigrated(ctx context.Context, opt Options) (*App, error) {
 	}()
 	cfg := a.Config
 	cfg.Database = a.splitBase
-	pins, err := a.migratedHeads(ctx, pair)
+	pins, err := a.migratedHeads(ctx, pair, checkpoint)
 	if err != nil || ctx.Err() != nil {
 		// Close flushes and advances anchors. Never bless a rejected chain.
 		_ = a.release()
@@ -344,7 +359,7 @@ func (a *App) reloadMigrated(ctx context.Context, opt Options) (*App, error) {
 	return next, nil
 }
 
-func (a *App) migratedHeads(ctx context.Context, pair *splitStartPair) (splitStartExpectation, error) {
+func (a *App) migratedHeads(ctx context.Context, pair *splitStartPair, checkpoint bool) (splitStartExpectation, error) {
 	var zero splitStartExpectation
 	if ctx.Err() != nil || a.chainAlert.Load() {
 		return zero, tenancy.ErrUnavailable
@@ -356,7 +371,8 @@ func (a *App) migratedHeads(ctx context.Context, pair *splitStartPair) (splitSta
 			continue
 		}
 		pin := pair.added[child.DB.Path()]
-		if pin == nil || child.Audit.Flush(ctx, true) != nil || child.Audit.CheckAnchor(ctx, pin.head.Seq, pin.head.Hash) != nil {
+		if pin == nil || child.admission.open() || !child.drainedForHandoff(ctx, checkpoint && pin.active) ||
+			child.Audit.Flush(ctx, true) != nil || child.Audit.CheckAnchor(ctx, pin.head.Seq, pin.head.Hash) != nil {
 			return zero, tenancy.ErrUnavailable
 		}
 		head, err := child.Audit.Head(ctx)
@@ -366,7 +382,7 @@ func (a *App) migratedHeads(ctx context.Context, pair *splitStartPair) (splitSta
 		pin.head = head
 	}
 	if original == nil || string(original.ID) != pair.tenant || original.Generation != 1 ||
-		original.admission.open() || !original.idleForSuspension(ctx) {
+		original.admission.open() || !original.drainedForHandoff(ctx, checkpoint) {
 		return zero, tenancy.ErrUnavailable
 	}
 	for _, owner := range []*App{original, a} {

@@ -173,8 +173,6 @@ func cleanPlatformSAMLAccount(ctx context.Context, q store.Querier, u store.User
  AND (SELECT count(*) FROM main.users WHERE CAST(id AS TEXT)=?1 OR CAST(username AS TEXT) COLLATE NOCASE IN (?2,?3)
  OR (CAST(idp_tenant AS TEXT) COLLATE NOCASE=?4 AND CAST(idp_subject AS TEXT) COLLATE NOCASE=?5))=1
  AND NOT EXISTS(SELECT 1 FROM main.tenant_members WHERE CAST(user_id AS TEXT)=?1)
- AND NOT EXISTS(SELECT 1 FROM main.audit_log WHERE CAST(object_id AS TEXT)=?1
-  AND action='session.sign_in' AND object_type='user' AND outcome='denied')
  AND NOT EXISTS(SELECT 1 FROM main.verified_team_groups WHERE CAST(user_id AS TEXT)=?1)
  AND NOT EXISTS(SELECT 1 FROM main.team_member_sources WHERE CAST(principal AS TEXT)=?1)
  AND NOT EXISTS(SELECT 1 FROM main.approvals WHERE CAST(created_by AS TEXT)=?1 OR CAST(used_by AS TEXT)=?1
@@ -185,7 +183,7 @@ func cleanPlatformSAMLAccount(ctx context.Context, q store.Querier, u store.User
  (typeof(user_id)<>'text' OR typeof(source)<>'text' OR typeof(kind)<>'text' OR typeof(value)<>'text' OR typeof(verified_ms)<>'integer'))`
 	var ok bool
 	return IsSplitSAMLUser(u) && u.Role == string(authz.Viewer) && store.Ms(u.Created) > 0 &&
-		q.QueryRowContext(ctx, query, u.ID, u.Username, SourceDirectory+":"+u.IDPTenant+":"+u.IDPSubject, u.IDPTenant, u.IDPSubject).Scan(&ok) == nil && ok
+		q.QueryRowContext(ctx, query, u.ID, u.Username, SourceDirectory+":"+u.IDPTenant+":"+u.IDPSubject, u.IDPTenant, u.IDPSubject).Scan(&ok) == nil && ok && platformSAMLReleased(ctx, q, u.ID)
 }
 
 // A changed username must not let a registered platform account fall back

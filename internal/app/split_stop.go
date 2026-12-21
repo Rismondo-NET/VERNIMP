@@ -58,7 +58,7 @@ func (a *App) stopMigrated(ctx context.Context) (stop splitStop, err error) {
 		return stop, tenancy.ErrUnavailable
 	}
 	var suspended []stoppedDatabase
-	unlock := drainForReload(ctx, a.splitCells, func() bool {
+	unlock := drainForHandoff(ctx, a.splitCells, true, func() bool {
 		if !splitPlatformReady(ctx, a.Platform.DB.SQL(), pair.activationHash) {
 			return false
 		}
@@ -98,7 +98,7 @@ func (a *App) stopMigrated(ctx context.Context) (stop splitStop, err error) {
 			stop, err = splitStop{}, tenancy.ErrUnavailable
 		}
 	}()
-	heads, err := a.migratedHeads(ctx, pair)
+	heads, err := a.migratedHeads(ctx, pair, true)
 	if err != nil {
 		return stop, err
 	}

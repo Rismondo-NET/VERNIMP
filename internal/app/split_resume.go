@@ -227,6 +227,9 @@ func (item stoppedDatabase) inspect(ctx context.Context, db *store.DB, keys *key
 		if held, err := backup.Quarantined(ctx, tx); err != nil || held {
 			return tenancy.ErrUnavailable
 		}
+		if item.Role.Role == "tenant" && !handoffWorkSafe(ctx, tx, !item.Suspended) {
+			return tenancy.ErrUnavailable
+		}
 		head, err := splitSnapshotHead(ctx, tx)
 		if err != nil || head != item.Head || audit.CheckSnapshot(ctx, tx, head.Seq, head.Hash) != nil {
 			return tenancy.ErrUnavailable

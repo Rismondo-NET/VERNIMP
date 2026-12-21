@@ -7,8 +7,10 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/idfixture"
@@ -50,15 +52,8 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 		}
 	}
 	status(0, false)
-	config := func(version int64, disable bool, credential string, want int) {
+	writeConfig := func(input map[string]any, want int) {
 		t.Helper()
-		input := map[string]any{"password": credential, "expectedVersion": version, "disable": disable}
-		if !disable {
-			input["tenantId"] = directory
-			input["entityId"] = "https://audience.example.test"
-			input["signingCertificate"] = idp.CertificatePEM()
-			input["groups"] = []authn.TenantSAMLGroup{{Group: group, Target: target}, {Group: idfixture.UUID(97), Target: "platform"}}
-		}
 		body, err := json.Marshal(input)
 		splitCheck(t, err)
 		req := httptest.NewRequestWithContext(ctx, "POST", origin+path, strings.NewReader(string(body)))
@@ -70,15 +65,26 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, req)
 		if res.Code != want {
-			t.Fatalf("SAML configuration %d returned %d, want %d", version, res.Code, want)
+			t.Fatalf("SAML configuration returned %d, want %d", res.Code, want)
 		}
+	}
+	config := func(version int64, disable bool, credential string, want int) {
+		t.Helper()
+		input := map[string]any{"password": credential, "expectedVersion": version, "disable": disable}
+		if !disable {
+			input["tenantId"] = directory
+			input["entityId"] = "https://audience.example.test"
+			input["signingCertificate"] = idp.CertificatePEM()
+			input["groups"] = []authn.TenantSAMLGroup{{Group: group, Target: target}, {Group: idfixture.UUID(97), Target: "platform"}}
+		}
+		writeConfig(input, want)
 	}
 	config(0, false, password+"-incorrect", 401)
 	status(0, false)
 	config(0, false, password, 200)
 	config(0, false, password, 409)
 	status(1, true)
-	login := func(subject, group string) *http.Cookie {
+	exchange := func(subject, group string, allow bool) *http.Cookie {
 		t.Helper()
 		start := httptest.NewRecorder()
 		handler.ServeHTTP(start, httptest.NewRequestWithContext(ctx, "GET", origin+authn.SignInStartPath, nil))
@@ -112,13 +118,17 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 			t.Fatal("mixed callback accepted")
 		}
 		guest := callback("")
-		if guest == nil {
-			t.Fatal("signed callback refused")
+		if (guest != nil) != allow {
+			t.Fatal("unexpected signed callback outcome")
 		}
 		if callback("") != nil {
 			t.Fatal("replayed callback accepted")
 		}
 		return guest
+	}
+	login := func(subject, group string) *http.Cookie {
+		t.Helper()
+		return exchange(subject, group, true)
 	}
 	guest := login(subject, group)
 	user, session, err := a.Auth.AuthenticateSession(ctx, guest.Value)
@@ -148,7 +158,7 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 	read("certificates", a.initialPair.tenant, 409)
 	read("tenants", target, 403)
 	read("hosts", target, 403)
-	post := func(endpoint, tab, body string, want int) {
+	post := func(endpoint, tab, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequestWithContext(ctx, "POST", origin+"/api/v1/"+endpoint, strings.NewReader(body))
 		req.AddCookie(guest)
@@ -161,6 +171,7 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 		if res.Code != want {
 			t.Fatalf("POST %s status %d, want %d", endpoint, res.Code, want)
 		}
+		return res
 	}
 	post("session/switch", target, `{"tenantId":"`+a.initialPair.tenant+`"}`, 404)
 	read("certificates", target, 200)
@@ -186,9 +197,41 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 	for _, op := range []string{"create", "rename", "retention", "state"} {
 		post("tenants/"+op, all.ActiveTenantID, "{}", 403)
 	}
-	if admin.ActiveTenantID != all.ActiveTenantID {
-		t.Fatal("local and directory administrator sessions must read the same cell")
+	// A returning administrator can have a remembered tenant. The new
+	// directory identity starts in the first eligible tenant by ID.
+	// Exercise a real switch even when they happen to start together.
+	switchTo := func(id string) {
+		t.Helper()
+		old := guest.Value
+		res := post("session/switch", all.ActiveTenantID, `{"tenantId":"`+id+`"}`, 200)
+		for _, cookie := range res.Result().Cookies() {
+			if cookie.Name == httpapi.CookieName {
+				guest = cookie
+			}
+		}
+		if guest.Value == "" || guest.Value == old || !guest.HttpOnly || !guest.Secure {
+			t.Fatal("switch did not rotate the secure session cookie")
+		}
+		if _, _, err := a.Auth.AuthenticateSession(ctx, old); err != authn.ErrSession {
+			t.Fatal("old directory session survived the switch")
+		}
+		u, bound, err := a.Auth.AuthenticateSession(ctx, guest.Value)
+		splitCheck(t, err)
+		if !authn.IsSplitSAMLUser(u) || !bound.PlatformAdmin || bound.ActiveTenantID != id || len(bound.TenantIDs) != 2 {
+			t.Fatal("wrong directory identity or assignment after switch")
+		}
+		read("certificates", all.ActiveTenantID, 409)
+		all = bound
+		read("session", id, 200)
 	}
+	if all.ActiveTenantID == admin.ActiveTenantID {
+		other := all.TenantIDs[0]
+		if other == admin.ActiveTenantID {
+			other = all.TenantIDs[1]
+		}
+		switchTo(other)
+	}
+	switchTo(admin.ActiveTenantID)
 	cell := a.API.SessionCell(ctx, all.ActiveTenantID)
 	q := cell.Service.DB.SQL()
 	ca := store.CAProfile{ID: store.NewID("ca"), Name: "Synthetic issuer", Environment: store.EnvStaging, DirectoryURL: "https://ca.example.test/directory", Created: a.API.Clock.Now()}
@@ -222,8 +265,40 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 	}
 	detail(admin.Token, true)
 	detail(guest.Value, false)
-	config(1, true, password, 200)
-	status(2, false)
+	// A verified loss of assignment revokes the viewer. An explicit local
+	// recovery must never revive a cookie or silently grant a different role.
+	clk := a.API.Clock.(*clock.Fake)
+	clk.Advance(time.Minute)
+	exchange(subject, idfixture.UUID(99), false)
+	directoryAdmin := guest
+	guest = viewer
+	read("certificates", target, 401)
+	guest = directoryAdmin
+	read("session", all.ActiveTenantID, 200)
+	unlock := map[string]any{"password": password, "expectedVersion": 1, "tenantId": directory, "unlockSubject": subject}
+	writeConfig(unlock, 200)
+	status(2, true)
+	writeConfig(unlock, 409)
+	read("certificates", all.ActiveTenantID, 401)
+	guest = viewer
+	read("certificates", target, 401)
+	clk.Advance(time.Minute)
+	guest = login(subject, group)
+	recovered, authority, err := a.Auth.AuthenticateSession(ctx, guest.Value)
+	splitCheck(t, err)
+	if recovered.ID != user.ID || recovered.Role != "viewer" || authority.ActiveTenantID != target || authority.PlatformAdmin {
+		t.Fatal("unlock changed the original identity or grant")
+	}
+	read("certificates", target, 200)
+	viewer = guest
+	guest = login(idfixture.UUID(98), idfixture.UUID(97))
+	_, all, err = a.Auth.AuthenticateSession(ctx, guest.Value)
+	splitCheck(t, err)
+	if !all.PlatformAdmin {
+		t.Fatal("directory administrator lost its independent assignment")
+	}
+	config(2, true, password, 200)
+	status(3, false)
 	read("certificates", all.ActiveTenantID, 401)
 	guest = viewer
 	read("certificates", target, 401)

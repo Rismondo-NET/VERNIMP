@@ -44,7 +44,7 @@ func (s splitRuntimeStore) serve(ctx context.Context, a *App, opt Options, liste
 		}
 		// A just-created or newly suspended cell must first complete its
 		// ordinary locked handoff. No new listener or scheduler is started.
-		next, err := a.reloadMigrated(stopCtx, opt)
+		next, err := a.reloadForStop(stopCtx, opt)
 		if err != nil {
 			return confirmed, false, tenancy.ErrUnavailable
 		}

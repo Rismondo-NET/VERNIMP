@@ -112,25 +112,5 @@ func (a *App) changeTenantState(ctx context.Context, id, from, to string, commit
 // A tick can return before its engine goroutines. Expiry of a lease, a parked
 // job or a stopped worker listener is not proof of a known external outcome.
 func (a *App) idleForSuspension(ctx context.Context) bool {
-	if a.Engine.Running() != 0 || a.chainAlert.Load() {
-		return false
-	}
-	q := a.DB.SQL()
-	if held, err := backup.Quarantined(ctx, q); err != nil || held {
-		return false
-	}
-	var busy bool
-	err := q.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM jobs WHERE state IN ('running','queued'))
-		OR EXISTS(SELECT 1 FROM steps WHERE state IN ('intended','unknown','waiting','retry'))
-		OR EXISTS(SELECT 1 FROM worker_operations WHERE state <> 'reported')
-		OR EXISTS(SELECT 1 FROM worker_agent_updates WHERE state NOT IN ('succeeded','rolled_back','cancelled'))
-		OR EXISTS(SELECT 1 FROM notification_outbox WHERE state IN ('sending','unknown'))
-		OR EXISTS(SELECT 1 FROM acme_orders WHERE state IN ('creating','open','finalizing'))
-		OR EXISTS(SELECT 1 FROM acme_revocations WHERE state = 'unknown')
-		OR EXISTS(SELECT 1 FROM dns_records WHERE state <> 'removed')
-		OR EXISTS(SELECT 1 FROM adcs_requests WHERE state IN ('submitting','pending','parked','unknown'))
-		OR EXISTS(SELECT 1 FROM deployment_bindings WHERE state IN ('binding','restoring'))
-		OR EXISTS(SELECT 1 FROM service_apply_journal WHERE state IN ('intended','applied','restart'))`).Scan(&busy)
-	return err == nil && !busy
+	return a.drainedForHandoff(ctx, false)
 }

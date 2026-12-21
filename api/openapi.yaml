@@ -2767,6 +2767,7 @@ paths:
             application/json:
               schema:
                 type: object
+                additionalProperties: false
                 required: [version, active, callback]
                 properties:
                   version: {type: integer, minimum: 0}
@@ -2791,6 +2792,11 @@ paths:
         Use version zero for the first configuration. Each successful change ends all
         directory sessions. To turn access off send only password, expectedVersion
         and disable set to true. A local login remains available.
+        To unlock one previously disabled identity, send only password,
+        expectedVersion, tenantId (the current Entra directory) and unlockSubject.
+        The original registration remains binding. Unlocking increments the
+        configuration version and invalidates directory sessions. It does not
+        create a session or change the configured assignments.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       - name: X-VERNIMP-Tenant
@@ -2810,6 +2816,7 @@ paths:
                 expectedVersion: {type: integer, minimum: 0}
                 disable: {type: boolean}
                 tenantId: {type: string, format: uuid, description: Entra directory ID}
+                unlockSubject: {type: string, format: uuid, writeOnly: true, description: Original object ID in the configured Entra directory}
                 entityId: {type: string, format: uri}
                 signingCertificate: {type: string, description: Public SAML signing certificate in PEM format}
                 groups:

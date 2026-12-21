@@ -71,6 +71,13 @@ func (d VerifiedSplitSAML) SignIn(ctx context.Context, f *Federation, p SplitSAM
 		grant, err := platformSAMLAssignment(ctx, tx, e.x.cfg, e.claims)
 		denial := e.problem != nil || err != nil
 		if !fresh {
+			// Even a newly signed response for the current configuration
+			// must prove a fresh authentication after the last release.
+			var stale bool
+			if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.audit_log
+ WHERE action=? AND object_id=? AND ts_ms>=?)`, platformSAMLUnlocked, u.ID, store.Ms(e.x.who.AuthTime)).Scan(&stale) != nil || stale {
+				return store.ErrConflict
+			}
 			want := samlGuestUser(e.x.who, u.ID, string(authz.Viewer))
 			denial = denial || grant.fingerprint != pin || want.DisplayName != u.DisplayName ||
 				(!currentPlatformSAML(ctx, tx, u) && !e.afterPlatformRotation(ctx, tx, u))

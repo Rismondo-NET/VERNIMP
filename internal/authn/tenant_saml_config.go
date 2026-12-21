@@ -21,6 +21,7 @@ type TenantSAMLGroup struct {
 }
 
 type TenantSAMLConfig struct {
+	UnlockSubject      TenantSAMLSubject `json:"unlockSubject,omitempty"`
 	ExpectedVersion    int64             `json:"expectedVersion"`
 	TenantID           string            `json:"tenantId"`
 	EntityID           string            `json:"entityId"`
@@ -48,6 +49,13 @@ func (f *Federation) ConfigureTenantSAML(ctx context.Context, token, active, sou
 	if err := s.Reauthenticate(ctx, local, password, source); err != nil {
 		return err
 	}
+	var head audit.Head
+	if in.UnlockSubject != "" {
+		head, err = s.Audit.Head(ctx)
+		if err != nil {
+			return store.ErrConflict
+		}
+	}
 	return s.registryChange(ctx, token, active, func(tx *sql.Tx, actor string) error {
 		user, err := store.GetUser(ctx, tx, actor)
 		if err != nil || !reflect.DeepEqual(local, user) {
@@ -63,6 +71,9 @@ func (f *Federation) ConfigureTenantSAML(ctx context.Context, token, active, sou
 			return store.ErrConflict
 		}
 		now := store.T(store.Ms(s.Clock.Now()))
+		if in.UnlockSubject != "" {
+			return f.unlockTenantSAML(audit.WithoutActingTeam(ctx), tx, actor, old, in, head)
+		}
 		rows, err := store.AllRoleMappings(ctx, tx)
 		if err != nil || old.Version == 0 && len(rows) != 0 {
 			return store.ErrConflict
@@ -113,25 +124,39 @@ func (f *Federation) ConfigureTenantSAML(ctx context.Context, token, active, sou
 		}
 		cfg.Updated = now
 		cfg.Version = old.Version + 1
-		if cfg.Active && ValidateSplitSAMLSettings(cfg, f.RedirectURI, s.Clock) != nil {
-			return store.ErrConflict
+		if err := f.saveTenantSAML(ctx, tx, cfg); err != nil {
+			return err
 		}
-		if store.DeleteDirectorySessions(ctx, tx) != nil || store.RevokeDirectoryMCPTokens(ctx, tx, now) != nil {
-			return store.ErrConflict
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM main.platform_verified_groups WHERE source=?", SourceDirectory); err != nil {
-			return store.ErrConflict
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE main.users SET directory_verified_ms=NULL WHERE idp_subject<>'' AND idp_tenant<>?", store.LDAPIdentityTenant); err != nil {
-			return store.ErrConflict
-		}
-		if store.PutSignInSettings(ctx, tx, cfg) != nil {
-			return store.ErrConflict
-		}
-		got, err := store.GetSignInSettings(ctx, tx)
-		if err != nil || !reflect.DeepEqual(got, cfg) {
-			return store.ErrConflict
-		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "directory.saml_platform_configured", ObjectType: "platform", Detail: map[string]any{"version": cfg.Version, "active": cfg.Active, "assignments": len(in.Groups)}})
+		return s.Audit.AppendTx(ctx, tx, platformSAMLConfigured(actor, cfg, len(in.Groups)))
 	})
+}
+
+func (f *Federation) saveTenantSAML(ctx context.Context, tx *sql.Tx, cfg store.SignInSettings) error {
+	s := f.Service
+	now := cfg.Updated
+	if cfg.Active && ValidateSplitSAMLSettings(cfg, f.RedirectURI, s.Clock) != nil {
+		return store.ErrConflict
+	}
+	if store.DeleteDirectorySessions(ctx, tx) != nil || store.RevokeDirectoryMCPTokens(ctx, tx, now) != nil {
+		return store.ErrConflict
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM main.platform_verified_groups WHERE source=?", SourceDirectory); err != nil {
+		return store.ErrConflict
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE main.users SET directory_verified_ms=NULL WHERE idp_subject<>'' AND idp_tenant<>?", store.LDAPIdentityTenant); err != nil {
+		return store.ErrConflict
+	}
+	if store.PutSignInSettings(ctx, tx, cfg) != nil {
+		return store.ErrConflict
+	}
+	got, err := store.GetSignInSettings(ctx, tx)
+	if err != nil || !reflect.DeepEqual(got, cfg) {
+		return store.ErrConflict
+	}
+	return nil
+}
+
+func platformSAMLConfigured(actor string, cfg store.SignInSettings, assignments int) audit.Event {
+	return audit.Event{Actor: actor, Action: "directory.saml_platform_configured", ObjectType: "platform", Outcome: audit.OutcomeOK,
+		Detail: map[string]any{"version": cfg.Version, "active": cfg.Active, "assignments": assignments}}
 }

@@ -22,6 +22,11 @@ type platformLoginSite struct {
 func newPlatformLogin(t *testing.T, target string) *platformLoginSite {
 	t.Helper()
 	f, a, b := guestCells(t)
+	return bindPlatformLogin(t, target, f, a, b)
+}
+
+func bindPlatformLogin(t *testing.T, target string, f splitSAMLFixture, a, b TenantAccess) *platformLoginSite {
+	t.Helper()
 	f.bindReadyCells(a, b)
 	p := &platformLoginSite{splitSAMLFixture: f, fed: &Federation{Service: f.service, RedirectURI: "https://console.example.test" + SignInCallbackPath}, cells: map[string]TenantAccess{splitFirst: a, splitSecond: b}}
 	ctx := t.Context()

@@ -61,6 +61,17 @@ func exerciseTenantSAMLConfiguration(t *testing.T) *world {
 	if code, _ := admin.do("POST", tenantSAMLURL, input, tab); code != 409 {
 		t.Fatalf("stale policy status %d", code)
 	}
+	for _, invalid := range []any{nil, "", "invalid"} {
+		bad := map[string]any{"password": adminPassword, "expectedVersion": 1, "disable": true, "unlockSubject": invalid}
+		if code, _ := admin.do("POST", tenantSAMLURL, bad, tab); code != 400 {
+			t.Fatalf("invalid unlock subject status %d", code)
+		}
+		check(1, true)
+	}
+	unknown := map[string]any{"password": adminPassword, "expectedVersion": 1, "tenantId": directory, "unlockSubject": idfixture.UUID(98)}
+	if code, _ := admin.do("POST", tenantSAMLURL, unknown, tab); code != 409 {
+		t.Fatalf("unregistered subject status %d", code)
+	}
 	check(1, true)
 	return w
 }
