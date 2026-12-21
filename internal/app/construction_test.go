@@ -30,6 +30,7 @@ func constructionOptions(s *site) Options {
 }
 
 func TestCombinedConstruction(t *testing.T) {
+	t.Parallel()
 	s := newInitializedSite(t)
 	cfg := s.cfg
 	cfg.WorkerListen = "127.0.0.1:0"
@@ -70,6 +71,7 @@ func TestCombinedConstruction(t *testing.T) {
 // Only the platform has a trust anchor; only the cell has a registration.
 // Poll authentication must not need the signing keys.
 func TestWorkerPollAcrossHandles(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	platform := newInitializedSite(t).open()
 	defer platform.Close()
@@ -122,6 +124,7 @@ func (c proofClock) Now() time.Time {
 // Exercise the actual start path and retain the partial App only in this
 // test, so a fresh Ping can distinguish a closed pool from a released lock.
 func TestFailedConstructionReleasesResources(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		step, want     string
 		locked, opened bool

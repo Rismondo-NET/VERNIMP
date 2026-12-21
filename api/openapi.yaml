@@ -5,7 +5,7 @@ info:
   description: 'HTTPS only. Sessions use the __Host-vernimp_session cookie; every state-changing request carries
     the X-CSRF-Token header with the value from the session. Roles: viewer reads, operator also delivers along existing
     pairings and retries, admin does everything. Anything involving a production object is refused with 403 in this
-    release. Errors are {"error": "..."}. In tenant test fixtures only, send X-VERNIMP-Tenant with the activeTenantId
+    release. Errors are {"error": "..."}. In tenant mode, send X-VERNIMP-Tenant with the activeTenantId
     of the rendered page on every cookie-authenticated read and write. Only GET /api/v1/session (including HEAD)
     can omit it to discover the current selection. A missing, repeated or mismatched assertion returns HTTP 409
     with code tenant_changed and an error message before any handler runs. Reload rather than replaying the request.
@@ -2658,9 +2658,360 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/tenants:
+    get:
+      summary: List registered tenants for a platform administrator in tenant mode
+      operationId: get_tenants
+      description: Registry state is not a health check or permission to enter a tenant. Use the session's tenantIds for the switcher. Unavailable in combined mode.
+      parameters:
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded.
+        schema: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: Registry entries ordered by ID. An empty registry returns an empty array.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [tenants]
+                properties:
+                  recoveryCheckpoint:
+                    type: string
+                    enum: [pending, published, blocked]
+                    description: Last observed checkpoint state on the supervised service. A commit can invalidate it immediately. Only offline verification can authorize recovery.
+                  tenants:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, name, state, backupRetentionDays, isDefault]
+                      properties:
+                        isDefault: {type: boolean, description: The default tenant cannot be suspended or reactivated here.}
+                        backupRetentionDays: {type: integer, minimum: 0, description: Zero disables automatic pruning.}
+                        id: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,127}$'}
+                        name: {type: string, maxLength: 128, description: Empty for deleted tenants.}
+                        state: {type: string, enum: [active, suspended, deleting, deleted]}
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/TenantChanged'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/tenants/create:
+    post:
+      summary: Create a tenant as a local platform administrator in tenant mode
+      operationId: post_tenants_create
+      description: Assign an existing enabled local administrator. No private networks are granted. Read the registry after an uncertain result; do not replay the request.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, adminUsername, backupRetentionDays]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 128}
+                adminUsername: {type: string, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$'}
+                backupRetentionDays: {type: integer, minimum: 0, maximum: 36500, description: Zero disables automatic pruning.}
+      responses:
+        '201':
+          description: Registered. In the supervised fixture, restartRequired means the supervisor must reload the runtime in the same process before entry. Do not restart the service.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, name, state, backupRetentionDays, restartRequired]
+                properties:
+                  id: {type: string}
+                  name: {type: string}
+                  state: {type: string, enum: [active]}
+                  backupRetentionDays: {type: integer, minimum: 0}
+                  restartRequired: {type: boolean}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/tenants/saml:
+    get:
+      summary: Read the current SAML version and registered callback as a local platform administrator
+      operationId: get_tenants_saml
+      parameters:
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        schema: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: The current version, active flag and HTTPS callback URL.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [version, active, callback]
+                properties:
+                  version: {type: integer, minimum: 0}
+                  active: {type: boolean}
+                  callback: {type: string, format: uri}
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      summary: Configure Microsoft SAML group assignments as a local platform administrator
+      operationId: post_tenants_saml
+      description: |
+        Available on the supervised tenant service at its registered HTTPS address.
+        Confirm the local administrator password and supply the complete replacement.
+        Each Microsoft group object ID may appear only once across all targets.
+        Sign-in checks every tenant. A scheduled retry with a matching journal
+        can remain queued. Running work, unresolved operations, an unavailable
+        tenant or a concurrent sign-in can prevent a new session.
+        Use version zero for the first configuration. Each successful change ends all
+        directory sessions. To turn access off send only password, expectedVersion
+        and disable set to true. A local login remains available.
+        To unlock one previously disabled identity, send only password,
+        expectedVersion, tenantId (the current Entra directory) and unlockSubject.
+        The original registration remains binding. Unlocking increments the
+        configuration version and invalidates directory sessions. It does not
+        create a session or change the configured assignments.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password, expectedVersion]
+              properties:
+                password: {type: string, format: password, writeOnly: true}
+                expectedVersion: {type: integer, minimum: 0}
+                disable: {type: boolean}
+                tenantId: {type: string, format: uuid, description: Entra directory ID}
+                unlockSubject: {type: string, format: uuid, writeOnly: true, description: Original object ID in the configured Entra directory}
+                entityId: {type: string, format: uri}
+                signingCertificate: {type: string, description: Public SAML signing certificate in PEM format}
+                groups:
+                  type: array
+                  minItems: 1
+                  maxItems: 32
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [group, target]
+                    properties:
+                      group: {type: string, format: uuid}
+                      target: {type: string, description: Active tenant ID for viewer access or platform for all tenants}
+      responses:
+        '200':
+          description: The new settings version and active state.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [version, active]
+                properties:
+                  version: {type: integer, minimum: 1}
+                  active: {type: boolean}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/tenants/rename:
+    post:
+      summary: Rename an active or suspended tenant as a local platform administrator
+      operationId: post_tenants_rename
+      description: Provide the exact previous spelling. On conflict or an uncertain outcome, reload the registry before deciding whether to submit another change.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded, not the target.
+        schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, previousName, name]
+              properties:
+                id: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,127}$'}
+                previousName: {type: string, minLength: 1, maxLength: 128}
+                name: {type: string, minLength: 1, maxLength: 128}
+      responses:
+        '200':
+          description: Updated display name and unchanged tenant ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, name]
+                properties:
+                  id: {type: string}
+                  name: {type: string}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/tenants/retention:
+    post:
+      summary: Set a tenant backup retention period as a local platform administrator
+      operationId: post_tenants_retention
+      description: Compare the previous period before changing an active or suspended tenant. Zero disables automatic pruning. No archives are removed by this request.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: Active tenant of the rendered tab, not the target.
+        schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, previousDays, days]
+              properties:
+                id: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,127}$'}
+                previousDays: {type: integer, minimum: 0}
+                days: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: Updated policy.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, backupRetentionDays]
+                properties:
+                  id: {type: string}
+                  backupRetentionDays: {type: integer, minimum: 0}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/tenants/state:
+    post:
+      summary: Suspend or reactivate another non-default tenant
+      operationId: post_tenants_state
+      description: Platform administrators only. Suspension requires an idle tenant and ends its sessions. If restartRequired is true, the supervisor must reload the runtime in the same process before access resumes. Do not restart the service. Read back the registry after an uncertain outcome. Never retry automatically.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: Active tenant of the rendered tab, not the target.
+        schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, previousState, state]
+              properties:
+                id: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,127}$'}
+                previousState: {type: string, enum: [active, suspended]}
+                state: {type: string, enum: [active, suspended]}
+      responses:
+        '200':
+          description: Registry change confirmed, not a readiness check.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, state, restartRequired]
+                properties:
+                  id: {type: string}
+                  state: {type: string, enum: [active, suspended]}
+                  restartRequired: {type: boolean}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/session/switch:
     post:
-      summary: Change the active tenant of a console session (test fixtures only)
+      summary: Change the active tenant of a console session
       operationId: post_session_switch
       description: Rechecks access and replaces the cookie and CSRF token without extending absolute expiry. Discards this session's open confirmations and sign-in choices. Unavailable in combined mode.
       parameters:
@@ -13193,7 +13544,7 @@ components:
         code:
           type: string
           enum: [tenant_changed]
-          description: Only for a failed tenant assertion (409) in tenant test fixtures. Reload rather than replaying.
+          description: A failed tenant assertion (409) requires a reload before continuing.
         error:
           type: string
         cause:
@@ -13612,6 +13963,12 @@ components:
       type: object
       additionalProperties: false
       properties:
+        platformAdmin:
+          type: boolean
+          description: Present and true only for a split session with a current platform administrator grant. Not a tenant role.
+        tenantDirectoryReadOnly:
+          type: boolean
+          description: A platform SAML session can read certificate metadata in its assigned tenants. A platform administrator can also list tenants. All registry changes require a local platform administrator.
         activeTenantId:
           type: string
           description: Current selection. Omitted in combined mode.

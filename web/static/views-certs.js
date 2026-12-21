@@ -209,6 +209,7 @@
   }
 
   function certificateTable(certificates, consoleNames = [], manage = false) {
+    const limited = V.ui.tenantDirectoryReadOnly?.();
     if (!certificates.length) return empty('No certificates yet', 'A certificate says which names it covers and who signs it.', may('manage') ? linkButton('New certificate', '#certificates/new', 'primary') : '');
     const { sortDate } = V.inventory;
     return V.inventory.table('certificate', certificates, {
@@ -225,9 +226,9 @@
       row: c => [
         html`<a class="break" href="#certificates/${c.id}"><strong>${c.name}</strong></a><small class="break">${c.names.join(', ')}</small>
           <small class="break">${environment(c.environment)} CA profile · ${c.caProfile}</small>
-          ${V.consoleTLS?.inventoryLink(c, consoleNames)}
-          ${c.source === 'acme_server' && html`<small><a href="#settings/acme/${c.acmeProfileId}">ACME server</a></small>`}
-          ${c.source === 'csr' && html`<small><a href="#certificates/sign-csr/${c.id}">CSR</a></small>`}`,
+          ${!limited && V.consoleTLS?.inventoryLink(c, consoleNames)}
+          ${!limited && c.source === 'acme_server' && html`<small><a href="#settings/acme/${c.acmeProfileId}">ACME server</a></small>`}
+          ${!limited && c.source === 'csr' && html`<small><a href="#certificates/sign-csr/${c.id}">CSR</a></small>`}`,
         html`${V.ui.certificateStatus(c)}${c.notAfter && html`<small>${date(c.notAfter)}</small>`}`,
         html`${V.ui.certificateSchedule(c)}${(c.source || manualSigning(c) || c.renewalProblem || c.renewalOverrideDoesNotFit) &&
           html`<small>${renewalTiming(c)}</small>`}`,
@@ -245,8 +246,9 @@
     section: 'certificates',
     title: 'Certificates',
     load: async () => {
-      const { teams } = await V.teamAccess();
-      if (V.ui.role() === 'scoped' && !teams.length) return { certificates: [], teams };
+      const limited = V.ui.tenantDirectoryReadOnly?.();
+      const { teams } = limited ? { teams: [] } : await V.teamAccess();
+      if (!limited && V.ui.role() === 'scoped' && !teams.length) return { certificates: [], teams };
       const manage = managesInventory();
       const [{ certificates }, consoleNames] = await Promise.all([
         load(manage ? 'certificateInventory' : 'certificates'), manage ? V.consoleTLS.suggestions() : [],
@@ -255,7 +257,8 @@
     },
 
     render: ({ certificates, teams = [], archived = [], consoleNames = [] }) =>
-      html`${title('Certificates', V.app.session?.user?.role === 'scoped' ? 'Certificates owned by your teams.' : 'Review expiry, renewal and delivery destinations.',
+      html`${title('Certificates', V.ui.tenantDirectoryReadOnly?.() ? 'Read only. Select a certificate to see its details and versions.'
+        : V.app.session?.user?.role === 'scoped' ? 'Certificates owned by your teams.' : 'Review expiry, renewal and delivery destinations.',
         html`${may('manage') && linkButton('New certificate', '#certificates/new', 'primary')}
           ${may('manage') && linkButton('Create manual CSR', V.monitor.manualHref())}
           ${managesInventory() && linkButton('Incident rollout', '#certificates/incident')}
@@ -1138,6 +1141,7 @@
     parent: ['certificates', 'Certificates'],
     title: (c) => c.name,
     async load({ id }) {
+      if (V.ui.tenantDirectoryReadOnly?.()) return load('certificate', { id });
       const [c, approvals, { teams }] = await Promise.all([
         load('certificateWithDestinations', { id }), load('approvals'),
         V.teamAccess(),
@@ -1188,8 +1192,17 @@
       }
       return { ...c, rows, teamManaged, issueJob, approvals: approvals.approvals, ...issuerInfo };
     },
-    busy: (c) => c.rows.some((r) => model.isActive(r.binding.deployment)) || orderActive(c.issueJob),
+    busy: (c) => !V.ui.tenantDirectoryReadOnly?.() && (c.rows.some((r) => model.isActive(r.binding.deployment)) || orderActive(c.issueJob)),
     render(c, route = {}) {
+      if (V.ui.tenantDirectoryReadOnly?.()) return html`${title(c.name, c.names.join(', '))}
+        ${panel('Certificate details', facts([
+          ['Access', 'Read only'], ['Status', c.deleted ? 'Deleted permanently' : c.archived ? 'Archived' : V.ui.certificateStatus(c)],
+          ['CA profile', c.caProfile], ['Environment', environment(c.environment)],
+          ['Renewal', c.archived ? 'Stopped' : V.ui.certificateSchedule(c)], ['Bindings', c.totalBindings],
+        ]))}
+        ${panel('Versions', c.versions.length ? table(['Version', 'Issued', 'Valid until', 'SHA-256 fingerprint'],
+          c.versions.map(v => [v.number, when(v.issuedAt), date(v.notAfter), fingerprint(v.fingerprint)]),
+          'Versions of this certificate') : 'No versions issued.')}`;
       const showACME = c.versions.some((v) => v.ownedAcme || v.acmeRevocation);
       const withdrawal = c.versions.find((v) => v.number === c.currentVersion)?.acmeRevocation;
       if (c.archived) return html`${title(c.name, c.names.join(', '), c.deleted ? '' : html`${certificateRenameAction(c)}${archiveAction(c)}`)}

@@ -193,8 +193,10 @@ func LoadConfig(path string) (Config, error) {
 // Options are the parts that are not configuration.
 type Options struct {
 	// Split opens an already active platform and existing cells. Never read
-	// from configuration; neither the daemon nor offline commands set it.
+	// from configuration. TenantLaunch sets it only for a supervised run.
 	Split    bool
+	initial  *splitStartRequest // offline supervisor, initial generation only
+	live     *liveCheckpoint    // only the supervised service, never an offline writer
 	Clock    clock.Clock
 	Adapters *adapters.Registry
 	// PersistentAdapters construct adapters that need the opened store.
@@ -227,7 +229,10 @@ type App struct {
 	budget        processwork.Budget
 	// splitCells is non-nil only on the platform owner. Child runtimes do
 	// not have a registry or any references to their siblings.
+	splitBase    string // original configured database, before the root takes platform.db
 	splitCells   []*App
+	stateChange  sync.Mutex // per child, never taken by ordinary admissions
+	admission    tenantAdmission
 	sharedBudget *processwork.Budget
 	Issuer       *acme.Issuer
 	Deployer     *deploy.Deployer
@@ -246,11 +251,12 @@ type App struct {
 	configured atomic.Pointer[tls.Certificate]
 	// managed are the certificates VERNIMP issued and selected for the console
 	// (a consumer of type vernimp_console), with their keys in memory.
-	managed   atomic.Pointer[managedSet]
-	managedMu sync.Mutex
-	lock      *instancelock.Lock
-	anchored  atomic.Int64 // sequence number of the head last stored outside the database
-	anchorMu  sync.Mutex
+	managed     atomic.Pointer[managedSet]
+	managedMu   sync.Mutex
+	lock        *instancelock.Lock
+	initialPair *splitStartPair
+	anchored    atomic.Int64 // sequence number of the head last stored outside the database
+	anchorMu    sync.Mutex
 	// pendingHold is guarded by anchorMu. Only a split child can have one.
 	pendingHold *tenantHold
 	// chainAlert stops anchor writes and chain walks. On a split child the
@@ -749,13 +755,56 @@ func (a *App) release() error {
 			a.Platform.Vault.Zero()
 		}
 	}
-	return errors.Join(err, a.lock.Release())
+	return errors.Join(err, a.lock.Release(), a.initialPair.release())
 }
 
 // Run serves a single instance until shutdown or a console address change.
 func (a *App) Run(ctx context.Context, l net.Listener) error {
 	_, err := a.RunUntilReload(ctx, l)
 	return err
+}
+
+// One gate per split run, shared by both listeners. A disconnected
+// HTTP/2 peer can leave a handler running after Server.Shutdown returns.
+// Platform requests and pre-routing callbacks need no tenant admission.
+type runtimeRequests struct {
+	tenantAdmission
+}
+
+// Seal even if busy. A late callback must never enter a former runtime,
+// and an unsuccessful drain is terminal for the process.
+func (g *runtimeRequests) seal() bool {
+	if g == nil {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	idle := !g.closed && g.active == 0
+	g.closed = true
+	return idle
+}
+
+func (g *runtimeRequests) protect(srv *http.Server) {
+	if g == nil {
+		return
+	}
+	next := srv.Handler
+	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !g.enter() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		defer g.leave()
+		next.ServeHTTP(w, r)
+	})
+	cert := srv.TLSConfig.GetCertificate
+	srv.TLSConfig.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if !g.enter() {
+			return nil, tenancy.ErrUnavailable
+		}
+		defer g.leave()
+		return cert(hello)
+	}
 }
 
 // RunUntilReload tells the daemon when a committed console address change
@@ -823,7 +872,12 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 		// refresh path raises an alert; startWorker stays off without a leaf.
 		nextConsole, _ = a.refreshConsoleCertificate(ctx)
 	}
-	worker, workerDone, err := a.startWorker()
+	var requests *runtimeRequests
+	if a.splitCells != nil {
+		requests = &runtimeRequests{}
+	}
+	requests.protect(srv)
+	worker, workerDone, err := a.startWorker(requests)
 	if err != nil {
 		return false, fmt.Errorf("worker listener: %w", err)
 	}
@@ -853,7 +907,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	}
 	served := make(chan error, 1)
 	// The same port answers plain HTTP with a redirect to HTTPS.
-	redirecting := a.redirectListener(l)
+	redirecting := a.redirectListener(l, requests)
 	go func() { served <- srv.ServeTLS(redirecting, "", "") }()
 	consoleDone := served
 	var reload bool
@@ -886,6 +940,9 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	}
 	wg.Wait()
 	stopCell()
+	if !requests.seal() {
+		return false, tenancy.ErrUnavailable
+	}
 	err = errors.Join(err, workerErr)
 	return reload && process.Err() == nil && err == nil, err
 }

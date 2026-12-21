@@ -213,7 +213,7 @@
     const fixed = adapter?.connection;
     const evidence = p.notContactedSinceRestore ? 'Not contacted since restore' : p.deviceIdentity ? 'Identity recorded at contact' : 'Not contacted yet';
     return html`<p>${fixed && p.status === 'ok' ? 'Working' : p.statusDetail || evidence}</p>
-      ${fixed && html`<div class="actions"><a class="button" href="/api/v1/connection-profiles/${encodeURIComponent(p.id)}/credential-certificate" download="vernimp-connection.cer">Download public credential</a>
+      ${fixed && html`<div class="actions">${V.app?.session?.activeTenantId ? V.fileButton('publicCredential', 'Download public credential', { id: p.id }) : html`<a class="button" href="/api/v1/connection-profiles/${encodeURIComponent(p.id)}/credential-certificate" download="vernimp-connection.cer">Download public credential</a>`}
         ${actionButton('Test connection…', { action: 'test-connection', data: { id: p.id } })}
         ${linkButton('Inventory and signing certificate', `#consumers/connections/${encodeURIComponent(p.id)}`)}</div>`}
       ${adapter && !fixed && !adapter.capabilities.async_external_actor && !adapter.capabilities.in_process &&

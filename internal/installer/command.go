@@ -34,6 +34,15 @@ const usage = `Usage: vernimp-installer COMMAND [flags]
                 --rebind-data binds the instance to its data directory after a restore or
                 storage move (service stopped; type the instance ID).
   status        Report installed version, paths, systemd states and drift without writing.
+  tenant-service Install the supervisor drop-in after offline conversion on Linux.
+                 Requires stopped services and disabled triggers. Does not start the service.
+  tenant-upgrade Change an installed tenant service to a newer stable release with the same
+                 units (--archive FILE --expect-sha256 HEX, --signature FILE with signing keys,
+                 --release DIR defaults to the current directory). Run the target's installer.
+                 Requires stopped services, disabled triggers and /srv/vernimp-backup on its
+                 own volume. Rerun the same command to resume. Does not start the service.
+                 --rollback, with the same release and archive, returns an unfinished upgrade
+                 to the old release if the service confirms the way back is still open.
   reconfigure   Change allowed_hosts, public_url, update_repository and device_allow_cidrs
                 (--answers FILE, or a terminal), restarting vernimpd if it is running.
                 --answers also accepts the optional host policy scan_allow_cidrs.
@@ -93,7 +102,7 @@ func (c *command) run(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	f.SetOutput(io.Discard) // Unknown flag values may contain secrets; do not echo them.
 	var release, answerFile, arch, archive, expected, signature, pins, rotation string
-	var force, purge, rebindData, adopt, allowNameFirst, allowDev bool
+	var force, purge, rebindData, adopt, allowNameFirst, allowDev, rollback bool
 	switch name {
 	case "preflight", "install":
 		f.StringVar(&release, "release", ".", "")
@@ -110,7 +119,13 @@ func (c *command) run(ctx context.Context, args []string) error {
 		f.BoolVar(&purge, "purge", false, "")
 	case "repair":
 		f.BoolVar(&rebindData, "rebind-data", false, "")
-	case "status":
+	case "status", "tenant-service":
+	case "tenant-upgrade":
+		f.BoolVar(&rollback, "rollback", false, "")
+		f.StringVar(&release, "release", ".", "")
+		f.StringVar(&archive, "archive", "", "")
+		f.StringVar(&expected, "expect-sha256", "", "")
+		f.StringVar(&signature, "signature", "", "")
 	case "reconfigure":
 		f.StringVar(&answerFile, "answers", "", "")
 		f.BoolVar(&adopt, "adopt", false, "")
@@ -187,6 +202,12 @@ func (c *command) run(ctx context.Context, args []string) error {
 	if name == "status" {
 		return c.status(ctx, i.arch)
 	}
+	if name == "tenant-service" {
+		return c.tenantService(ctx, i)
+	}
+	if name == "tenant-upgrade" {
+		return c.tenantUpgradeCommand(ctx, i, release, archive, expected, signature, rollback)
+	}
 	if name == "reconfigure" {
 		return c.reconfigure(ctx, reconfigureRequest{answers: answerFile, adopt: adopt, terminal: purgeTerminal(c.stdin), allowNameFirst: allowNameFirst})
 	}
@@ -238,6 +259,7 @@ func (c *command) run(ctx context.Context, args []string) error {
 		a = s.Answers
 	}
 	var named settingsAnswers
+	var prepareTenant *bool
 	if answerFile != "" {
 		data, err := c.readAnswersFile(answerFile, i.root)
 		if err != nil {
@@ -246,11 +268,13 @@ func (c *command) run(ctx context.Context, args []string) error {
 		given := struct {
 			*Answers
 			settingsAnswers
+			PrepareTenant *bool `json:"prepare_tenant_service"`
 		}{Answers: &a}
 		if decode(data, &given) != nil {
-			return errors.New("answers must be a JSON object with only listen, allowed_hosts, data_dir, update_repository, device_allow_cidrs and scan_allow_cidrs")
+			return errors.New("answers must be a JSON object with only listen, allowed_hosts, data_dir, update_repository, device_allow_cidrs, scan_allow_cidrs and prepare_tenant_service")
 		}
 		named = given.settingsAnswers
+		prepareTenant = given.PrepareTenant
 	} else if name == "install" && s == nil {
 		if err := c.prompt(&a); err != nil {
 			return err
@@ -258,6 +282,19 @@ func (c *command) run(ctx context.Context, args []string) error {
 	}
 	if err := a.validate(); err != nil {
 		return err
+	}
+	first := s != nil && s.PreparingTenant
+	if prepareTenant != nil {
+		if s != nil && *prepareTenant != first {
+			return errors.New("tenant preparation can be selected only on a fresh installation")
+		}
+		first = *prepareTenant
+	}
+	if first {
+		if a.DataDir != defaultData || s == nil && named.UpdateRepository == nil || named.UpdateRepository != nil && *named.UpdateRepository != "" {
+			return errors.New("tenant preparation requires the standard data directory and an explicitly empty update_repository on first install")
+		}
+		c.say("Preparing for offline tenant conversion. Automatic backups and updates will remain disabled. Stop after creating the administrator, before signing in.\n")
 	}
 	if err := validateSettings(a.config(), freshSet(named)); err != nil {
 		return fmt.Errorf("STOP: %w. Nothing was changed", err)
@@ -279,7 +316,7 @@ func (c *command) run(ctx context.Context, args []string) error {
 		_, err := c.preflight(ctx, i, b, a, named, s, force)
 		return err
 	}
-	return c.install(ctx, i, b, a, named, answerFile != "", force, s)
+	return c.install(ctx, i, b, a, named, answerFile != "", force, s, first)
 }
 
 // judgeInstallNames applies the name rule to a new installation; with ask, a

@@ -239,6 +239,9 @@ func Record(ctx context.Context, tx *sql.Tx, database string, keys *keystore.Key
 		return err
 	}
 	if len(fresh) == 0 {
+		if l.incomplete() {
+			return l.writeTail(path, nil)
+		}
 		return nil
 	}
 	return l.appendIntents(path, instance, keys.Vault, fresh, keys.Clock.Now().UnixMilli())
@@ -493,6 +496,9 @@ func Snapshot(ctx context.Context, snapshot *store.DB, livePath string, v *vault
 	if err != nil {
 		return nil, err
 	}
+	if l.incomplete() {
+		return nil, ErrLedger
+	}
 	if err = l.checkHistory(ctx, snapshot.SQL()); err != nil {
 		return nil, err
 	}
@@ -522,6 +528,9 @@ func CheckPublication(ctx context.Context, tx *sql.Tx, path string, v *vault.Vau
 	}
 	if err := l.checkHistory(ctx, tx); err != nil {
 		return err
+	}
+	if l.incomplete() {
+		return ErrLedger
 	}
 	if !bytes.Equal(l.raw, raw) {
 		return errors.New("a certificate key was deleted while the backup was made; repeat the backup")

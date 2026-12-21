@@ -15,6 +15,7 @@ import (
 )
 
 func TestErasureOnActualStartupAndRestore(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := newInitializedSite(t)
 	a := s.open()

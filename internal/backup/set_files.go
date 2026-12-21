@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -94,6 +95,11 @@ func (s *backupSet) prepared(ctx context.Context, target string) (preparedArchiv
 	if err != nil {
 		return a, err
 	}
+	return s.checkPublication(target, raw)
+}
+
+func (s *backupSet) checkPublication(target, raw string) (preparedArchive, error) {
+	var a preparedArchive
 	if json.Unmarshal([]byte(raw), &a) != nil || !a.Record.Authenticated {
 		return a, errArchive
 	}
@@ -208,12 +214,16 @@ func (s *backupSet) recover(ctx context.Context, m store.BackupSetMember) (bool,
 		if err != nil || ArchiveBasename(m.Archive, id) == "" {
 			return store.ErrConflict
 		}
+		event := a.Record.event(a.Actor, id)
+		if s.update != nil {
+			event.Action = updateArchiveAction
+		}
 		var exists bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM audit_log WHERE action='backup.created' AND object_type='instance' AND object_id=? AND json_extract(detail,'$.name')=?)`, id, m.Archive).Scan(&exists)
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM audit_log WHERE action=? AND object_type='instance' AND object_id=? AND json_extract(detail,'$.name')=?)`, event.Action, id, m.Archive).Scan(&exists)
 		if err != nil || exists {
 			return err
 		}
-		return audit.New(db, s.opt.Clock).AppendTx(ctx, tx, a.Record.event(a.Actor, id))
+		return audit.New(db, s.opt.Clock).AppendTx(ctx, tx, event)
 	})
 	if err != nil {
 		return false, err
@@ -289,32 +299,43 @@ func (m setManifest) encode(v *vault.Vault) ([]byte, error) {
 	return append(body, tag...), nil
 }
 
-// Only the key selector is read from bounded, untrusted JSON. Compare the
-// complete authenticated encoding against the trusted roster, including it.
-func (m setManifest) check(root string, s *backupSet) error {
-	path := filepath.Join(root, m.ID+".vset")
+func readSetManifest(root, id string) ([]byte, error) {
+	if !setIDPattern.MatchString(id) {
+		return nil, errArchive
+	}
+	path := filepath.Join(root, id+".vset")
 	st, err := os.Lstat(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !st.Mode().IsRegular() || st.Size() <= sha256.Size || st.Size() > maxSetManifest {
-		return errArchive
+		return nil, errArchive
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil || !os.SameFile(st, opened) {
-		return errArchive
+		return nil, errArchive
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxSetManifest+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if int64(len(raw)) != st.Size() {
-		return errArchive
+		return nil, errArchive
+	}
+	return raw, nil
+}
+
+// Only the key selector is read from bounded, untrusted JSON. Compare the
+// complete authenticated encoding against the trusted roster, including it.
+func (m setManifest) check(root string, s *backupSet) error {
+	raw, err := readSetManifest(root, m.ID)
+	if err != nil {
+		return err
 	}
 	var header struct {
 		KeyVersion uint32 `json:"keyVersion"`
@@ -438,6 +459,11 @@ func (s *backupSet) pruneTenant(ctx context.Context, t store.Tenant) error {
 	var survivorPath string
 	var errs []error
 	for _, item := range history {
+		// An update member is neither a deletion candidate nor a survivor
+		// that could justify deleting the last ordinary backup.
+		if strings.HasPrefix(item.SetID, updateSetPrefix) {
+			continue
+		}
 		if survivor != nil && int64(now.Sub(item.Finished)/(24*time.Hour)) < int64(t.BackupRetentionDays) {
 			continue
 		}

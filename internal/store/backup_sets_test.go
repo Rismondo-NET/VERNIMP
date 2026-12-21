@@ -7,6 +7,7 @@ import (
 )
 
 func TestBackupSetIntentAndRetentionHistory(t *testing.T) {
+	t.Parallel()
 	db := platformFixture(t)
 	ctx, q := t.Context(), db.SQL()
 	begin := func(id string) error {

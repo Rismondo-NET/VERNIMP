@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
@@ -32,6 +33,8 @@ type backupSet struct {
 	installation       *vault.Vault
 	instance, id, plan string
 	record             Record
+	update             *UpdateSetOptions // nil for ordinary backups
+	alreadyComplete    bool
 }
 
 const platformTarget = "platform"
@@ -46,6 +49,7 @@ var errSetRetention = errors.New("backup set retention failed")
 type setPlan struct {
 	Instance, Destination, Server, Roster, Generations, Keys string
 	KeyVersion                                               uint32
+	Update                                                   string `json:",omitempty"`
 }
 
 func planChange(old, next string) string {
@@ -71,13 +75,32 @@ func planChange(old, next string) string {
 	}
 }
 
-var setIDPattern = regexp.MustCompile(`^set_[a-f0-9]{24}$`)
+// A separate namespace keeps update archives out of ordinary retention even
+// if the same directory is later used for a scheduled backup.
+const updateSetPrefix = "set_update_"
+
+var setIDPattern = regexp.MustCompile(`^set_([a-f0-9]{24}|update_[a-f0-9]{64})$`)
 var errIncomplete = errors.New("backup set is incomplete")
 
 // Bind the roster to the output root, file generation and wrapped inventory.
 // A retry must not silently switch destination or certify a newer platform
 // without the keys used by a previously published member. No paths in the DB.
 func (s *backupSet) inventory(ctx context.Context, q store.Querier) ([]string, string, error) {
+	root, err := filepath.Abs(s.opt.Out)
+	if err != nil {
+		return nil, "", err
+	}
+	var binding string
+	if s.update != nil {
+		binding, err = s.update.binding(ctx, q)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	return s.inventoryPlan(ctx, q, digest([]byte(root)), binding)
+}
+
+func (s *backupSet) inventoryPlan(ctx context.Context, q store.Querier, destination, binding string) ([]string, string, error) {
 	role, err := store.GetDatabaseRole(ctx, q)
 	if err != nil || role != (store.DatabaseRole{Role: platformTarget}) {
 		return nil, "", store.ErrConflict
@@ -85,10 +108,6 @@ func (s *backupSet) inventory(ctx context.Context, q store.Querier) ([]string, s
 	id, _, err := store.GetInstance(ctx, q)
 	if err != nil || id != s.instance {
 		return nil, "", store.ErrConflict
-	}
-	root, err := filepath.Abs(s.opt.Out)
-	if err != nil {
-		return nil, "", err
 	}
 	rows, err := q.QueryContext(ctx, `SELECT t.id,t.generation,coalesce(k.version,0),coalesce(k.state,''),coalesce(k.wrapping_version,0),k.wrapped_dek,k.ciphertext
  FROM tenants t LEFT JOIN tenant_keys k ON t.id=k.tenant_id WHERE t.state<>'deleted' ORDER BY t.id,k.version`)
@@ -127,8 +146,9 @@ func (s *backupSet) inventory(ctx context.Context, q store.Querier) ([]string, s
 	if err != nil {
 		return nil, "", err
 	}
-	raw, err := json.Marshal(setPlan{Instance: id, Destination: digest([]byte(root)), Server: digest([]byte(s.opt.ServerVersion)),
-		KeyVersion: s.installation.CurrentVersion(), Roster: digest(roster), Generations: digest(gens), Keys: digest(inventory)})
+	plan := setPlan{Instance: id, Destination: destination, Server: digest([]byte(s.opt.ServerVersion)), Update: binding,
+		KeyVersion: s.installation.CurrentVersion(), Roster: digest(roster), Generations: digest(gens), Keys: digest(inventory)}
+	raw, err := json.Marshal(plan)
 	return targets, string(raw), err
 }
 
@@ -142,15 +162,38 @@ func (s *backupSet) begin(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
+	if s.update != nil {
+		// A lost reply after the terminal commit must recover the same set,
+		// not take another snapshot of a possibly changed installation.
+		s.id = updateSetPrefix + digest([]byte(s.update.RequestID))
+		if len(pending) == 0 {
+			prior, err := store.GetBackupSet(ctx, tx, s.id)
+			if err == nil {
+				if prior.State != "complete" {
+					return errIncomplete
+				}
+				s.alreadyComplete = true
+				pending = []store.BackupSet{prior}
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+		}
+	}
 	switch len(pending) {
 	case 0:
-		s.id = store.NewID("set")
+		if s.update == nil {
+			s.id = store.NewID("set")
+		}
 		now := s.opt.Clock.Now()
 		if err := store.CreateBackupSet(ctx, tx, s.id, targets, now); err != nil {
 			return err
 		}
 		return store.BackupIntent(ctx, tx, s.id, "plan", s.instance, plan, now)
 	case 1:
+		// Neither class may adopt or abandon the other's pending run.
+		if s.update != nil && pending[0].ID != s.id || s.update == nil && strings.HasPrefix(pending[0].ID, updateSetPrefix) {
+			return store.ErrConflict
+		}
 		s.id = pending[0].ID
 		want, err := store.LastBackupIntent(ctx, tx, s.id, "plan", s.instance)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -291,7 +334,7 @@ func (s *backupSet) execute(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err = s.platform.Tx(ctx, func(tx *sql.Tx) error { return s.begin(ctx, tx) }); err != nil {
+	if err = s.platform.Tx(ctx, func(tx *sql.Tx) error { return s.begin(ctx, tx) }); err != nil || s.alreadyComplete {
 		return err
 	}
 	s.opt.Progress.say("Backup roster recorded.")
@@ -365,6 +408,24 @@ func (s *backupSet) execute(ctx context.Context) error {
 		return evidenceError(err)
 	}
 	s.opt.Progress.say("Backup set manifest verified.")
+	if s.update != nil {
+		// A rollback snapshot neither heals ordinary backup alerts nor runs
+		// retention, even for the successful members of an incomplete set.
+		err := s.platform.Tx(ctx, func(tx *sql.Tx) error {
+			_, current, err := s.inventory(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if current != s.plan {
+				return store.ErrConflict
+			}
+			return store.FinishBackupSet(ctx, tx, s.id, s.opt.Clock.Now())
+		})
+		if !manifest.Complete {
+			return errors.Join(errIncomplete, err)
+		}
+		return err
+	}
 	var alerts error
 	for _, m := range members {
 		if m.Target == platformTarget {

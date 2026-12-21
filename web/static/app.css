@@ -386,6 +386,39 @@ main:focus,
 .nav-toggle {
   display: none;
 }
+#tenant-context {
+  min-width: 0;
+  margin: 0 8px var(--space-3);
+  overflow-wrap: anywhere;
+}
+#tenant-context button {
+  width: 100%;
+  min-height: 44px;
+  justify-content: space-between;
+  gap: var(--space-2);
+  text-align: start;
+  white-space: normal;
+  background: transparent;
+}
+#tenant-context button:hover {
+  background: var(--hover);
+}
+#tenant-context span {
+  display: block;
+  font-size: var(--type-supporting);
+  font-weight: var(--weight-semibold);
+  color: var(--muted);
+}
+.tenant-registry :is(button, input), #tenant-context a.button,
+.tenant-choice :is(button, select) {
+  min-height: 44px;
+}
+@media (max-width: 700px) {
+  #tenant-context {
+    flex-basis: 100%;
+    margin: 0;
+  }
+}
 nav[aria-label='Main navigation'], .nav-group {
   display: flex;
   flex-direction: column;

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -391,7 +392,7 @@ func TestSetBackupFinishesAfterACrashAtEveryRename(t *testing.T) {
 			t.Fatalf("crash %d: %v", crashAt, err)
 		}
 		must(t, l.set(actionBackup).backup(ctx))
-		if _, err := l.set(actionRestore).readReceipt(); err != nil {
+		if _, err := l.set(actionRestore).readReceipt(t.Context()); err != nil {
 			t.Fatalf("crash %d: %v", crashAt, err)
 		}
 	}
@@ -496,7 +497,7 @@ func TestSetReceiptIsRefusedWhenChanged(t *testing.T) {
 		raw, err := json.Marshal(c)
 		must(t, err)
 		must(t, os.WriteFile(path, raw, 0o600))
-		if _, err := l.set(actionRestore).readReceipt(); !errors.Is(err, errSetReceipt) {
+		if _, err := l.set(actionRestore).readReceipt(t.Context()); !errors.Is(err, errSetReceipt) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		// Even re-signed with the right key, a receipt must have the shapes of a
@@ -506,20 +507,20 @@ func TestSetReceiptIsRefusedWhenChanged(t *testing.T) {
 			signed, err := l.set(actionRestore).sign(c)
 			must(t, err)
 			must(t, os.WriteFile(path, signed, 0o600))
-			if _, err := l.set(actionRestore).readReceipt(); !errors.Is(err, errSetReceipt) {
+			if _, err := l.set(actionRestore).readReceipt(t.Context()); !errors.Is(err, errSetReceipt) {
 				t.Fatalf("%s, signed: %v", name, err)
 			}
 		}
 	}
 	must(t, os.WriteFile(path, good, 0o600))
-	if _, err := l.set(actionRestore).readReceipt(); err != nil {
+	if _, err := l.set(actionRestore).readReceipt(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	// Another installation key does not verify it.
 	raw := make([]byte, 32)
 	_, _ = rand.Read(raw)
 	must(t, os.WriteFile(l.key, fmt.Appendf(nil, "%x", raw), 0o600))
-	if _, err := l.set(actionRestore).readReceipt(); !errors.Is(err, errSetReceipt) {
+	if _, err := l.set(actionRestore).readReceipt(t.Context()); !errors.Is(err, errSetReceipt) {
 		t.Fatalf("another key: %v", err)
 	}
 }
@@ -616,7 +617,7 @@ func TestDiscoverSetReadsTheRegistryAndRefusesWithoutKeys(t *testing.T) {
 	if plan == nil || !slices.Equal(plan.Members, l.plan.Members) {
 		t.Fatalf("plan\n got  %+v\n want %+v", plan, l.plan.Members)
 	}
-	if !l.set(actionBackup).validPlan(*plan) {
+	if !l.set(actionBackup).validPlan(ctx, *plan) {
 		t.Fatal("the discovered plan does not pass its own check")
 	}
 	// The released helper has no key for a member archive: it refuses before
@@ -630,6 +631,151 @@ func TestDiscoverSetReadsTheRegistryAndRefusesWithoutKeys(t *testing.T) {
 	sameTree(t, "refused set backup", tree(t, l.dir))
 	if slices.Contains(capabilities(), CapabilityDatabaseSets) {
 		t.Fatal("the report claims sets while the helper refuses them")
+	}
+}
+
+func TestDiscoverSetDefaultGeneration(t *testing.T) {
+	limitRollback(t)
+	ctx := t.Context()
+	l, ids := splitFiles(t, false, true, "")
+	platform := filepath.Join(l.data, platformFile)
+	db, err := store.OpenExisting(ctx, platform)
+	must(t, err)
+	row, err := store.GetTenant(ctx, db.SQL(), ids[0])
+	must(t, err)
+	must(t, db.Tx(ctx, func(tx *sql.Tx) error {
+		return store.PublishTenantGeneration(ctx, tx, row.ID, 1, 2, row.SchemaVersion)
+	}))
+	now := l.clk.Now()
+	must(t, store.ChangeTenantState(ctx, db.SQL(), ids[1], "active", "suspended", now))
+	gone := store.NewID("tenant")
+	must(t, store.CreateTenant(ctx, db.SQL(), store.Tenant{ID: gone, Name: "Retired", Created: now, SchemaVersion: row.SchemaVersion}))
+	must(t, store.ChangeTenantState(ctx, db.SQL(), gone, "active", "suspended", now))
+	must(t, store.ChangeTenantState(ctx, db.SQL(), gone, "suspended", "deleting", now))
+	must(t, db.Tx(ctx, func(tx *sql.Tx) error {
+		return store.TombstoneTenant(ctx, tx, gone, now.Add(31*24*time.Hour))
+	}))
+	must(t, db.Close())
+	if plan, err := discoverSet(ctx, l.cfg, l.t); plan != nil || !errors.Is(err, errSetMismatch) {
+		t.Fatal("missing generation fell back to the original default")
+	}
+	rel := "tenants/" + row.ID + "/2/cell.db"
+	file := filepath.Join(l.data, filepath.FromSlash(rel))
+	instance := store.NewID("inst")
+	must(t, newMemberDB(ctx, l.clk, file, filepath.Join(l.data, "new-key"), instance))
+	db, err = store.OpenExisting(ctx, file)
+	must(t, err)
+	must(t, store.SetDatabaseRole(ctx, db.SQL(), store.DatabaseRole{Role: "combined"}, store.DatabaseRole{Role: "tenant", TenantID: row.ID, PlatformInstanceID: l.t.Instance}))
+	must(t, db.Close())
+	plan, err := discoverSet(ctx, l.cfg, l.t)
+	must(t, err)
+	for i, m := range l.plan.Members {
+		if m.Tenant == row.ID {
+			l.plan.Members[i].Path, l.plan.Members[i].Instance = rel, instance
+		}
+	}
+	if plan == nil || !slices.Equal(plan.Members, l.plan.Members) || !l.set(actionBackup).validPlan(ctx, *plan) {
+		t.Fatal("expected the current default, suspended sibling and platform only")
+	}
+	bad := setPlan{Version: plan.Version, ID: plan.ID}
+	for _, m := range plan.Members {
+		if m.Tenant == row.ID {
+			continue
+		}
+		if m.Tenant == ids[1] {
+			m.Path = "tenants/" + m.Tenant + "/2/cell.db"
+			must(t, os.MkdirAll(filepath.Dir(filepath.Join(l.data, filepath.FromSlash(m.Path))), 0o700))
+		}
+		bad.Members = append(bad.Members, m)
+	}
+	if l.set(actionRestore).validPlan(ctx, bad) {
+		t.Fatal("a later sibling generation stood in for the missing default")
+	}
+	db, err = store.OpenExisting(ctx, platform)
+	must(t, err)
+	_, err = db.SQL().ExecContext(ctx, `UPDATE tenants SET is_default=0 WHERE id=?`, row.ID)
+	must(t, err)
+	must(t, db.Close())
+	if _, err := discoverSet(ctx, l.cfg, l.t); !errors.Is(err, errSetMismatch) {
+		t.Fatal("configured tenant accepted without registry default")
+	}
+}
+
+func TestSetCellPathKeepsUpdaterLimits(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "custom.db")
+	id := store.NewID("tenant")
+	for _, row := range []store.Tenant{
+		{ID: "cell-000", Default: true, Generation: 1},
+		{ID: id, Default: true, Generation: 0},
+		{ID: id, Generation: 1000000000},
+	} {
+		if row.Generation > 1 {
+			must(t, os.MkdirAll(filepath.Join(filepath.Dir(base), "tenants", id, "1000000000"), 0o700))
+		}
+		if got, err := setCellPath(base, row); got != "" || !errors.Is(err, errSetMismatch) {
+			t.Fatalf("unexpected path %q for %+v", got, row)
+		}
+	}
+}
+
+func TestSetRejectsLinkedDirectory(t *testing.T) {
+	limitRollback(t)
+	ctx := t.Context()
+	l, _ := splitFiles(t, false, true, "")
+	link := func(data string) {
+		dir := filepath.Join(data, "tenants")
+		must(t, os.Rename(dir, dir+"-real"))
+		must(t, os.Symlink(dir+"-real", dir))
+	}
+	link(l.data)
+	if _, err := discoverSet(ctx, l.cfg, l.t); !errors.Is(err, errSetMismatch) {
+		t.Fatal("discovery followed a directory link")
+	}
+	l = newSetLab(t)
+	link(l.data)
+	if err := l.set(actionRestore).rollback(ctx); !errors.Is(err, errSetReceipt) {
+		t.Fatalf("rollback through a directory link: %v", err)
+	}
+}
+
+func TestSetReceiptDefaultGeneration(t *testing.T) {
+	limitRollback(t)
+	ctx := t.Context()
+	l := newSetLab(t)
+	s := l.set(actionRestore)
+	must(t, os.Rename(l.cfg.Database, l.cfg.Database+".held"))
+	r, err := s.readReceipt(ctx) // Original v1 rollback between renames.
+	must(t, err)
+	var id string
+	for i, m := range r.Members {
+		if m.Path == filepath.Base(l.cfg.Database) {
+			id = m.Tenant
+			r.Members[i].Path = "tenants/" + id + "/2/cell.db"
+		}
+	}
+	dir := filepath.Join(l.data, "tenants", id, "2")
+	must(t, os.MkdirAll(dir, 0o700))
+	raw, err := s.sign(r)
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(l.dir, setReceiptFile), raw, 0o600))
+	if _, err := s.readReceipt(ctx); !errors.Is(err, errSetReceipt) {
+		t.Fatal("no evidence for the default in an all-generation roster")
+	}
+	// In the existing combined-file fixture only the retired original needs
+	// a real tenant role. The current default and platform are both absent.
+	must(t, newMemberDB(ctx, l.clk, l.cfg.Database, filepath.Join(l.data, "old-key"), store.NewID("inst")))
+	db, err := store.OpenExisting(ctx, l.cfg.Database)
+	must(t, err)
+	must(t, store.SetDatabaseRole(ctx, db.SQL(), store.DatabaseRole{Role: "combined"}, store.DatabaseRole{Role: "tenant", TenantID: id, PlatformInstanceID: l.t.Instance}))
+	must(t, db.Close())
+	must(t, os.Rename(filepath.Join(l.data, platformFile), filepath.Join(l.data, "platform.held")))
+	must(t, s.rollback(ctx))
+	must(t, s.rollback(ctx))
+	if n := auditCount(t, ctx, filepath.Join(dir, "cell.db"), "update.rollback_restored"); n != 1 {
+		t.Fatalf("new default rollback markers: %d", n)
+	}
+	if n := auditCount(t, ctx, l.cfg.Database, "update.rollback_restored"); n != 0 {
+		t.Fatal("replaced the original default")
 	}
 }
 
@@ -679,6 +825,26 @@ func TestStatusReportIsAddedWithoutChangingTheStatus(t *testing.T) {
 	must(t, err)
 	if read.RequestID != s.RequestID || read.State != s.State || read.Installed != s.Installed || !read.ChangedAt.Equal(s.ChangedAt) || read.Candidate != nil {
 		t.Fatalf("the server's reader sees %+v", read)
+	}
+	status, report, err := updates.ReadStatusWithReport(dir)
+	must(t, err)
+	if status.RequestID != s.RequestID || report == nil || report.Executable != r.Executable || !slices.Equal(report.Capabilities, r.Capabilities) {
+		t.Fatal("status and updater report did not round-trip together")
+	}
+	for _, raw := range []string{`null`, `false`, `{}`, `{"executableSha256":"bad","capabilities":[]}`, `{"executableSha256":"` + r.Executable + `","capabilities":null}`} {
+		broken := append(bytes.Clone(plain[:len(plain)-1]), `,"updater":`+raw+`}`...)
+		must(t, os.WriteFile(filepath.Join(dir, updates.StatusFile), broken, 0o600))
+		status, report, err := updates.ReadStatusWithReport(dir)
+		must(t, err)
+		if report != nil || status.RequestID != s.RequestID || status.State != s.State {
+			t.Fatal("invalid optional report changed status recovery or was accepted")
+		}
+	}
+	must(t, os.WriteFile(filepath.Join(dir, updates.StatusFile), plain, 0o600))
+	legacy, absent, err := updates.ReadStatusWithReport(dir)
+	must(t, err)
+	if absent != nil || legacy.RequestID != s.RequestID {
+		t.Fatal("legacy status must not attest updater capabilities")
 	}
 	var wire struct {
 		Updater Report `json:"updater"`

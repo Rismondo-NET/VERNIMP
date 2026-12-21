@@ -118,6 +118,18 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	// Preparation belongs only to this fixture, never to a combined world.
 	const tenantSwitch = "POST /api/v1/session/switch"
 	w.exercised[tenantSwitch] = exerciseTenantSession(t).exercised[tenantSwitch]
+	const create = "POST " + tenantCreateURL
+	w.exercised[create] = exerciseTenantCreate(t).exercised[create]
+	stateKey := "POST " + tenantStateURL
+	w.exercised[stateKey] = exerciseTenantState(t).exercised[stateKey]
+	saml := exerciseTenantSAMLConfiguration(t)
+	for _, key := range []string{"GET " + tenantSAMLURL, "POST " + tenantSAMLURL} {
+		w.exercised[key] = saml.exercised[key]
+	}
+	registry := exerciseTenantRegistry(t)
+	for _, key := range []string{"GET /api/v1/tenants", "POST /api/v1/tenants/rename", "POST /api/v1/tenants/retention"} {
+		w.exercised[key] = registry.exercised[key]
+	}
 
 	for _, r := range httpapi.Routes() {
 		if strings.HasPrefix(r.Path, "/worker/") {

@@ -105,6 +105,14 @@ func ListTenants(ctx context.Context, q Querier) ([]Tenant, error) {
 	return platformList(ctx, q, scanTenant, `SELECT `+tenantCols+` FROM tenants ORDER BY id`)
 }
 
+func ChangeTenantRetention(ctx context.Context, tx *sql.Tx, id string, previous, next int) error {
+	if previous < 0 || next < 0 || previous == next {
+		return ErrConflict
+	}
+	return platformChange(tx.ExecContext(ctx, `UPDATE tenants SET backup_retention_days=nullif(?,0)
+		WHERE id=? AND coalesce(backup_retention_days,0)=? AND state IN ('active','suspended')`, next, id, previous))
+}
+
 func SetTenantRetention(ctx context.Context, q Querier, id string, days int) error {
 	return platformChange(q.ExecContext(ctx, `UPDATE tenants SET backup_retention_days=nullif(?,0) WHERE id=?`, days, id))
 }
@@ -148,4 +156,10 @@ func TombstoneTenant(ctx context.Context, tx *sql.Tx, id string, now time.Time) 
 		}
 	}
 	return nil
+}
+
+// RenameTenant compares the displayed spelling exactly, even though the unique
+// name constraint is case insensitive. A stale page must not overwrite a rename.
+func RenameTenant(ctx context.Context, tx *sql.Tx, id, previous, next string) error {
+	return platformChange(tx.ExecContext(ctx, `UPDATE tenants SET name=? WHERE id=? AND name COLLATE BINARY=? AND state IN ('active','suspended')`, next, id, previous))
 }

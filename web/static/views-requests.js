@@ -732,7 +732,7 @@
         : !req.progress || req.progress === 'issued' ? 'Issued. Binding and delivery still require a separate action.'
         : 'Progress applies to the destination linked to this request.'}
         ${req.state === 'done' && req.consumerId && req.certificateId && ui.may('manage') && continuation(req)}</p>`}
-      ${req.canDownload && html`<p><a class="button primary" href="${requestPath(req.id)}" download>Download certificate and chain</a></p>`}
+      ${req.canDownload && html`<p>${V.app?.session?.activeTenantId ? V.fileButton('requestChain', 'Download certificate and chain', { id: req.id, primary: true }) : html`<a class="button primary" href="${requestPath(req.id)}" download>Download certificate and chain</a>`}</p>`}
       ${req.canReview && html`<form id="review-request" aria-labelledby="modal-title">
         ${options.disabled && html`<p class="notice" role="status" tabindex="-1">${paused} You can still reject this request.</p>`}
         <div class="field"><label for="request-reason">Rejection reason</label>

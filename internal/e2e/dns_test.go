@@ -723,10 +723,6 @@ func TestDNSProfileTestCleanupBlocksChanges(t *testing.T) {
 	}
 }
 
-func TestDNSProfileTestUnknownAndDeferredCleanup(t *testing.T) {
-	exerciseDNSCleanup(t)
-}
-
 func exerciseDNSCleanup(t *testing.T) *world {
 	w := dnsWorld(t)
 	p := w.cfDNS("lab", "cf.example.test")

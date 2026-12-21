@@ -15,6 +15,12 @@
     bootstrap: ['POST', '/api/v1/bootstrap'],
     session: ['GET', '/api/v1/session'],
     signIn: ['POST', '/api/v1/session'],
+    switchTenant: ['POST', '/api/v1/session/switch'],
+    tenants: ['GET', '/api/v1/tenants'],
+    createTenant: ['POST', '/api/v1/tenants/create'],
+    renameTenant: ['POST', '/api/v1/tenants/rename'],
+    setTenantState: ['POST', '/api/v1/tenants/state'],
+    setTenantRetention: ['POST', '/api/v1/tenants/retention'],
     signOut: ['DELETE', '/api/v1/session'],
     setupGuide: ['GET', '/api/v1/setup-guide'],
     saveSetupGuide: ['PUT', '/api/v1/setup-guide'],
@@ -321,6 +327,49 @@
   const ANONYMOUS = new Set(['health', 'bootstrap', 'signIn', 'session', 'authOptions', 'submitDeviceRequest', 'deviceRequestOptions']);
   // Calls whose success answer is a DER certificate, not JSON.
   const BINARY = new Set(['connectionCertificate', 'preparedConnectionCertificate']);
+
+  // Split-mode exports are reads only. Never dispatch an action name or URL from the DOM.
+  const files = new Map([
+    ['inventoryCSV', ['/api/v1/reports/certificates?format=csv', 'text/csv', 'vernimp-certificates.csv']],
+    ['inventoryJSON', ['/api/v1/reports/certificates?format=json', 'application/json', 'vernimp-certificates.json']],
+    ['complianceCSV', ['/api/v1/reports/certificates?view=compliance&format=csv', 'text/csv', 'vernimp-compliance.csv']],
+    ['compliancePrint', ['/api/v1/reports/certificates?view=compliance&format=html', 'text/html']],
+    ['expiryICS', ['/api/v1/reports/expiry.ics', 'text/calendar', 'vernimp-expiry.ics']],
+    ['historyCSV', ['/api/v1/reports/certificates?view=history&format=csv', 'text/csv', 'vernimp-live-checks.csv']],
+    ['historyPrint', ['/api/v1/reports/certificates?view=history&format=html', 'text/html']],
+    ['auditCSV', ['/api/v1/reports/audit?format=csv', 'text/csv', 'vernimp-audit.csv']],
+    ['auditJSONL', ['/api/v1/reports/audit?format=jsonl', 'application/x-ndjson', 'vernimp-audit.jsonl']],
+    ['requestChain', ['/api/v1/requests/{id}/certificate-chain', 'application/x-pem-file', 'certificate-chain.pem']],
+    ['caCSR', ['/api/v1/issuing-cas/{id}/csr', 'application/x-pem-file', 'vernimp-ca.csr.pem']],
+    ['caCRT', ['/api/v1/issuing-cas/{id}/publications/{generation}.crt', 'application/pkix-cert', 'vernimp-ca.crt']],
+    ['caCRL', ['/api/v1/issuing-cas/{id}/publications/{generation}.crl', 'application/pkix-crl', 'vernimp-ca.crl']],
+    ['publicCredential', [ENDPOINTS.connectionCertificate[1], 'application/pkix-cert', 'vernimp-connection.cer']],
+    ['nextCredential', [ENDPOINTS.preparedConnectionCertificate[1], 'application/pkix-cert', 'vernimp-connection-prepared.cer']],
+  ]);
+
+  async function readFileResponse(response, file, delivered) {
+    const [, type, filename] = file;
+    const invalid = () => new ApiError('The server did not return the requested file.', { status: response.status });
+    if (response.status !== 200 || response.headers.get('Content-Type')?.split(';')[0] !== type || !response.body ||
+        (filename && !/^attachment;/i.test(response.headers.get('Content-Disposition') || ''))) throw invalid();
+    const reader = response.body.getReader();
+    const parts = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { value, done } = delivered(await reader.read());
+        if (done) break;
+        size += value.byteLength;
+        if (size > (filename ? 32 : 4) * 1024 * 1024) throw invalid();
+        parts.push(value);
+      }
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+    if (!size) throw invalid();
+    const blob = new Blob(parts, { type });
+    return filename ? { filename, blob } : { report: delivered(await blob.text()) };
+  }
   // While the root updater holds the platform, the server answers every call except health, the update
   // status and the stored expiry warnings with this plain-text 503 (internal/app/updates.go).
   const HOLD_TEXT = /platform update in progress/i;
@@ -330,7 +379,13 @@
 
   let csrfToken = '';
   let sample = null; // a function (name, params, body) -> data, set only by explicit sample mode
-  const listeners = { unauthorized: [] };
+  const listeners = { unauthorized: [], tenantChanged: [] };
+  function tenantChanged() {
+    const error = new ApiError('The active tenant changed. Reload this tab.', { status: 409 });
+    error.code = 'tenant_changed';
+    listeners.tenantChanged.forEach((f) => f(error));
+    return error;
+  }
 
   class ApiError extends Error {
     /**
@@ -401,23 +456,60 @@ ${JSON.stringify(body)}`);
   }
 
   /**
-   * @param {keyof typeof ENDPOINTS} name
+   * @param {keyof typeof ENDPOINTS | 'tenantFile'} name
    * @param {{params?: Record<string, string>, body?: unknown, idempotencyKey?: string, signal?: AbortSignal}} [options]
    */
   async function call(name, { params = {}, body, idempotencyKey, signal } = {}) {
-    const [method, template] = ENDPOINTS[name];
+    const file = name === 'tenantFile' && files.get(params.kind);
+    if (name === 'tenantFile' && (!file || sample || !V.app?.session?.activeTenantId || V.app.expired || body !== undefined ||
+        (file[0].includes('{id}') && !/^[a-z0-9_-]+$/i.test(params.id || '')) ||
+        (file[0].includes('{generation}') && !/^[1-9]\d*$/.test(params.generation || ''))))
+      throw new ApiError('This download is not available.', { status: 400 });
+    const [method, template] = file ? ['GET', file[0]] : ENDPOINTS[name];
+    if (V.app?.session?.tenantDirectoryReadOnly === true && !V.app.expired) {
+      if (!['session', 'signOut', 'switchTenant', 'certificates'].includes(name) &&
+          !(name === 'certificate' && /^[a-z0-9_-]+$/i.test(params.id || '')) &&
+          !(name === 'tenants' && V.app.session.platformAdmin === true))
+        throw new ApiError('This page is not available.', { status: 403 });
+    } else if (['tenants', 'renameTenant', 'createTenant', 'setTenantState', 'setTenantRetention'].includes(name) && !V.ui.canManageTenants())
+      throw new ApiError('This page is not available.', { status: 403 });
+    if (name === 'setTenantState' && (!body?.id || body.id === V.app.session.activeTenantId ||
+        !(body.previousState === 'active' && body.state === 'suspended' ||
+          body.previousState === 'suspended' && body.state === 'active')))
+      throw new ApiError('Choose another tenant and review its status.', { status: 400 });
     if (sample) {
       if (method !== 'GET')
         throw new ApiError('Sample data: nothing was sent and nothing changed.', { sample: true });
       return sample(name, params);
     }
-    const url = template.replace(/\{(\w+)\}/g, (_, key) => encodeURIComponent(params[key]));
+    // Assert the page that initiated the request, never a form value or the destination.
+    const shown = V.app?.session;
+    const tenant = shown?.activeTenantId;
+    const stopped = () => new ApiError('This page is no longer active. Reload the console.', { status: 409 });
+    if (V.app?.tenantClosed) throw stopped();
+    const delivered = (answer) => {
+      if (name !== 'switchTenant' && (V.app?.tenantClosed || (tenant && shown !== V.app?.session))) throw stopped();
+      return answer;
+    };
+    if (name === 'switchTenant' && (!tenant || body?.tenantId === tenant || !shown.tenantIds?.includes(body?.tenantId)))
+      throw new ApiError('Choose another available tenant.', { status: 400 });
+    let url = template.replace(/\{(\w+)\}/g, (_, key) => encodeURIComponent(params[key]));
+    if (file && /^(history|audit)/.test(params.kind)) {
+      for (const key of ['from', 'to']) {
+        if (!params[key]) continue;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(params[key])) throw new ApiError('Check the date range.', { status: 400 });
+        url += '&' + key + '=' + encodeURIComponent(params[key]);
+      }
+    }
+    if (name === 'session' && params.linkHint) url += '?linkHint=' + encodeURIComponent(params.linkHint);
     if (location.protocol === 'file:')
       throw new ApiError('The console was opened from disk, so there is no server to ask.', { unreachable: true });
 
     const download = name === 'downloadBundle' || name === 'downloadManualCSR';
-    const headers = { Accept: download ? '*/*' : 'application/json' };
+    const headers = { Accept: file || download ? '*/*' : 'application/json' };
     if (csrfToken) headers[CSRF_HEADER] = csrfToken;
+    if (tenant && (!ANONYMOUS.has(name) || (name === 'session' && !V.app.expired)))
+      headers['X-VERNIMP-Tenant'] = tenant;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
 
@@ -434,22 +526,24 @@ ${JSON.stringify(body)}`);
         redirect: 'error',
         signal: signal && AbortSignal.any ? AbortSignal.any([signal, timeout]) : timeout,
       });
+      if (file && response.ok) return delivered(await readFileResponse(response, file, delivered));
       if (BINARY.has(name) && response.ok && response.headers.get('Content-Type')?.split(';')[0] === 'application/pkix-cert')
-        return await response.arrayBuffer();
+        return delivered(await response.arrayBuffer());
       if (download && response.ok) {
         const contentType = response.headers.get('Content-Type')?.split(';')[0];
         if (contentType === 'multipart/form-data' && name === 'downloadBundle') {
           const parts = await response.formData();
           const bundle = parts.get('bundle');
           const password = parts.get('password');
-          if (bundle instanceof File && typeof password === 'string') return { bundle, filename: bundle.name, password };
+          if (bundle instanceof File && typeof password === 'string') return delivered({ bundle, filename: bundle.name, password });
         } else if (['application/x-pem-file', 'application/x-pkcs12', 'application/pkix-cert'].includes(contentType)) {
           const filename = /filename="([a-z0-9._-]+)"/i.exec(response.headers.get('Content-Disposition') || '')?.[1];
-          if (filename) return { bundle: await response.blob(), filename };
+          if (filename) return delivered({ bundle: await response.blob(), filename });
         }
       }
-      text = await response.text();
-    } catch {
+      text = delivered(await response.text());
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
       // No complete answer. For a write this means the outcome is unknown.
       throw new ApiError('The VERNIMP server did not answer.', { unreachable: true });
     }
@@ -459,6 +553,12 @@ ${JSON.stringify(body)}`);
     if (response.ok && response.status !== 204 &&
         ['deleteCertificateTemplate', 'setBindingEndpoints', 'acknowledgeCT', 'undoCTAcknowledgement', 'clearAlerts'].includes(name))
       throw new ApiError('The server did not confirm the change. Reload the item to check its state.', { status: response.status });
+    if (response.ok && name === 'setTenantRetention' && response.status !== 200)
+      throw new ApiError('Backup retention change not confirmed.', { status: response.status });
+    if (response.ok && name === 'setTenantState' && response.status !== 200)
+      throw new ApiError('Tenant status change not confirmed.', { status: response.status });
+    if (response.ok && name === 'createTenant' && response.status !== 201)
+      throw new ApiError('Tenant creation not confirmed.', { status: response.status });
     if (response.ok && response.status !== 200 && (name === 'stopDeployment' || name === 'retireDeployment'))
       throw new ApiError('The server did not confirm the delivery and job.', { status: response.status });
     if (text) {
@@ -472,6 +572,7 @@ ${JSON.stringify(body)}`);
       }
     }
     if (!response.ok) {
+      if (response.status === 409 && data?.code === 'tenant_changed') throw tenantChanged();
       const error = new ApiError(
         (typeof data?.error === 'string' && data.error) || `The server answered ${response.status}.`,
         { status: response.status, retryAfter: retryAfterSeconds(response.headers.get('Retry-After')), cause: data?.cause && typeof data.cause === 'object' ? data.cause : null },
@@ -483,12 +584,16 @@ ${JSON.stringify(body)}`);
     }
     // A login in another tab replaces the browser cookie. Never bring its
     // confirmation choice or CSRF token into a shell for the previous login.
-    const shown = V.app?.session;
+    if (name === 'session' && shown && !V.app.expired && tenant !== data?.activeTenantId)
+      throw tenantChanged();
     if (name === 'session' && shown && !V.app.expired &&
         (shown.csrfToken !== data?.csrfToken || shown.user?.id !== data?.user?.id ||
-          shown.user?.role !== data?.user?.role || shown.user?.source !== data?.user?.source))
+          shown.user?.role !== data?.user?.role || shown.user?.source !== data?.user?.source ||
+          shown.platformAdmin !== data?.platformAdmin ||
+          (shown.tenantDirectoryReadOnly === true) !== (data?.tenantDirectoryReadOnly === true)))
       throw new ApiError('Your sign-in changed. Reload this tab and review the action again.', { status: 409 });
-    if (typeof data?.csrfToken === 'string') csrfToken = data.csrfToken;
+    // A switch retires this document. Only the next document may use the replacement token.
+    if (name !== 'switchTenant' && typeof data?.csrfToken === 'string') csrfToken = data.csrfToken;
     // The server answered a repeat of a create with what it answered the first time. It is a success,
     // and callers that would say "added" a second time can tell: result.replayed.
     if (data && typeof data === 'object' && response.headers.get('Idempotent-Replay') === 'true')

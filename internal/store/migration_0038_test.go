@@ -149,9 +149,9 @@ const adcsMigrationFixture = `
 	VALUES('adcs_job','adcs-agent','adcs_key',X'010203','pending',42,1,2,30,10,20);
 `
 
-func migrationFixtures(t *testing.T, db *DB, sql string) {
+func migrationFixtures(t *testing.T, db *DB, sql string, args ...any) {
 	t.Helper()
-	if _, err := db.SQL().ExecContext(t.Context(), sql); err != nil {
+	if _, err := db.SQL().ExecContext(t.Context(), sql, args...); err != nil {
 		t.Fatal(err)
 	}
 }

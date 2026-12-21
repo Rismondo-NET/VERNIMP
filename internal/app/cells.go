@@ -8,14 +8,13 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cellpath"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/edge"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
@@ -37,23 +36,49 @@ const cellUnavailable = "tenant_unavailable"
 
 // Split startup never creates a file, installs a migration, or establishes a
 // new proof. Those are decisions of the offline provisioning/activation step.
-func openLinked(ctx context.Context, path string, want store.DatabaseRole, keys *keystore.Keystore) (*store.DB, *instancelock.Lock, error) {
+func openLinked(ctx context.Context, path string, want store.DatabaseRole, keys *keystore.Keystore, first *splitStartPair) (*store.DB, *instancelock.Lock, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return nil, nil, tenancy.ErrUnavailable
 	}
-	lock, err := instancelock.Acquire(path + ".lock")
-	if err != nil {
+	var lock *instancelock.Lock
+	if first == nil {
+		lock, err = instancelock.Acquire(path + ".lock")
+		if err != nil {
+			return nil, nil, tenancy.ErrUnavailable
+		}
+	} else if !first.matches(path, info) {
 		return nil, nil, tenancy.ErrUnavailable
 	}
-	db, err := store.OpenExisting(ctx, path)
+	// Under the instance lock, reject aliases and substituted parents
+	// before SQLite can create sidecars. Close this handle before opening
+	// SQLite so it cannot release process-wide POSIX locks on the database.
+	file, err := os.Open(path)
+	if err != nil {
+		_ = lock.Release()
+		return nil, nil, tenancy.ErrUnavailable
+	}
+	opened, statErr := file.Stat()
+	valid := statErr == nil && os.SameFile(info, opened) && instancelock.OfflineFileMatches(path, file)
+	if file.Close() != nil || !valid {
+		_ = lock.Release()
+		return nil, nil, tenancy.ErrUnavailable
+	}
+	var db *store.DB
+	if first != nil && first.live != nil {
+		db, err = store.OpenGuardedExisting(ctx, path, first.live.beforeCommit)
+	} else {
+		db, err = store.OpenExisting(ctx, path)
+	}
 	if err == nil {
 		role, rerr := store.GetDatabaseRole(ctx, db.SQL())
 		version, verr := store.SchemaVersion(ctx, db.SQL())
 		latest, lerr := store.LatestSchemaVersion()
-		if rerr == nil && role == want && verr == nil && lerr == nil && version == latest && requireNoSplitAttempt(ctx, db, false) == nil {
+		if rerr == nil && role == want && verr == nil && lerr == nil && version == latest && checkLinkedStart(ctx, db, path, role, first) == nil {
 			if proved, err := keys.ProveKEK(ctx, db.SQL()); err == nil && proved {
-				return db, lock, nil
+				if now, err := os.Lstat(path); err == nil && now.Mode().IsRegular() && os.SameFile(info, now) {
+					return db, lock, nil
+				}
 			}
 		}
 		_ = db.Close()
@@ -102,8 +127,32 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 		return err
 	}
 	keys := &keystore.Keystore{Vault: v, Clock: opt.Clock}
+	if opt.initial != nil {
+		a.initialPair, err = opt.initial.acquire(ctx, cfg, keys, opt.Version)
+		if err != nil {
+			v.Zero()
+			return err
+		}
+	}
+	if pair := a.initialPair; pair != nil && pair.beforeWriters != nil {
+		// Local configuration validation has completed. Check the same
+		// loaded key that will serve the platform before opening any writer.
+		authorize := pair.beforeWriters
+		pair.beforeWriters = nil
+		if authorize(keys) != nil {
+			v.Zero()
+			return tenancy.ErrUnavailable
+		}
+	}
+	if opt.live != nil {
+		if !opt.live.initialize(ctx, a.initialPair, v) {
+			v.Zero()
+			return tenancy.ErrUnavailable
+		}
+		a.initialPair.live = opt.live
+	}
 	platformPath := filepath.Join(filepath.Dir(cfg.Database), "platform.db")
-	db, lock, err := openLinked(ctx, platformPath, store.DatabaseRole{Role: "platform"}, keys)
+	db, lock, err := openLinked(ctx, platformPath, store.DatabaseRole{Role: "platform"}, keys, a.initialPair)
 	if err != nil {
 		v.Zero()
 		return err
@@ -114,11 +163,25 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	journals := make(map[string]audit.TenantJournal)
 	p.Audit.BindTenantJournals(journals)
 	a.Platform, a.lock = p, lock
+	a.splitBase = cfg.Database
 	a.Config.Database = platformPath
 	a.splitCells = make([]*App, 0)
 	// The root borrows platform fields only for installation TLS and anchor
 	// maintenance. It is not registered, and has no tenant service database.
 	a.Cell = &tenancy.Cell{DB: db, Keys: keys, Audit: p.Audit, Service: &lifecycle.Service{Clock: opt.Clock}}
+	// A platform activation precedes the original cell's terminal commit.
+	// Do not let ordinary per-cell quarantine turn a pending conversion into
+	// a running platform. Only the offline coordinator can verify the pair.
+	// No verified directory completion protocol yet. Guest creation and its
+	// unreconciled denial commit together, before the separate handoff receipt.
+	// Neither a later denial nor a cell event releases this startup barrier.
+	var allowedActivation string
+	if a.initialPair != nil {
+		allowedActivation = a.initialPair.activationHash
+	}
+	if !splitPlatformReady(ctx, db.SQL(), allowedActivation) {
+		return tenancy.ErrUnavailable
+	}
 	if err := a.verifySplitAudit(ctx); err != nil {
 		return err
 	}
@@ -132,9 +195,12 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	}
 	hasDefault := false
 	for _, row := range rows {
+		if row.Default && a.initialPair != nil && (row.State != "active" || row.Generation != 1 || row.ID != a.initialPair.tenant) {
+			return tenancy.ErrUnavailable
+		}
 		hasDefault = hasDefault || row.Default
 	}
-	if !hasDefault {
+	if !hasDefault || opt.initial != nil && len(rows) != 1 || a.initialPair != nil && !a.initialPair.matchesRegistry(cfg.Database, rows) {
 		return tenancy.ErrUnavailable
 	}
 	p.Auth = authn.NewPlatform(db, opt.Clock, p.Audit)
@@ -145,7 +211,7 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 		return err
 	}
 	publicURL := effectiveConsoleURL(cfg, defaultURL, selected, saved)
-	a.API = &httpapi.Server{Service: a.Service, Auth: p.Auth, Audit: p.Audit, Clock: opt.Clock, Log: opt.Log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, PublicURL: publicURL, Static: dirFS(cfg.StaticDir), Brand: dirFS(cfg.BrandDir)}
+	a.API = &httpapi.Server{Service: a.Service, Auth: p.Auth, Audit: p.Audit, Clock: opt.Clock, Log: opt.Log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, PublicURL: publicURL, MigratedConsole: a.initialPair != nil}
 	a.API.MetricsScrape = metrics.Process(db, opt.Clock, p.Audit, a.API.RefuseMetrics)
 	a.API.MessageHint = func(id string) (string, error) {
 		digest, err := v.MAC("notification tenant hint v1", []byte(id))
@@ -172,12 +238,18 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 		}
 		child, err := a.openCell(ctx, opt, cfg, instance, row, envs, scan, defaultURL, publicURL)
 		if err != nil {
+			if a.initialPair != nil {
+				return tenancy.ErrUnavailable
+			}
 			if err := p.Audit.RaiseAlert(ctx, db.SQL(), "tenant", row.ID, cellUnavailable, "The tenant failed its startup checks. Check the database, key and audit head, then restart the service."); err != nil {
 				return err
 			}
 			continue
 		}
 		a.splitCells = append(a.splitCells, child)
+		if a.initialPair != nil && !row.Default {
+			a.initialPair.added[child.DB.Path()].fresh = false
+		}
 		cells = append(cells, child.Cell)
 		if err := p.Audit.CloseAlert(ctx, db.SQL(), "tenant", row.ID, cellUnavailable); err != nil {
 			return err
@@ -189,29 +261,28 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	}
 	for _, child := range a.splitCells {
 		journals[string(child.ID)] = audit.TenantJournal{Writer: child.Audit, Generation: child.Generation, Default: child.Default,
-			Ready: func() bool { return !a.chainAlert.Load() && !child.chainAlert.Load() }}
+			Ready: func() bool { return !a.chainAlert.Load() && !child.chainAlert.Load() && child.admission.open() }}
 	}
-	a.API.SessionCell = edge.Sessions(a.registry)
+	a.API.PrepareTenant = a.prepareTenant
+	a.API.SplitRequest = a.splitRequest
+	a.API.TenantTransition = a.tenantTransition
+	a.API.SessionCell = a.admitSession(edge.Sessions(a.registry))
+	if a.initialPair != nil {
+		a.API.SignIn = &authn.Federation{Service: p.Auth, Keys: p.Keys, RedirectURI: signInRedirect(publicURL, cfg)}
+		a.API.SplitSAML = a.signInPlatformSAML
+	}
 	return a.writeAnchor(ctx)
 }
 
-var cellComponent = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,127}$`)
-
-func cellPath(base string, row store.Tenant) (string, error) {
-	if !cellComponent.MatchString(row.ID) || !filepath.IsLocal(row.ID) || row.ID == string(tenancy.Combined) || row.Generation < 1 {
-		return "", tenancy.ErrUnavailable
-	}
-	if row.Default && row.Generation == 1 {
-		return base, nil
-	}
-	dir := filepath.Dir(base)
-	for _, component := range []string{"tenants", row.ID, strconv.Itoa(row.Generation)} {
-		dir = filepath.Join(dir, component)
-		if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return "", tenancy.ErrUnavailable
-		}
-	}
-	return filepath.Join(dir, "cell.db"), nil
+func splitPlatformReady(ctx context.Context, q store.Querier, allowedActivation string) bool {
+	var blocked bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.audit_log
+		WHERE typeof(action)<>'text' OR (action='platform.activated' AND (?1='' OR hash IS NOT ?1)) OR action IN (?,?)
+		OR (action='session.sign_in' AND actor='anonymous' AND outcome=? AND object_id='' AND json_extract(detail,'$.cell')='unreconciled'
+			AND EXISTS(SELECT 1 FROM main.audit_log created WHERE created.seq=audit_log.seq-1
+				AND created.action='user.created' AND json_extract(created.detail,'$.by')=?)))`,
+		allowedActivation, authn.SAMLRevocationAction, authn.SAMLGuestPreparedAction, audit.OutcomeDenied, authn.SourceDirectory).Scan(&blocked)
+	return err == nil && !blocked
 }
 
 func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance string, row store.Tenant, envs authz.Environments, scan netguard.AddressList, defaultURL, publicURL string) (*App, error) {
@@ -223,9 +294,9 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 	if err != nil || row.SchemaVersion != latest {
 		return nil, tenancy.ErrUnavailable
 	}
-	path, err := cellPath(cfg.Database, row)
+	path, err := cellpath.CellPath(cfg.Database, row)
 	if err != nil {
-		return nil, err
+		return nil, tenancy.ErrUnavailable
 	}
 	networks, err := store.LoadTenantNetworks(ctx, p.DB.SQL(), row.ID)
 	if err != nil || networks.Unrestricted() != row.Default {
@@ -238,7 +309,7 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 	}
 	keys := &keystore.Keystore{Vault: v, Clock: opt.Clock}
 	want := store.DatabaseRole{Role: "tenant", TenantID: row.ID, PlatformInstanceID: instance}
-	db, lock, err := openLinked(ctx, path, want, keys)
+	db, lock, err := openLinked(ctx, path, want, keys, a.initialPair)
 	if err != nil {
 		v.Zero()
 		return nil, err
@@ -261,7 +332,7 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 	}()
 	platformAlert := &a.chainAlert
 	c.Available = func() bool {
-		if platformAlert.Load() || b.chainAlert.Load() {
+		if platformAlert.Load() || b.chainAlert.Load() || !b.admission.open() {
 			return false
 		}
 		t, err := store.GetTenant(context.Background(), p.DB.SQL(), row.ID)
@@ -277,6 +348,9 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 		return nil, err
 	}
 	if err := b.Audit.ReplayExits(ctx, p.DB.SQL(), row.ID); err != nil {
+		return nil, err
+	}
+	if err := b.Audit.ReplayTenantStates(ctx, p.DB.SQL(), row.ID, row.Generation); err != nil {
 		return nil, err
 	}
 	if a.API.AgentIndex != nil {
@@ -329,7 +403,10 @@ func (a *App) bindCellAgents(ctx context.Context, b *App, opt Options) error {
 	b.Engine.Register(workerchan.PreflightJobKind, ch.PreflightHandler())
 	b.Approvals.Preflights = ch
 	if opt.WorkerDNS != nil {
-		b.Issuer.DNS = dnsprovider.NewRegistry(append(opt.DNS.Definitions(), opt.WorkerDNS(ch, b.Engine))...)
+		defs := append(opt.DNS.Definitions(), opt.WorkerDNS(ch, b.Engine))
+		// Rebuilding from the installation options must preserve the same
+		// identity restrictions and challenge journal as wireCell.
+		b.Issuer.DNS = dnsprovider.NewRegistry(defs...).ForTenant(b.Default).WithChallengeJournal(b.DB.SQL())
 		svc.DNS = b.Issuer.DNS
 		ch.CheckDNSPolicy = func(p store.DNSProfile) error {
 			d, err := svc.DNS.Lookup(p.Provider)

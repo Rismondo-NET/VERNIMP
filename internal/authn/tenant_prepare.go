@@ -17,6 +17,20 @@ import (
 // immutable identity commits with the grants and is the completion marker.
 // Retrying must not recreate a grant removed after the first successful run.
 func (s *Service) PrepareTenantAccess(ctx context.Context, id, name string) error {
+	return s.prepareTenantAccess(ctx, id, name, "")
+}
+
+// PrepareMigrationAccess is for a fresh offline platform copy only. The caller
+// must bind administratorID to the approved actor. An existing projection
+// requires reconciliation, never a retry or a change of administrator.
+func (s *Service) PrepareMigrationAccess(ctx context.Context, id, name, administratorID string) error {
+	if administratorID == "" {
+		return store.ErrConflict
+	}
+	return s.prepareTenantAccess(ctx, id, name, administratorID)
+}
+
+func (s *Service) prepareTenantAccess(ctx context.Context, id, name, administratorID string) error {
 	err := s.combinedTx(ctx, func(tx *sql.Tx) error {
 		r, err := store.GetDatabaseRole(ctx, tx)
 		if err != nil {
@@ -28,6 +42,15 @@ func (s *Service) PrepareTenantAccess(ctx context.Context, id, name string) erro
 		all, err := store.ListTenants(ctx, tx)
 		if err != nil {
 			return err
+		}
+		if administratorID != "" {
+			var occupied bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tenant_members) OR EXISTS(SELECT 1 FROM tenant_role_mappings)`).Scan(&occupied); err != nil {
+				return err
+			}
+			if occupied || len(all) != 0 {
+				return store.ErrConflict
+			}
 		}
 		if len(all) > 0 {
 			for _, t := range all {
@@ -56,7 +79,7 @@ func (s *Service) PrepareTenantAccess(ctx context.Context, id, name string) erro
 			if err := store.CreateTenantMember(ctx, tx, store.TenantMember{UserID: u.ID, Target: id, Role: u.Role, Created: now}); err != nil {
 				return err
 			}
-			if u.Role == string(authz.Admin) {
+			if u.Role == string(authz.Admin) && (administratorID == "" || (administratorID == u.ID && !u.Disabled)) {
 				if err := store.CreateTenantMember(ctx, tx, store.TenantMember{UserID: u.ID, Target: store.PlatformTarget, Role: u.Role, Created: now}); err != nil {
 					return err
 				}
@@ -70,7 +93,7 @@ func (s *Service) PrepareTenantAccess(ctx context.Context, id, name string) erro
 			if err := store.CreateTenantRoleMapping(ctx, tx, m); err != nil {
 				return err
 			}
-			if role == string(authz.Admin) {
+			if administratorID == "" && role == string(authz.Admin) {
 				m.Target = store.PlatformTarget
 				return store.CreateTenantRoleMapping(ctx, tx, m)
 			}
@@ -115,7 +138,11 @@ func (s *Service) PrepareTenantAccess(ctx context.Context, id, name string) erro
 				return err
 			}
 		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "access.prepared", ObjectType: "tenant", ObjectID: id})
+		actor := "system"
+		if administratorID != "" {
+			actor = administratorID
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "access.prepared", ObjectType: "tenant", ObjectID: id})
 	})
 	if err == nil {
 		s.mu.Lock()

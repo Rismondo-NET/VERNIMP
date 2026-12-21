@@ -22,10 +22,7 @@ import (
 // both helper units run. A status without the field was written by an
 // updater that reports nothing; a digest that does not match was written by
 // another executable than the one installed now. Both mean "not known".
-type Report struct {
-	Executable   string   `json:"executableSha256"`
-	Capabilities []string `json:"capabilities"`
-}
+type Report = updates.UpdaterReport
 
 // maxExecutable bounds the digest of the running executable.
 const maxExecutable = 512 << 20

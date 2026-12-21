@@ -829,10 +829,19 @@
     section: 'alerts',
     title: 'Alerts',
     load: async () => {
-      const names = ['alerts', 'certificates', 'deployments', 'hosts', 'jobs'];
+      const names = ['alerts', 'certificates', 'deployments', 'jobs'];
       const scoped = V.ui.role() === 'scoped';
+      const split = !!V.app?.session?.activeTenantId;
       if (!scoped) names.push('connectionProfiles');
-      const [backup, ...data] = await Promise.all([scoped ? null : load('backupStatus'), ...names.map((n) => load(n))]);
+      // Split sessions have no platform backup status. The host route exists only with a worker listener.
+      const [backup, ...data] = await Promise.all([
+        scoped || split ? null : load('backupStatus'),
+        load('hosts').catch((error) => {
+          if (split && error.status === 404) return { hosts: [] };
+          throw error;
+        }),
+        ...names.map((n) => load(n)),
+      ]);
       return Object.assign({ backup, connectionProfiles: [] }, ...data);
     },
     render({ alerts, certificates, connectionProfiles, deployments, hosts, backup, jobs }) {
@@ -845,7 +854,9 @@
         ? html`${clearable && html`<p class="panel-note">${CLEAR_NOTE}</p>`}${alertList(open, certificates, extras)}`
         : cleared.length
           ? empty('No new alerts', 'The alerts you cleared are still open and listed under Cleared by you. An alert that changes comes back here.')
-          : empty('No open alerts', 'Nothing needs attention. Failed renewals, failed deliveries and unexpected certificates appear here.');
+          : empty('No open alerts', V.app?.session?.activeTenantId
+            ? 'This list covers the current tenant. Platform backup status is unavailable here.'
+            : 'Nothing needs attention. Failed renewals, failed deliveries and unexpected certificates appear here.');
       return html`${title('Alerts', 'An alert opens once for each object and condition, with its cause, and updates in place until the condition clears.')}
         ${panel('Open', html`<p class="error-text panel-note" id="alerts-clear-error" role="alert">${pageClearError.token === V.current?.token ? pageClearError.text : ''}</p>${openBody}`,
           { count: open.length, flush: true, actions: clearable && clearButton('page') })}

@@ -49,6 +49,7 @@
       ['backup', 'Backup', 'Backup status, recovery and restore checks'],
     ]],
     ['Platform', [
+      ['tenants', 'Tenants', 'Registry status, backup retention and display names'],
       ['setup', 'Setup guide', 'Configure this server and verify your first delivery'],
       ['address', 'Console address', 'HTTPS certificate, MCP, Windows agent links and sign-in'],
       ['updates', 'Platform updates', 'Console and agent releases'],
@@ -56,6 +57,7 @@
     ]],
   ];
   function visibleSetting([key]) {
+    if (key === 'tenants') return V.ui.canManageTenants();
     if (['setup', 'teams', 'address', 'devices'].includes(key)) return may('manage') && !api.isSample();
     if (['users', 'signin'].includes(key)) return may('manage');
     return true;
@@ -103,6 +105,319 @@
   };
 
   V.settingsTitle = settingsTitle;
+
+  // The registry includes tenants outside the switcher. Its IDs never confer access.
+  const registryStates = { active: 'Active', suspended: 'Suspended', deleting: 'Deleting', deleted: 'Deleted' };
+  const supervisorReload = 'The supervisor must pause listeners and scheduling, then reload the runtime in the same process. Keep the service running.';
+  const editableTenant = (row) => row.state === 'active' || row.state === 'suspended';
+  const validTenantId = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9_-]{0,127}$/.test(id);
+  const validTenantName = (name) => /^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._&'()-]{0,127}$/u.test(name);
+  const tenantNameHelp = "Start with a letter or number. Use up to 128 letters, numbers, spaces or these symbols: . _ & ' ( ) -";
+  const retentionText = (days) => days === 0 ? 'No automatic cleanup' : `${days} ${days === 1 ? 'day' : 'days'}`;
+  function stateAction(row) {
+    if (!editableTenant(row) || row.isDefault !== false || row.id === V.app.session.activeTenantId) return '';
+    return row.state === 'active' ? 'Suspend' : 'Reactivate';
+  }
+  function registryRows(rows) {
+    if (!rows.length) return empty('No matching tenants', 'Try a different name, ID or status.');
+    return table(['Tenant', fit('Status'), 'Backup retention', ''], rows.map((row) => {
+      const days = row.backupRetentionDays;
+      const action = stateAction(row);
+      return [
+        html`<strong class="break"><bdi>${row.state === 'deleted' ? 'Deleted tenant' : row.name}</bdi></strong>
+          <small class="break"><bdi>${row.id}</bdi></small>`,
+        registryStates[row.state],
+        retentionText(days),
+        editableTenant(row) && html`<div class="actions">
+          <button type="button" data-rename-tenant="${row.id}" aria-label="Rename ${row.name} (${row.id})">Rename</button>
+          <button type="button" data-retention-tenant="${row.id}" aria-label="Edit retention for ${row.name} (${row.id})">Edit retention</button>
+          ${action && html`<button type="button" data-state-tenant="${row.id}" aria-label="${action} ${row.name} (${row.id})">${action}</button>`}
+        </div>`,
+      ];
+    }), 'Registered tenants');
+  }
+
+  // Even a new navigation must wait for an outstanding write before reading again.
+  let pendingRegistryWrite;
+  views['settings-tenants'] = {
+    section: 'settings', title: 'Tenants', holdRefresh: () => true,
+    async load() {
+      const session = V.app.session;
+      const token = V.current.token;
+      if (pendingRegistryWrite) await pendingRegistryWrite.catch(() => {});
+      if (session !== V.app.session || token !== V.current.token || !V.ui.canManageTenants())
+        throw new Error('Reload the console to check your access.');
+      const result = await load('tenants');
+      if (!Array.isArray(result?.tenants) || !result.tenants.every((row) => row && typeof row.name === 'string' &&
+          validTenantId(row.id) && typeof row.state === 'string' && Object.hasOwn(registryStates, row.state) &&
+          Number.isSafeInteger(row.backupRetentionDays) && row.backupRetentionDays >= 0) ||
+          new Set(result.tenants.map((row) => row.id)).size !== result.tenants.length)
+        throw new Error('The registry returned incomplete information. Reload the list.');
+      return { tenants: result.tenants };
+    },
+    render({ tenants }) {
+      if (!V.ui.canManageTenants()) return '';
+      const description = `Registry status does not indicate health or grant access. New and reactivated tenants aren’t available immediately. ${supervisorReload}`;
+      const reload = html`<button type="button" data-action="reload-view">Reload list</button>
+        <button type="button" class="primary" id="new-tenant">Create tenant</button>`;
+      const heading = ['scoped', 'requester'].includes(V.ui.role())
+        ? title('Tenants', description, reload) : settingsTitle('tenants', description, reload);
+      return html`<div class="tenant-registry">${heading}
+        <p id="registry-message" role="status" tabindex="-1"></p>
+        ${tenants.length ? html`<label>Search by name, ID or status<input id="registry-search" type="search" autocomplete="off" /></label>
+          <p id="registry-count" role="status">${tenants.length} registered</p>
+          <div id="registry-results">${registryRows(tenants)}</div>` : empty('No registered tenants', 'Choose Create tenant to register the first tenant.')}
+      </div>`;
+    },
+    bind(main, data) {
+      if (!V.ui.canManageTenants()) return;
+      const { session } = V.app;
+      const { activeTenantId } = session;
+      const { token, hash } = V.current;
+      const current = () => V.ui.canManageTenants() && V.app.session === session && session.activeTenantId === activeTenantId && V.current.token === token &&
+        V.current.data === data && location.hash === hash;
+      async function refreshRegistry(message) {
+        if (!current()) return;
+        // Replace the entire snapshot, even on conflict or lost acknowledgement. Never replay the POST.
+        const reload = V.app.redraw();
+        const next = V.current.token;
+        await reload;
+        if (V.current.token !== next || session !== V.app.session || session.activeTenantId !== activeTenantId ||
+            !V.ui.canManageTenants() || location.hash !== hash) return;
+        const notice = $('#registry-message', main);
+        if (!notice) return toast(message, { tone: 'info' });
+        notice.textContent = message;
+        notice.focus();
+      }
+      const activeForm = (form) => current() && !pendingRegistryWrite && form.isConnected && $('#modal').open;
+      function createForm(draft = {}) {
+        if (!current() || pendingRegistryWrite) return;
+        const root = V.ui.openModal(html`<form class="tenant-registry" id="create-tenant">
+          <h2 id="modal-title">Create tenant</h2>
+          <label>Display name<input id="create-name" required autofocus autocomplete="off" value="${draft.name ?? ''}" aria-describedby="create-name-help" /></label>
+          <p id="create-name-help">${tenantNameHelp}</p>
+          <label>Administrator login name<input id="create-admin" required autocomplete="off" spellcheck="false" autocapitalize="none" value="${draft.adminUsername ?? ''}" aria-describedby="create-admin-help" /></label>
+          <p id="create-admin-help">Use an existing, enabled local administrator account. Directory accounts aren’t supported.</p>
+          <label>Backup retention (days)<input id="create-days" required inputmode="numeric" value="${draft.backupRetentionDays ?? ''}" aria-describedby="create-days-help" /></label>
+          <p id="create-days-help">Enter 1 to 36500 days, or 0 for no automatic cleanup.</p>
+          <p role="alert"></p>
+          <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
+            <button class="primary" type="submit">Review tenant</button></div></form>`);
+        const form = $('#create-tenant', root);
+        $('#create-name', form).focus();
+        const invalid = (selector, message) => {
+          $('[role=alert]', form).textContent = message;
+          $(selector, form).focus();
+        };
+        form.onsubmit = (event) => {
+          event.preventDefault();
+          if (!activeForm(form)) return;
+          const name = $('#create-name', form).value.trim();
+          const adminUsername = $('#create-admin', form).value.trim();
+          const days = $('#create-days', form).value.trim();
+          if (!validTenantName(name)) return invalid('#create-name', 'Check the length and characters in the name.');
+          if (!adminUsername) return invalid('#create-admin', 'Enter the login name of an enabled local administrator account.');
+          if (!/^\d+$/.test(days) || Number(days) > 36500) return invalid('#create-days', 'Enter a whole number from 0 to 36500.');
+          reviewTenant({ name, adminUsername, backupRetentionDays: Number(days) });
+        };
+      }
+      function reviewTenant(body) {
+        const { name, adminUsername, backupRetentionDays } = body;
+        const root = V.ui.openModal(html`<form class="tenant-registry" id="confirm-tenant">
+          <h2 id="modal-title">Review tenant</h2>
+          <p>Create this tenant and grant the local account administrator access?</p>
+          <p class="break">New tenant: <strong><bdi>${name}</bdi></strong></p>
+          <p class="break">Administrator login: <strong><bdi>${adminUsername}</bdi></strong></p>
+          <p>Backup retention: ${retentionText(backupRetentionDays)}</p>
+          <p>The new tenant won’t be available immediately. ${supervisorReload} You’ll stay in your current tenant.</p>
+          <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
+            <button type="button" id="edit-tenant" autofocus>Back</button>
+            <button class="primary" type="submit">Create tenant</button></div></form>`);
+        const form = $('#confirm-tenant', root);
+        const back = $('#edit-tenant', form);
+        back.onclick = () => { if (activeForm(form)) createForm(body); };
+        back.focus();
+        let sent = false;
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          if (sent || !activeForm(form)) return;
+          sent = true;
+          closeModal();
+          put(main, html`<p role="status">Creating tenant…</p>`);
+          let message = 'Creation not confirmed. A matching name does not confirm administrator access. Preserve the evidence and check the registry and administrator assignment. Do not repeat the request.';
+          try {
+            pendingRegistryWrite = api.call('createTenant', { body });
+            const answer = await pendingRegistryWrite;
+            if (validTenantId(answer?.id) && answer.name === name && answer.state === 'active' &&
+                answer.backupRetentionDays === backupRetentionDays && answer.restartRequired === true)
+              message = `Created ${name} (${answer.id}) in the registry. ${supervisorReload} Check tenant access separately.`;
+          } catch (error) {
+            if (error.status === 400) message = 'Creation rejected. Check the name, enabled local administrator account and backup retention.';
+            if (error.status === 409) message = 'Creation not confirmed. Check for a conflicting name and verify administrator access separately. Do not repeat the request.';
+          } finally {
+            pendingRegistryWrite = null;
+          }
+          await refreshRegistry(message);
+        };
+      }
+      $('#new-tenant', main).onclick = () => createForm();
+      if (!data.tenants.length) return;
+      const search = $('#registry-search', main);
+      const results = $('#registry-results', main);
+      search.oninput = () => {
+        if (!current()) return;
+        const words = search.value.trim().toLowerCase().split(/\s+/);
+        const matches = data.tenants.filter(({ id, name, state }) => {
+          const text = `${id} ${state === 'deleted' ? '' : name} ${state}`.toLowerCase();
+          return words.every((word) => text.includes(word));
+        });
+        $('#registry-count', main).textContent = `${matches.length} of ${data.tenants.length} registered`;
+        put(results, registryRows(matches));
+      };
+      function confirmState(row) {
+        const action = stateAction(row);
+        if (!action) return;
+        const { id, state: previousState, name } = row;
+        const suspending = previousState === 'active';
+        const state = suspending ? 'suspended' : 'active';
+        const root = V.ui.openModal(html`<form class="tenant-registry" id="tenant-state">
+          <h2 class="break" id="modal-title">${action} <bdi>${name}</bdi>?</h2>
+          <p class="break">Tenant ID: <bdi>${id}</bdi></p>
+          <p id="state-impact">${suspending
+            ? 'Suspension stops automatic certificate renewals. Certificates may expire while this tenant is suspended.'
+            : `This marks the tenant active in the registry. Renewals won’t resume immediately. ${supervisorReload}`}</p>
+          <p>You’ll stay in your current tenant.</p>
+          <div class="dialog-footer"><button type="button" id="cancel-state" data-action="cancel-editor" autofocus>Cancel</button>
+            <button type="submit" class="primary" aria-describedby="state-impact">${action} tenant</button></div></form>`);
+        const form = $('#tenant-state', root);
+        $('#cancel-state', form).focus();
+        let sent = false;
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          if (sent || !activeForm(form) || row.id !== id || row.name !== name || row.state !== previousState ||
+              !data.tenants.includes(row) || !stateAction(row)) return;
+          sent = true;
+          closeModal();
+          put(main, html`<p role="status">${suspending ? 'Suspending' : 'Reactivating'} tenant…</p>`);
+          let message = `Status change for ${id} not confirmed. Preserve the evidence and check the registry and service. Do not repeat the request.`;
+          try {
+            pendingRegistryWrite = api.call('setTenantState', { body: { id, previousState, state } });
+            const answer = await pendingRegistryWrite;
+            if (answer?.id === id && answer.state === state && answer.restartRequired === !suspending) {
+              message = `The registry recorded ${id} as ${state}.`;
+              if (!suspending) message += ` ${supervisorReload} Check tenant availability and certificate renewals separately.`;
+            }
+          } catch (error) {
+            if (error.status === 409) message = `Status change for ${id} not confirmed. Review the latest registry status. Do not repeat the request.`;
+          } finally {
+            pendingRegistryWrite = null;
+          }
+          await refreshRegistry(message);
+        };
+      }
+      function editRetention(row) {
+        const { id, name, backupRetentionDays: previousDays } = row;
+        const root = V.ui.openModal(html`<form class="tenant-registry" id="tenant-retention">
+          <h2 id="modal-title">Edit backup retention</h2>
+          <p class="break"><strong><bdi>${name}</bdi></strong> (<bdi>${id}</bdi>)</p>
+          <p>Current retention: ${retentionText(previousDays)}</p>
+          <label>Backup retention (days)<input id="retention-days" required inputmode="numeric" value="${previousDays}" aria-describedby="retention-help" /></label>
+          <p id="retention-help">Enter 0 to turn off automatic cleanup. Saving does not delete backups. A shorter period can remove older backups at the next cleanup.</p>
+          <div id="retention-zero" hidden><label class="check"><input type="checkbox" id="confirm-zero" /> Turn off automatic cleanup for this tenant</label></div>
+          <p role="alert"></p>
+          <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
+            <button class="primary" type="submit">Save retention</button></div></form>`);
+        const form = $('#tenant-retention', root);
+        const input = $('#retention-days', form);
+        const confirm = $('#confirm-zero', form);
+        const alert = $('[role=alert]', form);
+        input.focus();
+        input.oninput = () => {
+          alert.textContent = '';
+          confirm.checked = false;
+          $('#retention-zero', form).hidden = !/^0+$/.test(input.value.trim()) || previousDays === 0;
+        };
+        let sent = false;
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          if (sent || !activeForm(form) || !data.tenants.includes(row) || !editableTenant(row) ||
+              row.id !== id || row.name !== name || row.backupRetentionDays !== previousDays) return;
+          const raw = input.value.trim();
+          const days = Number(raw);
+          if (!/^\d+$/.test(raw) || !Number.isSafeInteger(days) || days === previousDays) {
+            alert.textContent = 'Enter a different whole number of days, starting at 0.';
+            return input.focus();
+          }
+          if (days === 0 && !confirm.checked) {
+            $('#retention-zero', form).hidden = false;
+            alert.textContent = 'Confirm that you want to turn off automatic cleanup.';
+            return confirm.focus();
+          }
+          sent = true;
+          closeModal();
+          put(main, html`<p role="status">Saving backup retention…</p>`);
+          let message = `Backup retention for ${id} not confirmed. Check the registry before making another change.`;
+          try {
+            pendingRegistryWrite = api.call('setTenantRetention', { body: { id, previousDays, days } });
+            const answer = await pendingRegistryWrite;
+            if (answer?.id === id && answer.backupRetentionDays === days)
+              message = `Saved backup retention for ${id}: ${retentionText(days)}.`;
+          } catch (error) {
+            if (error.status === 409) message = 'The registry changed. Review the current retention before editing again.';
+            if (error.status === 400) message = 'Retention not accepted. Check the number of days.';
+          } finally {
+            pendingRegistryWrite = null;
+          }
+          await refreshRegistry(message);
+        };
+      }
+      results.onclick = (event) => {
+        const target = event.target.closest('[data-rename-tenant], [data-state-tenant], [data-retention-tenant]');
+        if (!target || !current() || pendingRegistryWrite) return;
+        const { stateTenant, renameTenant, retentionTenant } = target.dataset;
+        const row = data.tenants.find((item) => item.id === (stateTenant ?? retentionTenant ?? renameTenant));
+        if (!row || !editableTenant(row)) return;
+        if (stateTenant !== undefined) return confirmState(row);
+        if (retentionTenant !== undefined) return editRetention(row);
+        const root = V.ui.openModal(html`<form class="tenant-registry" id="rename-tenant">
+          <h2 id="modal-title">Rename tenant</h2>
+          <p class="break">Changing <strong><bdi>${row.name}</bdi></strong>. The tenant ID stays <bdi>${row.id}</bdi>.</p>
+          <label>New display name<input required autofocus autocomplete="off" value="${row.name}" aria-describedby="rename-help" /></label>
+          <p id="rename-help">${tenantNameHelp}</p>
+          <p role="alert"></p>
+          <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
+            <button class="primary" type="submit">Rename tenant</button></div></form>`);
+        const form = $('#rename-tenant', root);
+        const input = $('input', form);
+        let sent = false;
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          if (sent || !activeForm(form)) return;
+          const name = input.value.trim();
+          if (name === row.name || !validTenantName(name)) {
+            $('[role=alert]', form).textContent = name === row.name ? 'Enter a different name.' : 'Check the length and characters in the name.';
+            input.focus();
+            return;
+          }
+          sent = true;
+          closeModal();
+          put(main, html`<p role="status">Renaming tenant…</p>`);
+          let message = 'Rename not confirmed. Check the current name before making another change.';
+          try {
+            pendingRegistryWrite = api.call('renameTenant', { body: { id: row.id, previousName: row.name, name } });
+            const answer = await pendingRegistryWrite;
+            if (answer?.id === row.id && answer.name === name) message = `Renamed ${row.id} to ${name}.`;
+          } catch (error) {
+            if (error.status === 409) message = 'The registry changed or the name is in use. Review the list before renaming.';
+            if (error.status === 400) message = 'Name not accepted. Check the spelling and choose a different name.';
+          } finally {
+            pendingRegistryWrite = null;
+          }
+          await refreshRegistry(message);
+        };
+      };
+    },
+  };
 
   const STATUS_WORDS = {
     ok: ['success', 'Working'],
@@ -1835,7 +2150,7 @@
             <div><dt>Expires</dt><dd id="credential-expires">${V.ui.when(p.credentialCertificateNotAfter)}</dd></div></dl>
           ${p.deviceIdentity && html`<details><summary>Required access</summary>${setupHelp(adapter)}</details>`}
           <p>Testing verifies sign-in and identity. Read inventory separately to check access to each destination. A read cannot prove permission to change it.</p>
-          <div class="actions">${!api.isSample() && html`<a class="button" href="${base}" download="vernimp-connection.cer">Download certificate</a>`}
+          <div class="actions">${!api.isSample() && (V.app?.session?.activeTenantId ? V.fileButton('publicCredential', 'Download certificate', { id: p.id }) : html`<a class="button" href="${base}" download="vernimp-connection.cer">Download certificate</a>`)}
           ${manage('Test connection', 'test-connection')}${continueBinding && linkButton('Continue to binding', continueBinding, 'primary')}</div>`)}
         ${panel('Published applications', html`<p>${p.environment === 'production' ? 'This reads a production system. It does not change a published application.' : 'Reads the published applications and their configured certificates.'} Register the credential first.</p>
           ${button('Read what is published…', { action: 'connection-inventory', allowed: may('manage'), reason: roleReason('manage') })}`)}
@@ -1846,7 +2161,7 @@
               <li><strong>Activate.</strong> An administrator approves it and VERNIMP signs in with the new key. If that fails, nothing changes: the current key and the prepared key stay, and the approval is not used up.</li>
             </ol>
             <dl class="definition"><div><dt>Fingerprint of the replacement (SHA-256)</dt><dd><code class="break" id="prepared-fingerprint">${preparedFingerprint || 'Could not read the prepared certificate'}</code></dd></div></dl>
-            <div class="actions">${!api.isSample() && html`<a class="button" href="${base}/prepared" download="vernimp-connection-new.cer">Download the replacement</a>`}
+            <div class="actions">${!api.isSample() && (V.app?.session?.activeTenantId ? V.fileButton('nextCredential', 'Download the replacement', { id: p.id }) : html`<a class="button" href="${base}/prepared" download="vernimp-connection-new.cer">Download the replacement</a>`)}
               ${manage('Activate the replacement…', 'activate-credential', { tone: 'primary' })}
               ${manage('Discard the replacement…', 'discard-credential', { tone: 'danger' })}</div></div>`
           : html`<div id="credential-not-prepared"><p>Replacing the credential takes four steps, and nothing changes in the first three: prepare a replacement, register its public certificate in the tenant, test, then activate it. The current key stays active until then.</p>
@@ -2112,7 +2427,9 @@
     $('input, select', host)?.focus();
   }
 
-  V.actions.register('change-password', () => accountEditor(V.app.session.user, 'self'));
+  V.actions.register('change-password', () => {
+    if (!V.app.session.activeTenantId) return accountEditor(V.app.session.user, 'self');
+  });
   V.actions.register('reset-password', (el) => accountEditor(el.dataset, 'reset'));
   V.actions.register('change-role', (el) => accountEditor(el.dataset, 'role'));
 
@@ -2138,7 +2455,7 @@
     const local = user.source === 'local';
     const me = user.id === V.app.session.user.id;
     return html`<div class="row-actions">
-      ${local && me && button('Change password…', { action: 'change-password' })}
+      ${local && me && !V.app.session.activeTenantId && button('Change password…', { action: 'change-password' })}
       ${local && !me && button('Change role…', { action: 'change-role', data })}
       ${local && !me && button('Reset password…', { action: 'reset-password', data })}
       ${user.disabled ? button('Enable…', { action: 'enable-user', data }) : button('Disable…', { action: 'disable-user', data })}

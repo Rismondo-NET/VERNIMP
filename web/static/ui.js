@@ -29,6 +29,9 @@
     new Markup(strings.reduce((out, part, i) => out + part + toText(values[i]), ''));
   const put = (element, markup) => {
     element.innerHTML = toText(markup);
+    // Approval previews and results also replace the dialog body in place.
+    if (element.id === 'modal-body' && V.app?.session?.activeTenantId)
+      $('#modal-title', element)?.append(` · Tenant: ${V.app.session.activeTenantId}`);
   };
   let uid = 0;
   const nextId = (prefix = 'x') => `${prefix}-${++uid}`;
@@ -236,8 +239,11 @@
   const RANK = { viewer: 1, operator: 2, admin: 3 };
   const NEEDS = { read: 'viewer', deploy: 'operator', manage: 'admin', sign_csr: 'admin' };
   const role = () => V.app?.session?.user?.role || 'viewer';
+  const tenantDirectoryReadOnly = () => V.app?.session?.tenantDirectoryReadOnly === true;
+  const canManageTenants = () => !tenantDirectoryReadOnly() && !!V.app?.session?.activeTenantId && V.app.session.platformAdmin === true &&
+    !V.app.expired && !V.app.tenantClosed && !V.api.isSample();
   /** Whether the signed-in role may take an action level: read, deploy (operator) or manage (admin). */
-  const may = (level) => RANK[role()] >= RANK[NEEDS[level]];
+  const may = (level) => (!tenantDirectoryReadOnly() || level === 'read') && RANK[role()] >= RANK[NEEDS[level]];
   const ROLE_NAMES = { admin: 'Administrator', operator: 'Operator', viewer: 'Viewer', scoped: 'Team access only', requester: 'Requester' };
   const SIGN_IN_SOURCES = { entra: 'Microsoft Entra', ldap: 'LDAP', local: 'Local account' };
   // Older servers can omit the source. Never infer the sign-in protocol from a role.
@@ -328,6 +334,12 @@
     });
   }
   function openModal(markup, { wide = false } = {}) {
+    // Late callbacks may still bind controls. Keep them off the retired page.
+    if (V.app?.tenantClosed) {
+      const detached = document.createElement('div');
+      put(detached, markup);
+      return detached;
+    }
     const modal = $('#modal');
     prepareModal(modal);
     modal.classList.toggle('wide-dialog', wide);
@@ -456,6 +468,7 @@
     toastState.timer = setTimeout(() => (toastState.held ? armToast() : hideToast()), 7000);
   }
   function toast(message, { tone = 'info', carry = false } = {}) {
+    if (V.app?.tenantClosed) return;
     const node = $('#toast');
     if (!node) return;
     const kind = TOAST_TONES.has(tone) ? tone : 'info';
@@ -487,6 +500,6 @@
     $, html, put, escape, Markup, nextId, clock, day, span, durationWords, date, dateTime, utcText, when, ago, agoText, chip, environment, rememberFocus,
     ENVIRONMENTS, CERTIFICATE_STATES, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
     expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, empty, facts, panel, table, fit, slug,
-    may, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
+    may, tenantDirectoryReadOnly, canManageTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
   };
 })();

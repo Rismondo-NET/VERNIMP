@@ -455,10 +455,11 @@ func checkGo(path string, src []byte) []Violation {
 		if p == "time" && local == "." {
 			add(RuleClock, imp.Pos(), "dot import of time")
 		}
-		// Only the installer and the agents' fixed host command entry points
-		// may start processes.
+		// Only host adapters may start processes. The offline supervisor
+		// has one fixed re-exec of the running image.
 		if p == "os/exec" && !testSupport && path != "internal/installer/native_linux.go" &&
-			path != "internal/agent/bridge_windows.go" && path != "internal/agent/transaction_linux.go" {
+			path != "internal/agent/bridge_windows.go" && path != "internal/agent/transaction_linux.go" &&
+			!(imp.Name == nil && fixedTenantInvocation(path, file, fset, src)) {
 			add(RuleExec, imp.Pos(), "product code outside host process adapters starts no processes")
 		}
 		out = append(out, checkImport(path, p, fset.Position(imp.Pos()).Line, testSupport, inCmd)...)
@@ -477,9 +478,10 @@ func checkGo(path string, src []byte) []Violation {
 		!strings.HasPrefix(path[strings.LastIndex(path, "/")+1:], "write")
 
 	shipped := shippedSource(path)
+	activation := supervisedActivation(path, file)
 
 	ast.Inspect(file, func(n ast.Node) bool {
-		if !isTest {
+		if !isTest && n != activation {
 			checkSplitActivation(path, n, imports, add)
 		}
 		if inHandlers {

@@ -24,7 +24,7 @@ func (s *Server) checkTenantTab(c *call, rt route) bool {
 	}
 	if s.SessionCell != nil {
 		return true
-	} // splitRoute restricts platform access to session operations
+	} // splitRoute limits platform routes; listTenants checks the platform grant.
 	// No tenant dispatch until the edge can verify a second cell. Even some
 	// platform handlers read cell data. Only session operations are independent.
 	if rt.scope == scopePlatform && (rt.path == "/api/v1/session" || rt.path == "/api/v1/session/switch") {

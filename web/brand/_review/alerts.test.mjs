@@ -3,14 +3,66 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-function alertsConsole(role = 'admin') {
-  const V = { current: {}, app: { session: { user: { role } } } };
+function alertsConsole(role = 'admin', api) {
+  const V = { api, current: {}, app: { session: { user: { role } } } };
   const context = vm.createContext({ window: { Vernimp: V } });
   for (const script of ['ui', 'model', 'pieces', 'causes', 'views-overview']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), context);
   }
   return V;
 }
+
+test('split alerts need no backup read and survive an unavailable host route without claiming all is well', async () => {
+  for (const role of ['admin', 'scoped']) {
+    const calls = [];
+    const alert = { id: 'one', state: 'open', condition: 'host_silent', title: 'Agent unavailable',
+      message: 'No contact', objectType: 'worker_host', objectId: 'example' };
+    const data = { alerts: [alert], certificates: [], deployments: [], connectionProfiles: [], jobs: [] };
+    let hostError = 404;
+    const V = alertsConsole(role, { call: async (name) => {
+      calls.push(name);
+      if (name === 'hosts' && hostError) throw Object.assign(new Error(), { status: hostError });
+      if (!data[name]) throw new Error('Unavailable');
+      return { [name]: data[name] };
+    } });
+    V.app.session.activeTenantId = 'north';
+    const view = V.views.alerts;
+    const open = view.render(await view.load()).text;
+    assert.match(open, /Agent unavailable/);
+    assert.doesNotMatch(open, /Last verified backup|Nothing needs attention/);
+    for (const status of [401, 409]) {
+      hostError = status;
+      await assert.rejects(view.load(), { status });
+    }
+    hostError = 0;
+    data.hosts = [{ id: 'example', hostname: 'example.invalid' }];
+    assert.match(view.render(await view.load()).text, /example\.invalid/);
+    data.alerts = [];
+    const empty = view.render(await view.load()).text;
+    assert.match(empty, /No open alerts.*Platform backup status is unavailable/s);
+    assert.doesNotMatch(empty, /Nothing needs attention/);
+    assert.equal(calls.includes('connectionProfiles'), role !== 'scoped');
+    assert.ok(!calls.includes('backupStatus'));
+    delete data.alerts;
+    await assert.rejects(view.load(), /Unavailable/);
+  }
+});
+
+test('combined alerts still read backup status and require the host response', async () => {
+  const backup = { lastBackup: null };
+  const data = { alerts: [], certificates: [], deployments: [], connectionProfiles: [], jobs: [], hosts: [] };
+  const V = alertsConsole('admin', { call: async (name) => {
+    if (name === 'backupStatus') return backup;
+    if (!data[name]) throw Object.assign(new Error('Unavailable'), { status: 404 });
+    return { [name]: data[name] };
+  } });
+  const view = V.views.alerts;
+  const loaded = await view.load();
+  assert.equal(loaded.backup, backup);
+  assert.match(view.render(loaded).text, /Nothing needs attention/);
+  delete data.hosts;
+  await assert.rejects(view.load(), /Unavailable/);
+});
 
 test('the alerts view builds one name lookup per list and refreshes it with the inventory', () => {
   const V = alertsConsole();

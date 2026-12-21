@@ -131,11 +131,13 @@ type userView struct {
 }
 
 type sessionView struct {
-	ActiveTenantID      string   `json:"activeTenantId,omitempty"`
-	TenantIDs           []string `json:"tenantIds,omitempty"`
-	LinkTenantID        string   `json:"linkTenantId,omitempty"`
-	RenewalConfirm      bool     `json:"renewalConfirm,omitempty"`
-	OrderInstallConfirm bool     `json:"orderInstallConfirm,omitempty"`
+	ActiveTenantID          string   `json:"activeTenantId,omitempty"`
+	TenantIDs               []string `json:"tenantIds,omitempty"`
+	PlatformAdmin           bool     `json:"platformAdmin,omitempty"`
+	TenantDirectoryReadOnly bool     `json:"tenantDirectoryReadOnly,omitempty"`
+	LinkTenantID            string   `json:"linkTenantId,omitempty"`
+	RenewalConfirm          bool     `json:"renewalConfirm,omitempty"`
+	OrderInstallConfirm     bool     `json:"orderInstallConfirm,omitempty"`
 	// HostAdoptionConfirm: this administrator chose at sign-in to confirm the
 	// single-use approval for adopting or confirming one named pending host.
 	// It is its own choice; orderInstallConfirm never implies it.
@@ -160,7 +162,9 @@ func viewUser(u store.User) userView {
 
 func (s *Server) sessionView(u store.User, token string, tenant authn.TenantSession) sessionView {
 	return sessionView{User: viewUser(u), CSRFToken: authn.CSRFToken(token), Version: s.Version, ServerTime: stamp(s.Service.Clock.Now()),
-		ActiveTenantID: tenant.ActiveTenantID, TenantIDs: tenant.TenantIDs}
+		PlatformAdmin:           s.splitEdge() && tenant.PlatformAdmin,
+		TenantDirectoryReadOnly: s.splitEdge() && authn.IsSplitSAMLUser(u),
+		ActiveTenantID:          tenant.ActiveTenantID, TenantIDs: tenant.TenantIDs}
 }
 
 func (s *Server) bootstrap(c *call) (int, any, error) {
@@ -203,7 +207,7 @@ func (s *Server) signIn(c *call) (int, any, error) {
 	case "", authn.SourceLocal:
 		sess, err = s.Auth.LoginWithChoices(c.r.Context(), in.Username, in.Password.value, source(c.r), choices)
 	case authn.SourceLDAP:
-		if s.SignIn == nil {
+		if s.SignIn == nil || s.splitEdge() {
 			return failed(authn.ErrCredentials)
 		}
 		sess, err = s.SignIn.LoginLDAP(c.r.Context(), in.Username, in.Password.value, source(c.r))

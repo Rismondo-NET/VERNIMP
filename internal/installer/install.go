@@ -32,13 +32,16 @@ const (
 var instancePattern = regexp.MustCompile(`^inst_[a-z0-9]+$`)
 
 type installState struct {
-	Version      string `json:"version"`
-	Manifest     string `json:"manifest_sha256"`
-	Phase        string `json:"phase"`
-	Instance     string `json:"instance_id,omitempty"`
-	DataIdentity string `json:"data_identity,omitempty"`
-	DataCleared  bool   `json:"purge_data_cleared,omitempty"`
-	Forced       bool   `json:"forced_unsupported"`
+	// Resume a fresh preparation without enabling maintenance between
+	// bootstrap and offline conversion. Cleared on completed install.
+	PreparingTenant bool   `json:"preparing_tenant,omitempty"`
+	Version         string `json:"version"`
+	Manifest        string `json:"manifest_sha256"`
+	Phase           string `json:"phase"`
+	Instance        string `json:"instance_id,omitempty"`
+	DataIdentity    string `json:"data_identity,omitempty"`
+	DataCleared     bool   `json:"purge_data_cleared,omitempty"`
+	Forced          bool   `json:"forced_unsupported"`
 	// AllowDirty records that the operator declared this a lab installation with
 	// --allow-dirty when it was installed. Only such an installation accepts a
 	// release built from uncommitted changes.
@@ -143,6 +146,15 @@ func executable(name string) fs.FileMode {
 }
 
 func (c *command) copyRelease(b *Bundle) error {
+	if err := c.placeRelease(b); err != nil {
+		return err
+	}
+	return c.host.link(current, path.Join("releases", b.Version))
+}
+
+// placeRelease copies a verified bundle beside the current one without
+// switching to it. Existing files are compared, never overwritten.
+func (c *command) placeRelease(b *Bundle) error {
 	releaseDir := path.Join(releases, b.Version)
 	for _, d := range []string{optDir, releases, releaseDir} {
 		if err := c.host.mkdir(d, 0o755, rootOwner); err != nil {
@@ -180,7 +192,7 @@ func (c *command) copyRelease(b *Bundle) error {
 	if local.Digest() != b.Digest() {
 		return errors.New("the copied release does not match the verified source manifest")
 	}
-	return c.host.link(current, path.Join("releases", b.Version))
+	return nil
 }
 
 // RenderUnit adapts a release unit file to the recorded data directory. The
@@ -326,7 +338,7 @@ func releaseInventory(b *Bundle) []string {
 	return files
 }
 
-func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidate Answers, named settingsAnswers, explicit, force bool, initial *installState) error {
+func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidate Answers, named settingsAnswers, explicit, force bool, initial *installState, prepareTenant bool) error {
 	check := func(s *installState) (Answers, error) {
 		if s == nil {
 			if err := c.checkDirty(nil, b); err != nil {
@@ -346,6 +358,11 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 		recorded, err := c.readSettings()
 		if err != nil {
 			return Answers{}, err
+		}
+		// A non-purging uninstall retains the preparation intent. Reinstall
+		// must still pass checkRemoved and keep maintenance disabled.
+		if prepareTenant && (s.Phase != pending && s.Phase != initialized && s.Phase != removed || recorded.UpdateRepository != "") {
+			return Answers{}, errTenantLayout
 		}
 		if explicit && (!reflect.DeepEqual(candidate, s.Answers) || !named.apply(recorded).equal(recorded)) {
 			return Answers{}, errors.New("answers differ from the recorded install; resume without --answers or use the recorded answers (names changed with reconfigure are recorded)")
@@ -396,6 +413,9 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 		return err
 	}
 	defer lock.Close()
+	if err := c.requireCombinedService(); err != nil {
+		return err
+	}
 	s, err := c.state()
 	if err != nil {
 		return err
@@ -443,6 +463,7 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 			return err
 		}
 		s = &installState{Version: b.Version, Manifest: b.Digest(), Phase: pending, Forced: forced, AllowDirty: c.allowDirty && b.Dirty, Answers: a, Files: releaseInventory(b)}
+		s.PreparingTenant = prepareTenant
 		// Recorded before the intent, so that a resume without --answers still
 		// writes them. A record left by an earlier installation is replaced.
 		if previous, err := c.readScanSettings(); err != nil {
@@ -545,6 +566,19 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 		return err
 	}
 
+	if prepareTenant {
+		cfg, err := c.retainedConfig()
+		if err != nil || cfg.UpdateRepository != "" || cfg.Database != defaultData+"/"+dbName {
+			return errTenantLayout
+		}
+		for _, name := range []string{units[2], UpdaterService, UpdaterPath} {
+			u, err := c.host.unit(ctx, name)
+			if err != nil || u.load != "loaded" || u.fragment != unitDir+name || u.active != "inactive" || u.enabled != "disabled" {
+				return errTenantLayout
+			}
+		}
+	}
+
 	if s.Instance == "" {
 		main, err := c.host.unit(ctx, units[0])
 		if err != nil || !main.stopped() {
@@ -596,13 +630,15 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 	if err != nil {
 		return err
 	}
-	if err := c.enableStart(ctx, units[2]); err != nil {
-		return err
+	if !prepareTenant {
+		if err := c.enableStart(ctx, units[2]); err != nil {
+			return err
+		}
 	}
 	if err := c.upgradeDataIdentity(s); err != nil {
 		return err
 	}
-	if b.Files["vernimp-updater"] != "" {
+	if !prepareTenant && b.Files["vernimp-updater"] != "" {
 		if err := c.host.control(ctx, "enable", UpdaterService); err != nil {
 			return err
 		}
@@ -611,6 +647,7 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 		}
 	}
 	s.Phase = installed
+	s.PreparingTenant = false
 	if err := c.save(s); err != nil {
 		return err
 	}
@@ -622,7 +659,11 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 	} else {
 		c.say("The instance already has an administrator; sign in with that account. No setup token is needed.\n")
 	}
-	c.say("The public CA certificate is at %s; the backup timer is enabled.\n", caPath)
+	if prepareTenant {
+		c.say("The public CA certificate is at %s. Automatic backups and updates are disabled. Keep a verified offline copy before conversion.\n", caPath)
+	} else {
+		c.say("The public CA certificate is at %s; the backup timer is enabled.\n", caPath)
+	}
 	return nil
 }
 

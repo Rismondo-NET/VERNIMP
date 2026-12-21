@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/user"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,10 @@ import (
 
 func hostCommandEnvironment(program string, args []string) ([]string, error) {
 	switch program {
+	case "/usr/bin/systemd-run":
+		if !slices.Equal(args, tenantProbeArgs()) && !approvedTenantUpgrade(args) {
+			return nil, errors.New("unapproved transient service command")
+		}
 	case "/usr/bin/systemctl", "/usr/bin/timedatectl", "/usr/bin/systemd-detect-virt", "/usr/bin/getent", "/usr/sbin/useradd":
 	default:
 		return nil, errors.New("unapproved installer host command")

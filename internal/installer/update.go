@@ -59,6 +59,9 @@ func openUpdateHost(ctx context.Context, clk clock.Clock, h Host) (*UpdateHost, 
 		}
 	}()
 	c := &command{host: h, clk: clk}
+	if err := c.requireCombinedService(); err != nil {
+		return nil, err
+	}
 	s, err := c.state()
 	if err != nil || s == nil || s.Phase != installed {
 		return nil, errors.New("no completed managed installation")
@@ -148,6 +151,15 @@ func (h *UpdateHost) CheckUpdateLayout() error {
 }
 
 func (c *command) noInterruptedUpdate() error {
+	if err := c.requireCombinedService(); err != nil {
+		return err
+	}
+	return c.noUpdatePhase()
+}
+
+// noUpdatePhase reads only the root update journal. A tenant installation
+// uses it directly: requireCombinedService refuses there by design.
+func (c *command) noUpdatePhase() error {
 	if _, err := c.host.inspect(UpdaterJournal); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {

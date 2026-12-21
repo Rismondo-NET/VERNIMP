@@ -11,10 +11,7 @@ import (
 // retired the job on the previous release. Cancel alone is not a retirement.
 func TestRetiredConsumerUpgrade(t *testing.T) {
 	ctx := t.Context()
-	db, err := OpenMigrationReference(ctx, 71, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openReferenceAt(t, ctx, 71)
 	defer db.Close()
 	q := db.SQL()
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

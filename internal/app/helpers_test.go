@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
@@ -51,14 +52,23 @@ func newSite(t *testing.T) *site {
 	t.Helper()
 	dir := t.TempDir()
 	s := &site{t: t, dir: dir, clk: clock.NewFake(clock.Real().Now().Add(time.Hour)), logs: &syncBuffer{}, stdout: &syncBuffer{}}
-	s.cfg = Config{
+	s.cfg = siteConfig(dir)
+	return s
+}
+
+// The internal CA permits private IP SANs. The simulated console and its
+// uncovered neighbour are certificate names only. Listeners use loopback.
+func siteIPv4() netip.Addr {
+	return netip.AddrFrom4([4]byte{192, 168, 42, 17})
+}
+
+func siteConfig(dir string) Config {
+	return Config{
 		Listen:       "127.0.0.1:0",
 		Database:     filepath.Join(dir, "state", "vernimp.db"),
 		KEKFile:      filepath.Join(dir, "etc", "kek"),
-		AllowedHosts: []string{"console.lab.test", "192.168.218.24", "127.0.0.1"},
-		ServiceUser:  "",
+		AllowedHosts: []string{"console.lab.test", siteIPv4().String(), "127.0.0.1"},
 	}
-	return s
 }
 
 // newSeededSite prepares a fresh site with an isolated copy of the empty
@@ -96,7 +106,7 @@ type initializedSiteSeed struct {
 // the default site configuration and captures the resulting closed database,
 // audit anchor and test KEK. Each test copies those bytes into its own isolated
 // t.TempDir so it opens a completely independent database without repeating
-// Init's Argon2id dummy hash and CA key generation on every test.
+// CA key generation on every test.
 var initializedSiteTemplate = sync.OnceValues(func() (initializedSiteSeed, error) {
 	dir, err := os.MkdirTemp("", "vernimp-app-init-")
 	if err != nil {
@@ -104,12 +114,7 @@ var initializedSiteTemplate = sync.OnceValues(func() (initializedSiteSeed, error
 	}
 	defer os.RemoveAll(dir)
 	now := clock.Real().Now().Add(time.Hour)
-	cfg := Config{
-		Listen:       "127.0.0.1:0",
-		Database:     filepath.Join(dir, "state", "vernimp.db"),
-		KEKFile:      filepath.Join(dir, "etc", "kek"),
-		AllowedHosts: []string{"console.lab.test", "192.168.218.24", "127.0.0.1"},
-	}
+	cfg := siteConfig(dir)
 	opt := InitOptions{
 		Stdout:  &syncBuffer{},
 		Log:     logging.New(&syncBuffer{}, slog.LevelDebug),
@@ -140,6 +145,20 @@ func newInitializedSite(t *testing.T) *site {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return seed.copySite(t)
+}
+
+// Capture only a closed synthetic installation. Each copy owns its clock,
+// anchor, database and key file, even when subtests run concurrently.
+func (s *site) closedSeed() initializedSiteSeed {
+	s.t.Helper()
+	splitCheck(s.t, splitClosedSidecars(s.cfg.Database))
+	return initializedSiteSeed{now: s.clk.Now(), db: s.read(s.cfg.Database),
+		anchor: s.read(s.cfg.Database + ".audit-anchor"), key: s.read(s.cfg.KEKFile)}
+}
+
+func (seed initializedSiteSeed) copySite(t *testing.T) *site {
+	t.Helper()
 	s := newSite(t)
 	s.clk = clock.NewFake(seed.now)
 	if err := os.MkdirAll(filepath.Dir(s.cfg.Database), 0o750); err != nil {
@@ -182,7 +201,8 @@ func (s *site) mustInit() string {
 	s.t.Helper()
 	out, err := s.init(nil)
 	if err != nil {
-		s.t.Fatalf("init: %v\n%s", err, out)
+		// A late failure can follow the one-time bootstrap output.
+		s.t.Fatalf("init: %v", err)
 	}
 	return out
 }

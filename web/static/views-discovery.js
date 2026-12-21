@@ -509,9 +509,10 @@
   views['discovery-scan-run'] = {
     section: 'discovery', parent: ['discovery/scan-jobs', 'Scan jobs'], title: 'Scan results',
     load(route) {
-      // Keep local searches out of shared URLs. Only restore this entry for the same operator and run.
+      // A history entry can outlive a switch, even for the same operator and run ID.
       const saved = window.history?.state?.scan;
-      if (saved && saved.id === route.id && saved.user === V.app.session.user.id && route.outcome === undefined)
+      if (saved && saved.id === route.id && saved.user === V.app.session.user.id &&
+          saved.tenant === V.app.session.activeTenantId && route.outcome === undefined)
         Object.assign(route, { outcome: saved.outcome, query: saved.query, offset: saved.offset });
       return load('discoveryScanRun', { id: route.id });
     },
@@ -566,7 +567,8 @@
       const update = (offset = 0) => {
         Object.assign(route, { outcome: filter.value, query: search.value, offset });
         window.history.replaceState({ ...window.history.state, scan: {
-          id: route.id, user: V.app.session.user.id, outcome: route.outcome, query: route.query, offset,
+          id: route.id, user: V.app.session.user.id, tenant: V.app.session.activeTenantId,
+          outcome: route.outcome, query: route.query, offset,
         } }, '');
         put(rows, scanRows(data, route));
       };

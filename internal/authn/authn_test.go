@@ -2,8 +2,10 @@ package authn
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,9 +13,12 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
-func newService(t *testing.T) (*Service, *clock.Fake) {
+// newServiceDB gives each caller its own file and pool. Journal-only cells
+// need the normal store setup but no password-authenticating Service.
+func newServiceDB(t *testing.T) *store.DB {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "v.db")
 	dbfixture.Seed(t, dbPath)
@@ -22,8 +27,86 @@ func newService(t *testing.T) (*Service, *clock.Fake) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	return New(db, clk, audit.New(db, clk)), clk
+	return db
+}
+
+func newServiceClock() *clock.Fake {
+	return clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+}
+
+// Journal fixtures need a real writer. Construct a full Service only where used.
+type journalFixture struct {
+	DB    *store.DB
+	Clock *clock.Fake
+	Audit *audit.Writer
+}
+
+func newTestJournal(t *testing.T) journalFixture {
+	t.Helper()
+	db, clk := newServiceDB(t), newServiceClock()
+	return journalFixture{db, clk, audit.New(db, clk)}
+}
+
+func (j journalFixture) service() *Service {
+	return New(j.DB, j.Clock, j.Audit)
+}
+
+func newService(t *testing.T) (*Service, *clock.Fake) {
+	t.Helper()
+	j := newTestJournal(t)
+	return j.service(), j.Clock
+}
+
+func TestMissingPasswordVerification(t *testing.T) {
+	s, _ := newService(t)
+	password := vault.SecretString(store.NewID("test"))
+	real, err := s.hash(password)
+	if err != nil || !s.verify(real, password) {
+		t.Fatal("local password verification failed")
+	}
+	parts := strings.Split(s.dummy, "$")
+	other := strings.Split(NewPlatform(s.DB, s.Clock, s.Audit).dummy, "$")
+	if len(parts) != 6 || len(other) != 6 || !strings.HasPrefix(real, strings.Join(parts[:4], "$")+"$") {
+		t.Fatal("different password verification parameters")
+	}
+	for i, length := range []int{argonSaltLen, argonKeyLen} {
+		value, err := base64.RawStdEncoding.DecodeString(parts[i+4])
+		if err != nil || len(value) != length || parts[i+4] == other[i+4] {
+			t.Fatal("invalid or reused comparison data")
+		}
+	}
+	// Observe the same Argon2 slot acquisition as a real password check,
+	// without relying on elapsed time. Release the verifier after it runs.
+	s.hashing = make(chan struct{})
+	done := make(chan bool, 1)
+	go func() { done <- s.verify(s.dummy, password) }()
+	select {
+	case <-done:
+		t.Fatal("missing password bypassed the hashing limit")
+	case <-s.hashing:
+		s.hashing <- struct{}{}
+	}
+	if <-done {
+		t.Fatal("random comparison value matched")
+	}
+	// Even a forced match cannot authenticate an unknown user or a
+	// directory identity that has no local password.
+	s.hashing = make(chan struct{}, 4)
+	s.dummy = real
+	if _, err := s.DB.SQL().ExecContext(t.Context(), `INSERT INTO users(id,username,password_hash,role,created_ms,idp_tenant,idp_subject)
+		VALUES('guest','guest','','viewer',1,'tenant','subject')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"unknown", "guest"} {
+		session, err := s.Login(t.Context(), name, password, "192.0.2.1")
+		if err != ErrCredentials || session.Token != "" {
+			t.Fatal("missing password did not deny login")
+		}
+	}
+	var count int
+	if err := s.DB.SQL().QueryRowContext(t.Context(), "SELECT count(*) FROM sessions").Scan(&count); err != nil || count != 0 {
+		t.Fatal("unexpected session after denial")
+	}
 }
 
 // Naming many accounts must not make the server forget that one account is

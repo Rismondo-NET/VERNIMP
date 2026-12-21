@@ -602,13 +602,21 @@ func random() (string, error) {
 // derive computes a value of one flow from its cookie, so that neither the
 // nonce nor the PKCE verifier is ever stored.
 func derive(cookie, label string) string {
+	return base64.RawURLEncoding.EncodeToString(deriveBytes(cookie, label))
+}
+
+func deriveBytes(cookie, label string) []byte {
 	m := hmac.New(sha256.New, []byte(cookie))
 	m.Write([]byte("vernimp-signin-" + label))
-	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+	return m.Sum(nil)
 }
 
 // depart stores a flow and says where the browser goes.
 func (f *Federation) depart(ctx context.Context, s store.SignInSettings, flow store.SignInFlow) (Departure, error) {
+	return f.departWithSAMLPolicy(ctx, s, flow, "")
+}
+
+func (f *Federation) departWithSAMLPolicy(ctx context.Context, s store.SignInSettings, flow store.SignInFlow, splitInstance string) (Departure, error) {
 	var out Departure
 	if f.RedirectURI == "" {
 		return out, entraid.Refuse(entraid.NotConfigured)
@@ -633,7 +641,12 @@ func (f *Federation) depart(ctx context.Context, s store.SignInSettings, flow st
 	flow.Created, flow.Expires = now, now.Add(SignInFlowLifetime)
 	var address string
 	if s.Protocol == store.SignInProtocolSAML {
-		address, err = f.saml(s).Start("_"+derive(cookie, "saml"), state, freshSAML(flow.Purpose))
+		request, fresh := "_"+derive(cookie, "saml"), freshSAML(flow.Purpose)
+		if splitInstance != "" {
+			request, fresh = splitRequestID(cookie, state, splitInstance), true
+			flow.BindingHash = splitBrowserBinding(cookie, state, splitInstance)
+		}
+		address, err = f.saml(s).Start(request, state, fresh)
 	} else {
 		challenge := sha256.Sum256([]byte(derive(cookie, "pkce")))
 		address, err = f.Provider.AuthorizeURL(entraid.Authorize{
@@ -647,6 +660,9 @@ func (f *Federation) depart(ctx context.Context, s store.SignInSettings, flow st
 		return out, err
 	}
 	err = f.Service.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if splitInstance != "" && !splitDepartureReady(ctx, tx, s, splitInstance) {
+			return store.ErrConflict
+		}
 		if err := store.PruneSignInFlows(ctx, tx, now.Add(-flowMemory)); err != nil {
 			return err
 		}

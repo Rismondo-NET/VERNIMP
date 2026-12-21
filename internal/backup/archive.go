@@ -66,7 +66,12 @@ func (r contextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
-type sidecars struct{ anchor, ledger []byte }
+type sidecars struct {
+	anchor, ledger []byte
+	// On unpack, bind set evidence to the exact stream extracted, including its trailer.
+	archiveInfo   os.FileInfo
+	archiveSHA256 string
+}
 
 // The file is strict, uncompressed tar, followed by SHA-256 of every tar
 // byte, then a MAC over the raw manifest and that digest. Legacy format 1
@@ -252,7 +257,8 @@ func unpack(ctx context.Context, path, dst string, v *vault.Vault, allowLegacy b
 	if n, err := f.ReadAt(make([]byte, 1), st.Size()); n != 0 || err != io.EOF {
 		return m, nil, errArchive
 	}
-	return m, &sidecars{anchor: anchor, ledger: ledger}, nil
+	whole.Write(trailer[:trailerSize])
+	return m, &sidecars{anchor: anchor, ledger: ledger, archiveInfo: st, archiveSHA256: hex.EncodeToString(whole.Sum(nil))}, nil
 }
 
 func extractDB(r io.Reader, path, want string) error {

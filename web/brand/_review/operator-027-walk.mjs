@@ -114,7 +114,7 @@ export async function operator027Walk(page, url, capture) {
 
   // ---- 1b. Approvals: only hostAdoptionConfirm confirms adopting a host ------------------------
   const pending = { id: 'pending', hostname: 'adopt.lab.example', state: 'pending', enrollmentMethod: 'adoption', environment: 'lab',
-    address: '10.0.1.20', fingerprint: fp('c'), created: SERVER_TIME };
+    address: '192.0.2.17', fingerprint: fp('c'), created: SERVER_TIME };
   const hostRules = (extra = []) => [
     ...extra,
     rule('GET', 'hosts', { hosts: [pending], worker_names: ['worker.lab.example'], worker_port: '9443', agent_packages: [] }),
@@ -169,7 +169,7 @@ export async function operator027Walk(page, url, capture) {
   // ---- 2. A host's installed certificates: reported names, VERNIMP's match, and a filter ---------
   const many = Array.from({ length: 7 }, (_, i) => ({ fingerprint: fp(String(i + 1)), not_after: `2027-0${i + 1}-01T00:00:00Z`,
     details: { name: `svc${i + 1}.lab.example`, issuer: 'Lab Issuing CA 2', dns_names: [`svc${i + 1}.lab.example`] } }));
-  const inventoryHost = { id: 'web', hostname: 'web01.lab.example', state: 'active', mode: 'inspect', environment: 'lab', address: '10.0.1.21',
+  const inventoryHost = { id: 'web', hostname: 'web01.lab.example', state: 'active', mode: 'inspect', environment: 'lab', address: '198.51.100.35',
     fingerprint: fp('d'), agent_version: '1.6.0', connection_profile_id: 'p', created: SERVER_TIME, last_seen: SERVER_TIME,
     observations: { host_id: 'web', bindings: [], inventory: { observed_at: SERVER_TIME, result: { certificates: [
       { fingerprint: fp('a'), not_after: '2026-12-11T00:00:00Z',
@@ -234,11 +234,15 @@ export async function operator027Walk(page, url, capture) {
 
   // Role edits use the review dialog. Opening it or cancelling must never send a policy.
   const roleHost = { ...unnamed, mode: 'deliver', windows_role_report: 'local:iis+rdgw+rdp_listener' };
+  const rolePath = 'hosts/web/windows-roles';
+  const savedHost = { ...roleHost, windows_roles: 'iis+ldaps+rdgw+rdp_listener' };
+  const roleRead = rule('GET', 'hosts/web', roleHost);
   await given(session, [
-    rule('GET', 'hosts/web', roleHost),
+    roleRead,
     rule('POST', 'approvals/preview', { action: 'enable_worker_delivery', required: 'none', production: false,
       named: [{ type: 'worker_host', id: 'web' }], productionObjects: [], covered: false, places: [] }),
-    rule('POST', 'hosts/web/windows-roles', { ...roleHost, windows_roles: 'iis+ldaps+rdgw+rdp_listener' }),
+    { match: (target, verb) => verb === 'POST' && new URL(target).pathname === '/api/v1/' + rolePath,
+      fulfill: { get body() { roleRead.fulfill.body = savedHost; return savedHost; } } },
   ]);
   await page.goto(url + '/?fixture=windows-roles#hosts/web');
   await wait('[data-action=review-host-roles]');
@@ -253,14 +257,21 @@ export async function operator027Walk(page, url, capture) {
   await reviewRoles();
   await page.click('#action-cancel');
   await closed();
-  assert.equal(posts('hosts/web/windows-roles').length, 0);
+  assert.equal(posts(rolePath).length, 0);
   await reviewRoles();
   await page.click('#action-submit');
   await closed();
-  assert.deepEqual(latest('hosts/web/windows-roles'), {
+  assert.deepEqual(latest(rolePath), {
     roles: 'iis+ldaps+rdgw+rdp_listener', previous: '', report: roleHost.windows_role_report,
   });
-  assert.equal(posts('hosts/web/windows-roles').length, 1);
+  // The dialog closes before the host reload. Keep its fixtures until the saved policy is rendered.
+  const pendingRoles = 'section[aria-labelledby="windows-service-roles"] [role=status]';
+  await wait(pendingRoles);
+  assert.match(await page.text(pendingRoles), /Saved in the console.*LDAPS.*Waiting for the agent to confirm/);
+  const saves = posts(rolePath);
+  assert.equal(saves.length, 1);
+  const afterSave = page.requests.slice(page.requests.indexOf(saves[0]) + 1);
+  assert.ok(afterSave.some(r => roleRead.match(r.url, r.method)), 'saving roles reloads the host');
 
   // ---- 3. Retiring an orphaned stopped delivery ----------------------------------------------
   const delivery = (retire) => ({ id: 'dep', certificateId: 'cert', certificateName: 'Intranet', consumerId: 'site', consumerName: 'Intranet site',
