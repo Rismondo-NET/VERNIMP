@@ -110,6 +110,9 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 
 func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *vault.Vault, member *publication) (Record, error) {
 	var out Record
+	if err := checkRestoreRegister(ctx, live); err != nil {
+		return out, err
+	}
 	// Read the anchor first: a concurrent anchor append cannot then name a
 	// commit from after the SQLite snapshot. Ignore a partial final line.
 	anchor, err := readAnchor(opt.Database + ".audit-anchor")
@@ -148,6 +151,9 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 	snap, err := store.OpenSnapshot(ctx, snapshot)
 	if err != nil {
 		return out, fileError(err)
+	}
+	if err := checkRestoreRegister(ctx, snap); err != nil {
+		return out, errors.Join(err, snap.Close())
 	}
 	if err := member.checkSnapshot(ctx, snap, m, v); err != nil {
 		return out, wrap("backup_source_unavailable", "the snapshot does not match the backup source", errors.Join(err, snap.Close()))
@@ -201,6 +207,9 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 		return out, err
 	}
 	err = live.Tx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
+		if err := store.CheckNoSplitAttempt(ctx, tx, true); err != nil {
+			return err
+		}
 		if err := erasure.CheckPublication(ctx, tx, opt.Database, v, ledger); err != nil {
 			return err
 		}
