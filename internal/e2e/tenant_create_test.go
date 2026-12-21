@@ -16,8 +16,6 @@ import (
 
 const tenantCreateURL = "/api/v1/tenants/create"
 
-func TestTenantCreateRestart(t *testing.T) { exerciseTenantCreate(t) }
-
 func exerciseTenantCreate(t *testing.T) *world {
 	t.Helper()
 	w, opt := cellWorld(t)

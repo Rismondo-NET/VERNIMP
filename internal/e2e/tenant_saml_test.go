@@ -15,8 +15,6 @@ import (
 
 const tenantSAMLURL = "/api/v1/tenants/saml"
 
-func TestTenantSAMLConfiguration(t *testing.T) { exerciseTenantSAMLConfiguration(t) }
-
 // Exercise the configuration contract over TLS on a split platform. A
 // browser callback must never be invoked while configuring the provider.
 // The full supervised sign-in runs in the app restart tests.

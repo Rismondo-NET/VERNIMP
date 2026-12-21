@@ -15,8 +15,6 @@ import (
 
 const tenantStateURL = "/api/v1/tenants/state"
 
-func TestTenantStateRestart(t *testing.T) { exerciseTenantState(t) }
-
 func exerciseTenantState(t *testing.T) *world {
 	t.Helper()
 	w, opt := cellWorld(t)

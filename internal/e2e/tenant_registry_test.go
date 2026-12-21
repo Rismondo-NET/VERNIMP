@@ -14,8 +14,6 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
-func TestSplitTenantRegistry(t *testing.T) { exerciseTenantRegistry(t) }
-
 // Use the contract-checking client with an activated split fixture, not a
 // prepared combined database. No tenant objects are needed to render the list.
 func exerciseTenantRegistry(t *testing.T) *world {
