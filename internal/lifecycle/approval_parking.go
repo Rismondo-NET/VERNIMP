@@ -28,6 +28,7 @@ type approvalWait struct {
 type approvalSchedule struct {
 	nextCleanup      time.Time
 	nextManagedProbe time.Time
+	nextNetworkCheck time.Time
 	mu               sync.Mutex // serializes scheduler passes, including their event cursor
 	seq              int64
 	waits            map[approvalWork]approvalWait

@@ -344,6 +344,35 @@ func TestCrashRecovery(t *testing.T) {
 			}
 		})
 	}
+	// The files are intact here, so the advice about files would be wrong.
+	run("damaged networks", func(t *testing.T) {
+		c.interrupt(t, func(a *App) {
+			_, err := a.Platform.DB.SQL().ExecContext(t.Context(), `INSERT INTO tenant_networks(tenant_id,environment,purpose,prefix,created_ms) VALUES(?,'lab','device','10.87.2.1/24',1)`, c.added)
+			splitCheck(t, err)
+		})
+		r, err := c.recover(t)
+		splitCheck(t, err)
+		if len(r.Closed) != 1 || r.Closed[c.added] != string(faultNetwork) {
+			t.Fatalf("closed %q", r.Closed)
+		}
+		c.interrupt(t, func(a *App) {
+			c.running(t, a, c.original)
+			if got := openTenantAlert(t, a, c.added); got != string(faultNetwork) {
+				t.Fatalf("alert %q", got)
+			}
+			_, err := a.Platform.DB.SQL().ExecContext(t.Context(), `DELETE FROM tenant_networks WHERE tenant_id=?`, c.added)
+			splitCheck(t, err)
+		})
+		r, err = c.recover(t)
+		splitCheck(t, err)
+		if len(r.Closed) != 0 {
+			t.Fatalf("closed after the repair: %q", r.Closed)
+		}
+		a, err := c.open(t)
+		splitCheck(t, err)
+		defer a.release()
+		c.running(t, a, c.original, c.added)
+	})
 	refused := func(t *testing.T) {
 		t.Helper()
 		if r, err := c.recover(t); !errors.Is(err, tenancy.ErrUnavailable) || r.Unspent || r.Stop != [32]byte{} {

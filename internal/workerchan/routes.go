@@ -23,6 +23,18 @@ type AgentIndex struct {
 	ca        *internalca.Authority
 	deviceKey [32]byte
 	pending   sync.Mutex // serialize client-chosen receipt registration across cells
+	// AdoptionTenant names the only tenant whose networks hold the source
+	// address of a request without a code, or "". Equal ranges in two
+	// tenants give no answer: such a host needs a code.
+	AdoptionTenant func(ctx context.Context, address string) string
+}
+
+// Adoption is Bootstrap for a request without a code.
+func (i *AgentIndex) Adoption(ctx context.Context, address string) string {
+	if i.AdoptionTenant == nil {
+		return ""
+	}
+	return i.AdoptionTenant(ctx, address)
 }
 
 // Device handoffs, including the purpose-specific MAC key, die on restart.

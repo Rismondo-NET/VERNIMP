@@ -117,6 +117,7 @@ var explanations = map[string]explanation{
 	cause.ErasureWALUnconfirmed:      {"", "VERNIMP tries again at the next start. If the alert stays open, check for other programs reading the database."},
 	cause.ErasuresAfterBackupUnknown: {"", "Check your records for certificates deleted since the backup before you acknowledge the restore."},
 	"audit_chain":                    {"The audit chain could not be verified against its stored history.", "Stop making changes and compare the audit log with a verified backup. Follow the runbook."},
+	cause.TenantNetworkMissing:       {"", "Ask the platform administrator to assign the network to this tenant, or change the address. The alert closes by itself."},
 	"tenant_audit_chain":             {"The audit chain of this tenant could not be verified.", "Restore a verified copy of the tenant and restart the service. Follow the runbook."},
 	"tenant_unavailable":             {"This tenant failed its startup checks and is not running.", nextTenant},
 	"device_claimed_by_other_tenant": {"This tenant tried to use a device that already belongs to another tenant. The request was refused.", "Check which tenant manages the device before you change its connection."},
@@ -149,6 +150,7 @@ var systemObjects = map[string][2]string{
 	"platform_updates": {"Platform updates", "settings/updates"},
 	"restore":          {"Restore", "settings/backup"},
 	"storage":          {"Server storage", "alerts"},
+	"tenant_networks":  {"Networks of this tenant", "alerts"},
 	"tls_validation":   {"TLS-ALPN-01 listener", "settings/dns"},
 }
 

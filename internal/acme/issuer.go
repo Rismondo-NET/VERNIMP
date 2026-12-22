@@ -495,7 +495,7 @@ func (s *Issuer) caHTTPClient(ca store.CAProfile) (*http.Client, error) {
 		policy = s.endpointPolicy(ca.Environment, ca.AllowLoopback)
 		policy.Hosts = []string{u.Hostname()}
 	}
-	hc := s.Guard.Client(policy, netguard.Options{TLS: cfg})
+	hc := s.Guard.Client(policy, netguard.Options{TLS: cfg, DisableKeepAlives: true})
 	if private {
 		hc.Transport = privateCAOrigin{host: u.Host, base: hc.Transport}
 	}

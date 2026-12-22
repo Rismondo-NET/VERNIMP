@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -21,6 +22,9 @@ func (s *Server) createTenant(c *call) (int, any, error) {
 		Name  string `json:"name"`
 		Admin string `json:"adminUsername"`
 		Days  *int   `json:"backupRetentionDays"`
+		// Networks are optional. Revision is that of their review.
+		Revision string `json:"networksRevision"`
+		tenantNetworks
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
@@ -28,8 +32,29 @@ func (s *Server) createTenant(c *call) (int, any, error) {
 	if !tenantDisplayName.MatchString(in.Name) || strings.TrimSpace(in.Name) != in.Name || in.Admin == "" || in.Days == nil || *in.Days < 0 || *in.Days > 36500 {
 		return failed(errBadRequest)
 	}
-	row, err := s.Auth.CreateTenant(c.r.Context(), c.token, c.tenant.ActiveTenantID, in.Name, in.Admin, *in.Days, s.PrepareTenant)
+	networks, err := in.assignment()
+	if err != nil {
+		return failed(err)
+	}
+	if len(networks.Networks) > 0 && in.Revision == "" {
+		return failed(errBadRequest)
+	}
+	var row store.Tenant
+	created := false
+	err = s.createAssigned(c.r.Context(), in.Revision, networks, func() error {
+		created = true
+		var err error
+		row, err = s.Auth.CreateTenant(c.r.Context(), c.token, c.tenant.ActiveTenantID, in.Name, in.Admin, *in.Days, networks, s.PrepareTenant)
+		return err
+	})
+	if !created {
+		if status, body := networkRefusal(err); status != 0 {
+			return status, body, nil
+		}
+	}
 	switch {
+	case errors.Is(err, lifecycle.ErrConflict): // Another tenant has a network.
+		return failed(err)
 	case errors.Is(err, authn.ErrSession):
 		return 401, map[string]string{"error": "sign in required"}, nil
 	case errors.Is(err, store.ErrConflict):

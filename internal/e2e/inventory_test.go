@@ -151,7 +151,7 @@ func TestEveryEndpointAnswers(t *testing.T) {
 		w.exercised[key] = saml.exercised[key]
 	}
 	registry := exerciseTenantRegistry(t)
-	for _, key := range []string{"GET /api/v1/tenants", "POST /api/v1/tenants/rename", "POST /api/v1/tenants/retention", "POST /api/v1/tenants/restore"} {
+	for _, key := range []string{"GET /api/v1/tenants", "POST /api/v1/tenants/rename", "POST /api/v1/tenants/retention", "POST /api/v1/tenants/restore", "POST " + networksURL, "POST " + networksReviewURL} {
 		w.exercised[key] = registry.exercised[key]
 	}
 	installation := exerciseInstallationAlerts(t)

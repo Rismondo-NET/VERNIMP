@@ -43,6 +43,7 @@
     </div>`;
   }
   const source = (entry) => entry.source === 'installation' ? 'Installation'
+    : entry.source === 'assigned' ? html`Assigned${entry.agentsOnly && html`<small>Agents only</small>`}`
     : entry.state === 'held' ? html`Console ${chip('warning', 'Paused')}` : 'Console';
 
   V.views['settings-devices'] = {
@@ -68,7 +69,9 @@
             listed.map((entry) => [addressCell(entry), environment(entry.environment), source(entry), usedBy(entry.uses), rowActions(entry)]),
             'Allowed device addresses and networks')}`
           : empty('No device addresses', 'Add the networks or addresses of the devices, services and agents that VERNIMP manages.', add('primary')), { count: listed.length })}
-        <p class="hint">Installation entries come from the server configuration and are changed there. The console can hold ${view.limit} entries for each environment. A network counts as one.</p>
+        <p class="hint">${listed.some((entry) => entry.source === 'assigned')
+          ? 'The platform administrator assigns the private networks of this tenant and changes them. VERNIMP doesn’t connect to devices in networks for agents only.'
+          : 'Installation entries come from the server configuration and are changed there.'} The console can hold ${view.limit} entries for each environment. A network counts as one.</p>
         ${view.other.length > 0 && panel('Not matched to an entry', html`
           <p>These connections, checks and agents use a DNS name or an address that is not listed. VERNIMP checks what a name resolves to before every connection.</p>
           <details><summary>Show ${plural(view.other.length, 'item')}</summary>${useList(view.other, true)}</details>`, { count: view.other.length })}

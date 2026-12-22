@@ -46,11 +46,14 @@ type DeviceAddressView struct {
 }
 
 type DeviceAddressEntry struct {
-	Address     string             `json:"address"`
-	Environment string             `json:"environment"`
-	Source      string             `json:"source"` // installation or console
-	State       string             `json:"state"`  // allowed, held or removed
-	Uses        []DeviceAddressUse `json:"uses"`
+	Address     string `json:"address"`
+	Environment string `json:"environment"`
+	Source      string `json:"source"` // installation, assigned to the tenant, or console
+	State       string `json:"state"`  // allowed, held or removed
+	// AgentsOnly: hosts with an agent may report from here, but this server
+	// does not connect to it for the tenant.
+	AgentsOnly bool               `json:"agentsOnly,omitempty"`
+	Uses       []DeviceAddressUse `json:"uses"`
 }
 
 type DeviceAddressGroup struct {
@@ -248,10 +251,14 @@ func (s *Service) listDevices(state *deviceState) {
 	for _, env := range deviceOrder {
 		uses := state.view.Environments[env].Uses
 		installed := s.Environments.InstalledDevices(env).Networks()
+		source := "installation"
+		if s.Environments.Restricted() {
+			source = "assigned"
+		}
 		slices.SortFunc(installed, compareNetworks)
 		for _, network := range installed {
 			state.view.Entries = append(state.view.Entries, DeviceAddressEntry{Address: netguard.FormatEntry(network), Environment: env,
-				Source: "installation", State: "allowed", Uses: usesInside(uses, network)})
+				Source: source, State: "allowed", AgentsOnly: s.Environments.Restricted() && s.outsideTenant(env, network), Uses: usesInside(uses, network)})
 		}
 		for _, value := range state.order {
 			entry := state.entries[value]
@@ -342,13 +349,18 @@ func (f *deviceFinding) add(network netip.Prefix, format string, args ...any) {
 // addresses to another environment. The row of network in from is network itself.
 func (s *Service) deviceOwners(state deviceState, env, from string, network netip.Prefix) deviceFinding {
 	var f deviceFinding
+	covered, taken := "The installation already lists %s in %s.", "The installation lists %s in %s."
+	if s.Environments.Restricted() {
+		covered = "The platform administrator already assigned %s to this tenant in %s."
+		taken = "The platform administrator assigned %s to this tenant in %s."
+	}
 	for _, other := range deviceOrder {
 		for _, installed := range s.Environments.InstalledDevices(other).Networks() {
 			switch {
 			case other == env && netguard.CoversNetwork(installed, network):
-				f.add(network, "The installation already lists %s in %s.", netguard.FormatEntry(installed), deviceEnvironments[env])
+				f.add(network, covered, netguard.FormatEntry(installed), deviceEnvironments[env])
 			case other != env && installed.Overlaps(network):
-				f.add(installed, "The installation lists %s in %s.", netguard.FormatEntry(installed), deviceEnvironments[other])
+				f.add(installed, taken, netguard.FormatEntry(installed), deviceEnvironments[other])
 			}
 		}
 	}
@@ -415,7 +427,7 @@ func (s *Service) deviceConflict(state deviceState, env, from string, network ne
 // deviceRestriction is deviceConflict for a change an administrator proposes.
 func (s *Service) deviceRestriction(state deviceState, env string, network netip.Prefix) deviceFinding {
 	if s.outsideTenant(env, network) {
-		return deviceFinding{reason: "This is outside the networks of this tenant."}
+		return deviceFinding{reason: s.outsideReason(env, network)}
 	}
 	f := s.deviceConflict(state, env, "", network)
 	if entry, ok := state.entries[netguard.FormatEntry(network)]; ok && entry.env != env && s.moveRestriction(state, entry.env, env, network) == "" {
@@ -431,6 +443,16 @@ func (s *Service) outsideTenant(env string, network netip.Prefix) bool {
 	return scope != nil && !scope.Networks().Covers(netguard.PurposeDevice, env, network)
 }
 
+func (s *Service) outsideReason(env string, network netip.Prefix) string {
+	if s.Environments.Restricted() && s.Environments.TenantNetworks.Networks().Covers(netguard.PurposeAgent, env, network) {
+		return "This network is assigned to the tenant for hosts with an agent only. The server does not connect to it."
+	}
+	if !s.Environments.Restricted() {
+		return "This network is not available to this tenant. Ask the platform administrator."
+	}
+	return "This is outside the networks of this tenant."
+}
+
 func (s *Service) moveRestriction(state deviceState, from, to string, network netip.Prefix) string {
 	entry, found := state.entries[netguard.FormatEntry(network)]
 	if !found || entry.env != from {
@@ -440,7 +462,7 @@ func (s *Service) moveRestriction(state deviceState, from, to string, network ne
 		return "Review this paused address in Device addresses before moving it."
 	}
 	if s.outsideTenant(to, network) {
-		return "This is outside the networks of this tenant."
+		return s.outsideReason(to, network)
 	}
 	return s.deviceConflict(state, to, from, network).reason
 }
@@ -549,13 +571,17 @@ func (a Acting) CheckDeviceAddress(ctx context.Context, in DeviceAddressQuery) (
 	bounded, cancel := clock.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	answers, err := s.Guard.Resolve(bounded, host)
+	hidden := s.Environments.Restricted() && s.hiddenName(host, answers, err)
 	event.Action = "device_addresses.check.outcome"
 	event.Outcome = audit.OutcomeOK
-	if err != nil || len(answers) > deviceChangeLimit {
+	if hidden || err != nil || len(answers) > deviceChangeLimit {
 		event.Outcome = audit.OutcomeFailed
 	}
 	if auditErr := s.Audit.Append(ctx, event); auditErr != nil {
 		return out, auditErr
+	}
+	if hidden {
+		return out, invalid("this name did not resolve to an address in the networks of this tenant. Check the name, or enter the IP address")
 	}
 	if err != nil {
 		return out, invalid("this name did not resolve on the server. Check the management host and DNS")
@@ -599,6 +625,20 @@ func (a Acting) CheckDeviceAddress(ctx context.Context, in DeviceAddressQuery) (
 		out.Answers = append(out.Answers, result)
 	}
 	return out, nil
+}
+
+// hiddenName reports whether the answer for a DNS name must not be told apart
+// from an unknown name. The server asks the DNS servers of the provider: a
+// tenant may learn neither a private address outside its networks nor that such
+// a name exists.
+func (s *Service) hiddenName(host string, answers []netip.Addr, err error) bool {
+	if _, literal := netip.ParseAddr(host); literal == nil {
+		return false
+	}
+	networks := s.Environments.TenantNetworks.Networks()
+	return err != nil || slices.ContainsFunc(answers, func(a netip.Addr) bool {
+		return !slices.ContainsFunc(deviceOrder, func(env string) bool { return networks.Allows(netguard.PurposeAgent, env, a) == nil })
+	})
 }
 
 func (in DeviceAddressChange) checkAction() error {

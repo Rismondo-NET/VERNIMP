@@ -15,7 +15,7 @@ import (
 )
 
 func TestTenantRegistryResponse(t *testing.T) {
-	status, body, err := tenantRegistryResponse(nil, nil)
+	status, body, err := tenantRegistryResponse(nil, nil, nil)
 	sessionOK(t, err)
 	data, err := json.Marshal(body)
 	sessionOK(t, err)
@@ -30,7 +30,7 @@ func TestTenantRegistryResponse(t *testing.T) {
 		{ID: "two", Name: strings.Repeat("a", 129), State: "active"},
 		{ID: "two", Name: "Company", State: "unknown"},
 	} {
-		if _, body, err := tenantRegistryResponse([]store.Tenant{good, bad}, nil); err == nil || body != nil {
+		if _, body, err := tenantRegistryResponse([]store.Tenant{good, bad}, nil, nil); err == nil || body != nil {
 			t.Fatal("invalid registry entry was exposed or produced a partial list")
 		}
 	}
@@ -40,7 +40,7 @@ func TestTenantRegistryResponse(t *testing.T) {
 	}{{"active", true}, {"suspended", true}, {"deleted", false}} {
 		row := good
 		row.State = c.state
-		_, body, err = tenantRegistryResponse([]store.Tenant{row, {ID: "two", Name: "Two", State: "active"}}, map[string]string{good.ID: "Example reason."})
+		_, body, err = tenantRegistryResponse([]store.Tenant{row, {ID: "two", Name: "Two", State: "active"}}, map[string]string{good.ID: "Example reason."}, nil)
 		sessionOK(t, err)
 		data, err = json.Marshal(body)
 		sessionOK(t, err)

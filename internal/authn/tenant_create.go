@@ -14,7 +14,7 @@ import (
 // workers or open another platform transaction. Only commit publishes the row.
 type TenantPreparer func(context.Context, *sql.Tx, store.Tenant) error
 
-func (s *Service) CreateTenant(ctx context.Context, token, active, name, username string, days int, prepare TenantPreparer) (store.Tenant, error) {
+func (s *Service) CreateTenant(ctx context.Context, token, active, name, username string, days int, networks store.TenantAssignment, prepare TenantPreparer) (store.Tenant, error) {
 	if !s.PlatformOnly() || prepare == nil {
 		return store.Tenant{}, store.ErrNotFound
 	}
@@ -59,9 +59,19 @@ func (s *Service) CreateTenant(ctx context.Context, token, active, name, usernam
 		if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "tenant.created", ObjectType: "tenant", ObjectID: row.ID, Detail: map[string]any{"administratorId": u.ID, "backupRetentionDays": days, "correlationId": row.ID}}); err != nil {
 			return err
 		}
+		assigned := len(networks.Networks) > 0
+		if assigned {
+			if err := store.SetTenantAssignment(ctx, tx, row.ID, networks, now); err != nil {
+				return err
+			}
+		}
 		// Perform filesystem work last, after all rejectable registry changes.
 		if err := prepare(ctx, tx, row); err != nil {
 			return errors.New("tenant preparation failed")
+		}
+		if assigned {
+			// The preparation pins the creation as the head of the log.
+			return s.Audit.AppendTx(ctx, tx, networksChanged(actor, row.ID, store.TenantAssignment{}, networks))
 		}
 		return nil
 	})

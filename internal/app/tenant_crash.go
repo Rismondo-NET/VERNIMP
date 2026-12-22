@@ -42,6 +42,7 @@ const (
 	faultChain   tenantFault = "The tenant is closed: its audit log does not match the audit head stored outside the database. Put the matching files back, then restart the service."
 	faultLedger  tenantFault = "The tenant is closed: the record of its permanently deleted keys is missing, older than its database, damaged or belongs to another tenant. Put the current record back, then restart the service."
 	faultHeld    tenantFault = "The tenant is closed: an earlier check held it back. Restore a verified copy offline, release the hold and restart the service."
+	faultNetwork tenantFault = "The tenant is closed: its saved networks are damaged. Assign its networks again in Settings, Tenants, then restart the service."
 	faultState   tenantFault = "The tenant is closed: its registration does not match its recorded history. Put the matching files back, then restart the service."
 )
 
@@ -391,7 +392,9 @@ func (c *tenantCheck) tenant(ctx context.Context, platform *store.DB, i int) (er
 	if held, err := tenantChainHeld(ctx, platform.SQL(), id); err != nil || held {
 		return faultHeld
 	}
-	if networks, err := store.LoadTenantNetworks(ctx, platform.SQL(), id); err != nil || networks.Unrestricted() != row.Default {
+	if networks, err := store.LoadTenantNetworks(ctx, platform.SQL(), id); errors.Is(err, store.ErrDamagedNetworks) {
+		return faultNetwork
+	} else if err != nil || networks.Unrestricted() != row.Default {
 		return faultState
 	}
 	var terminal func(*sql.Tx, string, audit.Head) bool

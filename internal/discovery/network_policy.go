@@ -29,7 +29,24 @@ type NetworkPolicy struct {
 // Keep the existing discovery API's /32 and /128 notation for single IPs.
 func (p NetworkPolicy) CIDRs() []string { return networkCIDRs(p.Allowed) }
 
-func (s *Service) NetworkDefaults() []string { return networkCIDRs(s.Allowlist) }
+func (s *Service) NetworkDefaults() []string { return networkCIDRs(s.limits()) }
+
+// limits is the outer limit of every scan: the list of the installation or, in
+// a tenant that has only assigned networks, those networks.
+func (s *Service) limits() netguard.AddressList {
+	if networks, ok := s.assigned(); ok {
+		return netguard.AddressList{Prefixes: networks.Ranges(netguard.PurposeDiscovery, "")}
+	}
+	return s.Allowlist
+}
+
+func (s *Service) assigned() (netguard.TenantNetworks, bool) {
+	if s.TenantNetworks == nil {
+		return netguard.TenantNetworks{}, false
+	}
+	networks := s.TenantNetworks.Networks()
+	return networks, !networks.Unrestricted()
+}
 
 func networkCIDRs(list netguard.AddressList) []string {
 	out := make([]string, len(list.Prefixes))
@@ -55,6 +72,8 @@ func (s *Service) validateNetworks(entries []string) (netguard.AddressList, erro
 		// Avoid echoing anything pasted into the editor.
 		return netguard.AddressList{}, fmt.Errorf("%w: enter only private IPv4 or unique local IPv6 addresses and networks", ErrInvalid)
 	}
+	limits := s.limits()
+	_, tenant := s.assigned()
 	seen := make(map[netip.Prefix]bool, len(entries))
 	for i, p := range list.Prefixes {
 		raw := strings.TrimSpace(entries[i])
@@ -77,9 +96,10 @@ func (s *Service) validateNetworks(entries []string) (netguard.AddressList, erro
 			return netguard.AddressList{}, fmt.Errorf("%w: entry %d repeats an address or network", ErrInvalid, i+1)
 		}
 		seen[p] = true
-		if len(s.Allowlist.Prefixes) > 0 && !slices.ContainsFunc(s.Allowlist.Prefixes, func(limit netip.Prefix) bool {
-			return limit.Bits() <= p.Bits() && limit.Contains(p.Addr())
-		}) {
+		if (tenant || len(limits.Prefixes) > 0) && !slices.ContainsFunc(limits.Prefixes, func(limit netip.Prefix) bool { return netguard.CoversNetwork(limit, p) }) {
+			if tenant {
+				return netguard.AddressList{}, fmt.Errorf("%w: entry %d is outside the networks assigned to this tenant", ErrInvalid, i+1)
+			}
 			return netguard.AddressList{}, fmt.Errorf("%w: entry %d must fit inside one of the installation networks", ErrInvalid, i+1)
 		}
 	}
@@ -97,11 +117,12 @@ func (s *Service) NetworkPolicy(ctx context.Context, q store.Querier) (NetworkPo
 	state := fmt.Sprintf("%d %q %q %q", version, currentHash, savedHash, raw)
 	policy := NetworkPolicy{version: version, Revision: fmt.Sprintf("%x", sha256.Sum256([]byte(state)))}
 	if savedHash == "" && raw == "" {
-		policy.Allowed = s.Allowlist
+		policy.Allowed = s.limits()
 		return policy, nil
 	}
 	policy.Override = true
-	if currentHash != savedHash {
+	_, tenant := s.assigned()
+	if currentHash != savedHash && !tenant {
 		// An installer change (including removal of all ranges) invalidates
 		// the previous authorization. Block until an admin reviews it.
 		policy.Changed = true
@@ -112,6 +133,11 @@ func (s *Service) NetworkPolicy(ctx context.Context, q store.Querier) (NetworkPo
 		return NetworkPolicy{}, errors.New("invalid stored inventory network list")
 	}
 	list, err := s.validateNetworks(entries)
+	if err != nil && tenant && currentHash != savedHash {
+		// The assigned networks changed and no longer hold the whole list.
+		policy.Changed = true
+		return policy, nil
+	}
 	if err != nil {
 		return NetworkPolicy{}, errors.New("invalid stored inventory network list")
 	}
@@ -134,7 +160,7 @@ func (s *Service) SetNetworkPolicy(ctx context.Context, tx *sql.Tx, actor, revis
 		return NetworkPolicy{}, fmt.Errorf("%w: supply a network list or request installation defaults", ErrInvalid)
 	}
 	var hash, raw string
-	next := s.Allowlist
+	next := s.limits()
 	if !useDefault {
 		next, err = s.validateNetworks(entries)
 		if err != nil {

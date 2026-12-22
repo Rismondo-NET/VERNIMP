@@ -52,7 +52,7 @@ func splitRoute(rt route) bool {
 			return !rt.public
 		}
 		switch rt.method + " " + rt.path {
-		case "GET " + tenantsPath, "POST " + createTenantPath, "POST " + renameTenantPath, "POST " + retentionTenantPath, "POST " + stateTenantPath, "POST " + restoreTenantPath:
+		case "GET " + tenantsPath, "POST " + createTenantPath, "POST " + renameTenantPath, "POST " + retentionTenantPath, "POST " + stateTenantPath, "POST " + networksTenantPath, "POST " + reviewNetworksTenantPath, "POST " + restoreTenantPath:
 			return !rt.public
 		case "GET /api/v1/users", "POST /api/v1/users", "POST /api/v1/users/{id}/reset-password", "POST /api/v1/users/{id}/role",
 			"POST /api/v1/users/{id}/retire", "POST /api/v1/users/{id}/delete", "POST /api/v1/users/{id}/disable", "POST /api/v1/users/{id}/enable", "POST /api/v1/session/password": // accounts with a role in the session's tenant (tenant_accounts.go)

@@ -1304,6 +1304,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 		s.approvalSchedule.nextCleanup = s.Clock.Now().Add(time.Minute)
 		errs = append(errs, (deploy.Retirement{D: s.Deployer}).Schedule(ctx))
 	}
+	errs = append(errs, s.scheduledNetworkCheck(ctx))
 	if s.Enrollment != nil {
 		errs = append(errs, s.Enrollment.Sweep(ctx))
 	}

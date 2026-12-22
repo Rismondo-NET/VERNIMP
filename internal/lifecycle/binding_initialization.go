@@ -294,6 +294,11 @@ func (s *Service) checkInitializationHost(i initSubject) error {
 	}
 	addr = addr.Unmap()
 	if s.Environments.DevicePolicy(h.Environment, h.Environment == store.EnvLab).Check(addr.String(), addr) != nil {
+		if s.Environments.AgentsOnly(h.Environment, addr) {
+			return causes.With(conflictf("the network of host %s is assigned to this tenant for hosts with an agent only. This server does not connect there, so a first setup could not be verified. "+
+				"Ask the platform administrator to assign the network for connections as well", h.Hostname),
+				causes.EndpointNotAllowed, map[string]any{"address": addr.String(), "reason": "agents_only", "workerHost": h.ID})
+		}
 		return causes.With(conflictf("host %s is reached only through the address an administrator reviewed when adopting it from a network in no configured environment. "+
 			"That lets its agent talk to this server; it does not let this server probe the host, so a first setup could not be verified. "+
 			"Add the host's network to the %s device addresses first", h.Hostname, h.Environment),

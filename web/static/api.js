@@ -22,6 +22,8 @@
     renameTenant: ['POST', '/api/v1/tenants/rename'],
     setTenantState: ['POST', '/api/v1/tenants/state'],
     setTenantRetention: ['POST', '/api/v1/tenants/retention'],
+    reviewTenantNetworks: ['POST', '/api/v1/tenants/networks/review'],
+    setTenantNetworks: ['POST', '/api/v1/tenants/networks'],
     tenantConversion: ['GET', '/api/v1/tenant-conversion'],
     startTenantConversion: ['POST', '/api/v1/tenant-conversion'],
     signOutOthers: ['POST', '/api/v1/tenant-conversion/sign-out-others'],
@@ -389,7 +391,7 @@
     'updates', 'heldExpiryWarnings', 'setUpdatePolicy', 'updatesCheck', 'updatesPrepare', 'updatesCancel', 'updatesInstall', 'reauthInstall',
     'tenantConversion', 'startTenantConversion', 'signOutOthers']);
   // Only platform administrators may send these, in whichever tenant they are.
-  const PLATFORM_ADMIN = new Set(['tenants', 'renameTenant', 'createTenant', 'setTenantState', 'setTenantRetention',
+  const PLATFORM_ADMIN = new Set(['tenants', 'renameTenant', 'createTenant', 'setTenantState', 'setTenantRetention', 'reviewTenantNetworks', 'setTenantNetworks',
     'installationAlerts', 'clearInstallationAlerts', 'installationBackup', 'setInstallationBackup', 'installationChannelKinds', 'installationChannels',
     'createInstallationChannel', 'updateInstallationChannel', 'deleteInstallationChannel', 'testInstallationChannel', 'installationMessages']);
   const ANONYMOUS = new Set(['health', 'bootstrap', 'recoverAdmin', 'signIn', 'session', 'authOptions', 'submitDeviceRequest', 'deviceRequestOptions']);
@@ -654,6 +656,8 @@ ${JSON.stringify(body)}`);
       throw new ApiError('The server did not confirm the change. Reload the item to check its state.', { status: response.status });
     if (response.ok && name === 'setTenantRetention' && response.status !== 200)
       throw new ApiError('Backup retention change not confirmed.', { status: response.status });
+    if (response.ok && name === 'setTenantNetworks' && response.status !== 200)
+      throw new ApiError('Network change not confirmed.', { status: response.status });
     if (response.ok && name === 'setTenantState' && response.status !== 200)
       throw new ApiError('Tenant status change not confirmed.', { status: response.status });
     if (response.ok && name === 'createTenant' && response.status !== 201)
@@ -680,6 +684,7 @@ ${JSON.stringify(body)}`);
         { status: response.status, retryAfter: retryAfterSeconds(response.headers.get('Retry-After')), cause: data?.cause && typeof data.cause === 'object' ? data.cause : null,
           tenantClosed: response.status === 503 && data?.code === 'tenant_closed' },
       );
+      if (response.status === 409 && data?.code === 'networks_changed') error.code = data.code;
       if (response.status === 409 && name === 'startTenantConversion' && Array.isArray(data?.blockers))
         error.conversionBlockers = data.blockers;
       if (response.status === 409 && (name === 'saveSetupGuide' || name === 'finishSetupGuide'))

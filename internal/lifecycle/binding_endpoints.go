@@ -3,7 +3,9 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
+	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -163,6 +166,10 @@ func (s *Service) checkEndpointAddresses(ctx context.Context, consumer store.Con
 		}
 		addrs, err := s.Guard.Resolve(ctx, e.Host)
 		if err != nil {
+			if s.Environments.Restricted() {
+				evidence["reason"] = "tenant_name"
+				return refusal(invalid, causes.EndpointNotAllowed, evidence)
+			}
 			evidence["reason"] = "unresolved"
 			return refusal(invalid, causes.EndpointNotAllowed, evidence)
 		}
@@ -170,6 +177,17 @@ func (s *Service) checkEndpointAddresses(ctx context.Context, consumer store.Con
 			err := policy.Check(e.Host, a)
 			if err == nil {
 				continue
+			}
+			if s.Environments.Restricted() && errors.Is(err, netguard.ErrTenantNetwork) {
+				// The administrator of a tenant does not learn where a name leads
+				// in the networks of the provider or of another tenant.
+				evidence["reason"] = "tenant"
+				if _, literal := netip.ParseAddr(e.Host); literal != nil {
+					evidence["reason"] = "tenant_name"
+				} else if s.Environments.AgentsOnly(conn.Environment, a) {
+					evidence["reason"] = "agents_only"
+				}
+				return refusal(invalid, causes.EndpointNotAllowed, evidence)
 			}
 			evidence["address"], evidence["detail"] = a.String(), err.Error()
 			if !s.Environments.Devices(conn.Environment).Allows(e.Host, a) {

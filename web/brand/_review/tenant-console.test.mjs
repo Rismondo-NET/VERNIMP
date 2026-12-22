@@ -165,7 +165,8 @@ const registry = Array.from({ length: 100 }, (_, index) => ({
 }));
 async function registryFixture(initial = { ...session(), platformAdmin: true }) {
   const f = await consoleFor(initial);
-  vm.runInContext(readFileSync(new URL('../../static/views-settings.js', import.meta.url), 'utf8'), f.ctx);
+  for (const name of ['forms', 'views-settings'])
+    vm.runInContext(readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8'), f.ctx);
   f.transport.reply = () => answer({ tenants: registry });
   f.location.hash = '#settings/tenants';
   await f.V.app.redraw();
@@ -418,7 +419,8 @@ function createDialog(f) {
 test('create validates all three fields before review and keeps the exact reviewed assignment on Back', async () => {
   const f = await registryFixture();
   const review = createDialog(f);
-  assert.match(f.node('#modal-body').innerHTML, /aria-describedby="create-limits".*id="create-limits">Hosts, connections to private addresses and ACME validation work only in the first tenant\. .*none can be assigned yet/s);
+  assert.match(f.node('#modal-body').innerHTML, /Private networks.*You can assign networks later/s);
+  assert.doesNotMatch(f.node('#modal-body').innerHTML, /only in the first tenant/);
   for (const args of [['-bad'], ['x'.repeat(129)], ['New', '  '], ...['', '-1', '1.5', '1e2', '36501'].map((n) => ['New', 'account', n])]) {
     assert.equal(review(...args), undefined);
     assert.ok(f.node('[role=alert]').textContent);
@@ -431,6 +433,247 @@ test('create validates all three fields before review and keeps the exact review
   f.node('#edit-tenant').onclick();
   assert.match(f.node('#modal-body').innerHTML, /value="New &amp; Co".*value="&lt;example&gt;".*value="36500"/s);
   assert.equal(registryCalls(f).length, 1);
+});
+
+const assigned = [{ network: '10.20.0.0/24', environment: 'production', connections: true }, { network: '10.21.0.0/24', environment: 'lab', connections: false }];
+const effect = { revision: 'r1', stops: '', narrows: '', unresolved: 0, unchecked: false, othersNarrow: '', othersUnresolved: 0, installation: 0, removed: { networks: [], dnsServers: [] } };
+const enter = (f, id) => ({
+  add: () => f.node(id).onclick({ target: { dataset: { addNetwork: '' } } }),
+  remove: (index) => f.node(id).onclick({ target: { dataset: { removeNetwork: String(index) } } }),
+  set: (index, networkField, value) => f.node(id).oninput({ target: { dataset: { networkField, index: String(index) }, value } }),
+  dns: (value) => f.node(id).oninput({ target: { dataset: { networkDns: '' }, value } }),
+});
+async function networksDialog(row = {}) {
+  const f = await registryFixture();
+  const south = { ...registry[0], isDefault: false, name: 'South <1>', networks: assigned, dnsServers: ['10.20.0.53'], assignmentRevision: 'a1', ...row };
+  const rows = [{ ...registry[5], name: 'North' }, south, { ...registry[7], networks: [], dnsServers: [], assignmentRevision: 'a7' }];
+  f.transport.reply = () => answer({ tenants: rows });
+  await f.V.app.redraw();
+  const open = (id = south.id) => f.node('#registry-results').onclick({ target: { closest: () => ({ dataset: { networksTenant: id } }) } });
+  const submit = (id) => f.node(id).onsubmit({ preventDefault() {} });
+  return { f, south, rows, open, edit: enter(f, '#edit-networks'), review: () => submit('#tenant-networks'), save: () => submit('#confirm-networks') };
+}
+
+test('the registry lists the networks of added tenants and edits only those', async () => {
+  const { f, open } = await networksDialog();
+  const html = f.node('#main').innerHTML;
+  assert.match(html, /10\.20\.0\.0\/24<\/code>\s*<small>Production<\/small>.*10\.21\.0\.0\/24<\/code>\s*<small>Lab · Agents only<\/small>/s);
+  assert.match(html, /Installation settings/);
+  assert.match(html, />None</);
+  assert.deepEqual([...html.matchAll(/data-networks-tenant="([^"]+)"/g)].map((m) => m[1]), ['example-0', 'example-7']);
+  open('example-5'); // The first tenant uses the addresses of the installation.
+  assert.equal(f.node('#tenant-networks').onsubmit, undefined);
+  for (const row of [{ networks: [{ network: 1 }], dnsServers: [], assignmentRevision: 'a1' }, { networks: [], dnsServers: [] }]) {
+    f.transport.reply = () => answer({ tenants: [{ ...registry[0], ...row }] });
+    await f.V.app.redraw();
+    assert.match(f.node('#main').innerHTML, /incomplete information/);
+  }
+});
+
+test('networks are reviewed with their effect, saved once with that revision and kept on Back', async () => {
+  const { f, south, rows, open, edit, review, save } = await networksDialog();
+  open();
+  assert.match(f.node('#modal-body').innerHTML, /Private networks of <bdi>South &lt;1&gt;<\/bdi>/);
+  assert.match(f.node('#edit-networks').innerHTML, /value="10\.20\.0\.0\/24".*value="production" selected.*value="10\.20\.0\.53"/s);
+  await review();
+  assert.match(f.node('[role=alert]').textContent, /Nothing changed/);
+  edit.add();
+  await review();
+  assert.match(f.node('[role=alert]').textContent, /Enter an address/);
+  edit.set(2, 'network', ' 10.22.0.0/16 ');
+  await review();
+  assert.match(f.node('[role=alert]').textContent, /Choose an environment/);
+  assert.equal(registryCalls(f).length, 2);
+  edit.set(2, 'environment', 'staging');
+  edit.set(2, 'connections', 'no');
+  edit.remove(0);
+  edit.dns(' 10.22.0.53;10.22.0.54 ');
+  f.transport.reply = () => answer({ ...effect, stops: '2 hosts, 1 target connection', unresolved: 1, othersNarrow: '1 network scan', removed: { networks: [assigned[0]], dnsServers: ['10.20.0.53'] } });
+  await review();
+  const next = { networks: [assigned[1], { network: '10.22.0.0/16', environment: 'staging', connections: false }], dnsServers: ['10.22.0.53', '10.22.0.54'] };
+  assert.equal(registryCalls(f)[2].url, '/api/v1/tenants/networks/review');
+  assert.deepEqual(JSON.parse(registryCalls(f)[2].body), { id: south.id, assignmentRevision: 'a1', ...next });
+  const shown = f.node('#modal-body').innerHTML;
+  assert.match(shown, /Stops working in this tenant: 2 hosts, 1 target connection.*1 saved name in this tenant gave no DNS answer.*in other tenants: 1 network scan/s);
+  assert.match(shown, /Assigned after saving.*10\.22\.0\.0\/16.*Removed or changed.*10\.20\.0\.0\/24.*10\.20\.0\.53.*stay reserved for it/s);
+  f.node('#back-networks').onclick();
+  assert.match(f.node('#edit-networks').innerHTML, /value="10\.22\.0\.0\/16".*value="10\.22\.0\.53, 10\.22\.0\.54"/s);
+  await review();
+  f.transport.reply = () => registryCalls(f).at(-1).url.endsWith('/networks') ? answer({ id: south.id, ...next, restartRequired: false }) : answer({ tenants: rows });
+  await Promise.all([save(), save()]);
+  const sent = registryCalls(f).filter((c) => c.url === '/api/v1/tenants/networks');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].headers[assertion], 'north');
+  assert.equal(sent[0].headers['X-CSRF-Token'], f.V.app.session.csrfToken);
+  assert.deepEqual(JSON.parse(sent[0].body), { id: south.id, revision: 'r1', ...next });
+  assert.equal(f.node('#registry-message').textContent, 'Saved the networks of South <1>.');
+});
+
+test('a refused review keeps the form, a refused or lost save never claims success', async () => {
+  const words = 'Another tenant already connects to addresses in 10.30.0.0/16.';
+  for (const [reply, expected] of [[() => answer({ error: words }, 409), words], [() => answer({ error: 'conflict: example refusal' }, 409), /^Example refusal\.$/], [() => answer({ error: 'Example refusal.' }, 400), 'Example refusal.'],
+    [() => answer({}, 500), /could not be checked/], [() => answer({ ...effect, revision: '' }), /could not be checked/], [() => answer({ ...effect, removed: undefined }), /could not be checked/], [() => { throw new Error(); }, /could not be checked/]]) {
+    const { f, open, edit, review } = await networksDialog();
+    open();
+    edit.set(0, 'network', '10.30.0.0/16');
+    f.transport.reply = reply;
+    f.node('#confirm-networks').onsubmit = null;
+    await review();
+    const alert = f.node('[role=alert]').textContent;
+    assert.ok(typeof expected === 'string' ? alert.includes(expected) : expected.test(alert), alert);
+    assert.equal(f.node('#confirm-networks').onsubmit, null);
+    assert.equal(f.node('[type=submit]').disabled, false);
+  }
+  for (const [reply, expected] of [[() => answer({ error: 'The effect changed.' }, 409), /not saved\. The effect changed/], [() => { throw new Error(); }, /not confirmed/],
+    [() => answer({ id: 'other', networks: [], restartRequired: false }), /not confirmed/], [() => answer({ id: 'example-0', networks: [], restartRequired: false }, 202), /not confirmed/],
+    [() => answer({ id: 'example-0', networks: [], dnsServers: [], restartRequired: true }), /Saved.*Restart the service/]]) {
+    const { f, rows, open, edit, review, save } = await networksDialog();
+    open();
+    edit.remove(0);
+    edit.remove(0);
+    f.transport.reply = () => answer(effect);
+    await review();
+    assert.match(f.node('#modal-body').innerHTML, /None\. The tenant reaches public addresses only/);
+    f.transport.reply = () => registryCalls(f).at(-1).url.endsWith('/networks') ? reply() : answer({ tenants: rows });
+    await save();
+    assert.match(f.node('#registry-message').textContent, expected);
+  }
+});
+
+test('create sends the reviewed networks with their revision', async () => {
+  const f = await registryFixture();
+  const review = createDialog(f);
+  const edit = enter(f, '#create-networks');
+  edit.add();
+  edit.set(0, 'network', '10.20.0.0/24');
+  edit.set(0, 'environment', 'production');
+  f.transport.reply = () => answer({ ...effect, othersUnresolved: 2 });
+  review();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  const networks = { networks: [assigned[0]], dnsServers: [] };
+  assert.deepEqual(JSON.parse(registryCalls(f)[1].body), networks);
+  assert.match(f.node('#modal-body').innerHTML, /10\.20\.0\.0\/24.*Production.*Agents and connections.*2 saved names in other tenants/s);
+  f.transport.reply = () => registryCalls(f).at(-1).method === 'POST' ? answer({ error: 'The effect changed.' }, 409) : answer({ tenants: [] });
+  await f.node('#confirm-tenant').onsubmit({ preventDefault() {} });
+  assert.deepEqual(JSON.parse(registryCalls(f)[2].body), { name: 'New & Co', adminUsername: 'example-user', backupRetentionDays: 0, ...networks, networksRevision: 'r1' });
+  assert.match(f.node('#registry-message').textContent, /not created\. The effect changed\./);
+  // The form is open again with everything typed. Creating needs a new review and nothing was sent again.
+  assert.equal(f.node('#modal').open, true);
+  assert.match(f.node('#modal-body').innerHTML, /id="create-tenant".*value="New &amp; Co".*value="example-user".*value="0"/s);
+  assert.match(f.node('#create-networks').innerHTML, /value="10\.20\.0\.0\/24".*value="production" selected/s);
+  assert.match(f.node('[role=alert]').textContent, /not created\. The effect changed\./);
+  assert.deepEqual(registryCalls(f).slice(1).map((c) => `${c.method} ${c.url}`),
+    ['POST /api/v1/tenants/networks/review', 'POST /api/v1/tenants/create', 'GET /api/v1/tenants']);
+  await f.V.app.redraw(); // Kept once: a later list does not open it again.
+  f.node('#modal').close();
+  await f.V.app.redraw();
+  assert.equal(f.node('#modal').open, false);
+});
+
+test('a second administrator’s older view is refused at the review and reopens next to the networks assigned now', async () => {
+  const { f, south, rows, open, edit, review, save } = await networksDialog();
+  open();
+  edit.add();
+  edit.set(2, 'network', '10.23.0.0/16');
+  edit.set(2, 'environment', 'lab');
+  // Another administrator saved 10.22.0.0/16 meanwhile.
+  const added = { network: '10.22.0.0/16', environment: 'staging', connections: false };
+  const latest = [rows[0], { ...south, networks: [...assigned, added], assignmentRevision: 'a2' }, rows[2]];
+  const words = 'The networks of this tenant changed after you opened them.';
+  f.node('#confirm-networks').onsubmit = null;
+  f.transport.reply = () => registryCalls(f).at(-1).method === 'POST' ? answer({ error: words, code: 'networks_changed' }, 409) : answer({ tenants: latest });
+  await review();
+  assert.equal(JSON.parse(registryCalls(f)[2].body).assignmentRevision, 'a1');
+  assert.equal(f.node('#confirm-networks').onsubmit, null);
+  assert.equal(f.node('#modal').open, true);
+  assert.match(f.node('#modal-body').innerHTML, /Assigned now.*10\.20\.0\.0\/24.*10\.21\.0\.0\/24.*10\.22\.0\.0\/16.*10\.20\.0\.53.*Your entries/s);
+  assert.match(f.node('#edit-networks').innerHTML, /value="10\.20\.0\.0\/24".*value="10\.21\.0\.0\/24".*value="10\.23\.0\.0\/16"/s);
+  assert.doesNotMatch(f.node('#edit-networks').innerHTML, /10\.22\.0\.0/);
+  assert.equal(f.node('[role=alert]').textContent, words);
+  assert.equal(registryCalls(f).length, 4); // Review and list. Nothing was reviewed or saved by itself.
+  // The new review starts from the networks assigned now and names what the entries would remove.
+  f.transport.reply = () => answer({ ...effect, removed: { networks: [added], dnsServers: [] } });
+  await review();
+  assert.equal(JSON.parse(registryCalls(f)[4].body).assignmentRevision, 'a2');
+  assert.match(f.node('#modal-body').innerHTML, /Assigned after saving.*10\.23\.0\.0\/16.*Removed or changed.*10\.22\.0\.0\/16/s);
+  f.transport.reply = () => registryCalls(f).at(-1).method === 'POST' ? answer({ id: south.id, networks: [...assigned, assigned[0]], restartRequired: false }) : answer({ tenants: latest });
+  await save();
+  assert.match(f.node('#registry-message').textContent, /^Saved the networks/);
+  assert.equal(f.node('#modal').open, false);
+});
+
+test('a save that is refused or not confirmed keeps the entries and never repeats itself', async () => {
+  for (const [reply, words] of [[() => answer({ error: 'The effect changed.' }, 409), /not saved\. The effect changed/], [() => { throw new Error(); }, /not confirmed/]]) {
+    const { f, south, rows, open, edit, review, save } = await networksDialog();
+    open();
+    edit.set(0, 'network', '10.24.0.0/16');
+    f.transport.reply = () => answer(effect);
+    await review();
+    let list = () => { throw new Error(); };
+    f.transport.reply = () => registryCalls(f).at(-1).method === 'POST' ? reply() : list();
+    await save();
+    assert.equal(f.node('#modal').open, false); // The list failed too. The entries wait for the next one.
+    const latest = { ...south, networks: [assigned[1]], assignmentRevision: 'a2' };
+    list = () => answer({ tenants: [rows[0], latest, rows[2]] });
+    await f.V.app.redraw();
+    assert.equal(f.node('#modal').open, true);
+    assert.match(f.node('#edit-networks').innerHTML, /value="10\.24\.0\.0\/16"/);
+    assert.match(f.node('[role=alert]').textContent, words);
+    assert.equal(registryCalls(f).filter((c) => c.url === '/api/v1/tenants/networks').length, 1);
+    assert.equal(registryCalls(f).filter((c) => c.url.endsWith('/review')).length, 1);
+    f.transport.reply = () => answer(effect);
+    await review();
+    assert.equal(JSON.parse(registryCalls(f).at(-1).body).assignmentRevision, 'a2');
+  }
+  // A lost answer after a completed save leaves nothing to enter again.
+  const { f, south, rows, open, edit, review, save } = await networksDialog();
+  open();
+  edit.remove(0);
+  edit.dns('');
+  f.transport.reply = () => answer(effect);
+  await review();
+  f.transport.reply = () => {
+    if (registryCalls(f).at(-1).method === 'POST') throw new Error();
+    return answer({ tenants: [rows[0], { ...south, networks: [assigned[1]], dnsServers: [], assignmentRevision: 'a2' }] });
+  };
+  await save();
+  assert.equal(f.node('#modal').open, false);
+  assert.match(f.node('#registry-message').textContent, /not confirmed/);
+});
+
+test('damaged networks are shown with their fault and can be replaced, also with none', async () => {
+  const fault = 'The saved networks of this tenant are damaged.';
+  const { f, south, open, edit, review } = await networksDialog({ networks: [], dnsServers: [], networksFault: fault });
+  assert.match(f.node('#main').innerHTML, /Damaged<\/strong><p class="break">The saved networks of this tenant are damaged\./);
+  open();
+  assert.match(f.node('#modal-body').innerHTML, /class="notice">The saved networks of this tenant are damaged\./);
+  f.transport.reply = () => answer({ ...effect, installation: 2 });
+  await review();
+  assert.deepEqual(JSON.parse(registryCalls(f).at(-1).body), { id: south.id, assignmentRevision: 'a1', networks: [], dnsServers: [] });
+  assert.match(f.node('#modal-body').innerHTML, /2 channels for installation alerts may lead into these networks/);
+  f.node('#back-networks').onclick();
+  edit.add();
+  assert.match(f.node('#edit-networks').innerHTML, /data-index="0"/);
+});
+
+test('fields are locked while the networks are checked', async () => {
+  const { f, open, edit, review } = await networksDialog();
+  open();
+  edit.remove(0);
+  const fields = [{ disabled: false }, { disabled: false }];
+  let asked;
+  f.node('#tenant-networks').querySelectorAll = (selector) => { asked = selector; return fields; };
+  let finish;
+  f.transport.reply = () => new Promise((resolve) => { finish = resolve; });
+  const running = review();
+  await new Promise(setImmediate);
+  assert.equal(asked, 'input, select, [data-add-network], [data-remove-network]');
+  assert.deepEqual([...fields, f.node('[type=submit]')].map((c) => c.disabled), [true, true, true]);
+  finish(answer({ error: 'Example refusal.' }, 409));
+  await running;
+  assert.deepEqual([...fields, f.node('[type=submit]')].map((c) => c.disabled), [false, false, false]);
+  assert.equal(f.node('[role=alert]').textContent, 'Example refusal.');
 });
 
 test('create accepts only the 201 contract, never retries or assumes a matching registry name proves access', async () => {

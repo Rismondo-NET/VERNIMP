@@ -2589,6 +2589,7 @@ var alertTitles = map[string]string{
 	"audit_chain":                  "Audit log does not verify",
 	cause.DiskSpace:                "Server disk space is low",
 	cause.TenantUnavailable:        "Tenant is closed",
+	cause.TenantNetworkMissing:     "Network not assigned to this tenant",
 	updates.CheckFailed:            "Update check failed",
 	updates.UpdateFailed:           "Platform update failed",
 	updates.HoldStuck:              "Update hold has not ended",

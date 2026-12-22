@@ -25,14 +25,16 @@ import (
 )
 
 // NewNetworkValidator uses only the explicitly configured resolvers. Each
-// challenge receives a fresh guarded dialer that pins each hostname.
-func NewNetworkValidator(clk clock.Clock, resolvers []string, database store.Querier) Validator {
+// challenge receives a fresh guarded dialer that pins each hostname. In a tenant
+// it reaches only names and resolvers in the networks assigned to that tenant.
+func NewNetworkValidator(clk clock.Clock, resolvers []string, database store.Querier, tenant *netguard.TenantScope) Validator {
 	n := proofNetwork{
 		clock:     clk,
 		resolvers: append([]string(nil), resolvers...),
 		httpPort:  "80",
 		tlsPort:   "443",
 		database:  database,
+		tenant:    tenant,
 	}
 	return n.validate
 }
@@ -43,6 +45,7 @@ type proofNetwork struct {
 	httpPort, tlsPort string
 	guard             netguard.Guard
 	database          store.Querier
+	tenant            *netguard.TenantScope
 }
 
 func (n proofNetwork) validate(ctx context.Context, p Profile, proof Proof) error {
@@ -52,7 +55,9 @@ func (n proofNetwork) validate(ctx context.Context, p Profile, proof Proof) erro
 	}
 	guard := n.guard
 	guard.Resolver = n
-	dial := guard.Dialer(netguard.ACMEValidationPolicy(allow))
+	policy := netguard.ACMEValidationPolicy(allow)
+	policy.Tenant, policy.Purpose, policy.Environment = n.tenant, netguard.PurposeDevice, p.Environment
+	dial := guard.Dialer(policy)
 	host := strings.TrimPrefix(proof.Identifier, "*.")
 	digest := sha256.Sum256([]byte(proof.KeyAuthorization))
 	switch proof.Type {
@@ -67,6 +72,9 @@ func (n proofNetwork) validate(ctx context.Context, p Profile, proof Proof) erro
 	}
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, netguard.ErrTenantNetwork) {
+		return remote.Errorf(remote.Terminal, "the validation address or DNS server is outside the networks of this tenant for connections in this environment")
 	}
 	if errors.Is(err, netguard.ErrRefused) {
 		return remote.Errorf(remote.Terminal, "the validation address, resolver, or redirect was refused by the outbound policy")
@@ -234,6 +242,9 @@ func (n proofNetwork) dnsRecords(ctx context.Context, host string, kind uint16) 
 
 func (n proofNetwork) query(ctx context.Context, name string, kind uint16) (*dns.Msg, error) {
 	if len(n.resolvers) == 0 {
+		if n.tenant != nil && !n.tenant.Networks().Unrestricted() {
+			return nil, remote.Errorf(remote.Terminal, "no DNS server for ACME validation is assigned to this tenant. Ask the platform administrator")
+		}
 		return nil, remote.Errorf(remote.Terminal, "configure acme_validation_resolvers for ACME validation")
 	}
 	var last error
@@ -263,7 +274,9 @@ func (n proofNetwork) exchange(ctx context.Context, resolver, name string, kind 
 	g.Resolver = nil
 	ctx, cancel := clock.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	raw, err := g.Dialer(netguard.ACMEValidationPolicy(allowed)).DialContext(ctx, "tcp", resolver)
+	policy := netguard.ACMEValidationPolicy(allowed)
+	policy.Tenant, policy.Purpose = n.tenant, netguard.PurposeResolver
+	raw, err := g.Dialer(policy).DialContext(ctx, "tcp", resolver)
 	if err != nil {
 		return nil, err
 	}

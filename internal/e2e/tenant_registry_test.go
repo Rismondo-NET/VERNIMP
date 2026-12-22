@@ -78,6 +78,22 @@ func exerciseTenantRegistry(t *testing.T) *world {
 	cellOK(t, store.RemoveTenantMember(ctx, q, member.ID, store.PlatformTarget))
 	checkAccess(403)
 
+	// Assign a network and take it away again.
+	for _, networks := range [][]map[string]any{{network("10.87.2.0/24", "lab", true)}, nil} {
+		_, listed := admin.do("GET", path, nil, tab)
+		change := assignment("beta", nil, networks...)
+		change["assignmentRevision"] = objects(listed["tenants"])[1]["assignmentRevision"]
+		code, review := admin.do("POST", networksReviewURL, change, tab)
+		if code != 200 {
+			t.Fatalf("review networks: %d", code)
+		}
+		delete(change, "assignmentRevision")
+		change["revision"] = review["revision"]
+		if code, _ := admin.do("POST", networksURL, change, tab); code != 200 {
+			t.Fatalf("assign networks: %d", code)
+		}
+	}
+
 	// Register out of order, with no cells backing these entries.
 	now := w.clk.Now()
 	past := now.Add(-31 * 24 * time.Hour)
@@ -103,10 +119,18 @@ func exerciseTenantRegistry(t *testing.T) *world {
 		t.Fatalf("stale retention: %d", code)
 	}
 	status, out := admin.do("GET", path, nil, tab)
+	// Each added tenant has a revision of its own, also without networks.
+	revisions := map[any]any{}
+	for _, row := range objects(out["tenants"]) {
+		revisions[row["id"]] = row["assignmentRevision"]
+	}
+	if revisions["beta"] == nil || revisions["delta"] == nil || revisions["beta"] == revisions["delta"] {
+		t.Fatalf("revisions of the networks: %v", revisions)
+	}
 	want := []map[string]any{
 		{"id": "alpha", "isDefault": true, "name": "alpha", "state": "active", "backupRetentionDays": float64(0)},
-		{"id": "beta", "isDefault": false, "name": "beta", "state": "suspended", "backupRetentionDays": float64(30)},
-		{"id": "delta", "isDefault": false, "name": "Customer delta", "state": "deleting", "backupRetentionDays": float64(0)},
+		{"id": "beta", "isDefault": false, "name": "beta", "state": "suspended", "backupRetentionDays": float64(30), "networks": []any{}, "dnsServers": []any{}, "assignmentRevision": revisions["beta"]},
+		{"id": "delta", "isDefault": false, "name": "Customer delta", "state": "deleting", "backupRetentionDays": float64(0), "networks": []any{}, "dnsServers": []any{}, "assignmentRevision": revisions["delta"]},
 		{"id": "zulu", "isDefault": false, "name": "", "state": "deleted", "backupRetentionDays": float64(0)},
 	}
 	if status != 200 || len(out) != 1 || !reflect.DeepEqual(objects(out["tenants"]), want) {

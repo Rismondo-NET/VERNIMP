@@ -92,6 +92,19 @@ func (a *App) recoveryCell(ctx context.Context, c *App, p *tenantRecoveryPoint) 
 		audit.CheckTenantHead(ctx, a.Platform.DB.SQL(), string(c.ID), q) == nil && c.Engine.Running() == 0 && handoffWorkSafe(ctx, q, false) && a.recoveryFiles(c)
 }
 
+// anchorRestored stores the head that the catch-up left behind the confirmed
+// restored one. The hold still stands, so writeAnchor would not.
+func (a *App) anchorRestored(ctx context.Context, restored audit.Head) bool {
+	head, err := a.Audit.Head(ctx)
+	if err != nil || a.Audit.CheckAnchor(ctx, restored.Seq, restored.Hash) != nil {
+		return false
+	}
+	a.anchorMu.Lock()
+	err = a.appendAnchorLocked(head)
+	a.anchorMu.Unlock()
+	return err == nil && stoppedAnchor(ctx, a.DB.SQL(), a.DB.Path(), head)
+}
+
 func (a *App) restoreTenant(ctx context.Context, token, active, id, operation, point string) (string, error) {
 	if a.initialPair == nil || a.initialPair.live == nil || a.chainAlert.Load() || id == active || ctx.Err() != nil {
 		return "", store.ErrConflict
@@ -124,6 +137,14 @@ func (a *App) restoreTenant(ctx context.Context, token, active, id, operation, p
 	if !a.recoveryFiles(c) || !c.admission.closeIdle() {
 		return "", store.ErrConflict
 	}
+	restored := false
+	defer func() {
+		// Its DNS lookups can take seconds, so this runs after the tenant has
+		// opened. stateChange still keeps the tenant from closing.
+		if restored && c.Service.CheckTenantNetworks(context.WithoutCancel(ctx)) != nil {
+			c.Log.Error("the networks of the restored tenant could not be compared with its objects; the next check follows")
+		}
+	}()
 	reopen := true
 	defer func() {
 		if reopen {
@@ -266,7 +287,18 @@ func (a *App) restoreTenant(ctx context.Context, token, active, id, operation, p
 	if err != nil || !stoppedAnchor(ctx, c.DB.SQL(), c.DB.Path(), end) || record("tenant.restored") != nil || a.writeAnchor(ctx) != nil || a.chainAlert.Load() {
 		return "", tenancy.ErrUnavailable
 	}
+	// The recovery point is older than what the platform changed since: it
+	// must not bring back an account, a token or a network. A tenant that
+	// cannot catch up stays closed until the next start, which tries again.
+	applied := context.WithoutCancel(ctx)
+	if err := a.catchUpTenant(applied, c); err != nil {
+		c.Log.Error("the restored tenant could not catch up with the platform; restart the service")
+		return "", tenancy.ErrUnavailable
+	}
+	if !c.anchorRestored(applied, end) {
+		return "", tenancy.ErrUnavailable
+	}
 	c.chainAlert.Store(false)
-	reopen = true
+	reopen, restored = true, true
 	return p.ID, nil
 }

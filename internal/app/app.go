@@ -239,18 +239,19 @@ type App struct {
 	budget        processwork.Budget
 	// splitCells is non-nil only on the platform owner. Child runtimes do
 	// not have a registry or any references to their siblings.
-	splitBase    string // original configured database, before the root takes platform.db
-	splitCells   []*App
-	recovery     *tenantRecoveryPoint // protected by stateChange
-	stateChange  sync.Mutex           // per child, never taken by ordinary admissions
-	admission    tenantAdmission
-	sharedBudget *processwork.Budget
-	validation   *challenge.Index // one for the process, shared with the children
-	Issuer       *acme.Issuer
-	Deployer     *deploy.Deployer
-	Approvals    *approval.Service
-	Auth         *authn.Service // same service as Platform.Auth for existing callers
-	Log          *slog.Logger
+	splitBase     string // original configured database, before the root takes platform.db
+	splitCells    []*App
+	recovery      *tenantRecoveryPoint // protected by stateChange
+	networkChange sync.Mutex           // on the platform owner: one assignment of networks at a time
+	stateChange   sync.Mutex           // per child, never taken by ordinary admissions
+	admission     tenantAdmission
+	sharedBudget  *processwork.Budget
+	validation    *challenge.Index // one for the process, shared with the children
+	Issuer        *acme.Issuer
+	Deployer      *deploy.Deployer
+	Approvals     *approval.Service
+	Auth          *authn.Service // same service as Platform.Auth for existing callers
+	Log           *slog.Logger
 	// A committed change requests a drain. The handler that requested it
 	// must be able to finish writing its response before we return.
 	consoleAddressReload <-chan struct{}
@@ -461,6 +462,15 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		opt.Adapters = opt.Adapters.With(list...)
 	}
 	guard := &netguard.Guard{LoopbackForTests: opt.LoopbackForTests}
+	if opt.Split && !cell.Default {
+		// Its administrators see such errors. The DNS servers belong to the
+		// installation, so only the log of the server names them.
+		guard.LookupFailed = func(host string, err error) {
+			if !errors.Is(err, context.Canceled) {
+				log.Warn("a name lookup of the tenant failed", "host", host, "error", err.Error())
+			}
+		}
+	}
 	envs.LiveDevices = &authz.DeviceNetworks{}
 	budget := &a.budget
 	if opt.Split {

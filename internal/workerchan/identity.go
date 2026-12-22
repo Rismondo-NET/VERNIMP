@@ -36,11 +36,13 @@ const (
 )
 
 var (
-	ErrInvalid     = errors.New("invalid worker request")
-	ErrAuth        = errors.New("worker authentication required")
-	ErrSuspended   = errors.New("the worker is suspended after a restore")
-	ErrSource      = errors.New("worker source address is not approved")
-	ErrConflict    = errors.New("worker state does not allow this action")
+	ErrInvalid   = errors.New("invalid worker request")
+	ErrAuth      = errors.New("worker authentication required")
+	ErrSuspended = errors.New("the worker is suspended after a restore")
+	ErrSource    = errors.New("worker source address is not approved")
+	ErrConflict  = errors.New("worker state does not allow this action")
+	// ErrAdoption: the network of the host no longer leads to this tenant alone.
+	ErrAdoption    = errors.New("this host cannot be adopted without a code")
 	ErrLease       = errors.New("operation lease is not available")
 	ErrUnavailable = errors.New("worker channel is unavailable")
 )
@@ -366,7 +368,7 @@ func (c *Channel) pending(ctx context.Context, hostname, address, d string, rece
 		// the code, including a receipt held by an offline tenant.
 		k := key("enrollment_receipt", rd)
 		var used bool
-		if adopt || !r.available() || r.index.enrollmentOwner(ctx, d) != r.id {
+		if !r.available() || (adopt && r.index.Adoption(ctx, address) != r.id) || (!adopt && r.index.enrollmentOwner(ctx, d) != r.id) {
 			return Certificate{}, ErrAuth
 		}
 		if r.index.ca.DB.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tenant_routes WHERE kind=? AND digest=?)`, k.kind, k.digest[:]).Scan(&used) != nil || used {
@@ -503,6 +505,10 @@ func (c *Channel) Confirm(ctx context.Context, actor, id, fingerprint, adapter, 
 			}
 			if policy.AdoptionDisabled || (h.Unassigned && policy.UnassignedDisabled) {
 				return ErrConflict
+			}
+			// The networks of the tenants can have changed since the request.
+			if c.routes != nil && c.routes.index.Adoption(ctx, h.Address) != c.routes.id {
+				return ErrAdoption
 			}
 		}
 		if h.Unassigned != (assign != "") {

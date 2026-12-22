@@ -150,7 +150,9 @@ func (p Policy) Check(host string, addr netip.Addr) error {
 		return block("is in the shared address space 100.64.0.0/10")
 	}
 	if err := p.tenantCheck(addr); err != nil {
-		return marked(err)
+		// Without the address: a tenant must not learn where a name leads in
+		// a network that is not its own.
+		return fmt.Errorf("%w: %s", err, host)
 	}
 	if p.PrivateWithin != nil && destinationSpecialPurpose(a) {
 		return block("is in a special-purpose range")
@@ -225,7 +227,7 @@ func (g *Guard) Resolve(ctx context.Context, host string) ([]netip.Addr, error) 
 	}
 	addrs, err := r.LookupNetIP(ctx, "ip", host)
 	if err != nil {
-		return nil, fmt.Errorf("netguard: resolve %s: %w", host, err)
+		return nil, g.lookupError(host, err)
 	}
 	if len(addrs) == 0 {
 		return nil, fmt.Errorf("netguard: %s %w", host, errNoAddress)
@@ -241,15 +243,43 @@ type Guard struct {
 	// is production. Only the application's test options set it; the repository
 	// rules forbid it anywhere else.
 	LoopbackForTests bool
+	// LookupFailed is set for a tenant that must not learn which DNS servers
+	// this server asks. It receives the complete error of a failed lookup, and
+	// the error the caller gets names no server.
+	LookupFailed func(host string, err error)
+}
+
+func (g *Guard) lookupError(host string, err error) error {
+	if g.LookupFailed != nil {
+		g.LookupFailed(host, err)
+		// The text of a resolver error can hold addresses too, such as those
+		// of the socket. Only its kind is passed on.
+		safe := &net.DNSError{Name: host, Err: "no usable answer from DNS"}
+		var said *net.DNSError
+		if errors.As(err, &said) {
+			safe.IsNotFound, safe.IsTimeout, safe.IsTemporary = said.IsNotFound, said.IsTimeout, said.IsTemporary
+		}
+		if safe.IsNotFound {
+			safe.Err = "no such host"
+		}
+		for _, stopped := range []error{context.Canceled, context.DeadlineExceeded} {
+			if errors.Is(err, stopped) {
+				safe.UnwrapErr = stopped
+			}
+		}
+		err = safe
+	}
+	return fmt.Errorf("netguard: resolve %s: %w", host, err)
 }
 
 // Dialer is a guarded dialer for one policy. It resolves each host once and
 // keeps using that address for its whole life.
 type Dialer struct {
-	policy   Policy
-	resolver Resolver
-	mu       sync.Mutex
-	pinned   map[string]netip.Addr
+	policy      Policy
+	resolver    Resolver
+	lookupError func(host string, err error) error
+	mu          sync.Mutex
+	pinned      map[string]netip.Addr
 	// dial is replaced by tests to observe the address actually dialled.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
@@ -264,7 +294,7 @@ func (g *Guard) Dialer(p Policy) *Dialer {
 		r = net.DefaultResolver
 	}
 	d := &net.Dialer{Timeout: 10 * time.Second}
-	return &Dialer{policy: p, resolver: r, pinned: map[string]netip.Addr{}, dial: d.DialContext}
+	return &Dialer{policy: p, resolver: r, lookupError: g.lookupError, pinned: map[string]netip.Addr{}, dial: d.DialContext}
 }
 
 func (d *Dialer) resolve(ctx context.Context, host string) (netip.Addr, error) {
@@ -277,7 +307,7 @@ func (d *Dialer) resolve(ctx context.Context, host string) (netip.Addr, error) {
 		// A pinned answer is judged again against the tenant's current
 		// ranges, so a withdrawn range stops a dialer that is still in use.
 		if err := d.policy.tenantCheck(a); err != nil {
-			return netip.Addr{}, fmt.Errorf("%w: %s (%s)", err, host, a)
+			return netip.Addr{}, fmt.Errorf("%w: %s", err, host)
 		}
 		return a, nil
 	}
@@ -287,7 +317,7 @@ func (d *Dialer) resolve(ctx context.Context, host string) (netip.Addr, error) {
 	} else {
 		addrs, err = d.resolver.LookupNetIP(ctx, "ip", host)
 		if err != nil {
-			return netip.Addr{}, fmt.Errorf("netguard: resolve %s: %w", host, err)
+			return netip.Addr{}, d.lookupError(host, err)
 		}
 	}
 	if len(addrs) == 0 {

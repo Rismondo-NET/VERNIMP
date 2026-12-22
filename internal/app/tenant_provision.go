@@ -58,7 +58,8 @@ func (a *App) prepareTenant(ctx context.Context, tx *sql.Tx, row store.Tenant) e
 		current.Name != row.Name || store.Ms(current.Created) != store.Ms(row.Created) || !current.StateSince.Equal(current.Created) {
 		return tenancy.ErrUnavailable
 	}
-	if networks, err := store.ListTenantNetworks(ctx, tx, row.ID); err != nil || len(networks) != 0 {
+	// The creation may have assigned networks in this same transaction.
+	if networks, err := store.LoadTenantNetworks(ctx, tx, row.ID); err != nil || networks.Unrestricted() {
 		return tenancy.ErrUnavailable
 	}
 	if proved, err := p.Keys.ProveKEK(ctx, tx); err != nil || !proved {

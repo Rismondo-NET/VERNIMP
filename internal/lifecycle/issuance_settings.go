@@ -44,10 +44,13 @@ type IssuanceSettings struct {
 }
 
 type issuancePolicy struct {
-	mu        sync.Mutex
-	installed IssuanceSelection
-	current   atomic.Pointer[IssuanceSelection]
+	mu sync.Mutex
+	// installed is replaced as a whole when a platform administrator changes
+	// the DNS servers of a tenant.
+	installed, current atomic.Pointer[IssuanceSelection]
 }
+
+func (p *issuancePolicy) limits() *IssuanceSelection { return p.installed.Load() }
 
 func (v IssuanceSelection) clone() IssuanceSelection {
 	out := IssuanceSelection{
@@ -63,7 +66,7 @@ func (v IssuanceSelection) clone() IssuanceSelection {
 func (p *issuancePolicy) selectServers(zone string, defaults []string) []string {
 	current := p.current.Load()
 	if zone == "" {
-		if len(p.installed.Recursive) != 0 {
+		if len(p.limits().Recursive) != 0 {
 			return current.Recursive
 		}
 		return defaults
@@ -80,10 +83,12 @@ func (s *Service) ConfigureIssuance(ctx context.Context, validation []string, da
 	if days == 0 {
 		days = 14
 	}
-	p := &issuancePolicy{installed: IssuanceSelection{
+	installed := IssuanceSelection{
 		Recursive: s.Resolver.Recursive, ZoneServers: s.Resolver.ZoneServers,
 		Validation: validation, GrantWarningDays: days,
-	}.clone()}
+	}.clone()
+	p := &issuancePolicy{}
+	p.installed.Store(&installed)
 	view, err := p.load(ctx, s.DB.SQL())
 	if err != nil {
 		return err
@@ -92,6 +97,28 @@ func (s *Service) ConfigureIssuance(ctx context.Context, validation []string, da
 	s.issuanceSettings = p
 	s.Resolver.Selection = p.selectServers
 	s.Deployer.SelectPublicDNS = func(defaults []string) []string { return p.selectServers("", defaults) }
+	return nil
+}
+
+// setValidationServers replaces the DNS servers a tenant may use for ACME
+// validation. A selection made in the console keeps what is still assigned.
+func (s *Service) setValidationServers(ctx context.Context, servers []string) error {
+	p := s.issuanceSettings
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	next := p.limits().clone()
+	if slices.Equal(next.Validation, servers) {
+		return nil
+	}
+	previous := p.limits()
+	next.Validation = append([]string{}, servers...)
+	p.installed.Store(&next)
+	view, err := p.load(ctx, s.DB.SQL())
+	if err != nil {
+		p.installed.Store(previous)
+		return err
+	}
+	p.current.Store(&view.Current)
 	return nil
 }
 
@@ -106,11 +133,11 @@ func (p *issuancePolicy) load(ctx context.Context, q store.Querier) (IssuanceSet
 	if err := q.QueryRowContext(ctx, "SELECT version,defaults_hash,selection FROM issuance_settings WHERE singleton=1").Scan(&version, &hash, &raw); err != nil {
 		return v, err
 	}
-	v.Installed = p.installed.clone()
-	host := settingsHash(p.installed)
+	v.Installed = p.limits().clone()
+	host := settingsHash(*p.limits())
 	v.Revision = settingsHash([]any{version, host, hash, raw})
 	if raw == "" {
-		v.Current = p.installed.clone()
+		v.Current = p.limits().clone()
 		return v, nil
 	}
 	if json.Unmarshal([]byte(raw), &v.Current) != nil {
@@ -126,7 +153,7 @@ func (p *issuancePolicy) load(ctx context.Context, q store.Querier) (IssuanceSet
 		// A change to one list must not reactivate a deselected resolver
 		// in another. Keep the intersection separately for each purpose.
 		v.InstallationChanged = true
-		next := p.installed.clone()
+		next := p.limits().clone()
 		next.Recursive = retainedServers(next.Recursive, v.Current.Recursive)
 		next.Validation = retainedServers(next.Validation, v.Current.Validation)
 		for z, servers := range next.ZoneServers {
@@ -169,16 +196,16 @@ func (p *issuancePolicy) validate(v IssuanceSelection) error {
 	if v.GrantWarningDays < 1 || v.GrantWarningDays > 90 {
 		return invalid("choose 1 to 90 days for the enrollment grant warning")
 	}
-	if !validSelection(p.installed.Recursive, v.Recursive) {
+	if !validSelection(p.limits().Recursive, v.Recursive) {
 		return invalid("choose the recursive servers from the installed list. Keep at least one if configured and use each address only once")
 	}
-	if !validSelection(p.installed.Validation, v.Validation) {
+	if !validSelection(p.limits().Validation, v.Validation) {
 		return invalid("choose the ACME validation servers from their own installed list. Keep at least one if configured and use each address only once")
 	}
-	if v.ZoneServers == nil || len(v.ZoneServers) != len(p.installed.ZoneServers) {
+	if v.ZoneServers == nil || len(v.ZoneServers) != len(p.limits().ZoneServers) {
 		return invalid("keep every installed zone and its own server list")
 	}
-	for z, servers := range p.installed.ZoneServers {
+	for z, servers := range p.limits().ZoneServers {
 		if !validSelection(servers, v.ZoneServers[z]) {
 			return invalid("choose servers installed for each zone. Keep at least one per configured zone and use each address only once")
 		}
@@ -207,12 +234,12 @@ func (p *issuancePolicy) displayable() bool {
 		}
 		return true
 	}
-	for z, servers := range p.installed.ZoneServers {
+	for z, servers := range p.limits().ZoneServers {
 		if !validHostName(z) || !check(servers, false) {
 			return false
 		}
 	}
-	return check(p.installed.Recursive, false) && check(p.installed.Validation, true)
+	return check(p.limits().Recursive, false) && check(p.limits().Validation, true)
 }
 
 func (a Acting) IssuanceSettings(ctx context.Context) (IssuanceSettings, error) {
@@ -283,8 +310,8 @@ func (a Acting) SaveIssuanceSettings(ctx context.Context, revision string, selec
 		}
 		next = selection.clone()
 		var hash, raw string
-		if settingsHash(next) != settingsHash(p.installed) {
-			hash, raw = settingsHash(p.installed), store.JSONString(next)
+		if settingsHash(next) != settingsHash(*p.limits()) {
+			hash, raw = settingsHash(*p.limits()), store.JSONString(next)
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE issuance_settings SET version=version+1,defaults_hash=?,selection=? WHERE singleton=1", hash, raw); err != nil {
 			return err
