@@ -138,7 +138,20 @@ await runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) =
   await page.click('#device-move-form-submit');
   await reviewed();
   assert.equal(await text('#modal-title'), 'Move from Staging to Lab');
-  await confirm();
+  // The reviewed change stays fixed until the server answers.
+  let release;
+  const holdResponse = new Promise((resolve) => { release = resolve; });
+  await page.rules([{ match: (url, method) => method === 'PUT' && url.endsWith('/settings/device-addresses'), holdResponse }]);
+  try {
+    await page.fill('#modal [data-address-password]', admin.password);
+    await page.click('#modal [data-save-address]');
+    await seen(`document.querySelector('#modal [data-device-confirm][aria-busy]')`, 'the pending change');
+    assert.ok(await page.eval(`[...document.querySelectorAll('#modal [data-device-confirm] :is(button, input)')].every((control) => control.disabled)`), 'controls stay locked');
+  } finally {
+    release();
+  }
+  await closed();
+  await page.rules([]);
   await listed('10.33.0.0/16', 'lab');
   await listed('10.34.0.0/16', 'lab');
 
