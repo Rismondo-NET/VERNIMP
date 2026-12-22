@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/fortiosdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/pebbletest"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 const userPassword = "CANARY-user-password-91c2"
@@ -397,6 +399,11 @@ func TestAuthorizationMatrix(t *testing.T) {
 	w := newWorld(t)
 	enableWorkers(w)
 	w.app.API.Enrollment = w.app.Service.EnableEnrollment(w.srv.URL, nil, 0)
+	// Sign-out requires a managed service before it validates the request.
+	// Expose that capability without asking the installer to convert anything.
+	w.app.API.TenantConversion = func(context.Context, store.User, string, string, string, vault.Secret) string {
+		return "other_sessions"
+	}
 	// This test checks roles for every route from one source. The anonymous
 	// limiter has its own tests and must leave this matrix a full pass.
 	w.app.API.Limits.AnonymousBurst = len(minimumRole) + len(anyone)
