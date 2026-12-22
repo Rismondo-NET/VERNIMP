@@ -43,7 +43,7 @@
       ['trust', 'Trust this server', 'Root certificate and fingerprint'],
     ]],
     ['Operations', [
-      ['devices', 'Device addresses', 'Allowed IPs for devices, checks and agents in each environment'],
+      ['devices', 'Device addresses', 'Allowed addresses and networks for devices, checks and agents'],
       ['notifications', 'Notifications', 'Microsoft Teams channels, email, webhooks and alert rules'],
       ['monitoring', 'Monitoring', 'Health checks, heartbeat and metrics'],
       ['backup', 'Backup', 'Backup status, recovery and restore checks'],
@@ -1569,7 +1569,9 @@
       <ul class="plain">${group.uses.map(use => html`<li class="break">${use.name} · ${use.kind} · ${use.host}</li>`)}</ul></details>`
       : html`<p class="hint">No saved connections, checks or agents in this environment.</p>`;
   }
-  function reviewDeviceChange(box, view, env, action, addresses, done, current = () => true, from = '', onCancel) {
+  // The Device addresses page passes details: its own review of the change, the
+  // button and a way back. It then sits in a dialog instead of a form.
+  function reviewDeviceChange(box, view, env, action, addresses, done, current = () => true, from = '', onCancel, details) {
     if (!deviceAdmin()) return;
     const change = { revision: view.revision, environment: env, action, addresses };
     const label = V.ui.ENVIRONMENTS[env];
@@ -1580,24 +1582,24 @@
     const verb = move ? 'Move' : allow ? 'Allow' : 'Remove';
     const where = move ? `from ${source} to ${label}` : `${allow ? 'in' : 'from'} ${label}`;
     const group = view.environments[env];
-    if ((move || allow) && group.allowed.length + addresses.length > view.limit) {
+    if (!details && (move || allow) && group.allowed.length + addresses.length > view.limit) {
       put(box, html`<p role="status">${label} has room for ${Math.max(0, view.limit - group.allowed.length)} more addresses. Remove unused addresses or choose fewer.</p>`);
       return;
     }
-    put(box, html`<div class="notice" data-device-confirm>
-      <strong class="break">${verb} ${addresses.join(', ')} ${where}?</strong>
+    const footer = html`${details?.back && html`<button type="button" data-back-address>Back</button>`}
+        <button type="button" data-cancel-address>Cancel</button>
+        <button type="button" class="primary" data-save-address>${details?.verb || `${verb} ${addresses.length === 1 ? 'address' : 'addresses'}`}</button>`;
+    put(box, html`<div class="${details ? 'device-review' : 'notice'}" data-device-confirm>
+      ${details ? details.body : html`<strong class="break">${verb} ${addresses.join(', ')} ${where}?</strong>
       ${move ? html`<p>Only ${label} will be able to use these addresses. Connections, credentials and approvals stay where they are.</p>
         <p>Check that the devices now belong in ${label}. A saved name could resolve to one of these addresses.</p>
         <strong>${source}</strong>${deviceUses(view.environments[from])}<strong>${label}</strong>`
         : html`<p>${allow ? 'All device connections, delivery checks and agents in this environment can use these IPs. Check that they belong here.'
         : 'This stops access and keeps the IPs reserved here. To use them elsewhere, choose Move. You can also enter a removed IP in the new environment to move it later.'}</p>`}
-      ${deviceUses(group)}
+      ${deviceUses(group)}`}
       ${V.confirm.microsoft() ? V.confirm.note() : html`<label>${V.confirm.passwordName()}<input type="password" data-address-password autocomplete="current-password"></label>`}
       <p role="alert" class="error-text" data-address-error></p>
-      <div class="row-actions">
-        <button type="button" class="primary" data-save-address>${verb} ${addresses.length === 1 ? 'address' : 'addresses'}</button>
-        <button type="button" data-cancel-address>Cancel</button>
-      </div>
+      <div class="${details ? 'dialog-footer' : 'row-actions'}">${footer}</div>
     </div>`);
     const panel = $('[data-device-confirm]', box);
     const password = $('[data-address-password]', panel);
@@ -1610,6 +1612,8 @@
       box.replaceChildren();
       onCancel?.();
     };
+    const back = $('[data-back-address]', panel);
+    if (back) back.onclick = details.back;
     if (password) password.onkeydown = event => {
       if (event.key === 'Enter') { event.preventDefault(); save.click(); }
     };
@@ -1644,7 +1648,7 @@
           for (const control of controls) control.disabled = false;
           panel.removeAttribute('aria-busy');
         }
-        toast(move ? `Moved to ${label}.` : allow ? 'Device addresses allowed.' : 'Device addresses removed.');
+        toast(move ? `Moved to ${label}.` : allow ? 'Device addresses allowed.' : action === 'release' ? 'Device addresses released.' : 'Device addresses removed.');
         if (!active()) return;
         box.replaceChildren();
         done(result);
@@ -1659,6 +1663,7 @@
         if (unknown) {
           if (password) password.disabled = true;
           cancel.textContent = 'Close';
+          back?.remove();
         } else password?.focus();
       } finally {
         save.disabled = !!unknown;
@@ -1666,148 +1671,8 @@
         if (unknown) cancel.focus();
       }
     };
-    (password || save).focus();
+    if (!details) (password || save).focus();
   }
-
-  views['settings-devices'] = {
-    section: 'settings', title: 'Device addresses',
-    holdRefresh: () => !!$('[data-device-confirm], [data-device-pick]:checked, [data-move-target]') || [...document.querySelectorAll('[data-enter-address]')].some(i => i.value),
-    load: () => load('deviceAddresses'),
-    render(view) {
-      return html`${settingsTitle('devices', 'Choose where a device belongs. Use Production for live systems, Staging for trial runs and Lab for isolated tests. To change environments, move the IP directly.')}
-        ${['production', 'lab', 'staging'].map(env => {
-          const group = view.environments[env];
-          const label = V.ui.ENVIRONMENTS[env];
-          return panel(label, html`<div data-devices="${env}">
-            <p>Installation defaults · Read only</p>
-            <p>${deviceIPs(group.installed)}</p>
-            <h3>Added here</h3>
-            ${group.allowed.length ? html`
-              ${group.allowed.length > 1 && group.allowed.length <= 32 && html`<label class="check"><input type="checkbox" data-pick-all>Select all in ${label}</label>`}
-              ${group.allowed.map(ip => html`<div class="row-actions">
-                <label class="check"><input type="checkbox" data-device-pick value="${ip}"><code class="break">${ip}</code></label>
-                <button type="button" data-move-address="${ip}" aria-label="Move ${ip} from ${label}">Move…</button>
-                <button type="button" data-remove-address="${ip}" aria-label="Remove ${ip} from ${label}">Remove…</button>
-              </div>`)}
-              <div class="row-actions" data-address-bulk hidden>
-                <span role="status" data-selected-count></span>
-                <button type="button" data-move-selected>Move selected…</button>
-                <button type="button" data-remove-selected>Remove selected…</button>
-              </div>` : html`<p>None</p>`}
-            ${group.held.length > 0 && html`<p class="notice">These grants were paused after a restore or a change to installation defaults. Review each address before allowing it again.</p>
-              ${group.held.map(ip => html`<div class="row-actions"><code class="break">${ip}</code>
-                <button type="button" data-allow-address="${ip}">Allow again…</button>
-                <button type="button" data-remove-address="${ip}">Remove…</button></div>`)}`}
-            <div data-existing-change></div>
-            ${deviceUses(group)}
-            <label>Private IPs to add to ${label}<textarea rows="2" data-enter-address spellcheck="false" autocomplete="off"></textarea></label>
-            <p class="hint">One IP per line, up to 32 at once. ${group.allowed.length} of ${view.limit} addresses in use. Existing entries stay in place.</p>
-            <div class="actions"><button type="button" data-add-address>Review addresses</button></div>
-            <div data-address-change></div>
-          </div>`);
-        })}`;
-    },
-    bind(main, view) {
-      for (const section of main.querySelectorAll('[data-devices]')) {
-        const env = section.dataset.devices;
-        const input = $('[data-enter-address]', section);
-        const box = $('[data-address-change]', section);
-        const existing = $('[data-existing-change]', section);
-        const picks = [...section.querySelectorAll('[data-device-pick]')];
-        const all = $('[data-pick-all]', section);
-        const selected = () => picks.filter(p => p.checked).map(p => p.value);
-        const reload = () => V.app.reload();
-        let request = 0;
-        function clearReview() {
-          request++;
-          box.replaceChildren();
-          existing.replaceChildren();
-        }
-        function review(action, addresses, trigger) {
-          clearReview();
-          if (action !== 'move') {
-            reviewDeviceChange(action === 'remove' ? existing : box, view, env, action, addresses, reload);
-            return;
-          }
-          put(existing, html`<label>Move ${addresses.length === 1 ? addresses[0] : `${addresses.length} addresses`} to
-            <select data-move-target><option value="">Choose an environment…</option>
-              ${Object.keys(view.environments).filter(to => to !== env).map(to => html`<option value="${to}">${V.ui.ENVIRONMENTS[to]}</option>`)}
-            </select></label><button type="button" data-cancel-move>Cancel</button><div data-move-review></div>`);
-          const target = $('[data-move-target]', existing);
-          const panel = $('[data-move-review]', existing);
-          const cancel = $('[data-cancel-move]', existing);
-          cancel.onclick = () => {
-            clearReview();
-            trigger.focus();
-          };
-          target.onchange = () => {
-            panel.replaceChildren();
-            if (target.value) reviewDeviceChange(panel, view, target.value, 'move', addresses, reload, undefined, env, cancel.onclick);
-            cancel.hidden = !!$('[data-device-confirm]', panel);
-          };
-          target.focus();
-        }
-        function selectionChanged() {
-          clearReview();
-          const count = selected().length;
-          const bulk = $('[data-address-bulk]', section);
-          bulk.hidden = !count;
-          $('[data-selected-count]', bulk).textContent = `${count} selected${count === 32 ? ' (maximum)' : ''}`;
-          for (const p of picks) p.disabled = count >= 32 && !p.checked;
-          for (const b of section.querySelectorAll('[data-move-address], [data-move-address] + [data-remove-address]')) b.hidden = count > 0;
-          if (all) {
-            all.indeterminate = count > 0 && count < picks.length;
-            all.checked = count === picks.length;
-          }
-        }
-        if (all) all.onchange = () => {
-          for (const p of picks) p.checked = all.checked;
-          selectionChanged();
-        };
-        for (const p of picks) p.onchange = selectionChanged;
-        if (picks.length) {
-          $('[data-move-selected]', section).onclick = event => review('move', selected(), event.currentTarget);
-          $('[data-remove-selected]', section).onclick = () => review('remove', selected());
-        }
-        for (const b of section.querySelectorAll('[data-move-address]')) b.onclick = () => review('move', [b.dataset.moveAddress], b);
-        input.oninput = clearReview;
-        $('[data-add-address]', section).onclick = async () => {
-          const addresses = input.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-          if (!addresses.length || addresses.length > 32 || addresses.some(ip => ip.includes('/')) || V.forms.validatePrivateAddresses(addresses)) {
-            put(box, html`<p role="alert" class="error-text">Enter 1 to 32 private IP addresses, one per line. Leave out names and network ranges.</p>`);
-            input.focus();
-            return;
-          }
-          // A removed IP is still protected. Look up an exact address so a
-          // correction remains possible even when it no longer has a row.
-          clearReview();
-          if (addresses.length === 1) {
-            const id = request;
-            try {
-              const latest = await api.call('checkDeviceAddress', { body: { environment: env, host: addresses[0] } });
-              if (!section.isConnected || id !== request) return;
-              const answer = latest.answers[0];
-              if (answer?.moveFrom) {
-                reviewDeviceChange(box, latest, env, 'move', [answer.address], reload, () => id === request, answer.moveFrom);
-                return;
-              }
-              if (answer?.status !== 'available') {
-                box.textContent = answer?.reason || 'Check this address. It may already be allowed here.';
-                return;
-              }
-              reviewDeviceChange(box, latest, env, 'allow', addresses, reload);
-            } catch (e) {
-              if (section.isConnected && id === request) box.textContent = V.forms.explain(e, { write: false });
-            }
-            return;
-          }
-          review('allow', addresses);
-        };
-        for (const b of section.querySelectorAll('[data-remove-address]')) b.onclick = () => review('remove', [b.dataset.removeAddress]);
-        for (const b of section.querySelectorAll('[data-allow-address]')) b.onclick = () => review('allow', [b.dataset.allowAddress]);
-      }
-    },
-  };
 
   async function reviewDeviceHost(box, target, recheck, current) {
     if (!deviceAdmin()) return;
@@ -1839,6 +1704,7 @@
           ? html`<label class="check"><input type="checkbox" data-pick-address value="${a.address}"><span class="break">Allow ${a.address}</span></label>`
           : html`<p class="break">${a.address} · ${a.status === 'allowed' ? 'Allowed' : a.reason || 'Outside this environment'}</p>`)}
         ${blocked && html`<p>Resolve the blocked addresses above, then check again.</p>`}
+        ${available && html`<p class="hint">To allow a whole network, use Settings → Device addresses.</p>`}
         <details><summary>Current addresses in ${label}</summary><p>${deviceIPs([...group.installed, ...group.allowed])}</p></details>
         ${(available || moves.size) && !blocked && html`<div data-review-selected></div>`}`);
       const review = $('[data-review-selected]', box);
@@ -2165,7 +2031,7 @@
         : error.cause?.summary || V.forms.explain(error, { write: false });
     }
   }
-  V.connections = { panel: connectionPanel, nameField: connectionName, fields: connectionFields, create: createConnection, address: connectionAddress, setupHelp, identitySummary, addressRefusal, explainAddressRefusal, testOnSave, checkSavedDevice, testDevice };
+  V.connections = { panel: connectionPanel, nameField: connectionName, fields: connectionFields, create: createConnection, address: connectionAddress, setupHelp, identitySummary, confirmAddresses: reviewDeviceChange, addressRefusal, explainAddressRefusal, testOnSave, checkSavedDevice, testDevice };
 
   views['connection-new'] = {
     base: '#consumers/connections',

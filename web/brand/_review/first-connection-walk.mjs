@@ -241,98 +241,44 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   }
 
   await hash(page, 'settings/devices');
-  const section = '[data-devices="production"]';
-  const remove = `${section} [data-remove-address="10.245.71.29"]`;
-  check('device addresses: the settings page shows the exact grant and keeps installation defaults',
-    await page.visible(remove) && /Installation defaults/.test(await text(section)) &&
-    await page.eval(`document.querySelectorAll('[data-devices]').length === 3`));
-  await page.shot('device-addresses-dark-1280');
-  await page.scheme('light');
-  await page.shot('device-addresses-light-1280');
-  await page.scheme('dark');
-  await page.click(remove);
-  await page.fill(`${section} [data-address-password]`, ADMIN.password);
-  await page.click(`${section} [data-save-address]`);
-  await page.wait(`!document.querySelector('${remove}')`, 'the confirmed removal');
-  check('device addresses: removal leaves the installed list intact', /Installation defaults/.test(await text(section)));
-  // Mistaken Staging choice, followed by removal. Only the TLS inspection is
-  // simulated. Address changes, connection and consumer use the local API.
-  const source = '[data-devices="staging"]';
-  const first = '10.245.71.30';
-  const second = '10.245.71.31';
-  const third = '10.245.71.32';
+  // The page itself is driven by device-addresses.test.mjs. Here: the grant made in the form is an entry
+  // of the list, and the entries below are what the NAS form then corrects.
+  const entry = (kind, ip, environment) => `[data-device-change="${kind}"][data-address="${ip}"][data-environment="${environment}"]`;
+  const listed = (ip, environment) => page.wait(`document.querySelector('[data-device-change][data-address="${ip}"][data-environment="${environment}"]')`, `${ip} in ${environment}`);
   const confirm = async (area) => {
     await page.fill(`${area} [data-address-password]`, ADMIN.password);
     await page.click(`${area} [data-save-address]`);
   };
-  await page.fill(`${source} [data-enter-address]`, [first, second].join('\n'));
-  await page.click(`${source} [data-add-address]`);
-  await confirm(source);
-  const pick = (area, ip) => `${area} [data-device-pick][value="${ip}"]`;
-  await page.wait(`document.querySelector('${pick(source, second)}')`, 'two exact Staging entries');
-  for (const ip of [first, second]) await page.check(pick(source, ip));
-  await page.click(`${source} [data-move-selected]`);
-  await page.click(`${source} [data-cancel-move]`);
-  check('device addresses: cancel before choosing a destination keeps focus and the selected addresses',
-    !(await page.exists(`${source} [data-move-target]`)) &&
-    await page.eval(`document.activeElement.matches('${source} [data-move-selected]') && document.querySelectorAll('${source} [data-device-pick]:checked').length === 2`));
-  await page.click(`${source} [data-move-selected]`);
-  await page.fill(`${source} [data-move-target]`, 'lab');
-  check('device addresses: the bulk move names its destination', await page.visible(`${source} [data-save-address]`) &&
-    (await text(`${source} [data-device-confirm]`)).includes('from Staging to Lab'));
-  await page.check(pick(source, first), false);
-  check('device addresses: no stale move is still armed', !(await page.exists(`${source} [data-save-address]`)));
-  await page.check(`${source} [data-pick-all]`);
-  await page.click(`${source} [data-remove-selected]`);
-  await page.shot('device-bulk-review');
-  const summary = await text(`${source} [data-device-confirm]`);
-  check('device addresses: both selected addresses are named before removal', summary.includes(first) && summary.includes(second));
-  const isChange = (url, method) => method === 'PUT' && url.endsWith('/settings/device-addresses');
-  let release;
-  const holdResponse = new Promise(resolve => { release = resolve; });
-  await page.rules([{ match: isChange, holdResponse }]);
-  try {
-    await confirm(source);
-    await page.wait(`document.querySelector('${source} [data-device-confirm][aria-busy]')`, 'pending batch change');
-    check('device addresses: the batch stays fixed until the server answers',
-      await page.eval(`document.querySelector('${pick(source, first)}').disabled && document.querySelector('${source} [data-remove-selected]').disabled`));
-  } finally {
-    release();
-    await page.rules([]);
-  }
-  await page.wait(`!document.querySelector('${pick(source, first)}') && !document.querySelector('${pick(source, second)}')`, 'both entries removed');
-  await page.fill(`${section} [data-enter-address]`, second);
-  await page.click(`${section} [data-add-address]`);
-  await page.wait(`document.querySelector('${section} [data-save-address]')`, 'recover a removed address');
-  check('device addresses: a removed entry can explicitly change environments', (await text(`${section} [data-device-confirm]`)).includes('from Staging to Production'));
-  await confirm(section);
-  await page.wait(`document.querySelector('${pick(section, second)}')`, 'second moved to Production');
-  await page.click(`${section} [data-move-address="${second}"]`);
-  await page.fill(`${section} [data-move-target]`, 'lab');
-  await page.click(`${section} [data-cancel-address]`);
-  check('device addresses: Cancel closes the destination picker and restores focus', await page.eval(
-    `!document.querySelector('${section} [data-move-target]') && document.activeElement?.dataset.moveAddress === '${second}'`));
-  await page.click(`${section} [data-move-address="${second}"]`);
-  await page.fill(`${section} [data-move-target]`, 'lab');
-  await page.rules([{ match: isChange, fulfill: { code: 502, body: { error: 'No confirmed answer' } } }]);
-  try {
-    await confirm(section);
-    await page.wait(`document.querySelector('${section} [data-address-error]')?.textContent.includes('History')`, 'unconfirmed move');
-    check('device addresses: no second submit after a lost reply', await page.eval(`document.querySelector('${section} [data-save-address]').disabled`));
-    await page.click(`${section} [data-cancel-address]`);
-  } finally {
-    await page.rules([]);
-  }
-  await page.click(`${section} [data-move-address="${second}"]`);
-  await page.fill(`${section} [data-move-target]`, 'lab');
-  await confirm(section);
-  const lab = '[data-devices="lab"]';
-  await page.wait(`document.querySelector('${pick(lab, second)}') && !document.querySelector('${pick(section, second)}')`, 'production address reused in Lab');
-  await page.fill(`${source} [data-enter-address]`, third);
-  await page.click(`${source} [data-add-address]`);
-  await page.wait(`document.querySelector('${source} [data-save-address]')`, 'second NAS address in Staging');
-  await confirm(source);
-  await page.wait(`document.querySelector('${pick(source, third)}')`, 'second NAS address saved');
+  const reviewed = () => page.wait(`document.querySelector('#modal [data-device-confirm]')`, 'the review');
+  const closed = () => page.wait(`!document.querySelector('#modal').open`, 'the dialog to close');
+  await listed('10.245.71.29', 'production');
+  await page.shot('device-addresses-dark-1280');
+  await page.scheme('light');
+  await page.shot('device-addresses-light-1280');
+  await page.scheme('dark');
+  await page.click(entry('remove', '10.245.71.29', 'production'));
+  await reviewed();
+  await confirm('#modal');
+  await closed();
+  await page.wait(`document.querySelector('${entry('release', '10.245.71.29', 'production')}')`, 'the confirmed removal');
+  check('device addresses: a removed grant stays reserved for its environment', !(await page.exists(entry('remove', '10.245.71.29', 'production'))));
+  // Mistaken Staging choice. Only the TLS inspection is simulated. Address
+  // changes, connection and consumer use the local API.
+  const first = '10.245.71.30';
+  const third = '10.245.71.32';
+  await page.click('[data-add-devices]');
+  await page.fill('#device-add-form-environment', 'staging');
+  await page.fill('#device-add-form-addresses', [first, third].join('\n'));
+  await page.click('#device-add-form-submit');
+  await reviewed();
+  await confirm('#modal');
+  await closed();
+  await listed(third, 'staging');
+  await page.click(entry('remove', first, 'staging'));
+  await reviewed();
+  await confirm('#modal');
+  await closed();
+  await page.wait(`document.querySelector('${entry('release', first, 'staging')}')`, 'one of the two NAS addresses reserved');
 
   // Use one additional certificate definition backed only by the lab doubles.
   // Never order a certificate or start a delivery from this browser test.
