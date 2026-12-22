@@ -127,6 +127,24 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 				before.rows[i] = append(before.rows[i], nil)
 			}
 		}
+		// Migration 0121 gives each request the agent of its profile, and 0122
+		// room for a revocation at the CA.
+		added := []any(nil)
+		switch table {
+		case "worker_hosts":
+			before.columns, added = append(before.columns, "adcs_permission"), []any{""}
+		case "adcs_requests":
+			before.columns, added = append(before.columns, "host_id", "passed_agents", "revoked_ms"), []any{nil, "{}", nil}
+			for _, profile := range readMigrationRows(t, old, `SELECT host_id FROM adcs_profiles`).rows {
+				added[0] = profile[0]
+			}
+		}
+		if table == "scep_profiles" { // migration 0123
+			before.columns, added = append(before.columns, "stopped_ms"), []any{nil}
+		}
+		for i := range before.rows {
+			before.rows[i] = append(before.rows[i], added...)
+		}
 		if table == "policy" {
 			// Migration 0105 adds both cleanups with nothing planned yet,
 			// migration 0117 the default renewal time, which stays automatic.

@@ -287,6 +287,27 @@ test('a parked order uses its named approval, preserves role limits, and keeps r
   const recover = await detail({ latestIssueJob: renewalJob, adcsRequest: { jobId: 'order', state: 'unknown', canRecover: true } });
   assert.match(recover, /Recover the existing request/);
   assert.doesNotMatch(recover, /data-action="retry-job"/);
+  assert.match(recover, /data-action="adcs-resubmit"/);
+  const device = await detail({ latestIssueJob: renewalJob, adcsRequest: { jobId: 'order', state: 'unknown', canRecover: true, device: true, closeCase: 'outcome_unknown' } });
+  assert.match(device, /data-action="adcs-read-back"/);
+  assert.match(device, /data-action="adcs-close"/);
+  assert.doesNotMatch(device, /adcs-resubmit|Resubmission/, 'the request of a device is never sent a second time');
+  V.actions.run('adcs-close', { dataset: { job: 'order' } });
+  assert.equal(dialog.question, undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(dialog.request())), ['recoverAdcsRequest', { params: { id: 'order' }, body: { decision: 'close' } }]);
+  assert.match(dialog.acknowledge, /found no request/);
+  for (const [request, seen, text, acknowledge] of [
+    [{ state: 'pending', requestId: 73, closeCase: 'request_known' }, /The CA knows this request/, /request 73\. If it still waits there, deny it first/, /request 73 at the CA/],
+    [{ state: 'not_sent', closeCase: 'not_sent' }, /Not sent to the CA[\s\S]*did not receive this request/, /new challenge or secret/, undefined],
+  ]) {
+    const out = await detail({ latestIssueJob: renewalJob, adcsRequest: { jobId: 'order', device: true, ...request } });
+    assert.match(out, seen);
+    assert.match(out, /data-action="adcs-close"/);
+    assert.doesNotMatch(out, /adcs-resubmit|adcs-read-back/);
+    V.actions.run('adcs-close', { dataset: { job: 'order', case: request.closeCase, request: request.requestId || '' } });
+    assert.match(dialog.body.text ?? String(dialog.body), text);
+    if (acknowledge) assert.match(dialog.acknowledge, acknowledge); else assert.equal(dialog.acknowledge, undefined);
+  }
 });
 
 test('job retry follows the certificate permission across all destinations and refuses clock holds and terminal AD CS requests', async () => {
@@ -639,28 +660,18 @@ test('CA setup separates HTTPS trust from issuer trust and handles a withheld ke
   assert.match(hint('issuerRootsPem'), /verify the issued certificates.*both fields/);
 });
 
-test('AD CS only offers confirmed Windows agents able to deliver and never silently switches host', () => {
-  const V = consoleFor('admin', ['model', 'views-settings']);
+test('AD CS only offers confirmed Windows agents able to deliver and keeps the agents of a profile', () => {
+  const V = consoleFor('admin', ['model', 'views-settings', 'views-adcs']);
   const base = { state: 'active', mode: 'deliver', connection_profile_id: 'p', agent_version: '1', environment: 'lab', not_after: '2027-01-01T00:00:00Z' };
   V.ui.clock.sync('2026-04-04T00:00:00Z');
   const hosts = [{}, { linux: {} }, { mode: 'inspect' }, { state: 'suspended' }, { agent_version: '' },
     { connection_profile_id: '' }, { not_after: '2026-04-04T00:00:00Z' }].map((h, i) => ({ ...base, id: 'h' + i, hostname: 'host' + i, ...h }));
-  let form;
-  V.forms = { mount: (_, spec) => { form = spec; } };
-  const host = { innerHTML: '' };
-  const bind = profile => {
-    V.views['settings-ca-adcs'].bind(null, { hosts, profile }, {}, { host });
-    return form.fields.find(f => f.name === 'hostId');
-  };
-  const selected = bind();
-  assert.deepEqual(Array.from(selected.options, x => x.value), ['h0']);
-  assert.equal(selected.value, 'h0');
-  assert.match(selected.validate('h0', { environment: 'staging' }), /same environment/);
-  assert.equal(selected.validate('h0', { environment: 'lab' }), '');
-  assert.equal(bind({ adcs: { hostId: 'h1' } }).value, '');
+  assert.deepEqual(Array.from(V.adcs.usable(hosts), (h) => h.id), ['h0']);
+  assert.deepEqual(Array.from(V.adcs.agentList({ hosts, chosen: ['h3', 'h0'] }).agents(), (a) => a.name), ['host3', 'host0']);
   hosts.shift();
+  const host = { innerHTML: '' };
   V.views['settings-ca-adcs'].bind(null, { hosts }, {}, { host });
-  assert.match(host.innerHTML, /enable delivery.*check-in/);
+  assert.match(host.innerHTML, /allow delivery.*check-in/);
 });
 
 test('DNS credential replacement uses the provider schema and sends only the chosen fields', async () => {
@@ -1360,6 +1371,20 @@ test('delivery job recovery follows the original action, team and approval role'
     assert.match(rollback, /data-action="retry-job"/);
     assert.equal(/disabled[^>]*data-action="retry-job"/.test(rollback), !allowed, role + ' rollback on ' + owner);
   }
+});
+
+test('the host page says whether the computer allows AD CS requests, and a certificate names the agent that sent one', async () => {
+  const V = consoleFor('viewer', ['model', 'pieces', 'views-hosts', 'views-adcs']);
+  const page = (permission) => V.views.host.render({ host: { id: 'host', hostname: 'server.test', state: 'active', mode: 'deliver', adcs_permission: permission },
+    alerts: [], connectionProfiles: [], consumers: [], services: [] }).text;
+  assert.match(page('on'), /AD CS certificate requests[^]*Allowed on this computer/);
+  assert.match(page('file'), /Limited by a local file[^]*adcs-operations\.json/);
+  assert.match(page('off'), /Not allowed on this computer/);
+  assert.match(page('invalid'), /Local file cannot be used/);
+  assert.doesNotMatch(page(undefined), /AD CS certificate requests/);
+  const { detail } = renewalConsole();
+  assert.match(await detail({ latestIssueJob: renewalJob, adcsRequest: { jobId: 'order', state: 'pending', hostId: 'h2', hostName: 'two.example.test' } }),
+    /Windows agent<\/dt><dd><a href="#hosts\/h2">two\.example\.test/);
 });
 
 test('a host distinguishes its local selection from the latest binding check and links to the stopped delivery', () => {

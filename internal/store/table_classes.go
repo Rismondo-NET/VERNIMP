@@ -94,6 +94,7 @@ var tableClasses = map[string]tableClass{
 	"acme_revocations":                tenantOnly,
 	"ca_time_observations":            tenantOnly,
 	"adcs_profiles":                   tenantOnly,
+	"adcs_profile_agents":             tenantOnly,
 	"adcs_requests":                   tenantOnly,
 	"manual_certificate_profiles":     tenantOnly,
 	"manual_certificate_requests":     tenantOnly,

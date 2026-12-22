@@ -2,7 +2,7 @@
 # Run in an in-process runspace. WizardData is supplied by the UI. No code
 # passes through command arguments, process environments or temporary files.
 # Unattended.ps1 dot-sources this file with -Phase Define for the functions only.
-param([ValidateSet('Check', 'Enrol', 'Install', 'AllowLdaps', 'RevokeLdaps', 'Define')][string] $Phase)
+param([ValidateSet('Check', 'Enrol', 'Install', 'AllowLdaps', 'RevokeLdaps', 'AllowAdcs', 'RevokeAdcs', 'Define')][string] $Phase)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 . "$PSScriptRoot/Windows.ps1"
@@ -136,6 +136,7 @@ function Submit-SetupEnrolment($Fields, $Options, [hashtable] $Result = @{}) {
         $Fields.Code = $null
         $request.RequestAdoption = $true
     }
+    if ($Fields['CertificateRequests'] -eq $true) { $request.AllowCertificateRequests = $true }
     & "$PSScriptRoot/Install-Worker.ps1" @Options -ReadOnly -FreshInstallOnly @request *> $null
     if ($LASTEXITCODE -ne 0 -or $null -ne $Fields.Code) { throw 'enrolment_incomplete' }
 }
@@ -221,6 +222,36 @@ function Set-SetupLdapsConsent([string] $Directory, [bool] $Allow, $Fields) {
         } else { Remove-WorkerInitializeConsent $Directory }
     } finally { $lock.Dispose() }
     $state = Get-SetupLdapsConsent $Directory
+    if ($null -ne $state) { $state.Changed = if ($Allow) { 'Allowed' } else { 'Revoked' } }
+    return $state
+}
+
+# The local consent to certificate requests to Microsoft AD CS, shown when setup runs again on an
+# active agent. It is the same consent as Install-Worker -AllowCertificateRequests.
+function Get-SetupAdcsConsent([string] $Directory) {
+    Assert-WorkerStateTree $Directory -ServiceInstalled
+    $identity = Read-WorkerIdentityState $Directory
+    try {
+        Assert-WorkerFingerprint $identity.public_key
+        if ($identity.client -ceq '') { return $null }
+        return @{
+            Step = 'Adcs'; Name = $identity.hostname; Address = $identity.origin; Allowed = Test-WorkerEnrollmentConsent $Directory
+            LocalFile = [IO.File]::Exists((Join-Path $Directory 'adcs-operations.json')); Warning = Get-WorkerEnrollmentWarning
+        }
+    } finally { $identity.receipt.Dispose() }
+}
+function Set-SetupAdcsConsent([string] $Directory, [bool] $Allow) {
+    try { $lock = Open-WorkerOperationLock $Directory }
+    catch {
+        $state = Get-SetupAdcsConsent $Directory
+        if ($null -ne $state) { $state.Message = 'The agent is running an operation. Nothing was changed. Try again in a minute.' }
+        return $state
+    }
+    try {
+        if ($null -eq (Get-SetupAdcsConsent $Directory)) { return $null }
+        if ($Allow) { Save-WorkerEnrollmentConsent $Directory } else { Remove-WorkerEnrollmentConsent $Directory }
+    } finally { $lock.Dispose() }
+    $state = Get-SetupAdcsConsent $Directory
     if ($null -ne $state) { $state.Changed = if ($Allow) { 'Allowed' } else { 'Revoked' } }
     return $state
 }
@@ -528,12 +559,15 @@ try {
             Initialize-WorkerTls
             try { $waiting = Get-SetupServiceIdentity $directory }
             catch {
-                # An active service on a domain controller offers the separate first LDAPS consent.
+                # An active service offers its local consents: the first LDAPS setup on a domain
+                # controller, and certificate requests to AD CS everywhere else.
                 # Every other service state keeps the failure above.
                 if ([string]$_.Exception.Message -cne 'service_identity_active') { throw }
                 $ldaps = Get-SetupLdapsConsent $directory
-                if ($null -eq $ldaps) { throw }
-                return $ldaps
+                if ($null -ne $ldaps) { return $ldaps }
+                $adcs = Get-SetupAdcsConsent $directory
+                if ($null -eq $adcs) { throw }
+                return $adcs
             }
             $waiting.Step = 'Waiting'
             $waiting.DomainController = Test-SetupDomainController
@@ -545,6 +579,13 @@ try {
             $ldaps = Set-SetupLdapsConsent $directory ($Phase -ceq 'AllowLdaps') $WizardData
             if ($null -eq $ldaps) { throw 'ldaps_consent_not_applicable' }
             return $ldaps
+        }
+        if ($Phase -cin @('AllowAdcs', 'RevokeAdcs')) {
+            $failure = 'Setup could not change whether this computer may request certificates. Check the agent in Hosts and Windows Services, then run setup again.'
+            Initialize-WorkerTls
+            $adcs = Set-SetupAdcsConsent $directory ($Phase -ceq 'AllowAdcs')
+            if ($null -eq $adcs) { throw 'adcs_consent_not_applicable' }
+            return $adcs
         }
         throw 'existing_service'
     }

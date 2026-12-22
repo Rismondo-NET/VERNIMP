@@ -21,6 +21,7 @@ func (s *Server) scepRoutes() []route {
 		{http.MethodDelete, profile, false, authz.ManageEnrollment, s.deleteSCEPProfile, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/grant", false, authz.ManageEnrollment, s.grantSCEPProfile, scopeTenant, viaSession},
 		{http.MethodDelete, profile + "/grant", false, authz.ManageEnrollment, s.revokeSCEPGrant, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/resume", false, authz.ManageEnrollment, s.resumeSCEPProfile, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/challenge", false, authz.ManageEnrollment, s.rotateSCEPChallenge, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/intune-certificate", false, authz.ManageEnrollment, s.replaceSCEPIntuneCertificate, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/intune-check", false, authz.ManageEnrollment, s.checkSCEPIntune, scopeTenant, viaSession},
@@ -30,6 +31,8 @@ func (s *Server) scepRoutes() []route {
 		{http.MethodGet, profile + "/requests", false, authz.Read, s.scepRequests, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/requests/{request}/approve", false, authz.ManageEnrollment, s.approveSCEPRequest, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/requests/{request}/deny", false, authz.ManageEnrollment, s.denySCEPRequest, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/requests/{request}/revoked", false, authz.ManageEnrollment, s.recordSCEPRevocation, scopeTenant, viaSession},
+		{http.MethodGet, "/api/v1/ca-profiles/{id}/registration-certificates", false, authz.ManageEnrollment, s.scepRegistrationCertificates, scopeTenant, viaSession},
 	}
 }
 
@@ -59,6 +62,16 @@ func (s *Server) scepProfile(c *call) (int, any, error) {
 		return failed(err)
 	}
 	return ok(p)
+}
+
+// scepRegistrationCertificates lists what a new or changed SCEP profile of an
+// AD CS CA can answer Windows devices with.
+func (s *Server) scepRegistrationCertificates(c *call) (int, any, error) {
+	items, err := s.as(c).SCEPRegistrationCertificates(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(map[string]any{"certificates": items})
 }
 
 func (s *Server) createSCEPProfile(c *call) (int, any, error) {
@@ -212,6 +225,26 @@ func (s *Server) scepRequests(c *call) (int, any, error) {
 
 func (s *Server) approveSCEPRequest(c *call) (int, any, error) { return s.decideSCEPRequest(c, true) }
 func (s *Server) denySCEPRequest(c *call) (int, any, error)    { return s.decideSCEPRequest(c, false) }
+
+func (s *Server) recordSCEPRevocation(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	if err := s.as(c).RecordSCEPRevocation(c.r.Context(), c.id(), c.r.PathValue("request")); err != nil {
+		return failed(err)
+	}
+	return http.StatusNoContent, nil, nil
+}
+
+func (s *Server) resumeSCEPProfile(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	if err := s.as(c).ResumeSCEPProfile(c.r.Context(), c.id()); err != nil {
+		return failed(err)
+	}
+	return http.StatusNoContent, nil, nil
+}
 
 func (s *Server) decideSCEPRequest(c *call, approve bool) (int, any, error) {
 	if c.token == "" {

@@ -39,7 +39,8 @@ type RenewalPlanner func(context.Context, store.Certificate, store.Version, time
 
 // Revocation follows the leaf, including a re-import of the same leaf.
 const revokedLeaves = `SELECT leaf.fingerprint FROM issuing_ca_revocations r
-	JOIN versions leaf ON leaf.id=r.version_id UNION ALL SELECT fingerprint FROM acme_revocations WHERE state='revoked'`
+	JOIN versions leaf ON leaf.id=r.version_id UNION ALL SELECT fingerprint FROM acme_revocations WHERE state='revoked'
+	UNION ALL SELECT leaf.fingerprint FROM adcs_requests r JOIN versions leaf ON leaf.order_id=r.job_id WHERE r.revoked_ms IS NOT NULL`
 
 // RevokedFingerprints lets the console check a snapshot without scanning
 // all stored versions separately for each certificate.

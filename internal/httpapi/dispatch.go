@@ -82,6 +82,7 @@ func splitRoute(rt route) bool {
 		}
 		switch rt.method + " " + rt.path {
 		case "GET /api/v1/hosts", "GET /api/v1/hosts/{id}", "GET /api/v1/hosts/{id}/inventory",
+			"GET /api/v1/hosts/{id}/adcs-directory", "POST /api/v1/hosts/{id}/adcs-directory",
 			"POST /api/v1/hosts/enrolments", "POST /api/v1/hosts/{id}/confirm", "POST /api/v1/hosts/{id}/reject",
 			"POST /api/v1/hosts/{id}/revoke", "POST /api/v1/hosts/{id}/delete", "POST /api/v1/hosts/{id}/reinstate",
 			"GET /api/v1/hosts/enrollment-codes", "POST /api/v1/hosts/enrollment-codes",

@@ -42,24 +42,37 @@ type Profile struct {
 	Enabled     bool   `json:"enabled"`
 	Settings
 	// The rest is derived for the reader and never stored in the policy.
-	Issuer        string     `json:"issuer"` // vernimp or acme
-	URL           string     `json:"url,omitempty"`
-	HTTPURL       string     `json:"httpUrl,omitempty"`
-	Fingerprint   string     `json:"caFingerprint,omitempty"`
-	FingerprintOf string     `json:"caFingerprintOf,omitempty"`
-	RAExpiresAt   *time.Time `json:"raExpiresAt,omitempty"`
-	ChallengeSet  bool       `json:"challengeSet"`
-	Pending       int        `json:"pending"`
-	Status        string     `json:"status"`
+	Issuer        string `json:"issuer"` // vernimp, acme or adcs
+	URL           string `json:"url,omitempty"`
+	HTTPURL       string `json:"httpUrl,omitempty"`
+	Fingerprint   string `json:"caFingerprint,omitempty"`
+	FingerprintOf string `json:"caFingerprintOf,omitempty"`
+	// Thumbprint is the SHA-1 digest of the issuing CA, as Windows shows it.
+	Thumbprint   string     `json:"caThumbprint,omitempty"`
+	RAExpiresAt  *time.Time `json:"raExpiresAt,omitempty"`
+	ChallengeSet bool       `json:"challengeSet"`
+	Pending      int        `json:"pending"`
+	Status       string     `json:"status"`
+	// RegistrationCertificate describes the certificate of RegistrationCertificateID.
+	RegistrationCertificate *RegistrationCertificate `json:"registrationCertificate,omitempty"`
 	// IntuneCertificate is only filled for a single profile.
 	IntuneCertificate *IntuneCertificate `json:"intuneCertificate,omitempty"`
+	// Stopped is only filled for a single profile that sends nothing to the CA,
+	// because the CA issued what the profile does not allow.
+	Stopped *Stop `json:"stopped,omitempty"`
 	GrantView
-	intuneEnd int64
+	intuneEnd, stopped int64
 }
 
 // Settings are the parts of a profile an administrator edits.
 type Settings struct {
-	Protocol      string   `json:"protocol"`
+	Protocol string `json:"protocol"`
+	// Template is the AD CS template the certificates come from.
+	Template string `json:"template,omitempty"`
+	// RegistrationCertificateID names the certificate of the AD CS CA that
+	// answers SCEP devices. Without one the registration authority signs itself.
+	RegistrationCertificateID string `json:"registrationCertificateId,omitempty"`
+
 	DNSProfileIDs []string `json:"dnsProfileIds,omitempty"`
 	Authorization string   `json:"authorization"`
 	Names         Names    `json:"names"`
@@ -309,6 +322,12 @@ func parseRange(s string) (netip.Prefix, error) {
 	return p.Masked(), err
 }
 
+func inRange(r, value string) bool {
+	addr, err := netip.ParseAddr(value)
+	p, bad := parseRange(r)
+	return err == nil && bad == nil && p.Contains(addr.Unmap())
+}
+
 // glob matches with an asterisk for any text, ignoring case.
 func glob(pattern, value string) bool {
 	parts := strings.Split(strings.ToLower(pattern), "*")
@@ -384,13 +403,19 @@ func (n Names) allowsDNS(name string) bool {
 // allow checks a request against the profile. A DNS common name without any
 // alternative name is added as one, because verifiers ignore the common name.
 func (s Settings) allow(r *request) error {
-	if !slices.Contains(s.KeyTypes, r.keyType) {
-		return refuse(wire.BadAlg, causeKeyType)
-	}
 	cn := r.identity.commonName()
 	if len(r.identity.SANs) == 0 && namepolicy.ValidDNSName(cn) && s.Names.allowsDNS(cn) {
 		r.identity.SANs = []pki.SAN{{Type: pki.SANDNS, Value: strings.ToLower(cn)}}
 	}
+	return s.allowAsSent(r)
+}
+
+// allowAsSent is allow for a request that goes to the CA unchanged.
+func (s Settings) allowAsSent(r *request) error {
+	if !slices.Contains(s.KeyTypes, r.keyType) {
+		return refuse(wire.BadAlg, causeKeyType)
+	}
+	cn := r.identity.commonName()
 	covered := cn == ""
 	for _, san := range r.identity.SANs {
 		ok := false
@@ -398,11 +423,7 @@ func (s Settings) allow(r *request) error {
 		case pki.SANDNS:
 			ok = s.Names.allowsDNS(san.Value)
 		case pki.SANIP:
-			addr, err := netip.ParseAddr(san.Value)
-			ok = err == nil && slices.ContainsFunc(s.Names.IPRanges, func(r string) bool {
-				p, err := parseRange(r)
-				return err == nil && p.Contains(addr.Unmap())
-			})
+			ok = slices.ContainsFunc(s.Names.IPRanges, func(r string) bool { return inRange(r, san.Value) })
 		case pki.SANEmail:
 			ok = atDomain(s.Names.EmailDomains, san.Value)
 		case pki.SANUPN:

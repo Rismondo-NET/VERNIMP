@@ -17,6 +17,8 @@ import (
 const (
 	raValidity = 365 * 24 * time.Hour
 	raRenewal  = 30 * 24 * time.Hour
+	// maxCredentials bounds how many keys one message is tried with.
+	maxCredentials = 5
 )
 
 // The registration authority key only reads requests and signs replies. It
@@ -34,9 +36,10 @@ func newRAKey() (*rsa.PrivateKey, error) {
 }
 
 // prepareRA makes the key of a registration authority before the write
-// transaction, because an RSA key takes long. EST has no such authority: nil.
-func (s *Server) prepareRA(protocol string) (*rsa.PrivateKey, error) {
-	if protocol == ProtocolEST {
+// transaction, because an RSA key takes long. EST has no such authority, and a
+// registration certificate has its own key: nil.
+func (s *Server) prepareRA(p Settings) (*rsa.PrivateKey, error) {
+	if p.Protocol == ProtocolEST || p.RegistrationCertificateID != "" {
 		return nil, nil
 	}
 	return newRAKey()
@@ -67,7 +70,7 @@ func (s *Server) installRA(ctx context.Context, tx *sql.Tx, actor, profile strin
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE scep_credentials SET retired_ms=? WHERE profile_id=? AND kind='ra' AND retired_ms IS NULL", store.Ms(now), profile); err != nil {
+	if err := s.retireRA(ctx, tx, profile); err != nil {
 		return err
 	}
 	secret, err := pki.MarshalPKCS8(key)
@@ -87,9 +90,19 @@ func (s *Server) installRA(ctx context.Context, tx *sql.Tx, actor, profile strin
 	return s.event(ctx, tx, actor, "scep.ra_issued", profile, map[string]any{"ca_profile": ca.ID, "fingerprint": pki.Fingerprint(cert), "not_after": cert.NotAfter.UTC().Format(time.RFC3339)})
 }
 
+// retireRA leaves the current registration authority for devices that cached it.
+func (s *Server) retireRA(ctx context.Context, tx *sql.Tx, profile string) error {
+	_, err := tx.ExecContext(ctx, "UPDATE scep_credentials SET retired_ms=? WHERE profile_id=? AND kind='ra' AND retired_ms IS NULL", store.Ms(s.now().UTC().Truncate(time.Second)), profile)
+	return err
+}
+
 // raDue says whether the profile needs a new registration authority: it has
-// none, it expires soon, or the CA has moved to another issuing certificate.
+// none, it expires soon, or the CA has moved to another issuing certificate. A
+// registration certificate is renewed like any other certificate.
 func (s *Server) raDue(ctx context.Context, q store.Querier, p Profile) (bool, error) {
+	if p.RegistrationCertificateID != "" {
+		return false, nil
+	}
 	var der []byte
 	err := q.QueryRowContext(ctx, "SELECT cert_der FROM scep_credentials WHERE profile_id=? AND kind='ra' AND retired_ms IS NULL", p.ID).Scan(&der)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -123,9 +136,16 @@ func (s *Server) raDue(ctx context.Context, q store.Querier, p Profile) (bool, e
 
 // credentials returns the current registration authority first, followed by
 // retired ones whose certificate has not expired.
-func (s *Server) credentials(ctx context.Context, q store.Querier, profile string) ([]raCredential, error) {
+func (s *Server) credentials(ctx context.Context, q store.Querier, p Profile) ([]raCredential, error) {
+	var out []raCredential
+	if p.RegistrationCertificateID != "" {
+		var err error
+		if out, err = s.registrationCredentials(ctx, q, p); err != nil {
+			return nil, err
+		}
+	}
 	rows, err := q.QueryContext(ctx, `SELECT id,secret_id,cert_der,retired_ms IS NOT NULL FROM scep_credentials
-		WHERE profile_id=? AND kind='ra' AND not_after_ms>? ORDER BY retired_ms IS NOT NULL,created_ms DESC LIMIT 5`, profile, store.Ms(s.now()))
+		WHERE profile_id=? AND kind='ra' AND not_after_ms>? ORDER BY retired_ms IS NOT NULL,created_ms DESC LIMIT ?`, p.ID, store.Ms(s.now()), maxCredentials)
 	if err != nil {
 		return nil, err
 	}
@@ -146,29 +166,37 @@ func (s *Server) credentials(ctx context.Context, q store.Querier, profile strin
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	if len(held) == 0 || held[0].retired {
+	if len(out) == 0 && (len(held) == 0 || held[0].retired) {
 		return nil, errMissing
 	}
-	var out []raCredential
 	for _, r := range held {
 		cert, err := x509.ParseCertificate(r.der)
 		if err != nil {
 			return nil, err
 		}
-		secret, err := s.ca.Keys.Get(ctx, q, r.secret, r.id, purposeRA)
+		c, err := s.openCredential(ctx, q, r.secret, r.id, purposeRA, cert)
 		if err != nil {
 			return nil, err
 		}
-		signer, err := pki.ParsePKCS8(secret)
-		secret.Zero()
-		if err != nil {
-			return nil, err
-		}
-		key, ok := signer.(*rsa.PrivateKey)
-		if !ok || pki.KeyMatchesCertificate(key, cert) != nil {
-			return nil, errors.New("scep: the registration authority key does not match its certificate")
-		}
-		out = append(out, raCredential{r.id, cert, key})
+		out = append(out, c)
 	}
 	return out, nil
+}
+
+// openCredential takes the key of cert out of the vault for one message.
+func (s *Server) openCredential(ctx context.Context, q store.Querier, secretID, object, purpose string, cert *x509.Certificate) (raCredential, error) {
+	secret, err := s.ca.Keys.Get(ctx, q, secretID, object, purpose)
+	if err != nil {
+		return raCredential{}, err
+	}
+	signer, err := pki.ParsePKCS8(secret)
+	secret.Zero()
+	if err != nil {
+		return raCredential{}, err
+	}
+	key, ok := signer.(*rsa.PrivateKey)
+	if !ok || pki.KeyMatchesCertificate(key, cert) != nil {
+		return raCredential{}, errors.New("scep: the registration authority key does not match its certificate")
+	}
+	return raCredential{cert, key}, nil
 }

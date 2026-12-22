@@ -89,6 +89,7 @@ var reasonDetails = map[string]*regexp.Regexp{
 	"binding_certificate_names":                nil,
 	"binding_http_sys_extended_unreadable":     nil,
 	"binding_http_sys_extended_changed":        nil,
+	"adcs_directory_unavailable":               nil,
 	"dns_worker_module_missing":                nil,
 	"dns_worker_read_failed":                   nil,
 	"dns_worker_write_unknown":                 nil,

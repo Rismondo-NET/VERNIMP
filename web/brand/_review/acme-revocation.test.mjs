@@ -47,6 +47,30 @@ test('ACME revocation reviews a single version with its reason and consequences'
   assert.equal(body.reasonCode, 4);
 });
 
+test('a version that AD CS issued to a device can be marked as revoked by an administrator', () => {
+  const marks = (r) => (r.page().match(/data-action="record-version-revocation"/g) || []).length;
+  const device = (role) => {
+    const r = review(role);
+    r.data.source = 'scep';
+    Object.assign(r.v, { ownedAcme: false, adcsDevice: { profileId: 'scp', id: 'scr', requestId: 72 } });
+    r.data.versions.push({ ...r.v, id: 'v1', number: 1, fingerprint: 'a'.repeat(64), adcsDevice: { ...r.v.adcsDevice, id: 'scr1', revoked: true } });
+    return r;
+  };
+  const admin = device();
+  assert.equal(marks(admin), 1, 'the version that is marked already offers nothing');
+  assert.match(admin.page(), /Mark as revoked….*Revoked/s);
+  assert.doesNotMatch(admin.page(), /The newest version is revoked/);
+  admin.v.adcsDevice.revoked = true;
+  assert.equal(marks(admin), 0);
+  assert.match(admin.page(), /The newest version is revoked\..*Renewed by the device through SCEP/s);
+  const operator = device('operator');
+  assert.equal(marks(operator), 0);
+  assert.match(operator.page(), /Revoked/);
+  const expired = device();
+  expired.v.notAfter = '2025-01-01T00:00:00Z';
+  assert.equal(marks(expired), 0);
+});
+
 test('unowned, expired and withdrawn versions offer no revocation and an unknown outcome is not called revoked', () => {
   const { v, page, start } = review();
   assert.doesNotMatch(review('operator').page(), /Review revocation/);

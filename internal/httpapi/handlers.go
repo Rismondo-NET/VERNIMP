@@ -16,6 +16,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/adcs"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
@@ -365,20 +366,20 @@ type caProfileView struct {
 	// ACMEEdit contains public, normalized trust anchors for administrators.
 	ACMEEdit *lifecycle.ACMEEdit `json:"acmeEdit,omitempty"`
 
-	PrivateDirectory bool               `json:"privateDirectory,omitempty"`
-	ADCS             *store.ADCSProfile `json:"adcs,omitempty"`
-	IssuerRootsPEM   string             `json:"issuerRootsPem,omitempty"`
-	ID               string             `json:"id"`
-	Source           string             `json:"source"`
-	Name             string             `json:"name"`
-	DirectoryURL     string             `json:"directoryUrl"`
-	Environment      string             `json:"environment"`
-	ContactEmail     string             `json:"contactEmail"`
-	AllowLoopback    bool               `json:"allowLoopback"`
-	Status           string             `json:"status"`
-	StatusDetail     string             `json:"statusDetail,omitempty"`
-	AbandonedOrders  int                `json:"abandonedOrders"`
-	CatalogueID      string             `json:"catalogueId,omitempty"`
+	PrivateDirectory bool             `json:"privateDirectory,omitempty"`
+	ADCS             *adcsProfileView `json:"adcs,omitempty"`
+	IssuerRootsPEM   string           `json:"issuerRootsPem,omitempty"`
+	ID               string           `json:"id"`
+	Source           string           `json:"source"`
+	Name             string           `json:"name"`
+	DirectoryURL     string           `json:"directoryUrl"`
+	Environment      string           `json:"environment"`
+	ContactEmail     string           `json:"contactEmail"`
+	AllowLoopback    bool             `json:"allowLoopback"`
+	Status           string           `json:"status"`
+	StatusDetail     string           `json:"statusDetail,omitempty"`
+	AbandonedOrders  int              `json:"abandonedOrders"`
+	CatalogueID      string           `json:"catalogueId,omitempty"`
 	// EABKid is the public key ID of the External Account Binding credential. The
 	// HMAC key is write-only: EABConfigured says that there is one.
 	EABKid        string `json:"eabKid,omitempty"`
@@ -498,7 +499,9 @@ func (s *Server) listCAProfiles(c *call) (int, any, error) {
 			if err != nil {
 				return failed(err)
 			}
-			out[len(out)-1].ADCS = &profile
+			if out[len(out)-1].ADCS, err = s.viewADCSProfile(c.r.Context(), p, profile); err != nil {
+				return failed(err)
+			}
 			out[len(out)-1].IssuerRootsPEM = p.IssuerRootsPEM
 		}
 	}
@@ -1149,6 +1152,13 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 			out.Versions[i].OwnedACME = owned[out.Versions[i].ID]
 		}
 	}
+	devices, err := store.ADCSDeviceVersions(ctx, s.db(), cert.ID)
+	if err != nil {
+		return failed(err)
+	}
+	for i := range out.Versions {
+		out.Versions[i].ADCSDevice = devices[out.Versions[i].ID]
+	}
 	if c.r.URL.Query().Get("include") == "destinations" {
 		if err := sn.loadConsumerAlerts(ctx, s.db()); err != nil {
 			return failed(err)
@@ -1178,7 +1188,7 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 			}
 		}
 	}
-	if request, err := store.LatestADCSStatus(ctx, s.db(), cert.ID); err == nil {
+	if request, err := adcs.Status(ctx, s.db(), cert.ID); err == nil {
 		out.ADCSRequest = request
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return failed(err)
@@ -2588,6 +2598,7 @@ var alertTitles = map[string]string{
 	"acme_grant_expiring":          "ACME enrollment grant needs renewal",
 	"scep_grant_expiring":          "SCEP or EST enrollment grant needs renewal",
 	"scep_intune_certificate":      "Intune app certificate needs replacement",
+	"scep_certificate_withheld":    "SCEP or EST profile stopped after a wrong certificate",
 	"deploy_failed":                "Delivery failed",
 	"not_serving":                  "Endpoint does not serve the certificate",
 	"chain_problem":                "Chain problem",

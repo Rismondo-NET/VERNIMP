@@ -500,7 +500,7 @@ func TestCAReissueChecksAgainWithTheOrder(t *testing.T) {
 		"CA directory":           {other, `UPDATE ca_profiles SET directory_url='https://other.example.test/' WHERE id='next'`, "skipped"},
 		"CA environment":         {other, `UPDATE ca_profiles SET environment='production' WHERE id='next'`, "skipped"},
 		"AD CS template":         {other, `UPDATE adcs_profiles SET template='Other'`, "skipped"},
-		"AD CS agent":            {other, `UPDATE adcs_profiles SET host_id='other'`, "skipped"},
+		"AD CS agent":            {other, `UPDATE adcs_profile_agents SET host_id='other'`, "skipped"},
 		"paused":                 {other, `UPDATE certificates SET paused=1 WHERE id='c0'`, "waiting"},
 		"role lost":              {other, `UPDATE users SET role='operator' WHERE id='admin'`, "waiting"},
 		"account disabled":       {other, `UPDATE users SET disabled=1 WHERE id='admin'`, "waiting"},
@@ -732,7 +732,7 @@ func TestCAReissueOrderKeepsItsCA(t *testing.T) {
 					p, err := store.GetADCSProfile(ctx, tx, "next")
 					f.must(err)
 					p.Template = "Other"
-					_, err = updateADCSProfile(ctx, tx, ca, p)
+					_, err = updateADCSProfile(ctx, tx, ca, &p)
 					return err
 				}
 			}

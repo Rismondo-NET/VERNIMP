@@ -1112,7 +1112,7 @@ paths:
         default:
           description: >-
             Plain text. 400 for a request that breaks a rule, 401 for a wrong, used or expired secret, 403 for every other refusal,
-            with Retry-After if the public CA refused the order, 404 for no service, 413, 415, 429 and 503. The enrollment history of the profile has the exact cause.
+            with Retry-After if the CA issued nothing and a repetition can help, 404 for no service, 413, 415, 429 and 503. The enrollment history of the profile has the exact cause.
           content:
             text/plain: {schema: {type: string}}
   /.well-known/est/{profile}/simplereenroll:
@@ -1138,7 +1138,7 @@ paths:
         default:
           description: >-
             Plain text. 400 for a request that breaks a rule, 401 for a wrong, used or expired secret, 403 for every other refusal,
-            with Retry-After if the public CA refused the order, 404 for no service, 413, 415, 429 and 503. The enrollment history of the profile has the exact cause.
+            with Retry-After if the CA issued nothing and a repetition can help, 404 for no service, 413, 415, 429 and 503. The enrollment history of the profile has the exact cause.
           content:
             text/plain: {schema: {type: string}}
   /api/v1/scep-profiles:
@@ -1220,8 +1220,10 @@ paths:
       summary: Open a production SCEP profile for at most 90 days
       operationId: grantSCEPProfile
       description: >-
-        Spends one single-use approval for scep_grant_create that names this profile and creates the standing
-        scep_enroll grant. Every certificate is recorded against the grant. A renewed grant replaces the previous one.
+        Spends one single-use approval for scep_grant_create that names this profile with a digest of its settings
+        (scep_settings), as the approval preview returns them, and creates the standing scep_enroll grant. The approval
+        does not cover a profile whose settings were changed since, except for the name and the registration certificate. With an AD CS CA both also name the CA with the template (adcs_template) and the Windows agent
+        (worker_host). The grant covers nothing any more once one of them changes. Every certificate is recorded against the grant. A renewed grant replaces the previous one.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       requestBody:
@@ -1394,7 +1396,7 @@ paths:
       parameters:
       - $ref: '#/components/parameters/CSRF'
       responses:
-        '204': {description: The device receives the certificate the next time it asks. With an ACME CA the order starts now.}
+        '204': {description: The device receives the certificate the next time it asks. With an ACME or AD CS CA the order starts now.}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/scep-profiles/{id}/requests/{request}/deny:
     parameters:
@@ -1407,6 +1409,36 @@ paths:
       - $ref: '#/components/parameters/CSRF'
       responses:
         '204': {description: The device is refused the next time it asks.}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/requests/{request}/revoked:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    - $ref: '#/components/parameters/SCEPRequestID'
+    post:
+      summary: Record that the certificate of a request was revoked at the AD CS CA
+      operationId: recordSCEPRevocation
+      description: >-
+        VERNIMP cannot revoke a certificate at an AD CS CA. After an administrator did, this record keeps the
+        device from renewing with the certificate. It cannot be taken back. A console session is required.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204': {description: Recorded. A repetition changes nothing.}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/resume:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    post:
+      summary: Let a profile send requests to the AD CS CA again
+      operationId: resumeSCEPProfile
+      description: >-
+        A profile stops after AD CS issued a certificate that it does not allow. Its status is then stopped, and
+        it refuses every new request without using up the challenge or secret. An administrator ends the stop
+        after the template was corrected. Saving the profile ends it too. A console session is required.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204': {description: The profile sends requests again. Nothing changes for one that is not stopped.}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/acme-profiles:
     get:
@@ -4753,7 +4785,7 @@ paths:
   /api/v1/ca-profiles/adcs:
     post:
       summary: Create a Microsoft AD CS profile
-      description: Saves a CA, enrollment template, enrolled Windows agent, DNS name policy and trust anchors. It does not contact the CA.
+      description: Saves a CA, enrollment template, enrolled Windows agent, DNS name policy and trust anchors. It does not contact the CA. An environment that the trust anchors do not allow is refused with 400 and the cause ca_environment_required.
       operationId: post_ca_profiles_adcs
       x-role: admin
       x-setup-setting: true
@@ -4814,6 +4846,31 @@ paths:
           $ref: '#/components/responses/Error'
         '409':
           $ref: '#/components/responses/Error'
+  /api/v1/ca-profiles/{id}/registration-certificates:
+    get:
+      summary: List certificates that can answer SCEP devices for an AD CS CA
+      description: |-
+        Certificates that VERNIMP orders and renews at this Microsoft CA and that can be the
+        registrationCertificateId of a SCEP profile. One that does not fit says why. Certificates of
+        another AD CS profile are listed when the same CA certificate signed them.
+      operationId: listRegistrationCertificates
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [certificates]
+                properties:
+                  certificates: {type: array, items: {$ref: '#/components/schemas/SCEPRegistrationCertificate'}}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/ca-catalogue:
     get:
       summary: The known ACME CAs
@@ -9603,8 +9660,8 @@ paths:
           $ref: '#/components/responses/Error'
   /api/v1/jobs/{id}/adcs-recovery:
     post:
-      summary: Recover a parked AD CS request without a confirmed CA request ID
-      description: Read back an ID found in CA history, or resume the original job with its saved CSR. Resubmission spends a single-use adcs_resubmit approval naming the job, certificate, CA profile and Windows agent. A duplicate certificate for the same key can result if the original submission succeeded.
+      summary: Recover or close a parked AD CS request
+      description: Read back an ID found in CA history, or resume the original job with its saved CSR. Resubmission spends a single-use adcs_resubmit approval naming the job, certificate, CA profile and Windows agent. It is refused with 409 while that agent is revoked and no other agent of the CA can take the request. A duplicate certificate for the same key can result if the original submission succeeded. The request of a SCEP or EST device is never submitted again. It can be read back while its CA request ID is not confirmed. It can be closed whenever its job stopped without a certificate, also with a confirmed ID or before it was sent.
       operationId: post_jobs_id_adcs_recovery
       x-role: admin
       parameters:
@@ -9629,7 +9686,7 @@ paths:
                 additionalProperties: false
                 required: [decision]
                 properties:
-                  decision: {type: string, enum: [resubmit]}
+                  decision: {type: string, enum: [resubmit, close], description: 'close ends the request of a SCEP or EST device, which can then send a new one. It is refused for every other certificate.'}
       responses:
         '202':
           description: The original job was queued for recovery.
@@ -10868,6 +10925,35 @@ paths:
       responses:
         '202':
           description: Inspection queued or previously queued with the same key
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Accepted'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/hosts/{id}/adcs-directory:
+    get:
+      summary: Certificate authorities and templates that a Windows agent last found
+      description: The result of the last read of Active Directory. This GET does not contact the host.
+      x-role: admin
+      parameters: [{$ref: '#/components/parameters/WorkerHostID'}]
+      responses:
+        '200':
+          description: The last result, judged for TLS server certificates of this server
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ADCSDirectoryView'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Queue a read of the certificate authorities and templates in Active Directory
+      description: The Windows agent reads enrollment services and templates with its computer account. It changes nothing and works in either host mode. Returns an inspect_host job. An agent that cannot read the directory is refused with 409.
+      x-role: admin
+      parameters: [{$ref: '#/components/parameters/WorkerHostID'}, {$ref: '#/components/parameters/CSRF'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '202':
+          description: Read queued or previously queued with the same key
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Accepted'}
@@ -13652,15 +13738,17 @@ components:
       required: [authorization, names]
       properties:
         protocol: {type: string, enum: [scep, est], default: scep, description: Cannot change after the profile was created.}
-        authorization: {type: string, enum: [static, one_time, manual, intune], description: 'EST only accepts one_time, whose challenges are its enrollment secrets.'}
+        template: {type: string, description: 'The AD CS template, by its template name. Required for an AD CS CA and ignored for every other CA. It can differ from the template of the CA profile. The Windows agent must allow the pair for devices.'}
+        registrationCertificateId: {type: string, description: 'A certificate of the same AD CS CA that VERNIMP holds with its RSA key and renews. SCEP devices then get their replies from it. The SCEP client of Windows, and with it Intune, needs one, because it accepts only a certificate from the CA that also signed the registration authority. Its key usage must allow digital signature and key encipherment. Only for SCEP with an AD CS CA. Empty uses a self-signed registration authority, which other clients accept. A change does not end the enrollment grant of a production profile.'}
+        authorization: {type: string, enum: [static, one_time, manual, intune], description: 'An AD CS CA refuses static, because the challenge would reach the CA. EST only accepts one_time, whose challenges are its enrollment secrets.'}
         names: {$ref: '#/components/schemas/SCEPNames'}
         dnsProfileIds: {type: array, maxItems: 10, items: {type: string}, description: DNS profiles that prove the names to an ACME CA. Required for an ACME CA and refused for a VERNIMP CA. Every allowed name must lie in one of their zones.}
         keyTypes: {type: array, items: {type: string, enum: [rsa-2048, rsa-3072, rsa-4096, ecdsa-p256, ecdsa-p384]}, description: SCEP can only encrypt a reply to an RSA key. The elliptic curves need EST.}
-        keyUsages: {type: array, items: {type: string, enum: [digital_signature, key_encipherment]}, description: Empty selects what the CA issues. Stays empty for an ACME CA.}
-        extendedKeyUsages: {type: array, items: {type: string, enum: [server_auth, client_auth]}, description: Empty selects what the CA issues. An ACME CA accepts only server_auth.}
-        validityDays: {type: integer, minimum: 0, maximum: 1825, description: 0 selects the validity of the CA. Always 0 for an ACME CA.}
+        keyUsages: {type: array, items: {type: string, enum: [digital_signature, key_encipherment]}, description: 'Empty selects what the CA issues. Stays empty for an ACME CA. With an AD CS CA, digital_signature is always allowed and key_encipherment only if it is listed.'}
+        extendedKeyUsages: {type: array, items: {type: string, enum: [server_auth, client_auth]}, description: Empty selects what the CA issues. An ACME CA accepts only server_auth. An AD CS CA needs at least one. The device gets no certificate with another usage.}
+        validityDays: {type: integer, minimum: 0, maximum: 1825, description: 0 selects the validity of the CA. Always 0 for an ACME or AD CS CA.}
         allowRenewal: {type: boolean, description: Let a device renew with its existing certificate instead of a challenge.}
-        renewalDays: {type: integer, minimum: 0, maximum: 1825, description: 'Days before expiry from which a renewal is accepted. 0 selects a fifth of the validity, or 30 days for an ACME CA, where 90 is the maximum.'}
+        renewalDays: {type: integer, minimum: 0, maximum: 1825, description: 'Days before expiry from which a renewal is accepted. 0 selects a fifth of the validity, or 30 days for an ACME CA, where 90 is the maximum, and for an AD CS CA.'}
         maxPerHour: {type: integer, minimum: 0, maximum: 10000, description: 0 selects 60.}
         allowHttp: {type: boolean, description: Also answer over plain HTTP. Refused for EST.}
         intune:
@@ -13670,6 +13758,16 @@ components:
           properties:
             tenantId: {type: string, format: uuid}
             clientId: {type: string, format: uuid}
+    SCEPRegistrationCertificate:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string, description: Empty when the certificate does not exist any more.}
+        expiresAt: {type: string, format: date-time}
+        problem: {type: string, enum: [missing, archived, not_issued, no_key, revoked, expired, not_valid_yet, key_type, key_usage, ca_certificate, environment, issuer], description: Why it cannot answer devices. Absent when it can.}
+        message: {type: string, description: The problem in a sentence.}
+        otherIssuer: {type: boolean, description: 'The CA signs with another CA certificate since. Windows devices refuse their certificates until this one is renewed.'}
     SCEPProfileInput:
       allOf:
       - $ref: '#/components/schemas/SCEPSettings'
@@ -13690,11 +13788,13 @@ components:
           caId: {type: string}
           environment: {type: string, enum: [lab, staging, production]}
           enabled: {type: boolean}
-          issuer: {type: string, enum: [vernimp, acme]}
+          issuer: {type: string, enum: [vernimp, acme, adcs]}
           url: {type: string}
           httpUrl: {type: string, description: Present when the profile answers over plain HTTP.}
-          caFingerprint: {type: string, description: SHA-256 fingerprint a device operator compares. For an ACME CA it is the registration certificate of VERNIMP.}
+          caFingerprint: {type: string, description: 'SHA-256 fingerprint a device operator compares. It is that of the CA that signed the registration authority. For an ACME CA, and for an AD CS CA without a registration certificate, it is that of the self-signed registration authority.'}
           caFingerprintOf: {type: string, enum: [issuing_ca, registration_authority]}
+          caThumbprint: {type: string, description: 'SHA-1 digest of the same CA certificate, which Windows and Intune call its thumbprint. Only with issuing_ca.'}
+          registrationCertificate: {$ref: '#/components/schemas/SCEPRegistrationCertificate'}
           raExpiresAt: {type: string, format: date-time}
           challengeSet: {type: boolean}
           pending: {type: integer, description: Requests that wait for a decision.}
@@ -13707,10 +13807,27 @@ components:
               sha256: {type: string}
               expiresAt: {type: string, format: date-time}
               replacing: {type: boolean, description: The previous certificate stays in use until Entra ID accepts this one.}
-          status: {type: string, enum: [active, disabled, grant_needed, challenge_needed, credential_needed, listener_needed, unavailable], description: listener_needed means that est_listen is no longer set.}
+          status: {type: string, enum: [active, disabled, grant_needed, challenge_needed, credential_needed, listener_needed, agent_update_needed, registration_needed, stopped, unavailable], description: 'stopped means that AD CS issued a certificate that the profile does not allow, which stopped explains. registration_needed means that the registration certificate cannot be used, which registrationCertificate explains. Devices get no answer until it is renewed or replaced. listener_needed means that est_listen is no longer set. agent_update_needed means that no Windows agent of the AD CS CA that may take the requests is new enough for devices. Requests wait until one is updated.'}
+          stopped:
+            type: object
+            description: Present when a single profile is read that sends nothing to the AD CS CA any more.
+            required: [at, certificates]
+            properties:
+              at: {type: string, format: date-time}
+              certificates:
+                type: array
+                description: The newest certificates, at most 20, that the CA issued since then and no device received. Revoke them at the CA.
+                items:
+                  type: object
+                  required: [names, certificateId]
+                  properties:
+                    adcsRequestId: {type: integer}
+                    names: {type: array, items: {type: string}}
+                    certificateId: {type: string}
           grantId: {type: string}
-          grantState: {type: string}
+          grantState: {type: string, description: 'scope_changed means that the CA configuration or the template changed, or that no agent named in the grant is left.'}
           grantExpiresAt: {type: string, format: date-time}
+          unapprovedAgents: {type: array, items: {type: string}, description: Windows agents of the AD CS CA that the grant does not name. They get no request until the profile is approved again.}
     SCEPProfileResult:
       allOf:
       - $ref: '#/components/schemas/SCEPProfile'
@@ -13741,13 +13858,16 @@ components:
         subject: {type: array, items: {type: object, required: [type, value], properties: {type: {type: string}, value: {type: string}}}, description: 'Every requested field of the subject, in the order of the request.'}
         keyType: {type: string}
         keySha256: {type: string, description: SHA-256 of the public key.}
-        state: {type: string, enum: [pending, issuing, issued, deleted, denied, refused], description: 'pending waits for a decision. issuing waits for the order at an ACME CA. deleted was issued, has expired and its record was deleted by certificate retention.'}
+        state: {type: string, enum: [pending, issuing, issued, deleted, denied, refused], description: 'pending waits for a decision. issuing waits for the order at an ACME or AD CS CA. deleted was issued, has expired and its record was deleted by certificate retention.'}
         cause: {type: string}
         message: {type: string, description: The cause in words.}
         certificateId: {type: string}
         versionId: {type: string}
         notAfter: {type: string, format: date-time}
         revoked: {type: boolean}
+        renewsRevoked: {type: boolean, description: A certificate that this one was renewed from is revoked. The device does not receive this one any more. Revoke it too.}
+        adcsRequestId: {type: integer, description: The request ID at the AD CS CA.}
+        caMessage: {type: string, description: The reason the AD CS CA gave for a denial.}
         decidedBy: {type: string}
         report: {type: string, enum: [pending, sent, failed], description: Whether the outcome was reported to Intune. The device receives the certificate only after the report.}
         createdAt: {type: string, format: date-time}
@@ -15001,6 +15121,7 @@ components:
             choice: {type: string, enum: [inherit, admin, host]}
             locked: {type: boolean}
         windows_roles: {type: string, description: 'Configured service roles separated by + or - for none. Omitted while using local settings.'}
+        adcs_permission: {type: string, enum: ['off', 'on', file, invalid], description: What the agent reports about its local permission for certificate requests. Agents before 1.1.41 omit it.}
         windows_role_report: {type: string, description: 'Last authenticated Windows poll. local:roles or managed:roles, blocked for a local refusal. Older agents normally omit this report. A previously reported block remains until an updated agent confirms a new state.'}
         windows_payload_version: {type: string, description: Last PowerShell worker payload version advertised by the Windows host.}
         agent_update_policy: {$ref: '#/components/schemas/AgentUpdatePolicy'}
@@ -15427,6 +15548,7 @@ components:
                 request_id: {type: integer, minimum: 1, maximum: 2147483647, description: Known CA ID for retrieve_request.}
                 poll: {type: integer, minimum: 1, maximum: 2147483647, description: Sequence of a retrieval or reoffered submit for this intent.}
                 resubmit: {type: boolean, description: A single-use approval authorizes submitting the saved CSR again if read-back cannot identify the original request.}
+                device: {type: boolean, description: The request comes from a SCEP or EST device. The agent then needs device limits for the pair in adcs-operations.json.}
             dns:
               type: object
               description: Required for dns_challenge. The worker applies its local zone allowlist and reads back the TXT value.
@@ -16259,6 +16381,7 @@ components:
             bindingIds: {type: array, items: {type: string}}
             expiresAt: {type: string, format: date-time}
             scopeChanged: {type: boolean}
+            enrollmentAgentIds: {type: array, items: {type: string}, description: The Windows agents this approval names. Absent if it covers only the agent chosen with the CA.}
             approverDisabled: {type: boolean, description: The responsible account lacks global administrator access. Replacing this approval requires fresh confirmation.}
         certificateId: {type: string}
         certificateName: {type: string}
@@ -16307,6 +16430,16 @@ components:
         actions:
           type: array
           items: {type: string}
+        enrollmentAgents:
+          type: array
+          description: The Windows agents this approval will name. Absent if the CA uses only the agent chosen with it. An agent added later is not covered.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name]
+            properties:
+              id: {type: string}
+              name: {type: string}
         coversNextRenewal:
           type: boolean
           description: Whether a standing approval with no end date and all listed actions and bindings would cover the next unattended renewal and its deliveries.
@@ -16874,7 +17007,13 @@ components:
       properties:
         hostId:
           type: string
-          description: Active Windows agent with a valid identity, delivery enabled and a completed check-in. Lab and staging profiles require an agent in the same environment.
+          description: One Windows agent, for clients that know only one. Responses contain the first agent. Send either hostId or hostIds. A profile with several agents needs hostIds.
+        hostIds:
+          type: array
+          maxItems: 8
+          uniqueItems: true
+          items: {type: string}
+          description: Windows agents in the order they are used. The next agent takes a request only if it is certain that the CA did not receive it. A new agent needs a valid identity, delivery enabled and a completed check-in. Lab and staging profiles require agents in the same environment. An agent that holds an open request cannot be removed.
         caConfig:
           type: string
           description: Windows CA configuration in host\CA name form.
@@ -16900,7 +17039,74 @@ components:
           type: boolean
           default: false
           description: Also accept TLS client authentication usage on a certificate that explicitly permits TLS server authentication.
-      required: [hostId, caConfig, template]
+      required: [caConfig, template]
+    ADCSDirectoryView:
+      type: object
+      additionalProperties: false
+      required: [supported]
+      properties:
+        supported: {type: boolean, description: False for an agent that cannot read the directory. Enter the CA and the template instead.}
+        permission:
+          type: string
+          enum: ['off', 'on', file, invalid]
+          description: What the agent reports about certificate requests. off means that no local administrator allowed them. file means that adcs-operations.json on the agent limits them.
+        jobId: {type: string}
+        readAt: {type: string, format: date-time}
+        directory:
+          type: object
+          additionalProperties: false
+          required: [authorities, truncated]
+          properties:
+            truncated: {type: boolean, description: The directory holds more than the agent reports.}
+            authorities:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [config, name, roots, templates]
+                properties:
+                  config: {type: string, description: Windows CA configuration in host\CA name form.}
+                  name: {type: string}
+                  rootsPem: {type: string, description: The self-signed certificates above this CA. Compare their fingerprints before you save them.}
+                  roots:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [subject, fingerprint, notAfter]
+                      properties:
+                        subject: {type: string}
+                        fingerprint: {type: string}
+                        notAfter: {type: string, format: date-time}
+                  environment: {type: string, enum: [lab, staging, production], description: The environment of these roots on this server. A profile of this CA needs it or production. A root that is not listed counts as production.}
+                  problem: {type: string}
+                  templates:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [name, displayName, problems, warnings, clientAuth, validityDays, renewalDays, minKeySize, keyPolicies, enroll, devices]
+                      properties:
+                        name: {type: string}
+                        displayName: {type: string}
+                        problems: {type: array, items: {type: string}, description: Why the template does not fit.}
+                        warnings: {type: array, items: {type: string}}
+                        clientAuth: {type: boolean}
+                        validityDays: {type: integer, minimum: 0}
+                        renewalDays: {type: integer, minimum: 0, maximum: 3650}
+                        minKeySize: {type: integer, minimum: 0}
+                        keyPolicies: {type: array, items: {type: string, enum: [rsa-3072, ecdsa-p256]}}
+                        enroll: {type: string, enum: ['yes', 'no', unknown], description: Whether the template lets the computer account of the agent enroll.}
+                        devices:
+                          type: object
+                          additionalProperties: false
+                          description: The same template judged for SCEP and EST devices.
+                          required: [problems, warnings, extendedKeyUsages, keyUsages]
+                          properties:
+                            problems: {type: array, items: {type: string}, description: Why the template does not fit for devices.}
+                            warnings: {type: array, items: {type: string}}
+                            extendedKeyUsages: {type: array, items: {type: string, enum: [client_auth, server_auth]}, description: The uses the template gives.}
+                            keyUsages: {type: array, items: {type: string, enum: [digital_signature, key_encipherment]}, description: The key usages a profile has to allow.}
     ADCSProfileInput:
       allOf:
       - $ref: '#/components/schemas/ADCSProfileSettings'
@@ -16912,11 +17118,23 @@ components:
             type: string
             description: One to eight self-signed CA certificates in PEM. Changing the trusted roots can resume automatic AD CS renewal after a rejected certificate.
         required: [name, issuerRootsPem]
+    ADCSDeviceVersion:
+      type: object
+      additionalProperties: false
+      description: |
+        The request with which a SCEP or EST device got this version from an AD CS CA. Only in the answer for a single certificate.
+        VERNIMP cannot revoke there. Revoke at the CA and record it with POST /api/v1/scep-profiles/{id}/requests/{request}/revoked.
+      required: [profileId, id]
+      properties:
+        profileId: {type: string}
+        id: {type: string, description: The ID of the enrollment request in VERNIMP.}
+        requestId: {type: integer, description: The request ID at the AD CS CA.}
+        revoked: {type: boolean, description: An administrator recorded that the version is revoked at the CA.}
     ADCSRequest:
       type: object
       additionalProperties: false
       properties:
-        state: {type: string, enum: [submitting, pending, unknown, parked, issued, denied, refused, failed]}
+        state: {type: string, enum: [not_sent, submitting, pending, unknown, parked, issued, denied, refused, failed], description: 'not_sent is the request of a SCEP or EST device whose job stopped before it was prepared for the CA.'}
         requestId:
           type: integer
           minimum: 1
@@ -16925,12 +17143,21 @@ components:
           type: string
           description: The CA's denial message or a typed enrollment cause. A failed request with a confirmed ID permits a new request with a new key. After an invalid or out-of-band certificate, automatic renewal waits for the profile's enrollment settings to change.
         jobId: {type: string}
+        hostId: {type: string, description: The Windows agent that holds the request.}
+        hostName: {type: string}
         canRecover:
           type: boolean
           description: A parked unresolved request can use the recovery endpoint.
         requestIdEnteredByOperator:
           type: boolean
           description: The request ID was supplied by an operator and is awaiting verification.
+        device:
+          type: boolean
+          description: The request of a SCEP or EST device. It is never submitted again.
+        closeCase:
+          type: string
+          enum: [not_sent, request_known, outcome_unknown]
+          description: Present when an administrator can close the request of a device. The CA never received it, the CA gave it an ID and has no result, or nobody knows whether the CA has it.
       required: [state, jobId]
     MonitorEndpointInput:
       type: object
@@ -17162,7 +17389,22 @@ components:
           type: string
           enum: [acme, vernimp, manual, adcs-agent]
         adcs:
-          $ref: '#/components/schemas/ADCSProfileSettings'
+          allOf:
+          - $ref: '#/components/schemas/ADCSProfileSettings'
+          - type: object
+            properties:
+              agents:
+                type: array
+                description: Whether each agent can take a new certificate request now.
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    id: {type: string}
+                    name: {type: string}
+                    cause: {type: string, description: Cause code that keeps the agent from taking a request. Absent if it can.}
+                    text: {type: string}
+                  required: [id, name]
         issuerRootsPem:
           type: string
           description: Trust anchors of an AD CS profile.
@@ -17967,6 +18209,7 @@ components:
       properties:
         ownedAcme: {type: boolean, description: An administrator can review this managed version under its original ACME account.}
         acmeRevocation: {$ref: '#/components/schemas/ACMERevocation'}
+        adcsDevice: {$ref: '#/components/schemas/ADCSDeviceVersion'}
         leafNames: {$ref: '#/components/schemas/LeafNames'}
         importRestriction: {type: string, enum: [below_policy, expired]}
         importBindingId: {type: string, description: The only binding eligible for delivery of a restricted import.}
@@ -18736,7 +18979,7 @@ components:
             properties:
               kind:
                 type: string
-                enum: [not_archived, binding, binding_switch, job, ca_order, certificate_request, signing_request, enrollment, approval, console_certificate, notification_rule]
+                enum: [not_archived, binding, binding_switch, job, ca_order, certificate_request, signing_request, enrollment, approval, console_certificate, notification_rule, enrollment_profile]
               message: {type: string, description: What it is and where to resolve it.}
         review: {type: string, description: Binds the deletion to this name and these versions and keys.}
     Certificate:
@@ -18926,6 +19169,7 @@ components:
             actions: {type: array, items: {type: string}}
             bindingIds: {type: array, items: {type: string}}
             scopeChanged: {type: boolean}
+            enrollmentAgentIds: {type: array, items: {type: string}}
             approverDisabled: {type: boolean}
             expiresAt: {type: string, format: date-time}
         bindings:
@@ -19530,6 +19774,7 @@ components:
         supersededBy: {type: string}
         confirmedBy: {type: string, description: The most recent administrator to re-confirm the standing approval.}
         confirmedByName: {type: string}
+        enrollmentAgentIds: {type: array, items: {type: string}, description: The Windows agents a standing approval for an AD CS CA names. Absent if it covers only the agent chosen with the CA.}
         approverDisabled: {type: boolean, description: Present when the responsible account (confirmedBy or otherwise createdBy) lacks global administrator access through disablement or loss of the global administrator role.}
       required:
       - id
@@ -20089,6 +20334,16 @@ components:
           type: object
           additionalProperties: {type: string}
           description: Display labels for named template versions, keyed by version ID.
+        enrollmentAgent:
+          type: object
+          additionalProperties: false
+          description: For adcs_resubmit only. The Windows agent that gets the request, and why it cannot take it now.
+          properties:
+            id: {type: string}
+            name: {type: string}
+            cause: {type: string, description: Cause code that keeps the agent from taking a request. Absent if it can.}
+            text: {type: string}
+          required: [id, name]
         places:
           type: array
           items:

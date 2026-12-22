@@ -415,6 +415,41 @@ Describe 'Loopback worker channel with actual Go server code' {
         @($observed.certificates).Count | Should -Be 2
         foreach ($c in $observed.certificates) { $c.PSObject.Properties['details'] | Should -BeNullOrEmpty }
     }
+    It 'reports its permission and the directory it reads to the real server' {
+        # Active Directory is a double; the operation, the report and both checks are real.
+        $dir = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'adcs-directory')).FullName
+        $journal = Open-WorkerJournal $dir
+        $words = { param([string] $Value) , ([object[]]@(, [Text.Encoding]::UTF8.GetBytes($Value))) }
+        Mock Open-WorkerDirectory { @{ Connection = [IO.MemoryStream]::new(); Domain = 'example.test' } }
+        Mock Get-WorkerDirectorySids { , @() }
+        Mock Search-WorkerDirectory {
+            $entry = switch -Wildcard ($Base) {
+                '' { @{ configurationNamingContext = & $words 'CN=Configuration,DC=example,DC=test' } }
+                'CN=Enrollment Services,*' { @{ cn = & $words 'Lab CA'; dNSHostName = & $words 'ca.example.test'; certificateTemplates = & $words 'Web' } }
+                'CN=Certificate Templates,*' { @{ cn = & $words 'Web'; displayName = & $words 'Web servers'; 'msPKI-Certificate-Name-Flag' = & $words '1'; pKIExtendedKeyUsage = & $words '1.3.6.1.5.5.7.3.1' } }
+            }
+            @{ More = $false; Entries = [object[]]@($entry | Where-Object { $_ }) }
+        }
+        $cycle = New-WorkerContext $dir $ctx.Origin $root $ctx.Clock
+        $cycle.Client = $ctx.Client
+        # The first poll tells the server that this agent can read the directory.
+        (Invoke-WorkerRequest $cycle 'poll' @{ agent_version = $script:WorkerV1.Agent }).Status | Should -Be 204
+        $before = (Read-Fixture 'adcs-view') | ConvertFrom-Json
+        $before.supported | Should -BeTrue
+        $before.permission | Should -BeExactly 'off'
+        $job = Read-Fixture 'adcs-read'
+        $run = Invoke-TestInspectionCycle $journal $dir
+        @($run.Answers | Where-Object { $_.Route -ceq 'poll' -and $_.Answer.Status -eq 200 })[0].Answer.Value.operation.kind | Should -BeExactly 'adcs_directory'
+        @($run.Answers | Where-Object { $_.Route -ceq 'report' })[0].Answer.Status | Should -Be 204
+        Save-WorkerEnrollmentConsent $dir
+        (Invoke-WorkerRequest $cycle 'poll' @{ agent_version = $script:WorkerV1.Agent }).Status | Should -Be 204
+        $view = (Read-Fixture 'adcs-view') | ConvertFrom-Json
+        $view.permission | Should -BeExactly 'on'
+        $view.jobId | Should -BeExactly $job
+        @($view.directory.authorities).Count | Should -Be 1
+        $view.directory.authorities[0].config | Should -BeExactly 'ca.example.test\Lab CA'
+        $view.directory.authorities[0].templates[0].displayName | Should -BeExactly 'Web servers'
+    }
     It 'passes the code and the per-lease feature through Binary-Worker.ps1 over the real channel' {
         $bridgeState = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'bridge')).FullName
         $bridgeCode = [IO.Directory]::CreateDirectory((Join-Path $bridgeState 'agent-code')).FullName

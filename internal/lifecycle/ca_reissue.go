@@ -167,6 +167,11 @@ func (s *Service) reissued(ctx context.Context, q store.Querier, c store.Certifi
 	if !moved && next.KeyPolicy == c.KeyPolicy {
 		return next, notes, nil
 	}
+	if profiles, err := registrationUse(ctx, q, c.ID); err != nil {
+		return next, notes, err
+	} else if profiles != "" && (moved || !strings.HasPrefix(next.KeyPolicy, "rsa")) {
+		return next, notes, invalid("SCEP profiles use it as their registration certificate, which needs its CA and an RSA key: %s. Choose another one there first", profiles)
+	}
 	if !slices.Contains(managedLeafKeyPolicies(target.Source), pki.KeyPolicy(next.KeyPolicy)) {
 		return next, notes, invalid("%s does not issue the key type %s. Choose another key type", target.Name, next.KeyPolicy)
 	}
@@ -279,7 +284,7 @@ func issuingConfig(ctx context.Context, q store.Querier, ca store.CAProfile) (co
 	switch ca.Source {
 	case store.CASourceADCS:
 		p, err := store.GetADCSProfile(ctx, q, ca.ID)
-		return append(config, p.HostID, p.CAConfig, p.Template, p.AllowedNames, p.AllowedSuffixes, p.AllowClientAuth, p.EnrollmentRevision), "", err
+		return append(config, p.HostIDs, p.CAConfig, p.Template, p.AllowedNames, p.AllowedSuffixes, p.AllowClientAuth, p.EnrollmentRevision), "", err
 	case store.CASourceVernimp:
 		g, err := store.ActiveIssuingCAGeneration(ctx, q, ca.ID)
 		return append(config, g.ID), g.ID, err

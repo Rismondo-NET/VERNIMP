@@ -18,7 +18,7 @@ const profile = {
 function consoleFor(role) {
   const V = { views: {}, api: { isSample: () => false }, actions: { register() {} }, app: { session: { user: { role } } } };
   const ctx = vm.createContext({ window: { Vernimp: V }, URL, URLSearchParams });
-  for (const script of ['ui', 'tables', 'views-settings', 'views-templates', 'views-issuingca']) {
+  for (const script of ['ui', 'tables', 'views-adcs', 'views-settings', 'views-templates', 'views-issuingca']) {
     vm.runInContext(readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8'), ctx);
   }
   V.ui.clock.now = () => Date.parse(now);

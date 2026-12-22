@@ -335,7 +335,8 @@ func encodeSANs(sans []pki.SAN) ([]byte, error) {
 	return asn1.Marshal(out)
 }
 
-// parseSANs reads every alternative name and refuses an unknown kind.
+// parseSANs reads every alternative name and refuses an unknown kind. csr holds
+// the names as crypto/x509 read them, from a request or a certificate.
 func parseSANs(csr *x509.CertificateRequest, raw []byte) ([]pki.SAN, error) {
 	var entries []asn1.RawValue
 	if rest, err := asn1.Unmarshal(raw, &entries); err != nil || len(rest) != 0 || len(entries) == 0 || len(entries) > maxNames {

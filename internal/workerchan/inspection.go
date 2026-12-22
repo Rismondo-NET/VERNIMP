@@ -23,14 +23,14 @@ const (
 )
 
 func readOnly(kind string) bool {
-	return kind == Inventory || kind == ReadBinding || kind == PreflightBinding
+	return kind == Inventory || kind == ReadBinding || kind == PreflightBinding || kind == ADCSDirectory
 }
 
 // hostWrites selects every operation of a host (host_id=?) that readOnly does
 // not call a read, including one without a kind. Narrowing a host to inspection
 // invalidates these and keeps its reads, preflights among them.
 const hostWrites = `host_id=? AND json_extract(operation,'$.kind') IS NOT 'inventory' AND json_extract(operation,'$.kind') IS NOT 'read_binding'
-	AND json_extract(operation,'$.kind') IS NOT 'preflight_binding'`
+	AND json_extract(operation,'$.kind') IS NOT 'preflight_binding' AND json_extract(operation,'$.kind') IS NOT 'adcs_directory'`
 
 func (h Host) requireDelivery() error {
 	if h.Mode == ModeDeliver {
@@ -246,6 +246,9 @@ func inspectionOperation(j engine.Job, h identity, o Operation) bool {
 	if j.Kind != InspectionKind || j.SubjectType != inspectionSubject || j.SubjectID != h.ID || j.Params["connection"] != h.ConnectionID {
 		return false
 	}
+	if read := j.Params[readParam]; read != "" || o.Kind == ADCSDirectory {
+		return read == ADCSDirectory && o.Kind == ADCSDirectory
+	}
 	if o.Kind == Inventory {
 		return o.Fingerprint == "" && len(o.Bindings) == 0
 	}
@@ -269,6 +272,12 @@ func (c *Channel) InspectionHandler() engine.Handler { return inspection{c} }
 type inspection struct{ c *Channel }
 
 func (i inspection) Steps(j engine.Job) []engine.Step {
+	if j.Params[readParam] == ADCSDirectory {
+		return []engine.Step{{Name: "read_directory", Do: func(ctx context.Context, j engine.Job) error {
+			_, err := i.c.Call(ctx, j.Params["connection"], Operation{Kind: ADCSDirectory})
+			return err
+		}}}
+	}
 	var bindings []Binding
 	if err := json.Unmarshal([]byte(j.Params["bindings"]), &bindings); err != nil {
 		return []engine.Step{{Name: "inventory", Do: func(context.Context, engine.Job) error {

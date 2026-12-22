@@ -75,6 +75,11 @@ func (s *Service) checkArchive(ctx context.Context, tx *sql.Tx, id string) error
 	if source.Source != "" || externalKey {
 		return conflictf("certificates enrolled by an ACME, SCEP or EST client or signed from an external CSR cannot be archived here")
 	}
+	if profiles, err := registrationUse(ctx, tx, id); err != nil {
+		return err
+	} else if profiles != "" {
+		return conflictf("SCEP profiles use it as their registration certificate: %s. Choose another one there first", profiles)
+	}
 	bindings, err := store.ListCertificateBindings(ctx, tx, id)
 	if err != nil {
 		return err

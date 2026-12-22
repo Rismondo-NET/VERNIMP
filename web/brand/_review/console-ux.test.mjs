@@ -522,7 +522,7 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
         publishedApplication: { objectId: 'app-' + i, connectionProfileId: 'directory', inventoryKey: 'key-' + i,
           origin: i ? 'https://site-' + i + '.example.test' : undefined },
       }));
-      const standing = { certificateName: 'Shop', certificateNames: ['*.example.test'], caProfileName: 'Example CA',
+      const standing = { certificateName: 'Shop', certificateNames: ['*.example.test'], caProfileName: 'Example CA', enrollmentAgents: [{ id: 'one', name: 'one.example.test' }, { id: 'two', name: 'two.example.test' }],
         environment: 'production', actions: ['renew', 'deliver'], scopeHash: 'first',
         bindings: [{ id: 'rd', consumerId: 'gateway', consumerName: 'Gateway', endpoints: [{ host: 'rd.example.test', port: 443 }] }, ...apps],
         previous: { actions: ['renew', 'deliver'], bindingIds: ['rd', 'bnd_1', 'deleted'], scopeChanged: true } };
@@ -547,6 +547,7 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
       await page.wait("document.querySelector('[data-read-urls]')", 'published apps in standing approval', 5000);
       assert.equal(hits(), before);
       assert.equal(await page.eval("document.querySelectorAll('.standing-system').length"), 2);
+      assert.match(await page.text('#modal'), /Requests sent by\s*one\.example\.test\s*two\.example\.test/);
       assert.equal(await page.text('[data-address="0"]'), 'rd.example.test:443');
       assert.match(await page.text('[data-address="1"]'), /No URL recorded.*app-0/);
       assert.equal(await page.text('[data-address="2"]'), 'https://site-1.example.test');

@@ -108,6 +108,7 @@ func reviewedState(path, name string) bool {
 		"internal/pki/import.go":                        "ErrPFXPassword",
 		"internal/pki/request_csr.go":                   "requestSAN requestExtensions requestCommonName requestBasicConstraints enrollmentIgnoredExtensions",
 		"internal/issuingca/enrolled.go":                "subjectAltName emptySubject registrationAuthority",
+		"internal/scep/adcs.go":                         "oidExtendedUsage oidSubjectKeyID oidSMIME oidApplications oidAccountSID oidExtensions forwardedElements usageOIDs finalOrders ErrDeviceOrder",
 		"internal/scep/csr.go":                          "oidSAN oidBasicConstraints oidKeyUsage oidUPN subjectTypes",
 		"internal/scep/est.go":                          "oidRSA oidEC curveOIDs rsaSizes",
 		"internal/scep/intune.go":                       "reportable",

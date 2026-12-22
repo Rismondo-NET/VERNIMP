@@ -71,6 +71,9 @@ type versionView struct {
 
 	OwnedACME      bool                  `json:"ownedAcme,omitempty"`
 	ACMERevocation *store.ACMERevocation `json:"acmeRevocation,omitempty"`
+	// ADCSDevice is set on the certificate page if AD CS issued this version to
+	// a SCEP or EST device.
+	ADCSDevice *store.ADCSDeviceVersion `json:"adcsDevice,omitempty"`
 }
 
 type endpointView struct {

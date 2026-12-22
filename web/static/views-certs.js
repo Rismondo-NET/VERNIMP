@@ -102,7 +102,7 @@
   const DELETION_HOLDS = {
     binding: ['Open consumers', '#consumers'], binding_switch: ['Open consumers', '#consumers'],
     job: ['Open jobs', '#jobs'], ca_order: ['Open jobs', '#jobs'], certificate_request: ['Open requests', '#requests'],
-    approval: ['Open approvals', '#approvals'], enrollment: ['Open ACME enrollment', '#settings/acme'],
+    approval: ['Open approvals', '#approvals'], enrollment: ['Open ACME enrollment', '#settings/acme'], enrollment_profile: ['Open SCEP and EST', '#settings/scep'],
     console_certificate: ['Open console address', '#settings/address'], notification_rule: ['Open notifications', '#settings/notifications'],
   };
   const keysOf = (n) => n === 1 ? '1 private key' : `${n} private keys`;
@@ -462,8 +462,28 @@
     after: () => V.app.reload(),
   }));
 
+  // A device can send a new request, so its old one is closed instead of sent again.
+  const closeAdcs = ({ case: which, request }) => which === 'not_sent'
+    ? { body: html`<p>The CA did not receive this request. The device is refused. It then needs a new request, and a new challenge or secret if the profile uses one.</p>` }
+    : which === 'request_known'
+    ? { body: html`<p>The CA has this as request ${request}. If it still waits there, deny it first. If the CA issued a certificate for it, revoke that. VERNIMP does not ask for the result again.</p>
+        <p>The device is refused and has to send a new request.</p>`, acknowledge: `I checked request ${request} at the CA.` }
+    : { body: html`<p>First check the CA’s request history. Close the request only if the CA has none for this device. The device is then refused and has to send a new request.</p>
+        <p>If the CA did issue a certificate, enter its request ID instead.</p>`, acknowledge: 'I checked the CA history and found no request of this device.' };
+  V.actions.register('adcs-close', (el) => pieces.confirmAction({
+    heading: 'Close the AD CS request',
+    body: closeAdcs(el.dataset).body,
+    acknowledge: closeAdcs(el.dataset).acknowledge,
+    confirm: 'Close request',
+    tone: 'danger',
+    request: () => ['recoverAdcsRequest', { params: { id: el.dataset.job }, body: { decision: 'close' } }],
+    hasKey: false,
+    done: 'AD CS request closed.',
+    after: () => V.app.reload(),
+  }));
+
   const adcsState = {
-    submitting: 'Waiting for the Windows agent', pending: 'Waiting for approval at the CA', unknown: 'Outcome unknown',
+    not_sent: 'Not sent to the CA', submitting: 'Waiting for the Windows agent', pending: 'Waiting for approval at the CA', unknown: 'Outcome unknown',
     parked: 'Needs attention', issued: 'Issued', denied: 'Denied', refused: 'Refused by the Windows agent', failed: 'Failed',
   };
   const adcsDisposition = {
@@ -475,20 +495,31 @@
     adcs_invalid_certificate: 'The issued certificate failed verification.',
     adcs_candidate_denied: 'The CA denied the entered request ID. Check CA history for the original request.',
     adcs_pair_not_allowed: 'The Windows agent refused the CA and template pair.',
-    adcs_agent_name_policy: 'The Windows agent refused a name in the request.',
+    adcs_agent_name_policy: 'The Windows agent refused a name or usage in the request.',
+    adcs_agent_device_limits: 'The Windows agent has no limits of its own for this request of a SCEP or EST device.',
+    worker_read_only: 'The Windows agent is set to read-only on its computer.',
+    adcs_device_closed: 'An administrator closed the request.',
     adcs_client_unavailable: 'The Windows enrollment client is unavailable.',
   };
+  const closeHint = {
+    not_sent: 'The CA did not receive this request. Solve the problem and retry the enrollment job, or close the request.',
+    request_known: 'The CA knows this request. Retry the enrollment job to ask for its result again. Close the request if the CA no longer has it or nobody will decide it.',
+    outcome_unknown: 'Look up the original request in the CA’s history. Enter its ID to collect the certificate, or close it if the CA has none.',
+  };
   function adcsRequestPanel(r) {
+    const closes = r.device && r.closeCase;
     return panel('AD CS request', html`<dl class="definition">
         <div><dt>State</dt><dd>${adcsState[r.state]}</dd></div>
+        ${r.hostName && html`<div><dt>Windows agent</dt><dd>${may('read') ? html`<a href="#hosts/${encodeURIComponent(r.hostId)}">${r.hostName}</a>` : r.hostName}</dd></div>`}
         ${r.requestId && html`<div><dt>${r.requestIdEnteredByOperator ? 'Entered request ID' : 'Request ID'}</dt><dd>${r.requestId}</dd></div>`}
         ${r.disposition && html`<div><dt>Disposition</dt><dd>${adcsDisposition[r.disposition] || r.disposition}</dd></div>`}
         <div><dt>Details</dt><dd><a href="#jobs/${r.jobId}">Open the enrollment job</a></dd></div>
       </dl>
-      ${r.canRecover && may('manage') && html`<p>Look up the original request in the CA’s history. Resubmission requires a single-use approval.</p>
+      ${(r.canRecover || closes) && may('manage') && html`<p>${closes ? closeHint[closes] : 'Look up the original request in the CA’s history. Resubmission requires a single-use approval.'}</p>
         <div class="actions">
-          ${button(r.requestIdEnteredByOperator ? 'Change CA request ID…' : 'Enter CA request ID…', { action: 'adcs-read-back', data: { job: r.jobId }, tone: 'primary', allowed: may('manage'), reason: roleReason('manage') })}
-          ${button('Resubmit saved request…', { action: 'adcs-resubmit', data: { job: r.jobId }, allowed: may('manage'), reason: roleReason('manage') })}
+          ${r.canRecover && button(r.requestIdEnteredByOperator ? 'Change CA request ID…' : 'Enter CA request ID…', { action: 'adcs-read-back', data: { job: r.jobId }, tone: 'primary', allowed: may('manage'), reason: roleReason('manage') })}
+          ${closes ? button('Close request…', { action: 'adcs-close', data: { job: r.jobId, case: closes, request: r.requestId || '' }, allowed: may('manage'), reason: roleReason('manage') })
+            : !r.device && button('Resubmit saved request…', { action: 'adcs-resubmit', data: { job: r.jobId }, allowed: may('manage'), reason: roleReason('manage') })}
         </div>`}`);
   }
 
@@ -1112,6 +1143,13 @@
       ${button('Review revocation…', { action: 'revoke-acme-version', data: { id: v.id } })}</details>`;
   }
 
+  // VERNIMP cannot revoke at an AD CS CA. An administrator records it, so that the device cannot renew.
+  function adcsVersionAction(v) {
+    if (v.adcsDevice.revoked) return chip('error', 'Revoked');
+    if (!may('manage') || Date.parse(v.notAfter) <= V.ui.clock.now()) return '';
+    return button('Mark as revoked…', { action: 'record-version-revocation', data: { id: v.id } });
+  }
+
   V.actions.register('revoke-acme-version', (el) => {
     const c = current();
     const v = c.versions.find((item) => item.id === el.dataset.id);
@@ -1155,8 +1193,8 @@
     const lists = await Promise.all(priorCAs.map((p) => load('issuingRevocations', { id: p.id })));
     return { priorCAs, revocations: lists.flatMap((l) => l.revocations) };
   }
-  const revocationColumn = (c) => !!c.issuingCa || c.priorCAs?.length > 0 || c.versions.some((v) => v.ownedAcme || v.acmeRevocation);
-  const revocationCell = (c, v) => (model.versionIssuer(c, v) ? V.issuingCA.versionAction(c, v) : acmeVersionAction(v));
+  const revocationColumn = (c) => !!c.issuingCa || c.priorCAs?.length > 0 || c.versions.some((v) => v.ownedAcme || v.acmeRevocation || v.adcsDevice?.revoked || (v.adcsDevice && may('manage')));
+  const revocationCell = (c, v) => (v.adcsDevice ? adcsVersionAction(v) : model.versionIssuer(c, v) ? V.issuingCA.versionAction(c, v) : acmeVersionAction(v));
   const priorIssuer = (v) => v.caProfile && html`<small class="break">Issued by ${v.caProfile}</small>`;
 
   /** An archived certificate with what its versions can still be revoked with. Pass the certificate when it is at hand. */
@@ -1269,7 +1307,7 @@
           : 'This certificate was signed from an external CSR. It cannot be archived here.'}</p>`}
         ${withdrawal ? html`<p class="notice" role="status"><strong>Delivery blocked for version ${c.currentVersion}.</strong>
           ${acmeOutcomes[withdrawal.state]} Check installed copies and arrange replacement separately. Renewal settings are unchanged.</p>`
-          : c.versions.some((v) => v.number === c.currentVersion && c.revocations?.some((r) => r.versionId === v.id))
+          : c.versions.some((v) => v.number === c.currentVersion && (v.adcsDevice?.revoked || c.revocations?.some((r) => r.versionId === v.id)))
           ? html`<p class="notice" role="status"><strong>The newest version is revoked.</strong>
             ${c.source ? renewalTiming(c) : manual ? 'Review the manual CSR for its replacement.' : orderActive(c.issueJob) || model.isParked(c.issueJob) ? 'Review the latest order.' : 'Use Reissue to order its replacement.'} Check the endpoints that still serve it.</p>`
           : nextAction(primary)}
@@ -1281,7 +1319,7 @@
             html`${(c.paused || c.source || manual || c.renewalProblem || c.renewalOverrideDoesNotFit) && renewalTiming(c)}
               ${managesCertificate(c) && html`<span class="actions">${button('Renewal options', { tone: 'link', action: 'show-renewal', data: { id: c.id } })}</span>`}`],
         ])}
-        ${c.adcsRequest && adcsRequestPanel(c.issueJob && c.adcsRequest.jobId !== c.issueJob.id ? { ...c.adcsRequest, canRecover: false } : c.adcsRequest)}
+        ${c.adcsRequest && adcsRequestPanel(c.issueJob && c.adcsRequest.jobId !== c.issueJob.id ? { ...c.adcsRequest, canRecover: false, closeCase: '' } : c.adcsRequest)}
         ${c.issueJob && c.issueJob.state !== 'succeeded' && panel('Latest order', html`<dl class="definition">
             <div><dt>State</dt><dd>${c.issueJob.approvalQuestion ? chip('warning', 'Waiting for approval') : chip(model.isParked(c.issueJob) ? 'error' : 'info', c.issueJob.state.replace('_', ' '))}</dd></div>
             <div><dt>Started</dt><dd>${when(c.issueJob.createdAt, { utc: true })}</dd></div>

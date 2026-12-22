@@ -318,7 +318,7 @@
         'If clients will request certificates from VERNIMP, configure an ACME server profile and its enrollment approvals.',
         links(['ACME server profiles', '#settings/acme']))}
       ${V.views['settings-scep'] && section('5. Offer SCEP or EST enrollment',
-        'If printers, network devices or managed clients will request certificates through SCEP or EST, create a profile for them. It issues from an active VERNIMP CA, or from an ACME CA through a DNS provider. EST also needs its own listener on the server.',
+        'If printers, network devices or managed clients will request certificates through SCEP or EST, create a profile for them. It issues from an active VERNIMP CA, from Microsoft AD CS through a Windows agent, or from an ACME CA through a DNS provider. EST also needs its own listener on the server.',
         links(['SCEP and EST profiles', '#settings/scep']))}`;
   }
 

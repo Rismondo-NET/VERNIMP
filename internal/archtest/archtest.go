@@ -89,6 +89,7 @@ var handlerReads = map[string][]string{
 	// Refused writes the audit row of a request an approval was missing for; it
 	// changes no object.
 	"Approvals":     {"List", "Get", "Refused", "CheckCreate", "CheckStandingConfirmation", "StandingFor", "PlanReissue", "DeliveryAfterReissue"},
+	"Workers":       {"EnrollmentBlock"}, // Answers why an agent cannot take a certificate request.
 	"Notifications": {"Definitions", "Channels", "Channel", "Rules", "Rule", "Outbox", "OutboxPage", "ReportSends"},
 }
 

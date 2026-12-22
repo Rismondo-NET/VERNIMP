@@ -214,6 +214,156 @@ Describe 'AD CS enrollment' {
         (Invoke-WorkerEnrollment $context (New-AdcsTestOperation 'retrieve_request') {}).state | Should -Be 'unknown'
         Should -Invoke New-WorkerEnrollmentClient -Times 1
     }
+    It 'needs the local consent when there is no file, whatever the server sends' {
+        $op = New-AdcsTestOperation 'submit_csr'
+        $op.enrollment.csr = New-AdcsTestCSR 'api.svc.example.test' @('api.svc.example.test')
+        $op.enrollment.allowed_suffixes = @('svc.example.test')
+        $refused = Invoke-WorkerEnrollment $context $op {}
+        $refused.state | Should -BeExactly 'refused'
+        $refused.disposition | Should -BeExactly 'adcs_permission_off'
+        foreach ($bad in @('', '{}', '{"version":"1.1.41","kinds":["ldaps"]}', '{"version":"1.1.41","kinds":"adcs"}', '{"version":"x","kinds":["adcs"]}')) {
+            Write-WorkerText (Join-Path $dir 'enrollment-consent.json') $bad
+            (Invoke-WorkerEnrollment $context $op {}).disposition | Should -BeExactly 'adcs_permission_off'
+        }
+        # The consent to deliver certificates to Windows roles is another one.
+        [IO.File]::Delete((Join-Path $dir 'enrollment-consent.json'))
+        Save-WorkerRoleConsent $dir
+        (Invoke-WorkerEnrollment $context $op {}).disposition | Should -BeExactly 'adcs_permission_off'
+        Should -Invoke New-WorkerEnrollmentClient -Times 0
+        @(Get-ChildItem -LiteralPath $dir -Filter 'adcs-*').Count | Should -Be 0
+        Save-WorkerEnrollmentConsent $dir
+        (Invoke-WorkerEnrollment $context $op {}).state | Should -BeExactly 'pending'
+        $script:calls.Count | Should -Be 1
+    }
+    It 'refuses a request without names from an older server when only the consent exists' {
+        Save-WorkerEnrollmentConsent $dir
+        $result = Invoke-WorkerEnrollment $context (New-AdcsTestOperation 'submit_csr') {}
+        $result.state | Should -BeExactly 'refused'
+        $result.disposition | Should -BeExactly 'adcs_pair_not_allowed' -Because 'an older server knows no other word'
+        Should -Invoke New-WorkerEnrollmentClient -Times 0
+    }
+    It 'checks <case> against the names of the server' -TestCases @(
+        @{ case = 'a listed name'; names = @('api.svc.example.test'); allow = @{ allowed_names = @('api.svc.example.test') }; state = 'pending' }
+        @{ case = 'a listed wildcard'; names = @('*.svc.example.test'); allow = @{ allowed_names = @('*.svc.example.test') }; state = 'pending' }
+        @{ case = 'a wildcard under a suffix'; names = @('*.svc.example.test'); allow = @{ allowed_suffixes = @('example.test') }; state = 'refused' }
+        @{ case = 'the suffix itself'; names = @('svc.example.test'); allow = @{ allowed_suffixes = @('svc.example.test') }; state = 'refused' }
+        @{ case = 'one foreign name'; names = @('api.svc.example.test', 'evil.test'); allow = @{ allowed_names = @('api.svc.example.test'); allowed_suffixes = @('svc.example.test') }; state = 'refused' }
+        @{ case = 'a name of more than 64 characters'; names = @(('a' * 60) + '.svc.example.test'); allow = @{ allowed_suffixes = @('svc.example.test') }; state = 'pending' }
+    ) {
+        param($names, $allow, $state)
+        Save-WorkerEnrollmentConsent $dir
+        $op = New-AdcsTestOperation 'submit_csr'
+        $op.enrollment.csr = New-AdcsTestCSR $names[0] $names
+        foreach ($key in $allow.Keys) { $op.enrollment[$key] = $allow[$key] }
+        $result = Invoke-WorkerEnrollment $context $op {}
+        $result.state | Should -BeExactly $state
+        if ($state -ceq 'refused') { $result.disposition | Should -BeExactly 'adcs_agent_name_policy' }
+    }
+    It 'keeps the file as a limit on top of the consent and the names' {
+        Save-WorkerEnrollmentConsent $dir
+        $op = New-AdcsTestOperation 'submit_csr'
+        $op.enrollment.csr = New-AdcsTestCSR 'api.svc.example.test' @('api.svc.example.test')
+        $op.enrollment.allowed_suffixes = @('svc.example.test')
+        $path = Join-Path $dir 'adcs-operations.json'
+        foreach ($text in @('{"enrollment":[]}', '{"enrollment":[{"ca_config":"ca.example.test\\Lab CA","template":"OtherTLS"}]}', '{"enrollment":', '', '{"enrollment":[],"more":1}')) {
+            Write-WorkerText $path $text
+            (Invoke-WorkerEnrollment $context $op {}).disposition | Should -BeExactly 'adcs_pair_not_allowed' -Because $text
+        }
+        Write-WorkerText $path '{"enrollment":[{"ca_config":"ca.example.test\\Lab CA","template":"ServerTLS","allowed_suffixes":["other.example.test"]}]}'
+        (Invoke-WorkerEnrollment $context $op {}).disposition | Should -BeExactly 'adcs_agent_name_policy'
+        Should -Invoke New-WorkerEnrollmentClient -Times 0
+        # With the pair in the file the names of the server still count, and the consent is not needed.
+        Remove-WorkerEnrollmentConsent $dir
+        Write-WorkerText $path '{"enrollment":[{"ca_config":"ca.example.test\\Lab CA","template":"ServerTLS"}]}'
+        $op.enrollment.allowed_suffixes = @('other.example.test')
+        (Invoke-WorkerEnrollment $context $op {}).disposition | Should -BeExactly 'adcs_agent_name_policy'
+        $op.enrollment.allowed_suffixes = @('svc.example.test')
+        (Invoke-WorkerEnrollment $context $op {}).state | Should -BeExactly 'pending'
+    }
+    It 'never takes a file it cannot look at for no file' {
+        Save-WorkerEnrollmentConsent $dir
+        Mock Test-WorkerNotThere { $false }
+        Get-WorkerEnrollmentPermission $dir | Should -BeExactly 'invalid'
+        $op = New-AdcsTestOperation 'submit_csr'
+        $op.enrollment.allowed_suffixes = @('svc.example.test')
+        (Invoke-WorkerEnrollment $context $op {}).state | Should -BeExactly 'refused'
+        Should -Invoke New-WorkerEnrollmentClient -Times 0
+    }
+    It 'reads a request back with the consent and not after it was withdrawn' {
+        Save-WorkerEnrollmentConsent $dir
+        $op = New-AdcsTestOperation 'submit_csr'
+        $op.enrollment.csr = New-AdcsTestCSR 'api.svc.example.test' @('api.svc.example.test')
+        $op.enrollment.allowed_names = @('api.svc.example.test')
+        (Invoke-WorkerEnrollment $context $op {}).state | Should -BeExactly 'pending'
+        (Invoke-WorkerEnrollment $context (New-AdcsTestOperation 'retrieve_request') {}).state | Should -BeExactly 'denied'
+        Remove-WorkerEnrollmentConsent $dir
+        $result = Invoke-WorkerEnrollment $context (New-AdcsTestOperation 'retrieve_request') {}
+        $result.state | Should -BeExactly 'refused'
+        $result.disposition | Should -BeExactly 'adcs_permission_off'
+        $result.request_id | Should -Be 73 -Because 'the server keeps the number of the open request'
+        # A repeated submission still finds the receipt first and is not sent again.
+        (Invoke-WorkerEnrollment $context $op {}).state | Should -BeExactly 'unknown'
+        @($script:calls | Where-Object { $_ -like '257/*' }).Count | Should -Be 1
+    }
+    It 'reports the permission of this computer' {
+        Get-WorkerEnrollmentPermission $dir | Should -BeExactly 'off'
+        Save-WorkerEnrollmentConsent $dir
+        Get-WorkerEnrollmentPermission $dir | Should -BeExactly 'on'
+        Write-WorkerText (Join-Path $dir 'adcs-operations.json') '{"enrollment":[]}'
+        Get-WorkerEnrollmentPermission $dir | Should -BeExactly 'file'
+        Write-WorkerText (Join-Path $dir 'adcs-operations.json') 'no'
+        Get-WorkerEnrollmentPermission $dir | Should -BeExactly 'invalid'
+    }
+    It 'refuses <case> in an operation' -TestCases @(
+        @{ case = 'an empty list'; change = { param($e) $e.allowed_names = @() } }
+        @{ case = 'more than 256 names'; change = { param($e) $e.allowed_names = @(1..257 | ForEach-Object { "n$_.example.test" }) } }
+        @{ case = 'a name that is no DNS name'; change = { param($e) $e.allowed_names = @('a b') } }
+        @{ case = 'a wildcard as a suffix'; change = { param($e) $e.allowed_suffixes = @('*.example.test') } }
+        @{ case = 'a receipt named like the local file'; change = { param($e) $e.intent = 'operations' } }
+    ) {
+        param($change)
+        $op = New-AdcsTestOperation 'submit_csr'
+        & $change $op.enrollment
+        { Invoke-WorkerEnrollment $context $op {} } | Should -Throw 'protocol_*'
+        Should -Invoke New-WorkerEnrollmentClient -Times 0
+    }
+    It 'withholds a certificate with the key identifier of another key: <identifier>' -TestCases @(
+        @{ identifier = 'own'; state = 'issued' }, @{ identifier = 'none'; state = 'issued' }, @{ identifier = 'foreign'; state = 'parked' }, @{ identifier = 'broken'; state = 'parked' }
+    ) {
+        param($identifier, $state)
+        Write-WorkerText (Join-Path $dir 'adcs-operations.json') '{"enrollment":[{"ca_config":"ca.example.test\\Lab CA","template":"ServerTLS"}]}'
+        $key = [Security.Cryptography.RSACng]::new(2048)
+        $leaf = $null
+        try {
+            $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+                'CN=Test leaf', $key, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+            $extension = switch ($identifier) {
+                'own' { [Security.Cryptography.X509Certificates.X509SubjectKeyIdentifierExtension]::new($request.PublicKey, $false) }
+                'foreign' { [Security.Cryptography.X509Certificates.X509Extension]::new('2.5.29.14', [byte[]](@(4, 20) + (1..20)), $false) }
+                'broken' { [Security.Cryptography.X509Certificates.X509Extension]::new('2.5.29.14', [byte[]](1, 2, 3), $false) }
+            }
+            if ($null -ne $extension) { $request.CertificateExtensions.Add($extension) }
+            $utc = [datetimeoffset]'2026-05-20T01:00:00Z'
+            $leaf = $request.CreateSelfSigned($utc.AddDays(-1), $utc.AddDays(1))
+            $collection = [Security.Cryptography.X509Certificates.X509Certificate2Collection]::new()
+            [void]$collection.Add($leaf)
+            $script:leafBytes = [Convert]::ToBase64String($leaf.RawData)
+            $script:chainBytes = [Convert]::ToBase64String($collection.Export('Pkcs7'))
+            Add-Member -InputObject $script:client -MemberType ScriptMethod -Name Submit -Force -Value { return 3 }
+            Add-Member -InputObject $script:client -MemberType ScriptMethod -Name GetCertificate -Value {
+                param($flags)
+                if ($flags -eq 1) { $script:leafBytes } else { $script:chainBytes }
+            }
+            $result = Invoke-WorkerEnrollment $context (New-AdcsTestOperation 'submit_csr') {}
+            $result.state | Should -Be $state
+            $result.request_id | Should -Be 73
+            $result.Contains('leaf') | Should -Be ($state -eq 'issued')
+            if ($state -eq 'parked') { $result.disposition | Should -Be 'adcs_invalid_certificate' }
+        } finally {
+            if ($null -ne $leaf) { $leaf.Dispose() }
+            $key.Dispose()
+        }
+    }
     It 'returns the leaf separately from the public certificate chain' {
         Write-WorkerText (Join-Path $dir 'adcs-operations.json') '{"enrollment":[{"ca_config":"ca.example.test\\Lab CA","template":"ServerTLS"}]}'
         $key = [Security.Cryptography.RSACng]::new(2048)

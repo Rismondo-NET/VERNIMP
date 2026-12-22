@@ -11,6 +11,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 type approvalView struct {
@@ -38,8 +39,10 @@ type approvalView struct {
 	ConfirmedBy      string         `json:"confirmedBy,omitempty"`
 	ConfirmedByName  string         `json:"confirmedByName,omitempty"`
 	ApproverDisabled bool           `json:"approverDisabled,omitempty"`
-	Auto             bool           `json:"auto,omitempty"`
-	Via              string         `json:"via,omitempty"`
+	// EnrollmentAgentIDs are the AD CS agents a standing approval names.
+	EnrollmentAgentIDs []string `json:"enrollmentAgentIds,omitempty"`
+	Auto               bool     `json:"auto,omitempty"`
+	Via                string   `json:"via,omitempty"`
 
 	TemplateVersionLabels map[string]string `json:"templateVersionLabels,omitempty"`
 }
@@ -73,7 +76,7 @@ func (s *Server) viewApproval(a approval.Approval, names map[string]string) appr
 		CreatedBy: a.CreatedBy, CreatedAt: stamp(a.Created), ExpiresAt: stamp(a.Expires), UsedAt: stamp(a.Used), UsedBy: a.UsedBy,
 		RevokedAt: stamp(a.Revoked), RevokedBy: a.RevokedBy, CreatedByName: names[a.CreatedBy], RevokedByName: names[a.RevokedBy],
 		SupersededBy: a.SupersededBy, Auto: a.Auto, Via: a.Via, ConfirmedBy: a.ConfirmedBy(), ConfirmedByName: names[a.ConfirmedBy()],
-		ApproverDisabled: a.ApproverDisabled}
+		ApproverDisabled: a.ApproverDisabled, EnrollmentAgentIDs: a.EnrollmentAgents()}
 }
 
 func templateVersionLabels(refs []approval.Ref, names map[string]string) map[string]string {
@@ -93,6 +96,7 @@ func (s *Server) approvalNames(c *call, approvals ...approval.Approval) (map[str
 		for _, ref := range a.Objects {
 			ids = append(ids, ref.ID)
 		}
+		ids = append(ids, a.EnrollmentAgents()...)
 	}
 	return s.objectNames(c, ids)
 }
@@ -330,6 +334,8 @@ type needView struct {
 	Message string                `json:"message"`
 	Limits  approvalLimits        `json:"limits"`
 	Reissue *approval.ReissuePlan `json:"reissue,omitempty"`
+	// EnrollmentAgent is the agent that gets a resubmitted AD CS request.
+	EnrollmentAgent *adcsAgentView `json:"enrollmentAgent,omitempty"`
 
 	TemplateVersionLabels map[string]string `json:"templateVersionLabels,omitempty"`
 }
@@ -426,6 +432,17 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 			v.Message = "An approval covers this action."
 		}
 		return ok(v)
+	}
+	if sc.Action == approval.ActionADCSResubmit {
+		ca, err := store.GetCAProfile(c.r.Context(), s.db(), sc.CAProfile)
+		if err != nil {
+			return failed(err)
+		}
+		agent, err := s.viewADCSAgent(c.r.Context(), sc.WorkerHost, ca.Environment)
+		if err != nil {
+			return failed(err)
+		}
+		v.EnrollmentAgent = &agent
 	}
 	var templateVersions []string
 	for _, ref := range n.Named {

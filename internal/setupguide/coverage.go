@@ -227,6 +227,7 @@ setting:POST /api/v1/ca-profiles/adcs#allowedSuffixes
 setting:POST /api/v1/ca-profiles/adcs#caConfig
 setting:POST /api/v1/ca-profiles/adcs#environment
 setting:POST /api/v1/ca-profiles/adcs#hostId
+setting:POST /api/v1/ca-profiles/adcs#hostIds
 setting:POST /api/v1/ca-profiles/adcs#issuerRootsPem
 setting:POST /api/v1/ca-profiles/adcs#name
 setting:POST /api/v1/ca-profiles/adcs#renewalDays
@@ -240,6 +241,7 @@ setting:PUT /api/v1/ca-profiles/{id}/adcs#allowedSuffixes
 setting:PUT /api/v1/ca-profiles/{id}/adcs#caConfig
 setting:PUT /api/v1/ca-profiles/{id}/adcs#environment
 setting:PUT /api/v1/ca-profiles/{id}/adcs#hostId
+setting:PUT /api/v1/ca-profiles/{id}/adcs#hostIds
 setting:PUT /api/v1/ca-profiles/{id}/adcs#issuerRootsPem
 setting:PUT /api/v1/ca-profiles/{id}/adcs#name
 setting:PUT /api/v1/ca-profiles/{id}/adcs#renewalDays
@@ -293,6 +295,9 @@ api:DELETE /api/v1/scep-profiles/{id}/challenges/{challenge}
 api:GET /api/v1/scep-profiles/{id}/requests
 api:POST /api/v1/scep-profiles/{id}/requests/{request}/approve
 api:POST /api/v1/scep-profiles/{id}/requests/{request}/deny
+api:POST /api/v1/scep-profiles/{id}/requests/{request}/revoked
+api:POST /api/v1/scep-profiles/{id}/resume
+api:GET /api/v1/ca-profiles/{id}/registration-certificates
 `},
 	{step: "excluded", reason: "Manual CSR signing and downloads are operations on individual certificates. Use Sign a CSR in Certificates after configuring the issuing CA.", items: `
 api:POST /api/v1/csr-requests
@@ -658,6 +663,10 @@ api:POST /api/v1/auth/reauth
 	{step: "excluded", reason: "Inspect an enrolled host in Hosts. Linux download and file diagnostics require local root access and have no setup setting.", items: `
 api:GET /api/v1/hosts/{id}/inventory
 api:POST /api/v1/hosts/{id}/inspect
+`},
+	{step: "excluded", reason: "The AD CS form reads the CAs and templates while a person fills it in. The read itself sets nothing.", items: `
+api:GET /api/v1/hosts/{id}/adcs-directory
+api:POST /api/v1/hosts/{id}/adcs-directory
 `},
 	{step: "excluded", reason: "Maintenance of existing certificates, bindings, hosts and CA state follows its own review or recovery procedure.", items: `
 api:DELETE /api/v1/consumers/{id}/bindings/{bindingId}

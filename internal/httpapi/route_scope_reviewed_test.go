@@ -61,6 +61,7 @@ GET /api/v1/auth/options platform none
 GET /api/v1/backup-status tenant session +platform
 GET /api/v1/ca-catalogue tenant session
 GET /api/v1/ca-profiles tenant session
+GET /api/v1/ca-profiles/{id}/registration-certificates tenant session
 GET /api/v1/ca-profiles/{id}/reissue tenant session
 GET /api/v1/ca-profiles/{id}/templates tenant session
 GET /api/v1/ca-profiles/{id}/templates/{templateId} tenant session
@@ -106,6 +107,7 @@ GET /api/v1/health platform none +tenant
 GET /api/v1/hosts tenant session
 GET /api/v1/hosts/enrollment-codes tenant session
 GET /api/v1/hosts/{id} tenant session
+GET /api/v1/hosts/{id}/adcs-directory tenant session
 GET /api/v1/hosts/{id}/inventory tenant session
 GET /api/v1/installation/alerts platform none
 GET /api/v1/installation/backup platform none
@@ -307,6 +309,7 @@ POST /api/v1/dns-profiles/{id}/test-cleanup tenant session
 POST /api/v1/hosts/automatic-agent-updates tenant session
 POST /api/v1/hosts/enrollment-codes tenant session +platform
 POST /api/v1/hosts/enrolments tenant session +platform
+POST /api/v1/hosts/{id}/adcs-directory tenant session
 POST /api/v1/hosts/{id}/agent-update tenant session
 POST /api/v1/hosts/{id}/agent-update-policy tenant session
 POST /api/v1/hosts/{id}/confirm tenant session +platform
@@ -349,6 +352,8 @@ POST /api/v1/scep-profiles/{id}/intune-certificate tenant session
 POST /api/v1/scep-profiles/{id}/intune-check tenant session
 POST /api/v1/scep-profiles/{id}/requests/{request}/approve tenant session
 POST /api/v1/scep-profiles/{id}/requests/{request}/deny tenant session
+POST /api/v1/scep-profiles/{id}/requests/{request}/revoked tenant session
+POST /api/v1/scep-profiles/{id}/resume tenant session
 POST /api/v1/session platform none +tenant
 POST /api/v1/session/password platform none +tenant
 POST /api/v1/session/recover platform none +tenant

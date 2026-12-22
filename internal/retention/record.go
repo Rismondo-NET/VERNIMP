@@ -45,7 +45,8 @@ func RecordHolds(ctx context.Context, q store.Querier, registry *adapters.Regist
 		{"It was revoked. The key of its device must not be certified again.",
 			`SELECT q.version_id FROM scep_requests q JOIN versions v ON v.id=q.version_id WHERE v.id IN (SELECT value FROM json_each(?1))
 				AND (EXISTS (SELECT 1 FROM issuing_ca_revocations WHERE version_id=v.id)
-					OR EXISTS (SELECT 1 FROM acme_revocations WHERE state='revoked' AND fingerprint=v.fingerprint))`},
+					OR EXISTS (SELECT 1 FROM acme_revocations WHERE state='revoked' AND fingerprint=v.fingerprint)
+					OR EXISTS (SELECT 1 FROM adcs_requests WHERE revoked_ms IS NOT NULL AND job_id=v.order_id))`},
 		{"An ACME validation for it is not finished.",
 			`SELECT o.version_id FROM acmes_orders o JOIN acmes_authorizations a ON a.order_id=o.id JOIN acmes_challenges h ON h.authorization_id=a.id
 				JOIN jobs j ON j.id=h.job_id WHERE o.version_id IN (SELECT value FROM json_each(?1)) AND j.state NOT IN ('succeeded','failed','cancelled')`},

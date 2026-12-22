@@ -54,6 +54,9 @@ func (s *Service) bindRenewal(ctx context.Context, q store.Querier, a *Approval,
 	}
 	scope := Scope{Action: ActionRenew, Certificate: c.ID, TemplateVersionID: c.TemplateVersionID,
 		CAProfile: c.CAProfileID, DNSProfiles: c.DNSProfileIDs}
+	if scope, err = scope.WithEnrollmentAgents(ctx, q, id); err != nil {
+		return err
+	}
 	if !a.names(scope) {
 		return changed
 	}

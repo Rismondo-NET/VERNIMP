@@ -59,8 +59,10 @@ type refusal struct {
 	// retry answers with an HTTP error instead, so that the device repeats the
 	// request. report tells Intune about the refusal.
 	retry, report bool
-	// wait is how long VERNIMP orders nothing after a refusal of the public CA.
+	// wait is how long VERNIMP orders nothing after a refusal of the CA.
 	wait time.Duration
+	// recorded says that the history already holds the refused order.
+	recorded bool
 }
 
 func (r *refusal) Error() string { return "SCEP request refused: " + r.cause }

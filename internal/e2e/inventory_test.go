@@ -115,6 +115,10 @@ func TestEveryEndpointAnswers(t *testing.T) {
 
 	// So does erasing the keys of versions that expired long ago.
 	const expiredRoute = "POST /api/v1/certificates/{id}/expired-keys/erase"
+	directory := exerciseADCSDirectory(t)
+	for _, key := range []string{"GET /api/v1/hosts/{id}/adcs-directory", "POST /api/v1/hosts/{id}/adcs-directory"} {
+		w.exercised[key] = directory.exercised[key]
+	}
 	w.exercised[expiredRoute] = exerciseExpiredKeyErasure(t).exercised[expiredRoute]
 	w.exercised[cleanupReauthRoute] = exerciseCleanupReauth(t).exercised[cleanupReauthRoute]
 
@@ -131,9 +135,9 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	}
 
 	// Devices sign with the wall clock, so SCEP needs worlds of its own.
-	for _, scep := range []*world{exerciseSCEP(t), exerciseSCEPGrant(t), exerciseSCEPIntune(t), exerciseEST(t)} {
+	for _, scep := range []*world{exerciseSCEP(t), exerciseSCEPGrant(t), exerciseSCEPIntune(t), exerciseSCEPADCS(t), exerciseEST(t)} {
 		for key := range scep.exercised {
-			if strings.Contains(key, "/scep-profiles") || strings.Contains(key, " /scep/") || strings.Contains(key, "/est/") {
+			if strings.Contains(key, "/scep-profiles") || strings.Contains(key, " /scep/") || strings.Contains(key, "/est/") || strings.HasSuffix(key, "/registration-certificates") {
 				w.exercised[key] = true
 			}
 		}

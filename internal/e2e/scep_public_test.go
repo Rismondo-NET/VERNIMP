@@ -267,7 +267,7 @@ func TestSCEPPublicCAOrderRunsUnderTheGrant(t *testing.T) {
 	}
 	grant := func() {
 		w.approve(admin, map[string]any{"kind": "single_use", "action": "scep_grant_create", "reason": "public printers",
-			"objects": []map[string]any{{"type": "scep_profile", "id": created["id"]}}})
+			"objects": scepGrantObjects(admin, created["id"])})
 		admin.must(200, "POST", path+"/grant", map[string]any{"grantDays": 30})
 	}
 	grant()
@@ -331,7 +331,7 @@ func TestSCEPPublicCAOrderFollowsTheProfile(t *testing.T) {
 		body["names"], body["keyTypes"], body["enabled"] = map[string]any{"dns": names}, keys, true
 		admin.must(200, "PUT", path, body)
 		w.approve(admin, map[string]any{"kind": "single_use", "action": "scep_grant_create", "reason": "public printers",
-			"objects": []map[string]any{{"type": "scep_profile", "id": created["id"]}}})
+			"objects": scepGrantObjects(admin, created["id"])})
 		admin.must(200, "POST", path+"/grant", map[string]any{"grantDays": 30})
 		if !enabled {
 			body["enabled"] = false
@@ -385,7 +385,7 @@ func TestSCEPPublicCAOrderKeepsItsKeyType(t *testing.T) {
 	grant := func() {
 		t.Helper()
 		w.approve(admin, map[string]any{"kind": "single_use", "action": "scep_grant_create", "reason": "public printers",
-			"objects": []map[string]any{{"type": "scep_profile", "id": created["id"]}}})
+			"objects": scepGrantObjects(admin, created["id"])})
 		admin.must(200, "POST", path+"/grant", map[string]any{"grantDays": 30})
 	}
 	order := func(d *scepDevice) {

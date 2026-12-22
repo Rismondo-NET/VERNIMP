@@ -80,6 +80,8 @@ var explanations = map[string]explanation{
 	"scep_grant_expiring":            {"The approval for certificate enrollment through this SCEP or EST profile expires soon or has expired. Devices get no certificates without it.", "Open the profile and approve a new enrollment grant."},
 	"scep_intune_certificate":        {"The certificate with which this SCEP profile signs in to Entra ID expires soon or has expired. Intune devices get no certificates without it.", "Open the SCEP profile and choose Create new certificate. Then upload the certificate to the app registration in Entra ID."},
 
+	"scep_certificate_withheld": {"AD CS issued a certificate that this SCEP or EST profile does not allow. The device did not receive it, and the profile sends no more requests to the CA.", "Open the profile. Revoke the certificate it names at the CA, correct the template or the profile, and let it go on."},
+
 	// Agents.
 	"host_silent":                     {"The agent on this host is not contacting VERNIMP. Deliveries to it wait.", "Check that the host is running, its agent service is started and it can reach the agent address of this server."},
 	"worker_lease_unknown":            {"The host took a step and did not report the outcome. VERNIMP reads the result back before it repeats a change.", "Open the host and check its connection and last report. Then check the certificate it serves."},

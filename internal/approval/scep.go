@@ -2,10 +2,13 @@ package approval
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -13,6 +16,18 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
+
+// SCEPSettingsType is the object that stands for what a profile allowed when
+// its grant was approved: names, uses, validity, authorization and limits. The
+// ID is a digest of these settings. A single-use approval names it, so it does
+// not cover a profile that was changed after somebody looked at it. The standing
+// grant does not need it, because a change ends the grant.
+const SCEPSettingsType = "scep_settings"
+
+func validSCEPSettings(id string) bool {
+	raw, err := hex.DecodeString(id)
+	return err == nil && len(raw) == sha256.Size && strings.ToLower(id) == id
+}
 
 // GrantSCEPEnrollment spends the single-use approval that names the profile in
 // the same transaction that creates its standing grant. The grant covers
@@ -32,10 +47,11 @@ func (s *Service) GrantSCEPEnrollment(ctx context.Context, tx *sql.Tx, actor, us
 	if _, err := s.Admit(ctx, tx, sc, actor, usedBy); err != nil {
 		return Approval{}, err
 	}
+	sc.Action = ActionSCEPEnroll
 	now := s.Clock.Now()
 	grant := Approval{
 		ID: store.NewID("apv"), Kind: Standing, State: StateActive,
-		Action: ActionSCEPEnroll, Objects: []Ref{{Type: "scep_profile", ID: sc.SCEPProfile}}, CAProfileID: sc.CAProfile,
+		Action: ActionSCEPEnroll, Objects: sc.Named(), CAProfileID: sc.CAProfile,
 		Actions: []string{ActionSCEPEnroll}, CreatedBy: actor, Created: now,
 		Expires: now.Add(time.Duration(days) * 24 * time.Hour),
 	}
@@ -43,8 +59,9 @@ func (s *Service) GrantSCEPEnrollment(ctx context.Context, tx *sql.Tx, actor, us
 }
 
 // CheckSCEPEnrollment returns ErrUnavailable unless the grant is active for
-// exactly this profile and CA.
-func (s *Service) CheckSCEPEnrollment(ctx context.Context, q store.Querier, id, profile, ca string) error {
+// exactly this profile and CA. With AD CS it also has to name the CA
+// configuration and the template as they are now, and one of the agents.
+func (s *Service) CheckSCEPEnrollment(ctx context.Context, q store.Querier, id string, sc Scope) error {
 	if id == "" {
 		return ErrUnavailable
 	}
@@ -52,14 +69,15 @@ func (s *Service) CheckSCEPEnrollment(ctx context.Context, q store.Querier, id, 
 	if err != nil {
 		return err
 	}
+	sc.Action = ActionSCEPEnroll
 	if a.Kind != Standing || a.Action != ActionSCEPEnroll || a.Status(s.Clock.Now()) != StateActive ||
-		a.CAProfileID != ca || !slices.Equal(a.Objects, []Ref{{Type: "scep_profile", ID: profile}}) {
+		a.CAProfileID != sc.CAProfile || !a.coversEnrollment(sc) {
 		return ErrUnavailable
 	}
 	return nil
 }
 
-// SCEPProfileParam names the profile a public CA order was admitted for.
+// SCEPProfileParam names the profile an order was admitted for.
 const SCEPProfileParam = "scep_profile"
 
 // checkSCEPOrder returns the grant an order at a public CA runs under. The order
@@ -107,7 +125,7 @@ func (s *Service) checkSCEPOrder(ctx context.Context, q store.Querier, job engin
 	if state == "issuing" && (!enabled || len(c.Names) == 0 || slices.ContainsFunc(c.Names, refused) || !slices.Contains(policy.KeyTypes, keyType)) {
 		return "", ErrUnavailable
 	}
-	err = s.CheckSCEPEnrollment(ctx, q, grant, profile, sc.CAProfile)
+	err = s.CheckSCEPEnrollment(ctx, q, grant, Scope{SCEPProfile: profile, CAProfile: sc.CAProfile})
 	if errors.Is(err, store.ErrNotFound) {
 		err = ErrUnavailable
 	}

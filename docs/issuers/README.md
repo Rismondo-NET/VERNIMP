@@ -189,17 +189,54 @@ VERNIMP generates the key and the signing request. A VERNIMP Windows agent on a 
 
 1. Enroll the Windows agent, confirm it in **Hosts** and choose **Allow delivery**. See the [agent guide](../agents/README.md).
 2. Duplicate the **Web Server** template. Set **Subject Name** to **Supply in the request**. Keep **Server Authentication** and remove client authentication and enrollment agent policies. On **Security**, grant the agent's computer account, for example `EXAMPLE\ENROLL01$`, **Read** and **Enroll**. Remove **Enroll** and **Autoenroll** from broad groups. Publish the template on the CA.
-3. On the agent, create `adcs-operations.json` in its protected data directory. List the exact CA and template pair that the agent may use:
+3. Allow certificate requests on that computer. A local administrator selects **Allow certificate requests to Microsoft AD CS through this computer** during agent setup, or runs `VERNIMP-Setup.exe` again and chooses **Allow requests**. The server cannot grant this. See [Certificate requests to AD CS](../agents/README.md#certificate-requests-to-ad-cs).
+4. Open **Settings → Certificate authorities → Add Microsoft AD CS**. Enter a **Name** and the **Environment** and add the agent under **Windows agents**. The agent reads the CAs and their templates from Active Directory. This changes nothing there.
+5. Choose the **CA**, then the **Template** by its display name. The internal name is shown below it. **Templates that cannot be used** lists the others with the reason. The check covers the **Enroll** permission on the template. It does not see the request permission and restrictions on the CA itself, a group change that the computer has not picked up yet (usually until its next restart), or differences between domain controllers. The CA can still refuse a request for these reasons. A template that needs approval by a CA manager can be chosen, but each renewal waits for that person.
+6. The choice fills in the root certificate, the renewal days and the client authentication setting. Compare the fingerprint of the root with your CA before you save. List the **Allowed DNS names** or **Allowed DNS suffixes**.
+7. Define a certificate with this profile and issue it. Keys are ECDSA P-256 or RSA 3072.
 
-   ```json
-   {"enrollment":[{"ca_config":"ca01.example.test\\Example Issuing CA","template":"ExampleTLS","allowed_suffixes":["svc.example.test"]}]}
-   ```
+**A CA counts as production unless its root is listed.** The form sets the environment and says so when you choose the CA. In production, issuing needs an approval. For a lab or staging CA, the server owner lists the SHA-256 fingerprint of the root's public key (SPKI) under `issuing_ca_trust_anchors` in the server configuration and restarts the service:
 
-   `allowed_suffixes` is optional. When it is set, the agent refuses names outside those suffixes and refuses wildcards.
-4. Open **Settings → Certificate authorities → Add Microsoft AD CS**. Enter a **Name**, the **Environment**, the **Enrolled Windows agent**, the **CA configuration** (`ca01.example.test\Example Issuing CA`) and the template's internal name. List the **Allowed DNS names** or **Allowed DNS suffixes**. Paste the CA chain's root under **Trust anchors (PEM)**.
-5. Define a certificate with this profile and issue it. Keys are ECDSA P-256 or RSA 3072.
+```bash
+openssl x509 -in root.pem -noout -pubkey | openssl pkey -pubin -outform DER | openssl dgst -sha256
+```
 
-For a lab or staging profile, the server owner must list the root's SHA-256 SPKI fingerprint under `issuing_ca_trust_anchors` in the server configuration. Otherwise VERNIMP treats the root as production. If your CA requires a manager to approve requests, the order waits and polls for up to 24 hours. The certificate's **AD CS request** panel shows the request ID and any denial. Keep the template server-only. A template that accepts a subject from the request and allows client authentication with broad enrollment rights lets requesters impersonate other identities.
+```json
+"issuing_ca_trust_anchors": {"lab": ["<64 hexadecimal characters>"]}
+```
+
+If your CA requires a manager to approve requests, the order waits and polls for up to 24 hours. The certificate's **AD CS request** panel shows the request ID and any denial. Keep the template server-only. A template that accepts a subject from the request and allows client authentication with broad enrollment rights lets requesters impersonate other identities.
+
+**Enter the names yourself.** Choose **Enter the names** if the agent is older than worker 1.1.41, if the CA is in a forest that the agent does not belong to, or if the read failed. The form says which. Enter the **CA configuration** as `certutil -dump` shows it, for example `ca01.example.test\Example Issuing CA`, and the internal name of the template. Then paste the CA chain's root under **Trust anchors (PEM)**.
+
+**Use several agents.** Add up to eight agents and put them in order with the arrows. Each needs **Enroll** on the template. The first available agent sends the request. The next one takes over if an agent is offline, removed, set to **Inspect only** or not allowed to use the template, or if it leaves a request for 5 minutes. It does so only when it is certain that the CA did not receive the request. As soon as an agent may have sent it, the request stays with that agent until its outcome is known, even if the agent goes offline or the server restarts. This prevents a second certificate for the same order. If that computer is gone for good, see [An AD CS request waits or has no result](../RUNBOOK.md#an-ad-cs-request-waits-or-has-no-result). The **AD CS request** panel names the agent.
+
+- The list of CAs shows when some agents are not available, before the last one fails.
+- With several agents, an approval names all of them. An agent added later is not used under an earlier approval. Renew the standing approval to include it.
+- An agent with an open request cannot be removed from the CA. Wait for the result, or settle the request on the certificate page.
+- A lab or staging CA takes only agents of its own environment. Every agent must belong to the same tenant as the CA.
+
+#### AD CS certificates for SCEP and EST devices
+
+Devices can enroll through a SCEP or EST profile and get their certificate from this CA. The device keeps its key, and the agent sends its request to the CA unchanged. Prepare a template of its own for them:
+
+1. Install the Windows updates of April 2025 or later on the CA (KB5055523 for Windows Server 2025). They close CVE-2025-27740. A CA without them copies the subject key identifier from the request into the certificate, and Active Directory can map a certificate to an account by this value. VERNIMP and the agent accept a request with a foreign identifier, because certmonger sends one, and an updated CA replaces it. If the CA copies it into the certificate, the agent and VERNIMP withhold the certificate and the profile stops. Such a certificate is still valid at the CA, and others may be able to get it there. Revoke it at once, and install the updates before you choose **Go on…** on the profile page. Leave **Publish certificate in Active Directory** off in the template, so that a withheld certificate does not appear there. Other ways to the CA do not have this check.
+2. Update every agent of the CA to worker 1.1.42 or later. The server gives a device request to no older agent.
+3. Duplicate **Workstation Authentication** for client certificates or **Web Server** for server certificates. Set **Subject Name** to **Supply in the request**. Under **Extensions → Application Policies**, keep only the uses the devices need. Under **Cryptography**, set a minimum key size that the devices can meet, for example RSA 2048. Remove every other policy, above all **Any Purpose** and **Certificate Request Agent**.
+4. On **Security**, grant only the computer accounts of the agents **Read** and **Enroll**. Remove **Enroll** and **Autoenroll** from every other group. Publish the template on the CA. **CA certificate manager approval** under **Issuance Requirements** is possible: the device then waits until somebody issues the request.
+5. Allow certificate requests on each agent, see [Certificate requests to AD CS](../agents/README.md#certificate-requests-to-ad-cs). Add a local file with [limits for devices](../agents/README.md#limits-for-devices) if a template or name must stay out of reach even for somebody who controls the VERNIMP server. Email addresses, user principal names and Windows account identifiers always need this file.
+6. Add the CA as described above. The template of the CA profile is for the certificates that VERNIMP orders itself. Each SCEP or EST profile chooses its own.
+7. If Windows devices enroll through SCEP, also with Intune, create a certificate from this CA with the name of the VERNIMP server. Its template needs an RSA key and the purpose **Signature and encryption**, as **Web Server** has. The profile uses it as its [registration certificate](../RUNBOOK.md#registration-certificate-for-windows-and-intune).
+8. Create the profile under **Settings → SCEP and EST**, see [Certificates from Microsoft AD CS](../RUNBOOK.md#certificates-from-microsoft-ad-cs).
+
+**Client authentication needs care.** With **Supply in the request**, whoever may enroll chooses the name, and Windows can accept the certificate as the sign-in of the account with that name. VERNIMP checks every request against the profile, and the agent checks it again. Any other account with **Enroll** goes around both. Allow user principal names only where they are needed.
+
+**Domain sign-in and KB5014754.** Domain controllers accept a certificate for sign-in only with a strong mapping. AD CS adds the security identifier of the account by itself only when it builds the subject from Active Directory, not with **Supply in the request**. VERNIMP and the agent refuse a request that brings this extension (`1.3.6.1.4.1.311.25.2`), because the device could name any account. Devices that sign in to Active Directory therefore need one of these:
+
+- With Intune, a URI in the alternative name: `tag:microsoft.com,2022-09-14:sid:{{OnPremisesSecurityIdentifier}}`. Allow it with the URI prefix `tag:microsoft.com,2022-09-14:sid:` in the profile and in `uri_prefixes` of the local file on the agent. A longer prefix with the identifier of your domain is safer. Allow it only together with **Microsoft Intune** as authorization, because Intune confirms the content of each request. With a challenge, a device could name any account.
+- An explicit mapping in `altSecurityIdentities` of the account.
+
+Certificates for Wi-Fi, VPN or 802.1X that a RADIUS server checks without Active Directory do not need this.
 
 ### VERNIMP CA
 

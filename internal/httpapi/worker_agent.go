@@ -53,6 +53,12 @@ func (s *Server) workerAgentUpdate(c *call) (int, any, error) {
 func workerAgentPoll(r *http.Request) (workerchan.AgentPoll, error) {
 	p := workerchan.AgentPoll{Enrollment: r.Header.Get("Vernimp-Agent-Enrollment") == "1", Supported: r.Header.Get("Vernimp-Agent-Update") == "1"}
 	p.EnrollmentRecovery = p.Enrollment && r.Header.Get("Vernimp-Agent-Enrollment-Recovery") == "1"
+	if v := r.Header.Values(workerchan.ADCSPermissionHeader); len(v) != 0 {
+		if len(v) != 1 || v[0] == "" {
+			return p, workerchan.ErrInvalid
+		}
+		p.ADCSPermission = v[0]
+	}
 	payload := r.Header.Values("Vernimp-Worker-Payload")
 	if len(payload) == 1 && payload[0] != "" {
 		p.WindowsPayloadVersion = payload[0]

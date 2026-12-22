@@ -8,8 +8,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -35,6 +35,14 @@ type EnrollmentOperation struct {
 	CSR       []byte `json:"csr,omitempty"`
 	Poll      int    `json:"poll,omitempty"`
 	Resubmit  bool   `json:"resubmit,omitempty"`
+	// The entries of the profile that allow the requested names. They are only
+	// part of a lease, never of the journaled operation.
+	AllowedNames    []string `json:"allowed_names,omitempty"`
+	AllowedSuffixes []string `json:"allowed_suffixes,omitempty"`
+	// Device marks the request of a SCEP or EST device in the journal. A lease
+	// has Devices instead: what the profile allows this request to contain.
+	Device  bool                   `json:"device,omitempty"`
+	Devices *approval.DeviceLimits `json:"devices,omitempty"`
 }
 
 type EnrollmentResult struct {
@@ -57,18 +65,22 @@ func ValidEnrollmentPair(config, template string) bool {
 
 func (o Operation) enrollmentValid() bool {
 	e := o.Enrollment
-	if e == nil || !ValidEnrollmentPair(e.CAConfig, e.Template) || !validID(e.Intent) ||
+	if e == nil || e.Devices != nil || len(e.AllowedNames)+len(e.AllowedSuffixes) != 0 || !ValidEnrollmentPair(e.CAConfig, e.Template) || !validID(e.Intent) ||
 		o.Fingerprint != "" || o.Binding != nil || len(o.Bindings) != 0 || o.Previous != nil || o.Current != "" {
 		return false
 	}
 	switch o.Kind {
 	case SubmitCSR:
-		return len(e.CSR) > 0 && len(e.CSR) <= 32<<10 && e.RequestID == 0 && e.Poll >= 0 && (!e.Resubmit || e.Poll > 0)
+		return len(e.CSR) > 0 && len(e.CSR) <= 32<<10 && e.RequestID == 0 && e.Poll >= 0 && (!e.Resubmit || (e.Poll > 0 && !e.Device))
 	case RetrieveRequest:
-		return len(e.CSR) == 0 && e.RequestID >= 0 && e.Poll > 0 && !e.Resubmit
+		return len(e.CSR) == 0 && e.RequestID >= 0 && e.Poll > 0 && !e.Resubmit && !e.Device
 	}
 	return false
 }
+
+// ForeignKeyIdentifier says why VERNIMP and the agent withhold a certificate
+// with the key identifier of another key.
+const ForeignKeyIdentifier = "AD CS returned a subject key identifier that does not belong to the key. Active Directory can map it to another account. Install the update KB5055523 on the CA"
 
 func (r EnrollmentResult) valid(o EnrollmentOperation) bool {
 	if r.RequestID < 0 || len(r.Disposition) > 2048 || strings.ContainsFunc(r.Disposition, unicode.IsControl) ||
@@ -87,11 +99,12 @@ func (r EnrollmentResult) valid(o EnrollmentOperation) bool {
 		case "not_submitted":
 			return len(o.CSR) > 0 && r.RequestID == 0 && (r.Disposition == cause.ADCSRPCNotDispatched || r.Disposition == cause.ADCSLeaseNotUsed)
 		case "parked":
-			return r.Disposition == cause.ADCSCAError || r.Disposition == cause.ADCSIssuedOutOfBand || r.Disposition == cause.ADCSRevoked
+			return r.Disposition == cause.ADCSCAError || r.Disposition == cause.ADCSIssuedOutOfBand || r.Disposition == cause.ADCSRevoked ||
+				r.Disposition == cause.ADCSInvalidCertificate && r.RequestID > 0
 		case "denied":
 			return r.Disposition != ""
 		case "refused":
-			return r.Disposition == "adcs_pair_not_allowed" || r.Disposition == "adcs_client_unavailable" || r.Disposition == cause.ADCSAgentNamePolicy ||
+			return r.Disposition == "adcs_pair_not_allowed" || r.Disposition == "adcs_client_unavailable" || r.Disposition == cause.ADCSAgentNamePolicy || r.Disposition == cause.ADCSAgentDeviceLimits || r.Disposition == cause.ADCSPermissionOff ||
 				r.Disposition == "worker_read_only" || r.Disposition == "worker_logging_policy"
 		}
 		return false
@@ -127,7 +140,15 @@ func (c *Channel) authorizeEnrollment(ctx context.Context, tx *sql.Tx, j engine.
 		return err
 	}
 	e := o.Enrollment
-	if h.BindingPlatform() != "windows" || ca.Source != store.CASourceADCS || p.HostID != h.ID || p.CAConfig != e.CAConfig || p.Template != e.Template ||
+	if device := approval.IsDeviceOrder(j); device {
+		p.Template = j.Params[approval.SCEPTemplateParam]
+		if e.Resubmit || (o.Kind == SubmitCSR && !e.Device) {
+			return ErrConflict
+		}
+	} else if e.Device {
+		return ErrConflict
+	}
+	if h.BindingPlatform() != "windows" || ca.Source != store.CASourceADCS || !slices.Contains(p.HostIDs, h.ID) || p.CAConfig != e.CAConfig || p.Template != e.Template ||
 		(ca.Environment != store.EnvProduction && ca.Environment != h.Environment) {
 		return ErrConflict
 	}
@@ -135,11 +156,15 @@ func (c *Channel) authorizeEnrollment(ctx context.Context, tx *sql.Tx, j engine.
 	var requestID int32
 	var poll int
 	var csr []byte
-	var recoveryApproval string
-	err = tx.QueryRowContext(ctx, `SELECT state,request_id,poll,csr_der,resubmit_approval_id FROM adcs_requests WHERE job_id=? AND ca_profile_id=?`,
-		j.ID, ca.ID).Scan(&state, &requestID, &poll, &csr, &recoveryApproval)
+	var recoveryApproval, host string
+	err = tx.QueryRowContext(ctx, `SELECT state,request_id,poll,csr_der,resubmit_approval_id,COALESCE(host_id,'') FROM adcs_requests WHERE job_id=? AND ca_profile_id=?`,
+		j.ID, ca.ID).Scan(&state, &requestID, &poll, &csr, &recoveryApproval, &host)
 	if err != nil {
 		return err
+	}
+	// The request belongs to one agent. No other may submit or read it back.
+	if host != h.ID {
+		return ErrConflict
 	}
 	switch o.Kind {
 	case SubmitCSR:
@@ -161,7 +186,15 @@ func (c *Channel) authorizeEnrollment(ctx context.Context, tx *sql.Tx, j engine.
 	default:
 		return ErrConflict
 	}
-	_, err = c.Approvals.Check(ctx, tx, j, approval.Scope{Certificate: crt.ID, CAProfile: ca.ID, WorkerHost: h.ID})
+	grant, err := c.Approvals.Check(ctx, tx, j, approval.Scope{Certificate: crt.ID, CAProfile: ca.ID, WorkerHost: h.ID})
+	if err != nil || o.Kind != SubmitCSR || o.Enrollment.Resubmit {
+		return err
+	}
+	// The approval has to name this agent, not just one of the CA's agents.
+	approved, err := c.Approvals.ApprovedAgents(ctx, tx, grant, ca.ID, []string{h.ID})
+	if err == nil && len(approved) == 0 {
+		return ErrConflict
+	}
 	return err
 }
 
@@ -174,7 +207,7 @@ func (c *Channel) Enroll(ctx context.Context, hostID string, o Operation) (Enrol
 	if !ok || o.Validate() != nil || o.Enrollment == nil || call.JobID != o.Enrollment.Intent {
 		return result, remote.Errorf(remote.Terminal, "invalid journaled enrollment operation")
 	}
-	key := fmt.Sprintf("adcs/%s/%d", call.JobID, o.Enrollment.Poll)
+	key := enrollmentKey(call.JobID, o.Enrollment.Poll)
 	var r record
 	raw, _ := json.Marshal(o)
 	err := c.DB.Tx(ctx, func(tx *sql.Tx) error {
@@ -204,6 +237,9 @@ func (c *Channel) Enroll(ctx context.Context, hostID string, o Operation) (Enrol
 		if err := h.requireDelivery(); err != nil {
 			return err
 		}
+		if o.Enrollment.Device && !h.SupportsDeviceEnrollment() {
+			return cause.With(&engine.Wait{After: 5 * time.Minute, Free: true, Reason: "The Windows agent is too old to submit requests of devices. Update it."}, cause.ADCSAgentUpdate, nil)
+		}
 		j, err := engine.JobIn(ctx, tx, call.JobID)
 		if err != nil || j.State != engine.JobRunning {
 			return errors.Join(ErrConflict, err)
@@ -222,7 +258,10 @@ func (c *Channel) Enroll(ctx context.Context, hostID string, o Operation) (Enrol
 			Detail: map[string]any{"operation": r.id, "kind": o.Kind, "job": j.ID}})
 	})
 	var parked *engine.Parked
+	var wait *engine.Wait
 	switch {
+	case errors.As(err, &wait):
+		return result, err
 	case errors.As(err, &parked):
 		return result, parked
 	case errors.Is(err, ErrConflict), errors.Is(err, ErrAuth), errors.Is(err, sql.ErrNoRows):

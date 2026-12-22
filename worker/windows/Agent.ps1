@@ -111,6 +111,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
     $timeLeft = { $Deadline - (& $clock.Elapsed) - 10 }.GetNewClosure()
     Assert-WorkerLeaseTime $clock $Deadline
     if ($op.kind -cin @('submit_csr','retrieve_request')) { return Invoke-WorkerEnrollment $Context $op $mayWrite }
+    if ($op.kind -ceq 'adcs_directory') { return (Read-WorkerEnrollmentDirectory $Context $Lease $clock $Deadline) }
     if ($op.kind -ceq 'dns_challenge') {
         if ($Context.ReadOnly) { throw 'worker_read_only' }
         $mayRead = { if ((& $clock.Elapsed) -ge $Deadline) { throw 'lease_expired' } }.GetNewClosure()

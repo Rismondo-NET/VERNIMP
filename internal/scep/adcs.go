@@ -1,0 +1,558 @@
+package scep
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha1" // a key identifier, not a signature
+	"crypto/sha256"
+	"crypto/x509"
+	"database/sql"
+	"encoding/asn1"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	wire "github.com/smallstep/scep"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
+)
+
+// An AD CS CA gets the CSR of the device unchanged, through a Windows agent. The
+// template decides about the content of the certificate, and it may take names
+// from the request. So everything in the CSR is checked before it is sent, and
+// everything in the certificate before the device gets it.
+
+// The reasons for which an order at an AD CS CA ended without a certificate for
+// the device. After all but OrderNotSent the CA has seen the CSR, and the same
+// CSR is never sent again.
+const (
+	OrderDenied   = "adcs_denied"
+	OrderUnusable = "adcs_certificate"
+	OrderFailed   = "adcs_failed"
+	OrderClosed   = "adcs_closed"
+	OrderNotSent  = "adcs_not_sent"
+	OrderRepeated = "adcs_repeated" // the CA had the CSR before, for another request
+)
+
+var finalOrders = []string{OrderDenied, OrderUnusable, OrderFailed, OrderClosed}
+
+// ErrDeviceOrder says that the profile does not allow an order any more.
+var ErrDeviceOrder = fmt.Errorf("%w: the enrollment profile no longer allows this request", approval.ErrUnavailable)
+
+// sidURI starts the alternative name that maps a certificate to a Windows
+// account like the extension does (KB5014754).
+const sidURI = "tag:microsoft.com,2022-09-14:sid:"
+
+var (
+	oidExtendedUsage  = asn1.ObjectIdentifier{2, 5, 29, 37}
+	oidSubjectKeyID   = asn1.ObjectIdentifier{2, 5, 29, 14}
+	oidSMIME          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 15}
+	oidApplications   = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 21, 10} // the Microsoft form of extended key usage
+	oidAccountSID     = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 25, 2}
+	oidExtensions     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 14}
+	forwardedElements = []asn1.ObjectIdentifier{ // attributes that name nothing and request nothing
+		oidExtensions,
+		{1, 2, 840, 113549, 1, 9, 2},      // unstructured name
+		{1, 2, 840, 113549, 1, 9, 7},      // challenge password
+		{1, 2, 840, 113549, 1, 9, 8},      // unstructured address, sent by Cisco IOS
+		{1, 2, 840, 113549, 1, 9, 20},     // friendly name, sent by certmonger
+		{1, 3, 6, 1, 4, 1, 311, 13, 2, 2}, // key provider
+		{1, 3, 6, 1, 4, 1, 311, 13, 2, 3}, // Windows version
+		{1, 3, 6, 1, 4, 1, 311, 21, 20},   // client information
+	}
+	usageOIDs = map[string]asn1.ObjectIdentifier{"server_auth": {1, 3, 6, 1, 5, 5, 7, 3, 1}, "client_auth": {1, 3, 6, 1, 5, 5, 7, 3, 2}}
+)
+
+// ordered says that another CA issues the certificates, through a job.
+func (p Profile) ordered() bool { return p.Issuer != issuerVernimp }
+
+// allow checks a request against the profile. An AD CS CA gets it unchanged, so
+// nothing can be added to it there.
+func (p Profile) allow(r *request) error {
+	if p.Issuer != issuerADCS {
+		return p.Settings.allow(r)
+	}
+	if p.Authorization != AuthIntune && slices.ContainsFunc(r.identity.SANs, namesAccount) {
+		return refuse(wire.BadRequest, causeAccount)
+	}
+	return p.allowAsSent(r)
+}
+
+// namesAccount finds the identifier of a Windows account. Only Intune vouches
+// for one, and then the profile still has to list the prefix.
+func namesAccount(san pki.SAN) bool {
+	return san.Type == pki.SANURI && strings.HasPrefix(strings.ToLower(san.Value), sidURI)
+}
+
+// checkContent refuses whatever in a CSR could make the CA issue something else
+// than the profile says. The CA, not VERNIMP, decides which of these it honours.
+func (s Settings) checkContent(csr *x509.CertificateRequest) error {
+	bad := refuse(wire.BadRequest, causeContent)
+	var body struct {
+		Version    int
+		Subject    asn1.RawValue
+		PublicKey  asn1.RawValue
+		Attributes []asn1.RawValue `asn1:"tag:0"`
+	}
+	if rest, err := asn1.Unmarshal(csr.RawTBSCertificateRequest, &body); err != nil || len(rest) != 0 {
+		return bad
+	}
+	// crypto/x509 passes over attributes it does not know or cannot read.
+	seen := map[string]bool{}
+	for _, raw := range body.Attributes {
+		var a struct {
+			ID     asn1.ObjectIdentifier
+			Values []asn1.RawValue `asn1:"set"`
+		}
+		if rest, err := asn1.Unmarshal(raw.FullBytes, &a); err != nil || len(rest) != 0 || len(a.Values) != 1 || seen[a.ID.String()] ||
+			!slices.ContainsFunc(forwardedElements, a.ID.Equal) {
+			return bad
+		}
+		seen[a.ID.String()] = true
+	}
+	for _, e := range csr.Extensions {
+		switch {
+		case e.Id.Equal(oidAccountSID):
+			return refuse(wire.BadRequest, causeAccount)
+		case e.Id.Equal(oidSAN), e.Id.Equal(oidBasicConstraints), e.Id.Equal(oidSMIME):
+		case e.Id.Equal(oidSubjectKeyID):
+			// The value may be wrong: certmonger hashes the wrong memory. An
+			// updated CA replaces it, and a certificate that carries it is
+			// withheld.
+			if len(keyIdentifier(e.Value)) == 0 {
+				return bad
+			}
+		case e.Id.Equal(oidKeyUsage):
+			var bits asn1.BitString
+			if rest, err := asn1.Unmarshal(e.Value, &bits); err != nil || len(rest) != 0 || bits.BitLength > 9 {
+				return bad
+			}
+			var usage x509.KeyUsage
+			for i := range bits.BitLength {
+				usage |= x509.KeyUsage(bits.At(i) << i)
+			}
+			if !s.allowsKeyUsage(usage) {
+				return bad
+			}
+		case e.Id.Equal(oidExtendedUsage):
+			var usages []asn1.ObjectIdentifier
+			if rest, err := asn1.Unmarshal(e.Value, &usages); err != nil || len(rest) != 0 || !s.allowsUsages(usages) {
+				return bad
+			}
+		case e.Id.Equal(oidApplications):
+			if !s.allowsApplications(e.Value) {
+				return bad
+			}
+		default:
+			return bad
+		}
+	}
+	return nil
+}
+
+// keyIdentifier reads the extension Subject Key Identifier. It is empty unless
+// the value has the length of a SHA-1 or SHA-256 hash.
+func keyIdentifier(extension []byte) []byte {
+	var id []byte
+	if rest, err := asn1.Unmarshal(extension, &id); err != nil || len(rest) != 0 || len(id) != sha1.Size && len(id) != sha256.Size {
+		return nil
+	}
+	return id
+}
+
+// identifiesKey says whether the extension Subject Key Identifier has a value
+// that is computed from the key: SHA-1 or SHA-256 of the key bits or of the
+// whole public key, SHA-256 also cut to 20 bytes (RFC 5280 and RFC 7093).
+// Active Directory can map a certificate to an account by this value, so no
+// device may get a certificate with one it chose (CVE-2025-27740).
+func identifiesKey(extension, public []byte) bool {
+	id := keyIdentifier(extension)
+	if len(id) == 0 {
+		return false
+	}
+	var key struct {
+		Algorithm asn1.RawValue
+		Bits      asn1.BitString
+	}
+	if rest, err := asn1.Unmarshal(public, &key); err != nil || len(rest) != 0 {
+		return false
+	}
+	for _, from := range [][]byte{key.Bits.Bytes, public} {
+		short, long := sha1.Sum(from), sha256.Sum256(from)
+		if bytes.Equal(id, short[:]) || bytes.Equal(id, long[:]) || bytes.Equal(id, long[:20]) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s Settings) allowsKeyUsage(usage x509.KeyUsage) bool {
+	allowed := x509.KeyUsageDigitalSignature
+	if slices.Contains(s.KeyUsages, "key_encipherment") {
+		allowed |= x509.KeyUsageKeyEncipherment | x509.KeyUsageKeyAgreement
+	}
+	return usage&^allowed == 0
+}
+
+func (s Settings) allowsUsages(usages []asn1.ObjectIdentifier) bool {
+	return len(usages) != 0 && !slices.ContainsFunc(usages, func(id asn1.ObjectIdentifier) bool {
+		return !slices.ContainsFunc(s.ExtendedUsage, func(name string) bool { return usageOIDs[name].Equal(id) })
+	})
+}
+
+// allowsApplications reads the application policies. Windows gives them
+// priority over the extended key usage.
+func (s Settings) allowsApplications(value []byte) bool {
+	var policies []struct {
+		ID         asn1.ObjectIdentifier
+		Qualifiers asn1.RawValue `asn1:"optional"`
+	}
+	if rest, err := asn1.Unmarshal(value, &policies); err != nil || len(rest) != 0 {
+		return false
+	}
+	var usages []asn1.ObjectIdentifier
+	for _, p := range policies {
+		usages = append(usages, p.ID)
+	}
+	return s.allowsUsages(usages)
+}
+
+// checkADCS checks a profile whose certificates an AD CS CA issues.
+func (s *Server) checkADCS(ctx context.Context, q store.Querier, ca store.CAProfile, in *ProfileInput) (store.CAProfile, error) {
+	if in.RenewalDays == 0 {
+		in.RenewalDays = 30
+	}
+	in.Template, in.DNSProfileIDs = strings.TrimSpace(in.Template), nil
+	days := in.ValidityDays
+	in.normalize()
+	if err := s.restrictToADCS(ctx, q, ca.ID, in.Settings); err != nil {
+		return ca, err
+	}
+	// The template sets the validity. The remaining rules are those of every profile.
+	in.ValidityDays = 1825
+	err := in.validate()
+	in.ValidityDays = days
+	if err != nil {
+		return ca, input(err.Error())
+	}
+	return ca, nil
+}
+
+func (s *Server) restrictToADCS(ctx context.Context, q store.Querier, ca string, in Settings) error {
+	p, err := store.GetADCSProfile(ctx, q, ca)
+	if err != nil {
+		return err
+	}
+	switch {
+	case !workerchan.ValidEnrollmentPair(p.CAConfig, in.Template):
+		return input("enter the name of the AD CS template, as in certtmpl.msc under Template name")
+	case in.Authorization == AuthStatic:
+		return input("a device sends its challenge inside the certificate request, which goes to the AD CS CA. Use one-time challenges, Intune or manual approval instead of a shared challenge")
+	case in.ValidityDays != 0:
+		return input("the AD CS template sets the validity. Leave validityDays empty")
+	case len(in.ExtendedUsage) == 0:
+		return input("choose the certificate uses that the AD CS template gives: client_auth, server_auth or both")
+	case slices.ContainsFunc(in.Names.URIPrefixes, func(p string) bool { return strings.ContainsAny(p, "%@\\ ") }):
+		return input("with AD CS a URI prefix cannot contain spaces or the characters % @ \\")
+	}
+	return nil
+}
+
+// limits returns the entries of the profile that allow a request.
+func (s Settings) limits(r *request) approval.DeviceLimits {
+	out := approval.DeviceLimits{Usages: s.ExtendedUsage}
+	first := func(to *[]string, entries []string, allows func(string) bool, write func(string) string) {
+		if i := slices.IndexFunc(entries, allows); i >= 0 {
+			if entry := write(entries[i]); !slices.Contains(*to, entry) {
+				*to = append(*to, entry)
+			}
+		}
+	}
+	same := func(entry string) string { return entry }
+	cn := r.identity.commonName()
+	named := cn == ""
+	for _, san := range r.identity.SANs {
+		named = named || strings.EqualFold(san.Value, cn)
+		domain := func(entry string) bool { return atDomain([]string{entry}, san.Value) }
+		switch san.Type {
+		case pki.SANDNS:
+			name := strings.ToLower(san.Value)
+			if i := slices.IndexFunc(s.Names.DNS, func(p string) bool { return p != name && namepolicy.MatchesDNSPattern(name, p) }); i >= 0 {
+				first(&out.DNSSuffixes, s.Names.DNS[i:i+1], func(string) bool { return true }, func(p string) string { return strings.TrimPrefix(p, "*.") })
+			} else {
+				first(&out.DNSNames, s.Names.DNS, func(p string) bool { return p == name }, same)
+			}
+		case pki.SANIP:
+			first(&out.IPRanges, s.Names.IPRanges, func(p string) bool { return inRange(p, san.Value) }, same)
+		case pki.SANEmail:
+			first(&out.EmailDomains, s.Names.EmailDomains, domain, same)
+		case pki.SANUPN:
+			first(&out.UPNSuffixes, s.Names.UPNSuffixes, domain, same)
+		case pki.SANURI:
+			first(&out.URIPrefixes, s.Names.URIPrefixes, func(p string) bool { return uriWithin(p, san.Value) }, same)
+		}
+	}
+	if !named {
+		first(&out.CommonNames, s.Names.CommonNames, func(p string) bool { return glob(p, cn) }, same)
+	}
+	for _, a := range r.identity.Subject {
+		if a.Type != "CN" {
+			first(&out.Subject, s.Names.Subject[a.Type], func(p string) bool { return glob(p, a.Value) }, func(p string) string { return a.Type + "=" + p })
+		}
+	}
+	return out
+}
+
+// complete adds what depends on the AD CS profile of the CA.
+func (s *Server) complete(ctx context.Context, q store.Querier, p *Profile) error {
+	if p.Issuer != issuerADCS {
+		return nil
+	}
+	if p.RegistrationCertificateID != "" {
+		if _, err := s.completeRegistration(ctx, q, p); err != nil {
+			return err
+		}
+	}
+	if p.GrantState == approval.StateActive {
+		scope, err := s.grantScope(ctx, q, *p)
+		if err != nil {
+			return err
+		}
+		err = s.ca.Approvals.CheckSCEPEnrollment(ctx, q, p.GrantID, scope)
+		if errors.Is(err, approval.ErrUnavailable) {
+			p.GrantState = approval.StateScopeChanged
+			if p.Status == "active" || p.Status == "registration_needed" {
+				p.Status = "grant_needed"
+			}
+		} else if err != nil {
+			return err
+		}
+	}
+	if p.Status != "active" {
+		return nil
+	}
+	settings, err := store.GetADCSProfile(ctx, q, p.CAID)
+	if err != nil {
+		return err
+	}
+	approved := settings.HostIDs
+	if p.GrantID != "" {
+		if approved, err = s.ca.Approvals.ApprovedAgents(ctx, q, p.GrantID, p.CAID, settings.HostIDs); err != nil {
+			return err
+		}
+	}
+	p.Status = "agent_update_needed"
+	for _, id := range settings.HostIDs {
+		host, err := workerchan.GetHost(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(approved, id) {
+			p.UnapprovedAgents = append(p.UnapprovedAgents, host.Label())
+		} else if host.SupportsDeviceEnrollment() {
+			p.Status = "active"
+		}
+	}
+	return nil
+}
+
+// DeviceOrder checks an order against its request and the profile as they are
+// now. The caller runs it before every submission. An error that is
+// ErrDeviceOrder means that the order must not be sent any more.
+func (s *Server) DeviceOrder(ctx context.Context, q store.Querier, job engine.Job) (approval.DeviceOrder, error) {
+	var out approval.DeviceOrder
+	p, row, err := s.deviceRequest(ctx, q, job)
+	if err != nil {
+		return out, err
+	}
+	csr, err := s.deviceCSR(ctx, q, job, row)
+	if err != nil {
+		return out, err
+	}
+	if _, err = s.issuer(ctx, q, p); err == nil {
+		err = errors.Join(p.allow(csr), p.checkContent(csr.csr))
+	}
+	if err == nil && row.kind == "17" {
+		var signer string
+		if err := q.QueryRowContext(ctx, "SELECT COALESCE((SELECT key_hash FROM scep_requests WHERE version_id=?),'')", row.replaces).Scan(&signer); err != nil {
+			return out, err
+		}
+		if err = s.checkRevoked(ctx, q, p.ID, row.key, signer); err == nil {
+			err = s.checkLine(ctx, q, p, row.replaces, false)
+		}
+	}
+	var no *refusal
+	if errors.As(err, &no) || errors.Is(err, ErrConflict) || errors.Is(err, ErrInput) ||
+		(err == nil && (!p.Enabled || p.stopped != 0 || row.state != stateIssuing || job.Params[approval.SCEPTemplateParam] != p.Template)) {
+		return out, ErrDeviceOrder
+	}
+	if err != nil {
+		return out, err
+	}
+	out.Grant, out.Limits = p.GrantID, p.limits(csr)
+	out.Scope, err = s.grantScope(ctx, q, p)
+	return out, err
+}
+
+func (s *Server) deviceRequest(ctx context.Context, q store.Querier, job engine.Job) (Profile, record, error) {
+	row, err := scanRecord(q.QueryRowContext(ctx, "SELECT "+recordColumns+" FROM scep_requests WHERE job_id=? AND profile_id=? AND certificate_id=?",
+		job.ID, job.Params[approval.SCEPProfileParam], job.SubjectID))
+	if errors.Is(err, store.ErrNotFound) {
+		return Profile{}, row, ErrDeviceOrder
+	}
+	if err != nil {
+		return Profile{}, row, err
+	}
+	p, err := s.profile(ctx, q, row.profile)
+	if err == nil && p.Issuer != issuerADCS {
+		err = ErrDeviceOrder
+	}
+	return p, row, err
+}
+
+// deviceCSR returns the CSR the agent sends. It must be the one that was
+// authorized.
+func (s *Server) deviceCSR(ctx context.Context, q store.Querier, job engine.Job, row record) (*request, error) {
+	var der []byte
+	err := q.QueryRowContext(ctx, "SELECT csr_der FROM adcs_requests WHERE job_id=?", job.ID).Scan(&der)
+	if errors.Is(err, sql.ErrNoRows) {
+		der, err = store.CertificatePublicCSR(ctx, q, job.SubjectID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	csr, err := parseCSR(der, true)
+	if err != nil || csr.hash != row.hash || csr.key != row.key || !csr.identity.equal(row.identity) {
+		return nil, ErrDeviceOrder
+	}
+	return csr, nil
+}
+
+// CheckDeviceCertificate says why a device must not get a certificate that an
+// AD CS CA issued for its order. The template can add, drop or replace what the
+// CSR asked for.
+func (s *Server) CheckDeviceCertificate(ctx context.Context, q store.Querier, job engine.Job, leaf *x509.Certificate) (string, error) {
+	p, row, err := s.deviceRequest(ctx, q, job)
+	if err != nil {
+		return "", err
+	}
+	if digestOf(leaf.RawSubjectPublicKeyInfo) != row.key {
+		return "AD CS returned a certificate for a different key", nil
+	}
+	if leaf.IsCA {
+		return "AD CS returned a CA certificate", nil
+	}
+	const names = "AD CS returned names that differ from the request. Set the subject of the template to Supply in the request"
+	issued := request{keyType: row.keyType}
+	if issued.identity.Subject, _, err = parseSubject(leaf.RawSubject); err != nil {
+		return names, nil
+	}
+	hasKeyUsage := false
+	for _, e := range leaf.Extensions {
+		switch {
+		case e.Id.Equal(oidSAN):
+			issued.identity.SANs, err = parseSANs(&x509.CertificateRequest{DNSNames: leaf.DNSNames, EmailAddresses: leaf.EmailAddresses,
+				IPAddresses: leaf.IPAddresses, URIs: leaf.URIs}, e.Value)
+			if err != nil {
+				return names, nil
+			}
+		case e.Id.Equal(oidAccountSID):
+			return "AD CS added a Windows account identifier (SID) to the certificate, which can then sign in as that account", nil
+		case e.Id.Equal(oidSubjectKeyID):
+			if !identifiesKey(e.Value, leaf.RawSubjectPublicKeyInfo) {
+				return workerchan.ForeignKeyIdentifier, nil
+			}
+		case e.Id.Equal(oidKeyUsage):
+			hasKeyUsage = true
+		case e.Id.Equal(oidApplications):
+			if !p.allowsApplications(e.Value) {
+				return "AD CS returned application policies that the enrollment profile does not allow", nil
+			}
+		}
+	}
+	// A template may leave out a subject field, but it may not add one.
+	requested := row.identity
+	extra := slices.ContainsFunc(issued.identity.Subject, func(a attribute) bool { return !slices.Contains(requested.Subject, a) })
+	issuedNames, wanted := issued.identity, requested
+	issuedNames.Subject, wanted.Subject = nil, nil
+	if extra || issued.identity.commonName() != requested.commonName() || !issuedNames.equal(wanted) {
+		return names, nil
+	}
+	if p.allow(&issued) != nil {
+		return "AD CS returned names that the enrollment profile does not allow any more", nil
+	}
+	usages := slices.Clone(leaf.UnknownExtKeyUsage)
+	for _, u := range leaf.ExtKeyUsage {
+		id := asn1.ObjectIdentifier{0}
+		switch u {
+		case x509.ExtKeyUsageServerAuth:
+			id = usageOIDs["server_auth"]
+		case x509.ExtKeyUsageClientAuth:
+			id = usageOIDs["client_auth"]
+		}
+		usages = append(usages, id)
+	}
+	if !p.allowsUsages(usages) {
+		return "AD CS returned an extended key usage that the enrollment profile does not allow, or none. Set only the allowed usages on the template", nil
+	}
+	if !hasKeyUsage || leaf.KeyUsage&(x509.KeyUsageDigitalSignature|x509.KeyUsageKeyEncipherment|x509.KeyUsageKeyAgreement) == 0 || !p.allowsKeyUsage(leaf.KeyUsage) {
+		return "AD CS returned a key usage that the enrollment profile does not allow, or none", nil
+	}
+	return "", nil
+}
+
+// finalOrder refuses a CSR that a CA already had, whatever became of it.
+// Sending it again would be a second submission of one request. A request that
+// is still open, or whose certificate the device may fetch again, was answered
+// before.
+func (s *Server) finalOrder(ctx context.Context, q store.Querier, p Profile, r *request) error {
+	if p.Issuer != issuerADCS {
+		return nil
+	}
+	var cause string
+	err := q.QueryRowContext(ctx, `SELECT CASE WHEN q.profile_id=?1 AND q.state='refused' THEN q.cause ELSE '' END FROM adcs_requests a LEFT JOIN scep_requests q ON q.job_id=a.job_id
+		WHERE a.csr_der=?2 AND a.state<>'refused' ORDER BY a.rowid DESC LIMIT 1`, p.ID, r.csr.Raw).Scan(&cause)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if slices.Contains(finalOrders, cause) {
+		return &refusal{info: wire.BadRequest, cause: cause, recorded: true}
+	}
+	return refuse(wire.BadRequest, OrderRepeated)
+}
+
+// RecordRevocation notes that an administrator revoked the certificate of a
+// request at the AD CS CA. VERNIMP cannot do that itself. From then on the
+// certificate counts as revoked and renews nothing.
+func (s *Server) RecordRevocation(ctx context.Context, actor, profile, id string) error {
+	return s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		p, err := s.profile(ctx, tx, profile)
+		if err != nil {
+			return err
+		}
+		row, err := scanRecord(tx.QueryRowContext(ctx, "SELECT "+recordColumns+" FROM scep_requests WHERE id=? AND profile_id=?", id, profile))
+		if err != nil {
+			return err
+		}
+		if p.Issuer != issuerADCS || row.state != stateIssued {
+			return conflict("only a certificate that an AD CS CA issued for this profile can be marked as revoked")
+		}
+		result, err := tx.ExecContext(ctx, "UPDATE adcs_requests SET revoked_ms=? WHERE job_id=? AND revoked_ms IS NULL", store.Ms(s.now()), row.job)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n == 0 {
+			return err // recorded before
+		}
+		return s.event(ctx, tx, actor, p.Protocol+".revocation_recorded", profile, map[string]any{"request": id, "certificate": row.certificate, "version": row.version})
+	})
+}
