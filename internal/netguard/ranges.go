@@ -158,7 +158,7 @@ func lastAddress(p netip.Prefix) netip.Addr {
 func rangeNetworks(from, to netip.Addr, limit int) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for {
-		if len(out) == limit {
+		if len(out) >= limit {
 			return nil, ErrTooManyNetworks
 		}
 		p := single(from)
@@ -192,7 +192,7 @@ func WithoutNetworks(p netip.Prefix, remove []netip.Prefix, limit int) ([]netip.
 			overlap = overlap || r.Overlaps(p)
 		}
 		if !overlap {
-			if len(out) == limit {
+			if len(out) >= limit {
 				return ErrTooManyNetworks
 			}
 			out = append(out, p)

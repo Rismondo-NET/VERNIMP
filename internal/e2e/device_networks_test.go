@@ -4,11 +4,13 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/workerdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -366,4 +368,172 @@ func TestDeviceNetworksStayInsideTheTenant(t *testing.T) {
 	}
 	changeDevices(c, 200, "production", "allow", "10.100.4.0/22")
 	moveDevices(c, 409, "production", "lab", "10.100.4.0/22")
+}
+
+// A review never leads to a confirmation that the change itself refuses.
+func TestDeviceReviewAgreesWithTheChange(t *testing.T) {
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
+	c := w.admin()
+	const full = "allow at most 256 addresses and networks in one environment"
+	for part := range 8 {
+		var addresses []string
+		for i := range 32 {
+			addresses = append(addresses, fmt.Sprintf("10.80.%d.0/24", part*32+i))
+		}
+		changeDevices(c, 200, "lab", "allow", addresses...)
+	}
+	changeDevices(c, 200, "staging", "allow", "10.81.0.1", "10.91.0.0/16")
+	same := func(status int, words string, change map[string]any) {
+		t.Helper()
+		view := c.must(200, "GET", deviceAddressPath, nil)
+		reviewed := c.must(status, "POST", deviceReviewPath, change)
+		body := maps.Clone(change)
+		body["revision"] = view["revision"]
+		changed := c.must(status, "PUT", deviceAddressPath, confirmed(body))
+		if !strings.Contains(fmt.Sprint(reviewed["error"]), words) || reviewed["error"] != changed["error"] {
+			t.Errorf("review: %v, change: %v, want %q", reviewed["error"], changed["error"], words)
+		}
+	}
+	same(400, full, map[string]any{"environment": "lab", "action": "allow", "addresses": []string{"10.82.0.1"}})
+	same(400, full, map[string]any{"environment": "lab", "fromEnvironment": "staging", "action": "move", "addresses": []string{"10.81.0.1"}})
+	// Two entries go, two come: exactly full is allowed.
+	review := reviewDevices(c, "lab", "allow", "10.80.0.0/23", "10.82.0.1")
+	if len(objects(review["replaces"])) != 2 {
+		t.Fatalf("replaces: %v", review["replaces"])
+	}
+	changeDevices(c, 200, "lab", "allow", anyStrings(review["addresses"])...)
+	same(400, full, map[string]any{"environment": "lab", "action": "allow", "addresses": []string{"10.82.0.2"}})
+
+	_, archive := w.copyBackup()
+	w.restoreFrom(archive)
+	c = w.admin()
+	paused := map[string]any{"environment": "staging", "action": "allow", "addresses": []string{"10.91.0.0/16"}}
+	same(409, "restore", paused)
+	c.must(204, "POST", "/api/v1/restore/acknowledge", map[string]any{"inventoryReviewed": true})
+	c.must(200, "POST", deviceReviewPath, paused)
+}
+
+// What the review offers instead of an overlap can be added as it is.
+func TestDeviceReviewOffersOnlyWhatCanBeAdded(t *testing.T) {
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
+	c := w.admin()
+	changeDevices(c, 200, "production", "allow", "fd00:ec2::255", "10.20.4.0/24")
+	changeDevices(c, 200, "staging", "allow", "10.20.5.0/24")
+
+	line := lineOf(t, reviewDevices(c, "lab", "allow", "fd00:ec2::254/127"), "blocked", "belongs to Production")
+	if got := choiceOf(line, "without"); got != nil {
+		t.Errorf("offered a protected address: %v", got)
+	}
+	rest := choiceOf(lineOf(t, reviewDevices(c, "lab", "allow", "fd00:ec2::254/126"), "blocked", ""), "without")
+	if !slices.Equal(rest, []string{"fd00:ec2::256/127"}) {
+		t.Errorf("rest beside a protected address: %v", rest)
+	}
+	// 10.20.5.0/24 is allowed in Staging already, so it is not offered again.
+	rest = choiceOf(lineOf(t, reviewDevices(c, "staging", "allow", "10.20.0.0/21"), "blocked", ""), "without")
+	if !slices.Equal(rest, []string{"10.20.0.0/22", "10.20.6.0/23"}) {
+		t.Errorf("rest beside an allowed entry: %v", rest)
+	}
+	if got := anyStrings(reviewDevices(c, "staging", "allow", rest...)["addresses"]); !slices.Equal(got, rest) {
+		t.Errorf("the offered networks fail their own review: %v", got)
+	}
+
+	limits, err := netguard.RestrictedNetworks([]netguard.TenantRange{
+		{Purpose: netguard.PurposeDevice, Environment: "production", Prefix: netip.MustParsePrefix("10.100.0.0/24")},
+		{Purpose: netguard.PurposeDevice, Environment: "lab", Prefix: netip.MustParsePrefix("10.100.0.0/24")}})
+	backupOK(t, err)
+	changeDevices(c, 200, "lab", "allow", "10.100.0.10")
+	w.app.Service.Environments.TenantNetworks = netguard.NewTenantScope(limits)
+	line = lineOf(t, reviewDevices(c, "production", "allow", "10.100.0.0-10.100.1.127"), "blocked", "")
+	if got := choiceOf(line, "without"); got != nil {
+		t.Errorf("offered networks outside the tenant: %v", got)
+	}
+}
+
+// A private certificate authority is no device. A Production network may
+// contain it, a test network may not, and the address alone is never listed.
+func TestDeviceNetworkWithPrivateCertificateAuthority(t *testing.T) {
+	const ca, reserved = "10.227.45.17", "10.227.45.17 is reserved for a private certificate authority."
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
+	w.cfg.PrivateACMEDirectories = map[string]string{"https://" + ca + ":8443/acme/team/directory": ca}
+	w.restart()
+	c := w.admin()
+	for _, env := range []string{"production", "staging", "lab"} {
+		lineOf(t, reviewDevices(c, env, "allow", ca), "blocked", reserved)
+		changeDevices(c, 409, env, "allow", ca)
+	}
+	for _, env := range []string{"staging", "lab"} {
+		lineOf(t, reviewDevices(c, env, "allow", "10.227.0.0/16"), "blocked", reserved)
+		changeDevices(c, 409, env, "allow", "10.227.0.0/16")
+	}
+	changeDevices(c, 200, "production", "allow", "10.227.0.0/16")
+	moveDevices(c, 409, "production", "lab", "10.227.0.0/16")
+	moveDevices(c, 409, "production", "staging", "10.227.0.0/16")
+	w.restart()
+	if !w.deviceAllowed("production", "10.227.4.4") {
+		t.Fatal("the network did not survive a restart")
+	}
+}
+
+// An agent adopted from an unlisted address keeps the review of that one
+// address. No change of the list may bring it back without saying so.
+func TestDeviceNetworksAndAnAdoptedAgent(t *testing.T) {
+	const ip, network = "10.130.0.9", "10.130.0.0/16"
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true, workers: true})
+	c := w.admin()
+	d, err := workerdouble.New("", "edge.example.test", w.app.CA.Certificate(), w.clk.Now)
+	backupOK(t, err)
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, d.Key)
+	backupOK(t, err)
+	receipt := vault.SecretString(d.Receipt)
+	defer receipt.Zero()
+	_, err = w.app.Service.Workers.RequestAdoption(w.ctx, d.Name, ip, receipt, csr)
+	backupOK(t, err)
+	host := objects(c.must(200, "GET", "/api/v1/hosts", nil)["hosts"])[0]
+	path := "/api/v1/hosts/" + str(host["id"])
+	w.singleUse(c, approval.ActionConfirmWorker, [2]string{"worker_host", str(host["id"])}, [2]string{approval.AdoptionEnvironmentType, "lab"})
+	c.must(200, "POST", path+"/confirm", map[string]string{"fingerprint": str(host["fingerprint"]), "environment": "lab"})
+	if w.count(`SELECT count(*) FROM worker_hosts WHERE reviewed_address=? AND environment='lab' AND state='active'`, ip) != 1 {
+		t.Fatal("the agent was not adopted with its reviewed address")
+	}
+	admitted := func(want bool) {
+		t.Helper()
+		if got := w.app.Service.WorkerSourceAllowed("lab", ip, ip) == nil; got != want {
+			t.Fatalf("agent admitted: %v, want %v", got, want)
+		}
+	}
+	affects := func(review map[string]any) {
+		t.Helper()
+		if got := objects(review["affected"]); len(got) != 1 || got[0]["kind"] != "agent" || got[0]["host"] != ip {
+			t.Fatalf("the review does not name the agent: %v", got)
+		}
+	}
+	admitted(true)
+	changeDevices(c, 409, "production", "allow", network)
+	affects(reviewDevices(c, "lab", "allow", ip))
+	changeDevices(c, 200, "lab", "allow", ip)
+	w.restart() // an entry with a saved use has to load
+	c = w.admin()
+	admitted(true)
+	affects(reviewDevices(c, "lab", "remove", ip))
+	changeDevices(c, 200, "lab", "remove", ip)
+	admitted(false)
+	changeDevices(c, 409, "lab", "release", ip)
+	moveDevices(c, 409, "lab", "production", ip)
+	changeDevices(c, 409, "production", "allow", network)
+	admitted(false)
+
+	// A wider network admits it again, and the review says both.
+	review := reviewDevices(c, "lab", "allow", network)
+	affects(review)
+	if got := objects(review["replaces"]); len(got) != 1 || got[0]["address"] != ip || got[0]["state"] != "removed" {
+		t.Fatalf("replaces: %v", got)
+	}
+	changeDevices(c, 200, "lab", "allow", network)
+	admitted(true)
+	moveDevices(c, 409, "lab", "production", network)
+	changeDevices(c, 200, "lab", "remove", network)
+	admitted(false)
+	changeDevices(c, 409, "lab", "release", network)
+	c.must(204, "POST", path+"/revoke", typedName(d.Name))
+	changeDevices(c, 200, "lab", "release", network)
 }

@@ -138,15 +138,43 @@ await runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) =
   await page.click('#device-move-form-submit');
   await reviewed();
   assert.equal(await text('#modal-title'), 'Move from Staging to Lab');
+  // The dialog stays until the change settles: no Back, no × and no Escape, however often.
+  const locked = async (what) => {
+    for (let i = 0; i < 3; i++) await page.key('Escape', 27);
+    assert.deepEqual(await page.eval(`[document.querySelector('#modal').open, document.querySelector('#close-modal').disabled,
+      ...['back', 'cancel', 'save'].map((name) => document.querySelector('#modal [data-' + name + '-address]')?.disabled)]`), [true, true, true, true, true], what);
+  };
+  const unlocked = async () => assert.deepEqual(await page.eval(`['#close-modal', '#modal [data-back-address]', '#modal [data-cancel-address]', '#modal [data-save-address]']
+    .map((selector) => document.querySelector(selector).disabled)`), [false, false, false, false]);
+  // A directory confirmation ends at Stop waiting, and nothing was sent.
+  await page.rules([
+    { match: (url, method) => method === 'POST' && url.endsWith('/device-addresses/reauth'), fulfill: { body: { reauthId: 'flow-1', url: 'about:blank#directory' } } },
+    { match: (url) => url.includes('/auth/flows/'), fulfill: { body: { id: 'flow-1', status: 'pending' } } },
+  ]);
+  const source = await page.eval(`(() => { const { user } = Vernimp.app.session; const { source } = user; user.source = 'entra'; return source; })()`);
+  await page.fill('#modal [data-address-password]', admin.password);
+  await page.click('#modal [data-save-address]');
+  await seen(`document.querySelector('#modal [data-stop]')`, 'the directory confirmation');
+  await locked('a pending directory confirmation');
+  await page.click('#modal [data-stop]');
+  await seen(`!document.querySelector('#modal [data-stop]')`, 'the end of the confirmation');
+  await unlocked();
+  await page.eval(`Vernimp.app.session.user.source = ${JSON.stringify(source)}`);
+  await page.rules([]);
   // The reviewed change stays fixed until the server answers.
-  let release;
-  const holdResponse = new Promise((resolve) => { release = resolve; });
-  await page.rules([{ match: (url, method) => method === 'PUT' && url.endsWith('/settings/device-addresses'), holdResponse }]);
+  const hold = async () => {
+    let release;
+    const holdResponse = new Promise((resolve) => { release = resolve; });
+    await page.rules([{ match: (url, method) => method === 'PUT' && url.endsWith('/settings/device-addresses'), holdResponse }]);
+    return release;
+  };
+  let release = await hold();
   try {
     await page.fill('#modal [data-address-password]', admin.password);
     await page.click('#modal [data-save-address]');
     await seen(`document.querySelector('#modal [data-device-confirm][aria-busy]')`, 'the pending change');
     assert.ok(await page.eval(`[...document.querySelectorAll('#modal [data-device-confirm] :is(button, input)')].every((control) => control.disabled)`), 'controls stay locked');
+    await locked('a pending change');
   } finally {
     release();
   }
@@ -154,6 +182,25 @@ await runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) =
   await page.rules([]);
   await listed('10.33.0.0/16', 'lab');
   await listed('10.34.0.0/16', 'lab');
+  assert.equal(await page.eval(`document.querySelector('#close-modal').disabled`), false);
+
+  await page.eval(`document.querySelector('[data-add-devices]').focus()`);
+  // ---- a move that became impossible since the review says why ----
+  await open();
+  await enter('lab', ['10.32.0.4', '10.35.0.0/16']);
+  await seen(`document.querySelector('[data-device-choice]')`, 'the offered move');
+  await request('connection-profiles', { name: 'Late service', adapter: dev.info.adapterType, host: '10.32.0.4', port: 443, environment: 'production', pins: ['b'.repeat(64)], token: randomUUID() });
+  await page.clickText('Move it from Production to Lab…', '#modal');
+  await seen(`document.querySelector('[data-device-line="1"]')?.textContent.includes('Late service')`, 'the reason');
+  assert.match(await text('[data-device-line="1"]'), /The connection "Late service" uses 10\.32\.0\.4 in Production\. Update it before moving/);
+  assert.equal(await page.exists('[data-device-choice]'), false, 'the move is not offered again');
+  assert.equal(await entered(), '10.32.0.4\n10.35.0.0/16');
+  assert.equal(await page.eval(`document.querySelector('${form}-environment').value`), 'lab');
+  assert.equal(await page.eval(`document.activeElement.getAttribute('role')`), 'alert');
+  assert.equal(await page.eval(`document.querySelector('${form}-submit').disabled`), false);
+  await page.key('Escape', 27);
+  await closed();
+  assert.ok(await page.eval(`document.activeElement.matches('[data-add-devices]')`), 'focus returns to the button');
 
   // ---- an entry in use says so, does not move, and is reserved after its removal ----
   await act('move', '10.30.0.0/16', 'production');
@@ -161,6 +208,9 @@ await runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) =
   await page.click('#device-move-form-submit');
   await seen(`document.querySelector('#modal [data-device-lines]')`, 'the refusal');
   assert.match(await text('#modal [data-device-lines]'), /The connection "Edge firewall" uses 10\.30\.4\.4 in Production\./);
+  assert.equal(await page.eval(`document.activeElement.getAttribute('role')`), 'alert');
+  await page.fill('#device-move-form-environment', 'staging');
+  assert.equal(await page.exists('#modal [data-device-lines]'), false, 'another environment clears the refusal');
   await page.key('Escape', 27);
   await closed();
   await act('remove', '10.30.0.0/16', 'production');
@@ -192,7 +242,28 @@ await runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) =
   await closed();
   await act('release', '10.30.0.0/16', 'production');
   await reviewed();
-  await confirm();
+  // The list is current even if the console took the dialog away meanwhile.
+  release = await hold();
+  try {
+    await page.fill('#modal [data-address-password]', admin.password);
+    await page.click('#modal [data-save-address]');
+    await seen(`document.querySelector('#modal [data-device-confirm][aria-busy]')`, 'the pending release');
+    await page.eval('Vernimp.ui.closeModal()');
+  } finally {
+    release();
+  }
   await seen(`!document.querySelector('[data-device-change=release]')`, 'the end of the reservation');
+  await page.rules([]);
+
+  // ---- a paused entry has no access to lose ----
+  const words = await page.eval(`(() => {
+    const host = document.createElement('div');
+    const use = { kind: 'agent', name: 'edge', host: '10.36.0.4', environment: 'lab' };
+    const result = { addresses: ['10.36.0.0/16'], entries: [{ address: '10.36.0.0/16', environment: 'lab', state: 'held' }], lines: [], wide: [], replaces: [], remaining: [], affected: [use], names: [] };
+    Vernimp.ui.put(host, Vernimp.devices.effect(result, 'remove', 'lab'));
+    return host.textContent;
+  })()`);
+  assert.match(words, /Lab has no access to this entry now, because it is paused\./);
+  assert.doesNotMatch(words, /lose access|loses access/);
   phase('change');
 });

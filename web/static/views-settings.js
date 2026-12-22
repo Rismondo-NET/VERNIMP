@@ -1569,6 +1569,35 @@
       <ul class="plain">${group.uses.map(use => html`<li class="break">${use.name} · ${use.kind} · ${use.host}</li>`)}</ul></details>`
       : html`<p class="hint">No saved connections, checks or agents in this environment.</p>`;
   }
+  // Keeps the dialog around a pending change open. An editor locks itself on
+  // form-busy; a plain dialog has no such state. Returns the unlock.
+  function holdOpen(panel) {
+    const path = [];
+    for (let node = panel; node; node = node.parentElement) path.push(node);
+    const busy = (detail) => path.find((node) => node.isConnected)?.dispatchEvent(new CustomEvent('vernimp:form-busy', { bubbles: true, detail }));
+    const dialog = panel.closest('dialog:not(.editor-dialog)');
+    const guard = (event) => {
+      if (panel.isConnected && (event.type === 'cancel' || event.key === 'Escape')) event.preventDefault();
+    };
+    busy(true);
+    if (dialog) {
+      $('#close-modal').disabled = true;
+      dialog.addEventListener('cancel', guard);
+      // Disabling the focused button moves the focus out of the dialog.
+      window.addEventListener('keydown', guard, true);
+    }
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      busy(false);
+      if (!dialog) return;
+      dialog.removeEventListener('cancel', guard);
+      window.removeEventListener('keydown', guard, true);
+      if (panel.isConnected) $('#close-modal').disabled = false;
+    };
+  }
+
   // The Device addresses page passes details: its own review of the change, the
   // button and a way back. It then sits in a dialog instead of a form.
   function reviewDeviceChange(box, view, env, action, addresses, done, current = () => true, from = '', onCancel, details) {
@@ -1625,6 +1654,8 @@
         return;
       }
       save.disabled = cancel.disabled = true;
+      if (back) back.disabled = true;
+      const letGo = holdOpen(panel);
       error.textContent = '';
       let submitted = false;
       let unknown = false;
@@ -1649,7 +1680,12 @@
           panel.removeAttribute('aria-busy');
         }
         toast(move ? `Moved to ${label}.` : allow ? 'Device addresses allowed.' : action === 'release' ? 'Device addresses released.' : 'Device addresses removed.');
-        if (!active()) return;
+        if (!active()) {
+          // The page can still be open without the dialog. Its list has changed.
+          if (details && V.current.name === 'settings-devices') await V.app.reload();
+          return;
+        }
+        letGo();
         box.replaceChildren();
         done(result);
       } catch (e) {
@@ -1666,8 +1702,10 @@
           back?.remove();
         } else password?.focus();
       } finally {
+        letGo();
         save.disabled = !!unknown;
         cancel.disabled = false;
+        if (back) back.disabled = false;
         if (unknown) cancel.focus();
       }
     };

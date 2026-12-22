@@ -84,7 +84,7 @@ func formatNetworks(networks []netip.Prefix) []string {
 func (a Acting) ReviewDeviceAddresses(ctx context.Context, in DeviceAddressReviewQuery) (DeviceAddressReview, error) {
 	out := DeviceAddressReview{Addresses: []string{}, Lines: []DeviceAddressLine{}, Wide: []string{}, Replaces: []DeviceAddressReplaced{},
 		Remaining: []string{}, Affected: []DeviceAddressUse{}, Names: []DeviceAddressUse{}}
-	if err := a.allow(authz.Manage); err != nil {
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return out, err
 	}
 	if err := checkEnvironment(in.Environment); err != nil {
@@ -116,6 +116,9 @@ func (a Acting) ReviewDeviceAddresses(ctx context.Context, in DeviceAddressRevie
 	if len(networks) > deviceChangeLimit {
 		return out, invalid("these ranges need %d networks, and one change can hold %d. Enter fewer ranges", len(networks), deviceChangeLimit)
 	}
+	if err := state.roomFor(in.Action, in.Environment, networks); err != nil {
+		return out, err
+	}
 	out.Addresses = formatNetworks(networks)
 	a.s.deviceImpact(state, in, networks, &out)
 	return out, nil
@@ -139,6 +142,7 @@ func (s *Service) reviewDeviceLine(state deviceState, in DeviceAddressReviewQuer
 	}
 	line.Addresses = formatNetworks(entry.Networks)
 	var overlaps []netip.Prefix
+	split := true // every refusal names what overlaps
 	for _, network := range entry.Networks {
 		if slices.ContainsFunc(earlier, network.Overlaps) {
 			line.Reason = "This repeats or overlaps an earlier line."
@@ -151,6 +155,7 @@ func (s *Service) reviewDeviceLine(state deviceState, in DeviceAddressReviewQuer
 			f := s.deviceRestriction(state, in.Environment, network)
 			reason = f.reason
 			overlaps = append(overlaps, f.overlaps...)
+			split = split && (reason == "" || len(f.overlaps) > 0)
 			if f.moveFrom != "" && len(entry.Networks) == 1 {
 				line.Choices = append(line.Choices, DeviceAddressChoice{Kind: "move", Addresses: []string{value}, FromEnvironment: f.moveFrom})
 			}
@@ -171,6 +176,9 @@ func (s *Service) reviewDeviceLine(state deviceState, in DeviceAddressReviewQuer
 		line.Status = "ready"
 		return line, entry.Networks
 	}
+	if !split || len(overlaps) == 0 {
+		return line, nil
+	}
 	var rest []netip.Prefix
 	for _, network := range entry.Networks {
 		left, err := netguard.WithoutNetworks(network, overlaps, deviceChangeLimit-len(rest))
@@ -179,7 +187,13 @@ func (s *Service) reviewDeviceLine(state deviceState, in DeviceAddressReviewQuer
 		}
 		rest = append(rest, left...)
 	}
-	if len(overlaps) > 0 && len(rest) > 0 {
+	// Offer only what the next review accepts: a part can be an address that is
+	// never listed, or an entry that this environment has already.
+	rest = slices.DeleteFunc(rest, func(part netip.Prefix) bool {
+		_, err := netguard.ParsePrivateNetwork(netguard.FormatEntry(part))
+		return err != nil || s.deviceRestriction(state, in.Environment, part).reason != ""
+	})
+	if len(rest) > 0 {
 		line.Choices = append(line.Choices, DeviceAddressChoice{Kind: "without", Addresses: formatNetworks(rest)})
 	}
 	return line, nil

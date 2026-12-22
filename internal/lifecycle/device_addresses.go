@@ -212,7 +212,7 @@ func (s *Service) deviceState(ctx context.Context, q store.Querier, withUses boo
 	// Only one environment may hold an address, whatever row came first. A row
 	// does not conflict with itself, so it is checked like one that moves.
 	for _, value := range state.order {
-		if e := state.entries[value]; e.state == "allowed" && s.deviceConflict(state, e.env, e.env, e.network).reason != "" {
+		if e := state.entries[value]; e.state == "allowed" && s.deviceOwners(state, e.env, e.env, e.network).reason != "" {
 			return state, errors.New("saved device addresses conflict with server settings")
 		}
 	}
@@ -335,16 +335,12 @@ func (f *deviceFinding) add(network netip.Prefix, format string, args ...any) {
 	f.overlaps = append(f.overlaps, network)
 }
 
-// deviceConflict checks network for env against everything that already owns
-// addresses. An overlap between environments is always a conflict. There is no
-// precedence between a wide and a narrow entry: every row means what it says,
-// and removing a narrow row never hands its addresses to another environment.
-//
-// from is set for a move. The row that moves does not conflict with itself, and
-// a saved use in either environment is a conflict: a machine can change identity
-// when an IP is reused. Never move a saved connection, enrollment, agent, or
-// check along with the address.
-func (s *Service) deviceConflict(state deviceState, env, from string, network netip.Prefix) deviceFinding {
+// deviceOwners checks network for env against the installation, the saved rows
+// and the private certificate authorities. An overlap between environments is
+// always a conflict. There is no precedence between a wide and a narrow entry:
+// every row means what it says, and removing a narrow row never hands its
+// addresses to another environment. The row of network in from is network itself.
+func (s *Service) deviceOwners(state deviceState, env, from string, network netip.Prefix) deviceFinding {
 	var f deviceFinding
 	for _, other := range deviceOrder {
 		for _, installed := range s.Environments.InstalledDevices(other).Networks() {
@@ -375,6 +371,23 @@ func (s *Service) deviceConflict(state deviceState, env, from string, network ne
 			f.add(entry.network, "%s is paused in %s. Review it there first.", value, name)
 		}
 	}
+	for _, value := range s.Environments.PrivateACMEDirectories {
+		// A production network may include the CA, as the installation file
+		// may. The address alone is no device, and no test network holds it.
+		addr, err := netip.ParseAddr(value)
+		if err == nil && network.Contains(addr) && (network.IsSingleIP() || env != store.EnvProduction) {
+			f.add(netip.PrefixFrom(addr, addr.BitLen()), "%s is reserved for a private certificate authority.", addr)
+		}
+	}
+	return f
+}
+
+// deviceConflict adds the saved uses to deviceOwners, for a change. from is set
+// for a move. Then a saved use in either environment is a conflict: a machine can
+// change identity when an IP is reused. Never move a saved connection,
+// enrollment, agent, or check along with the address.
+func (s *Service) deviceConflict(state deviceState, env, from string, network netip.Prefix) deviceFinding {
+	f := s.deviceOwners(state, env, from, network)
 	for _, other := range deviceOrder {
 		if other == env && from == "" {
 			continue
@@ -394,14 +407,6 @@ func (s *Service) deviceConflict(state deviceState, env, from string, network ne
 			} else {
 				f.add(netip.PrefixFrom(addr, addr.BitLen()), "An existing %s uses %s in %s.", use.Kind, addr, where)
 			}
-		}
-	}
-	for _, value := range s.Environments.PrivateACMEDirectories {
-		// A production network may include the CA, as the installation file
-		// may. The address alone is no device, and no test network holds it.
-		addr, err := netip.ParseAddr(value)
-		if err == nil && network.Contains(addr) && (network.IsSingleIP() || env != store.EnvProduction) {
-			f.add(netip.PrefixFrom(addr, addr.BitLen()), "%s is reserved for a private certificate authority.", addr)
 		}
 	}
 	return f
@@ -467,6 +472,28 @@ func (d deviceState) replacedBy(env string, network netip.Prefix) []string {
 		}
 	}
 	return out
+}
+
+// roomFor refuses a change that leaves env with too many active entries. Entries
+// that a new network replaces make room.
+func (d deviceState) roomFor(action, env string, networks []netip.Prefix) error {
+	if action != "allow" && action != "move" {
+		return nil
+	}
+	active := len(d.view.Environments[env].Allowed) + len(networks)
+	for _, network := range networks {
+		if action == "allow" {
+			for _, inside := range d.replacedBy(env, network) {
+				if d.entries[inside].state == "allowed" {
+					active--
+				}
+			}
+		}
+	}
+	if active > deviceAddressLimit {
+		return invalid("allow at most %d addresses and networks in one environment", deviceAddressLimit)
+	}
+	return nil
 }
 
 func (a Acting) deviceAdmin(ctx context.Context, q store.Querier) error {
@@ -637,7 +664,6 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 		group := state.view.Environments[in.Environment]
 		var addresses, reactivated, replaced []string
 		var networks []netip.Prefix
-		active := len(group.Allowed)
 		for i, value := range in.Addresses {
 			network, err := netguard.ParsePrivateNetwork(value)
 			if err != nil {
@@ -656,7 +682,6 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 				if state.entries[value].state == "removed" {
 					reactivated = append(reactivated, value)
 				}
-				active++
 				res, err := tx.ExecContext(ctx, `UPDATE device_addresses SET environment=?,state='allowed'
 					 WHERE address=? AND environment=? AND state IN ('allowed','removed')`, in.Environment, value, in.FromEnvironment)
 				if err != nil {
@@ -669,13 +694,9 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 				if f := s.deviceRestriction(state, in.Environment, network); f.reason != "" {
 					return conflictf("entry %d: %s", i+1, f.reason)
 				}
-				active++
 				for _, inside := range state.replacedBy(in.Environment, network) {
 					if _, err := tx.ExecContext(ctx, `DELETE FROM device_addresses WHERE address=? AND environment=?`, inside, in.Environment); err != nil {
 						return err
-					}
-					if state.entries[inside].state == "allowed" {
-						active--
 					}
 					replaced = append(replaced, inside)
 				}
@@ -698,8 +719,8 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 				}
 			}
 		}
-		if (in.Action == "allow" || in.Action == "move") && active > deviceAddressLimit {
-			return invalid("allow at most %d addresses and networks in one environment", deviceAddressLimit)
+		if err := state.roomFor(in.Action, in.Environment, networks); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE device_address_policy SET revision=?,last_change=? WHERE singleton=1`, store.NewID("net"), change); err != nil {
 			return err
