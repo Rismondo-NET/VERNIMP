@@ -144,6 +144,11 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 	if err != nil {
 		return err
 	}
+	if s.installation {
+		if err := s.describe(ctx, tx, &m, condition); err != nil {
+			return err
+		}
+	}
 	// A stored reading can open a warning for summaries while probes are
 	// stopped. An empty event in that projection leaves the first live
 	// confirmation eligible for routing, even across a restart.
@@ -387,6 +392,14 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	}
 	o.Name = name
 	m.URL = s.link(o)
+	if s.linkHint != "" {
+		if next := tenantNext[code]; next != "" {
+			m.NextAction = next
+		}
+		if slices.Contains(serverPages, route) {
+			route = "alerts"
+		}
+	}
 	if route != "" {
 		m.URL = s.consoleLink(route)
 	}

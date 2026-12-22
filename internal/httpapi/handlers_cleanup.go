@@ -121,11 +121,11 @@ func (s *Server) reauthCleanup(c *call) (int, any, error) {
 	if err := s.as(c).CheckRetention(c.r.Context(), in.Policy, in.Review); err != nil {
 		return failed(err)
 	}
-	f, err := s.federation()
+	f, err := s.console(c).federation()
 	if err != nil {
 		return failed(err)
 	}
-	departure, err := f.StartConfirmation(c.r.Context(), authn.PurposeAdministration, c.user, c.token, in.confirmed())
+	departure, err := s.startConfirmation(c, f, authn.PurposeAdministration, in.confirmed())
 	return s.leaveToConfirm(c, departure, err)
 }
 

@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -33,6 +34,7 @@ var raisedAlerts = map[string][]alertCase{
 	`adcs/issuer.go | "certificate" | conditionIssuance`:                                       {{"certificate", "a", "issuance_failed"}},
 	`app/anchor.go | "system" | ConditionAuditChain`:                                           {{"system", "audit", "audit_chain"}},
 	`app/anchor.go | "tenant" | ConditionTenantAuditChain`:                                     {{"tenant", "tenant-1", "tenant_audit_chain"}},
+	`app/disk_space.go | "system" | cause.DiskSpace`:                                           {{"system", "storage", cause.DiskSpace}},
 	`app/cells.go | "tenant" | cellUnavailable`:                                                {{"tenant", "tenant-1", "tenant_unavailable"}},
 	`app/cells.go | kind | condition`:                                                          {{"tenant", "tenant-1", "device_claimed_by_other_tenant"}},
 	`app/console.go | "system" | ConditionConsoleCertificate`:                                  {{"system", "console", "console_certificate"}},
@@ -267,6 +269,36 @@ func TestConsoleLinkKeepsAnExistingQuery(t *testing.T) {
 	}
 	if got := s.consoleLink("alerts"); !strings.HasSuffix(got, "#alerts?linkHint=tenant+one") {
 		t.Fatal(got)
+	}
+}
+
+// A tenant has no pages for the server itself, so its messages must not link
+// there. The console leaves out the same pages (SERVER_SETTINGS in ui.js).
+func TestTenantAlertLinksOpenInTheTenant(t *testing.T) {
+	s, _, _ := routingFixture(t)
+	s.linkHint = "tenant-one"
+	source, err := os.ReadFile(filepath.Join("..", "..", "web", "static", "ui.js"))
+	checkRouting(t, err)
+	var console []string
+	for _, page := range serverPages {
+		console = append(console, "'"+strings.TrimPrefix(page, "settings/")+"'")
+	}
+	if want := "SERVER_SETTINGS = [" + strings.Join(console, ", ") + "]"; !bytes.Contains(source, []byte(want)) {
+		t.Errorf("the console does not close the same pages: %s", want)
+	}
+	for id, object := range systemObjects {
+		m, err := s.alert(t.Context(), s.db.SQL(), "system", id, cause.ErasureLedgerInvalid, map[string]any{})
+		checkRouting(t, err)
+		want := object[1]
+		if slices.Contains(serverPages, want) {
+			want = "alerts"
+		}
+		if !strings.HasSuffix(m.URL, "/#"+want+"?linkHint=tenant-one") {
+			t.Errorf("%s links to %q", id, m.URL)
+		}
+		if !strings.Contains(m.NextAction, "server administrator") {
+			t.Errorf("%s does not name who can act: %q", id, m.NextAction)
+		}
 	}
 }
 

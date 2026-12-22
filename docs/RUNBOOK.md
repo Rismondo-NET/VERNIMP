@@ -85,15 +85,28 @@ For separate recovery, use **Review delivery and rollback** or open the exact de
 
 An ordinary update keeps the existing single installation, including when upgrading directly from 0.1.36. It does not create a tenant or require another volume. Conversion is a separate, optional maintenance action after setup. It changes how the service starts, updates and backs up its data, so it is outside the setup guide.
 
-1. Sign in as an active VERNIMP administrator with a local account or Microsoft Entra (SAML or OpenID Connect) on a standard managed Linux installation with the updater enabled. Open **Settings → Platform → Tenants**. This check is read-only. If it reports a blocker, follow the suggested step and use **Check again**. Leave an unsupported inventory in single mode. Never clear audit, account or recovery data to qualify.
-2. Make and verify a recovery backup before the maintenance window. Keep it and the matching key safe. Keep an enabled local administrator for recovery. Under **Settings → Tenants**, review the other unexpired sessions by account, sign-in method, sign-in time, last activity and expiry. Idle sessions and closed browsers can still count. Wait for expiry or ask users to save their work, then choose **Sign out all other sessions** and confirm with your password or Microsoft. Your current session stays signed in. If the list changes, choose **Check again** and review it. This does not start conversion or remove accounts. Finish pending maintenance. If asked to sign in again, sign out and back in without enabling optional session confirmations.
+1. Sign in as an active VERNIMP administrator with a local account or Microsoft Entra (SAML or OpenID Connect) on a standard managed Linux installation with the updater enabled. Open **Settings → Platform → Tenants**. This check is read-only. It lists everything in the way at once, with the records concerned, what clears each point and a link to the page for it. Clear them in any order, then use **Check again**. [What the conversion carries over](#what-the-conversion-carries-over) explains what does not matter. Never clear audit, account or recovery data to qualify.
+2. Make and verify a recovery backup before the maintenance window. Keep it and the matching key safe. Keep an enabled local administrator for recovery. The other sessions come last: once nothing else is in the way, review the other unexpired sessions under **Settings → Tenants** by account, sign-in method, sign-in time, last activity and expiry. Idle sessions and closed browsers can still count. Wait for expiry or ask users to save their work, then choose **Sign out all other sessions** and confirm with your password or Microsoft. Your current session stays signed in. If the list changes, choose **Check again** and review it. This does not start conversion or remove accounts. If asked to sign in again, sign out and back in without enabling optional session confirmations.
 3. **Storage defaults to local.** The databases, start records and cold copy can all live inside the container or VM. A complete snapshot restore can roll all three back together. VERNIMP cannot detect this and previously deleted keys or revoked access can reappear. For independent rollback protection choose the [external storage procedure](#linux-supervisor-service) **before** conversion. Never move an existing installation between modes by editing the marker or drop-in.
-4. Choose **Convert to tenants…**, enter the first tenant name and acknowledge the backup and snapshot warning. For Microsoft Entra, confirm with the same account at Microsoft. The confirmation is valid once for that session and name. Confirm promptly so the five-minute proof covers the two-minute handoff. After a refusal, confirm again before resubmitting. Local administrators confirm with their current password. Check the password carefully. A denied login adds audit history which may prevent conversion. Do not retry after an uncertain response.
-5. The running service hands the approved inventory to the installer. Acceptance means processing has begun. Expect downtime. After a successful switch the supervisor starts automatically. Sign back in and check the first tenant under **Settings → Platform → Tenants**. The ordinary update and backup triggers stay disabled. Use the supervised offline procedures below.
+4. Choose **Convert to tenants…**, enter the first tenant name and acknowledge the backup and snapshot warning. For Microsoft Entra, confirm with the same account at Microsoft. The confirmation is valid once for that session and name. Confirm promptly so the five-minute proof covers the two-minute handoff. After a refusal, confirm again before resubmitting. Local administrators confirm with their current password. Do not retry after an uncertain response.
+5. The running service hands the approved inventory to the installer. Acceptance means processing has begun. Expect downtime. The whole change has to end within the two minutes of the approval. The check measures how fast this server reads its database and reports **The conversion would take too long on this server** before anything stops. The same measurement is repeated on the stopped service, right before the point of no return. If it fails there, the service starts again as a single installation with nothing changed. Check again when the server is less busy. After a successful switch the supervisor starts automatically. Sign back in and check the first tenant under **Settings → Platform → Tenants**. The ordinary update and backup triggers stay disabled. Use the supervised offline procedures below.
 
-Existing accounts keep their identities and history. Active local administrators become platform administrators. Other local roles apply to the first tenant. Disabled and retired accounts stay inactive. A disabled local administrator gets no platform membership even if re-enabled later. Conversion carries over the active Microsoft Entra configuration (SAML or OpenID Connect), including app role and group mappings. Entra administrators receive platform access only after a fresh sign-in confirms their administrator role. A changed role, incomplete required claims or a missing account blocks sign-in. Cached group memberships and sessions do not transfer. Finish any pending credential change before converting. Leave LDAP installations in single mode.
+Existing accounts keep their identities and history. Active local administrators become platform administrators. Other local roles apply to the first tenant. Disabled and retired accounts stay inactive. A disabled local administrator gets no platform membership even if re-enabled later. Conversion carries over the Microsoft Entra configuration (SAML or OpenID Connect), including app role and group mappings. A configuration that is switched off stays switched off. Entra administrators receive platform access only after a fresh sign-in confirms their administrator role. A changed role, incomplete required claims or a missing account blocks sign-in. Cached group memberships and sessions do not transfer. Activate or discard a prepared sign-in certificate before converting. Accounts from an earlier Entra directory move without any access. Tenants have no LDAP sign-in. Switch it off and choose **Remove LDAP connection…** in the sign-in settings first. The LDAP accounts then move without any access, and these people need a local or Microsoft Entra account.
 
 Keep a local administrator available. If a migrated role stops matching, check the original role and group assignments in Entra and restore them only if still authorized. Other tenants use their own verified assignments. A denial with reason `tenant_check` means the service could not verify a tenant. Check tenant health, pending work and audit history before a fresh sign-in. The tenant console cannot yet rotate a migrated SAML signing certificate or OIDC client credential. Check expiry before converting and stay in single mode if you need that operation.
+
+### What the conversion carries over
+
+The whole database of the installation becomes the first tenant. Certificates and their keys, internal CAs, ACME accounts and server profiles, connections, saved device addresses with their environment, DNS providers, agents, notifications, templates, teams, MCP tokens, policies and open alerts continue there without a change. The installation keeps its own CA and console certificate, the sign-in configuration, the console addresses and the update settings. Agents keep their enrollment and need no action. A managed certificate that the console uses stays selected and is renewed in the first tenant.
+
+- **History.** Every audit entry moves as it is. The chain is verified against its anchor before the copy and again in the result.
+- **Ended jobs.** Jobs that failed, were cancelled or need attention don’t block the conversion, even when a step has no confirmed result. They arrive in the first tenant in the same state. A change whose result is unknown is never marked as done. Open the job there and check the device before you repeat it. Only work that is still running has to finish first.
+- **Erased keys.** The record of erased keys (`vernimp.db.erasures`) stays beside the database. The first tenant takes it over at its first start and records that in its audit log (`key.erasures_adopted`). If this start is interrupted, the next one finishes the takeover. From then on it belongs to the new tenant identity, so a backup from before the conversion can’t be restored onto that path. Use an empty directory for it. A certificate version whose key was erased converts. A missing key that no record explains is listed as a blocker.
+- **Deleted certificates.** Certificates that were deleted remain in the audit log and don’t matter. If the audit log shows an issued certificate that is gone without a recorded deletion, the check lists it.
+- **Large databases.** There is no fixed size limit, but the change has to end within two minutes. On fast storage that was enough for about 500 MB. If this server is too slow for its database, the check says so and nothing changes. The check also names the free space it needs: about four times the size of the database in the data directory, and about twice its size in `/tmp`, where the backup is unpacked and checked. Both are checked again on the stopped service, right before the point of no return.
+- **Not carried over.** Sessions, unfinished sign-ins, cached group memberships and the setup token end with the conversion.
+
+If the check names a table or a credential that this version does not know, the database was written by another version. Install the current version and check again.
 
 The local installer creates a root-controlled marker at `/etc/vernimp/tenant-local`, start records under `/srv/vernimp`, conversion evidence under `/var/lib/vernimp-conversion` and a private cold copy under `/srv/vernimp-backup`. Allow room for the original, cold copy and staging. Protect the cold copy like a backup and apply your deletion and retention policies to it. For this layout references below to the independent mount and backup volume mean the corresponding local directories, without protection from a rollback of the entire machine.
 
@@ -105,25 +118,64 @@ The Linux entry `tenant-supervisor -config FILE -authority DIRECTORY` requires a
 
 While the service is stopped, run `vernimpd tenant-check-start -config FILE -authority DIRECTORY` under the service identity with the same credential paths and mounts. Exit status zero means the launch record, configured listen address and current first-start or restart evidence passed the supervisor's checks. The command holds the supervisor lock during verification. It leaves the launch record and start receipts available, opens no listener and makes no reservation. Check port availability separately. The supervisor repeats verification on every actual start. If the check fails, keep the service stopped and inspect the original records.
 
-The provisioner supplies a private directory (0700) containing only an empty `supervisor.lock` and the initial `ready.json` (both 0600). The supervisor renames the launch record to `in-use.json` and syncs the directory before starting a child. During normal shutdown it publishes the next record after checking the child's successful exit and the corresponding stop evidence. Treat any leftover `in-use.json` or `next.json` as an interrupted operation. Preserve all records for offline inspection. Never rename a claim back or copy in an older launch record.
+The provisioner supplies a private directory (0700) containing only an empty `supervisor.lock` and the initial `ready.json` (both 0600). The supervisor renames the launch record to `in-use.json` and syncs the directory before starting a child. During normal shutdown it publishes the next record after checking the child's successful exit and the corresponding stop evidence. A leftover `in-use.json` means that the last run did not stop cleanly. The next start of the service handles it as described in [Start after a crash or power loss](#start-after-a-crash-or-power-loss). Never rename a claim back, delete a record or copy in an older launch record.
 
 During a supervised stop, an active tenant can retain queued jobs and retries or polls with a matching schedule. A known retry or waiting step can remain after a job is parked, failed or cancelled. It does not schedule another attempt. An open ACME order may remain with its queued or parked issuance job and already created DNS records. TXT records can stay visible while the server is offline and authorizations may expire. Check the order and approvals on return. Do not start a second issuance to clear a pending operation. Suspension and ordinary registry reload still require idle tenants.
 
 If publication was interrupted after a clean stop, keep the service stopped and exclude concurrent maintenance. Verify the independent mount and preserve the original evidence. Only when the authority directory contains exactly `supervisor.lock`, `in-use.json` and `ready.json`, run `vernimpd tenant-finalize-stop -config FILE -authority DIRECTORY` on Linux with the original absolute paths and matching binary. This command checks the already published successor against the claim, the immediately preceding entry in the independent history and the stopped databases. On success it removes only the old claim. Start the supervisor separately.
 
-If verification fails, the result is uncertain. Inspect the directory again before taking any action. A lone claim, a staged `next.json` or a pending local stop cannot establish that the service exited cleanly. Leave those installations offline. Do not retry the command or delete evidence by hand.
+If verification fails, the result is uncertain. Inspect the directory again before taking any action. A lone claim, a staged `next.json` or a pending local stop cannot establish that the service exited cleanly. Do not retry the command or delete evidence by hand. Start the service instead: it verifies the databases itself.
 
-Before stopping the supervisor, check all tenants for running jobs, unresolved effects, orders being created or finalized, pending worker operations and DNS cleanup. These can prevent the next launch record even during a normal stop. Do not rotate the installation key during supervised operation. The existing stop history requires the original key version. Send SIGTERM to the supervisor and allow the child to drain. After a crash, forced stop or power loss, a lone `in-use.json` blocks restart. Never manufacture a successor or reuse a claim. Windows refuses this entry before claiming a launch record.
+Before stopping the supervisor, check all tenants for running jobs, unresolved effects, orders being created or finalized, pending worker operations and DNS cleanup. These can prevent the clean stop record. The next start then takes the longer way of a start after a crash. Do not rotate the installation key during supervised operation. The existing stop history requires the original key version. Send SIGTERM to the supervisor and allow the child to drain. Never manufacture a successor or reuse a claim. Windows refuses this entry before claiming a launch record.
+
+#### Start after a crash or power loss
+
+The installed service comes back by itself after a crash, a forced stop, an out-of-memory kill, a restart of the machine or a power loss. Nothing has to be entered. Before it opens the console it checks:
+
+- the stop and start records against their independent history,
+- every database for integrity, schema, role, tenant, installation and key,
+- every audit chain against the audit head stored outside the database, and
+- that no database is older than the last state the service recorded. A database that was rolled back or swapped is refused.
+
+A delivery, order or other step that was running keeps its unknown outcome. The service checks it with the system it was sent to and does not repeat it blindly. The audit log of the platform records `service.recovered`.
+
+The checks read every database completely, so a large installation needs longer. Allow free space for one more copy of all databases. The start has a limit of 30 minutes.
+
+systemd starts the service again 15 seconds after a failure, at most five times in one hour. After that the unit stays stopped. Read the reason, correct it and start it again:
+
+```sh
+journalctl -u vernimpd.service -n 50 --no-pager
+systemctl reset-failed vernimpd.service
+systemctl start vernimpd.service
+```
+
+The line `the tenant service did not start` names the reason. If it concerns the platform database, the start records or the installation key, the whole service stays closed. The same applies to `a verified database could not be closed`, even if only one tenant's file can't be written: the service then can't tell which later state of that file is genuine. Check the disk, its free space and the permissions of the files in the database directory, then start the service again. Keep all files as they are. Never replace a database with an older copy to get past the check.
+
+An installation that was converted with an earlier version starts this way as soon as the new version runs. Its unit gets the automatic restart when the [tenant upgrade](#upgrade-the-installed-tenant-service) is confirmed.
+
+What the check cannot see: a rollback of the whole machine together with `/srv/vernimp`, and changes from the last moments before the crash. The service records the audit heads about 50 milliseconds after a change. A copy that lacks only changes from that moment, or only changes that write no audit event, is accepted after a crash.
+
+#### A tenant stays closed after a start
+
+If only one tenant fails its checks, that tenant stays closed and the others work. Platform administrators see the banner **Tenant is closed** after they sign in or reload the console. **Settings → Tenants** shows the status **Closed** with the reason, for example a missing file, a failed integrity check or a database older than the last recorded state. Every page of the closed tenant, and an attempt to switch to it, shows the same reason. The alert **Tenant is closed** appears in every tenant, but only to platform administrators, and goes to the [channels of the installation](#alerts-about-the-whole-installation). Users who are not platform administrators only learn that the tenant is closed and whom to ask. A user whose only tenant is closed cannot sign in. In the API, these requests answer 503 with the code `tenant_closed`.
+
+1. Do not delete, rename or replace files yet. Copy the tenant's database, its `-wal` file, its audit head file and, if present, its record of deleted keys (`.erasures`) to a protected place.
+2. Correct the reason named in the alert. Put a missing or misplaced file back where it was. Check the storage if the integrity check failed. If the reason names the record of permanently deleted keys, put back the current `.erasures` file of this tenant. Never use an older one, create an empty one or remove it: the tenant stays closed so that deleted keys cannot come back unnoticed.
+3. Restart the service with `systemctl restart vernimpd.service`. The tenant opens and the alert closes when all checks pass.
+
+While a tenant is closed, the service cannot write a clean stop record. Its next start checks everything again. Changing the console address and tenant upgrades are refused until the tenant is open. This version has no command to replace a closed tenant with an older backup.
 
 #### Recover an idle checkpoint after a hard stop
+
+A normal start does this by itself. Use the command only to prepare the start records while the service stays stopped, for example before an export.
 
 Before maintenance, a platform administrator can read `recoveryCheckpoint` from `GET /api/v1/tenants`. The installed supervisor reports `published` after recording an idle image, `pending` when no current checkpoint has been confirmed, and `blocked` on a storage failure. This observation can change immediately. The service logs a warning after a minute without observing publication. Check running work, file sizes and the external mount. Use a clean stop even when the last observation was `published`.
 
 The service waits up to three seconds for each live publication or invalidation. Failure blocks further commits and initiates shutdown. An underlying filesystem operation may still be outstanding. Verify that every process has exited and storage has settled before examining the independent records. Never resume VM memory snapshots. Rolling back both the evidence and the VM defeats the protection.
 
-The installed Linux service can record an authenticated checkpoint under `/srv/vernimp/records` while the installation is idle. It covers the current claim, platform, every registered tenant, database images including committed WAL pages and audit anchors. Database files and WAL stay inside the VM. The service invalidates the checkpoint before a database commit. A failed invalidation blocks commits. The last clean start record alone cannot prove that a later deletion survived a VM restore.
+The installed Linux service can record an authenticated checkpoint under `/srv/vernimp/records` while the installation is idle. It covers the current claim, platform, every registered tenant, database images including committed WAL pages, audit anchors and each tenant's record of deleted keys. Database files and WAL stay inside the VM. The service invalidates the checkpoint before a database commit. A failed invalidation blocks commits. An exact checkpoint also proves that nothing changed after it. Without one the start uses the recorded audit heads.
 
-Stop and fence the entire service, including any previous VM and child process. Exclude all other writers and preserve the original files. Verify the independent mount and the matching binary and credentials. Only proceed with exactly `supervisor.lock` and `in-use.json` in the authority directory. The offline unit checks the current independent receipt, replays each WAL into a private copy on the data volume and compares the complete image before checkpointing originals. Allow space for the largest database and its WAL. The current limit is 64 MiB per database image and per sidecar.
+Stop and fence the entire service, including any previous VM and child process. Exclude all other writers and preserve the original files. Verify the independent mount and the matching binary and credentials. Only proceed with exactly `supervisor.lock` and `in-use.json` in the authority directory. The offline unit checks the current independent receipt, replays each WAL into a private copy on the data volume and compares the complete image before checkpointing originals. Allow space for the largest database and its WAL. There is no fixed size limit.
 
 ```sh
 systemd-run --wait --collect --unit=vernimp-tenant-recover.service \
@@ -132,7 +184,7 @@ systemd-run --wait --collect --unit=vernimp-tenant-recover.service \
   -- /opt/vernimp/current/vernimpd tenant-recover-stop
 ```
 
-Require exit status zero and a new `ready.json` with no outstanding claim before starting the service separately. The command cannot recover an unconfirmed change. A crash during work, after invalidation but before a fresh checkpoint, or with a pending deletion ledger can leave no usable receipt. If recovery is interrupted after recording the stop but before publishing its successor, the pending history entry alone cannot authorize startup. Keep the installation offline on refusal. Preserve any partial publication and confidential `.vernimp-recovery-*` directories for inspection. Never fall back to an older checkpoint or copy a database over a mismatch.
+Require exit status zero and a new `ready.json` with no outstanding claim before starting the service separately. The command cannot recover an unconfirmed change. A crash during work, or after invalidation but before a fresh checkpoint, can leave no usable receipt. If recovery is interrupted after recording the stop but before publishing its successor, the pending history entry alone cannot authorize startup. If the command refuses, start the service: it uses the longer check described above. Preserve any partial publication and confidential `.vernimp-recovery-*` directories for inspection. Never fall back to an older checkpoint or copy a database over a mismatch.
 
 #### Restore one running tenant
 
@@ -156,9 +208,11 @@ systemd-run --wait --collect --unit=vernimp-tenant-export.service \
   -- /opt/vernimp/current/vernimpd tenant-export-stop -copy stop-1
 ```
 
-Require exit status zero. The export contains the platform, a separate database per tenant, their audit anchors and a stop digest. Protect the entire set as confidential. It contains session and directory data. The digest helps identify a copy. Only the independent external history authorizes its use.
+Require exit status zero. The export contains the platform, a separate database per tenant, their audit anchors, the record of deleted keys of each tenant that has one, and a stop digest. Protect the entire set as confidential. It contains session and directory data. The digest helps identify a copy. Only the independent external history authorizes its use.
 
-If exactly one database or audit anchor is absent before the next start, the matching export can supply it. Preserve all remaining files. Never delete or rename a damaged file to make it qualify. Check for storage faults first. Use the same name as for export.
+After the copy is checked, the export leaves its time in `copy.json` beside the start records. The next start of the service reads it and counts the age of the backup from there. An export that fails leaves no time. If `copy.json` is damaged or belongs to another installation, the service starts, logs `the record of the last installation export cannot be used` and does not count that copy.
+
+If exactly one database, audit anchor or record of deleted keys is absent before the next start, the matching export can supply it. Preserve all remaining files. Never delete or rename a damaged file to make it qualify. Check for storage faults first. Use the same name as for export.
 
 ```sh
 systemd-run --wait --collect --unit=vernimp-tenant-repair.service \
@@ -167,7 +221,7 @@ systemd-run --wait --collect --unit=vernimp-tenant-repair.service \
   -- /opt/vernimp/current/vernimpd tenant-repair-stop -copy stop-1
 ```
 
-The `-copy` option refuses more than one missing file. If several databases or audit anchors are absent, inventory the loss first. Confirm the original directories, lock files, independent history, installation key, conversion evidence and mounts are intact. Reserve enough space to stage all missing files. Keep the service fenced. To supply all absent files from the same confirmed stop, use the following command.
+The `-copy` option refuses more than one missing file. If several of these files are absent, inventory the loss first. Confirm the original directories, lock files, independent history, installation key, conversion evidence and mounts are intact. Reserve enough space to stage all missing files. Keep the service fenced. To supply all absent files from the same confirmed stop, use the following command.
 
 ```sh
 systemd-run --wait --collect --unit=vernimp-tenant-repair.service \
@@ -196,9 +250,9 @@ systemctl is-active vernimp-updater.path vernimpd-backup.timer
 
 Verify readiness and check the next backup and update check. If conversion might have started, keep maintenance stopped and preserve the files for offline inspection.
 
-Complete administrator creation and stop at the sign-in screen. Do not sign in or start the setup guide. Check for pending work and follow the shutdown procedure below. Preserve an independently verified offline copy of the stopped database and anchor and separately protect the key. An ordinary backup command records an event and can disqualify this source. Select the `first` profile. If an update check, backup or sign-in has already happened, preserve the history and check eligibility before proceeding.
+Complete administrator creation and stop at the sign-in screen. Check for pending work and follow the shutdown procedure below. Preserve an independently verified offline copy of the stopped database and anchor and separately protect the key.
 
-Permanent certificate deletion is available only in combined mode. Tenant mode refuses both the confirmation and the deletion request. A pending deletion ledger also prevents a confirmed restart. Never remove a ledger to clear a refusal.
+Permanent certificate deletion works in tenant mode with the same confirmation as an approval. Each tenant has its own record of deleted keys next to its database, with `.erasures` added to the database name; see [Certificate key erasure](#certificate-key-erasure). A clean stop and an idle checkpoint record its exact content, and an upgrade carries it over. After a crash the start checks it against the tenant's database and audit history and finishes a deletion that was interrupted. If the record is missing, older than its database, damaged or from another tenant, [only that tenant stays closed](#a-tenant-stays-closed-after-a-start). Never remove a record to clear a refusal.
 
 Prove conversion and recovery with synthetic data before scheduling the outage. Leave the base service unchanged on combined installations. The installer offers an explicit `tenant-service` command for the standard Linux layout. It requires an intact installed stable release matching the recorded manifest, the `vernimp` account, the default database and credential paths, and no existing service overrides. Keep the ordinary updater, scheduled backup and restore units disabled for the split installation. They cannot maintain the complete set of tenant databases and independent records.
 
@@ -211,7 +265,7 @@ To abandon a failed conversion, keep all services and triggers stopped. Preserve
 If conversion stopped after admission but you can independently establish that no tenant service has ever started, you can recover to **combined restore quarantine**. Fence the original host against startup. If the launch history is uncertain, keep both copies offline. The migration archive contains an open order and cannot be used for this procedure.
 
 1. Use a separate isolated recovery host with the same release and the matching original key. Verify the pre-admission cold copy against the independent records made before approval. It contains an active session. Never serve it directly.
-2. Copy both `database` and `database.audit-anchor` into an empty private working directory. Compare both files byte for byte with the protected originals. In a separate working configuration set `database` to the absolute path of the copied database and `kek_file` to the protected key file. Use the original key version. Never operate on the only copy.
+2. Copy `database`, `database.audit-anchor` and, if present, `database.erasures` into an empty private working directory. Compare them byte for byte with the protected originals. In a separate working configuration set `database` to the absolute path of the copied database and `kek_file` to the protected key file. Use the original key version. Never operate on the only copy.
 3. Run `vernimpd backup -config WORK_CONFIG -out EMPTY_ARCHIVE_DIRECTORY`. This changes the working copy. Use only its newly verified archive. Provide a recovery configuration pointing to a fresh empty destination with the matching key, key source and service user. Run `vernimpd restore -config RECOVERY_CONFIG -from ARCHIVE`.
 4. Verify the installation ID, combined role, empty conversion register, zero sessions, restore audit event and open restore quarantine. If any check fails, leave the destination offline. Follow the ordinary restore review before enabling access. Reconcile all later operations and key deletions first.
 
@@ -227,9 +281,9 @@ The mount root must be owned by root, traversable by the service account and fre
 
 Provide a protected, writable temporary filesystem for the backup restore rehearsal. Check available capacity for a full restore. The controller tests temporary file creation, sync and cleanup before login and after confirmation, including in `/tmp` for the isolated writer. The test reserves no space. Keep the installation stopped if storage fails later.
 
-Run `vernimpd tenant-prepare -config FILE -root /srv/vernimp -cold DIRECTORY -profile first` as the service account. Use absolute paths throughout. Select `first` only after bootstrap and before the first local sign-in. Select `existing` for one of the eligible signed-out histories described below. The command never switches profiles automatically.
+Run `vernimpd tenant-prepare -config FILE -root /srv/vernimp -cold DIRECTORY -profile first` as the service account. Use absolute paths throughout. `-profile existing` is also accepted and means the same.
 
-For an installed conversion, mount the separate backup volume described above and use a new empty private directory directly under `/srv/vernimp-backup` (for example `/srv/vernimp-backup/before-conversion`). Verify a separate pre-login backup and fence other writers first. The installation key stays with systemd. The standard service credential exists only while its unit is running. Use the fixed transient unit below as root, replacing `DIRECTORY` with the protected cold-copy directory and selecting the intended profile. The process runs as the service account. Never copy the installation key into that account's home directory or change its permissions.
+For an installed conversion, mount the separate backup volume described above and use a new empty private directory directly under `/srv/vernimp-backup` (for example `/srv/vernimp-backup/before-conversion`). Verify a separate pre-login backup and fence other writers first. The installation key stays with systemd. The standard service credential exists only while its unit is running. Use the fixed transient unit below as root, replacing `DIRECTORY` with the protected cold-copy directory. The process runs as the service account. Never copy the installation key into that account's home directory or change its permissions.
 
 ```sh
 systemd-run --pty --wait --collect --unit=vernimp-tenant-prepare.service \
@@ -239,8 +293,8 @@ systemd-run --pty --wait --collect --unit=vernimp-tenant-prepare.service \
   -config /etc/vernimp/vernimpd.json -root /srv/vernimp -cold DIRECTORY -profile first -installed
 ```
 
-1. Type `OPERATE` after verifying exclusive access, independent storage and the backup. For an isolated rehearsal omit `-installed` and type `REHEARSE` instead. Enter the local administrator name, the new tenant name and the password at the terminal. Repeat the password to catch typing errors. Mismatched entries are discarded before authentication. **A matching pair of incorrect passwords can permanently disqualify this copy from both profiles.** A denial is an audit event outside the supported history. Never remove the event.
-2. The login is audited. The controller closes the writer, checks the audit anchor and creates an exclusive copy of the database and anchor under the same lock. Protect this copy as live session data. Verify both files independently against the stopped source before typing `CHECKED`. The entire command has a twelve-minute limit. Reserve the last two minutes for the conversion.
+1. Type `OPERATE` after verifying exclusive access, independent storage and the backup. For an isolated rehearsal omit `-installed` and type `REHEARSE` instead. Enter the local administrator name, the new tenant name and the password at the terminal. Repeat the password to catch typing errors. Mismatched entries are discarded before authentication. A matching pair of incorrect passwords stops the command before the conversion. The denial stays in the history. Never remove the event.
+2. The login is audited. The controller closes the writer, checks the audit anchor and creates an exclusive copy of the database and anchor under the same lock. Protect this copy as live session data. When the source has a record of erased keys, the copy also contains `database.erasures`. Verify every file independently against the stopped source before typing `CHECKED`. The entire command has a twelve-minute limit. Reserve the last two minutes for the conversion.
 3. Compare the installation, administrator, tenant, audit head and operation with the intended change. Type the displayed plan-specific confirmation, enter the current password again and repeat it. The plan lasts at most two minutes within the overall limit. Enter alone cancels the conversion.
 4. Exit status zero means the first launch was verified and published. The service remains stopped. Verify the independent history and use `tenant-check-start` before starting the service. In a standard installation use the installer's automatic check or the transient check unit described below so the credential is available.
 
@@ -252,7 +306,7 @@ Check that the only start command runs `tenant-supervisor`, the pre-start comman
 
 For the interrupted publication case described above, use `systemd-run --wait --collect --unit=vernimp-tenant-finalize.service -p User=vernimp -p Group=vernimp -p UMask=0077 -p LoadCredential=kek:/etc/vernimp/kek -- /opt/vernimp/current/vernimpd tenant-finalize-stop -config /etc/vernimp/vernimpd.json -authority /srv/vernimp/authority`. This cannot recover an unconfirmed stop. For a separate offline check use the same command with `vernimp-tenant-check.service` and `tenant-check-start`. The transient unit paths identify temporary copies of the service credential. All durable records remain bound to the regular service.
 
-Stop the service through systemd. The unit signals the supervisor first and allows 330 seconds for the child to drain and the supervisor to verify the stop. Confirm a clean exit and a fresh launch record before starting again. On any failure leave the service stopped and preserve both storage locations. Removing the drop-in cannot undo conversion.
+Stop the service through systemd. The unit signals the supervisor first and allows 330 seconds for the child to drain and the supervisor to verify the stop. Confirm a clean exit and a fresh launch record before maintenance. Without them, preserve both storage locations and start the service: it follows [Start after a crash or power loss](#start-after-a-crash-or-power-loss). Removing the drop-in cannot undo conversion.
 
 #### Upgrade the installed tenant service
 
@@ -305,15 +359,11 @@ The supervisor refuses to start the whole platform if its audit log contains `di
 
 Ordinary startup refuses a combined database with a recorded tenant conversion attempt, even if the attempt appears terminal. The supervisor also refuses an activated migration platform without coordinator verification. A recorded intent, a backup, or a completed database row alone does not establish a safe restart. Keep the service stopped, preserve the original files, sidecars, audit anchors, staging directory, backup and coordinator records together, and escalate for offline inspection. Do not clear the register, remove files or repeat the conversion. No installed recovery command is available yet.
 
-The conversion supports a new installation at the first administrator sign-in and a separate, explicitly selected profile for an existing installation. Both require an active local administrator and a fresh password check. Additional accounts are supported in the existing installation profile. The existing installation may have completed local sign-in and sign-out cycles and unchanged local teams created with that administrator as the sole manager. Only empty profile assignments are supported.
+The conversion supports a new installation and one that has been in use, with the same checks as [in the console](#what-the-conversion-carries-over). It requires an active local administrator and a fresh password check. All other accounts must be signed out. Conversion does not issue, renew or deploy a certificate. After starting, compare the certificates and bindings in the first tenant with the inventory from before, and check the jobs and audit history before permitting unattended delivery.
 
-For an existing installation, choose `-profile existing` after draining work and signing out. Manual certificates require the original requests, uploaded chains, matching key custody and audit history. Configure the original issuers in `issuing_ca_trust_anchors` under `lab`, `staging` or `production` as hexadecimal SHA-256 fingerprints of their public key information (SPKI). An unknown issuer is insufficient for a production import. The check verifies the chain at upload time. It does not assert current validity or deployment.
+Prepare and verify an independent cold copy with the service stopped before conversion. A regular backup records a backup event. Never remove records to qualify. If rejected before sign-in, keep the installation in combined mode. After any sign-in attempt follow the interruption procedure above.
 
-The existing profile also checks ACME accounts, completed orders, certificate versions, keys, consumer bindings, jobs, deliveries and approvals against the recorded inventory. Complete or resolve pending work first. Only matching standing renewal grants survive with their original scope. Conversion does not issue, renew or deploy a certificate. After starting, compare the certificates and bindings in the first tenant with the reviewed inventory. Check the jobs and audit history before permitting unattended delivery.
-
-Prepare and verify an independent cold copy with the service stopped before conversion. A regular backup records a backup event. An unsupported event, password denial, directory identity or incomplete inventory can disqualify the source. Never remove records to qualify. If rejected before sign-in, keep the installation in combined mode. After any sign-in attempt follow the interruption procedure above.
-
-The external audit anchor must match the current head at preview and admission. The migration reader reserves 315 bytes within the 64 KiB limit for the three subsequent checkpoints. Do not truncate an anchor to make it fit. The existing installation profile rechecks team history before reserving work and on the database snapshot used for the archive.
+The external audit anchor must match the current head at preview and admission. It is read as a stream with a limit of 64 MiB. Never truncate an anchor.
 
 Before admission, an intact anchor may lag behind the verified audit log. If no migration has started and the only issue is a lagging anchor, an orderly shutdown of the original combined service can record the current head. Verify the result offline. If the last line is incomplete, keep the service stopped and preserve the evidence for investigation. Starting the service can append to the damaged line.
 
@@ -361,7 +411,7 @@ Ordinary installations use one combined database. Supervised Linux installations
 
 In a split fixture, a platform administrator can read `GET /api/v1/tenants` to inspect registry IDs, names and states. A tenant administrator does not gain this permission by administering a tenant. Registry state does not establish availability: check platform alerts for a failed cell. Use the session's permitted tenant IDs, not the registry, to choose a destination.
 
-In **Settings → Platform → Tenants**, a platform administrator can create a tenant with a unique display name, an existing enabled local administrator's username and an explicit backup retention period (0–36500 days). `POST /api/v1/tenants/create` grants that account administration of the new tenant, not platform administration. No private network ranges or directory grants are added. The registry shows `active` after commit. On the supervised service, allow the supervisor to verify a clean stop and start the next generation before entering the new tenant. Follow the service procedure above. Do not start a child by hand. Check availability and the assignment separately. If the outcome is uncertain, inspect the registry and `tenant.created` platform audit event before another attempt. Never attach an unregistered directory or reuse its ID.
+In **Settings → Platform → Tenants**, a platform administrator can create a tenant with a unique display name, an existing enabled local administrator's username and an explicit backup retention period (0–36500 days). `POST /api/v1/tenants/create` grants that account administration of the new tenant, not platform administration. No private network ranges or directory grants are added. See [What works only in the first tenant](#what-works-only-in-the-first-tenant) before you create one. The registry shows `active` after commit. On the supervised service, allow the supervisor to verify a clean stop and start the next generation before entering the new tenant. Follow the service procedure above. Do not start a child by hand. Check availability and the assignment separately. If the outcome is uncertain, inspect the registry and `tenant.created` platform audit event before another attempt. Never attach an unregistered directory or reuse its ID.
 
 In **Settings → Platform → Tenants**, review upcoming expirations before choosing **Suspend**. Only another non-default, healthy and idle tenant can be suspended. Suspension stops automatic renewals and ends that tenant's sessions; it does not revoke certificates or delete backup archives. If work is pending, let it settle and check the registry again. **Reactivate** updates the registry only. Wait for the next verified generation under the supervisor before using the tenant. Check alerts and verify access and renewal schedules with a fresh sign-in. Previous sessions do not return.
 
@@ -373,7 +423,7 @@ For backup retention, read `backupRetentionDays` from the registry. Zero means n
 
 A split fixture must already have an active platform beside the configured database, a default registry entry, and previously provisioned tenant files, keys and audit evidence. The split opener does not provision, migrate or repair these files. A failed platform check stops startup. For a failed cell, look for the platform alert `tenant_unavailable`. Check the registry generation and installation link, the matching key and database, and the last trusted audit head. Restore a verified matching set offline, then restart to retry. Do not remove the anchor, replace keys or reissue a certificate to clear the alert. Healthy cells continue independently. A successful reopen closes that alert.
 
-The split harness supports local sign-in and selected session APIs. For supported worker operations, see [Agents in split installations (test configuration only)](#agents-in-split-installations-test-configuration-only). The harness refuses mixed confirmation transactions, CSR signing and directory sign-in. Non-default tenants do not inherit private resolver settings, lab or private CA exceptions, or platform-only capabilities. An empty network assignment grants no private range. A device claim conflict stops delivery; investigate the platform alert rather than retrying against another tenant.
+The split harness supports local sign-in and selected session APIs. For supported worker operations, see [Agents in split installations (test configuration only)](#agents-in-split-installations-test-configuration-only). The harness refuses directory sign-in. Approvals and other confirmed actions follow [Confirming approvals in tenant mode](#confirming-approvals-in-tenant-mode). For accounts, tokens and public addresses see [Daily work in tenant mode](#daily-work-in-tenant-mode). Non-default tenants do not inherit private resolver settings, lab or private CA exceptions, or platform-only capabilities. An empty network assignment grants no private range. A device claim conflict stops delivery; investigate the platform alert rather than retrying against another tenant.
 
 In a prepared test fixture, sign-in selects the last tenant entered if still allowed, otherwise the first active assignment by ID. Read `GET /api/v1/session` to get `activeTenantId` and the permitted `tenantIds`. A platform administrator can enter every active tenant. Keep the ID the tab loaded and send it as `X-VERNIMP-Tenant` on authenticated reads and writes, in addition to the normal CSRF header on writes. This header can only refuse a request.
 
@@ -394,9 +444,9 @@ On `409 tenant_changed`, discard the old form and reload. Do not retry it with a
 
 These are not setup options. The harness needs a prepared platform index and cell data. Installed systems keep their existing URLs, clients, tokens, metrics and message links.
 
-- **MCP:** `POST /mcp` uses the bearer digest, never a tab or query parameter. Provision a local account, cell credential and matching route in the fixture. The cell checks its enabled setting, token and team grants; the platform checks current sign-in policy and membership. Missing, revoked, expired and unroutable credentials give the same 401. Only permitted reads are offered. Directory tokens, host tools, mutations and token creation are unavailable.
+- **MCP:** `POST /mcp` uses the bearer digest, never a tab or query parameter. An administrator of the tenant creates the token in the console, which publishes its route. The cell checks its enabled setting, token and team grants; the platform checks current sign-in policy and membership. Missing, revoked, expired and unroutable credentials give the same 401. Only permitted reads are offered. Directory tokens, host tools and mutations are unavailable.
 - **ACME and public files:** Use the profile directory URL and the published HTTP `.crt` and `.crl` URLs as issued. A missing or misrouted profile, account, order, challenge or CA generation gives 404. Non-default cells cannot validate proofs: the validator requires private destinations and there is no tenant grant for that purpose. Do not grant another kind of network access to work around this.
-- **Index provisioning and recovery:** Cell creation APIs do not publish routes. Before using a new profile or issuer, the fixture must register the digest of its server-generated ID under `acme_profile` or `issuing_ca` respectively. Without a matching route the public URL returns 404. For a mismatch, stop the fixture and reconcile the platform index offline against verified cell ownership. Never redirect a conflicting entry, repeat issuance or recreate a CA to repair the index. There is no automatic rebuild.
+- **Index and recovery:** Creating a profile, an issuing CA or a token publishes its address in the platform index before the object exists. Each start compares the index with the tenant's objects, adds what is missing and removes what no longer exists. An entry that belongs to another tenant is never redirected: the address stays with its owner, the tenant stays closed and the platform alert `tenant_unavailable` opens. Never repeat issuance or recreate a CA to repair the index.
 - **Metrics:** A separately provisioned platform scrape credential enables `GET /metrics`. Cell and combined scrape tokens do not apply. Only `vernimp_active_tenants` is exposed, a label-free count of active registry entries, not a health check. Tenant sessions cannot change the scrape credential.
 - **Heartbeat:** Check heartbeat status and network permissions in the affected cell. Its endpoint, schedule and results are independent of other cells.
 - **Message links:** The fragment carries an opaque `linkHint`. After sign-in, pass it to `GET /api/v1/session?linkHint=…` to obtain `linkTenantId` for a current assignment. Unknown and inaccessible hints return the same 404. If that ID differs from the active tenant, ask before switching using the normal session switch above. Never open the object in the old tenant. The harness provides the API, not a browser switch prompt.
@@ -422,11 +472,28 @@ Disabling, retiring or removing global administrator access revokes unused singl
 
 Restoring global administrator access closes the account's outstanding review alerts. It does not restore revoked approvals, sessions or tokens.
 
+## Recover administrator access
+
+Use this when no local administrator can sign in. It works in combined and tenant installations and needs root access to the server. The service must be running and is not restarted.
+
+1. In a private root terminal on the server, run the following command with your installation's configuration file. It refuses to write to a pipe or file.
+
+   ```sh
+   /opt/vernimp/current/vernimpd admin recover -config /etc/vernimp/vernimpd.json
+   ```
+
+2. Copy the code. It works once within 15 minutes and is not shown again. A second call replaces the first code.
+3. On the console's sign-in page open the sign-in with a name and password, then choose **Recover administrator access**. Enter the code, the user name of an enabled local administrator and a new password of at least 12 characters. In a tenant installation this is a platform administrator.
+4. Sign in with the new password. If the user name was wrong, the page lists the enabled local administrators and the code stays valid.
+
+All sessions and MCP tokens of that account end. In a tenant installation the tokens end in every tenant: at once in the open ones, and at the next start in a tenant that is suspended or closed. If an open tenant cannot do it, the recovery still succeeds and the service log says `a tenant did not end the MCP tokens of a recovered administrator`. VERNIMP refuses these tokens at once. The next start of that tenant ends them for good; a suspended tenant starts when you resume it. An update from a version that did not record when a token was created can also end tokens of accounts whose password, role or status has changed. Create these tokens again. The audit log records `user.recover` with the operating system account that ran the command. The code is stored only as a digest in `admin-recovery.json` beside the database and is removed before the password changes. If that change fails, create a new code. The command does not enable a disabled account and does not change Microsoft or LDAP accounts.
+
 ## Agents in split installations (test configuration only)
 
 Combined installations keep their current listener, enrollment codes, installed identities and update protocol. Do not reinstall agents. The following only applies to the separate platform and tenant databases; it is not an activation procedure.
 
 - Create the code and confirm the pending key fingerprint in the intended tenant under **Hosts**. Adoption without a code is disabled for all split tenants. Non-default agents require a direct connection from a private device address permitted for that tenant and environment. Do not use a relay, proxy, address translation or a host on the server itself. If local interface addresses cannot be determined, non-default enrollment is refused.
+- Inspect a host, change its display name or Windows roles, store a PKCS#12 password and switch it between **Inspect only** and delivery under **Hosts** in its own tenant. Allowing delivery on a production host needs a single-use approval from an administrator of that tenant. Agent downloads are the same release for every tenant. An administrator of any tenant can download them.
 - On an interrupted enrollment, check the tenant's pending hosts before issuing a replacement code. Restart repairs the index from committed cell records. Retry collection with the original receipt within 24 hours. A lost one-time code cannot be displayed again; retire an unused bulk code. Never copy an identity or edit routing rows to move a host.
 - A suspended, deleted or unavailable tenant cannot use the channel. Check tenant availability and the platform tenant alert before replacing credentials. After restart, obtain a new device request code from the agent. Requests and update offers belong to the host's tenant. Production update halts apply locally; a platform halt on the same version and digest also blocks production offers and downloads. A tenant cannot clear a platform halt.
 
@@ -1148,6 +1215,17 @@ A managed update holds new work, drains active operations, stops the server, tak
 - **Database changes after 0083.** Before upgrading, verify a backup and access to the matching keys and binaries. Migrations 0085 through 0093 add delivery holds, notification routing, request tracking, certificate revisions, binding switches, revocation records and indexes. Numbers 0084 and 0091 are unused. The upgrade records the existing destinations for pending deliveries without a plan. Reconcile all external changes, especially revocations and unresolved orders, before resuming from a restored backup.
 - **Manual downgrade.** This release upgrades the database to schema 0103. Version 0.1.36 supports schema 0094. Do not run an older server in place. Use a compatible backup taken just before the update, its matching key material and the earlier release, and follow [Restore an archive](#restore-an-archive) on an isolated host. Keep the newest intact erasure ledger with the database. Releases through 0.1.36 ignore it; see [Updates, rollback and earlier releases](#updates-rollback-and-earlier-releases). Restoring loses database changes after the snapshot. It does not undo orders already placed or changes already written to targets. Review those external changes separately.
 
+## Free disk space
+
+VERNIMP opens the alert **Server disk space is low** while it can still write. It checks every minute.
+
+| Volume | Alert below |
+| --- | --- |
+| The data directory | 1 GiB, or twice the size of all databases if that is more |
+| The start records under `/srv/vernimp` in a tenant installation | 128 MiB |
+
+The alert names the directory, its free space at that moment and the threshold. It closes by itself when 25 percent more than the threshold is free. In a tenant installation only platform administrators see it, in every tenant. Move verified backups off the server, then free space or enlarge the volume. Never delete database, `-wal`, audit head or start record files.
+
 ## Create and check a backup
 
 1. As a global administrator, open **Settings → Backup** and choose **Back up now**. The running service uses its own credential and the same authenticated archive checks as the backup command. The archive stays in `backups/` beside the database. The console never downloads it or its key.
@@ -1163,7 +1241,7 @@ An open audit-chain alert blocks console backups. Preserve the existing anchor a
 
 ## Certificate key erasure
 
-When you choose **Delete permanently…** for an archived certificate, VERNIMP records each private key's ID before deleting the key. This protection does not cover other key cleanup, such as cancelling a pending manual signing request or discarding a key after an invalid AD CS issuance. The erasure ledger is next to the database with `.erasures` added to its name, normally `/var/lib/vernimp/vernimp.db.erasures`. Each entry lists the key ID, the certificate version ID and fingerprint if available, and the time. Entries are authenticated with a key derived from the installation's key-encryption key and bound to this installation. The ledger contains no key material or certificate names. VERNIMP appends entries without changing earlier complete entries. Every new backup includes the ledger.
+When you choose **Delete permanently…** for an archived certificate, VERNIMP records each private key's ID before deleting the key. This protection does not cover other key cleanup, such as cancelling a pending manual signing request or discarding a key after an invalid AD CS issuance. The erasure ledger is next to the database with `.erasures` added to its name, normally `/var/lib/vernimp/vernimp.db.erasures`. In tenant mode every tenant has its own, next to its database. Each entry lists the key ID, the certificate version ID and fingerprint if available, and the time. Entries are authenticated with a key derived from the installation's key-encryption key and bound to this installation. The ledger contains no key material or certificate names. VERNIMP appends entries without changing earlier complete entries. Every new backup includes the ledger.
 
 At startup, at the end of a restore and on permanent deletion, VERNIMP checks the ledger. If it verifies, VERNIMP deletes any listed key that the database still holds. An offline restore or update rollback stops before publishing the database if the check fails. History shows the deletion itself as `key.erased`, next to `certificate.deleted`. A key deleted again shows as `key.erasure_reapplied`. `key.erasure_preserved` records that the last key in the ledger was already absent.
 
@@ -1453,7 +1531,83 @@ The ten-minute window never covers standing approvals. Only the matching local s
 
 For API clients, check `GET /api/v1/session` for `recentConfirmation`, `confirmationRules` and the separate sign-in choices. With a valid recent confirmation, omit confirmation fields on eligible approvals. Send `confirmWithSession: true` only for a matching local choice. LDAP clients must send the password instead. A refused session choice returns HTTP 403. Reload the session before submitting a new request.
 
+### Confirming approvals in tenant mode
+
+Each approval needs its own confirmation. There is no ten-minute window and the options at sign-in are not offered. Local administrators type their password. Administrators who sign in with Microsoft sign in again for the exact request. Signing in through a tenant's own SAML connection does not allow approvals.
+
+The confirmation is checked and marked as used in the installation's database. The approval is then written in the tenant's database. If the server stops between the two, no approval exists and the confirmation cannot be used again. The console reports an error. Check **Approvals** in that tenant. If the approval is not listed, confirm again.
+
+To trace an approval, use the `confirmationId` in the tenant's `approval.created` or `approval.reconfirmed` history entry. The entry `session.reauthenticate` in the installation's history has the same `confirmationId` and names the tenant, the purpose and a digest of the request. A `session.reauthenticate` entry without a matching tenant entry is a confirmation that was used but created nothing. It needs no repair.
+
 Before a downgrade to a build with the earlier confirmation rules, end existing LDAP sessions. The new rules ignore previous session choices. An older build could accept them again. If restoring a backup, keep the restored service isolated until those sessions are invalidated.
+
+### Daily work in tenant mode
+
+A tenant administrator can do the daily work of a combined installation inside the active tenant: approvals, issuance, delivery through agents, renaming, permanent deletion, bundle download, client CSR signing, device addresses, access policy, MCP and accounts. Every confirmed action follows the rules above and is recorded in the tenant's history.
+
+Added tenants have limits, see [What works only in the first tenant](#what-works-only-in-the-first-tenant).
+
+**Accounts.** An account belongs to the installation, a role belongs to one tenant. **Settings → Users** lists the accounts with a role in the active tenant.
+
+- A tenant administrator creates accounts for their tenant and manages the accounts that have a role only there.
+- An account that also has a role in another tenant or on the platform is marked **Also has access outside this tenant**. Only a platform administrator who is also an administrator of the active tenant can change it.
+- Nobody changes the role of their own account or disables it. Everyone with a local account can change their own password. That ends all sessions and tokens of the account in every tenant.
+- The last enabled local platform administrator cannot be disabled, retired or reset.
+- User names are unique in the installation. If a name is taken by an account of another tenant, the console says that it is in use. Choose a different name.
+- An account that a platform administrator disabled can be enabled again only by a platform administrator. **Settings → Users** says so instead of offering **Enable**. This also applies to an account that was disabled before the conversion. An account that a tenant administrator disabled can be enabled by any administrator who manages it.
+- Accounts from a tenant's own SAML connection are managed in that directory.
+- **Delete permanently** follows the same rules. A retired account has no role any more, so the tenants that still hold a copy of it decide: if another tenant has one, or a tenant is suspended or closed and cannot be asked, only a platform administrator can delete the account. A deleted tenant does not count. The deletion then applies to every tenant. A tenant that is not open deletes its copy before it serves again.
+
+Every account change has an `intended` and a final entry in the tenant's history. They share a `correlationId` with the entry in the platform history. If the server stops after the platform change, or another tenant of the account is suspended, sessions have already ended. The remaining withdrawals are applied when that tenant next opens and recorded as `user.access_withdrawn`.
+
+If a change stops with **the change was not completed, but access may already have ended in some tenants**, the account itself is unchanged, but one or more of its tenants had already revoked its MCP tokens and, for a withdrawal, its unused approvals. They do not come back. Check the account in each tenant, then make the change again.
+
+**MCP tokens.** The owner of a token must be a local account with a role in the tenant. The token works only in the tenant where it was created.
+
+**ACME, SCEP, CRL and CA certificate addresses.** Creating or removing a profile, an issuing CA or a token publishes or withdraws its address. Each start of a tenant repairs the addresses, so objects from before a conversion keep theirs.
+
+**Devices.** A device that reports its own identity, such as a firewall or load balancer, stays with the first tenant that used it. Deleting its target connection does not release it, and there is no command to move it to another tenant yet. Hosts with an agent are not affected.
+
+**Cleanup.** Each tenant sets its own periods under **Settings → Cleanup**. The standing approval for production, the daily pass, the history entries and the record of deleted keys belong to that tenant. The periods of another tenant do not change.
+
+**Settings of the whole installation.** The console address, backups, console updates, the sign-in provider and the metrics token do not appear in a tenant. **Settings** says where each is managed:
+
+- Console updates: [Upgrade the installed tenant service](#upgrade-the-installed-tenant-service).
+- Backups: export the confirmed stop with `vernimpd tenant-export-stop`. The [age of the last copy](#alerts-about-the-whole-installation) raises an alert.
+- Console address: `public_url` in the server configuration.
+- Sign-in provider and metrics token: neither can be changed in tenant mode yet. Check the expiry of the sign-in credential before converting.
+
+### What works only in the first tenant
+
+An added tenant has no networks, and this version cannot assign any. Until it can, these work only in the first tenant, the one that came from the conversion:
+
+- **Hosts.** An agent connects from a private address, so it cannot enroll in an added tenant. Delivery through an agent is not available there either.
+- **Connections to private addresses.** They are refused with **outside the networks of this tenant**. Public addresses work. **Settings → Device addresses** cannot lift this.
+- **ACME validation.** An ACME enrollment profile can be created, but an order that needs a validation cannot finish.
+
+The dialog **Create tenant** says so too.
+
+### Alerts about the whole installation
+
+Some alerts concern the server and not a tenant. In a tenant installation, platform administrators see them in every tenant: in the bell, on the overview and under **Alerts**, marked **Installation**. Their role in that tenant does not matter. Tenant administrators see neither these alerts nor their number. A platform administrator who signs in through a tenant's own SAML connection has read access to certificates only and does not see them either.
+
+| Alert | Closes when |
+| --- | --- |
+| Server disk space is low | enough space is free again |
+| Console certificate needs attention, Console names without a certificate | the certificate is renewed or covers the names |
+| Sign-in certificate needs renewal | the certificate is valid long enough again; it cannot be replaced in tenant mode yet |
+| Backup needed | the service starts after a new export, or the limit is raised or turned off |
+| Tenant is closed | the tenant passes its checks at a start |
+| Tenant audit log does not verify | the tenant is restored |
+| Device belongs to another tenant | no attempt was refused for seven days |
+| Audit log does not verify | the history of the installation verifies again |
+| Notification delivery failed | the channel delivers again |
+
+**Send them to someone.** Open **Settings → Platform → Installation alerts** and choose **Add a channel…**. The channels of a tenant never receive these alerts. A conversion does not carry channels over to the installation, because they belong to the first tenant: add one after converting. Every channel here receives each alert once when it opens and once when it closes. Alerts that were open before the first channel existed are not sent afterwards. A message names the alert and the next step, but no directory, certificate or device. Send a test message after every change.
+
+**Age of the backup.** The same page shows the last copy made with `vernimpd tenant-export-stop` and the number of days after which **Backup needed** opens. The limit of the combined installation is carried over at the first start. Before the first copy the age counts from the conversion. The service knows when a copy was made and checked, not whether it still exists: check the backup volume as well. It does not see snapshots of the machine. If you back up the server only that way, set the limit to 0 and watch the snapshots yourself.
+
+API: `GET /api/v1/installation/alerts`, `/backup`, `/notification-channels` and `/notification-outbox`. They answer platform administrators only. Changes are recorded in the history of the platform, not in that of a tenant.
 
 ## Review expiry during a pause or hold
 

@@ -236,6 +236,52 @@ func (f *Federation) SetLDAPActive(ctx context.Context, actor string, version in
 	})
 }
 
+func removableLDAP(settings LDAPSettings, version int64) error {
+	if settings.Version != version {
+		return settingConflict("LDAP settings changed; reload them and try again")
+	}
+	if settings.Active {
+		return settingConflict("switch off LDAP sign-in before removing the connection")
+	}
+	return nil
+}
+
+func (f *Federation) CheckRemoveLDAP(ctx context.Context, version int64) error {
+	row, err := store.GetLDAPSignIn(ctx, f.db())
+	if err != nil {
+		return err
+	}
+	return removableLDAP(LDAPSettings{LDAPSignIn: row}, version)
+}
+
+// RemoveLDAP deletes the connection and its bind credential. The accounts stay,
+// because history names them; without a connection nobody can sign in to them.
+func (f *Federation) RemoveLDAP(ctx context.Context, actor string, version int64) error {
+	return f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
+		row, err := store.GetLDAPSignIn(ctx, tx)
+		if err != nil {
+			return err
+		}
+		settings, err := readLDAPSettings(row)
+		if err != nil {
+			return err
+		}
+		if err := removableLDAP(settings, version); err != nil {
+			return err
+		}
+		if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
+			return err
+		}
+		if err := f.endLDAPAccess(ctx, tx); err != nil {
+			return err
+		}
+		if err := store.DeleteLDAPSignIn(ctx, tx); err != nil {
+			return err
+		}
+		return f.auditLDAPSettings(ctx, tx, actor, "removed", settings, false)
+	})
+}
+
 func (f *Federation) endLDAPAccess(ctx context.Context, tx *sql.Tx) error {
 	if err := store.DeleteLDAPSessions(ctx, tx); err != nil {
 		return err

@@ -17,7 +17,7 @@ func TestTenantSetupArgs(t *testing.T) {
 	root, cold, config := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "service.json")
 	args := []string{"-config", config, "-root", root, "-cold", cold, "-profile", "first"}
 	s, e := parseTenantSetup(args)
-	if e != nil || s.used || s.config != config || s.root != root || s.cold != cold {
+	if e != nil || s.config != config || s.root != root || s.cold != cold {
 		t.Fatal("valid selection")
 	}
 	args[7] = "existing"
@@ -25,7 +25,7 @@ func TestTenantSetupArgs(t *testing.T) {
 		t.Fatal("accepted nonstandard installed layout")
 	}
 	s, e = parseTenantSetup(args)
-	if e != nil || !s.used {
+	if e != nil || s.config != config {
 		t.Fatal("existing profile")
 	}
 	l := s.launch("test")
@@ -130,7 +130,7 @@ func TestTenantOperatorConfirmation(t *testing.T) {
 	p := conversionTestPlan(t)
 	digest, _ := p.Digest()
 	body, _ := p.Canonical()
-	for _, name := range []string{"ok", "existing", "empty", "yes", "different", "suffix", "wrong-profile", "wrong-version", "wrong-admin", "wrong-name", "wrong-installation", "wrong-deadline", "cancel", "long", "read-error"} {
+	for _, name := range []string{"ok", "existing", "empty", "yes", "different", "suffix", "wrong-version", "wrong-admin", "wrong-name", "wrong-installation", "wrong-deadline", "cancel", "long", "read-error"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -143,7 +143,6 @@ func TestTenantOperatorConfirmation(t *testing.T) {
 			case "ok", "existing":
 				expected = 3
 				if name == "existing" {
-					c.UsedLocal = true
 					q.H0.Seq = 8
 					q.H0.Rows = 8
 				}
@@ -160,9 +159,6 @@ func TestTenantOperatorConfirmation(t *testing.T) {
 				}
 			case "suffix":
 				answer += " "
-			case "wrong-profile":
-				c.UsedLocal = true
-				expected = 0
 			case "wrong-version":
 				l.Version = "0.1.36"
 				expected = 0

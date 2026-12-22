@@ -279,7 +279,7 @@ func (s *Server) reauthStandingApproval(c *call) (int, any, error) {
 	if c.token == "" {
 		return failed(errForbidden)
 	}
-	f, err := s.federation()
+	f, err := s.console(c).federation()
 	if err != nil {
 		return failed(err)
 	}
@@ -295,7 +295,7 @@ func (s *Server) reauthStandingApproval(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	departure, err := f.StartConfirmation(ctx, authn.PurposeApproval, c.user, c.token, expected)
+	departure, err := s.startConfirmation(c, f, authn.PurposeApproval, expected)
 	return s.leaveToConfirm(c, departure, err)
 }
 
@@ -450,7 +450,7 @@ func (s *Server) reauthenticate(c *call, password secretField) error {
 	if password.value.IsZero() {
 		return fmt.Errorf("%w: password is required: type your own password again", errBadRequest)
 	}
-	signIns, _ := s.limiters()
+	signIns, _ := s.console(c).limiters()
 	key := ratelimit.SourceKey(source(c.r))
 	if ok, wait := signIns.Allow(key); !ok {
 		c.w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))

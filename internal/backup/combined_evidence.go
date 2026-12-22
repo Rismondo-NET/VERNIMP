@@ -125,6 +125,11 @@ func combinedEvidenceEntry(path string, dir bool) os.FileInfo {
 
 func sameCombinedEntry(path string, before os.FileInfo) bool {
 	after, err := os.Lstat(path)
-	return err == nil && os.SameFile(before, after) && before.Mode() == after.Mode() &&
-		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
+	return err == nil && os.SameFile(before, after) && sameCombinedState(before, after)
+}
+
+// The size of a directory says nothing about its entries, and Windows reports
+// it as 0 or as the size of its index for the same unchanged directory.
+func sameCombinedState(before, after os.FileInfo) bool {
+	return before.Mode() == after.Mode() && (before.IsDir() || before.Size() == after.Size()) && before.ModTime().Equal(after.ModTime())
 }

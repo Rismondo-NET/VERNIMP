@@ -44,8 +44,35 @@
   }
   V.certificateSummary = { certificateLink, count, bindingTotal, bindingStatus, approvalNeeded };
 
-  const objectHref = (a) =>
-    ({
+  // In tenant mode the server keeps the alerts about the installation apart from those of the tenant and shows them
+  // to platform administrators only. They bring their own next step and page: the general advice for the same cause
+  // names settings that no tenant has.
+  const INSTALLATION = 'installation:';
+  const INSTALLATION_PAGES = { alerts: 'alerts', 'settings/tenants': 'tenants', 'settings/installation': 'installation alerts' };
+  const installationPage = (a) => Object.hasOwn(INSTALLATION_PAGES, a.page) ? a.page : 'alerts';
+  const installationMark = () => chip('neutral', 'Installation');
+  /** What an alert about the installation says, without the general wording for its cause. */
+  const installationText = (a) => html`${a.message && a.message !== a.cause?.summary && html`<p class="worklist-context">${a.message}</p>`}<p class="worklist-context"><strong>Next step.</strong> ${a.nextStep}</p>`;
+  /**
+   * The alerts this session may see: those of the tenant and, for a platform administrator, those of the installation.
+   * `missing` names the half that could not be read, so that a list never looks complete when it is not.
+   */
+  V.readAlerts = async () => {
+    const platform = V.ui.canManageTenants?.() === true;
+    const member = V.ui.role?.() !== 'requester';
+    const [own, shared] = await Promise.allSettled([member ? load('alerts') : { alerts: [] }, platform ? load('installationAlerts') : { alerts: [] }]);
+    if (own.status === 'rejected' && (!platform || shared.status === 'rejected')) throw own.reason;
+    const missing = own.status === 'rejected' ? 'tenant' : shared.status === 'rejected' ? 'installation' : '';
+    const marked = (shared.value?.alerts || []).map((a) => ({ ...a, installation: true, clearToken: a.clearToken && INSTALLATION + a.clearToken }));
+    return { alerts: [...marked, ...(own.value?.alerts || [])], missing, error: own.reason };
+  };
+  const missingNote = (missing) => missing && html`<p class="notice" role="status">${missing === 'tenant'
+    ? 'The alerts of this tenant could not be loaded. Only alerts about the installation are shown.'
+    : 'The alerts about the installation could not be loaded. Only alerts of this tenant are shown.'}</p>`;
+
+  const objectHref = (a) => {
+    if (a.installation) return '#' + installationPage(a);
+    const href = ({
       certificate: `#certificates/${a.objectId}`,
       consumer: `#consumers/${a.objectId}` + (a.cause?.evidence?.bindingId ? '?binding=' + encodeURIComponent(a.cause.evidence.bindingId) : ''),
       deployment: `#deployments/${a.objectId}`,
@@ -64,10 +91,12 @@
       sign_in: '#settings/signin',
       system: ['restored', 'backup_stale'].includes(a.condition) ? '#settings/backup' : /^update_/.test(a.condition) ? '#settings/updates' : '#alerts',
     })[a.objectType] || '#alerts';
+    return V.ui.hrefOpen(href) ? href : '#alerts';
+  };
   V.alertHref = objectHref;
   const OBJECT_WORDS = { certificate: 'certificate', consumer: 'consumer', ca_profile: 'CA profile', dns_profile: 'DNS provider', connection_profile: 'target connection', deployment: 'delivery', job: 'job', worker_host: 'host', agent_release: 'update settings', release: 'platform updates', sign_in: 'sign-in settings', acme_profile_account: 'ACME profile', scep_profile: 'SCEP profile' };
   /** Where the button of an alert leads, in words: the update alerts lead to the updates page, not to "it". */
-  const objectWord = (a) =>
+  const objectWord = (a) => a.installation ? INSTALLATION_PAGES[installationPage(a)] :
     a.objectType === 'system' && ['backup_stale', 'restored'].includes(a.condition) ? 'backup' :
     a.objectType === 'system' && /^update_/.test(a.condition) ? 'updates' : a.objectType === 'approval' ? (a.certificateId ? 'certificate' : 'approvals') : OBJECT_WORDS[a.objectType] || 'it';
   /** id -> name for the objects an alert's evidence mentions, from what the page has loaded. */
@@ -164,6 +193,18 @@
         const extra = open ? alertExtra(a, extras) : '';
         const href = objectHref(a);
         const hrefLabel = `Open ${objectWord(a)}`;
+        if (a.installation) return html`<li class="worklist-row" data-alert="${a.condition}" data-alert-object="${a.objectId}" data-alert-id="${a.id}" tabindex="-1">
+            ${a.state === 'closed' ? chip('neutral', 'Closed') : a.severity === 'error' ? chip('error', 'Error') : chip('warning', 'Warning')}
+            <div class="worklist-body">
+              <div class="worklist-title">${a.title}: ${a.objectName || a.objectId} ${installationMark()}</div>
+              <p class="worklist-context">${a.cause?.summary}</p>${open && installationText(a)}
+            </div>
+            <div class="worklist-wait">
+              ${a.state === 'closed' ? html`Closed ${ago(a.closedAt)}` : html`Opened ${ago(a.openedAt)}`}
+              ${a.occurrences > 1 && html`<br />Seen ${a.occurrences} times`}
+            </div>
+            <div class="worklist-buttons">${open && href !== '#alerts' && html`<a class="button" href="${href}">${hrefLabel}</a>`}</div>
+          </li>`;
         return html`<li class="worklist-row" data-alert="${String(a.condition).split(':')[0]}" data-alert-object="${a.objectId}" data-alert-id="${a.id}" tabindex="-1">
             ${a.state === 'closed' ? chip('neutral', 'Closed') : a.severity === 'error' ? chip('error', 'Error') : chip('warning', 'Warning')}
             <div class="worklist-body">
@@ -221,6 +262,12 @@
     // One prompt per certificate that waits for an approval, however many alerts point at it.
     const prompted = new Set();
     for (const a of open) {
+      if (a.installation) {
+        items.push({ tone: a.severity === 'error' ? 'error' : 'warning', installation: true, title: `${a.title}: ${a.objectName || a.objectId}`,
+          cause: a.cause?.summary, more: installationText(a), href: objectHref(a), label: `Open ${objectWord(a)}`, at: a.openedAt, atLabel: 'Opened',
+          key: a.id, condition: a.condition, short: a.title });
+        continue;
+      }
       const retry = retryJobForAlert(a, { jobs, deployments }, orders);
       const approval = approvalTarget(a, certificates);
       const target = retry ? '' : standingTarget(approval, uncovered, orders);
@@ -547,6 +594,21 @@
     return serviceCard('Notifications', ['success', 'Active'], `Alerts go to ${count(channels.length, 'channel')}.`, link('Open notifications'));
   }
 
+  /** The installation as a whole: whether anyone hears of its alerts, and its last backup copy. */
+  function installationCard({ channels, backup }, open) {
+    const link = (label) => linkButton(label, '#settings/installation');
+    if (!Array.isArray(channels) || !backup) return serviceCard('Installation', ['neutral', 'Unavailable'], 'The settings for installation alerts could not be read.', link('Open installation alerts'));
+    const copy = V.installation.copyText(backup);
+    if (!channels.length) return serviceCard('Installation', ['warning', 'No channel'],
+      html`Alerts about the server appear only in this console. Add a channel so that they reach someone. ${copy}`, link('Add a channel for installation alerts'));
+    const failing = new Set(open.filter((a) => a.objectType === 'notification_channel').map((a) => a.objectId));
+    const broken = channels.filter((ch) => failing.has(ch.id) || ch.private_addresses_unusable).length;
+    const stale = open.some((a) => a.condition === 'backup_stale');
+    return serviceCard('Installation', broken ? ['warning', 'Check channel'] : stale ? ['warning', 'Backup needed'] : ['success', 'Active'],
+      html`${broken ? `${broken} of ${count(channels.length, 'channel')} cannot deliver alerts about the server.` : `Alerts about the server go to ${count(channels.length, 'channel')}.`} ${copy}`,
+      link('Open installation alerts'));
+  }
+
   /**
    * The top of the page: are the certificates ready to renew unattended, and how many items need a
    * person. The number is the length of the work list below, never a separate rule.
@@ -640,19 +702,21 @@
     section: 'overview',
     title: 'Overview',
     async load() {
-      const names = ['reportCertificates', 'consumers', 'alerts', 'deployments', 'caProfiles', 'dnsProfiles', 'connectionProfiles'];
-      const data = Object.assign({}, ...await Promise.all(names.map((n) => load(n))));
+      const names = ['reportCertificates', 'consumers', 'deployments', 'caProfiles', 'dnsProfiles', 'connectionProfiles'];
+      const data = Object.assign({}, ...await Promise.all([V.readAlerts(), ...names.map((n) => load(n))]));
+      if (data.missing === 'tenant') throw data.error;
       const discovery = V.discovery.summary().catch(() => null);
       // The approvals decide what will stop by itself; the overview is still useful without them.
       const checkJobs = data.certificates.some((c) => !c.source && c.renewalSource !== 'manual') ||
         data.alerts.some((a) => a.state === 'open' && a.condition === 'approval_missing');
       const [backup, notify, { approvals }, { hosts }, guide, { jobs, jobsUnavailable }] = await Promise.all([
-        load('backupStatus').catch(() => null), load('notificationChannels').catch(() => null), load('approvals').catch(() => ({ approvals: [] })),
+        V.ui.inTenant() ? null : load('backupStatus').catch(() => null), load('notificationChannels').catch(() => null), load('approvals').catch(() => ({ approvals: [] })),
         load('hosts').catch(() => ({ hosts: [] })),
         !api.isSample() && may('manage') ? load('setupGuide').catch(() => null) : null,
         checkJobs ? load('jobs').catch(() => ({ jobs: [], jobsUnavailable: true })) : { jobs: [] },
       ]);
-      return { ...data, backup, notificationChannels: notify?.channels, approvals, hosts: hosts || [], jobs, jobsUnavailable, guide, discovery: await discovery };
+      const installation = V.ui.canManageTenants?.() ? await V.installation.summary() : null;
+      return { ...data, installation, backup, notificationChannels: notify?.channels, approvals, hosts: hosts || [], jobs, jobsUnavailable, guide, discovery: await discovery };
     },
     busy: (data) => data.deployments.some((d) => model.isActive(d)) || !!activeOrderOf(data),
     render(data) {
@@ -687,6 +751,7 @@
       const actions = canManage && certificates.length > 0 && linkButton('New certificate', '#certificates/new', setupBanner ? '' : 'primary');
 
       const errors = open.filter((a) => a.severity === 'error').length;
+      const shared = open.filter((a) => a.installation).length;
       // A figure that needs action is marked on its tile; its number takes the warning colour.
       const figure = (href, label, value, note, extra = '') =>
         html`<a class="console-figure ${extra}" href="${href}">
@@ -695,13 +760,15 @@
           ${note && html`<small>${note}</small>`}
         </a>`;
       return html`<div class="overview-page">${title('Overview', '', actions)}
+        ${missingNote(data.missing)}
         ${readinessSummary({ setup, activeOrder: activeOrderOf(data), items, hiddenCT, rows, now, jobsUnavailable: data.jobsUnavailable })}
         ${items.length > 0 && panel('Needs attention', html`<ul class="worklist">
             ${items.map((i) => html`<li class="worklist-row is-${i.tone}" ${i.condition && html`data-alert="${i.condition}"`}>
                 ${chip(...toneChip(i))}
                 <div class="worklist-body">
-                  <div class="worklist-title">${i.title}</div>
+                  <div class="worklist-title">${i.title}${i.installation && html` ${installationMark()}`}</div>
                   ${i.why !== undefined ? attentionCause(i, nameOf) : html`<p class="worklist-context">${i.cause}</p>`}
+                  ${i.more}
                   ${i.hideRevision && html`<p class="worklist-context" id="ct-hide-note-${i.key}">The alert stays open and returns if it changes. Hiding it leaves the issuances unacknowledged.</p>
                     <p class="error-text" id="ct-hide-error-${i.key}" role="alert">${ctHideError?.token === V.current?.token && ctHideError?.revision === i.hideRevision ? ctHideError.text : ''}</p>`}
                 </div>
@@ -717,7 +784,7 @@
               ? html`${bindings.total}<span class="overview-figure-unit"> ${bindings.total === 1 ? 'binding' : 'bindings'} · no live check</span>`
               : html`${bindings.verified} of ${bindings.total - bindings.unprobed}<span class="overview-figure-unit"> ${bindings.total - bindings.unprobed === 1 ? 'binding' : 'bindings'} verified live</span>`)
             : 'No bindings', otherBindings(bindings), `overview-binding-figure${bindings.failed ? ' needs-action' : ''}`)}
-          ${figure('#alerts', 'Open alerts', open.length, [open.length && count(errors, 'error'),
+          ${figure('#alerts', 'Open alerts', open.length, [open.length && count(errors, 'error'), shared && `${shared} about the installation`,
             clearedCount && `${clearedCount} cleared by you, still open`].filter(Boolean).join(' · ') || 'View alert history', errors > 0 ? 'needs-action' : '')}
         </div>`}
         ${setup && setupPanel(setup, data.guide)}
@@ -725,8 +792,9 @@
           { actions: rows.length > 0 && linkButton('View all certificates', '#certificates') })}</div>
         <div class="overview-services">
           ${data.discovery?.total > 0 && discoveryResults(data.discovery)}
-          ${notificationsCard(data.notificationChannels, open)}
-          ${backupCard(data.backup, open, now)}
+          ${notificationsCard(data.notificationChannels, open.filter((a) => !a.installation))}
+          ${!V.ui.inTenant() && backupCard(data.backup, open, now)}
+          ${data.installation && installationCard(data.installation, open.filter((a) => a.installation))}
         </div>
         <p class="muted" id="server-about">VERNIMP ${V.app.session?.version || 'version unavailable'}${V.app.build?.commit && html` · Commit <code class="break">${V.app.build.commit}</code>`}${V.app.build?.installedBy && html` · ${V.app.build.installedBy}`}</p>
         </div>`;
@@ -774,8 +842,12 @@
     report('');
     syncClearButtons();
     try {
-      for (let start = 0; start < tokens.length; start += 10000) {
-        await V.api.call('clearAlerts', { body: { tokens: tokens.slice(start, start + 10000) } });
+      const shared = tokens.filter((t) => t.startsWith(INSTALLATION)).map((t) => t.slice(INSTALLATION.length));
+      const own = tokens.filter((t) => !t.startsWith(INSTALLATION));
+      for (const [name, list] of [['clearInstallationAlerts', shared], ['clearAlerts', own]]) {
+        for (let start = 0; start < list.length; start += 10000) {
+          await V.api.call(name, { body: { tokens: list.slice(start, start + 10000) } });
+        }
       }
     } catch (error) {
       clearing = null;
@@ -801,13 +873,14 @@
   // A brief, read-only view. Each row opens the existing alert with its
   // detailed cause and any actions permitted for that role. `cleared` counts the open alerts this
   // account cleared: they are not shown here, so the drawer never says that nothing is open.
-  V.alertPreview = (open, { cleared = 0 } = {}) => {
+  V.alertPreview = (open, { cleared = 0, missing = '' } = {}) => {
+    const note = missingNote(missing);
     const clearedNote = cleared > 0 && html`<p class="alert-cleared-note">${count(cleared, 'alert')} you cleared ${cleared === 1 ? 'is' : 'are'} still open. <a href="#alerts?group=cleared">View cleared alerts</a></p>`;
-    if (!open.length && cleared > 0) return empty('No new alerts', html` ${clearedNote}`);
-    if (!open.length) return empty('No open alerts', 'View all alerts to review resolved issues.');
+    if (!open.length && cleared > 0) return html`${note}${empty('No new alerts', html` ${clearedNote}`)}`;
+    if (!open.length) return note || empty('No open alerts', 'View all alerts to review resolved issues.');
     const ordered = [...open].sort((a, b) => Number(b.severity === 'error') - Number(a.severity === 'error')
       || (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-    return html`<ul class="alert-items">${ordered.map((a) => {
+    return html`${note}<ul class="alert-items">${ordered.map((a) => {
       const error = a.severity === 'error';
       return html`<li><a href="#alerts?alert=${encodeURIComponent(a.id)}" data-alert-id="${a.id}">
         <svg class="nav-icon ${error ? 'alert-error' : 'alert-warning'}" viewBox="0 0 24 24" aria-hidden="true">
@@ -816,7 +889,7 @@
         </svg>
         <span class="alert-summary">
           <strong><span class="visually-hidden">${error ? 'Error' : 'Warning'} · </span>${a.title}</strong>
-          <span>${a.objectName || a.objectId}</span>
+          <span>${a.objectName || a.objectId}${a.installation && html` ${installationMark()}`}</span>
           ${(a.cause?.summary || a.message) && html`<span class="alert-reason">${a.cause?.summary || a.message}</span>`}
           ${a.updatedAt && html`<small>Updated ${ago(a.updatedAt)}</small>`}
         </span>
@@ -830,7 +903,11 @@
     section: 'alerts',
     title: 'Alerts',
     load: async () => {
-      const names = ['alerts', 'certificates', 'deployments', 'jobs'];
+      const read = await V.readAlerts();
+      // Without a role that reads this tenant, or with the tenant closed, the alerts of the installation are all there is.
+      if (read.missing === 'tenant' || V.ui.role() === 'requester')
+        return { ...read, certificates: [], deployments: [], jobs: [], hosts: [], connectionProfiles: [], backup: null };
+      const names = ['certificates', 'deployments', 'jobs'];
       const scoped = V.ui.role() === 'scoped';
       const split = !!V.app?.session?.activeTenantId;
       if (!scoped) names.push('connectionProfiles');
@@ -843,9 +920,9 @@
         }),
         ...names.map((n) => load(n)),
       ]);
-      return Object.assign({ backup, connectionProfiles: [] }, ...data);
+      return Object.assign({ ...read, backup, connectionProfiles: [] }, ...data);
     },
-    render({ alerts, certificates, connectionProfiles, deployments, hosts, backup, jobs }) {
+    render({ alerts, missing, certificates, connectionProfiles, deployments, hosts, backup, jobs }) {
       const extras = { connectionProfiles, deployments, hosts, backup, jobs, certificates };
       const subtitle = 'An alert opens once for each object and condition, with its cause, and updates in place until the condition clears.';
       const groups = (shown, filtered) => {
@@ -858,8 +935,8 @@
         ? html`${clearable && html`<p class="panel-note">${CLEAR_NOTE}</p>`}${alertList(open, certificates, extras)}`
         : filtered ? empty('No open alerts match', 'Change the search or the filters to see more.') : cleared.length
           ? empty('No new alerts', 'The alerts you cleared are still open and listed under Cleared by you. An alert that changes comes back here.')
-          : empty('No open alerts', V.app?.session?.activeTenantId
-            ? 'This list covers the current tenant. Platform backup status is unavailable here.'
+          : missing ? '' : empty('No open alerts', V.ui.canManageTenants?.() ? 'This list covers the current tenant and the installation.' : V.app?.session?.activeTenantId
+            ? 'This list covers the current tenant. Backups cover the whole installation and are managed on the server.'
             : 'Nothing needs attention. Failed renewals, failed deliveries and unexpected certificates appear here.');
       return html`${panel('Open', html`<p class="error-text panel-note" id="alerts-clear-error" role="alert">${pageClearError.token === V.current?.token ? pageClearError.text : ''}</p>${openBody}`,
           { count: open.length, flush: true, actions: clearable && clearButton('page') })}
@@ -868,7 +945,7 @@
         ${panel('Closed', closed.length ? alertList(closed) : filtered ? empty('No closed alerts match', 'Change the search or the filters to see more.')
           : empty('No closed alerts', 'Alerts close when their condition clears.'), { count: closed.length, flush: true })}`;
       };
-      return html`${title('Alerts', subtitle)}${alerts.length ? V.tables.list('alert', alerts, {
+      return html`${title('Alerts', subtitle)}${missingNote(missing)}${alerts.length ? V.tables.list('alert', alerts, {
         caption: 'Alerts', noun: 'alerts', placeholder: 'Search object, problem or cause', sort: '-updated', pageSize: Infinity, layout: groups,
         search: (a) => [a.title, a.objectName, a.message, a.cause?.summary, a.severity], ids: (a) => [a.objectId, a.id],
         filters: [

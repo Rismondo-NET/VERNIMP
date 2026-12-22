@@ -74,7 +74,7 @@ func TestACMDeliveryCreatesOneSlotAndReimportsInPlace(t *testing.T) {
 	}
 	first := w.deploymentFor(consumer)
 	tag, arn, pending, err := slots.ACMSlot(w.ctx, conn, "wildcard")
-	instance, instanceErr := slots.ACMInstanceID(w.ctx)
+	instance, instanceErr := slots.ACMInstanceID(w.ctx, conn, "wildcard")
 	if err != nil || instanceErr != nil || arn != "" || pending != first.ObjectName || tag != instance+"/"+conn+"/wildcard" {
 		t.Fatalf("the lost answer did not leave the scoped import intent: %v / %v", err, instanceErr)
 	}

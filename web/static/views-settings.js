@@ -53,14 +53,29 @@
     ]],
     ['Platform', [
       ['tenants', 'Tenants', 'Registry status, backup retention and display names'],
+      ['installation', 'Installation alerts', 'Channels, messages and backup age for the whole installation'],
       ['setup', 'Setup guide', 'Configure this server and verify your first delivery'],
       ['address', 'Console address', 'HTTPS certificate, MCP, Windows agent links and sign-in'],
       ['updates', 'Platform updates', 'Console and agent releases'],
       ['mcp', 'MCP', 'Assistant access and personal tokens'],
     ]],
   ];
+  // The updates page of a tenant holds the agent policy only, its monitoring page the heartbeat only.
+  const settingWords = ([key, label, detail]) => !V.ui.inTenant() ? [label, detail]
+    : key === 'setup' ? [label, 'Configure this tenant and verify your first delivery'] : key === 'updates' ? ['Agent updates', 'Update policy for production hosts'] : key === 'monitoring' ? [label, 'Health checks and heartbeat'] : [label, detail];
+  const onServer = () => V.ui.inTenant() && may('manage') && panel('Managed on the server', html`
+    <p>These settings cover the whole installation, so they do not appear in a tenant. The runbook describes the steps for the server administrator.</p>
+    <dl class="definition" id="settings-on-server">
+      <div><dt>Console updates</dt><dd>Installed with <code>vernimp-installer tenant-upgrade</code> while the service is stopped.</dd></div>
+      <div><dt>Installation backups</dt><dd>Exported with <code>vernimpd tenant-export-stop</code> while the service is stopped.${V.ui.canManageTenants() && html` <a href="#settings/installation">Last copy and alert limit</a>`}</dd></div>
+      <div><dt>Console address</dt><dd>Set with <code>public_url</code> in the server configuration.</dd></div>
+      <div><dt>Sign-in provider</dt><dd>Carried over by the tenant conversion. It cannot be changed in tenant mode yet.</dd></div>
+      <div><dt>Prometheus metrics</dt><dd>The scrape token cannot be changed in tenant mode yet.</dd></div>
+    </dl>`);
   function visibleSetting([key]) {
+    if (!V.ui.settingOpen(key)) return false;
     if (key === 'tenants') return V.ui.canManageTenants() || V.ui.canConvertTenants();
+    if (key === 'installation') return V.ui.canManageTenants();
     if (['setup', 'teams', 'address', 'devices', 'cleanup'].includes(key)) return may('manage') && !api.isSample();
     if (['users', 'signin'].includes(key)) return may('manage');
     return true;
@@ -72,13 +87,14 @@
         <nav class="settings-index" aria-label="Settings">
           ${groups.map(([heading, items]) => html`<section>
             <h2>${heading}</h2>
-            <ul>${items.filter(visibleSetting).map(([key, label, detail]) =>
+            <ul>${items.filter(visibleSetting).map((item) => [item[0], ...settingWords(item)]).map(([key, label, detail]) =>
               html`<li><a href="#settings/${key}"><strong>${label}</strong><span>${detail}</span>
                 <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
               </a></li>`)}</ul>
           </section>`)}
         </nav>
-        <p role="status" id="settings-none" hidden>No matching setting. Try a shorter search.</p>`;
+        <p role="status" id="settings-none" hidden>No matching setting. Try a shorter search.</p>
+        ${onServer()}`;
     },
     bind(main) {
       const search = $('#settings-search', main);
@@ -101,10 +117,10 @@
     return html`<div class="settings-path">
         <a href="#settings" class="all-settings"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>All settings</a>
         <nav class="section-tabs" aria-label="Settings sections">
-          ${items.filter((item) => item[0] === active || visibleSetting(item)).map(([key, label]) => html`<a href="#settings/${key}" ${key === active && html`aria-current="page"`}>${label}</a>`)}
+          ${items.filter((item) => item[0] === active || visibleSetting(item)).map((item) => [item[0], settingWords(item)[0]]).map(([key, label]) => html`<a href="#settings/${key}" ${key === active && html`aria-current="page"`}>${label}</a>`)}
         </nav>
       </div>
-      ${title(items.find(([key]) => key === active)[1], description, actions)}`;
+      ${title(settingWords(items.find(([key]) => key === active))[0], description, actions)}`;
   };
 
   V.settingsTitle = settingsTitle;
@@ -128,8 +144,9 @@
       const action = stateAction(row);
       return [
         html`<strong class="break"><bdi>${row.state === 'deleted' ? 'Deleted tenant' : row.name}</bdi></strong>
-          <small class="break"><bdi>${row.id}</bdi></small>`,
-        registryStates[row.state],
+          <small class="break"><bdi>${row.id}</bdi></small>
+          ${row.closedReason && html`<p class="break">${row.closedReason}</p>`}`,
+        row.closedReason ? html`<strong>Closed</strong>${row.state !== 'active' && html`<small>${registryStates[row.state]}</small>`}` : registryStates[row.state],
         retentionText(days),
         editableTenant(row) && html`<div class="actions">
           <button type="button" data-rename-tenant="${row.id}" aria-label="Rename ${row.name} (${row.id})">Rename</button>
@@ -153,6 +170,7 @@
       const result = await load('tenants');
       if (!Array.isArray(result?.tenants) || !result.tenants.every((row) => row && typeof row.name === 'string' &&
           validTenantId(row.id) && typeof row.state === 'string' && Object.hasOwn(registryStates, row.state) &&
+          (row.closedReason === undefined || typeof row.closedReason === 'string') &&
           Number.isSafeInteger(row.backupRetentionDays) && row.backupRetentionDays >= 0) ||
           new Set(result.tenants.map((row) => row.id)).size !== result.tenants.length)
         throw new Error('The registry returned incomplete information. Reload the list.');
@@ -195,8 +213,9 @@
       const activeForm = (form) => current() && !pendingRegistryWrite && form.isConnected && $('#modal').open;
       function createForm(draft = {}) {
         if (!current() || pendingRegistryWrite) return;
-        const root = V.ui.openModal(html`<form class="tenant-registry" id="create-tenant">
+        const root = V.ui.openModal(html`<form class="tenant-registry" id="create-tenant" aria-describedby="create-limits">
           <h2 id="modal-title">Create tenant</h2>
+          <p class="notice" id="create-limits">Hosts, connections to private addresses and ACME validation work only in the first tenant. A new tenant has no networks, and none can be assigned yet.</p>
           <label>Display name<input id="create-name" required autofocus autocomplete="off" value="${draft.name ?? ''}" aria-describedby="create-name-help" /></label>
           <p id="create-name-help">${tenantNameHelp}</p>
           <label>Administrator login name<input id="create-admin" required autocomplete="off" spellcheck="false" autocapitalize="none" value="${draft.adminUsername ?? ''}" aria-describedby="create-admin-help" /></label>
@@ -270,8 +289,8 @@
       search.oninput = () => {
         if (!current()) return;
         const words = search.value.trim().toLowerCase().split(/\s+/);
-        const matches = data.tenants.filter(({ id, name, state }) => {
-          const text = `${id} ${state === 'deleted' ? '' : name} ${state}`.toLowerCase();
+        const matches = data.tenants.filter(({ id, name, state, closedReason }) => {
+          const text = `${id} ${state === 'deleted' ? '' : name} ${state} ${closedReason ? 'closed' : ''}`.toLowerCase();
           return words.every((word) => text.includes(word));
         });
         $('#registry-count', main).textContent = `${matches.length} of ${data.tenants.length} registered`;
@@ -424,21 +443,27 @@
 
   // ---- combined installation: one-time conversion to tenants ---------------------------------
   // The same page and address as the registry. A combined installation has no tenant in its session, so
-  // local and Microsoft Entra administrators see this. The server decides readiness; the console only words it.
-  const CONVERSION_STEPS = {
-    managed_service_required: ['This is not the standard managed installation.', 'Use the standard Linux managed installation with the updater enabled, or stay combined.'],
-    single_admin_required: ['Sign in as an active local or Microsoft Entra administrator.', 'Keep the other accounts. Sign out of all other sessions before converting.'],
-    other_sessions: ['Other sessions are signed in.', 'Reload to review the sessions that block conversion.'],
-    sign_in_again: ['Conversion needs a fresh sign-in.', 'Sign out and sign back in without optional confirmations, then check again.'],
-    update_check_required: ['Update history isn’t ready for conversion.', 'Finish any pending update, then use Check for updates in Platform updates. If this persists, keep this server in single mode.'],
-    maintenance_pending: ['Jobs or updates are still pending.', 'Let them finish, then check again.'],
-    credentials_unsupported: ['Some accounts or credentials can’t be transferred.', 'Check the active Microsoft Entra configuration and finish any pending credential change. Keep unsupported configurations in single mode.'],
-    history_unsupported: ['Some history can’t be carried over.', 'Stay combined.'],
-    certificates_unverified: ['Issuing CA anchors or the certificate inventory aren’t verified.', 'Verify them, then check again.'],
-    storage_unavailable: ['Free space, standard paths or permissions are not sufficient.', 'Check them, then check again.'],
-    recovery_required: ['A previous conversion needs inspection.', 'Inspect it before anything else. This page can’t start another conversion yet.'],
-    busy: ['Another action is running.', 'Wait for it to finish, then check again.'],
+  // local and Microsoft Entra administrators see this. The server decides readiness and words every obstacle.
+  const CONVERSION_PAGES = {
+    '#settings/updates': 'Open Platform updates', '#settings/users': 'Open Users', '#settings/signin': 'Open Sign-in',
+    '#settings/address': 'Open Console address', '#settings/ca': 'Open Certificate authorities', '#settings/notifications': 'Open Notifications',
+    '#alerts': 'Open Alerts', '#jobs': 'Open Jobs',
   };
+  const consoleAddress = (link) => link === undefined || (typeof link === 'string' && /^#[a-z]+(\/[A-Za-z0-9_-]+)*$/.test(link));
+  const validBlockers = (rows) => Array.isArray(rows) && rows.length > 0 && rows.every((b) => b &&
+    ['code', 'title', 'action'].every((key) => typeof b[key] === 'string' && b[key]) && consoleAddress(b.link) &&
+    (b.objects === undefined || (Array.isArray(b.objects) && b.objects.every((o) => o && typeof o.label === 'string' && consoleAddress(o.link)))));
+  /** Everything the server found, in the order in which it makes sense to act. */
+  function conversionBlockers(rows) {
+    return html`<ul class="plain conversion-blockers">${rows.map((b) => html`<li>
+      <h3>${b.title}</h3>
+      <p>${b.action}</p>
+      ${b.objects?.length && html`<ul>${b.objects.map((o) => html`<li class="break">${o.link ? html`<a href="${o.link}">${o.label}</a>` : o.label}</li>`)}
+        ${b.more && html`<li>More of these exist. The list continues when these are cleared.</li>`}</ul>`}
+      ${b.link && html`<div class="actions">${linkButton(CONVERSION_PAGES[b.link] || 'Open page', b.link)}</div>`}
+    </li>`)}</ul>`;
+  }
+  const conversionCount = (n) => (n === 1 ? 'One thing has to be cleared before the conversion.' : `${n} things have to be cleared before the conversion.`);
   const conversionHeading = (actions = '') => settingsTitle('tenants', 'Convert this combined installation to tenants.', actions);
   const checkAgain = html`<button type="button" data-action="reload-view">Check again</button>`;
   let pendingConversion;
@@ -461,7 +486,7 @@
         throw new Error('Reload the console to check your access.');
       const result = await load('tenantConversion');
       if (typeof result?.ready !== 'boolean' || typeof result.reason !== 'string' ||
-          result.ready !== (result.reason === 'ready') || (!result.ready && !Object.hasOwn(CONVERSION_STEPS, result.reason)))
+          result.ready !== (result.reason === 'ready') || (!result.ready && (!validBlockers(result.blockers) || result.blockers[0].code !== result.reason)))
         throw new Error('The conversion check returned an incomplete answer. Check again.');
       if (result.reason === 'other_sessions') {
         const { otherSessions, revision } = result;
@@ -469,14 +494,15 @@
             !otherSessions.every(row => row && typeof row.name === 'string' && Object.hasOwn(sessionMethods, row.source) &&
               typeof row.idle === 'boolean' && [row.createdAt, row.lastSeenAt, row.expiresAt].every(t => typeof t === 'string' && Number.isFinite(Date.parse(t)))))
           throw new Error('The session list is incomplete. Check again.');
-        return { ready: false, reason: result.reason, otherSessions, revision };
+        return { ready: false, reason: result.reason, blockers: result.blockers, otherSessions, revision };
       }
-      return { ready: result.ready, reason: result.reason };
+      return { ready: result.ready, reason: result.reason, blockers: result.blockers };
     },
-    render({ ready, reason, otherSessions }) {
+    render({ ready, reason, blockers, otherSessions }) {
       if (!V.ui.canConvertTenants()) return '';
       if (reason === 'other_sessions')
-        return html`<div class="tenant-registry">${conversionHeading(checkAgain)}${conversionSessions(otherSessions)}</div>`;
+        return html`<div class="tenant-registry">${conversionHeading(checkAgain)}${conversionSessions(otherSessions)}
+          ${blockers.length > 1 && conversionBlockers(blockers.slice(1))}</div>`;
       const body = ready
         ? html`<p role="status">This installation can be converted.</p>
           <ul>
@@ -485,7 +511,7 @@
             <li>From then on, updates and backups run offline.</li>
             <li>Make a current backup first. In an LXC container or VM, restoring a complete snapshot can silently bring back old data and deleted keys. For independent rollback protection, use the external storage procedure in the runbook instead of converting here.</li>
           </ul>`
-        : html`<p role="status"><strong>${CONVERSION_STEPS[reason][0]}</strong></p><p>${CONVERSION_STEPS[reason][1]}</p>`;
+        : html`<p role="status"><strong>${conversionCount(blockers.length)}</strong></p>${conversionBlockers(blockers)}`;
       return html`<div class="tenant-registry">${conversionHeading(html`${checkAgain}${ready && html`<button type="button" class="primary" id="convert-tenants">Convert to tenants…</button>`}`)}
         ${body}</div>`;
     },
@@ -578,6 +604,7 @@
           closeModal();
           put(main, html`<div class="tenant-registry">${conversionHeading()}<p role="status">Sending the request…</p></div>`);
           let outcome = 'unknown';
+          let refused;
           try {
             pendingConversion = api.call('startTenantConversion', { body: { name, ...proof, acknowledged: true } });
             const answer = await pendingConversion;
@@ -585,26 +612,30 @@
               outcome = 'accepted';
             }
           } catch (error) {
-            if (error.status === 409) outcome = Object.hasOwn(CONVERSION_STEPS, error.conversionReason) ? error.conversionReason : 'conflict';
+            if (error.status === 409) {
+              outcome = 'conflict';
+              refused = validBlockers(error.conversionBlockers) ? error.conversionBlockers : null;
+            }
             else if (error.status === 400 || error.status === 403) outcome = 'rejected';
           } finally {
             pendingConversion = null;
           }
           if (!current()) return;
-          put(main, html`<div class="tenant-registry">${conversionHeading()}${conversionResult(outcome)}</div>`);
+          put(main, html`<div class="tenant-registry">${conversionHeading()}${conversionResult(outcome, refused)}</div>`);
           $('#conversion-message', main)?.focus();
         };
       };
     },
   };
-  function conversionResult(outcome) {
+  function conversionResult(outcome, refused) {
     const words = {
       accepted: 'Request accepted. The service will go offline during conversion. Sign in again after it restarts and open Settings → Tenants to check the result. Don’t repeat the request.',
       conflict: 'The server did not accept the request because the installation changed or another action is running. Reload to see the current state. The console doesn’t retry.',
       rejected: 'The server did not accept the details. Reload and review them, then start again if the page still offers it.',
       unknown: 'The outcome is unknown. The service may already be going offline. Wait a moment, then reload to see the current state. Don’t repeat the request.',
     };
-    return html`<p id="conversion-message" role="status" tabindex="-1">${words[outcome] || CONVERSION_STEPS[outcome].join(' ')}</p>
+    return html`<p id="conversion-message" role="status" tabindex="-1">${refused ? `The conversion did not start. ${conversionCount(refused.length)}` : words[outcome]}</p>
+      ${refused && conversionBlockers(refused)}
       ${outcome !== 'accepted' && html`<div class="actions"><button type="button" class="primary" data-action="reload-view">Reload</button></div>`}`;
   }
   // One address for both: the registry for a split installation, the conversion for a combined one.
@@ -2461,13 +2492,13 @@
           { name: 'autoRollback', label: 'Roll back by itself when a delivery cannot be verified live', type: 'checkbox', value: policy.autoRollback, hint: 'Recommended. If the new certificate is not served after a delivery, the previous selection is restored and checked again, without waiting for a person.' },
           { name: 'expiryAlertDays', label: 'Warn this many days before a certificate expires', type: 'number', required: true, min: 1, max: 365, value: policy.expiryAlertDays ?? 14, hint: '1 to 365. Short-lived certificates warn later: when a sixth of their lifetime is left, or a third if VERNIMP does not renew them. Discovery uses the same number of days.' },
           { name: 'approvalNoticeDays', label: 'Days of notice for a renewal that needs approval', type: 'number', required: true, min: 1, max: 30, value: policy.approvalNoticeDays, hint: 'VERNIMP warns this many days before an unattended renewal would stop for approval.' },
-          { name: 'backupMaxAgeDays', label: 'Warn when a backup is older than this many days', type: 'number', required: true, min: 0, max: 3650, value: policy.backupMaxAgeDays, hint: 'Set to 0 to turn off the backup warning.' },
+          !V.ui.inTenant() && { name: 'backupMaxAgeDays', label: 'Warn when a backup is older than this many days', type: 'number', required: true, min: 0, max: 3650, value: policy.backupMaxAgeDays, hint: 'Set to 0 to turn off the backup warning.' },
           { name: 'renewalAttempts', label: 'Attempts per renewal', type: 'number', required: true, min: 1, max: 20, value: policy.renewalAttempts, hint: '1 to 20. After the last failed attempt an alert opens. VERNIMP then tries once a day, and more often near expiry, while the certificate is valid.' },
           { name: 'renewalSpacingHours', label: 'Hours between attempts', type: 'number', required: true, min: 1, max: 720, value: Math.round(policy.renewalSpacingMinutes / 60), hint: '1 to 720 hours (30 days).' },
           { name: 'dnsFixedDelaySeconds', label: 'Wait time when DNS checks are unavailable (seconds)', type: 'number', required: true, min: 10, max: 3600, value: policy.dnsFixedDelaySeconds ?? 60, hint: '10 to 3600 seconds. Before the CA is asked, VERNIMP looks for the challenge record at the zone’s name servers. When none of them can be asked from this server, it waits this long instead.' },
-        ],
+        ].filter(Boolean),
         async onSubmit(v) {
-          return api.call('setPolicy', { body: { autoRollback: !!v.autoRollback, renewalAttempts: v.renewalAttempts, renewalSpacingMinutes: v.renewalSpacingHours * 60, dnsFixedDelaySeconds: v.dnsFixedDelaySeconds, approvalNoticeDays: v.approvalNoticeDays, expiryAlertDays: v.expiryAlertDays, backupMaxAgeDays: v.backupMaxAgeDays } });
+          return api.call('setPolicy', { body: { autoRollback: !!v.autoRollback, renewalAttempts: v.renewalAttempts, renewalSpacingMinutes: v.renewalSpacingHours * 60, dnsFixedDelaySeconds: v.dnsFixedDelaySeconds, approvalNoticeDays: v.approvalNoticeDays, expiryAlertDays: v.expiryAlertDays, backupMaxAgeDays: v.backupMaxAgeDays ?? policy.backupMaxAgeDays } });
         },
         onSuccess(result, _values, submitter) {
           toast('Policy saved.');
@@ -2493,7 +2524,7 @@
     const words = (action) => V.approvals.ACTION_WORDS[action] || action;
     return html`<p>${retire
       ? `${name} cannot sign in again. This permanently removes the password, ends all sessions and revokes MCP tokens. The account history stays available. Delete the account afterwards to free the name.`
-      : `${name} is signed out at once, loses all MCP tokens and cannot sign in until enabled again.`}</p>
+      : `${name} is signed out at once, loses all MCP tokens and cannot sign in until enabled again.${V.ui.inTenant() && V.app.session.platformAdmin === true ? ' Only a platform administrator can enable the account again.' : ''}`}</p>
       ${id === V.app.session.user.id && html`<p class="notice">This is your own account: you are signed out as soon as you confirm, and another administrator has to enable it again.</p>`}
       <h4>Single-use approvals that are revoked</h4>
       ${singleUse.length
@@ -2550,7 +2581,7 @@
     const action = self ? 'Change password' : role ? 'Change role' : 'Reset password';
     const title = self ? 'Change your password' : `${action} for ${user.name}`;
     const hint = role
-      ? html`<p>Current role · <strong>${ROLE_WORDS[user.role]}</strong>. Team memberships stay the same. Administrator gives full control of this installation.</p>
+      ? html`<p>Current role · <strong>${ROLE_WORDS[user.role]}</strong>. Team memberships stay the same. Administrator gives full control of this ${V.ui.inTenant() ? 'tenant' : 'installation'}.</p>
           ${user.role === 'admin' && html`<p>Removing administrator access revokes unused single-use approvals. Standing approvals stay active and raise alerts for review.</p>`}`
       : self ? html`<p>Sign in again as <strong>${user.name}</strong> with your new password after the change.</p>`
         : html`<p>Share the new password privately with ${user.name}. Ask them to change it after signing in.${user.disabled === 'true' && ' This account stays disabled.'}</p>`;
@@ -2564,7 +2595,7 @@
         validate: (v, all) => v.length < 12 ? 'Use at least 12 characters.' : v === all.ownPassword ? 'Choose a password different from your current password.' : '' },
       { name: 'repeat', label: 'Repeat new password', type: 'secret', required: true, validate: (v, all) => v === all.password ? '' : 'The passwords differ. Enter the new password again.' },
     ];
-    const roleField = { name: 'role', label: 'New global role', type: 'select', required: true,
+    const roleField = { name: 'role', label: V.ui.inTenant() ? 'New role in this tenant' : 'New global role', type: 'select', required: true,
       options: Object.entries(ROLE_WORDS).filter(([value]) => value !== user.role).map(([value, label]) => ({ value, label })) };
     V.forms.mount(host, {
       id: 'account-form', labelledBy: 'modal-title', submit: action, onCancel: closeModal,
@@ -2582,16 +2613,14 @@
       onSuccess() {
         closeModal();
         if (self) return V.app.passwordChanged(user.name);
-        toast(role ? `Global role changed for ${user.name}.` : `Password reset for ${user.name}.`);
+        toast(role ? `${V.ui.inTenant() ? 'Role' : 'Global role'} changed for ${user.name}.` : `Password reset for ${user.name}.`);
         return V.app.reload();
       },
     });
     $('input, select', host)?.focus();
   }
 
-  V.actions.register('change-password', () => {
-    if (!V.app.session.activeTenantId) return accountEditor(V.app.session.user, 'self');
-  });
+  V.actions.register('change-password', () => accountEditor(V.app.session.user, 'self'));
   V.actions.register('reset-password', (el) => accountEditor(el.dataset, 'reset'));
   V.actions.register('change-role', (el) => accountEditor(el.dataset, 'role'));
 
@@ -2639,14 +2668,15 @@
     const data = { id: user.id, name: user.name, role: user.role, disabled: String(user.disabled) };
     const local = user.source === 'local';
     const me = user.id === V.app.session.user.id;
+    if (user.readOnly) return html`<span class="muted">${user.shared ? 'A platform administrator manages this account.' : 'Managed in the directory.'}</span>`;
     return html`<div class="row-actions">
-      ${local && me && !V.app.session.activeTenantId && button('Change password…', { action: 'change-password' })}
+      ${local && me && button('Change password…', { action: 'change-password' })}
       ${local && !me && button('Change role…', { action: 'change-role', data })}
       ${local && !me && button('Reset password…', { action: 'reset-password', data })}
-      ${user.disabled ? button('Enable…', { action: 'enable-user', data }) : button('Disable…', { action: 'disable-user', data })}
+      ${!(me && V.ui.inTenant()) && !user.enableHeld && (user.disabled ? button('Enable…', { action: 'enable-user', data }) : button('Disable…', { action: 'disable-user', data }))}
       ${local && !me && button('Retire…', { action: 'retire-user', data })}
       ${!local && !me && user.disabled && erase}
-    </div>`;
+    </div>${user.enableHeld && html`<small>A platform administrator disabled this account. Only a platform administrator can enable it again.</small>`}`;
   }
 
   const accessSettings = {
@@ -2841,32 +2871,34 @@
       if (!data) return html`${settingsTitle('users', 'Who can sign in, and what each role may do.')}${panel('Users', html`<p>${roleReason('manage')}</p>`)}`;
       const users = data.users.filter((u) => !u.retired);
       const retired = data.users.filter((u) => u.retired);
-      return html`${settingsTitle('users', 'Who can sign in, and what each role may do.', addButton('Add a user', '#settings/users/new', true))}
+      const tenant = V.ui.inTenant();
+      const roleLabel = tenant ? 'Role in this tenant' : 'Global role';
+      return html`${settingsTitle('users', tenant ? 'Who can sign in to this tenant, and what each role may do.' : 'Who can sign in, and what each role may do.', addButton('Add a user', '#settings/users/new', true))}
         ${panel('Users', html`${V.tables.list('user', users, {
           caption: 'Users', noun: 'users', placeholder: 'Search name or role', sort: 'name',
           search: (u) => [u.name, ROLE_WORDS[u.role] || u.role, V.ui.accessWords(u).source], ids: (u) => [u.id],
           filters: [
-            { id: 'role', label: 'Filter by global role', all: 'All roles', value: (u) => u.role, words: (role) => ROLE_WORDS[role] || role },
+            { id: 'role', label: tenant ? 'Filter by role in this tenant' : 'Filter by global role', all: 'All roles', value: (u) => u.role, words: (role) => ROLE_WORDS[role] || role },
             { id: 'source', label: 'Filter by sign-in', all: 'All sign-ins', value: (u) => V.ui.accessWords(u).source },
             { id: 'state', label: 'Filter by state', all: 'All states', value: userState },
           ],
           columns: [
-            { id: 'name', label: 'Name', locked: true, value: (u) => u.name, cell: (u) => html`<strong>${u.name}</strong>` },
-            { id: 'role', label: 'Global role', value: (u) => ROLE_WORDS[u.role] || u.role,
+            { id: 'name', label: 'Name', locked: true, value: (u) => u.name, cell: (u) => html`<strong>${u.name}</strong>${u.shared && html`<small>Also has access outside this tenant</small>`}` },
+            { id: 'role', label: roleLabel, value: (u) => ROLE_WORDS[u.role] || u.role,
               cell: (u) => html`${ROLE_WORDS[u.role] || u.role}${u.source !== 'local' && html`<small>Assigned at directory sign-in</small>`}` },
             { id: 'source', label: 'Signs in with', fit: true, value: (u) => V.ui.accessWords(u).source, cell: (u) => V.ui.accessWords(u).source },
             { id: 'state', label: 'State', fit: true, value: userState, cell: (u) => chip(userState(u) === 'Active' ? 'success' : 'neutral', userState(u)) },
             { id: 'actions', label: 'Actions', locked: true, cell: userActions },
           ],
         })}${retired.length > 0 && html`<details class="destination" data-detail="retired-users"><summary>Retired accounts (${retired.length})</summary>
-            ${table(['Name', 'Global role', 'Actions'], retired.map((u) => [html`<strong>${u.name}</strong>`, ROLE_WORDS[u.role] || u.role, userActions(u)]), 'Retired accounts')}</details>`}`, { count: users.length })}
-        <p class="muted">Directory users appear after their first sign-in. Disable an account to block the person. Delete a disabled account that is no longer needed. Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>. Manage team access under <a href="#settings/teams">Teams</a>.</p>
+            ${table(['Name', roleLabel, 'Actions'], retired.map((u) => [html`<strong>${u.name}</strong>`, ROLE_WORDS[u.role] || u.role, userActions(u)]), 'Retired accounts')}</details>`}`, { count: users.length })}
+        <p class="muted">Directory users appear after their first sign-in. Disable an account to block the person. Delete a disabled account that is no longer needed. ${tenant ? 'Change their passwords and group assignments in the directory.' : html`Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>.`} Manage team access under <a href="#settings/teams">Teams</a>.</p>
         ${accessPanel(data.policy)}
         ${windowsGroupPanel(data.policy)}
         ${panel('What the roles may do', html`<ul class="plain spaced">
           <li><strong>Requester</strong> uses the request portal.</li>
           <li><strong>Team access only</strong> works within assigned teams.</li>
-          <li><strong>Viewer</strong> reads across the installation.</li>
+          <li><strong>Viewer</strong> reads across the ${tenant ? 'tenant' : 'installation'}.</li>
           <li><strong>Operator</strong> also delivers, redelivers, previews and retries.</li>
           <li><strong>Administrator</strong> also issues, force-renews, rolls back, imports, creates and changes settings and users.</li></ul>`)}`;
     },

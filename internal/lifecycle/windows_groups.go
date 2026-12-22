@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -175,5 +176,6 @@ func (a Acting) saveWindowsGroup(ctx context.Context, tx *sql.Tx, before AccessP
 		}
 		detail["after"] = g
 	}
+	approval.ConfirmationDetail(ctx, detail)
 	return a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "access.configure", ObjectType: "windows_destination_group", ObjectID: g.ID, Detail: detail})
 }

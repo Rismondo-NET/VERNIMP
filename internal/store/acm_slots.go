@@ -10,7 +10,19 @@ import (
 // The association survives job retries, process restarts and remote tag edits.
 type ACMSlots struct{ DB *DB }
 
-func (s ACMSlots) ACMInstanceID(ctx context.Context) (string, error) {
+// ACMInstanceID returns the instance that owns the tag of a slot. The first
+// tenant of a converted installation keeps slots it recorded before: they carry
+// the installation's ID, which is the platform ID of its role from then on.
+func (s ACMSlots) ACMInstanceID(ctx context.Context, connection, slot string) (string, error) {
+	role, err := GetDatabaseRole(ctx, s.DB.SQL())
+	if err != nil {
+		return "", err
+	}
+	if tag, _, _, err := s.ACMSlot(ctx, connection, slot); err != nil {
+		return "", err
+	} else if role.PlatformInstanceID != "" && tag == role.PlatformInstanceID+"/"+connection+"/"+slot {
+		return role.PlatformInstanceID, nil
+	}
 	id, _, err := GetInstance(ctx, s.DB.SQL())
 	return id, err
 }

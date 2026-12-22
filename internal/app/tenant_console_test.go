@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -42,12 +43,41 @@ func TestConsoleEntra(t *testing.T) {
 		t.Run(protocol+"-initiator", func(t *testing.T) { t.Parallel(); consoleOrderCase(t, protocol, true) })
 	}
 }
+
 func consoleOrderCase(t *testing.T, protocol string, directory bool) {
+	convertInstallation(t, conversionShape{protocol: protocol, directory: directory})
+}
+
+const ldapSubject = "00000000-0000-4000-8000-000000000042"
+
+type conversionShape struct {
+	protocol            string
+	directory           bool // a directory administrator converts, not a local one
+	rich                bool // months of use, see seedRichInstallation
+	previousCertificate bool
+	switchedOff         bool // directory sign-in was used and then switched off
+	large               bool // a database above 64 MiB
+	ldap                bool // a removed LDAP connection left an account behind
+}
+
+func convertInstallation(t *testing.T, shape conversionShape) {
+	protocol, directory := shape.protocol, shape.directory
 	ctx := t.Context()
 	password := store.NewID("test")
 	site := newSeededSite(t)
 	bootstrap := tokenLine.FindStringSubmatch(site.mustInit())[1]
-	a := site.open()
+	var a *App
+	if shape.rich {
+		site.cfg.AllowedHosts = append(site.cfg.AllowedHosts, richConsole)
+		site.cfg.WorkerListen, site.cfg.LabNetworks = "127.0.0.1:0", []string{"10.31.0.0/24"}
+		opt := constructionOptions(site)
+		opt.Version = "test"
+		var err error
+		a, err = New(ctx, site.cfg, opt)
+		splitCheck(t, err)
+	} else {
+		a = site.open()
+	}
 	defer func() {
 		if a != nil {
 			_ = a.Close()
@@ -78,8 +108,8 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 	login, err := a.Auth.Login(ctx, "alternate", pw, splitLoginSource)
 	splitCheck(t, err)
 	if protocol == "" {
-		if got := a.checkConsoleOrder(ctx, site.cfg, session.Token, &consoleOrder{Admin: session.User.ID}, vault.Secret{}); got != "other_sessions" {
-			t.Fatalf("concurrent session: %s", got)
+		if got := a.checkConsoleOrder(ctx, site.cfg, session.Token, &consoleOrder{Admin: session.User.ID}, vault.Secret{}); got.Reason != "other_sessions" {
+			t.Fatalf("concurrent session: %+v", got)
 		}
 		// Expiration does not append a sign-out. The older session can still
 		// exist or be removed when its browser returns after the idle limit.
@@ -94,10 +124,22 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 	} else {
 		splitCheck(t, a.Auth.Logout(ctx, login.Token, login.User.ID))
 	}
+	if shape.ldap {
+		// The connection was removed; the account stays for the history.
+		splitCheck(t, store.CreateUser(ctx, a.DB.SQL(), store.User{ID: store.NewID("usr"), Username: "ldap:" + ldapSubject, Role: "admin", Created: site.clk.Now(),
+			IDPTenant: store.LDAPIdentityTenant, IDPSubject: ldapSubject, DisplayName: "sample@example.test", IDPLogin: "sample@example.test"}))
+	}
 	var after func(*App) *authn.Session
 	var start func() (*authn.Session, string)
 	if protocol != "" {
 		after, start = conversionDirectory(t, a, session.User, session.Token, protocol)
+	}
+	var off store.SignInSettings
+	if shape.switchedOff {
+		splitCheck(t, a.API.SignIn.Deactivate(ctx, session.User.ID))
+		after = nil
+		off, err = store.GetSignInSettings(ctx, a.DB.SQL())
+		splitCheck(t, err)
 	}
 	guide := setupguide.Progress{DB: a.DB, Audit: a.Audit, Clock: site.clk}
 	_, err = guide.Change(ctx, session.User.ID, 0, "show")
@@ -124,6 +166,19 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 		splitCheck(t, os.WriteFile(filepath.Join(u.Dir, updates.StatusFile), raw, 0600))
 		splitCheck(t, u.RecordOutcome(ctx))
 	}
+	var rich *richInstallation
+	if shape.rich {
+		rich = seedRichInstallation(t, a, session.User)
+		if shape.large {
+			_, err = a.DB.SQL().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<75)
+				INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms,last_error)
+				SELECT 'large-'||i,'inspect_host','large-'||i,'worker_host','x','failed',0,1,1,hex(randomblob(450000)) FROM n`)
+			splitCheck(t, err)
+		}
+	}
+	if shape.previousCertificate {
+		leavePreviousCertificate(t, a)
+	}
 	splitCheck(t, a.Auth.Logout(ctx, session.Token, session.User.ID))
 	credential := pw
 	if directory {
@@ -135,7 +190,8 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 		session, err = a.Auth.Login(ctx, "admin", pw, splitLoginSource)
 		splitCheck(t, err)
 		if protocol == "" {
-			// A later login cannot stand in for the browser that was kept.
+			// The kept browser stays the proof, whoever signed in after it.
+			// Only the reviewed sign-out decides that it is the last one.
 			for _, name := range []string{"admin", "alternate"} {
 				site.clk.Advance(time.Second)
 				_, err = a.Auth.Login(ctx, name, pw, splitLoginSource)
@@ -147,8 +203,8 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 				}
 				splitCheck(t, a.Auth.SignOutOthers(ctx, session.User, session.Token, rev, "", true))
 				splitCheck(t, u.Check(ctx, session.User.ID, false))
-				if got := a.checkConsoleOrder(ctx, site.cfg, session.Token, &consoleOrder{Admin: session.User.ID}, vault.Secret{}); got != "sign_in_again" {
-					t.Fatalf("older login: %s", got)
+				if got := a.checkConsoleOrder(ctx, site.cfg, session.Token, &consoleOrder{Admin: session.User.ID}, vault.Secret{}); got.Reason != "ready" {
+					t.Fatalf("kept session: %+v", got)
 				}
 			}
 			site.clk.Advance(time.Second)
@@ -167,8 +223,8 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 	site.clk.Advance(time.Second)
 	splitCheck(t, u.Check(ctx, session.User.ID, false))
 	order := consoleOrder{Admin: session.User.ID, Version: "0.1.38", Name: "Amber", Source: splitLoginSource, Issued: site.clk.Now().UnixMilli()}
-	if reason := a.checkConsoleOrder(ctx, site.cfg, session.Token, &order, credential); reason != "ready" {
-		t.Fatalf("combined check: %s", reason)
+	if reason := a.checkConsoleOrder(ctx, site.cfg, session.Token, &order, credential); reason.Reason != "ready" {
+		t.Fatalf("combined check: %+v", reason)
 	}
 	if directory {
 		// Four minutes into a five-minute proof, a fresh two-minute order
@@ -187,6 +243,16 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 	err = a.Close()
 	a = nil
 	splitCheck(t, err)
+	if rich != nil {
+		rich.capture(t, site.cfg.Database)
+	}
+	if shape.large {
+		info, err := os.Stat(site.cfg.Database)
+		splitCheck(t, err)
+		if info.Size() <= 64<<20 {
+			t.Fatalf("the database has only %d bytes", info.Size())
+		}
+	}
 	cold := coldTestDir(t)
 	called := false
 	run := func(instance string, c LocalConversion, token string, confirm func(splitrecovery.Plan) (vault.Secret, error)) error {
@@ -194,15 +260,25 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 		if instance != order.Installation || c.Name != "Amber" || token != session.Token || c.Admin != session.User.ID {
 			t.Fatal("different confirmation")
 		}
-		plan := splitrecovery.Plan{IntentRef: splitrecovery.IntentRef{InstallationID: instance}, AdminID: c.Admin, ServerVersion: order.Version, TenantName: c.Name, H0: order.Head, ProjectionSHA256: order.Projection, DeadlineMS: c.Deadline.UnixMilli()}
+		plan := splitrecovery.Plan{IntentRef: splitrecovery.IntentRef{InstallationID: instance}, AdminID: c.Admin, ServerVersion: order.Version, TenantName: c.Name, H0: order.Head, DeadlineMS: c.Deadline.UnixMilli()}
 		p, e := confirm(plan)
 		defer p.Zero()
 		if e != nil || string(p.Reveal()) != string(credential.Reveal()) || c.directory != directory {
 			t.Fatal("confirmation refused")
 		}
-		plan.H0.Seq++
-		if _, e = confirm(plan); e == nil {
-			t.Fatal("accepted different inventory")
+		for name, change := range map[string]func(*splitrecovery.Plan){
+			"older history":   func(p *splitrecovery.Plan) { p.H0.Seq-- },
+			"administrator":   func(p *splitrecovery.Plan) { p.AdminID = old.ID },
+			"tenant name":     func(p *splitrecovery.Plan) { p.TenantName = "Other" },
+			"server version":  func(p *splitrecovery.Plan) { p.ServerVersion = "0.1.0" },
+			"installation":    func(p *splitrecovery.Plan) { p.InstallationID = store.NewID("inst") },
+			"longer approval": func(p *splitrecovery.Plan) { p.DeadlineMS++ },
+		} {
+			other := plan
+			change(&other)
+			if _, e = confirm(other); e == nil {
+				t.Fatalf("accepted a plan with another %s", name)
+			}
 		}
 		opt := constructionOptions(site)
 		opt.Version = order.Version
@@ -225,6 +301,9 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 		}
 		splitCheck(t, l.ProvisionAndConvert(ctx, site.cfg, opt, c, token, confirm, start, func(bound TenantLaunch) error { retained = bound; return nil }))
 		splitCheck(t, retained.CheckFirst(ctx, site.cfg, site.clk))
+		if rich != nil {
+			rich.checkConverted(t, site.cfg.Database)
+		}
 		opt.Split = true
 		live, e := retained.open(ctx, site.cfg, opt)
 		splitCheck(t, e)
@@ -238,9 +317,38 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 		if len(members) != 2 {
 			t.Fatal("expected only the two active local administrators")
 		}
+		if shape.ldap {
+			u, e := store.GetUserByIdentity(ctx, live.Platform.DB.SQL(), store.LDAPIdentityTenant, ldapSubject)
+			splitCheck(t, e)
+			if u.IDPLogin != "sample@example.test" {
+				t.Fatal("the LDAP account changed or has access")
+			}
+			if n := textRows(t, ctx, live.Platform.DB.SQL(), `SELECT user_id FROM tenant_members WHERE user_id=?`, u.ID); len(n) != 0 {
+				t.Fatal("the LDAP account belongs to a tenant")
+			}
+		}
+		if shape.switchedOff {
+			kept, e := store.GetSignInSettings(ctx, live.Platform.DB.SQL())
+			splitCheck(t, e)
+			if kept.Active || !reflect.DeepEqual(kept, off) {
+				t.Fatal("a directory that was switched off changed")
+			}
+			if _, e = live.API.SignIn.StartConvertedSignIn(ctx); e == nil {
+				t.Fatal("a directory that was switched off accepts sign-ins")
+			}
+			_, e = live.Auth.Login(ctx, "alternate", pw, splitLoginSource)
+			splitCheck(t, e)
+			rich.checkRunning(t, live)
+		}
+		if rich != nil && after == nil && !shape.switchedOff {
+			rich.checkRunning(t, live)
+		}
 		if after != nil {
 			if live.API.SplitSAML != nil {
 				t.Fatal("guest policy can replace the converted directory")
+			}
+			if rich != nil {
+				rich.checkRunning(t, live)
 			}
 			first := after(live)
 			splitCheck(t, live.Auth.Logout(ctx, first.Token, first.User.ID))
@@ -255,6 +363,12 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 			retained.First, retained.Previous = "", stopWithPreparedTenant(t, current, retained.storage(site.cfg), opt)
 			live, e = retained.open(ctx, site.cfg, opt)
 			splitCheck(t, e)
+			if current.managedFor(richConsole) == nil != (rich == nil) {
+				t.Fatal("the running server did not load the console certificate")
+			}
+			if rich != nil {
+				rich.checkRunning(t, live)
+			}
 			second := after(live)
 			switched, e := live.Auth.SwitchTenant(ctx, second.Token, second.ActiveTenantID, added)
 			splitCheck(t, e)
@@ -265,6 +379,7 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 					splitCheck(t, e)
 				}
 			}
+			checkTenantApproval(t, live, switched)
 			splitCheck(t, live.Auth.Logout(ctx, switched.Token, switched.User.ID))
 			again := after(live)
 			if again.ActiveTenantID != added {
@@ -349,6 +464,8 @@ func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol str
 		}
 		return cb
 	}
+	directoryAnswers.Store(t, respond)
+	t.Cleanup(func() { directoryAnswers.Delete(t) })
 	arrive := func(out authn.Arrival, err error) *authn.Session {
 		t.Helper()
 		splitCheck(t, err)
@@ -380,21 +497,21 @@ func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol str
 		handoffs := 0
 		var flow struct{ ReauthID, URL string }
 		blocked := true
-		a.API.TenantConversion = func(_ context.Context, operator store.User, session, source, name string, credential vault.Secret) string {
+		a.API.TenantConversion = func(_ context.Context, operator store.User, session, source, name string, credential vault.Secret) httpapi.ConversionCheck {
 			if operator.ID != admin.User.ID || session != admin.Token {
 				t.Fatal("wrong approver")
 			}
 			if name == "" {
 				if blocked {
-					return "other_sessions"
+					return httpapi.ConversionCheck{Reason: "other_sessions", Blockers: []httpapi.ConversionBlocker{{Code: "other_sessions"}}}
 				}
-				return "ready"
+				return httpapi.ConversionCheck{Reason: "ready"}
 			}
 			if name != "Amber" || string(credential.Reveal()) != flow.ReauthID {
 				t.Fatal("wrong confirmation")
 			}
 			handoffs++
-			return "accepted"
+			return httpapi.ConversionCheck{Reason: "accepted"}
 		}
 		handler := a.API.Handler()
 		request := func(path, body string, want int) *httptest.ResponseRecorder {

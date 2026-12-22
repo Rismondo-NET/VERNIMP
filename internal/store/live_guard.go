@@ -151,6 +151,8 @@ func authorizeLive(action sqlite.AuthorizerActionCode, name, arg, _, _ string) s
 	return sqlite.AuthorizerOK
 }
 
+// Bounds only the tenant image kept in process memory (tenant_image.go).
+// Digests of a live database read page by page and have no size limit.
 const maxFrozenBytes = 64 << 20
 
 // Check the limit before multiplying or asking the driver to allocate.
@@ -160,10 +162,44 @@ func fitsFrozenImage(pages, size int64) bool {
 
 // WithFrozenImage holds the writer lock through visit. Only the digest of
 // SQLite's committed main image (including WAL pages) leaves this package.
+// The pages are read from one snapshot before the writer lock is taken, so a
+// large database does not block its writers for the length of the read. The
+// lock is refused when anything was committed after that snapshot.
 // Callers must still check integrity and bind the actual files independently.
 // The visitor must not attempt to write this database.
 func (d *DB) WithFrozenImage(ctx context.Context, visit func([32]byte) error) (err error) {
-	if d == nil || !d.guarded || d.sql == nil || ctx == nil || ctx.Err() != nil || visit == nil {
+	if d == nil || !d.guarded || visit == nil {
+		return ErrConflict
+	}
+	return d.readImage(ctx, func(conn *sql.Conn, digest [32]byte) error {
+		// Even without a matching row this takes the write reservation. SQLite
+		// refuses it (SQLITE_BUSY_SNAPSHOT) when the snapshot is outdated.
+		if _, err := conn.ExecContext(ctx, "DELETE FROM main.sqlite_sequence WHERE 0"); err != nil {
+			return errors.Join(ErrConflict, err)
+		}
+		return errors.Join(visit(digest), ctx.Err())
+	})
+}
+
+// CommittedDigest is the digest of the committed main image, including WAL
+// pages. It changes neither the database nor its WAL, so files left by a crash
+// can be compared before anything replays them.
+func (d *DB) CommittedDigest(ctx context.Context) (digest [32]byte, err error) {
+	if d == nil {
+		return digest, ErrConflict
+	}
+	err = d.readImage(ctx, func(_ *sql.Conn, sum [32]byte) error {
+		digest = sum
+		return nil
+	})
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return digest, nil
+}
+
+func (d *DB) readImage(ctx context.Context, use func(*sql.Conn, [32]byte) error) (err error) {
+	if d.sql == nil || ctx == nil || ctx.Err() != nil {
 		return ErrConflict
 	}
 	conn, err := d.sql.Conn(ctx)
@@ -171,8 +207,8 @@ func (d *DB) WithFrozenImage(ctx context.Context, visit func([32]byte) error) (e
 		return err
 	}
 	defer func() { err = errors.Join(err, conn.Close()) }()
-	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		// Cancellation can race acquisition. Never lend a possible writer
+	if _, err = conn.ExecContext(ctx, "BEGIN DEFERRED"); err != nil {
+		// Cancellation can race acquisition. Never lend a possible open
 		// transaction to the next borrower.
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		return err
@@ -184,32 +220,44 @@ func (d *DB) WithFrozenImage(ctx context.Context, visit func([32]byte) error) (e
 			err = errors.Join(err, rollback)
 		}
 	}()
-	var pages, size int64
-	if conn.QueryRowContext(ctx, "PRAGMA main.page_size").Scan(&size) != nil ||
-		conn.QueryRowContext(ctx, "PRAGMA main.page_count").Scan(&pages) != nil ||
-		!fitsFrozenImage(pages, size) || ctx.Err() != nil {
-		return ErrConflict
-	}
-	var digest [32]byte
-	err = conn.Raw(func(raw any) error {
-		c, ok := raw.(*liveConn)
-		if !ok {
-			return ErrConflict
-		}
-		s, ok := c.liveDriverConn.(interface{ Serialize() ([]byte, error) })
-		if !ok {
-			return ErrConflict
-		}
-		image, err := s.Serialize()
-		defer clear(image)
-		if err != nil || int64(len(image)) != pages*size {
-			return ErrConflict
-		}
-		digest = sha256.Sum256(image)
-		return nil
-	})
+	digest, err := hashFrozenPages(ctx, conn)
 	if err != nil || ctx.Err() != nil {
 		return ErrConflict
 	}
-	return errors.Join(visit(digest), ctx.Err())
+	return use(conn, digest)
+}
+
+// hashFrozenPages digests the committed main image one page at a time, so
+// memory use does not grow with the database. conn must hold a transaction.
+// The result equals the file's own digest after a TRUNCATE checkpoint.
+func hashFrozenPages(ctx context.Context, conn *sql.Conn) (digest [32]byte, err error) {
+	var pages, size, next int64
+	if conn.QueryRowContext(ctx, "PRAGMA main.page_size").Scan(&size) != nil ||
+		conn.QueryRowContext(ctx, "PRAGMA main.page_count").Scan(&pages) != nil || size < 512 || pages < 1 {
+		return digest, ErrConflict
+	}
+	rows, err := conn.QueryContext(ctx, "SELECT pgno,data FROM sqlite_dbpage('main') ORDER BY pgno")
+	if err != nil {
+		return digest, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	sum := sha256.New()
+	for rows.Next() {
+		var number int64
+		var page sql.RawBytes
+		if err := rows.Scan(&number, &page); err != nil {
+			return digest, err
+		}
+		if next++; number != next || int64(len(page)) != size {
+			return digest, ErrConflict
+		}
+		sum.Write(page)
+	}
+	if err := rows.Err(); err != nil {
+		return digest, err
+	}
+	if next != pages {
+		return digest, ErrConflict
+	}
+	return [32]byte(sum.Sum(nil)), nil
 }

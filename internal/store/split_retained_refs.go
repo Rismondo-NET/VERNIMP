@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -50,8 +52,8 @@ func SplitRetainedReferencesSHA256(ctx context.Context, tx *sql.Tx) ([32]byte, e
 	}
 	var conflict bool
 	if tx.QueryRowContext(ctx, splitLeafConflicts).Scan(&conflict) != nil || conflict ||
-		!plan.checkReferences(ctx, tx, splitLinuxSecretRefs) || len(plan) != total ||
-		!retainedLinuxReferences(ctx, tx, enc) || ctx.Err() != nil {
+		!plan.checkReferences(ctx, tx, splitLinuxSecretRefs) || !retainedLinuxReferences(ctx, tx, enc) ||
+		!retainedUnreferenced(ctx, tx, enc, plan) || len(plan) != total || ctx.Err() != nil {
 		return zero, ErrConflict
 	}
 	var sum [32]byte
@@ -82,8 +84,8 @@ func retainedReferenceInventory(ctx context.Context, tx *sql.Tx) (SplitSecretPla
 			return nil, "", 0, false
 		}
 		plan[a.InternalCASecretID], plan[a.ConsoleSecretID] = SplitSecretPlatformPair, SplitSecretPlatformPair
-		// The moved OIDC client key, if any. It has no retained use to hash.
-		if !plan.seedDirectory(ctx, tx) {
+		// The moved credentials, if any. They have no retained use to hash.
+		if !plan.seedMoved(ctx, tx) {
 			return nil, "", 0, false
 		}
 	case "tenant":
@@ -96,13 +98,28 @@ func retainedReferenceInventory(ctx context.Context, tx *sql.Tx) (SplitSecretPla
 	return plan, probe, total, true
 }
 
+// Credentials without any use are carried too. List them after every use, so
+// losing the last reference to a key changes the commitment.
+func retainedUnreferenced(ctx context.Context, tx *sql.Tx, enc *json.Encoder, plan SplitSecretPlan) bool {
+	used := maps.Clone(plan)
+	if !plan.addUnreferenced(ctx, tx) || enc.Encode("unreferenced") != nil {
+		return false
+	}
+	for _, id := range slices.Sorted(maps.Keys(plan)) {
+		if used[id] == SplitSecretUnknown && enc.Encode(id) != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func retainedTenantReady(ctx context.Context, tx *sql.Tx) bool {
 	const linked = `SELECT i.instance_id,r.platform_instance_id,r.tenant_id FROM main.instance i,main.database_role r
 		WHERE i.id=1 AND (SELECT count(*) FROM main.instance)=1 AND typeof(i.instance_id)='text'
 		AND typeof(r.platform_instance_id)='text' AND typeof(r.tenant_id)='text'
 		AND NOT EXISTS(SELECT 1 FROM main.idempotent_answers)
 		AND NOT EXISTS(SELECT 1 FROM main.secrets WHERE key_version<>1 OR object_id IN ('internal-ca','console-certificate','` + splitDirectoryObject + `')
-			OR purpose IN ('internal-ca-key','console-key','` + splitDirectoryPurpose + `'))`
+			OR purpose IN (` + splitInstallationPurposes + `))`
 	var cell, platform, tenant string
 	if tx.QueryRowContext(ctx, linked).Scan(&cell, &platform, &tenant) != nil || cell == platform ||
 		!splitAdminID(cell, "inst_") || !splitAdminID(platform, "inst_") || !splitAdminID(tenant, "tenant_") {

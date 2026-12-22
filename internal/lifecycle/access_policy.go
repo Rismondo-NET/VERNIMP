@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -199,10 +200,13 @@ func (a Acting) ChangeAccessPolicy(ctx context.Context, change AccessChange, ses
 			if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET request_destination_choice=? WHERE id=?`, change.Choice, change.HostID); err != nil {
 				return err
 			}
-			err = a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "access.configure", ObjectType: "worker_host", ObjectID: change.HostID,
-				Detail: map[string]any{"feature": change.Feature, "choice": change.Choice, "revision": p.Revision}})
+			detail := map[string]any{"feature": change.Feature, "choice": change.Choice, "revision": p.Revision}
+			approval.ConfirmationDetail(ctx, detail)
+			err = a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "access.configure", ObjectType: "worker_host", ObjectID: change.HostID, Detail: detail})
 		} else {
-			err = a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "access.configure", ObjectType: "access_policy", ObjectID: change.Feature, Detail: map[string]any{"enabled": *change.Enabled, "revision": p.Revision}})
+			detail := map[string]any{"enabled": *change.Enabled, "revision": p.Revision}
+			approval.ConfirmationDetail(ctx, detail)
+			err = a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "access.configure", ObjectType: "access_policy", ObjectID: change.Feature, Detail: detail})
 		}
 		if err != nil {
 			return err

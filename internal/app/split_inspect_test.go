@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -93,7 +94,7 @@ func TestInspectCombinedErasureEvidence(t *testing.T) {
 				return
 			}
 			splitCheck(t, err)
-			if len(got) != 2 || got[1] != "erasure_transition_unsupported" {
+			if len(got) != 2 || got[1] != "erasure_unverified" {
 				t.Fatalf("missing erasure blocker: %v", got)
 			}
 		})
@@ -102,7 +103,7 @@ func TestInspectCombinedErasureEvidence(t *testing.T) {
 
 func TestInspectCombinedDirectoryTransfer(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"disabledLDAP", "disabledEntra", "externalAccount", "groupWithoutProfile", "ldapGroupWithoutProfile", "malformedGroup"} {
+	for _, kind := range []string{"disabledLDAP", "disabledEntra", "removedLDAPAccount", "malformedAccount", "groupWithoutProfile", "ldapGroupWithoutProfile", "malformedGroup"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
 			s := newSeededSite(t)
@@ -127,17 +128,23 @@ func TestInspectCombinedDirectoryTransfer(t *testing.T) {
 				splitCheck(t, err)
 				_, err = q.ExecContext(ctx, `INSERT INTO team_member_sources VALUES('t',?,?,'read')`, source, principal)
 				splitCheck(t, err)
-			case "externalAccount":
-				splitCheck(t, store.CreateUser(ctx, q, store.User{ID: store.NewID("usr"), Username: "fixture", Role: "viewer", IDPTenant: store.LDAPIdentityTenant, IDPSubject: "fixture", Created: s.clk.Now()}))
+			case "removedLDAPAccount", "malformedAccount":
+				name := "ldap:fixture"
+				if kind == "malformedAccount" {
+					name = "fixture"
+				}
+				splitCheck(t, store.CreateUser(ctx, q, store.User{ID: store.NewID("usr"), Username: name, Role: "viewer", IDPTenant: store.LDAPIdentityTenant, IDPSubject: "fixture", Created: s.clk.Now()}))
 			}
 			splitCheck(t, a.Close())
 			got, err := inspectCombined(ctx, s.cfg)
 			splitCheck(t, err)
-			want := "directory_transfer_unsupported"
-			if kind == "malformedGroup" {
-				want = "directory_inventory_unverified"
-			}
-			if len(got) != 1 || got[0] != want {
+			// A group of a team needs no configured directory: it matches nobody
+			// until somebody signs in through one, before and after.
+			want := map[string][]string{
+				"disabledLDAP": {"directory_login_ldap"}, "malformedAccount": {"directory_accounts"},
+				"malformedGroup": {"directory_inventory_unverified"},
+			}[kind]
+			if !slices.Equal(got, want) {
 				t.Fatalf("unexpected blockers: %v", got)
 			}
 		})

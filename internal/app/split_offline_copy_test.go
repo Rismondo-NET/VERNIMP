@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
@@ -51,6 +52,14 @@ func TestCopyStoppedTenantSource(t *testing.T) {
 	splitCheck(t, err)
 	if len(entries) != 2 {
 		t.Fatal("unexpected output")
+	}
+	// A record of erased keys is part of the copy, byte for byte.
+	complete := coldTestDir(t)
+	splitCheck(t, os.WriteFile(db+erasure.Suffix, []byte("record"), 0600))
+	splitCheck(t, CopyStoppedTenantSource(ctx, cfg, complete))
+	splitCheck(t, os.Remove(db+erasure.Suffix))
+	if all, err := os.ReadDir(complete); err != nil || len(all) != 3 || string(s.read(filepath.Join(complete, "database"+erasure.Suffix))) != "record" {
+		t.Fatal("the record of erased keys was not copied")
 	}
 	for i, suffix := range []string{"", ".audit-anchor"} {
 		name := "database" + suffix
@@ -152,7 +161,7 @@ func TestCopyStoppedTenantSourceRefusals(t *testing.T) {
 			case "wal-directory":
 				splitCheck(t, os.Mkdir(db+"-wal", 0700))
 			case "erasures":
-				write(db + ".erasures")
+				splitCheck(t, os.Mkdir(db+".erasures", 0700))
 			case "existing":
 				write(filepath.Join(cold, "database.audit-anchor"))
 			case "extra":

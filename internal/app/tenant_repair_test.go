@@ -130,6 +130,11 @@ func checkStoppedRepair(t *testing.T, l TenantLaunch, cfg Config, clk clock.Cloc
 	corrupt(anchor)
 	for _, suffix := range []string{"-shm", "-wal", "-journal", ".erasures"} {
 		splitCheck(t, os.WriteFile(path+suffix, nil, 0600))
+		if suffix == ".erasures" {
+			// An empty ledger beside the gap is found when the pair is checked.
+			splitCheck(t, os.Remove(path+suffix))
+			splitCheck(t, os.Mkdir(path+suffix, 0700))
+		}
 		reject(repair())
 		splitCheck(t, os.Remove(path+suffix))
 	}
@@ -153,6 +158,9 @@ func checkStoppedRepair(t *testing.T, l TenantLaunch, cfg Config, clk clock.Cloc
 	}
 	missing(path)
 	splitCheck(t, repair())
+	splitCheck(t, os.WriteFile(path+".erasures", nil, 0600))
+	reject(l.CheckRestart(ctx, cfg, clk))
+	splitCheck(t, os.Remove(path+".erasures"))
 	splitCheck(t, l.CheckRestart(ctx, cfg, clk))
 	reject(repair())
 	// Lose the guard after publication. An error is not proof of no effect.

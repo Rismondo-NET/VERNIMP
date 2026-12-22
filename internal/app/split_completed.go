@@ -1,7 +1,7 @@
 package app
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -191,27 +191,39 @@ func completedAnchor(ctx context.Context, tx *sql.Tx, path string, prev, head au
 	if err != nil || pin.seq != head.Seq || pin.hash != head.Hash {
 		return false
 	}
-	cut := bytes.LastIndexByte(pin.raw[:len(pin.raw)-1], '\n') + 1
-	if cut == 0 || sha256.Sum256(pin.raw[:cut]) != prefix {
-		return false
-	}
-	before, err := parseSplitAnchor(ctx, tx, pin.file, pin.raw[:cut])
-	return err == nil && before.seq == prev.Seq && before.hash == prev.Hash
+	return pin.prefix == prefix && pin.prev.Seq == prev.Seq && pin.prev.Hash == prev.Hash
 }
 
+// The anchor grows with every ten minutes of operation, so its size says how
+// old an installation is. The limit is the one of the backup archive that the
+// conversion makes, some fourteen years of history.
+//
 // Three original-file appends remain after admission (backup, flip and
 // completion). Budget two nonnegative int64s, the digest and separators
 // per line, even across a decimal rollover or a long offline interval.
 const (
-	splitAnchorLimit   = 64 * 1024
-	splitAnchorReserve = 3 * (19 + 64 + 19 + 3)
+	splitAnchorLimit   = 64 << 20
+	splitAnchorLine    = 19 + 64 + 19 + 3
+	splitAnchorReserve = 3 * splitAnchorLine
 )
 
+// splitAnchorPin describes one verified state of the anchor file. The digest
+// covers the whole file, prefix everything before its last line and prev the
+// head in the line before that.
 type splitAnchorPin struct {
 	file       os.FileInfo
-	raw        []byte
+	size       int64
+	digest     [32]byte
+	prefix     [32]byte
+	prev       audit.Head
 	seq, stamp int64
 	hash       string
+}
+
+// same compares two readings, ignoring which file they came from.
+func (p splitAnchorPin) same(q splitAnchorPin) bool {
+	p.file, q.file = nil, nil
+	return p == q
 }
 
 var errAnchorRefused = errors.New("offline anchor refused")
@@ -231,32 +243,62 @@ func pinSplitAnchor(ctx context.Context, tx *sql.Tx, path string) (splitAnchorPi
 		return zero, errAnchorRefused
 	}
 	actual, statErr := f.Stat()
-	raw, err := io.ReadAll(io.LimitReader(f, info.Size()+1))
-	if f.Close() != nil || statErr != nil || !os.SameFile(info, actual) || err != nil || int64(len(raw)) != info.Size() || raw[len(raw)-1] != '\n' {
+	pin, err := readSplitAnchor(ctx, tx, io.LimitReader(f, info.Size()+1))
+	if f.Close() != nil || statErr != nil || !os.SameFile(info, actual) || err != nil || pin.size != info.Size() {
 		return zero, errAnchorRefused
 	}
-	return parseSplitAnchor(ctx, tx, info, raw)
+	pin.file = info
+	return pin, nil
 }
 
-func parseSplitAnchor(ctx context.Context, tx *sql.Tx, info os.FileInfo, raw []byte) (splitAnchorPin, error) {
-	var zero splitAnchorPin
-	if len(raw) == 0 || raw[len(raw)-1] != '\n' {
+// readSplitAnchor verifies every line against the chain of this transaction,
+// without holding either of them in memory. Both ascend, so one pass over the
+// positions is enough.
+func readSplitAnchor(ctx context.Context, tx *sql.Tx, r io.Reader) (splitAnchorPin, error) {
+	var zero, pin splitAnchorPin
+	rows, err := tx.QueryContext(ctx, "SELECT seq,hash FROM main.audit_log ORDER BY seq")
+	if err != nil {
 		return zero, errAnchorRefused
 	}
-	pin := splitAnchorPin{file: info, raw: raw}
-	for _, line := range bytes.Split(raw[:len(raw)-1], []byte{'\n'}) {
+	defer rows.Close()
+	lines, digest := bufio.NewReaderSize(r, 4*splitAnchorLine), sha256.New()
+	for {
+		line, err := lines.ReadSlice('\n')
+		if errors.Is(err, io.EOF) && len(line) == 0 && pin.seq > 0 {
+			break
+		}
 		var seq, stamp int64
 		var hash string
-		var actual string
-		if _, err := fmt.Sscanf(string(line), "%d %s %d", &seq, &hash, &stamp); err != nil || seq <= pin.seq || stamp < pin.stamp || string(line) != fmt.Sprintf("%d %s %d", seq, hash, stamp) ||
-			tx.QueryRowContext(ctx, "SELECT hash FROM main.audit_log WHERE seq=?", seq).Scan(&actual) != nil || actual != hash {
+		if err != nil || len(line) > splitAnchorLine {
 			return zero, errAnchorRefused
 		}
+		if _, err := fmt.Sscanf(string(line), "%d %s %d", &seq, &hash, &stamp); err != nil || seq <= pin.seq || stamp < pin.stamp ||
+			string(line) != fmt.Sprintf("%d %s %d\n", seq, hash, stamp) {
+			return zero, errAnchorRefused
+		}
+		for {
+			var position int64
+			var actual string
+			if !rows.Next() || rows.Scan(&position, &actual) != nil || position > seq {
+				return zero, errAnchorRefused
+			}
+			if position == seq {
+				if actual != hash {
+					return zero, errAnchorRefused
+				}
+				break
+			}
+		}
+		digest.Sum(pin.prefix[:0])
+		digest.Write(line)
+		pin.size += int64(len(line))
+		pin.prev = audit.Head{Seq: pin.seq, Hash: pin.hash}
 		pin.seq, pin.hash, pin.stamp = seq, hash, stamp
 	}
+	digest.Sum(pin.digest[:0])
 	// All pinned hashes above belong to this same transaction. Verify the
 	// complete chain once rather than re-reading it for every anchor line.
-	if audit.CheckSnapshot(ctx, tx, pin.seq, pin.hash) != nil {
+	if rows.Close() != nil || audit.CheckSnapshot(ctx, tx, pin.seq, pin.hash) != nil {
 		return zero, errAnchorRefused
 	}
 	return pin, nil

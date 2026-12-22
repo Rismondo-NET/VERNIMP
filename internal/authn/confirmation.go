@@ -16,6 +16,9 @@ type Confirmation struct {
 	Method string
 	At     time.Time
 	Reused bool
+	// ID joins the platform's record of a proof spent in a tenant with the
+	// tenant's record of the action.
+	ID string
 }
 
 // OrderInstallConfirmation checks only the choice for orders and updates.

@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -21,6 +21,7 @@ const stoppedCopyMarker = "stop.sha256"
 type stoppedCopyFile struct {
 	path, name string
 	hash       [32]byte
+	database   string // the database that this file is or belongs to
 }
 
 type stoppedCopy struct {
@@ -28,7 +29,9 @@ type stoppedCopy struct {
 	dir    string
 	digest [32]byte
 	files  []stoppedCopyFile
-	guard  func() bool
+	// Databases whose stop records no ledger of deleted keys.
+	without []string
+	guard   func() bool
 }
 
 func (c stoppedCopy) names(count int) bool {
@@ -96,8 +99,13 @@ func (c stoppedCopy) export(ctx context.Context, confirm func() bool) bool {
 // before staging and again before publishing any database or anchor.
 func (c stoppedCopy) gaps(ctx context.Context) ([]stoppedCopyFile, bool) {
 	var missing []stoppedCopyFile
-	for i, f := range c.files {
-		if ctx.Err() != nil || i%2 == 0 && !noStoppedSidecars(f.path) {
+	for _, path := range c.without {
+		if !erasure.Missing(path) {
+			return nil, false
+		}
+	}
+	for _, f := range c.files {
+		if ctx.Err() != nil || f.path == f.database && !noStoppedSidecars(f.path) {
 			return nil, false
 		}
 		_, err := os.Lstat(f.path)
@@ -146,7 +154,7 @@ func (c stoppedCopy) repair(ctx context.Context, confirmed func() bool, all bool
 		return false
 	}
 	// The platform is first in the inventory. Publish in reverse so each
-	// missing anchor precedes its database and the platform comes last.
+	// missing anchor and ledger precedes its database and the platform comes last.
 	for i := len(staged) - 1; i >= 0; i-- {
 		if !staged[i].publish(ctx, confirmed) {
 			return false
@@ -167,7 +175,7 @@ func (r stagedRepair) publish(ctx context.Context, confirmed func() bool) (ok bo
 	named, err := os.Lstat(dir)
 	return e == nil && err == nil && named.IsDir() && os.SameFile(opened, r.dir) && os.SameFile(opened, named) &&
 		confirmed() && readStoppedCopy(ctx, filepath.Join(dir, r.tmp), r.file.hash, true, io.Discard) &&
-		confirmed() && noStoppedSidecars(strings.TrimSuffix(r.file.path, ".audit-anchor")) &&
+		confirmed() && noStoppedSidecars(r.file.database) &&
 		publishStoppedCopy(dst, r.tmp, filepath.Base(r.file.path)) && syncStopDirectory(dst) && confirmed()
 }
 

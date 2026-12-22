@@ -24,6 +24,9 @@ func (s *Server) loginConfirmationContext(c *call, password secretField, reauthI
 	if c.token == "" || approval.IsMCP(ctx) {
 		return ctx, errForbidden
 	}
+	if s.CellID != "" {
+		return ctx, fmt.Errorf("%w: confirm this action with your password or with Microsoft; a tenant does not accept the sign-in as a confirmation", errBadRequest)
+	}
 	current, err := check(ctx, s.platformDB(), c.token, c.user)
 	if err != nil {
 		return ctx, err

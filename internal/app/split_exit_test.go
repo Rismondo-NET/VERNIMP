@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
@@ -138,20 +139,21 @@ func captureSplitExit(t *testing.T, s splitPreviewSource, ready *splitFreshPrepa
 func checkSplitAnchorRefusals(t *testing.T, tx *sql.Tx, a splitBackupAttempt, anchor *splitAnchorPin, head audit.Head) error {
 	t.Helper()
 	ctx := t.Context()
-	raw := anchor.raw
+	raw, err := os.ReadFile(a.path + ".audit-anchor")
+	if err != nil {
+		return err
+	}
 	for _, broken := range [][]byte{nil, raw[:len(raw)-1], append([]byte("bad\n"), raw...), append(append([]byte(nil), raw...), raw...)} {
-		if _, err := parseSplitAnchor(ctx, tx, anchor.file, broken); err != errAnchorRefused {
+		if _, err := readSplitAnchor(ctx, tx, bytes.NewReader(broken)); err != errAnchorRefused {
 			return errors.New("damaged anchor history accepted")
 		}
 	}
 	changed := *anchor
-	changed.raw = append([]byte(nil), anchor.raw...)
-	changed.raw[0] ^= 1
+	changed.digest[0] ^= 1
 	if changed.advance(ctx, tx, a, head) != errAnchorRefused {
 		return errors.New("changed anchor prefix accepted")
 	}
 	other := *anchor
-	var err error
 	other.file, err = os.Lstat(a.path)
 	if err != nil || other.advance(ctx, tx, a, head) != errAnchorRefused {
 		return errors.New("changed anchor identity accepted")

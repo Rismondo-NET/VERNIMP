@@ -71,7 +71,7 @@ func (s *Server) reauthCertificateRename(c *call) (int, any, error) {
 	if c.token == "" {
 		return failed(errForbidden)
 	}
-	f, err := s.federation()
+	f, err := s.console(c).federation()
 	if err != nil {
 		return failed(err)
 	}
@@ -92,6 +92,6 @@ func (s *Server) reauthCertificateRename(c *call) (int, any, error) {
 	if err := s.as(c).CheckCertificateRename(c.r.Context(), change); err != nil {
 		return failed(err)
 	}
-	departure, err := f.StartConfirmation(c.r.Context(), authn.PurposeApproval, c.user, c.token, change)
+	departure, err := s.startConfirmation(c, f, authn.PurposeApproval, change)
 	return s.leaveToConfirm(c, departure, err)
 }

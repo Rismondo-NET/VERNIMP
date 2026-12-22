@@ -115,7 +115,6 @@ func TestCompactSplitCellState(t *testing.T) {
 		"completed":   `UPDATE main.split_attempts SET phase='completed',revision=4`,
 		"changed":     `PRAGMA ignore_check_constraints=ON; UPDATE main.split_attempts SET changed_ms=0; PRAGMA ignore_check_constraints=OFF`,
 		"spent":       `UPDATE main.approvals SET used_by='other'`,
-		"work":        `UPDATE main.heartbeat_settings SET next_attempt_ms=1`,
 		"actual-role": `UPDATE main.database_role SET role='combined',tenant_id=NULL,platform_instance_id=NULL`,
 		"actual-cell": `UPDATE main.instance SET instance_id='inst_'||lower(hex(randomblob(12)))`,
 		"read-only":   `PRAGMA query_only=ON`,

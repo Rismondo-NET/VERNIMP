@@ -1,13 +1,17 @@
 package app
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
@@ -52,11 +56,23 @@ func TestCreateSplitBackup(t *testing.T) {
 	splitCheck(t, os.Mkdir(dir, 0700))
 	admin, err := store.GetUserByName(ctx, db.SQL(), "admin")
 	splitCheck(t, err)
-	ref := splitrecovery.IntentRef{AttemptID: store.NewID("split"), InstallationID: id, ApprovalID: store.NewID("apv")}
-	intent := splitrecovery.Intent{IntentRef: ref, CellInstanceID: store.NewID("inst"), TenantID: store.NewID("tenant"), TenantName: "Default", AdminID: admin.ID, ServerVersion: "0.1.37", ChainHead: before}
 	out := filepath.Join(dir, "backup")
 	splitCheck(t, os.Mkdir(out, 0700))
 	keys := &keystore.Keystore{Vault: ring, Clock: s.clk}
+	// Nothing but an approved, spent and still open order may be backed up.
+	unapproved := splitrecovery.Intent{IntentRef: splitrecovery.IntentRef{AttemptID: store.NewID("split"), InstallationID: id, ApprovalID: store.NewID("apv")},
+		CellInstanceID: store.NewID("inst"), TenantID: store.NewID("tenant"), TenantName: "Default", AdminID: admin.ID, ServerVersion: "0.1.37", ChainHead: before}
+	unapprovedDir := filepath.Join(t.TempDir(), "attempt")
+	splitCheck(t, os.Mkdir(unapprovedDir, 0700))
+	splitCheck(t, os.Mkdir(filepath.Join(unapprovedDir, "backup"), 0700))
+	splitCheck(t, splitrecovery.WriteIntent(ctx, unapprovedDir, ring, unapproved))
+	if r, d, err := (splitBackupAttempt{path: s.cfg.Database, dir: unapprovedDir, keys: keys, ref: unapproved.IntentRef}).create(ctx, db, unapproved); !errors.Is(err, tenancy.ErrUnavailable) || r != (backup.Record{}) || d != "" {
+		t.Fatal("backed up an attempt without an approval")
+	}
+	intent := reserveSplitBackup(t, splitPreviewSource{path: s.cfg.Database, installation: id, version: "0.1.37", keys: keys}, db, admin.ID, dir)
+	ref := intent.IntentRef
+	before, err = journal.Head(ctx)
+	splitCheck(t, err)
 	attempt := splitBackupAttempt{path: s.cfg.Database, dir: dir, keys: keys, ref: ref}
 	refuse := func(a splitBackupAttempt, want splitrecovery.Intent) {
 		t.Helper()
@@ -209,4 +225,39 @@ func TestCreateSplitBackup(t *testing.T) {
 	if !errors.Is(reopened.check(ctx), tenancy.ErrUnavailable) {
 		t.Fatal("accepted stale publication boundary")
 	}
+}
+
+// reserveSplitBackup approves a conversion and takes its order up to the point
+// where the backup may begin, without publishing the intent.
+func reserveSplitBackup(t *testing.T, source splitPreviewSource, db *store.DB, admin, dir string) splitrecovery.Intent {
+	t.Helper()
+	ctx := t.Context()
+	var plan splitrecovery.Plan
+	var proof vault.Secret
+	reader, err := store.OpenReadOnly(ctx, source.path)
+	splitCheck(t, err)
+	splitCheck(t, reader.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		plan, proof, err = source.preview(ctx, tx, admin, "Default", source.keys.Clock.Now().Add(time.Minute))
+		return err
+	}))
+	splitCheck(t, reader.Close())
+	defer proof.Zero()
+	digest, err := plan.Digest()
+	splitCheck(t, err)
+	issuer := &approval.Service{DB: db, Clock: source.keys.Clock, Audit: audit.New(db, source.keys.Clock)}
+	var ref approval.SplitOrderRef
+	splitCheck(t, db.Tx(ctx, func(tx *sql.Tx) error {
+		bound := approval.WithSplitConfirmation(ctx, authn.Confirmation{Method: "password", At: source.keys.Clock.Now()}, admin, approval.PurposeSplitConfirmation, digest,
+			func(context.Context, store.Querier) (string, error) { return admin, nil })
+		var err error
+		ref, err = source.registerTx(bound, tx, issuer, plan, admin, proof)
+		return err
+	}))
+	splitCheck(t, approval.WriteSplitHandoff(ctx, source.keys.Vault, ref, dir))
+	_, err = source.reserve(ctx, db, ref, ref.ChainHead, "admitted", "publishing_intent")
+	splitCheck(t, err)
+	intent, err := source.reserve(ctx, db, ref, ref.ChainHead, "publishing_intent", "backup_started")
+	splitCheck(t, err)
+	return intent
 }

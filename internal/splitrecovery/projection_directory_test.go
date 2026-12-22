@@ -1,7 +1,6 @@
 package splitrecovery
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -336,79 +335,5 @@ func TestCheckMigratedCellInventoryDirectory(t *testing.T) {
 			cellInventoryExec(t, tx, statement)
 			checkCellInventory(t, tx, false)
 		})
-	}
-}
-
-func TestDirectoryPlanProjection(t *testing.T) {
-	ctx := t.Context()
-	db, v := cellInventoryDB(t), intentVault(t, 3)
-	keys := keystore.Keystore{Vault: v, Clock: clock.NewFake(time.Unix(1700000000, 0))}
-	projectionOK(t, keys.CheckKEK(ctx, db))
-	tx := cellInventoryTx(t, db.SQL())
-	put := func() string {
-		var data [32]byte
-		defer clear(data[:])
-		_, err := rand.Read(data[:])
-		projectionOK(t, err)
-		value := vault.NewSecret(data[:])
-		defer value.Zero()
-		id, err := keys.Put(ctx, tx, "sign-in", "sign_in_certificate", value)
-		projectionOK(t, err)
-		return id
-	}
-	if _, _, err := directoryPlanProjection(ctx, tx, strings.Repeat("a", 64)); err == nil {
-		t.Fatal("planned a directory conversion without settings")
-	}
-	projectionOK(t, store.PutSignInSettings(ctx, tx, store.SignInSettings{Version: 3, TenantID: idfixture.UUID(501), ClientID: idfixture.UUID(502),
-		LocalSignIn: "all", Active: true, SessionMinutes: 60, SecretID: put(), CertificatePEM: "synthetic", Updated: time.Unix(1700000000, 0)}))
-	digest := func() (string, int64) {
-		t.Helper()
-		d, n, err := directoryPlanProjection(ctx, tx, strings.Repeat("a", 64))
-		if err != nil || len(d) != 64 {
-			t.Fatal("expected a directory plan projection")
-		}
-		return d, n
-	}
-	first, n := digest()
-	if again, _ := digest(); again != first || n != 1 {
-		t.Fatal("directory plan not stable")
-	}
-	if other, _, err := directoryPlanProjection(ctx, tx, strings.Repeat("b", 64)); err != nil || other == first {
-		t.Fatal("directory plan does not bind the access commitment")
-	}
-	for name, statement := range map[string]string{
-		"settings":   `UPDATE main.sign_in_settings SET version=version+1`,
-		"envelope":   `UPDATE main.secrets SET created_ms=created_ms+1 WHERE purpose='sign_in_certificate'`,
-		"pending":    `UPDATE main.sign_in_settings SET pending_secret_id=secret_id`, // Same credential, still one row.
-		"role rules": `UPDATE main.sign_in_settings SET role_sources='{"AppRoles":true,"Groups":[]}'`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			cellInventoryExec(t, tx, `SAVEPOINT fixture; `+statement)
-			if changed, _, err := directoryPlanProjection(ctx, tx, strings.Repeat("a", 64)); err != nil || changed == first {
-				t.Fatal("directory plan missed a planned input")
-			}
-			cellInventoryExec(t, tx, `ROLLBACK TO fixture; RELEASE fixture`)
-		})
-	}
-	for name, statement := range map[string]string{
-		"missing":    `UPDATE main.sign_in_settings SET tested_secret_id='sec_fixture_missing'`,
-		"foreign":    `UPDATE main.secrets SET purpose='console-key' WHERE purpose='sign_in_certificate'`,
-		"wrong text": `UPDATE main.sign_in_settings SET certificate_pem=CAST(certificate_pem AS BLOB)`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			cellInventoryExec(t, tx, `SAVEPOINT fixture; `+statement)
-			if _, _, err := directoryPlanProjection(ctx, tx, strings.Repeat("a", 64)); err == nil {
-				t.Fatal("directory plan accepted an unresolved or foreign credential")
-			}
-			cellInventoryExec(t, tx, `ROLLBACK TO fixture; RELEASE fixture`)
-		})
-	}
-	if again, _ := digest(); again != first {
-		t.Fatal("savepoint rollback changed the directory plan")
-	}
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, _, err := directoryPlanProjection(cancelled, tx, strings.Repeat("a", 64)); err == nil {
-		t.Fatal("accepted a cancelled plan projection")
 	}
 }

@@ -50,7 +50,7 @@
           <div class="field"><label for="signin-password">Password</label>
             <input id="signin-password" name="password" type="password" autocomplete="current-password" required ${resume && formOpen && username && 'autofocus'} /></div>
           ${ldap && html`<p class="hint" id="signin-ldap-confirm"${passwordSource !== 'ldap' && html` hidden`}>Each approval requires your LDAP password so VERNIMP can check your current role.</p>`}
-          <details class="login-admin-options" id="signin-admin-options"${passwordSource === 'ldap' && html` hidden`}>
+          ${options?.sessionChoices === false ? html`<p class="hint" id="signin-admin-options"${passwordSource === 'ldap' && html` hidden`}>Administrators confirm each approval separately.</p>` : html`<details class="login-admin-options" id="signin-admin-options"${passwordSource === 'ldap' && html` hidden`}>
             <summary>Session approval options (administrators only)<span class="login-admin-state">On</span></summary>
             <fieldset aria-describedby="signin-admin-options-hint">
               <legend class="visually-hidden">Use this sign-in to confirm</legend>
@@ -62,10 +62,11 @@
               <label class="check"><input type="checkbox" name="renewalConfirm" id="signin-renewal" autocomplete="off" />
                 <span>Unattended renewal and delivery approvals<small>One certificate and its selected destinations. Removing an end date or replacing an ineligible approver still requires your password.</small></span></label>
             </fieldset>
-          </details>
+          </details>`}
           <p id="sign-in-error" class="error-text" role="alert"></p>
           <button class="${directory ? '' : 'primary'}" type="submit" id="sign-in-submit">Sign in</button>
           ${offerBootstrap && html`<p class="gate-note">First start of this server? <a href="#" data-action="show-bootstrap">Set up the first administrator</a>.</p>`}
+          <p class="gate-note">Lost the administrator password? <a href="#" data-action="show-admin-recovery">Recover administrator access</a>.</p>
         </form>`}
       <p class="login-support">Issue, deliver, verify and renew certificates.</p>
     </section>`;
@@ -346,6 +347,7 @@
             ${c.ldapConfig.active
               ? button('Switch off LDAP sign-in…', { action: 'ldap-deactivate', tone: 'danger' })
               : button('Switch on LDAP sign-in…', { action: 'ldap-activate', tone: 'primary', allowed: c.ldapConfig.canActivate, reason: 'Save the settings and run a successful test first.' })}
+            ${c.ldapConfig.version > 0 && !c.ldapConfig.active && button('Remove LDAP connection…', { action: 'ldap-remove', tone: 'danger' })}
           </div>
           <div id="ldap-test-result" aria-live="polite"></div>`)}`;
     },
@@ -581,6 +583,18 @@
       });
     });
   }
+
+  V.actions.register('ldap-remove', (el) => {
+    const c = V.actions.context(el)?.data.ldapConfig || V.current.data.ldapConfig;
+    return V.confirm.dialog({
+      heading: 'Remove LDAP connection',
+      body: html`<p>The servers, group mappings and the saved bind credential are deleted. LDAP accounts stay in the user list for the history, but nobody can sign in to them.</p>`,
+      confirm: 'Remove connection', danger: true,
+      change: { action: 'ldap.remove', ldapVersion: c.version },
+      send: (proof) => api.call('removeLDAPSignIn', { body: { version: c.version, ...proof } }),
+      done: changed(el, 'The LDAP connection was removed.'),
+    });
+  });
 
   V.actions.register('signin-deactivate', (el) =>
     V.confirm.dialog({

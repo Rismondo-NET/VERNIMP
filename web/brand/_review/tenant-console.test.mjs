@@ -145,20 +145,16 @@ test('a session can neither acquire nor lose directory restrictions inside an ex
 });
 const supervisorReload = /supervisor must .*reload the runtime in the same process/i;
 
-test('only combined local sessions offer a password change, even with one tenant or a stale action', async () => {
+test('every local session offers its password change and a tenant offers no way to disable the own account', async () => {
   for (const initial of [session('north', ['north']), { ...session(), platformAdmin: true }, session('')]) {
     const f = await consoleFor(initial);
     vm.runInContext(readFileSync(new URL('../../static/tables.js', import.meta.url), 'utf8'), f.ctx);
     vm.runInContext(readFileSync(new URL('../../static/views-settings.js', import.meta.url), 'utf8'), f.ctx);
     const split = !!initial.activeTenantId;
-    assert.equal(f.node('#change-password').hidden, split);
+    assert.equal(f.node('#change-password').hidden, false);
     const list = f.V.views['settings-users'].render({ users: [initial.user] }).text;
-    assert.equal(list.includes('data-action="change-password"'), !split);
-    if (split) {
-      await f.actions.get('change-password')();
-      assert.equal(f.node('#modal').open, false);
-      assert.ok(!f.calls.some(({ url }) => url.endsWith('/session/password')));
-    }
+    assert.ok(list.includes('data-action="change-password"'));
+    assert.equal(list.includes('data-action="disable-user"'), !split);
   }
 });
 
@@ -422,6 +418,7 @@ function createDialog(f) {
 test('create validates all three fields before review and keeps the exact reviewed assignment on Back', async () => {
   const f = await registryFixture();
   const review = createDialog(f);
+  assert.match(f.node('#modal-body').innerHTML, /aria-describedby="create-limits".*id="create-limits">Hosts, connections to private addresses and ACME validation work only in the first tenant\. .*none can be assigned yet/s);
   for (const args of [['-bad'], ['x'.repeat(129)], ['New', '  '], ...['', '-1', '1.5', '1e2', '36501'].map((n) => ['New', 'account', n])]) {
     assert.equal(review(...args), undefined);
     assert.ok(f.node('[role=alert]').textContent);
@@ -595,10 +592,13 @@ test('split exports use only typed GETs, no native report routes, fixed filename
     ['caCRL', 'issuing-cas/example/publications/2.crl', 'application/pkix-crl', 'vernimp-ca.crl'],
     ['publicCredential', 'connection-profiles/example/credential-certificate', 'application/pkix-cert', 'vernimp-connection.cer'],
     ['nextCredential', 'connection-profiles/example/credential-certificate/prepared', 'application/pkix-cert', 'vernimp-connection-prepared.cer'],
+    ['agentZip', 'agent-packages/linux-arm64', 'application/zip', 'vernimp-agent-linux-arm64.zip'],
+    ['agentInstaller', 'agent-packages/linux-arm64?format=exe', 'application/octet-stream', 'vernimp-agent-linux-arm64.exe'],
+    ['agentConfigured', 'agent-packages/linux-arm64?format=configured&workerName=worker.example.test', 'application/zip', 'vernimp-agent-linux-arm64-setup.zip'],
   ]) {
     transport.reply = () => fileAnswer(type + '; charset=utf-8');
     const count = calls.length;
-    await actions.get('tenant-file')({ dataset: { kind, id: 'example', generation: '2', from: '2026-01-01' } });
+    await actions.get('tenant-file')({ dataset: { kind, id: 'example', generation: '2', from: '2026-01-01', platform: 'linux-arm64', workerName: 'worker.example.test' } });
     assert.equal(calls.length, count + 1);
     const call = calls.at(-1);
     assert.equal(call.url, '/api/v1/' + suffix);
@@ -622,7 +622,8 @@ test('invalid exports never dispatch writes; incomplete, oversized, wrong-type a
   const { V, transport, calls, files } = await consoleFor(session());
   const count = calls.length;
   for (const params of [{ kind: 'switchTenant' }, { kind: 'caCSR', id: '..' }, { kind: 'caCRT', id: 'x', generation: '2/3' },
-    { kind: 'auditCSV', to: '2026-01-01&other=1' }]) await assert.rejects(V.api.call('tenantFile', { params }));
+    { kind: 'auditCSV', to: '2026-01-01&other=1' }, { kind: 'agentZip', platform: '../hosts' },
+    { kind: 'agentConfigured', platform: 'linux-amd64', workerName: 'a&format=exe' }]) await assert.rejects(V.api.call('tenantFile', { params }));
   assert.equal(calls.length, count);
   const params = { kind: 'inventoryCSV' };
   for (const reply of [() => fileAnswer('text/html'), () => fileAnswer('text/csv', ''), () => answer({}, 403),
@@ -793,6 +794,18 @@ test('only an explicit choice posts once, using the displayed tenant and origina
   assert.equal(calls.at(-1), post);
 });
 
+test('a dialog names the tenant unless it concerns the installation, and a name cannot fake that', async () => {
+  const { V, node } = await consoleFor(session());
+  const { put, html } = V.ui, title = (heading) => {
+    node('#modal-title').textContent = '';
+    put(node('#modal-body'), html`<h2 id="modal-title">${heading}</h2>`);
+    return node('#modal-title').textContent;
+  };
+  assert.equal(title('Edit'), ' · Tenant: north');
+  assert.equal(title(html`Edit <span data-installation>· Installation</span>`), '');
+  assert.equal(title('Edit <span data-installation>'), ' · Tenant: north');
+});
+
 test('unknown, denied, malformed and stale switch outcomes require a read, never another submission', async () => {
   for (const [reply, message] of [
     [() => { throw new Error(); }, /not confirmed/], [() => answer({}, 403), /Could not switch/],
@@ -810,6 +823,48 @@ test('unknown, denied, malformed and stale switch outcomes require a read, never
     assert.equal(location.reloads, 1);
     assert.equal(calls.filter((c) => c.method !== 'GET').length, 1);
   }
+});
+
+test('a closed tenant is named with its reason on its pages, on a switch, in the banner and in the list', async () => {
+  const reason = 'The tenant is closed: example <reason>.';
+  const closed = () => answer({ code: 'tenant_closed', error: reason }, 503);
+  const f = await consoleFor({ ...session(), platformAdmin: true, closedTenants: ['south'] });
+  assert.match(f.node('#banners').innerHTML, /role="alert"><strong>Tenant is closed<\/strong>[^]*<bdi>south<\/bdi>[^]*#settings\/tenants/);
+  f.V.views.overview.load = () => f.V.api.call('health');
+  f.transport.reply = closed;
+  await f.V.app.redraw();
+  assert.match(f.node('#main').innerHTML, /<h1[^>]*>Tenant is closed<\/h1>[^]*example &lt;reason&gt;/);
+  assert.doesNotMatch(f.node('#main').innerHTML, /could not be loaded/);
+  await assert.rejects(f.V.api.call('renameTenant', { body: {} }), { tenantClosed: true, outcomeUnknown: false });
+  f.actions.get('choose-tenant')();
+  await f.submit('south');
+  assert.match(f.node('#gate-body').innerHTML, /<h1>Tenant is closed<\/h1><p>The tenant is closed: example &lt;reason&gt;\. You are still in tenant north\./);
+  // Other 503 answers stay unknown outcomes.
+  const busy = await consoleFor(session());
+  assert.doesNotMatch(busy.node('#banners').innerHTML, /closed/);
+  busy.transport.reply = () => answer({ error: 'This tenant is not available.' }, 503);
+  busy.actions.get('choose-tenant')();
+  await busy.submit('south');
+  assert.match(busy.node('#gate-body').innerHTML, /not confirmed/);
+  const member = await consoleFor({ ...session(), closedTenants: ['south'] });
+  assert.doesNotMatch(member.node('#banners').innerHTML, /closed/, 'only platform administrators can open the list');
+});
+
+test('the tenant list shows closed tenants with their reason and finds them by status', async () => {
+  const f = await registryFixture();
+  const rows = [{ id: 'north', name: 'North', state: 'active', backupRetentionDays: 1, isDefault: true },
+    { id: 'south', name: 'South', state: 'suspended', backupRetentionDays: 1, isDefault: false, closedReason: 'Example <reason>.' }];
+  f.transport.reply = () => answer({ tenants: rows });
+  await f.V.app.redraw();
+  const html = f.node('#main').innerHTML;
+  assert.equal(html.match(/<strong>Closed<\/strong>/g).length, 1);
+  assert.match(html, /south[^]*Example &lt;reason&gt;\.[^]*<strong>Closed<\/strong><small>Suspended<\/small>/);
+  f.node('#registry-search').value = 'closed';
+  f.node('#registry-search').oninput();
+  assert.equal(f.node('#registry-count').textContent, '1 of 2 registered');
+  rows[1].closedReason = 5;
+  await f.V.app.redraw();
+  assert.match(f.node('#main').innerHTML, /incomplete information/);
 });
 
 test('tenant_changed on an ordinary write invalidates late reads and dialogs; other conflicts stay local', async () => {

@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
@@ -23,6 +24,8 @@ type Credentials struct {
 	DB    *store.DB
 	Audit *audit.Writer
 	Clock clock.Clock
+	// Addresses is nil in a combined installation.
+	Addresses *store.TenantAddresses
 }
 
 func (s Credentials) ChangeSettings(ctx context.Context, actor store.User, change store.MCPSettingsChange) (store.MCPSettings, error) {
@@ -31,6 +34,9 @@ func (s Credentials) ChangeSettings(ctx context.Context, actor store.User, chang
 		return updated, authz.ErrRole
 	}
 	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := approval.CheckConfirmation(ctx, tx); err != nil {
+			return err
+		}
 		current, err := store.GetUser(ctx, tx, actor.ID)
 		if err != nil {
 			return err
@@ -46,8 +52,10 @@ func (s Credentials) ChangeSettings(ctx context.Context, actor store.User, chang
 		if err := store.PutMCPSettings(ctx, tx, updated); err != nil {
 			return err
 		}
+		detail := map[string]any{"old": old, "new": updated}
+		approval.ConfirmationDetail(ctx, detail)
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor.ID, Action: "mcp.settings_changed",
-			ObjectType: "mcp_settings", Outcome: audit.OutcomeOK, Detail: map[string]any{"old": old, "new": updated}})
+			ObjectType: "mcp_settings", Outcome: audit.OutcomeOK, Detail: detail})
 	})
 	return updated, err
 }
@@ -137,41 +145,68 @@ func (s Credentials) CheckCreate(ctx context.Context, actor store.User, in Token
 
 func (s Credentials) Create(ctx context.Context, actor store.User, in TokenRequest) (store.MCPToken, string, error) {
 	var token store.MCPToken
-	var secret string
-	if err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		var err error
+	// Read before the token exists: a change of the account meanwhile counts as
+	// later and ends the token. See store.AccountChanged.
+	since, err := s.Addresses.PlatformSeq(ctx)
+	if err != nil {
+		return token, "", err
+	}
+	secret, digest := newToken()
+	write := func(tx *sql.Tx) error {
+		err := approval.CheckConfirmation(ctx, tx)
+		if err != nil {
+			return err
+		}
 		token, err = s.prepare(ctx, tx, actor, in)
 		if err != nil {
 			return err
 		}
 		token.ID = store.NewID("mcpt")
-		var digest [32]byte
-		secret, digest = newToken()
 		if err := store.CreateMCPToken(ctx, tx, token, digest); err != nil {
 			return err
 		}
+		detail := map[string]any{"user_id": token.UserID}
+		if since > 0 {
+			detail["platformSeq"] = since
+		}
+		approval.ConfirmationDetail(ctx, detail)
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor.ID, Action: "mcp.token_created", ObjectType: "mcp_token",
-			ObjectID: token.ID, Outcome: audit.OutcomeOK, Detail: map[string]any{"user_id": token.UserID}})
-	}); err != nil {
+			ObjectID: token.ID, Outcome: audit.OutcomeOK, Detail: detail})
+	}
+	if err := s.Addresses.Create(ctx, store.RouteMCPToken, digest, func() error { return s.DB.Tx(ctx, write) }); err != nil {
 		return token, "", err
 	}
 	return token, secret, nil
 }
 
 func (s Credentials) Revoke(ctx context.Context, actor store.User, id string) error {
-	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	var digest [32]byte
+	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		changed, err := store.RevokeMCPToken(ctx, tx, id, tokenOwner(actor), s.Clock.Now())
-		if err != nil || !changed {
+		if err != nil {
+			return err
+		}
+		if digest, err = store.MCPTokenDigest(ctx, tx, id); err != nil || !changed {
 			return err
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor.ID, Action: "mcp.token_revoked", ObjectType: "mcp_token",
 			ObjectID: id, Outcome: audit.OutcomeOK})
 	})
+	if err == nil {
+		s.Addresses.Withdraw(ctx, store.RouteMCPToken, digest)
+	}
+	return err
 }
 
-// Delete removes a revoked or expired token from the list for good.
+// Delete removes a revoked or expired token from the list for good. An expired
+// token can still have its public address.
 func (s Credentials) Delete(ctx context.Context, actor store.User, id string) error {
-	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	var digest [32]byte
+	err := s.DB.Tx(ctx, func(tx *sql.Tx) (err error) {
+		// Unknown and foreign tokens get the same answer from DeleteMCPToken.
+		if digest, err = store.MCPTokenDigest(ctx, tx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
 		user, name, err := store.DeleteMCPToken(ctx, tx, id, tokenOwner(actor), s.Clock.Now())
 		if err != nil {
 			return err
@@ -179,4 +214,8 @@ func (s Credentials) Delete(ctx context.Context, actor store.User, id string) er
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor.ID, Action: "mcp.token_deleted", ObjectType: "mcp_token",
 			ObjectID: id, Outcome: audit.OutcomeOK, Detail: map[string]any{"user_id": user, "name": name}})
 	})
+	if err == nil {
+		s.Addresses.Withdraw(ctx, store.RouteMCPToken, digest)
+	}
+	return err
 }

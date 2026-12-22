@@ -19,7 +19,7 @@ func TestCheckSplitActiveAtFlip(t *testing.T) {
 		{"bootstrap", 11, pin, nil},
 		{"login", 12, pin, nil},
 		{"before", 10, pin, ErrConflict},
-		{"after", 13, pin, ErrConflict},
+		{"later", 13, pin, nil},
 		{"zero", 12, strings.Repeat("0", 64), ErrConflict},
 		{"upper", 12, strings.Repeat("B", 64), ErrConflict},
 		{"nonhex", 12, strings.Repeat("g", 64), ErrConflict},
@@ -46,7 +46,8 @@ func TestCheckSplitActiveAtFlip(t *testing.T) {
 			reader := splitUsersReader(t, f.staged)
 			check(reader, tc.seq, tc.hash, tc.want)
 			if tc.want == nil {
-				check(reader, 23-tc.seq, pin, ErrConflict) // the other supported sequence
+				check(reader, tc.seq+1, pin, ErrConflict)
+				check(reader, max(tc.seq-1, 11), pin, map[bool]error{false: ErrConflict}[tc.seq == 11])
 				check(reader, tc.seq, strings.Repeat("c", 64), ErrConflict)
 				check(reader, tc.seq, "", ErrConflict)
 			}

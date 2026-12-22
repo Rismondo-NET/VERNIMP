@@ -109,7 +109,7 @@ func (a splitBackupAttempt) flipOriginal(ctx context.Context, ref approval.Split
 		}
 		anchor, err := pinSplitAnchor(ctx, source, a.path)
 		if err != nil || anchor.seq != p.CombinedHead.Seq || anchor.hash != p.CombinedHead.Hash ||
-			anchor.stamp > a.keys.Clock.Now().Unix() || sha256.Sum256(anchor.raw) != work.Anchor {
+			anchor.stamp > a.keys.Clock.Now().Unix() || anchor.digest != work.Anchor {
 			return tenancy.ErrUnavailable
 		}
 		in := splitFlipInput{prepared: p, before: before, evidence: evidence, ref: ref}
@@ -170,15 +170,17 @@ func (a splitBackupAttempt) writeFlip(ctx context.Context, source, target *sql.T
 		return tenancy.ErrUnavailable
 	}
 	defer func() { err = errors.Join(err, writer.Close()) }()
+	ledger, ok := pinSplitLedger(a.path)
+	if !ok {
+		return tenancy.ErrUnavailable
+	}
 	intact := func() bool {
-		for _, path := range []string{a.path, stage} {
-			if _, err := os.Lstat(path + ".erasures"); !errors.Is(err, os.ErrNotExist) {
-				return false
-			}
+		if platform, ok := splitLedgerFile(stage); !ok || platform != nil || !ledger.same(a.path) {
+			return false
 		}
 		sum, err := splitClosedHash(a.path+".audit-anchor", anchor.file)
 		now := a.keys.Clock.Now()
-		return err == nil && sum == sha256.Sum256(anchor.raw) && now.Unix() >= anchor.stamp &&
+		return err == nil && sum == anchor.digest && now.Unix() >= anchor.stamp &&
 			now.UnixMilli() >= in.before.phase.ChangedMS && in.before.order.Spent.Plan.CheckWindow(now) == nil &&
 			splitCanonicalVacant(filepath.Dir(a.path)) && ctx.Err() == nil
 	}

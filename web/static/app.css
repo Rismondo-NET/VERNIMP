@@ -413,6 +413,18 @@ main:focus,
 .tenant-choice :is(button, select) {
   min-height: 44px;
 }
+.conversion-blockers > li {
+  max-width: 46rem;
+  padding: var(--space-4) 0;
+  border-top: 1px solid var(--line);
+}
+.conversion-blockers :is(h3, p, ul) {
+  margin-top: 0;
+  margin-bottom: var(--space-2);
+}
+.conversion-blockers .actions {
+  margin: 0;
+}
 @media (max-width: 700px) {
   #tenant-context {
     flex-basis: 100%;
@@ -1103,6 +1115,7 @@ td > label.check:has([data-device-pick]) {
   gap: var(--space-6) var(--space-8);
   max-width: 1080px;
 }
+.settings-index ~ .panel { max-width: 1080px; margin-top: var(--space-6); }
 .settings-index h2 {
   margin: 0 0 var(--space-2);
   font-size: var(--type-section);

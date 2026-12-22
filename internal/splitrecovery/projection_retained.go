@@ -13,6 +13,7 @@ import (
 // transformed writer before the flip commits. Use the complete schema stream,
 // including columns not exposed by application models. The caller separately
 // authenticates the source, schema and the file-specific transformations.
+// Approvals are included: admission recorded its own before this snapshot.
 // No digest from this comparison is stored or accepted as a recovery proof.
 func CheckRetainedTenantTables(ctx context.Context, source, writer *sql.Tx) error {
 	if ctx == nil || ctx.Err() != nil || source == nil || writer == nil || source == writer {
@@ -34,7 +35,7 @@ func CheckRetainedTenantTables(ctx context.Context, source, writer *sql.Tx) erro
 		if !ok {
 			return errProjectionMAC
 		}
-		if kind == store.SplitKeepTenant && (!combinedTable(ctx, source, left, table) || !combinedTable(ctx, writer, right, table)) {
+		if carriedUnchanged(kind) && (!combinedTable(ctx, source, left, table) || !combinedTable(ctx, writer, right, table)) {
 			return errProjectionMAC
 		}
 	}
@@ -42,4 +43,15 @@ func CheckRetainedTenantTables(ctx context.Context, source, writer *sql.Tx) erro
 		return errProjectionMAC
 	}
 	return nil
+}
+
+// Everything the default tenant keeps as it is. The others are moved, freshly
+// written, discarded or rewritten by their own checked step.
+func carriedUnchanged(kind store.SplitDisposition) bool {
+	switch kind {
+	case store.SplitKeepTenant, store.SplitApprovals, store.SplitAlerts, store.SplitNotifications, store.SplitHeartbeat,
+		store.SplitMetrics, store.SplitSetup, store.SplitAccessPolicy, store.SplitReleaseHalts:
+		return true
+	}
+	return false
 }

@@ -6,8 +6,9 @@ func TestSplitRetainedReferencesCoverage(t *testing.T) {
 	for _, ref := range splitAuthorityOtherRefs() {
 		fields, ok := retainedReferenceFields(ref.table + "." + ref.column)
 		class, planned := SplitTablePlan(ref.table)
-		if !ok || !planned || (fields != "") != (class == SplitKeepTenant) {
-			t.Fatal("unclassified consumer projection")
+		tenant := class == SplitKeepTenant || class == SplitHeartbeat || class == SplitNotifications
+		if !ok || !planned || (fields != "") != tenant {
+			t.Fatalf("unclassified consumer projection %s.%s", ref.table, ref.column)
 		}
 	}
 	if _, ok := retainedReferenceFields("versions.future_secret_id"); ok {

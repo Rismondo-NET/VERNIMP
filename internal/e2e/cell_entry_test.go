@@ -169,7 +169,10 @@ func TestSplitEntryMCP(t *testing.T) {
 		return value, id
 	}
 	for _, tenant := range []string{"alpha", "beta"} {
-		cellOK(t, store.CreateUser(ctx, a.API.SessionCell(ctx, tenant).Service.DB.SQL(), user))
+		// The console may already have written the account's copy there.
+		cellOK(t, a.API.SessionCell(ctx, tenant).Service.DB.Tx(ctx, func(tx *sql.Tx) error {
+			return store.PutTenantUser(ctx, tx, user, user.Role)
+		}))
 	}
 	alpha, id := mint("alpha", user, time.Time{})
 	beta, _ := mint("beta", user, time.Time{})
@@ -370,12 +373,11 @@ func TestSplitEntryACME(t *testing.T) {
 		ca := id(w, c.must(t, 201, "POST", issuingCAsPath, map[string]any{"name": "Lab issuer", "environment": "lab"}))
 		const path = "/api/v1/acme-profiles"
 		profile := c.must(t, 201, "POST", path, map[string]any{"name": "Lab profile", "caId": ca, "identifiers": []string{host}, "keyTypes": []string{"ecdsa-p256"}, "challenges": []string{"dns-01"}, "validityDays": 30, "accountOrdersPerHour": 10, "profileOrdersPerHour": 20, "accountFailuresPerHour": 5, "profileFailuresPerHour": 10})
-		unindexed := httptest.NewRecorder()
-		h.ServeHTTP(unindexed, httptest.NewRequest("GET", profile["directory"].(string), nil))
-		if unindexed.Code != 404 {
-			t.Fatal("profile resolved without a route")
+		published := httptest.NewRecorder()
+		h.ServeHTTP(published, httptest.NewRequest("GET", profile["directory"].(string), nil))
+		if published.Code != 200 {
+			t.Fatalf("a new profile answers %d", published.Code)
 		}
-		cellOK(t, store.CreateTenantRoute(w.ctx, a.Platform.DB.SQL(), store.TenantRoute{Kind: "acme_profile", TenantID: c.tab, Digest: sha256.Sum256([]byte(profile["id"].(string))), Created: w.clk.Now()}))
 		binding := c.must(t, 201, "POST", path+"/"+profile["id"].(string)+"/eab", map[string]any{"label": "fixture"})
 		return strings.TrimSuffix(profile["directory"].(string), "/directory"), binding
 	}
@@ -460,8 +462,6 @@ func TestSplitEntryPublication(t *testing.T) {
 		}
 		return b, resp.Header
 	}
-	fetch("GET", ca+"-g1.crt", 404)
-	cellOK(t, store.CreateTenantRoute(ctx, a.Platform.DB.SQL(), store.TenantRoute{Kind: "issuing_ca", TenantID: "alpha", Digest: sha256.Sum256([]byte(ca)), Created: w.clk.Now()}))
 	for _, ext := range []string{"crt", "crl"} {
 		want, _, _, err := store.IssuingCAPublication(ctx, q, ca+"-g1", ext == "crl", w.clk.Now())
 		cellOK(t, err)

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -61,9 +62,9 @@ func (s tenantSetup) prepare(ctx context.Context, a serviceAuthority, ask tenant
 	if !unchanged() {
 		return errTenantChild
 	}
-	message, choice := "Isolated rehearsal only. A denied password can permanently exclude this copy from conversion.\nType REHEARSE to use this test installation: ", "REHEARSE"
+	message, choice := "Isolated rehearsal only.\nType REHEARSE to use this test installation: ", "REHEARSE"
 	if s.installed {
-		message, choice = "Converting the installed service. A denied password can permanently block conversion.\nType OPERATE to confirm exclusive access, independent start records and a verified pre-conversion backup: ", "OPERATE"
+		message, choice = "Converting the installed service.\nType OPERATE to confirm exclusive access, independent start records and a verified pre-conversion backup: ", "OPERATE"
 	}
 	ready, err := ask(ctx, message, false)
 	if err != nil || !bytes.Equal(ready, []byte(choice)) {
@@ -83,7 +84,7 @@ func (s tenantSetup) prepare(ctx context.Context, a serviceAuthority, ask tenant
 		return errTenantChild
 	}
 	*phase = errSetupLogin
-	id, admin, token, err := app.PrepareTenantSource(ctx, cfg, clock.Real(), s.cold, string(username), s.used, pw)
+	id, admin, token, err := app.PrepareTenantSource(ctx, cfg, clock.Real(), s.cold, string(username), pw)
 	defer token.Zero()
 	if err != nil {
 		return errTenantChild
@@ -100,7 +101,7 @@ func (s tenantSetup) prepare(ctx context.Context, a serviceAuthority, ask tenant
 	if !ok {
 		return errTenantChild
 	}
-	c := app.LocalConversion{Admin: admin, Name: string(name), Source: "127.0.0.1", Cold: s.cold, UsedLocal: s.used, Deadline: deadline}
+	c := app.LocalConversion{Admin: admin, Name: string(name), Source: "127.0.0.1", Cold: s.cold, Deadline: deadline}
 	return a.convertTenantLocal(scope, s.config, launch, c, string(token.Reveal()), func(p splitrecovery.Plan) (vault.Secret, error) {
 		password, e := ask.confirm(scope, launch, c, p)
 		if e != nil || !unchanged() {
@@ -191,7 +192,12 @@ func (a serviceAuthority) validStorage(config string, cfg app.Config, l app.Tena
 	if config != tenantConfigPath {
 		return true
 	}
-	if !installedTenantLayout(l, a.path) || !operatorStorage(tenantMount) || !separateTenantVolume(tenantMount, cfg.Database) {
+	// A missing database closes only its tenant. Its directory still names the volume.
+	database := cfg.Database
+	if _, err := os.Lstat(database); errors.Is(err, os.ErrNotExist) {
+		database = filepath.Dir(database)
+	}
+	if !installedTenantLayout(l, a.path) || !operatorStorage(tenantMount) || !separateTenantVolume(tenantMount, database) {
 		return false
 	}
 	var volume unix.Stat_t
@@ -199,7 +205,7 @@ func (a serviceAuthority) validStorage(config string, cfg app.Config, l app.Tena
 		return false
 	}
 	var data unix.Stat_t
-	if unix.Stat(cfg.Database, &data) != nil {
+	if unix.Stat(database, &data) != nil {
 		return false
 	}
 	for _, path := range []string{l.Attempt, filepath.Join(l.Attempt, "backup")} {

@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -100,6 +101,40 @@ func refuseCombinedTag(t *testing.T, ctx context.Context, tx *sql.Tx, v *vault.V
 	}
 }
 
+// schemaDescriptor is the line for one table of combinedTables, as the
+// migrations define it.
+func schemaDescriptor(t *testing.T, tx *sql.Tx, name string) projectionTable {
+	t.Helper()
+	table := projectionTable{name: name, rows: -1}
+	projectionOK(t, tx.QueryRowContext(t.Context(), `SELECT group_concat(name||':'||
+			CASE type WHEN 'INTEGER' THEN 'i' WHEN 'TEXT' THEN 't' WHEN 'BLOB' THEN 'b' ELSE '!' END||
+			CASE WHEN pk=0 AND "notnull"=0 THEN '?' ELSE '' END, ' ' ORDER BY cid),
+		coalesce(group_concat('s."'||name||'"'||CASE WHEN type='TEXT' THEN ' COLLATE BINARY' ELSE '' END, ',' ORDER BY pk) FILTER (WHERE pk>0),'')
+		FROM main.pragma_table_xinfo(?,'main')`, name).Scan(&table.fields, &table.order))
+	return table
+}
+
+func (d projectionTable) source() string {
+	return fmt.Sprintf("{%q, %q, `%s`, %d},", d.name, d.fields, d.order, d.rows)
+}
+
+func schemaTables(t *testing.T, tx *sql.Tx) []string {
+	t.Helper()
+	rows, err := tx.QueryContext(t.Context(), `SELECT name FROM main.sqlite_schema WHERE type='table' ORDER BY name`)
+	projectionOK(t, err)
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		projectionOK(t, rows.Scan(&name))
+		names = append(names, name)
+	}
+	projectionOK(t, rows.Err())
+	return names
+}
+
+// A migration that adds a table or a column fails here, by name and with the
+// line that combinedTables needs.
 func TestCombinedProjectionMACSchema(t *testing.T) {
 	db, v, _ := combinedProjectionFixture(t)
 	tx, ctx := projectionReader(t, db), t.Context()
@@ -107,31 +142,33 @@ func TestCombinedProjectionMACSchema(t *testing.T) {
 	defer clear(key)
 	projectionOK(t, err)
 	h := hmac.New(sha256.New, key)
-	var count int
-	projectionOK(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM main.sqlite_schema WHERE type='table'`).Scan(&count))
-	tables := combinedTables()
-	if len(tables) != count {
-		t.Fatal("not all main tables have a descriptor")
-	}
-	var previous string
-	for _, table := range tables {
-		if _, ok := store.SplitTablePlan(table.name); !ok || previous >= table.name || !combinedTable(ctx, tx, h, table) {
-			t.Fatalf("invalid combined descriptor for %s", table.name)
+	compiled, previous := map[string]projectionTable{}, ""
+	for _, table := range combinedTables() {
+		if previous >= table.name {
+			t.Errorf("%s is not in alphabetical order", table.name)
 		}
-		previous = table.name
-		if table.name == "sqlite_sequence" {
+		previous, compiled[table.name] = table.name, table
+	}
+	for _, name := range schemaTables(t, tx) {
+		if _, ok := store.SplitTablePlan(name); !ok {
+			t.Errorf("table %s is not classified in internal/store", name)
+		}
+		table, ok := compiled[name]
+		delete(compiled, name)
+		if name == "sqlite_sequence" {
 			if table.order != `s."name" COLLATE BINARY` {
-				t.Fatal("counter order must use unique binary names")
+				t.Error("counter order must use unique binary names")
 			}
 			continue
 		}
-		var order string
-		projectionOK(t, tx.QueryRowContext(ctx, `SELECT group_concat('s."'||name||'"'||
-			CASE WHEN type='TEXT' THEN ' COLLATE BINARY' ELSE '' END, ',' ORDER BY pk)
-			FROM main.pragma_table_xinfo(?,'main') WHERE pk>0`, table.name).Scan(&order))
-		if order != table.order {
-			t.Fatalf("not ordered by the full key of %s", table.name)
+		if want := schemaDescriptor(t, tx, name); !ok || table != want {
+			t.Errorf("combinedTables needs this line for %s:\n%s", name, want.source())
+		} else if !combinedTable(ctx, tx, h, table) {
+			t.Errorf("the descriptor of %s is not accepted", name)
 		}
+	}
+	for name := range compiled {
+		t.Errorf("combinedTables names %s, which no migration creates", name)
 	}
 }
 

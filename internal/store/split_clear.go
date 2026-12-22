@@ -8,8 +8,8 @@ import (
 
 // ClearSplitPlatform removes four singletons and the two installation envelopes
 // from the immediate combined writer after rewrap, discard and user projection,
-// and the directory configuration moved by StageMigrationDirectory: the settings
-// row and, for OIDC, its client key envelope, each exactly as staged.
+// the release token, and the directory configuration moved by
+// StageMigrationDirectory with its client key, each exactly as staged.
 // The caller pins the original combined and preparing platform readers, verifies
 // both files, schemas, approved IDs, audit and keys, and must roll back the whole
 // writer on any error. Never commit this intermediate state separately.
@@ -30,6 +30,7 @@ func ClearSplitPlatform(ctx context.Context, tx, source, platform *sql.Tx, insta
 	defer rows.ca.clear()
 	defer rows.console.clear()
 	defer rows.directory.clear()
+	defer rows.token.clear()
 	if !rows.prepare(ctx, tx, source, platform, installationID) || !rows.remove(ctx, tx) ||
 		!rows.cleared(ctx, tx, source, platform) || ctx.Err() != nil {
 		return ErrConflict
@@ -42,6 +43,7 @@ type splitClearRows struct {
 	ca, console splitAuthorityPair
 	address     splitClearAddress
 	updates     splitUpdateHistory
+	token       splitTransferRow
 	directory   splitMigrationDirectory
 	plan        SplitSecretPlan
 }
@@ -82,7 +84,11 @@ func (r *splitClearRows) prepare(ctx context.Context, tx, source, platform *sql.
 	if err != nil || r.updates.instance != installation {
 		return false
 	}
-	if h, ok := splitUpdateRow(ctx, tx, "combined", 0); !ok || h != r.updates || !h.transferable(ctx, tx) {
+	if h, ok := splitUpdatesCombined(ctx, tx); !ok || h != r.updates {
+		return false
+	}
+	if id := r.updates.token; id != "" && (!splitUpdateToken(ctx, source, id, &r.token) ||
+		!sameSplitUpdateToken(ctx, source, tx, id) || !sameSplitUpdateToken(ctx, source, platform, id)) {
 		return false
 	}
 	if h, ok := splitUpdatesTarget(ctx, platform); !ok || h != r.updates.staged() {
@@ -121,20 +127,25 @@ func (r *splitClearRows) prepare(ctx context.Context, tx, source, platform *sql.
 	}
 	delete(r.plan, r.InternalCASecretID)
 	delete(r.plan, r.ConsoleSecretID)
-	if r.directory.oidc() {
+	if r.directory.keyed() {
 		delete(r.plan, r.directory.key.ID)
 	}
+	delete(r.plan, r.updates.token)
 	return r.retained(ctx, tx, source) && ctx.Err() == nil
 }
 
-// Count indirect writes as well as the six direct hits and the one or two
-// directory hits. Both reads also require the original installation and a
+// Count indirect writes as well as the six direct hits, the release token and
+// the one or two directory hits. Both reads also require the original installation and a
 // clean FK check.
 func (r *splitClearRows) remove(ctx context.Context, tx *sql.Tx) bool {
 	var before, after int64
+	want := 6 + r.directory.changes()
+	if r.updates.token != "" {
+		want++
+	}
 	return tx.QueryRowContext(ctx, splitRewrapReady, r.updates.instance).Scan(&before) == nil &&
 		r.deleteRows(ctx, tx) && tx.QueryRowContext(ctx, splitRewrapReady, r.updates.instance).Scan(&after) == nil &&
-		after-before == 6+r.directory.changes()
+		after-before == want
 }
 
 // All six predicates use the pinned predecessor, never just an ID or purpose.
@@ -144,10 +155,11 @@ func (r *splitClearRows) deleteRows(ctx context.Context, tx *sql.Tx) bool {
 	if platformChange(tx.ExecContext(ctx, `DELETE FROM main.agent_console_address WHERE singleton=1
 		AND selected_url=? AND server_url=? AND saved_default=? AND version=?`, a.selected, a.server, a.saved, a.version)) != nil ||
 		platformChange(tx.ExecContext(ctx, `DELETE FROM main.platform_updates WHERE one=1 AND daily=? AND policy_revision=?
-		AND token_id IS NULL AND candidate='' AND failure='' AND checked_ms=? AND next_ms=? AND check_repository=?
+		AND token_id IS nullif(?,'') AND checked_ms=? AND next_ms=? AND check_repository=?
 		AND request_id=? AND request_action=? AND request_version=? AND request_ms=? AND observed_request=?
-		AND request_resolution='' AND request_installed_version='' AND request_resolved_ms=0`,
-			h.daily, h.revision, h.checked, h.next, h.repository, h.request, h.action, h.version, h.requested, h.observed)) != nil {
+		AND request_resolution=? AND request_installed_version=? AND request_resolved_ms=?`,
+			h.daily, h.revision, h.token, h.checked, h.next, h.repository, h.request, h.action, h.version, h.requested, h.observed,
+			h.resolution, h.resolvedVersion, h.resolved)) != nil {
 		return false
 	}
 	ca, cc := &r.ca, &r.console
@@ -165,7 +177,7 @@ func (r *splitClearRows) deleteRows(ctx context.Context, tx *sql.Tx) bool {
 		ca.version, ca.wrapped, ca.ciphertext, ca.created)) == nil &&
 		platformChange(tx.ExecContext(ctx, envelope, r.ConsoleSecretID, cc.object, cc.purpose,
 			cc.version, cc.wrapped, cc.ciphertext, cc.created)) == nil &&
-		r.directory.delete(ctx, tx)
+		(h.token == "" || r.token.remove(ctx, tx)) && r.directory.delete(ctx, tx)
 }
 
 func (r *splitClearRows) cleared(ctx context.Context, tx, source, platform *sql.Tx) bool {
@@ -179,9 +191,9 @@ func (r *splitClearRows) cleared(ctx context.Context, tx, source, platform *sql.
 	if tx.QueryRowContext(ctx, query, len(r.plan), r.InternalCASecretID, r.ConsoleSecretID).Scan(&clean) != nil || !clean {
 		return false
 	}
-	// No envelope may keep the directory key's ID or binding in the tenant.
+	// No envelope may keep a moved credential's ID or binding in the tenant.
 	if tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM main.secrets WHERE CAST(object_id AS TEXT)=?
-		OR CAST(purpose AS TEXT)=? OR CAST(id AS TEXT) IS ?)`, splitDirectoryObject, splitDirectoryPurpose,
+		OR CAST(purpose AS TEXT) IN (?,?) OR CAST(id AS TEXT) IS ?)`, splitDirectoryObject, splitDirectoryPurpose, splitUpdatePurpose,
 		r.directoryID()).Scan(&clean) != nil || !clean {
 		return false
 	}
@@ -198,5 +210,5 @@ func (r *splitClearRows) cleared(ctx context.Context, tx, source, platform *sql.
 
 // NULL without a moved key: "IS NULL" never matches a NOT NULL id.
 func (r *splitClearRows) directoryID() sql.NullString {
-	return sql.NullString{String: r.directory.key.ID, Valid: r.directory.oidc()}
+	return sql.NullString{String: r.directory.key.ID, Valid: r.directory.keyed()}
 }

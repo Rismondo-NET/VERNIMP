@@ -75,12 +75,24 @@ func TestServeEnrollment(t *testing.T) {
 			client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
 				TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, DisableKeepAlives: true,
 			}}
-			resp, err := client.Head("https://" + address + "/acme/fixture/new-nonce")
-			if err != nil {
-				t.Fatal(err)
+			nonce := func() *http.Response {
+				t.Helper()
+				resp, err := client.Head("https://" + address + "/acme/fixture/new-nonce")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = resp.Body.Close()
+				return resp
 			}
-			defer resp.Body.Close()
+			resp := nonce()
 			if tc.unrouted {
+				// The start published the missing route. Without it the
+				// address must lead nowhere, although the profile exists.
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("the start did not publish the route of an existing profile (HTTP %d)", resp.StatusCode)
+				}
+				withdrawEnrollmentRoute(t, cfg)
+				resp = nonce()
 				if resp.StatusCode != http.StatusNotFound {
 					t.Errorf("unregistered profile route returned HTTP %d, want 404", resp.StatusCode)
 				}
@@ -95,6 +107,23 @@ func TestServeEnrollment(t *testing.T) {
 				t.Fatalf("enrollment did not issue a nonce (HTTP %d)", resp.StatusCode)
 			}
 		})
+	}
+}
+
+func withdrawEnrollmentRoute(t *testing.T, cfg app.Config) {
+	t.Helper()
+	db, err := store.OpenExisting(t.Context(), filepath.Join(filepath.Dir(cfg.Database), "platform.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	digest := sha256.Sum256([]byte("fixture"))
+	res, err := db.SQL().ExecContext(t.Context(), `DELETE FROM tenant_routes WHERE kind='acme_profile' AND digest=?`, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("withdrew %d routes: %v", n, err)
 	}
 }
 

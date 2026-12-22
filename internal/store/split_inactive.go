@@ -5,9 +5,10 @@ import (
 	"database/sql"
 )
 
-// CheckSplitInactive admits only the reviewed local profiles at B
+// CheckSplitInactive checks the file at one exact boundary: B
 // (backed-up combined), F (flipped tenant, after its audit event), or Q
-// (preparing platform). It reads the caller's snapshot, including an uncommitted
+// (preparing platform). The data an installation gathered before the order is
+// not compared with an expected profile; the projections bind it. It reads the caller's snapshot, including an uncommitted
 // writer, and never repairs it. This is not permission to commit or start.
 // The caller checks the exact file/schema, authenticated order, phase, audit
 // chain, keys and projections. In particular Q has no attempt or approval row:
@@ -41,52 +42,54 @@ func checkSplitProfile(ctx context.Context, tx *sql.Tx, role DatabaseRole, insta
 	default:
 		return ErrConflict
 	}
-	// Freeze the reviewed profile: a future migration may change defaults or
-	// introduce a new source of work even without adding a table.
-	const latest = 107
-	p, ok := splitOriginalProfile(ctx, tx, role.Role)
-	if !ok {
+	// A new migration is covered by the table, column and secret coverage
+	// tests; the file itself must carry exactly this release's list.
+	latest, err := LatestSchemaVersion()
+	if err != nil || !inactiveMigrations(ctx, tx, latest) ||
+		!inactiveCheck(ctx, tx, inactiveIdentity, role.Role, role.Preparing, role.TenantID, role.PlatformInstanceID, installationID) {
 		return ErrConflict
 	}
-	phase := splitInactive
-	if admission {
-		if role.Role != "combined" || p.h0 == 5 || !localAdmissionWriter(ctx, tx, p.h0+3) {
-			return ErrConflict
-		}
-		phase = splitAdmitted
-	}
-	if !inactiveInventory(ctx, tx, role.Role, p, phase) || !inactiveMigrations(ctx, tx, latest) ||
-		!inactiveCheck(ctx, tx, inactiveIdentity, role.Role, role.Preparing, role.TenantID, role.PlatformInstanceID, installationID) ||
-		!inactiveSeeds(ctx, tx, role.Role) {
+	if role.Role != "tenant" &&
+		(!inactiveCheck(ctx, tx, splitLocalInput+splitSAMLLocalPart+splitLocalRules, splitLocalVerifierPrefix) || !inactiveCheck(ctx, tx, inactiveAuthority)) {
 		return ErrConflict
-	}
-	if role.Role != "tenant" {
-		const prefix = "$argon2id$v=19$m=65536,t=2,p=4$"
-		if !inactiveCheck(ctx, tx, splitLocalInput+splitSAMLLocalPart+splitLocalRules, prefix) || !inactiveCheck(ctx, tx, inactiveAuthority) {
-			return ErrConflict
-		}
 	}
 	if role.Role == "platform" {
-		if !inactiveCheck(ctx, tx, inactivePlatform, installationID, latest) {
+		if admission || !platformInventory(ctx, tx, 2) || !platformSeeds(ctx, tx) ||
+			!inactiveCheck(ctx, tx, inactivePlatform, installationID, latest) || ctx.Err() != nil {
 			return ErrConflict
 		}
-	} else {
-		audit := inactiveOriginalAudit
-		if admission {
-			audit = localAdmissionAudit
-		}
-		if !inactiveCheck(ctx, tx, inactiveOriginal, installationID, attemptID, approvalID, admission) ||
-			!inactiveCheck(ctx, tx, audit, installationID, attemptID, approvalID, role.Role, p.h0-5) {
-			return ErrConflict
-		}
+		return nil
 	}
-	if ctx.Err() != nil {
+	h0, ok := splitOriginalBoundary(ctx, tx, approvalID)
+	audit := inactiveOriginalAudit
+	if admission {
+		if role.Role != "combined" || !localAdmissionWriter(ctx, tx, h0+3) {
+			return ErrConflict
+		}
+		audit = localAdmissionAudit
+	}
+	if head, contiguous := splitContiguousHead(ctx, tx); !ok || !contiguous || head-h0 != splitOriginalEvents(role.Role, admission) ||
+		!splitOriginalInventory(ctx, tx, role.Role) ||
+		role.Role == "combined" && (!migrationAccounts(ctx, tx) || !inactiveCheck(ctx, tx, `SELECT NOT EXISTS(SELECT 1 FROM main.sessions)`)) ||
+		!inactiveCheck(ctx, tx, inactiveOriginal, installationID, attemptID, approvalID, admission) ||
+		!inactiveCheck(ctx, tx, audit, installationID, attemptID, approvalID, role.Role, h0) || ctx.Err() != nil {
 		return ErrConflict
 	}
 	return nil
 }
 
-func localAdmissionWriter(ctx context.Context, tx *sql.Tx, seq int) bool {
+// Events after the source head at each boundary of the original file.
+func splitOriginalEvents(role string, admission bool) int64 {
+	switch {
+	case admission:
+		return 3
+	case role == "tenant":
+		return 6
+	}
+	return 5
+}
+
+func localAdmissionWriter(ctx context.Context, tx *sql.Tx, seq int64) bool {
 	var queryOnly, dirty, deferred, ignored bool
 	return tx.QueryRowContext(ctx, `PRAGMA query_only`).Scan(&queryOnly) == nil && !queryOnly &&
 		tx.QueryRowContext(ctx, `PRAGMA read_uncommitted`).Scan(&dirty) == nil && !dirty &&
@@ -118,70 +121,27 @@ func inactiveMigrations(ctx context.Context, tx *sql.Tx, latest int) bool {
 	return !rows.Next() && rows.Err() == nil
 }
 
-type splitInventoryPhase int
-
-const (
-	splitInactive splitInventoryPhase = iota
-	splitPreview
-	splitAdmitted
-)
-
-// Positive cardinalities only. Even paused scheduler sources, terminal work,
-// indirect grants and dormant notification history outside this list block.
-func inactiveInventory(ctx context.Context, tx *sql.Tx, role string, p splitLocalProfile, phase splitInventoryPhase) bool {
+// platformInventory requires the exact row counts of a platform that was
+// written by this conversion alone and never started. events counts its audit
+// rows: two while preparing, three once activated.
+func platformInventory(ctx context.Context, tx *sql.Tx, events int) bool {
 	if !inactiveCheck(ctx, tx, `SELECT count(*)=? AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema)
 		FROM main.sqlite_schema WHERE type='table'`, len(tableClasses)) {
 		return false
 	}
 	counts := map[string]int{
-		"database_role": 1, "instance": 1, "users": 1 + p.extraUsers, "secrets": 1,
+		"database_role": 1, "instance": 1, "tenants": 1, "tenant_keys": 1, "audit_log": events,
+		"internal_ca": 1, "console_certificate": 1, "agent_console_address": 1, "platform_updates": 1,
 		"heartbeat_settings": 1, "metrics_access": 1, "setup_guide": 1, "access_policy": 1,
 		"policy": 1, "discovery_sources": 2, "discovery_policy": 1, "monitor_policy": 1,
 		"discovery_network_policy": 1, "device_address_policy": 1, "issuance_settings": 1,
 		"worker_agent_update_policy": 1, "mcp_settings": 1,
 	}
-	if role != "tenant" {
-		counts["secrets"] = 3
-		counts["internal_ca"], counts["console_certificate"] = 1, 1
-		counts["agent_console_address"], counts["platform_updates"] = 1, 1
-	}
-	if role == "platform" {
-		counts["tenants"], counts["tenant_keys"] = 1, 1
-		if !splitPlatformAccounts(ctx, tx, counts) {
-			return false
-		}
-		counts["audit_log"] = 2
-	} else {
-		counts["teams"], counts["team_member_sources"] = p.teams, p.teams
-		counts["approvals"], counts["split_attempts"] = 1, 1
-		if role == "combined" {
-			if !migrationAccounts(ctx, tx) || !migrationCounts(ctx, tx, counts, false) {
-				return false
-			}
-			counts["bootstrap"], counts["audit_log"] = 1, p.h0+5
-			switch phase {
-			case splitPreview:
-				counts["approvals"], counts["split_attempts"] = 0, 0
-				counts["sessions"], counts["audit_log"] = 1, p.h0
-				// Expired sessions can remain without a logout, even for the
-				// converting administrator. The final login must be the only live row.
-				if p.h0 >= 8 {
-					var expired int
-					if tx.QueryRowContext(ctx, `SELECT count(*) FROM main.sessions WHERE typeof(expires_ms)='integer'
-       AND expires_ms>created_ms AND expires_ms<=(SELECT ts_ms FROM main.audit_log WHERE seq=?)`, p.anchor).Scan(&expired) != nil {
-						return false
-					}
-					counts["sessions"] += expired
-				}
-			case splitAdmitted:
-				counts["audit_log"] = p.h0 + 3
-			}
-		} else {
-			counts["audit_log"] = p.h0 + 6
-		}
+	if !splitPlatformAccounts(ctx, tx, counts) {
+		return false
 	}
 	return splitProfileTables(ctx, tx, func(name string) (int, bool) {
-		return counts[name] + p.stockCount(name), name != "sqlite_sequence" && name != "schema_migrations"
+		return counts[name], name != "sqlite_sequence" && name != "schema_migrations"
 	})
 }
 
@@ -194,7 +154,7 @@ const inactiveIdentity = `SELECT EXISTS(SELECT 1 FROM main.database_role r, main
 	AND typeof(u.id)='text' AND length(u.id)=28 AND instr(u.id,char(0))=0 AND substr(u.id,1,4)='usr_'
 	AND substr(u.id,5) NOT GLOB '*[^0-9a-f]*' AND u.role='admin' AND u.disabled=0 AND u.retired=0
 	AND u.team_only=0 AND u.request_only=0 AND u.idp_tenant='' AND u.idp_subject='' AND u.idp_login=''
-	AND u.directory_verified_ms IS NULL AND u.display_name='' AND typeof(u.created_ms)='integer'
+	AND u.directory_verified_ms IS NULL AND typeof(u.display_name)='text' AND typeof(u.created_ms)='integer'
 	AND typeof(u.username)='text' AND length(u.username) BETWEEN 1 AND 64 AND instr(u.username,char(0))=0
 	AND u.username GLOB '[a-z0-9]*' AND u.username NOT GLOB '*[^a-z0-9._-]*'
 	AND typeof(u.password_hash)='text' AND (u.password_hash='')=(r.role='tenant'))

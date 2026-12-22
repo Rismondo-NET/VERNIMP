@@ -114,6 +114,11 @@ func CheckStaleness(ctx context.Context, db *store.DB, aud *audit.Writer, clk cl
 		}
 		return "", err
 	}
+	return settleStale(ctx, db, aud, desired)
+}
+
+// settleStale brings the alert in line with the message that desired returns.
+func settleStale(ctx context.Context, db *store.DB, aud *audit.Writer, desired func(store.Querier) (string, error)) error {
 	msg, err := desired(db.SQL())
 	if err != nil {
 		return err

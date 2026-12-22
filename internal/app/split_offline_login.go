@@ -19,7 +19,7 @@ import (
 // source under the same lock. No server, worker or scheduler is started.
 // It consumes the password. The caller must zero the session immediately
 // after use. Failure can leave a login or a partial copy. Never retry blindly.
-func PrepareTenantSource(ctx context.Context, cfg Config, clk clock.Clock, cold, username string, used bool, password vault.Secret) (string, string, vault.Secret, error) {
+func PrepareTenantSource(ctx context.Context, cfg Config, clk clock.Clock, cold, username string, password vault.Secret) (string, string, vault.Secret, error) {
 	defer password.Zero()
 	refused := func() (string, string, vault.Secret, error) { return "", "", vault.Secret{}, tenancy.ErrUnavailable }
 	if ctx == nil || ctx.Err() != nil || clk == nil || username == "" || len(username) > 64 || password.IsZero() || password.Len() > 1024 ||
@@ -29,7 +29,7 @@ func PrepareTenantSource(ctx context.Context, cfg Config, clk clock.Clock, cold,
 	if _, limited := authz.ReadableTeams(ctx); limited {
 		return refused()
 	}
-	r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, usedLocal: used, clock: clk, anchors: cfg.IssuingCAAnchors}
+	r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, clock: clk}
 	var session vault.Secret
 	err := copyStoppedTenantSource(ctx, cfg, cold, func(current func() bool) error {
 		var pin splitAnchorPin
@@ -40,7 +40,7 @@ func PrepareTenantSource(ctx context.Context, cfg Config, clk clock.Clock, cold,
 				return tenancy.ErrUnavailable
 			}
 			blockers, e := combinedBlockers(ctx, tx, s.path, s.keys)
-			if e != nil || len(blockers) != 0 || !s.certificatesOK(ctx, tx) {
+			if e != nil || len(blockers) != 0 {
 				return tenancy.ErrUnavailable
 			}
 			u, e := store.GetUserByName(ctx, tx, username)
@@ -48,7 +48,7 @@ func PrepareTenantSource(ctx context.Context, cfg Config, clk clock.Clock, cold,
 				return tenancy.ErrUnavailable
 			}
 			h, e := splitSnapshotHead(ctx, tx)
-			if e != nil || !s.anchorAt(ctx, tx, h) || !used && h.Seq != 5 || used && h.Seq < 7 {
+			if e != nil || !s.anchorAt(ctx, tx, h) {
 				return tenancy.ErrUnavailable
 			}
 			var empty bool
@@ -93,7 +93,7 @@ func PrepareTenantSource(ctx context.Context, cfg Config, clk clock.Clock, cold,
 			return tenancy.ErrUnavailable
 		}
 		err = r.read(ctx, login.Token, func(s splitPreviewSource, tx *sql.Tx) error {
-			return s.localHistory(ctx, tx, r.admin)
+			return store.CheckSplitSource(ctx, tx, r.admin)
 		})
 		if err != nil || !current() {
 			return tenancy.ErrUnavailable

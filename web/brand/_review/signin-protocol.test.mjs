@@ -120,6 +120,12 @@ test('administrator opt-ins sit in a closed disclosure, both off, with plain gui
   assert.ok(page.indexOf('</details>') < page.indexOf('id="sign-in-submit"'), 'the options come before Sign in');
 });
 
+test('tenant mode offers no sign-in choice, because each approval needs its own confirmation', () => {
+  const page = signInView().signInPage({ options: { sessionChoices: false }, username: '', message: '' });
+  assert.doesNotMatch(page, /type="checkbox"/);
+  assert.match(page, /<p class="hint" id="signin-admin-options">Administrators confirm each approval separately\.<\/p>/);
+});
+
 test('LDAP sign-in and setup explain fresh checks and reserve session choices for local accounts', () => {
   const V = signInView();
   const page = source => V.signInPage({ options: { ldap: true }, source, username: '', message: '' });

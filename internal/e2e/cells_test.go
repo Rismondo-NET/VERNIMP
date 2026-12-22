@@ -74,6 +74,7 @@ func cellWorld(t *testing.T) (*world, app.Options) {
 		db, err := store.OpenExisting(ctx, path)
 		cellOK(t, err)
 		cellOK(t, store.SetDatabaseRole(ctx, db.SQL(), original, store.DatabaseRole{Role: "tenant", TenantID: id, PlatformInstanceID: instance}))
+		cellOK(t, store.CreateInstance(ctx, db.SQL(), store.NewID("instance"), w.clk.Now()))
 		cellOK(t, (&keystore.Keystore{Vault: ring, Clock: w.clk}).CheckKEK(ctx, db))
 		cellOK(t, db.Close())
 		ring.Zero()
@@ -108,6 +109,19 @@ func (c cellClient) request(t *testing.T, method, path string, body any) *httpte
 	resp := httptest.NewRecorder()
 	c.handler.ServeHTTP(resp, req)
 	return resp
+}
+
+// bearer sends an MCP request with a token and no session.
+func (c cellClient) bearer(t *testing.T, token string, body any) int {
+	t.Helper()
+	data, err := json.Marshal(body)
+	cellOK(t, err)
+	req := httptest.NewRequest("POST", "https://127.0.0.1/mcp", bytes.NewReader(data))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp := httptest.NewRecorder()
+	c.handler.ServeHTTP(resp, req)
+	return resp.Code
 }
 func (c cellClient) must(t *testing.T, want int, method, path string, body any) map[string]any {
 	t.Helper()
@@ -342,7 +356,7 @@ func walkCellRoutes(t *testing.T, w *world, c cellClient, b *httpapi.Server, cal
 		if r.Code != u.Code || !bytes.Equal(r.Body.Bytes(), u.Body.Bytes()) || !reflect.DeepEqual(r.Header(), u.Header()) {
 			t.Errorf("%s: foreign and absent differ (%d/%d)", key, r.Code, u.Code)
 		}
-		if rt.Path == "/api/v1/health" || rt.Path == "/api/v1/internal-ca" {
+		if rt.Path == "/api/v1/health" || rt.Path == "/api/v1/internal-ca" || rt.Path == "/api/v1/auth/options" {
 			continue
 		}
 		if r.Code < 400 || r.Code >= 500 || r.Code == 429 {
@@ -449,10 +463,42 @@ func TestSplitDamagedPeerDelivery(t *testing.T) {
 		t.Fatal("damaged peer published")
 	}
 	existing.handler = a.API.Handler()
-	existing.must(t, 503, "GET", "/api/v1/ca-profiles", nil)
-	existing.must(t, 200, "GET", "/api/v1/session", nil)
+	// The platform administrator learns which tenant is closed and why, from
+	// its pages, the session, the tenant list and an attempt to switch.
+	const reason = "The tenant failed its startup checks."
+	closed := func(answer map[string]any) {
+		t.Helper()
+		if message, _ := answer["error"].(string); answer["code"] != "tenant_closed" || !strings.HasPrefix(message, reason) {
+			t.Fatalf("closed tenant: %v", answer)
+		}
+	}
+	closed(existing.must(t, 503, "GET", "/api/v1/ca-profiles", nil))
+	closed(existing.must(t, 503, "GET", "/api/v1/hosts/agent-package?platform=linux-amd64", nil))
+	session := existing.must(t, 200, "GET", "/api/v1/session", nil)
+	if fmt.Sprint(session["closedTenants"]) != "[beta]" {
+		t.Fatalf("session: closed tenants %v", session["closedTenants"])
+	}
 	c := existing.enter(t, change, map[string]string{"tenantId": "alpha"})
-	c.must(t, 404, "POST", change, map[string]string{"tenantId": "beta"})
+	closed(c.must(t, 503, "POST", change, map[string]string{"tenantId": "beta"}))
+	for _, row := range c.must(t, 200, "GET", "/api/v1/tenants", nil)["tenants"].([]any) {
+		row := row.(map[string]any)
+		if text, _ := row["closedReason"].(string); strings.HasPrefix(text, reason) != (row["id"] == "beta") {
+			t.Fatalf("tenant list: %v", row)
+		}
+	}
+	c.must(t, 404, "POST", change, map[string]string{"tenantId": "missing"})
+	// Someone whose only tenant is closed is told so after the password check.
+	q := a.Platform.DB.SQL()
+	_, err = q.ExecContext(ctx, `UPDATE tenants SET state='suspended' WHERE id='alpha'`)
+	cellOK(t, err)
+	anonymous := cellClient{handler: a.API.Handler()}
+	refused := anonymous.must(t, 503, "POST", "/api/v1/session", map[string]string{"username": "admin", "password": adminPassword})
+	if refused["error"] != "Your tenant is not available. Try again later or contact a platform administrator." {
+		t.Fatalf("sign-in: %v", refused)
+	}
+	anonymous.must(t, 401, "POST", "/api/v1/session", map[string]string{"username": "admin", "password": "wrong password"})
+	_, err = q.ExecContext(ctx, `UPDATE tenants SET state='active' WHERE id='alpha'`)
+	cellOK(t, err)
 	configureAlpha(t, w, a, c)
 	c.must(t, 202, "POST", "/api/v1/certificates/"+w.certID+"/issue", nil)
 	svc := a.API.SessionCell(ctx, "alpha").Service

@@ -140,7 +140,7 @@ func (s splitStop) captureStopped(pair *splitStartPair) error {
 		if i < 2 {
 			pin = &reloadCell{}
 		}
-		if pin == nil || !noStoppedSidecars(path) || pin.capture(path) != nil || pin.mainHash != item.Main || pin.anchorHash != item.Anchor {
+		if pin == nil || !noStoppedSidecars(path) || pin.capture(path) != nil || !item.holds(pin) {
 			return tenancy.ErrUnavailable
 		}
 		if i < 2 {
@@ -155,8 +155,7 @@ func (s splitStop) unchanged(pair *splitStartPair) bool {
 		path, err := s.path(i)
 		var pin reloadCell
 		if err != nil || i >= 2 && !pair.added[path].lock.MatchesOffline(path+".lock") ||
-			!noStoppedSidecars(path) || pin.capture(path) != nil || !pair.matches(path, pin.file) ||
-			pin.mainHash != item.Main || pin.anchorHash != item.Anchor {
+			!noStoppedSidecars(path) || pin.capture(path) != nil || !pair.matches(path, pin.file) || !item.holds(&pin) {
 			return false
 		}
 	}
@@ -260,6 +259,9 @@ func (item stoppedDatabase) inspect(ctx context.Context, db *store.DB, keys *key
 			return tenancy.ErrUnavailable
 		}
 		if !stoppedAnchor(ctx, tx, db.Path(), head) || terminal != nil && !terminal(tx) {
+			return tenancy.ErrUnavailable
+		}
+		if ledger, ok := item.stoppedLedger(ctx, tx, db.Path(), keys); !ok || ledger != item.Ledger {
 			return tenancy.ErrUnavailable
 		}
 		var ok bool

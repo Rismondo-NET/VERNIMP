@@ -178,7 +178,7 @@ export function pageNetwork() {
  * system's temporary folder); a caller with a folder of its own passes it, so nothing is shared with
  * another run.
  */
-export async function launch({ spki, shots, profileRoot = tmpdir() }) {
+export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }) {
   const edge = [
     'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
     'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
@@ -193,7 +193,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir() }) {
       '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
       '--no-default-browser-check', '--disable-extensions', '--disable-background-networking',
       '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
-      '--disable-component-update', '--disable-sync', '--hide-scrollbars',
+      '--disable-component-update', '--disable-sync', '--hide-scrollbars', ...flags,
       `--ignore-certificate-errors-spki-list=${spki}`, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost', 'about:blank',
     ],
     { stdio: 'ignore' },

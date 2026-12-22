@@ -1259,7 +1259,13 @@ func (s *Service) Schedule(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	staleErr := backup.CheckStaleness(ctx, s.DB, s.Audit, s.Clock, policy.BackupMaxAgeDays)
+	backupAge := policy.BackupMaxAgeDays
+	if s.Environments.TenantNetworks != nil {
+		// Backups cover the installation. A tenant has none of its own, so the
+		// check is off there and closes an alert brought in by a conversion.
+		backupAge = 0
+	}
+	staleErr := backup.CheckStaleness(ctx, s.DB, s.Audit, s.Clock, backupAge)
 	paused, err := backup.Quarantined(ctx, s.DB.SQL())
 	if err != nil {
 		return errors.Join(staleErr, err)

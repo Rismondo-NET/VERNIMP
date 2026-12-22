@@ -13,6 +13,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -60,18 +61,26 @@ func (p splitPreparationPaths) matches(path string, anchor *splitAnchorPin) bool
 	if err != nil {
 		return false
 	}
+	ledger, ok := pinSplitLedger(path)
+	if !ok {
+		return false
+	}
+	names, sums := []string{"database", "database.audit-anchor"}, want[:]
+	if ledger.info != nil {
+		names, sums = append(names, "database"+erasure.Suffix), append(sums, ledger.digest)
+	}
 	name := filepath.Join(p.cold, "database")
 	entries, err := os.ReadDir(p.cold)
-	if err != nil || len(entries) != 2 || entries[0].Name() != "database" || entries[1].Name() != "database.audit-anchor" {
+	if err != nil || len(entries) != len(names) {
 		return false
 	}
 	for i, entry := range entries {
 		copyInfo, err := entry.Info()
-		if err != nil || !stopFileMode(copyInfo.Mode(), runtime.GOOS == "windows") || os.SameFile(info, copyInfo) || os.SameFile(anchor.file, copyInfo) {
+		if err != nil || entry.Name() != names[i] || !stopFileMode(copyInfo.Mode(), runtime.GOOS == "windows") || os.SameFile(info, copyInfo) || os.SameFile(anchor.file, copyInfo) {
 			return false
 		}
 		got, err := splitClosedHash(filepath.Join(p.cold, entry.Name()), copyInfo)
-		if err != nil || got != want[i] {
+		if err != nil || got != sums[i] {
 			return false
 		}
 	}
@@ -141,7 +150,7 @@ func (r splitLocalReview) prepareLocal(ctx context.Context, token, source string
 			return tenancy.ErrUnavailable
 		}
 		s := splitPreviewSource{path: r.database, installation: r.installation, version: r.version,
-			keys: &keystore.Keystore{Vault: ring, Clock: r.clock}, directory: r.directory, usedLocal: r.usedLocal, anchors: r.anchors}
+			keys: &keystore.Keystore{Vault: ring, Clock: r.clock}, directory: r.directory}
 		var ref approval.SplitOrderRef
 		err = r.withWriter(ctx, current, func(db *store.DB) error {
 			aud := audit.New(db, r.clock)

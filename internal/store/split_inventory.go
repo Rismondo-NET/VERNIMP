@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
-
-	"github.com/Rismondo-NET/VERNIMP/internal/identitysource"
 )
 
 // CheckSplitInventory checks the combined source's main tables and the split
@@ -25,9 +23,10 @@ func CheckSplitInventory(ctx context.Context, tx *sql.Tx) error {
 		if !ok || action == 0 {
 			return mismatch
 		}
-		if name == "platform_verified_groups" &&
-			!inactiveCheck(ctx, tx, `SELECT NOT EXISTS(SELECT 1 FROM main.platform_verified_groups)`) && !inactiveCheck(ctx, tx, `SELECT NOT EXISTS(SELECT 1 FROM main.platform_verified_groups g
- WHERE NOT EXISTS(SELECT 1 FROM main.database_role WHERE role='combined' AND preparing=0) OR g.source<>'`+identitysource.Directory+`' OR NOT EXISTS(SELECT 1 FROM main.users u JOIN main.sign_in_settings s ON s.active=1 AND s.tenant_id=u.idp_tenant WHERE u.id=g.user_id AND u.idp_subject<>''))`) {
+		// Cached group answers of a combined installation are discarded. A new
+		// platform or tenant file never starts with any.
+		if name == "platform_verified_groups" && !inactiveCheck(ctx, tx, `SELECT NOT EXISTS(SELECT 1 FROM main.platform_verified_groups)`) &&
+			!inactiveCheck(ctx, tx, `SELECT EXISTS(SELECT 1 FROM main.database_role WHERE role='combined' AND preparing=0)`) {
 			return mismatch
 		}
 		if action != SplitNewPlatform && action != SplitRequireEmpty {
@@ -42,6 +41,45 @@ func CheckSplitInventory(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	return ctx.Err()
+}
+
+// UnknownSplitTables names the tables whose ownership after the conversion
+// this release does not know.
+func UnknownSplitTables(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	return unknownNames(ctx, tx, `SELECT name FROM main.sqlite_schema WHERE type='table' ORDER BY name`, func(name string) bool {
+		_, ok := SplitTablePlan(name)
+		return ok
+	})
+}
+
+// MissingCertificates names certificates that the history shows with a version
+// and that are gone although no deletion was recorded. Deletions by people and
+// by the retention both leave a record, so anything else is lost data.
+func MissingCertificates(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	return unknownNames(ctx, tx, `SELECT DISTINCT object_id FROM main.audit_log
+		WHERE object_type='certificate' AND outcome='ok' AND action IN ('version.issued','version.imported','version.manual_uploaded')
+		AND object_id NOT IN (SELECT id FROM main.certificates)
+		AND object_id NOT IN (SELECT object_id FROM main.audit_log WHERE object_type='certificate' AND action='certificate.deleted' AND outcome='ok')
+		ORDER BY object_id`, func(string) bool { return false })
+}
+
+func unknownNames(ctx context.Context, tx *sql.Tx, query string, known func(string) bool) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		if !known(name) {
+			out = append(out, name)
+		}
+	}
+	return out, rows.Err()
 }
 
 func checkSplitTableNames(ctx context.Context, tx *sql.Tx) error {

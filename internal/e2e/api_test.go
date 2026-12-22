@@ -92,6 +92,18 @@ var minimumRole = map[string]string{
 	"POST /api/v1/csr-requests/{id}/sign":                            "admin",
 	"GET /api/v1/csr-requests/{id}/certificate/{format}":             "viewer",
 
+	"GET /api/v1/installation/alerts":                           "platform-admin",
+	"POST /api/v1/installation/alerts/clear":                    "platform-admin",
+	"GET /api/v1/installation/backup":                           "platform-admin",
+	"PUT /api/v1/installation/backup":                           "platform-admin",
+	"GET /api/v1/installation/notification-channel-kinds":       "platform-admin",
+	"GET /api/v1/installation/notification-channels":            "platform-admin",
+	"POST /api/v1/installation/notification-channels":           "platform-admin",
+	"PUT /api/v1/installation/notification-channels/{id}":       "platform-admin",
+	"DELETE /api/v1/installation/notification-channels/{id}":    "platform-admin",
+	"POST /api/v1/installation/notification-channels/{id}/test": "platform-admin",
+	"GET /api/v1/installation/notification-outbox":              "platform-admin",
+
 	"GET /api/v1/settings/mcp":                        "viewer",
 	"GET /api/v1/settings/console-address":            "admin",
 	"GET /api/v1/settings/device-addresses":           "admin",
@@ -310,6 +322,7 @@ var minimumRole = map[string]string{
 	"POST /api/v1/auth/ldap/test":                   "admin",
 	"POST /api/v1/auth/ldap/activate":               "admin",
 	"POST /api/v1/auth/ldap/deactivate":             "admin",
+	"POST /api/v1/auth/ldap/remove":                 "admin",
 	"GET /api/v1/auth/entra/config":                 "admin",
 	"PUT /api/v1/auth/entra/config":                 "admin",
 	"GET /api/v1/auth/entra/credential":             "admin",
@@ -416,7 +429,7 @@ var minimumRole = map[string]string{
 var anyone = []string{
 	"POST /api/v1/device-requests/options", "POST /api/v1/device-requests",
 	"GET /mcp", "POST /mcp", "GET /metrics",
-	"GET /api/v1/health", "GET /api/v1/internal-ca", "POST /api/v1/bootstrap", "POST /api/v1/session", "GET /api/v1/session", "DELETE /api/v1/session",
+	"GET /api/v1/health", "GET /api/v1/internal-ca", "POST /api/v1/bootstrap", "POST /api/v1/session", "POST /api/v1/session/recover", "GET /api/v1/session", "DELETE /api/v1/session",
 	"GET /api/v1/auth/options", "GET /api/v1/auth/entra/start", "POST /api/v1/auth/entra/callback",
 	"GET /api/v1/team-access",
 	"GET /api/v1/search",
@@ -437,8 +450,8 @@ func TestAuthorizationMatrix(t *testing.T) {
 	enableSCEP(w)
 	// Sign-out requires a managed service before it validates the request.
 	// Expose that capability without asking the installer to convert anything.
-	w.app.API.TenantConversion = func(context.Context, store.User, string, string, string, vault.Secret) string {
-		return "other_sessions"
+	w.app.API.TenantConversion = func(context.Context, store.User, string, string, string, vault.Secret) httpapi.ConversionCheck {
+		return httpapi.ConversionCheck{Blockers: []httpapi.ConversionBlocker{{Code: "other_sessions"}}}.Done()
 	}
 	// This test checks roles for every route from one source. The anonymous
 	// limiter has its own tests and must leave this matrix a full pass.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
+	serviceunits "github.com/Rismondo-NET/VERNIMP/internal/installer/units"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 )
 
@@ -29,6 +30,26 @@ type tenantFixture struct {
 	committed, lostAnswer bool
 	// consumed: a commit stopped between consuming the old stop and publishing.
 	consumed, consumeOnly bool
+	// stale: systemd has not read the present drop-in. failReload interrupts
+	// the next daemon-reload.
+	stale, failReload bool
+}
+
+func (h *tenantFixture) write(name string, data []byte, mode fs.FileMode, own owner) error {
+	err := h.fakeHost.write(name, data, mode, own)
+	h.stale = h.stale || err == nil && name == tenantDrop
+	return err
+}
+
+func (h *tenantFixture) control(ctx context.Context, action, name string) error {
+	if action == "daemon-reload" {
+		if h.failReload {
+			h.failReload = false
+			return errInterrupt
+		}
+		h.stale = false
+	}
+	return h.fakeHost.control(ctx, action, name)
 }
 
 func (h *tenantFixture) runningFrom(string) error {
@@ -86,7 +107,7 @@ func (h *tenantFixture) tenantCheck(context.Context) error {
 
 func (h *tenantFixture) tenantManager(_ context.Context, installed bool) bool {
 	_, found := h.files[tenantDrop]
-	return !h.managerBlocked && (!installed || !h.afterReload) && found == installed
+	return !h.managerBlocked && !h.stale && (!installed || !h.afterReload) && found == installed
 }
 
 func (h *tenantFixture) publishTenant(data []byte) error {
@@ -353,6 +374,105 @@ func TestTenantUpgrade(t *testing.T) {
 	if _, err = h.upgrade(append(slices.Clone(args), "--rollback")); !errors.Is(err, errTenantNothingToRevert) || len(h.upgrades) != 2 {
 		t.Fatal("rolled back a confirmed upgrade")
 	}
+}
+
+// An installation of an earlier release keeps its drop-in until the new
+// release has confirmed its data, and gets the automatic restart then.
+func TestTenantUpgradeReplacesDropIn(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T, local bool) (*tenantFixture, []string, string) {
+		h, args := upgradeFixture(t, "1.2.4")
+		before, want := serviceunits.TenantBefore, serviceunits.Tenant
+		if local {
+			before, want = serviceunits.TenantLocalBefore, serviceunits.TenantLocal
+			h.files[tenantLocalMarker] = fakeEntry{fileState: fileState{mode: 0644, owner: rootOwner, links: 1}, data: []byte(tenantLocalContent)}
+			for _, name := range []string{tenantRoot, tenantBackupRoot} {
+				f := h.files[name]
+				f.dev = h.files["/srv"].dev
+				h.files[name] = f
+			}
+		}
+		f := h.files[tenantDrop]
+		f.data = []byte(before)
+		h.files[tenantDrop] = f
+		return h, args, want
+	}
+	count := func(h *tenantFixture, want string) (n int) {
+		for _, w := range h.writes {
+			if w == want {
+				n++
+			}
+		}
+		return n
+	}
+	for name, local := range map[string]bool{"mounted": false, "local": true} {
+		t.Run(name, func(t *testing.T) {
+			h, args, want := setup(t, local)
+			if out, err := h.upgrade(args); err != nil {
+				t.Fatalf("upgrade: %v (%s)", err, out)
+			}
+			if got := h.files[tenantDrop]; string(got.data) != want || got.owner != rootOwner || got.mode != 0644 ||
+				count(h, "write "+tenantDrop) != 1 || count(h, "daemon-reload ") != 1 {
+				t.Fatalf("drop-in not replaced once: %v", h.writes)
+			}
+		})
+	}
+	t.Run("rollback", func(t *testing.T) {
+		h, args, _ := setup(t, false)
+		h.upgradeError = func(a []string) error {
+			if a[len(a)-5] == "tenant-upgrade-commit" {
+				return errors.New("synthetic")
+			}
+			return nil
+		}
+		if _, err := h.upgrade(args); err == nil {
+			t.Fatal("expected failed commit")
+		}
+		if _, err := h.upgrade(append(slices.Clone(args), "--rollback")); err != nil {
+			t.Fatal(err)
+		}
+		if string(h.files[tenantDrop].data) != serviceunits.TenantBefore || count(h, "write "+tenantDrop) != 0 {
+			t.Fatal("the old release got another drop-in")
+		}
+	})
+	t.Run("lost answer", func(t *testing.T) {
+		h, args, want := setup(t, false)
+		h.lostAnswer = true
+		h.upgradeError = func(a []string) error {
+			if a[len(a)-5] == "tenant-upgrade-commit" {
+				return errors.New("synthetic")
+			}
+			return nil
+		}
+		if _, err := h.upgrade(args); err == nil {
+			t.Fatal("expected lost answer")
+		}
+		if _, err := h.upgrade(append(slices.Clone(args), "--rollback")); err != nil || string(h.files[tenantDrop].data) != want {
+			t.Fatal("the confirmed release kept the old drop-in", err)
+		}
+	})
+	t.Run("interrupted before reload", func(t *testing.T) {
+		h, args, want := setup(t, false)
+		h.failReload = true
+		if _, err := h.upgrade(args); err == nil || !h.stale {
+			t.Fatal("expected interruption")
+		}
+		if out, err := h.upgrade(args); err != nil || h.stale || string(h.files[tenantDrop].data) != want {
+			t.Fatalf("resume: %v (%s)", err, out)
+		}
+		if _, found := h.files[tenantUpgradeJournal]; found {
+			t.Fatal("journal left")
+		}
+	})
+	t.Run("unknown text", func(t *testing.T) {
+		h, args, _ := setup(t, false)
+		f := h.files[tenantDrop]
+		f.data = []byte(strings.Replace(string(f.data), "Restart=no", "Restart=always", 1))
+		h.files[tenantDrop] = f
+		if _, err := h.upgrade(args); err == nil || len(h.upgrades) != 0 {
+			t.Fatal("changed drop-in accepted")
+		}
+	})
 }
 
 func TestTenantUpgradeResumes(t *testing.T) {

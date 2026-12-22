@@ -60,7 +60,7 @@ func TestSplitUsedInstallation(t *testing.T) {
 		s := newSite(t)
 		s.cfg = siteConfig(in.Directory)
 		s.clk = clock.NewFake(time.UnixMilli(in.NowMS))
-		seed := registerSite{initializedSiteSeed: s.closedSeed(), installation: in.Installation, adminID: in.Admin, usedLocal: true}
+		seed := registerSite{initializedSiteSeed: s.closedSeed(), installation: in.Installation, adminID: in.Admin}
 		secret := vault.SecretString(in.Password)
 		defer secret.Zero()
 		seed.exercise(t, "exitAfter", "coordinator", secret)
@@ -85,7 +85,7 @@ func TestSplitUsedInstallation(t *testing.T) {
 	if before.Seq != 12 {
 		t.Fatal("missing prior history")
 	}
-	seed := registerSite{initializedSiteSeed: source.closedSeed(), installation: id, adminID: admin.ID, usedLocal: true}
+	seed := registerSite{initializedSiteSeed: source.closedSeed(), installation: id, adminID: admin.ID}
 	confirmation := vault.SecretString(password)
 	defer confirmation.Zero()
 	for _, scenario := range []string{"previewTeamDrift", "teamDrift", "snapshotTeamDrift"} {

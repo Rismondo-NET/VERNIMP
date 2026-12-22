@@ -28,18 +28,17 @@ func captureRetainedSplitSecrets(ctx context.Context, source, writer *sql.Tx, ri
 	if err != nil {
 		return nil, tenancy.ErrUnavailable
 	}
-	// The two platform pairs and, with active OIDC, its client key move
-	// unchanged. The same snapshot must classify exactly that key as moved.
-	directory, err := store.SplitDirectoryCredentialID(ctx, source)
+	// The two platform pairs, a stored sign-in key and the release token move
+	// unchanged. The same snapshot must classify exactly those as moved.
+	credentials, err := store.SplitMovedCredentials(ctx, source)
 	if err != nil {
 		return nil, tenancy.ErrUnavailable
 	}
-	expected := 2
-	if directory != "" {
-		if plan[directory] != store.SplitSecretPlatformPair {
+	expected := 2 + len(credentials)
+	for _, id := range credentials {
+		if plan[id] != store.SplitSecretPlatformPair {
 			return nil, tenancy.ErrUnavailable
 		}
-		expected = 3
 	}
 	want := make(retainedSplitSecrets)
 	var probes, moved int

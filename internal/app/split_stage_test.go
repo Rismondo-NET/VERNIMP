@@ -26,13 +26,13 @@ func TestStagePlatform(t *testing.T) {
 		{"restrictedPolicy", ""},
 		{"mismatchedCA", ""},
 		{"mismatchedConsole", ""},
-		{"occupied", "split_inventory_unverified"},
+		{"occupied", "split_metadata_present"},
 		{"wrongCA", "platform_authority_unverified"},
 		{"noConsolePair", "external_tls_unverified"},
 		{"missingAddresses", "console_address_unverified"},
 		{"invalidAddresses", "console_address_unverified"},
-		{"unsupportedUser", "user_transfer_unsupported"},
-		{"orphanSecret", "secret_ownership_unverified"},
+		{"unsupportedUser", "directory_inventory_unverified"},
+		{"orphanSecret", "credential_unknown"},
 		{"inconsistentUpdate", "update_transfer_unsupported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,7 +108,7 @@ func (seed stageSite) test(t *testing.T, scenario, blocker string) {
 	case "unsupportedUser":
 		_, err = a.DB.SQL().ExecContext(ctx, `UPDATE users SET password_hash='' WHERE id=?`, blocked.ID)
 	case "inconsistentUpdate":
-		_, err = a.DB.SQL().ExecContext(ctx, `UPDATE platform_updates SET next_ms=1 WHERE one=1`)
+		_, err = a.DB.SQL().ExecContext(ctx, `UPDATE platform_updates SET policy_revision='invalid' WHERE one=1`)
 	case "occupied":
 		schema, err := store.LatestSchemaVersion()
 		splitCheck(t, err)

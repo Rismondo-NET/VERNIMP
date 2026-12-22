@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -21,33 +22,29 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
-// Synthetic ACME inventory written directly with store helpers. It proves the
-// app's evidence check in isolation, not admission of such an inventory: the
-// store history and row checks are a separate boundary.
-func TestSplitACMEEvidence(t *testing.T) {
+// Conversion proves custody of every stored key and nothing else about the
+// inventory: an issuer, name, state or profile that would not be accepted for a
+// new order is still what the installation holds, and is carried as it is.
+func TestSplitACMECustody(t *testing.T) {
 	seed := prepareRegisterSite(t, store.NewID("test"))
-	cases := []struct {
-		name    string
-		keyless bool
-		want    bool
-		mutate  string
+	for _, tc := range []struct {
+		name       string
+		keyless    bool
+		unreadable bool
+		lost       bool
+		mutate     string
 	}{
-		{name: "valid", want: true},
-		{name: "valid public csr", keyless: true, want: true},
+		{name: "valid"},
+		{name: "valid public csr", keyless: true},
 		{name: "foreign issuer"},
+		{name: "foreign csr", keyless: true, lost: true},
 		{name: "names", mutate: `UPDATE certificates SET names='["other.example.test"]'`},
 		{name: "abandoned order", mutate: `UPDATE acme_orders SET state='abandoned'`},
-		{name: "environment", mutate: `UPDATE certificates SET environment='lab'`},
 		{name: "no account url", mutate: `UPDATE ca_profiles SET account_url=''`},
-		// The row's object_id binding is the secret plan's check; acmeOK opens
-		// with the profile as the expected owner and purpose.
-		{name: "account key foreign envelope", mutate: `UPDATE ca_profiles SET account_key_secret_id=(SELECT id FROM secrets WHERE purpose='certificate-key')`},
-		{name: "order key differs", mutate: `UPDATE acme_orders SET key_secret_id='sec_0000000000000000000000ff'`},
-		{name: "foreign csr", keyless: true},
-		{name: "keyed order without key", keyless: true, mutate: `UPDATE acme_orders SET key_secret_id='sec_0000000000000000000000ff'`},
-		{name: "non acme profile", mutate: `UPDATE ca_profiles SET source='manual'`},
-	}
-	for _, tc := range cases {
+		{name: "another key", unreadable: true, mutate: `UPDATE versions SET fingerprint='unrelated'`},
+		{name: "account key envelope", unreadable: true, mutate: `UPDATE secrets SET wrapped_dek=randomblob(length(wrapped_dek)) WHERE purpose='acme-account-key'`},
+		{name: "certificate key envelope", unreadable: true, mutate: `UPDATE secrets SET ciphertext=randomblob(length(ciphertext)) WHERE purpose='certificate-key'`},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			s := seed.copySite(t)
@@ -57,7 +54,7 @@ func TestSplitACMEEvidence(t *testing.T) {
 			keys := &keystore.Keystore{Vault: ring, Clock: s.clk}
 			db, err := store.OpenExisting(ctx, s.cfg.Database)
 			splitCheck(t, err)
-			order := syntheticACMEInventory(t, ctx, db, keys, s.clk.Now().Truncate(time.Second), tc.keyless,
+			syntheticACMEInventory(t, ctx, db, keys, s.clk.Now().Truncate(time.Second), tc.keyless,
 				tc.name == "foreign issuer", tc.name == "foreign csr")
 			if tc.mutate != "" {
 				_, err = db.SQL().ExecContext(ctx, tc.mutate)
@@ -68,23 +65,18 @@ func TestSplitACMEEvidence(t *testing.T) {
 			splitCheck(t, err)
 			defer source.Close()
 			splitCheck(t, source.Tx(ctx, func(tx *sql.Tx) error {
-				used := splitPreviewSource{keys: keys, usedLocal: true}
-				if got := used.acmeOK(ctx, tx); got != tc.want {
-					t.Fatalf("acmeOK = %v, want %v (order %s)", got, tc.want, order)
-				}
-				if used.certificatesOK(ctx, tx) != tc.want {
-					t.Fatal("combined certificate evidence disagrees")
-				}
-				first := splitPreviewSource{keys: keys}
-				if first.acmeOK(ctx, tx) {
-					t.Fatal("ACME inventory accepted outside the used local profile")
-				}
-				if tc.name == "valid" || tc.name == "valid public csr" {
-					plan, e := store.ReadSplitSecretPlan(ctx, tx)
-					splitCheck(t, e)
-					if !checkSplitSourceVersions(ctx, tx, plan, ring) {
-						t.Fatal("source version check refused a complete ACME version")
+				found, err := combinedObstacles(ctx, tx, s.cfg.Database, keys)
+				splitCheck(t, err)
+				if tc.unreadable {
+					if !slices.Equal(found.codes, []string{"keys_unreadable"}) || len(found.objects["keys_unreadable"]) != 1 || found.objects["keys_unreadable"][0].Label == "" {
+						t.Fatalf("lost key custody reported as %v %v", found.codes, found.objects)
 					}
+				} else if tc.lost {
+					if !slices.Equal(found.codes, []string{"key_missing"}) {
+						t.Fatalf("unexplained missing key reported as %v", found.codes)
+					}
+				} else if len(found.codes) != 0 {
+					t.Fatalf("stored inventory refused: %v %v", found.codes, found.objects)
 				}
 				return nil
 			}))

@@ -63,8 +63,8 @@ const splitUserFields = `SELECT id,username,role,disabled,created_ms,display_nam
 	AND typeof(role)='text' AND typeof(created_ms)='integer' AND typeof(password_hash)='text'
 	AND typeof(disabled)='integer' AND typeof(retired)='integer'
 	AND typeof(team_only)='integer' AND typeof(request_only)='integer'
-	AND typeof(idp_tenant)='text' AND typeof(idp_subject)='text' AND idp_login='' AND (directory_verified_ms IS NULL OR idp_subject<>''),
- idp_tenant,idp_subject, `
+	AND typeof(idp_tenant)='text' AND typeof(idp_subject)='text' AND typeof(idp_login)='text' AND (idp_login='' OR idp_tenant='` + LDAPIdentityTenant + `') AND (directory_verified_ms IS NULL OR idp_subject<>''),
+ idp_tenant,idp_subject,idp_login, `
 const splitUserComparison = splitUserFields + `CAST(password_hash AS BLOB) FROM main.users`
 
 func compareSplitUserRows(ctx context.Context, source, target *sql.Tx, full, reference string) bool {
@@ -92,11 +92,11 @@ func sameSplitUser(from, to *sql.Rows) bool {
 		disabled, team, request, retired int
 		created                          int64
 		valid                            bool
-		tenant, subject                  string
+		tenant, subject, login           string
 	}
 	scan := func(rows *sql.Rows, u *identity, verifier *[]byte) error {
 		return rows.Scan(&u.id, &u.username, &u.role, &u.disabled, &u.created, &u.display,
-			&u.team, &u.request, &u.retired, &u.valid, &u.tenant, &u.subject, verifier)
+			&u.team, &u.request, &u.retired, &u.valid, &u.tenant, &u.subject, &u.login, verifier)
 	}
 	var a, b identity
 	var left, right []byte

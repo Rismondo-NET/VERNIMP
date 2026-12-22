@@ -31,11 +31,6 @@ func (s splitPreviewSource) registerLocal(ctx context.Context, auth *authn.Servi
 
 func (s splitPreviewSource) registerWithStorage(ctx context.Context, auth *authn.Service, issuer *approval.Service, plan splitrecovery.Plan, proof vault.Secret, token, source string, password vault.Secret, dir string, provision func() error) (approval.SplitOrderRef, error) {
 	var zero approval.SplitOrderRef
-	// The authenticated H0 makes the two interactive profiles disjoint.
-	// A generic projection proof alone must not select a wider history.
-	if !s.usedLocal && plan.H0.Seq != 6 || s.usedLocal && plan.H0.Seq < 8 {
-		return zero, tenancy.ErrUnavailable
-	}
 	addr, err := netip.ParseAddr(source)
 	if err != nil || addr.Zone() != "" || addr.String() != source {
 		return zero, tenancy.ErrUnavailable
@@ -67,7 +62,7 @@ func (s splitPreviewSource) registerWithStorage(ctx context.Context, auth *authn
 			}
 			confirmed = authn.Confirmation{Method: "directory", At: s.keys.Clock.Now()}
 		}
-		if s.localHistory(ctx, tx, user.ID) != nil {
+		if store.CheckSplitSource(ctx, tx, user.ID) != nil {
 			return tenancy.ErrUnavailable
 		}
 		bound := approval.WithSplitConfirmation(ctx, confirmed, user.ID, approval.PurposeSplitConfirmation, digest,
@@ -98,7 +93,7 @@ func (s splitPreviewSource) registerWithStorage(ctx context.Context, auth *authn
 			after-before != count {
 			return tenancy.ErrUnavailable
 		}
-		// Reject unsupported histories while both the admission and the
+		// Check the exact admission suffix while both the admission and the
 		// logout can still roll back. Recheck the sealed order at the same
 		// boundary, after the last write and before any backup can start.
 		if store.CheckSplitLocalAdmission(ctx, tx, plan.InstallationID, plan.AttemptID, plan.ApprovalID) != nil {
@@ -197,9 +192,6 @@ func (s splitPreviewSource) progress(ctx context.Context, tx *sql.Tx, ref approv
 		return invalid, err
 	}
 	p := row.order.Spent.Plan
-	if p.H0.Seq >= 8 && store.CheckSplitUsedLocalTeams(ctx, tx, p.AdminID, p.H0.Seq) != nil {
-		return invalid, tenancy.ErrUnavailable
-	}
 	projection, err := splitrecovery.PlanProjectionSHA256(ctx, tx, s.installation, p.AdminID)
 	now := s.keys.Clock.Now()
 	if err != nil || projection != p.ProjectionSHA256 || p.ServerVersion != s.version || store.Ms(now) < row.phase.ChangedMS || p.CheckWindow(now) != nil || ctx.Err() != nil {

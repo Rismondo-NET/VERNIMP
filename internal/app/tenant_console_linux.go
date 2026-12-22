@@ -20,14 +20,14 @@ func conversionHostReady(version string) string {
 		return "managed_service_required"
 	}
 	if _, err := os.Lstat(filepath.Join(updates.Directory, updates.Inbox, updates.RequestFile)); !errors.Is(err, os.ErrNotExist) {
-		return "maintenance_pending"
+		return "update_running"
 	}
 	status, err := updates.ReadStatus(updates.Directory)
 	if err != nil && !errors.Is(err, os.ErrNotExist) || status.State == updates.Recovery {
 		return "recovery_required"
 	}
 	if err == nil && !status.CanConvert(version) {
-		return "maintenance_pending"
+		return "update_running"
 	}
 	return ""
 }
@@ -48,7 +48,7 @@ func sendConsoleOrder(ctx context.Context, clk clock.Clock, request updates.Requ
 	defer stop()
 	end := clk.Now().Add(35 * time.Second)
 	if listener.SetDeadline(end) != nil || updates.Queue(filepath.Join(updates.Directory, updates.Inbox), "", request) != nil {
-		return "maintenance_pending"
+		return "update_running"
 	}
 	conn, err := listener.AcceptUnix()
 	if err != nil {

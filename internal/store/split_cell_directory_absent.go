@@ -15,8 +15,9 @@ func CheckSplitCellDirectoryAbsent(ctx context.Context, tx *sql.Tx, b SplitCellD
 }
 
 // CheckConvertedCellDirectory verifies a converted platform identity in an
-// added tenant. Its actions can leave historical references, but it must have
-// neither a cell account nor independent credentials or local grants.
+// added tenant. Its actions can leave historical references and the copy of
+// the account that PutTenantUser writes, but it must have neither independent
+// credentials nor local grants.
 func CheckConvertedCellDirectory(ctx context.Context, tx *sql.Tx, b SplitCellDirectoryBinding, directorySource string) error {
 	return checkDirectoryAbsent(ctx, tx, b, directorySource, true)
 }
@@ -36,8 +37,10 @@ func checkDirectoryAbsent(ctx context.Context, tx *sql.Tx, b SplitCellDirectoryB
 	var matches int64
 	var p SplitCellDirectoryProjection
 	if tx.QueryRowContext(ctx, cellDirectoryCandidates, b.PlatformInstanceID, b.TenantID, b.CellInstanceID,
-		b.UserID, b.IDPTenant, b.IDPSubject).Scan(&matches, &p.UserRole, &p.Disabled) != nil || matches != 0 ||
-		ctx.Err() != nil {
+		b.UserID, b.IDPTenant, b.IDPSubject).Scan(&matches, &p.UserRole, &p.Disabled) != nil || ctx.Err() != nil {
+		return ErrConflict
+	}
+	if matches != 0 && (!converted || matches != 1 || !inactiveCheck(ctx, tx, convertedCellCopy, b.UserID, b.IDPTenant, b.IDPSubject)) {
 		return ErrConflict
 	}
 	check := cellDirectoryNoReferences
@@ -52,3 +55,9 @@ func checkDirectoryAbsent(ctx context.Context, tx *sql.Tx, b SplitCellDirectoryB
 	}
 	return nil
 }
+
+// The copy of a converted account in an added tenant: the same identity under
+// the same ID, no credential of its own and not withdrawn.
+const convertedCellCopy = `SELECT EXISTS(SELECT 1 FROM main.users WHERE id COLLATE BINARY=?1
+	AND idp_tenant COLLATE BINARY=?2 AND idp_subject COLLATE BINARY=?3 AND password_hash='' AND idp_login=''
+	AND disabled=0 AND retired=0 AND directory_verified_ms IS NULL)`

@@ -27,7 +27,8 @@ func preparingTables() []projectionTable {
 		{"tenant_members", "user_id:t target:t tenant_id:t? role:t created_ms:i", "user_id COLLATE BINARY,target COLLATE BINARY", -1},
 		{"internal_ca", "id:i cert_pem:t fingerprint:t key_secret_id:t not_before_ms:i not_after_ms:i created_ms:i", "id", 1},
 		{"console_certificate", "id:i hosts:t cert_pem:t key_secret_id:t serial:t fingerprint:t not_before_ms:i not_after_ms:i issued_ms:i", "id", 1},
-		{"secrets", "id:t object_id:t purpose:t key_version:i wrapped_dek:b ciphertext:b created_ms:i", "id COLLATE BINARY", 3},
+		// checkPlatformBindings fixes the count: three plus the moved credentials.
+		{"secrets", "id:t object_id:t purpose:t key_version:i wrapped_dek:b ciphertext:b created_ms:i", "id COLLATE BINARY", -1},
 		{"agent_console_address", "singleton:i selected_url:t server_url:t saved_default:t version:i", "singleton", 1},
 		{"platform_updates", "one:i daily:i token_id:t? candidate:t checked_ms:i next_ms:i failure:t request_id:t request_action:t request_ms:i observed_request:t request_version:t request_resolution:t request_installed_version:t request_resolved_ms:i policy_revision:t check_repository:t", "one", 1},
 
@@ -97,18 +98,12 @@ func platformAccessMode(ctx context.Context, tx *sql.Tx) (directory, ok bool) {
 }
 
 // The directory inventory moves exactly the sign-in settings and the role
-// mappings out of the required-empty set. Their Entra credentials make the
-// secret count variable; checkPlatformBindings fixes it to the references.
+// mappings out of the required-empty set.
 // Flows, sessions, verified group caches and LDAP stay required empty.
 func preparingInventoryTables(directory bool) ([]projectionTable, []string) {
 	tables, empty := preparingTables(), strings.Fields(preparingEmpty)
 	if !directory {
 		return tables, empty
-	}
-	for n := range tables {
-		if tables[n].name == "secrets" {
-			tables[n].rows = -1
-		}
 	}
 	tables = append(tables,
 		projectionTable{"sign_in_settings", "id:i version:i tenant_id:t client_id:t local_sign_in:t active:i secret_id:t certificate_pem:t pending_secret_id:t pending_certificate_pem:t tested_secret_id:t tested_ms:i? updated_ms:i session_minutes:i role_sources:t tested_redirect_uri:t tested_subject:t protocol:t login_label:t saml_entity_id:t saml_signing_certificate:t", "id", 1},
@@ -199,9 +194,9 @@ const platformBindings = `SELECT
 	AND EXISTS(SELECT 1 FROM main.users WHERE id=?4 AND disabled=0 AND retired=0 AND role='admin' AND team_only=0 AND request_only=0
 		AND idp_login='' AND ((idp_tenant='' AND idp_subject='') OR
             (?8=1 AND idp_subject<>'' AND idp_tenant=(SELECT tenant_id FROM main.sign_in_settings WHERE active=1))))
-	AND NOT EXISTS(SELECT 1 FROM main.users WHERE idp_login<>'' OR directory_verified_ms IS NOT NULL OR CASE
+	AND NOT EXISTS(SELECT 1 FROM main.users WHERE (idp_login<>'' AND idp_tenant<>'ldap') OR directory_verified_ms IS NOT NULL OR CASE
 		WHEN idp_subject='' THEN idp_tenant<>'' OR (password_hash='')<>(retired=1)
-		ELSE ?8=0 OR password_hash<>'' END)
+		ELSE (?8=0 AND idp_tenant<>'ldap') OR password_hash<>'' END)
 	AND (SELECT count(*) FROM main.tenant_members)=(SELECT count(*) FROM main.users WHERE idp_subject='' AND retired=0)
 		+(SELECT count(*) FROM main.users WHERE idp_subject='' AND retired=0 AND disabled=0 AND role='admin' AND team_only=0 AND request_only=0)
 	AND NOT EXISTS(SELECT 1 FROM main.users u WHERE u.idp_subject='' AND u.retired=0 AND (NOT EXISTS(
@@ -216,6 +211,9 @@ const platformBindings = `SELECT
 			AND o.value=m.value AND o.display_name=m.display_name AND o.role='admin' AND o.created_ms=m.created_ms
 			AND o.target=CASE WHEN m.target='platform' THEN ?2 ELSE 'platform' END))
 	AND (SELECT count(*) FROM main.secrets)=3+(SELECT count(*) FROM (` + signInSecretRefs + `) r WHERE r.id<>'')
+		+(SELECT count(token_id) FROM main.platform_updates)
+	AND NOT EXISTS(SELECT 1 FROM main.platform_updates u WHERE u.token_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM main.secrets s
+		WHERE s.id=u.token_id AND s.purpose='platform-update-token'))
 	AND NOT EXISTS(SELECT 1 FROM (` + signInSecretRefs + `) r WHERE r.id<>'' AND NOT EXISTS(SELECT 1 FROM main.secrets s
 		WHERE s.id=r.id AND s.object_id='sign-in' AND s.purpose='sign_in_certificate'))
 	AND EXISTS(SELECT 1 FROM main.secrets WHERE object_id='kek-check' AND purpose='kek-check')
@@ -225,7 +223,7 @@ const platformBindings = `SELECT
 		WHERE c.id=1 AND s.object_id='console-certificate' AND s.purpose='console-key')
 	AND NOT EXISTS(SELECT 1 FROM main.secrets WHERE key_version NOT BETWEEN 1 AND 4294967295
 		OR length(wrapped_dek)<>60 OR length(ciphertext)<=28)
-	AND EXISTS(SELECT 1 FROM main.platform_updates WHERE one=1 AND token_id IS NULL AND candidate='' AND failure=''
+	AND EXISTS(SELECT 1 FROM main.platform_updates WHERE one=1 AND candidate='' AND failure=''
 		AND request_id='' AND request_action='' AND request_ms=0 AND request_version='' AND request_resolution=''
 		AND request_installed_version='' AND request_resolved_ms=0)
 	AND NOT EXISTS(SELECT 1 FROM main.pragma_foreign_key_check(NULL,'main'))`

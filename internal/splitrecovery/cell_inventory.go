@@ -36,10 +36,10 @@ func CheckMigratedCellInventory(ctx context.Context, tx *sql.Tx) error {
 	// Check the entire main file, including retained tables. A reader need not
 	// enforce foreign keys on its connection to observe a broken reference.
 	// Directory identities stay on their user rows, but no verification time
-	// and no Entra credential remain: both belong to the platform.
+	// no Entra credential and no release token remain: they belong to the platform.
 	const check = `SELECT NOT EXISTS(SELECT 1 FROM main.users
 		WHERE typeof(password_hash)<>'text' OR password_hash<>'' COLLATE BINARY OR directory_verified_ms IS NOT NULL)
-		AND NOT EXISTS(SELECT 1 FROM main.secrets WHERE object_id='sign-in' OR purpose='sign_in_certificate')
+		AND NOT EXISTS(SELECT 1 FROM main.secrets WHERE object_id='sign-in' OR purpose IN ('sign_in_certificate','platform-update-token'))
 		AND NOT EXISTS(SELECT 1 FROM main.pragma_foreign_key_check(NULL,'main'))
 		FROM main.sqlite_schema WHERE type='table' AND name='users'`
 	var clean bool

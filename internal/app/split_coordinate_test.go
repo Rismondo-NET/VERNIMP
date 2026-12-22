@@ -64,7 +64,7 @@ func splitDispatchFixture(t *testing.T) (splitPreparedObservation, *splitAnchorP
 	g.anchor, err = os.Lstat(path + ".audit-anchor")
 	splitCheck(t, err)
 	g.digest = sha256.Sum256(raw)
-	return o, &splitAnchorPin{file: g.anchor, seq: head.Seq, hash: head.Hash, stamp: 1, raw: raw}
+	return o, &splitAnchorPin{file: g.anchor, seq: head.Seq, hash: head.Hash, stamp: 1, size: int64(len(raw)), digest: sha256.Sum256(raw)}
 }
 
 func TestSplitWriterDispatch(t *testing.T) {

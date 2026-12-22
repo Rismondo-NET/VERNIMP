@@ -80,7 +80,7 @@
         submit: 'Create VERNIMP CA',
         onCancel,
         columns: !!onCancel,
-        intro: !publicationOrigin && html`<p class="notice" data-publication-notice>No publication origin is available. Set the ${may('manage') && !api.isSample() ? html`<a href="#settings/address">server address</a>` : 'server address'} (<code>public_url</code>) or enter both publication URLs here.</p>`,
+        intro: !publicationOrigin && html`<p class="notice" data-publication-notice>No publication origin is available. Set the ${may('manage') && !api.isSample() ? V.ui.settingLink('#settings/address', 'server address') : 'server address'} (<code>public_url</code>) or enter both publication URLs here.</p>`,
         redrawOn: ['kind', 'useCustomUrls'],
         fields: (v) => [
           { name: 'kind', section: 'CA identity', label: 'CA type', type: 'select', required: true, half: v.kind !== 'subordinate', noPlaceholder: true, value: 'root',

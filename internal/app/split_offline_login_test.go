@@ -18,18 +18,17 @@ func TestPrepareTenantSource(t *testing.T) {
 	t.Parallel()
 	password := store.NewID("test")
 	seed := prepareRegisterSite(t, password)
-	for _, mode := range []string{"first", "existing", "manual", "cancel", "wrong", "notempty", "wronguser", "active", "wrongprofile", "untrusted"} {
+	for _, mode := range []string{"first", "existing", "manual", "cancel", "wrong", "notempty", "wronguser", "active"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var s *site
 			pass := password
-			used := mode == "existing" || mode == "manual" || mode == "untrusted"
 			switch mode {
 			case "existing":
 				s, pass = usedLocalSite(t)
-			case "manual", "untrusted":
+			case "manual":
 				var in manualInput
 				s, in, _ = manualSite(t)
 				pass = in.Password
@@ -51,17 +50,13 @@ func TestPrepareTenantSource(t *testing.T) {
 				defer func() { splitCheck(t, a.Close()) }()
 			case "wronguser":
 				username = "other"
-			case "wrongprofile":
-				used = true
-			case "untrusted":
-				cfg.IssuingCAAnchors.Staging = nil
 			}
 			before, err := os.ReadFile(cfg.Database)
 			splitCheck(t, err)
 			anchor, err := os.ReadFile(cfg.Database + ".audit-anchor")
 			splitCheck(t, err)
 			pw := vault.SecretString(pass)
-			inst, admin, token, err := PrepareTenantSource(ctx, cfg, s.clk, cold, username, used, pw)
+			inst, admin, token, err := PrepareTenantSource(ctx, cfg, s.clk, cold, username, pw)
 			defer token.Zero()
 			if !pw.IsZero() {
 				t.Fatal("retained password")
@@ -94,7 +89,7 @@ func TestPrepareTenantSource(t *testing.T) {
 				return
 			}
 			splitCheck(t, err)
-			r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, installation: inst, version: "0.1.37", admin: admin, name: "Default", usedLocal: used, clock: s.clk, anchors: cfg.IssuingCAAnchors}
+			r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, installation: inst, version: "0.1.37", admin: admin, name: "Default", clock: s.clk}
 			called := false
 			splitCheck(t, r.review(ctx, string(token.Reveal()), s.clk.Now().Add(time.Minute), func(plan splitrecovery.Plan) error {
 				if plan.AdminID != admin || plan.InstallationID != inst || called {
@@ -107,7 +102,7 @@ func TestPrepareTenantSource(t *testing.T) {
 				t.Fatal("no preview")
 			}
 			second := vault.SecretString(pass)
-			_, _, extra, e := PrepareTenantSource(ctx, cfg, s.clk, coldTestDir(t), username, used, second)
+			_, _, extra, e := PrepareTenantSource(ctx, cfg, s.clk, coldTestDir(t), username, second)
 			defer extra.Zero()
 			if e != tenancy.ErrUnavailable || !extra.IsZero() {
 				t.Fatal("second sign in")

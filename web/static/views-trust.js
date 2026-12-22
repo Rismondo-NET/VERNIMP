@@ -27,7 +27,7 @@
       const value = health.internalCaFingerprint || '';
       const sample = api.isSample();
       return html`${V.settingsTitle('trust', 'How a browser or a worker learns to trust this server.')}
-        ${V.ui.may('manage') && !sample && html`<p>For browsers and MCP clients, you can <a href="#settings/address">use a certificate from a trusted issuer</a> for the console’s DNS name. Workers keep using the internal CA.</p>`}
+        ${V.ui.may('manage') && !sample && V.ui.settingOpen('address') && html`<p>For browsers and MCP clients, you can <a href="#settings/address">use a certificate from a trusted issuer</a> for the console’s DNS name. Workers keep using the internal CA.</p>`}
         ${panel(
           'The CA of this server',
           value

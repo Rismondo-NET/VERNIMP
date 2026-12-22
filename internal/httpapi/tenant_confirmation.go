@@ -1,0 +1,170 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+// console is the server that owns sessions and sign-in for this request: the
+// edge when a tenant's server handles it, otherwise s itself.
+func (s *Server) console(c *call) *Server {
+	if c.edge != nil {
+		return c.edge
+	}
+	return s
+}
+
+// startConfirmation sends a directory user to Microsoft to confirm request.
+func (s *Server) startConfirmation(c *call, f *authn.Federation, purpose string, request any) (authn.Departure, error) {
+	if s.CellID == "" {
+		return f.StartConfirmation(c.r.Context(), purpose, c.user, c.token, request)
+	}
+	departure, err := f.StartTenantConfirmation(c.r.Context(), c.user, c.token, authn.TenantAction{TenantID: s.CellID, Purpose: purpose, Action: purpose, Request: request})
+	return departure, sessionRefusal(err)
+}
+
+// spendConfirmation uses the person's password or Microsoft confirmation, once
+// and on the platform, for exactly this request in this tenant. Nothing in the
+// tenant has changed when it returns.
+func (s *Server) spendConfirmation(c *call, password secretField, reauthID, purpose, action string, request any) (*authn.TenantProof, error) {
+	defer password.value.Zero()
+	ctx := c.r.Context()
+	if c.edge == nil || c.token == "" || c.tenant.ActiveTenantID != s.CellID || approval.IsMCP(ctx) {
+		return nil, errForbidden
+	}
+	a := authn.TenantAction{TenantID: s.CellID, Purpose: purpose, Action: action, Request: request, Personal: action == mcpTokenCreate}
+	if !c.user.External() {
+		if reauthID != "" {
+			return nil, fmt.Errorf("%w: a local user confirms with the password, not with reauthId", errBadRequest)
+		}
+		if err := s.reauthenticate(c, password); err != nil {
+			return nil, err
+		}
+		p, err := s.Auth.SpendPassword(ctx, c.token, c.user, a, source(c.r))
+		return p, sessionRefusal(err)
+	}
+	if !password.value.IsZero() {
+		return nil, fmt.Errorf("%w: you sign in with Microsoft: confirm with Microsoft, not with a password", errBadRequest)
+	}
+	if reauthID == "" {
+		return nil, fmt.Errorf("%w: reauthId is required: confirm with Microsoft first", errBadRequest)
+	}
+	f, err := c.edge.federation()
+	if err != nil {
+		return nil, errForbidden
+	}
+	p, err := f.SpendTenantConfirmation(ctx, reauthID, c.token, c.user, a, source(c.r))
+	return p, sessionRefusal(err)
+}
+
+// tenantConfirmation is actionConfirmation in a tenant. Every action takes its
+// own proof: the platform's recent-confirmation window is not used here.
+func (s *Server) tenantConfirmation(c *call, password secretField, reauthID, purpose, action string, request any) (context.Context, error) {
+	ctx := c.r.Context()
+	p, err := s.spendConfirmation(c, password, reauthID, purpose, action, request)
+	if err != nil {
+		return ctx, err
+	}
+	return approval.WithConfirmation(ctx, p.Confirmation, func(ctx context.Context, q store.Querier) error {
+		return sessionRefusal(p.Check(ctx, q))
+	}), nil
+}
+
+// sessionRefusal answers a session, role or tenant that changed since the
+// request was admitted as a refusal, not as a failure of the server.
+func sessionRefusal(err error) error {
+	if errors.Is(err, authn.ErrSession) {
+		return errForbidden
+	}
+	return err
+}
+
+// projectUser keeps the tenant's copy of the signed-in account current. Team
+// grants, approver rules and names are read from it.
+func (s *Server) projectUser(c *call) error {
+	ctx := c.r.Context()
+	state, err := store.CheckTenantUser(ctx, s.db(), c.user, c.user.Role)
+	if err != nil || state == store.TenantUserCurrent {
+		return err
+	}
+	return sessionRefusal(s.Auth.ProjectTenantUser(ctx, c.token, s.CellID, s.Service.DB, s.Audit, s.as(c).OwnAccessChanged))
+}
+
+// projectMembers makes the local accounts a team names known in the tenant.
+func (s *Server) projectMembers(c *call, sources []store.TeamMemberSource) error {
+	if s.CellID == "" {
+		return nil
+	}
+	ctx := c.r.Context()
+	for _, source := range sources {
+		if source.Source != authn.SourceLocal {
+			continue
+		}
+		id := strings.TrimSpace(source.Principal)
+		if _, err := store.GetUser(ctx, s.db(), id); !errors.Is(err, store.ErrNotFound) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if err := s.Auth.ProjectTenantMember(ctx, c.token, s.CellID, id, s.Service.DB, s.Audit); err != nil {
+			return sessionRefusal(err)
+		}
+	}
+	return nil
+}
+
+// reauthTenantAdministration is reauthAdministration on the edge: it confirms
+// an action on an object of the session's tenant.
+func (s *Server) reauthTenantAdministration(c *call) (int, any, error) {
+	var in administration
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	request, known := in.canonical()
+	if !known || !tenantAdministration(request.Action) {
+		return failed(fmt.Errorf("%w: unknown action", errBadRequest))
+	}
+	cell := s.boundCell(c)
+	if cell == nil {
+		return failed(errForbidden)
+	}
+	c.edge = s
+	if err := cell.atRegisteredAddress(c); err != nil {
+		return failed(err)
+	}
+	if err := cell.refused(c, request); err != nil {
+		return failed(err)
+	}
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	departure, err := cell.startConfirmation(c, f, authn.PurposeAdministration, request)
+	return s.leaveToConfirm(c, departure, err)
+}
+
+// tenantAdministration says whether an action of POST /api/v1/auth/reauth acts
+// on an object of the tenant or on an account with a role in it.
+func tenantAdministration(action string) bool {
+	_, account := tenantAccountChange(administration{Action: action})
+	return account || action == approveCertificateRequest || action == changeAccess
+}
+
+// boundCell is the server of the session's own tenant, or nil.
+func (s *Server) boundCell(c *call) *Server {
+	if s.SessionCell == nil || c.token == "" || c.tenant.ActiveTenantID == "" {
+		return nil
+	}
+	cell := s.SessionCell(c.r.Context(), c.tenant.ActiveTenantID)
+	if cell == nil || cell.CellID == "" || cell.CellID != c.tenant.ActiveTenantID || cell.Auth != s.Auth {
+		return nil
+	}
+	return cell
+}

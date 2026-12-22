@@ -38,7 +38,7 @@ func (o splitPreparedObservation) superviseMigration(ctx context.Context, anchor
 	}
 	work := o.flipWork()
 	if ctx == nil || ctx.Err() != nil || anchor == nil || anchor.file == nil || run == nil || retain == nil ||
-		work == (splitFlipWork{}) || !os.SameFile(anchor.file, g.anchor) || sha256.Sum256(anchor.raw) != work.Anchor ||
+		work == (splitFlipWork{}) || !os.SameFile(anchor.file, g.anchor) || anchor.digest != work.Anchor ||
 		anchor.seq != o.prepared.CombinedHead.Seq || anchor.hash != o.prepared.CombinedHead.Hash ||
 		g.attempt.keys == nil || g.attempt.keys.Clock == nil || g.attempt.keys.Vault == nil ||
 		o.progress.order.Spent.Plan.CheckWindow(g.attempt.keys.Clock.Now()) != nil {

@@ -79,7 +79,8 @@ const TABLES = [
 const PREFIX = { review: 'review.', 'approved-computer': 'approved.', 'removed-host': 'removed.', archived: 'archived.', 'connection-access': 'access.', 'acme-credential': 'credential.', 'acme-account': 'account.', 'acme-order': 'order.' };
 
 test('each list sorts by heading, searches, keeps a column and returns to its view', async (t) => {
-  const browser = await launch({ spki: '', shots: tmpdir() });
+  // Edge drops page changes after about 200 in 10 seconds. On a fast computer this test makes more than that.
+  const browser = await launch({ spki: '', shots: tmpdir(), flags: ['--disable-ipc-flooding-protection'] });
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.goto(new URL('../../static/index.html?sample#certificates', import.meta.url).href);

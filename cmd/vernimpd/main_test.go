@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -311,6 +312,41 @@ func TestAcceptHeadNeedsAConfigurationAndAnAlert(t *testing.T) {
 // The tests elsewhere build their own registries, so nothing but this test
 // notices when the real server is built without a provider or an adapter it
 // documents. (It was built without Cloudflare until this test existed.)
+func TestAdminRecoverNeedsRootAndATerminal(t *testing.T) {
+	dir := t.TempDir()
+	var logs bytes.Buffer
+	out, err := os.Create(filepath.Join(dir, "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	for _, args := range [][]string{nil, {"-config", filepath.Join(dir, "config.json"), "extra"}, {"-code", "x"}} {
+		if err := runAdminRecover(args, out, &logs, clock.Real()); err == nil {
+			t.Fatalf("%q was accepted", args)
+		}
+	}
+	write(t, filepath.Join(dir, "config.json"), []byte(`{"listen":"127.0.0.1:0","tls_cert":"c","tls_key":"k","database":"vernimp.db","kek_file":"kek","allowed_hosts":["127.0.0.1"]}`))
+	kek := make([]byte, 32)
+	if _, err := rand.Read(kek); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "kek"), kek)
+	err = runAdminRecover([]string{"-config", filepath.Join(dir, "config.json")}, out, &logs, clock.Real())
+	want := "terminal"
+	if os.Geteuid() > 0 {
+		want = "root"
+	}
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want a refusal naming %q", err, want)
+	}
+	if info, err := out.Stat(); err != nil || info.Size() != 0 {
+		t.Fatal("a refused command wrote to standard output")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "admin-recovery.json")); !os.IsNotExist(err) {
+		t.Fatalf("a refused command left an order: %v", err)
+	}
+}
+
 func TestTheServerIsBuiltWithWhatItDocuments(t *testing.T) {
 	o := options(nil)
 	for _, id := range []string{"cloudflare"} {

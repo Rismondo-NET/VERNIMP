@@ -162,7 +162,7 @@ func (exit *splitWriterExit) confirmFlip(ctx context.Context, a splitBackupAttem
 	}
 	retained := exit.witness.Swap(nil)
 	if retained == nil || ctx == nil || ctx.Err() != nil || a.keys == nil || a.keys.Vault == nil || a.keys.Clock == nil ||
-		anchor == nil || anchor.file == nil || g.anchor == nil || !os.SameFile(g.anchor, anchor.file) || sha256.Sum256(anchor.raw) != g.digest ||
+		anchor == nil || anchor.file == nil || g.anchor == nil || !os.SameFile(g.anchor, anchor.file) || anchor.digest != g.digest ||
 		a.path != g.original.path || a.dir != g.attemptDir.path || a.ref != g.attempt.ref || !g.current() {
 		return tenancy.ErrUnavailable
 	}
@@ -183,14 +183,16 @@ func (exit *splitWriterExit) confirmFlip(ctx context.Context, a splitBackupAttem
 		o.progress.orderSHA256 != w.Ref.OrderSHA256 || !hmac.Equal(o.combined[:], w.CombinedProjectionMAC[:]) {
 		return tenancy.ErrUnavailable
 	}
+	ledger, ok := pinSplitLedger(a.path)
+	if !ok {
+		return tenancy.ErrUnavailable
+	}
 	valid := func() bool {
 		if !g.current() || !splitCanonicalVacant(filepath.Dir(a.path)) || ctx.Err() != nil {
 			return false
 		}
-		for _, path := range []string{a.path, g.stage.path} {
-			if _, err := os.Lstat(path + ".erasures"); !errors.Is(err, os.ErrNotExist) {
-				return false
-			}
+		if platform, ok := splitLedgerFile(g.stage.path); !ok || platform != nil || !ledger.same(a.path) {
+			return false
 		}
 		sum, err := splitClosedHash(a.path+".audit-anchor", anchor.file)
 		if err != nil || sum != g.digest {

@@ -625,7 +625,11 @@ func (f *Federation) departWithSAMLPolicy(ctx context.Context, s store.SignInSet
 // Complete nor the split SAML verifiers accept its browser binding.
 func (f *Federation) departWith(ctx context.Context, s store.SignInSettings, flow store.SignInFlow, splitInstance string, converted bool) (Departure, error) {
 	var out Departure
-	if converted && (splitInstance != "" || flow.Purpose != PurposeSignIn || flow.UserID != "" || flow.SessionHash != "") {
+	// A converted flow is a sign-in without a session, or a confirmation of
+	// the session that asked for it.
+	bound := flow.UserID != "" && flow.SessionHash != ""
+	if converted && (splitInstance != "" || bound != confirms(flow.Purpose) ||
+		!bound && (flow.Purpose != PurposeSignIn || flow.UserID != "" || flow.SessionHash != "")) {
 		return out, store.ErrConflict
 	}
 	if f.RedirectURI == "" {
@@ -700,13 +704,13 @@ func (f *Federation) departWith(ctx context.Context, s store.SignInSettings, flo
 		}
 		// A switch may have committed while the provider was being reached.
 		if flow.SessionHash != "" {
-			target, err := sessionTarget(ctx, tx)
+			target, err := sessionTargetFor(ctx, tx, converted)
 			if err != nil {
 				return err
 			}
 			if target != "" {
 				id, err := f.Service.tenantIdentity(ctx, tx, flow.SessionHash)
-				if err != nil || !id.Projected || id.user.ID != flow.UserID {
+				if err != nil || !converted && !id.Projected || id.user.ID != flow.UserID {
 					return entraid.Refuse(entraid.Expired)
 				}
 			}

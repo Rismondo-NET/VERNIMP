@@ -678,6 +678,17 @@ func (a Acting) ConfirmStandingApproval(ctx context.Context, expected approval.S
 	return a.s.Approvals.ConfirmStanding(ctx, a.who.ID, expected)
 }
 
+// OwnAccessChanged brings the approver warnings in line after the acting
+// person's own role here changed. It follows a change made on the platform and
+// grants nothing, so it needs no role.
+func (a Acting) OwnAccessChanged(ctx context.Context, tx *sql.Tx) error {
+	if a.s.Approvals == nil {
+		return nil
+	}
+	_, err := a.s.Approvals.ApproverChanged(ctx, tx, a.who.ID, a.who.ID, false)
+	return err
+}
+
 // ApproverChanged applies, inside the transaction that disables or enables a
 // user, what follows for the approvals that user gave.
 func (a Acting) ApproverChanged(ctx context.Context, tx *sql.Tx, userID string, disabled bool) (approval.Given, error) {

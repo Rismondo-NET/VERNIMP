@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
@@ -136,7 +137,8 @@ func (l TenantLaunch) copyStopped(ctx context.Context, cfg Config, clk clock.Clo
 		return tenancy.ErrUnavailable
 	}
 	lockPins = append(lockPins, stage)
-	files := make([]stoppedCopyFile, 0, 2*len(record.Files))
+	files := make([]stoppedCopyFile, 0, 3*len(record.Files))
+	var without []string
 	for i, item := range record.Files {
 		path, e := record.path(i)
 		if e != nil {
@@ -151,9 +153,14 @@ func (l TenantLaunch) copyStopped(ctx context.Context, cfg Config, clk clock.Clo
 		if i != 0 {
 			name = "tenant-" + item.Role.TenantID + ".db"
 		}
-		files = append(files, stoppedCopyFile{path, name, item.Main}, stoppedCopyFile{path + ".audit-anchor", name + ".audit-anchor", item.Anchor})
+		files = append(files, stoppedCopyFile{path, name, item.Main, path}, stoppedCopyFile{path + ".audit-anchor", name + ".audit-anchor", item.Anchor, path})
+		if item.Ledger == (erasure.State{}) {
+			without = append(without, path)
+		} else {
+			files = append(files, stoppedCopyFile{path + erasure.Suffix, name + erasure.Suffix, item.Ledger.Hash, path})
+		}
 	}
-	copy := stoppedCopy{root: root, dir: dir, digest: l.Previous, files: files, guard: current}
+	copy := stoppedCopy{root: root, dir: dir, digest: l.Previous, files: files, without: without, guard: current}
 	keys := &keystore.Keystore{Vault: slot.Key, Clock: clk}
 	// Export requires the complete restart check before copying. Repair cannot
 	// open SQLite until every byte, including all absent files, is authenticated.
@@ -187,6 +194,9 @@ func (l TenantLaunch) copyStopped(ctx context.Context, cfg Config, clk clock.Clo
 	pending, e := again.Pending(ctx)
 	if e != nil || pending != l.Previous || !record.unchanged(pair) || !confirmed() {
 		return tenancy.ErrUnavailable
+	}
+	if op == exportStop {
+		return writeCopyReceipt(ctx, l.Records, again.Key, copyReceipt{Storage: storage.binding(), Stop: l.Previous, Copied: clk.Now()})
 	}
 	return nil
 }

@@ -32,6 +32,9 @@ const RequestLost = "update_request_unconfirmed"
 const tokenPurpose = "platform-update-token"
 const object = "platform_updates"
 
+// AlertObject is the system object that alerts about platform updates name.
+const AlertObject = object
+
 var ErrUnavailable = errors.New("updates are not configured")
 var ErrBusy = errors.New("an update is in progress or recovery is required")
 var ErrStale = errors.New("the requested release does not match the current update state")

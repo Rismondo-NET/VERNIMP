@@ -29,7 +29,7 @@ func runTenantConversion(ctx context.Context, config, dir string, in, out *os.Fi
 		return errTenantChild
 	}
 	deadline, _ := scope.Deadline()
-	conversion := app.LocalConversion{Admin: request.Admin, Name: request.Name, Cold: request.Cold, UsedLocal: request.UsedLocal, Source: "127.0.0.1", Deadline: deadline}
+	conversion := app.LocalConversion{Admin: request.Admin, Name: request.Name, Cold: request.Cold, Source: "127.0.0.1", Deadline: deadline}
 	return withAuthority(scope, config, dir, func(a serviceAuthority) error {
 		return a.convertTenantLocal(scope, config, request.Launch, conversion, string(token), func(p splitrecovery.Plan) (vault.Secret, error) {
 			return conversionConfirmation(scope, in, out, p)

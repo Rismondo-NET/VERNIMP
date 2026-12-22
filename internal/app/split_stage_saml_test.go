@@ -96,8 +96,8 @@ func prepareProxyStage(t *testing.T, scenario proxyScenario) proxyStageFixture {
 	splitCheck(t, a.Close())
 	blockers, err := inspectCombined(ctx, s.cfg)
 	splitCheck(t, err)
-	if !slices.Contains(blockers, "directory_login_unsupported") {
-		t.Fatalf("directory transfer not blocked: %v", blockers)
+	if len(blockers) != 0 {
+		t.Fatalf("directory installation refused: %v", blockers)
 	}
 	path := filepath.Join(t.TempDir(), "platform.db")
 	locks, err := instancelock.AcquireOfflineSet(path+".lock", []string{s.cfg.Database + ".lock"}, nil)

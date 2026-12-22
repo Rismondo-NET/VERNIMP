@@ -223,7 +223,9 @@
 
   const LDAP_HINT = 'Enter your LDAP password for each approval so VERNIMP can check your current role.';
   const WINDOW_HINT = 'After you confirm, you can approve other eligible actions in this session for 10 minutes. Review each one separately.';
-  const interactiveNote = () => html`${V.confirm.note()}<p class="hint confirm-note">${WINDOW_HINT}</p>`;
+  // In tenant mode no confirmation is reused: every approval needs its own.
+  const windowHint = () => V.app?.session?.activeTenantId ? 'Each approval needs its own confirmation.' : WINDOW_HINT;
+  const interactiveNote = () => html`${V.confirm.note()}<p class="hint confirm-note">${windowHint()}</p>`;
 
   // The local administrator choices at password sign-in, each with the single-use approval actions it may
   // confirm. flag is the session field the server sets only when that choice holds for this session;
@@ -346,7 +348,7 @@
       const proof = () => V.confirm.recent(state.session, actionRule());
       const passwordHint = () => {
         if (state.session?.user?.source === 'ldap') return LDAP_HINT;
-        return sessionEligible() ? `${WINDOW_HINT} To use your whole session next time, select “${sessionChoice().label}” at sign-in.` : WINDOW_HINT;
+        return sessionEligible() && !state.session.activeTenantId ? `${WINDOW_HINT} To use your whole session next time, select “${sessionChoice().label}” at sign-in.` : windowHint();
       };
       const typedField = () => html`<div class="field approval-confirm">
         <label for="approval-confirm">Type <strong class="approval-expected">${expectedName()}</strong> to confirm</label>
@@ -1143,7 +1145,7 @@
           { name: 'reason', label: 'Reason', type: 'text', value: review?.reason, hint: 'Optional. Shown on the Approvals screen and kept in the history.' },
           ...(!V.confirm.microsoft() && (previous?.expiresAt || needsPassword({})) ? [{ name: 'password', label: `${V.confirm.passwordName()}, to approve it`, type: 'secret', required: true, showWhen: needsPassword,
             hint: session.user?.source === 'ldap' ? LDAP_HINT : previous?.approverDisabled ? 'The approver no longer has global administrator access. Confirm again to replace this approval.' : previous?.expiresAt
-              ? 'Removing the end date requires a fresh confirmation.' : 'Standing approvals need a fresh confirmation unless you selected “Unattended renewal and delivery approvals” at sign-in.' }] : []),
+              ? 'Removing the end date requires a fresh confirmation.' : session.activeTenantId ? windowHint() : 'Standing approvals need a fresh confirmation unless you selected “Unattended renewal and delivery approvals” at sign-in.' }] : []),
         ],
         async onSubmit(v, { keyFor }) {
           if (destinations.reading()) throw new api.ApiError('Wait for the published URLs and review them before approving.');

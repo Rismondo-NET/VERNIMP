@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/binary"
 
-	"github.com/Rismondo-NET/VERNIMP/internal/identitysource"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
@@ -77,12 +76,11 @@ const splitCellReferenceState = `SELECT r.role,s.installation_id,s.approval_id
 	AND (r.role='combined' OR (r.role='tenant' AND r.platform_instance_id=s.installation_id COLLATE BINARY
 		AND EXISTS(SELECT 1 FROM main.users WHERE role='admin' AND retired=0 AND disabled=0)
 		AND NOT EXISTS(SELECT 1 FROM main.users WHERE password_hash IS NOT '' COLLATE BINARY
-			OR idp_login IS NOT '' OR directory_verified_ms IS NOT NULL
- OR (idp_subject='' AND idp_tenant<>'') OR (idp_subject<>'' AND username IS NOT '` + identitysource.Directory + `:'||idp_tenant||':'||idp_subject))))
+			OR (idp_login IS NOT '' AND idp_tenant<>'` + LDAPIdentityTenant + `') OR directory_verified_ms IS NOT NULL
+ OR (idp_subject='' AND idp_tenant<>'') OR (idp_subject<>'' AND username IS NOT ` + directoryAccountName + `))))
 	AND NOT EXISTS(SELECT 1 FROM main.pragma_foreign_key_check(NULL,'main'))
 	AND (r.role='combined' OR NOT EXISTS(SELECT 1 FROM main.verified_team_groups))
-	AND NOT EXISTS(SELECT 1 FROM main.team_member_sources m WHERE m.source IS NOT 'local'
-		OR m.access NOT IN ('read','manage') OR NOT EXISTS(SELECT 1 FROM main.users u WHERE u.id=m.principal COLLATE BINARY))
+	AND NOT EXISTS(` + splitTeamSourceInvalid + `)
 	AND NOT EXISTS(SELECT 1 FROM main.approvals p JOIN json_each(p.objects) j
 		WHERE lower(j.key)='confirmedby' GROUP BY p.id
 		HAVING count(*)<>1 OR j.key<>'confirmedBy' OR j.type<>'text'

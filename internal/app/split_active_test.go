@@ -75,7 +75,7 @@ func (pub *splitPublishedTest) activate(t *testing.T, a splitBackupAttempt, w sp
 					return errors.New("precommit loss did not preserve Q")
 				}
 				pin, err := pinSplitAnchor(ctx, tx, pub.path)
-				if err != nil || !os.SameFile(pin.file, pub.anchor.file) || !hmac.Equal(pin.raw, pub.anchor.raw) {
+				if err != nil || !os.SameFile(pin.file, pub.anchor.file) || !pin.same(pub.anchor) {
 					return errAnchorRefused
 				}
 				return nil
@@ -110,7 +110,7 @@ func (pub *splitPublishedTest) activate(t *testing.T, a splitBackupAttempt, w sp
 				return pub.anchor.advance(ctx, tx, platform, head)
 			}
 			pin, err := pinSplitAnchor(ctx, tx, pub.path)
-			if err != nil || !os.SameFile(pin.file, pub.anchor.file) || !hmac.Equal(pin.raw, pub.anchor.raw) || pin.seq != head.Seq || pin.hash != head.Hash {
+			if err != nil || !os.SameFile(pin.file, pub.anchor.file) || !pin.same(pub.anchor) || pin.seq != head.Seq || pin.hash != head.Hash {
 				return errAnchorRefused
 			}
 			return nil

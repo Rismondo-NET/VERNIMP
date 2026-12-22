@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"os"
@@ -56,7 +57,11 @@ func testCommittedCell(t *testing.T, a splitBackupAttempt, pin splitrecovery.Fli
 	}
 	if crash.Point == "beforeConfirmation" || crash.Point == "afterConfirmation" {
 		exit := testObservedExit(parent)
-		before := bytes.Clone(anchor.raw)
+		before, err := os.ReadFile(a.path + ".audit-anchor")
+		splitCheck(t, err)
+		if anchor.digest != sha256.Sum256(before) {
+			t.Fatal("anchor differs from its pin")
+		}
 		after := crash.Point == "afterConfirmation"
 		want := tenancy.ErrUnavailable
 		fired := false

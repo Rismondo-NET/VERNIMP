@@ -71,6 +71,9 @@ func ConfirmationDetail(ctx context.Context, detail map[string]any) {
 		detail["authentication"] = value.proof.Method
 		detail["authenticated_ms"] = store.Ms(value.proof.At)
 		detail["authentication_reused"] = value.proof.Reused
+		if value.proof.ID != "" {
+			detail["confirmationId"] = value.proof.ID
+		}
 	} else if IsMCP(ctx) {
 		detail["authentication"] = "mcp_token"
 	}

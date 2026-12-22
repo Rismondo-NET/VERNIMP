@@ -129,6 +129,12 @@ type userView struct {
 	// Source is how the user signs in: local, or through the directory.
 	Source  string `json:"source"`
 	Retired bool   `json:"retired,omitempty"`
+	// Shared and ReadOnly are for the accounts of a tenant: the account also has
+	// a role outside it, and only a platform administrator may change it.
+	Shared   bool `json:"shared,omitempty"`
+	ReadOnly bool `json:"readOnly,omitempty"`
+	// EnableHeld: only a platform administrator may enable the account again.
+	EnableHeld bool `json:"enableHeld,omitempty"`
 }
 
 type sessionView struct {
@@ -137,6 +143,7 @@ type sessionView struct {
 	PlatformAdmin           bool     `json:"platformAdmin,omitempty"`
 	TenantDirectoryReadOnly bool     `json:"tenantDirectoryReadOnly,omitempty"`
 	LinkTenantID            string   `json:"linkTenantId,omitempty"`
+	ClosedTenants           []string `json:"closedTenants,omitempty"`
 	RenewalConfirm          bool     `json:"renewalConfirm,omitempty"`
 	OrderInstallConfirm     bool     `json:"orderInstallConfirm,omitempty"`
 	// HostAdoptionConfirm: this administrator chose at sign-in to confirm the
@@ -161,10 +168,11 @@ func viewUser(u store.User) userView {
 	return userView{ID: u.ID, Name: u.Name(), Role: u.Role, Disabled: u.Disabled, Source: authn.UserSource(u), Retired: u.Retired}
 }
 
-func (s *Server) sessionView(u store.User, token string, tenant authn.TenantSession) sessionView {
+func (s *Server) sessionView(ctx context.Context, u store.User, token string, tenant authn.TenantSession) sessionView {
 	return sessionView{User: viewUser(u), CSRFToken: authn.CSRFToken(token), Version: s.Version, ServerTime: stamp(s.Service.Clock.Now()),
 		PlatformAdmin:           s.splitEdge() && tenant.PlatformAdmin,
 		TenantDirectoryReadOnly: s.splitEdge() && authn.IsSplitSAMLUser(u),
+		ClosedTenants:           s.closedTenantIDs(ctx, tenant),
 		ActiveTenantID:          tenant.ActiveTenantID, TenantIDs: tenant.TenantIDs}
 }
 
@@ -202,6 +210,9 @@ func (s *Server) signIn(c *call) (int, any, error) {
 	}
 	// Each choice is false unless the person selected it; none implies another.
 	choices := authn.LoginChoices{OrderInstall: in.OrderInstallConfirm, Renewal: in.RenewalConfirm, HostAdoption: in.HostAdoptionConfirm}
+	if s.splitEdge() && choices != (authn.LoginChoices{}) {
+		return failed(fmt.Errorf("%w: a sign-in cannot confirm later actions in tenant mode; sign in without these options and confirm each action", errBadRequest))
+	}
 	var sess authn.Session
 	var err error
 	switch in.Source {
@@ -215,13 +226,17 @@ func (s *Server) signIn(c *call) (int, any, error) {
 	default:
 		return failed(fmt.Errorf("%w: unknown password sign-in source", errBadRequest))
 	}
+	if s.splitEdge() && errors.Is(err, store.ErrConflict) {
+		// The password is right, but no tenant of this person is open.
+		return http.StatusServiceUnavailable, map[string]string{"error": "Your tenant is not available. Try again later or contact a platform administrator."}, nil
+	}
 	if err != nil {
 		return failed(err)
 	}
 	if c.refund != nil {
 		c.refund()
 	}
-	view := s.sessionView(sess.User, sess.Token, sess.TenantSession)
+	view := s.sessionView(c.r.Context(), sess.User, sess.Token, sess.TenantSession)
 	if in.OrderInstallConfirm || in.RenewalConfirm || in.HostAdoptionConfirm {
 		if err := s.setSessionChoices(c, &view, sess.Token, sess.User); err != nil {
 			return failed(err)
@@ -250,7 +265,7 @@ func setSessionCookie(c *call, token string) {
 }
 
 func (s *Server) session(c *call) (int, any, error) {
-	out := s.sessionView(c.user, c.token, c.tenant)
+	out := s.sessionView(c.r.Context(), c.user, c.token, c.tenant)
 	// Only match hints against this authenticated user's current assignments.
 	// No registry lookup or session change; switching still requires CSRF.
 	if hints, present := c.r.URL.Query()["linkHint"]; s.SessionCell != nil && present {
@@ -269,6 +284,9 @@ func (s *Server) session(c *call) (int, any, error) {
 		}
 	}
 	out.ConfirmationRules = approval.ConfirmationRules()
+	if s.splitEdge() {
+		return ok(out) // no shortcut to report: every action needs its own proof
+	}
 	if err := s.setSessionChoices(c, &out, c.token, c.user); err != nil {
 		return failed(err)
 	}
@@ -291,6 +309,9 @@ func (s *Server) signOut(c *call) (int, any, error) {
 }
 
 func (s *Server) listUsers(c *call) (int, any, error) {
+	if s.splitEdge() {
+		return s.listTenantUsers(c)
+	}
 	users, err := store.ListUsers(c.r.Context(), s.platformDB())
 	if err != nil {
 		return failed(err)
@@ -318,6 +339,9 @@ func (s *Server) createUser(c *call) (int, any, error) {
 	defer in.OwnPassword.value.Zero()
 	if err := authn.CheckPassword(in.Password.value); err != nil {
 		return failed(err)
+	}
+	if s.splitEdge() {
+		return s.changeTenantUser(c, in.confirmation, administration{Action: createAccount, Username: in.Username, Role: in.Role}, in.Password.value)
 	}
 	if err := s.confirmChange(c, in.confirmation, administration{Action: createAccount, Username: in.Username, Role: in.Role}); err != nil {
 		return failed(err)
@@ -2540,6 +2564,8 @@ var alertTitles = map[string]string{
 	"console_names":                "Console names without a certificate",
 	"console_certificate":          "Console certificate needs attention",
 	"audit_chain":                  "Audit log does not verify",
+	cause.DiskSpace:                "Server disk space is low",
+	cause.TenantUnavailable:        "Tenant is closed",
 	updates.CheckFailed:            "Update check failed",
 	updates.UpdateFailed:           "Platform update failed",
 	updates.HoldStuck:              "Update hold has not ended",

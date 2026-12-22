@@ -51,13 +51,16 @@ func accountSignInPolicy(ctx context.Context, q store.Querier, u store.User) (bo
 // The cell already intersected saved and current team grants. Never import
 // grants from the platform or promote a scoped token to global access. Split
 // directory sign-in isn't wired, so directory credentials remain closed too.
-func (s *Service) RestrictMCPRead(ctx context.Context, tenant string, p *store.MCPIdentity) error {
+func (s *Service) RestrictMCPRead(ctx context.Context, tenant string, cell store.Querier, p *store.MCPIdentity) error {
 	if !s.PlatformOnly() || tenant == "" || p.User.External() {
 		return ErrSession
 	}
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		u, err := store.GetUser(ctx, tx, p.User.ID)
 		if err != nil || u.Disabled || u.Retired || u.External() {
+			return ErrSession
+		}
+		if old, err := s.fenced(ctx, cell, p); err != nil || old {
 			return ErrSession
 		}
 		settings, err := signInSettings(ctx, tx)

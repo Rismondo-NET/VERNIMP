@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -415,20 +416,30 @@ func (a *App) migratedHeads(ctx context.Context, pair *splitStartPair, checkpoin
 var errSplitClosed = errors.New("closed migration file set not confirmed")
 
 func splitClosedSidecars(path string) error {
-	for _, suffix := range []string{"-wal", "-journal", "-shm", ".erasures"} {
+	if _, ok := splitLedgerFile(path); !ok {
+		return errSplitClosed
+	}
+	return closedWriter(path)
+}
+
+// A tenant can have a ledger of deleted keys. Its pins record that file.
+func closedWriter(path string) error {
+	for _, suffix := range []string{"-wal", "-journal", "-shm"} {
 		info, err := os.Lstat(path + suffix)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil || !info.Mode().IsRegular() || suffix == ".erasures" || suffix != "-shm" && info.Size() != 0 {
+		if err != nil || !info.Mode().IsRegular() || suffix != "-shm" && info.Size() != 0 {
 			return errSplitClosed
 		}
 	}
 	return nil
 }
 
+// splitClosedHash streams a file of any size. Only a copy needs space, and the
+// code that writes one checks the target volume first.
 func splitClosedHash(path string, expected os.FileInfo) ([32]byte, error) {
-	return boundedClosedHash(path, expected, 64<<20)
+	return boundedClosedHash(path, expected, math.MaxInt64-1)
 }
 
 func boundedClosedHash(path string, expected os.FileInfo, limit int64) ([32]byte, error) {

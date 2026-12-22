@@ -175,6 +175,27 @@ async function signInDesign({ browser, server, check }) {
     await page.wait(`document.querySelector('#sign-in-microsoft .microsoft-mark') && document.querySelector('.login-art img').naturalWidth > 0`, 'the Microsoft sign-in and artwork to load');
     check('sign-in: the Microsoft link is labelled and local recovery starts closed',
       (await page.text('#sign-in-microsoft')).trim() === 'Sign in with Microsoft' && !(await page.visible('#sign-in-form')));
+    await page.click(recovery);
+    await page.click('[data-action=show-admin-recovery]');
+    check('administrator recovery: the form names the command and the fifteen minutes',
+      (await page.text('#gate-body')).includes('/opt/vernimp/current/vernimpd admin recover -config /etc/vernimp/vernimpd.json') && /15 minutes/.test(await page.text('#gate-body')));
+    check('administrator recovery: code and passwords are masked', await page.eval(`['code', 'password', 'repeat'].every((n) => document.querySelector('#admin-recovery-form-' + n).type === 'password')`));
+    await page.shot('gate-recovery-light-1280');
+    await page.scheme('dark');
+    await page.size(390, 844);
+    await page.shot('gate-recovery-dark-390');
+    check('administrator recovery: nothing is wider than a phone', (await page.eval(OVERFLOW)).scroll <= 0);
+    await page.scheme('light');
+    await page.size(1280, 900);
+    await page.fill('#admin-recovery-form-code', 'AAAA-BBBB');
+    await page.fill('#admin-recovery-form-username', ADMIN.username);
+    await page.fill('#admin-recovery-form-password', 'another-horse-battery-2');
+    await page.fill('#admin-recovery-form-repeat', 'another-horse-battery-2');
+    await page.click('#admin-recovery-form-submit');
+    await page.wait(`document.querySelector('#admin-recovery-form-error').textContent.trim()`, 'the refusal of a wrong code');
+    check('administrator recovery: a wrong code is refused in words', /not valid or has expired/.test(await page.text('#admin-recovery-form-error')), await page.text('#admin-recovery-form-error'));
+    await page.click('#admin-recovery-form .form-actions a');
+    await page.wait(`document.querySelector('#sign-in-microsoft .microsoft-mark') && document.querySelector('.login-art img').naturalWidth > 0`, 'the sign-in page after going back');
     await page.cdp('DOM.enable', {});
     await page.cdp('CSS.enable', {});
     const { root } = await page.cdp('DOM.getDocument', {});
@@ -251,6 +272,8 @@ async function signInDesign({ browser, server, check }) {
       await page.key('Tab', 9);
     }
     check('sign-in: Tab reaches the submit button', await page.eval(`document.activeElement.id === 'sign-in-submit'`));
+    await page.key('Tab', 9);
+    check('sign-in: Tab reaches administrator recovery', await page.eval(`document.activeElement.matches('[data-action=show-admin-recovery]')`));
     await page.key('Tab', 9);
     check('sign-in: the theme group is the next stop', await page.eval(`document.activeElement.matches('${theme}:checked')`));
     await page.key('ArrowRight', 39);

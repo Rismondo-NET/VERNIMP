@@ -27,6 +27,12 @@ type liveCheckpoint struct {
 	changes       uint64
 	armed, failed bool
 	status        atomic.Uint32
+	// file and moved keep the last known heads for a start after a crash.
+	file  *progressFile
+	moved chan struct{}
+	// closed is fixed before the first request. Only a verified supervised
+	// start sets it, and only then can a tenant stay closed on its own.
+	closed map[string]closedTenant
 }
 
 const (
@@ -46,6 +52,14 @@ func (c *liveCheckpoint) observation() string {
 	default:
 		return "pending"
 	}
+}
+
+// directory is where the start records live. It is fixed before the first request.
+func (c *liveCheckpoint) directory() string {
+	if c.file == nil {
+		return ""
+	}
+	return c.file.dir
 }
 
 // A filesystem call can outlive its context. Bound the writer's wait,
@@ -105,6 +119,7 @@ func (c *liveCheckpoint) beforeCommit() bool {
 	case c.dirty <- struct{}{}:
 	default:
 	}
+	c.signal()
 	return true
 }
 
@@ -117,6 +132,19 @@ func (c *liveCheckpoint) initialize(ctx context.Context, pair *splitStartPair, v
 	if err != nil || receipt.CheckEmpty(ctx) != nil {
 		return false
 	}
+	// Durable before the first writer opens. Without this file the databases
+	// have to match the consumed stop exactly.
+	file, err := openProgress(s.Records, v)
+	if err != nil {
+		return false
+	}
+	pair.live = c
+	start := pair.baseline()
+	pair.live = nil
+	if !file.write(ctx, start) || !file.removeOthers(pair.runtimeParent) {
+		return false
+	}
+	c.file, c.moved = file, make(chan struct{}, 1)
 	c.receipt = receipt
 	c.dirty = make(chan struct{}, 1)
 	return true
@@ -133,10 +161,21 @@ func (c *liveCheckpoint) monitor(ctx context.Context, a *App, clk clock.Clock) (
 		return nil, tenancy.ErrUnavailable
 	}
 	run, cancel := context.WithCancel(ctx)
+	followed := make(chan struct{})
+	go func() {
+		defer close(followed)
+		c.follow(run, a, clk)
+	}()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		var rest time.Duration
 		for {
+			// Reading a large installation takes long. Spend at most a
+			// small part of the time on it.
+			if rest > 0 && clk.Sleep(run, rest) != nil {
+				return
+			}
 			// A fixed two-second scan can repeatedly collide with the
 			// scheduler's default tick. Coalesce each burst of commits.
 			select {
@@ -148,14 +187,20 @@ func (c *liveCheckpoint) monitor(ctx context.Context, a *App, clk clock.Clock) (
 				}
 			case <-clk.After(5 * time.Second):
 			}
+			begin := clk.Now()
 			if !c.capture(a, run) {
 				return
+			}
+			rest = 0
+			if took := clk.Now().Sub(begin); took > time.Second {
+				rest = min(20*took, 30*time.Minute)
 			}
 		}
 	}()
 	return func() bool {
 		cancel()
 		<-done
+		<-followed
 		return c.beforeCommit()
 	}, nil
 }
@@ -167,7 +212,7 @@ func (c *liveCheckpoint) capture(a *App, ctx context.Context) bool {
 	if failed || armed || ctx.Err() != nil {
 		return !failed
 	}
-	scope, cancel := clock.WithTimeout(ctx, 10*time.Second)
+	scope, cancel := clock.WithTimeout(ctx, 10*time.Second+readTime(a.liveBytes()))
 	defer cancel()
 	record, ok := a.liveImage(scope)
 	if !ok || scope.Err() != nil {
@@ -194,8 +239,24 @@ func (c *liveCheckpoint) capture(a *App, ctx context.Context) bool {
 	return true
 }
 
-// Read each database under a writer reservation. A concurrent commit in
-// any cell invalidates this entire pass. Ordinary access never waits for a
+// readTime allows for a slow disk, 20 MB/s, when every byte has to be read.
+func readTime(size int64) time.Duration {
+	return time.Duration(size/(20<<20)) * time.Second
+}
+
+func (a *App) liveBytes() (total int64) {
+	for _, owner := range append([]*App{a}, a.splitCells...) {
+		for _, suffix := range []string{"", "-wal"} {
+			if info, err := os.Lstat(owner.DB.Path() + suffix); err == nil {
+				total += info.Size()
+			}
+		}
+	}
+	return total
+}
+
+// Read each database from one snapshot and confirm it under a writer
+// reservation. A concurrent commit in any cell invalidates this entire pass. Ordinary access never waits for a
 // full scan of all cells under a single cross-database lock.
 func (a *App) liveImage(ctx context.Context) (splitStop, bool) {
 	var zero splitStop
@@ -257,7 +318,19 @@ func (a *App) liveImage(ctx context.Context) (splitStop, bool) {
 		if e != nil {
 			return zero, false
 		}
-		err = owner.DB.WithFrozenImage(ctx, func(sum [32]byte) error { item.Main = sum; return nil })
+		ledger, ok := item.stoppedLedger(ctx, owner.DB.SQL(), path, owner.Keys)
+		if !ok {
+			return zero, false
+		}
+		item.Ledger = ledger
+		// A deletion writes its intent under the same writer reservation.
+		err = owner.DB.WithFrozenImage(ctx, func(sum [32]byte) error {
+			if now, err := closedLedger(path); err != nil || now != ledger {
+				return store.ErrConflict
+			}
+			item.Main = sum
+			return nil
+		})
 		if err != nil || item.Main == [32]byte{} {
 			return zero, false
 		}

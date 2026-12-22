@@ -83,7 +83,7 @@ func TestRewrapSplitSecretsWriterPlan(t *testing.T) {
 		{"duplicate-probe", splitAuthorityOther + `UPDATE secrets SET object_id='kek-check',purpose='kek-check' WHERE purpose='other-purpose'`},
 		{"absent-pair", `DELETE FROM main.internal_ca`},
 		{"shared-pair", `UPDATE dns_profiles SET credential_secret_id=(SELECT key_secret_id FROM internal_ca)`},
-		{"orphan", `DELETE FROM dns_profiles`},
+		{"unknown-purpose", splitAuthorityOther},
 		{"wrong-owner", `UPDATE dns_profiles SET id='other'`},
 		{"linux-ref", `UPDATE bindings SET params='{"password_secret_id":"missing"}'`},
 		{"unsupported-slot", `UPDATE platform_updates SET token_id=(SELECT id FROM secrets WHERE purpose='dns-credential')`},

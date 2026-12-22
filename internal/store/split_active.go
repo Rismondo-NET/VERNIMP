@@ -19,9 +19,8 @@ func CheckSplitActive(ctx context.Context, tx *sql.Tx, installationID, attemptID
 // head in addition to CheckSplitActive's platform checks. F is H0+6. The
 // platform cannot establish the local history, which stays in the cell.
 func CheckSplitActiveAtFlip(ctx context.Context, tx *sql.Tx, installationID, attemptID, approvalID, tenantID, adminID string, flipSeq int64, flipHash string) error {
-	// H0=7 cannot contain both a completed session and the final login.
-	// Reserve the next sequence for C.
-	if flipSeq < 11 || flipSeq == 13 || flipSeq >= math.MaxInt || len(flipHash) != 64 {
+	// F follows the source head by six. Reserve the next sequence for C.
+	if flipSeq < splitLastBootstrap+6 || flipSeq >= math.MaxInt || len(flipHash) != 64 {
 		return ErrConflict
 	}
 	return checkSplitActive(ctx, tx, installationID, attemptID, approvalID, tenantID, adminID, flipSeq, flipHash)
@@ -41,11 +40,11 @@ func checkSplitActive(ctx context.Context, tx *sql.Tx, installationID, attemptID
 
 	// Keep Q strict. Reuse its data predicates (including foreign_key_check)
 	// with preparing=false and check the third event separately.
-	const latest = 107
-	const prefix = "$argon2id$v=19$m=65536,t=2,p=4$"
-	if !splitActiveInventory(ctx, tx) || !inactiveMigrations(ctx, tx, latest) ||
+	latest, err := LatestSchemaVersion()
+	const prefix = splitLocalVerifierPrefix
+	if err != nil || !platformInventory(ctx, tx, 3) || !inactiveMigrations(ctx, tx, latest) ||
 		!inactiveCheck(ctx, tx, inactiveIdentity, "platform", false, "", "", installationID) ||
-		!inactiveSeeds(ctx, tx, "platform") || !inactiveCheck(ctx, tx, splitLocalInput+splitSAMLLocalPart+splitLocalRules, prefix) ||
+		!platformSeeds(ctx, tx) || !inactiveCheck(ctx, tx, splitLocalInput+splitSAMLLocalPart+splitLocalRules, prefix) ||
 		!inactiveCheck(ctx, tx, inactiveAuthority) || !inactiveCheck(ctx, tx, inactivePlatform, installationID, latest) ||
 		!inactiveCheck(ctx, tx, splitPlatformFinishSchema) ||
 		!inactiveCheck(ctx, tx, splitPublishBindings, false, installationID, tenantID, adminID) ||
@@ -57,37 +56,6 @@ func checkSplitActive(ctx context.Context, tx *sql.Tx, installationID, attemptID
 		return ErrConflict
 	}
 	return nil
-}
-
-// The Q allowlist plus one audit row. CheckSplitInventory is for a combined
-// source and would incorrectly require the platform registry to be empty.
-func splitActiveInventory(ctx context.Context, tx *sql.Tx) bool {
-	if !inactiveCheck(ctx, tx, `SELECT count(*)=? AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema)
-		FROM main.sqlite_schema WHERE type='table'`, len(tableClasses)) {
-		return false
-	}
-	counts := make(map[string]int)
-	if !splitPlatformAccounts(ctx, tx, counts) {
-		return false
-	}
-	return splitProfileTables(ctx, tx, func(name string) (int, bool) {
-		switch name {
-		case "schema_migrations", "sqlite_sequence":
-			return 0, false
-		case "users", "tenant_members", "secrets", "tenant_role_mappings", "sign_in_settings":
-			return counts[name], true
-		case "database_role", "instance", "tenants", "tenant_keys", "internal_ca", "console_certificate",
-			"agent_console_address", "platform_updates", "heartbeat_settings", "metrics_access", "setup_guide",
-			"access_policy", "policy", "discovery_policy", "monitor_policy", "discovery_network_policy",
-			"device_address_policy", "issuance_settings", "worker_agent_update_policy", "mcp_settings":
-			return 1, true
-		case "discovery_sources":
-			return 2, true
-		case "audit_log":
-			return 3, true
-		}
-		return 0, true
-	})
 }
 
 // Q still occupies seq 1 and 2. Match a nonempty pin to the validated

@@ -24,6 +24,8 @@ type tenantView struct {
 	State               string `json:"state"`
 	BackupRetentionDays int    `json:"backupRetentionDays"`
 	IsDefault           bool   `json:"isDefault"`
+	// ClosedReason says why the service did not open the tenant's database.
+	ClosedReason string `json:"closedReason,omitempty"`
 }
 
 func (s *Server) listTenants(c *call) (int, any, error) {
@@ -39,7 +41,11 @@ func (s *Server) listTenants(c *call) (int, any, error) {
 	if err != nil {
 		return failed(errors.New("cannot read tenant registry"))
 	}
-	status, body, err := tenantRegistryResponse(rows)
+	closed, err := closedTenants(c.r.Context(), s.platformDB())
+	if err != nil {
+		return failed(errors.New("cannot read tenant registry"))
+	}
+	status, body, err := tenantRegistryResponse(rows, closed)
 	if err == nil && s.CheckpointStatus != nil {
 		body.(map[string]any)["recoveryCheckpoint"] = s.CheckpointStatus()
 	}
@@ -106,7 +112,7 @@ func (s *Server) changeTenantRetention(c *call) (int, any, error) {
 	return ok(map[string]any{"id": in.ID, "backupRetentionDays": *in.Days})
 }
 
-func tenantRegistryResponse(rows []store.Tenant) (int, any, error) {
+func tenantRegistryResponse(rows []store.Tenant, closed map[string]string) (int, any, error) {
 	out := make([]tenantView, 0, len(rows))
 	for _, row := range rows {
 		v := tenantView{ID: row.ID, State: row.State, BackupRetentionDays: row.BackupRetentionDays, IsDefault: row.Default}
@@ -116,6 +122,7 @@ func tenantRegistryResponse(rows []store.Tenant) (int, any, error) {
 				return failed(errors.New("invalid tenant display name"))
 			}
 			v.Name = row.Name
+			v.ClosedReason = closed[row.ID]
 		case "deleted": // Tombstones retain the ID, never the old name.
 		default:
 			return failed(errors.New("invalid tenant registry state"))

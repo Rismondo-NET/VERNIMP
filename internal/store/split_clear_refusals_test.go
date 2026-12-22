@@ -222,7 +222,6 @@ func TestClearSplitPlatformWriterDrift(t *testing.T) {
 		{"key", `INSERT INTO tenant_keys VALUES('t',1,1,randomblob(60),randomblob(60),'active',1,NULL)`},
 		{"member", `INSERT INTO tenant_members VALUES('` + splitAdminNamed + `','platform',NULL,'admin',1)`},
 		{"mapping", `INSERT INTO tenant_role_mappings VALUES('platform',NULL,'ldap','group','g','g','admin',1)`},
-		{"group", `INSERT INTO platform_verified_groups VALUES('` + splitAdminNamed + `','ldap','group','g',1)`},
 		{"route", `INSERT INTO tenant_routes VALUES('agent_host',randomblob(32),'t',1)`},
 		{"network", `INSERT INTO tenant_networks VALUES('t','staging','device','192.0.2.0/24',1)`},
 		{"claim", `INSERT INTO device_claims VALUES(randomblob(32),'t',1)`},
@@ -240,9 +239,6 @@ func TestClearSplitPlatformWriterDrift(t *testing.T) {
 		{"updates-time", `UPDATE platform_updates SET request_ms=1`},
 		{"updates-observed", `UPDATE platform_updates SET observed_request=''`},
 		{"updates-resolution", `UPDATE platform_updates SET request_resolved_ms=1`},
-		{"updates-proof", splitUpdateAudit + `(8,'test','update.check_intent','system','platform_updates','ok','{}','','fixture')`},
-		{"updates-alert", `INSERT INTO alerts(id,object_type,object_id,condition,state,message,opened_ms,updated_ms)
-			VALUES('a','release','r','fixture','open','fixture',1,1)`},
 		{"ca-text", `UPDATE internal_ca SET cert_pem='different'`},
 		{"ca-time", `UPDATE internal_ca SET created_ms=created_ms+1`},
 		{"console-hosts", `UPDATE console_certificate SET hosts='["fixture.invalid"]'`},

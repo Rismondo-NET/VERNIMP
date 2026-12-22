@@ -28,8 +28,6 @@ func CheckSplitAdministrator(ctx context.Context, tx *sql.Tx, installationID, ad
 	// splitUsersSource; the verifier shape itself has one definition.
 	const prefix = "$argon2id$v=19$m=65536,t=2,p=4$"
 	const query = `SELECT (` + splitLocalInput + splitSAMLLocalPart + splitLocalRules + `)
-		AND (NOT EXISTS(SELECT 1 FROM main.sign_in_settings) OR EXISTS(SELECT 1 FROM main.audit_log
-			WHERE action='sign_in.credential_activated' AND object_type='sign_in' AND object_id='sign-in' AND outcome='ok'))
 		AND (SELECT count(*) FROM main.database_role)=1
 		AND EXISTS(SELECT 1 FROM main.database_role WHERE role COLLATE BINARY='combined'
 			AND typeof(preparing)='integer' AND preparing=0)

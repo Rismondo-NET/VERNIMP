@@ -148,7 +148,6 @@ func TestMissingEvidence(t *testing.T) {
 		{"blank-instance", `UPDATE instance SET instance_id='  '`, "instance_missing"},
 		{"no-update-row", `DELETE FROM platform_updates`, "update_unresolved"},
 		{"no-alerts", `ALTER TABLE alerts RENAME TO fixture_hidden`, "db_evidence_unavailable"},
-		{"no-directory", `ALTER TABLE ldap_sign_in RENAME TO fixture_hidden`, "db_evidence_unavailable"},
 		{"no-metadata", `ALTER TABLE tenant_keys RENAME TO fixture_hidden`, "db_evidence_unavailable"},
 		{"no-work-evidence", `ALTER TABLE worker_operations RENAME TO fixture_hidden`, "db_evidence_unavailable"},
 	})
@@ -182,10 +181,11 @@ func TestUnsupportedAndHolds(t *testing.T) {
 	exec(t, db, directory)
 	expect(t, db)
 	scenarios(t, db, []scenario{
-		{"oidc", `UPDATE sign_in_settings SET active=1`, "directory_login_unsupported"},
-		{"saml", `UPDATE sign_in_settings SET active=1,protocol='saml'`, "directory_login_unsupported"},
-		{"ldap", `UPDATE ldap_sign_in SET active=1`, "directory_login_unsupported"},
-		{"console", `INSERT INTO console_selections VALUES('test.invalid','fixture','v',1)`, "managed_console_unsupported"},
+		// The caller checks the sign-in configuration with its credentials.
+		{"oidc", `UPDATE sign_in_settings SET active=1`, ""},
+		{"saml", `UPDATE sign_in_settings SET active=1,protocol='saml'`, ""},
+		{"ldap", `UPDATE ldap_sign_in SET active=1`, ""},
+		{"console", `INSERT INTO console_selections VALUES('test.invalid','fixture','v',1)`, ""},
 	})
 	exec(t, db, alert, "a", "audit", "audit_chain")
 	exec(t, db, alert, "r", "restore", "restored")
@@ -201,7 +201,7 @@ func TestSplitMetadata(t *testing.T) {
 		{"tombstone", `INSERT INTO tenants(id,state,is_default,generation,schema_version,created_ms,state_ms) VALUES('gone','deleted',0,1,1,1,1)`, "split_metadata_present"},
 		{"platform-member", `INSERT INTO tenant_members SELECT id,'platform',NULL,'admin',1 FROM users`, "split_metadata_present"},
 		{"mapping", `INSERT INTO tenant_role_mappings VALUES('platform',NULL,'ldap','group','g','g','admin',1)`, "split_metadata_present"},
-		{"group", `INSERT INTO platform_verified_groups SELECT id,'ldap','group','g',1 FROM users`, "split_metadata_present"},
+		{"group", `INSERT INTO platform_verified_groups SELECT id,'entra','group','g',1 FROM users`, ""},
 		{"set", `INSERT INTO backup_sets VALUES('s','complete',1,1)`, "split_metadata_present"},
 		{"session", `INSERT INTO sessions(id_hash,user_id,csrf_hash,created_ms,expires_ms,last_seen_ms) SELECT 'fixture',id,'fixture',1,2,1 FROM users`, ""},
 	})
@@ -229,7 +229,7 @@ func TestUpdateEvidence(t *testing.T) {
 	expect(t, db, "update_unresolved")
 	exec(t, db, result, `{"request_id":"req","state":"Ready to install"}`)
 	expect(t, db, "update_unresolved")
-	scenarios(t, db, []scenario{{"prepared", `UPDATE platform_updates SET request_action='prepare'`, ""}})
+	scenarios(t, db, []scenario{{"prepared", `UPDATE platform_updates SET request_action='prepare'`, "update_prepared"}})
 	exec(t, db, result, `{"request_id":"req","state":"Update complete"}`)
 	expect(t, db)
 	exec(t, db, result, `not-json`)
@@ -243,7 +243,7 @@ func TestACMSlotInstanceChange(t *testing.T) {
 	exec(t, q, `INSERT INTO connection_profiles(id,name,adapter,host,port,environment,created_ms) VALUES('p','p','test','test.invalid',443,'staging',1)`)
 	expect(t, q) // A profile alone has no assigned slot.
 	slots := store.ACMSlots{DB: db}
-	instance, err := slots.ACMInstanceID(ctx)
+	instance, err := slots.ACMInstanceID(ctx, "p", "assigned")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestACMSlotInstanceChange(t *testing.T) {
 	}
 	assigned := instance + "/p/assigned"
 	begin("assigned", assigned, true)
-	expect(t, q, "work_pending")
+	expect(t, q) // An import without an answer is carried with its intent.
 	if err := slots.ResolveACMSlot(ctx, "p", "assigned", assigned, "fixture-arn"); err != nil {
 		t.Fatal(err)
 	}
@@ -267,19 +267,21 @@ func TestACMSlotInstanceChange(t *testing.T) {
 	if err := slots.RejectACMSlot(ctx, "p", "rejected", rejected); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, q, "acm_slot_instance_bound")
-	// Prove the difference with the real slot store on this disposable fixture.
-	begin("rejected", store.NewID("inst")+"/p/rejected", false)
-	begin("rejected", rejected, true)
-	expect(t, q, "work_pending")
-	if err := slots.ResolveACMSlot(ctx, "p", "rejected", rejected, "another-fixture-arn"); err != nil {
-		t.Fatal(err)
-	}
 	expect(t, q)
-	scenarios(t, q, []scenario{
-		{"empty-arn", `UPDATE acm_slots SET arn='' WHERE slot='assigned'`, "acm_slot_instance_bound"},
-		{"missing-table", `ALTER TABLE acm_slots RENAME TO fixture_hidden`, "db_evidence_unavailable"},
-	})
+	// The slot stays bound to the tag it was recorded with. The converted cell
+	// has another ID, but its role names the installation it came from.
+	begin("rejected", store.NewID("inst")+"/p/rejected", false)
+	exec(t, q, `UPDATE instance SET instance_id=?`, store.NewID("inst"))
+	exec(t, q, `UPDATE database_role SET role='tenant',tenant_id='cell',platform_instance_id=?`, instance)
+	for _, slot := range []string{"assigned", "rejected"} {
+		if id, err := slots.ACMInstanceID(ctx, "p", slot); err != nil || id != instance {
+			t.Fatal("a recorded slot lost its owner in the converted cell")
+		}
+	}
+	if id, err := slots.ACMInstanceID(ctx, "p", "new"); err != nil || id == instance {
+		t.Fatal("a new slot of the cell claimed the installation's tag")
+	}
+	begin("rejected", rejected, true)
 }
 
 func TestCertificateWork(t *testing.T) {
@@ -307,20 +309,37 @@ func TestCertificateWork(t *testing.T) {
 		INSERT INTO adcs_requests(job_id,ca_profile_id,key_secret_id,csr_der,state,deadline_ms,submitted_ms)
 			VALUES('j','ca','',x'','issued',1,1)`)
 	expect(t, db)
+	// The job is over: nothing picks these records up again by itself. They are
+	// carried undecided, whatever they say.
 	scenarios(t, db, []scenario{
-		{"order", `UPDATE acme_orders SET state='finalizing'`, "work_pending"},
-		{"dns", `UPDATE dns_records SET state='created'`, "work_pending"},
-		{"revoke", `INSERT INTO acme_revocations(version_id,fingerprint,reason,state,requested_ms) VALUES('v','fixture',0,'unknown',1)`, "work_pending"},
-		{"adcs", `UPDATE adcs_requests SET state='parked'`, "work_pending"},
-		{"rollback", `UPDATE deployments SET state='rolling_back'`, "work_pending"},
-		{"unrecognized", `UPDATE deployments SET state='fixture'`, "work_pending"},
-		{"binding", `UPDATE deployment_bindings SET state='binding'`, "work_pending"},
-		{"restore", `UPDATE deployment_bindings SET state='restoring'`, "work_pending"},
-		{"acm", `INSERT INTO acm_slots(connection_id,slot,tag,pending_fingerprint) VALUES('p','slot','tag','fixture')`, "work_pending"},
-		{"approved", `UPDATE certificate_requests SET state='approved'`, "work_pending"},
-		{"running", `UPDATE certificate_requests SET state='running'`, "work_pending"},
-		{"discovery", `INSERT INTO discovery_scan_attempts(job_id,host,port,protocol,intent_ms,outcome) VALUES('j','test.invalid',443,'test',1,'intended')`, "work_pending"},
-		{"ct", `INSERT INTO discovery_ct_calls(job_id,request_key,intent_ms,outcome) VALUES('j','fixture',1,'intended')`, "work_pending"},
+		{"order", `UPDATE acme_orders SET state='finalizing'`, ""},
+		{"dns", `UPDATE dns_records SET state='created'`, ""},
+		{"revoke", `INSERT INTO acme_revocations(version_id,fingerprint,reason,state,requested_ms) VALUES('v','fixture',0,'unknown',1)`, ""},
+		{"adcs", `UPDATE adcs_requests SET state='parked'`, ""},
+		{"rollback", `UPDATE deployments SET state='rolling_back'`, ""},
+		{"unrecognized", `UPDATE deployments SET state='fixture'`, ""},
+		{"binding", `UPDATE deployment_bindings SET state='binding'`, ""},
+		{"restore", `UPDATE deployment_bindings SET state='restoring'`, ""},
+		{"acm", `INSERT INTO acm_slots(connection_id,slot,tag,pending_fingerprint) VALUES('p','slot','tag','fixture')`, ""},
+		{"approved", `UPDATE certificate_requests SET state='approved'`, ""},
+		{"running", `UPDATE certificate_requests SET state='running'`, ""},
+		{"discovery", `INSERT INTO discovery_scan_attempts(job_id,host,port,protocol,intent_ms,outcome) VALUES('j','test.invalid',443,'test',1,'intended')`, ""},
+		{"ct", `INSERT INTO discovery_ct_calls(job_id,request_key,intent_ms,outcome) VALUES('j','fixture',1,'intended')`, ""},
+		{"open", `UPDATE acme_orders SET state='open',order_url='',finalize_url=''`, ""},
+		{"parked", `UPDATE jobs SET state='needs_attention'; UPDATE steps SET state='unknown'`, ""},
+	})
+	exec(t, db, `UPDATE jobs SET state='queued',kind='issue'`)
+	scenarios(t, db, []scenario{
+		{"queued", `SELECT 1`, ""},
+		{"queued order", `UPDATE acme_orders SET state='finalizing'`, "work_pending"},
+		{"queued creating", `UPDATE acme_orders SET state='creating'`, "work_pending"},
+		{"queued open", `UPDATE acme_orders SET state='open',order_url='https://ca.example.test/o',finalize_url='https://ca.example.test/f'`, ""},
+		{"queued open without links", `UPDATE acme_orders SET state='open'`, "work_pending"},
+		{"queued open finalized", `UPDATE acme_orders SET state='open',order_url='https://ca.example.test/o',finalize_url='https://ca.example.test/f',finalize_sent_ms=1`, "work_pending"},
+		{"queued dns", `UPDATE dns_records SET state='created'`, "work_pending"},
+		{"queued adcs", `UPDATE adcs_requests SET state='submitting'`, "work_pending"},
+		{"queued binding", `UPDATE deployments SET job_id='j'; UPDATE deployment_bindings SET state='binding'`, "work_pending"},
+		{"queued restore", `UPDATE deployments SET rollback_job_id='j'; UPDATE deployment_bindings SET state='restoring'`, "work_pending"},
 	})
 }
 
@@ -341,16 +360,64 @@ func TestWorkAndIdleAgents(t *testing.T) {
 	exec(t, db, `INSERT INTO steps(job_id,seq,name,state,idempotency_key) VALUES('j',0,'test','succeeded','test')`)
 	exec(t, db, `INSERT INTO service_apply_journal(intent_id,job_id,binding_id,selection,state,intended_ms) VALUES('i','j','b','test','confirmed',1)`)
 	expect(t, db)
-	for table, states := range map[string][]string{
-		"jobs":                  {"running", "queued"},
+	states := func(want string, cases map[string][]string) {
+		t.Helper()
+		for table, states := range cases {
+			for _, state := range states {
+				scenarios(t, db, []scenario{{table + "/" + state, `UPDATE ` + table + ` SET state='` + state + `'`, want}})
+			}
+		}
+	}
+	// Something is on its way right now.
+	states("work_pending", map[string][]string{
+		"jobs": {"running"}, "worker_agent_updates": {"leased", "downloaded"}, "notification_outbox": {"sending"},
+	})
+	// What an ended job left behind stays undecided for its operator.
+	debris := map[string][]string{
 		"steps":                 {"intended", "unknown", "retry", "waiting"},
 		"worker_operations":     {"leased", "offered", "unknown"},
-		"worker_agent_updates":  {"queued", "leased", "downloaded", "unknown"},
-		"notification_outbox":   {"pending", "retrying", "sending", "unknown"},
 		"service_apply_journal": {"intended", "applied", "restart"},
-	} {
-		for _, state := range states {
-			scenarios(t, db, []scenario{{table + "/" + state, `UPDATE ` + table + ` SET state='` + state + `'`, "work_pending"}})
+	}
+	for _, state := range []string{"succeeded", "failed", "cancelled", "needs_attention"} {
+		exec(t, db, `UPDATE jobs SET state=?`, state)
+		t.Run(state, func(t *testing.T) { states("", debris) })
+	}
+	states("", map[string][]string{"worker_agent_updates": {"queued", "unknown"}, "notification_outbox": {"pending", "retrying", "unknown"}})
+	// A waiting job reads such an outcome back on its next turn, so let it.
+	exec(t, db, `UPDATE jobs SET state='queued'`)
+	debris["steps"] = []string{"intended", "unknown"}
+	t.Run("queued", func(t *testing.T) {
+		states("work_pending", debris)
+		scenarios(t, db, []scenario{
+			{"waiting", `UPDATE steps SET state='waiting',outcome='waiting'`, ""},
+			{"retry", `UPDATE steps SET state='retry',outcome='failed_retryable'`, ""},
+			{"retry unknown", `UPDATE steps SET state='retry',outcome='unknown'`, "work_pending"},
+		})
+	})
+}
+
+// Every entry names its record, so an administrator knows what to act on.
+func TestListUnfinished(t *testing.T) {
+	db, _ := fixture(t)
+	exec(t, db, `INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES
+		('b','deploy','b','consumer','c','running',1,1,1),('a','inspect_host','a','host','h','queued',1,2,1),
+		('c','discovery_ct_poll','c','source','s','needs_attention',1,3,1);
+		INSERT INTO steps(job_id,seq,name,state,idempotency_key) VALUES('a',0,'read','unknown','a'),('c',0,'poll','unknown','c')`)
+	list := func(limit int) []Unfinished {
+		t.Helper()
+		tx := transaction(t, db)
+		defer tx.Rollback()
+		out, err := ListUnfinished(t.Context(), tx, limit)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return out
+	}
+	want := []Unfinished{{WorkRunning, "b", "b", "deploy"}, {WorkUnconfirmed, "a", "a", "inspect_host"}}
+	if got := list(10); !slices.Equal(got, want) {
+		t.Fatalf("unfinished work %v, want %v", got, want)
+	}
+	if got := list(1); !slices.Equal(got, want[:1]) {
+		t.Fatalf("limited list %v", got)
 	}
 }

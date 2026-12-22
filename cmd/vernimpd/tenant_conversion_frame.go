@@ -17,7 +17,6 @@ import (
 type conversionRequest struct {
 	Launch            app.TenantLaunch
 	Admin, Name, Cold string
-	UsedLocal         bool
 }
 
 func conversionField(r io.Reader, limit uint32) ([]byte, error) {

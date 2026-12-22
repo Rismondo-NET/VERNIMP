@@ -31,6 +31,9 @@ func (l TenantLaunch) storage(cfg Config) splitRuntimeStore {
 	}
 }
 
+// ValidFor checks the launch's own fields and paths. It reads no evidence.
+func (l TenantLaunch) ValidFor(cfg Config, version string) bool { return l.validFor(cfg, version) }
+
 func (l TenantLaunch) validFor(cfg Config, version string) bool {
 	if version == "" || l.Version != version || l.Installation == "" ||
 		cfg.KEKVersion > 1 || l.Enrollment == [32]byte{} || (l.First != "") == (l.Previous != [32]byte{}) ||
@@ -54,7 +57,10 @@ func (l TenantLaunch) CheckLaunch(ctx context.Context, cfg Config, clk clock.Clo
 	if l.First != "" {
 		return l.CheckFirst(ctx, cfg, clk)
 	}
-	return l.CheckRestart(ctx, cfg, clk)
+	// CheckRestart demands that every tenant is intact. A start also accepts a
+	// recovered stop and keeps a tenant that fails its checks closed.
+	_, err := l.checkIsolated(ctx, cfg, clk, l.Previous)
+	return err
 }
 
 func (l TenantLaunch) open(ctx context.Context, cfg Config, opt Options) (*App, error) {
@@ -64,10 +70,16 @@ func (l TenantLaunch) open(ctx context.Context, cfg Config, opt Options) (*App, 
 	}
 	s := l.storage(cfg)
 	if l.First == "" {
+		if opt.live != nil {
+			return l.startIsolated(ctx, cfg, opt)
+		}
 		return s.start(ctx, cfg, opt, l.Previous)
 	}
 	request, err := s.readFirstStart(ctx, l.First)
 	if err != nil {
+		return nil, tenancy.ErrUnavailable
+	}
+	if opt.live != nil && s.firstProgress(ctx, request, l.Version) != nil {
 		return nil, tenancy.ErrUnavailable
 	}
 	opt.initial = request
@@ -82,11 +94,13 @@ func (l TenantLaunch) Serve(ctx context.Context, cfg Config, opt Options, listen
 	if listen == nil || opt.Split || tenantOfflineKey(cfg.KEKFile) {
 		return digest, false, tenancy.ErrUnavailable
 	}
-	if cfg.KEKFile == TenantServiceKey {
-		opt.live = &liveCheckpoint{}
-	}
+	opt.live = &liveCheckpoint{}
 	opt.Split = true
 	a, err := l.open(ctx, cfg, opt)
+	if err != nil && err != tenancy.ErrUnavailable && opt.Log != nil {
+		// Only a fault with a fixed, secret-free explanation is logged.
+		opt.Log.Error("the tenant service did not start", "reason", err.Error())
+	}
 	if err != nil || ctx.Err() != nil || a == nil || a.initialPair == nil || a.initialPair.storage != l.storage(cfg) || a.initialPair.runtimeParent != l.Previous {
 		return digest, false, tenancy.ErrUnavailable
 	}

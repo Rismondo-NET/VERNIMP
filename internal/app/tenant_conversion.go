@@ -21,7 +21,6 @@ type TenantWriter func(ctx context.Context, attemptID string) (io.WriteCloser, i
 type LocalConversion struct {
 	directory                 bool
 	Admin, Name, Source, Cold string
-	UsedLocal                 bool
 	Deadline                  time.Time
 }
 
@@ -54,7 +53,7 @@ func (l TenantLaunch) convert(ctx context.Context, cfg Config, opt Options, c Lo
 		return tenancy.ErrUnavailable
 	}
 	r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, installation: l.Installation, version: l.Version,
-		admin: c.Admin, name: c.Name, directory: c.directory, usedLocal: c.UsedLocal, anchors: cfg.IssuingCAAnchors, clock: opt.Clock}
+		admin: c.Admin, name: c.Name, directory: c.directory, clock: opt.Clock}
 	s := l.storage(cfg)
 	var first splitFlipPath
 	var records, external splitFlipPath

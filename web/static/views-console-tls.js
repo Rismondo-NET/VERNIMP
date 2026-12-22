@@ -37,7 +37,7 @@
   // Suggestions are optional in general certificate inventory. The setup
   // screen itself always reloads the allowed names and the actual listener.
   async function suggestions() {
-    if (!admin()) return [];
+    if (!admin() || V.ui.inTenant()) return [];
     try { return dnsNames((await api.call('consoleNames')).names).map(n => n.name); }
     catch (error) {
       if (error.status === 401 || error.updateHold) throw error;

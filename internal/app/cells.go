@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"net"
@@ -15,9 +16,11 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn/entraid"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/cellpath"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/edge"
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
@@ -33,7 +36,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
-const cellUnavailable = "tenant_unavailable"
+const cellUnavailable = cause.TenantUnavailable
 
 // Split startup never creates a file, installs a migration, or establishes a
 // new proof. Those are decisions of the offline provisioning/activation step.
@@ -213,6 +216,12 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	}
 	publicURL := effectiveConsoleURL(cfg, defaultURL, selected, saved)
 	a.API = &httpapi.Server{Service: a.Service, Auth: p.Auth, Audit: p.Audit, Clock: opt.Clock, Log: opt.Log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, PublicURL: publicURL, MigratedConsole: a.initialPair != nil}
+	if err := a.wireInstallation(opt, publicURL); err != nil {
+		return err
+	}
+	recovery := a.recoverer(v, opt.Clock, p.Auth)
+	recovery.peer = a.admitPeer
+	a.API.RecoverAdmin = recovery.recover
 	a.API.MetricsScrape = metrics.Process(db, opt.Clock, p.Audit, a.API.RefuseMetrics)
 	a.API.MessageHint = func(id string) (string, error) {
 		digest, err := v.MAC("notification tenant hint v1", []byte(id))
@@ -234,15 +243,21 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	}
 	var cells []*tenancy.Cell
 	for _, row := range rows {
+		if reason := a.tenantRefusal(row.ID); reason != "" {
+			if err := p.Audit.RaiseAlert(ctx, db.SQL(), "tenant", row.ID, cellUnavailable, reason); err != nil {
+				return err
+			}
+			continue
+		}
 		if row.State != "active" {
 			continue
 		}
 		child, err := a.openCell(ctx, opt, cfg, instance, row, envs, scan, defaultURL, publicURL)
 		if err != nil {
-			if a.initialPair != nil {
+			if a.initialPair != nil && !a.closeTenant(ctx, row) {
 				return tenancy.ErrUnavailable
 			}
-			if err := p.Audit.RaiseAlert(ctx, db.SQL(), "tenant", row.ID, cellUnavailable, "The tenant failed its startup checks. Check the database, key and audit head, then restart the service."); err != nil {
+			if err := p.Audit.RaiseAlert(ctx, db.SQL(), "tenant", row.ID, cellUnavailable, tenantStartFailed); err != nil {
 				return err
 			}
 			continue
@@ -271,6 +286,7 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 		a.API.TenantRestore = a.restoreTenant
 	}
 	a.API.SessionCell = a.admitSession(edge.Sessions(a.registry))
+	a.API.PeerCell = a.admitPeer
 	if a.initialPair != nil {
 		provider := &entraid.Client{Guard: &netguard.Guard{LoopbackForTests: opt.LoopbackForTests}, Clock: opt.Clock}
 		a.API.ConvertedSignIn = a.signInConverted
@@ -278,6 +294,9 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 		if !a.API.SignIn.ConvertedDirectory(ctx) {
 			a.API.SplitSAML = a.signInPlatformSAML
 		}
+	}
+	if err := a.settleInstallation(ctx); err != nil {
+		return err
 	}
 	return a.writeAnchor(ctx)
 }
@@ -352,6 +371,11 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 	if err := audit.CheckTenantHead(ctx, p.DB.SQL(), row.ID, db.SQL()); err != nil {
 		return nil, tenancy.ErrUnavailable
 	}
+	if row.Default {
+		if err := erasure.Adopt(ctx, db, erasure.Owner{Instance: instance, Vault: p.Keys.Vault}, v, b.Audit); err != nil {
+			return nil, tenancy.ErrUnavailable
+		}
+	}
 	if err := b.wireCell(ctx, opt, envs, scan, defaultURL, publicURL); err != nil {
 		return nil, err
 	}
@@ -371,6 +395,18 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 		return nil, err
 	}
 	b.Service.Notifications.SetMessageHint(hint)
+	b.Service.Addresses = &store.TenantAddresses{Platform: p.DB, Cell: db, TenantID: row.ID, Available: c.Available, Now: opt.Clock.Now}
+	b.API.Addresses = b.Service.Addresses
+	if err := b.Service.Addresses.Repair(ctx); err != nil {
+		return nil, tenancy.ErrUnavailable
+	}
+	if err := p.Auth.ReconcileTenantUsers(ctx, authn.TenantDatabase{ID: row.ID, DB: db, Audit: b.Audit,
+		ApproverChanged: func(ctx context.Context, tx *sql.Tx, actor, user string, lost bool) error {
+			_, err := b.Approvals.ApproverChanged(ctx, tx, actor, user, lost)
+			return err
+		}}); err != nil {
+		return nil, tenancy.ErrUnavailable
+	}
 	// Inbound ACME owns a nonce key and validation queue in this cell only.
 	b.API.Enrollment = b.Service.EnableEnrollment(publicURL, cfg.ACMEValidationResolvers, cfg.ACMEGrantWarningDays)
 	if err := a.enableCellSCEP(ctx, b, row.ID, publicURL, cfg.ACMEGrantWarningDays); err != nil {
@@ -378,6 +414,9 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 	}
 	if err := b.reconcileCell(ctx); err != nil {
 		return nil, err
+	}
+	if row.Default {
+		b.Deployer.Local, b.API.ConsoleNames = consoleHost{a, b}, a.ConsoleNames
 	}
 	if err := b.writeAnchor(ctx); err != nil || !c.Available() {
 		return nil, tenancy.ErrUnavailable
@@ -493,6 +532,7 @@ func (a *App) registerAll(ctx context.Context, s *processwork.Scheduler, interva
 	}
 	g := s.Group(ctx)
 	g.Every("anchor", anchorEvery, anchorEvery, a.anchorPass)
+	g.Every("installation", 0, interval, a.installationPass)
 	var stops []func()
 	for _, b := range a.splitCells {
 		stops = append(stops, b.registerBackground(ctx, s, interval))

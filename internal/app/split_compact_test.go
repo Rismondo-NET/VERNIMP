@@ -22,8 +22,7 @@ func testCompactOriginal(t *testing.T, a splitBackupAttempt, dir string, w split
 		}
 	}
 	changed := *anchor
-	changed.raw = append([]byte(nil), anchor.raw...)
-	changed.raw[0] ^= 1
+	changed.digest[0] ^= 1
 	refuse(&changed, w)
 	wrongWitness := w
 	wrongWitness.PlatformInventoryMAC[0] ^= 1

@@ -37,9 +37,9 @@
   const read = (name, params) => api.call(name, { params }).catch(() => null);
   async function load(state, selection = {}) {
     const active = steps.find((step) => state.step === step.id);
-    const reads = active.id === 'review'
+    const reads = (active.id === 'review'
       ? ['health', 'backupStatus', 'signInConfig', 'caProfiles', 'dnsProfiles', 'consumers', 'certificates', 'notificationChannels', 'mcpSettings']
-      : [...(active.reads || [])];
+      : [...(active.reads || [])]).filter((name) => !ui.inTenant() || !['backupStatus', 'signInConfig', 'ldapConfig'].includes(name));
     if (reads.includes('mcpSettings') && api.ENDPOINTS.productionAgentUpdates) reads.push('productionAgentUpdates');
     const values = Object.fromEntries(await Promise.all(reads.map(async (name) => [name, await read(name)])));
     if (active.id === 'sources') {
@@ -258,11 +258,11 @@
           ['Server clock', html`${checkedAt(health?.serverTime)}<small>${offset
             ? `Recorded difference from a CA: ${offset.seconds} s. Check that the host reports time synchronisation.`
             : 'No CA clock comparison is recorded. Check time synchronisation on the host.'} Run <code>timedatectl show -p NTPSynchronized</code>.</small>`],
-          ['Backup archive', manual?.lastResult?.outcome === 'unconfirmed'
+          ui.inTenant() ? ['Backup archive', 'Backups cover the whole installation. The server administrator exports them while the service is stopped.'] : ['Backup archive', manual?.lastResult?.outcome === 'unconfirmed'
             ? html`<strong>Last manual backup unconfirmed.</strong><small>Choose Open Backup to check the archive and audit history before starting another backup.</small>`
             : html`${backup ? html`${backup.authenticated ? 'Verified backup' : 'Recorded backup'} at ${checkedAt(backup.createdAt)}` : backupStatus ? 'No backup recorded' : 'Backup status unavailable'}<small>${manual?.state === 'ready' && 'Choose Open Backup, then Back up now to create a local archive. '}Copy the archives and configuration off the host. Store the key separately as described in the runbook.</small>`],
           ['External heartbeat', enabled(monitoringStatus?.heartbeat.enabled)],
-          ['Prometheus metrics', enabled(monitoringStatus?.metrics.enabled)],
+          ...(ui.inTenant() ? [] : [['Prometheus metrics', enabled(monitoringStatus?.metrics.enabled)]]),
         ])}</div>
         <div>
           <h3>2. Check console HTTPS and trust</h3>
@@ -285,9 +285,10 @@
   }
 
   function signIn({ signInConfig: config, ldapConfig }) {
-    return html`${section('1. Console address', html`<code class="break" id="setup-console-origin">${signInOrigin(config) || 'Unavailable'}</code>`,
+    return html`${ui.inTenant() ? section('Sign-in for the whole installation',
+      'The server administrator manages the console address and the sign-in provider. In this tenant, you decide who gets which role.', '') : html`${section('1. Console address', html`<code class="break" id="setup-console-origin">${signInOrigin(config) || 'Unavailable'}</code>`,
       html`<p>This is the address used for sign-in. In Console address, set up HTTPS for the console, API and MCP, choose the agent link or change the server address.</p>${links(['Console address', '#settings/address'])}`)}
-      ${config ? V.views['settings-signin'].render({ ...config, ldapConfig }, { embedded: true }) : html`<p>Could not load the sign-in settings. You can continue with local sign-in.</p>`}
+      ${config ? V.views['settings-signin'].render({ ...config, ldapConfig }, { embedded: true }) : html`<p>Could not load the sign-in settings. You can continue with local sign-in.</p>`}`}
       ${section('Teams', html`<p>Assign local users and directory groups permission to read or manage a team's certificates and consumers.</p>`,
         links(['Open Teams', '#settings/teams']))}
       ${section('Requesters', html`<p>Choose the Requester role for local users or directory groups that need My requests and New request.</p>`,
@@ -417,7 +418,7 @@
     const standing = approvals?.approvals.filter((item) => item.kind === 'standing' && item.state === 'active');
     const agentModes = { automatic: 'Automatic', manual: 'Manual', off: 'Off' };
     return html`${section('1. Review renewal and rollback',
-      'Choose how often VERNIMP retries and when it warns you, including the maximum backup age. Turn automatic rollback off if an operator will handle every failed verification.',
+      `Choose how often VERNIMP retries and when it warns you${ui.inTenant() ? '' : ', including the maximum backup age'}. Turn automatic rollback off if an operator will handle every failed verification.`,
       policy ? editor('policy', 'Edit renewal policy') : html`<p>Could not load the renewal policy.</p>`)}
       ${section('2. Choose how long expired certificates stay',
       'Set a number of days for each environment, or keep everything without limit. Production stays without limit until you set a period and confirm it. The latest version of an active certificate is never deleted.',
@@ -426,7 +427,7 @@
       ${definitions([
         ['Agent updates', api.ENDPOINTS.productionAgentUpdates
           ? html`Production default ${agentModes[productionAgentUpdates?.default] || 'unavailable'}.
-            Choose Automatic, Manual or Off in Platform updates. For lab and staging, the automatic switch is under Hosts.`
+            Choose Automatic, Manual or Off in ${ui.inTenant() ? 'Agent updates' : 'Platform updates'}. For lab and staging, the automatic switch is under Hosts.`
           : 'Agent update policies become available with the agent updates feature.'],
         ['MCP access', enabled(mcp?.enabled)],
         ['MCP console approvals for lab and staging', enabled(mcp?.labApprovalRequired)],
@@ -436,16 +437,16 @@
       <p>Use the MCP settings to switch access or either approval requirement off. Open a certificate to approve unattended renewal for the actions and bindings you choose. Standing approvals have no end date by default. You can set an end date, revoke the approval or pause renewal.</p>
       <p>Set the review period for replaced certificates that are still on devices under Certificate retention on devices. Under Cleanup, you can also choose how long old job records stay. In <a href="#settings/users">Settings → Users</a>, use Certificate requests to allow or block submissions and approvals. Automatic review requires matching rules in the server configuration.</p>
       ${links(['Certificate retention on devices', '#consumers/retention'], ['Cleanup', '#settings/cleanup'], ['Customer report sender', '#settings/reports'], ['Open certificates', '#certificates'], ['Discovery networks and expiry warning', '#discovery/sources'], ['MCP access and approval settings', '#settings/mcp'], ['Review standing approvals', '#approvals'],
-        ['Platform update schedule and repository access', '#settings/updates'], ...(api.ENDPOINTS.productionAgentUpdates ? [['Hosts', '#hosts']] : []))}`)}`;
+        ui.inTenant() ? ['Production agent updates', '#settings/updates'] : ['Platform update schedule and repository access', '#settings/updates'], ...(api.ENDPOINTS.productionAgentUpdates ? [['Hosts', '#hosts']] : []))}`)}`;
   }
 
   function review(state, values) {
     const deferred = steps.filter((step) => state.steps[step.id] === 'deferred');
     const details = {
       administrator: 'Administrator access',
-      platform: values.backupStatus?.manualBackup?.lastResult?.outcome === 'unconfirmed' ? 'Last manual backup unconfirmed'
+      platform: ui.inTenant() ? 'Managed on the server' : values.backupStatus?.manualBackup?.lastResult?.outcome === 'unconfirmed' ? 'Last manual backup unconfirmed'
         : values.backupStatus ? (values.backupStatus.lastBackup ? 'Backup recorded' : 'No backup recorded') : 'Backup status unavailable',
-      signin: signInOrigin(values.signInConfig) || 'Sign-in address unavailable',
+      signin: ui.inTenant() ? 'Managed on the server' : signInOrigin(values.signInConfig) || 'Sign-in address unavailable',
       sources: inventory(values.caProfiles?.caProfiles),
       dns: inventory(values.dnsProfiles?.dnsProfiles),
       targets: inventory(values.consumers?.consumers),
@@ -456,7 +457,7 @@
       ${firstDelivery(values)}
       <h3>1. Review your settings</h3>
       ${definitions(steps.filter((step) => step.href).map(({ id, label, href }) => [
-        html`<a href="${href}">${label}</a>`, details[id],
+        ui.settingLink(href, label), details[id],
       ]))}
       <p id="setup-deferred"><strong>Deferred during the guide</strong> ${deferred.length ? deferred.map((step) => step.label).join(', ') : 'None'}</p>
       <h3>2. Finish and open Overview</h3><p>Finishing records your progress and opens Overview. It issues no certificates, starts no deliveries and changes no targets.</p>`;
@@ -524,7 +525,7 @@
         <p class="setup-rail-note">Reviewed means you visited the step. Check each service separately.</p>
       </section>
       <section class="panel setup-panel" aria-labelledby="setup-heading">
-        <h2 id="setup-heading" tabindex="-1">${active.heading}</h2>
+        <h2 id="setup-heading" tabindex="-1">${active.id === 'signin' && ui.inTenant() ? 'Review who can sign in' : active.heading}</h2>
         ${content(data)}
         <p class="error-text" id="setup-error" role="alert" tabindex="-1" hidden></p>
         <p id="setup-status" role="status"></p>

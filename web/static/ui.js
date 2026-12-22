@@ -28,9 +28,12 @@
   const html = (strings, ...values) =>
     new Markup(strings.reduce((out, part, i) => out + part + toText(values[i]), ''));
   const put = (element, markup) => {
-    element.innerHTML = toText(markup);
+    const text = toText(markup);
+    element.innerHTML = text;
     // Approval previews and results also replace the dialog body in place.
-    if (element.id === 'modal-body' && V.app?.session?.activeTenantId)
+    // A dialog about the whole installation names that itself. User text is escaped
+    // and cannot contain this tag.
+    if (element.id === 'modal-body' && V.app?.session?.activeTenantId && !text.includes('<span data-installation>'))
       $('#modal-title', element)?.append(` · Tenant: ${V.app.session.activeTenantId}`);
   };
   let uid = 0;
@@ -246,6 +249,14 @@
   // A combined installation has no tenant in the session. An active local or Microsoft Entra administrator can convert it.
   const canConvertTenants = () => !tenantDirectoryReadOnly() && !V.app?.session?.activeTenantId && !!V.app?.session?.user &&
     V.app.session.user.role === 'admin' && ['local', 'entra'].includes(V.app.session.user.source) && !V.app.expired && !V.app.tenantClosed && !V.api.isSample();
+  // In tenant mode these pages would act on the whole installation. The server refuses them to every tenant session
+  // (internal/httpapi/console_tenant_test.go compares the two), so nothing may lead there.
+  const SERVER_SETTINGS = ['address', 'backup', 'signin'];
+  const inTenant = () => !!V.app?.session?.activeTenantId;
+  const settingOpen = (key) => !inTenant() || !SERVER_SETTINGS.includes(key);
+  const hrefOpen = (href) => settingOpen(/^#settings\/([a-z]+)/.exec(href || '')?.[1]);
+  /** A link to a settings page, or only its words where that page is not available. */
+  const settingLink = (href, label, otherwise = label) => hrefOpen(href) ? html`<a href="${href}">${label}</a>` : otherwise;
   /** Whether the signed-in role may take an action level: read, deploy (operator) or manage (admin). */
   const may = (level) => (!tenantDirectoryReadOnly() || level === 'read') && RANK[role()] >= RANK[NEEDS[level]];
   const ROLE_NAMES = { admin: 'Administrator', operator: 'Operator', viewer: 'Viewer', scoped: 'Team access only', requester: 'Requester' };
@@ -273,7 +284,7 @@
       ><span class="reason" id="${id}">${reason}</span></span
     >`;
   }
-  const linkButton = (label, href, tone = '') => html`<a class="button ${tone}" href="${href}">${label}</a>`;
+  const linkButton = (label, href, tone = '') => hrefOpen(href) ? html`<a class="button ${tone}" href="${href}">${label}</a>` : '';
   // Keep the everyday action visible. Native popovers support Enter, Space and Escape.
   const rowMenu = (id, name, visible, hidden) => html`${visible}
     <button type="button" popovertarget="${id}" aria-label="More actions for ${name}">More</button>
@@ -504,6 +515,6 @@
     $, html, put, escape, Markup, nextId, clock, day, span, durationWords, date, dateTime, utcText, when, ago, agoText, chip, environment, rememberFocus,
     ENVIRONMENTS, CERTIFICATE_STATES, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
     expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, empty, facts, panel, table, fit, slug,
-    may, tenantDirectoryReadOnly, canManageTenants, canConvertTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
+    may, inTenant, settingOpen, hrefOpen, settingLink, tenantDirectoryReadOnly, canManageTenants, canConvertTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
   };
 })();

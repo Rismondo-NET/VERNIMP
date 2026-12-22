@@ -41,7 +41,7 @@ func TestSplitLocalReview(t *testing.T) {
 			id := a.InstanceID(ctx)
 			splitCheck(t, a.Close())
 			r := splitLocalReview{database: s.cfg.Database, keyFile: s.cfg.KEKFile, installation: id,
-				version: "0.1.37", admin: session.User.ID, name: "Example", usedLocal: used, clock: s.clk}
+				version: "0.1.37", admin: session.User.ID, name: "Example", clock: s.clk}
 			deadline := s.clk.Now().Add(time.Minute)
 			anchor := r.database + ".audit-anchor"
 			read := func(path string) []byte {
@@ -62,9 +62,6 @@ func TestSplitLocalReview(t *testing.T) {
 				return nil
 			}
 			wrong := r
-			wrong.usedLocal = !used
-			refuse(wrong.review(ctx, session.Token, deadline, never))
-			wrong = r
 			wrong.installation = store.NewID("inst")
 			refuse(wrong.review(ctx, session.Token, deadline, never))
 			refuse(r.review(ctx, store.NewID("test"), deadline, never))
@@ -137,6 +134,9 @@ func TestSplitLocalReview(t *testing.T) {
 	}
 }
 
+// What a person allowed for the length of a session, such as installing without
+// another question, says nothing about a conversion. It neither replaces the
+// fresh confirmation nor stands in its way.
 func TestSplitLocalReviewChoices(t *testing.T) {
 	t.Parallel()
 	password := store.NewID("test")
@@ -152,49 +152,10 @@ func TestSplitLocalReviewChoices(t *testing.T) {
 		splitCheck(t, a.Close())
 		r := splitLocalReview{database: s.cfg.Database, keyFile: s.cfg.KEKFile, installation: seed.installation,
 			version: "0.1.37", admin: seed.adminID, name: "Example", clock: s.clk}
-		reject := func() {
-			t.Helper()
-			err = r.review(ctx, session.Token, s.clk.Now().Add(time.Minute), func(splitrecovery.Plan) error {
-				t.Fatal("presented a login with extra confirmations")
-				return nil
-			})
-			if !errors.Is(err, tenancy.ErrUnavailable) {
-				t.Fatal("expected an ineligible login")
-			}
-		}
-		change := func(install, renewal, adoption bool) {
-			t.Helper()
-			db, e := store.OpenExisting(ctx, r.database)
-			splitCheck(t, e)
-			defer func() { splitCheck(t, db.Close()) }()
-			res, e := db.SQL().ExecContext(ctx, "UPDATE sessions SET order_install_confirm=?, renewal_confirm=?, host_adoption_confirm=?", install, renewal, adoption)
-			splitCheck(t, e)
-			if n, e := res.RowsAffected(); e != nil || n != 1 {
-				t.Fatal("session change was not applied")
-			}
-		}
-		if choice != (authn.LoginChoices{}) {
-			reject()
-			change(false, false, false)
-			reject() // Only the signed-in event retains the extra choice.
-			continue
-		}
-		change(true, false, false)
-		reject()
-		change(false, true, false)
-		reject()
-		change(false, false, true)
-		reject()
-		change(false, false, false)
-		splitCheck(t, r.review(ctx, session.Token, s.clk.Now().Add(time.Minute), func(splitrecovery.Plan) error { return nil }))
 		shown := 0
-		err = r.review(ctx, session.Token, s.clk.Now().Add(time.Minute), func(splitrecovery.Plan) error {
-			shown++
-			change(false, true, false)
-			return nil
-		})
-		if !errors.Is(err, tenancy.ErrUnavailable) || shown != 1 {
-			t.Fatal("session choice changed during review")
+		splitCheck(t, r.review(ctx, session.Token, s.clk.Now().Add(time.Minute), func(splitrecovery.Plan) error { shown++; return nil }))
+		if shown != 1 {
+			t.Fatal("plan not presented once")
 		}
 	}
 }

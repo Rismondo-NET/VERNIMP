@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"os"
@@ -117,13 +118,15 @@ func checkSplitRegistrationRollback(t *testing.T, source splitPreviewSource, aut
 			reader, err := store.OpenReadOnly(ctx, source.path)
 			splitCheck(t, err)
 			err = reader.Tx(ctx, func(tx *sql.Tx) error {
-				_, token, err := source.previewLocal(ctx, tx, p.AdminID, "Default", source.keys.Clock.Now().Add(time.Minute))
+				_, token, err := source.preview(ctx, tx, p.AdminID, "Default", source.keys.Clock.Now().Add(time.Minute))
 				defer token.Zero()
 				return err
 			})
 			splitCheck(t, reader.Close())
-			if !errors.Is(err, errLocalHistory) {
-				t.Fatal("new interactive preview after password denial")
+			// This writer does not extend the anchor, so the denial is a
+			// history that nothing outside the database confirms.
+			if !errors.Is(err, tenancy.ErrUnavailable) {
+				t.Fatal("previewed a history that is missing from the anchor")
 			}
 		}
 	}
@@ -143,8 +146,6 @@ func TestSplitRegisterReopen(t *testing.T) {
 type registerSite struct {
 	initializedSiteSeed
 	installation, adminID string
-	usedLocal             bool
-	anchors               authz.IssuingCAAnchors
 }
 
 func prepareRegisterSite(t *testing.T, password string) registerSite {
@@ -299,6 +300,7 @@ func (seed registerSite) exercise(t *testing.T, scenario, terminal string, passw
 			splitCheck(t, a.Auth.Logout(ctx, session.Token, session.User.ID))
 			session, err = a.Auth.Login(ctx, "admin", password, splitLoginSource)
 			splitCheck(t, err)
+			scenario = "prepare" // earlier sign-ins are ordinary history
 		}
 		splitCheck(t, a.Close())
 	}
@@ -317,7 +319,7 @@ func (seed registerSite) exercise(t *testing.T, scenario, terminal string, passw
 	load := func() splitPreviewSource {
 		ring, err := vault.Load(s.cfg.KEKFile, 1)
 		splitCheck(t, err)
-		return splitPreviewSource{path: path, installation: id, version: "0.1.37", keys: &keystore.Keystore{Vault: ring, Clock: s.clk}, usedLocal: seed.usedLocal, anchors: seed.anchors}
+		return splitPreviewSource{path: path, installation: id, version: "0.1.37", keys: &keystore.Keystore{Vault: ring, Clock: s.clk}}
 	}
 	source := load()
 	defer source.keys.Vault.Zero()
@@ -329,18 +331,7 @@ func (seed registerSite) exercise(t *testing.T, scenario, terminal string, passw
 	splitCheck(t, reader.Tx(ctx, func(tx *sql.Tx) error {
 		var e error
 		deadline := s.clk.Now().Add(time.Minute)
-		if password.Len() != 0 {
-			p, proof, e = source.previewLocal(ctx, tx, seed.adminID, "Default", deadline)
-			if scenario == "priorLogin" {
-				if !errors.Is(e, errLocalHistory) || proof.Len() != 0 {
-					return errors.New("interactive preview accepted prior login")
-				}
-				// Even a general projection proof must not bypass the writer.
-				p, proof, e = source.preview(ctx, tx, seed.adminID, "Default", deadline)
-			}
-		} else {
-			p, proof, e = source.preview(ctx, tx, seed.adminID, "Default", deadline)
-		}
+		p, proof, e = source.preview(ctx, tx, seed.adminID, "Default", deadline)
 		if e == nil && (crash || scenario == "prepare") {
 			anchor, e = pinSplitAnchor(ctx, tx, path)
 			if e == nil && (anchor.seq != p.H0.Seq || anchor.hash != p.H0.Hash) {
@@ -424,15 +415,8 @@ func (seed registerSite) exercise(t *testing.T, scenario, terminal string, passw
 				}
 			}}
 		}
-		if seed.usedLocal {
-			first := source
-			first.usedLocal = false
-			if _, err := first.registerLocal(ctx, auth, issuer, p, proof, session.Token, splitLoginSource, password, dir); !errors.Is(err, tenancy.ErrUnavailable) {
-				t.Fatal("first sign-in accepted an existing installation")
-			}
-		}
 		ref, err = source.registerLocal(ctx, auth, issuer, p, proof, session.Token, splitLoginSource, password, dir)
-		if scenario == "priorLogin" || scenario == "previewTeamDrift" || scenario == "previewManualDrift" || scenario == "staleAnchor" || scenario == "tornAnchor" || scenario == "blockedHandoff" || scenario == "expiredAfterHandoff" {
+		if scenario == "previewTeamDrift" || scenario == "previewManualDrift" || scenario == "staleAnchor" || scenario == "tornAnchor" || scenario == "blockedHandoff" || scenario == "expiredAfterHandoff" {
 			defer func() { splitCheck(t, writer.Close()) }()
 			var clean bool
 			splitCheck(t, writer.SQL().QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM split_attempts)
@@ -673,7 +657,7 @@ func (seed registerSite) exercise(t *testing.T, scenario, terminal string, passw
 						t.Fatal("foreign key file accepted")
 					}
 					raw, err := os.ReadFile(path + ".audit-anchor")
-					if err != nil || anchor.seq != p.H0.Seq || !bytes.Equal(raw, anchor.raw) {
+					if err != nil || anchor.seq != p.H0.Seq || sha256.Sum256(raw) != anchor.digest {
 						t.Fatal("key mismatch advanced the original anchor")
 					}
 					return
@@ -774,7 +758,7 @@ func (seed registerSite) exercise(t *testing.T, scenario, terminal string, passw
 					}
 				}
 				raw, err := os.ReadFile(path + ".audit-anchor")
-				if err != nil || !bytes.Equal(raw, anchor.raw) || anchor.seq != p.H0.Seq || anchor.hash != p.H0.Hash {
+				if err != nil || sha256.Sum256(raw) != anchor.digest || anchor.seq != p.H0.Seq || anchor.hash != p.H0.Hash {
 					t.Fatal("refusal changed the preview anchor")
 				}
 			}

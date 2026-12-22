@@ -100,6 +100,8 @@ func main() {
 		err = runInit(ctx, os.Args[2:], os.Stdout, os.Stderr)
 	case len(os.Args) > 2 && os.Args[1] == "audit" && os.Args[2] == "accept-head":
 		err = runAcceptHead(ctx, os.Args[3:], os.Stdout, os.Stderr)
+	case len(os.Args) > 2 && os.Args[1] == "admin" && os.Args[2] == "recover":
+		err = runAdminRecover(os.Args[3:], os.Stdout, os.Stderr, clock.Real())
 	default:
 		err = run(ctx, os.Args[1:], os.Stderr, nil)
 	}
@@ -162,6 +164,29 @@ func runAcceptHead(ctx context.Context, args []string, stdout, logs io.Writer) e
 	}
 	_, err = fmt.Fprintln(stdout, "The audit chain was accepted as it is: its head is stored as the new anchor and the alert is closed. The decision is in the audit log.")
 	return err
+}
+
+// runAdminRecover is `vernimpd admin recover`: a person with root access gets a
+// one-use code with which a local administrator can set a new password on the
+// console's sign-in page. The service keeps running.
+func runAdminRecover(args []string, stdout, logs io.Writer, clk clock.Clock) error {
+	flags := flag.NewFlagSet("vernimpd admin recover", flag.ContinueOnError)
+	flags.SetOutput(logs)
+	path := flags.String("config", "", "path of the configuration file (JSON)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *path == "" || flags.NArg() > 0 {
+		return fmt.Errorf("usage: vernimpd admin recover -config FILE")
+	}
+	if os.Geteuid() > 0 {
+		return errors.New("run this command as root")
+	}
+	cfg, err := app.LoadConfig(*path)
+	if err != nil {
+		return err
+	}
+	return app.IssueAdminRecovery(cfg, clk, cliActor(), stdout)
 }
 
 // cliActor names who ran a command on the host, for the audit log: the account,

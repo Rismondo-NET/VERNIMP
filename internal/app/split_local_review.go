@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"os"
@@ -9,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
@@ -26,9 +26,8 @@ type splitLocalReview struct {
 	directory                                bool
 	database, keyFile, installation, version string
 	admin, name                              string
-	usedLocal                                bool
-	anchors                                  authz.IssuingCAAnchors
 	clock                                    clock.Clock
+	since                                    audit.Head // optional: this head must be part of the history
 }
 
 // review owns the source lock through the operator interaction. No database
@@ -78,23 +77,25 @@ func (r splitLocalReview) withReview(ctx context.Context, token string, deadline
 	var proof vault.Secret
 	defer func() { proof.Zero() }()
 	var anchor splitAnchorPin
+	var slowest time.Duration
 	for pass := range 2 {
 		if !current() {
 			return tenancy.ErrUnavailable
 		}
+		began := r.clock.Now()
 		err = r.read(ctx, token, func(s splitPreviewSource, tx *sql.Tx) error {
 			if pass == 0 {
 				var e error
-				plan, proof, e = s.previewLocal(ctx, tx, r.admin, r.name, deadline)
+				plan, proof, e = s.preview(ctx, tx, r.admin, r.name, deadline)
 				if e != nil {
 					return e
 				}
-			} else if (!s.usedLocal && s.localHistory(ctx, tx, r.admin) != nil) || s.check(ctx, tx, plan, r.admin, proof) != nil {
+			} else if s.check(ctx, tx, plan, r.admin, proof) != nil {
 				return tenancy.ErrUnavailable
 			}
 			pin, e := pinSplitAnchor(ctx, tx, r.database)
 			if e != nil || !os.SameFile(pin.file, pins[2].file) || pin.seq != plan.H0.Seq || pin.hash != plan.H0.Hash ||
-				pass == 1 && !bytes.Equal(pin.raw, anchor.raw) {
+				pass == 1 && !pin.same(anchor) {
 				return tenancy.ErrUnavailable
 			}
 			anchor = pin
@@ -103,11 +104,20 @@ func (r splitLocalReview) withReview(ctx context.Context, token string, deadline
 		if err != nil || !current() || plan.CheckWindow(r.clock.Now()) != nil {
 			return tenancy.ErrUnavailable
 		}
+		slowest = max(slowest, r.clock.Now().Sub(began))
 		if pass == 0 && present(plan) != nil {
 			return tenancy.ErrUnavailable
 		}
 	}
 	if proceed != nil {
+		if !splitWindowFits(slowest, pins[0].file.Size(), deadline.Sub(r.clock.Now())) {
+			return tenancy.ErrUnavailable
+		}
+		// Without space for the backup and its rehearsal the service would stay
+		// stopped after the admission.
+		if short, err := splitSpaceShort(r.database, freeBytes); err != nil || len(short) != 0 {
+			return tenancy.ErrUnavailable
+		}
 		return proceed(plan, proof, &anchor, current)
 	}
 	return nil
@@ -131,7 +141,7 @@ func (r splitLocalReview) readSource(ctx context.Context, visit func(splitPrevie
 		}
 	}()
 	source := splitPreviewSource{path: r.database, installation: r.installation, version: r.version,
-		keys: &keystore.Keystore{Vault: key, Clock: r.clock}, directory: r.directory, usedLocal: r.usedLocal, anchors: r.anchors}
+		keys: &keystore.Keystore{Vault: key, Clock: r.clock}, directory: r.directory}
 	return db.Tx(ctx, func(tx *sql.Tx) error {
 		return visit(source, tx)
 	})
@@ -148,6 +158,9 @@ func (r splitLocalReview) read(ctx context.Context, token string, visit func(spl
 		if ok, e := auth.ConfirmationSessionValid(ctx, tx, token, user); e != nil || !ok {
 			return tenancy.ErrUnavailable
 		}
+		if r.since != (audit.Head{}) && audit.CheckSnapshot(ctx, tx, r.since.Seq, r.since.Hash) != nil {
+			return tenancy.ErrUnavailable
+		}
 		return visit(source, tx)
 	})
 }
@@ -156,7 +169,7 @@ func (r splitLocalReview) read(ctx context.Context, token string, visit func(spl
 // The terminal path always requires a local administrator and password.
 func (s splitPreviewSource) matchesConversionSource(user store.User) bool {
 	if s.directory {
-		return s.usedLocal && authn.UserSource(user) == authn.SourceDirectory
+		return authn.UserSource(user) == authn.SourceDirectory
 	}
 	return authn.UserSource(user) == authn.SourceLocal
 }

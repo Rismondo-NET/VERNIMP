@@ -2,7 +2,6 @@ package splitrecovery
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -102,41 +101,66 @@ func refuseProjection(t *testing.T, ctx context.Context, tx *sql.Tx, v *vault.Va
 	}
 }
 
+// The new platform file starts with these tables and no others. A migration
+// that adds a table or a column fails here, by name and with what is needed.
 func TestPlatformInventoryMACSchema(t *testing.T) {
 	db, _, _ := projectionFixture(t)
 	tx := projectionReader(t, db)
-	seen := map[string]bool{"sqlite_sequence": true}
-	var key [sha256.Size]byte
-	defer clear(key[:])
-	_, err := rand.Read(key[:])
-	projectionOK(t, err)
-	h := hmac.New(sha256.New, key[:])
+	tables, directoryEmpty := preparingInventoryTables(true)
+	described, empty := map[string]projectionTable{}, map[string]bool{}
+	for _, table := range tables {
+		if _, twice := described[table.name]; twice {
+			t.Errorf("%s is described twice", table.name)
+		}
+		described[table.name] = table
+	}
+	for _, name := range strings.Fields(preparingEmpty) {
+		if empty[name] {
+			t.Errorf("%s is listed twice in preparingEmpty", name)
+		}
+		empty[name] = true
+	}
 	for _, table := range preparingTables() {
-		if seen[table.name] || !table.write(t.Context(), tx, h) {
-			t.Fatalf("invalid descriptor for %s", table.name)
+		if empty[table.name] {
+			t.Errorf("%s is described and listed in preparingEmpty", table.name)
 		}
-		seen[table.name] = true
 	}
-	for _, table := range strings.Fields(preparingEmpty) {
-		if seen[table] {
-			t.Fatalf("duplicate table %s", table)
+	for _, name := range directoryEmpty {
+		if _, both := described[name]; both {
+			t.Errorf("%s is described and required empty", name)
 		}
-		seen[table] = true
 	}
-	rows, err := tx.QueryContext(t.Context(), `SELECT name FROM main.sqlite_schema WHERE type='table'`)
-	projectionOK(t, err)
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		projectionOK(t, rows.Scan(&name))
-		if !seen[name] {
-			t.Fatalf("unclassified schema table %s", name)
+	for _, name := range schemaTables(t, tx) {
+		if name == "sqlite_sequence" {
+			continue
 		}
-		delete(seen, name)
+		table, ok := described[name]
+		if !ok {
+			if !empty[name] {
+				t.Errorf("%s is new: list it in preparingEmpty, or describe it in preparingTables if a migration seeds it", name)
+			}
+			delete(empty, name)
+			continue
+		}
+		delete(empty, name)
+		delete(described, name)
+		// The platform file may require a value where the schema allows none.
+		required := strings.NewReplacer("?", "")
+		if want := schemaDescriptor(t, tx, name); required.Replace(table.fields) != required.Replace(want.fields) || table.order != strings.NewReplacer(`s."`, "", `"`, "").Replace(want.order) {
+			t.Errorf("the platform descriptor of %s needs the columns\n%s", name, want.fields)
+		}
 	}
-	projectionOK(t, rows.Err())
-	if len(seen) != 0 {
-		t.Fatal("missing schema table")
+	for name := range described {
+		t.Errorf("%s is described, but no migration creates it", name)
+	}
+	for name := range empty {
+		t.Errorf("preparingEmpty names %s, which no migration creates", name)
+	}
+	h := sha256.New()
+	for _, table := range preparingTables() {
+		if !table.write(t.Context(), tx, h) {
+			t.Errorf("the descriptor of %s is not accepted", table.name)
+		}
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
@@ -66,11 +65,12 @@ func (l TenantLaunch) RecoverCheckpoint(ctx context.Context, cfg Config, clk clo
 	if !current() {
 		return zero, tenancy.ErrUnavailable
 	}
-	// Recover WAL into isolated copies first. A receded database, stale
-	// anchor or changed committed frame must fail before touching originals.
+	// Compare the committed pages, WAL included, without changing a file. A
+	// receded database, stale anchor or changed committed frame must fail
+	// before touching originals.
 	for i, item := range stopped.Files {
 		path, e := stopped.path(i)
-		if e != nil || !item.checkCrashCopy(ctx, path) {
+		if e != nil || !item.matchesCrash(ctx, path) {
 			return zero, tenancy.ErrUnavailable
 		}
 	}
@@ -103,41 +103,39 @@ func (l TenantLaunch) RecoverCheckpoint(ctx context.Context, cfg Config, clk clo
 }
 
 func noCrashConflict(path string) bool {
-	for _, suffix := range []string{"-journal", ".erasures"} {
-		if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
-			return false
-		}
+	if _, ok := splitLedgerFile(path); !ok {
+		return false
 	}
-	return true
+	_, err := os.Lstat(path + "-journal")
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func safeCrashFiles(path string) bool {
 	if !noCrashConflict(path) {
 		return false
 	}
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		p := path + suffix
-		st, err := os.Lstat(p)
-		if suffix != "" && errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil || !st.Mode().IsRegular() || st.Size() > 64<<20 {
-			return false
-		}
-		f, err := os.Open(p)
-		if err != nil {
-			return false
-		}
-		info, e := f.Stat()
-		ok := e == nil && os.SameFile(st, info) && instancelock.OfflineFileMatches(p, f)
-		if f.Close() != nil || !ok {
-			return false
-		}
-	}
-	return true
+	return safeCrashFile(path, false) && safeCrashFile(path+"-wal", true) && safeCrashFile(path+"-shm", true)
 }
 
-func (item stoppedDatabase) checkCrashCopy(ctx context.Context, path string) (ok bool) {
+// safeCrashFile accepts a regular file with this one name.
+func safeCrashFile(path string, optional bool) bool {
+	st, err := os.Lstat(path)
+	if optional && errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	info, e := f.Stat()
+	ok := e == nil && os.SameFile(st, info) && instancelock.OfflineFileMatches(path, f)
+	return f.Close() == nil && ok
+}
+
+func (item stoppedDatabase) matchesCrash(ctx context.Context, path string) bool {
 	if ctx.Err() != nil || !safeCrashFiles(path) {
 		return false
 	}
@@ -150,36 +148,15 @@ func (item stoppedDatabase) checkCrashCopy(ctx context.Context, path string) (ok
 	if err != nil || hash != item.Anchor {
 		return false
 	}
-	tmp, err := os.MkdirTemp(filepath.Dir(path), ".vernimp-recovery-")
+	if ledger, err := closedLedger(path); err != nil || ledger != item.Ledger {
+		return false
+	}
+	db, err := (&tenantCheck{}).open(ctx, path)
 	if err != nil {
 		return false
 	}
-	dst := filepath.Join(tmp, "image.db")
-	defer func() {
-		for _, p := range []string{dst + "-shm", dst + "-wal", dst} {
-			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-				ok = false
-			}
-		}
-		if os.Remove(tmp) != nil {
-			ok = false
-		}
-	}()
-	for _, suffix := range []string{"", "-wal"} {
-		src := path + suffix
-		st, err := os.Lstat(src)
-		if suffix != "" && (errors.Is(err, os.ErrNotExist) || err == nil && st.Size() == 0) {
-			continue
-		}
-		if err != nil {
-			return false
-		}
-		hash, err := splitClosedHash(src, st)
-		if err != nil || copySplitFile(src, dst+suffix, st, hash) != nil {
-			return false
-		}
-	}
-	return checkpointImage(ctx, dst, item.Main)
+	image, err := db.CommittedDigest(ctx)
+	return db.Close() == nil && err == nil && image == item.Main && ctx.Err() == nil
 }
 
 func checkpointImage(ctx context.Context, path string, want [32]byte) bool {
@@ -196,6 +173,6 @@ func checkpointImage(ctx context.Context, path string, want [32]byte) bool {
 	if err != nil {
 		return false
 	}
-	sum, err := splitClosedHash(path, st)
+	sum, err := boundedClosedHash(path, st, st.Size())
 	return err == nil && sum == want && ctx.Err() == nil
 }

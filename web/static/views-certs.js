@@ -261,7 +261,7 @@
       if (!limited && V.ui.role() === 'scoped' && !teams.length) return { certificates: [], teams };
       const manage = managesInventory();
       const [{ certificates }, consoleNames] = await Promise.all([
-        load(manage ? 'certificateInventory' : 'certificates'), manage ? V.consoleTLS.suggestions() : [],
+        load(manage ? 'certificateInventory' : 'certificates'), manage && !V.ui.inTenant() ? V.consoleTLS.suggestions() : [],
       ]);
       return { certificates: certificates.filter(c => !c.archived), archived: certificates.filter(c => c.archived), teams, consoleNames };
     },
@@ -1147,7 +1147,7 @@
     const issuingCa = caProfiles.find(p => p.source === 'vernimp' && (c.caProfileId ? p.id === c.caProfileId : p.name === c.caProfile));
     if (!issuingCa) return c;
     const { revocations } = await load('issuingRevocations', { id: issuingCa.id });
-    const restore = may('manage') ? await load('backupStatus') : null;
+    const restore = may('manage') && !V.ui.inTenant() ? await load('backupStatus') : null;
     return { ...c, issuingCa, revocations, restoreRevocation: !!restore?.revocationReconciliationRequired };
   }
   V.revocableCertificate = archivedCertificate;
@@ -1185,7 +1185,7 @@
         const issuingCa = profile?.source === 'vernimp' ? profile : null;
         if (!issuingCa) return {};
         const { revocations } = await load('issuingRevocations', { id: issuingCa.id });
-        const restore = may('manage') ? await load('backupStatus') : null;
+        const restore = may('manage') && !V.ui.inTenant() ? await load('backupStatus') : null;
         return { issuingCa, revocations, restoreRevocation: !!restore?.revocationReconciliationRequired };
       };
       const details = c.destinations;

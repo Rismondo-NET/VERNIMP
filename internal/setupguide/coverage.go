@@ -52,6 +52,19 @@ api:POST /api/v1/bootstrap
 api:GET /api/v1/backup-status
 api:POST /api/v1/backups
 `},
+	{step: "excluded", reason: "These settings exist only after the conversion to tenants, for platform administrators. Settings > Installation alerts has their editor.", items: `
+api:GET /api/v1/installation/alerts
+api:POST /api/v1/installation/alerts/clear
+api:GET /api/v1/installation/backup
+api:PUT /api/v1/installation/backup
+api:GET /api/v1/installation/notification-channel-kinds
+api:GET /api/v1/installation/notification-channels
+api:POST /api/v1/installation/notification-channels
+api:PUT /api/v1/installation/notification-channels/{id}
+api:DELETE /api/v1/installation/notification-channels/{id}
+api:POST /api/v1/installation/notification-channels/{id}/test
+api:GET /api/v1/installation/notification-outbox
+`},
 	{step: "excluded", reason: "The guide displays readiness observations. Console trust material, external backup jobs and the server health checks have no setup editor.", items: `
 api:GET /api/v1/console/names
 api:GET /api/v1/health
@@ -123,6 +136,9 @@ api:POST /api/v1/auth/ldap/activate
 `},
 	{step: "signin", mode: "embedded", evidence: "'ldap-deactivate'", items: `
 api:POST /api/v1/auth/ldap/deactivate
+`},
+	{step: "signin", mode: "embedded", evidence: "'ldap-remove'", items: `
+api:POST /api/v1/auth/ldap/remove
 `},
 	{step: "signin", mode: "linked", evidence: "['Open Teams', '#settings/teams']", items: `
 api:GET /api/v1/teams

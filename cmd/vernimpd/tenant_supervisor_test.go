@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -205,7 +206,7 @@ func TestSupervisorInterruptions(t *testing.T) {
 				}
 				return nil
 			}
-			if superviseTenants(t.Context(), config, dir, run) != errTenantChild || calls != 0 {
+			if !errors.Is(superviseTenants(t.Context(), config, dir, run), errTenantChild) || calls != 0 {
 				t.Fatal("unverified first launch claimed")
 			}
 			cfg, err := app.LoadConfig(config)
@@ -277,13 +278,13 @@ func TestSupervisorRefusesBeforeClaim(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if checkTenantStart(ctx, config, dir) != errTenantChild {
+			if !errors.Is(checkTenantStart(ctx, config, dir), errTenantChild) {
 				t.Fatal("offline check accepted invalid authority")
 			}
-			if superviseTenants(ctx, config, dir, func(context.Context, string, []byte, io.Writer) error {
+			if !errors.Is(superviseTenants(ctx, config, dir, func(context.Context, string, []byte, io.Writer) error {
 				t.Fatal("unverified child")
 				return nil
-			}) != errTenantChild {
+			}), errTenantChild) {
 				t.Fatal("accepted invalid authority")
 			}
 			if _, err := os.Lstat(ready); err != nil {

@@ -1375,6 +1375,11 @@ func SetPolicy(ctx context.Context, q Querier, p Policy) error {
 	return err
 }
 
+// SetBackupMaxAge changes only the limit for the age of the last backup.
+func SetBackupMaxAge(ctx context.Context, q Querier, days int) error {
+	return platformChange(q.ExecContext(ctx, `UPDATE policy SET backup_max_age_days=? WHERE id=1`, days))
+}
+
 // Observation is what an endpoint served at a point in time. Fingerprint match,
 // chain result and name match are separate facts.
 type Observation struct {

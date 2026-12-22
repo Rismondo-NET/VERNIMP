@@ -40,8 +40,25 @@ type managedSet struct {
 	unavailable map[string]string
 }
 
-// consoleHost is the console as the adapter for it sees it.
-type consoleHost struct{ a *App }
+// consoleHost is the console as the adapter for it sees it. The server owns the
+// listener and the names. The cell owns the certificates, their keys and the
+// selection: the installation itself, or its default tenant, which is the only
+// one that may choose what the console presents.
+type consoleHost struct{ a, cell *App }
+
+// consoleCell is the owner of the console's selections. A default tenant that
+// did not start has none to offer, and the internal CA's certificate serves.
+func (a *App) consoleCell() *App {
+	if a.splitCells == nil {
+		return a
+	}
+	for _, child := range a.splitCells {
+		if child.Default {
+			return child
+		}
+	}
+	return nil
+}
 
 // ConsoleListener reports the configured address and whether the active TCP
 // listener is bound there. Never infer a destination from DNS or a request.
@@ -58,7 +75,7 @@ func (h consoleHost) Serves(name string) bool {
 
 // Held implements the adapter's Host interface.
 func (h consoleHost) Held(ctx context.Context, fingerprint string) (bool, error) {
-	_, err := h.a.openVersion(ctx, fingerprint)
+	_, err := h.cell.openVersion(ctx, fingerprint)
 	switch {
 	case err == nil:
 		return true, nil
@@ -71,7 +88,7 @@ func (h consoleHost) Held(ctx context.Context, fingerprint string) (bool, error)
 // Selected implements the adapter's Host interface: the leaf fingerprint presented for
 // name (empty while it is the internal CA's certificate) and its end.
 func (h consoleHost) Selected(ctx context.Context, name string) (string, time.Time, error) {
-	row, err := store.GetConsoleSelection(ctx, h.a.DB.SQL(), name)
+	row, err := store.GetConsoleSelection(ctx, h.cell.DB.SQL(), name)
 	if errors.Is(err, store.ErrNotFound) {
 		var end time.Time
 		if c := h.a.fallbackCertificate(); c != nil && c.Leaf != nil {
@@ -82,7 +99,7 @@ func (h consoleHost) Selected(ctx context.Context, name string) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	v, err := store.GetVersion(ctx, h.a.DB.SQL(), row.VersionID)
+	v, err := store.GetVersion(ctx, h.cell.DB.SQL(), row.VersionID)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -91,7 +108,7 @@ func (h consoleHost) Selected(ctx context.Context, name string) (string, time.Ti
 
 // Select implements the adapter's Host interface.
 func (h consoleHost) Select(ctx context.Context, name, fingerprint string) error {
-	a := h.a
+	a := h.cell
 	var version store.Version
 	if fingerprint != "" {
 		v, err := a.openVersion(ctx, fingerprint)
@@ -122,10 +139,10 @@ func (h consoleHost) Select(ctx context.Context, name, fingerprint string) error
 	if err != nil {
 		return err
 	}
-	if err := a.reloadManaged(ctx); err != nil {
+	if err := h.a.reloadManaged(ctx, a); err != nil {
 		return fmt.Errorf("the selection was recorded but could not be loaded: %w", err)
 	}
-	a.checkConsoleNames(ctx)
+	h.a.checkConsoleNames(ctx)
 	return nil
 }
 
@@ -164,19 +181,22 @@ func (a *App) openVersion(ctx context.Context, fingerprint string) (openedVersio
 	return openedVersion{version: v, cert: &cert}, nil
 }
 
-// reloadManaged reads the selections and opens the keys of the versions they
-// name. A selection whose version or key cannot be opened is skipped and
+// reloadManaged reads the selections of the cell that owns them and opens the
+// keys of the versions they name. A selection whose version or key cannot be opened is skipped and
 // reported; the others are used.
-func (a *App) reloadManaged(ctx context.Context) error {
+func (a *App) reloadManaged(ctx context.Context, cell *App) error {
+	if cell == nil {
+		return errors.New("the default tenant is not running")
+	}
 	a.managedMu.Lock()
 	defer a.managedMu.Unlock()
-	rows, err := store.ListConsoleSelections(ctx, a.DB.SQL())
+	rows, err := store.ListConsoleSelections(ctx, cell.DB.SQL())
 	if err != nil {
 		return err
 	}
 	set := &managedSet{unavailable: map[string]string{}}
 	for _, row := range rows {
-		o, err := a.openVersion(ctx, row.Fingerprint)
+		o, err := cell.openVersion(ctx, row.Fingerprint)
 		if err != nil {
 			set.unavailable[row.Name] = "the selected certificate version or its key cannot be opened"
 			a.Log.Error("a certificate selected for the console cannot be opened", "name", row.Name)

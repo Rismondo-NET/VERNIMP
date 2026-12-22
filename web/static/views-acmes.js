@@ -149,7 +149,7 @@
           ${button('Copy directory URL', { action: 'copy-acme-directory' })}` : p.activationPending
           ? html`<p>This profile needs a single-use approval before clients can enroll.</p>
             ${admin && button('Activate profile…', { action: 'activate-acme-profile', tone: 'primary' })}`
-          : html`<p>Set the ${may('manage') && !api.isSample() ? html`<a href="#settings/address">server address</a>` : 'server address'} (<code>public_url</code>) to publish this directory.</p>`)}
+          : html`<p>Set the ${may('manage') && !api.isSample() ? V.ui.settingLink('#settings/address', 'server address') : 'server address'} (<code>public_url</code>) to publish this directory.</p>`)}
         ${panel('Policy', html`<dl class="facts">
           <div><dt>Issuing CA</dt><dd><a href="#settings/ca/vernimp/${p.caId}">${ca?.name || p.caId}</a></dd></div>
           <div><dt>Allowed identifiers</dt><dd>${p.identifiers.join(', ')}</dd></div>
@@ -518,7 +518,10 @@
           blocker || 'Unsigned drafts expire after 24 hours. Check the address and certificate inventory before preparing another request.',
           linkButton('Certificates', '#certificates')))}`;
       const id = encodeURIComponent(r.certificateId);
-      const file = (format) => '/api/v1/csr-requests/' + encodeURIComponent(requestId) + '/certificate/' + format;
+      // A tenant's file needs the tenant's header, which a link cannot send.
+      const file = (format, label, tone) => V.app.session?.activeTenantId
+        ? V.fileButton(format === 'pem' ? 'csrPEM' : 'csrDER', label, { id: requestId, primary: !!tone })
+        : linkButton(label, '/api/v1/csr-requests/' + encodeURIComponent(requestId) + '/certificate/' + format, tone);
       return html`${title(r.versionId ? 'Certificate signed' : machine ? 'Review machine request' : 'Review CSR', null, environment(r.environment))}
         ${panel('Certificate details', html`<dl class="facts">
           <div><dt>${machine ? 'Machine DNS name' : 'DNS names'}</dt><dd class="break">${r.names.join(', ')}</dd></div>
@@ -533,8 +536,8 @@
             ${r.environment === 'production' && 'Production signing requires single-use approval.'}</p>
             <p>Drafts expire 24 hours after preparation. If signing is interrupted, reload this page to check the status before trying again.</p>`)}
         <div class="form-actions">
-          ${r.versionId ? html`${linkButton('Download PEM chain', file('pem'), 'primary')}
-            ${linkButton('Download DER certificate', file('der'))}${linkButton('View certificate', '#certificates/' + id)}` :
+          ${r.versionId ? html`${file('pem', 'Download PEM chain', 'primary')}
+            ${file('der', 'Download DER certificate')}${linkButton('View certificate', '#certificates/' + id)}` :
             button('Sign certificate…', { action: 'sign-reviewed-csr', tone: 'primary', allowed: may('sign_csr'), reason: roleReason('sign_csr') })}
           ${issuer && may('sign_csr') && linkButton('Start over', csrHome + '?machine=' + encodeURIComponent(issuer.id))}
         </div>`, { tone: machine && 'machine-csr' })}`;
