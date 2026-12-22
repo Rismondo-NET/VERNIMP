@@ -135,9 +135,10 @@ function Get-GroupFailure([string] $Package, [string[]] $Names, [string[]] $Line
 function Get-GoTestPlan([string] $Component) {
     $flags = @('-count=1', '-timeout=10m')
     if ($IsLinux) {
-        # -race also turns on Go's unsafe-pointer checks. In the generated SQLite
-        # code they cost more than half of a migration test's CPU time. Turn them
-        # off for that module only: race detection stays on everywhere.
+        # -race also turns on Go's unsafe-pointer checks. In the SQLite driver and
+        # its C runtime (all modernc.org modules) they cost more than half of a
+        # migration test's CPU time. Turn them off there. Keep the whole pattern:
+        # the driver spans several modules. Race detection stays on everywhere.
         $flags += '-race', '-gcflags=modernc.org/...=-d=checkptr=0'
         if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') { $flags += '-parallel=3' }
     }
@@ -552,12 +553,14 @@ Invoke-Step 'Go test coverage and failure propagation' {
         (Get-GroupFailure 'p' $names @()) -cne 'command') {
         throw 'Unexpected failure summary.'
     }
-    # A child stopped by its time limit is not a protocol failure.
-    $sample = @(
-        '{"Package":"p","Action":"output","Output":"writer missed boundary: pin=false, result=signal: killed, context=context deadline exceeded"}'
-        '{"Package":"p","Action":"fail","Test":"TestKnown"}'
-    )
-    if ((Get-GroupFailure 'p' $names $sample) -cne 'deadline (TestKnown)') {
+    # A child stopped by its time limit is not a protocol failure. A cancelled
+    # one is, and a data race outranks both.
+    $expired = '{"Package":"p","Action":"output","Output":"writer missed boundary: pin=false, result=signal: killed, context=context deadline exceeded"}'
+    $race = '{"Package":"p","Action":"output","Output":"WARNING: DATA RACE"}'
+    if ((Get-GroupFailure 'p' $names @($expired)) -cne 'deadline' -or
+        (Get-GroupFailure 'p' $names @($expired.Replace('deadline exceeded', 'canceled'))) -cne 'child exchange' -or
+        (Get-GroupFailure 'p' $names @($expired, $race)) -cne 'race' -or
+        (Get-GroupFailure 'p' $names @($race, $expired)) -cne 'race') {
         throw 'Unexpected failure summary.'
     }
     foreach ($target in $testGroups.Keys) { Invoke-GroupCoverageCase '' $target }
