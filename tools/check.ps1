@@ -135,7 +135,10 @@ function Get-GroupFailure([string] $Package, [string[]] $Names, [string[]] $Line
 function Get-GoTestPlan([string] $Component) {
     $flags = @('-count=1', '-timeout=10m')
     if ($IsLinux) {
-        $flags += '-race'
+        # -race also turns on Go's unsafe-pointer checks. In the generated SQLite
+        # code they cost more than half of a migration test's CPU time. Turn them
+        # off for that module only: race detection stays on everywhere.
+        $flags += '-race', '-gcflags=modernc.org/...=-d=checkptr=0'
         if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') { $flags += '-parallel=3' }
     }
     $package = "./internal/$Component"
@@ -434,7 +437,8 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
     function go {
         if ($args[0] -ceq 'list') { return $stubPackage }
         if ($args[0] -cne 'test' -or $args -cnotcontains '-count=1' -or
-            $args -cnotcontains '-timeout=10m' -or ($IsLinux -and $args -cnotcontains '-race')) {
+            $args -cnotcontains '-timeout=10m' -or ($IsLinux -and ($args -cnotcontains '-race' -or
+                $args -cnotcontains '-gcflags=modernc.org/...=-d=checkptr=0'))) {
             throw 'Unexpected Go test flags.'
         }
         if ($args -ccontains '-list') {
@@ -548,6 +552,14 @@ Invoke-Step 'Go test coverage and failure propagation' {
         (Get-GroupFailure 'p' $names @()) -cne 'command') {
         throw 'Unexpected failure summary.'
     }
+    # A child stopped by its time limit is not a protocol failure.
+    $sample = @(
+        '{"Package":"p","Action":"output","Output":"writer missed boundary: pin=false, result=signal: killed, context=context deadline exceeded"}'
+        '{"Package":"p","Action":"fail","Test":"TestKnown"}'
+    )
+    if ((Get-GroupFailure 'p' $names $sample) -cne 'deadline (TestKnown)') {
+        throw 'Unexpected failure summary.'
+    }
     foreach ($target in $testGroups.Keys) { Invoke-GroupCoverageCase '' $target }
     $expected = @{
         noFooter = 'Incomplete Go inventory.'
@@ -617,7 +629,7 @@ $goFlags = @()
 $suiteFlags = @()
 if ($IsLinux) {
     $env:CGO_ENABLED = '1'
-    $goFlags += '-race'
+    $goFlags += '-race', '-gcflags=modernc.org/...=-d=checkptr=0'
     # Under the race detector, long sequential packages share the CPUs with every
     # other test binary, and the 10-minute limit is per package. Run at most six
     # package binaries at once. Tests inside a package keep their own parallelism.

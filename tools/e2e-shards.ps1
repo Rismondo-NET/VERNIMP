@@ -40,7 +40,8 @@ $goFlags = @()
 $timeout = '20m'
 if ($IsLinux) {
     $env:CGO_ENABLED = '1'
-    $goFlags += '-race'
+    # Keep these flags equal to tools/check.ps1, which explains the second one.
+    $goFlags += '-race', '-gcflags=modernc.org/...=-d=checkptr=0'
     $timeout = '60m'
 }
 

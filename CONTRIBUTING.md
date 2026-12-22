@@ -4,7 +4,7 @@ Start with a small, reproducible case. Include the server and agent versions, op
 
 ## Build and test
 
-Use the Go version in [go.mod](go.mod) and PowerShell 7. The Windows checks additionally use Node.js, Microsoft Edge, Windows PowerShell 5.1 and Pester 5.9.1 for both PowerShell editions. Linux runs the race detector and needs a C compiler.
+Use the Go version in [go.mod](go.mod) and PowerShell 7. The Windows checks additionally use Node.js, Microsoft Edge, Windows PowerShell 5.1 and Pester 5.9.1 for both PowerShell editions. Linux runs the race detector and needs a C compiler. Go's additional unsafe-pointer checks stay on except in the generated SQLite module, where they more than double the run time.
 
 ```sh
 go build ./...
