@@ -67,7 +67,7 @@ func TestInfobloxReference(t *testing.T) {
 	}
 	for ref, ok := range map[string]bool{
 		"record:txt/ZG5zLmJpbmRfdHh0:name/view": true, "record:txt/a/b+c==:name/view": true, "record:txt/abc": true,
-		"record:txt/:name/view": false, "record:txt//abc:name": false, "record:txt/a%2Fb:name": false, "record:txt/a?b:name": false, "record:a/abc:name": false,
+		"record:txt/:name/view": false, "record:txt//abc:name": false, "record:txt/a//b:name": false, "record:txt/a/:name": false, "record:txt/a%2Fb:name": false, "record:txt/a?b:name": false, "record:a/abc:name": false,
 	} {
 		if infobloxRef.MatchString(ref) != ok {
 			t.Error(ref)

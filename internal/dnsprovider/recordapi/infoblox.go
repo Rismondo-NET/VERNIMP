@@ -44,7 +44,7 @@ type infobloxAPI struct {
 // input and left out, because only DATA identifies the record. DATA is base64
 // and can contain a slash, which stays a path separator as in the vendor's own
 // Go and Python clients.
-var infobloxRef = regexp.MustCompile(`^record:txt/([A-Za-z0-9_-][A-Za-z0-9+/=_-]{0,999})(:|$)`)
+var infobloxRef = regexp.MustCompile(`^record:txt/([A-Za-z0-9+=_-]+(?:/[A-Za-z0-9+=_-]+)*)(:|$)`)
 
 func (a *infobloxAPI) find(ctx context.Context, candidates []string) (hosted, bool, error) {
 	return a.probe(candidates, func(name string) (hosted, int, error) {

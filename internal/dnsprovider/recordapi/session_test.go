@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -196,7 +197,7 @@ func TestPorkbunRefusals(t *testing.T) {
 	} {
 		w := newWorld(t)
 		w.trouble = func(e *exchange) {
-			if strings.Contains(e.text, "listAll?domain=validation.example.test") {
+			if strings.Contains(e.text, "listAll?start=0") {
 				e.reply(c.status, c.body, nil)
 			}
 		}
@@ -206,6 +207,22 @@ func TestPorkbunRefusals(t *testing.T) {
 		if changes, _ := w.count(); changes != 0 {
 			t.Error("wrote to the zone above a domain that cannot be used")
 		}
+	}
+}
+
+// The list of domains has pages of 1000. The zone may be on a later one, and
+// the zone above it on the first.
+func TestPorkbunManyDomains(t *testing.T) {
+	w := newWorld(t)
+	last := w.zone("validation.example.test")
+	w.zones = slices.DeleteFunc(w.zones, func(z *simZone) bool { return z == last })
+	for i := range 1500 {
+		w.zones = append(w.zones, &simZone{name: "d" + strconv.Itoa(i) + ".test"})
+	}
+	w.zones = append(w.zones, last)
+	must(t, simPorkbun().start(t, w, simEnv("example.test"))().Present(t.Context(), "_acme-challenge.shop.validation.example.test", first))
+	if got := last.txt("_acme-challenge.shop"); len(got) != 1 || got[0].value != first {
+		t.Error("the record is not in the zone of the second page", got)
 	}
 }
 

@@ -233,9 +233,17 @@ func simPorkbun() simulation {
 			}
 		}
 		mux.HandleFunc("GET /api/json/v3/domain/listAll", func(out http.ResponseWriter, r *http.Request) {
+			// Pages of 1000 domains. Other query parameters are not documented.
+			start, err := strconv.Atoi(r.URL.Query().Get("start"))
+			if err != nil || len(r.URL.Query()) != 1 {
+				fail(out, "INVALID_PARAMETER")
+				return
+			}
 			rows := []map[string]any{}
-			if z := w.zone(r.URL.Query().Get("domain")); z != nil {
-				rows = append(rows, map[string]any{"domain": z.name, "status": "ACTIVE", "apiAccess": 1, "notLocal": 0})
+			for i, z := range w.zones {
+				if i >= start && i < start+1000 {
+					rows = append(rows, map[string]any{"domain": z.name, "status": "ACTIVE", "apiAccess": 1, "notLocal": 0})
+				}
 			}
 			answer(out, 200, map[string]any{"status": "SUCCESS", "count": len(rows), "domains": rows})
 		})

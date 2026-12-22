@@ -20,7 +20,7 @@ func powerdns() service {
 		fields: append(serverFields("https://pdns.example.net"),
 			dnsprovider.Field{Name: "server_id", Description: "Server ID", Default: "localhost", Hint: "The API calls the local server localhost."},
 			dnsprovider.Field{Name: "api_key", Description: "PowerDNS API key", Secret: true, Required: true,
-				Hint: "The key grants full control of the server. Put a reverse proxy in front that allows GET and PATCH on the validation zones only. PowerDNS 4.9.12, 5.0.2 or later is required."}),
+				Hint: "The key grants full control of the server. Put a reverse proxy in front that allows GET and PATCH on the validation zones only and answers 404 for every other zone. PowerDNS 4.9.12, 5.0.2 or later is required."}),
 		help: "VERNIMP adds and removes single TXT records at the challenge name.",
 		connect: func(s *session) (zoneAPI, error) {
 			c := s.own("/api/v1/servers/" + s.cred["server_id"] + "/zones")

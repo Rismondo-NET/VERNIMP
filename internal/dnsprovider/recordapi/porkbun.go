@@ -3,6 +3,7 @@ package recordapi
 import (
 	"context"
 	"net/http"
+	"strconv"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 )
@@ -53,10 +54,16 @@ type porkbunAnswer struct {
 	}
 }
 
-// find asks the list of domains. The record calls answer 403 for a domain
-// outside the allowlist of the key, whether it exists or not.
+// porkbunPage is the number of domains in one answer of domain/listAll.
+const porkbunPage = 1000
+
+// find reads the list of domains, which has no filter for one name and ends
+// with an empty page. The record calls answer 403 for a domain outside the
+// allowlist of the key, whether it exists or not.
 func (a *porkbunAPI) find(ctx context.Context, candidates []string) (hosted, bool, error) {
-	return a.probe(candidates, func(name string) (hosted, int, error) {
+	var zones []hosted
+	closed := map[string]bool{}
+	err := a.pages(func(page int) (bool, error) {
 		var out struct {
 			Status  string
 			Domains *[]struct {
@@ -64,24 +71,26 @@ func (a *porkbunAPI) find(ctx context.Context, candidates []string) (hosted, boo
 				APIAccess *identifier // 1 or 0
 			}
 		}
-		status, err := a.do(ctx, call{path: []string{"domain", "listAll"}, query: values("domain", name), out: &out})
-		if err != nil {
-			return hosted{}, status, err
+		if _, err := a.do(ctx, call{path: []string{"domain", "listAll"}, query: values("start", strconv.Itoa((page-1)*porkbunPage)), out: &out}); err != nil {
+			return false, err
 		}
 		if out.Status != "SUCCESS" || out.Domains == nil {
-			return hosted{}, status, a.invalid()
+			return false, a.invalid()
 		}
 		for _, d := range *out.Domains {
-			if !dnsprovider.EqualDNSName(d.Domain, name) {
-				continue
-			}
-			if d.APIAccess != nil && *d.APIAccess == "" {
-				return hosted{}, status, a.refused("API access is turned off for " + name + ". Turn it on in the settings of the domain at Porkbun")
-			}
-			return hosted{name: name, id: name}, status, nil
+			zones = append(zones, hosted{name: d.Domain, id: d.Domain})
+			closed[d.Domain] = d.APIAccess != nil && *d.APIAccess == ""
 		}
-		return hosted{}, status, nil
+		return len(*out.Domains) == 0, nil
 	})
+	if err != nil {
+		return hosted{}, false, err
+	}
+	z, ok := closest(candidates, zones)
+	if ok && closed[z.name] {
+		return hosted{}, false, a.refused("API access is turned off for " + z.name + ". Turn it on in the settings of the domain at Porkbun")
+	}
+	return z, ok, nil
 }
 
 func (a *porkbunAPI) list(ctx context.Context, o owner) ([]entry, error) {
