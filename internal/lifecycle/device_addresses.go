@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -21,15 +22,35 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
+// Both limits count entries, not addresses: a network is one entry.
 const (
 	deviceAddressLimit = 256
 	deviceChangeLimit  = 32
 )
 
+// deviceOrder is the order of the lists in the console.
+var deviceOrder = []string{store.EnvProduction, store.EnvStaging, store.EnvLab}
+
+var deviceEnvironments = map[string]string{store.EnvProduction: "Production", store.EnvStaging: "Staging", store.EnvLab: "Lab"}
+
 type DeviceAddressView struct {
 	Revision     string                         `json:"revision"`
 	Environments map[string]*DeviceAddressGroup `json:"environments"`
 	Limit        int                            `json:"limit"`
+	// Entries is every address and network of the installation and the console
+	// in one list, with the saved objects that use an address inside it.
+	Entries []DeviceAddressEntry `json:"entries"`
+	// Other is every saved object that no active entry of its environment
+	// explains: it uses a DNS name, or an address that is not listed.
+	Other []DeviceAddressUse `json:"other"`
+}
+
+type DeviceAddressEntry struct {
+	Address     string             `json:"address"`
+	Environment string             `json:"environment"`
+	Source      string             `json:"source"` // installation or console
+	State       string             `json:"state"`  // allowed, held or removed
+	Uses        []DeviceAddressUse `json:"uses"`
 }
 
 type DeviceAddressGroup struct {
@@ -43,6 +64,8 @@ type DeviceAddressUse struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
 	Host string `json:"host"`
+	// Environment is empty for an agent that is not assigned yet.
+	Environment string `json:"environment"`
 }
 
 type DeviceAddressChange struct {
@@ -71,12 +94,16 @@ type DeviceAddressCheck struct {
 	Answers []DeviceAddressAnswer `json:"answers"`
 }
 
-type deviceEntry struct{ env, state string }
+type deviceEntry struct {
+	env, state string
+	network    netip.Prefix
+}
 
 type deviceState struct {
 	view    DeviceAddressView
 	lists   authz.DeviceLists
 	entries map[string]deviceEntry
+	order   []string // keys of entries in address order
 	last    string
 }
 
@@ -84,14 +111,6 @@ func deviceDigest(value any) string {
 	data, _ := json.Marshal(value) // only strings, structs, slices and maps with string keys
 	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])
-}
-
-func privateDeviceIP(value string) (netip.Addr, error) {
-	ip, err := netip.ParseAddr(value)
-	if err != nil || ip.Zone() != "" || ip.Is4In6() || !ip.IsPrivate() || (netguard.Policy{ExactIP: ip, PrivateOnly: true, Hosts: []string{value}}).Check(value, ip) != nil {
-		return netip.Addr{}, invalid("enter a single private IPv4 or IPv6 address. Names, ranges, loopback and protected addresses cannot be added")
-	}
-	return ip, nil
 }
 
 // LoadDeviceAddresses runs once after audit verification and before any listeners
@@ -164,21 +183,22 @@ func (s *Service) deviceState(ctx context.Context, q store.Querier, withUses boo
 		if err := rows.Scan(&value, &entry.env, &entry.state); err != nil {
 			return state, err
 		}
-		ip, err := privateDeviceIP(value)
+		entry.network, err = netguard.ParsePrivateNetwork(value)
 		group := state.view.Environments[entry.env]
-		if err != nil || ip.String() != value || group == nil {
+		if err != nil || group == nil {
 			return state, errors.New("invalid saved device address")
 		}
 		state.entries[value] = entry
-		state.lists.Reserved.Prefixes = append(state.lists.Reserved.Prefixes, netip.PrefixFrom(ip, ip.BitLen()))
+		state.order = append(state.order, value)
+		state.lists.Reserved.Prefixes = append(state.lists.Reserved.Prefixes, entry.network)
 		switch entry.state {
 		case "allowed":
-			if reason := s.deviceRestriction(state, entry.env, ip); reason != "" || len(group.Allowed) >= deviceAddressLimit {
+			if len(group.Allowed) >= deviceAddressLimit {
 				return state, errors.New("saved device addresses conflict with server settings")
 			}
 			group.Allowed = append(group.Allowed, value)
 			list := state.lists.Addresses[entry.env]
-			list.Exact = append(list.Exact, ip)
+			list.Direct = append(list.Direct, entry.network)
 		case "restore", "defaults":
 			group.Held = append(group.Held, value)
 		case "removed":
@@ -189,13 +209,75 @@ func (s *Service) deviceState(ctx context.Context, q store.Querier, withUses boo
 	if err := rows.Err(); err != nil {
 		return state, err
 	}
+	// Only one environment may hold an address, whatever row came first. A row
+	// does not conflict with itself, so it is checked like one that moves.
+	for _, value := range state.order {
+		if e := state.entries[value]; e.state == "allowed" && s.deviceConflict(state, e.env, e.env, e.network).reason != "" {
+			return state, errors.New("saved device addresses conflict with server settings")
+		}
+	}
+	slices.SortFunc(state.order, func(a, b string) int { return compareNetworks(state.entries[a].network, state.entries[b].network) })
 	if withUses {
 		if err := state.loadUses(ctx, q, store.Ms(s.Clock.Now())); err != nil {
 			return state, err
 		}
 		state.view.Revision = deviceDigest([]any{revision, state.view.Environments})
+		s.listDevices(&state)
 	}
 	return state, nil
+}
+
+func compareNetworks(a, b netip.Prefix) int {
+	return cmp.Or(a.Addr().Compare(b.Addr()), cmp.Compare(a.Bits(), b.Bits()))
+}
+
+// usesInside returns the uses whose saved host is an address in network. A
+// use saved with a DNS name is never inside: the name can change its answer.
+func usesInside(uses []DeviceAddressUse, network netip.Prefix) []DeviceAddressUse {
+	out := []DeviceAddressUse{}
+	for _, use := range uses {
+		if addr, err := netip.ParseAddr(use.Host); err == nil && network.Contains(addr.Unmap()) {
+			out = append(out, use)
+		}
+	}
+	return out
+}
+
+func (s *Service) listDevices(state *deviceState) {
+	state.view.Entries, state.view.Other = []DeviceAddressEntry{}, []DeviceAddressUse{}
+	for _, env := range deviceOrder {
+		uses := state.view.Environments[env].Uses
+		installed := s.Environments.InstalledDevices(env).Networks()
+		slices.SortFunc(installed, compareNetworks)
+		for _, network := range installed {
+			state.view.Entries = append(state.view.Entries, DeviceAddressEntry{Address: netguard.FormatEntry(network), Environment: env,
+				Source: "installation", State: "allowed", Uses: usesInside(uses, network)})
+		}
+		for _, value := range state.order {
+			entry := state.entries[value]
+			if entry.env != env {
+				continue
+			}
+			shown := entry.state
+			if shown == "restore" || shown == "defaults" {
+				shown = "held"
+			}
+			state.view.Entries = append(state.view.Entries, DeviceAddressEntry{Address: value, Environment: env,
+				Source: "console", State: shown, Uses: usesInside(uses, entry.network)})
+		}
+		for _, use := range uses {
+			addr, err := netip.ParseAddr(use.Host)
+			listed := err == nil && state.lists.Addresses[env].Allows("", addr)
+			if !listed && !slices.Contains(state.view.Other, use) {
+				state.view.Other = append(state.view.Other, use)
+			}
+		}
+	}
+	// An unassigned agent is offered to every environment: one list is enough.
+	state.view.Other = slices.DeleteFunc(state.view.Other, func(use DeviceAddressUse) bool {
+		addr, err := netip.ParseAddr(use.Host)
+		return use.Environment == "" && err == nil && slices.ContainsFunc(deviceOrder, func(env string) bool { return state.lists.Addresses[env].Allows("", addr) })
+	})
 }
 
 // Show every potential user of a changed list without resolving unrelated
@@ -231,54 +313,160 @@ func (d *deviceState) loadUses(ctx context.Context, q store.Querier, now int64) 
 		if group == nil {
 			return errors.New("unknown device environment")
 		}
+		use.Environment = env
 		group.Uses = append(group.Uses, use)
 	}
 	return rows.Err()
 }
 
-func (s *Service) deviceRestriction(state deviceState, env string, ip netip.Addr) string {
-	if entry, ok := state.entries[ip.String()]; ok && entry.env != env {
-		return "This address is reserved for " + entry.env + "."
-	}
-	return s.deviceConflict(state, env, ip)
+// deviceFinding says why a network cannot belong to an environment. overlaps
+// is what stands in the way, so that a review can offer the rest of the network.
+// moveFrom names the environment that holds exactly this entry and can give it up.
+type deviceFinding struct {
+	reason   string
+	overlaps []netip.Prefix
+	moveFrom string
 }
 
-// The empty target for a move checks direct uses on both sides. A machine
-// can change identity when an IP is reused. Never move a saved connection,
-// enrollment, agent, or check along with the address.
-func (s *Service) deviceConflict(state deviceState, env string, ip netip.Addr) string {
-	for _, other := range environmentOrder {
-		if s.Environments.InstalledDevices(other).Allows("", ip) {
-			return "The installation already lists this address in " + other + "."
+func (f *deviceFinding) add(network netip.Prefix, format string, args ...any) {
+	if f.reason == "" {
+		f.reason = fmt.Sprintf(format, args...)
+	}
+	f.overlaps = append(f.overlaps, network)
+}
+
+// deviceConflict checks network for env against everything that already owns
+// addresses. An overlap between environments is always a conflict. There is no
+// precedence between a wide and a narrow entry: every row means what it says,
+// and removing a narrow row never hands its addresses to another environment.
+//
+// from is set for a move. The row that moves does not conflict with itself, and
+// a saved use in either environment is a conflict: a machine can change identity
+// when an IP is reused. Never move a saved connection, enrollment, agent, or
+// check along with the address.
+func (s *Service) deviceConflict(state deviceState, env, from string, network netip.Prefix) deviceFinding {
+	var f deviceFinding
+	for _, other := range deviceOrder {
+		for _, installed := range s.Environments.InstalledDevices(other).Networks() {
+			switch {
+			case other == env && netguard.CoversNetwork(installed, network):
+				f.add(network, "The installation already lists %s in %s.", netguard.FormatEntry(installed), deviceEnvironments[env])
+			case other != env && installed.Overlaps(network):
+				f.add(installed, "The installation lists %s in %s.", netguard.FormatEntry(installed), deviceEnvironments[other])
+			}
 		}
-		if other != env {
-			for _, use := range state.view.Environments[other].Uses {
-				if addr, err := netip.ParseAddr(use.Host); err == nil && addr.Unmap() == ip && (env == "" || use.Kind != "unassigned agent") {
-					if env == "" {
-						return fmt.Sprintf("The %s %q uses this address in %s. Update it before moving the address.", use.Kind, use.Name, other)
-					}
-					return "An existing " + use.Kind + " uses this address in " + other + "."
-				}
+	}
+	for _, value := range state.order {
+		entry := state.entries[value]
+		if !entry.network.Overlaps(network) || (from != "" && entry.env == from && entry.network == network) {
+			continue
+		}
+		name := deviceEnvironments[entry.env]
+		switch {
+		case entry.env == env:
+			if entry.state == "allowed" && netguard.CoversNetwork(entry.network, network) {
+				f.add(network, "%s is already allowed in %s.", value, name)
+			}
+		case entry.state == "removed":
+			f.add(entry.network, "%s was removed from %s and stays reserved there. Release it under Reserved addresses, or move it.", value, name)
+		case entry.state == "allowed":
+			f.add(entry.network, "%s belongs to %s.", value, name)
+		default:
+			f.add(entry.network, "%s is paused in %s. Review it there first.", value, name)
+		}
+	}
+	for _, other := range deviceOrder {
+		if other == env && from == "" {
+			continue
+		}
+		for _, use := range usesInside(state.view.Environments[other].Uses, network) {
+			if from == "" && use.Environment == "" {
+				continue
+			}
+			addr, _ := netip.ParseAddr(use.Host)
+			addr = addr.Unmap()
+			where := "an unassigned network"
+			if use.Environment != "" {
+				where = deviceEnvironments[use.Environment]
+			}
+			if from != "" {
+				f.add(netip.PrefixFrom(addr, addr.BitLen()), "The %s %q uses %s in %s. Update it before moving the address.", use.Kind, use.Name, addr, where)
+			} else {
+				f.add(netip.PrefixFrom(addr, addr.BitLen()), "An existing %s uses %s in %s.", use.Kind, addr, where)
 			}
 		}
 	}
 	for _, value := range s.Environments.PrivateACMEDirectories {
-		if addr, err := netip.ParseAddr(value); err == nil && addr == ip {
-			return "This address is reserved for a private certificate authority."
+		// A production network may include the CA, as the installation file
+		// may. The address alone is no device, and no test network holds it.
+		addr, err := netip.ParseAddr(value)
+		if err == nil && network.Contains(addr) && (network.IsSingleIP() || env != store.EnvProduction) {
+			f.add(netip.PrefixFrom(addr, addr.BitLen()), "%s is reserved for a private certificate authority.", addr)
 		}
 	}
-	return ""
+	return f
 }
 
-func (s *Service) moveRestriction(state deviceState, from string, ip netip.Addr) string {
-	entry, found := state.entries[ip.String()]
+// deviceRestriction is deviceConflict for a change an administrator proposes.
+func (s *Service) deviceRestriction(state deviceState, env string, network netip.Prefix) deviceFinding {
+	if s.outsideTenant(env, network) {
+		return deviceFinding{reason: "This is outside the networks of this tenant."}
+	}
+	f := s.deviceConflict(state, env, "", network)
+	if entry, ok := state.entries[netguard.FormatEntry(network)]; ok && entry.env != env && s.moveRestriction(state, entry.env, env, network) == "" {
+		f.moveFrom = entry.env
+	}
+	return f
+}
+
+// outsideTenant tells the tenant's administrator what every connection would
+// say anyway. It never names the ranges the provider assigned.
+func (s *Service) outsideTenant(env string, network netip.Prefix) bool {
+	scope := s.Environments.TenantNetworks
+	return scope != nil && !scope.Networks().Covers(netguard.PurposeDevice, env, network)
+}
+
+func (s *Service) moveRestriction(state deviceState, from, to string, network netip.Prefix) string {
+	entry, found := state.entries[netguard.FormatEntry(network)]
 	if !found || entry.env != from {
 		return "Only addresses added to the selected source environment in the console can move."
 	}
 	if entry.state != "allowed" && entry.state != "removed" {
 		return "Review this paused address in Device addresses before moving it."
 	}
-	return s.deviceConflict(state, "", ip)
+	if s.outsideTenant(to, network) {
+		return "This is outside the networks of this tenant."
+	}
+	return s.deviceConflict(state, to, from, network).reason
+}
+
+// releaseRestriction guards the end of a reservation. An agent that was once
+// reviewed for one address keeps that review: without the reservation it would
+// be admitted again, so it has to go first.
+func (s *Service) releaseRestriction(state deviceState, env string, network netip.Prefix) string {
+	if entry, ok := state.entries[netguard.FormatEntry(network)]; !ok || entry.env != env || entry.state != "removed" {
+		return "Only an address that was removed in this environment can be released."
+	}
+	for _, other := range deviceOrder {
+		for _, use := range usesInside(state.view.Environments[other].Uses, network) {
+			if use.Kind == "agent" {
+				return fmt.Sprintf("The agent %q uses %s in %s. Revoke the agent before releasing the address.", use.Name, use.Host, deviceEnvironments[other])
+			}
+		}
+	}
+	return ""
+}
+
+// replacedBy lists the rows of env that lie inside network. Allowing the
+// network makes them redundant, whatever their state was.
+func (d deviceState) replacedBy(env string, network netip.Prefix) []string {
+	var out []string
+	for _, value := range d.order {
+		if e := d.entries[value]; e.env == env && e.network != network && netguard.CoversNetwork(network, e.network) {
+			out = append(out, value)
+		}
+	}
+	return out
 }
 
 func (a Acting) deviceAdmin(ctx context.Context, q store.Querier) error {
@@ -365,19 +553,18 @@ func (a Acting) CheckDeviceAddress(ctx context.Context, in DeviceAddressQuery) (
 		result := DeviceAddressAnswer{Address: ip.String(), Status: "allowed"}
 		if policy.Check(host, addr) != nil {
 			result.Status = "blocked"
-			if _, err := privateDeviceIP(ip.String()); err != nil {
+			if network, err := netguard.ParsePrivateNetwork(ip.String()); err != nil {
 				result.Reason = "Only private addresses that pass the server’s safety checks can be added."
-			} else if entry, ok := state.entries[ip.String()]; ok && entry.env != in.Environment {
-				if len(state.view.Environments[in.Environment].Allowed) >= deviceAddressLimit {
+			} else if f := s.deviceRestriction(state, in.Environment, network); f.reason != "" {
+				result.Reason = f.reason
+				if f.moveFrom != "" && len(state.view.Environments[in.Environment].Allowed) >= deviceAddressLimit {
 					result.Reason = "Remove unused addresses in the destination before moving this IP."
-				} else if reason := s.moveRestriction(state, entry.env, ip); reason != "" {
-					result.Reason = reason
 				} else {
-					result.MoveFrom = entry.env
-					result.Reason = "This address belongs to " + entry.env + "."
+					result.MoveFrom = f.moveFrom
 				}
-			} else if reason := s.deviceRestriction(state, in.Environment, ip); reason != "" {
-				result.Reason = reason
+				if entry, ok := state.entries[ip.String()]; ok && f.moveFrom == "" && entry.env != in.Environment {
+					result.Reason = s.moveRestriction(state, entry.env, in.Environment, network)
+				}
 			} else {
 				result.Status = "available"
 			}
@@ -385,6 +572,22 @@ func (a Acting) CheckDeviceAddress(ctx context.Context, in DeviceAddressQuery) (
 		out.Answers = append(out.Answers, result)
 	}
 	return out, nil
+}
+
+func (in DeviceAddressChange) checkAction() error {
+	switch in.Action {
+	case "move":
+		if checkEnvironment(in.FromEnvironment) != nil || in.FromEnvironment == in.Environment {
+			return invalid("choose two different environments to move addresses")
+		}
+	case "allow", "remove", "release":
+		if in.FromEnvironment != "" {
+			return invalid("only a move has a source environment")
+		}
+	default:
+		return invalid("choose Allow, Move, Remove or Release")
+	}
+	return nil
 }
 
 // A change is one explicit delta. It never replaces a list or interprets a
@@ -399,19 +602,10 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 		return out, err
 	}
 	if len(in.Addresses) == 0 || len(in.Addresses) > deviceChangeLimit || len(in.Revision) != 64 {
-		return out, invalid("choose 1 to %d addresses from a current review", deviceChangeLimit)
+		return out, invalid("choose 1 to %d addresses or networks from a current review", deviceChangeLimit)
 	}
-	switch in.Action {
-	case "move":
-		if checkEnvironment(in.FromEnvironment) != nil || in.FromEnvironment == in.Environment {
-			return out, invalid("choose two different environments to move addresses")
-		}
-	case "allow", "remove":
-		if in.FromEnvironment != "" {
-			return out, invalid("only a move has a source environment")
-		}
-	default:
-		return out, invalid("choose Allow, Move or Remove")
+	if err := in.checkAction(); err != nil {
+		return out, err
 	}
 	s := a.s
 	if s.Environments.LiveDevices == nil {
@@ -441,52 +635,71 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 			return conflictf("the device addresses or their uses changed. Review the current list and try again")
 		}
 		group := state.view.Environments[in.Environment]
-		if in.Action != "remove" && len(group.Allowed)+len(in.Addresses) > deviceAddressLimit {
-			return invalid("allow at most %d individual addresses in one environment", deviceAddressLimit)
-		}
-		var addresses, reactivated []string
+		var addresses, reactivated, replaced []string
+		var networks []netip.Prefix
+		active := len(group.Allowed)
 		for i, value := range in.Addresses {
-			ip, err := privateDeviceIP(value)
+			network, err := netguard.ParsePrivateNetwork(value)
 			if err != nil {
-				return err
+				return invalid("entry %d: enter a private address or network in the form a review returns. %s", i+1, netguardReason(err))
 			}
-			key := ip.String()
-			if slices.Contains(addresses, key) {
-				return invalid("address %d is repeated", i+1)
+			if slices.ContainsFunc(networks, network.Overlaps) {
+				return invalid("entry %d repeats or overlaps an earlier entry", i+1)
 			}
-			addresses = append(addresses, key)
-			if in.Action == "move" {
-				if reason := s.moveRestriction(state, in.FromEnvironment, ip); reason != "" {
-					return conflictf("%s: %s", key, reason)
+			networks = append(networks, network)
+			addresses = append(addresses, value)
+			switch in.Action {
+			case "move":
+				if reason := s.moveRestriction(state, in.FromEnvironment, in.Environment, network); reason != "" {
+					return conflictf("%s: %s", value, reason)
 				}
-				if state.entries[key].state == "removed" {
-					reactivated = append(reactivated, key)
+				if state.entries[value].state == "removed" {
+					reactivated = append(reactivated, value)
 				}
+				active++
 				res, err := tx.ExecContext(ctx, `UPDATE device_addresses SET environment=?,state='allowed'
-					 WHERE address=? AND environment=? AND state IN ('allowed','removed')`, in.Environment, key, in.FromEnvironment)
+					 WHERE address=? AND environment=? AND state IN ('allowed','removed')`, in.Environment, value, in.FromEnvironment)
 				if err != nil {
 					return err
 				}
 				if count, err := res.RowsAffected(); err != nil || count != 1 {
 					return conflictf("the source address changed. Review the current list and try again")
 				}
-				continue
-			}
-			status := "removed"
-			if in.Action == "allow" {
-				if reason := s.deviceRestriction(state, in.Environment, ip); reason != "" {
-					return conflictf("address %d: %s", i+1, reason)
+			case "allow":
+				if f := s.deviceRestriction(state, in.Environment, network); f.reason != "" {
+					return conflictf("entry %d: %s", i+1, f.reason)
 				}
-				if slices.Contains(group.Allowed, key) {
-					return conflictf("address %d is already allowed", i+1)
+				active++
+				for _, inside := range state.replacedBy(in.Environment, network) {
+					if _, err := tx.ExecContext(ctx, `DELETE FROM device_addresses WHERE address=? AND environment=?`, inside, in.Environment); err != nil {
+						return err
+					}
+					if state.entries[inside].state == "allowed" {
+						active--
+					}
+					replaced = append(replaced, inside)
 				}
-				status = "allowed"
-			} else if !slices.Contains(group.Allowed, key) && !slices.Contains(group.Held, key) {
-				return conflictf("only addresses added in this environment from the console can be removed")
+				if _, err := tx.ExecContext(ctx, `INSERT INTO device_addresses(address,environment,state) VALUES(?,?,'allowed') ON CONFLICT(address) DO UPDATE SET state=excluded.state`, value, in.Environment); err != nil {
+					return err
+				}
+			case "remove":
+				if !slices.Contains(group.Allowed, value) && !slices.Contains(group.Held, value) {
+					return conflictf("only addresses added in this environment from the console can be removed")
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE device_addresses SET state='removed' WHERE address=? AND environment=?`, value, in.Environment); err != nil {
+					return err
+				}
+			case "release":
+				if reason := s.releaseRestriction(state, in.Environment, network); reason != "" {
+					return conflictf("%s: %s", value, reason)
+				}
+				if _, err := tx.ExecContext(ctx, `DELETE FROM device_addresses WHERE address=? AND environment=? AND state='removed'`, value, in.Environment); err != nil {
+					return err
+				}
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO device_addresses(address,environment,state) VALUES(?,?,?) ON CONFLICT(address) DO UPDATE SET state=excluded.state`, key, in.Environment, status); err != nil {
-				return err
-			}
+		}
+		if (in.Action == "allow" || in.Action == "move") && active > deviceAddressLimit {
+			return invalid("allow at most %d addresses and networks in one environment", deviceAddressLimit)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE device_address_policy SET revision=?,last_change=? WHERE singleton=1`, store.NewID("net"), change); err != nil {
 			return err
@@ -501,6 +714,9 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 			if len(reactivated) > 0 {
 				detail["previouslyRemoved"] = reactivated
 			}
+		}
+		if len(replaced) > 0 {
+			detail["replaced"] = replaced
 		}
 		approval.ConfirmationDetail(ctx, detail)
 		if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "device_addresses." + in.Action, ObjectType: "device_addresses", ObjectID: in.Environment, Detail: detail}); err != nil {

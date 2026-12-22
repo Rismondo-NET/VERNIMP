@@ -25,6 +25,18 @@ func (s *Server) checkDeviceAddress(c *call) (int, any, error) {
 	return ok(view)
 }
 
+func (s *Server) reviewDeviceAddresses(c *call) (int, any, error) {
+	var in lifecycle.DeviceAddressReviewQuery
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	view, err := s.as(c).ReviewDeviceAddresses(c.r.Context(), in)
+	if err != nil {
+		return failed(err)
+	}
+	return ok(view)
+}
+
 func deviceConfirmation(in lifecycle.DeviceAddressChange) any {
 	return struct {
 		Purpose string `json:"purpose"`

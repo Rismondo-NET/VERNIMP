@@ -129,7 +129,7 @@ func (d *Deployer) probeAddressPolicy(c store.ConnectionProfile, a adapters.Adap
 		}
 	}
 	// With no device list, don't even resolve an alternative hostname.
-	if len(ordinary.Within.Prefixes) == 0 && len(ordinary.Within.Exact) == 0 {
+	if ordinary.Within.Empty() {
 		return netguard.Policy{}, errors.New("the probe must match the running console address, port and binding name")
 	}
 	return ordinary, nil

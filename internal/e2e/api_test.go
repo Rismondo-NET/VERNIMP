@@ -80,6 +80,7 @@ var minimumRole = map[string]string{
 	"GET /api/v1/settings/device-addresses":           "admin",
 	"PUT /api/v1/settings/device-addresses":           "admin",
 	"POST /api/v1/settings/device-addresses/check":    "admin",
+	"POST /api/v1/settings/device-addresses/review":   "admin",
 	"POST /api/v1/settings/device-addresses/reauth":   "admin",
 	"PUT /api/v1/settings/console-address":            "admin",
 	"PUT /api/v1/settings/mcp":                        "admin",

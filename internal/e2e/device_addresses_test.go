@@ -34,6 +34,7 @@ func init() {
 	registerEndpointChecks(beforeSignOut, "device addresses", func(w *world, c *client) {
 		c.must(200, "GET", deviceAddressPath, nil)
 		view := c.must(200, "POST", deviceAddressPath+"/check", map[string]any{"environment": "staging", "host": "10.19.28.3"})
+		c.must(200, "POST", deviceAddressPath+"/review", map[string]any{"environment": "staging", "action": "allow", "addresses": []string{"10.19.28.3"}})
 		c.must(200, "PUT", deviceAddressPath, confirmed(deviceEdit(view, "staging", "allow", "10.19.28.3")))
 	})
 }

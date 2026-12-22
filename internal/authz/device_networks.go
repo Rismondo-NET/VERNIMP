@@ -33,7 +33,7 @@ func (n *DeviceNetworks) Publishing(next DeviceLists) func(bool) {
 	// different environment must not invalidate an unchanged list.
 	for env, fresh := range next.Addresses {
 		old := n.current.Addresses[env]
-		if old != nil && fresh != nil && slices.Equal(old.Prefixes, fresh.Prefixes) && slices.Equal(old.Exact, fresh.Exact) {
+		if old != nil && fresh != nil && slices.Equal(old.Prefixes, fresh.Prefixes) && slices.Equal(old.Direct, fresh.Direct) {
 			next.Addresses[env] = old
 		}
 	}

@@ -127,6 +127,7 @@ func reviewedState(path, name string) bool {
 		"internal/engine/log_subject.go":                "logSubjects",
 		"internal/lifecycle/clock.go":                   "clockStops",
 		"internal/lifecycle/delivery_retire.go":         "deliveryReads",
+		"internal/lifecycle/device_addresses.go":        "deviceOrder deviceEnvironments",
 		"internal/lifecycle/device_requests.go":         "errRequestPending errDestinationUnavailable",
 		"internal/lifecycle/objects.go":                 "environmentOrder",
 		"internal/metrics/metrics.go":                   "labelEscape",

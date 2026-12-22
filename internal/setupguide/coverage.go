@@ -342,6 +342,11 @@ setting:POST /api/v1/settings/device-addresses/check#allowLoopback
 api:GET /api/v1/settings/device-addresses
 api:PUT /api/v1/settings/device-addresses
 api:POST /api/v1/settings/device-addresses/reauth
+api:POST /api/v1/settings/device-addresses/review
+setting:POST /api/v1/settings/device-addresses/review#environment
+setting:POST /api/v1/settings/device-addresses/review#fromEnvironment
+setting:POST /api/v1/settings/device-addresses/review#action
+setting:POST /api/v1/settings/device-addresses/review#addresses
 setting:PUT /api/v1/settings/device-addresses#revision
 setting:PUT /api/v1/settings/device-addresses#environment
 setting:PUT /api/v1/settings/device-addresses#fromEnvironment
