@@ -1,6 +1,9 @@
 package store
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // VersionHead pairs the latest version with its display number. Read both
 // in one statement so an issuance cannot change the count between reads.
@@ -30,6 +33,30 @@ func CertificateVersionHeads(ctx context.Context, q Querier, ids []string) (map[
 		heads[v.CertificateID] = VersionHead{Version: v, Number: number}
 	}
 	return heads, rows.Err()
+}
+
+// LastDeliveries returns when a delivery last bound a certificate on each
+// consumer. Reading what is already installed there is not a delivery. Only
+// certificates of an owner that visible accepts count.
+func LastDeliveries(ctx context.Context, q Querier, visible func(owner string) bool) (map[string]time.Time, error) {
+	rows, err := q.QueryContext(ctx, `SELECT d.consumer_id,COALESCE(c.owner_team_id,''),max(d.bound_ms) FROM deployments d JOIN certificates c ON c.id=d.certificate_id
+		WHERE d.mode<>'import' AND d.bound_ms IS NOT NULL GROUP BY 1,2`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	last := map[string]time.Time{}
+	for rows.Next() {
+		var id, owner string
+		var ms int64
+		if err := rows.Scan(&id, &owner, &ms); err != nil {
+			return nil, err
+		}
+		if at := T(ms); visible(owner) && at.After(last[id]) {
+			last[id] = at
+		}
+	}
+	return last, rows.Err()
 }
 
 // GetDeliveryConsumer also resolves a removed consumer's historical identity.

@@ -34,10 +34,27 @@
 
   function rows(requests, label, context) {
     if (!requests.length) return label === 'My requests' ? noRequests(context) : html`<p>No requests to review.</p>`;
-    return table(['Certificate', 'Request', 'State', 'Submitted'], requests.map((r) => [
-      html`<button type="button" class="link" data-action="open-request" data-id="${r.id}">${r.name}</button>`,
-      types[r.type], chip(...requestState(r)), when(r.createdAt),
-    ]), label);
+    const { plain, time, urgency, environmentColumn } = V.tables;
+    return V.tables.list(label === 'My requests' ? 'request' : 'review', requests, {
+      caption: label, noun: 'requests', placeholder: 'Search name, person or reason', sort: '-created', prefix: label === 'My requests' ? '' : 'review',
+      search: (r) => [r.name, r.names, r.requesterName, r.reason, r.consumerName, types[r.type], requestState(r)[1]], ids: (r) => [r.id],
+      filters: [
+        { id: 'state', label: 'Filter by state', all: 'All states', value: (r) => requestState(r)[1] },
+        { id: 'type', label: 'Filter by type', all: 'All types', value: (r) => r.type, words: (t) => types[t] || t },
+      ],
+      period: { label: 'Submitted', value: (r) => r.createdAt },
+      columns: [
+        { id: 'name', label: 'Certificate', locked: true, value: (r) => r.name, cell: (r) => html`<button type="button" class="link" data-action="open-request" data-id="${r.id}">${r.name}</button>` },
+        { id: 'type', label: 'Request', value: (r) => types[r.type], cell: (r) => types[r.type] },
+        { id: 'state', label: 'State', type: 'severity', value: (r) => urgency(requestState(r)[0]), cell: (r) => chip(...requestState(r)) },
+        { id: 'created', label: 'Submitted', type: 'date', value: (r) => r.createdAt, cell: (r) => when(r.createdAt) },
+        plain('requester', 'Requested by', (r) => r.requesterName),
+        plain('names', 'DNS names', (r) => r.names?.join(', ')),
+        plain('destination', 'Destination', (r) => r.consumerName),
+        environmentColumn({ optional: true }),
+        time('updated', 'Last change', (r) => r.updatedAt),
+      ],
+    });
   }
 
   const matchesHost = (c, host) => c.hostname && c.hostname.toLowerCase() === host.toLowerCase();
@@ -455,12 +472,19 @@
   function approvedDevices(devices) {
     if (!devices.length) return '';
     return panel('Approved computer requests', html`
-      ${table(['Computer', 'Requested', 'Progress', 'Continue'], devices.map(d => [
-        html`<a href="#hosts/${encodeURIComponent(d.hostId)}">${d.hostname}</a> ${environment(d.environment)}<small>${when(d.createdAt)}</small>`,
-        html`${destinationName(d.destination)}<small><code>${d.id}</code></small>`,
-        html`${chip(...requestState(d))}${d.bindingId && !d.versionId && html`<small>Awaiting issuance</small>`}`,
-        continuation(d),
-      ]), 'Approved computer requests')}
+      ${V.tables.list('approved-computer', devices, {
+        caption: 'Approved computer requests', noun: 'requests', placeholder: 'Search computer or destination', sort: '-created', prefix: 'approved', quiet: true,
+        search: (d) => [d.hostname, destinationName(d.destination), requestState(d)[1]], ids: (d) => [d.id],
+        columns: [
+          { id: 'computer', label: 'Computer', locked: true, value: (d) => d.hostname,
+            cell: (d) => html`<a href="#hosts/${encodeURIComponent(d.hostId)}">${d.hostname}</a> ${environment(d.environment)}` },
+          { id: 'created', label: 'Submitted', type: 'date', value: (d) => d.createdAt, cell: (d) => when(d.createdAt) },
+          { id: 'destination', label: 'Requested', value: (d) => destinationName(d.destination), cell: (d) => html`${destinationName(d.destination)}<small><code>${d.id}</code></small>` },
+          { id: 'state', label: 'Progress', type: 'severity', value: (d) => V.tables.urgency(requestState(d)[0]),
+            cell: (d) => html`${chip(...requestState(d))}${d.bindingId && !d.versionId && html`<small>Awaiting issuance</small>`}` },
+          { id: 'continue', label: 'Continue', locked: true, cell: continuation },
+        ],
+      })}
       <p class="hint">Verified live means the last probe matched the fingerprint. Review delivery for name and trust results.</p>`, { count: devices.length });
   }
 

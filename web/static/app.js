@@ -44,7 +44,8 @@
       const id = /^certificates\/([a-z0-9_-]+)$/i.exec(path)?.[1];
       if (!query && id && !['new', 'incident', 'sign-csr'].includes(id))
         return { name: 'certificate', params: { id } };
-      return { name: 'certificates', params: {}, redirect: '#certificates' };
+      // The query of the list itself only holds its search, filters and order.
+      return { name: 'certificates', params: {}, ...(path !== 'certificates' && { redirect: '#certificates' }) };
     }
     const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
     const selected = new URLSearchParams(query);
@@ -343,7 +344,7 @@
       if (detail) detail.open = true;
     }
     if (focusKey) main.querySelector(focusKey)?.focus({ preventScroll: true });
-    V.inventory.bind(main, current.data);
+    V.tables.bind(main);
     view.bind?.(main, current.data, current.params);
   }
 
@@ -561,9 +562,10 @@
     // Invalidate prior registry reads and callbacks before a manual replacement.
     if (force && current.name === 'settings-tenants') return navigate();
     // A view can suspend automatic redraw while someone reads a moving result set.
-    const holding = () => !force && (view.form || typing() || waitingForSignIn() || view.holdRefresh?.(current.params));
+    const holding = () => !force && (view.form || typing() || V.tables.menuOpen() || waitingForSignIn() || view.holdRefresh?.(current.params));
     if (holding()) return;
     const token = current.token;
+    const asked = V.tables.asked();
     // A slow read can span several ticks. Only a manual refresh or a new
     // navigation can supersede it. Its completion must leave a newer read alone.
     if (!force && current.pendingRead?.token === token) return;
@@ -578,8 +580,8 @@
       current.loadedAt = clock.now();
       setStale(false);
       const json = JSON.stringify(data);
-      // The reading pause, editing or a sign-in may have begun during the request.
-      if ((json !== current.json || force) && !holding()) {
+      // The reading pause, editing or a sign-in may have begun during the request, or a new search of a table.
+      if ((json !== current.json || force) && !holding() && asked === V.tables.asked()) {
         Object.assign(current, { data, json });
         // A rename changes the page's own name: the breadcrumb and the window title follow at once.
         if (typeof view.title === 'function') chrome(view, view.title(data));

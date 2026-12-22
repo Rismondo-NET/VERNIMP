@@ -291,7 +291,10 @@ export async function productionWalk(c) {
   check('production delivery without an approval is refused by the server', refusedDeploy.status >= 400 && refusedDeploy.status < 500 && /approval/i.test(JSON.stringify(refusedDeploy.body)), JSON.stringify(refusedDeploy));
   check('and nothing was delivered', (await get('/api/v1/deployments')).deployments.filter((d) => d.consumerId === ids.prodConsumerId).length === 0);
   await hash(page, `consumers/${ids.prodConsumerId}`);
-  await page.clickText('Deliver', '#main');
+  // The binding asked for its first delivery when it was saved. Without an approval no job starts, and delivering by hand stays possible.
+  const requested = (await get(`/api/v1/consumers/${ids.prodConsumerId}`)).bindings[0];
+  check('deliver (production): the first delivery is requested and waits, and the page offers to deliver by hand', requested.firstDelivery === 'automatic' && requested.deployment === null && /Delivery requested/.test(await page.eval(`document.querySelector('#binding-${bindingId}').closest('section').textContent`)), JSON.stringify(requested));
+  await page.clickText('Deliver manually', '#main');
   await confirmDialog(page, 'Approve: Deliver version 1');
   await page.wait(`document.querySelector('.approval-details h4')`, 'what the delivery would change');
   const deliverText = await text('#modal');
@@ -301,7 +304,7 @@ export async function productionWalk(c) {
   await contrastHere('delivery approval dialog');
   await page.click('#action-cancel');
   check('deliver (production): backing out sent nothing to the device', (await get('/api/v1/deployments')).deployments.filter((d) => d.consumerId === ids.prodConsumerId).length === 0);
-  await page.clickText('Deliver', '#main');
+  await page.clickText('Deliver manually', '#main');
   await confirmDialog(page, 'Approve: Deliver version 1');
   await approve(page);
   await dialogGone(page);
@@ -410,10 +413,10 @@ export async function productionWalk(c) {
   check('approvals screen: the used single-use approvals say what they were used for', /Used/.test(rowText) && /job_/.test(await text('#main')), rowText.slice(0, 600));
   await shots('approvals', { narrow: true });
   await contrastHere('approvals screen');
-  await page.fill('#approval-filter', 'used');
-  await page.wait(`document.querySelector('#approval-filter')?.value==='used' && [...document.querySelectorAll('#main tbody tr')].length>0 && [...document.querySelectorAll('#main tbody tr')].every(r=>/Used/.test(r.textContent))`, 'the filtered list');
+  await page.fill('#approval-state', 'used');
+  await page.wait(`document.querySelector('#approval-state')?.value==='used' && [...document.querySelectorAll('#main tbody tr')].length>0 && [...document.querySelectorAll('#main tbody tr')].every(r=>/Used/.test(r.textContent))`, 'the filtered list');
   check('approvals screen: the filter narrows the list by state', (await page.eval(`[...document.querySelectorAll('#main tbody tr')].every(r=>/Used/.test(r.textContent))`)) && (await page.eval(`document.querySelectorAll('#main tbody tr').length`)) >= 2);
-  await page.fill('#approval-filter', '');
+  await page.fill('#approval-state', '');
 
   // The same approval seen five days before it expires, through a rewritten answer.
   const soonPage = await browser.newPage();
@@ -448,7 +451,10 @@ export async function productionWalk(c) {
   const secondJob = (await get('/api/v1/jobs')).jobs.find((j) => j.id === second.jobId);
   check('unattended: the delivery of version 2 ran with nobody asked, under the standing approval', secondJob?.approvalId === standing.id, JSON.stringify(secondJob));
   await hash(page, 'approvals');
-  check('approvals screen: the standing approval lists the job that ran under it', new RegExp(second.jobId.slice(0, 12)).test(await text('#main')), await text('#main table'));
+  check('approvals screen: the standing approval lists the job that ran under it', await page.eval(`(() => {
+    const row = [...document.querySelectorAll('#main tbody tr')].find((r) => r.textContent.includes(${JSON.stringify(standing.id)}));
+    return !!row?.querySelector('[data-label="Used for"] a[href="#jobs/${second.jobId}"]');
+  })()`), await text('#main table'));
 
   // ===========================================================================================
   // P9. A delivery that cannot be applied parks; the standing approval is revoked; a retry asks again.

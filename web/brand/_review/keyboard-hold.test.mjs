@@ -86,7 +86,7 @@ test('keyboard workflows and the update hold', async t => {
     await focused(add);
     await tabTo('#certificate-filter');
     await type('no-matches');
-    assert.match(await page.text('#certificate-rows'), /No matches/);
+    assert.match(await page.text('#certificate-rows'), /Nothing matches/);
     await tabTo('#certificate-reset');
     await press(' ');
     await focused('#certificate-filter');

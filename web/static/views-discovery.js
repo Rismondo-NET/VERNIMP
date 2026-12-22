@@ -20,6 +20,7 @@
   const sourceNames = async () => Object.fromEntries((await optionalSources()).map((s) => [s.id, s.name]));
   const network = (x) => x.sourceId === 'network_scan';
   const observedAt = (x, names) => network(x) ? x.place : names[x.sourceId] || x.sourceId;
+
   const pageSize = 50;
 
   const MATCH = {
@@ -65,12 +66,9 @@
     ${title(TABS.find(([key]) => key === active)[1], description, actions)}`;
   }
 
-  function inventoryHref({ match, finding, expiry, offset } = {}) {
+  function inventoryHref(filter = {}) {
     const query = new URLSearchParams();
-    if (match) query.set('match', match);
-    if (finding) query.set('finding', finding);
-    if (expiry) query.set('expiry', expiry);
-    if (offset) query.set('offset', offset);
+    for (const name of ['match', 'finding', 'expiry', 'q', 'sort']) if (filter[name]) query.set(name, filter[name]);
     return query.size ? `${discovery}?${query}` : discovery;
   }
 
@@ -130,79 +128,87 @@
     title: 'Managed certificates',
     load: () => list('discoveryManaged', {}),
     render({ items }) {
-      const current = [...items].sort((a, b) => Number(!!b.findings?.length) - Number(!!a.findings?.length));
+      const { plain } = V.tables;
       return html`${heading('managed', 'Findings for the newest version of each active certificate. Check a binding to see what the service is using.')}
-        ${current.length ? table(['Certificate', 'Issuer', fit('Expires'), 'Findings'], current.map(x => [
-          html`<a class="break" href="${certPath(x.certificateId)}"><strong>${x.names?.[0] || 'Open certificate'}</strong></a>
-            ${x.names?.length > 1 && html`<small class="break">${x.names.slice(1).join(', ')}</small>`}
-            <details><summary>SHA-256</summary>${fingerprint(x.fingerprint)}</details>`,
-          html`<span class="break">${x.issuer || 'Unknown'}</span>`, date(x.notAfter),
-          x.findings?.length ? html`<ul class="plain">${x.findings.map(f => html`<li>${findingName(f.code)}</li>`)}</ul>` : 'None',
-        ]), 'Latest managed certificate versions, findings first')
+        ${items.length ? V.tables.list('managed', items, {
+          caption: 'Latest managed certificate versions', noun: 'certificates', placeholder: 'Search name, issuer or serial number', sort: '-findings',
+          search: (x) => [x.names, x.issuer, x.serial, (x.findings || []).map((f) => findingName(f.code))], ids: (x) => [x.fingerprint],
+          filters: [{ id: 'finding', label: 'Filter by finding', all: 'Any finding', match: (x, code) => !!x.findings?.some((f) => f.code === code),
+            options: (all) => Object.entries(FINDINGS).filter(([code]) => all.some((x) => x.findings?.some((f) => f.code === code))) }],
+          columns: [
+            { id: 'name', label: 'Certificate', locked: true, value: (x) => x.names?.[0], cell: (x) => html`<a class="break" href="${certPath(x.certificateId)}"><strong>${x.names?.[0] || 'Open certificate'}</strong></a>
+              ${x.names?.length > 1 && html`<small class="break">${x.names.slice(1).join(', ')}</small>`}
+              <details><summary>SHA-256</summary>${fingerprint(x.fingerprint)}</details>` },
+            { id: 'issuer', label: 'Issuer', value: (x) => x.issuer, cell: (x) => html`<span class="break">${x.issuer || 'Unknown'}</span>` },
+            { id: 'expires', label: 'Expires', fit: true, type: 'date', first: 'asc', value: (x) => x.notAfter, cell: (x) => date(x.notAfter) },
+            { id: 'findings', label: 'Findings', type: 'number', first: 'desc', words: ['fewest first', 'most first'], value: (x) => x.findings?.length || 0,
+              cell: (x) => x.findings?.length ? html`<ul class="plain">${x.findings.map(f => html`<li>${findingName(f.code)}</li>`)}</ul>` : 'None' },
+            plain('key', 'Key', (x) => x.keyType),
+            plain('serial', 'Serial number', (x) => x.serial),
+          ],
+        })
           : empty('No managed versions', 'Certificates appear here after their first version is issued.', linkButton('Open certificates', '#certificates'))}`;
     },
   };
 
+  // Findings and matches are worked out for every sighting on the server, which also searches and sorts.
+  function sightingSpec({ items = [], names = {}, total = items.length, all = items.length } = {}) {
+    const path = (x) => {
+      const { sort, ...asked } = V.tables.params('discovery', sightingSpec());
+      return sightingPath(x.id, { ...asked, sort: sort === '-seen' ? '' : sort });
+    };
+    return {
+      caption: 'Certificate sightings', noun: 'sightings', placeholder: 'Search name, place, issuer or serial number', sort: '-seen',
+      filters: [
+        { id: 'match', label: 'Filter by match', all: 'Any match', options: Object.entries(MATCH) },
+        { id: 'finding', label: 'Filter by finding', all: 'Any finding', options: Object.entries(FINDINGS) },
+        { id: 'expiry', label: 'Filter by expiry', all: 'Any expiry', options: EXPIRY },
+      ],
+      columns: [
+        { id: 'name', label: 'Certificate', sort: true, locked: true, cell: (x) => html`<a class="break" href="${path(x)}"><strong>${itemName(x)}</strong></a>
+          <small>${network(x) ? 'Network scan' : 'Certificate Transparency'}</small>` },
+        { id: 'place', label: 'Observed at', sort: true, cell: (x) => html`<span class="break">${observedAt(x, names)}</span>` },
+        { id: 'seen', label: 'Last seen', sort: true, fit: true, type: 'date', cell: (x) => when(x.lastSeen) },
+        { id: 'expires', label: 'Expires', sort: true, fit: true, type: 'date', first: 'asc', cell: (x) => date(x.notAfter) },
+        { id: 'match', label: 'Match', sort: true, fit: true, type: 'severity', words: ['matched first', 'unmanaged first'], cell: (x) => matchChip(x.match.status) },
+        { id: 'findings', label: 'Findings', sort: true, type: 'number', words: ['fewest first', 'most first'], first: 'desc', cell: (x) => (x.findings.length ? html`<span class="break">${sightingFinding(x)}</span>
+          ${x.findings.length > 1 && html`<small>${x.findings.length - 1} more</small>`}` : 'None') },
+        { id: 'issuer', label: 'Issuer', sort: true, optional: true, cell: (x) => html`<span class="break">${x.issuer || 'Unknown'}</span>` },
+        { id: 'key', label: 'Key', sort: true, optional: true, cell: (x) => `${x.keyType || 'Unknown'}${x.keyBits ? ` · ${x.keyBits} bits` : ''}${x.curve ? ` · ${x.curve}` : ''}` },
+        { id: 'serial', label: 'Serial number', optional: true, cell: (x) => html`<code class="break">${x.serial || 'Unknown'}</code>` },
+        { id: 'sans', label: 'Names', optional: true, cell: (x) => html`<span class="break">${x.names?.join(', ') || 'None recorded'}</span>` },
+        { id: 'first', label: 'First seen', sort: true, optional: true, fit: true, type: 'date', cell: (x) => when(x.firstSeen) },
+        { id: 'open', label: '', locked: true, cell: (x) => linkButton('Review', path(x)) },
+      ],
+      remote: { total, all, load: readSightings, spec: (next) => [next.items, sightingSpec(next)] },
+    };
+  }
+  async function readSightings() {
+    const page = await V.tables.readPages('discovery', sightingSpec(), ({ expiry, ...query }) => {
+      // An address can name an expiry the list does not offer.
+      if (EXPIRY.some(([value]) => value && value === expiry)) query.expiresBy = new Date(clock.now() + Number(expiry) * day).toISOString();
+      if (!Object.hasOwn(MATCH, query.match)) delete query.match;
+      return api.isSample() ? { items: [], total: 0, all: 0, next: '' } : api.call('discoverySightings', { query });
+    }, 'items');
+    return { ...page, names: page.items.some((x) => !network(x)) ? await sourceNames() : {} };
+  }
+
   views.discovery = {
     section: 'discovery',
     title: 'Inventory',
-    async load(params) {
-      const filter = {
-        match: Object.hasOwn(MATCH, params.match) ? params.match : '',
-        finding: Object.hasOwn(FINDINGS, params.finding) ? params.finding : '',
-        expiry: EXPIRY.some(([value]) => value === params.expiry) ? params.expiry : '',
-        offset: /^\d+$/.test(params.offset) ? Math.min(Number(params.offset), 1000000) : 0,
-      };
-      const expiresBy = filter.expiry ? new Date(clock.now() + Number(filter.expiry) * day).toISOString() : '';
-      const { items, more } = await list('discoverySightings', { ...filter, expiresBy, limit: pageSize });
-      const names = items.some((x) => !network(x)) ? await sourceNames() : {};
-      return { items, more, filter, names };
-    },
-    render({ items, more, filter, names = {} }) {
-      const { match, finding, expiry, offset } = filter;
-      const filtered = match || finding || expiry;
-      const firstVisit = !items.length && !filtered && !offset;
+    load: () => readSightings(),
+    render(data) {
+      const { items, all = items.length } = data;
+      const asked = V.tables.params('discovery', sightingSpec());
+      const firstVisit = !all && !asked.q && !asked.match && !asked.finding && !asked.expiry;
       const intro = heading('', firstVisit
         ? 'Scans and public log watches add sightings here. Certificates may still be in use when this list is empty.'
         : 'A sighting records one certificate at one endpoint or public log source. A failed check leaves Last seen unchanged.',
-        !firstVisit && !filtered && !offset && linkButton('Review unmanaged', inventoryHref({ match: 'unmanaged' })));
+        !firstVisit && !asked.q && !asked.match && !asked.finding && !asked.expiry && linkButton('Review unmanaged', inventoryHref({ match: 'unmanaged' })));
       if (firstVisit) return html`${intro}${panel('No sightings yet', discoveryTasks())}`;
       return html`${intro}
         <details class="form-advanced" data-detail="discovery-tasks"><summary>What does each source check?</summary>${discoveryTasks()}</details>
-        ${panel('Sightings', html`<div class="filter-row">
-          <label for="discovery-match">Match</label>
-          <select id="discovery-match">${filterOptions([['', 'Any match'], ...Object.entries(MATCH)], match)}</select>
-          <label for="discovery-finding">Finding</label>
-          <select id="discovery-finding">${filterOptions([['', 'Any finding'], ...Object.entries(FINDINGS)], finding)}</select>
-          <label for="discovery-expiry">Expiry</label>
-          <select id="discovery-expiry">${filterOptions(EXPIRY, expiry)}</select>
-          ${filtered && linkButton('Clear filters', discovery)}
-        </div>
-        ${items.length ? table(['Certificate', 'Observed at', fit('Expires'), fit('Match'), 'Findings', ''],
-          items.map((x) => [
-            html`<a class="break" href="${sightingPath(x.id, filter)}"><strong>${itemName(x)}</strong></a>
-              <small>${network(x) ? 'Network scan' : 'Certificate Transparency'}</small>`,
-            html`<span class="break">${observedAt(x, names)}</span><small>Last seen ${when(x.lastSeen)}</small>`,
-            date(x.notAfter),
-            matchChip(x.match.status),
-            x.findings.length ? html`<span class="break">${sightingFinding(x)}</span>
-              ${x.findings.length > 1 && html`<small>${x.findings.length - 1} more</small>`}` : 'None',
-            linkButton('Review', sightingPath(x.id, filter)),
-          ]), 'Certificate sightings, most recently seen first')
-          : empty('No sightings in this view', 'Change the filters or return to the first page.', linkButton('Show all sightings', discovery))}
-        ${(offset > 0 || more) && html`<div class="actions">
-          ${offset > 0 && linkButton('Previous page', inventoryHref({ ...filter, offset: Math.max(0, offset - pageSize) }))}
-          <span role="status">${items.length ? `Sightings ${offset + 1}–${offset + items.length}` : 'No sightings on this page'}</span>
-          ${more && linkButton('Next page', inventoryHref({ ...filter, offset: offset + pageSize }))}
-        </div>`}`)}
-      `;
-    },
-    bind(root) {
-      if (!$('#discovery-match', root)) return;
-      const controls = ['match', 'finding', 'expiry'];
-      for (const field of controls) $('#discovery-' + field, root).onchange = () => {
-        location.hash = inventoryHref(Object.fromEntries(controls.map((name) => [name, $('#discovery-' + name, root).value])));
-      };
+        ${panel('Sightings', V.tables.list('discovery', items, sightingSpec(data)))}`;
     },
   };
 
@@ -360,6 +366,7 @@
   const activeRun = (state) => ['queued', 'running', 'retry_wait'].includes(state);
   const shortList = (items) => html`<span class="break">${items.slice(0, 3).join(', ')}</span>
     ${items.length > 3 && html`<small>${items.length - 3} more</small>`}`;
+  const portList = (job) => job.ports.map(({ port, protocol }) => `${port} ${PROTOCOLS[protocol] || protocol}`);
   const lastRun = (job, path, none = 'No run yet') => job.lastRunId
     ? html`<a href="${path(job.lastRunId)}">${statusText(job.lastRunState)}</a>` : none;
   const schedule = (job) => job.paused ? chip('neutral', 'Paused')
@@ -431,18 +438,22 @@
         manage && !restriction && action('New scan job…', 'discovery-edit-scan', { tone: 'primary' }))}
         ${!manage && !restriction && html`<p>${access()}</p>`}
         ${restriction?.notice || html`<p><a href="#discovery/sources">Review allowed ranges</a></p>`}
-        ${panel('Saved jobs', items.length ? table(['Job', 'Targets and ports', fit(restriction ? 'Schedule' : 'Next run'), fit('Last run'), ...(manage || run ? [''] : [])],
-          items.map((job) => [
-            html`<strong class="break">${job.name}</strong>`,
-            html`${shortList(job.targets)}<small>${shortList(job.ports.map(({ port, protocol }) => `${port} ${PROTOCOLS[protocol] || protocol}`))}</small>`,
-            restriction && !job.paused ? html`${chip('warning', restriction.label)}<small>${job.intervalSeconds ? 'Scheduled' : 'Manual only'}</small>` : schedule(job),
-            lastRun(job, runPath),
-            ...(manage || run ? [html`<div class="actions row-actions">
+        ${panel('Saved jobs', items.length ? V.tables.list('scan-job', items, {
+          caption: 'Network scan jobs', noun: 'scan jobs', placeholder: 'Search job, target or port', sort: 'name', quiet: true,
+          search: (job) => [job.name, job.targets, portList(job), statusText(job.lastRunState)],
+          columns: [
+            { id: 'name', label: 'Job', locked: true, value: (job) => job.name, cell: (job) => html`<strong class="break">${job.name}</strong>` },
+            { id: 'targets', label: 'Targets and ports', type: 'ip', value: (job) => job.targets[0], cell: (job) => html`${shortList(job.targets)}<small>${shortList(portList(job))}</small>` },
+            { id: 'next', label: restriction ? 'Schedule' : 'Next run', fit: true, type: 'date', first: 'asc', value: (job) => job.paused || !job.intervalSeconds ? '' : job.nextRun,
+              cell: (job) => restriction && !job.paused ? html`${chip('warning', restriction.label)}<small>${job.intervalSeconds ? 'Scheduled' : 'Manual only'}</small>` : schedule(job) },
+            { id: 'last', label: 'Last run', fit: true, value: (job) => job.lastRunId && statusText(job.lastRunState), cell: (job) => lastRun(job, runPath) },
+            ...(manage || run ? [{ id: 'actions', label: '', locked: true, cell: (job) => html`<div class="actions row-actions">
               ${manage && action('Edit…', 'discovery-edit-scan', { id: job.id })}
               ${deleteSchedule(job)}
               ${run && action('Run now', 'discovery-run-scan', { id: job.id, level: 'deploy', reason: runReason(job) })}
-            </div>`] : []),
-          ]), 'Network scan jobs')
+            </div>` }] : []),
+          ],
+        })
           : empty('No scan jobs', restriction ? 'Administrators can save job settings for later.'
             : manage ? 'Start with one host and service. Save a manual job, then choose Run now when the range is allowed.'
               : 'Ask an administrator to set up a job for the hosts and services you need to check.'),
@@ -616,6 +627,7 @@
     },
     busy: ({ items }) => items.some((watch) => activeRun(watch.lastRunState)),
     render({ items, sources }) {
+      const sourceOf = (watch) => sources.find((s) => s.id === watch.sourceId);
       return html`${heading('ct-watches', 'Find certificates publicly logged for your domain and its subdomains, including certificates issued outside VERNIMP.',
         may('manage') && (sources.length ? action('New CT watch…', 'discovery-edit-watch', { tone: 'primary' })
           : linkButton('Set up a CT source', '#discovery/sources', 'primary')))}
@@ -625,21 +637,23 @@
           ${may('manage') && html`<p>Add crt.sh or Cert Spotter here. Each watch starts with its primary source. You can choose a second source for retries when you create or edit the watch.</p>
             <div class="actions">${action('New CT source…', 'discovery-edit-source')}${linkButton('Manage sources', '#discovery/sources')}</div>`}
           <p class="hint">Private certificates may be absent and logs can lag. For the certificate a service actually presents, use
-            <a href="#discovery/monitored-endpoints">Monitored endpoints</a>.</p>${items.length ? table(['Domain', 'Source', fit('Next poll'), 'Last poll', ''],
-          items.map((watch) => {
-            const source = sources.find((s) => s.id === watch.sourceId);
-            return [
-              html`<strong class="break">${watch.domain}</strong><small><a href="${ctWatchHref(watch.id)}">View issuances</a></small>`,
-              watchSources(watch, source, sources),
-              schedule(watch), html`${lastRun(watch, jobPath, 'No poll yet')}${ctPollSource(watch, sources)}
-                ${watch.lastPollPartial && html`<small>${chip('warning', 'Partial results')}</small>`}`,
-              html`<div class="actions row-actions">
+            <a href="#discovery/monitored-endpoints">Monitored endpoints</a>.</p>${items.length ? V.tables.list('ct-watch', items, {
+            caption: 'Certificate Transparency watches', noun: 'watches', placeholder: 'Search domain or source', sort: 'domain', quiet: true,
+            search: (watch) => [watch.domain, ctSourceName(sources, watch.sourceId), statusText(watch.lastRunState)],
+            columns: [
+              { id: 'domain', label: 'Domain', locked: true, value: (watch) => watch.domain,
+                cell: (watch) => html`<strong class="break">${watch.domain}</strong><small><a href="${ctWatchHref(watch.id)}">View issuances</a></small>` },
+              { id: 'source', label: 'Source', value: (watch) => ctSourceName(sources, watch.sourceId), cell: (watch) => watchSources(watch, sourceOf(watch), sources) },
+              { id: 'next', label: 'Next poll', fit: true, type: 'date', first: 'asc', value: (watch) => watch.paused || !watch.intervalSeconds ? '' : watch.nextRun, cell: schedule },
+              { id: 'last', label: 'Last poll', value: (watch) => watch.lastRunId && statusText(watch.lastRunState), cell: (watch) => html`${lastRun(watch, jobPath, 'No poll yet')}${ctPollSource(watch, sources)}
+                ${watch.lastPollPartial && html`<small>${chip('warning', 'Partial results')}</small>`}` },
+              { id: 'actions', label: '', locked: true, cell: (watch) => html`<div class="actions row-actions">
                 ${may('manage') && action('Edit…', 'discovery-edit-watch', { id: watch.id })}
                 ${deleteSchedule(watch, true)}
-                ${may('deploy') && action('Poll now', 'discovery-poll-ct', { id: watch.id, level: 'deploy', reason: pollReason(watch, source) })}
-              </div>`,
-            ];
-          }), 'Certificate Transparency watches') : empty('No CT watches', !may('manage')
+                ${may('deploy') && action('Poll now', 'discovery-poll-ct', { id: watch.id, level: 'deploy', reason: pollReason(watch, sourceOf(watch)) })}
+              </div>` },
+            ],
+          }) : empty('No CT watches', !may('manage')
             ? 'Ask an administrator to add the domain and choose a public log source.'
             : sources.length ? 'Add a domain without a wildcard. Its subdomains are included.' : 'Add a CT source in Sources, then return here to choose a domain.')}`)}`;
     },
@@ -653,7 +667,7 @@
   const ctOrigins = { issued: 'Issued by VERNIMP', discovery_import: 'Imported (claimed in Discovery)' };
   const ctProblems = { unparseable: 'Could not be parsed', fingerprint_mismatch: 'Fingerprint mismatch' };
   const ctProviders = { crtsh: 'crt.sh', cert_spotter: 'Cert Spotter' };
-  const ctWatchHref = (id, filter = '') => `${discovery}/ct-watches/${encodeURIComponent(id)}${filter ? '?class=' + encodeURIComponent(filter) : ''}`;
+  const ctWatchHref = (id) => `${discovery}/ct-watches/${encodeURIComponent(id)}`;
 
   function pollFeedback(watch, job) {
     const state = watch.lastRunState;
@@ -673,8 +687,7 @@
           <a href="${jobPath(watch.lastRunId)}">Review the poll job</a></p>`}`;
   }
 
-  function noIssuances(watch, filter) {
-    if (filter) return empty('No issuances in this class', 'Choose All classes to review the full list.', linkButton('Show all classes', ctWatchHref(watch.id)));
+  function noIssuances(watch) {
     if (watch.lastRunState === 'succeeded' && !watch.lastPollPartial)
       return empty('No current issuances', 'Public log indexes can lag. Check a known service separately.', linkButton('View endpoints', '#discovery/monitored-endpoints'));
     if (activeRun(watch.lastRunState)) return empty('Waiting for results', 'This list updates when the poll finishes.');
@@ -682,6 +695,12 @@
       : 'Review the watch schedule. The first poll can run once the source is ready.', linkButton('Review watches', '#discovery/ct-watches'));
   }
 
+  // What is selected on the open page. Another visit starts without a selection.
+  let ctChoice = { token: null, ids: new Set() };
+  function ctSelected() {
+    if (ctChoice.token !== V.current?.token) ctChoice = { token: V.current?.token, ids: new Set() };
+    return ctChoice.ids;
+  }
   const selectableCT = (row) => row.class === 'unknown' && !row.problem && !row.acknowledgement &&
     !!row.sighting && !!row.fingerprint && row.names?.length > 0;
 
@@ -698,19 +717,13 @@
       return { watch, items, sources, updatedAt: job?.updatedAt, job, source: sources.find((s) => s.id === watch.sourceId) };
     },
     busy: ({ watch }) => activeRun(watch.lastRunState),
-    holdRefresh: () => !!$('[data-ct-select]:checked'),
-    render({ watch, items, updatedAt, job, source, sources = [] }, route) {
-      const filter = Object.hasOwn(ctClasses, route.class) ? route.class : '';
-      const rows = items.filter((item) => !filter || item.class === filter);
-      const batch = may('manage') && !api.isSample() && rows.some(selectableCT);
-      const actions = html`<div class="filter-row">
-          <label for="ct-issuance-class">Class</label>
-          <select id="ct-issuance-class"><option value="">All classes</option>
-            ${Object.entries(ctClasses).map(([key, [, label]]) => html`<option value="${key}" ${key === filter ? 'selected' : ''}>${label}</option>`)}
-          </select>
-          ${batch && html`<span id="ct-selection" role="status">0 selected</span>
+    holdRefresh: () => ctSelected().size > 0,
+    render({ watch, items, updatedAt, job, source, sources = [] }) {
+      const batch = may('manage') && !api.isSample() && items.some(selectableCT);
+      const chosen = ctSelected();
+      const actions = batch && html`<div class="filter-row"><span id="ct-selection" role="status">0 selected</span>
             <button type="button" id="ct-clear" hidden>Clear selection</button>
-            <button type="button" id="ct-review" disabled aria-describedby="ct-selection">Review selected…</button>`}
+            <button type="button" id="ct-review" disabled aria-describedby="ct-selection">Review selected…</button>
         </div>`;
       return html`${heading('ct-watches', html`<strong class="break">${watch.domain}</strong> and its subdomains · Public logs don’t confirm live use.`, deleteSchedule(watch, true))}
         ${facts([
@@ -719,51 +732,62 @@
           ['Next poll', schedule(watch), watch.paused && runReason(watch)],
         ])}
         ${pollFeedback(watch, job)}
-        ${rows.some((row) => row.class === 'unknown') && html`<p>Check unknown issuances with the domain owner.
+        ${items.some((row) => row.class === 'unknown') && html`<p>Check unknown issuances with the domain owner.
           An administrator can acknowledge an expected entry without importing it or changing trust.
           ${batch && 'Select only certificates you’ve checked and expect. Use Review selected to give them one reason.'}</p>`}
-        ${panel('Found issuances', rows.length ? table(['Names', 'Issuer', fit('Not before'), fit('Not after'), fit('Class'), 'Actions'],
-          rows.map((row) => [
-            row.problem ? html`<span>${ctProblems[row.problem]}</span><small class="break">Issuance ${row.issuanceId}</small>
+        ${panel('Found issuances', items.length ? V.tables.list('ct-issuance', items, {
+          caption: 'Certificates found by this watch', noun: 'issuances', placeholder: 'Search name or issuer', sort: '-class',
+          search: (row) => [row.names, row.issuer, row.acknowledgement, ctClasses[row.class][1]], ids: (row) => [row.fingerprint, row.issuanceId],
+          filters: [{ id: 'class', label: 'Filter by class', all: 'All classes', value: (row) => row.class, options: Object.entries(ctClasses).map(([key, [, label]]) => [key, label]) }],
+          columns: [
+            { id: 'names', label: 'Names', locked: true, value: (row) => row.names?.[0], cell: (row) => row.problem ? html`<span>${ctProblems[row.problem]}</span><small class="break">Issuance ${row.issuanceId}</small>
               ${row.fingerprint && html`<small><code class="break">${row.fingerprint}</code></small>`}`
-              : html`<a class="break" href="${discovery}/sightings/${encodeURIComponent(row.sighting)}">${row.names.join(', ')}</a>`,
-            html`<span class="break">${row.issuer || '—'}</span>
-              ${row.sourceId && html`<small class="break">Reported by ${(row.sourceIds || [row.sourceId]).map((id) => ctSourceName(sources, id)).join(', ')}</small>`}`,
-            row.problem ? '—' : V.ui.date(row.notBefore), row.problem ? '—' : V.ui.date(row.notAfter),
-            html`${chip(ctClasses[row.class][0], ctOrigins[row.origin] || ctClasses[row.class][1])}
-              ${row.acknowledgement && html`<small class="break">${row.acknowledgement}</small>`}`,
-            row.class === 'ours' || !may('manage') ? '' : row.class === 'acknowledged'
+              : html`<a class="break" href="${discovery}/sightings/${encodeURIComponent(row.sighting)}">${row.names.join(', ')}</a>` },
+            { id: 'issuer', label: 'Issuer', value: (row) => row.issuer, cell: (row) => html`<span class="break">${row.issuer || '—'}</span>
+              ${row.sourceId && html`<small class="break">Reported by ${(row.sourceIds || [row.sourceId]).map((id) => ctSourceName(sources, id)).join(', ')}</small>`}` },
+            { id: 'before', label: 'Not before', fit: true, type: 'date', value: (row) => row.problem ? '' : row.notBefore, cell: (row) => row.problem ? '—' : V.ui.date(row.notBefore) },
+            { id: 'after', label: 'Not after', fit: true, type: 'date', value: (row) => row.problem ? '' : row.notAfter, cell: (row) => row.problem ? '—' : V.ui.date(row.notAfter) },
+            { id: 'class', label: 'Class', fit: true, type: 'severity', words: ['known first', 'unknown first'], value: (row) => ['ours', 'acknowledged', 'unknown'].indexOf(row.class),
+              cell: (row) => html`${chip(ctClasses[row.class][0], ctOrigins[row.origin] || ctClasses[row.class][1])}
+              ${row.acknowledgement && html`<small class="break">${row.acknowledgement}</small>`}` },
+            { id: 'actions', label: 'Actions', locked: true, cell: (row) => row.class === 'ours' || !may('manage') ? '' : row.class === 'acknowledged'
               ? action('Undo', 'discovery-undo-ct', { id: row.sighting })
               : html`${batch && selectableCT(row) && html`<label class="check">
-                  <input type="checkbox" data-ct-select value="${row.sighting}" autocomplete="off"
+                  <input type="checkbox" data-ct-select value="${row.sighting}" autocomplete="off" ${chosen.has(row.sighting) && html`checked`}
                     aria-label="Select ${row.names.join(', ')} · SHA-256 ${row.fingerprint}">
                   <span class="break">Select <code>${row.fingerprint.slice(0, 8)}…</code></span></label>`}
-                ${action('Acknowledge…', 'discovery-ack-ct', { id: row.sighting })}`,
-          ]), 'Certificates found by this watch') : noIssuances(watch, filter), { actions, count: rows.length })}`;
+                ${action('Acknowledge…', 'discovery-ack-ct', { id: row.sighting })}` },
+          ],
+        }) : noIssuances(watch), { actions, count: items.length })}`;
     },
     bind(root, { watch, items }) {
-      $('#ct-issuance-class', root).addEventListener('change', (event) => {
-        location.hash = ctWatchHref(watch.id, event.target.value);
-      });
       const review = $('#ct-review', root);
       if (!review) return;
       const clear = $('#ct-clear', root);
-      const boxes = [...root.querySelectorAll('[data-ct-select]')];
-      const selected = () => new Set(boxes.filter((box) => box.checked).map((box) => box.value));
+      // A search or a sort draws the rows again. The selection is kept here and the review lists all of it.
+      const chosen = ctSelected();
+      for (const id of chosen) if (!items.some((row) => row.sighting === id && selectableCT(row))) chosen.delete(id);
+      const boxes = () => [...root.querySelectorAll('[data-ct-select]')];
       const update = () => {
-        const count = selected().size;
+        const count = chosen.size;
         review.disabled = !count;
         clear.hidden = !count;
         $('#ct-selection', root).textContent = count ? `${count} selected · Auto-refresh paused` : '0 selected';
       };
       const reset = () => {
-        for (const box of boxes) box.checked = false;
+        chosen.clear();
+        for (const box of boxes()) box.checked = false;
         update();
       };
-      boxes.forEach((box) => box.addEventListener('change', update));
-      clear.onclick = () => { reset(); boxes[0].focus(); };
+      $('#ct-issuance-rows', root).addEventListener('change', ({ target }) => {
+        if (!target.matches('[data-ct-select]')) return;
+        chosen[target.checked ? 'add' : 'delete'](target.value);
+        update();
+      });
+      update();
+      clear.onclick = () => { reset(); (boxes()[0] || $('#ct-issuance-filter', root)).focus(); };
       review.onclick = () => {
-        const ids = selected();
+        const ids = new Set(chosen);
         const rows = items.filter((row) => ids.has(row.sighting) && selectableCT(row));
         if (may('manage') && !api.isSample() && rows.length && rows.length === ids.size)
           reviewCTSelection(watch, structuredClone(rows), reset);

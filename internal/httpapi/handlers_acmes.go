@@ -3,9 +3,11 @@ package httpapi
 import (
 	"encoding/base64"
 	"net/http"
+	"net/url"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/listing"
 )
 
 func (s *Server) enrollmentRoutes() []route {
@@ -103,6 +105,11 @@ func (s *Server) revokeACMEKey(c *call) (int, any, error) {
 }
 
 func (s *Server) acmeAccounts(c *call) (int, any, error) {
+	if values := c.r.URL.Query(); listing.Asked(values, "status") {
+		return answer(pageOf("accounts", acmeserver.ParseAccounts, func(ask listing.Query) (acmeserver.ListPage[acmeserver.Account], error) {
+			return s.as(c).ACMEAccountPage(c.r.Context(), c.id(), values.Get("status"), ask)
+		})(values))
+	}
 	accounts, err := s.as(c).ACMEAccounts(c.r.Context(), c.id())
 	if err != nil {
 		return failed(err)
@@ -134,7 +141,26 @@ func (s *Server) renewACMEGrant(c *call) (int, any, error) {
 	return ok(account)
 }
 
+func pageOf[T any](field string, parse func(url.Values) (listing.Query, error), read func(listing.Query) (acmeserver.ListPage[T], error)) func(url.Values) (any, error) {
+	return func(values url.Values) (any, error) {
+		ask, err := parse(values)
+		if err != nil {
+			return nil, err
+		}
+		page, err := read(ask)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{field: page.Items, "total": page.Total, "all": page.All, "next": page.Next}, nil
+	}
+}
+
 func (s *Server) acmeOrders(c *call) (int, any, error) {
+	if values := c.r.URL.Query(); listing.Asked(values, "status") {
+		return answer(pageOf("orders", acmeserver.ParseOrders, func(ask listing.Query) (acmeserver.ListPage[acmeserver.Order], error) {
+			return s.as(c).ACMEOrderPage(c.r.Context(), c.id(), values.Get("status"), ask)
+		})(values))
+	}
 	orders, err := s.as(c).ACMEOrders(c.r.Context(), c.id())
 	if err != nil {
 		return failed(err)

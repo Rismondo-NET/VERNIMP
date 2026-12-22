@@ -1527,6 +1527,13 @@ paths:
     get:
       summary: List a profile's ACME accounts
       operationId: listEnrollmentAccounts
+      description: Without parameters the newest 500 accounts. With any parameter, the search, filter and order cover every account of the profile, one page at a time.
+      parameters:
+      - {name: q, in: query, description: 'Words that must all occur in the contacts, status, account ID or key thumbprint. Contacts are not searched for a viewer.', schema: {type: string, maxLength: 256}}
+      - {name: sort, in: query, description: Column to sort by. A leading minus reverses the order., schema: {type: string, enum: [created, status, account, contact, -created, -status, -account, -contact]}}
+      - {name: status, in: query, schema: {type: string, enum: [valid, deactivated]}}
+      - {name: limit, in: query, description: Rows per page., schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      - {name: after, in: query, description: The next value of the previous page. Only valid with the same sort., schema: {type: string, maxLength: 4096}}
       responses:
         '200':
           description: 'Account metadata and status.'
@@ -1601,6 +1608,13 @@ paths:
     get:
       summary: List a profile's recent ACME orders
       operationId: listEnrollmentOrders
+      description: Without parameters the newest 500 orders. With any parameter, the search, filter and order cover every order of the profile, one page at a time.
+      parameters:
+      - {name: q, in: query, description: 'Words that must all occur in the identifiers, status, failure, order ID or account ID.', schema: {type: string, maxLength: 256}}
+      - {name: sort, in: query, description: Column to sort by. A leading minus reverses the order., schema: {type: string, enum: [created, expires, status, identifiers, account, failure, -created, -expires, -status, -identifiers, -account, -failure]}}
+      - {name: status, in: query, schema: {type: string, enum: [pending, ready, valid, invalid]}}
+      - {name: limit, in: query, description: Rows per page., schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      - {name: after, in: query, description: The next value of the previous page. Only valid with the same sort., schema: {type: string, maxLength: 4096}}
       responses:
         '200':
           description: 'Order status, identifiers and validation failures.'
@@ -8535,7 +8549,16 @@ paths:
     get:
       summary: List jobs, newest first
       operationId: get_jobs
+      description: Without parameters the newest 500 jobs. With any parameter, the search, filters and order cover every job the caller may see, one page at a time.
       x-role: viewer
+      parameters:
+      - {name: q, in: query, description: Words that must all occur in a row., schema: {type: string, maxLength: 256}}
+      - {name: state, in: query, schema: {type: string, enum: [queued, running, succeeded, failed, needs_attention, cancelled]}}
+      - {name: kind, in: query, description: Kind of job., schema: {type: string}}
+      - {name: since, in: query, description: Only rows recorded at or after this time., schema: {type: string, format: date-time}}
+      - {name: sort, in: query, description: Column to sort by. A leading minus reverses the order., schema: {type: string, enum: [created, updated, next, state, kind, subject, -created, -updated, -next, -state, -kind, -subject]}}
+      - {name: limit, in: query, description: Rows per page., schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      - {name: after, in: query, description: The next value of the previous page. Only valid with the same sort., schema: {type: string, maxLength: 4096}}
       responses:
         '200':
           description: Success
@@ -8549,8 +8572,19 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Job'
+                  total:
+                    type: integer
+                    description: Rows that match. Only with parameters.
+                  all:
+                    type: integer
+                    description: Rows the caller may see. Only with parameters.
+                  next:
+                    type: string
+                    description: Continues after the last row; empty at the end. Only with parameters.
                 required:
                 - jobs
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '403':
@@ -9024,7 +9058,15 @@ paths:
     get:
       summary: Newest audit events and the chain head
       operationId: get_audit
+      description: Without parameters the newest 200 entries. With any parameter, the search, filters and order cover the whole log, one page at a time.
       x-role: viewer
+      parameters:
+      - {name: q, in: query, description: Words that must all occur in a row., schema: {type: string, maxLength: 256}}
+      - {name: result, in: query, description: 'succeeded, started, failed, denied, unknown, or raw: and a recorded outcome.', schema: {type: string}}
+      - {name: since, in: query, description: Only rows recorded at or after this time., schema: {type: string, format: date-time}}
+      - {name: sort, in: query, description: Column to sort by. A leading minus reverses the order., schema: {type: string, enum: [time, result, actor, action, object, -time, -result, -actor, -action, -object]}}
+      - {name: limit, in: query, description: Rows per page., schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      - {name: after, in: query, description: The next value of the previous page. Only valid with the same sort., schema: {type: string, maxLength: 4096}}
       responses:
         '200':
           description: Success
@@ -9040,9 +9082,20 @@ paths:
                       $ref: '#/components/schemas/AuditEntry'
                   chainHead:
                     type: string
+                  total:
+                    type: integer
+                    description: Rows that match. Only with parameters.
+                  all:
+                    type: integer
+                    description: Rows the caller may see. Only with parameters.
+                  next:
+                    type: string
+                    description: Continues after the last row; empty at the end. Only with parameters.
                 required:
                 - entries
                 - chainHead
+        '400':
+          $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
         '403':
@@ -9578,11 +9631,18 @@ paths:
     get:
       summary: List recent notification outcomes newest first, without message bodies
       operationId: list_notification_outbox
+      description: Without a search the newest messages up to limit. With q, state, channel, since, sort or after, the answer covers every recorded message, one page of at most 200 at a time. Message bodies are not searched.
       x-role: viewer
       parameters:
         - name: limit
           in: query
           schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+        - {name: q, in: query, description: 'Words that must all occur in the channel, event, outcome, cause or message ID.', schema: {type: string, maxLength: 256}}
+        - {name: sort, in: query, description: Column to sort by. A leading minus reverses the order., schema: {type: string, enum: [created, updated, attempts, state, channel, event, -created, -updated, -attempts, -state, -channel, -event]}}
+        - {name: state, in: query, schema: {type: string, enum: [pending, sending, retrying, unknown, sent, parked, cancelled]}}
+        - {name: channel, in: query, description: Channel ID., schema: {type: string}}
+        - {name: since, in: query, description: Only messages created at or after this time., schema: {type: string, format: date-time}}
+        - {name: after, in: query, description: The next value of the previous page. Only valid with the same sort., schema: {type: string, maxLength: 4096}}
       responses:
         '200':
           description: Delivery history
@@ -9592,6 +9652,9 @@ paths:
                 type: object
                 required: [messages]
                 properties:
+                  total: {type: integer, description: Rows that match. Only in a search.}
+                  all: {type: integer, description: All rows. Only in a search.}
+                  next: {type: string, description: Continues after the last row; empty at the end. Only in a search.}
                   messages:
                     type: array
                     items: {$ref: '#/components/schemas/NotificationOutboxEntry'}
@@ -11584,6 +11647,9 @@ paths:
       - name: offset
         in: query
         schema: {type: integer, minimum: 0, maximum: 1000000}
+      - {name: q, in: query, description: 'Words that must all occur in the names, place, issuer, source, serial number or fingerprint. With q, sort or after the answer has total, all and next, and offset is not used.', schema: {type: string, maxLength: 256}}
+      - {name: sort, in: query, description: Column to sort by. A leading minus reverses the order., schema: {type: string, enum: [seen, first, name, place, issuer, key, expires, match, findings, -seen, -first, -name, -place, -issuer, -key, -expires, -match, -findings]}}
+      - {name: after, in: query, description: The next value of the previous page. Only valid with the same sort., schema: {type: string, maxLength: 4096}}
       responses:
         '200':
           description: Success
@@ -12664,6 +12730,9 @@ components:
       type: object
       required: [accounts]
       properties:
+        total: {type: integer, description: Rows that match. Only in a search.}
+        all: {type: integer, description: All rows. Only in a search.}
+        next: {type: string, description: Continues after the last row; empty at the end. Only in a search.}
         accounts:
           type: array
           items:
@@ -12686,6 +12755,9 @@ components:
       type: object
       required: [orders]
       properties:
+        total: {type: integer, description: Rows that match. Only in a search.}
+        all: {type: integer, description: All rows. Only in a search.}
+        next: {type: string, description: Continues after the last row; empty at the end. Only in a search.}
         orders:
           type: array
           items:
@@ -13112,6 +13184,9 @@ components:
       additionalProperties: false
       required: [items, more]
       properties:
+        total: {type: integer, description: Sightings that match. Only in a search.}
+        all: {type: integer, description: All sightings. Only in a search.}
+        next: {type: string, description: Continues after the last sighting; empty at the end. Only in a search.}
         items: {type: array, items: {$ref: '#/components/schemas/DiscoverySighting'}}
         more: {type: boolean}
     DiscoveryCertificateFacts:
@@ -17353,6 +17428,12 @@ components:
         sans:
           type: array
           items: {$ref: '#/components/schemas/CertificateSAN'}
+        ownerTeamName:
+          type: string
+          description: Name of the owner team. Only in the certificate list, omitted without an owner.
+        serial:
+          type: string
+          description: Serial number of the current version. Only in the certificate list, omitted before the first version.
         ownerTeamId:
           type: string
         source: {type: string, enum: [acme_server, csr, scep]}
@@ -17769,6 +17850,13 @@ components:
         connectionProfileId:
           type: string
           description: Stable connection reference. Omitted for team-scoped sessions.
+        ownerTeamName:
+          type: string
+          description: Name of the owner team. Only in the consumer list, omitted without an owner.
+        lastDeliveryAt:
+          type: string
+          format: date-time
+          description: When a delivery last bound a certificate on this consumer. Only in the consumer list, omitted before the first one.
         ownerTeamId:
           type: string
         id:
@@ -18824,6 +18912,9 @@ components:
           type: string
         subjectId:
           type: string
+        subjectName:
+          type: string
+          description: What the job is about, by name. Only in a search, and only while it exists.
         state:
           type: string
           enum:

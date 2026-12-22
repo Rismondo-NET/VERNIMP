@@ -6,7 +6,7 @@ import vm from 'node:vm';
 function alertsConsole(role = 'admin', api) {
   const V = { api, current: {}, app: { session: { user: { role } } } };
   const context = vm.createContext({ window: { Vernimp: V } });
-  for (const script of ['ui', 'model', 'pieces', 'causes', 'views-overview']) {
+  for (const script of ['ui', 'tables', 'model', 'pieces', 'causes', 'views-overview']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), context);
   }
   return V;

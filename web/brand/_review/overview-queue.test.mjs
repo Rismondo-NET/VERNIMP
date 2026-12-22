@@ -18,7 +18,7 @@ function overviewConsole(role = 'admin', { sample = false } = {}) {
   const storage = new Map();
   const localStorage = { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)) };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test' }, URL, URLSearchParams, Intl, localStorage });
-  for (const script of ['ui', 'model', 'pieces', 'causes', 'causes/generic', 'approvals', 'views-certs', 'views-overview', 'sample'])
+  for (const script of ['ui', 'tables', 'model', 'pieces', 'causes', 'causes/generic', 'approvals', 'views-certs', 'views-overview', 'sample'])
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   V.ui.clock.now = () => NOW;
   V.api.ApiError = class extends Error {};

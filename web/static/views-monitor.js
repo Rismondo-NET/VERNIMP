@@ -33,7 +33,9 @@
       raw.split(',').every((part) => /^\d+$/.test(part.trim())) && values.every((n) => n >= 1 && n <= 365)
       ? '' : 'Use up to 10 different whole numbers from 1 to 365, separated by commas.';
   }
-  const endpointVerb = (e) => e.paused ? chip('neutral', 'Paused') : status(e.latest?.status || e.lastStatus);
+  const probeState = (e) => e.paused ? ['neutral', 'Paused'] : states[e.latest?.status || e.lastStatus] || ['neutral', 'Awaiting first probe'];
+  const endpointVerb = (e) => chip(...probeState(e));
+  const protocolWords = (e) => protocols[e.protocol] || e.protocol;
 
   V.views['monitored-endpoints'] = {
     section: 'discovery',
@@ -44,12 +46,26 @@
       return html`${V.discovery.heading('monitored-endpoints', 'Check what a service presents and get expiry alerts. Monitoring leaves renewal and installation with the service owner.', actions)}
         ${!may('manage') && html`<p>${may('deploy') ? 'You can run a check from any active endpoint. An administrator can add endpoints or change schedules.'
           : 'You can review checks and alerts. Operators can run checks and administrators can configure endpoints.'}</p>`}
-        ${panel('Endpoints', endpoints.length ? table(['Endpoint', 'Protocol', fit('Probe status'), fit('Last observed expiry'), fit('Next probe')],
-          endpoints.map((e) => [html`<a class="break" href="${endpointHref(e.id)}"><strong>${e.name}</strong></a>
-            ${e.name !== e.address && html`<small class="break">${e.address}</small>`}
-            ${e.sni && html`<small class="break">TLS name ${e.sni}</small>`}`,
-            protocols[e.protocol] || e.protocol, endpointVerb(e), e.lastExpiry ? date(e.lastExpiry) : '—',
-            e.nextProbeAt ? when(e.nextProbeAt) : '—']), 'Monitored endpoints')
+        ${panel('Endpoints', endpoints.length ? V.tables.list('endpoint', endpoints, {
+          caption: 'Monitored endpoints', noun: 'endpoints', placeholder: 'Search name, address or TLS name', sort: 'name',
+          search: (e) => [e.name, e.address, e.sni, protocolWords(e), probeState(e)[1], e.lastTrust?.issuer],
+          filters: [
+            { id: 'state', label: 'Filter by probe status', all: 'All statuses', value: (e) => probeState(e)[1] },
+            { id: 'protocol', label: 'Filter by protocol', all: 'All protocols', value: (e) => e.protocol, words: (p) => protocols[p] || p },
+          ],
+          columns: [
+            { id: 'name', label: 'Endpoint', locked: true, value: (e) => e.name, cell: (e) => html`<a class="break" href="${endpointHref(e.id)}"><strong>${e.name}</strong></a>
+              ${e.name !== e.address && html`<small class="break">${e.address}</small>`}
+              ${e.sni && html`<small class="break">TLS name ${e.sni}</small>`}` },
+            { id: 'protocol', label: 'Protocol', value: protocolWords, cell: protocolWords },
+            { id: 'state', label: 'Probe status', fit: true, type: 'severity', value: (e) => V.tables.urgency(probeState(e)[0]), cell: endpointVerb },
+            { id: 'expires', label: 'Last observed expiry', fit: true, type: 'date', first: 'asc', value: (e) => e.lastExpiry, cell: (e) => e.lastExpiry ? date(e.lastExpiry) : '—' },
+            { id: 'next', label: 'Next probe', fit: true, type: 'date', first: 'asc', value: (e) => e.nextProbeAt, cell: (e) => e.nextProbeAt ? when(e.nextProbeAt) : '—' },
+            V.tables.plain('address', 'Address', (e) => e.address, { type: 'ip' }),
+            V.tables.time('checked', 'Last check', (e) => e.latest?.checkedAt || e.lastCheckedAt),
+            V.tables.plain('issuer', 'Issuer', (e) => e.lastTrust?.issuer),
+          ],
+        })
           : empty('No monitored endpoints', may('manage')
             ? 'Use Add endpoint for a known host and port, or open a network sighting and choose Monitor endpoint.'
             : 'Ask an administrator to add the service. Include its host, port and TLS name.', linkButton('Review inventory', '#discovery')), { count: endpoints.length })}`;

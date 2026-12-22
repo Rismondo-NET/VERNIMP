@@ -20,7 +20,7 @@ function consoleFor(role, scripts = SCRIPTS, { hash = '', dialog } = {}) {
     app: { session: { user: { role } }, reload() {} }, settingsTitle: () => '', handlers,
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, document: { querySelector: () => null }, location: { origin: 'https://console.example.test', hash }, URL, URLSearchParams, Intl, history: { replaceState() {} } });
-  for (const script of ['ui', ...scripts]) {
+  for (const script of ['ui', 'tables', ...scripts]) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
     if (script === 'ui' && dialog) {
       Object.assign(V.ui, dialog);

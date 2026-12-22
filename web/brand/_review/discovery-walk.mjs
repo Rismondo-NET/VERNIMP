@@ -33,7 +33,7 @@ const rows = [observed, candidate, matched];
 const inventoryRules = [
   ...[['', rows], ['unmanaged', [observed]], ['outside', [observed, candidate]], ['candidate', [candidate]], ['matched', [matched]]]
     .map(([match, items]) => ({
-      match: (url, method) => samePath(prefix + '/sightings')(url, method) && new URL(url).searchParams.get('match') === match,
+      match: (url, method) => samePath(prefix + '/sightings')(url, method) && (new URL(url).searchParams.get('match') || '') === match,
       fulfill: { body: { items, more: false } },
     })),
   reply(prefix + '/sightings/' + observed.id, observed),
@@ -110,7 +110,7 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   await dialogGone(page);
   await page.wait(`document.querySelector('[data-action=discovery-delete-watch]')`, 'paused watch');
   await page.click('#main tbody a[href^="#discovery/ct-watches/"]');
-  await page.wait(`document.querySelector('#ct-issuance-class')`, 'paused watch detail');
+  await page.wait(`document.querySelector('[data-action=discovery-delete-watch]') && !document.querySelector('#main tbody')`, 'paused watch detail');
   await page.click('[data-action=discovery-delete-watch]');
   check('discovery: deleting the watch explains the new review', /paused.example.test.*beginning/s.test(await page.text('#modal')));
   await page.click('#action-submit');
@@ -167,7 +167,7 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   const ctRows = await page.text('#main tbody');
   check('discovery: the CT watch labels issued, imported, and unknown issuances',
     ['Unknown', 'Issued by VERNIMP', 'Imported (claimed in Discovery)', 'Could not be parsed'].every((label) => ctRows.includes(label)));
-  const headers = await page.eval(`[...document.querySelectorAll('#main th.fit')].map((h) => h.textContent.trim())`);
+  const headers = await page.eval(`[...document.querySelectorAll('#main th.fit')].map((h) => h.innerText.replace(/[↑↓↕]/, '').trim())`);
   check('discovery: the CT watch uses compact date columns', headers.includes('Not before') && headers.includes('Not after'));
   await page.size(390, 844);
   check('discovery: CT issuances fit at 390 px', (await page.eval(OVERFLOW)).scroll <= 0);
@@ -181,7 +181,7 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   await page.fill('#ct-issuance-class', 'acknowledged');
   await page.wait(`document.querySelector('#main .empty')`, 'filtered CT results');
   check('discovery: a class with no results still reports partial coverage and can clear its filter',
-    /Partial results.*No issuances in this class/.test(await body()) && await page.visible('#main .empty a[href="#discovery/ct-watches/watch-fixture"]'));
+    /Partial results.*Nothing matches/s.test(await body()) && await page.visible('#ct-issuance-reset'));
   await page.rules([
     reply(prefix + '/sources', { scanAllowlist: [], items: [{ ...source, tlsRootStatus: 'configured' }] }),
     reply(prefix + '/ct-watches/watch-fixture/poll', { id: watch.lastRunId }, 'POST', 202),
@@ -327,7 +327,7 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   check('discovery: Back to inventory retains the match scope',
     await page.exists('#main a[href="#discovery?match=unmanaged"]'));
 
-  const profile = { id: 'fixture-profile', name: 'Fixture profile', environment: 'lab', zones: ['example.test'] };
+  const profile = { id: 'fixture-profile', name: 'Fixture profile', source: 'acme', environment: 'lab', zones: ['example.test'] };
   await page.rules([
     ...inventoryRules, reply('/api/v1/ca-profiles', { caProfiles: [profile] }), reply('/api/v1/dns-profiles', { dnsProfiles: [profile] }),
   ]);

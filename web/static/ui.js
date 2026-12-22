@@ -209,7 +209,8 @@
   const fit = (label) => ({ label, fit: true });
   /**
    * A table whose rows become labelled blocks on narrow screens. A column is a label, or fit(label).
-   * An unlabelled column holds row actions and always fits.
+   * An unlabelled column holds row actions and always fits. { label, head, sort } gives a heading its own
+   * content and says how the rows are ordered by it: tables.js builds sortable headings that way.
    */
   const table = (columns, rows, caption) => {
     const cols = columns.map((c) => (typeof c === 'object' && c ? c : { label: c, fit: c === '' }));
@@ -220,7 +221,7 @@
         </caption>
         <thead role="rowgroup">
           <tr role="row">
-            ${cols.map((c) => html`<th scope="col" role="columnheader" class="${c.fit ? 'fit' : ''}">${c.label}</th>`)}
+            ${cols.map((c) => html`<th scope="col" role="columnheader" class="${c.fit ? 'fit' : ''}" ${c.sort && html`aria-sort="${c.sort}"`}>${c.head || c.label}</th>`)}
           </tr>
         </thead>
         <tbody role="rowgroup">

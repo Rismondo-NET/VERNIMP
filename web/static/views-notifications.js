@@ -6,6 +6,9 @@
   const { html, $, button, chip, empty, panel, table, fit, when, may, roleReason, openModal, closeModal, toast } = ui;
   const read = (name) => api.call(name);
   const events = { failure: 'Failures', warning: 'Warnings', approval_due: 'Approvals needed', resolved: 'Resolved alerts', success: 'Successes', summary: 'Summary', request_submitted: 'New certificate requests', request_updated: 'Certificate request updates' };
+  // A message can also be one of these. The server searches by the same words (internal/notify/listing.go).
+  const messageEvents = { ...events, test: 'Test', expiry_digest: 'Expiry digest', customer_report: 'Customer report' };
+  const messageEvent = (m) => m.event_id?.startsWith('reminder:') ? 'Open error reminder' : messageEvents[m.event] || m.event;
   const states = { pending: ['neutral', 'Queued'], sending: ['info', 'Sending'], retrying: ['warning', 'Will retry'], unknown: ['warning', 'Outcome unknown'], sent: ['success', 'Accepted'], parked: ['error', 'Stopped'], cancelled: ['neutral', 'Cancelled'] };
   const state = (s, result) => chip(...(s === 'sent' && result?.steps?.some((step) => step.name === 'written')
     ? ['success', 'Written'] : states[s] || ['neutral', s]));
@@ -37,12 +40,36 @@
   async function load() {
     const reads = ['notificationKinds', 'notificationChannels', 'notificationRules', 'notificationOutbox', 'certificates'];
     if (may('manage') && !api.isSample()) reads.push('teams');
-    return Object.assign({}, ...await Promise.all(reads.map(read)));
+    // The channels show the newest messages. The table asks the server, which searches all of them.
+    const [history, ...data] = await Promise.all([api.isSample() ? null
+      : V.tables.readPages('message', messageSpec(), (query) => api.call('notificationOutbox', { query }), 'messages'), ...reads.map(read)]);
+    return Object.assign({}, ...data, { history });
+  }
+  const attention = (m) => ['sent', 'cancelled', 'pending', 'sending', 'retrying', 'unknown', 'parked'].indexOf(m.state);
+  function messageSpec({ history, channels = [] } = {}) {
+    return {
+      caption: 'Notification messages', noun: 'messages', placeholder: 'Search channel, event or cause', sort: '-state',
+      search: (m) => [m.channel_name, messageEvent(m), states[m.state]?.[1], m.result?.cause?.summary], ids: (m) => [m.id],
+      filters: [
+        { id: 'state', label: 'Filter by outcome', all: 'All outcomes', value: (m) => m.state, options: Object.entries(states).map(([key, [, label]]) => [key, label]) },
+        { id: 'channel', label: 'Filter by channel', all: 'All channels', value: (m) => m.channel_id, options: channels.map((c) => [c.id, c.name]), words: () => 'Deleted channel' },
+      ],
+      period: { label: 'Created', value: (m) => m.created_at },
+      columns: [
+        { id: 'created', label: 'Time', fit: true, type: 'date', value: (m) => m.created_at, cell: (m) => when(m.created_at) },
+        { id: 'channel', label: 'Channel', fit: true, value: (m) => m.channel_name, cell: (m) => m.channel_name },
+        { id: 'event', label: 'Event', value: messageEvent, cell: messageEvent },
+        { id: 'state', label: 'Outcome', locked: true, type: 'severity', value: attention, cell: (m) => html`${state(m.state, m.result)}${m.result?.cause && html`<small>${m.result.cause.summary}</small>`}` },
+        { id: 'attempts', label: 'Attempts', fit: true, type: 'number', first: 'desc', value: (m) => m.attempts, cell: (m) => m.attempts },
+        V.tables.time('updated', 'Last change', (m) => m.updated_at),
+      ],
+      remote: history ? { total: history.total, all: history.all, load, spec: (next) => [next.history.messages, messageSpec(next)] } : undefined,
+    };
   }
   V.views['settings-notifications'] = {
     section: 'settings', title: 'Notifications', load,
-    render({ kinds, channels, rules, messages, teams = [] }, { id, embedded } = {}) {
-      const ordered = [...messages].sort((a, b) => Number(failed(b)) - Number(failed(a)) || Date.parse(b.created_at) - Date.parse(a.created_at));
+    render({ kinds, channels, rules, messages, history, teams = [] }, { id, embedded } = {}) {
+      const recorded = history ? history.messages : messages;
       const names = new Map(channels.map((c) => [c.id, c.name]));
       return html`${!embedded && V.settingsTitle('notifications', 'Tell VERNIMP who to reach when work stops or needs approval.')}
         <p class="notice">For full links in messages, ${may('manage') && !api.isSample() ? html`<a href="#settings/address">set the server address</a>` : 'ask an administrator to set the server address'}. Without it, messages contain relative links.</p>
@@ -63,7 +90,7 @@
             html`<button type="button" data-action="edit-notification" data-channel-kind="teams">Connect Microsoft Teams…</button>`}
             ${ask('Add a channel…', 'edit-notification', '', 'primary')}` })}
         ${panel('Rules', rules.length ? table(['Rule', 'When and what', 'Channels', ''], rules.map((r) => [r.name, ruleLine(r, teams), r.channel_ids.map((id) => names.get(id) || id).join(', ') || 'None', html`<div class="row-actions">${ask('Edit…', 'edit-notification-rule', r.id)} ${ask('Delete…', 'delete-notification-rule', r.id)}</div>`]), 'Notification rules') : empty('No rules yet', 'The first channel gets rules for failures, approval reminders and a weekly summary.'), { actions: channels.length ? ask('Add a rule…', 'edit-notification-rule', '', 'primary') : '' })}
-        ${!embedded && panel('Recent messages', ordered.length ? table([fit('Time'), fit('Channel'), 'Event', 'Outcome', fit('Attempts')], ordered.map((m) => [when(m.created_at), m.channel_name, m.event_id?.startsWith('reminder:') ? 'Open error reminder' : events[m.event] || ({ test: 'Test', expiry_digest: 'Expiry digest', customer_report: 'Customer report' }[m.event] || m.event), html`${state(m.state, m.result)}${m.result?.cause && html`<small>${m.result.cause.summary}</small>`}`, m.attempts]), 'Recent notification messages, failures first') : empty('No messages sent yet', html`Test messages and messages sent by rules appear here. Certificate deliveries to consumers are listed under <a href="#deployments">Deliveries</a>.`))}`;
+        ${!embedded && panel('Recent messages', (history ? history.all : messages.length) ? V.tables.list('message', recorded, messageSpec({ history, channels })) : empty('No messages sent yet', html`Test messages and messages sent by rules appear here. Certificate deliveries to consumers are listed under <a href="#deployments">Deliveries</a>.`))}`;
     },
     bindChannel(host, { kinds }, { labelledBy, onSaved }) {
       V.forms.mount(host, channelForm(kinds, null, { labelledBy, onSaved }));

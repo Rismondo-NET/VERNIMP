@@ -202,15 +202,34 @@ func (s *Server) discoverySightings(c *call) (int, any, error) {
 			*value.into = n
 		}
 	}
+	if q.Has("q") || q.Has("sort") || q.Has("after") {
+		return answer(s.askedSightings(c, filter))
+	}
 	got, more, err := s.as(c).DiscoverySightings(c.r.Context(), filter)
 	if err != nil {
 		return failed(err)
 	}
+	return ok(map[string]any{"items": sightingViews(got), "more": more})
+}
+
+func sightingViews(got []discovery.Sighting) []discoverySightingView {
 	items := make([]discoverySightingView, 0, len(got))
 	for _, x := range got {
 		items = append(items, discoverySightingView{x, discoveryFindings(x.Findings)})
 	}
-	return ok(map[string]any{"items": items, "more": more})
+	return items
+}
+
+func (s *Server) askedSightings(c *call, filter discovery.SightingFilter) (any, error) {
+	ask, err := discovery.ParseSightings(c.r.URL.Query())
+	if err != nil {
+		return nil, err
+	}
+	page, err := s.as(c).DiscoverySightingPage(c.r.Context(), filter, ask)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"items": sightingViews(page.Items), "total": page.Total, "all": page.All, "next": page.Next, "more": page.Next != ""}, nil
 }
 
 func (s *Server) discoverySighting(c *call) (int, any, error) {

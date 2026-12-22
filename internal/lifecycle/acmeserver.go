@@ -6,6 +6,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/listing"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
@@ -147,6 +148,21 @@ func (a Acting) ACMEOrders(ctx context.Context, profile string) ([]acmeserver.Or
 		return nil, err
 	}
 	return a.s.Enrollment.Orders(ctx, profile)
+}
+
+// ACMEAccountPage and ACMEOrderPage search and sort all of a profile's accounts and orders.
+func (a Acting) ACMEAccountPage(ctx context.Context, profile, status string, ask listing.Query) (acmeserver.ListPage[acmeserver.Account], error) {
+	if err := a.acmeAccess(ctx, authz.Read, false); err != nil {
+		return acmeserver.ListPage[acmeserver.Account]{}, err
+	}
+	return a.s.Enrollment.AccountPage(ctx, profile, status, a.who.Role != authz.Viewer, ask)
+}
+
+func (a Acting) ACMEOrderPage(ctx context.Context, profile, status string, ask listing.Query) (acmeserver.ListPage[acmeserver.Order], error) {
+	if err := a.acmeAccess(ctx, authz.Read, false); err != nil {
+		return acmeserver.ListPage[acmeserver.Order]{}, err
+	}
+	return a.s.Enrollment.OrderPage(ctx, profile, status, ask)
 }
 
 func (a Acting) PrepareCSR(ctx context.Context, in acmeserver.CSRInput) (acmeserver.CSRPreview, error) {

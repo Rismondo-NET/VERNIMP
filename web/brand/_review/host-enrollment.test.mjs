@@ -36,7 +36,7 @@ function hostsConsole(role = 'admin', { sample = false, answers = {} } = {}) {
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test', hostname: 'console.example.test' },
     URL, URLSearchParams, Intl, document: { createElement: () => element('created') } });
   vm.runInContext(readFileSync(new URL('../../static/ui.js', import.meta.url), 'utf8'), ctx);
-  vm.runInContext(readFileSync(new URL('../../static/inventory.js', import.meta.url), 'utf8'), ctx);
+  vm.runInContext(readFileSync(new URL('../../static/tables.js', import.meta.url), 'utf8'), ctx);
   V.ui.clock.now = () => NOW;
   V.ui.$ = (selector) => element(selector);
   V.ui.put = (target, markup) => { target.markup = markup?.text ?? String(markup); };

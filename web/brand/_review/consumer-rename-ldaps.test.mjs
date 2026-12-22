@@ -17,7 +17,7 @@ function consoleFor(role, document) {
   };
   const location = { origin: 'https://console.example.test', hash: '' };
   const ctx = vm.createContext({ window: { Vernimp: V, CSS: document?.css }, document, location, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'inventory', 'causes', 'causes/binding', 'model', 'pieces', 'views-certs', 'views-teams', 'views-hosts', 'views-settings']) {
+  for (const script of ['ui', 'tables', 'causes', 'causes/binding', 'model', 'pieces', 'views-certs', 'views-teams', 'views-hosts', 'views-settings']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
     if (script !== 'ui') continue;
     V.ui.openModal = (markup) => { V.modal = markup.text; return { querySelector: () => ({}) }; };

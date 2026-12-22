@@ -28,6 +28,34 @@
       unused: ['neutral', 'Unused'], bound: ['success', 'Bound'] };
     return chip(...(labels[value] || ['neutral', value]));
   };
+  const keyState = (k) => k.revoked ? 'revoked' : k.grantState && k.grantState !== 'active' ? k.grantState : k.accountId ? 'bound' : 'unused';
+  // The server searches and sorts all accounts and orders of a profile.
+  const STATUSES = { valid: 'Valid', deactivated: 'Deactivated', pending: 'Pending', ready: 'Ready', invalid: 'Invalid' };
+  const statusFilter = (...values) => [{ id: 'status', label: 'Filter by status', all: 'All statuses', options: values.map((v) => [v, STATUSES[v]]) }];
+  const accountSpec = ({ accounts = [], accountPage: { total = accounts.length, all = accounts.length } = {} } = {}, actions = null) => ({
+    caption: 'Accounts for this profile', noun: 'accounts', placeholder: may('deploy') ? 'Search contact, account ID or thumbprint' : 'Search account ID or thumbprint', sort: '-created', prefix: 'account',
+    filters: statusFilter('valid', 'deactivated'), remote: { total, all },
+    columns: [
+      { id: 'account', label: 'Account', sort: true, locked: true, cell: (a) => html`<strong class="break">${a.id}</strong><small class="break">${a.thumbprint}</small>` },
+      { id: 'contact', label: 'Contact', sort: true, cell: (a) => a.contacts?.join(', ') || '–' },
+      { id: 'status', label: 'Status', fit: true, sort: true, type: 'severity', cell: (a) => html`${status(a.status)}${grantDetails(a)}` },
+      { id: 'created', label: 'Created', fit: true, sort: true, type: 'date', cell: (a) => dateTime(a.createdAt) },
+      { id: 'eab', label: 'EAB credential', optional: true, cell: (a) => html`<code class="break">${a.eabId}</code>` },
+      ...(actions ? [{ id: 'actions', label: '', locked: true, cell: actions }] : []),
+    ],
+  });
+  const orderSpec = ({ orders = [], orderPage: { total = orders.length, all = orders.length } = {} } = {}) => ({
+    caption: 'Orders for this profile', noun: 'orders', placeholder: 'Search identifier, failure or account', sort: '-created', prefix: 'order',
+    filters: statusFilter('pending', 'ready', 'valid', 'invalid'), remote: { total, all },
+    columns: [
+      { id: 'identifiers', label: 'Identifiers', sort: true, locked: true, cell: (o) => html`<strong>${o.identifiers.map((i) => i.value).join(', ')}</strong><small>${o.id}</small>` },
+      { id: 'account', label: 'Account', sort: true, cell: (o) => o.accountId },
+      { id: 'status', label: 'Status', fit: true, sort: true, type: 'severity', cell: (o) => status(o.status) },
+      { id: 'failure', label: 'Failure', sort: true, cell: (o) => o.error?.detail || '–' },
+      { id: 'created', label: 'Created', fit: true, sort: true, type: 'date', cell: (o) => dateTime(o.createdAt) },
+      { id: 'expires', label: 'Expires', fit: true, sort: true, optional: true, type: 'date', cell: (o) => dateTime(o.expires) },
+    ],
+  });
   const grantDetails = ({ grantState, grantExpiresAt }) => grantState && html`
     <small>Enrollment grant: ${status(grantState)} · ${dateTime(grantExpiresAt)}</small>`;
 
@@ -40,11 +68,16 @@
       const help = may('manage') && !api.isSample() && profiles.some((p) => ['lab', 'staging'].includes(p.environment))
         ? ' Open a lab or staging profile to preview cert-manager resources.' : '';
       return html`${V.settingsTitle('acme', 'Set policy for clients that enroll and renew through ACME.' + help, html`${add}${V.issuanceSettingsButton?.()}`)}
-        ${panel('Profiles', profiles.length ? table(['Profile', 'Identifiers', fit('Challenges'), fit('Environment')],
-          profiles.map((p) => [
-            html`<a href="${profileHref(p.id)}"><strong>${p.name}</strong></a>`,
-            p.identifiers.join(', '), p.challenges.join(', '), environment(p.environment),
-          ]), 'ACME enrollment profiles') : may('manage')
+        ${panel('Profiles', profiles.length ? V.tables.list('acme-profile', profiles, {
+          caption: 'ACME enrollment profiles', noun: 'profiles', placeholder: 'Search name or identifier', sort: 'name', quiet: true,
+          search: (p) => [p.name, p.identifiers, p.challenges], filters: [V.tables.environmentFilter],
+          columns: [
+            { id: 'name', label: 'Profile', locked: true, value: (p) => p.name, cell: (p) => html`<a href="${profileHref(p.id)}"><strong>${p.name}</strong></a>` },
+            { id: 'identifiers', label: 'Identifiers', value: (p) => p.identifiers[0], cell: (p) => p.identifiers.join(', ') },
+            { id: 'challenges', label: 'Challenges', fit: true, value: (p) => p.challenges.join(', '), cell: (p) => p.challenges.join(', ') },
+            V.tables.environmentColumn(),
+          ],
+        }) : may('manage')
             ? empty('No ACME profiles', 'Create a profile for an active VERNIMP issuing CA. Clients enroll through its directory URL.')
             : empty('No ACME profiles', 'A VERNIMP administrator creates ACME profiles. Ask one for the directory URL your client should use.'), { count: profiles.length })}`;
     },
@@ -92,15 +125,25 @@
     ...profileNav,
     title: (d) => d.profile.name,
     async load({ id }) {
-      const [{ profiles }, { caProfiles }, { accounts }, { orders }, { keys }] = await Promise.all([
-        load('acmeProfiles'), load('caProfiles'), load('acmeAccounts', id), load('acmeOrders', id),
+      const read = (key, spec, name, field) => V.tables.readPages(key, spec, (query) => api.call(name, { params: { id }, query }), field);
+      const [{ profiles }, { caProfiles }, accountPage, orderPage, { keys }] = await Promise.all([
+        load('acmeProfiles'), load('caProfiles'), read('acme-account', accountSpec(), 'acmeAccounts', 'accounts'), read('acme-order', orderSpec(), 'acmeOrders', 'orders'),
         may('manage') ? load('acmeKeys', id) : { keys: [] },
       ]);
       const profile = profiles.find((p) => p.id === id);
-      return { profile, ca: caProfiles.find((p) => p.id === profile?.caId), accounts, orders, keys };
+      return { profile, ca: caProfiles.find((p) => p.id === profile?.caId), accounts: accountPage.accounts, orders: orderPage.orders, keys,
+        accountPage: { total: accountPage.total, all: accountPage.all }, orderPage: { total: orderPage.total, all: orderPage.all } };
     },
-    render({ profile: p, ca, accounts, orders, keys }) {
+    render(data) {
+      const { profile: p, ca, accounts, orders, keys } = data;
       const admin = may('manage');
+      // One read brings both lists, so a search in one leaves no older answer in the other.
+      const remote = (spec, field) => Object.assign(spec.remote, {
+        load: () => views['settings-acme-profile'].load({ id: p.id }), spec: (next) => [next[field], field === 'orders' ? orderTable(next) : accountTable(next)] }) && spec;
+      const orderTable = (d) => remote(orderSpec(d), 'orders');
+      const accountTable = (d) => remote(accountSpec(d, (a) => admin && a.status === 'valid' && html`
+              ${p.environment === 'production' && button('Renew enrollment grant…', { action: 'renew-acme-grant', data: { id: a.id } })}
+              ${button('Deactivate…', { action: 'deactivate-acme-account', data: { id: a.id } })}`), 'accounts');
       return html`${title(p.name, null, environment(p.environment))}
         ${panel('Directory', p.directory ? html`<p><code class="break" id="acme-directory">${p.directory}</code></p>
           ${button('Copy directory URL', { action: 'copy-acme-directory' })}` : p.activationPending
@@ -120,27 +163,23 @@
         </dl>`)}
         ${admin && !p.activationPending && panel('External Account Binding', html`
           <p>${button('Create EAB credential', { action: 'new-acme-eab' })}</p>
-          ${keys.length ? table(['Credential', fit('Status'), 'Account', fit('Created'), ''],
-            keys.map((k) => [
-              html`<strong>${k.label}</strong><small>${k.id}</small>
-                ${k.grantId && html`${grantDetails(k)}<small><a href="#approvals">Standing enrollment grant</a></small>`}`,
-              status(k.revoked ? 'revoked' : k.grantState && k.grantState !== 'active' ? k.grantState : k.accountId ? 'bound' : 'unused'),
-              k.accountId || '–', dateTime(k.createdAt),
-              !k.revoked && button('Revoke…', { action: 'revoke-acme-eab', data: { id: k.id } }),
-            ]), 'EAB credentials') : empty('No EAB credentials', 'Create an EAB credential to enroll the first client.')}`, { count: keys.length })}
+          ${keys.length ? V.tables.list('acme-credential', keys, {
+            caption: 'EAB credentials', noun: 'credentials', placeholder: 'Search label or account', sort: '-created', prefix: 'credential', quiet: true,
+            search: (k) => [k.label, keyState(k)], ids: (k) => [k.id, k.accountId],
+            columns: [
+              { id: 'label', label: 'Credential', locked: true, value: (k) => k.label, cell: (k) => html`<strong>${k.label}</strong><small>${k.id}</small>
+                ${k.grantId && html`${grantDetails(k)}<small><a href="#approvals">Standing enrollment grant</a></small>`}` },
+              { id: 'status', label: 'Status', fit: true, value: keyState, cell: (k) => status(keyState(k)) },
+              { id: 'account', label: 'Account', value: (k) => k.accountId, cell: (k) => k.accountId || '–' },
+              { id: 'created', label: 'Created', fit: true, type: 'date', value: (k) => k.createdAt, cell: (k) => dateTime(k.createdAt) },
+              { id: 'actions', label: '', locked: true, cell: (k) => !k.revoked && button('Revoke…', { action: 'revoke-acme-eab', data: { id: k.id } }) },
+            ],
+          }) : empty('No EAB credentials', 'Create an EAB credential to enroll the first client.')}`, { count: keys.length })}
         ${admin && V.certManager?.panel(p, ca, keys, keyChoices)}
-        ${panel('Accounts', accounts.length ? table(['Account', 'Contact', fit('Status'), fit('Created'), ''],
-          accounts.map((a) => [
-            html`<strong class="break">${a.id}</strong><small class="break">${a.thumbprint}</small>`,
-            a.contacts?.join(', ') || '–', html`${status(a.status)}${grantDetails(a)}`, dateTime(a.createdAt),
-            admin && a.status === 'valid' && html`
-              ${p.environment === 'production' && button('Renew enrollment grant…', { action: 'renew-acme-grant', data: { id: a.id } })}
-              ${button('Deactivate…', { action: 'deactivate-acme-account', data: { id: a.id } })}`,
-          ]), 'Accounts for this profile') : empty('No accounts', 'Accounts appear after clients register with an EAB credential.'), { count: accounts.length })}
-        ${panel('Orders', orders.length ? table(['Identifiers', 'Account', fit('Status'), 'Failure', fit('Created')],
-          orders.map((o) => [html`<strong>${o.identifiers.map((i) => i.value).join(', ')}</strong><small>${o.id}</small>`,
-            o.accountId, status(o.status), o.error?.detail || '–', dateTime(o.createdAt)]), 'Recent orders for this profile') :
-          empty('No orders', 'Orders appear when a registered client requests a certificate.'), { count: orders.length })}`;
+        ${panel('Accounts', accountSpec(data).remote.all > 0 ? V.tables.list('acme-account', accounts, accountTable(data))
+          : empty('No accounts', 'Accounts appear after clients register with an EAB credential.'), { count: accountSpec(data).remote.all })}
+        ${panel('Orders', orderSpec(data).remote.all > 0 ? V.tables.list('acme-order', orders, orderTable(data))
+          : empty('No orders', 'Orders appear when a registered client requests a certificate.'), { count: orderSpec(data).remote.all })}`;
     },
   };
 

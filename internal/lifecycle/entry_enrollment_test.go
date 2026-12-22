@@ -7,6 +7,8 @@ func init() {
 		"ACMEProfiles":          authz.Read,
 		"ACMEAccounts":          authz.Read,
 		"ACMEOrders":            authz.Read,
+		"ACMEAccountPage":       authz.Read,
+		"ACMEOrderPage":         authz.Read,
 		"DownloadCSR":           authz.Read,
 		"CSRRequest":            authz.Read,
 		"CreateACMEProfile":     authz.ManageEnrollment,

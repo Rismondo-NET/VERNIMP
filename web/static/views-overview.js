@@ -847,23 +847,42 @@
     },
     render({ alerts, certificates, connectionProfiles, deployments, hosts, backup, jobs }) {
       const extras = { connectionProfiles, deployments, hosts, backup, jobs, certificates };
-      const open = alerts.filter(isUnread);
-      const cleared = alerts.filter(isClearedByMe);
-      const closed = alerts.filter((a) => a.state !== 'open');
-      const clearable = canClear() && clearTokens(open).length > 0;
+      const subtitle = 'An alert opens once for each object and condition, with its cause, and updates in place until the condition clears.';
+      const groups = (shown, filtered) => {
+      const open = shown.filter(isUnread);
+      const cleared = shown.filter(isClearedByMe);
+      const closed = shown.filter((a) => a.state !== 'open');
+      // Clear all is about every open alert, so it is not offered beside a part of them.
+      const clearable = !filtered && canClear() && clearTokens(open).length > 0;
       const openBody = open.length
         ? html`${clearable && html`<p class="panel-note">${CLEAR_NOTE}</p>`}${alertList(open, certificates, extras)}`
-        : cleared.length
+        : filtered ? empty('No open alerts match', 'Change the search or the filters to see more.') : cleared.length
           ? empty('No new alerts', 'The alerts you cleared are still open and listed under Cleared by you. An alert that changes comes back here.')
           : empty('No open alerts', V.app?.session?.activeTenantId
             ? 'This list covers the current tenant. Platform backup status is unavailable here.'
             : 'Nothing needs attention. Failed renewals, failed deliveries and unexpected certificates appear here.');
-      return html`${title('Alerts', 'An alert opens once for each object and condition, with its cause, and updates in place until the condition clears.')}
-        ${panel('Open', html`<p class="error-text panel-note" id="alerts-clear-error" role="alert">${pageClearError.token === V.current?.token ? pageClearError.text : ''}</p>${openBody}`,
+      return html`${panel('Open', html`<p class="error-text panel-note" id="alerts-clear-error" role="alert">${pageClearError.token === V.current?.token ? pageClearError.text : ''}</p>${openBody}`,
           { count: open.length, flush: true, actions: clearable && clearButton('page') })}
         ${cleared.length > 0 && panel('Cleared by you', html`<p class="panel-note">These alerts are still open. If an alert changes, it moves back to Open.</p>
           ${alertList(cleared, certificates, extras)}`, { count: cleared.length, flush: true, id: 'panel-cleared-by-you' })}
-        ${panel('Closed', closed.length ? alertList(closed) : empty('No closed alerts', 'Alerts close when their condition clears.'), { count: closed.length, flush: true })}`;
+        ${panel('Closed', closed.length ? alertList(closed) : filtered ? empty('No closed alerts match', 'Change the search or the filters to see more.')
+          : empty('No closed alerts', 'Alerts close when their condition clears.'), { count: closed.length, flush: true })}`;
+      };
+      return html`${title('Alerts', subtitle)}${alerts.length ? V.tables.list('alert', alerts, {
+        caption: 'Alerts', noun: 'alerts', placeholder: 'Search object, problem or cause', sort: '-updated', pageSize: Infinity, layout: groups,
+        search: (a) => [a.title, a.objectName, a.message, a.cause?.summary, a.severity], ids: (a) => [a.objectId, a.id],
+        filters: [
+          { id: 'severity', label: 'Filter by severity', all: 'All severities', value: (a) => a.severity, words: (s) => s === 'error' ? 'Error' : 'Warning' },
+          { id: 'object', label: 'Filter by object', all: 'All objects', value: objectWord, words: (word) => word === 'it' ? 'Other' : word[0].toUpperCase() + word.slice(1) },
+        ],
+        period: { label: 'Opened', value: (a) => a.openedAt },
+        columns: [
+          { id: 'opened', label: 'Opened', type: 'date', locked: true, value: (a) => a.openedAt },
+          { id: 'updated', label: 'Updated', type: 'date', locked: true, value: (a) => a.updatedAt },
+          { id: 'severity', label: 'Severity', type: 'severity', locked: true, value: (a) => a.state === 'closed' ? 0 : a.severity === 'error' ? 2 : 1 },
+          { id: 'name', label: 'Object', locked: true, value: (a) => a.objectName || a.objectId },
+        ],
+      }) : groups([], false)}`;
     },
     bind(main) {
       if (focusedAlertNavigation === V.current.token) return;

@@ -22,7 +22,7 @@ function fixture(role = 'admin', result = { result: 'blocked', accountRegistered
     } },
   };
   const context = vm.createContext({ window: { Vernimp: V }, location: {}, URL, Intl });
-  for (const script of ['ui', 'views-settings'])
+  for (const script of ['ui', 'tables', 'views-settings'])
     vm.runInContext(readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8'), context);
   V.ui.openEditor = () => ({ querySelector: () => host });
   V.ui.activeEditor = () => null;

@@ -202,7 +202,7 @@
     setDiscoveryNetworks: ['PUT', '/api/v1/discovery/networks'],
     discoveryManaged: ['GET', '/api/v1/discovery/managed'],
     discoverySummary: ['GET', '/api/v1/discovery/summary'],
-    discoverySightings: ['GET', '/api/v1/discovery/sightings?match={match}&finding={finding}&expiresBy={expiresBy}&offset={offset}&limit={limit}'],
+    discoverySightings: ['GET', '/api/v1/discovery/sightings'],
     discoverySighting: ['GET', '/api/v1/discovery/sightings/{id}'],
     monitorEndpoints: ['GET', '/api/v1/discovery/monitored-endpoints'],
     monitorEndpoint: ['GET', '/api/v1/discovery/monitored-endpoints/{id}?before={before}'],
@@ -500,7 +500,7 @@ ${JSON.stringify(body)}`);
    * @param {keyof typeof ENDPOINTS | 'tenantFile'} name
    * @param {{params?: Record<string, string>, body?: unknown, idempotencyKey?: string, signal?: AbortSignal}} [options]
    */
-  async function call(name, { params = {}, body, idempotencyKey, signal } = {}) {
+  async function call(name, { params = {}, query, body, idempotencyKey, signal } = {}) {
     const file = name === 'tenantFile' && files.get(params.kind);
     const customerReport = file && /^customerReport/.test(params.kind);
     if (name === 'tenantFile' && (!file || sample || !(V.app?.session?.activeTenantId || (V.app?.session && customerReport)) || V.app.expired || body !== undefined ||
@@ -528,7 +528,7 @@ ${JSON.stringify(body)}`);
     if (sample) {
       if (method !== 'GET')
         throw new ApiError('Sample data: nothing was sent and nothing changed.', { sample: true });
-      return sample(name, params);
+      return sample(name, params, query);
     }
     // Assert the page that initiated the request, never a form value or the destination.
     const shown = V.app?.session;
@@ -553,6 +553,8 @@ ${JSON.stringify(body)}`);
         url += '&' + key + '=' + encodeURIComponent(params[key]);
       }
     }
+    // Search, filters, order and page of a list. Values are always encoded.
+    if (query) url += (url.includes('?') ? '&' : '?') + new URLSearchParams(query);
     if (name === 'session' && params.linkHint) url += '?linkHint=' + encodeURIComponent(params.linkHint);
     if (location.protocol === 'file:')
       throw new ApiError('The console was opened from disk, so there is no server to ask.', { unreachable: true });

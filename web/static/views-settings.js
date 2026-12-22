@@ -866,6 +866,16 @@
   }
   const profileFirst = (profiles, id) => id ? [...profiles].sort((a, b) => Number(b.id === id) - Number(a.id === id)) : profiles;
 
+  const caSpec = (cells) => {
+    const type = (p) => p.source === 'vernimp' ? 'VERNIMP CA' : p.adcs ? 'Microsoft AD CS' : p.source === 'manual' ? 'Signed by an external CA' : p.directoryUrl;
+    const columns = [['name', 'Name', (p) => p.name], ['type', 'Type and directory', type], ['environment', 'Environment', (p) => V.ui.ENVIRONMENTS[p.environment]], ['state', 'State'], ['actions', '']];
+    return {
+      caption: 'Certificate authorities', noun: 'certificate authorities', placeholder: 'Search name or directory', quiet: true,
+      search: (p) => [p.name, type(p), p.contactEmail, p.adcs?.caConfig, p.adcs?.template], filters: [V.tables.environmentFilter],
+      columns: columns.map(([id, label, value], at) => ({ id, label, value, fit: at > 1, locked: at === 0 || at === 4, cell: (p) => cells(p)[at] })),
+    };
+  };
+
   views['settings-ca'] = {
     section: 'settings',
     title: 'Certificate authorities',
@@ -878,8 +888,7 @@
       return html`${settingsTitle('ca', 'The services that sign certificates. A registered ACME account still needs an issuance and renewal test.', actions)}
         ${profileNote(caProfiles, profile)}
         ${panel('Certificate authorities', caProfiles.length
-          ? table(['Name', 'Type and directory', fit('Environment'), fit('State'), ''],
-              profileFirst(caProfiles, profile).map((p) => p.source === 'vernimp' ? [
+          ? V.tables.list('ca-profile', profileFirst(caProfiles, profile), caSpec((p) => p.source === 'vernimp' ? [
                 html`<a href="${V.issuingCA.href(p.id)}"><strong>${p.name}</strong></a>`,
                 'VERNIMP CA',
                 environment(p.environment),
@@ -905,7 +914,7 @@
                 environment(p.environment),
                 html`${statusChip(p, p.accountRegistered ? ['success', 'Account registered'] : ['neutral', 'Configured'])}${p.abandonedOrders > 0 && html`<small>${p.abandonedOrders} order${p.abandonedOrders === 1 ? '' : 's'} abandoned</small>`}`,
                 caActions(p, caEntry(entries, p.catalogueId)),
-              ]), 'Certificate authorities')
+              ]))
           : empty('No CA yet', 'A certificate authority signs your certificates. Start with a staging CA.', addButton('Add an ACME CA', '#settings/ca/new')), { count: caProfiles.length })}
         <details class="destination">
           <summary>Choosing a CA for machine TLS certificates</summary>
@@ -1111,13 +1120,19 @@
       return html`${settingsTitle('dns', 'Where VERNIMP creates the temporary records that prove you own a name.', actions)}
         ${profileNote(dnsProfiles, profile)}
         ${panel('DNS providers', dnsProfiles.length
-          ? table(['Name', 'Provider', 'Zones', fit('Environment'), fit('State'), ''],
-              profileFirst(dnsProfiles, profile).map((p) => [
-                html`<strong>${p.name}</strong>`,
-                html`${providerName(providers, p.provider)}${providers.find((x) => x.id === p.provider)?.labOnly && html`<small>Lab only</small>`}${providers.find((x) => x.id === p.provider)?.journaledOnly && html`<small>${dnsTestHelp}</small>`}`,
-                p.zones.join(', '), environment(p.environment), html`${p.testCleanup && chip('warning', 'Check test record')}${(!p.testCleanup || p.status !== 'ok') && statusChip(p, ['neutral', 'Configured'])}`,
-                html`<div class="row-actions">${dnsRowActions(p, providers.find((x) => x.id === p.provider))}</div>`,
-              ]), 'DNS providers')
+          ? V.tables.list('dns-profile', profileFirst(dnsProfiles, profile), {
+              caption: 'DNS providers', noun: 'DNS providers', placeholder: 'Search name, provider or zone', quiet: true,
+              search: (p) => [p.name, providerName(providers, p.provider), p.zones],
+              filters: [V.tables.environmentFilter],
+              columns: [
+                { id: 'name', label: 'Name', locked: true, value: (p) => p.name, cell: (p) => html`<strong>${p.name}</strong>` },
+                { id: 'provider', label: 'Provider', value: (p) => providerName(providers, p.provider), cell: (p) => html`${providerName(providers, p.provider)}${providers.find((x) => x.id === p.provider)?.labOnly && html`<small>Lab only</small>`}${providers.find((x) => x.id === p.provider)?.journaledOnly && html`<small>${dnsTestHelp}</small>`}` },
+                { id: 'zones', label: 'Zones', value: (p) => p.zones[0], cell: (p) => p.zones.join(', ') },
+                V.tables.environmentColumn(),
+                { id: 'state', label: 'State', fit: true, cell: (p) => html`${p.testCleanup && chip('warning', 'Check test record')}${(!p.testCleanup || p.status !== 'ok') && statusChip(p, ['neutral', 'Configured'])}` },
+                { id: 'actions', label: '', locked: true, cell: (p) => html`<div class="row-actions">${dnsRowActions(p, providers.find((x) => x.id === p.provider))}</div>` },
+              ],
+            })
           : empty('No DNS provider yet', 'ACME uses a DNS provider to verify names. AD CS and the built-in CA can issue without one.', addButton('Add a DNS provider', '#settings/dns/new')), { count: dnsProfiles.length })}`;
     },
   };
@@ -1412,27 +1427,42 @@
     render({ connectionProfiles, adapters, hosts = [] }) {
       const byType = new Map(adapters.map(a => [a.type, a]));
       const byConnection = new Map(hosts.filter(h => h.state !== 'revoked').map(h => [h.connection_profile_id, h]));
+      const typeName = (p) => byType.get(p.adapter)?.display_name || p.adapter;
+      const stateWords = (p) => connectionStatus(p, byType.get(p.adapter))[1];
       return html`${V.consumerTabs('connections')}${title('Connections', 'Connections can be shared by several consumers.', addButton('Add connection', '#consumers/connections/new', connectionProfiles.length))}
         ${panel('All connections', connectionProfiles.length
           ? html`<p class="hint">The device identity is recorded at first contact. A different identity stops writes.</p>
-            ${V.inventory.table('connection', connectionProfiles, {
-              columns: ['Connection', 'Address', 'Device', 'Environment', 'State', 'Actions'],
-              caption: 'Connections', placeholder: 'Filter by name, address or type',
-              sorts: [['Type', (a, b) => (byType.get(a.adapter)?.display_name || a.adapter).localeCompare(byType.get(b.adapter)?.display_name || b.adapter)]],
-              describe: p => {
-                const adapter = byType.get(p.adapter);
-                return { name: p.name, state: connectionStatus(p, adapter)[1], extra: [p.adapter, adapter?.display_name,
-                  connectionAddress(p, adapter), byConnection.get(p.id)?.hostname, p.notContactedSinceRestore ? '' : p.deviceIdentity] };
-              },
-              row: p => {
-                const adapter = byType.get(p.adapter);
-                const host = adapter?.capabilities.async_external_actor && byConnection.get(p.id);
-                const actions = connectionActions(p, adapter, host, { row: true });
-                return [html`<a href="#consumers/connections/${p.id}"><strong>${p.name}</strong></a><small>${adapter?.display_name || p.adapter}</small>${identitySummary(p)}${stoppedDeliveries(p)}`,
-                  html`<span class="connection-list-address break">${connectionAddress(p, adapter)}</span>${!adapter?.connection && !adapter?.capabilities.async_external_actor && !adapter?.capabilities.in_process && html`<small>${p.pins.length ? `${p.pins.length} pinned key${p.pins.length === 1 ? '' : 's'}` : 'Uses a trusted chain'}</small>`}`,
-                  deviceInTable(p), environment(p.environment), connectionState(p, adapter),
-                  html`<div class="row-actions connection-row-actions">${actions}</div>`];
-              },
+            ${V.tables.list('connection', connectionProfiles, {
+              caption: 'Connections', noun: 'connections', placeholder: 'Search name, address, type or device', sort: 'name',
+              search: (p) => [p.name, p.adapter, typeName(p), connectionAddress(p, byType.get(p.adapter)), byConnection.get(p.id)?.hostname,
+                p.notContactedSinceRestore ? '' : p.deviceIdentity, stateWords(p), p.environment, V.ui.ENVIRONMENTS[p.environment]],
+              filters: [
+                { id: 'state', label: 'Filter by state', all: 'All states', value: stateWords },
+                V.tables.environmentFilter,
+                { id: 'type', label: 'Filter by type', all: 'All types', value: typeName },
+              ],
+              columns: [
+                { id: 'name', label: 'Connection', locked: true, value: (p) => p.name,
+                  cell: (p) => html`<a href="#consumers/connections/${p.id}"><strong>${p.name}</strong></a><small>${typeName(p)}</small>${identitySummary(p)}${stoppedDeliveries(p)}` },
+                { id: 'address', label: 'Address', type: 'ip', value: (p) => connectionAddress(p, byType.get(p.adapter)),
+                  cell: (p) => {
+                    const adapter = byType.get(p.adapter);
+                    return html`<span class="connection-list-address break">${connectionAddress(p, adapter)}</span>${!adapter?.connection && !adapter?.capabilities.async_external_actor && !adapter?.capabilities.in_process && html`<small>${p.pins.length ? `${p.pins.length} pinned key${p.pins.length === 1 ? '' : 's'}` : 'Uses a trusted chain'}</small>`}`;
+                  } },
+                { id: 'device', label: 'Device', value: (p) => p.notContactedSinceRestore ? '' : p.deviceIdentity, cell: deviceInTable },
+                V.tables.environmentColumn({ fit: false }),
+                { id: 'state', label: 'State', type: 'severity', value: (p) => V.tables.urgency(connectionStatus(p, byType.get(p.adapter))[0]),
+                  cell: (p) => connectionState(p, byType.get(p.adapter)) },
+                V.tables.plain('type', 'Type', typeName),
+                V.tables.plain('host', 'Host', (p) => byConnection.get(p.id)?.hostname),
+                V.tables.plain('pins', 'Pinned keys', (p) => p.pins.length, { type: 'number' }),
+                V.tables.time('credential', 'Credential expires', (p) => p.credentialCertificateNotAfter, 'Not known', { first: 'asc' }),
+                { id: 'actions', label: 'Actions', locked: true, cell: (p) => {
+                  const adapter = byType.get(p.adapter);
+                  const host = adapter?.capabilities.async_external_actor && byConnection.get(p.id);
+                  return html`<div class="row-actions connection-row-actions">${connectionActions(p, adapter, host, { row: true })}</div>`;
+                } },
+              ],
             })}`
           : empty('No connections yet', 'Add a connection for a firewall or gateway. A Windows or Linux host gets its connection when you enroll it under Hosts.',
             html`${addButton('Add connection', '#consumers/connections/new')}${linkButton('Open Hosts', '#hosts')}`), { count: connectionProfiles.length })}`;
@@ -1561,6 +1591,16 @@
     error.field = fields.includes(refused.field) ? refused.field : 'environment';
     error.fieldMessage = refused.words;
     error.message = [error.cause.summary, refused.step].filter(Boolean).join(' ');
+    return error;
+  }
+
+  // The form checks only the BEGIN and END lines. The server names a list it cannot read by its own key.
+  function explainRootsRefusal(error) {
+    const refused = 'trusted_roots_pem: not a PEM certificate list';
+    if (error.status !== 400 || !error.message.includes(refused)) return error;
+    error.field = 'trustedRootsPem';
+    error.fieldMessage = 'The server could not read these certificates. Paste each complete PEM certificate again.';
+    error.message = error.message.replace(refused, 'the trusted CA certificates could not be read');
     return error;
   }
 
@@ -1850,9 +1890,10 @@
       if (!manual) {
         input.value = '';
         $('textarea', roots).value = '';
+        $('details', roots).open = false;
       }
     }
-    mode(false);
+    mode(!!(input.value.trim() || $('textarea', roots).value.trim()));
     manualButton.onclick = () => {
       mode(!manual);
       (manual ? input : inspect).focus();
@@ -2038,7 +2079,7 @@
           return list.every((p) => /^[0-9a-fA-F]{64}$/.test(p)) ? '' : 'A pin is 64 hexadecimal characters.';
         } },
       { name: 'trustedRootsPem', label: 'Trusted CA certificates', type: 'textarea', mono: true, rows: 2, column: 'right', group: 'First connection', flag: false, transient: true,
-        hint: 'PEM certificates for the management server.', live: true,
+        fold: 'No pin? Enter trusted CA certificates (PEM)', hint: 'PEM certificates for the management server.', live: true,
         validate: (pem) => /-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(pem) ? '' : 'Paste the PEM certificate, including its BEGIN and END lines.' },
       token('API token', 'Use a token scoped to certificate management. VERNIMP stores it encrypted.'),
       { name: 'allowLoopback', label: 'Allow a loopback address (lab only)', type: 'checkbox', column: 'right', showWhen: (v) => v.environment === 'lab', hint: 'For a local device, the loopback address must also be in lab_networks.' },
@@ -2058,7 +2099,7 @@
       }
     }
     const result = await api.call('createConnectionProfile', { body, idempotencyKey: keyFor(body, 'connection') })
-      .catch((error) => { throw explainAddressRefusal(error); });
+      .catch((error) => { throw explainRootsRefusal(explainAddressRefusal(error)); });
     return { ...result, name, adapter: adapter.type, host: body.host || '', port: body.port || 0,
       environment: adapter.connection?.environment || body.environment, config: body.config, certificateCredential: isCertificateCredential(adapter, body.config) };
   }
@@ -2787,6 +2828,7 @@
     host.querySelector('input')?.focus();
   });
 
+  const userState = (u) => u.retired ? 'Retired' : u.disabled ? 'Disabled' : 'Active';
   views['settings-users'] = {
     section: 'settings',
     title: 'Users',
@@ -2800,14 +2842,23 @@
       const users = data.users.filter((u) => !u.retired);
       const retired = data.users.filter((u) => u.retired);
       return html`${settingsTitle('users', 'Who can sign in, and what each role may do.', addButton('Add a user', '#settings/users/new', true))}
-        ${panel('Users', html`${table(['Name', 'Global role', fit('Signs in with'), fit('State'), 'Actions'],
-          users.map((u) => [
-            html`<strong>${u.name}</strong>`,
-            html`${ROLE_WORDS[u.role] || u.role}${u.source !== 'local' && html`<small>Assigned at directory sign-in</small>`}`,
-            V.ui.accessWords(u).source,
-            u.disabled ? chip('neutral', 'Disabled') : chip('success', 'Active'),
-            userActions(u),
-          ]), 'Users')}${retired.length > 0 && html`<details class="destination" data-detail="retired-users"><summary>Retired accounts (${retired.length})</summary>
+        ${panel('Users', html`${V.tables.list('user', users, {
+          caption: 'Users', noun: 'users', placeholder: 'Search name or role', sort: 'name',
+          search: (u) => [u.name, ROLE_WORDS[u.role] || u.role, V.ui.accessWords(u).source], ids: (u) => [u.id],
+          filters: [
+            { id: 'role', label: 'Filter by global role', all: 'All roles', value: (u) => u.role, words: (role) => ROLE_WORDS[role] || role },
+            { id: 'source', label: 'Filter by sign-in', all: 'All sign-ins', value: (u) => V.ui.accessWords(u).source },
+            { id: 'state', label: 'Filter by state', all: 'All states', value: userState },
+          ],
+          columns: [
+            { id: 'name', label: 'Name', locked: true, value: (u) => u.name, cell: (u) => html`<strong>${u.name}</strong>` },
+            { id: 'role', label: 'Global role', value: (u) => ROLE_WORDS[u.role] || u.role,
+              cell: (u) => html`${ROLE_WORDS[u.role] || u.role}${u.source !== 'local' && html`<small>Assigned at directory sign-in</small>`}` },
+            { id: 'source', label: 'Signs in with', fit: true, value: (u) => V.ui.accessWords(u).source, cell: (u) => V.ui.accessWords(u).source },
+            { id: 'state', label: 'State', fit: true, value: userState, cell: (u) => chip(userState(u) === 'Active' ? 'success' : 'neutral', userState(u)) },
+            { id: 'actions', label: 'Actions', locked: true, cell: userActions },
+          ],
+        })}${retired.length > 0 && html`<details class="destination" data-detail="retired-users"><summary>Retired accounts (${retired.length})</summary>
             ${table(['Name', 'Global role', 'Actions'], retired.map((u) => [html`<strong>${u.name}</strong>`, ROLE_WORDS[u.role] || u.role, userActions(u)]), 'Retired accounts')}</details>`}`, { count: users.length })}
         <p class="muted">Directory users appear after their first sign-in. Disable an account to block the person. Delete a disabled account that is no longer needed. Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>. Manage team access under <a href="#settings/teams">Teams</a>.</p>
         ${accessPanel(data.policy)}

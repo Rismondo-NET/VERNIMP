@@ -212,32 +212,40 @@
   function certificateTable(certificates, consoleNames = [], manage = false) {
     const limited = V.ui.tenantDirectoryReadOnly?.();
     if (!certificates.length) return empty('No certificates yet', 'A certificate says which names it covers and who signs it.', may('manage') ? linkButton('New certificate', '#certificates/new', 'primary') : '');
-    const { sortDate } = V.inventory;
-    return V.inventory.table('certificate', certificates, {
-      columns: ['Certificate', 'Status', 'Renewal', 'Bindings', ...(manage ? [fit('Actions')] : [])],
-      caption: 'Certificates', placeholder: 'Filter by name, DNS name or CA',
-      initial: 'Soonest expiry',
-      sorts: [
-        ['Soonest expiry', (a, b) => sortDate(a.notAfter) - sortDate(b.notAfter)],
-        ['Next renewal', (a, b) => sortDate(a.renewalStartsAt) - sortDate(b.renewalStartsAt)],
-        ['Most bindings', (a, b) => b.totalBindings - a.totalBindings],
-        ['CA profile', (a, b) => a.caProfile.localeCompare(b.caProfile)],
+    const { urgency, plain, environmentColumn, environmentFilter } = V.tables;
+    const words = (c) => V.ui.certificateState(c)[1];
+    const sans = (c) => c.sans?.length ? c.sans.map((s) => s.value) : c.names;
+    return V.tables.list('certificate', certificates, {
+      caption: 'Certificates', noun: 'certificates', placeholder: 'Search name, CA, serial or team', sort: 'expires',
+      search: (c) => [c.name, c.names, sans(c), c.caProfile, c.serial, c.ownerTeamName, c.templateName, c.keyPolicy, words(c), c.environment, V.ui.ENVIRONMENTS[c.environment], c.source],
+      filters: [
+        { id: 'state', label: 'Filter by state', all: 'All states', value: words },
+        environmentFilter,
+        { id: 'ca', label: 'Filter by CA profile', all: 'All CA profiles', value: (c) => c.caProfile },
       ],
-      describe: c => ({ name: c.name, state: V.ui.certificateState(c)[1], extra: [...c.names, c.caProfile, c.notAfter, c.renewalSource, c.source] }),
-      row: c => [
-        html`<a class="break" href="#certificates/${c.id}"><strong>${c.name}</strong></a><small class="break">${c.names.join(', ')}</small>
+      columns: [
+        { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name, cell: (c) => html`<a class="break" href="#certificates/${c.id}"><strong>${c.name}</strong></a><small class="break">${c.names.join(', ')}</small>
           <small class="break">${environment(c.environment)} CA profile · ${c.caProfile}</small>
           ${!limited && V.consoleTLS?.inventoryLink(c, consoleNames)}
           ${!limited && c.source === 'acme_server' && html`<small><a href="#settings/acme/${c.acmeProfileId}">ACME server</a></small>`}
           ${!limited && c.source === 'scep' && html`<small><a href="#settings/scep/${c.scepProfileId}">SCEP</a></small>`}
-          ${!limited && c.source === 'csr' && html`<small><a href="#certificates/sign-csr/${c.id}">CSR</a></small>`}`,
-        html`${V.ui.certificateStatus(c)}${c.notAfter && html`<small>${date(c.notAfter)}</small>`}`,
-        html`${V.ui.certificateSchedule(c)}${(c.source || manualSigning(c) || c.renewalProblem || c.renewalOverrideDoesNotFit) &&
-          html`<small>${renewalTiming(c)}</small>`}`,
-        c.totalBindings === 0
-          ? chip('neutral', 'No binding')
-          : V.certificateSummary.bindingStatus(c),
-        ...(manage ? [certificateRowActions(c)] : []),
+          ${!limited && c.source === 'csr' && html`<small><a href="#certificates/sign-csr/${c.id}">CSR</a></small>`}` },
+        { id: 'state', label: 'Status', type: 'severity', value: (c) => urgency(V.ui.certificateState(c)[0]), cell: V.ui.certificateStatus },
+        { id: 'expires', label: 'Expires', type: 'date', first: 'asc', fit: true, value: (c) => c.notAfter, cell: (c) => c.notAfter ? date(c.notAfter) : 'Not issued' },
+        { id: 'renewal', label: 'Renewal', type: 'date', first: 'asc', value: (c) => c.renewalStartsAt,
+          cell: (c) => html`${V.ui.certificateSchedule(c)}${(c.source || manualSigning(c) || c.renewalProblem || c.renewalOverrideDoesNotFit) &&
+            html`<small>${renewalTiming(c)}</small>`}` },
+        { id: 'bindings', label: 'Bindings', type: 'number', first: 'desc', value: (c) => c.totalBindings,
+          cell: (c) => c.totalBindings === 0 ? chip('neutral', 'No binding') : V.certificateSummary.bindingStatus(c) },
+        plain('ca', 'CA profile', (c) => c.caProfile),
+        plain('team', 'Owner team', (c) => c.ownerTeamName),
+        plain('key', 'Key type', (c) => c.keyPolicy, { fit: true }),
+        plain('serial', 'Serial number', (c) => c.serial, { cell: (c) => c.serial ? html`<code class="break">${c.serial}</code>` : html`<span class="muted">—</span>` }),
+        plain('sans', 'Subject names', (c) => sans(c).join(', ')),
+        plain('template', 'Template', (c) => c.templateName),
+        plain('dns', 'DNS providers', (c) => c.dnsProfile),
+        environmentColumn({ optional: true }),
+        ...(manage ? [{ id: 'actions', label: 'Actions', locked: true, fit: true, cell: certificateRowActions }] : []),
       ],
     });
   }
@@ -269,10 +277,16 @@
       ${panel('All certificates', certificateTable(certificates, consoleNames, managesInventory()), { id: 'panel-all-certificates', count: certificates.length })}
       ${managesInventory() && archived.length > 0 && html`<details class="destination" id="archive-history"><summary>Archived certificates (${archived.length})</summary>
         <p>Renewal and delivery are stopped. Installed copies stay on their devices. Restoring a certificate keeps it paused until you resume renewal.</p>
-        ${table(['Certificate', 'Issuer', 'Environment', 'Actions'], archived.map(c => [
-          html`<a class="break" href="#certificates/${c.id}">${c.name}</a><small class="break">${c.names.join(', ')}</small>`,
-          html`<span class="break">${c.caProfile}</span>`, environment(c.environment), archiveAction(c),
-        ]), 'Archived certificates')}</details>`}`,
+        ${V.tables.list('archived', archived, {
+          caption: 'Archived certificates', noun: 'archived certificates', placeholder: 'Search name or issuer', sort: 'name', prefix: 'archived', quiet: true,
+          search: (c) => [c.name, c.names, c.caProfile], ids: (c) => [c.id],
+          columns: [
+            { id: 'name', label: 'Certificate', locked: true, value: (c) => c.name, cell: (c) => html`<a class="break" href="#certificates/${c.id}">${c.name}</a><small class="break">${c.names.join(', ')}</small>` },
+            { id: 'issuer', label: 'Issuer', value: (c) => c.caProfile, cell: (c) => html`<span class="break">${c.caProfile}</span>` },
+            V.tables.environmentColumn(),
+            { id: 'actions', label: 'Actions', locked: true, cell: archiveAction },
+          ],
+        })}</details>`}`,
   };
 
   const issueJobOf = (jobs, id) => jobs.find((j) => j.subjectType === 'certificate' && j.subjectId === id && j.kind === 'issue');
@@ -1649,6 +1663,7 @@
     </section>`;
   }
 
+  const consumerWords = (c) => c.paused ? 'Paused' : c.attention ? 'Attention' : 'Scheduling enabled';
   const consumerState = (c) =>
     c.paused ? chip('neutral', 'Paused') : c.attention ? html`${chip(V.causes.tone(c.attentionCause, 'warning') === 'error' ? 'error' : V.causes.tone(c.attentionCause, 'warning') === 'info' ? 'info' : 'warning', 'Attention')}<small>${V.causes.sentence(c.attentionCause, c.attention)}</small>` : chip('neutral', 'Scheduling enabled');
 
@@ -1772,18 +1787,31 @@
         canAdd && linkButton('Add consumer', '#consumers/new' + query, consumers.length ? '' : 'primary'))}
       ${selected && html`<p class="next-step">Choose a consumer for <a href="#certificates/${selected.id}"><strong>${selected.name}</strong></a> ${environment(selected.environment)}. In the new binding form, choose Save only to preview first or Save and deliver to request delivery. <a href="#consumers">Clear selection</a></p>`}
       ${panel('All consumers', consumers.length
-        ? V.inventory.table(selected ? 'destination' : 'consumer', consumers, {
-            columns: ['Consumer', 'State', fit('Type'), fit('Environment'), selected ? 'Destination' : 'Actions'],
-            caption: 'Consumers', placeholder: 'Filter by name, type or connection',
-            groups: [['Active', c => !c.paused]],
-            sorts: [['Type', (a, b) => a.adapter.localeCompare(b.adapter)]],
-            describe: c => ({ name: c.name, state: c.paused ? 'Paused' : c.attention ? 'Attention' : 'Scheduling enabled',
-              extra: [c.adapter, connectionText(c)] }),
-            row: c => [
-              html`<a href="#consumers/${c.id}"><strong>${c.name}</strong></a><small>${connectionText(c)}</small>`,
-              html`${consumerState(c)}${c.deliveryWindow && html`<small>${windowState(c.deliveryWindow)}</small>`}`, c.adapter, environment(c.environment),
-              selected ? linkButton(html`New binding<span class="visually-hidden"> on ${c.name}</span>`, `#consumers/${c.id}/bind${query}`)
-                : html`<div class="row-actions">${consumerRowActions(c, teams, byConnection.get(c.connectionProfileId))}</div>`,
+        ? V.tables.list(selected ? 'destination' : 'consumer', consumers, {
+            caption: 'Consumers', noun: 'consumers', placeholder: 'Search name, type, connection or team', sort: 'name',
+            search: (c) => [c.name, c.adapter, connectionText(c), c.ownerTeamName, consumerWords(c), c.environment, V.ui.ENVIRONMENTS[c.environment], c.attention],
+            filters: [
+              { id: 'state', label: 'Filter by state', all: 'All states', value: consumerWords,
+                options: [['active', 'Active'], 'Attention', 'Paused', 'Scheduling enabled'],
+                match: (c, wanted) => wanted === 'active' ? !c.paused : consumerWords(c) === wanted },
+              V.tables.environmentFilter,
+              { id: 'type', label: 'Filter by type', all: 'All types', value: (c) => c.adapter },
+            ],
+            columns: [
+              { id: 'name', label: 'Consumer', locked: true, value: (c) => c.name,
+                cell: (c) => html`<a href="#consumers/${c.id}"><strong>${c.name}</strong></a><small>${connectionText(c)}</small>` },
+              { id: 'state', label: 'State', type: 'severity', value: (c) => c.paused ? 1 : c.attention ? V.tables.urgency(V.causes.tone(c.attentionCause, 'warning')) : 0,
+                cell: (c) => html`${consumerState(c)}${c.deliveryWindow && html`<small>${windowState(c.deliveryWindow)}</small>`}` },
+              { id: 'type', label: 'Type', fit: true, value: (c) => c.adapter, cell: (c) => c.adapter },
+              V.tables.environmentColumn(),
+              V.tables.plain('team', 'Owner team', (c) => c.ownerTeamName),
+              V.tables.plain('connection', 'Connection', connectionText, { type: 'ip' }),
+              V.tables.time('delivered', 'Last delivery', (c) => c.lastDeliveryAt),
+              V.tables.plain('platform', 'Platform', (c) => ({ windows: 'Windows', linux: 'Linux' })[c.agentPlatform]),
+              selected ? { id: 'destination', label: 'Destination', locked: true,
+                cell: (c) => linkButton(html`New binding<span class="visually-hidden"> on ${c.name}</span>`, `#consumers/${c.id}/bind${query}`) }
+                : { id: 'actions', label: 'Actions', locked: true,
+                  cell: (c) => html`<div class="row-actions">${consumerRowActions(c, teams, byConnection.get(c.connectionProfileId))}</div>` },
             ],
           })
         : empty('No consumers yet', may('manage')
@@ -1848,7 +1876,7 @@
         summary: (v) => {
           const connection = currentConnection(v);
           const adapter = adapterFor(v);
-          const suggestions = serviceSuggestions(adapter, connection && enrolledHost(connection));
+          const suggestions = serviceSuggestions(adapter, connection && enrolledHost(connection), !!onCancel && !connection);
           if (!onCancel) return suggestions;
           if (!connection) {
             if (!adapter) return html`<h3>Choose a destination</h3>
@@ -1951,7 +1979,8 @@
   const serviceAllowed = (kind, pkcs12, openclaw) =>
     kind === 'openclaw_gateway' ? openclaw.length > 0 : kind !== 'pkcs12_unit' || pkcs12.length > 0;
   const allowedUnits = (linux, key) => linux?.[key]?.filter(unit => linux.units?.includes(unit)) || [];
-  function serviceSuggestions(adapter, host) {
+  // Folded beside a new connection: those fields already need the height of the dialog.
+  function serviceSuggestions(adapter, host, folded) {
     if (!adapter?.binding_kinds?.length) return '';
     const worker = adapter.capabilities.async_external_actor;
     if (worker && !host) return html`<p>Choose an enrolled host to see service suggestions.</p>`;
@@ -1963,14 +1992,14 @@
     const kinds = model.bindingKinds({ agentPlatform }, adapter).filter(k => !worker ||
       (serviceAllowed(k.kind, pkcs12, gateways) && (!linux || !k.params?.includes('unit') || linux.units?.length)));
     if (!kinds.length) return '';
-    return html`<h3>Services to consider</h3>
-      <p>These are options for ${worker ? host.hostname : adapter.display_name}. Confirm the service is installed. Saving this consumer adds no bindings.</p>
+    const list = html`<p>These are options for ${worker ? host.hostname : adapter.display_name}. Confirm the service is installed. Saving this consumer adds no bindings.</p>
       <ul class="spaced-list">${kinds.map(k => {
         const suggestions = pemTemplates(k, linux, adapter.capabilities).map(t => t.label);
         return html`<li class="break">${model.placeLabel(k)}${k.affects_control_channel && html` <strong>Changes the management connection.</strong>`}
           ${suggestions.length > 0 && html`<p>Service templates for the reported units include ${suggestions.join(', ')}. Confirm the local profile and configuration test first.</p>`}</li>`;
       })}</ul>
       <p>Choose a binding after saving. Review its scope and any required approval before delivery.</p>`;
+    return folded ? html`<details data-service-help><summary>Services to consider</summary>${list}</details>` : html`<h3>Services to consider</h3>${list}`;
   }
 
   // Only an explicit template selection sets the live check protocol.

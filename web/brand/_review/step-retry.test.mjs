@@ -6,7 +6,7 @@ import vm from 'node:vm';
 function jobPages(state, phase, attempts, kind = 'issue') {
   const V = { app: { session: { user: { role: 'admin' } } }, actions: { register() {} }, api: { isSample: () => false, keyed() {} } };
   const ctx = vm.createContext({ window: { Vernimp: V }, URLSearchParams });
-  for (const script of ['ui', 'model', 'pieces', 'causes', 'causes/generic', 'views-ops']) {
+  for (const script of ['ui', 'tables', 'model', 'pieces', 'causes', 'causes/generic', 'views-ops']) {
     vm.runInContext(readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8'), ctx);
   }
   const job = {

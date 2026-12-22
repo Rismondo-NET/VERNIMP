@@ -15,7 +15,7 @@ function consoleFor(role, scripts, narrow) {
     confirm: { note: () => '' },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test' }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', ...scripts]) vm.runInContext(read(`${script}.js`), ctx);
+  for (const script of ['ui', 'tables', ...scripts]) vm.runInContext(read(`${script}.js`), ctx);
   V.ui.clock.now = () => Date.parse('2026-03-02T10:15:00Z');
   return V;
 }

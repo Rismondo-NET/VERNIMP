@@ -25,7 +25,8 @@
 
     // ---- profiles ---------------------------------------------------------------------------
     const caProfiles = [
-      { id: 'ca_s1', name: 'Staging CA (sample)', source: 'acme', directoryUrl: 'https://acme.staging.example.test/directory', environment: 'staging', contactEmail: 'pki@example.test', allowLoopback: false, status: 'ok', abandonedOrders: 0, eabConfigured: false, eabRejected: false, accountRegistered: true },
+      { id: 'ca_s1', name: 'Staging CA (sample)', source: 'acme', directoryUrl: 'https://acme.staging.example.test/directory', environment: 'staging', contactEmail: 'pki@example.test', allowLoopback: false, status: 'ok', abandonedOrders: 0, eabConfigured: false, eabRejected: false, accountRegistered: true,
+        acmeEdit: { revision: fp('ca-revision'), tlsRootsPem: '', issuerRootsPem: '', directoryLocked: true } },
     ];
     const dnsProfiles = [
       { id: 'dns_s1', name: 'Example DNS (sample)', provider: 'example-dns', environment: 'staging', zones: ['example.test'], allowLoopback: false, status: 'ok' },
@@ -125,7 +126,7 @@
       const starts = vs.length ? new Date(Date.parse(vs[0].notAfter) - 30 * day).toISOString() : null;
       return {
         id, name, names, templateId: 'default', environment: 'staging', caProfile: caProfiles[0].name, caProfileId: caProfiles[0].id, dnsProfile: dnsProfiles[0].name, dnsProfiles: [{ id: dnsProfiles[0].id, name: dnsProfiles[0].name }], keyPolicy: 'ecdsa-p256',
-        renewBeforeDays: 0, paused: false,
+        renewBeforeDays: 0, paused: false, renewalTimingRange: vs.length ? { min: 15, max: 81, automaticOnly: false } : { min: 1, max: 365, automaticOnly: false },
         state: !vs.length ? 'not_issued' : Date.parse(vs[0].notAfter) <= now ? 'expired' : Date.parse(starts) <= now ? 'renewal_due' : 'valid',
         notAfter: vs.length ? vs[0].notAfter : null,
         // The API still emits a deprecated alias; no view reads it.
@@ -142,6 +143,7 @@
       servedNames: served ? Object.values(versions).flat().find((v) => v.fingerprint === served)?.leafNames : null,
       servedFingerprint: served, servedNotAfter: served ? Object.values(versions).flat().find((v) => v.fingerprint === served)?.notAfter || null : null, checkedAt: served ? at(-2 * hour + 60e3) : null,
       fingerprintMatch: served ? served === expected : null,
+      ...(served && { servedIssuer: 'CN=Staging issuing CA (sample),O=Example' }),
       chainResult: served ? 'trusted' : null,
       nameMatch: served ? true : null,
       ...extra,
@@ -212,10 +214,12 @@
       baseCertificate('crt_new', 'portal.example.test', ['portal.example.test', '*.portal.example.test']),
       baseCertificate('crt_prod', 'shop.example.test', ['shop.example.test'], { environment: 'production' }),
     ];
+    // The lists also carry the serial number of the current version.
+    const certificateRows = certificates.map((c) => ({ ...c, ...(versions[c.id].length && { serial: versions[c.id][0].serial }) }));
     const certificateDetail = (id) => {
       const c = certificates.find((x) => x.id === id);
       return {
-        ...c, approval: null, versions: versions[id], deployments: deployments.filter((d) => d.certificateId === id),
+        ...c, approval: null, versions: versions[id].map((v) => ({ ...v, ownedAcme: true })), deployments: deployments.filter((d) => d.certificateId === id),
         actions: { forceRenew: { allowed: true }, issue: { allowed: versions[id].length === 0 || !validVersions(id).length, reason: 'Only an administrator can issue, and only while no valid version exists.' } },
       };
     };
@@ -275,10 +279,10 @@
         heartbeat: { enabled: false, urlConfigured: false, intervalMinutes: 5, failureSuffix: '/fail', result: '' },
         metrics: { enabled: false, includeCertificateNames: false },
       },
-      dnsProviders: { providers: [{ id: 'example-dns', common: true, displayName: 'Example DNS (sample)', labOnly: false, fields: [{ name: 'api_token', description: 'API token that may edit the zone', hint: 'The token needs permission to add and remove TXT records.', secret: true, required: true }] }, { id: 'sample-dns', displayName: 'Sample DNS (sample)', labOnly: false, fields: [{ name: 'api_token', description: 'API token that may edit the zone', secret: true, required: true }] }] },
+      dnsProviders: { providers: [{ id: 'example-dns', common: true, displayName: 'Example DNS (sample)', tested: 'Sample provider. Nothing is contacted.', labOnly: false, fields: [{ name: 'api_token', description: 'API token that may edit the zone', hint: 'The token needs permission to add and remove TXT records.', secret: true, required: true }] }, { id: 'sample-dns', displayName: 'Sample DNS (sample)', labOnly: false, fields: [{ name: 'api_token', description: 'API token that may edit the zone', secret: true, required: true }] }] },
       caCatalogue: { publicationOrigin: 'http://vernimp.example.test', entries: [{ id: 'example-ca', name: 'Example CA (sample)', directoryUrl: 'https://acme.staging.example.test/directory', eab: 'optional', environment: 'staging', docsUrl: 'https://example.test/acme', eabHelp: 'Your account at the CA shows both.', notes: '' }] },
       caProfiles: { caProfiles }, dnsProfiles: { dnsProfiles }, connectionProfiles: { connectionProfiles }, adapters: { adapters },
-      certificates: { certificates }, consumers: { consumers }, deployments: { deployments }, jobs: { jobs }, alerts: { alerts },
+      certificates: { certificates: certificateRows }, consumers: { consumers: consumers.map((c) => ({ ...c, lastDeliveryAt: deployments.find((d) => d.consumerId === c.id).updatedAt })) }, deployments: { deployments }, jobs: { jobs }, alerts: { alerts },
       users: { users: [session.user, { id: 'usr_op', name: 'sample-operator', role: 'operator', disabled: false, source: 'local' }] },
       ldapConfig: { directory: { mode: 'ad_upn', transport: 'ldaps', servers: [], groups: [] }, version: 0, active: false, directorySessionMinutes: 60, bindCredentialSet: false, testedAt: null, canActivate: false },
       signInConfig: { protocol: 'oidc', loginLabel: '', roleSources: { appRoles: true, groupMapping: false, groups: [] }, tenantId: '', clientId: '', localSignIn: 'break_glass_only', directorySessionMinutes: 60, active: false, redirectUri: 'https://console.example.test/api/v1/auth/entra/callback', redirectUriIsIpAddress: false, redirectUriHostAllowed: true, certificate: null, prepared: null, testedAt: null, canActivate: false },
@@ -288,7 +292,22 @@
         clockOffset: { seconds: 0, uncertaintySeconds: 1, observedAt: at(-hour) } },
     };
 
-    const handler = (name, params) => {
+    // Answers a searched, filtered or sorted list as the server does, over the few sample rows.
+    const asked = (name, query) => {
+      const rows = lists[name][name === 'audit' ? 'entries' : 'jobs'];
+      const field = { created: 'createdAt', updated: 'updatedAt', next: 'nextRunAt', subject: 'subjectId', time: 'seq', result: 'outcome', object: 'objectName' };
+      const by = query.sort.replace('-', '');
+      const words = (query.q || '').toLowerCase().split(/\s+/).filter(Boolean);
+      const found = rows.filter((row) => words.every((word) => JSON.stringify(row).toLowerCase().includes(word)) &&
+        (!query.state || row.state === query.state) && (!query.kind || row.kind === query.kind) &&
+        (!query.result || V.history.resultKey(row) === query.result) && (!query.since || (row.createdAt || row.at) >= query.since))
+        .sort((a, b) => String(a[field[by] || by] ?? '').localeCompare(String(b[field[by] || by] ?? ''), 'en', { numeric: true }));
+      if (query.sort.startsWith('-')) found.reverse();
+      return { ...lists[name], [name === 'audit' ? 'entries' : 'jobs']: found, total: found.length, all: rows.length, next: '' };
+    };
+
+    const handler = (name, params, query) => {
+      if (query) return asked(name, query);
       switch (name) {
         case 'session': return session;
         case 'search': case 'searchMore': {
@@ -304,7 +323,7 @@
         }
         case 'reportCertificates': {
           const bindings = consumers.flatMap((c) => consumerDetail(c.id).bindings);
-          return { certificates: certificates.map((c) => ({ ...c,
+          return { certificates: certificateRows.map((c) => ({ ...c,
             bindingIds: bindings.filter((b) => b.certificateId === c.id).map((b) => b.id) })) };
         }
         case 'certificate': return certificateDetail(params.id);

@@ -12,6 +12,7 @@ function show(proposal, role = 'admin', disabled = false, approved = []) {
   const context = vm.createContext({ window: { Vernimp: V }, Intl, URLSearchParams });
   const load = name => vm.runInContext(readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8'), context);
   load('ui');
+  load('tables');
   let dialog = '';
   V.ui.clock.now = () => Date.parse('2026-12-15T12:00:00Z');
   V.ui.openModal = markup => {
@@ -42,7 +43,7 @@ test('reopened requests use the saved selection and keep live and read-back resu
 test('adding a prerequisite profile preserves the computer request until binding review', () => {
   const V = { views: {}, api: { on() {}, keyed: () => ({}), isSample: () => false }, actions: { register() {} } };
   const ctx = vm.createContext({ window: { Vernimp: V, matchMedia: () => ({}) }, document: { addEventListener() {} }, Intl, URLSearchParams });
-  for (const script of ['ui', 'model', 'views-certs', 'app']) {
+  for (const script of ['ui', 'tables', 'model', 'views-certs', 'app']) {
     const js = readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8');
     vm.runInContext(js.replace('function parseRoute(hash)', 'V.parseRoute = parseRoute; function parseRoute(hash)'), ctx);
   }

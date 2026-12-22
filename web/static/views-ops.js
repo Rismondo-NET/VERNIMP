@@ -32,6 +32,36 @@
       : html`<a href="#consumers/${d.consumerId}">${d.consumerName}</a>`;
   }
 
+  const deliveryPlace = (d) => (d.bindings?.length === 1 ? d.bindings[0] : null);
+  const deliverySpec = (retired) => ({
+    caption: retired ? 'Retired deliveries' : 'Deliveries', noun: 'deliveries', placeholder: 'Search certificate, consumer, state or cause', sort: '-changed',
+    prefix: retired && 'retired',
+    search: (d) => [d.certificateName, d.consumerName, `Version ${d.versionNumber}`, modeWords(d), model.deliveryLabel(d, deliveryPlace(d))[1], d.objectName, d.error, d.cause,
+      d.failure?.summary, d.bindings?.map((b) => b.binding)],
+    ids: (d) => [d.id, d.jobId, d.certificateId, d.consumerId],
+    filters: [
+      { id: 'state', label: 'Filter by state', all: 'All states', value: (d) => model.deliveryLabel(d, deliveryPlace(d))[1] },
+      { id: 'mode', label: 'Filter by mode', all: 'All modes', value: modeWords },
+    ],
+    period: { label: 'Filter by last change', value: (d) => d.updatedAt },
+    columns: [
+      { id: 'certificate', label: 'Certificate', locked: true, value: (d) => d.certificateName, cell: (d) => html`<a href="#deployments/${d.id}"><strong>${d.certificateName}</strong></a>` },
+      { id: 'consumer', label: 'Consumer', value: (d) => d.consumerName, cell: consumerLink },
+      { id: 'version', label: 'Version', fit: true, type: 'number', value: (d) => d.versionNumber, cell: (d) => `Version ${d.versionNumber}` },
+      { id: 'mode', label: 'Mode', fit: true, value: modeWords, cell: modeWords },
+      { id: 'state', label: 'State', type: 'severity', value: (d) => V.tables.urgency(model.deliveryLabel(d, deliveryPlace(d))[0]),
+        cell: (d) => html`${pieces.deliveryChip(d, deliveryPlace(d))}${(model.isParked(d) || d.state === 'rolled_back') && html`<small>${V.causes.sentence(d.failure, d.error || d.cause)}</small>`}
+          ${may('manage') && !d.consumerRemoved && !d.retired && (model.isParked(d) || d.state === 'pending') &&
+            html`<small><a href="#deployments/${d.id}">Review stop options<span class="visually-hidden"> for ${d.certificateName} on ${d.consumerName}, version ${d.versionNumber}</span></a></small>`}` },
+      { id: 'changed', label: 'Last change', fit: true, type: 'date', value: (d) => d.updatedAt, cell: (d) => when(d.updatedAt) },
+      { id: 'bindings', label: 'Bindings', optional: true, value: (d) => d.bindings?.map((b) => b.binding).join(', '),
+        cell: (d) => html`${(d.bindings || []).map((b) => html`<small>${b.binding}</small>`)}` },
+      V.tables.plain('object', 'Name on the target', (d) => d.objectName),
+      V.tables.time('selected', 'Selected', (d) => d.boundAt, 'Not yet'),
+      V.tables.time('verified', 'Verified', (d) => d.verifiedAt, 'Not yet'),
+    ],
+  });
+
   views.deployments = {
     section: 'deployments',
     title: 'Deliveries',
@@ -40,23 +70,14 @@
     render({ deployments }) {
       const current = deployments.filter((d) => !d.retired);
       const retired = deployments.filter((d) => d.retired);
-      const rows = (items) => table(['Certificate', 'Consumer', fit('Version'), fit('Mode'), 'State', fit('Last change')],
-        items.map((d) => [
-          html`<a href="#deployments/${d.id}"><strong>${d.certificateName}</strong></a>`,
-          consumerLink(d),
-          `Version ${d.versionNumber}`,
-          modeWords(d),
-          html`${pieces.deliveryChip(d, d.bindings.length === 1 ? d.bindings[0] : null)}${(model.isParked(d) || d.state === 'rolled_back') && html`<small>${V.causes.sentence(d.failure, d.error || d.cause)}</small>`}
-            ${may('manage') && !d.consumerRemoved && !d.retired && (model.isParked(d) || d.state === 'pending') &&
-              html`<small><a href="#deployments/${d.id}">Review stop options<span class="visually-hidden"> for ${d.certificateName} on ${d.consumerName}, version ${d.versionNumber}</span></a></small>`}`,
-          when(d.updatedAt),
-        ]), 'Deliveries, newest first');
+      const past = deliverySpec(true);
+      const asked = retired.length > 0 && Object.keys(V.tables.params('retired-delivery', past)).some((name) => name !== 'sort');
       return html`${title('Deliveries', 'Open a delivery to see what happened at each stage.')}
-        ${panel('Deliveries', current.length ? rows(current)
+        ${panel('Deliveries', current.length ? V.tables.list('delivery', current, deliverySpec(false))
           : retired.length ? empty('No current deliveries', 'Retired attempts are in the history below.')
           : empty('Nothing has been delivered yet', 'A delivery starts from a consumer, once a certificate is issued and bound.', linkButton('Open consumers', '#consumers')), { count: current.length })}
-        ${retired.length > 0 && html`<details class="destination" data-detail="retired-deliveries">
-          <summary>Retired deliveries (${retired.length})</summary>${rows(retired)}</details>`}`;
+        ${retired.length > 0 && html`<details class="destination" data-detail="retired-deliveries" ${asked && html`open`}>
+          <summary>Retired deliveries (${retired.length})</summary>${V.tables.list('retired-delivery', retired, past)}</details>`}`;
     },
   };
 
@@ -413,37 +434,61 @@
 
   const subject = (names, job) => {
     const s = names.get(job.subjectType + job.subjectId);
-    return s ? html`<a href="${s.href}">${s.name}</a>` : html`<code>${job.subjectId}</code>`;
+    return s ? html`<a href="${s.href}">${s.name}</a>` : job.subjectName || html`<code>${job.subjectId}</code>`;
   };
 
-  V.jobWords = { KIND_WORDS, jobSubjects, subject };
+  V.jobWords = Object.assign((kind) => KIND_WORDS[kind] || kind, { KIND_WORDS, jobSubjects, subject });
+
+  // The server searches, filters and sorts: the list keeps growing and the page holds only a part of it.
+  const jobSpec = (names, data = {}) => ({
+    caption: 'Jobs', noun: 'jobs', placeholder: 'Search job, subject or cause', sort: '-created',
+    filters: [
+      { id: 'state', label: 'Filter by state', all: 'All states', options: Object.entries(JOB_STATE).map(([state, [, label]]) => [state, label]) },
+      { id: 'kind', label: 'Filter by type', all: 'All types', options: Object.entries(KIND_WORDS).sort(([, a], [, b]) => a.localeCompare(b)) },
+    ],
+    period: { label: 'Filter by start' },
+    columns: [
+      { id: 'kind', label: 'Job', sort: true, locked: true, cell: (j) => html`<a href="#jobs/${j.id}"><strong>${jobTitle(j)}</strong></a>` },
+      { id: 'subject', label: 'Subject', sort: true, cell: (j) => subject(names, j) },
+      { id: 'state', label: 'State', sort: true, type: 'severity', cell: (j) => html`${jobChip(j.state)}${ctWaiting(j) ? html`<small>Waiting for the next attempt</small>` : !ctScheduled(j) && (j.cause || j.error) && !(discoveryRun(j) && j.state === 'cancelled') && html`<small>${V.causes.sentence(j.cause, j.error)}</small>`}
+        ${retryLine(j)}
+        ${j.issueRecovery && html`<small>${model.issueGuidance[model.issueRecovery(j)]}</small>`}
+        ${liveCheckAfter(names, j)}` },
+      { id: 'created', label: 'Started', sort: true, fit: true, type: 'date', cell: (j) => when(j.createdAt) },
+      { id: 'next', label: 'Next attempt', sort: true, fit: true, type: 'date', first: 'asc',
+        cell: (j) => (j.state === 'queued' && j.nextRunAt ? when(j.nextRunAt) : html`<span class="muted" aria-label="None scheduled">—</span>`) },
+      { id: 'updated', label: 'Last change', sort: true, fit: true, type: 'date', optional: true, cell: (j) => when(j.updatedAt) },
+      { id: 'approval', label: 'Runs under approval', optional: true, cell: (j) => (j.approvalId ? html`<code class="break">${j.approvalId}</code>` : html`<span class="muted">—</span>`) },
+      { id: 'id', label: 'Job ID', optional: true, cell: (j) => html`<code class="break">${j.id}</code>` },
+    ],
+    remote: {
+      total: data.total ?? data.jobs?.length, all: data.all ?? data.jobs?.length,
+      // A search keeps the names the page has. The next automatic refresh reads them again.
+      load: () => readJobs(jobsRoute, names),
+      spec: (next) => [next.jobs, jobSpec(next.names, next)],
+    },
+  });
+  let jobsRoute = {};
+  async function readJobs(route, known) {
+    const [page, names] = await Promise.all([V.tables.readPages('job', jobSpec(), (query) => api.call('jobs', { query }), 'jobs'), known || jobSubjects()]);
+    await discoverySubjects(names, page.jobs, route);
+    await selectionSubjects(names, page.jobs);
+    return { ...page, names };
+  }
 
   views.jobs = {
     section: 'jobs',
     title: 'Jobs',
-    async load(route = {}) {
-      const [{ jobs }, names] = await Promise.all([load('jobs'), jobSubjects()]);
-      await discoverySubjects(names, jobs, route);
-      await selectionSubjects(names, jobs);
-      return { jobs, names };
+    load(route = {}) {
+      jobsRoute = route;
+      return readJobs(route);
     },
     busy: ({ jobs }) => jobs.some((j) => ['queued', 'running'].includes(j.state)),
-    render({ jobs, names }) {
-      const sorted = [...jobs].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    render(data) {
       return html`${title('Jobs', 'The work VERNIMP does in the background: ordering, delivering, rolling back. A job that fails retries with growing waits and then stops here with its cause.')}
-        ${panel('All jobs', sorted.length
-          ? table(['Job', 'Subject', 'State', fit('Started'), fit('Next attempt')],
-              sorted.map((j) => [
-                html`<a href="#jobs/${j.id}"><strong>${jobTitle(j)}</strong></a>`,
-                subject(names, j),
-                html`${jobChip(j.state)}${ctWaiting(j) ? html`<small>Waiting for the next attempt</small>` : !ctScheduled(j) && (j.cause || j.error) && !(discoveryRun(j) && j.state === 'cancelled') && html`<small>${V.causes.sentence(j.cause, j.error)}</small>`}
-                  ${retryLine(j)}
-                  ${j.issueRecovery && html`<small>${model.issueGuidance[model.issueRecovery(j)]}</small>`}
-                  ${liveCheckAfter(names, j)}`,
-                when(j.createdAt),
-                j.state === 'queued' && j.nextRunAt ? when(j.nextRunAt) : html`<span class="muted" aria-label="None scheduled">—</span>`,
-              ]), 'Jobs, newest first')
-          : empty('No jobs yet', 'Jobs appear when a certificate is ordered or delivered.'), { count: sorted.length })}`;
+        ${panel('All jobs', data.all ?? data.jobs.length
+          ? V.tables.list('job', data.jobs, jobSpec(data.names, data))
+          : empty('No jobs yet', 'Jobs appear when a certificate is ordered or delivered.'))}`;
     },
   };
 
@@ -628,10 +673,6 @@
   const resultLabel = (key) => (RESULT_OF[key] ? RESULT_OF[key][1] : key.startsWith('raw:') ? key.slice(4) : 'Not recorded');
   const resultChip = (key) => chip(...(RESULT_OF[key] || ['neutral', resultLabel(key)]));
   const detailText = (v) => (v !== null && typeof v === 'object' ? JSON.stringify(v) : String(v));
-  // Everything an entry holds, in one lowercase string, so the search finds raw values too.
-  const haystack = (e) => [e.actor || 'System', e.action, e.objectName, e.objectType, e.objectId, e.outcome, resultLabel(resultKey(e)),
-    ...Object.entries(e.detail || {}).flatMap(([k, v]) => [k, detailText(v)])].map((x) => String(x ?? '').toLowerCase()).join('\n');
-
   function auditDetail(e) {
     const entries = Object.entries(e.detail || {});
     return html`<details class="history-detail"><summary>Details</summary>
@@ -642,70 +683,55 @@
       </dl></details>`;
   }
 
-  function auditRows(entries) {
-    return entries.length
-      ? table([fit('Time'), fit('Who'), 'Action', 'Object', fit('Result')],
-          entries.map((e) => {
-            const key = resultKey(e);
-            return [
-              when(e.at, { utc: true }),
-              e.actor || 'System',
-              html`<code>${e.action}</code>${auditDetail(e)}`,
-              html`${e.objectType && html`<small>${e.objectType}</small>`}${e.objectName}`,
-              html`${resultChip(key)}${key === 'started' && html`<small>Check later entries for the outcome.</small>`}`,
-            ];
-          }), 'History entries, newest first')
-      : empty('Nothing matches', 'Clear the search or choose Any result to see every entry.');
-  }
+  // The server searches who, action, object, result and every recorded detail of the whole log.
+  const auditSpec = (data = {}) => ({
+    caption: 'History entries', noun: 'entries', placeholder: 'Search who, action, object or details', sort: '-time',
+    filters: [{ id: 'result', label: 'Filter by result', all: 'Any result', words: resultLabel,
+      options: (entries) => [...RESULTS.map(([key]) => key), ...[...new Set(entries.map(resultKey))].filter((key) => key.startsWith('raw:')).sort()].map((key) => [key, resultLabel(key)]) }],
+    period: { label: 'Filter by time' },
+    columns: [
+      { id: 'time', label: 'Time', sort: true, locked: true, fit: true, type: 'date', cell: (e) => when(e.at, { utc: true }) },
+      { id: 'actor', label: 'Who', sort: true, fit: true, cell: (e) => e.actor || 'System' },
+      { id: 'action', label: 'Action', sort: true, locked: true, cell: (e) => html`<code>${e.action}</code>${auditDetail(e)}` },
+      { id: 'object', label: 'Object', sort: true, cell: (e) => html`${e.objectType && html`<small>${e.objectType}</small>`}${e.objectName}` },
+      { id: 'result', label: 'Result', sort: true, fit: true, type: 'severity', cell: (e) => {
+        const key = resultKey(e);
+        return html`${resultChip(key)}${key === 'started' && html`<small>Check later entries for the outcome.</small>`}`;
+      } },
+      { id: 'recorded', label: 'Recorded result', optional: true, cell: (e) => html`<code>${e.outcome || 'none'}</code>` },
+      { id: 'objectid', label: 'Object ID', optional: true, cell: (e) => (e.objectId ? html`<code class="break">${e.objectId}</code>` : html`<span class="muted">—</span>`) },
+      { id: 'entry', label: 'Entry', optional: true, fit: true, cell: (e) => e.seq },
+    ],
+    remote: {
+      total: data.total ?? data.entries?.length, all: data.all ?? data.entries?.length,
+      load: async () => {
+        const next = await readAudit();
+        const head = $('#chain-head');
+        if (head) head.textContent = headWords(next.chainHead);
+        return next;
+      },
+      spec: (next) => [next.entries, auditSpec(next)],
+    },
+  });
+  const readAudit = () => V.tables.readPages('audit', auditSpec(), (query) => api.call('audit', { query }), 'entries');
+  const headWords = (head) => (head ? String(head).slice(0, 16) + '…' : 'none yet');
 
   views.history = {
     section: 'history',
     title: 'History',
-    load: () => load('audit'),
-    render({ entries, chainHead }) {
-      const present = new Set(entries.map(resultKey).filter(Boolean));
-      const options = [...RESULTS.map(([key]) => key).filter((key) => present.has(key)),
-        ...[...present].filter((key) => key.startsWith('raw:')).sort()];
+    load: readAudit,
+    render(data) {
       return html`${title('History', 'Changes, who made them and what happened. An administrator can verify the chain to locate altered or missing entries.')}
         <section class="panel" aria-labelledby="verify-heading">
           <div class="panel-title"><h2 id="verify-heading">Is the history intact?</h2>${button('Verify the chain', { action: 'verify-audit', tone: 'primary', allowed: may('manage'), reason: roleReason('manage') })}</div>
-          <p class="muted">Chain head: <code>${chainHead ? String(chainHead).slice(0, 16) + '…' : 'none yet'}</code></p>
+          <p class="muted">Chain head: <code id="chain-head">${headWords(data.chainHead)}</code></p>
           <div id="verify-result" role="status" aria-live="polite"></div>
         </section>
-        <section class="panel" aria-labelledby="entries-heading">
-          <div class="panel-title"><h2 id="entries-heading">Entries <span class="panel-count" id="entries-count">${entries.length}</span></h2></div>
-          <div class="filter-row">
-            <span class="filter-field">
-              <label for="audit-filter">Search</label>
-              <input id="audit-filter" type="search" autocomplete="off" spellcheck="false" aria-describedby="audit-filter-hint" />
-            </span>
-            <span class="filter-field">
-              <label for="audit-outcome">Result</label>
-              <select id="audit-outcome"><option value="">Any result</option>${options.map((key) => html`<option value="${key}">${resultLabel(key)}</option>`)}</select>
-            </span>
-            <p class="muted filter-hint" id="audit-filter-hint">Searches who, action, object and every detail value.</p>
-          </div>
-          <div id="audit-rows">${auditRows(entries)}</div>
-        </section>`;
-    },
-    bind(root, { entries }) {
-      const text = $('#audit-filter', root);
-      const outcome = $('#audit-outcome', root);
-      const indexed = entries.map((e) => [e, haystack(e), resultKey(e)]);
-      const draw = () => {
-        const needles = text.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-        const shown = indexed
-          .filter(([, hay, key]) => (!outcome.value || key === outcome.value) && needles.every((n) => hay.includes(n)))
-          .map(([e]) => e);
-        put($('#audit-rows', root), auditRows(shown));
-        $('#entries-count', root).textContent = shown.length;
-      };
-      text.oninput = draw;
-      outcome.onchange = draw;
+        ${panel('Entries', data.all ?? data.entries.length ? V.tables.list('audit', data.entries, auditSpec(data))
+          : empty('No entries yet', 'Every change and its outcome is recorded here.'))}`;
     },
   };
   V.history = { resultKey, resultLabel };
-  V.jobWords = (kind) => KIND_WORDS[kind] || kind;
 
   V.actions.register('verify-audit', async (el) => {
     const target = $('#verify-result');

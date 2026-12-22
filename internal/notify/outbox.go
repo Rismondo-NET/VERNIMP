@@ -59,8 +59,13 @@ func (s *Service) Outbox(ctx context.Context, limit int) ([]OutboxEntry, error) 
 	if limit < 1 || limit > 500 {
 		return nil, invalid("limit", "must be between 1 and 500")
 	}
-	rows, err := s.db.SQL().QueryContext(ctx, `SELECT id,channel_id,channel_name,event,event_id,state,attempts,created_ms,updated_ms,next_ms,result
- FROM notification_outbox ORDER BY created_ms DESC,rowid DESC LIMIT ?`, limit)
+	return s.outbox(ctx, `ORDER BY created_ms DESC,rowid DESC LIMIT ?`, limit)
+}
+
+// outbox reads the entries a clause written in the source selects.
+func (s *Service) outbox(ctx context.Context, clause string, args ...any) ([]OutboxEntry, error) {
+	rows, err := s.db.SQL().QueryContext(ctx, `SELECT notification_outbox.id,channel_id,channel_name,event,event_id,state,attempts,created_ms,updated_ms,next_ms,result
+ FROM notification_outbox `+clause, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -154,6 +154,14 @@
 .setup-editor[open] summary {
   margin-bottom: var(--space-4);
 }
+/* A folded field inside an editor is not the editor's own heading. */
+.setup-editor .field-fold > summary {
+  margin-bottom: 0;
+  font-weight: inherit;
+}
+.setup-editor .field-fold[open] > summary {
+  margin-bottom: var(--space-2);
+}
 .setup-editor :is(input, select, textarea) {
   min-width: 0;
   max-width: 100%;

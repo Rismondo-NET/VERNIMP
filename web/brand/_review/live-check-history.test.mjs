@@ -7,7 +7,7 @@ function reports(role, mode = 'live') {
   const now = Date.parse('2026-01-02T12:00:00Z');
   const app = { app: { mode, session: { user: { role } } }, actions: { register() {} }, current: { loadedAt: now } };
   const ctx = vm.createContext({ window: { Vernimp: app } });
-  for (const file of ['ui.js', 'views-overview.js', 'views-reports.js']) {
+  for (const file of ['ui.js', 'tables.js', 'views-overview.js', 'views-reports.js']) {
     vm.runInContext(readFileSync(new URL('../../static/' + file, import.meta.url), 'utf8'), ctx);
   }
   app.ui.clock.now = () => now;

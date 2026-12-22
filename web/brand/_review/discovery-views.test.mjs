@@ -3,13 +3,13 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-function discoveryViews(role, call, configure) {
+function discoveryViews(role, call, configure, hash = '') {
   const V = {
     views: {}, api: { keyed() {}, isSample: () => false, call }, actions: { register() {} }, app: { session: { user: { role } } },
     pieces: { CHAIN: {} }, causes: { block: (c) => c.code },
   };
-  const ctx = vm.createContext({ window: { Vernimp: V }, URLSearchParams });
-  for (const script of ['ui', 'model', 'views-discovery', 'views-monitor']) {
+  const ctx = vm.createContext({ window: { Vernimp: V }, URLSearchParams, location: { hash } });
+  for (const script of ['ui', 'tables', 'model', 'views-discovery', 'views-monitor']) {
     if (script === 'views-discovery') configure?.(V);
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   }
@@ -125,9 +125,24 @@ test('a blank inventory separates missing observations from filtered results and
   assert.match(blank, /last run/i);
   assert.match(blank, /inspection coverage/i);
   assert.match(blank, /monitored endpoints/i);
-  const filtered = discovery.render({ items: [], filter: { match: 'unmanaged' } }).text;
+  const filtered = discoveryViews('viewer', null, null, '#discovery?match=unmanaged').discovery.render({ items: [], total: 0, all: 3 }).text;
   assert.doesNotMatch(filtered, /No sightings yet/);
-  assert.match(filtered, /Clear filters/);
+  assert.match(filtered, /None of the 3 sightings match/);
+});
+
+test('the inventory asks the server for its search, filters and order, and a sighting leads back to them', async () => {
+  const calls = [];
+  const views = discoveryViews('viewer', async (name, { query }) => {
+    calls.push([name, { ...query }]);
+    return { items: [sighting], total: 700, all: 900, next: 'more' };
+  }, (V) => { V.ui.clock.now = () => Date.parse('2026-12-01T00:00:00Z'); }, '#discovery?match=unmanaged&expiry=30&q=service&sort=-findings');
+  const page = views.discovery.render({ ...await views.discovery.load({}) }).text;
+  assert.deepEqual(calls[0], ['discoverySightings', { q: 'service', sort: '-findings', match: 'unmanaged', expiresBy: '2026-12-31T00:00:00.000Z', limit: '50' }]);
+  assert.match(page, /id="discovery-filter-count">\d+ of 700 matching, 900 in total</);
+  const back = '?match=unmanaged&amp;expiry=30&amp;q=service&amp;sort=-findings';
+  assert.ok(page.includes('href="#discovery/sightings/s1' + back + '"'));
+  const review = views['discovery-sighting'].render({ sighting, certificates: [], monitors: [] }, { match: 'unmanaged', expiry: '30', q: 'service', sort: '-findings' }).text;
+  assert.ok(review.includes('href="#discovery' + back + '"'));
 });
 
 test('CT inventory shows the source name and preserves the sighting if source names are unavailable', async () => {
@@ -285,14 +300,14 @@ test('queued CT retries and a running check have different actions and guidance'
 
 test('CT details distinguish a partial poll, failed or pending checks, a paused watch and a class filter', () => {
   const view = discoveryViews('viewer')['discovery-ct-watch'];
-  const render = (values, filter = '') => view.render({ watch: { ...watch, ...values }, items: [], source }, { class: filter }).text;
+  const render = (values, items = []) => view.render({ watch: { ...watch, ...values }, items, source }).text;
   const success = { lastRunId: 'j1', lastRunState: 'succeeded' };
   assert.match(render({}), /No poll yet/);
   assert.match(render({ paused: true }), /administrator.*resume/);
   assert.match(render({ ...success, lastRunState: 'running' }), /in progress/i);
   assert.match(render({ ...success, lastRunState: 'failed' }), /#jobs\/j1/);
   assert.match(render(success), /No current issuances/);
-  const partial = render({ ...success, lastPollPartial: true }, 'unknown');
+  const partial = render({ ...success, lastPollPartial: true }, [{ sighting: 's1', names: [service.host], class: 'ours' }]);
   assert.match(partial, /Partial results/);
   assert.match(partial, /All classes/);
   assert.doesNotMatch(partial, /No current issuances/);

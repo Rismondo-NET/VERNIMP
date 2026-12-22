@@ -917,6 +917,8 @@
       const requests = pending.filter(adoption);
       const silentHosts = new Set(alerts.filter(a => a.state === 'open' && a.condition === 'host_silent').map(a => a.objectId));
       const connections = new Map(connectionProfiles.map(p => [p.id, p]));
+      const stateWords = (h) => h.state === 'active' && silentHosts.has(h.id) ? 'Silent' : STATE[h.state]?.[1] || h.state;
+      const environmentWords = (h) => h.unassigned ? 'Unassigned' : ui.ENVIRONMENTS[h.environment] || h.environment;
       return html`${title('Hosts', 'Install the agent, enroll the host and inspect its services. A consumer links a service to its certificate.', html`${may('read') && linkButton('LDAPS overview', '#hosts?show=ldaps')}${downloads}${hosts.length ? add : ''}`)}
         ${may('manage') && !api.isSample() && (!workerPort
           ? html`<p class="notice">No agent port was reported. <a href="#settings/address">Check the private agent listener</a> before enrolling computers.</p>`
@@ -924,27 +926,37 @@
           : html`<p class="hint">Windows tray links unavailable? <a href="#settings/address">Choose the console address for agents</a>.</p>`)}
         ${suspended.length > 0 && html`<p class="notice" id="hosts-suspended">${suspended.length === 1 ? 'One host is' : `${suspended.length} hosts are`} paused after a restore. Deliveries to ${suspended.length === 1 ? 'it wait' : 'them wait'} until ${restoring ? 'the restore is acknowledged and ' : ''}an administrator has compared the key fingerprint on ${suspended.length === 1 ? 'the host' : 'each host'} and reinstated ${suspended.length === 1 ? 'it' : 'them'}.${restoring ? html` <a href="#settings/backup">Review the restore</a>` : ''}</p>`}
         ${pending.length > 0 && html`<p class="hint" id="hosts-pending">${waiting(pending.length, requests.length)} A pending host gets no work and no keys until an administrator confirms it. It then starts in Inspect only.</p>`}
-        ${panel('Enrolled hosts', hosts.length ? V.inventory.table('host', hosts, {
-          columns: ['Host', 'State', 'Mode', 'Agent', 'Actions'],
-          caption: 'Enrolled hosts', placeholder: 'Filter by host, address or connection',
-          sorts: [
-            ['Last seen', (a, b) => (Date.parse(b.last_seen) || 0) - (Date.parse(a.last_seen) || 0)],
-            ['Agent version', (a, b) => (a.agent_version || '').localeCompare(b.agent_version || '', 'en', { numeric: true })],
+        ${panel('Enrolled hosts', hosts.length ? V.tables.list('host', hosts, {
+          caption: 'Enrolled hosts', noun: 'hosts', placeholder: 'Search host, address, version or connection', sort: 'name',
+          search: (h) => [h.display_name, h.hostname, h.address, h.state, stateWords(h), h.mode, MODE[h.mode]?.[1], h.agent_version, UPDATE_POLICY[h.agent_update_policy],
+            connections.get(h.connection_profile_id)?.name, enrollmentWords(h), environmentWords(h), h.environment],
+          filters: [
+            { id: 'state', label: 'Filter by state', all: 'All states', value: stateWords },
+            { id: 'environment', label: 'Filter by environment', all: 'All environments', value: environmentWords },
+            { id: 'mode', label: 'Filter by mode', all: 'All modes', value: (h) => MODE[h.mode]?.[1] },
           ],
-          describe: h => ({ name: h.display_name || h.hostname,
-            state: h.state === 'active' && silentHosts.has(h.id) ? 'Silent' : STATE[h.state]?.[1] || h.state,
-            extra: [h.hostname, h.address, h.state, h.mode, MODE[h.mode]?.[1], h.agent_version, UPDATE_POLICY[h.agent_update_policy],
-              connections.get(h.connection_profile_id)?.name, enrollmentWords(h)] }),
-          row: h => {
-            const silent = silentHosts.has(h.id);
-            const connection = connections.get(h.connection_profile_id);
-            const method = enrollmentWords(h);
-            return [html`<a href="#hosts/${h.id}"><strong>${h.display_name || h.hostname}</strong></a>${h.display_name && html`<small>${h.hostname}</small>`}<small>${h.address}</small>${method && html`<small>${method}</small>`}${connection && html`<small>Target connection: ${connection.name}</small>`}`,
-              html`${hostState(h, silent)}<small>${hostEnvironment(h)}</small>${silent && html`<small>Check the agent is running and can reach the worker HTTPS address.</small>`}${h.state === 'suspended' && html`<small>Deliveries to it wait.</small>`}`,
-              h.state === 'active' || h.state === 'suspended' ? modeChip(h) : html`<span class="muted">Not applicable</span>`,
-              html`${h.agent_version || 'Not reported'}<small>Last seen ${when(h.last_seen, { none: 'Never' })}</small><small>Update policy · ${UPDATE_POLICY[h.agent_update_policy] || 'Unavailable'}</small>`,
-              html`<div class="row-actions">${rowActions(h, restoring)}</div>`];
-          },
+          columns: [
+            { id: 'name', label: 'Host', locked: true, value: (h) => h.display_name || h.hostname, cell: (h) => {
+              const connection = connections.get(h.connection_profile_id);
+              const method = enrollmentWords(h);
+              return html`<a href="#hosts/${h.id}"><strong>${h.display_name || h.hostname}</strong></a>${h.display_name && html`<small>${h.hostname}</small>`}<small>${h.address}</small>${method && html`<small>${method}</small>`}${connection && html`<small>Target connection: ${connection.name}</small>`}`;
+            } },
+            { id: 'state', label: 'State', type: 'severity', value: (h) => h.state === 'active' && silentHosts.has(h.id) ? 3 : V.tables.urgency(STATE[h.state]?.[0] || 'neutral'), cell: (h) => {
+              const silent = silentHosts.has(h.id);
+              return html`${hostState(h, silent)}<small>${hostEnvironment(h)}</small>${silent && html`<small>Check the agent is running and can reach the worker HTTPS address.</small>`}${h.state === 'suspended' && html`<small>Deliveries to it wait.</small>`}`;
+            } },
+            { id: 'mode', label: 'Mode', value: (h) => h.state === 'active' || h.state === 'suspended' ? MODE[h.mode]?.[1] : '',
+              cell: (h) => h.state === 'active' || h.state === 'suspended' ? modeChip(h) : html`<span class="muted">Not applicable</span>` },
+            { id: 'version', label: 'Agent', value: (h) => h.agent_version, cell: (h) => html`${h.agent_version || 'Not reported'}<small>Last seen ${when(h.last_seen, { none: 'Never' })}</small><small>Update policy · ${UPDATE_POLICY[h.agent_update_policy] || 'Unavailable'}</small>` },
+            V.tables.plain('address', 'Address', (h) => h.address, { type: 'ip' }),
+            V.tables.time('seen', 'Last seen', (h) => h.last_seen),
+            { id: 'environment', label: 'Environment', optional: true, value: environmentWords, cell: hostEnvironment },
+            V.tables.plain('connection', 'Target connection', (h) => connections.get(h.connection_profile_id)?.name),
+            V.tables.plain('platform', 'Platform', (h) => h.linux ? 'Linux' : h.agent_version ? 'Windows' : ''),
+            V.tables.time('enrolled', 'Enrolled', (h) => h.created),
+            V.tables.time('identity', 'Agent certificate expires', (h) => h.not_after, 'Not known', { first: 'asc' }),
+            { id: 'actions', label: 'Actions', locked: true, cell: (h) => html`<div class="row-actions">${rowActions(h, restoring)}</div>` },
+          ],
         }) : empty('No hosts enrolled', may('manage')
           ? adoptionDisabled ? 'Download the agent and use Add a host to create an enrollment code. Adoption is disabled.'
             : 'Download the agent and request adoption from Windows setup or Linux. To prepare a one-use code instead, choose Add a host.'
@@ -952,10 +964,16 @@
         ${may('manage') && !api.isSample() && enrollmentCodes && codesPanel(enrollmentCodes)}
         ${removed.length > 0 && html`<details class="destination"><summary>Removed and rejected hosts (${removed.length})</summary>
           <p>These agent identities have been revoked. Enroll again to reconnect a machine.</p>
-          ${table(['Host', 'Last address', 'Last seen', ''], removed.map(h => [
-            html`<a href="#hosts/${h.id}">${h.hostname}</a>`, h.address, when(h.last_seen, { none: 'Never' }),
-            html`<div class="row-actions">${may('manage') && !api.isSample() && adminButton(html`Delete permanently…<span class="visually-hidden"> ${h.hostname}</span>`, 'delete-host', h.id)}</div>`,
-          ]), 'Removed and rejected hosts')}</details>`}
+          ${V.tables.list('removed-host', removed, {
+            caption: 'Removed and rejected hosts', noun: 'hosts', placeholder: 'Search host or address', sort: '-seen', prefix: 'removed', quiet: true,
+            search: (h) => [h.hostname, h.address],
+            columns: [
+              { id: 'host', label: 'Host', locked: true, value: (h) => h.hostname, cell: (h) => html`<a href="#hosts/${h.id}">${h.hostname}</a>` },
+              { id: 'address', label: 'Last address', type: 'ip', value: (h) => h.address, cell: (h) => h.address },
+              { id: 'seen', label: 'Last seen', type: 'date', value: (h) => h.last_seen, cell: (h) => when(h.last_seen, { none: 'Never' }) },
+              ...(may('manage') && !api.isSample() ? [{ id: 'actions', label: 'Actions', locked: true, fit: true, cell: (h) => adminButton(html`Delete permanently…<span class="visually-hidden"> ${h.hostname}</span>`, 'delete-host', h.id) }] : []),
+            ],
+          })}</details>`}
         ${updates && panel('Agent updates', html`<dl class="definition">
           <div><dt>Version in this release</dt><dd>${updates.available_version || 'Unavailable'}</dd></div>
           <div><dt>Automatic updates</dt><dd>${updates.automatic_updates ? 'On' : 'Off'}<small>Applies to lab and staging hosts set to Automatic.</small></dd></div>

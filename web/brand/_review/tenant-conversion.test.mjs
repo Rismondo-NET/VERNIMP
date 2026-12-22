@@ -18,7 +18,7 @@ function harness(session) {
   const window = { Vernimp: V, matchMedia: () => ({}) };
   const fetch = async (url, options) => { calls.push({ url, ...options }); return transport.reply(); };
   const ctx = vm.createContext({ window, document, location: { protocol: 'https:', hash: '' }, fetch, crypto: webcrypto, AbortSignal, Intl, URLSearchParams, clearTimeout, setTimeout });
-  for (const name of ['api', 'ui', 'views-settings'])
+  for (const name of ['api', 'ui', 'tables', 'views-settings'])
     vm.runInContext(readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8'), ctx);
   V.app = { session, expired: false, mode: 'live' };
   V.current = { token: 1, data: null, hash: '' };

@@ -31,12 +31,13 @@ type Order struct {
 
 const orderColumns = "id,profile_id,account_id,identifiers,created_ms,expires_ms,not_before_ms,not_after_ms,COALESCE(version_id,''),COALESCE(csr_hash,'')"
 
-func scanOrder(row interface{ Scan(...any) error }) (Order, error) {
+func scanOrder(row interface{ Scan(...any) error }, extra ...any) (Order, error) {
 	var o Order
 	var ids string
 	var created, expires int64
 	var before, after sql.NullInt64
-	if err := row.Scan(&o.ID, &o.ProfileID, &o.AccountID, &ids, &created, &expires, &before, &after, &o.VersionID, &o.csrHash); err != nil {
+	dest := []any{&o.ID, &o.ProfileID, &o.AccountID, &ids, &created, &expires, &before, &after, &o.VersionID, &o.csrHash}
+	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return o, notFound(err)
 	}
 	if err := json.Unmarshal([]byte(ids), &o.Identifiers); err != nil {
@@ -195,11 +196,16 @@ type challenge struct {
 }
 
 func orderAuths(ctx context.Context, q store.Querier, orderID string) ([]authorization, error) {
-	rows, err := q.QueryContext(ctx, `SELECT a.id,a.identifier_type,a.identifier_value,a.deactivated,
+	return readAuths(ctx, q, "a.order_id=?", orderID)
+}
+
+// readAuths reads authorizations with their challenges. Where is written in the source.
+func readAuths(ctx context.Context, q store.Querier, where string, args ...any) ([]authorization, error) {
+	rows, err := q.QueryContext(ctx, `SELECT a.order_id,a.id,a.identifier_type,a.identifier_value,a.deactivated,
   c.id,c.type,c.token,COALESCE(c.job_id,''),COALESCE(c.key_authorization,''),c.validated_ms,
   COALESCE(j.state,''),COALESCE(j.last_error,'')
   FROM acmes_authorizations a JOIN acmes_challenges c ON c.authorization_id=a.id
-  LEFT JOIN jobs j ON j.id=c.job_id WHERE a.order_id=? ORDER BY a.rowid,c.rowid`, orderID)
+  LEFT JOIN jobs j ON j.id=c.job_id WHERE `+where+` ORDER BY a.rowid,c.rowid`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -210,12 +216,12 @@ func orderAuths(ctx context.Context, q store.Querier, orderID string) ([]authori
 		var c challenge
 		var validated sql.NullInt64
 		var state, lastError string
-		err := rows.Scan(&a.id, &a.identifier.Type, &a.identifier.Value, &a.deactivated, &c.id, &c.kind, &c.token, &c.job,
+		err := rows.Scan(&a.order, &a.id, &a.identifier.Type, &a.identifier.Value, &a.deactivated, &c.id, &c.kind, &c.token, &c.job,
 			&c.keyAuthorization, &validated, &state, &lastError)
 		if err != nil {
 			return nil, err
 		}
-		a.order, c.auth = orderID, a.id
+		c.auth = a.id
 		c.status = "pending"
 		switch {
 		case validated.Valid:
@@ -293,19 +299,7 @@ func (s *Server) Orders(ctx context.Context, profile string) ([]Order, error) {
 	}
 	out := []Order{}
 	err := s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, "SELECT "+orderColumns+" FROM acmes_orders WHERE profile_id=? ORDER BY created_ms DESC LIMIT 500", profile)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			o, err := scanOrder(rows)
-			if err != nil {
-				return err
-			}
-			out = append(out, o)
-		}
-		if err := rows.Err(); err != nil {
+		if err := visitOrders(ctx, tx, profile, recentRows, func(_ int64, o Order) { out = append(out, o) }); err != nil {
 			return err
 		}
 		for i := range out {
@@ -318,6 +312,24 @@ func (s *Server) Orders(ctx context.Context, profile string) ([]Order, error) {
 		return nil
 	})
 	return out, err
+}
+
+// visitOrders reads the newest orders of a profile, or all of them with a limit of -1.
+func visitOrders(ctx context.Context, q store.Querier, profile string, limit int, add func(int64, Order)) error {
+	rows, err := q.QueryContext(ctx, "SELECT "+orderColumns+",rowid FROM acmes_orders WHERE profile_id=? ORDER BY created_ms DESC LIMIT ?", profile, limit)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key int64
+		o, err := scanOrder(rows, &key)
+		if err != nil {
+			return err
+		}
+		add(key, o)
+	}
+	return rows.Err()
 }
 
 func (s *Server) orderResponse(r signedRequest, o Order) (response, error) {

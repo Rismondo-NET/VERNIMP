@@ -12,7 +12,7 @@ function consoleFor(role, scripts, origin = 'https://console.example.test') {
     confirm: { note: () => '' }, handlers,
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'inventory', ...scripts]) {
+  for (const script of ['ui', 'tables', ...scripts]) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
     if (script === 'ui') V.ui.openModal = (html) => {
       V.modal = html.text;

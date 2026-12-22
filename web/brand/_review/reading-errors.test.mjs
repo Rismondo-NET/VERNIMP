@@ -39,7 +39,7 @@ function fixture({ role = 'admin', views = [], answers = {} } = {}) {
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, crypto: webcrypto, location: { protocol: 'https:', hash: '' }, AbortSignal, CSS: { escape: (s) => s } });
   const load = (name) => vm.runInContext(readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8'), ctx);
-  for (const name of ['api', 'ui', 'pieces', 'forms', 'causes', 'causes/updates']) load(name);
+  for (const name of ['api', 'ui', 'tables', 'pieces', 'forms', 'causes', 'causes/updates']) load(name);
   V.actions.register = (name, fn) => handlers.set(name, fn);
   V.actions.run = (name, el) => handlers.get(name)?.(el);
   V.api.call = async (name, options = {}) => {

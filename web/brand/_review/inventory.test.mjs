@@ -61,10 +61,10 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
   assert.match(await page.text('#certificate-rows'), /Device 105/);
   await page.fill('#certificate-environment', 'staging');
   assert.equal(await rows(), 0);
-  assert.match(await page.text('#certificate-rows'), /No matches/);
+  assert.match(await page.text('#certificate-rows'), /Nothing matches/);
   await page.click('#certificate-reset');
   assert.equal(await page.eval('document.activeElement.id'), 'certificate-filter');
-  await page.fill('#certificate-order', 'Name Z–A');
+  await page.fill('#certificate-order', '-name');
   assert.match(await page.text('#certificate-rows tbody tr:nth-child(2)'), /Device 105/);
   await page.fill('#certificate-state', 'Expired');
   await page.eval('Vernimp.app.redraw()');
@@ -101,7 +101,7 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
     }
     await page.size(1280, 900);
     if (key === 'consumer') {
-      await page.fill('#consumer-state', 'Active');
+      await page.fill('#consumer-state', 'active');
       assert.equal(await rows(), 1);
       await page.fill('#consumer-state', 'Paused');
       assert.match(await page.text('#consumer-rows'), /Needle/);

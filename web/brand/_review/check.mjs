@@ -1,6 +1,12 @@
 // Review tool: walks the console's goal end to end against the real server, in headless Edge.
 //
-//   node check.mjs [--keep-screens] [--production-only | --approvals-only | --hosts-only | --issuing-ca-only | --discovery-only | --setup-only | --causes-only | --dialogs-only | --signin-only]
+//   node check.mjs [--keep-screens] [--production-only | --approvals-only | --hosts-only | --issuing-ca-only | --discovery-only | --setup-only | --causes-only | --dialogs-only | --signin-only | --teams-only | --requests-only | --templates-only | --first-connection-only]
+//
+// Run the complete walk before every release, from the repository root:
+//   node web/brand/_review/check.mjs
+// It takes about 28 minutes, so it is not a check for every change and has no CI job. For a single
+// change, run the walk of the area it touches with its flag above, for example --dialogs-only.
+// The single walks measured so far take from 20 seconds to 4 minutes.
 //
 // It starts cmd/vernimp-devserver (the real application on in-process doubles, loopback only, lab
 // only), opens the real console served by it, and then does what a person does: sets up the first
@@ -61,7 +67,7 @@ const ADMIN = { username: 'admin', password: 'correct-horse-battery-1' };
 const VIEWER = { username: 'viewer', password: 'a-viewer-password-12' };
 
 // ---- shape of the console's sample data against the real server ------------------------------
-const DYNAMIC = new Set(['previousBinding', 'params', 'detail', 'evidence']); // maps with data-dependent keys (evidence: per cause code)
+const DYNAMIC = new Set(['previousBinding', 'params', 'detail', 'evidence', 'objectLabels']); // maps with data-dependent keys (evidence: per cause code, objectLabels: per object id)
 const OPTIONAL = new Set(['error', 'cause', 'rollbackJobId', 'statusDetail', 'reason', 'internalCaFingerprint', 'confirmationRules', 'recentConfirmation', 'reissueDelivery']); // omitempty
 const OPTIONAL_AT = { // omitempty in one view only
   'alerts.alerts[]': new Set(['certificateId', 'certificateName', 'clearToken', 'cleared']),
@@ -1108,6 +1114,7 @@ async function main() {
     await page.wait(`/Intact|Broken/.test(document.querySelector('#verify-result')?.textContent||'')`, 'the chain verification');
     check('history: the hash chain verifies as intact', /Intact/.test(await page.text('#verify-result')), await page.text('#verify-result'));
     await page.fill('#audit-filter', 'certificate.created');
+    await page.wait("/ matching/.test(document.querySelector('#audit-filter-count').textContent)", 'the searched history');
     check('history: the filter narrows the list', (await page.eval(`document.querySelectorAll('#audit-rows tbody tr').length`)) >= 1 && (await page.eval(`document.querySelectorAll('#audit-rows tbody tr').length`)) < 40);
 
     // =========================================================================================
@@ -1245,7 +1252,8 @@ async function main() {
     check('viewer: a disabled button and its reason do not push the other buttons out of line', await page.eval(`[...document.querySelectorAll('#main .action-bar .actions')].every(g=>{const tops=[...g.querySelectorAll(':scope > button, :scope > .action-slot > button')].map(b=>Math.round(b.getBoundingClientRect().top)); return tops.length>1 && tops.every(a=>tops.every(b=>Math.abs(a-b)<=1||Math.abs(a-b)>=30))})`));
     await page.shot('consumer-viewer-dark-1280');
     await hash(page, `certificates/${certificateId}`);
-    check('viewer: reissue is disabled and says an administrator is needed', (await page.eval(`[...document.querySelectorAll('#main button[disabled]')].some(b=>/Reissue/.test(b.textContent) && /administrator/.test(document.getElementById(b.getAttribute('aria-describedby')).textContent))`)));
+    // Renewal options, and Reissue in it, are for people who manage the certificate. A viewer sees the schedule, and the server refuses the order.
+    check('viewer: the certificate shows its renewal start without the renewal options', /Renewal starts/.test(await page.text('#main .facts')) && !(await page.exists('#main [data-action=show-renewal], #main [data-action=force-renew]')));
     await hash(page, 'settings/users');
     check('viewer: the users page says why it is not shown', /administrator/.test(await page.text('#main')) && !(await page.exists('#main table')));
     await hash(page, 'reports');
@@ -1264,9 +1272,13 @@ async function main() {
     const refused = await (async () => {
       const v = dev.client();
       await v.call('POST', '/api/v1/session', VIEWER);
-      return (await v.call('POST', `/api/v1/consumers/${consumerId}/rollback`, { bindingId: 'x' })).status;
+      return {
+        rollback: (await v.call('POST', `/api/v1/consumers/${consumerId}/rollback`, { bindingId: 'x' })).status,
+        reissue: (await v.call('POST', `/api/v1/certificates/${certificateId}/force-renew`, {})).status,
+      };
     })();
-    check('viewer: and the server refuses the same action itself', refused === 403, refused);
+    check('viewer: and the server refuses the same action itself', refused.rollback === 403, refused.rollback);
+    check('viewer: the server refuses a reissue as well', refused.reissue === 403, refused.reissue);
     await page.click('#sign-out');
     await page.wait(`document.querySelector('#sign-in-form')`, 'the sign-in page');
     await signIn(page, ADMIN);

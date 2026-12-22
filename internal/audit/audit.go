@@ -157,7 +157,17 @@ func (w *Writer) Rows(ctx context.Context, after int64, limit int) ([]Row, error
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	rows, err := w.db.SQL().QueryContext(ctx, `SELECT seq,ts_ms,actor,action,object_type,object_id,outcome,detail,prev_hash,hash FROM audit_log WHERE seq>? ORDER BY seq LIMIT ?`, after, limit)
+	return w.rows(ctx, `SELECT seq,ts_ms,actor,action,object_type,object_id,outcome,detail,prev_hash,hash FROM audit_log WHERE seq>? ORDER BY seq LIMIT ?`, after, limit)
+}
+
+// At returns the rows with these sequence numbers, in the order given.
+func (w *Writer) At(ctx context.Context, seqs []int64) ([]Row, error) {
+	return w.rows(ctx, `SELECT seq,ts_ms,actor,action,object_type,object_id,outcome,detail,prev_hash,hash
+		FROM json_each(?) AS wanted JOIN audit_log ON seq=wanted.value ORDER BY wanted.key`, store.JSONString(seqs))
+}
+
+func (w *Writer) rows(ctx context.Context, query string, args ...any) ([]Row, error) {
+	rows, err := w.db.SQL().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

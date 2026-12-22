@@ -50,7 +50,7 @@ function setup(role = 'admin', environment = 'lab') {
       if (state.offline) throw new Error('offline');
       return Response.json(path.endsWith('/session') ? V.app.session : await state.response, { status: state.status || 200 });
     } });
-  for (const file of ['api.js', 'ui.js', 'forms.js', 'views-acmes.js', 'views-cert-manager.js']) {
+  for (const file of ['api.js', 'ui.js', 'tables.js', 'forms.js', 'views-acmes.js', 'views-cert-manager.js']) {
     vm.runInContext(read('../../static/' + file), context, { filename: file });
     if (file === 'ui.js') {
       node('root').closest = () => node('dialog');
