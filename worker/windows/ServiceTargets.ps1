@@ -286,7 +286,8 @@ function Test-WorkerClassicKey($Certificate) { return (Test-WorkerLegacyKeyLink 
 # Services on HTTP.sys that also keep the selection themselves. Every copy has to name one certificate.
 # Microsoft does not publish the two application IDs. A registration with any other ID is refused.
 $script:WorkerReportServerAppId = '1d40ebc7-1983-4ac5-82aa-1e17a7ae9a0e'
-$script:WorkerManagementServiceAppId = 'd7d72267-fcf9-4424-9eec-7e1d8dcec9a9'
+# The setup of the IIS Management Service registers its port without one.
+$script:WorkerManagementServiceAppIds = @('d7d72267-fcf9-4424-9eec-7e1d8dcec9a9', [guid]::Empty.ToString())
 $script:WorkerManagementServiceSid = 'S-1-5-80-257763619-1023834443-750927789-3464696139-1457670516'
 $script:WorkerManagementServiceKey = 'SOFTWARE\Microsoft\WebManagement\Server'
 function Get-WorkerHttpSysUrls([int] $Port) {
@@ -322,7 +323,7 @@ function Read-WorkerReportServerState($Params, [string[]] $Recorded, [switch] $L
     # In the middle of a change its rows can be gone. The recorded ports still show the registrations.
     $ports = @($rows | ForEach-Object { $_.Port }) + @($Recorded | Where-Object { $_ -clike 'bound|*' } | ForEach-Object { [int](Split-WorkerServiceFact $_)[0].Split('|')[3] })
     $state = @{
-        Server = $servers[0]; AppId = $script:WorkerReportServerAppId
+        Server = $servers[0]; AppIds = @($script:WorkerReportServerAppId)
         Facts = @($rows | ForEach-Object { 'bound|' + $_.Application + '|' + $_.Address + '|' + $_.Port + '=' + $_.Hash.ToLowerInvariant() })
         Endpoints = @($rows | ForEach-Object { $_.Address + '|' + $_.Port } | Select-Object -Unique | ForEach-Object { $address, $port = $_.Split('|'); @{ Address = $address; Port = [int]$port } })
     }
@@ -337,19 +338,24 @@ function Read-WorkerManagementServiceState([switch] $Local) {
     if (!$address) { $address = '*' }
     $value = Get-WorkerRegistryValue $script:WorkerManagementServiceKey 'SslCertificateHash'
     $selected = if ($value -is [byte[]] -and $value.Length -eq 20) { ConvertTo-WorkerHex $value } else { 'none' }
-    $state = @{ AppId = $script:WorkerManagementServiceAppId; Facts = @(('registry=' + $selected), ('listen|' + $address + '|' + $port + '=own')) }
+    $state = @{ AppIds = $script:WorkerManagementServiceAppIds; Facts = @(('registry=' + $selected), ('listen|' + $address + '|' + $port + '=own')) }
     $state.Endpoints = @(if ($address -cne '*') { @{ Address = $address; Port = $port } }
         else { foreach ($entry in @(Get-WorkerHttpSysPortEntries $port)) { if ($entry.Mode -ceq 'ip' -and $entry.Name -cin @('0.0.0.0','::')) { @{ Address = $entry.Name; Port = $port } } } })
     Add-WorkerHttpSysState $state @($selected) @($port) -Local:$Local
     return $state
 }
-function Get-WorkerReservationSids([string] $Sddl) {
-    # Whom a URL reservation names. An unreadable or missing list names nobody that is expected.
+function Test-WorkerReservedFor([string] $Sddl, [string[]] $Owners) {
+    # Whether a URL reservation lets these accounts listen, and names nobody else. A rule that denies,
+    # grants something else or cannot be understood proves nothing.
     try {
         $list = [Security.AccessControl.RawSecurityDescriptor]::new($Sddl).DiscretionaryAcl
-        if ($null -eq $list -or $list.Count -eq 0) { return '' }
-        foreach ($ace in $list) { $ace.SecurityIdentifier.Value }
-    } catch { return '' }
+        if ($null -eq $list -or $list.Count -eq 0) { return $false }
+        foreach ($ace in $list) {
+            if ($ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed -or $ace.AceFlags -ne [Security.AccessControl.AceFlags]::None -or
+                !($ace.AccessMask -band 0x30000000) -or $ace.SecurityIdentifier.Value -cnotin $Owners) { return $false }
+        }
+        return $true
+    } catch { return $false }
 }
 function Test-WorkerWindowsReservation([string] $Url) {
     # Reservations that Windows has on port 443 without a service behind them. SSTP itself is checked
@@ -373,7 +379,7 @@ function Assert-WorkerHttpSysOwnership($State, $Binding, [scriptblock] $TimeLeft
         # An account that other software shares does not show whose URL it is.
         $owners = @($owners | Where-Object { $_ -cmatch '\AS-1-5-(?:21|80)-' })
         foreach ($entry in $State.Entries) {
-            if ($entry.AppId -cne $State.AppId -or !@($State.Endpoints | Where-Object { Test-WorkerEndpoint $entry $_ }).Count) { throw 'binding_service_shared_port' }
+            if ($entry.AppId -cnotin $State.AppIds -or !@($State.Endpoints | Where-Object { Test-WorkerEndpoint $entry $_ }).Count) { throw 'binding_service_shared_port' }
         }
         foreach ($endpoint in $State.Endpoints) {
             if ($endpoint.Port -in $reserved -or (Get-WorkerGatewayPortRefusal $endpoint.Port) -cne '' -or (Test-WorkerWinRMPort $endpoint.Address $endpoint.Port) -or
@@ -382,8 +388,8 @@ function Assert-WorkerHttpSysOwnership($State, $Binding, [scriptblock] $TimeLeft
         $own = @{}
         foreach ($url in $State.Urls) {
             if (Test-WorkerWindowsReservation $url.Url) { continue }
-            if (@(Get-WorkerReservationSids $url.Sddl | Where-Object { $_ -cnotin $owners }).Count) { throw 'binding_service_shared_port' }
-            $own[[int]$url.Port] = $true
+            if (!(Test-WorkerReservedFor $url.Sddl $owners)) { throw 'binding_service_shared_port' }
+            if ($url.Url -like 'https://*') { $own[[int]$url.Port] = $true } # one for HTTP does not own the certificate
         }
         foreach ($port in $State.Ports) { if (!$own.ContainsKey([int]$port)) { throw 'binding_service_shared_port' } }
     } catch {
@@ -394,7 +400,8 @@ function Assert-WorkerHttpSysOwnership($State, $Binding, [scriptblock] $TimeLeft
 function Set-WorkerServiceHttpSysEntry($Entry, [byte[]] $Hash) {
     # HTTP.sys replaces the certificate at once and keeps the settings. The setter compares the owner,
     # the certificate and the settings with this entry again.
-    [Vernimp.Windows.HttpSys]::SetAppCertificate($Entry.AppId, $Entry.Name, $false, $Entry.Port, $Entry, $Hash)
+    if ($Entry.AppId -ceq [guid]::Empty.ToString()) { [Vernimp.Windows.HttpSys]::SetUnnamedCertificate($Entry.Name, $Entry.Port, $Entry, $Hash) }
+    else { [Vernimp.Windows.HttpSys]::SetAppCertificate($Entry.AppId, $Entry.Name, $false, $Entry.Port, $Entry, $Hash) }
 }
 function Write-WorkerHttpSysEntries($Entries, $Goal) {
     foreach ($entry in $Entries) {

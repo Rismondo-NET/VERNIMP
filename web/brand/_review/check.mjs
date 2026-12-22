@@ -72,6 +72,7 @@ const OPTIONAL = new Set(['error', 'cause', 'rollbackJobId', 'statusDetail', 're
 const OPTIONAL_AT = { // omitempty in one view only
   'alerts.alerts[]': new Set(['certificateId', 'certificateName', 'clearToken', 'cleared']),
   'connectionProfiles.connectionProfiles[]': new Set(['availableTeamIds', 'inUse', 'environmentLocked']),
+  'dnsProviders.providers[]': new Set(['help', 'tested', 'singleZone', 'common', 'journaledOnly', 'challenge', 'problem']),
 };
 function compareShape(sample, real, path, out) {
   if (sample === null || real === null || sample === undefined || real === undefined) return;

@@ -42,6 +42,7 @@ export async function checkBindingOptions(adapters) {
       },
     };
     const context = vm.createContext({ window: { Vernimp: V }, URLSearchParams });
+    vm.runInContext(source('picker.js'), context);
     vm.runInContext(source('forms.js'), context);
     vm.runInContext(source('model.js'), context);
     vm.runInContext(source('views-certs.js'), context);

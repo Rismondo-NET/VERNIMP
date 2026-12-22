@@ -350,7 +350,7 @@
         }
         case 'dnsPlan': {
           const c = certificates.find((x) => x.id === params.id);
-          return { cnamesChecked: false, problem: '', caaCheckedAt: at(-hour), caa: (c?.names || []).map((name) => ({ name, status: 'cannot_check', message: 'CAA requires a live DNS lookup.' })), domains: (c ? c.names : []).map((n) => ({ domain: n, names: [n], challenge: '_acme-challenge.' + n.replace('*.', ''), record: '_acme-challenge.' + n.replace('*.', ''), viaCname: false, wildcardCname: '', profileId: dnsProfiles[0].id, profile: dnsProfiles[0].name, profileStatus: dnsProfiles[0].status, zone: dnsProfiles[0].zones[0], check: 'delay', delaySeconds: 60 })) };
+          return { cnamesChecked: false, problem: '', caaCheckedAt: at(-hour), caa: (c?.names || []).map((name) => ({ name, status: 'cannot_check', message: 'CAA requires a live DNS lookup.' })), domains: (c ? c.names : []).map((n) => ({ domain: n, names: [n], method: 'dns-01', challenge: '_acme-challenge.' + n.replace('*.', ''), record: '_acme-challenge.' + n.replace('*.', ''), viaCname: false, wildcardCname: '', profileId: dnsProfiles[0].id, profile: dnsProfiles[0].name, profileStatus: dnsProfiles[0].status, zone: dnsProfiles[0].zones[0], check: 'delay', delaySeconds: 60 })) };
         }
         case 'auditVerify': return { ok: true, rows: entries.length, brokenAt: 0, head: fp('head'), headSeq: entries.length };
         default:

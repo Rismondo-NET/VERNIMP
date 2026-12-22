@@ -170,7 +170,7 @@ Many commercial CAs require External Account Binding (EAB). It is a key ID and a
 3. Enter **EAB key ID** and **EAB HMAC key**. The key ID stays visible to administrators. The HMAC key is write-only.
 4. Add the profile and test it with a certificate in a test zone. A public CA's directory is production, so the order and its DNS writes need an approval.
 
-The credential is used once, to register the account. Until then you can change it with **Add EAB credential…** or **Replace EAB credential…** in the profile row. Once the account exists, the credential can't be changed. For another account or another CA, add a new profile and define new certificates that use it.
+The credential is used once, to register the account. Until then you can change it with **Add EAB credential…** or **Replace EAB credential…** in the profile row, if necessary under **More**. Once the account exists, the credential can't be changed. For another account or another CA, add a new profile and define new certificates that use it.
 
 **Start from** covers public CAs (Let's Encrypt, Google Trust Services, ZeroSSL, SSL.com, Certum, Sectigo, DigiCert, GlobalSign Atlas, HARICA), certificate management platforms (DigiCert Trust Lifecycle Manager, CyberArk, AppViewX, Keyfactor Command, SwissSign CLM, SecuriTLS, AWS Certificate Manager) and self-hosted CAs (Smallstep step-ca, HashiCorp Vault PKI, OpenBao PKI, EJBCA, Caddy, Red Hat IdM). Each entry is a starting point based on the vendor's documentation. Confirm with your CA that your account allows DNS-01, the names and wildcards you need, and the key type you choose.
 

@@ -762,6 +762,7 @@ Describe 'Services with their own certificate selection' {
             @{ what = 'RD Gateway uses the port'; reason = 'binding_service_shared_port'; change = { Mock Get-WorkerGatewayPortRefusal { 'binding_http_sys_rdgw' } } }
             @{ what = 'WinRM uses the port'; reason = 'binding_service_shared_port'; change = { Mock Test-WorkerWinRMPort { $true } } }
             @{ what = 'AD FS registered the port'; reason = 'binding_service_shared_port'; change = { $script:entries['ip|0.0.0.0|443'].AppId = '5d89a20c-beab-4389-9447-324788eb944a' } }
+            @{ what = 'the registration has no application ID'; reason = 'binding_service_shared_port'; change = { $script:entries['ip|0.0.0.0|443'].AppId = '00000000-0000-0000-0000-000000000000' } }
             @{ what = 'the registration has the ID of IIS'; reason = 'binding_service_shared_port'; change = { $script:entries['ip|0.0.0.0|443'].AppId = $script:WorkerIisAppId } }
             @{ what = 'a name on the port belongs to another program'; reason = 'binding_service_shared_port'; change = { Set-FakeEntry 'app.example.test' 443 $script:old.Hash 'aaaaaaaa-0000-4000-8000-000000000001' 'sni' } }
             @{ what = 'another account reserved a URL on the port'; reason = 'binding_service_shared_port'; change = { Add-FakeUrl 'https://+:443/other/' 'S-1-5-80-9-9-9-9-9' } }
@@ -783,6 +784,10 @@ Describe 'Services with their own certificate selection' {
             @{ what = 'the registration has another application ID'; reason = 'binding_service_shared_port'; change = { $script:entries['ip|0.0.0.0|8172'].AppId = 'aaaaaaaa-0000-4000-8000-000000000001' } }
             @{ what = 'another account reserved a URL on the port'; reason = 'binding_service_shared_port'; change = { Add-FakeUrl 'https://+:8172/other/' 'S-1-5-80-9-9-9-9-9' } }
             @{ what = 'an IIS site uses the port'; reason = 'binding_service_shared_port'; change = { Mock Test-WorkerHttpsEndpointShared { $true } } }
+            @{ what = 'its reservation denies it the port'; reason = 'binding_service_shared_port'; change = { $script:urls[0].Sddl = $script:urls[0].Sddl.Replace('(A;', '(D;') } }
+            @{ what = 'its reservation lets it only delegate'; reason = 'binding_service_shared_port'; change = { $script:urls[0].Sddl = $script:urls[0].Sddl.Replace(';GX;', ';GW;') } }
+            @{ what = 'its reservation both grants and denies'; reason = 'binding_service_shared_port'; change = { $script:urls[0].Sddl += $script:urls[0].Sddl.Substring(2).Replace('(A;', '(D;') } }
+            @{ what = 'its reservation is for HTTP'; reason = 'binding_service_shared_port'; change = { $script:urls[0].Url = 'http://*:8172/' } }
             @{ what = 'a report server uses the port'; reason = 'binding_service_shared_port'; change = { Mock Get-WorkerReportServerBindings { @{ Instance = 'SSRS'; Port = 8172 } } } }) }
         @{ kind = 'wap'; cases = @(
             @{ what = 'the proxy is not installed'; reason = 'binding_federation_unavailable'; change = { $script:installed.Remove('appproxysvc') } }
@@ -1397,6 +1402,32 @@ Describe 'Services with their own certificate selection' {
             $journal = Start-NextAgent
             @(Get-OpenChange).Count | Should -Be 0
             (Read-Target).result.fingerprint | Should -BeExactly $fingerprint
+        }
+
+        It 'changes the IIS Management Service as its setup leaves it, without an application ID' {
+            $binding = $bindings.wmsvc
+            $script:entries.Remove('ip|::|8172')
+            $script:entries['ip|0.0.0.0|8172'].AppId = '00000000-0000-0000-0000-000000000000'
+            $before = Get-Config
+            (Invoke-TargetBind 'op_deliver' $oldFp $newFp).status | Should -BeExactly 'ok'
+            ConvertTo-WorkerHex $script:entries['ip|0.0.0.0|8172'].Hash | Should -BeExactly (Get-Hex $script:new)
+            $script:entries['ip|0.0.0.0|8172'].AppId | Should -BeExactly '00000000-0000-0000-0000-000000000000'
+            (Invoke-TargetBind 'op_restore' $newFp $oldFp).status | Should -BeExactly 'ok'
+            (Get-Config) -replace '(?m)^rights .*$','rights ' | Should -BeExactly ($before -replace '(?m)^rights .*$','rights ')
+            # The agent ends between the port and the registry.
+            $script:steps.Clear(); $script:dieOn = 'http 0.0.0.0'
+            try { [void](Invoke-TargetBind 'op_again' $oldFp $newFp) } catch { }
+            $script:dead | Should -BeTrue
+            [void](Start-NextAgent)
+            @(Get-OpenChange).Count | Should -Be 0
+            $hash = ConvertTo-WorkerHex $script:entries['ip|0.0.0.0|8172'].Hash
+            $hash | Should -BeExactly (ConvertTo-WorkerHex $script:registry["$script:wmsvc|SslCertificateHash"])
+            $script:entries['ip|0.0.0.0|8172'].AppId | Should -BeExactly '00000000-0000-0000-0000-000000000000'
+            $is, $other = if ($hash -ceq (Get-Hex $script:new)) { $newFp, $oldFp } else { $oldFp, $newFp }
+            # Without the ID the reservation is what shows the owner.
+            $script:urls.RemoveAt(0)
+            (Read-Target).result.reason | Should -BeNullOrEmpty
+            (Invoke-TargetBind 'op_next' $is $other).result.reason | Should -BeExactly 'binding_service_shared_port'
         }
 
         It 'uses the configured address of the IIS Management Service' {
