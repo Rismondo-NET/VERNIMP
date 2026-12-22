@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [other, app, splitrecovery, authn, store]
+        suite: [other, app-1, app-2, app-3, app-4, splitrecovery, authn, store]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

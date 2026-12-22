@@ -292,9 +292,12 @@ function Assert-GroupQueue {
     catch { throw 'Invalid group queue.' }
 }
 
-# The same steps as the batch, one after another, for the synthetic checks.
-function Invoke-GroupedGoTests([string] $Component) {
+# Run the synthetic checks or one hosted app partition sequentially.
+function Invoke-GroupedGoTests([string] $Component, [int[]] $Ordinals) {
     $plan = Get-GoTestPlan $Component
+    if ($Ordinals) {
+        $plan.Groups = @(foreach ($ordinal in $Ordinals) { ,$plan.Groups[$ordinal - 1] })
+    }
     $results = @(for ($i = 1; $i -le $plan.Groups.Count; $i++) {
         [pscustomobject]@{ Key = "$Component/$i"; Passed = [string[]]@(Invoke-GoTestGroup $plan $i) }
     })
@@ -579,12 +582,25 @@ Invoke-Step 'Go test coverage and failure propagation' {
     $global:LASTEXITCODE = 0
 }
 
-# A hosted matrix assigns one job to the remaining packages and one to
-# each complete group plan. Require every slot, including the catch-all.
+# Keep process-heavy app groups on separate runners. Check the partition
+# against the complete queue before selecting any matrix slot.
 $hosted = $PSCmdlet.ParameterSetName -eq 'Hosted'
 if ($hosted) {
     $E2EInMatrix = $true
-    $jobs = @('other') + @($testGroups.Keys)
+    $appJobs = [ordered]@{
+        'app-1' = @(2, 3)
+        'app-2' = @(5, 1)
+        'app-3' = @(4, 6)
+        'app-4' = @(7)
+    }
+    Assert-GroupQueue
+    $appKeys = @($groupQueue | Where-Object { $_ -clike 'app/*' })
+    $assigned = @(foreach ($part in $appJobs.Values) {
+        if (!$part.Count) { throw 'Empty app partition.' }
+        foreach ($ordinal in $part) { "app/$ordinal" }
+    })
+    Assert-CompletedPackages $appKeys $assigned
+    $jobs = @('other') + @($appJobs.Keys) + @($testGroups.Keys | Where-Object { $_ -cne 'app' })
     if (!$IsLinux -or $PackageJobs -ne $jobs.Count -or
         $PackageJob -lt 0 -or $PackageJob -ge $jobs.Count -or $jobs[$PackageJob] -cne $PackageSuite) {
         throw 'Unexpected Go package matrix.'
@@ -629,6 +645,10 @@ if ($IsLinux) {
             throw "Expected exactly one internal/$component package."
         }
         $packages = @($packages -cnotlike $suffix)
+    }
+    if ($hosted -and $appJobs.Contains($PackageSuite)) {
+        Invoke-Step "$PackageSuite (race detector)" { Invoke-GroupedGoTests 'app' $appJobs[$PackageSuite] }
+        return
     }
     if ($hosted -and $PackageJob -gt 0) {
         $testGroups = [ordered]@{ $PackageSuite = $testGroups[$PackageSuite] }
