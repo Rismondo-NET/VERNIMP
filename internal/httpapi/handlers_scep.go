@@ -50,7 +50,7 @@ func (s *Server) scepProfiles(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	return ok(map[string]any{"profiles": items})
+	return ok(map[string]any{"profiles": items, "estAvailable": s.SCEP.ESTAddress("") != ""})
 }
 
 func (s *Server) scepProfile(c *call) (int, any, error) {
@@ -174,6 +174,7 @@ func (s *Server) createSCEPChallenge(c *call) (int, any, error) {
 	}
 	var in struct {
 		Names        []string `json:"names"`
+		MaxUses      int      `json:"maxUses"`
 		ValidMinutes int      `json:"validMinutes"`
 	}
 	if err := decode(c, &in); err != nil {
@@ -182,7 +183,7 @@ func (s *Server) createSCEPChallenge(c *call) (int, any, error) {
 	if in.ValidMinutes < 0 || in.ValidMinutes > 60*24*30 {
 		return failed(errBadRequest)
 	}
-	challenge, secret, err := s.as(c).CreateSCEPChallenge(c.r.Context(), c.id(), in.Names, time.Duration(in.ValidMinutes)*time.Minute)
+	challenge, secret, err := s.as(c).CreateSCEPChallenge(c.r.Context(), c.id(), in.Names, in.MaxUses, time.Duration(in.ValidMinutes)*time.Minute)
 	if err != nil {
 		return failed(err)
 	}

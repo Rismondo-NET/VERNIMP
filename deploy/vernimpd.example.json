@@ -3,6 +3,7 @@
   "worker_listen": "",
   "http_validation_listen": "",
   "tls_validation_listen": "",
+  "est_listen": "",
   "disable_worker_adoption": false,
   "disable_unassigned_worker_adoption": false,
   "request_policy": {"disabled": false, "preauthorized": []},

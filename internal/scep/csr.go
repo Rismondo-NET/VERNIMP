@@ -2,6 +2,8 @@ package scep
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -28,10 +30,21 @@ const (
 var (
 	oidSAN              = asn1.ObjectIdentifier{2, 5, 29, 17}
 	oidBasicConstraints = asn1.ObjectIdentifier{2, 5, 29, 19}
+	oidKeyUsage         = asn1.ObjectIdentifier{2, 5, 29, 15}
 	oidUPN              = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 20, 2, 3}
-	subjectTypes        = map[string]string{
+	// The last five are from RFC 2985 and RFC 4519. Windows and Cisco devices send them.
+	subjectTypes = map[string]string{
 		"2.5.4.3": "CN", "2.5.4.10": "O", "2.5.4.11": "OU", "2.5.4.6": "C", "2.5.4.8": "ST", "2.5.4.7": "L", "2.5.4.5": "SERIALNUMBER",
+		"1.2.840.113549.1.9.1": fieldEmail, "0.9.2342.19200300.100.1.1": "UID", "0.9.2342.19200300.100.1.25": fieldDomain,
+		"1.2.840.113549.1.9.2": fieldUnstructured, "1.2.840.113549.1.9.8": "UNSTRUCTUREDADDRESS",
 	}
+)
+
+// Subject fields with a string type of their own, see encodeField.
+const (
+	fieldEmail        = "EMAILADDRESS"
+	fieldDomain       = "DC"
+	fieldUnstructured = "UNSTRUCTUREDNAME"
 )
 
 type attribute struct {
@@ -107,7 +120,8 @@ func (i identity) inventory() *pki.Identity {
 // names still have to pass the profile.
 type request struct {
 	csr       *x509.CertificateRequest
-	challenge string
+	challenge string // the challenge password inside the request
+	secret    string // what authorizes a new device: the challenge password, or with EST the password of the login
 	identity  identity
 	subject   []byte // the checked subject, encoded here
 	san       []byte // the checked alternative names, encoded here, nil when absent
@@ -119,7 +133,9 @@ type request struct {
 
 func badCSR(cause string) error { return refuse(wire.BadRequest, cause) }
 
-func parseCSR(der []byte) (*request, error) {
+// parseCSR reads a request for an RSA key, or for an elliptic curve key as well
+// when curves says that the protocol can certify one.
+func parseCSR(der []byte, curves bool) (*request, error) {
 	if len(der) == 0 || len(der) > maxCSR {
 		return nil, badCSR(causeCSR)
 	}
@@ -129,18 +145,21 @@ func parseCSR(der []byte) (*request, error) {
 	}
 	switch csr.SignatureAlgorithm {
 	case x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA, x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS:
+	case x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
+		if !curves {
+			return nil, refuse(wire.BadAlg, causeAlgorithm)
+		}
 	default:
 		return nil, refuse(wire.BadAlg, causeAlgorithm)
 	}
-	if csr.CheckSignature() != nil {
-		return nil, refuse(wire.BadMessageCheck, causeSignature)
-	}
 	r := &request{csr: csr, hash: digestOf(csr.Raw), key: digestOf(csr.RawSubjectPublicKeyInfo)}
-	if key, ok := csr.PublicKey.(*rsa.PublicKey); ok && key.E == 65537 {
-		switch key.N.BitLen() {
-		case 2048, 3072, 4096:
+	switch key := csr.PublicKey.(type) {
+	case *rsa.PublicKey:
+		if key.E == 65537 {
 			r.keyType = map[int]string{2048: "rsa-2048", 3072: "rsa-3072", 4096: "rsa-4096"}[key.N.BitLen()]
 		}
+	case *ecdsa.PublicKey:
+		r.keyType = map[elliptic.Curve]string{elliptic.P256(): string(pki.ECDSAP256), elliptic.P384(): string(pki.ECDSAP384)}[key.Curve]
 	}
 	if r.keyType == "" {
 		return nil, refuse(wire.BadAlg, causeKeyType)
@@ -148,6 +167,7 @@ func parseCSR(der []byte) (*request, error) {
 	if r.challenge, err = x509util.ParseChallengePassword(der); err != nil || len(r.challenge) > maxCSR {
 		return nil, badCSR(causeCSR)
 	}
+	r.secret = r.challenge
 	if r.identity.Subject, r.subject, err = parseSubject(csr.RawSubject); err != nil {
 		return nil, err
 	}
@@ -170,7 +190,7 @@ func parseCSR(der []byte) (*request, error) {
 					return nil, badCSR(causeCA)
 				}
 			}
-		case e.Critical:
+		case e.Critical && !e.Id.Equal(oidKeyUsage): // Windows marks the key usage
 			return nil, badCSR(causeExtension)
 			// Every other extension is ignored. Usages, policies and identifiers of
 			// the certificate come from the profile and the CA.
@@ -186,6 +206,10 @@ func parseCSR(der []byte) (*request, error) {
 	}
 	if len(r.identity.SANs) == 0 && r.identity.commonName() == "" {
 		return nil, badCSR(causeNoName)
+	}
+	// Last, because it costs the most, and more with every bit of the key.
+	if csr.CheckSignature() != nil {
+		return nil, refuse(wire.BadMessageCheck, causeSignature)
 	}
 	return r, nil
 }
@@ -207,14 +231,17 @@ func parseSubject(raw []byte) ([]attribute, []byte, error) {
 		if len(set) == 0 {
 			return nil, nil, badCSR(causeSubject)
 		}
-		for _, entry := range set {
+		for i, entry := range set {
 			kind := subjectTypes[entry.Type.String()]
 			value, ok := entry.Value.(string)
 			if kind == "" {
+				return nil, nil, badCSR(causeSubjectField)
+			}
+			if !ok || !cleanText(value, fieldLimit(kind)) || (kind == "CN" && len([]rune(value)) > 64) ||
+				(kind == "CN" && slices.ContainsFunc(out, func(a attribute) bool { return a.Type == "CN" })) {
 				return nil, nil, badCSR(causeSubject)
 			}
-			if !ok || !cleanText(value, 128) || (kind == "CN" && len([]rune(value)) > 64) ||
-				(kind == "CN" && slices.ContainsFunc(out, func(a attribute) bool { return a.Type == "CN" })) {
+			if set[i].Value, ok = encodeField(kind, value); !ok {
 				return nil, nil, badCSR(causeSubject)
 			}
 			out = append(out, attribute{kind, value})
@@ -225,6 +252,31 @@ func parseSubject(raw []byte) ([]attribute, []byte, error) {
 		return nil, nil, badCSR(causeSubject)
 	}
 	return out, encoded, nil
+}
+
+// fieldLimit is the longest value of a subject field. RFC 5280 allows 255
+// characters in an email address.
+func fieldLimit(kind string) int {
+	if kind == fieldEmail {
+		return 255
+	}
+	return 128
+}
+
+// encodeField returns the value with the string type that its definition asks
+// for. An email address and a domain component are IA5String only (RFC 5280,
+// appendix A.1), an unstructured name should be one if it can (RFC 2985, section
+// 5.4.2). Every other field is a DirectoryString, for which the ASN.1 package
+// chooses PrintableString or UTF8String.
+func encodeField(kind, value string) (any, bool) {
+	ascii := namepolicy.ASCII(value)
+	switch {
+	case kind == fieldEmail && strings.Count(value, "@") != 1, (kind == fieldEmail || kind == fieldDomain) && !ascii:
+		return nil, false
+	case kind == fieldEmail, kind == fieldDomain, kind == fieldUnstructured && ascii:
+		return asn1.RawValue{Tag: asn1.TagIA5String, Bytes: []byte(value)}, true
+	}
+	return value, true
 }
 
 // cleanText keeps control and invisible characters out of names, inventory and

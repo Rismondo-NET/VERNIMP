@@ -18,7 +18,14 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/templates"
 )
 
-// How a first request is authorized. A profile uses exactly one method.
+// The protocols a profile can speak. A stored policy without one is a SCEP profile.
+const (
+	ProtocolSCEP = "scep"
+	ProtocolEST  = "est"
+)
+
+// How a first request is authorized. A profile uses exactly one method. EST
+// knows only AuthOneTime, whose challenge is the enrollment secret there.
 const (
 	AuthStatic  = "static"
 	AuthOneTime = "one_time"
@@ -52,6 +59,7 @@ type Profile struct {
 
 // Settings are the parts of a profile an administrator edits.
 type Settings struct {
+	Protocol      string   `json:"protocol"`
 	DNSProfileIDs []string `json:"dnsProfileIds,omitempty"`
 	Authorization string   `json:"authorization"`
 	Names         Names    `json:"names"`
@@ -93,9 +101,22 @@ type Intune struct {
 
 var (
 	keyTypes      = []string{"rsa-2048", "rsa-3072", "rsa-4096"}
-	subjectFields = []string{"O", "OU", "C", "ST", "L", "SERIALNUMBER"}
+	curveTypes    = []string{string(pki.ECDSAP256), string(pki.ECDSAP384)}
+	subjectFields = []string{"O", "OU", "C", "ST", "L", "SERIALNUMBER", fieldEmail, "UID", fieldDomain, fieldUnstructured, "UNSTRUCTUREDADDRESS"}
 	uuid          = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
+
+// Label names the protocol in texts for people.
+func (s Settings) Label() string { return strings.ToUpper(s.Protocol) }
+
+// deviceKeys are the key types the protocol can certify. SCEP encrypts its
+// reply to the device key, which only RSA can do.
+func (s Settings) deviceKeys() []string {
+	if s.Protocol == ProtocolEST {
+		return slices.Concat(keyTypes, curveTypes)
+	}
+	return keyTypes
+}
 
 func (s *Settings) normalize() {
 	trim := func(list []string, lower bool) []string {
@@ -133,8 +154,14 @@ func (s *Settings) normalize() {
 	if s.Authorization != AuthIntune {
 		s.Intune = nil
 	}
+	if s.Protocol == "" {
+		s.Protocol = ProtocolSCEP
+	}
+	if s.Protocol == ProtocolEST && s.Authorization == "" {
+		s.Authorization = AuthOneTime
+	}
 	if len(s.KeyTypes) == 0 {
-		s.KeyTypes = slices.Clone(keyTypes)
+		s.KeyTypes = slices.Clone(s.deviceKeys())
 	}
 	if len(s.KeyUsages) == 0 {
 		s.KeyUsages = []string{"digital_signature", "key_encipherment"}
@@ -185,6 +212,14 @@ func (s *Settings) restrictToPublic(internalNames bool, zones []string) error {
 }
 
 func (s Settings) validate() error {
+	switch {
+	case s.Protocol != ProtocolSCEP && s.Protocol != ProtocolEST:
+		return errors.New("protocol must be scep or est")
+	case s.Protocol == ProtocolEST && s.Authorization != AuthOneTime:
+		return errors.New("an EST profile authorizes new devices with enrollment secrets. Set authorization to one_time")
+	case s.Protocol == ProtocolEST && s.AllowHTTP:
+		return errors.New("EST only works over HTTPS. Turn allowHttp off")
+	}
 	switch s.Authorization {
 	case AuthStatic, AuthOneTime, AuthManual:
 	case AuthIntune:
@@ -194,7 +229,10 @@ func (s Settings) validate() error {
 	default:
 		return errors.New("authorization must be static, one_time, manual or intune")
 	}
-	if slices.ContainsFunc(s.KeyTypes, func(k string) bool { return !slices.Contains(keyTypes, k) }) {
+	if slices.ContainsFunc(s.KeyTypes, func(k string) bool { return !slices.Contains(s.deviceKeys(), k) }) {
+		if s.Protocol == ProtocolEST {
+			return errors.New("keyTypes may contain " + strings.Join(s.deviceKeys(), ", "))
+		}
 		return errors.New("keyTypes may contain rsa-2048, rsa-3072 and rsa-4096. SCEP replies can only be encrypted to RSA keys")
 	}
 	if !slices.Contains(s.KeyUsages, "digital_signature") ||
@@ -256,7 +294,7 @@ func (n Names) validate() error {
 		if !slices.Contains(subjectFields, field) {
 			return fmt.Errorf("subject field %q is not one of %s", field, strings.Join(subjectFields, ", "))
 		}
-		if len(values) > 200 || slices.ContainsFunc(values, func(v string) bool { return !cleanText(v, 128) }) {
+		if len(values) > 200 || slices.ContainsFunc(values, func(v string) bool { return !cleanText(v, fieldLimit(field)) }) {
 			return fmt.Errorf("the values of subject field %s are too long or too many", field)
 		}
 	}
@@ -382,7 +420,7 @@ func (s Settings) allow(r *request) error {
 	}
 	for _, a := range r.identity.Subject {
 		if a.Type != "CN" && !matches(s.Names.Subject[a.Type], a.Value) {
-			return refuse(wire.BadRequest, causeSubject)
+			return refuse(wire.BadRequest, causeSubject+":"+a.Type)
 		}
 	}
 	return nil

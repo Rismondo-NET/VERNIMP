@@ -1053,9 +1053,97 @@ paths:
           description: Plain text. 404 for no service, 413 for a large message, 429 and 503 with Retry-After.
           content:
             text/plain: {schema: {type: string}}
+  /.well-known/est/{profile}/cacerts:
+    parameters:
+    - {name: profile, in: path, required: true, description: The profile ID. It is the label of the EST address., schema: {type: string}}
+    get:
+      summary: CA certificates by EST (RFC 7030)
+      operationId: estCACerts
+      description: >-
+        The EST addresses are only served on the listener that est_listen opens, because it asks for client certificates.
+        An unknown, disabled or foreign profile returns the same 404. fullcmc and serverkeygen are not supported.
+      security: []
+      responses:
+        '200':
+          description: The issuing CA and its parents, as certs-only PKCS 7 in base64. With an ACME CA it is the chain of the newest certificate, and 404 before the first one.
+          content:
+            application/pkcs7-mime: {schema: {type: string, format: byte}}
+        default:
+          description: Plain text. 404 for no service, 429 and 503 with Retry-After.
+          content:
+            text/plain: {schema: {type: string}}
+  /.well-known/est/{profile}/csrattrs:
+    parameters:
+    - {name: profile, in: path, required: true, description: The profile ID. It is the label of the EST address., schema: {type: string}}
+    get:
+      summary: Accepted key types by EST (RFC 7030)
+      operationId: estCSRAttributes
+      security: []
+      responses:
+        '200':
+          description: CsrAttrs with the curves and the RSA key size of the profile, in base64.
+          content:
+            application/csrattrs: {schema: {type: string, format: byte}}
+        '204': {description: The profile accepts every key type VERNIMP supports.}
+        default:
+          description: Plain text. 404 for no service, 429 and 503 with Retry-After.
+          content:
+            text/plain: {schema: {type: string}}
+  /.well-known/est/{profile}/simpleenroll:
+    parameters:
+    - {name: profile, in: path, required: true, description: The profile ID. It is the label of the EST address., schema: {type: string}}
+    post:
+      summary: First enrollment by EST (RFC 7030)
+      operationId: estEnroll
+      description: >-
+        HTTP Basic with an enrollment secret as the password. The user name is ignored.
+        A repeated request with the same key returns the certificate of the first one.
+      security: [{enrollmentSecret: []}]
+      requestBody:
+        required: true
+        content:
+          application/pkcs10: {schema: {type: string, format: byte, description: The PKCS 10 request in base64 without headers.}}
+      responses:
+        '200':
+          description: The certificate alone, as certs-only PKCS 7 in base64.
+          content:
+            application/pkcs7-mime: {schema: {type: string, format: byte}}
+        '202': {description: 'The order at the public CA is still open. Repeat the same request after Retry-After.'}
+        default:
+          description: >-
+            Plain text. 400 for a request that breaks a rule, 401 for a wrong, used or expired secret, 403 for every other refusal,
+            with Retry-After if the public CA refused the order, 404 for no service, 413, 415, 429 and 503. The enrollment history of the profile has the exact cause.
+          content:
+            text/plain: {schema: {type: string}}
+  /.well-known/est/{profile}/simplereenroll:
+    parameters:
+    - {name: profile, in: path, required: true, description: The profile ID. It is the label of the EST address., schema: {type: string}}
+    post:
+      summary: Renewal by EST (RFC 7030)
+      operationId: estReenroll
+      description: >-
+        The TLS connection must present the certificate being renewed, and the request must have the same subject and alternative names. A certificate in a header is ignored.
+        A repeated request with the same key returns the certificate of the first one.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/pkcs10: {schema: {type: string, format: byte, description: The PKCS 10 request in base64 without headers.}}
+      responses:
+        '200':
+          description: The certificate alone, as certs-only PKCS 7 in base64.
+          content:
+            application/pkcs7-mime: {schema: {type: string, format: byte}}
+        '202': {description: 'The order at the public CA is still open. Repeat the same request after Retry-After.'}
+        default:
+          description: >-
+            Plain text. 400 for a request that breaks a rule, 401 for a wrong, used or expired secret, 403 for every other refusal,
+            with Retry-After if the public CA refused the order, 404 for no service, 413, 415, 429 and 503. The enrollment history of the profile has the exact cause.
+          content:
+            text/plain: {schema: {type: string}}
   /api/v1/scep-profiles:
     get:
-      summary: List SCEP profiles
+      summary: List SCEP and EST profiles
       operationId: listSCEPProfiles
       responses:
         '200':
@@ -1064,12 +1152,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [profiles]
+                required: [profiles, estAvailable]
                 properties:
                   profiles: {type: array, items: {$ref: '#/components/schemas/SCEPProfile'}}
+                  estAvailable: {type: boolean, description: Whether est_listen is set. Without it no EST profile can be created.}
         default: {$ref: '#/components/responses/Error'}
     post:
-      summary: Create a SCEP profile
+      summary: Create a SCEP or EST profile
       operationId: createSCEPProfile
       description: >-
         A console session is required. A static challenge is returned once and never again.
@@ -1219,7 +1308,7 @@ paths:
     parameters:
     - $ref: '#/components/parameters/SCEPProfileID'
     get:
-      summary: List one-time challenges without their values
+      summary: List one-time challenges or enrollment secrets without their values
       operationId: listSCEPChallenges
       responses:
         '200':
@@ -1233,7 +1322,7 @@ paths:
                   challenges: {type: array, items: {$ref: '#/components/schemas/SCEPChallenge'}}
         default: {$ref: '#/components/responses/Error'}
     post:
-      summary: Create a one-time challenge for given names
+      summary: Create a one-time challenge or an enrollment secret
       operationId: createSCEPChallenge
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -1243,17 +1332,16 @@ paths:
           application/json:
             schema:
               type: object
-              required: [names]
               properties:
                 names:
                   type: array
-                  minItems: 1
                   items: {type: string}
-                  description: Every name the request may contain, the common name included.
+                  description: Every name the request may contain, the common name included. Required when maxUses is 1. Empty otherwise allows every name of the profile.
+                maxUses: {type: integer, minimum: 0, maximum: 1000, description: How many devices may enroll with it. 0 selects 1. A SCEP profile accepts only 1.}
                 validMinutes: {type: integer, minimum: 0, maximum: 43200, description: 0 selects 24 hours.}
       responses:
         '201':
-          description: The challenge, shown once. It authorizes one certificate. Not cacheable.
+          description: The challenge or enrollment secret, shown once. Not cacheable.
           content:
             application/json:
               schema:
@@ -12999,6 +13087,10 @@ x-notification-webhook:
   description: Validate the signature with a constant-time comparison, reject timestamps outside a short configured skew, and remember accepted message ids to prevent replay or duplicate processing. A duplicate already processed successfully should receive 2xx without repeating the work. Redirects are never followed.
 components:
   securitySchemes:
+    enrollmentSecret:
+      type: http
+      scheme: basic
+      description: An enrollment secret of the EST profile as the password.
     metricsToken:
       type: http
       scheme: bearer
@@ -13425,23 +13517,24 @@ components:
         uriPrefixes: {type: array, items: {type: string}, description: 'The start of allowed URIs, up to a whole host name or path segment. Without user, query, fragment or dot segments. Only a scheme such as IntuneDeviceId:// allows every URI of it.'}
         subject:
           type: object
-          description: Allowed values of O, OU, C, ST, L and SERIALNUMBER.
+          description: Allowed values of O, OU, C, ST, L, SERIALNUMBER, EMAILADDRESS, UID, DC, UNSTRUCTUREDNAME and UNSTRUCTUREDADDRESS. An asterisk stands for any text. A VERNIMP CA puts the fields into the certificate as the device sent them.
           additionalProperties: {type: array, items: {type: string}}
     SCEPSettings:
       type: object
       required: [authorization, names]
       properties:
-        authorization: {type: string, enum: [static, one_time, manual, intune]}
+        protocol: {type: string, enum: [scep, est], default: scep, description: Cannot change after the profile was created.}
+        authorization: {type: string, enum: [static, one_time, manual, intune], description: 'EST only accepts one_time, whose challenges are its enrollment secrets.'}
         names: {$ref: '#/components/schemas/SCEPNames'}
         dnsProfileIds: {type: array, maxItems: 10, items: {type: string}, description: DNS profiles that prove the names to an ACME CA. Required for an ACME CA and refused for a VERNIMP CA. Every allowed name must lie in one of their zones.}
-        keyTypes: {type: array, items: {type: string, enum: [rsa-2048, rsa-3072, rsa-4096]}, description: SCEP can only encrypt a reply to an RSA key.}
+        keyTypes: {type: array, items: {type: string, enum: [rsa-2048, rsa-3072, rsa-4096, ecdsa-p256, ecdsa-p384]}, description: SCEP can only encrypt a reply to an RSA key. The elliptic curves need EST.}
         keyUsages: {type: array, items: {type: string, enum: [digital_signature, key_encipherment]}, description: Empty selects what the CA issues. Stays empty for an ACME CA.}
         extendedKeyUsages: {type: array, items: {type: string, enum: [server_auth, client_auth]}, description: Empty selects what the CA issues. An ACME CA accepts only server_auth.}
         validityDays: {type: integer, minimum: 0, maximum: 1825, description: 0 selects the validity of the CA. Always 0 for an ACME CA.}
         allowRenewal: {type: boolean, description: Let a device renew with its existing certificate instead of a challenge.}
         renewalDays: {type: integer, minimum: 0, maximum: 1825, description: 'Days before expiry from which a renewal is accepted. 0 selects a fifth of the validity, or 30 days for an ACME CA, where 90 is the maximum.'}
         maxPerHour: {type: integer, minimum: 0, maximum: 10000, description: 0 selects 60.}
-        allowHttp: {type: boolean, description: Also answer over plain HTTP.}
+        allowHttp: {type: boolean, description: Also answer over plain HTTP. Refused for EST.}
         intune:
           type: object
           description: The Entra app registration that validates challenges. Required for the authorization intune.
@@ -13486,7 +13579,7 @@ components:
               sha256: {type: string}
               expiresAt: {type: string, format: date-time}
               replacing: {type: boolean, description: The previous certificate stays in use until Entra ID accepts this one.}
-          status: {type: string, enum: [active, disabled, grant_needed, challenge_needed, credential_needed, unavailable]}
+          status: {type: string, enum: [active, disabled, grant_needed, challenge_needed, credential_needed, listener_needed, unavailable], description: listener_needed means that est_listen is no longer set.}
           grantId: {type: string}
           grantState: {type: string}
           grantExpiresAt: {type: string, format: date-time}
@@ -13498,23 +13591,26 @@ components:
           challenge: {type: string, description: The new static challenge. Returned once.}
     SCEPChallenge:
       type: object
-      required: [id, names, state, createdAt, expiresAt]
+      required: [id, names, maxUses, uses, state, createdAt, expiresAt]
       properties:
         id: {type: string}
-        names: {type: array, items: {type: string}}
+        names: {type: array, items: {type: string}, description: Empty when every name of the profile is allowed.}
+        maxUses: {type: integer, minimum: 1, maximum: 1000}
+        uses: {type: integer, description: Certificates it has authorized.}
         state: {type: string, enum: [open, used, revoked, expired]}
         createdAt: {type: string, format: date-time}
         expiresAt: {type: string, format: date-time}
         usedAt: {type: string, format: date-time}
     SCEPRequest:
       type: object
-      required: [id, transactionId, renewal, names, identity, keyType, keySha256, state, revoked, createdAt, updatedAt]
+      required: [id, transactionId, renewal, names, identity, subject, keyType, keySha256, state, revoked, createdAt, updatedAt]
       properties:
         id: {type: string}
         transactionId: {type: string}
         renewal: {type: boolean}
         names: {type: array, items: {type: string}}
         identity: {type: object, description: The requested subject and alternative names.}
+        subject: {type: array, items: {type: object, required: [type, value], properties: {type: {type: string}, value: {type: string}}}, description: 'Every requested field of the subject, in the order of the request.'}
         keyType: {type: string}
         keySha256: {type: string, description: SHA-256 of the public key.}
         state: {type: string, enum: [pending, issuing, issued, deleted, denied, refused], description: 'pending waits for a decision. issuing waits for the order at an ACME CA. deleted was issued, has expired and its record was deleted by certificate retention.'}
@@ -15233,7 +15329,7 @@ components:
       additionalProperties: false
       required: [id, name, names, environment, ca_profile, key_type, not_after, renewal_start, renewal_source, state, bindings_verified, bindings_total, bindings_unprobed, bindings_failed, bindings_in_progress, bindings_not_verified]
       properties:
-        source: {type: string, enum: [acme_server, csr, scep]}
+        source: {type: string, enum: [acme_server, csr, scep, est]}
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
@@ -18513,7 +18609,7 @@ components:
           description: Serial number of the current version. Only in the certificate list, omitted before the first version.
         ownerTeamId:
           type: string
-        source: {type: string, enum: [acme_server, csr, scep]}
+        source: {type: string, enum: [acme_server, csr, scep, est]}
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
@@ -18742,7 +18838,7 @@ components:
         reissueJobId:
           type: string
           description: With include=destinations, the visible latestIssueJob ID only when that job produced the current version with delivery explicitly deferred. Check job success separately.
-        source: {type: string, enum: [acme_server, csr, scep]}
+        source: {type: string, enum: [acme_server, csr, scep, est]}
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
         scepProfileId: {type: string}
@@ -19446,7 +19542,7 @@ components:
           description: The account named with its profile for acme_grant_renew.
         scepProfileId:
           type: string
-          description: The profile for scep_grant_create.
+          description: The SCEP or EST profile for scep_grant_create.
         caFingerprint:
           type: string
           description: Prepared certificate fingerprint to review for a production root activation.

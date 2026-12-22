@@ -26,7 +26,7 @@ func (s *Service) GrantSCEPEnrollment(ctx context.Context, tx *sql.Tx, actor, us
 		days = maxDays
 	}
 	if days < 1 || days > maxDays {
-		return Approval{}, invalid("a SCEP enrollment grant lasts between 1 and %d days", maxDays)
+		return Approval{}, invalid("an enrollment grant lasts between 1 and %d days", maxDays)
 	}
 	sc.Action, sc.RequireSingleUse = ActionSCEPGrant, true
 	if _, err := s.Admit(ctx, tx, sc, actor, usedBy); err != nil {
@@ -115,8 +115,8 @@ func (s *Service) checkSCEPOrder(ctx context.Context, q store.Querier, job engin
 }
 
 // RecordSCEPEnrollment writes one issuance against the grant that allowed it.
-func (s *Service) RecordSCEPEnrollment(ctx context.Context, tx *sql.Tx, grant, profile, request, certificate string) error {
-	return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: "scep:" + profile, Action: "approval.used", ObjectType: "approval", ObjectID: grant,
+func (s *Service) RecordSCEPEnrollment(ctx context.Context, tx *sql.Tx, actor, grant, profile, request, certificate string) error {
+	return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "approval.used", ObjectType: "approval", ObjectID: grant,
 		Detail: map[string]any{"kind": Standing, "action": ActionSCEPEnroll, "profile": profile, "request": request, "certificate": certificate}})
 }
 

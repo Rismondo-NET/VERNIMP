@@ -15,63 +15,75 @@ import (
 const (
 	maxConnections = 256
 	// maxPerSource holds one client on the internet to a few connections. A
-	// private address can be the proxy that every request comes through.
-	maxPerSource = 16
+	// private address can be the proxy or the forwarder that every request comes
+	// through, so it gets half of them. The other half stays for everyone else.
+	maxPerSource        = 16
+	maxPerPrivateSource = maxConnections / 2
 	// connectionTime is all a validation request needs.
 	connectionTime = 5 * time.Second
 )
 
 // Bounded limits the open connections of a public listener. A connection over
 // the limit is closed at once.
-func Bounded(l net.Listener) net.Listener {
-	return &bounded{Listener: l, sources: map[string]int{}}
+func Bounded(l net.Listener) *BoundedListener {
+	return &BoundedListener{Listener: l, sources: map[string]int{}}
 }
 
-type bounded struct {
+type BoundedListener struct {
 	net.Listener
 	mu      sync.Mutex
 	open    int
 	sources map[string]int
+	full    bool
 }
 
-func (b *bounded) Accept() (net.Conn, error) {
+// Full says whether a connection was closed since the last call because too many
+// were open in total or from one private address. A client on the internet that
+// reaches its own limit keeps nobody else out.
+func (b *BoundedListener) Full() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	full := b.full
+	b.full = false
+	return full
+}
+
+func (b *BoundedListener) Accept() (net.Conn, error) {
 	for {
 		conn, err := b.Listener.Accept()
 		if err != nil {
 			return nil, err
 		}
 		source := sourceAddress(conn.RemoteAddr().String())
-		key := ""
-		if a, err := netip.ParseAddr(source); err != nil || !(a.IsPrivate() || a.IsLoopback()) {
-			key = ratelimit.SourceKey(source)
-		}
-		if b.enter(key) {
+		key := ratelimit.SourceKey(source)
+		a, err := netip.ParseAddr(source)
+		if b.enter(key, err == nil && (a.IsPrivate() || a.IsLoopback())) {
 			return &boundedConn{Conn: conn, leave: sync.OnceFunc(func() { b.exit(key) })}, nil
 		}
 		_ = conn.Close()
 	}
 }
 
-func (b *bounded) enter(key string) bool {
+func (b *BoundedListener) enter(key string, private bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.open >= maxConnections || (key != "" && b.sources[key] >= maxPerSource) {
+	limit := maxPerSource
+	if private {
+		limit = maxPerPrivateSource
+	}
+	if b.open >= maxConnections || b.sources[key] >= limit {
+		b.full = b.full || private || b.open >= maxConnections
 		return false
 	}
 	b.open++
-	if key != "" {
-		b.sources[key]++
-	}
+	b.sources[key]++
 	return true
 }
 
-func (b *bounded) exit(key string) {
+func (b *BoundedListener) exit(key string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.open--
-	if key == "" {
-		return
-	}
 	if b.sources[key]--; b.sources[key] == 0 {
 		delete(b.sources, key)
 	}

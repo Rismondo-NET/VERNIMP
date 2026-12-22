@@ -108,10 +108,11 @@ func reviewedState(path, name string) bool {
 		"internal/pki/import.go":                        "ErrPFXPassword",
 		"internal/pki/request_csr.go":                   "requestSAN requestExtensions requestCommonName requestBasicConstraints enrollmentIgnoredExtensions",
 		"internal/issuingca/enrolled.go":                "subjectAltName emptySubject registrationAuthority",
-		"internal/scep/csr.go":                          "oidSAN oidBasicConstraints oidUPN subjectTypes",
+		"internal/scep/csr.go":                          "oidSAN oidBasicConstraints oidKeyUsage oidUPN subjectTypes",
+		"internal/scep/est.go":                          "oidRSA oidEC curveOIDs rsaSizes",
 		"internal/scep/intune.go":                       "reportable",
 		"internal/scep/intune/intune.go":                "Codes",
-		"internal/scep/policy.go":                       "keyTypes subjectFields publicOnly",
+		"internal/scep/policy.go":                       "keyTypes curveTypes subjectFields publicOnly",
 		"internal/templates/policy.go":                  "fields keyUsages extended extraExtended",
 		"internal/vault/secret.go":                      "secretType slogValueType",
 		// Policy tables, sentinel errors, defaults copied by value and formatters.

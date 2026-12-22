@@ -35,7 +35,7 @@
       ['dns', 'DNS providers', 'DNS-01 challenges and zone access'],
       ['policy', 'Renewal policy', 'Renewal timing, retries and rollback'],
       ['acme', 'ACME enrollment', 'Client profiles, accounts and grants'],
-      ['scep', 'SCEP enrollment', 'Certificates for printers, network devices and managed clients'],
+      ['scep', 'SCEP and EST', 'Certificates for printers, network devices and managed clients'],
     ]],
     ['Access', [
       ['signin', 'Sign-in', 'Microsoft Entra ID, callback URL and directory login'],
@@ -1190,7 +1190,7 @@
           <p>Open a VERNIMP CA to check its client authentication policy and ACME enrollment profiles.
             For a dedicated staging CA, choose <strong>TLS client</strong> under <strong>Issued certificate use</strong> and limit the allowed DNS names.</p>
           <p>Microsoft AD CS always requires server authentication here. The template determines whether a certificate also includes client authentication.
-            Devices that request certificates themselves use a <a href="#settings/scep">SCEP profile</a>. EST is unsupported.</p>
+            Devices that request certificates themselves use a <a href="#settings/scep">SCEP or EST profile</a>.</p>
         </details>`;
     },
   };
@@ -2756,7 +2756,7 @@
       ${V.ui.facts([['Renewal starts', shareText(share), share
         ? 'If the CA recommends an earlier time, for example before a mass revocation, that time applies.'
         : 'VERNIMP follows the CA’s recommendation or the AD CS template. Without one, renewal starts after two thirds of the lifetime.']])}
-      <p>The default applies to every certificate without its own number of days. Certificates renewed by an ACME or SCEP client and manually signed certificates keep their own schedule.</p>
+      <p>The default applies to every certificate without its own number of days. Certificates renewed by an ACME, SCEP or EST client and manually signed certificates keep their own schedule.</p>
       ${may('manage') && html`<div class="actions">${button('Change default…', { action: 'renewal-default' })}</div>`}`);
   }
 

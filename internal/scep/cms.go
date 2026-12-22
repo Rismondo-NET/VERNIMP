@@ -14,6 +14,7 @@ import (
 	"io"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/smallstep/pkcs7"
 	wire "github.com/smallstep/scep"
@@ -46,6 +47,7 @@ type message struct {
 	nonce       []byte
 	signer      *x509.Certificate
 	envelope    []byte
+	ra          *raCredential // what opened the envelope, and so what the client knows
 	turn        *turn
 }
 
@@ -57,6 +59,8 @@ type refusal struct {
 	// retry answers with an HTTP error instead, so that the device repeats the
 	// request. report tells Intune about the refusal.
 	retry, report bool
+	// wait is how long VERNIMP orders nothing after a refusal of the public CA.
+	wait time.Duration
 }
 
 func (r *refusal) Error() string { return "SCEP request refused: " + r.cause }
@@ -93,6 +97,11 @@ func parseMessage(raw []byte) (m *message, err error) {
 	if m.signer == nil {
 		return m, refuse(wire.BadMessageCheck, causeSignature)
 	}
+	// Replies are encrypted to the signer, which the library can do for RSA only.
+	key, ok := m.signer.PublicKey.(*rsa.PublicKey)
+	if !ok || key.N.BitLen() < 2048 || key.N.BitLen() > 4096 || key.E != 65537 {
+		return m, refuse(wire.BadAlg, causeSignerKey)
+	}
 	if err := cms.Verify(); err != nil {
 		// The library compares the clock of the device before it checks the signature.
 		var clock *pkcs7.SigningTimeNotValidError
@@ -100,11 +109,6 @@ func parseMessage(raw []byte) (m *message, err error) {
 			return m, refuse(wire.BadTime, causeClock)
 		}
 		return m, refuse(wire.BadMessageCheck, causeSignature)
-	}
-	// Replies are encrypted to the signer, which the library can do for RSA only.
-	key, ok := m.signer.PublicKey.(*rsa.PublicKey)
-	if !ok || key.N.BitLen() < 2048 || key.N.BitLen() > 4096 || key.E != 65537 {
-		return m, refuse(wire.BadAlg, causeSignerKey)
 	}
 	return m, nil
 }
@@ -156,6 +160,7 @@ func (m *message) open(credentials []raCredential) (plain []byte, err error) {
 	for _, c := range credentials {
 		plain, err := envelope.Decrypt(c.cert, raKey{c.key})
 		if err == nil {
+			m.ra = &c
 			return plain, nil
 		}
 		var weak des.KeySizeError

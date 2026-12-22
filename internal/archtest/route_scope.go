@@ -19,7 +19,7 @@ const muxFile = "internal/httpapi/server.go"
 // listenerFiles are the files that build the shipped HTTP servers. Each serves
 // a handler of internal/httpapi, except the HTTP-01 listener, whose one handler
 // (internal/challenge) answers a single path and routes nothing.
-var listenerFiles = []string{"internal/app/app.go", "internal/app/worker.go", "internal/app/validation_listener.go"}
+var listenerFiles = []string{"internal/app/app.go", "internal/app/worker.go", "internal/app/validation_listener.go", "internal/app/est_listener.go"}
 
 // classifiedTypes are the declarations that must carry scope and via.
 var classifiedTypes = []string{"route", "Route", "workerRoute", "mcpTool"}
@@ -29,7 +29,7 @@ var scopeNames = []string{"scopePublic", "scopePlatform", "scopeTenant"}
 // viaNames are the sources a declaration may name (internal/httpapi
 // route_scope.go). Whether a pair is valid is the inventory test's question.
 var viaNames = []string{"viaNone", "viaSession", "viaAgentCertificate", "viaEnrollmentCode", "viaEnrollmentReceipt",
-	"viaDeviceCode", "viaMCPToken", "viaACMEProfile", "viaSCEPProfile", "viaIssuingCA"}
+	"viaDeviceCode", "viaMCPToken", "viaACMEProfile", "viaSCEPProfile", "viaESTProfile", "viaIssuingCA"}
 
 // serveFuncs are the net/http functions that serve without a classified
 // listener: the default mux or a handler passed directly.

@@ -729,7 +729,10 @@
     return { steps, established, done: next === -1, doneCount: steps.filter((s) => s.done).length, next: next === -1 ? null : steps[next] };
   }
 
-  V.model = { versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, isUnchecked, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
+  // The renewal rule of enrollment profiles (internal/scep checkSuccessors).
+  const deviceRevocation = (c) => c.scepProfileId && V.ui.html`<p>A device enrolled this certificate and cannot renew with it any more. Certificates that it already renewed from this one stay valid, but cannot renew again unless you choose “Superseded” or Intune confirms the device. After a theft, revoke those too and also revoke open enrollment secrets of the device.</p>`;
+
+  V.model = { deviceRevocation, versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, isUnchecked, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
   V.model.versionRollback = versionRollback;
   // The VERNIMP CA that issued a version. It stays the same when the certificate moves to another CA.
   V.model.versionIssuer = (c, v) => (v.caProfileId ? c.priorCAs?.find((p) => p.id === v.caProfileId) : c.issuingCa);

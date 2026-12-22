@@ -131,9 +131,9 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	}
 
 	// Devices sign with the wall clock, so SCEP needs worlds of its own.
-	for _, scep := range []*world{exerciseSCEP(t), exerciseSCEPGrant(t), exerciseSCEPIntune(t)} {
+	for _, scep := range []*world{exerciseSCEP(t), exerciseSCEPGrant(t), exerciseSCEPIntune(t), exerciseEST(t)} {
 		for key := range scep.exercised {
-			if strings.Contains(key, "/scep-profiles") || strings.Contains(key, " /scep/") {
+			if strings.Contains(key, "/scep-profiles") || strings.Contains(key, " /scep/") || strings.Contains(key, "/est/") {
 				w.exercised[key] = true
 			}
 		}

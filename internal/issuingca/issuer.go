@@ -210,9 +210,24 @@ func (a *Authority) signLeaf(ctx context.Context, tx *sql.Tx, job engine.Job, c 
 		}
 	}
 	if csr != nil {
-		notBefore, notAfter, err = csr.window(now, chainEnd, p.LeafValidityDays)
+		var start time.Time
+		start, notAfter, err = csr.window(now, chainEnd, p.LeafValidityDays)
 		if err != nil {
 			return err
+		}
+		// Otherwise it stays backdated like every other certificate, because the
+		// clock of a device is often a little slow. That counts against the
+		// validity: some clients refuse a certificate that is longer by a second.
+		length := time.Duration(csr.ValidityDays) * day
+		if csr.NotBefore != nil {
+			notBefore = start
+		} else if csr.NotAfter != nil {
+			// The requested end stays, so the start moves instead.
+			if earliest := notAfter.Add(-length); notBefore.Before(earliest) {
+				notBefore = earliest
+			}
+		} else if end := notBefore.Add(length); end.Before(notAfter) {
+			notAfter = end
 		}
 	}
 	for _, parent := range chain {

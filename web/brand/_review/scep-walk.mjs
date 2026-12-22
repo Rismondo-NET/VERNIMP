@@ -1,4 +1,4 @@
-// Review tool: walks the SCEP pages against the real development server in headless Edge.
+// Review tool: walks the SCEP and EST pages against the real development server in headless Edge.
 //
 //   VERNIMP_CHECK_SHOTS=<folder> node scep-walk.mjs
 //
@@ -57,9 +57,9 @@ try {
   };
 
   await page.eval("location.hash = 'settings/scep'");
-  await page.wait("/No SCEP profiles/.test(document.querySelector('#main').textContent)", 'the empty list');
+  await page.wait("/No profiles/.test(document.querySelector('#main').textContent)", 'the empty list');
   await both('scep-empty');
-  await page.clickText('New SCEP profile', '#main');
+  await page.clickText('New profile', '#main');
   await page.wait("document.querySelector('#scep-profile')", 'the profile form');
   await both('scep-new');
   await page.click('#scep-profile-submit');
@@ -94,7 +94,7 @@ try {
   const saved = await must('GET', '/api/v1/scep-profiles/' + id);
   check('edit: the server holds the new policy', saved.authorization === 'static' && saved.names.subject.O[0] === 'Example' && saved.validityDays > 0, JSON.stringify(saved));
 
-  const row = { id: 'q', transactionId: 't', renewal: false, names: ['printer01.printers.example.test'], identity: { subject: [{ type: 'CN', value: 'printer01.printers.example.test' }] },
+  const row = { id: 'q', transactionId: 't', renewal: false, names: ['printer01.printers.example.test'], identity: { sans: [] }, subject: [{ type: 'CN', value: 'printer01.printers.example.test' }],
     keyType: 'rsa-2048', keySha256: '9f2c'.repeat(16), revoked: false, createdAt: '2026-12-22T08:00:00Z', updatedAt: '2026-12-22T08:00:00Z' };
   await page.rules([{ match: (url) => url.endsWith('/requests'), fulfill: { body: { requests: [
     { ...row, state: 'pending' },
@@ -158,6 +158,32 @@ try {
   await page.wait("document.querySelector('#close-scep-check')", 'the result of the check');
   await page.shot('scep-intune-check', { viewport: true });
   await page.click('#close-scep-check');
+
+  await page.eval("location.hash = 'settings/scep/new'");
+  await page.wait("document.querySelector('#scep-profile-protocol-est')", 'the choice of the protocol');
+  await page.check('#scep-profile-protocol-est');
+  await page.wait("!document.querySelector('#scep-profile-authorization') && document.querySelector('#scep-profile-estKeyTypes, [data-field=estKeyTypes]')", 'the fields for EST');
+  await choose('Device issuing CA');
+  await page.fill('#scep-profile-name', 'Access switches');
+  await page.fill('#scep-profile-dns', '*.switches.example.test');
+  await both('est-new');
+  await page.click('#scep-profile-submit');
+  await page.wait("/EST URL/.test(document.querySelector('#main').textContent)", 'the EST profile', 8000);
+  await page.click('[data-action=new-scep-challenge]');
+  await page.click('#scep-challenge-submit');
+  check('EST: a secret for one device needs its names', /attention|names of the device/.test(await page.text('#scep-challenge-form')));
+  await page.fill('#scep-challenge-maxUses', '25');
+  await page.shot('est-secret-form', { viewport: true });
+  await page.click('#scep-challenge-submit');
+  await page.wait("document.querySelector('#scep-challenge-value')?.textContent", 'the enrollment secret');
+  await page.shot('est-secret-shown', { viewport: true });
+  await page.click('#close-scep-challenge');
+  await page.wait("/0 of 25/.test(document.querySelector('#main').textContent)", 'the list of secrets');
+  await page.eval("document.querySelectorAll('details').forEach(d => d.open = true)");
+  await both('est-profile');
+  await page.eval("location.hash = 'settings/scep'");
+  await page.wait("/Access switches/.test(document.querySelector('#main').textContent)", 'the list with both protocols');
+  await both('est-list');
   check('no browser errors', page.problems.length === 0, page.problems.join(' | '));
 } catch (error) {
   failures++;

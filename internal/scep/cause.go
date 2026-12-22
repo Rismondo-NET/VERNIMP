@@ -15,7 +15,8 @@ const (
 	causeKeyType         = "key_type"
 	causeCA              = "ca_request"
 	causeExtension       = "extension"
-	causeSubject         = "subject"
+	causeSubject         = "subject" // or subject:FIELD for a value that the profile does not allow
+	causeSubjectField    = "subject_field"
 	causeSAN             = "alternative_names"
 	causeNoName          = "no_name"
 	causeName            = "name"
@@ -26,11 +27,13 @@ const (
 	causeTransaction     = "transaction"
 	causeUnknownSigner   = "unknown_certificate"
 	causeRevoked         = "revoked"
+	causeRevocationOpen  = "revocation_open"
 	causeExpired         = "expired"
 	causeReplaced        = "replaced"
 	causeRenewalOff      = "renewal_off"
 	causeTooEarly        = "renewal_early"
 	causeRenewalName     = "renewal_name"
+	causeOpenName        = "open_name"
 	causeLimit           = "limit"
 	causeQueue           = "queue_full"
 	causeGrant           = "grant"
@@ -44,18 +47,28 @@ const (
 	causeIntuneSetup     = "intune_setup"
 	causeIntuneReport    = "intune_report"
 	causeOrder           = "acme_order"
+	causeBinding         = "channel_binding"
 )
+
+// causeKind is a cause without the detail after the colon.
+func causeKind(cause string) string {
+	kind, _, _ := strings.Cut(cause, ":")
+	return kind
+}
 
 // causeText is the sentence an operator reads.
 func causeText(cause string) string {
 	if code, ok := strings.CutPrefix(cause, causeIntune+":"); ok {
 		return intuneText(code)
 	}
+	if field, ok := strings.CutPrefix(cause, causeSubject+":"); ok {
+		return "The profile does not allow the value of the subject field " + field + " in the request. Remove the field on the device, or allow the value: edit the profile and add it under Advanced, Other subject fields."
+	}
 	switch cause {
 	case "":
 		return ""
 	case causeAlgorithm:
-		return "The device used an algorithm that is not accepted. Set it to AES and SHA-256."
+		return "The device used an algorithm that is not accepted. Set it to SHA-256, and for SCEP also to AES."
 	case causeSignature:
 		return "A signature in the request could not be verified."
 	case causeClock:
@@ -75,7 +88,9 @@ func causeText(cause string) string {
 	case causeExtension:
 		return "The request contains a critical extension that is not supported."
 	case causeSubject:
-		return "A subject field or its value is not allowed by this profile."
+		return "A subject field is empty, too long or malformed, or this profile does not allow its value."
+	case causeSubjectField:
+		return "The request contains a subject field that VERNIMP does not know. A profile can allow " + strings.Join(subjectFields, ", ") + ". Remove any other field on the device."
 	case causeSAN:
 		return "The request contains an alternative name that is malformed, a wildcard or of an unsupported kind."
 	case causeNoName:
@@ -83,19 +98,21 @@ func causeText(cause string) string {
 	case causeName:
 		return "A requested name is not allowed by this profile."
 	case causeChallenge:
-		return "The challenge password is missing or wrong."
+		return "The challenge or enrollment secret is missing or wrong."
 	case causeChallengeUsed:
-		return "The one-time challenge was already used, was revoked or has expired."
+		return "The challenge or enrollment secret was already used, was revoked or has expired."
 	case causeChallengeName:
-		return "The one-time challenge was created for other names."
+		return "The challenge or enrollment secret was created for other names."
 	case causeChallengeUnused:
 		return "The request contains a challenge password. It would be sent to the public CA, so remove it on the device."
 	case causeTransaction:
 		return "The transaction ID already belongs to a request with another key."
 	case causeUnknownSigner:
-		return "The renewal was not signed with a certificate issued by this profile."
+		return "The renewal did not use a certificate issued by this profile."
 	case causeRevoked:
-		return "The certificate or its key was revoked. The device needs a new key and a new enrollment."
+		return "The certificate, its key or a certificate it was renewed from was revoked. The device needs a new key and a new enrollment."
+	case causeRevocationOpen:
+		return "The public CA has not confirmed yet whether this certificate or one it was renewed from is revoked. The device can renew only if the CA refuses the revocation."
 	case causeExpired:
 		return "The certificate to renew has expired. The device must enroll again."
 	case causeReplaced:
@@ -106,6 +123,8 @@ func causeText(cause string) string {
 		return "The certificate is not yet in its renewal window."
 	case causeRenewalName:
 		return "The renewal asks for other names than the existing certificate has."
+	case causeOpenName:
+		return "The device already waits for a certificate with other names for the same key."
 	case causeLimit:
 		return "The hourly limit of this profile was reached."
 	case causeQueue:
@@ -129,7 +148,9 @@ func causeText(cause string) string {
 	case causeIntuneReport:
 		return "Intune did not accept the report about this certificate, so the device did not receive it. Revoke the certificate."
 	case causeOrder:
-		return "The public CA did not issue the certificate. Open the certificate for the order details."
+		return "The public CA did not issue the certificate. Open the certificate for the order details. If the device asks again, VERNIMP places the next order after an hour at the earliest, and after each further refusal later, up to a day."
+	case causeBinding:
+		return "The challenge password in the request does not belong to this TLS connection. Leave it out, and connect without a proxy that ends TLS."
 	default:
 		return "The request was refused."
 	}

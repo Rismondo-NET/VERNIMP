@@ -262,11 +262,11 @@ api:POST /api/v1/acme-profiles/{id}/accounts/{account}/deactivate
 api:POST /api/v1/acme-profiles/{id}/accounts/{account}/renew-grant
 api:GET /api/v1/acme-profiles/{id}/orders
 `},
-	{step: "sources", mode: "linked", evidence: "['SCEP profiles', '#settings/scep']", items: `
+	{step: "sources", mode: "linked", evidence: "['SCEP and EST profiles', '#settings/scep']", items: `
 api:GET /api/v1/scep-profiles
 api:POST /api/v1/scep-profiles
 `},
-	{step: "excluded", reason: "Challenges, approvals, the Intune app certificate and the production grant belong to one SCEP profile and its devices. Manage them on the page of the profile after setup.", items: `
+	{step: "excluded", reason: "Challenges, enrollment secrets, approvals, the Intune app certificate and the production grant belong to one SCEP or EST profile and its devices. Manage them on the page of the profile after setup.", items: `
 api:GET /api/v1/scep-profiles/{id}
 api:PUT /api/v1/scep-profiles/{id}
 api:DELETE /api/v1/scep-profiles/{id}
@@ -793,6 +793,7 @@ host-config:brand_dir
 host-config:database
 host-config:disable_unassigned_worker_adoption
 host-config:disable_worker_adoption
+host-config:est_listen
 host-config:http_validation_listen
 host-config:listen
 host-config:service_user

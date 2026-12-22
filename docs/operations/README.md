@@ -16,6 +16,7 @@ The server configuration on a managed installation is `/etc/vernimp/vernimpd.jso
 | `dns_resolvers` | Configure trusted resolvers as `host:port` that see public DNS. Public endpoint checks require them and reject disallowed answers. Verify split DNS before your first order. |
 | `issuing_ca_trust_anchors` | Identify the issuing roots that qualify for lab or staging. Check the actual issuer chain before trusting an internal CA. |
 | `worker_listen` | Enable a separate HTTPS listener if you use agents. Include the listener name in the server certificate. |
+| `est_listen` | Let devices enroll and renew through EST on this address. Empty is off. Devices must reach it without a proxy that ends TLS. See the [runbook](../RUNBOOK.md#enroll-devices-through-est). |
 | `http_validation_listen`, `tls_validation_listen` | Let this server answer a CA for HTTP-01 (port 80) or TLS-ALPN-01 (port 443). Empty is off. These addresses are public and serve validation answers only. See the [runbook](../RUNBOOK.md#validate-names-without-dns-http-01-and-tls-alpn-01). |
 | `disable_worker_adoption` | Set to `true` if every new host must present an enrollment code. |
 | `disable_unassigned_worker_adoption` | Set to `true` to refuse code-free requests from source addresses that belong to no configured environment. Adoption from configured device networks is unaffected. An adopted unassigned address admits only that host's worker channel. It never extends what the server may probe. |

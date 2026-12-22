@@ -62,6 +62,7 @@ func TestAReplacedCertificateDoesNotRenewAgain(t *testing.T) {
 
 	// Requests at the same time do not get one certificate each.
 	w.clk.StepBack(21 * 24 * time.Hour)
+	twin.challenge = ""
 	var raw [][]byte
 	for i := range 4 {
 		twin.signer, twin.signerKey = twinFirst.cert, deviceKey(t, 4)

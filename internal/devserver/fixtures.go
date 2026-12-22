@@ -275,7 +275,7 @@ func (s *Server) startRestored(ctx context.Context) (string, error) {
 	// The worker channel is built from the setting (and Run would bind it, so the setting is cleared again
 	// below): the restored instance holds the hosts of the backup, which the restore suspends. Nothing
 	// listens for them here.
-	cfg.BootstrapTokenFile, cfg.WorkerListen = "", "127.0.0.1:0"
+	cfg.BootstrapTokenFile, cfg.WorkerListen, cfg.ESTListen = "", "127.0.0.1:0", ""
 	_, err = s.app.Service.As(fixtureAdmin).Restore(ctx, backup.RestoreOptions{
 		Database: cfg.Database, From: filepath.Join(s.tmp, "backups", record.Name), KEKFile: cfg.KEKFile, Clock: s.clk,
 	})

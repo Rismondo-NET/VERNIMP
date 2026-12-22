@@ -16,10 +16,10 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
-// EnableSCEP starts the registration authority. publish and withdraw keep the
+// EnableSCEP starts the server for SCEP and EST profiles. publish and withdraw keep the
 // platform route to a tenant cell and are nil on a combined installation.
 func (s *Service) EnableSCEP(origin string, grantWarningDays int, publish, withdraw func(context.Context, string) error) error {
-	opts := scep.Options{Origin: origin, HTTPOrigin: s.IssuingCA.PublicationOrigin, WorkHeld: s.UpdatePending, Log: s.Log,
+	opts := scep.Options{Origin: origin, HTTPOrigin: s.IssuingCA.PublicationOrigin, ESTOrigin: s.ESTOrigin, WorkHeld: s.UpdatePending, Log: s.Log,
 		GrantWarningDays: func() int { return grantWarningDays }, Publish: publish, Withdraw: withdraw, Orders: scepOrders{s}, Intune: s.Intune}
 	if opts.Intune == nil {
 		opts.Intune = &intune.Client{Guard: s.Guard, Clock: s.Clock}
@@ -49,7 +49,7 @@ func (o scepOrders) Place(ctx context.Context, tx *sql.Tx, order scep.Order) (st
 	}
 	job, created, err := o.s.Engine.SubmitTx(ctx, tx, engine.JobSpec{
 		Kind: acme.Kind, IdempotencyKey: "scep:" + order.Request, SubjectType: "certificate", SubjectID: order.Certificate.ID,
-		LockKey: "certificate:" + order.Certificate.ID, Actor: "scep:" + order.Profile,
+		LockKey: "certificate:" + order.Certificate.ID, Actor: order.Actor,
 		Params: map[string]string{acme.ParamCertificate: order.Certificate.ID, "action": approval.ActionIssue, issueSourceParam: store.CASourceACME,
 			approval.SCEPProfileParam: order.Profile, "after_version": after},
 		// The registration authority has checked the grant in this transaction.
@@ -57,7 +57,7 @@ func (o scepOrders) Place(ctx context.Context, tx *sql.Tx, order scep.Order) (st
 		Admit: func(context.Context, *sql.Tx, string) (string, error) { return order.Grant, nil },
 	})
 	if err == nil && !created {
-		err = errors.New("the order of this SCEP request already exists")
+		err = errors.New("the order of this request already exists")
 	}
 	return job.ID, err
 }
@@ -98,7 +98,7 @@ func (o scepOrders) Result(ctx context.Context, tx *sql.Tx, id string) (string, 
 		if open, err := o.s.uncollectedOrder(ctx, tx, job); err != nil || open {
 			return "", false, err
 		}
-		return "", true, o.s.Engine.CancelIn(ctx, tx, id, "system", "the SCEP request was refused; the device has to ask again")
+		return "", true, o.s.Engine.CancelIn(ctx, tx, id, "system", "the request of the device was refused; it has to ask again")
 	}
 	return "", false, nil
 }
@@ -212,11 +212,11 @@ func (a Acting) SCEPChallenges(ctx context.Context, id string) ([]scep.Challenge
 	return a.s.SCEP.Challenges(ctx, id)
 }
 
-func (a Acting) CreateSCEPChallenge(ctx context.Context, id string, names []string, life time.Duration) (scep.Challenge, vault.Secret, error) {
+func (a Acting) CreateSCEPChallenge(ctx context.Context, id string, names []string, uses int, life time.Duration) (scep.Challenge, vault.Secret, error) {
 	if err := a.scepAccess(ctx, authz.ManageEnrollment, true); err != nil {
 		return scep.Challenge{}, vault.Secret{}, err
 	}
-	c, secret, err := a.s.SCEP.CreateChallenge(ctx, a.who.ID, id, names, life)
+	c, secret, err := a.s.SCEP.CreateChallenge(ctx, a.who.ID, id, names, uses, life)
 	return c, secret, scepError(err)
 }
 

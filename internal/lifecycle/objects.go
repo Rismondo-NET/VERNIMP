@@ -82,6 +82,7 @@ type Service struct {
 	IssuingCA     *issuingca.Authority
 	Enrollment    *acmeserver.Server
 	SCEP          *scep.Server
+	ESTOrigin     string         // HTTPS address of the EST listener, empty when it is off
 	Intune        *intune.Client // nil: the public cloud, reached through Guard
 	Deployer      *deploy.Deployer
 	Adapters      *adapters.Registry

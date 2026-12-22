@@ -27,7 +27,9 @@ func (s *Server) Sweep(ctx context.Context) error {
 	}
 	errs := []error{s.settle(ctx, "")}
 	for _, p := range profiles {
-		errs = append(errs, s.renewRA(ctx, p))
+		if p.Protocol == ProtocolSCEP {
+			errs = append(errs, s.renewRA(ctx, p))
+		}
 	}
 	errs = append(errs, s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
 		if err := s.dropRetired(ctx, tx); err != nil {
@@ -123,9 +125,9 @@ func (s *Server) warnGrant(ctx context.Context, tx *sql.Tx, p Profile) error {
 		p.GrantExpiresAt.After(s.now().Add(time.Duration(days)*24*time.Hour)) {
 		return s.ca.Audit.CloseAlert(ctx, tx, "scep_profile", p.ID, grantCondition)
 	}
-	message := "SCEP enrollment grant expires " + p.GrantExpiresAt.UTC().Format(time.RFC3339)
+	message := p.Label() + " enrollment grant expires " + p.GrantExpiresAt.UTC().Format(time.RFC3339)
 	if p.GrantState == approval.StateExpired {
-		message = "SCEP enrollment grant expired " + p.GrantExpiresAt.UTC().Format(time.RFC3339)
+		message = p.Label() + " enrollment grant expired " + p.GrantExpiresAt.UTC().Format(time.RFC3339)
 	}
 	var unchanged bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM alerts WHERE object_type='scep_profile' AND object_id=? AND condition=? AND state='open' AND message=?)`,

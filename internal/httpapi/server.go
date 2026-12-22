@@ -88,7 +88,7 @@ type Server struct {
 	Clock      clock.Clock
 	Limits     Limits
 	Enrollment http.Handler // RFC 8555 listener on the console TLS port
-	SCEP       *scep.Server // RFC 8894 on the same port
+	SCEP       *scep.Server // RFC 8894 on the same port, and RFC 7030 on the EST listener
 	// InternalCA is the installation's own CA, when it has one: its certificate
 	// is public (GET /api/v1/internal-ca) and its fingerprint is in the health
 	// answer. Nothing of its key is reachable through this interface.
@@ -242,7 +242,11 @@ func Routes() []Route {
 	}
 	out = append(out,
 		Route{http.MethodGet, "/scep/{profile}", scopeTenant, viaSCEPProfile},
-		Route{http.MethodPost, "/scep/{profile}", scopeTenant, viaSCEPProfile})
+		Route{http.MethodPost, "/scep/{profile}", scopeTenant, viaSCEPProfile},
+		Route{http.MethodGet, "/.well-known/est/{profile}/cacerts", scopeTenant, viaESTProfile},
+		Route{http.MethodGet, "/.well-known/est/{profile}/csrattrs", scopeTenant, viaESTProfile},
+		Route{http.MethodPost, "/.well-known/est/{profile}/simpleenroll", scopeTenant, viaESTProfile},
+		Route{http.MethodPost, "/.well-known/est/{profile}/simplereenroll", scopeTenant, viaESTProfile})
 	for _, d := range workerDownloads {
 		out = append(out, Route{http.MethodGet, workerPrefix + d.path + "{version}", d.route.scope, d.route.via})
 	}
@@ -537,6 +541,19 @@ var causeBundle, causeBundleModified = web.MustCauseBundle()
 // muxes, so no console path can shadow an API path.
 func (s *Server) Handler() http.Handler {
 	return s.wrapRequest(s.consoleHandler())
+}
+
+// ESTHandler answers the EST listener of internal/app. The console has no EST
+// addresses, because it does not ask for client certificates.
+func (s *Server) ESTHandler() http.Handler {
+	return s.wrapRequest(s.secure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := s.SCEPFor(r)
+		if server == nil {
+			scep.Missing(w)
+			return
+		}
+		server.ServeEST(w, r)
+	})))
 }
 
 func (s *Server) wrapRequest(h http.Handler) http.Handler {

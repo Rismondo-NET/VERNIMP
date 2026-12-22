@@ -23,9 +23,14 @@ import (
 
 func (w *world) revoke(version string) {
 	w.t.Helper()
+	w.revokeFor(version, 1)
+}
+
+func (w *world) revokeFor(version string, reason int) {
+	w.t.Helper()
 	target, err := store.GetIssuingRevocationTarget(w.ctx, w.s.db(), version)
 	w.ok(err)
-	w.ok(store.RecordIssuingRevocation(w.ctx, w.s.db(), store.IssuingRevocation{IssuingRevocationTarget: target, ReasonCode: 1, Revoked: w.clk.Now()}))
+	w.ok(store.RecordIssuingRevocation(w.ctx, w.s.db(), store.IssuingRevocation{IssuingRevocationTarget: target, ReasonCode: reason, Revoked: w.clk.Now()}))
 }
 
 func (w *world) version(cert *x509.Certificate) store.Version {
@@ -94,7 +99,7 @@ func TestRenewalWithTheExistingCertificate(t *testing.T) {
 	late := e.enroll()
 	w.clk.Advance(201 * 24 * time.Hour)
 	e.renewal(late.cert, 5)
-	e.id = "too late"
+	e.id, e.challenge = "too late", ""
 	e.wantRefusal(e.send(e.message(wire.RenewalReq, e.csr(), wrapping{})), wire.BadCertID, causeExpired)
 	// After expiry the device enrolls again with the challenge and its old key.
 	e.key = deviceKey(t, 4)
@@ -173,7 +178,7 @@ func TestRenewalCanBeSwitchedOffAndStaysInItsProfile(t *testing.T) {
 	first := d.enroll()
 	w.clk.Advance(25 * 24 * time.Hour)
 	d.renewal(first.cert, 2)
-	d.id = "renewal"
+	d.id, d.challenge = "renewal", ""
 	d.wantRefusal(d.send(d.message(wire.RenewalReq, d.csr(), wrapping{})), wire.BadRequest, causeRenewalOff)
 	other, _ := w.profile("Target", AuthStatic, nil)
 	d.profile, d.ra = other, w.caCerts(other)
@@ -344,6 +349,7 @@ func TestIssuingCAStaysTheOuterLimit(t *testing.T) {
 	for name, change := range map[string]func(*ProfileInput){
 		"validity":     func(in *ProfileInput) { in.ValidityDays = 41 },
 		"common names": func(*ProfileInput) {},
+		"email field":  func(in *ProfileInput) { in.Names.Subject = map[string][]string{"EMAILADDRESS": {"*"}} },
 		"no names":     func(in *ProfileInput) { in.Names = Names{} },
 		"static key":   func(in *ProfileInput) { in.KeyTypes = []string{"ecdsa-p256"} },
 		"usage":        func(in *ProfileInput) { in.ExtendedUsage = []string{"code_signing"} },

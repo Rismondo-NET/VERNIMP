@@ -541,7 +541,7 @@ func ProductionObjects(ctx context.Context, q store.Querier, sc Scope) ([]string
 	if err := check("acmes_profiles", "ACME profile", sc.ACMEProfile); err != nil {
 		return nil, err
 	}
-	if err := check("scep_profiles", "SCEP profile", sc.SCEPProfile); err != nil {
+	if err := check("scep_profiles", "SCEP or EST profile", sc.SCEPProfile); err != nil {
 		return nil, err
 	}
 	if sc.CAProduction && sc.CAProfile != "" {
@@ -1073,7 +1073,7 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 		// No other approval stands in for the grant.
 		id, err := s.checkSCEPOrder(ctx, q, job, sc)
 		if errors.Is(err, ErrUnavailable) {
-			return "", missing("the SCEP profile is off, has no enrollment grant or no longer allows this certificate")
+			return "", missing("the enrollment profile is off, has no enrollment grant or no longer allows this certificate")
 		}
 		return id, err
 	}
@@ -1260,7 +1260,7 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 		return a, invalid("approve enrollment credentials and profile activation from a console session")
 	}
 	if IsMCP(ctx) && in.Action == ActionSCEPGrant {
-		return a, invalid("approve a SCEP enrollment grant from a console session")
+		return a, invalid("approve a SCEP or EST enrollment grant from a console session")
 	}
 	if len(a.Reason) > 500 {
 		return a, invalid("the reason is at most 500 characters")
@@ -1412,7 +1412,7 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 				return invalid("this ACME approval must name one enrollment profile")
 			}
 			if in.Action == ActionSCEPGrant && (len(a.Objects) != 1 || a.Objects[0].Type != "scep_profile") {
-				return invalid("this approval must name one SCEP profile")
+				return invalid("this approval must name one SCEP or EST profile")
 			}
 			if in.Action == ActionACMERenewGrant {
 				var profile, account string

@@ -3,6 +3,7 @@ package e2e_test
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"fmt"
 	"net/http"
 	"strings"
@@ -76,8 +77,8 @@ func TestSCEPPublicCAIssuesForTheKeyOfTheDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fresh := admin.must(201, "POST", path+"/challenges", map[string]any{"names": []string{"printer.lab.example.test"}})["challenge"].(string)
-	if reply := device.send(wire.RenewalReq, next, "printer.lab.example.test", fresh); reply.PKIStatus != wire.FAILURE {
+	other := admin.must(201, "POST", path+"/challenges", map[string]any{"names": []string{"scanner.lab.example.test"}})["challenge"].(string)
+	if reply := device.send(wire.RenewalReq, next, "printer.lab.example.test", other); reply.PKIStatus != wire.FAILURE {
 		t.Fatal("an unused challenge was forwarded to the public CA")
 	}
 	if reply := device.send(wire.RenewalReq, next, "printer.lab.example.test", ""); reply.PKIStatus != wire.PENDING {
@@ -123,6 +124,55 @@ func TestSCEPPublicCAIssuesForTheKeyOfTheDevice(t *testing.T) {
 	}
 	if reply := device.send(wire.RenewalReq, third, "printer.lab.example.test", ""); reply.PKIStatus != wire.FAILURE {
 		t.Fatalf("a revoked certificate renews: %v", reply.PKIStatus)
+	}
+}
+
+// certmonger keeps its key and its request, signs with the certificate it has
+// and polls. It also wants to know the CA of its certificate.
+func TestSCEPPublicCACompleteLifeWithTheSameKey(t *testing.T) {
+	w, admin := publicSCEP(t)
+	created := admin.must(201, "POST", scepProfiles, publicBody(w, "Public servers", "one_time"))
+	const name = "server.lab.example.test"
+	challenge := admin.must(201, "POST", scepProfiles+"/"+created["id"].(string)+"/challenges", map[string]any{"names": []string{name}})["challenge"].(string)
+	d := newSCEPDevice(w, created["url"].(string))
+	want := func(what string, reply *wire.PKIMessage, status wire.PKIStatus, orders int) *x509.Certificate {
+		t.Helper()
+		if n := w.ca.Requests(pebbletest.PathNewOrder); reply.PKIStatus != status || n != orders {
+			t.Fatalf("%s: answer %v with %d orders, want %v with %d\n%s", what, reply.PKIStatus, n, status, orders, w.jobs())
+		}
+		return reply.Certificate
+	}
+	poll := func() *wire.PKIMessage { return d.send(wire.CertPoll, d.key, name, "") }
+	if n := len(d.authority()); n != 1 {
+		t.Fatalf("%d CA certificates before the first order", n)
+	}
+	want("enrollment", d.enroll(name, challenge), wire.PENDING, 0)
+	w.drive()
+	first := want("poll", poll(), wire.SUCCESS, 1)
+	d.cert = first
+	if certs := d.authority(); len(certs) < 2 || certs[0].IsCA || first.CheckSignatureFrom(certs[1]) != nil {
+		t.Fatalf("%d CA certificates without the issuer of the certificate", len(certs))
+	}
+
+	w.ca.Inject(refusedByCA)
+	want("renewal", d.enroll(name, challenge), wire.PENDING, 1)
+	want("poll of the renewal", poll(), wire.PENDING, 1)
+	w.drive()
+	want("poll of the refused renewal", poll(), wire.FAILURE, 2)
+	want("refused renewal", d.enroll(name, challenge), wire.FAILURE, 2)
+	w.ca.ClearFaults()
+	w.clk.Advance(61 * time.Minute)
+	want("renewal after the wait", d.enroll(name, challenge), wire.PENDING, 2)
+	w.drive()
+	second := want("poll of the next order", poll(), wire.SUCCESS, 3)
+	if second.Equal(first) || !second.PublicKey.(*rsa.PublicKey).Equal(d.key.Public()) {
+		t.Fatal("the renewal returned the old certificate")
+	}
+	d.cert = second
+	want("next renewal", d.enroll(name, challenge), wire.PENDING, 3)
+	w.drive()
+	if third := want("poll of the next renewal", poll(), wire.SUCCESS, 4); third.Equal(second) {
+		t.Fatal("the next renewal returned the old certificate")
 	}
 }
 
@@ -305,7 +355,7 @@ func TestSCEPPublicCAOrderFollowsTheProfile(t *testing.T) {
 		}
 		w.exec("UPDATE ca_profiles SET environment='lab' WHERE id=?", w.caID)
 		if i > 0 {
-			if out := admin.must(409, "POST", "/api/v1/jobs/"+job.ID+"/retry", nil); !strings.Contains(fmt.Sprint(out), "SCEP profile is off") {
+			if out := admin.must(409, "POST", "/api/v1/jobs/"+job.ID+"/retry", nil); !strings.Contains(fmt.Sprint(out), "enrollment profile is off") {
 				t.Fatalf("step %d: %v", i, out)
 			}
 		}

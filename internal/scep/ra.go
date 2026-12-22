@@ -33,6 +33,15 @@ func newRAKey() (*rsa.PrivateKey, error) {
 	return private, nil
 }
 
+// prepareRA makes the key of a registration authority before the write
+// transaction, because an RSA key takes long. EST has no such authority: nil.
+func (s *Server) prepareRA(protocol string) (*rsa.PrivateKey, error) {
+	if protocol == ProtocolEST {
+		return nil, nil
+	}
+	return newRAKey()
+}
+
 // installRA makes key the current registration authority. The previous one keeps
 // decrypting until its certificate expires, for devices that cached it.
 func (s *Server) installRA(ctx context.Context, tx *sql.Tx, actor, profile string, ca store.CAProfile, key *rsa.PrivateKey) error {

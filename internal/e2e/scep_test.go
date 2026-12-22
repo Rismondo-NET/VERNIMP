@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -177,6 +178,10 @@ func exerciseSCEP(t *testing.T) *world {
 	if reply.PKIStatus != wire.SUCCESS || !slices.Equal(reply.Certificate.DNSNames, []string{"printer.lab.example.test"}) {
 		t.Fatalf("enrollment answers %v %v", reply.PKIStatus, reply.FailInfo)
 	}
+	// Windows and others refuse a certificate that is not valid yet by their own clock.
+	if c := reply.Certificate; !c.NotBefore.Equal(w.clk.Now().UTC().Truncate(time.Second).Add(-5*time.Minute)) || c.NotAfter.Sub(c.NotBefore) != 30*24*time.Hour {
+		t.Fatalf("valid from %v to %v at %v", c.NotBefore, c.NotAfter, w.clk.Now())
+	}
 	history := objects(viewer.must(200, "GET", path+"/requests", nil)["requests"])
 	if len(history) != 2 || history[0]["state"] != "issued" || history[1]["cause"] != "challenge" || !strings.Contains(history[1]["message"].(string), "challenge") {
 		t.Fatalf("history = %v", history)
@@ -288,6 +293,19 @@ func exerciseSCEPGrant(t *testing.T) *world {
 	question := admin.must(200, "POST", "/api/v1/approvals/preview", map[string]any{"action": "scep_grant_create", "scepProfileId": profile})
 	if question["production"] != true || question["required"] != "single_use" {
 		t.Fatalf("preview = %v", question)
+	}
+	// The console finds the profile by the words in front of its ID.
+	script, err := os.ReadFile("../../web/static/approvals.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := false
+	for _, object := range question["productionObjects"].([]any) {
+		label, found := strings.CutSuffix(object.(string), " "+profile)
+		named = named || found && strings.Contains(string(script), "['"+label+"', 'scep_profile']")
+	}
+	if !named {
+		t.Fatalf("the console has no label for %v", question["productionObjects"])
 	}
 	approval := map[string]any{"kind": "single_use", "action": "scep_grant_create", "reason": "printers of the test site",
 		"objects": []map[string]any{{"type": "scep_profile", "id": profile}}}

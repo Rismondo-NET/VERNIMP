@@ -3,16 +3,20 @@ package devserver
 import (
 	"context"
 	"errors"
+	"net"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 )
 
-// useDirectory wires the bound local origin for stand-in sign-in and for ACME
-// and SCEP enrollment. Network validation has no configured resolvers here.
+// useDirectory wires the bound local origin for stand-in sign-in and for ACME,
+// SCEP and EST enrollment. Network validation has no configured resolvers here.
 func (s *Server) useDirectory(a *app.App, address string) error {
 	origin := "https://" + address
 	a.API.Enrollment = a.Service.EnableEnrollment(origin, nil, 0)
+	if a.Config.ESTListen != "" {
+		a.Service.ESTOrigin = "https://" + a.Config.ESTListen
+	}
 	if err := a.Service.EnableSCEP(origin, 0, nil, nil); err != nil {
 		return err
 	}
@@ -22,6 +26,16 @@ func (s *Server) useDirectory(a *app.App, address string) error {
 	a.API.SignIn.RedirectURI = redirect
 	s.directory.RegisterRedirect(redirect)
 	return nil
+}
+
+// freeLoopbackAddress finds a port for a listener that the application opens
+// itself from its configuration.
+func freeLoopbackAddress() (string, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	return l.Addr().String(), l.Close()
 }
 
 // registerSignInCertificate does what an administrator does on the app

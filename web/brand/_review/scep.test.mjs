@@ -45,10 +45,10 @@ test('the profile page gives the address, the fingerprint and instructions, and 
 
 test('the history shows outcome and cause, and offers only fitting actions', () => {
   const { V } = load();
-  const refused = { ...request, id: 'q_2', state: 'refused', certificateId: '', message: 'The challenge password is missing or wrong.' };
+  const refused = { ...request, id: 'q_2', state: 'refused', certificateId: '', message: 'The challenge or enrollment secret is missing or wrong.' };
   const pending = { ...request, id: 'q_3', state: 'pending', certificateId: '' };
   const out = page(V, { requests: [pending, request, refused] });
-  assert.match(out, /The challenge password is missing or wrong\./);
+  assert.match(out, /The challenge or enrollment secret is missing or wrong\./);
   assert.match(out, /href="#certificates\/crt_1"/);
   assert.equal(out.match(/data-action="approve-scep-request"/g).length, 1);
   assert.equal(out.match(/data-action="revoke-scep-certificate"/g).length, 1);
@@ -129,7 +129,8 @@ test('the form sends one policy, keeps settings on edit and never keeps a challe
   const field = (name) => fields.find((f) => f.name === name);
   assert.deepEqual([...field('caId').options].map((o) => o.value), ['ca_1'], 'a public CA needs a DNS provider');
   assert.match(field('subject').validate(['X=1']), /Line 1/);
-  assert.equal(field('subject').validate(['O=Example', 'ou=Print room']), '');
+  assert.equal(field('subject').validate(['O=Example', 'ou=Print room', 'emailAddress=*@example.test', 'DC=example', 'uid=7', 'unstructuredName=*', 'unstructuredAddress=*']), '');
+  assert.match(field('subject').hint, /UNSTRUCTUREDADDRESS\. The certificate contains them/);
   assert.match(field('dns').validate([], { dns: [] }), /at least one/);
   const result = await form.onSubmit({ name: 'Printers', caId: 'ca_1', authorization: 'static', dns: ['*.example.test'], subject: ['O=Example', 'ou=A', 'OU=B'],
     keyTypes: ['rsa-2048'], keyUsage: 'ca', extendedKeyUsages: [], validityDays: null, renewalDays: null, maxPerHour: 60, allowRenewal: true, allowHttp: false }, { keyFor: () => 'k' });
@@ -181,4 +182,85 @@ test('the form asks for both Entra IDs with Intune only, and turning a profile o
   V.current.data = { profile: { ...intuneProfile, enabled: false }, ca: caProfiles[0] };
   await handlers.get('start-scep-profile')();
   assert.deepEqual(JSON.parse(JSON.stringify(sent.map((b) => b.intune || null))), [intune, null, intune]);
+});
+
+const estProfile = { ...profile, id: 'est_1', protocol: 'est', keyTypes: ['rsa-2048', 'ecdsa-p256'], url: 'https://pki.example.test:8444/.well-known/est/est_1' };
+const estValues = { name: 'Switches', protocol: 'est', caId: 'ca_1', dns: ['*.example.test'], keyUsage: 'ca', extendedKeyUsages: [], maxPerHour: 60, allowRenewal: true };
+
+test('the form offers EST only with a listener and says how to get one', () => {
+  const { V, forms } = load();
+  const form = (estAvailable) => {
+    V.views['settings-scep-new'].bind(null, { caProfiles, estAvailable }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+    return forms.at(-1);
+  };
+  const names = (fields) => fields.map((f) => f.name);
+  const without = form(false).fields({});
+  assert.ok(!names(without).includes('protocol'));
+  assert.match(without.find((f) => f.name === 'protocolInfo').hint, /est_listen/);
+  const spec = form(true);
+  assert.ok(spec.redrawOn.includes('protocol'));
+  assert.deepEqual([...spec.fields({}).find((f) => f.name === 'protocol').options].map((o) => o.value), ['scep', 'est']);
+  assert.ok(names(spec.fields({})).includes('allowHttp'));
+  const est = spec.fields({ protocol: 'est' });
+  for (const name of ['authorization', 'tenantId', 'clientId', 'allowHttp']) assert.ok(!names(est).includes(name), name);
+  assert.deepEqual([...est.find((f) => f.name === 'estKeyTypes').value], ['rsa-2048', 'rsa-3072', 'rsa-4096', 'ecdsa-p256', 'ecdsa-p384']);
+});
+
+test('an EST profile is sent with its own keys and without values typed for SCEP', async () => {
+  const sent = [];
+  const { V, forms, handlers } = load({ overrides: { toast() {} }, api: { createSCEPProfile: ({ body }) => { sent.push(body); return estProfile; }, updateSCEPProfile: ({ body }) => { sent.push(body); return estProfile; } } });
+  V.views['settings-scep-new'].bind(null, { caProfiles, estAvailable: true }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  await forms[0].onSubmit({ ...estValues, estKeyTypes: ['ecdsa-p256'], keyTypes: ['rsa-2048'], authorization: 'intune', ...intune, allowHttp: true }, { keyFor: () => 'k' });
+  const body = JSON.parse(JSON.stringify(sent[0]));
+  assert.deepEqual([body.protocol, body.authorization, body.keyTypes, body.allowHttp, body.intune], ['est', 'one_time', ['ecdsa-p256'], false, undefined]);
+  V.current.data = { profile: { ...estProfile, enabled: false }, ca: caProfiles[0] };
+  await handlers.get('start-scep-profile')();
+  assert.equal(sent[1].protocol, 'est', 'the protocol stays when a profile is turned on');
+});
+
+test('an EST profile shows its address, the secrets with their use and commands without the secret', () => {
+  const { V } = load();
+  const secrets = [{ id: 'sco_1', names: [], maxUses: 10, uses: 2, state: 'open', createdAt: '2027-01-01T00:00:00Z', expiresAt: '2027-01-02T00:00:00Z' },
+    { id: 'sco_2', names: ['switch01.example.test'], maxUses: 1, uses: 1, state: 'used', createdAt: '2027-01-01T00:00:00Z', expiresAt: '2027-01-02T00:00:00Z' }];
+  const out = page(V, { profile: estProfile, challenges: secrets });
+  assert.match(out, /EST URL/);
+  assert.match(out, /2 of 10/);
+  assert.match(out, /Every name of the profile/);
+  assert.match(out, /Used up/);
+  assert.equal(out.match(/revoke-scep-challenge/g).length, 1);
+  assert.match(out, /ec_paramgen_curve:P-256/);
+  assert.match(out, /read -rsp/, 'the shell asks for the secret');
+  assert.doesNotMatch(out, /--user|--fail/, 'the secret is no argument, and the helper reads the status itself');
+  assert.match(out, /EST=https:[^\n]*est_1\n/);
+  assert.match(out, /est simplereenroll device-new\.crt/);
+  assert.match(out, /device01\.example\.test/);
+  assert.doesNotMatch(out, /SCEP|One-time challenge|Plain HTTP|undefined|\[object/);
+  const viewer = page(load({ role: 'viewer' }).V, { profile: estProfile });
+  assert.doesNotMatch(viewer, /Enrollment secrets/);
+});
+
+test('without the listener an EST profile says what is missing', () => {
+  const { V } = load();
+  const out = page(V, { profile: { ...estProfile, status: 'listener_needed', url: undefined } });
+  assert.match(out, /Needs the EST listener/);
+  assert.match(out, /est_listen/);
+  assert.doesNotMatch(out, /EST URL|undefined/);
+});
+
+test('a secret for one device needs its names, a secret for several does not', async () => {
+  const sent = [];
+  const { V, forms, handlers } = load({ api: { createSCEPChallenge: ({ body }) => { sent.push(body); return { challenge: 'synthetic-secret' }; } } });
+  V.current.data = { profile: estProfile, ca: caProfiles[0] };
+  handlers.get('new-scep-challenge')();
+  const [form] = forms;
+  const field = form.fields.find((f) => f.name === 'names');
+  assert.match(field.validate([], { maxUses: '1' }), /Enter the names/);
+  assert.equal(field.validate([], { maxUses: '25' }), '');
+  assert.equal(field.validate(['switch01.example.test'], { maxUses: '1' }), '');
+  await form.onSubmit({ names: [], validMinutes: '1440', maxUses: 25 }, { keyFor: () => 'k' });
+  assert.deepEqual(JSON.parse(JSON.stringify(sent[0])), { names: [], validMinutes: 1440, maxUses: 25 });
+  V.current.data = { profile, ca: caProfiles[0] };
+  handlers.get('new-scep-challenge')();
+  await forms[1].onSubmit({ names: ['printer01.example.test'], validMinutes: '60' }, { keyFor: () => 'k' });
+  assert.equal(sent[1].maxUses, undefined, 'a SCEP challenge works once');
 });

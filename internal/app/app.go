@@ -83,6 +83,10 @@ type Config struct {
 	// They serve nothing else. Empty is off.
 	HTTPValidationListen string `json:"http_validation_listen,omitempty"`
 	TLSValidationListen  string `json:"tls_validation_listen,omitempty"`
+	// ESTListen is an optional address where devices enroll and renew through
+	// EST. Devices must reach it directly, because a client certificate only
+	// counts when the TLS connection ends in this server. Empty is off.
+	ESTListen string `json:"est_listen,omitempty"`
 	// Refuse code-free requests on installations that require prepared codes.
 	DisableWorkerAdoption bool `json:"disable_worker_adoption,omitempty"`
 	// Refuse code-free requests from source addresses in no configured
@@ -555,6 +559,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		Static: dirFS(cfg.StaticDir), Brand: dirFS(cfg.BrandDir), Clock: clk, PublicURL: publicURL, ConsoleNames: a.ConsoleNames}
 	a.API.RecoverAdmin = a.recoverer(keys.Vault, clk, platform.Auth).recover
 	svc.ConsoleDefaultURL, svc.ConsolePublicURL, svc.AgentConsoleOptions = defaultURL, publicURL, a.agentConsoleOptions
+	svc.ESTOrigin = estOrigin(cfg, publicURL)
 	svc.HostSettings = &lifecycle.HostSettings{
 		ConsoleListen: cfg.Listen, AgentListen: cfg.WorkerListen, AllowedHosts: append([]string{}, cfg.AllowedHosts...),
 		PublicAllowed: cfg.AllowPublicListen, FileTLS: cfg.TLSCert != "", TickSeconds: int(cfg.tickInterval() / time.Second),
@@ -922,6 +927,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	wg.Go(func() { scheduler.Run(ctx) })
 	wg.Go(func() { a.watchDisk(ctx) })
 	wg.Go(func() { a.serveValidation(ctx) })
+	wg.Go(func() { a.serveEST(ctx, requests) })
 	if a.updateGate != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); a.checkUpdates(ctx) }()

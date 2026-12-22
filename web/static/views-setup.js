@@ -277,6 +277,7 @@
         <ul class="spaced-list">
           <li><strong>Agents</strong> need a private <code>worker_listen</code> address. It starts disabled.</li>
           <li><strong>HTTP-01 and TLS-ALPN-01</strong> need <code>http_validation_listen</code> or <code>tls_validation_listen</code>, an address that the CA reaches on port 80 or 443. Both start disabled. DNS validation needs neither.</li>
+          <li><strong>EST</strong> needs <code>est_listen</code>, an address that devices reach directly. It starts disabled.</li>
           <li><strong>Staging DNS</strong> needs a test zone in <code>staging_zones</code>. No zones qualify by default.</li>
           <li><strong>Device access</strong> uses <code>lab_networks</code> or <code>staging_device_networks</code> for isolated targets. Empty lists allow no addresses. Production uses a separate approved scope.</li>
         </ul>
@@ -315,9 +316,9 @@
       ${V.views['settings-acme'] && section('4. Offer ACME enrollment',
         'If clients will request certificates from VERNIMP, configure an ACME server profile and its enrollment approvals.',
         links(['ACME server profiles', '#settings/acme']))}
-      ${V.views['settings-scep'] && section('5. Offer SCEP enrollment',
-        'If printers, network devices or managed clients will request certificates through SCEP, create a profile for them. It issues from an active VERNIMP CA, or from an ACME CA through a DNS provider.',
-        links(['SCEP profiles', '#settings/scep']))}`;
+      ${V.views['settings-scep'] && section('5. Offer SCEP or EST enrollment',
+        'If printers, network devices or managed clients will request certificates through SCEP or EST, create a profile for them. It issues from an active VERNIMP CA, or from an ACME CA through a DNS provider. EST also needs its own listener on the server.',
+        links(['SCEP and EST profiles', '#settings/scep']))}`;
   }
 
   function dns(values, results) {

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"testing/fstest"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/mcp"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep"
 )
 
 // classified is one inventory entry with what its classification is checked
@@ -44,6 +46,7 @@ var sourcePlace = map[routeSource]func(e classified) bool{
 	viaMCPToken:          func(e classified) bool { return e.path == "/mcp" },
 	viaACMEProfile:       func(e classified) bool { return strings.HasPrefix(e.path, "/acme/{profile}/") },
 	viaSCEPProfile:       func(e classified) bool { return e.path == "/scep/{profile}" },
+	viaESTProfile:        func(e classified) bool { return strings.HasPrefix(e.path, "/.well-known/est/{profile}/") },
 	viaIssuingCA:         func(e classified) bool { return strings.HasPrefix(e.path, "/pki/ca_{id}-") },
 }
 
@@ -86,10 +89,11 @@ func classProblem(e classified) string {
 }
 
 // tenantListener is true for the paths whose listener or protocol selects a
-// tenant from the request itself: the agent channel, ACME, SCEP, the plain /pki/
+// tenant from the request itself: the agent channel, ACME, SCEP, EST, the plain /pki/
 // files and MCP (its tools are checked at POST /mcp).
 func tenantListener(path string) bool {
 	return strings.HasPrefix(path, workerPrefix) || strings.HasPrefix(path, "/acme/") || strings.HasPrefix(path, "/scep/") ||
+		strings.HasPrefix(path, "/.well-known/est/") ||
 		strings.HasPrefix(path, "/pki/") || path == "/mcp"
 }
 
@@ -487,6 +491,13 @@ func TestRouteScopeCoversProtocolMounts(t *testing.T) {
 	for _, r := range Routes() {
 		if strings.HasPrefix(r.Path, workerPrefix) {
 			continue // the worker listener, TestRouteScopeCoversWorkerListener
+		}
+		if r.via == viaESTProfile {
+			// The EST listener, whose operations are tested in internal/scep.
+			if _, operation, ok := scep.SplitESTPath(&url.URL{Path: strings.Replace(r.Path, "{profile}", "est_1", 1)}); !ok || !strings.HasSuffix(r.Path, "/"+operation) {
+				t.Errorf("the EST listener does not know %s", r.Path)
+			}
+			continue
 		}
 		root, _, more := strings.Cut(strings.TrimPrefix(r.Path, "/"), "/")
 		if more {

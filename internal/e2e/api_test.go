@@ -449,8 +449,10 @@ var anyone = []string{
 	"POST /acme/{profile}/new-order", "POST /acme/{profile}/order/{id}", "POST /acme/{profile}/authz/{id}",
 	"POST /acme/{profile}/challenge/{id}", "POST /acme/{profile}/finalize/{id}", "POST /acme/{profile}/certificate/{id}",
 	"POST /acme/{profile}/revoke-cert", "POST /acme/{profile}/key-change",
-	// So does SCEP.
+	// So does SCEP, and EST on a listener of its own.
 	"GET /scep/{profile}", "POST /scep/{profile}",
+	"GET /.well-known/est/{profile}/cacerts", "GET /.well-known/est/{profile}/csrattrs",
+	"POST /.well-known/est/{profile}/simpleenroll", "POST /.well-known/est/{profile}/simplereenroll",
 }
 
 func TestAuthorizationMatrix(t *testing.T) {
