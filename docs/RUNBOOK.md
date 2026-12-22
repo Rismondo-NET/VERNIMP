@@ -1396,6 +1396,19 @@ Overview shows the next step for the first delivery from the current inventory. 
 
 **Settings → Setup guide** remains available to administrators. **Reviewed** and **Deferred** record guide choices. The Review page reads the current settings separately. **Finish & open Overview** saves progress only. Use **Settings → Users → Certificate requests** to allow or block requests within server policy. For a provider marked as accepting one zone, including Azure DNS and Windows DNS Server, create one profile per zone.
 
+## Choose or replace a DNS provider
+
+In **Settings → DNS providers → Add a DNS provider**, the **Provider** field is a searchable list. [DNS providers for DNS-01](DNS-PROVIDERS.md) states the access, limits and test status of each one.
+
+If a test or an order stops at the DNS step, check these in order:
+
+1. **The provider rejected the credential.** Compare its permissions with the list. TransIP and ClouDNS can also require VERNIMP's public address on an allowlist.
+2. **The account has no zone for the challenge name, or the credential may not read it.** Check the account, project or zone the credential belongs to. A CNAME at `_acme-challenge` moves the record to another zone, and the profile must cover that zone.
+3. **The provider limits requests.** VERNIMP continues by itself. Do not retry repeatedly.
+4. **The outcome of the change is unknown.** VERNIMP reads the name before it writes again. Do not add or delete the record by hand while the order is open.
+
+A server you run yourself needs a public address in staging and production. The address of a PowerDNS, Technitium, Infoblox or webhook profile cannot change when you replace its credential. Create another profile for another server.
+
 ## Amazon Route 53
 
 In **Settings → Setup guide → DNS validation** or **Settings → DNS providers**, select **Add a DNS provider → Amazon Route 53**. Use one public hosted zone per profile. Enter its DNS name and hosted zone ID without the `/hostedzone/` prefix. Enter the AWS access key ID and secret access key. Temporary credentials also need a session token. VERNIMP does not refresh the session. Replace the credential before it expires and keep access available until cleanup finishes.

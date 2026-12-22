@@ -38,7 +38,7 @@ var (
 
 func Definition() dnsprovider.Definition {
 	return dnsprovider.Definition{
-		ID: ID, DisplayName: "Amazon Route 53", SingleZone: true,
+		ID: ID, DisplayName: "Amazon Route 53", Rank: 20, Tested: dnsprovider.SimulatedOnly, SingleZone: true,
 		Fields: []dnsprovider.Field{
 			{Name: "hosted_zone_id", Description: "Hosted zone ID", Required: true, Hint: "Enter the public zone ID without /hostedzone/. Keep this ID when replacing credentials. For another ID, create a new profile."},
 			{Name: "access_key_id", Description: "AWS access key ID", Secret: true, Required: true},

@@ -30,7 +30,7 @@ function fixture(overrides = {}, role = 'admin') {
     },
   });
   const load = (name) => vm.runInContext(readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8'), ctx);
-  for (const name of ['api', 'ui', 'forms', 'causes', 'causes/updates']) load(name);
+  for (const name of ['api', 'ui', 'picker', 'forms', 'causes', 'causes/updates']) load(name);
   let editor, spec, form;
   Object.assign(V.ui, {
     openEditor(heading, options) { editor = { heading, options }; return root; },

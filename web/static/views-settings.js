@@ -1179,8 +1179,8 @@
           const chosen = providers.find((x) => x.id === values.provider);
           return [
             { name: 'name', label: 'Name', type: 'text', required: true, hint: '1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.' },
-            { name: 'provider', label: 'Provider', type: 'select', required: true, value: providers.length === 1 ? providers[0].id : '',
-              options: providers.map((x) => ({ value: x.id, label: x.labOnly ? `${x.displayName} (lab only)` : x.displayName })),
+            { name: 'provider', label: 'Provider', type: 'picker', required: true, placeholder: 'Choose a provider…', search: 'Search providers', noun: 'provider', value: providers.length === 1 ? providers[0].id : '',
+              options: providers.map((x) => ({ value: x.id, label: x.labOnly ? `${x.displayName} (lab only)` : x.displayName, group: x.common ? 'Most used' : 'All other providers' })),
               hint: [chosen?.labOnly ? 'This provider works only against a server in the lab, so what you add here is a lab provider.'
                 : chosen?.help || 'What VERNIMP asks for below depends on the provider.', chosen?.tested].filter(Boolean).join(' ') },
             chosen?.singleZone ? singleZoneField() : { name: 'zones', label: 'Zones', type: 'list', required: true, rows: 3, hint: chosen?.labOnly

@@ -15,6 +15,7 @@ import (
 // a sealed bearer credential and, where needed, a numeric account ID.
 type api struct {
 	id, name, host string
+	rank           int
 	field          dnsprovider.Field
 	account        *dnsprovider.Field
 	valueField     string

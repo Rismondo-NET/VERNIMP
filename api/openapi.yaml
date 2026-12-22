@@ -4602,6 +4602,7 @@ paths:
     get:
       summary: The DNS provider types and the fields of their credentials
       description: |
+        The most used providers come first and have common set. The others follow by display name.
         Amazon Route 53, Azure DNS and Windows DNS Server use one DNS zone per profile.
         For route53, supply the public hosted_zone_id without its path, access_key_id and secret_access_key in the credential object. Include session_token for temporary credentials. The server signs requests to route53.amazonaws.com and checks the hosted zone name, ID and public status before any change. Only simple TXT sets are supported.
         Azure DNS selects a cloud, subscription, resource group, and Microsoft Entra identity. Windows DNS requires an active Windows agent in the zone's environment with delivery enabled and a completed check-in. It can allow time for AD replication before validation.
@@ -17268,6 +17269,9 @@ components:
         singleZone:
           type: boolean
           description: When true, profiles require exactly one zone. Defaults to false.
+        common:
+          type: boolean
+          description: A widely used service, listed before the others. Defaults to false.
         labOnly:
           type: boolean
         journaledOnly:

@@ -416,6 +416,7 @@ func (s *Issuer) buildProvider(ctx context.Context, p store.DNSProfile) (dnsprov
 		Guard:  s.Guard,
 		Policy: s.endpointPolicy(p.Environment, p.AllowLoopback),
 		Now:    s.Clock.Now,
+		Sleep:  s.Clock.Sleep,
 	})
 	if err != nil {
 		return nil, remote.New(remote.Terminal, "DNS provider configuration", err)

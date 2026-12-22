@@ -639,6 +639,7 @@ type providerView struct {
 	ID            string              `json:"id"`
 	DisplayName   string              `json:"displayName"`
 	SingleZone    bool                `json:"singleZone,omitempty"`
+	Common        bool                `json:"common,omitempty"`
 	LabOnly       bool                `json:"labOnly"`
 	JournaledOnly bool                `json:"journaledOnly,omitempty"`
 	Fields        []providerFieldView `json:"fields"`
@@ -646,10 +647,13 @@ type providerView struct {
 
 // listDNSProviders lists the provider types a DNS profile can be made for, with
 // the fields of each one's credential, so that a form can be drawn from data.
+// Widely used services come first, the others by name, lab servers last.
 func (s *Server) listDNSProviders(c *call) (int, any, error) {
 	out := []providerView{}
-	for _, d := range s.Service.DNS.Definitions() {
-		v := providerView{ID: d.ID, Help: d.Help, Tested: d.Tested, DisplayName: d.DisplayName, SingleZone: d.SingleZone, LabOnly: d.LabOnly, JournaledOnly: d.JournaledOnly, Fields: []providerFieldView{}}
+	definitions := s.Service.DNS.Definitions()
+	slices.SortFunc(definitions, dnsprovider.ListOrder)
+	for _, d := range definitions {
+		v := providerView{ID: d.ID, Common: d.Rank > 0, Help: d.Help, Tested: d.Tested, DisplayName: d.DisplayName, SingleZone: d.SingleZone, LabOnly: d.LabOnly, JournaledOnly: d.JournaledOnly, Fields: []providerFieldView{}}
 		if v.DisplayName == "" {
 			v.DisplayName = d.ID
 		}

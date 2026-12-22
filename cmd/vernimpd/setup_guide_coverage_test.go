@@ -17,6 +17,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/hostagent"
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/cacatalogue"
+	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/setupguide"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -78,6 +79,39 @@ func TestSetupGuideCoverage(t *testing.T) {
 	}
 	for _, problem := range setupguide.CoverageProblems(actual, setupViews(t)) {
 		t.Error(problem)
+	}
+}
+
+// The docs state permissions, limits and test status of every provider. They must
+// name exactly what the console offers, with the same test status.
+func TestDNSProviderListInDocs(t *testing.T) {
+	page, err := os.ReadFile("../../docs/DNS-PROVIDERS.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _, _ := strings.Cut(string(page), "## Not covered")
+	rows := map[string]string{}
+	for _, line := range strings.Split(list, "\n") {
+		if cells := strings.Split(line, "|"); len(cells) == 6 {
+			rows[strings.TrimSpace(cells[1])] = strings.TrimSpace(cells[4])
+		}
+	}
+	delete(rows, "Provider")
+	delete(rows, "---")
+	for _, d := range options(nil).DNS.Definitions() {
+		if d.LabOnly {
+			continue
+		}
+		status, ok := rows[d.DisplayName]
+		if !ok {
+			t.Errorf("docs/DNS-PROVIDERS.md does not list %s", d.DisplayName)
+		} else if (status == "Simulated") != (d.Tested == dnsprovider.SimulatedOnly) || d.Tested == "" {
+			t.Errorf("%s: the docs say %q, the form says %q", d.DisplayName, status, d.Tested)
+		}
+		delete(rows, d.DisplayName)
+	}
+	for name := range rows {
+		t.Errorf("docs/DNS-PROVIDERS.md lists %s, which is not offered", name)
 	}
 }
 

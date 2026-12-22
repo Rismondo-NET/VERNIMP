@@ -6,15 +6,13 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
-	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 )
 
 func (p *provider) failure(kind remote.Kind, code, message string) error {
-	return cause.With(&remote.Error{Kind: kind, Host: p.host, Msg: p.name + ": " + message}, code, nil)
+	return fail(p.name, p.host, kind, code, message)
 }
 
 type operation struct {
@@ -43,51 +41,14 @@ func (p *provider) request(ctx context.Context, t target, op operation) (respons
 		req.Header.Set("Content-Type", "application/json")
 	}
 	write := method != http.MethodGet
-	var retryAfter string
-	uncertain := func(code, message string) error {
-		kind := remote.Retryable
-		if write {
-			kind, code, message = remote.Unknown, cause.DNSWriteUnknown, "the API did not confirm the change"
-		}
-		return cause.With(&remote.Error{Kind: kind, Host: p.host, Msg: p.name + ": " + message,
-			RetryAfter: remote.ParseRetryAfter(retryAfter, p.now())}, code, nil)
-	}
 	res, err := p.client.Do(req)
 	if err != nil {
-		if marker := netguard.Refusal(err); marker != nil {
-			return response{}, 0, cause.With(&remote.Error{Kind: remote.Terminal, Host: p.host, Msg: p.name + ": the network policy refused the endpoint", Err: marker}, cause.DNSUpdateRefused, nil)
-		}
-		return response{}, 0, uncertain(cause.DNSProviderUnavailable, "could not reach the API")
+		return response{}, 0, transportError(p.name, p.host, err, write)
 	}
 	defer res.Body.Close()
 	status := res.StatusCode
-	retryAfter = res.Header.Get("Retry-After")
-	if status == http.StatusRequestTimeout {
-		return response{}, status, uncertain(cause.DNSProviderUnavailable, "the API request timed out")
-	}
 	if status < 200 || status >= 300 {
-		now := p.now()
-		e := remote.FromStatus(status, retryAfter, now, p.host, p.name+" record request", write)
-		code := cause.DNSUpdateRefused
-		switch e.Kind {
-		case remote.Unauthorized:
-			code = cause.DNSProviderAuth
-		case remote.RateLimited:
-			code = cause.DNSProviderThrottled
-			// Some hourly quotas omit Retry-After. Honour the later deadline
-			// and cap the wait before converting seconds to a duration.
-			if p.resetHeader != "" {
-				if reset, err := strconv.ParseInt(res.Header.Get(p.resetHeader), 10, 64); err == nil && reset > now.Unix() {
-					seconds := min(reset-now.Unix(), int64(24*time.Hour/time.Second))
-					e.RetryAfter = max(e.RetryAfter, time.Duration(seconds)*time.Second)
-				}
-			}
-		case remote.Retryable:
-			code = cause.DNSProviderUnavailable
-		case remote.Unknown:
-			code = cause.DNSWriteUnknown
-		}
-		return response{}, status, cause.With(e, code, nil)
+		return response{}, status, statusError(p.name, p.host, res, quotaReset{header: p.resetHeader}, write, p.now())
 	}
 	if method == http.MethodDelete && status == http.StatusNoContent {
 		return response{}, status, nil
@@ -101,5 +62,5 @@ func (p *provider) request(ctx context.Context, t target, op operation) (respons
 			}
 		}
 	}
-	return response{}, status, uncertain(cause.DNSResponseInvalid, "the API returned an unusable response")
+	return response{}, status, unusable(p.name, p.host, res, write, p.now())
 }
