@@ -57,6 +57,7 @@
     consoleAddress: ['GET', '/api/v1/settings/console-address'],
     deviceAddresses: ['GET', '/api/v1/settings/device-addresses'],
     checkDeviceAddress: ['POST', '/api/v1/settings/device-addresses/check'],
+    reviewDeviceAddresses: ['POST', '/api/v1/settings/device-addresses/review'],
     reauthDeviceAddresses: ['POST', '/api/v1/settings/device-addresses/reauth'],
     changeDeviceAddresses: ['PUT', '/api/v1/settings/device-addresses'],
     consoleNames: ['GET', '/api/v1/console/names'],

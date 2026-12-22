@@ -282,7 +282,7 @@ func (p Environments) checkDeviceAddresses(environment, host string, addrs []net
 		return deviceRefusal(cause.DeviceAddressLoopback, environment, "the management host resolves to this server itself")
 	case blocked:
 		return deviceRefusal(cause.DeviceAddressBlocked, environment, "the management host resolves to an address that is never contacted")
-	case outside && len(list.Prefixes) == 0 && len(list.Exact) == 0:
+	case outside && list.Empty():
 		return deviceRefusal(cause.DeviceAddressesNotConfigured, environment, "no device addresses are configured for the "+environment+" environment")
 	case outside && inside:
 		return deviceRefusal(cause.DeviceAddressPartlyOutside, environment, "an address of the management host is outside the configured "+environment+" device addresses")

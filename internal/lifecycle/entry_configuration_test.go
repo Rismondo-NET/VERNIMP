@@ -30,6 +30,7 @@ func init() {
 		"InspectConnectionCertificate":  authz.Manage,
 		"DeviceAddresses":               authz.Manage,
 		"CheckDeviceAddress":            authz.Manage,
+		"ReviewDeviceAddresses":         authz.Manage,
 		"ChangeDeviceAddresses":         authz.Manage,
 		"UpdateConnectionProfile":       authz.Manage,
 		"DeleteConnectionProfile":       authz.Manage,

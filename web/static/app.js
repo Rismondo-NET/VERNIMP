@@ -246,7 +246,7 @@
       if (!api.isSample()) tasks.push(
         ['Remove a certificate', 'Choose More, then Remove to archive it. An archived certificate can then be deleted permanently.', '#certificates'],
         ['Console address', 'HTTPS certificate, MCP, Windows agent links, sign-in and public_url', '#settings/address'],
-        ['Device addresses', 'Allowed IP addresses for devices, checks and agents', '#settings/devices'],
+        ['Device addresses', 'Allowed addresses and networks for devices, checks and agents', '#settings/devices'],
         ['Network ranges', 'Review allowed addresses for Discovery', '#discovery/sources'],
         ['Setup guide', 'Configure certificate issuance and delivery', '#settings/setup'],
         ['Review old certificates', 'Import retention, cleanup and rollback protection', '#consumers/retention'],

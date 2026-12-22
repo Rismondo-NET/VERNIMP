@@ -300,6 +300,7 @@ POST /api/v1/session/password platform none +tenant
 POST /api/v1/session/switch platform none
 POST /api/v1/settings/device-addresses/check tenant session
 POST /api/v1/settings/device-addresses/reauth tenant session +platform
+POST /api/v1/settings/device-addresses/review tenant session
 POST /api/v1/settings/mcp/reauth tenant session +platform
 POST /api/v1/settings/metrics-token tenant session
 POST /api/v1/settings/production-agent-updates tenant session

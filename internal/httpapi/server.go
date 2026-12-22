@@ -238,6 +238,7 @@ func (s *Server) routes() []route {
 		{get, "/api/v1/settings/console-address", false, authz.Manage, s.getConsoleAddress, scopePlatform, viaNone},
 		{get, "/api/v1/settings/device-addresses", false, authz.Manage, s.getDeviceAddresses, scopeTenant, viaSession},
 		{post, "/api/v1/settings/device-addresses/check", false, authz.Manage, s.checkDeviceAddress, scopeTenant, viaSession},
+		{post, "/api/v1/settings/device-addresses/review", false, authz.Manage, s.reviewDeviceAddresses, scopeTenant, viaSession},
 		{post, "/api/v1/settings/device-addresses/reauth", false, authz.Manage, s.reauthDeviceAddresses, scopeTenant, viaSession},
 		{put, "/api/v1/settings/device-addresses", false, authz.Manage, s.changeDeviceAddresses, scopeTenant, viaSession},
 		{put, "/api/v1/settings/console-address", false, authz.Manage, s.setConsoleAddress, scopePlatform, viaNone},

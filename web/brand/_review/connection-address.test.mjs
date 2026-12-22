@@ -13,7 +13,7 @@ function consoleWithCauses() {
     settingsTitle: () => '', consumerTabs: () => '', confirm: { note: () => '' }, consoleTLS: { panel: () => '' },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test' }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'causes', 'causes/connection_address', 'model', 'views-settings'])
+  for (const script of ['ui', 'causes', 'causes/connection_address', 'model', 'views-settings', 'views-devices'])
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   return V;
 }
@@ -65,25 +65,30 @@ test('the next step names the exact environment and device address settings', ()
   assert.doesNotMatch(V.connections.addressRefusal({ cause: cause('device_address_loopback', 'production') }).step, /turn on/i);
 });
 
-test('device addresses separate installation defaults, grants, held entries and uses for global admins', () => {
+test('device addresses show installation, console, paused and reserved entries and their uses for global admins', () => {
   const V = consoleWithCauses();
-  const empty = { installed: [], allowed: [], held: [], uses: [] };
-  const view = { limit: 256, environments: {
-    production: { installed: ['10.0.10.0/24'], allowed: ['10.22.1.1'], held: ['10.33.1.1'],
-      uses: [{ kind: 'agent', name: '<test>', host: '10.22.1.1' }] },
-    lab: empty, staging: empty,
-  } };
-  const markup = V.views['settings-devices'].render(view).text;
-  assert.match(markup, /Installation defaults · Read only/);
-  assert.ok(markup.includes('10.0.10.0/24'));
-  assert.ok(!markup.includes('data-remove-address="10.0.10.0'));
-  assert.ok(markup.includes('data-remove-address="10.22.1.1"'));
-  assert.ok(markup.includes('data-allow-address="10.33.1.1"'));
+  const agent = { kind: 'agent', name: '<test>', host: '10.22.1.1', environment: 'production' };
+  const entry = (address, source, state, uses = []) => ({ address, environment: 'production', source, state, uses });
+  const view = { limit: 256, environments: {}, entries: [entry('10.0.10.0/24', 'installation', 'allowed'), entry('10.22.0.0/16', 'console', 'allowed', [agent]),
+    entry('10.33.1.1', 'console', 'held'), entry('10.44.1.1', 'console', 'removed')],
+  other: [{ kind: 'connection', name: 'By name', host: 'fw.example.test', environment: 'production' }] };
+  const { text: markup } = V.views['settings-devices'].render(view);
+  const offered = (address) => [...markup.matchAll(/data-device-change="(\w+)" data-address="([^"]+)"/g)].filter((m) => m[2] === address).map((m) => m[1]);
+  assert.deepEqual(offered('10.0.10.0/24'), [], 'the installation is changed in its configuration');
+  assert.deepEqual(offered('10.22.0.0/16'), ['move', 'remove']);
+  assert.deepEqual(offered('10.33.1.1'), ['allow', 'remove']);
+  assert.deepEqual(offered('10.44.1.1'), ['allow', 'move', 'release']);
+  assert.deepEqual([...markup.matchAll(/data-device-pick value="([^"]+)"/g)].map((m) => m[1]), ['10.22.0.0/16']);
+  assert.match(markup, /1 entry is paused/);
   assert.match(markup, /&lt;test&gt;/);
-  assert.equal((markup.match(/data-enter-address/g) || []).length, 3);
+  assert.match(markup, /Not matched to an entry[\s\S]*fw\.example\.test/);
+  assert.match(markup, /Reserved addresses[\s\S]*10\.44\.1\.1/);
+  const none = V.views['settings-devices'].render({ ...view, entries: [], other: [] }).text;
+  assert.equal((none.match(/data-add-devices/g) || []).length, 1, 'one way to start');
   assert.ok(V.views.settings.render().text.includes('href="#settings/devices"'));
   V.app.session.user.role = 'operator';
   assert.ok(!V.views.settings.render().text.includes('href="#settings/devices"'));
+  assert.ok(!V.views['settings-devices'].render(view).text.includes('data-device-change'));
 });
 
 test('a refused save puts the short words at the field and the sentence with its next step above the form', () => {

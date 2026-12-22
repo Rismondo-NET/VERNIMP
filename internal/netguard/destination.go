@@ -47,16 +47,9 @@ func ParsePrivateAddresses(entries []string) (AddressList, error) {
 
 // Strings returns the canonical addresses and ranges, masking host bits in prefixes.
 func (l AddressList) Strings() []string {
-	out := make([]string, 0, len(l.Prefixes))
-	for _, p := range l.Prefixes {
-		if p.IsSingleIP() {
-			out = append(out, p.Addr().String())
-		} else {
-			out = append(out, p.String())
-		}
-	}
-	for _, ip := range l.Exact {
-		out = append(out, ip.String())
+	out := make([]string, 0, len(l.Prefixes)+len(l.Direct))
+	for _, p := range l.Networks() {
+		out = append(out, FormatEntry(p))
 	}
 	return out
 }

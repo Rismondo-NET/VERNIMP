@@ -1056,6 +1056,46 @@ fieldset.appearance-control {
   font-size: var(--type-supporting);
 }
 
+/* Device addresses: the selection bar above the list and the review of one change */
+.device-selection {
+  margin-bottom: var(--space-4);
+}
+.device-selection [data-selected-count] {
+  margin-inline-end: var(--space-2);
+}
+/* The dialog sets the width, so the footer line runs edge to edge as in the review. */
+#device-add > .form,
+#device-move > .form {
+  max-width: none;
+}
+.device-review > * + * {
+  margin-top: var(--space-3);
+}
+.device-review > .notice {
+  margin-bottom: 0;
+}
+.device-entries {
+  max-height: 12rem;
+  overflow-y: auto;
+}
+.device-lines li + li {
+  margin-top: var(--space-3);
+}
+.device-lines {
+  margin-top: var(--space-4);
+}
+.device-lines [role='alert']:focus {
+  outline: none;
+}
+.device-review > .notice > :last-child {
+  margin-bottom: 0;
+}
+td > label.check:has([data-device-pick]) {
+  margin: 0;
+  align-items: center;
+  min-height: var(--control-height);
+}
+
 /* Section tabs */
 .settings-index {
   display: grid;

@@ -3,6 +3,7 @@ package netguard
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 )
 
@@ -111,6 +112,13 @@ func (t TenantNetworks) Allows(purpose Purpose, environment string, addr netip.A
 		}
 	}
 	return ErrTenantNetwork
+}
+
+// Covers reports whether the tenant may reach every address of the private
+// network p for one purpose. It is for reviewing a setting; Allows decides each
+// connection.
+func (t TenantNetworks) Covers(purpose Purpose, environment string, p netip.Prefix) bool {
+	return t.unrestricted || slices.ContainsFunc(t.ranges[tenantKey{purpose, environment}], func(r netip.Prefix) bool { return CoversNetwork(r, p) })
 }
 
 // TenantScope holds the current ranges of the tenant one cell serves. A cell

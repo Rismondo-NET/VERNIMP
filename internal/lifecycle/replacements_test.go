@@ -23,7 +23,7 @@ func TestMoveConsumerChecksScopeAndKeepsApprovals(t *testing.T) {
 	r.must(store.CreateUser(t.Context(), r.db.SQL(), store.User{ID: "usr_admin", Username: "admin", Role: "admin"}))
 	ctx, q := t.Context(), r.db.SQL()
 	r.s.Guard = &netguard.Guard{Resolver: checkedAnswer{netip.MustParseAddr("10.31.0.4")}}
-	r.s.Environments.LabDevices.Exact = []netip.Addr{netip.MustParseAddr("10.31.0.4")}
+	r.s.Environments.LabDevices.Direct = []netip.Prefix{netip.MustParsePrefix("10.31.0.4/32")}
 	for _, p := range []store.ConnectionProfile{
 		{ID: "next", Adapter: "test", Environment: "lab"},
 		{ID: "wrong-kind", Adapter: "other", Environment: "lab"},
@@ -78,7 +78,7 @@ func TestMoveConsumerChecksScopeAndKeepsApprovals(t *testing.T) {
 	if _, err := admin.MoveConsumer(ctx, "cns", move); !errors.Is(err, ErrConflict) {
 		t.Fatalf("approved move: %v", err)
 	}
-	r.s.Environments.LabDevices.Exact = nil
+	r.s.Environments.LabDevices.Direct = nil
 	if _, err := admin.MoveConsumer(ctx, "cns", move); !errors.Is(err, authz.ErrEnvironment) {
 		t.Fatalf("withdrawn address on move: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestMoveConsumerChecksScopeAndKeepsApprovals(t *testing.T) {
 	if _, err := admin.MoveConsumer(ctx, "cns", move); !errors.Is(err, authz.ErrEnvironment) {
 		t.Fatalf("withdrawn address on replacement: %v", err)
 	}
-	r.s.Environments.LabDevices.Exact = []netip.Addr{netip.MustParseAddr("10.31.0.4")}
+	r.s.Environments.LabDevices.Direct = []netip.Prefix{netip.MustParsePrefix("10.31.0.4/32")}
 	out, err := admin.MoveConsumer(ctx, "cns", move)
 	r.must(err)
 	r.named("mistake")

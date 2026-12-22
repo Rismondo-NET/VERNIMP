@@ -2029,15 +2029,21 @@ paths:
     put:
       operationId: changeDeviceAddresses
       x-role: admin
-      summary: Allow, move or remove private device IPs
+      summary: Allow, move, remove or release private device addresses and networks
       description: >-
-        Requires a fresh password or directory sign-in for this exact change. Up to 256 active console
-        addresses per environment. No networks, hostnames, blocked or loopback addresses. The installed
-        networks are read-only. A move requires fromEnvironment and a different destination environment.
-        It transfers only the selected active or removed console addresses. Direct uses block a move.
-        Connections, approvals and credentials stay in their original environments. A removed IP remains
-        reserved until explicitly moved. Replaying the latest identical confirmed change is a no-op. On conflict,
-        read the current revision and review affected uses again.
+        Requires a fresh password or directory sign-in for this exact change. An entry is one private IPv4 or
+        IPv6 unique local address, or one network in CIDR form without host bits, exactly as the review returns
+        it. Up to 256 active console entries per environment, a network counting as one. No hostnames, public,
+        blocked or loopback addresses. A network can contain protected addresses; those stay refused at every
+        connection. The installed networks are read-only. An address belongs to one environment. An entry that
+        overlaps the installed networks, a console entry or a saved use of another environment is refused with
+        409, whether it is wider or narrower. Allowing a network replaces the console entries of the same
+        environment inside it. A move requires fromEnvironment and a different destination environment. It
+        transfers only the selected active or removed console entries. Direct uses block a move. Connections,
+        approvals and credentials stay in their original environments. A removed entry remains reserved until it
+        is moved or released. Release ends the reservation. An agent that uses an address inside blocks it. The
+        setting permits connections only and approves no issuance or delivery. Replaying the latest identical
+        confirmed change is a no-op. On conflict, read the current revision and review affected uses again.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       requestBody:
@@ -2052,7 +2058,7 @@ paths:
                 revision: {type: string}
                 environment: {type: string, enum: [production, lab, staging]}
                 fromEnvironment: {type: string, enum: [production, lab, staging], description: Required only for move.}
-                action: {type: string, enum: [allow, remove, move]}
+                action: {type: string, enum: [allow, remove, move, release]}
                 addresses: {type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: {type: string}}
                 ownPassword: {type: string, format: password, writeOnly: true}
                 reauthId: {type: string}
@@ -2105,6 +2111,76 @@ paths:
                           moveFrom: {type: string, enum: [production, lab, staging], description: Present only for a blocked IP eligible for an explicit move from this environment.}
                           reason: {type: string}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/settings/device-addresses/review:
+    post:
+      operationId: reviewDeviceAddresses
+      x-role: admin
+      summary: Read addresses, networks and ranges as typed and show what a change would affect
+      description: >-
+        Changes nothing, resolves no DNS name and contacts no device. Accepts addresses, networks and ranges such
+        as 10.20.0.10-40. A range becomes the networks that cover exactly it. A network with host bits set is
+        never corrected silently; the line offers the network and the address. A network that overlaps another
+        environment offers the rest of it. addresses is the list to confirm and is empty until every line is ready.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [environment, action, addresses]
+              properties:
+                environment: {type: string, enum: [production, lab, staging]}
+                fromEnvironment: {type: string, enum: [production, lab, staging], description: Required only for move.}
+                action: {type: string, enum: [allow, remove, move, release]}
+                addresses: {type: array, minItems: 1, maxItems: 32, items: {type: string}}
+      responses:
+        '200':
+          description: Answer for each line and the effect of the whole change
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/DeviceAddresses'
+                - type: object
+                  required: [addresses, lines, wide, replaces, remaining, affected, names]
+                  properties:
+                    addresses: {type: array, description: Exact entries to confirm or empty., items: {type: string}}
+                    lines:
+                      type: array
+                      items:
+                        type: object
+                        required: [line, status, addresses, choices]
+                        properties:
+                          line: {type: integer, description: Position of the submitted entry from 1. The text is not repeated.}
+                          status: {type: string, enum: [ready, choose, blocked]}
+                          addresses: {type: array, items: {type: string}}
+                          reason: {type: string}
+                          choices:
+                            type: array
+                            items:
+                              type: object
+                              required: [kind, addresses]
+                              properties:
+                                kind: {type: string, enum: [network, address, without, move]}
+                                addresses: {type: array, items: {type: string}}
+                                fromEnvironment: {type: string, enum: [production, lab, staging], description: Present only for move.}
+                    wide: {type: array, description: New networks larger than /16 for IPv4 or /48 for IPv6., items: {type: string}}
+                    replaces:
+                      type: array
+                      description: Console entries of the same environment inside a new network.
+                      items:
+                        type: object
+                        required: [address, state]
+                        properties:
+                          address: {type: string}
+                          state: {type: string, enum: [allowed, held, removed]}
+                    remaining: {type: array, description: Entries that still allow part of a removed network., items: {type: string}}
+                    affected: {type: array, description: Saved objects with an address inside the change., items: {$ref: '#/components/schemas/DeviceAddressUse'}}
+                    names: {type: array, description: Saved objects with a DNS name in the affected environments., items: {$ref: '#/components/schemas/DeviceAddressUse'}}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/settings/device-addresses/reauth:
     post:
       operationId: reauthDeviceAddresses
@@ -2124,7 +2200,7 @@ paths:
                 revision: {type: string}
                 environment: {type: string, enum: [production, lab, staging]}
                 fromEnvironment: {type: string, enum: [production, lab, staging], description: Required only for move.}
-                action: {type: string, enum: [allow, remove, move]}
+                action: {type: string, enum: [allow, remove, move, release]}
                 addresses: {type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: {type: string}}
       responses:
         '200':
@@ -12207,10 +12283,23 @@ components:
         expiringDays: {type: integer, minimum: 1, maximum: 365, default: 14}
     DeviceAddresses:
       type: object
-      required: [revision, environments, limit]
+      required: [revision, environments, limit, entries, other]
       properties:
         revision: {type: string}
-        limit: {type: integer}
+        limit: {type: integer, description: Active console entries allowed per environment. A network is one entry.}
+        entries:
+          type: array
+          description: Installed and console entries of all environments in one list.
+          items:
+            type: object
+            required: [address, environment, source, state, uses]
+            properties:
+              address: {type: string, description: Address or network in CIDR form.}
+              environment: {type: string, enum: [production, staging, lab]}
+              source: {type: string, enum: [installation, console]}
+              state: {type: string, enum: [allowed, held, removed]}
+              uses: {type: array, items: {$ref: '#/components/schemas/DeviceAddressUse'}}
+        other: {type: array, description: Saved objects with a DNS name or an address that is not listed., items: {$ref: '#/components/schemas/DeviceAddressUse'}}
         environments:
           type: object
           required: [production, staging, lab]
@@ -12225,15 +12314,15 @@ components:
         installed: {type: array, items: {type: string}}
         allowed: {type: array, items: {type: string}}
         held: {type: array, items: {type: string}}
-        uses:
-          type: array
-          items:
-            type: object
-            required: [kind, name, host]
-            properties:
-              kind: {type: string}
-              name: {type: string}
-              host: {type: string}
+        uses: {type: array, items: {$ref: '#/components/schemas/DeviceAddressUse'}}
+    DeviceAddressUse:
+      type: object
+      required: [kind, name, host, environment]
+      properties:
+        kind: {type: string}
+        name: {type: string}
+        host: {type: string}
+        environment: {type: string, description: Empty for an agent that is not assigned yet.}
     ConsoleAddress:
       type: object
       additionalProperties: false
