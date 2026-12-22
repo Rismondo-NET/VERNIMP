@@ -1305,7 +1305,7 @@ async function main() {
       for (const theme of ['dark', 'light']) {
         await demo.scheme(theme);
         const valid = await demo.eval(`(() => {
-          return !!document.querySelector('.report-week .status-chip') &&
+          return !!document.querySelector('.report-agenda .status-chip') &&
             !document.querySelector('#main a[download]') &&
             !document.querySelector('.report-month') &&
             !!document.querySelector('[aria-labelledby=report-timeline] svg') &&

@@ -117,7 +117,7 @@ func attemptRow(row rowScanner) (attempt, error) {
 const attemptCols = `id,channel_id,actor,attempts,unknown_repeats,payload`
 
 func (s *Service) claim(ctx context.Context, tx *sql.Tx, id string) (attempt, profile, error) {
-	if ok, err := eligible(ctx, tx, id); err != nil {
+	if ok, err := s.eligible(ctx, tx, id); err != nil {
 		return attempt{}, profile{}, err
 	} else if !ok {
 		// Stop a scheduled replay without claiming that the first attempt
@@ -161,6 +161,9 @@ func (s *Service) sendAudit(ctx context.Context, tx *sql.Tx, a attempt, state st
 		outcome = Unknown
 	}
 	detail := map[string]any{"event": a.m.Event, "event_id": a.m.EventID, "message_id": a.id, "attempt": a.tries, "state": state}
+	if a.m.Report != nil {
+		detail["customer_report"], detail["period"] = a.m.Report.ID, a.m.Report.Period
+	}
 	if a.unknownRepeats > 0 {
 		detail["possible_duplicate"] = true
 	}
@@ -195,8 +198,9 @@ func (s *Service) finishTx(ctx context.Context, tx *sql.Tx, a attempt, r Result)
 	case Unknown:
 		// Preserve the legacy SMTP/webhook contract of one replay with the
 		// original ID. Channels without that contract park ambiguous sends.
+		// A customer must not get a report twice: an operator decides on it.
 		_, replay := s.kind(kind).(interface{ replaysUnknown() })
-		if retries && replay && a.unknownRepeats == 0 && a.tries < unknownAttemptLimit {
+		if retries && replay && a.m.Event != CustomerReport && a.unknownRepeats == 0 && a.tries < unknownAttemptLimit {
 			next = store.Ms(now.Add(retryWait(a.id, a.tries)))
 		}
 	case Retrying:
@@ -253,10 +257,20 @@ func (s *Service) finishTx(ctx context.Context, tx *sql.Tx, a attempt, r Result)
 }
 
 func (s *Service) deliver(ctx context.Context, a attempt, p profile) (Result, error) {
-	ctx, stop := clock.WithTimeout(ctx, sendTimeout)
+	limit := sendTimeout
+	if a.m.Report != nil {
+		limit = reportTimeout
+	}
+	ctx, stop := clock.WithTimeout(ctx, limit)
 	var r Result
+	ready := true
+	if a.m.Report != nil {
+		r, ready = s.addReport(ctx, &p, &a.m)
+	}
 	k := s.kind(p.Kind)
-	if k == nil || validateProfile(p, k) != nil {
+	if !ready {
+		// The document could not be written. Nothing was sent.
+	} else if k == nil || validateProfile(p, k) != nil {
 		r = Result{}.failed(Parked, "configuration", "notification_configuration_failed", "The channel settings or secrets are invalid.")
 	} else {
 		r = k.send(ctx, s.wire, p, a.m)
@@ -311,6 +325,14 @@ func (s *Service) flushOutcomes(ctx context.Context) error {
 // TestChannel creates an intent and sends a single marked message, returning the
 // exact transport facts. Incomplete tests are not unexpectedly sent on restart.
 func (s *Service) TestChannel(ctx context.Context, actor, id string) (Result, error) {
+	return s.test(ctx, actor, id, func(_ context.Context, _ *sql.Tx, c Channel) (Message, error) {
+		o := Object{Type: "notification_channel", ID: c.ID, Name: c.Name}
+		return Message{Version: 1, Event: Test, EventID: store.NewID("ntest"), OccurredAt: s.clk.Now().UTC(), Object: &o,
+			Subject: "VERNIMP TEST: " + o.Name, NextAction: "This is a test notification. No action is required.", URL: s.link(o)}, nil
+	})
+}
+
+func (s *Service) test(ctx context.Context, actor, id string, message func(context.Context, *sql.Tx, Channel) (Message, error)) (Result, error) {
 	if err := s.ensureRecovered(ctx); err != nil {
 		return Result{}, err
 	}
@@ -335,9 +357,10 @@ func (s *Service) TestChannel(ctx context.Context, actor, id string) (Result, er
 			local = Result{}.failed(Parked, "configuration", "notification_addresses_pending", "Delivery is on hold. Add the allowed private addresses or wait for DNS to recover.")
 			return nil
 		}
-		o := Object{Type: "notification_channel", ID: c.ID, Name: c.Name}
-		m := Message{Version: 1, Event: Test, EventID: store.NewID("ntest"), OccurredAt: s.clk.Now().UTC(), Object: &o,
-			Subject: "VERNIMP TEST: " + o.Name, NextAction: "This is a test notification. No action is required.", URL: s.link(o)}
+		m, err := message(ctx, tx, c)
+		if err != nil {
+			return err
+		}
 		msg, err := s.queue(ctx, tx, id, actor, m)
 		if err != nil {
 			return err
@@ -420,6 +443,9 @@ func (s *Service) Tick(ctx context.Context) error {
 		return err
 	}
 	if err := s.schedule(ctx); err != nil {
+		return err
+	}
+	if err := s.scheduleReports(ctx); err != nil {
 		return err
 	}
 	type work struct {

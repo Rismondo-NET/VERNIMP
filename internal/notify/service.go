@@ -22,6 +22,7 @@ import (
 type Service struct {
 	Adapters   *adapters.Registry
 	UpdateWork func() (func(), bool)
+	Reports    ReportSource
 	db         *store.DB
 	clk        clock.Clock
 	aud        *audit.Writer
@@ -318,6 +319,9 @@ func (s *Service) DeleteChannel(ctx context.Context, actor, id string) error {
 	return s.db.Tx(ctx, func(tx *sql.Tx) error {
 		c, err := s.channel(ctx, tx, id)
 		if err != nil {
+			return err
+		}
+		if err := s.refuseChannelInUse(ctx, tx, id); err != nil {
 			return err
 		}
 		for field := range c.SecretSet {

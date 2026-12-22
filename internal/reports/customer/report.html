@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="{{.Language}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>{{.PageLine}}</title>
+  <style>{{.Style}}</style>
+  <style>@page { @bottom-left { content: "{{.PageLine}}" } }</style>
+</head>
+<body class="customer-report">
+<main lang="{{.Language}}">
+  <header class="cover">
+    <div class="sender">
+      {{if .SVG}}<div class="logo" role="img" aria-label="{{.Provider.Name}}">{{.SVG}}</div>{{else if .Image}}<img class="logo" src="{{.Image}}" alt="{{.Provider.Name}}">{{end}}
+      <p>{{.Provider.Name}}</p>
+    </div>
+    <h1>{{.T "title"}}</h1>
+    <p class="customer">{{.Customer}}</p>
+    <p class="period">{{.PeriodLabel}}</p>
+    <dl class="facts">
+      {{if not .CustomPeriod}}<div><dt>{{.T "period"}}</dt><dd>{{.PeriodDays}}</dd></div>{{end}}
+      <div><dt>{{.T "created"}}</dt><dd>{{.Time .At}} ({{.TimeZone}})</dd></div>
+      {{with .Provider}}{{if or .Contact .Email .Phone .Website}}<div><dt>{{$.T "contact"}}</dt><dd>{{if .Contact}}<span>{{.Contact}}</span>{{end}}{{if .Email}}<span>{{.Email}}</span>{{end}}{{if .Phone}}<span>{{.Phone}}</span>{{end}}{{if .Website}}<span>{{.Website}}</span>{{end}}</dd></div>{{end}}{{end}}
+    </dl>
+  </header>
+
+  <section class="summary" aria-labelledby="summary">
+    <h2 id="summary">{{.T "summary"}}</h2>
+    {{$overall := .Overall}}{{$t := .Tally}}
+    <div class="overall overall-{{.Mark $overall}}">
+      <strong class="mark mark-{{.Mark $overall}}">{{.T (printf "status.%s" $overall)}}</strong>
+      <p>{{.T (printf "status.%s.text" $overall)}}</p>
+    </div>
+    <dl class="figures">
+      <div><dt>{{.T "figure.certificates"}}</dt><dd>{{len .Certificates}}</dd></div>
+      <div><dt>{{.T "figure.renewed"}}</dt><dd>{{$t.Renewed}}<small>{{.T "figure.renewed.of" $t.First}}</small></dd></div>
+      {{if $t.PlacesChecked}}<div><dt>{{.T "figure.live"}}</dt><dd>{{$t.PlacesLive}}<small>{{.T "figure.live.of" (.N $t.PlacesChecked "place")}}</small></dd></div>{{end}}
+      <div><dt>{{.T "figure.upcoming"}}</dt><dd>{{$t.Upcoming}}{{if $t.Upcoming}}<small>{{.T "figure.upcoming.of" $t.UpcomingPlanned}}</small>{{end}}</dd></div>
+      <div><dt>{{.T "figure.incidents"}}</dt><dd>{{len .Incidents}}{{if .Incidents}}<small>{{.T "figure.incidents.of" $t.Open}}</small>{{end}}</dd></div>
+    </dl>
+    <ul class="sentences">{{range .Sentences}}<li>{{.}}</li>{{end}}</ul>
+    {{if .Certificates}}<div class="charts">
+      {{range .Charts}}<figure>
+        <figcaption>{{.Title}}</figcaption>
+        <svg viewBox="0 0 {{.Width}} {{.Height}}" role="img" aria-label="{{.Summary}}">
+          {{$columns := .Columns}}{{range .Marks}}{{if .Value}}<rect x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}"></rect>{{end}}
+          {{if $columns}}{{if .Value}}<text class="value" x="{{.TextX}}" y="{{.ValueY}}" text-anchor="middle">{{.Value}}</text>{{end}}<text x="{{.TextX}}" y="{{.LabelY}}" text-anchor="middle">{{.Label}}</text>{{if .Sub}}<text x="{{.TextX}}" y="{{.LabelY}}" dy="11" text-anchor="middle">{{.Sub}}</text>{{end}}
+          {{else}}<text x="0" y="{{.ValueY}}">{{.Label}}</text><text class="value" x="{{.TextX}}" y="{{.ValueY}}">{{.Value}}</text>{{end}}
+          {{end}}{{if $columns}}<line x1="0" x2="{{.Width}}" y1="80" y2="80"></line>{{end}}
+        </svg>
+        {{if .Note}}<p>{{.Note}}</p>{{end}}
+      </figure>{{end}}
+    </div>{{end}}
+  </section>
+
+  <section aria-labelledby="open">
+    <h2 id="open">{{.T "open"}}</h2>
+    <div class="block">
+      <h3>{{.T "open.you"}}</h3>
+      {{$you := .ForCustomer}}{{range .Paragraphs}}<p>{{.}}</p>{{end}}
+      {{if $you}}<ul class="points">{{range $you}}<li><strong>{{.Subject}}</strong> {{.Text}}</li>{{end}}</ul>{{else if not .Remarks}}<p>{{.T "open.you.none"}}</p>{{end}}
+    </div>
+    <div class="block">
+      <h3>{{.T "open.us"}}</h3>
+      {{with .ForProvider}}<ul class="points">{{range .}}<li><strong>{{.Subject}}</strong> {{.Text}}</li>{{end}}</ul>{{else}}<p>{{.T "open.us.none"}}</p>{{end}}
+    </div>
+  </section>
+
+  <section aria-labelledby="issues">
+    <h2 id="issues">{{.T "issues"}}</h2>
+    {{if .Issues}}<table aria-labelledby="issues" class="issues">
+      <thead><tr><th scope="col">{{.T "col.certificate"}}</th><th scope="col">{{.T "col.event"}}</th><th scope="col">{{.T "col.previous"}}</th><th scope="col">{{.T "col.expiry"}}</th><th scope="col">{{.T "col.serial"}}</th></tr></thead>
+      <tbody>{{range .Issues}}<tr>
+        <th scope="row">{{$.Title .Certificate}}</th>
+        <td data-label="{{$.T "col.event"}}">{{$.T (printf "issue.%s" .Kind)}}<small>{{$.Time .At}}</small></td>
+        <td data-label="{{$.T "col.previous"}}">{{if .Previous}}{{$.Date .Previous}}{{else if eq .Kind "renewed"}}{{$.T "unknown"}}{{else}}–{{end}}</td>
+        <td data-label="{{$.T "col.expiry"}}">{{$.Date .NotAfter}}</td>
+        <td data-label="{{$.T "col.serial"}}" class="code">{{.Serial}}</td>
+      </tr>{{end}}</tbody>
+    </table>{{else}}<p>{{.NoIssues}}</p>{{end}}
+  </section>
+
+  <section aria-labelledby="deliveries">
+    <h2 id="deliveries">{{.T "deliveries"}}</h2>
+    {{if .Deliveries}}<p>{{.T "deliveries.note"}}</p>
+    <table aria-labelledby="deliveries" class="deliveries">
+      <thead><tr><th scope="col">{{.T "col.certificate"}}</th><th scope="col">{{.T "col.place"}}</th><th scope="col">{{.T "col.date"}}</th><th scope="col">{{.T "col.result"}}</th><th scope="col">{{.T "col.checked"}}</th></tr></thead>
+      <tbody>{{range .Deliveries}}<tr>
+        <th scope="row">{{$.Title .Certificate}}</th>
+        <td data-label="{{$.T "col.place"}}">{{$.Where .}}{{if .Target}}<small>{{.Target}}</small>{{end}}</td>
+        <td data-label="{{$.T "col.date"}}">{{$.Time .At}}</td>
+        <td data-label="{{$.T "col.result"}}"><span class="mark mark-{{$.Mark .Result}}">{{$.T (printf "delivery.%s" .Result)}}</span></td>
+        <td data-label="{{$.T "col.checked"}}">{{if .Checked}}{{$.Time .Checked}}{{else}}–{{end}}</td>
+      </tr>{{end}}</tbody>
+    </table>{{else}}<p>{{.NoDeliveries}}</p>{{end}}
+    {{if .Superseded}}<p>{{.T "deliveries.skipped" (.N .Superseded "replaced")}}</p>{{end}}
+  </section>
+
+  {{if .Services}}<section aria-labelledby="services">
+    <h2 id="services">{{.T "services"}}</h2>
+    <p>{{.T "services.note"}}</p>
+    <table aria-labelledby="services" class="services">
+      <thead><tr><th scope="col">{{.T "col.place"}}</th><th scope="col">{{.T "col.result"}}</th><th scope="col">{{.T "col.expiry"}}</th><th scope="col">{{.T "col.last"}}</th></tr></thead>
+      <tbody>{{range .Services}}<tr>
+        <th scope="row">{{$.ServiceName .}}<small>{{$.T "port" .Port}}</small></th>
+        <td data-label="{{$.T "col.result"}}"><span class="mark mark-{{$.Mark .Result}}">{{$.T (printf "service.%s" .Result)}}</span></td>
+        <td data-label="{{$.T "col.expiry"}}">{{if .NotAfter}}{{$.Date .NotAfter}}{{else}}–{{end}}</td>
+        <td data-label="{{$.T "col.last"}}">{{if .Checked}}{{$.Time .Checked}}{{else}}–{{end}}</td>
+      </tr>{{end}}</tbody>
+    </table>
+  </section>{{end}}
+
+  <section aria-labelledby="incidents">
+    <h2 id="incidents">{{.T "incidents"}}</h2>
+    {{if .Incidents}}<table aria-labelledby="incidents" class="incidents">
+      <thead><tr><th scope="col">{{.T "col.incident"}}</th><th scope="col">{{.T "col.start"}}</th><th scope="col">{{.T "col.end"}}</th><th scope="col">{{.T "col.resolution"}}</th></tr></thead>
+      <tbody>{{range .Incidents}}<tr>
+        <th scope="row">{{$.Subject .}}<small>{{$.T (printf "incident.%s" .Kind)}}</small></th>
+        <td data-label="{{$.T "col.start"}}">{{$.Start .}}</td>
+        <td data-label="{{$.T "col.end"}}">{{if .Closed}}{{$.Time .Closed}}{{else}}–{{end}}</td>
+        <td data-label="{{$.T "col.resolution"}}">{{if .Closed}}{{$.Resolution .}}{{else}}<strong class="mark mark-warn">{{$.Resolution .}}</strong>{{end}}</td>
+      </tr>{{end}}</tbody>
+    </table>{{else}}<p>{{.T "incidents.none"}}</p>{{end}}
+  </section>
+
+  <section aria-labelledby="upcoming">
+    <h2 id="upcoming">{{.T "upcoming"}}</h2>
+    {{with .Upcoming}}<p>{{$.T "upcoming.note"}}</p>
+    <table aria-labelledby="upcoming" class="upcoming">
+      <thead><tr><th scope="col">{{$.T "col.certificate"}}</th><th scope="col">{{$.T "col.expiry"}}</th><th scope="col">{{$.T "col.next"}}</th></tr></thead>
+      <tbody>{{range .}}<tr>
+        <th scope="row">{{$.Title .}}</th>
+        <td data-label="{{$.T "col.expiry"}}">{{$.Date .NotAfter}}<small>{{$.Remaining .NotAfter}}</small></td>
+        <td data-label="{{$.T "col.next"}}">{{if eq ($.Status .) "attention"}}<span class="mark mark-warn">{{$.NextStep .}}</span>{{else}}{{$.NextStep .}}{{end}}</td>
+      </tr>{{end}}</tbody>
+    </table>{{else}}<p>{{.T "upcoming.none"}}</p>{{end}}
+  </section>
+
+  <section aria-labelledby="inventory">
+    <h2 id="inventory">{{.T "inventory"}}</h2>
+    {{if .Certificates}}<p>{{.T "inventory.note" (.Time .At)}}</p>
+    <table aria-labelledby="inventory" class="inventory">
+      <thead><tr><th scope="col">{{.T "col.certificate"}}</th><th scope="col">{{.T "col.status"}}</th><th scope="col">{{.T "col.expiry"}}</th><th scope="col">{{.T "col.issuer"}}</th><th scope="col">{{.T "col.live"}}</th></tr></thead>
+      <tbody>{{range .Certificates}}<tr>
+        <th scope="row">{{$.Title .}}{{if .Others}}<small>{{$.T "more"}} {{$.OtherNames .}}</small>{{end}}{{if .Test}}<small>{{$.T "test"}}</small>{{end}}</th>
+        <td data-label="{{$.T "col.status"}}"><span class="mark mark-{{$.Mark ($.Status .)}}">{{$.T (printf "cert.%s" ($.Status .))}}</span></td>
+        <td data-label="{{$.T "col.expiry"}}">{{if .NotAfter}}{{$.Date .NotAfter}}<small>{{$.Remaining .NotAfter}}</small>{{else}}–{{end}}</td>
+        <td data-label="{{$.T "col.issuer"}}">{{if .Issuer}}{{.Issuer}}{{else}}{{$.T "unknown"}}{{end}}{{if .Authority}}<small>{{.Authority}}</small>{{end}}</td>
+        <td data-label="{{$.T "col.live"}}">{{$.Use .}}{{if .NoCheck}}<small>{{$.T "live.nocheck" .NoCheck}}</small>{{end}}{{if .Failed}}<small>{{$.T "live.failed" .Failed}}</small>{{end}}{{if .LastLive}}<small>{{$.T "live.last" ($.Date .LastLive)}}</small>{{end}}</td>
+      </tr>{{end}}</tbody>
+    </table>{{else}}<p>{{.T "inventory.none"}}</p>{{end}}
+  </section>
+
+  <section class="about" aria-labelledby="about">
+    <h2 id="about">{{.T "about"}}</h2>
+    <ul>{{range .About}}<li>{{.}}</li>{{end}}</ul>
+  </section>
+  <footer id="report-end">{{.T "end"}}</footer>
+</main>
+</body>
+</html>

@@ -77,7 +77,7 @@ var notShipped = []string{"internal/testutil", "internal/devserver"}
 var handlerReads = map[string][]string{
 	"As": nil, "DB": nil, "Clock": nil, "ConnectionPins": nil, "WhatApproval": nil, "ScopeOf": nil, "PlanDNS": nil, "DNSCheck": nil,
 	"RollbackAvailable": nil, "DeploymentRollbackAvailable": nil, "Policy": nil, "ConnectionPreparedCertificate": nil, "UpdateView": nil, "HeldExpiryWarnings": nil, "CheckUpdateAllowed": nil, "UpdatePending": nil, "UpdateDrained": nil, "CheckUpdateRequest": nil,
-	"DNSDraft": nil, "PreviewStanding": nil, "RenewalPlan": nil, "RenewalApproval": nil, "RenewalPlanForReport": nil,
+	"DNSDraft": nil, "PreviewStanding": nil, "RenewalPlan": nil, "RenewalApproval": nil, "RenewalPlanForReport": nil, "CustomerReportSource": nil,
 	"IssueRecovery": nil, "CurrentIssueJob": nil,
 	"AgentConsoleURL": nil,
 	// DeliveryRetireAvailable answers whether a stopped delivery could be
@@ -89,7 +89,7 @@ var handlerReads = map[string][]string{
 	// Refused writes the audit row of a request an approval was missing for; it
 	// changes no object.
 	"Approvals":     {"List", "Get", "Refused", "CheckCreate", "CheckStandingConfirmation", "StandingFor", "PlanReissue", "DeliveryAfterReissue"},
-	"Notifications": {"Definitions", "Channels", "Channel", "Rules", "Rule", "Outbox"},
+	"Notifications": {"Definitions", "Channels", "Channel", "Rules", "Rule", "Outbox", "ReportSends"},
 }
 
 // storeWrite is how a store function that changes something is named.

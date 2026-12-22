@@ -128,7 +128,7 @@ test('empty reports link to service trust and distinguish missing evidence from 
   assert.match(body, /No delivery probes to show/);
   assert.match(body, /No monitored endpoints/);
   assert.doesNotMatch(body, /Results unavailable/);
-  assert.deepEqual(calls, ['reportCertificates', 'alerts', 'monitorEndpoints', 'reportCertificates', 'monitorEndpoints']);
+  assert.deepEqual(calls, ['reportCertificates', 'alerts', 'monitorEndpoints', 'customerReports', 'reportCertificates', 'monitorEndpoints']);
 });
 
 test('an unfinished restore cannot display a previously trusted chain', async () => {

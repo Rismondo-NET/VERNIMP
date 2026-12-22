@@ -107,6 +107,12 @@ const mixedAlerts = [
   alert('manual_csr_ready', 'certificate', 'File transfer', 'CSR ready', 'Sign the CSR and upload the new certificate.', { objectName: 'File transfer' }),
   caClock,
 ];
+const customerReports = [
+  { id: 'crp_1', revision: 1, customer: 'Example Customer', scope: 'names', domains: ['example.test', 'example.org', 'example.net', 'example.com'],
+    language: 'de', timeZone: 'Europe/Vienna', remarks: '', showTargets: false, certificates: 4, partial: 2, teamMissing: false },
+  { id: 'crp_2', revision: 3, customer: 'Old Customer', scope: 'team', teamId: 'gone', domains: [], language: 'en', timeZone: 'UTC',
+    remarks: '', showTargets: false, certificates: 0, partial: 0, teamMissing: true },
+];
 const mixedApprovals = [{ id: 'approval-identity', kind: 'standing', certificateId: 'Identity service', state: 'active', expiresAt: at(35) }];
 
 const dev = await startDevServer({ root, outDir, go: 'go' });
@@ -140,6 +146,7 @@ try {
       'backup-status': { lastBackup: null },
       'discovery/summary': { total: 0, byFinding: {} },
       'discovery/monitored-endpoints': { endpoints: name === 'mixed' ? monitored : [] },
+      'customer-reports': { provider: { revision: 0, name: '' }, reports: name === 'mixed' ? customerReports : [] },
       policy: { backupMaxAgeDays: 7 }, approvals: { approvals }, hosts: { hosts: [] }, jobs: { jobs: [] },
       updates: { hold: { active: false }, installedVersion: 'test' },
     };
@@ -166,13 +173,13 @@ try {
       }
       if (name === 'one' && route === 'reports') {
         assert.equal(await page.exists('.report-month'), false);
-        assert.equal(await page.eval("document.querySelectorAll('.report-week').length"), 2);
+        assert.equal(await page.eval("document.querySelectorAll('.report-agenda tbody tr').length"), 2);
         assert.match(await page.text('.report-agenda'), /Renewal lacks approval/);
         assert.match(await page.text('.report-agenda thead'), /Date.*Certificate.*Event.*Status/);
-        assert.equal(await page.eval("document.querySelector('.report-week time').title"), '2027-02-09 09:00:00 UTC');
-        assert.match(await page.text('.report-week time'), /10:00 CET/);
-        assert.ok(await page.visible('.report-week .utc'), 'UTC is visible without hovering');
-        assert.equal(await page.text('.report-week .utc'), '2027-02-09 09:00:00 UTC');
+        assert.equal(await page.eval("document.querySelector('.report-agenda time').title"), '2027-02-09 09:00:00 UTC');
+        assert.match(await page.text('.report-agenda time'), /10:00 CET/);
+        assert.ok(await page.visible('.report-agenda .utc'), 'UTC is visible without hovering');
+        assert.equal(await page.text('.report-agenda .utc'), '2027-02-09 09:00:00 UTC');
         assert.match(await page.text('[aria-labelledby=report-bindings]'), /Verified live 2.*Without live check \(read back only\) 2/);
       }
       if (name === 'mixed' && route === 'overview') {
@@ -261,10 +268,19 @@ try {
         })()`), true, 'Paused and Not issued use distinct ring marks');
         assert.match(await page.text('[aria-labelledby=report-bindings]'), /Verified live 3.*Without live check \(read back only\) 2.*Failed 1.*In progress 1.*Not verified 1/);
         assert.match(await page.text('[aria-labelledby=report-timeline]'), /Expiries.*Renewal starts and CSR preparations/);
-        assert.equal(await page.eval(`document.querySelectorAll('.report-week time[datetime="${at(2)}"]').length`), 0, 'paused renewal omitted');
+        assert.equal(await page.eval(`document.querySelectorAll('.report-agenda time[datetime="${at(2)}"]').length`), 0, 'paused renewal omitted');
         assert.match(await page.text('.report-agenda'), /CSR preparation/);
         assert.match(await page.text('.report-more-events summary'), /Show \d+ more events/);
-        assert.equal(await page.eval("document.querySelectorAll('.report-agenda > .report-week').length"), 4);
+        assert.equal(await page.eval("document.querySelectorAll('.report-agenda > .table-wrap tbody tr').length"), 8);
+        assert.equal(await page.eval(`(() => {
+          const dates = [...document.querySelectorAll('.report-agenda tbody time')].map((e) => Date.parse(e.dateTime));
+          return dates.length > 8 && dates.every((at, i) => !i || dates[i - 1] <= at);
+        })()`), true, 'the agenda is one list in time order, with the rest behind the summary');
+        assert.match(await page.text('[aria-labelledby=customer-reports]'), /Example Customer.*4 certificates.*2 certificates left out: only some names match.*Old Customer.*Team deleted/);
+        assert.equal(await page.eval(`(() => {
+          const rows = [...document.querySelectorAll('[aria-labelledby=customer-reports] tbody tr')];
+          return rows.map((row) => row.querySelector('[data-action=create-customer-report]').disabled).join();
+        })()`), 'false,true', 'a report without its team cannot be created');
         assert.equal(await page.eval("document.querySelectorAll('.report-timeline-chart g > title').length"),
           await page.eval("document.querySelectorAll('.report-timeline-labels span').length"));
       }
@@ -294,13 +310,8 @@ try {
                 Math.max(...widths) - Math.min(...widths) < 1 &&
                 Math.max(...range.map((box) => box.bottom)) - Math.min(...range.map((box) => box.bottom)) < 1;
             })()`), 'download actions align, including the audit range');
-            if (name === 'mixed') {
-              assert.equal(await page.eval(`(() => {
-                const columns = [...document.querySelectorAll('.report-agenda > .report-week thead tr')];
-                const starts = (row) => [...row.cells].map((cell) => cell.getBoundingClientRect().left);
-                return columns.every((row) => starts(row).every((left, i) => Math.abs(left - starts(columns[0])[i]) < 1));
-              })()`), true, 'agenda columns align across weeks');
-            }
+            assert.ok(await page.eval(`[...document.querySelectorAll('[aria-labelledby=customer-reports] tbody button')]
+              .every((b) => !b.getClientRects().length || b.getBoundingClientRect().height < 48)`), 'report actions stay on one line');
           }
           if (capture && (width >= 1280 || route === 'overview')) await page.shot(`${name}-${route}-${theme}-${width}`);
           if (name === 'mixed' && route === 'reports') {

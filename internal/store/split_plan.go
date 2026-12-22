@@ -129,6 +129,7 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 			"discovery_imports", "discovery_network_policy", "discovery_policy",
 			"discovery_ct_calls", "discovery_ct_cursors", "discovery_ct_entries", "discovery_ct_fallback_cursors",
 			"discovery_ct_pacing", "discovery_ct_polls", "discovery_ct_watch_issuances", "discovery_ct_watches",
+			"report_provider", "customer_reports",
 			"monitor_policy", "monitored_endpoints", "monitor_observations", "mcp_settings", "mcp_tokens",
 			"console_selections":
 			return SplitKeepTenant, true

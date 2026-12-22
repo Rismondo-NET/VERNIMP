@@ -46,6 +46,7 @@
     ['Operations', [
       ['devices', 'Device addresses', 'Allowed addresses and networks for devices, checks and agents'],
       ['notifications', 'Notifications', 'Microsoft Teams channels, email, webhooks and alert rules'],
+      ['reports', 'Customer reports', 'Company name, contact and logo on reports for customers'],
       ['monitoring', 'Monitoring', 'Health checks, heartbeat and metrics'],
       ['backup', 'Backup', 'Backup status, recovery and restore checks'],
       ['cleanup', 'Cleanup', 'How long expired certificates, private keys and old job records stay'],

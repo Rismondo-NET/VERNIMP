@@ -6,7 +6,7 @@ func TestCheckSplitPublishSourceDrift(t *testing.T) {
 	for name, statement := range map[string]string{
 		"no-default": `UPDATE main.tenants SET is_default=0`,
 		"extra-tenant": `INSERT INTO main.tenants(id,name,is_default,state,generation,schema_version,created_ms,state_ms)
-			VALUES('tenant_'||lower(hex(randomblob(12))),'Other',0,'active',1,105,5,5)`,
+			VALUES('tenant_'||lower(hex(randomblob(12))),'Other',0,'active',1,107,5,5)`,
 		"suspended":  `UPDATE main.tenants SET state='suspended'`,
 		"generation": `UPDATE main.tenants SET generation=2`,
 		"key-state":  `UPDATE main.tenant_keys SET state='retained'`,

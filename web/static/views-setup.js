@@ -435,7 +435,7 @@
       ])}
       <p>Use the MCP settings to switch access or either approval requirement off. Open a certificate to approve unattended renewal for the actions and bindings you choose. Standing approvals have no end date by default. You can set an end date, revoke the approval or pause renewal.</p>
       <p>Set the review period for replaced certificates that are still on devices under Certificate retention on devices. Under Cleanup, you can also choose how long old job records stay. In <a href="#settings/users">Settings → Users</a>, use Certificate requests to allow or block submissions and approvals. Automatic review requires matching rules in the server configuration.</p>
-      ${links(['Certificate retention on devices', '#consumers/retention'], ['Cleanup', '#settings/cleanup'], ['Open certificates', '#certificates'], ['Discovery networks and expiry warning', '#discovery/sources'], ['MCP access and approval settings', '#settings/mcp'], ['Review standing approvals', '#approvals'],
+      ${links(['Certificate retention on devices', '#consumers/retention'], ['Cleanup', '#settings/cleanup'], ['Customer report sender', '#settings/reports'], ['Open certificates', '#certificates'], ['Discovery networks and expiry warning', '#discovery/sources'], ['MCP access and approval settings', '#settings/mcp'], ['Review standing approvals', '#approvals'],
         ['Platform update schedule and repository access', '#settings/updates'], ...(api.ENDPOINTS.productionAgentUpdates ? [['Hosts', '#hosts']] : []))}`)}`;
   }
 
