@@ -25,7 +25,7 @@
     renewal_too_soon: 'The CA asked for a second early replacement of this certificate. VERNIMP does not do that without a person: only one early replacement is made per certificate lifetime. The time shown is the ordinary one, and an alert asks a person to decide.',
     renewal_bounds_cross: 'This certificate lives too short to keep both limits (no renewal in the first third of its life, none in its last sixth or last three days). The earliest allowed time is used.',
   };
-  const RENEWAL_MODES = [{ value: 'auto', label: 'Use the CA’s recommended time' }, { value: 'override', label: 'Choose days before expiry' }];
+  const RENEWAL_MODES = [{ value: 'auto', label: 'Use the default renewal time' }, { value: 'override', label: 'Choose days before expiry' }];
   const manualSigning = (c) => c.renewalSource === 'manual' || !!c.manual;
   const orderActive = (job) => ['queued', 'running'].includes(job?.state);
   function renewalTiming(c) {
@@ -41,9 +41,11 @@
       return `A fresh CSR is prepared ${c.renewBeforeDays} days before expiry.`;
     }
     const note = PLAN_NOTES[c.renewalProblem];
-    const reason = c.renewalSource === 'ari' ? 'The CA recommended this window.'
+    const before = c.renewalSharePercent ? ' It is earlier than the default renewal time.' : '';
+    const reason = c.renewalSource === 'ari' ? `The CA recommended this window.${before}`
       : c.renewalSource === 'override' ? `Set to ${c.renewBeforeDays} days before expiry.`
-      : c.renewalSource === 'template' ? 'Based on the AD CS template renewal period and certificate lifetime.'
+      : c.renewalSource === 'default' ? html`Set by the <a href="#settings/policy">default renewal time</a> (${c.renewalSharePercent}% of the lifetime left).`
+      : c.renewalSource === 'template' ? `Based on the AD CS template renewal period and certificate lifetime.${before}`
       : c.renewalSource === 'fraction' && !mismatch ? `${note ? '' : `${RENEWAL_PROBLEMS[c.renewalProblem] || (c.renewalProblem ? 'The CA’s renewal window could not be used.' : 'The CA gives no renewal window.')} `}VERNIMP uses a share of the certificate’s lifetime.` : '';
     return html`${reason}${note && html`<small id="renewal-plan-note">${note}</small>`}${c.renewalWindow && html`<small>Window: ${V.ui.dateTime(c.renewalWindow.startAt)} to ${V.ui.dateTime(c.renewalWindow.endAt)}</small>`}
       ${mismatch}`;
@@ -121,7 +123,7 @@
       <p>${plan.versions.length ? 'Fingerprints, deliveries, approvals and audit events are kept as history. ' : ''}The name becomes free for a new certificate.${plan.monitoredEndpoints > 0 &&
         ` ${plan.monitoredEndpoints === 1 ? 'One monitored endpoint stays' : `${plan.monitoredEndpoints} monitored endpoints stay`} monitored without a certificate to compare with.`}</p>`;
   }
-  const revocableHere = (c, versionId) => !!c.issuingCa || !!c.versions?.some(v => v.id === versionId && v.ownedAcme && !v.acmeRevocation);
+  const revocableHere = (c, versionId) => !!c.versions?.some(v => v.id === versionId && (model.versionIssuer(c, v) || (v.ownedAcme && !v.acmeRevocation)));
 
   V.actions.register('delete-certificate', async (el) => {
     if (!managesInventory()) return;
@@ -1114,22 +1116,25 @@
     if (!v?.ownedAcme || v.acmeRevocation || !may('manage') || Date.parse(v.notAfter) <= V.ui.clock.now()) return;
     const reasonCode = Number($('#acme-reason-' + v.number).value);
     const targets = [...new Set(c.rows.map(({ consumer }) => consumer.name))];
+    // A version stays with the CA that issued it when the certificate moves to another one.
+    const caId = v.caProfileId || c.caProfileId;
+    const caName = v.caProfile || c.caProfile;
     return V.approvals.perform({
       heading: 'Revoke version ' + v.number + ' of ' + c.name + '?',
-      body: html`<p>Ask ${c.caProfile} to permanently revoke this version for “${acmeReasons[reasonCode]}”. Clients may reject it immediately.</p>
+      body: html`<p>Ask ${caName} to permanently revoke this version for “${acmeReasons[reasonCode]}”. Clients may reject it immediately.</p>
         <p>Serial <code class="break">${v.serial}</code><br>SHA-256 ${fingerprint(v.fingerprint)}</p>
         <p>Delivery of this leaf stops even if the request fails. Work already in progress may finish. Installed copies stay in place. Replace them separately and check the endpoints.</p>
         ${targets.length > 0 && html`<p>Check these bound systems for this version.</p><ul>${targets.map((name) => html`<li class="break">${name}</li>`)}</ul>`}
         <p>No replacement is ordered. ${c.paused || c.archived ? 'Renewal stays paused.' : 'The renewal schedule stays unchanged.'}</p>`,
-      question: { action: 'acme_revoke_version', certificateId: c.id, versionId: v.id, caProfileId: c.caProfileId, reasonCode },
+      question: { action: 'acme_revoke_version', certificateId: c.id, versionId: v.id, caProfileId: caId, reasonCode },
       subjects: [{ type: 'certificate', id: c.id, name: c.name, environment: c.environment },
-        { type: 'ca_profile', id: c.caProfileId, name: c.caProfile },
+        { type: 'ca_profile', id: caId, name: caName },
         { type: 'version', id: v.id, name: 'Version ' + v.number },
         { type: 'revocation_reason', id: String(reasonCode), name: acmeReasons[reasonCode] }],
       confirmObject: { type: 'certificate', id: c.id }, typedTarget: c.name,
       confirm: 'Revoke version', tone: 'danger', acknowledge: 'I understand that revocation is permanent.',
       request: () => ['revokeACMEVersion', { params: { id: c.id, versionId: v.id },
-        body: { caProfileId: c.caProfileId, fingerprint: v.fingerprint, reasonCode } }],
+        body: { caProfileId: caId, fingerprint: v.fingerprint, reasonCode } }],
       after(result) {
         toast(acmeOutcomes[result.state] || acmeOutcomes.unknown);
         return V.app.reload();
@@ -1139,16 +1144,29 @@
 
   const versionMatch = (v, route) => v.id === route.version && html`<small data-match>Match</small>`;
 
+  /** The VERNIMP CAs that issued older versions before the certificate moved to another CA, with their revocations. */
+  async function priorIssuers(c) {
+    const ids = new Set(c.versions?.map((v) => v.caProfileId).filter(Boolean));
+    if (!ids.size || V.ui.role() === 'scoped') return { priorCAs: [], revocations: [] };
+    const priorCAs = (await load('caProfiles')).caProfiles.filter((p) => p.source === 'vernimp' && ids.has(p.id));
+    const lists = await Promise.all(priorCAs.map((p) => load('issuingRevocations', { id: p.id })));
+    return { priorCAs, revocations: lists.flatMap((l) => l.revocations) };
+  }
+  const revocationColumn = (c) => !!c.issuingCa || c.priorCAs?.length > 0 || c.versions.some((v) => v.ownedAcme || v.acmeRevocation);
+  const revocationCell = (c, v) => (model.versionIssuer(c, v) ? V.issuingCA.versionAction(c, v) : acmeVersionAction(v));
+  const priorIssuer = (v) => v.caProfile && html`<small class="break">Issued by ${v.caProfile}</small>`;
+
   /** An archived certificate with what its versions can still be revoked with. Pass the certificate when it is at hand. */
   async function archivedCertificate(id, known) {
     const c = known?.id === id && known.versions ? known : await load('certificate', { id });
-    if (c.issuingCa || V.ui.role() === 'scoped' || !c.versions.length) return c;
+    if (c.issuingCa || c.priorCAs || V.ui.role() === 'scoped' || !c.versions.length) return c;
+    const prior = await priorIssuers(c);
     const { caProfiles } = await load('caProfiles');
     const issuingCa = caProfiles.find(p => p.source === 'vernimp' && (c.caProfileId ? p.id === c.caProfileId : p.name === c.caProfile));
-    if (!issuingCa) return c;
+    if (!issuingCa) return { ...c, ...prior };
     const { revocations } = await load('issuingRevocations', { id: issuingCa.id });
     const restore = may('manage') && !V.ui.inTenant() ? await load('backupStatus') : null;
-    return { ...c, issuingCa, revocations, restoreRevocation: !!restore?.revocationReconciliationRequired };
+    return { ...c, issuingCa, priorCAs: prior.priorCAs, revocations: [...revocations, ...prior.revocations], restoreRevocation: !!restore?.revocationReconciliationRequired };
   }
   V.revocableCertificate = archivedCertificate;
 
@@ -1189,8 +1207,8 @@
         return { issuingCa, revocations, restoreRevocation: !!restore?.revocationReconciliationRequired };
       };
       const details = c.destinations;
-      const [issuerInfo, { adapters }, profiles, issueJob] = await Promise.all([
-        issuer(), load('adapters'), details.length && V.ui.role() !== 'scoped' ? load('connectionProfiles') : null,
+      const [issuerInfo, prior, { adapters }, profiles, issueJob] = await Promise.all([
+        issuer(), priorIssuers(c), load('adapters'), details.length && V.ui.role() !== 'scoped' ? load('connectionProfiles') : null,
         order(),
       ]);
       const byType = new Map(adapters.map((a) => [a.type, a]));
@@ -1207,7 +1225,8 @@
           rows.push({ consumer, binding: b, next: next.kind === 'probe' ? model.nextStep(b) : next });
         }
       }
-      return { ...c, rows, teamManaged, issueJob, approvals: approvals.approvals, ...issuerInfo };
+      return { ...c, rows, teamManaged, issueJob, approvals: approvals.approvals, ...issuerInfo,
+        priorCAs: prior.priorCAs, revocations: issuerInfo.revocations || prior.revocations.length ? [...(issuerInfo.revocations || []), ...prior.revocations] : undefined };
     },
     busy: (c) => !V.ui.tenantDirectoryReadOnly?.() && (c.rows.some((r) => model.isActive(r.binding.deployment)) || orderActive(c.issueJob)),
     render(c, route = {}) {
@@ -1220,14 +1239,14 @@
         ${panel('Versions', c.versions.length ? table(['Version', 'Issued', 'Valid until', 'SHA-256 fingerprint'],
           c.versions.map(v => [v.number, when(v.issuedAt), date(v.notAfter), fingerprint(v.fingerprint)]),
           'Versions of this certificate') : 'No versions issued.')}`;
-      const showACME = c.versions.some((v) => v.ownedAcme || v.acmeRevocation);
+      const showRevocation = revocationColumn(c);
       const withdrawal = c.versions.find((v) => v.number === c.currentVersion)?.acmeRevocation;
       if (c.archived) return html`${title(c.name, c.names.join(', '), c.deleted ? '' : html`${certificateRenameAction(c)}${archiveAction(c)}`)}
         <p class="notice">${c.deleted ? 'Deleted permanently · VERNIMP no longer holds its private keys, and the name is free again. Only this history is left. Deleting did not revoke issued copies.'
           : 'Archived · Renewal and delivery are paused. Previously issued certificates have not been revoked by archiving.'}</p>
-        ${panel('Versions', c.versions.length ? table(['Version', 'Issued', 'Valid until', 'SHA-256 fingerprint', ...(c.issuingCa || showACME ? ['Revocation'] : [])],
-          c.versions.map(v => [html`${v.number}${versionMatch(v, route)}`, when(v.issuedAt), date(v.notAfter), fingerprint(v.fingerprint),
-            ...(c.issuingCa ? [V.issuingCA.versionAction(c, v)] : showACME ? [acmeVersionAction(v)] : [])]), c.deleted ? 'Deleted versions' : 'Archived versions') : 'No versions issued.')}`;
+        ${panel('Versions', c.versions.length ? table(['Version', 'Issued', 'Valid until', 'SHA-256 fingerprint', ...(showRevocation ? ['Revocation'] : [])],
+          c.versions.map(v => [html`${v.number}${priorIssuer(v)}${versionMatch(v, route)}`, when(v.issuedAt), date(v.notAfter), fingerprint(v.fingerprint),
+            ...(showRevocation ? [revocationCell(c, v)] : [])]), c.deleted ? 'Deleted versions' : 'Archived versions') : 'No versions issued.')}`;
       if (route.remove && !c.source && managesInventory()) return removalReview(c);
       const recovery = c.issueJob ? model.issueRecovery(c.issueJob, c.adcsRequest) : c.adcsRequest?.canRecover ? 'adcs_recover' : '';
       const primary = certificatePrimary(c, c.rows, c.issueJob, recovery);
@@ -1279,15 +1298,15 @@
           ? `Delivery is waiting because the bindings changed after reissue was approved. ${c.rows.length ? 'Review the current bindings and approve delivery of the new version.' : 'Add a binding before approving delivery of the new version.'}`
           : 'This version was reissued for delivery later. Choose Deliver when you are ready.'}</p>`}
         ${panel('Versions', c.versions.length
-          ? table([fit('Version'), fit('Issued'), fit('Valid until'), 'SHA-256 fingerprint', ...(c.issuingCa || showACME ? [fit('Revocation')] : []), ...(canDownloadBundle ? ['Download'] : [])],
+          ? table([fit('Version'), fit('Issued'), fit('Valid until'), 'SHA-256 fingerprint', ...(showRevocation ? [fit('Revocation')] : []), ...(canDownloadBundle ? ['Download'] : [])],
               c.versions.map((v) => [
-                html`<strong>${v.number}</strong>${v.number === c.currentVersion && html`<small>Newest</small>`}${versionMatch(v, route)}
+                html`<strong>${v.number}</strong>${v.number === c.currentVersion && html`<small>Newest</small>`}${priorIssuer(v)}${versionMatch(v, route)}
                   ${v.importRestriction && html`<small>${chip('warning', v.importRestriction === 'expired' ? 'Imported expired' : 'Key below policy')}
                     ${v.importBindingId ? 'Original binding only.' : 'Renew before delivery.'}</small>`}`,
                 when(v.issuedAt, { utc: true }),
                 html`${date(v.notAfter)}${Date.parse(v.notAfter) <= V.ui.clock.now() && html`<small>Expired</small>`}`,
                 html`${fingerprint(v.fingerprint)}${V.monitor.versionTrust(c, v)}`,
-                ...(c.issuingCa ? [V.issuingCA.versionAction(c, v)] : showACME ? [acmeVersionAction(v)] : []),
+                ...(showRevocation ? [revocationCell(c, v)] : []),
                 ...(canDownloadBundle ? [v.acmeRevocation ? 'Delivery blocked' : button('Delivery bundle…', { action: 'certificate-bundle', data: { id: c.id, version: v.id } })] : []),
               ]), `Versions of ${c.name}`)
           : empty('No version yet', 'The first version appears once the CA has issued the certificate.'), { count: c.versions.length })}
@@ -3194,7 +3213,7 @@
       ${facts([[manual ? 'CSR preparation' : 'Renewal starts', V.ui.certificateSchedule(c), note]])}
       ${manual ? '' : c.issuingCa ? html`<p><strong>Reissue</strong> asks the CA to sign a new certificate version now.</p>`
         : html`<p><strong>Reissue</strong> creates a new certificate version and counts against the CA’s rate limits. To send an existing version again, use Redeploy a version under Where it is delivered.</p>`}
-      <p><strong>Change timing</strong> ${manual ? 'sets how many days before expiry VERNIMP prepares the next CSR.' : 'sets how many days before expiry VERNIMP renews, or follows the CA’s recommended time.'}</p>
+      <p><strong>Change timing</strong> ${manual ? 'sets how many days before expiry VERNIMP prepares the next CSR.' : 'sets how many days before expiry VERNIMP renews, or follows the default renewal time.'}</p>
       ${!c.paused && html`<p><strong>Pause renewal</strong> stops automatic renewal and delivery. Work already queued can continue.</p>`}
       <p class="form-error" id="renewal-options-error" role="alert"></p>
       <div class="admin-zone-row">

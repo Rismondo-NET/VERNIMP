@@ -111,7 +111,7 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 		case "split_attempts", "observations", "notification_renewals", "notification_renewal_bindings",
 			"teams", "team_member_sources", "team_ca_profiles",
 			"team_dns_profiles", "team_connection_profiles",
-			"certificates", "versions", "certificate_revisions", "certificate_requests",
+			"certificates", "versions", "ca_reissues", "ca_reissue_items", "certificate_revisions", "certificate_requests",
 			"certificate_public_csrs", "certificate_templates", "certificate_template_versions",
 			"certificate_caa_evidence", "csr_enrollments", "csr_request_results", "request_links",
 			"renewal_info", "issuance_settings", "ca_profiles", "private_acme_profiles",

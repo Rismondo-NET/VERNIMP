@@ -290,6 +290,7 @@ func DeleteCertificate(ctx context.Context, tx *sql.Tx, id, name, deletion strin
 		`DELETE FROM certificate_caa_evidence WHERE certificate_id=?`,
 		`DELETE FROM renewal_info WHERE version_id IN (SELECT id FROM versions WHERE certificate_id=?)`,
 		`DELETE FROM discovery_claims WHERE certificate_id=?`,
+		`DELETE FROM ca_reissue_items WHERE certificate_id=?`,
 		`DELETE FROM certificate_revisions WHERE ?1 IN (original_id,revision_id)`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, id); err != nil {

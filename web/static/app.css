@@ -2381,6 +2381,20 @@ textarea:not([hidden]) + .device-trust {
 .retention-periods .field {
   margin-bottom: var(--space-3);
 }
+.reissue-progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-bottom: var(--space-4);
+  accent-color: var(--accent-indicator);
+}
+.reissue-pick {
+  margin: 0;
+}
+
+.reissue-target {
+  display: block;
+}
 .retention-names {
   max-height: 12rem;
   overflow: auto;

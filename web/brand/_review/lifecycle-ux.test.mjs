@@ -386,6 +386,10 @@ test('renewal options and Rename follow the rights to the certificate, and gener
   assert.match(admin.renewalOptions(), /disabled[^>]*data-action="force-renew"[\s\S]*The order limit is reached\./);
   await admin.detail({ renewalSource: 'override', renewBeforeDays: 30 });
   assert.match(admin.renewalOptions(), /Set to 30 days before expiry\./);
+  await admin.detail({ renewalSource: 'default', renewalSharePercent: 25 });
+  assert.match(admin.renewalOptions(), /Set by the <a href="#settings\/policy">default renewal time<\/a> \(25% of the lifetime left\)\./);
+  await admin.detail({ renewalSource: 'ari', renewalSharePercent: 25 });
+  assert.match(admin.renewalOptions(), /The CA recommended this window\. It is earlier than the default renewal time\./);
   // The page already shows this note under its own id.
   await admin.detail({ renewalProblem: 'renewal_too_soon' });
   assert.doesNotMatch(admin.renewalOptions(), /renewal-plan-note/);

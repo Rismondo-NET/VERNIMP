@@ -190,6 +190,7 @@ func DeleteRecord(ctx context.Context, tx *sql.Tx, v ExpiredVersion, ctIdentity 
 		{`UPDATE manual_certificate_profiles SET renewal_csr_cancelled_for=NULL WHERE renewal_csr_cancelled_for=?`, []any{v.ID}},
 		{`UPDATE monitor_observations SET expected_version_id=NULL WHERE expected_version_id=?`, []any{v.ID}},
 		{`UPDATE certificate_requests SET result_version_id='' WHERE result_version_id=?`, []any{v.ID}},
+		{`UPDATE ca_reissue_items SET version_id='' WHERE version_id=?`, []any{v.ID}},
 		{`DELETE FROM acme_revocations WHERE version_id=?`, []any{v.ID}},
 		{`DELETE FROM issuing_ca_revocations WHERE version_id=?`, []any{v.ID}},
 		{`DELETE FROM issuing_ca_versions WHERE version_id=?`, []any{v.ID}},

@@ -21,7 +21,7 @@ function views(file, capabilities = [], overrides = {}) {
   const handlers = new Map();
   const app = {
     api: { isSample: () => false, keyed: () => ({}) },
-    ui, actions: { handlers, register: (name, handler) => handlers.set(name, handler) }, views: {}, model: {}, pieces: {},
+    ui, actions: { handlers, register: (name, handler) => handlers.set(name, handler) }, views: {}, model: { versionIssuer: (c) => c.issuingCa }, pieces: {},
     app: { session: { user: { role: 'admin' } } },
     causes: { block: (_, opts) => `<a href="${opts.href}">${opts.hrefLabel}</a>` },
     approvals: { certificatePanel: () => '' },

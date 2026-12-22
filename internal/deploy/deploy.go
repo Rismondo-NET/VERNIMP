@@ -184,7 +184,7 @@ func (d *Deployer) load(ctx context.Context, job engine.Job) (subject, error) {
 	if s.cert, err = store.GetCertificate(ctx, q, certificate); err != nil {
 		return fail("certificate", err)
 	}
-	if s.ca, err = store.GetCAProfile(ctx, q, s.cert.CAProfileID); err != nil {
+	if s.ca, err = store.GetCAProfile(ctx, q, s.ver.IssuedBy(s.cert)); err != nil {
 		return fail("CA profile", err)
 	}
 	if s.consumer, err = store.GetConsumer(ctx, q, consumer); err != nil {
@@ -604,7 +604,7 @@ func (d *Deployer) gate(ctx context.Context, job engine.Job, s subject) error {
 			return err
 		}
 	}
-	scope := approval.Scope{Certificate: s.cert.ID, CAProfile: s.ca.ID, Consumer: s.consumer.ID, Connection: s.conn.ID}
+	scope := approval.Scope{Certificate: s.cert.ID, CAProfile: s.cert.CAProfileID, Consumer: s.consumer.ID, Connection: s.conn.ID}
 	for _, b := range bindings {
 		scope.Bindings = append(scope.Bindings, b.ID)
 	}
@@ -2008,7 +2008,7 @@ func (d *Deployer) Preview(ctx context.Context, actor, consumerID, versionID str
 	if s.cert, err = store.GetCertificate(ctx, q, ver.CertificateID); err != nil {
 		return out, err
 	}
-	if s.ca, err = store.GetCAProfile(ctx, q, s.cert.CAProfileID); err != nil {
+	if s.ca, err = store.GetCAProfile(ctx, q, s.ver.IssuedBy(s.cert)); err != nil {
 		return out, err
 	}
 	if s.consumer, err = store.GetConsumer(ctx, q, consumerID); err != nil {

@@ -39,7 +39,7 @@ func ACMERevocations(ctx context.Context, q Querier) (map[string]ACMERevocation,
 // kept for a certificate explains why its versions have no key here.
 const ownedACMEOrders = `SELECT v.id FROM versions v
  JOIN acme_orders o ON o.id=v.order_id AND o.certificate_id=v.certificate_id
- JOIN certificates c ON c.id=o.certificate_id AND c.ca_profile_id=o.ca_profile_id
+ JOIN certificates c ON c.id=o.certificate_id AND COALESCE(v.ca_profile_id,c.ca_profile_id)=o.ca_profile_id
  JOIN ca_profiles ca ON ca.id=o.ca_profile_id
  WHERE o.state='valid' AND o.directory_url<>'' AND o.directory_url=ca.directory_url
  AND o.account_url<>'' AND o.account_url=ca.account_url AND ca.account_key_secret_id<>''

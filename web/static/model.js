@@ -731,4 +731,6 @@
 
   V.model = { versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, isUnchecked, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
   V.model.versionRollback = versionRollback;
+  // The VERNIMP CA that issued a version. It stays the same when the certificate moves to another CA.
+  V.model.versionIssuer = (c, v) => (v.caProfileId ? c.priorCAs?.find((p) => p.id === v.caProfileId) : c.issuingCa);
 })();

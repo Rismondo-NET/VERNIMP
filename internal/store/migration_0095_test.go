@@ -121,21 +121,21 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		}
 		query := `SELECT * FROM "` + table + `" ORDER BY ` + strings.Join(order, ",")
 		before := readMigrationRows(t, old, query)
-		added := map[string]string{"sessions": "active_tenant_id", "worker_hosts": "deleted_ms", "versions": "deleted_before"}[table]
-		if added != "" {
+		for _, added := range map[string][]string{"sessions": {"active_tenant_id"}, "worker_hosts": {"deleted_ms"}, "versions": {"deleted_before", "renewal_hold_ms", "ca_profile_id", "key_policy"}}[table] {
 			before.columns = append(before.columns, added)
 			for i := range before.rows {
 				before.rows[i] = append(before.rows[i], nil)
 			}
 		}
 		if table == "policy" {
-			// Migration 0105 adds both cleanups with nothing planned yet.
+			// Migration 0105 adds both cleanups with nothing planned yet,
+			// migration 0117 the default renewal time, which stays automatic.
 			for _, c := range []struct {
 				name  string
 				value any
 			}{{"retention_lab_key_days", int64(90)}, {"retention_lab_record_days", nil}, {"retention_staging_key_days", int64(90)},
 				{"retention_staging_record_days", nil}, {"retention_production_key_days", nil}, {"retention_production_record_days", nil},
-				{"retention_next_ms", nil}, {"retention_last", "{}"}, {"history_days", int64(90)}, {"history_next_ms", nil}, {"history_last", "{}"}} {
+				{"retention_next_ms", nil}, {"retention_last", "{}"}, {"history_days", int64(90)}, {"history_next_ms", nil}, {"history_last", "{}"}, {"renewal_share", nil}} {
 				before.columns = append(before.columns, c.name)
 				for i := range before.rows {
 					before.rows[i] = append(before.rows[i], c.value)

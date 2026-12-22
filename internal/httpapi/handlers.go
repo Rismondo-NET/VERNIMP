@@ -1118,6 +1118,15 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 			return failed(err)
 		}
 	}
+	for i, ver := range sn.versions[cert.ID] {
+		if id := ver.IssuedBy(cert); id != cert.CAProfileID {
+			ca, err := store.GetCAProfile(ctx, s.db(), id)
+			if err != nil {
+				return failed(err)
+			}
+			out.Versions[i].CAProfileID, out.Versions[i].CAProfile = ca.ID, ca.Name
+		}
+	}
 	if len(out.Versions) > 0 && c.user.Role == string(authz.Admin) {
 		owned, err := store.OwnedACMEVersions(ctx, s.db(), cert.ID)
 		if err != nil {
@@ -2083,7 +2092,11 @@ func (s *Server) getPolicy(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	return ok(policyView{&p.AutoRollback, p.RenewalAttempts, int(p.RenewalSpacing / time.Minute), int(p.DNSFixedDelay / time.Second), &p.BackupMaxAgeDays, &p.ApprovalNoticeDays, &p.ExpiryAlertDays})
+	return ok(struct {
+		policyView
+		// RenewalSharePercent has its own route for changes.
+		RenewalSharePercent int `json:"renewalSharePercent"`
+	}{policyView{&p.AutoRollback, p.RenewalAttempts, int(p.RenewalSpacing / time.Minute), int(p.DNSFixedDelay / time.Second), &p.BackupMaxAgeDays, &p.ApprovalNoticeDays, &p.ExpiryAlertDays}, p.RenewalShare})
 }
 
 func (s *Server) setPolicy(c *call) (int, any, error) {

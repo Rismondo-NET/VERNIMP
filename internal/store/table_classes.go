@@ -73,6 +73,8 @@ var tableClasses = map[string]tableClass{
 	"team_dns_profiles":               tenantOnly,
 	"team_connection_profiles":        tenantOnly,
 	"certificates":                    tenantOnly,
+	"ca_reissues":                     tenantOnly,
+	"ca_reissue_items":                tenantOnly,
 	"versions":                        tenantOnly,
 	"certificate_revisions":           tenantOnly,
 	"certificate_requests":            tenantOnly,

@@ -98,6 +98,9 @@ func (s *Issuer) RefreshRenewalInfo(ctx context.Context, ca store.CAProfile, v s
 	if err := s.Environments.CheckStaging(ca.Environment, ca.DirectoryURL); err != nil {
 		return err
 	}
+	if v.CAProfileID != "" && v.CAProfileID != ca.ID {
+		return nil // another CA issued this version
+	}
 	if ca.Status == store.StatusCredentialRejected {
 		return nil // the existing credential refusal policy also silences these reads
 	}

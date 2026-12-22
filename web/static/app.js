@@ -100,6 +100,8 @@
       }
       if (b === 'ca' && c === 'vernimp' && d && parts.length === 5 && ['upload', 'renew', 'change-plan'].includes(parts[4]))
         return { name: 'issuing-ca-' + parts[4], params: { id: d, ...resumeCertificate(selected) } };
+      if (b === 'ca' && c === 'reissue' && d && parts.length === 4)
+        return V.ui.may('manage') && !api.isSample() ? { name: 'settings-ca-reissue', params: { id: d } } : { name: 'settings-ca', params: {}, redirect: '#settings/ca' };
       if (b === 'acme' && c && c !== 'new' && !d) return { name: 'settings-acme-profile', params: { id: c } };
       if (b === 'scep' && c && c !== 'new' && !d) return { name: 'settings-scep-profile', params: { id: c } };
       if (b === 'notifications' && c && !d) return { name: 'settings-notifications', params: { id: c } };

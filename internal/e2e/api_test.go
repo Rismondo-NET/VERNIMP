@@ -415,6 +415,14 @@ var minimumRole = map[string]string{
 	"POST /api/v1/issuing-cas/{id}/template-logon":           "admin",
 	"PUT /api/v1/connection-profiles/{id}/available-teams":   "admin",
 
+	"GET /api/v1/ca-profiles/{id}/reissue":         "admin",
+	"POST /api/v1/ca-profiles/{id}/reissue":        "admin",
+	"POST /api/v1/ca-profiles/{id}/reissue/review": "admin",
+	"POST /api/v1/ca-profiles/{id}/reissue/reauth": "admin",
+	"POST /api/v1/ca-reissues/{id}/state":          "admin",
+	"GET /api/v1/policy/renewal-default":           "admin",
+	"PUT /api/v1/policy/renewal-default":           "admin",
+
 	"GET /api/v1/requests/options":                "requester",
 	"GET /api/v1/requests":                        "requester",
 	"POST /api/v1/requests":                       "requester",

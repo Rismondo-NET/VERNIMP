@@ -1011,9 +1011,22 @@ Select the consumer and service to review the binding and use **Check live** whe
 
 On the certificate page, **Renewal options** next to the schedule opens the same dialog. It shows the current schedule and offers **Change timing…** and **Pause renewal** or **Resume renewal**. **Reissue…** opens a separate confirmation with the applicable approval requirements. For a manually signed certificate, use its CSR controls to prepare a new version.
 
+### Set the default renewal time
+
+**Settings → Renewal policy → Default renewal time** applies to every certificate without its own number of days. A tenant has its own default. Only a global administrator can change it.
+
+- **Automatic** (installed value) follows the CA's renewal window (ARI) or the AD CS template renewal period. Without either, renewal starts after two thirds of the lifetime.
+- **Choose a share of the lifetime** starts renewal when 17 to 66 percent of the lifetime is left. One value fits all lifetimes: 25 percent means about 100 days before expiry for a 398-day certificate, 50 for 200 days, 25 for 100 days and 12 for 47 days. A number of days would not fit such different lifetimes, so it exists only per certificate.
+
+The order of the rules is: days set on the certificate, then the earlier of the default share and the date from the CA or the AD CS template. A CA that recommends an earlier renewal always wins, for example before a mass revocation. A later recommendation is not used while a share is set. At least a sixth of the lifetime and three days always stay for further attempts, and automatic renewal starts no earlier than after a third of the lifetime. A 10-day certificate therefore renews 3 to 6.6 days before expiry. Certificates that an ACME or SCEP client renews, signing requests and manually signed certificates are not affected.
+
+**Review change** shows how many certificates get another date and which become due at once, before anything is saved. VERNIMP does not order those in one go. It starts one every two minutes, the certificate that expires first comes first, and none starts later than it would have without the change. With more than 5,040 certificates the distance is shorter, so that the last one starts within seven days. Saving places no order itself, and approvals apply as before. If another administrator changed the default in the meantime, the change is refused and you see the current value. **History** records it as `policy.renewal_default_changed`.
+
+**Renewal starts** on the certificate page names the rule that set the date.
+
 ### Change when a certificate renews
 
-In **Renewal options** choose **Change timing…**. Use the CA's recommended time or enter the days before expiry. For a manually signed certificate the days say when VERNIMP prepares the next CSR. A global administrator or a manager of the owner team can change it.
+In **Renewal options** choose **Change timing…**. Use the default renewal time or enter the days before expiry. For a manually signed certificate the days say when VERNIMP prepares the next CSR. A global administrator or a manager of the owner team can change it.
 
 Saving places no order. VERNIMP uses the new time at its next check, so a day that has already passed makes renewal due at once. Approvals apply as before. A standing approval stays valid, but check that it doesn't end before the new start. **History** records the change as `certificate.renewal_timing_set`.
 
@@ -1485,6 +1498,33 @@ Open **Approvals** and combine search, state, kind and period to narrow the curr
 Read the action, affected objects and any recorded reason together. Names reflect the current records and may have changed since approval. Filter by the state **Replaced** to find approvals that a later approval superseded. Expand **References** with Enter or Space to compare identifiers with **History**, including when a name is unavailable. Older reasons that repeat a dialog heading appear there too. Team access omits administrator identities, reasons, successor IDs and global profile details.
 
 Follow a job link under **Used for** to check its outcome. **Used** means the approval was spent. The job can still fail or need attention.
+
+## Reissue all certificates of a CA
+
+Use this when a CA loses trust, its chain changes or a key type has to be replaced. Only a global administrator can do it, and in tenant mode only for the certificates of the open tenant. For a few certificates that need a check of every step, use **Incident rollout** below instead.
+
+1. Open **Settings → Certificate authorities** and choose **Reissue certificates…** at the CA. For a VERNIMP CA the button is also on its own page. CAs signed by hand do not have it.
+2. Choose what issues the new certificates: the same CA or another one, and the same key type or a new one. The other CA must be in the same environment or a higher one and able to issue now. **Show certificates** orders nothing.
+3. Check the list. It shows the names, environment and destinations of each certificate, whether your start has to approve it and what else changes, for example a certificate template that is removed. Certificates that cannot be reissued stay in the list with the reason: the key is held by a device, an ACME or SCEP client or whoever sent the CSR, the certificate is paused or was never issued, no DNS provider covers its names at the new CA, or its name rules, team or key type do not fit the new CA. All others are selected. Deselect what you want to leave out.
+4. Choose **Review and start…**. If production certificates are included, the dialog names them and asks you to confirm who you are. Your confirmation approves one order and its delivery for each of them. No other order can use these approvals. If a certificate or the CA changed since you opened the list, the start is refused: show the certificates again.
+
+VERNIMP orders three certificates at a time. An order that waits for a rate limit of the CA keeps its place, so no further ones run into the limit. Each new certificate is delivered like any renewal, within the maintenance windows. The current certificate stays in use until the new one is verified. A certificate changes its CA and key type together with its order, not before. Later renewals use the new CA. A standing approval names the old CA and ends, so approve unattended renewal again for those certificates.
+
+**Progress.** The same page shows the state of every certificate, problems first. A failed certificate does not stop the others.
+
+- **Order failed** or **Needs attention:** open the order, correct the cause and retry it there. A retry continues the same order and never places a second one. An order without a confirmed result is checked at the CA first. If a VERNIMP CA was renewed between your review and the signature, nothing is signed and a retry does not help. The certificate needs a new review: start another reissue at the CA it now belongs to. Orders outside a reissue follow the renewal of the CA.
+- **Waiting** with a reason: nothing is ordered while the reason exists, for example because the certificate was paused after the start. Correcting it does not always lead to an order: if the correction also changed something you reviewed, such as the settings of an AD CS profile, the certificate is left out. The safe way is to choose **Stop** and review the remaining certificates in a new reissue.
+- **Left out:** the settings or bindings of the certificate or the configuration of the CA changed after your review, for example its directory address or AD CS template. A certificate that was archived, or renewed before its move to another CA or key type, is left out too. Start another reissue for it.
+- **Already renewed:** a normal renewal replaced it in the meantime. This counts only when CA and key type stay the same.
+- **Superseded:** the order was completed, and a later certificate has replaced that one since.
+
+**Pause** places no new orders. Orders already placed and their deliveries go on. **Resume** continues with the next certificate. VERNIMP pauses by itself after five failed orders in a row, because that points at the CA and not at one certificate, when the CA cannot issue, and when the administrator who started or resumed it is no longer a global administrator. The page gives the reason. **Stop** ends the reissue: waiting certificates keep their CA and key type, and approvals that were not used are withdrawn, as for certificates that are left out or already renewed. A stopped reissue cannot be resumed, but you can start another one for the rest. Only one reissue per CA can be open.
+
+An approval for a production certificate ends after 24 hours if its order was not placed by then, for example during a long pause. The certificate then stays under **Waiting**: stop the reissue and start another one for the rest. A restart of the server continues where the reissue was. After a restore from a backup it is paused, because orders placed since the backup are unknown: compare the certificates with the CA before you resume it.
+
+**Revoke the old certificates** only when the new ones are verified. Nothing is revoked by the reissue. An older version is revoked at the CA that issued it, under **Versions** on the certificate page. For AD CS, revoke at the CA itself. If a new version has to be rolled back, the old one can only be used while its CA is still trusted.
+
+**History** records `ca_reissue.started`, `ca_reissue.paused`, `ca_reissue.resumed`, `ca_reissue.stopped`, `ca_reissue.finished` and, for each certificate, `certificate.reissue_ordered`.
 
 ## Change several certificates during an incident
 

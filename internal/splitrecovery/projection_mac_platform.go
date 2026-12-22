@@ -37,7 +37,7 @@ func preparingTables() []projectionTable {
 		{"heartbeat_settings", "id:i enabled:i url_secret_id:t? interval_minutes:i failure_suffix:t generation:i next_attempt_ms:i last_attempt_ms:i? last_success_ms:i? result:t cause:t http_status:i private_addresses:t private_addresses_pending:i", "id", 1},
 		{"metrics_access", "id:i token_hash:b? include_certificate_names:i changed_ms:i?", "id", 1},
 		{"setup_guide", "id:i fresh:i shown:i step:t steps_json:t version:i finished:i updated_by:t? updated_ms:i?", "id", 1},
-		{"policy", "id:i auto_rollback:i renewal_attempts:i renewal_spacing_ms:i dns_fixed_delay_ms:i approval_notice_days:i backup_max_age_days:i retention_grace_days:i cleanup_enabled:i retention_lab_key_days:i? retention_lab_record_days:i? retention_staging_key_days:i? retention_staging_record_days:i? retention_production_key_days:i? retention_production_record_days:i? retention_next_ms:i? retention_last:t history_days:i? history_next_ms:i? history_last:t", "id", 1},
+		{"policy", "id:i auto_rollback:i renewal_attempts:i renewal_spacing_ms:i dns_fixed_delay_ms:i approval_notice_days:i backup_max_age_days:i retention_grace_days:i cleanup_enabled:i retention_lab_key_days:i? retention_lab_record_days:i? retention_staging_key_days:i? retention_staging_record_days:i? retention_production_key_days:i? retention_production_record_days:i? retention_next_ms:i? retention_last:t history_days:i? history_next_ms:i? history_last:t renewal_share:i?", "id", 1},
 		{"discovery_sources", "id:t kind:t name:t settings:t revision:i ct_token_secret_id:t? ct_endpoint_revision:i", "id COLLATE BINARY", 2},
 		{"discovery_policy", "id:i expiring_days:i", "id", 1},
 		{"mcp_settings", "singleton:i mcp_enabled:i lab_approval_required:i production_approval_required:i directory_verification_days:i", "singleton", 1},
@@ -60,7 +60,7 @@ const preparingEmpty = `
 	notification_outbox notification_reminders notification_rule_channels notification_rules notification_secrets
 	production_agent_release_halts split_attempts observations notification_renewals notification_renewal_bindings
 	verified_team_groups teams team_member_sources team_ca_profiles team_dns_profiles team_connection_profiles
-	certificates versions certificate_revisions certificate_requests certificate_public_csrs certificate_templates
+	certificates versions ca_reissues ca_reissue_items certificate_revisions certificate_requests certificate_public_csrs certificate_templates
 	certificate_template_versions certificate_caa_evidence csr_enrollments csr_request_results request_links
 	renewal_info ca_profiles private_acme_profiles acme_orders acme_revocations ca_time_observations adcs_profiles
 	adcs_requests manual_certificate_profiles manual_certificate_requests issuing_ca_crl_failures
