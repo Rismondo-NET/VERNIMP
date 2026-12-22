@@ -1008,7 +1008,7 @@ const splitStockTotals = `SELECT (SELECT count(*) FROM main.ca_profiles)=?1
 	AND (SELECT count(*) FROM main.secrets WHERE purpose='certificate-key')=?4
 	AND (SELECT count(*) FROM main.database_role)=1
 	AND (SELECT count(*) FROM main.secrets WHERE purpose='kek-check' AND object_id='kek-check')=1
-	AND (SELECT count(*) FROM main.secrets)=?5+(SELECT CASE role WHEN 'combined' THEN 3 WHEN 'tenant' THEN 1 END FROM main.database_role)
+	AND (SELECT count(*) FROM main.secrets)=?5+(SELECT CASE role WHEN 'combined' THEN 3+(SELECT count(*) FROM main.sign_in_settings WHERE secret_id<>'') WHEN 'tenant' THEN 1 END FROM main.database_role)
 	AND (SELECT count(DISTINCT id) FROM (
 		SELECT account_key_secret_id id FROM main.ca_profiles WHERE account_key_secret_id<>''
 		UNION ALL SELECT eab_hmac_secret_id FROM main.ca_profiles WHERE eab_hmac_secret_id<>''

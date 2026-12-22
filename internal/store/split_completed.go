@@ -51,7 +51,9 @@ func completedInventory(ctx context.Context, tx *sql.Tx, completionSeq int, p sp
 		switch name {
 		case "schema_migrations", "sqlite_sequence":
 			continue // Checked separately or SQLite-managed.
-		case "database_role", "instance", "users", "secrets", "approvals", "split_attempts",
+		case "users":
+			want = 1 + p.extraUsers
+		case "database_role", "instance", "secrets", "approvals", "split_attempts",
 			"heartbeat_settings", "metrics_access", "setup_guide", "access_policy", "policy",
 			"discovery_policy", "monitor_policy", "discovery_network_policy", "device_address_policy",
 			"issuance_settings", "worker_agent_update_policy", "mcp_settings":

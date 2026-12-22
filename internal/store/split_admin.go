@@ -27,7 +27,9 @@ func CheckSplitAdministrator(ctx context.Context, tx *sql.Tx, installationID, ad
 	// Only the eligibility boolean leaves this query. Keep the prefix aligned with
 	// splitUsersSource; the verifier shape itself has one definition.
 	const prefix = "$argon2id$v=19$m=65536,t=2,p=4$"
-	const query = `SELECT (` + splitLocalUsers + `)
+	const query = `SELECT (` + splitLocalInput + splitSAMLLocalPart + splitLocalRules + `)
+		AND (NOT EXISTS(SELECT 1 FROM main.sign_in_settings) OR EXISTS(SELECT 1 FROM main.audit_log
+			WHERE action='sign_in.credential_activated' AND object_type='sign_in' AND object_id='sign-in' AND outcome='ok'))
 		AND (SELECT count(*) FROM main.database_role)=1
 		AND EXISTS(SELECT 1 FROM main.database_role WHERE role COLLATE BINARY='combined'
 			AND typeof(preparing)='integer' AND preparing=0)
@@ -42,7 +44,7 @@ func CheckSplitAdministrator(ctx context.Context, tx *sql.Tx, installationID, ad
 			AND length(CAST(u.password_hash AS BLOB))=length(?1)+66
 			AND (SELECT count(*) FROM main.users WHERE username COLLATE BINARY=u.username)=1)`
 	var eligible bool
-	if tx.QueryRowContext(ctx, query, prefix, adminID).Scan(&eligible) != nil || !eligible || ctx.Err() != nil {
+	if tx.QueryRowContext(ctx, query, prefix, adminID).Scan(&eligible) != nil || !eligible || !migrationAccounts(ctx, tx) || ctx.Err() != nil {
 		return ErrConflict
 	}
 	return nil

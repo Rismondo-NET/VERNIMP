@@ -99,11 +99,13 @@ func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o
 			reason = "recovery_required"
 			return nil
 		}
-		var users, sessions int
-		if tx.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM main.users),(SELECT count(*) FROM main.sessions)").Scan(&users, &sessions) != nil {
+		var sessions int
+		now := store.Ms(r.clock.Now())
+		if tx.QueryRowContext(ctx, "SELECT count(*) FROM main.sessions WHERE expires_ms>?", now).Scan(&sessions) != nil {
 			return tenancy.ErrUnavailable
 		}
-		if users != 1 || store.CheckSplitAdministrator(ctx, tx, id, o.Admin) != nil {
+		user, e := store.GetUser(ctx, tx, o.Admin)
+		if e != nil || user.Disabled || user.Retired || user.External() || user.Role != "admin" {
 			reason = "single_admin_required"
 			return nil
 		}
@@ -111,8 +113,11 @@ func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o
 			reason = "other_sessions"
 			return nil
 		}
-		user, e := store.GetUser(ctx, tx, o.Admin)
-		if e != nil || a.Platform.Auth.CheckAccountSession(ctx, tx, user, token) != nil {
+		if store.CheckSplitAdministrator(ctx, tx, id, o.Admin) != nil {
+			reason = "credentials_unsupported"
+			return nil
+		}
+		if a.Platform.Auth.CheckAccountSession(ctx, tx, user, token) != nil {
 			reason = "sign_in_again"
 			return nil
 		}
@@ -150,7 +155,7 @@ func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o
 			return tenancy.ErrUnavailable
 		}
 		var plain bool
-		if tx.QueryRowContext(ctx, "SELECT order_install_confirm=0 AND renewal_confirm=0 AND host_adoption_confirm=0 FROM main.sessions").Scan(&plain) != nil {
+		if tx.QueryRowContext(ctx, "SELECT order_install_confirm=0 AND renewal_confirm=0 AND host_adoption_confirm=0 FROM main.sessions WHERE expires_ms>?", now).Scan(&plain) != nil {
 			return tenancy.ErrUnavailable
 		}
 		if action != "session.sign_in" || !plain {

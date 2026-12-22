@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-// SplitAccessProjectionSHA256 fingerprints only the local access inputs in a
+// SplitAccessProjectionSHA256 fingerprints the account projection in a
 // combined reader or writer. Recompute in the writer before changing the source.
 // This is neither authority to act nor a digest of the whole migration. Valid
 // verifier replacements are deliberately invisible; check staged users separately.
@@ -29,6 +29,14 @@ func SplitAccessProjectionSHA256(ctx context.Context, tx *sql.Tx, installationID
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM main.users
 		HAVING count(*)=count(DISTINCT username COLLATE BINARY)`).Scan(&header.Users); err != nil || header.Users < 1 {
 		return "", ErrConflict
+	}
+	var expanded bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sign_in_settings) OR
+ EXISTS(SELECT 1 FROM main.users WHERE role='admin' AND disabled=0 AND retired=0 AND id<>?)`, adminID).Scan(&expanded); err != nil {
+		return "", ErrConflict
+	}
+	if expanded {
+		header.Rule = "active-administrators-v2"
 	}
 	h := sha256.New()
 	enc := json.NewEncoder(h)

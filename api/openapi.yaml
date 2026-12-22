@@ -2662,7 +2662,7 @@ paths:
     get:
       operationId: get_tenant_conversion
       summary: Check whether this combined installation can convert to local tenant storage
-      description: Requires a local administrator session. A check never starts conversion.
+      description: Requires an active local administrator and no other sessions. Additional local and Microsoft Entra accounts are allowed. A check never starts conversion.
       responses:
         '200':
           description: Eligibility and the first reason for refusal.

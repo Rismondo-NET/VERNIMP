@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"io"
 	"os"
 	"path/filepath"
@@ -9,10 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/setupguide"
 	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/entradouble"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/samldouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
@@ -23,7 +28,13 @@ func (c conversionCatalog) Latest(context.Context, string, vault.Secret) (*updat
 	return c.next, nil
 }
 
-func TestConsoleOrder(t *testing.T) {
+func TestConsoleOrder(t *testing.T) { consoleOrderCase(t, "") }
+func TestConsoleEntra(t *testing.T) {
+	for _, protocol := range []string{store.SignInProtocolOIDC, store.SignInProtocolSAML} {
+		t.Run(protocol, func(t *testing.T) { t.Parallel(); consoleOrderCase(t, protocol) })
+	}
+}
+func consoleOrderCase(t *testing.T, protocol string) {
 	ctx := t.Context()
 	password := store.NewID("test")
 	site := newSeededSite(t)
@@ -46,6 +57,33 @@ func TestConsoleOrder(t *testing.T) {
 	splitCheck(t, u.Check(ctx, "system:update", true))
 	session, err := a.Auth.Login(ctx, "admin", pw, splitLoginSource)
 	splitCheck(t, err)
+	// Migration must preserve the identity referenced by historical events,
+	// without giving a retired account any membership or credentials.
+	old, err := a.Auth.CreateUser(ctx, session.User.ID, "former", pw, authz.Admin)
+	splitCheck(t, err)
+	_, err = a.Auth.ChangeLocal(ctx, session.User, session.Token, authn.RetireAccount, old.ID, "", vault.Secret{}, func(*sql.Tx, bool) error { return nil })
+	splitCheck(t, err)
+	_, err = a.Auth.CreateUser(ctx, session.User.ID, "reader", pw, authz.Viewer)
+	splitCheck(t, err)
+	_, err = a.Auth.CreateUser(ctx, session.User.ID, "alternate", pw, authz.Admin)
+	splitCheck(t, err)
+	login, err := a.Auth.Login(ctx, "alternate", pw, splitLoginSource)
+	splitCheck(t, err)
+	if protocol == "" {
+		if got := a.checkConsoleOrder(ctx, site.cfg, session.Token, &consoleOrder{Admin: session.User.ID}); got != "other_sessions" {
+			t.Fatalf("concurrent session: %s", got)
+		}
+		splitCheck(t, a.Auth.Logout(ctx, session.Token, session.User.ID))
+		site.clk.Advance(authn.SessionLifetime + time.Second)
+		session, err = a.Auth.Login(ctx, "admin", pw, splitLoginSource)
+		splitCheck(t, err)
+	} else {
+		splitCheck(t, a.Auth.Logout(ctx, login.Token, login.User.ID))
+	}
+	var after func(*App)
+	if protocol != "" {
+		after = conversionDirectory(t, a, session.User, session.Token, protocol)
+	}
 	guide := setupguide.Progress{DB: a.DB, Audit: a.Audit, Clock: site.clk}
 	_, err = guide.Change(ctx, session.User.ID, 0, "show")
 	splitCheck(t, err)
@@ -123,7 +161,20 @@ func TestConsoleOrder(t *testing.T) {
 			return input, output, func() error { return <-done }, nil
 		}
 		splitCheck(t, l.ProvisionAndConvert(ctx, site.cfg, opt, c, token, confirm, start, func(bound TenantLaunch) error { retained = bound; return nil }))
-		return retained.CheckFirst(ctx, site.cfg, site.clk)
+		splitCheck(t, retained.CheckFirst(ctx, site.cfg, site.clk))
+		opt.Split = true
+		live, e := retained.open(ctx, site.cfg, opt)
+		splitCheck(t, e)
+		defer live.Close()
+		members, e := store.ListTenantMembers(ctx, live.Platform.DB.SQL(), store.PlatformTarget)
+		splitCheck(t, e)
+		if len(members) != 2 {
+			t.Fatal("expected only the two active local administrators")
+		}
+		if after != nil {
+			after(live)
+		}
+		return nil
 	}
 	submit := func(ctx context.Context, key string) (bool, error) {
 		return WithConsoleOrder(ctx, site.cfg, site.clk, order.Version, key, cold, packet, run)
@@ -144,5 +195,82 @@ func TestConsoleOrder(t *testing.T) {
 	}
 	if started, e := submit(ctx, id); e != nil || !started || !called {
 		t.Fatal("stopped handoff refused", e)
+	}
+}
+func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol string) func(*App) {
+	ctx := t.Context()
+	f := a.API.SignIn
+	clk := f.Service.Clock
+	opts := authn.EntraOptions{Protocol: protocol}
+	var roles *store.EntraRoles
+	group := entradouble.Admin.ObjectID
+	var oidc *entradouble.Double
+	var saml *samldouble.IdP
+	client := ""
+	if protocol == store.SignInProtocolSAML {
+		saml = samldouble.New(t, entradouble.Tenant, clk.Now())
+		roles = &store.EntraRoles{GroupMapping: true, Groups: []store.GroupRole{{Group: group, DisplayName: "Directory admins", Role: "admin"}}}
+		opts.SAMLEntityID = "https://console.example.test/issuer"
+		opts.SAMLSigningCertificate = saml.CertificatePEM()
+	} else {
+		oidc = entradouble.Start(t, clk, entradouble.Options{})
+		client = entradouble.Client
+		f.Provider.Test = oidc.Network()
+		oidc.RegisterRedirect(f.RedirectURI)
+	}
+	splitCheck(t, f.Configure(ctx, u.ID, entradouble.Tenant, client, store.LocalSignInAll, store.DefaultSessionMinutes, roles, opts))
+	if oidc != nil {
+		splitCheck(t, f.Prepare(ctx, u.ID))
+		cfg, e := f.Settings(ctx)
+		splitCheck(t, e)
+		splitCheck(t, oidc.RegisterCertificate([]byte(cfg.PendingCertificatePEM)))
+	}
+	respond := func(start authn.Departure, e error) authn.Callback {
+		splitCheck(t, e)
+		cb := authn.Callback{Cookie: start.Cookie, Source: splitLoginSource}
+		if oidc != nil {
+			form, e := oidc.Authorize(start.URL, entradouble.Admin)
+			splitCheck(t, e)
+			cb.State, cb.Code = form.Get("state"), form.Get("code")
+		} else {
+			req := samldouble.ParseRequest(t, start.URL)
+			cb.State = req.RelayState
+			cb.SAMLResponse = saml.Response(t, samldouble.Login{RequestID: req.ID, EntityID: req.Issuer, ACS: req.ACS, IssueInstant: clk.Now(), ObjectID: entradouble.Admin.ObjectID, Groups: []string{group}})
+		}
+		return cb
+	}
+	arrive := func(out authn.Arrival, err error) *authn.Session {
+		t.Helper()
+		splitCheck(t, err)
+		if out.Problem != "" {
+			t.Fatal("directory refusal", out.Problem)
+		}
+		return out.Session
+	}
+	arrive(f.Complete(ctx, respond(f.StartTest(ctx, u, token))))
+	splitCheck(t, f.Activate(ctx, u.ID))
+	before := arrive(f.Complete(ctx, respond(f.StartSignIn(ctx))))
+	if before == nil {
+		t.Fatal("missing initial session")
+	}
+	splitCheck(t, a.Auth.Logout(ctx, before.Token, before.User.ID))
+	return func(live *App) {
+		fed := live.API.SignIn
+		if oidc != nil {
+			fed.Provider.Test = oidc.Network()
+		}
+		cb := respond(fed.StartConvertedSignIn(ctx))
+		now := arrive(live.API.ConvertedSignIn(ctx, cb))
+		if now == nil || now.User.ID != before.User.ID || !now.PlatformAdmin || now.ActiveTenantID == "" || now.User.Role != "admin" {
+			t.Fatal("lost directory identity or admin access")
+		}
+		origin := strings.TrimSuffix(fed.RedirectURI, authn.SignInCallbackPath)
+		request := guestRequest(t, ctx, live.API.Handler(), origin, now.Token)
+		request("GET", "session", "", "", 200)
+		request("GET", "tenants", now.ActiveTenantID, "", 200)
+		request("GET", "certificates", now.ActiveTenantID, "", 200)
+		if replay, _ := live.API.ConvertedSignIn(ctx, cb); replay.Session != nil {
+			t.Fatal("accepted replay")
+		}
 	}
 }

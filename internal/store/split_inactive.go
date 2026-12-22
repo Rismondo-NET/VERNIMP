@@ -62,7 +62,7 @@ func checkSplitProfile(ctx context.Context, tx *sql.Tx, role DatabaseRole, insta
 	}
 	if role.Role != "tenant" {
 		const prefix = "$argon2id$v=19$m=65536,t=2,p=4$"
-		if !inactiveCheck(ctx, tx, splitLocalUsers, prefix) || !inactiveCheck(ctx, tx, inactiveAuthority) {
+		if !inactiveCheck(ctx, tx, splitLocalInput+splitSAMLLocalPart+splitLocalRules, prefix) || !inactiveCheck(ctx, tx, inactiveAuthority) {
 			return ErrConflict
 		}
 	}
@@ -134,7 +134,7 @@ func inactiveInventory(ctx context.Context, tx *sql.Tx, role string, p splitLoca
 		return false
 	}
 	counts := map[string]int{
-		"database_role": 1, "instance": 1, "users": 1, "secrets": 1,
+		"database_role": 1, "instance": 1, "users": 1 + p.extraUsers, "secrets": 1,
 		"heartbeat_settings": 1, "metrics_access": 1, "setup_guide": 1, "access_policy": 1,
 		"policy": 1, "discovery_sources": 2, "discovery_policy": 1, "monitor_policy": 1,
 		"discovery_network_policy": 1, "device_address_policy": 1, "issuance_settings": 1,
@@ -146,17 +146,33 @@ func inactiveInventory(ctx context.Context, tx *sql.Tx, role string, p splitLoca
 		counts["agent_console_address"], counts["platform_updates"] = 1, 1
 	}
 	if role == "platform" {
-		counts["tenants"], counts["tenant_keys"], counts["tenant_members"] = 1, 1, 2
+		counts["tenants"], counts["tenant_keys"] = 1, 1
+		if !splitPlatformAccounts(ctx, tx, counts) {
+			return false
+		}
 		counts["audit_log"] = 2
 	} else {
 		counts["teams"], counts["team_member_sources"] = p.teams, p.teams
 		counts["approvals"], counts["split_attempts"] = 1, 1
 		if role == "combined" {
+			if !migrationAccounts(ctx, tx) || !migrationCounts(ctx, tx, counts, false) {
+				return false
+			}
 			counts["bootstrap"], counts["audit_log"] = 1, p.h0+5
 			switch phase {
 			case splitPreview:
 				counts["approvals"], counts["split_attempts"] = 0, 0
 				counts["sessions"], counts["audit_log"] = 1, p.h0
+				// An expired session of another account may remain in the database
+				// without a logout. Count only those already expired at the final login.
+				if p.extraUsers > 0 {
+					var expired int
+					if tx.QueryRowContext(ctx, `SELECT count(*) FROM main.sessions WHERE typeof(expires_ms)='integer'
+       AND expires_ms>created_ms AND expires_ms<=(SELECT ts_ms FROM main.audit_log WHERE seq=?)`, p.anchor).Scan(&expired) != nil {
+						return false
+					}
+					counts["sessions"] += expired
+				}
 			case splitAdmitted:
 				counts["audit_log"] = p.h0 + 3
 			}

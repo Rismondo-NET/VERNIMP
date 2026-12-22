@@ -64,7 +64,7 @@ func (b SplitCellDirectoryBinding) validIdentity(directorySource string) bool {
 
 func cellDirectoryWriter(ctx context.Context, tx *sql.Tx) bool {
 	plan, ok := SplitTablePlan("verified_team_groups")
-	if !ok || plan != SplitKeepTenant {
+	if !ok || plan != SplitDiscard {
 		return false
 	}
 	var readOnly, ignored, deferred bool

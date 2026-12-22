@@ -55,11 +55,12 @@ func splitBootstrapLogins(ctx context.Context, tx *sql.Tx, role string) (int, bo
 	const query = `SELECT e.action, CASE WHEN e.action='session.sign_in' THEN e.detail ELSE '' END
 		FROM main.audit_log e WHERE e.seq=6 AND (e.action='approval.created' OR (
 			e.action='session.sign_in' AND e.outcome='ok' AND e.object_type='user'
-			AND e.actor=(SELECT id FROM main.users) AND e.object_id=e.actor
+			AND e.actor=(SELECT id FROM main.users WHERE id=e.actor) AND e.object_id=e.actor
 			AND typeof(e.detail)='text' AND length(CAST(e.detail AS BLOB))<=52
 			AND typeof(e.ts_ms)='integer' AND e.ts_ms>0 AND EXISTS (
 				SELECT 1 FROM main.audit_log b, main.audit_log a, main.approvals p
-				WHERE b.seq=5 AND a.seq=7 AND p.created_by=e.actor AND e.ts_ms<=p.created_ms
+				WHERE b.seq=5 AND a.seq=7 AND b.actor=e.actor AND (a.action<>'approval.created' OR p.created_by=e.actor)
+				AND p.action='activate_tenant_separation' AND e.ts_ms<=p.created_ms
 				AND typeof(b.ts_ms)='integer' AND typeof(a.ts_ms)='integer' AND e.ts_ms BETWEEN b.ts_ms AND a.ts_ms
 				AND e.prev_hash=b.hash AND typeof(b.hash)='text' AND b.hash<>''
 				AND a.prev_hash=e.hash AND typeof(e.hash)='text' AND e.hash<>'' AND e.hash<>b.hash)))`
@@ -87,7 +88,7 @@ func splitLocalLoginDetail(detail string) bool {
 // authenticates the chain and anchor. bootstrap.used is at seq 5 unless
 // automatic update checks came first; splitLoginHistory then replays every
 // event from seq 5 and admits only those checks before it.
-const splitInitialization = ` FROM main.audit_log, main.users u
+const splitInitialization = ` FROM main.audit_log LEFT JOIN main.users u ON u.id=actor
 	WHERE outcome='ok' AND (
 		(actor='system' AND (
 			(seq=1 AND action='instance.created' AND object_type='instance' AND object_id=?1) OR
@@ -97,7 +98,7 @@ const splitInitialization = ` FROM main.audit_log, main.users u
 		(actor=u.id AND action='bootstrap.used' AND object_type='user' AND object_id=u.id
 			AND seq=(SELECT min(b.seq) FROM main.audit_log b WHERE b.action='bootstrap.used'))`
 
-const splitThroughAuthorization = splitInitialization + ` OR (actor=u.id AND (
+const splitThroughAuthorization = splitInitialization + ` OR (actor=u.id AND u.id=(SELECT created_by FROM main.approvals WHERE id=?3) AND (
 			(seq=6+?5 AND action='approval.created' AND object_type='approval' AND object_id=?3) OR
 			(seq=7+?5 AND action='approval.used' AND object_type='approval' AND object_id=?3) OR
 			(seq=8+?5 AND action='migration.authorized' AND object_type='split_attempt' AND object_id=?2)))`

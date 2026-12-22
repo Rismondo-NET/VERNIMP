@@ -100,6 +100,9 @@ SELECT EXISTS(SELECT 1 FROM main.users WHERE id COLLATE BINARY=?2 AND idp_subjec
 // authn/entraid (which imports store). Source groups have already passed the
 // canonical UUID, trimmed label and uniqueness checks in readDirectoryRoles.
 func splitSAMLRoleMappings(ctx context.Context, tx *sql.Tx, tenant, source string, policy *EntraRoles) bool {
+	return splitEntraMappings(ctx, tx, tenant, source, policy, false)
+}
+func splitEntraMappings(ctx context.Context, tx *sql.Tx, tenant, source string, policy *EntraRoles, platform bool) bool {
 	type mapping struct{ kind, value, label, role string }
 	want := make(map[mapping]bool)
 	if policy == nil || policy.AppRoles {
@@ -112,13 +115,21 @@ func splitSAMLRoleMappings(ctx context.Context, tx *sql.Tx, tenant, source strin
 			want[mapping{"group", g.Group, g.DisplayName, g.Role}] = true
 		}
 	}
-	if len(want) == 0 || len(want) > 32 {
+	if len(want) == 0 || len(want) > 32 && !platform {
 		return false
 	}
 	// Never filter on target: a second tenant, platform or another source must
 	// not disappear. Consume each expected tuple once, independent of order.
-	rows, err := tx.QueryContext(ctx, `SELECT kind,value,display_name,role,
-		target COLLATE BINARY=?1 AND tenant_id COLLATE BINARY=?1 AND source COLLATE BINARY=?2
+	admins := make(map[mapping]bool)
+	if platform {
+		for m := range want {
+			if m.role == "admin" {
+				admins[m] = true
+			}
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT kind,value,display_name,role,target='platform',
+		((target COLLATE BINARY=?1 AND tenant_id COLLATE BINARY=?1) OR (target='platform' AND tenant_id IS NULL)) AND source COLLATE BINARY=?2
 		AND typeof(kind)='text' AND typeof(value)='text' AND typeof(display_name)='text' AND typeof(role)='text'
 		AND typeof(created_ms)='integer' AND created_ms=(SELECT created_ms FROM main.tenants)
 		FROM main.tenant_role_mappings`, tenant, source)
@@ -128,11 +139,18 @@ func splitSAMLRoleMappings(ctx context.Context, tx *sql.Tx, tenant, source strin
 	defer rows.Close()
 	for rows.Next() {
 		var m mapping
-		var valid bool
-		if rows.Scan(&m.kind, &m.value, &m.label, &m.role, &valid) != nil || !valid || !want[m] {
+		var valid, global bool
+		if rows.Scan(&m.kind, &m.value, &m.label, &m.role, &global, &valid) != nil || !valid {
 			return false
 		}
-		delete(want, m)
+		expected := want
+		if global {
+			expected = admins
+		}
+		if !expected[m] {
+			return false
+		}
+		delete(expected, m)
 	}
-	return rows.Err() == nil && len(want) == 0
+	return rows.Err() == nil && len(want) == 0 && len(admins) == 0
 }

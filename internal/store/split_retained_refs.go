@@ -60,7 +60,8 @@ func SplitRetainedReferencesSHA256(ctx context.Context, tx *sql.Tx) ([32]byte, e
 }
 
 // Seed the same ownership checks as splitSecretPlanInTx. Only the combined
-// snapshot may (and for this flip must) contain the two platform pairs.
+// snapshot may (and for this flip must) contain the two platform pairs, and
+// only it may contain the moved directory key.
 func retainedReferenceInventory(ctx context.Context, tx *sql.Tx) (SplitSecretPlan, string, int, bool) {
 	var role, probe string
 	var total int
@@ -81,6 +82,10 @@ func retainedReferenceInventory(ctx context.Context, tx *sql.Tx) (SplitSecretPla
 			return nil, "", 0, false
 		}
 		plan[a.InternalCASecretID], plan[a.ConsoleSecretID] = SplitSecretPlatformPair, SplitSecretPlatformPair
+		// The moved OIDC client key, if any. It has no retained use to hash.
+		if !plan.seedDirectory(ctx, tx) {
+			return nil, "", 0, false
+		}
 	case "tenant":
 		if !retainedTenantReady(ctx, tx) {
 			return nil, "", 0, false
@@ -96,8 +101,8 @@ func retainedTenantReady(ctx context.Context, tx *sql.Tx) bool {
 		WHERE i.id=1 AND (SELECT count(*) FROM main.instance)=1 AND typeof(i.instance_id)='text'
 		AND typeof(r.platform_instance_id)='text' AND typeof(r.tenant_id)='text'
 		AND NOT EXISTS(SELECT 1 FROM main.idempotent_answers)
-		AND NOT EXISTS(SELECT 1 FROM main.secrets WHERE key_version<>1 OR object_id IN ('internal-ca','console-certificate')
-			OR purpose IN ('internal-ca-key','console-key'))`
+		AND NOT EXISTS(SELECT 1 FROM main.secrets WHERE key_version<>1 OR object_id IN ('internal-ca','console-certificate','` + splitDirectoryObject + `')
+			OR purpose IN ('internal-ca-key','console-key','` + splitDirectoryPurpose + `'))`
 	var cell, platform, tenant string
 	if tx.QueryRowContext(ctx, linked).Scan(&cell, &platform, &tenant) != nil || cell == platform ||
 		!splitAdminID(cell, "inst_") || !splitAdminID(platform, "inst_") || !splitAdminID(tenant, "tenant_") {

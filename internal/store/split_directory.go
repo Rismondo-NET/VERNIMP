@@ -92,7 +92,7 @@ func splitDirectoryLayout(ctx context.Context, tx *sql.Tx) bool {
 		{"ldap_sign_in", SplitMovePlatform, "id,version,config,bind_secret_id,active,session_minutes,tested_ms"},
 		{"users", SplitUsers, "id,username,password_hash,role,disabled,created_ms,idp_tenant,idp_subject,display_name,directory_verified_ms,idp_login,team_only,request_only,retired"},
 		{"team_member_sources", SplitKeepTenant, "team_id,source,principal,access"},
-		{"verified_team_groups", SplitKeepTenant, "user_id,source,principal"},
+		{"verified_team_groups", SplitDiscard, "user_id,source,principal"},
 		{"sign_in_flows", SplitDiscard, "id,state_hash,binding_hash,purpose,user_id,session_hash,request,request_hash,credential_id,config_version,state,problem,created_ms,expires_ms,auth_time_ms,result"},
 	} {
 		if plan, ok := SplitTablePlan(table.name); !ok || plan != table.plan || !inactiveCheck(ctx, tx, `SELECT

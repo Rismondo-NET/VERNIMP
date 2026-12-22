@@ -83,7 +83,7 @@ func splitUserTriggers(ctx context.Context, tx *sql.Tx) bool {
 
 // Only called after the exact platform comparison. Check local principals
 // explicitly: unlike requester, reviewer and token owners these are not FKs.
-const splitProjectionState = `SELECT total_changes(),(SELECT count(*) FROM main.users WHERE password_hash<>'')
+const splitProjectionState = `SELECT total_changes(),(SELECT count(*) FROM main.users WHERE password_hash<>'' OR directory_verified_ms IS NOT NULL)
 	WHERE NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE type='trigger')
 	AND NOT EXISTS(SELECT 1 FROM main.sessions)
 	AND NOT EXISTS(SELECT 1 FROM main.sign_in_flows)
@@ -103,7 +103,7 @@ func projectSplitUserRows(ctx context.Context, tx, platform *sql.Tx) error {
 	if !ok {
 		return ErrConflict
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE main.users SET password_hash='' WHERE password_hash<>''`)
+	result, err := tx.ExecContext(ctx, `UPDATE main.users SET password_hash='',directory_verified_ms=NULL WHERE password_hash<>'' OR directory_verified_ms IS NOT NULL`)
 	if err != nil {
 		return ErrConflict
 	}

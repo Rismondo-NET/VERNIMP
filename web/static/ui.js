@@ -242,7 +242,7 @@
   const tenantDirectoryReadOnly = () => V.app?.session?.tenantDirectoryReadOnly === true;
   const canManageTenants = () => !tenantDirectoryReadOnly() && !!V.app?.session?.activeTenantId && V.app.session.platformAdmin === true &&
     !V.app.expired && !V.app.tenantClosed && !V.api.isSample();
-  // A combined installation has no tenant in the session. Only its one local administrator can convert it.
+  // A combined installation has no tenant in the session. An active local administrator can convert it.
   const canConvertTenants = () => !tenantDirectoryReadOnly() && !V.app?.session?.activeTenantId && !!V.app?.session?.user &&
     V.app.session.user.role === 'admin' && V.app.session.user.source === 'local' && !V.app.expired && !V.app.tenantClosed && !V.api.isSample();
   /** Whether the signed-in role may take an action level: read, deploy (operator) or manage (admin). */

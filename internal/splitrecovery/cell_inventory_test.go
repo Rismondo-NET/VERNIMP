@@ -123,7 +123,7 @@ func TestCheckMigratedCellInventoryTables(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(tables) != 20 {
+	if len(tables) != 21 { // Includes verified_team_groups, discarded with the other caches.
 		t.Fatal("review the migrated cell table set")
 	}
 	db, err := sql.Open("sqlite", ":memory:")
@@ -136,7 +136,8 @@ func TestCheckMigratedCellInventoryTables(t *testing.T) {
 		cellInventoryExec(t, tx, `CREATE TABLE main."`+name+`"(x)`)
 	}
 	checkCellInventory(t, tx, false) // Missing users, not an empty projection.
-	cellInventoryExec(t, tx, `CREATE TABLE main.users(password_hash); INSERT INTO main.users VALUES('')`)
+	cellInventoryExec(t, tx, `CREATE TABLE main.secrets(object_id,purpose);
+		CREATE TABLE main.users(password_hash,directory_verified_ms); INSERT INTO main.users(password_hash) VALUES('')`)
 	checkCellInventory(t, tx, true)
 	for _, name := range tables {
 		t.Run(name, func(t *testing.T) {
@@ -148,7 +149,7 @@ func TestCheckMigratedCellInventoryTables(t *testing.T) {
 	}
 	// The real schema forbids NULL. A malformed projection must still fail,
 	// rather than disappearing from a password_hash<>'' predicate.
-	cellInventoryExec(t, tx, `INSERT INTO main.users VALUES(NULL)`)
+	cellInventoryExec(t, tx, `INSERT INTO main.users(password_hash) VALUES(NULL)`)
 	checkCellInventory(t, tx, false)
 	cellInventoryExec(t, tx, `DELETE FROM main.users WHERE password_hash IS NULL;
 		CREATE TEMP TABLE sessions(x); INSERT INTO temp.sessions VALUES(1);

@@ -124,7 +124,7 @@ func TestActivePlatformInventoryMACDomain(t *testing.T) {
 		Version  uint32
 		Prepared Prepared
 	}{v.CurrentVersion(), p})
-	if !preparingInventory(ctx, reader, p, v.CurrentVersion(), prior) || !hmac.Equal(prior.Sum(nil), q[:]) {
+	if !preparingInventory(ctx, reader, p, v.CurrentVersion(), false, prior) || !hmac.Equal(prior.Sum(nil), q[:]) {
 		t.Fatal("changed Q domain or header")
 	}
 	writer := activePlatformTx(t, db)

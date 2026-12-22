@@ -15,6 +15,14 @@ import (
 // generation against suspension and reload, without closing admission:
 // LoginTenant and SessionEntry must still resolve the actual live writers.
 func (a *App) signInPlatformSAML(parent context.Context, in authn.Callback) (authn.Arrival, error) {
+	return a.signInDirectory(parent, in, false)
+}
+
+func (a *App) signInConverted(parent context.Context, in authn.Callback) (authn.Arrival, error) {
+	return a.signInDirectory(parent, in, true)
+}
+
+func (a *App) signInDirectory(parent context.Context, in authn.Callback, converted bool) (authn.Arrival, error) {
 	var none authn.Arrival
 	if a.initialPair == nil || a.Platform == nil || a.chainAlert.Load() || len(a.splitCells) == 0 || a.API.SignIn == nil || a.API.SignIn.Service != a.Platform.Auth {
 		return none, store.ErrConflict
@@ -56,7 +64,7 @@ func (a *App) signInPlatformSAML(parent context.Context, in authn.Callback) (aut
 		// cell. Identity, binding, approval and audit evidence is required from
 		// every cell regardless.
 		reached := authorized == store.PlatformTarget || authorized == target.TenantID
-		if authorized == "" || c == nil || !authn.IsSplitSAMLUser(u) || c.Approvals == nil || c.Approvals.DB != c.DB || (reached && c.Engine.Running() != 0) || c.chainAlert.Load() ||
+		if authorized == "" || c == nil || authn.IsSplitSAMLUser(u) == converted || c.Approvals == nil || c.Approvals.DB != c.DB || (reached && c.Engine.Running() != 0) || c.chainAlert.Load() ||
 			!pinned(a.Platform.DB) || !pinned(c.DB) || !a.Platform.Audit.MatchesTenant(request, pt, target.TenantID, c.DB, c.Audit) ||
 			!splitPlatformReady(request, pt, a.initialPair.activationHash) {
 			return store.ErrConflict
@@ -92,7 +100,20 @@ func (a *App) signInPlatformSAML(parent context.Context, in authn.Callback) (aut
 			var conflict bool
 			if err != nil || !cellSnapshotHead(request, tx, expected, actual, reached) ||
 				a.checkDirectoryGeneration(request, pt, tx, target, b, true) != nil ||
-				(reached && !handoffWorkSafe(request, tx, true)) ||
+				!pinned(c.DB) {
+				return store.ErrConflict
+			}
+			if converted && target.Default {
+				// Only the original tenant carries the migrated identity. A new
+				// tenant must prove absence below, including all historical references.
+				account, err := store.GetUser(request, tx, u.ID)
+				if err != nil || account.Disabled || account.Retired || account.IDPTenant != u.IDPTenant || account.IDPSubject != u.IDPSubject ||
+					account.Username != u.Username || account.Role != u.Role || account.PasswordHash != "" || account.IDPLogin != "" {
+					return store.ErrConflict
+				}
+				return nil
+			}
+			if (reached && !handoffWorkSafe(request, tx, true)) ||
 				tx.QueryRowContext(request, "SELECT EXISTS(SELECT 1 FROM main.users WHERE CAST(username AS TEXT)=? COLLATE NOCASE)", u.Username).Scan(&conflict) != nil || conflict ||
 				store.CheckSplitCellDirectoryAbsent(request, tx, b, authn.SourceDirectory) != nil || !pinned(c.DB) || (reached && c.Engine.Running() != 0) {
 				return store.ErrConflict
@@ -112,7 +133,29 @@ func (a *App) signInPlatformSAML(parent context.Context, in authn.Callback) (aut
 		}
 		return nil
 	}
-	out, err := a.API.SignIn.SignInSplitSAML(ctx, in, plan)
+	var out authn.Arrival
+	if converted {
+		check := func(request context.Context, pt *sql.Tx, u store.User, g authn.ConvertedAccess) error {
+			instance, _, err := store.GetInstance(request, pt)
+			if err != nil || audit.CheckSnapshot(request, pt, head.Seq, head.Hash) != nil {
+				return store.ErrConflict
+			}
+			for id, role := range g.Tenants {
+				t, err := store.GetTenant(request, pt, id)
+				if err != nil || t.State != "active" || t.Default != (id == g.DefaultTenant) || (!t.Default && !g.PlatformAdmin) || string(role) != u.Role {
+					return store.ErrConflict
+				}
+				target := authn.SAMLRevocationTarget{SAMLCellGeneration: authn.SAMLCellGeneration{PlatformInstanceID: instance, TenantID: id, Generation: t.Generation}, State: authn.SAMLTargetActive, Default: t.Default, SchemaVersion: t.SchemaVersion, StateSince: t.StateSince}
+				if plan.Check(request, pt, target, u, id) != nil {
+					return store.ErrConflict
+				}
+			}
+			return nil
+		}
+		out, err = a.API.SignIn.SignInConverted(ctx, in, authn.ConvertedSignInPlan{Check: check})
+	} else {
+		out, err = a.API.SignIn.SignInSplitSAML(ctx, in, plan)
+	}
 	if err != nil {
 		return none, store.ErrConflict
 	}

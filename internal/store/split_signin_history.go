@@ -1,0 +1,101 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"reflect"
+	"strings"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/identitysource"
+)
+
+func (a splitAccount) login(detail string) bool {
+	if a.name == "" || a.disabled || a.retired {
+		return false
+	}
+	if a.directory {
+		raw, ok := strings.CutPrefix(detail, `{"method":"`+identitysource.Directory+`",`)
+		return ok && splitLocalLoginDetail("{"+raw)
+	}
+	return splitLocalLoginDetail(detail)
+}
+
+func (accounts splitAccounts) directoryChange(by, action, id, detail string) bool {
+	a, exists := accounts[id]
+	if !splitAdminID(id, "usr_") {
+		return false
+	}
+	var d struct{ Username, Role, By, DisplayName, From, To string }
+	if json.Unmarshal([]byte(detail), &d) != nil || d.By != identitysource.Directory {
+		return false
+	}
+	if action == "user.created" {
+		if exists || id != by || d.DisplayName == "" || !strings.HasPrefix(d.Username, identitysource.Directory+":") ||
+			detail != jsonString(map[string]string{"by": identitysource.Directory, "displayName": d.DisplayName, "role": d.Role, "username": d.Username}) {
+			return false
+		}
+		a = splitAccount{name: d.Username, role: d.Role, directory: true}
+	} else {
+		if by != "system" || !a.directory || a.disabled || d.From != a.role ||
+			detail != jsonString(map[string]string{"by": identitysource.Directory, "from": d.From, "to": d.To}) {
+			return false
+		}
+		a.role = d.To
+	}
+	accounts[id] = a
+	return true
+}
+
+type splitSignInHistory struct {
+	TenantID, Protocol, ClientID, SAMLEntityID, SAMLSigningSHA256, LocalSignIn string
+	DirectorySessionMinutes                                                    int
+	RoleSources                                                                EntraRoles
+	Active                                                                     bool
+	active, tested                                                             bool
+}
+
+func (h *splitSignInHistory) event(action, detail string) bool {
+	switch action {
+	case "sign_in.configured":
+		var cfg splitSignInHistory
+		if json.Unmarshal([]byte(detail), &cfg) != nil || !directoryGroupID(cfg.TenantID) ||
+			(cfg.Protocol != SignInProtocolSAML && cfg.Protocol != SignInProtocolOIDC) || cfg.Active && !h.active {
+			return false
+		}
+		cfg.active = cfg.Active
+		*h = cfg
+		return true
+	case "sign_in.tested":
+		h.tested = true
+	case "sign_in.credential_activated":
+		if !h.tested || detail != jsonString(map[string]string{"localSignIn": h.LocalSignIn}) {
+			return false
+		}
+		h.active = true
+		return true
+	case "sign_in.deactivated":
+		h.active = false
+	case "sign_in.credential_prepared", "sign_in.credential_discarded":
+		h.tested = false
+	default:
+		return false
+	}
+	return detail == "{}" && h.TenantID != ""
+}
+
+// Compare the last audited policy to the source before it moves. The
+// original journal stays in the tenant but no issuer credentials do.
+func (h splitSignInHistory) match(ctx context.Context, tx *sql.Tx) bool {
+	if h.TenantID == "" || inactiveCheck(ctx, tx, `SELECT role='tenant' FROM main.database_role`) {
+		return inactiveCheck(ctx, tx, `SELECT NOT EXISTS(SELECT 1 FROM main.sign_in_settings)`)
+	}
+	s, err := GetSignInSettings(ctx, tx)
+	roles := s.Roles
+	if roles == nil {
+		roles = &EntraRoles{AppRoles: true, Groups: []GroupRole{}}
+	}
+	return err == nil && h.active && s.Active && h.TenantID == s.TenantID && h.Protocol == s.Protocol &&
+		h.DirectorySessionMinutes == s.SessionMinutes && h.LocalSignIn == s.LocalSignIn && reflect.DeepEqual(h.RoleSources, *roles) &&
+		(h.Protocol == SignInProtocolSAML && h.SAMLEntityID == s.SAMLEntityID || h.Protocol == SignInProtocolOIDC && h.ClientID == s.ClientID)
+}

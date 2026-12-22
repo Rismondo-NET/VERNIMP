@@ -207,6 +207,9 @@ func (s *Server) startSignIn(c *call) (int, any, error) {
 	start := s.SignIn.StartSignIn
 	if s.splitEdge() {
 		start = s.SignIn.StartSplitSAML
+		if s.convertedReady(c.r.Context()) {
+			start = s.SignIn.StartConvertedSignIn
+		}
 	}
 	departure, err := start(c.r.Context())
 	if err != nil {
@@ -253,7 +256,12 @@ func (s *Server) signInCallback(c *call) (int, any, error) {
 		in.Cookie = cookies[0].Value
 	}
 	complete := s.SignIn.Complete
-	if s.splitEdge() {
+	if s.splitEdge() && s.convertedReady(c.r.Context()) {
+		if in.Cookie == "" || in.State == "" || c.r.URL.RawQuery != "" || s.atRegisteredAddress(c) != nil || (in.SAMLResponse != "" && len(form) != 2) {
+			return problemPage(c, authn.ProblemExpired)
+		}
+		complete = s.ConvertedSignIn
+	} else if s.splitEdge() {
 		if len(form) != 2 || in.Cookie == "" || in.SAMLResponse == "" || in.State == "" || c.r.URL.RawQuery != "" || s.atRegisteredAddress(c) != nil || s.SplitSAML == nil {
 			return problemPage(c, authn.ProblemExpired)
 		}

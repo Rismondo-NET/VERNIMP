@@ -54,9 +54,13 @@ type Server struct {
 	// SignIn is the sign-in with a directory.
 	SignIn    *authn.Federation
 	SplitSAML func(context.Context, authn.Callback) (authn.Arrival, error)
-	Service   *lifecycle.Service
-	Audit     *audit.Writer
-	Log       *slog.Logger
+	// ConvertedSignIn finishes the Entra sign-in (OIDC or SAML) of a converted
+	// multi-user installation on the bound edge. The owner of the live cells
+	// wires it to SignIn.SignInConverted with its fence and cell checks.
+	ConvertedSignIn func(context.Context, authn.Callback) (authn.Arrival, error)
+	Service         *lifecycle.Service
+	Audit           *audit.Writer
+	Log             *slog.Logger
 	// AllowedHosts are the host names the server answers to (without port).
 	AllowedHosts []string
 	Version      string

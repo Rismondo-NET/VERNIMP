@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/identitysource"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -123,7 +124,8 @@ const splitMetadata = `SELECT EXISTS(SELECT 1 FROM tenants)
 	OR EXISTS(SELECT 1 FROM tenant_keys)
 	OR EXISTS(SELECT 1 FROM tenant_members)
 	OR EXISTS(SELECT 1 FROM tenant_role_mappings)
-	OR EXISTS(SELECT 1 FROM platform_verified_groups)
+	OR EXISTS(SELECT 1 FROM platform_verified_groups g WHERE g.source<>'` + identitysource.Directory + `' OR NOT EXISTS(
+ SELECT 1 FROM users u JOIN sign_in_settings s ON s.active=1 AND s.tenant_id=u.idp_tenant WHERE u.id=g.user_id AND u.idp_subject<>''))
 	OR EXISTS(SELECT 1 FROM tenant_routes)
 	OR EXISTS(SELECT 1 FROM tenant_networks)
 	OR EXISTS(SELECT 1 FROM device_claims)

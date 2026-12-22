@@ -10,7 +10,10 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
-const activePlatformMACPurpose = "offline combined to split active platform inventory stream key v1"
+const (
+	activePlatformMACPurpose          = "offline combined to split active platform inventory stream key v1"
+	activePlatformDirectoryMACPurpose = "offline combined to split active platform directory inventory stream key v1"
+)
 
 // ActivePlatformInventoryMAC observes exactly A in the verified writer after
 // platform.activated or in a freshly pinned query_only reader. Supply trusted
@@ -21,7 +24,7 @@ func ActivePlatformInventoryMAC(ctx context.Context, tx *sql.Tx, installation *v
 	return platformInventoryMAC(ctx, tx, installation, p, activePlatform, flipHead)
 }
 
-func activePlatformInventory(ctx context.Context, tx *sql.Tx, p Prepared, version uint32, f audit.Head, h hash.Hash) bool {
+func activePlatformInventory(ctx context.Context, tx *sql.Tx, p Prepared, version uint32, f audit.Head, directory bool, h hash.Hash) bool {
 	tables := combinedTables()
 	q := p.PlatformHead
 	const boundary = `SELECT NOT EXISTS(SELECT 1 FROM temp.sqlite_schema)
@@ -38,8 +41,11 @@ func activePlatformInventory(ctx context.Context, tx *sql.Tx, p Prepared, versio
 
 	// Use the full common schema including empty table shapes and counters.
 	// Activation adds one audit row, not routes, claims or other application data.
+	// A directory conversion keeps exactly its settings, mappings and Entra
+	// credentials; flows and verified group caches must remain empty.
 	required := make(map[string]int64)
-	for _, table := range preparingTables() {
+	prepared, _ := preparingInventoryTables(directory)
+	for _, table := range prepared {
 		required[table.name] = table.rows
 	}
 	required["audit_log"] = q.Seq + 1
@@ -50,7 +56,7 @@ func activePlatformInventory(ctx context.Context, tx *sql.Tx, p Prepared, versio
 			return false
 		}
 	}
-	return checkPlatformBindings(ctx, tx, p, version) && checkActivationEvent(ctx, tx, p, f)
+	return checkPlatformBindings(ctx, tx, p, version, directory) && checkActivationEvent(ctx, tx, p, f)
 }
 
 // The platform has no H or authenticated D in Prepared. Require a canonical

@@ -78,15 +78,17 @@ func (s splitPreviewSource) registerWithStorage(ctx context.Context, auth *authn
 		if err != nil {
 			return err
 		}
-		// In this initial profile the confirming session must be the only
-		// one. End it before a backup can capture it, in the same commit
-		// as the spent approval. Never invalidate another session.
-		var before, after int64
+		// End only the confirming session and discard already expired rows
+		// atomically with the approval. Any other live session blocks admission.
+		var before, after, count int64
+		now := store.Ms(auth.Clock.Now())
 		if auth.CheckAccountSession(ctx, tx, user, token) != nil ||
-			tx.QueryRowContext(ctx, `SELECT total_changes() WHERE (SELECT count(*) FROM main.sessions)=1`).Scan(&before) != nil ||
-			store.DeleteUserSessions(ctx, tx, user.ID) != nil ||
+			tx.QueryRowContext(ctx, `SELECT total_changes(),count(*) FROM main.sessions HAVING count(*) FILTER (WHERE expires_ms>?1)=1`, now).Scan(&before, &count) != nil {
+			return tenancy.ErrUnavailable
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM main.sessions WHERE user_id=? OR expires_ms<=?`, user.ID, now); err != nil ||
 			tx.QueryRowContext(ctx, `SELECT total_changes() WHERE NOT EXISTS(SELECT 1 FROM main.sessions)`).Scan(&after) != nil ||
-			after != before+1 {
+			after-before != count {
 			return tenancy.ErrUnavailable
 		}
 		// Reject unsupported histories while both the admission and the

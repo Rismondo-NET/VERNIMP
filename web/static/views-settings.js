@@ -424,12 +424,12 @@
   // only its one local administrator sees this. The server decides readiness; the console only words it.
   const CONVERSION_STEPS = {
     managed_service_required: ['This is not the standard managed installation.', 'Use the standard Linux managed installation with the updater enabled, or stay combined.'],
-    single_admin_required: ['This conversion requires a single account, an enabled local administrator.', 'Keep using this installation in single mode if other accounts are present.'],
+    single_admin_required: ['Sign in as an active local administrator.', 'Keep the other accounts. Sign out of all other sessions before converting.'],
     other_sessions: ['Other sessions are signed in.', 'Sign out the other sessions, then check again.'],
     sign_in_again: ['Your sign-in is too old for this change.', 'Sign out and sign back in without optional confirmations, then check again.'],
     update_check_required: ['Update history isn’t ready for conversion.', 'Finish any pending update, then use Check for updates in Platform updates. If this persists, keep this server in single mode.'],
     maintenance_pending: ['Jobs or updates are still pending.', 'Let them finish, then check again.'],
-    credentials_unsupported: ['Directory sign-in or other unsupported credentials are in use.', 'Keep the combined installation.'],
+    credentials_unsupported: ['Some accounts or credentials can’t be transferred.', 'Check the active Microsoft Entra configuration and finish any pending credential change. Keep unsupported configurations in single mode.'],
     history_unsupported: ['Some history can’t be carried over.', 'Stay combined.'],
     certificates_unverified: ['Issuing CA anchors or the certificate inventory aren’t verified.', 'Verify them, then check again.'],
     storage_unavailable: ['Free space, standard paths or permissions are not sufficient.', 'Check them, then check again.'],
@@ -458,6 +458,7 @@
         ? html`<p role="status">This installation can be converted.</p>
           <ul>
             <li>The service goes offline during the conversion. Afterwards you sign in again.</li>
+            <li>All active administrators will manage the platform. Other accounts keep their roles in the first tenant. Disabled and retired accounts stay inactive.</li>
             <li>From then on, updates and backups run offline.</li>
             <li>Make a current backup first. In an LXC container or VM, restoring a complete snapshot can silently bring back old data and deleted keys. For independent rollback protection, use the external storage procedure in the runbook instead of converting here.</li>
           </ul>`

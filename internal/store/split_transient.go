@@ -30,6 +30,8 @@ func DiscardSplitTransient(ctx context.Context, tx *sql.Tx, expectedInstanceID s
 	tables := [...]struct{ name, columns string }{
 		{"sessions", "id_hash,user_id,csrf_hash,created_ms,expires_ms,last_seen_ms,confirmed_ms,confirmed_role,confirmed_method,order_install_confirm,renewal_confirm,host_adoption_confirm,active_tenant_id"},
 		{"sign_in_flows", "id,state_hash,binding_hash,purpose,user_id,session_hash,request,request_hash,credential_id,config_version,state,problem,created_ms,expires_ms,auth_time_ms,result"},
+		{"platform_verified_groups", "user_id,source,kind,value,verified_ms"},
+		{"verified_team_groups", "user_id,source,principal"},
 		{"bootstrap", "id,token_hash,expires_ms,used_ms"},
 		{"idempotent_answers", "actor,route,key,request_hash,status,response,created_ms"},
 	}
@@ -63,6 +65,7 @@ func discardSplitTransientRows(ctx context.Context, tx *sql.Tx) error {
 		return ErrConflict
 	}
 	for _, statement := range [...]string{
+		`DELETE FROM main.platform_verified_groups`, `DELETE FROM main.verified_team_groups`,
 		`DELETE FROM main.sessions`,
 		`DELETE FROM main.sign_in_flows`,
 		`DELETE FROM main.bootstrap`,
@@ -81,7 +84,8 @@ func discardSplitTransientRows(ctx context.Context, tx *sql.Tx) error {
 	var empty bool
 	if tx.QueryRowContext(ctx, `SELECT total_changes(), NOT EXISTS(SELECT 1 FROM main.sessions)
 		AND NOT EXISTS(SELECT 1 FROM main.sign_in_flows) AND NOT EXISTS(SELECT 1 FROM main.bootstrap)
-		AND NOT EXISTS(SELECT 1 FROM main.idempotent_answers)`).Scan(&after, &empty) != nil ||
+		AND NOT EXISTS(SELECT 1 FROM main.platform_verified_groups) AND NOT EXISTS(SELECT 1 FROM main.verified_team_groups)
+ AND NOT EXISTS(SELECT 1 FROM main.idempotent_answers)`).Scan(&after, &empty) != nil ||
 		!empty || after-before != deleted || ctx.Err() != nil {
 		return ErrConflict
 	}
@@ -89,10 +93,10 @@ func discardSplitTransientRows(ctx context.Context, tx *sql.Tx) error {
 }
 
 // Reject incoming FKs regardless of action, even if currently unpopulated.
-// Only sessions has outgoing FKs: removing child rows cannot delete their
+// Only sessions and the two verification caches have outgoing FKs: removing child rows cannot delete their
 // parents. TEMP triggers can target main; no transient table has a trigger.
 const splitTransientReady = `WITH transient(name) AS (
-	VALUES ('sessions'),('sign_in_flows'),('bootstrap'),('idempotent_answers')
+	VALUES ('sessions'),('sign_in_flows'),('bootstrap'),('idempotent_answers'),('verified_team_groups'),('platform_verified_groups')
 ), edges AS (
 	SELECT m.name AS child,f."from" AS col,f."table" AS parent,f."to" AS target,f.seq,f.on_delete,f.on_update
 	FROM main.sqlite_schema m JOIN main.pragma_foreign_key_list(m.name,'main') f
@@ -103,10 +107,12 @@ SELECT (SELECT count(*) FROM main.database_role)=1 AND EXISTS(
 	AND tenant_id IS NULL AND platform_instance_id IS NULL)
 	AND (SELECT count(*) FROM main.instance)=1 AND EXISTS(
 		SELECT 1 FROM main.instance WHERE id=1 AND typeof(instance_id)='text' AND instance_id=? COLLATE BINARY)
-	AND (SELECT count(*) FROM main.sqlite_schema WHERE type='table' AND name IN transient AND sql GLOB 'CREATE TABLE *')=4
+	AND (SELECT count(*) FROM main.sqlite_schema WHERE type='table' AND name IN transient AND sql GLOB 'CREATE TABLE *')=6
 	AND NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND lower(tbl_name) IN transient)
 	AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE type='trigger')
-	AND (SELECT count(*) FROM edges)=2
+	AND (SELECT count(*) FROM edges)=4
+ AND (SELECT count(DISTINCT child) FROM edges WHERE child IN ('platform_verified_groups','verified_team_groups')
+ AND col='user_id' AND parent='users' AND target='id' AND seq=0 AND on_delete='CASCADE' AND on_update='NO ACTION')=2
 	AND EXISTS(SELECT 1 FROM edges WHERE child='sessions' AND col='user_id' AND parent='users' AND target='id'
 		AND seq=0 AND on_delete='NO ACTION' AND on_update='NO ACTION')
 	AND EXISTS(SELECT 1 FROM edges WHERE child='sessions' AND col='active_tenant_id' AND parent='tenants' AND target='id'

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/identitysource"
 	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
 )
 
@@ -60,7 +61,7 @@ func CheckSplitUsedLocalTeams(ctx context.Context, tx *sql.Tx, actor string, h0 
 		AND NOT EXISTS(SELECT 1 FROM main.team_ca_profiles)
 		AND NOT EXISTS(SELECT 1 FROM main.team_dns_profiles)
 		AND NOT EXISTS(SELECT 1 FROM main.team_connection_profiles)
-		AND NOT EXISTS(SELECT 1 FROM main.verified_team_groups)`
+		AND NOT EXISTS(SELECT 1 FROM main.verified_team_groups WHERE source<>'` + identitysource.Directory + `')`
 	if !ok || !inactiveCheck(ctx, tx, inventory, p.teams) || ctx.Err() != nil {
 		return ErrConflict
 	}
@@ -77,7 +78,7 @@ const splitUsedSession = `SELECT EXISTS(SELECT 1 FROM main.sessions s
 	AND (SELECT count(*)=1 AND typeof(seq)='integer' AND seq=?3 FROM main.sqlite_sequence WHERE name='audit_log')`
 
 type splitLocalProfile struct {
-	h0, teams int
+	h0, teams, extraUsers int
 	// The last event other than a catalog check or automatic updater result.
 	anchor int
 	// Rows contributed by manual certificates: one CA profile per used
@@ -129,7 +130,7 @@ func splitOriginalProfile(ctx context.Context, tx *sql.Tx, role string) (splitLo
 // which actions each actor and outcome may carry.
 const splitUsedEventChecks = ` WHERE e.seq BETWEEN ?3 AND ?2
 	AND (e.actor=?1 COLLATE BINARY OR e.actor='system' COLLATE BINARY OR e.actor='system:update' COLLATE BINARY
-		OR (e.actor='cli' AND e.action='backup.created' AND e.object_type='instance'))
+		OR EXISTS(SELECT 1 FROM main.users WHERE id=e.actor COLLATE BINARY) OR (e.actor='cli' AND e.action='backup.created' AND e.object_type='instance'))
 	AND e.outcome IN ('ok','failed') AND typeof(e.actor)='text' AND typeof(e.outcome)='text'
 	AND typeof(e.ts_ms)='integer' AND typeof(b.ts_ms)='integer' AND e.ts_ms>=b.ts_ms AND b.ts_ms>0
 	AND typeof(b.hash)='text' AND b.hash<>'' AND e.prev_hash=b.hash COLLATE BINARY
@@ -143,14 +144,14 @@ const splitUsedEvents = `SELECT e.seq,e.action,e.object_id,e.detail,
 	LEFT JOIN main.teams t ON e.action='team.create' AND e.object_id=t.id COLLATE BINARY
 	LEFT JOIN main.team_member_sources m ON m.team_id=t.id AND m.source='local'
 		AND m.principal=?1 COLLATE BINARY AND m.access='manage'` + splitUsedEventChecks + `
-	AND (((e.action IN ('session.sign_in','session.sign_out') AND e.object_type='user' AND e.object_id=?1)
+	AND (((e.action IN ('session.sign_in','session.sign_out') AND e.object_type='user' AND e.object_id=e.actor)
 		OR (e.action='team.create' AND e.object_type='team' AND m.team_id IS NOT NULL
 		AND typeof(t.id)='text' AND typeof(t.name)='text' AND length(CAST(t.name AS BLOB))<=64
 		AND typeof(t.allowed_name_patterns)='text' AND length(CAST(t.allowed_name_patterns AS BLOB))<=26000)
 		OR (e.action IN ('manual.csr.created','manual.csr.downloaded','manual.csr.cancelled',
 			'version.manual_uploaded','version.downloaded')
 		AND e.object_type='certificate' AND typeof(e.object_id)='text'))
-		AND e.actor=?1 COLLATE BINARY AND e.outcome='ok'
+		AND (e.actor=?1 COLLATE BINARY OR e.action IN ('session.sign_in','session.sign_out')) AND e.outcome='ok'
 	OR (e.action NOT IN ('session.sign_in','session.sign_out','team.create','manual.csr.created','manual.csr.downloaded',
 			'manual.csr.cancelled','version.manual_uploaded','version.downloaded')
 		AND typeof(e.action)='text' AND typeof(e.object_type)='text' AND typeof(e.object_id)='text'))
@@ -158,7 +159,7 @@ const splitUsedEvents = `SELECT e.seq,e.action,e.object_id,e.detail,
 
 func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, first bool) (splitLocalProfile, bool) {
 	if first && head != 6 || !first && head < 8 || head > math.MaxInt-7 || !splitAdminID(actor, "usr_") ||
-		!inactiveCheck(ctx, tx, `SELECT count(*)=1 AND id=? FROM main.users`, actor) {
+		!inactiveCheck(ctx, tx, `SELECT EXISTS(SELECT 1 FROM main.users WHERE id=? AND role='admin' AND disabled=0 AND retired=0 AND idp_subject='')`, actor) {
 		return splitLocalProfile{}, false
 	}
 	// bootstrap.used at seq 5 was checked by splitInitialization. Otherwise
@@ -175,11 +176,17 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 	defer rows.Close()
 	seen := make(map[string]bool)
 	hashes := make(map[string]bool)
+	accounts, ok := splitAccountStart(ctx, tx)
+	if !ok {
+		return splitLocalProfile{}, false
+	}
 	manual := newSplitManualHistory()
 	acme := newSplitACMEHistory(actor)
 	updater := &splitUpdaterHistory{admin: actor}
 	last, anchor, teamSeq := start-1, 0, 0
 	signedIn := false
+	sessions := make(map[string]bool)
+	var directory splitSignInHistory
 	var session int64
 	for rows.Next() {
 		var seq int
@@ -222,20 +229,47 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 		}
 		switch action {
 		case "bootstrap.used":
-			if booted || by != actor || kind != "user" || id != actor || outcome != "ok" {
+			if booted || accounts[by].name == "" || kind != "user" || id != by || outcome != "ok" {
 				return splitLocalProfile{}, false
 			}
 			booted = true
 		case "session.sign_in":
-			if signedIn || !splitLocalLoginDetail(detail) {
+			if sessions[by] || !accounts[by].login(detail) {
 				return splitLocalProfile{}, false
 			}
-			signedIn, session = true, ts
+			sessions[by] = true
+			if by == actor {
+				signedIn, session = true, ts
+			}
 		case "session.sign_out":
-			if !signedIn || detail != "{}" {
+			if !sessions[by] || detail != "{}" {
 				return splitLocalProfile{}, false
 			}
-			signedIn, session = false, 0
+			delete(sessions, by)
+			if by == actor {
+				signedIn, session = false, 0
+			}
+		case "sign_in.configured", "sign_in.credential_prepared", "sign_in.credential_discarded", "sign_in.tested", "sign_in.credential_activated", "sign_in.deactivated":
+			if !sessions[by] || accounts[by].role != "admin" || kind != "sign_in" || id != "sign-in" || outcome != "ok" ||
+				!directory.event(action, detail) {
+				return splitLocalProfile{}, false
+			}
+		case "user.created", "user.role_changed", "user.retire", "user.enabled", "user.disabled", "user.change_role", "user.reset_password", "user.change_password":
+			if outcome != "ok" || kind != "user" || acme.spent != "" || acme.excluding != "" || acme.backupSeq != 0 {
+				return splitLocalProfile{}, false
+			}
+			if action == "user.role_changed" || action == "user.created" && by == id {
+				if !directory.active || !accounts.directoryChange(by, action, id, detail) {
+					return splitLocalProfile{}, false
+				}
+			} else if !sessions[by] || (accounts[by].role != "admin" && action != "user.change_password") ||
+				!accounts.change(by, action, id, detail) {
+				return splitLocalProfile{}, false
+			}
+			if accounts[id].disabled || action == "user.reset_password" || action == "user.change_role" {
+				delete(sessions, id)
+				signedIn = sessions[actor]
+			}
 		case "setup_guide.changed":
 			if acme.spent != "" || acme.excluding != "" || acme.backupSeq != 0 ||
 				!signedIn || by != actor || outcome != "ok" || kind != "setup_guide" || id != "installation" || detail != splitGuideShown {
@@ -266,7 +300,10 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 		rows.Err() != nil || rows.Close() != nil || ctx.Err() != nil {
 		return splitLocalProfile{}, false
 	}
-	p := splitLocalProfile{h0: head, teams: len(seen), anchor: anchor}
+	if !accounts.match(ctx, tx) || !directory.match(ctx, tx) {
+		return splitLocalProfile{}, false
+	}
+	p := splitLocalProfile{h0: head, teams: len(seen), anchor: anchor, extraUsers: len(accounts) - 1}
 	if !manual.empty() || !inactiveCheck(ctx, tx, splitManualAbsent) {
 		if manual.empty() || !manual.rows(ctx, tx, &p) {
 			return splitLocalProfile{}, false

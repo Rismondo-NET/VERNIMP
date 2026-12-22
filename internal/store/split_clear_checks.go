@@ -11,7 +11,8 @@ import (
 // heads to the approved attempt. A prepared platform is not a combined source.
 func splitClearAccess(ctx context.Context, tx, source, platform *sql.Tx) bool {
 	const prepared = `SELECT t.id,m.user_id FROM main.tenants t,main.tenant_members m,main.tenant_keys k
-		WHERE m.target='platform' AND t.schema_version=(SELECT max(version) FROM main.schema_migrations)
+		WHERE m.target='platform' AND (m.user_id=(SELECT actor FROM main.audit_log WHERE seq=2 AND action='access.prepared')
+ OR (SELECT count(*) FROM main.tenant_members WHERE target='platform')=1) AND t.schema_version=(SELECT max(version) FROM main.schema_migrations)
 		AND (SELECT count(*) FROM main.tenant_keys)=1 AND k.tenant_id=t.id AND k.version=1
 		AND k.state='active' AND k.recovery_ms IS NULL
 		AND NOT EXISTS(SELECT 1 FROM main.tenant_routes) AND NOT EXISTS(SELECT 1 FROM main.tenant_networks)
@@ -28,12 +29,11 @@ func splitClearAccess(ctx context.Context, tx, source, platform *sql.Tx) bool {
 	var changes, remaining int64
 	if tx.QueryRowContext(ctx, splitProjectionState).Scan(&changes, &remaining) != nil || remaining != 0 ||
 		source.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM main.sessions WHERE active_tenant_id IS NOT NULL)
-		AND NOT EXISTS(SELECT 1 FROM main.sign_in_flows WHERE credential_id IS NOT '')`).Scan(&ok) != nil || !ok {
+		AND NOT EXISTS(SELECT 1 FROM main.sign_in_flows WHERE credential_id IS NOT '' AND ((state NOT IN ('used','failed') AND NOT (state='confirmed' AND purpose='test')) OR NOT EXISTS(SELECT 1 FROM main.sign_in_settings WHERE active=1)))`).Scan(&ok) != nil || !ok {
 		return false
 	}
 	for _, view := range []*sql.Tx{tx, source, platform} {
 		if view.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE type='trigger')
-			AND NOT EXISTS(SELECT 1 FROM main.sign_in_settings)
 			AND NOT EXISTS(SELECT 1 FROM main.ldap_sign_in)
 			AND NOT EXISTS(SELECT 1 FROM main.pragma_foreign_key_check(NULL,'main'))
 			AND EXISTS(SELECT 1 FROM main.platform_updates WHERE typeof(one)='integer' AND typeof(daily)='integer'

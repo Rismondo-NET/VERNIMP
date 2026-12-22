@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"crypto/rsa"
 	"database/sql"
 	"errors"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn/entraid"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,35 +110,30 @@ func combinedBlockers(ctx context.Context, tx *sql.Tx, path string, keys *keysto
 	if _, err := readSplitAddresses(ctx, tx); err != nil {
 		blockers = append(blockers, "console_address_unverified")
 	}
-	// Disabled profiles can still own mappings and sealed settings. Until
-	// their transfer is implemented, do not stage a local-only replacement.
-	var directory bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sign_in_settings WHERE active=0)
-		OR EXISTS(SELECT 1 FROM main.ldap_sign_in WHERE active=0)
-		OR EXISTS(SELECT 1 FROM main.users WHERE idp_subject<>'' OR idp_tenant<>'' OR idp_login<>'')`).Scan(&directory); err != nil {
+	// The generic preflight cannot verify an active issuer. Replace that
+	// blocker only after checking the whole account set and the credential.
+	id, _, err := store.GetInstance(ctx, tx)
+	if err != nil {
 		return nil, tenancy.ErrUnavailable
 	}
-	if directory {
-		blockers = append(blockers, "directory_transfer_unsupported")
-	}
-	// Prefer an existing specific reason over a second generic transfer error.
-	if !directory && !slices.Contains(blockers, "split_inventory_unverified") &&
-		!slices.Contains(blockers, "local_admin_missing") && store.CheckSplitUsers(ctx, tx) != nil {
-		blockers = append(blockers, "user_transfer_unsupported")
-	}
-	// A removed profile can leave directory-backed team assignments behind.
-	// Do not infer local-only access from an empty account/profile lookup.
-	if len(blockers) == 0 {
-		id, _, err := store.GetInstance(ctx, tx)
-		if err != nil {
-			return nil, tenancy.ErrUnavailable
+	inventory, err := store.ReadSplitDirectory(ctx, tx, id, authn.SourceDirectory)
+	switch {
+	case err != nil:
+		blockers = append(blockers, "directory_inventory_unverified")
+		if !slices.Contains(blockers, "split_inventory_unverified") && !slices.Contains(blockers, "local_admin_missing") && store.CheckMigrationUsers(ctx, tx) != nil {
+			blockers = append(blockers, "user_transfer_unsupported")
 		}
-		inventory, err := store.ReadSplitDirectory(ctx, tx, id, authn.SourceDirectory)
-		if err != nil {
-			blockers = append(blockers, "directory_inventory_unverified")
-		} else if inventory.EntraTeamSources != 0 || inventory.LDAPTeamSources != 0 || inventory.VerifiedEntraGroups != 0 || inventory.VerifiedLDAPGroups != 0 {
+	case inventory.Unresolved.LDAPSettings || inventory.LDAPTeamSources != 0 || inventory.VerifiedLDAPGroups != 0 ||
+		inventory.Mode == store.SplitDirectoryAbsent && (inventory.MatchingEntraUsers+inventory.OtherEntraUsers+inventory.LDAPUsers+inventory.EntraTeamSources+inventory.VerifiedEntraGroups != 0):
+		blockers = append(blockers, "directory_transfer_unsupported")
+	case inventory.Mode != store.SplitDirectoryAbsent:
+		if store.CheckMigrationUsers(ctx, tx) == nil && validMigrationCredential(ctx, tx, keys) {
+			blockers = slices.DeleteFunc(blockers, func(b string) bool { return b == "directory_login_unsupported" })
+		} else if !slices.Contains(blockers, "directory_login_unsupported") {
 			blockers = append(blockers, "directory_transfer_unsupported")
 		}
+	case !slices.Contains(blockers, "split_inventory_unverified") && !slices.Contains(blockers, "local_admin_missing") && store.CheckSplitUsers(ctx, tx) != nil:
+		blockers = append(blockers, "user_transfer_unsupported")
 	}
 	if !slices.Contains(blockers, "update_unresolved") && store.CheckSplitUpdates(ctx, tx) != nil {
 		blockers = append(blockers, "update_transfer_unsupported")
@@ -162,6 +160,40 @@ func combinedBlockers(ctx context.Context, tx *sql.Tx, path string, keys *keysto
 		}
 	}
 	return blockers, nil
+}
+
+func validMigrationCredential(ctx context.Context, tx *sql.Tx, keys *keystore.Keystore) bool {
+	cfg, err := store.GetSignInSettings(ctx, tx)
+	if errors.Is(err, store.ErrNotFound) {
+		return true
+	}
+	if err != nil || !cfg.Active || keys == nil || keys.Clock == nil || !entraid.ValidID(cfg.TenantID) {
+		return false
+	}
+	cert := cfg.CertificatePEM
+	if cfg.Protocol == store.SignInProtocolSAML {
+		cert = cfg.SAMLSigningCertificate
+	}
+	chain, err := pki.ParseCertificatesPEM([]byte(cert))
+	now := keys.Clock.Now()
+	if err != nil || len(chain) != 1 || now.Before(chain[0].NotBefore) || !now.Before(chain[0].NotAfter) {
+		return false
+	}
+	if cfg.Protocol == store.SignInProtocolSAML {
+		var fingerprint string
+		return tx.QueryRowContext(ctx, `SELECT json_extract(detail,'$.samlSigningSHA256') FROM main.audit_log WHERE action='sign_in.configured' ORDER BY seq DESC LIMIT 1`).Scan(&fingerprint) == nil && fingerprint == pki.Fingerprint(chain[0])
+	}
+	if cfg.Protocol != store.SignInProtocolOIDC || !entraid.ValidID(cfg.ClientID) {
+		return false
+	}
+	key, err := keys.Get(ctx, tx, cfg.SecretID, "sign-in", "sign_in_certificate")
+	defer key.Zero()
+	if err != nil {
+		return false
+	}
+	signer, err := pki.ParsePKCS8(key)
+	_, ok := signer.(*rsa.PrivateKey)
+	return err == nil && ok && pki.KeyMatchesCertificate(signer, chain[0]) == nil
 }
 
 // The caller holds the offline locks and supplies the key for this phase.
