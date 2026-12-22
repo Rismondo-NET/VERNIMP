@@ -13765,9 +13765,10 @@ components:
         id: {type: string}
         name: {type: string, description: Empty when the certificate does not exist any more.}
         expiresAt: {type: string, format: date-time}
-        problem: {type: string, enum: [missing, archived, not_issued, no_key, revoked, expired, not_valid_yet, key_type, key_usage, ca_certificate, environment, issuer], description: Why it cannot answer devices. Absent when it can.}
+        problem: {type: string, enum: [missing, archived, not_issued, no_key, key_unusable, revoked, expired, not_valid_yet, key_type, key_usage, ca_certificate, environment, issuer], description: Why it cannot answer devices. Absent when it can.}
         message: {type: string, description: The problem in a sentence.}
         otherIssuer: {type: boolean, description: 'The CA signs with another CA certificate since. Windows devices refuse their certificates until this one is renewed.'}
+        delivered: {type: boolean, description: 'A delivery to another system is or was set up for this certificate, whatever became of it, so its key may be there too. Whoever has the key can read recorded requests of devices.'}
     SCEPProfileInput:
       allOf:
       - $ref: '#/components/schemas/SCEPSettings'
@@ -13816,7 +13817,7 @@ components:
               at: {type: string, format: date-time}
               certificates:
                 type: array
-                description: The newest certificates, at most 20, that the CA issued since then and no device received. Revoke them at the CA.
+                description: All certificates, the newest first, that the CA issued since then and no device received. Revoke them at the CA.
                 items:
                   type: object
                   required: [names, certificateId]

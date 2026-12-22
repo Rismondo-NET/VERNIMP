@@ -256,6 +256,9 @@ func TestSCEPADCSRegistrationCertificateUnusable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	alerts := func() int {
+		return d.count(`SELECT count(*) FROM alerts WHERE condition='scep_registration_certificate' AND state='open'`)
+	}
 	unusable := func(problem string) {
 		t.Helper()
 		view := d.admin().must(200, "GET", path, nil)
@@ -280,6 +283,9 @@ func TestSCEPADCSRegistrationCertificateUnusable(t *testing.T) {
 		if status, _ := device.call(http.MethodGet, "GetCACert", nil); status != http.StatusNotFound {
 			t.Fatalf("%s: after maintenance GetCACert = %d", problem, status)
 		}
+		if n := alerts(); n != 1 {
+			t.Fatalf("%s: %d alerts", problem, n)
+		}
 	}
 	usable := func() {
 		t.Helper()
@@ -289,10 +295,16 @@ func TestSCEPADCSRegistrationCertificateUnusable(t *testing.T) {
 		if got := device.authority(); !got[0].Equal(kept[0]) {
 			t.Fatalf("GetCACert names %s", got[0].Subject)
 		}
+		if err := d.app.Service.SCEP.Sweep(d.ctx); err != nil || alerts() != 0 {
+			t.Fatalf("%d alerts, %v", alerts(), err)
+		}
 	}
+	d.exec("CREATE TABLE kept_key AS SELECT ciphertext x FROM secrets WHERE id='" + latest.KeySecretID + "'")
 	for problem, change := range map[string][2]string{
-		"revoked":  {"UPDATE adcs_requests SET revoked_ms=1 WHERE job_id='" + latest.OrderID + "'", "UPDATE adcs_requests SET revoked_ms=NULL"},
-		"no_key":   {"UPDATE versions SET key_secret_id=''", "UPDATE versions SET key_secret_id='" + latest.KeySecretID + "'"},
+		"revoked": {"UPDATE adcs_requests SET revoked_ms=1 WHERE job_id='" + latest.OrderID + "'", "UPDATE adcs_requests SET revoked_ms=NULL"},
+		"no_key":  {"UPDATE versions SET key_secret_id=''", "UPDATE versions SET key_secret_id='" + latest.KeySecretID + "'"},
+		"key_unusable": {"UPDATE secrets SET ciphertext=zeroblob(length(ciphertext)) WHERE id='" + latest.KeySecretID + "'",
+			"UPDATE secrets SET ciphertext=(SELECT x FROM kept_key) WHERE id='" + latest.KeySecretID + "'"},
 		"archived": {"UPDATE certificates SET archived=1,paused=1", "UPDATE certificates SET archived=0,paused=0"},
 		"missing": {"UPDATE scep_profiles SET policy=json_set(policy,'$.registrationCertificateId','crt_gone')",
 			"UPDATE scep_profiles SET policy=json_set(policy,'$.registrationCertificateId','" + certificate + "')"},
@@ -302,10 +314,21 @@ func TestSCEPADCSRegistrationCertificateUnusable(t *testing.T) {
 			body["registrationCertificateId"] = "crt_gone"
 		}
 		unusable(problem)
+		if problem == "key_unusable" { // the list to choose from says so too
+			for _, c := range objects(d.admin().must(200, "GET", d.registrations(), nil)["certificates"]) {
+				if c["id"] == certificate && c["problem"] != problem {
+					t.Fatalf("offered = %v", c)
+				}
+			}
+			fresh := d.body("Phones", "one_time")
+			fresh["registrationCertificateId"] = certificate
+			d.refused(400, "POST", scepProfiles, fresh, "private key cannot be read")
+		}
 		d.exec(change[1])
 		body["registrationCertificateId"] = certificate
 		usable()
 	}
+	d.exec("DROP TABLE kept_key")
 	d.clk.Advance(4 * 24 * time.Hour)
 	unusable("expired")
 
@@ -335,6 +358,29 @@ func TestSCEPADCSRegistrationCertificateIsHeld(t *testing.T) {
 	body["registrationCertificateId"] = certificate
 	path, _ := d.profile(body)
 	at := "/api/v1/certificates/" + certificate
+	delivered := func() any {
+		return d.admin().must(200, "GET", path, nil)["registrationCertificate"].(map[string]any)["delivered"]
+	}
+	if got := delivered(); got != nil {
+		t.Fatalf("delivered = %v without a delivery", got)
+	}
+	// A destination is enough: the key can be on the other system.
+	conn, err := d.app.DB.SQL().Conn(d.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, statement := range []string{"PRAGMA foreign_keys=OFF",
+		"INSERT INTO bindings(id,consumer_id,connection_profile_id,certificate_id,kind,created_ms) VALUES('bnd_reg','cns_reg','con_reg','" + certificate + "','sample',1)", "PRAGMA foreign_keys=ON"} {
+		if _, err := conn.ExecContext(d.ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn.Close()
+	if got := delivered(); got != true {
+		t.Fatalf("delivered = %v with a destination", got)
+	}
+	d.exec("DELETE FROM bindings WHERE id='bnd_reg'")
 	archive := map[string]any{"archived": true, "confirmName": name}
 	d.refused(409, "PUT", at+"/archived", archive, `registration certificate: "Laptops"`)
 

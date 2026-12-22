@@ -207,6 +207,9 @@ func Sentence(c Cause, rolledBack bool) string {
 		s = "This certificate version has expired and is not delivered"
 		return s + "."
 	case RolledBackByAdmin:
+		if !rolledBack {
+			return "An administrator started a rollback of this delivery. VERNIMP has not confirmed yet that the previous selection is back in place."
+		}
 		return "An administrator rolled this delivery back; the previous selection is back in place."
 	case RollbackNotForDelivery:
 		return "This rollback does not belong to the delivery it claims to undo, so nothing was written."

@@ -112,6 +112,14 @@ func (c *Channel) EnrollmentOffer(ctx context.Context, q store.Querier, jobID st
 	return out, err
 }
 
+// EnrollmentAnswered says whether an agent reported this poll of a request. The
+// answer stays until the job reads it, also after the time for the request.
+func EnrollmentAnswered(ctx context.Context, q store.Querier, jobID string, poll int) (bool, error) {
+	var answered bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_operations WHERE call_key=? AND state='reported')`, enrollmentKey(jobID, poll)).Scan(&answered)
+	return answered, err
+}
+
 // WithdrawEnrollment ends an offer that no agent has leased. It changes
 // nothing once a lease was given out: that agent may have called the CA.
 func (c *Channel) WithdrawEnrollment(ctx context.Context, tx *sql.Tx, jobID string, poll int) error {

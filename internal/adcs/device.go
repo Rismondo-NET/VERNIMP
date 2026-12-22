@@ -212,6 +212,10 @@ func closeCase(ctx context.Context, q store.Querier, job engine.Job) (string, er
 			return CloseNotSent, nil
 		}
 	}
+	// A retry of the job reads an answer that the agent gave after the job stopped.
+	if answered, err := workerchan.EnrollmentAnswered(ctx, q, job.ID, r.poll); err != nil || answered {
+		return "", err
+	}
 	if r.id != 0 && !r.operatorID {
 		return CloseKnown, nil
 	}

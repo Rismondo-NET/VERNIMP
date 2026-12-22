@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	grantCondition  = "scep_grant_expiring"
-	refusedKept     = 200
-	refusedKeptLife = 30 * 24 * time.Hour
+	grantCondition        = "scep_grant_expiring"
+	registrationCondition = "scep_registration_certificate"
+	refusedKept           = 200
+	refusedKeptLife       = 30 * 24 * time.Hour
 )
 
 // Sweep renews registration authorities, ends requests nobody decided, warns
@@ -50,7 +51,7 @@ func (s *Server) Sweep(ctx context.Context) error {
 				p.ID, store.Ms(now.Add(-refusedKeptLife)), refusedKept); err != nil {
 				return err
 			}
-			if err := errors.Join(s.warnGrant(ctx, tx, p), s.warnIntune(ctx, tx, p)); err != nil {
+			if err := errors.Join(s.warnGrant(ctx, tx, p), s.warnIntune(ctx, tx, p), s.warnRegistration(ctx, tx, p)); err != nil {
 				return err
 			}
 		}
@@ -135,4 +136,23 @@ func (s *Server) warnGrant(ctx context.Context, tx *sql.Tx, p Profile) error {
 		return err
 	}
 	return s.ca.Audit.RaiseAlert(ctx, tx, "scep_profile", p.ID, grantCondition, message)
+}
+
+// warnRegistration raises an alert when devices get no answer, or Windows
+// devices refuse it, because of the chosen registration certificate.
+func (s *Server) warnRegistration(ctx context.Context, tx *sql.Tx, p Profile) error {
+	r := p.RegistrationCertificate
+	if !p.Enabled || r == nil || (r.Problem == "" && !r.OtherIssuer) {
+		return s.ca.Audit.CloseAlert(ctx, tx, "scep_profile", p.ID, registrationCondition)
+	}
+	message := p.Label() + " cannot use its registration certificate: " + r.Message
+	if r.Problem == "" {
+		message = p.Label() + " has a registration certificate from the previous CA certificate. Windows devices refuse new certificates until it is renewed"
+	}
+	var unchanged bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM alerts WHERE object_type='scep_profile' AND object_id=? AND condition=? AND state='open' AND message=?)`,
+		p.ID, registrationCondition, message).Scan(&unchanged); err != nil || unchanged {
+		return err
+	}
+	return s.ca.Audit.RaiseAlert(ctx, tx, "scep_profile", p.ID, registrationCondition, message)
 }

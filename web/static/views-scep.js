@@ -102,8 +102,8 @@
     const known = chosen === '' || options.some((c) => c.id === chosen);
     const unfit = certificates.filter((c) => c.problem && c.id !== current);
     return [{ name: 'registrationCertificateId', label: 'Registration certificate', type: 'select', noPlaceholder: true, derivedValue: true,
-      value: known ? chosen : current || (!p && fitting.length === 1 ? fitting[0].id : ''),
-      options: [{ value: '', label: 'Made by VERNIMP, not for Windows' }, ...options.map((c) => ({ value: c.id, label: `${c.name || c.id} (${c.problem ? 'cannot be used' : 'valid until ' + date(c.expiresAt)})` }))],
+      value: known ? chosen : current || (!p && fitting.length === 1 && !fitting[0].delivered ? fitting[0].id : ''),
+      options: [{ value: '', label: 'Made by VERNIMP, not for Windows' }, ...options.map((c) => ({ value: c.id, label: `${c.name || c.id} (${c.problem ? 'cannot be used' : `valid until ${date(c.expiresAt)}${c.delivered ? ', its key may be on another system' : ''}`})` }))],
       hint: ['Windows and Microsoft Intune need a certificate from the same CA here. VERNIMP renews it like any other certificate.',
         !fitting.length && `This CA has issued none that fits. ${REGISTRATION_HOW} You can choose it here later.`,
         !fitting.length && unfit.length > 0 && `Not usable: ${unfit.slice(0, 3).map((c) => `${c.name}, because ${c.message}`).join('; ')}${unfit.length > 3 ? ` and ${unfit.length - 3} more` : ''}.`].filter(Boolean).join(' ') },
@@ -268,6 +268,8 @@
         ${!issued && button('Delete…', { action: 'delete-scep-profile' })}`;
       return html`${title(p.name, `${protocolName(p)}, ${authorizationName(p).toLowerCase().replace('intune', 'Intune').replace('microsoft', 'Microsoft')}`, html`${environment(p.environment)}${statusChip(p.status)}${actions}`)}
         ${attention(p, ca, admin)}
+        ${p.registrationCertificate?.delivered && html`<div class="notice" role="status"><p>A delivery is or was set up for the registration certificate <a href="#certificates/${p.registrationCertificateId}">${p.registrationCertificate.name}</a>. Whoever has its key on that system can read recorded requests of devices, including their challenges. Use a certificate that is delivered nowhere.</p>${
+          admin && html`<div class="actions">${button('Choose another certificate…', { action: 'edit-scep-profile' })}</div>`}</div>`}
         ${connection(p, ca)}
         ${admin && p.authorization === 'static' && panel('Shared challenge', html`<p>${p.challengeSet
           ? 'A challenge is stored encrypted and cannot be shown again. Replacing it stops new devices that still use the old one. Renewals continue.'
@@ -286,7 +288,9 @@
   };
 
   // The certificates that AD CS issued and VERNIMP withheld, each with its link and the ID to revoke.
-  const withheldList = (p) => html`<ul>${p.stopped.certificates.map((c) => html`<li>${c.adcsRequestId ? `CA request ${c.adcsRequestId}` : 'A request without a known ID'}: <a class="break" href="#certificates/${c.certificateId}">${c.names.join(', ') || 'Open certificate'}</a></li>`)}</ul>`;
+  const withheldItems = (list) => html`<ul>${list.map((c) => html`<li>${c.adcsRequestId ? `CA request ${c.adcsRequestId}` : 'A request without a known ID'}: <a class="break" href="#certificates/${c.certificateId}">${c.names.join(', ') || 'Open certificate'}</a></li>`)}</ul>`;
+  const withheldList = ({ stopped: { certificates: all } }) => html`${withheldItems(all.slice(0, 20))}${
+    all.length > 20 && html`<details class="destination"><summary>Show ${all.length - 20} more</summary>${withheldItems(all.slice(20))}</details>`}`;
 
   function attention(p, ca, admin) {
     if (p.stopped) return html`<div class="notice" role="status"><p><strong>This profile sends nothing to the CA.</strong> AD CS issued a certificate that the profile does not allow, so the device did not receive it. New requests are refused, and their challenges or secrets stay valid.</p>

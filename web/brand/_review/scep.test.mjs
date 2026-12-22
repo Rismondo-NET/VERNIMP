@@ -247,6 +247,9 @@ test('the profile page shows the registration certificate, what is wrong with it
   assert.match(broken, /Needs a registration certificate.*its current version is revoked\. Renew it\..*does not use another one instead.*Choose another certificate/s);
   assert.match(show({ ...good, status: 'registration_needed', registrationCertificate: { id: 'crt_r', name: '', problem: 'missing', message: 'it does not exist or was deleted' } }), /because the chosen certificate cannot be/);
   assert.match(show({ ...good, registrationCertificate: { ...good.registrationCertificate, otherIssuer: true } }), /now signs with a new CA certificate/);
+  assert.match(show({ ...good, registrationCertificate: { ...good.registrationCertificate, delivered: true } }), /&lt;pki\.example\.test&gt;<\/a>\. Whoever has its key on that system.*Choose another certificate/s);
+  assert.match(show({ ...good, status: 'registration_needed', registrationCertificate: { ...good.registrationCertificate, problem: 'expired', message: 'it has expired', delivered: true } }), /it has expired.*A delivery is or was set up/s);
+  assert.doesNotMatch(out, /A delivery is or was set up/);
   const managed = { ...adcsProfile, authorization: 'intune', intune: { tenantId: 't', clientId: 'c' } };
   assert.match(show(managed), /Windows devices cannot enroll\. They need a registration certificate from Office CA.*href="#certificates\/new"/s);
   assert.doesNotMatch(show({ ...good, authorization: 'intune', intune: managed.intune }), /Windows devices cannot enroll/);
@@ -421,7 +424,9 @@ test('a stopped profile names the certificates to revoke and offers to go on', a
   assert.match(out, /Stopped/);
   assert.match(out, /CA request 104: <a [^>]*href="#certificates\/crt_9">laptop&lt;1&gt;\.example\.test/);
   assert.match(out, /data-action="resume-scep-profile"/);
-  assert.doesNotMatch(out, /undefined|\[object/);
+  assert.doesNotMatch(out, /undefined|\[object|<details class="destination"><summary>Show/);
+  const many = page(V, { profile: { ...stopped, stopped: { ...stopped.stopped, certificates: Array.from({ length: 130 }, (_, i) => ({ adcsRequestId: 1000 + i, names: [`d${i}.example.test`], certificateId: `crt_${i}` })) } }, ca: caProfiles.find((c) => c.source === 'adcs-agent') });
+  assert.match(many, /CA request 1019:.*<summary>Show 110 more<\/summary>.*CA request 1020:.*CA request 1129:/s);
   const viewer = page(load({ role: 'viewer' }).V, { profile: stopped, ca: caProfiles.find((c) => c.source === 'adcs-agent') });
   assert.match(viewer, /An administrator then lets the profile go on/);
   assert.doesNotMatch(viewer, /resume-scep-profile/);

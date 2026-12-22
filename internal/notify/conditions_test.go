@@ -102,6 +102,7 @@ var raisedAlerts = map[string][]alertCase{
 	`notify/outbox.go | "notification_channel" | ConditionFailed`:                          {{"notification_channel", "relay", ConditionFailed}},
 	`scep/intune.go | "scep_profile" | intuneCondition`:                                    {{"scep_profile", "scep", "scep_intune_certificate"}},
 	`scep/maintenance.go | "scep_profile" | grantCondition`:                                {{"scep_profile", "scep", "scep_grant_expiring"}},
+	`scep/maintenance.go | "scep_profile" | registrationCondition`:                         {{"scep_profile", "scep", "scep_registration_certificate"}},
 	`scep/stop.go | "scep_profile" | stopCondition`:                                        {{"scep_profile", "scep", "scep_certificate_withheld"}},
 	`updates/audit.go | "release" | condition`:                                             {{"release", "example/product:4711", cause.UpdateSignatureInvalid}, {"release", "example/product:4711", cause.UpdateTrustUnavailable}},
 	`updates/audit.go | "system" | UpdateFailed`:                                           {{"system", "platform_updates", cause.UpdateFailed}},

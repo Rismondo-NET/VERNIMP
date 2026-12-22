@@ -79,6 +79,7 @@ var explanations = map[string]explanation{
 	"acme_validation_failed":         {"The ACME server could not validate a name requested by a client.", "Open the ACME profile. Check the client's DNS name, address and challenge response."},
 	"scep_grant_expiring":            {"The approval for certificate enrollment through this SCEP or EST profile expires soon or has expired. Devices get no certificates without it.", "Open the profile and approve a new enrollment grant."},
 	"scep_intune_certificate":        {"The certificate with which this SCEP profile signs in to Entra ID expires soon or has expired. Intune devices get no certificates without it.", "Open the SCEP profile and choose Create new certificate. Then upload the certificate to the app registration in Entra ID."},
+	"scep_registration_certificate":  {"This SCEP profile cannot use its registration certificate, or the CA has a new CA certificate since. Devices get no certificates, or Windows devices refuse them.", "Open the profile. It names the cause. Renew the registration certificate or choose another one."},
 
 	"scep_certificate_withheld": {"AD CS issued a certificate that this SCEP or EST profile does not allow. The device did not receive it, and the profile sends no more requests to the CA.", "Open the profile. Revoke the certificate it names at the CA, correct the template or the profile, and let it go on."},
 
