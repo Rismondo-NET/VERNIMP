@@ -225,7 +225,7 @@ func (s subject) request() (adapters.Request, error) {
 	if err != nil {
 		return adapters.Request{}, remote.New(remote.Terminal, "stored certificate", err)
 	}
-	return adapters.Request{Fingerprint: s.ver.Fingerprint, Bundle: b}, nil
+	return adapters.Request{Fingerprint: s.ver.Fingerprint, Bundle: b, Roots: issuerRoots(s.ca)}, nil
 }
 
 func selection(p store.DeploymentBinding) adapters.Binding {

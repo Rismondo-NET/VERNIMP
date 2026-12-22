@@ -1378,7 +1378,10 @@
     const pins = html`<a class="button" href="#consumers/connections/${p.id}/pins" aria-label="Pinned keys of ${p.name}">Pinned keys</a>`;
     if (row && !may('manage')) return pins;
     const test = testDevice(p);
-    if (!row) return html`${test}${pins}${replace}`;
+    // The console shows this date only on request: the system reports it, VERNIMP does not store it.
+    const read = test && adapter.capabilities.reports_credential_expiry &&
+      button('Read certificate and token expiry…', { action: 'read-connection-expiry', data: { id: p.id, name: p.name } });
+    if (!row) return html`${test}${read}${pins}${replace}`;
     return menu(replaceFirst ? replace : pins, html`${test}${replaceFirst ? pins : replace}`);
   };
   const pinsCell = (p, adapter) => adapter?.connection ? 'Uses system trust' : adapter?.capabilities.async_external_actor ? 'Managed through host enrollment' : adapter?.capabilities.in_process ? 'Local to this server'
@@ -2376,6 +2379,23 @@
           place.cause ? V.causes.block(place.cause, { step: false }) : html`${place.subject || 'No certificate reported'}${place.thumbprint && html`<small>SHA-1 thumbprint: <code class="break">${place.thumbprint}</code></small>`}${place.not_after && html`<small>Expires ${V.ui.when(place.not_after)}</small>`}`,
           place.managed && kind ? linkButton('Manage this certificate here', `#consumers/new?connection=${encodeURIComponent(p.id)}&kind=${encodeURIComponent(kind.kind)}&place=${encodeURIComponent(place.binding)}`) : '',
         ]), 'Published applications') : empty('No published applications reported', 'Check that the registration owns the applications you expect to manage.')}`,
+    });
+  });
+
+  V.actions.register('read-connection-expiry', (el) => {
+    const { id, name } = el.dataset;
+    return V.approvals.perform({
+      heading: `Read certificate and token expiry of ${name}`, confirm: 'Read now', hasKey: false,
+      body: html`<p>VERNIMP signs in with the saved API token and reads the current certificate and the expiry date of the token. Nothing is changed.</p>`,
+      request: () => ['connectionInventory', { params: { id } }],
+      showResult: ({ inventory, cause }) => html`${cause && V.causes.block(cause, { step: false })}
+        <dl class="definition">
+          <div><dt>API token expires</dt><dd id="connection-token-expires">${inventory.credential_expires_at
+            ? html`${V.ui.when(inventory.credential_expires_at)}<small>VERNIMP does not warn before this date. Replace the token earlier with Replace credential.</small>` : 'Not reported'}</dd></div>
+          ${(inventory.places || []).map((place) => html`<div><dt>${place.name}</dt><dd>${place.cause && V.causes.block(place.cause, { step: false })}
+            ${(inventory.objects || []).filter((o) => o.fingerprint === place.thumbprint).map((o) => html`${o.dns_names?.join(', ') || 'No DNS names'}`)}
+            <small>Expires ${V.ui.when(place.not_after)}</small><small>SHA-256: <code class="break">${place.thumbprint}</code></small></dd></div>`)}
+        </dl>`,
     });
   });
 

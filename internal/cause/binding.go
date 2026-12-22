@@ -23,6 +23,7 @@ const (
 	BindingEndpointChanged               = "binding_endpoint_changed"
 	BindingUploadNotObserved             = "binding_upload_not_observed"
 	BindingUploadReadBackPending         = "binding_upload_read_back_pending"
+	UploadReplacedAfterwards             = "binding_upload_replaced_afterwards"
 	VerificationPropagationPending       = "verification_propagation_pending"
 	RollbackVersionKeyUnavailable        = "rollback_version_key_unavailable"
 	VersionKeyUnavailable                = "version_key_unavailable"
@@ -45,6 +46,7 @@ func init() {
 		BindingEndpointChanged:               "The identity or published endpoint does not match the expected target, so nothing was written.",
 		BindingUploadNotObserved:             "The upload outcome is not confirmed; the configured certificate must be read before another upload.",
 		BindingUploadReadBackPending:         "The upload outcome is unknown. VERNIMP checks the selected certificate without sending another upload.",
+		UploadReplacedAfterwards:             "The system installed the certificate, but uses a different one now. It was not overwritten. Check who changed it, then deliver again.",
 		AtomicUploadIncomplete:               "Read-back settled the upload. The delivery did not select the certificate on every binding.",
 		RollbackVersionKeyUnavailable:        "The matching, retained private key is not available; no certificate was uploaded.",
 		VersionKeyUnavailable:                "The matching, retained private key is not available; no certificate was uploaded.",

@@ -1885,6 +1885,13 @@ func (s *Server) preview(c *call) (int, any, error) {
 		if errors.Is(err, adapters.ErrPreviewNeedsInspection) {
 			return failed(fmt.Errorf("%w: %w", lifecycle.ErrConflict, err))
 		}
+		// A target that names its own cause also has a sentence for it. The
+		// general classes of a remote failure say less than the message.
+		if named := (*cause.Coded)(nil); errors.As(err, &named) {
+			if e, ok := remote.As(err); ok {
+				return http.StatusBadGateway, map[string]any{"error": plainRemote(e), "cause": newCause(cause.Of(err), false, "warning")}, nil
+			}
+		}
 		return failed(err)
 	}
 	out := previewView{ObjectName: p.Plan.ObjectName, ObjectExists: p.Plan.ObjectExists, Changes: []changeView{}, Notes: list(p.Plan.Changes),

@@ -203,6 +203,10 @@ func (d *Deployer) reconcileAtomicBind(ctx context.Context, job engine.Job) (boo
 	if err != nil {
 		return false, err
 	}
+	outcomes, err := d.uploadOutcomes(ctx, s, t, job, s.places, s.forward)
+	if err != nil {
+		return false, err
+	}
 	st, err := s.adapter.ReadBack(ctx, t, s.dep.ObjectName, selections(s.places))
 	if err != nil {
 		return false, err
@@ -212,6 +216,10 @@ func (d *Deployer) reconcileAtomicBind(ctx context.Context, job engine.Job) (boo
 	}
 	unconfirmed := false
 	for _, p := range s.places {
+		if err := d.settleUpload(ctx, s, job, p, outcomes, st.Selects(p.Key, s.dep.ObjectName), store.BindPlanned,
+			newManagementPin(p, pki.SPKIFingerprint(req.Bundle.Leaf), s.dep.ManagementPinBefore)); err != nil {
+			return false, err
+		}
 		if st.Selects(p.Key, s.dep.ObjectName) {
 			if err := d.recordAtomicPlace(ctx, s, t, req, p, st); err != nil {
 				return false, err
@@ -339,7 +347,13 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 		if err != nil {
 			return cause.With(remote.Errorf(remote.Terminal, "the version key could not be opened from the vault"), "version_key_unavailable", nil)
 		}
-		if err := d.markAtomicUploadIntent(ctx, job, p, a.Manifest().Capabilities.CanConfirmUploadNotApplied); err != nil {
+		_, keepsOutcome := s.adapter.(adapters.UploadOutcomeAdapter)
+		if keepsOutcome {
+			c.OperationID, err = d.beginUpload(ctx, job, p, store.BindWriting)
+		} else {
+			err = d.markAtomicUploadIntent(ctx, job, p, a.Manifest().Capabilities.CanConfirmUploadNotApplied)
+		}
+		if err != nil {
 			return err
 		}
 		write := func(target adapters.Target) error { return a.Upload(ctx, target, selection, c, req) }
@@ -354,6 +368,12 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 			if remote.KindOf(err) != remote.Unknown && p.State == store.BindPlanned {
 				if updateErr := d.mark(ctx, []store.DeploymentBinding{p}, store.BindPlanned); updateErr != nil {
 					return updateErr
+				}
+			}
+			if keepsOutcome {
+				if endErr := d.refusedUpload(ctx, s, job, p, store.BindPlanned,
+					newManagementPin(p, pki.SPKIFingerprint(req.Bundle.Leaf), s.dep.ManagementPinBefore), err); endErr != nil {
+					return endErr
 				}
 			}
 			return err
@@ -504,7 +524,7 @@ func (d *Deployer) restoreAtomic(ctx context.Context, s subject, t adapters.Targ
 		if name, err := a.Stage(ctx, t, req); err != nil || name != c.To {
 			return unavailable()
 		}
-		req.Endpoint = atomicEndpoint(p)
+		req.Endpoint, req.Roots = atomicEndpoint(p), issuerRoots(s.ca)
 		req.Key, err = d.Keys.Get(ctx, d.DB.SQL(), v.KeySecretID, v.OrderID, keystore.PurposeCertificateKey)
 		if err != nil {
 			return unavailable()

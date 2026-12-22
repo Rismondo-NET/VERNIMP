@@ -5,6 +5,7 @@ package adapters
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,9 @@ type Capabilities struct {
 	// CanConfirmUploadNotApplied permits an administrator to settle an unknown
 	// upload after a fresh read still shows the recorded previous selection.
 	CanConfirmUploadNotApplied bool `json:"can_confirm_upload_not_applied,omitempty"`
+	// ReportsCredentialExpiry: the inventory says when the target stops
+	// accepting the credential of the connection (Inventory.CredentialExpires).
+	ReportsCredentialExpiry bool `json:"reports_credential_expiry,omitempty"`
 	// ChangesPlatform (changes_platform): delivering here changes the
 	// installation itself, such as the console's own certificate. Such a
 	// target belongs to the default tenant only. Not published in the API yet.
@@ -250,6 +254,29 @@ type AtomicBindingAdapter interface {
 	Upload(context.Context, Target, Binding, Change, Request) error
 }
 
+// UploadOutcomeAdapter is implemented when the target keeps every upload
+// under an ID chosen by the caller (Change.OperationID) and accepts a repeat
+// with the same ID without installing twice. The core records the ID before
+// the first call. After a lost answer it asks for the outcome before it reads
+// back the selection or uploads again.
+type UploadOutcomeAdapter interface {
+	AtomicBindingAdapter
+	// UploadOutcome reports what became of the upload c describes. Read only.
+	// A target still working on it is a retryable error; the zero value means
+	// that the upload never arrived.
+	UploadOutcome(context.Context, Target, Binding, Change) (UploadOutcome, error)
+}
+
+// UploadOutcome is the end of one recorded upload.
+type UploadOutcome struct {
+	// Ended: the target will not change anything more under this ID.
+	Ended bool
+	// Undone: the target put the previous certificate back by itself.
+	Undone bool
+	// Failure says why the certificate was not installed; nil if it was.
+	Failure error
+}
+
 // AtomicApplyAdapter separates selecting a certificate from loading it into
 // service. Applied observes the active state without writing. Both methods
 // must restrict their work to the named place and expected selection.
@@ -354,6 +381,9 @@ type Request struct {
 	// Supersedes are the leaf fingerprints of earlier versions of the same
 	// certificate, which this one may take the place of.
 	Supersedes []string
+	// Roots are the public root certificates recorded for the issuing CA. They
+	// are not part of Bundle, which ends below the root.
+	Roots []*x509.Certificate
 }
 
 // Binding selects one place on the target.
@@ -433,6 +463,9 @@ type Inventory struct {
 	Bindings  map[string][]string `json:"bindings"`
 	Unmanaged []Reference         `json:"unmanaged_references"`
 	Places    []InventoryPlace    `json:"places,omitempty"`
+	// CredentialExpires is when the target stops accepting the connection's
+	// credential, for a target that says so.
+	CredentialExpires time.Time `json:"credential_expires_at,omitzero"`
 	// Review is advisory metadata for delivery preview only. Never use it
 	// to authorize a binding change or to prove an object can be retired.
 	Review *ReferenceReview `json:"-"`
@@ -488,6 +521,9 @@ type Change struct {
 	FromFingerprint string
 	// Restoring is set by the rollback handler for a retained version.
 	Restoring bool
+	// OperationID identifies one recorded upload for UploadOutcomeAdapter. It
+	// stays the same for every repeat until the outcome is known.
+	OperationID string
 }
 
 // Place is what a plan says about one binding.

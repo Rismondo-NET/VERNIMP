@@ -5381,7 +5381,7 @@ paths:
                   type: string
                 adapter:
                   type: string
-                  description: Registered adapter type from /api/v1/adapters, including proxmox-ve, proxmox-backup, proxmox-mail, truenas (JSON-RPC) and truenas-core (REST v2). The TrueNAS web_ui binding uses the connection's HTTPS endpoint.
+                  description: Registered adapter type from /api/v1/adapters, including proxmox-ve, proxmox-backup, proxmox-mail, truenas (JSON-RPC), truenas-core (REST v2) and flytimp (automation API, FLYTIMP 0.57.0 or later). The TrueNAS web_ui and FLYTIMP console-https bindings use the connection's HTTPS endpoint.
                 host:
                   type: string
                 port:
@@ -14821,6 +14821,7 @@ components:
             device_address_outside_environment, device_address_partly_outside, device_address_not_private,
             device_address_loopback or device_address_blocked with 403; evidence environment only. Such a refusal is never kept
             as the answer of an Idempotency-Key: the same key and body are checked again once DNS or the configuration is corrected.
+            A preview that the target refuses with 502 carries the cause the target names.
             Refusals of the first setup of a binding carry their cause whenever they have one (binding_initialize_*,
             binding_ldaps_*, worker_initialize_consent_required, endpoint_not_allowed).
         blockers:
@@ -16234,6 +16235,9 @@ components:
             can_confirm_upload_not_applied:
               type: boolean
               description: Read back an ambiguous import without repeating it.
+            reports_credential_expiry:
+              type: boolean
+              description: The connection inventory reports when the target stops accepting the saved credential.
             apply_observe_only:
               type: boolean
               description: The apply step only waits for and observes activation. It does not send an activation request.
@@ -16321,6 +16325,10 @@ components:
           type: object
           required: [objects, bindings, unmanaged_references]
           properties:
+            credential_expires_at:
+              type: string
+              format: date-time
+              description: When the target stops accepting the saved credential, if the target reports it.
             objects:
               type: array
               nullable: true

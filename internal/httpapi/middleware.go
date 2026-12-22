@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime"
 	"net"
 	"net/http"
@@ -369,7 +370,7 @@ func (s *Server) fail(c *call, err error) {
 		writeError(c.w, http.StatusBadGateway, err.Error())
 	default:
 		if e, ok := remote.As(err); ok {
-			writeError(c.w, http.StatusBadGateway, e.Error())
+			writeError(c.w, http.StatusBadGateway, plainRemote(e))
 			return
 		}
 		if s.SessionCell != nil || s.CellID != "" {
@@ -379,6 +380,11 @@ func (s *Server) fail(c *call, err error) {
 		}
 		writeError(c.w, http.StatusInternalServerError, "internal error")
 	}
+}
+
+// plainRemote is the text of a remote failure without its internal class.
+func plainRemote(e *remote.Error) string {
+	return strings.TrimPrefix(e.Error(), fmt.Sprintf("%s: ", e.Kind))
 }
 
 // rawBody is an answer that is not JSON.

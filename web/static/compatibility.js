@@ -5,7 +5,7 @@
   const V = window.Vernimp;
   const simulated = 'Simulated delivery only. Test a complete renewal on a separate system first.';
   const device = new Map([
-    ...['f5_bigip', 'netscaler', 'opnsense', 'packetfence', 'panos', 'proxmox-ve', 'proxmox-backup',
+    ...['f5_bigip', 'flytimp', 'netscaler', 'opnsense', 'packetfence', 'panos', 'proxmox-ve', 'proxmox-backup',
       'proxmox-mail', 'redfish', 'vcenter', 'azure-key-vault', 'aws-acm']
       .map(id => [id, simulated]),
     ...['truenas', 'truenas-core'].map(id => [id, 'Production delivery reported for TrueNAS. Edition unconfirmed. Simulated tests cover this edition.']),
