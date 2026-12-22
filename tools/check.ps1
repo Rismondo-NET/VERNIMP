@@ -6,7 +6,7 @@
   Formatting, module tidiness, build, vet, the repository rules (one clock, no
   skipped tests, architecture), then the Go suite with its duration. Locally,
   this runs all end-to-end shards (use -E2EParallel to run them concurrently).
-  CI uses -E2EInMatrix because its separate matrix runs all shards. The race
+  CI uses -E2EInMatrix or the package matrix with separate E2E jobs. The race
   detector needs cgo and runs on Linux (CI, or this script under WSL).
 #>
 [CmdletBinding(DefaultParameterSetName = 'Local')]
@@ -17,7 +17,13 @@ param(
     [Parameter(ParameterSetName = 'Local')]
     [switch] $E2EParallel,
     [Parameter(Mandatory, ParameterSetName = 'Matrix')]
-    [switch] $E2EInMatrix
+    [switch] $E2EInMatrix,
+    [Parameter(Mandatory, ParameterSetName = 'Hosted')]
+    [int] $PackageJob,
+    [Parameter(Mandatory, ParameterSetName = 'Hosted')]
+    [int] $PackageJobs,
+    [Parameter(Mandatory, ParameterSetName = 'Hosted')]
+    [string] $PackageSuite
 )
 
 $ErrorActionPreference = 'Stop'
@@ -573,6 +579,18 @@ Invoke-Step 'Go test coverage and failure propagation' {
     $global:LASTEXITCODE = 0
 }
 
+# A hosted matrix assigns one job to the remaining packages and one to
+# each complete group plan. Require every slot, including the catch-all.
+$hosted = $PSCmdlet.ParameterSetName -eq 'Hosted'
+if ($hosted) {
+    $E2EInMatrix = $true
+    $jobs = @('other') + @($testGroups.Keys)
+    if (!$IsLinux -or $PackageJobs -ne $jobs.Count -or
+        $PackageJob -lt 0 -or $PackageJob -ge $jobs.Count -or $jobs[$PackageJob] -cne $PackageSuite) {
+        throw 'Unexpected Go package matrix.'
+    }
+}
+
 $goFlags = @()
 $suiteFlags = @()
 if ($IsLinux) {
@@ -612,8 +630,16 @@ if ($IsLinux) {
         }
         $packages = @($packages -cnotlike $suffix)
     }
-    Invoke-Step 'grouped Go packages (race detector)' {
-        Invoke-GoGroupBatch $root $packageLimit
+    if ($hosted -and $PackageJob -gt 0) {
+        $testGroups = [ordered]@{ $PackageSuite = $testGroups[$PackageSuite] }
+        $groupQueue = @($groupQueue | Where-Object { $_ -clike "$PackageSuite/*" })
+        Invoke-Step "$PackageSuite (race detector)" { Invoke-GoGroupBatch $root $packageLimit }
+        return
+    }
+    if (!$hosted) {
+        Invoke-Step 'grouped Go packages (race detector)' {
+            Invoke-GoGroupBatch $root $packageLimit
+        }
     }
 }
 $testArgs = @('test', '-count=1', '-timeout', '10m') + $goFlags + $suiteFlags + ($packages -cnotlike '*/internal/e2e')

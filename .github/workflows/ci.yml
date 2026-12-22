@@ -1,0 +1,145 @@
+name: CI
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  VERNIMP_LOCAL_QA_FAST: '1'
+  GOTOOLCHAIN: local
+
+jobs:
+  packages:
+    name: Go / ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [other, app, splitrecovery, authn, store]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run package checks with the race detector
+        shell: pwsh
+        run: ./tools/check.ps1 -PackageJob ${{ strategy.job-index }} -PackageJobs ${{ strategy.job-total }} -PackageSuite ${{ matrix.suite }}
+
+  e2e:
+    name: E2E / ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify assignment and run two independent race workers
+        shell: pwsh
+        env:
+          GOMAXPROCS: '2'
+        run: |
+          if (${{ matrix.shard }} -ne (1 + ${{ strategy.job-index }})) { throw 'Unexpected E2E shard' }
+          ./tools/e2e-shards.ps1 -ShardIndex ${{ matrix.shard }} -ShardCount ${{ strategy.job-total }} -WorkersPerShard 2
+
+  history:
+    name: History and Windows setup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Scan the full history
+        run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --no-banner --redact .
+      - name: Cross-build the Windows agent and compile the installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage=$(mktemp -d "$RUNNER_TEMP/windows-setup.XXXXXXXX")
+          bash tools/prepare-nsis.sh "$stage/nsis"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o "$stage/vernimp-agent.exe" ./cmd/vernimp-agent
+          cd worker/windows/setup
+          NSISDIR="$stage/nsis/root/usr/share/nsis" "$stage/nsis/root/usr/bin/makensis" -NOCONFIG -NOCD -WX \
+            "-DAGENT=$stage/vernimp-agent.exe" "-DOUTPUT=$stage/vernimp-agent-setup.exe" -DVERSION=0.0.0 setup.nsi
+          test -s "$stage/vernimp-agent-setup.exe"
+
+  console:
+    name: Console and Edge
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+      - run: ./tools/check-console.ps1
+
+  worker:
+    name: Windows agent and worker
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test the agent
+        run: go test ./internal/agent ./cmd/vernimp-agent -count=1
+      - name: Build the loopback fixture
+        env:
+          CGO_ENABLED: '0'
+        run: go build -o "$env:RUNNER_TEMP/workerfixture.exe" ./internal/testutil/windowsworkerfixture
+      - name: Save pinned Pester
+        run: Save-Module -Name Pester -RequiredVersion 5.9.1 -Repository PSGallery -Path (New-Item -ItemType Directory -Force .tools/psmodules).FullName
+      - name: Test on Windows PowerShell 5.1 and PowerShell 7
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          VERNIMP_WORKER_FIXTURE: ${{ runner.temp }}/workerfixture.exe
+        run: ./worker/windows/Test-Worker.ps1
+
+  verify:
+    name: Verify all checks
+    if: always()
+    needs: [packages, e2e, history, console, worker]
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: test "$RESULTS" = 'success success success success success'
