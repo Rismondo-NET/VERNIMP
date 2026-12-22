@@ -38,7 +38,7 @@ func (l TenantLaunch) Convert(ctx context.Context, cfg Config, opt Options, c Lo
 func (l TenantLaunch) ProvisionAndConvert(ctx context.Context, cfg Config, opt Options, c LocalConversion, token string,
 	confirm func(splitrecovery.Plan) (vault.Secret, error), start TenantWriter, retain func(TenantLaunch) error) error {
 	if retain == nil || l.Enrollment != [32]byte{} {
-		return ErrNotAdmitted
+		return notAdmitted()
 	}
 	return l.convert(ctx, cfg, opt, c, token, confirm, start, retain)
 }
@@ -48,7 +48,7 @@ func (l TenantLaunch) convert(ctx context.Context, cfg Config, opt Options, c Lo
 	if ctx == nil || ctx.Err() != nil || start == nil || confirm == nil || token == "" || opt.Clock == nil || opt.Split || opt.initial != nil || opt.ManagedUpdates ||
 		cfg.KEKVersion > 1 || l.Version == "" || l.Version != opt.Version || l.First == "" || l.Previous != [32]byte{} {
 		if retain != nil {
-			return ErrNotAdmitted
+			return notAdmitted()
 		}
 		return tenancy.ErrUnavailable
 	}
@@ -62,7 +62,7 @@ func (l TenantLaunch) convert(ctx context.Context, cfg Config, opt Options, c Lo
 		if !records.pinDir(l.Records) || !external.pinDir(l.External) || !s.Origin.separateSlot(l.Records) ||
 			!s.Origin.separateSlot(l.External) || !separateSplitDirectory(l.Records, l.External) ||
 			!separateSplitDirectory(l.First, l.Records, l.External) {
-			return ErrNotAdmitted
+			return notAdmitted()
 		}
 	}
 	ready := func() bool {
@@ -76,7 +76,7 @@ func (l TenantLaunch) convert(ctx context.Context, cfg Config, opt Options, c Lo
 	}
 	if !first.pinDir(l.First) || !ready() || !separateSplitDirectory(c.Cold, l.Attempt, l.State) {
 		if retain != nil {
-			return ErrNotAdmitted
+			return notAdmitted()
 		}
 		return tenancy.ErrUnavailable
 	}

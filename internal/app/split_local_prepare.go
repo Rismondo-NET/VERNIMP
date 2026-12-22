@@ -98,10 +98,12 @@ func (r splitLocalReview) withWriter(ctx context.Context, current func() bool, v
 }
 
 // ErrNotAdmitted reports a refusal known to precede the admission
-// transaction: nothing was committed, published or provisioned. It still
-// satisfies errors.Is(err, tenancy.ErrUnavailable). Any other failure after
-// the continuation starts stays errAdmissionUnknown.
-var ErrNotAdmitted = fmt.Errorf("%w: conversion not admitted", tenancy.ErrUnavailable)
+// commit. Nothing was committed, published or provisioned.
+var ErrNotAdmitted = errors.New("conversion not admitted")
+
+func notAdmitted() error {
+	return fmt.Errorf("%w: %w", tenancy.ErrUnavailable, ErrNotAdmitted)
+}
 
 // prepareLocal crosses the admission boundary only for an explicitly
 // reconfirmed plan. It never retries. The supervisor receives the observation
@@ -186,7 +188,7 @@ func (r splitLocalReview) prepareLocal(ctx context.Context, token, source string
 		if admitted || errors.Is(err, errAdmissionUnknown) {
 			return errAdmissionUnknown
 		}
-		return ErrNotAdmitted
+		return notAdmitted()
 	}
 	if !admitted || observed.guard == nil || pin == nil || ctx.Err() != nil {
 		return errAdmissionUnknown
