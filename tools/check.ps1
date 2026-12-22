@@ -606,6 +606,7 @@ if ($hosted) {
         Assert-CompletedPackages $keys $assigned
         for ($i = 1; $i -le $partitions[$component].Count; $i++) { $jobs += "$component-$i" }
     }
+    $jobs += 'backup'
     if (!$IsLinux -or $PackageJobs -ne $jobs.Count -or
         $PackageJob -lt 0 -or $PackageJob -ge $jobs.Count -or $jobs[$PackageJob] -cne $PackageSuite) {
         throw 'Unexpected Go package matrix.'
@@ -657,7 +658,7 @@ if ($IsLinux) {
         Invoke-Step "$PackageSuite (race detector)" { Invoke-GroupedGoTests $component $ordinals }
         return
     }
-    if ($hosted -and $PackageJob -gt 0) {
+    if ($hosted -and $PackageSuite -notin 'other','backup') {
         $testGroups = [ordered]@{ $PackageSuite = $testGroups[$PackageSuite] }
         $groupQueue = @($groupQueue | Where-Object { $_ -clike "$PackageSuite/*" })
         Invoke-Step "$PackageSuite (race detector)" { Invoke-GoGroupBatch $root $packageLimit }
@@ -668,6 +669,14 @@ if ($IsLinux) {
             Invoke-GoGroupBatch $root $packageLimit
         }
     }
+}
+# Backup competes with the rest of the package binaries for the full
+# ten-minute race budget. Give it a dedicated runner on GitHub.
+if ($hosted) {
+    $backup = @($packages -clike '*/internal/backup')
+    if ($backup.Count -ne 1) { throw 'Expected exactly one internal/backup package.' }
+    if ($PackageSuite -ceq 'backup') { $packages = $backup }
+    else { $packages = @($packages -cnotlike '*/internal/backup') }
 }
 $testArgs = @('test', '-count=1', '-timeout', '10m') + $goFlags + $suiteFlags + ($packages -cnotlike '*/internal/e2e')
 Invoke-Step $suite { go @testArgs }
