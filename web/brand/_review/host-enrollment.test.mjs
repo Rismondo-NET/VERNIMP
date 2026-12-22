@@ -17,7 +17,7 @@ function hostsConsole(role = 'admin', { sample = false, answers = {} } = {}) {
     return elements.get(key);
   };
   const dialog = { open: true, listeners: [], addEventListener(type, fn) { this.listeners.push(fn); } };
-  const root = { markup: '', closest: () => dialog, contains: () => true };
+  const root = { markup: '', closest: () => dialog, contains: () => true, querySelectorAll: () => V.copies || [] };
   const V = {
     views: {}, current: { data: {} }, handlers, calls, element, dialog, root, toasts: [], performed: [],
     api: { isSample: () => sample, keyed: () => () => '' },
@@ -515,4 +515,61 @@ test('silent installation explains code files, omitting them for adoption, and t
       assert.match(m, /Enrolling by hand, a code is optional\./);
     }
   }
+});
+
+const linuxHost = (blockers, extra = {}) => ({ id: 'h7', hostname: 'web01.example.test', state: 'active', mode: 'inspect', linux: { arch: 'amd64', units: [], paths: [] },
+  observations: { host_id: 'h7', bindings: [], inventory: { job_id: 'j', observed_at: '2026-12-13T08:00:00Z', result: { certificates: [], linux_services: { status: 'read', services: [
+    { id: 'nginx', label: 'nginx', unit: 'nginx.service', state: 'running', action: 'reload', config_test: true, check: 'tls', port: 443, uses: [
+      { config: '/etc/nginx/conf.d/www.conf', line: 7, layout: 'separate', state: 'read', certificate: '/etc/ssl/www.pem', key: '/etc/ssl/www.key', kind: 'nginx', blockers, ...extra }] }] } } } } });
+const hostPage = (V, host) => V.views.host.render({ host, alerts: [], connectionProfiles: [], consumers: [], services: [], known: [] }).text;
+const plan = (extra = {}) => ({ service: 'nginx', label: 'nginx', unit: 'nginx.service', certificate: '/etc/ssl/www.pem', key: '/etc/ssl/www.key', directory: '/etc/nginx-tls',
+  not_after: '2027-03-01T00:00:00Z', steps: [
+    { title: 'Change it', text: 'Changes <b>one</b> file.', lines: [{ file: '/etc/nginx/a b.conf', line: 7, current: '/etc/ssl/www.pem', new: '/etc/nginx-tls/www.pem', written: 'ssl_certificate /etc/nginx-tls/www.pem;' }],
+      commands: [{ text: 'Save it.', command: "sudo cp -p -- '/etc/nginx/a b.conf' /root/x" }], undo: { text: 'Put it back.', commands: ['sudo cp -- /root/x /etc/x'] } },
+    { title: 'Set up the delivery', text: 'In the console.' }], ...extra });
+const steps = async (V, data = {}) => {
+  V.root.querySelector = () => null;
+  await V.handlers.get('linux-host-steps')({ dataset: { id: 'h7', service: 'nginx', certificate: '/etc/ssl/www.pem', key: '/etc/ssl/www.key', chain: '', ...data } });
+  return V.root.markup;
+};
+
+test('host steps are offered only where the files have to move or need a conversion', () => {
+  const V = hostsConsole('viewer');
+  const button = /data-action="linux-host-steps" data-id="h7" data-service="nginx" data-certificate="\/etc\/ssl\/www\.pem" data-key="\/etc\/ssl\/www\.key" data-chain=""/;
+  for (const blocker of ['symbolic_link', 'acme_client', 'shared_directory', 'java_keystore']) assert.match(hostPage(V, linuxHost([blocker])), button, blocker);
+  for (const blockers of [undefined, ['path_not_allowed', 'unit_not_allowed'], ['no_live_check'], ['container']]) assert.doesNotMatch(hostPage(V, linuxHost(blockers)), /linux-host-steps/);
+  assert.doesNotMatch(hostPage(V, linuxHost(['unresolved'], { certificate: undefined })), /linux-host-steps/);
+  assert.doesNotMatch(hostPage(hostsConsole('viewer', { sample: true }), linuxHost(['symbolic_link'])), /linux-host-steps/);
+});
+
+test('host steps show what changes, exact lines, commands to copy and the way back', async () => {
+  const V = hostsConsole('viewer', { answers: { hostServiceSteps: { serviceSteps: [plan({ key: '/etc/ssl/other.key' }), plan()] } } });
+  V.copies = [{ dataset: { copy: '0' } }, { dataset: { copy: '1' } }];
+  const page = await steps(V);
+  assert.deepEqual(V.calls.map(([op, args]) => [op, args.params.id]), [['hostServiceSteps', 'h7']]);
+  assert.match(page, /<h2 id="modal-title">Move the certificate files of nginx<\/h2>/);
+  assert.match(page, /VERNIMP does not run them/);
+  assert.match(page, /<h3>Change it<\/h3><p>Changes &lt;b&gt;one&lt;\/b&gt; file\.<\/p>/);
+  assert.match(page, /Line 7/);
+  assert.match(page, /ssl_certificate \/etc\/nginx-tls\/www\.pem;/);
+  assert.match(page, /<summary>Undo this step<\/summary><p>Put it back\.<\/p>/);
+  assert.equal(page.match(/<summary>Undo/g).length, 1);
+  assert.equal(page.match(/data-copy=/g).length, 2);
+  await V.copies[0].onclick();
+  assert.match(V.toasts.at(-1), /Could not copy/);
+});
+
+test('host steps say why they are missing', async () => {
+  const answer = (serviceSteps) => hostsConsole('viewer', { answers: { hostServiceSteps: serviceSteps instanceof Error ? serviceSteps : { serviceSteps } } });
+  const refused = await steps(answer([plan({ steps: [], directory: undefined, unavailable: 'The owner is <unknown>.' })]));
+  assert.match(refused, /The owner is &lt;unknown&gt;\./);
+  assert.doesNotMatch(refused, /<ol|root administrator/);
+  assert.match(await steps(answer([plan({ convert: true })])), /Convert the keystore of nginx/);
+  for (const list of [undefined, [], [plan({ certificate: '/etc/ssl/new.pem' })]]) assert.match(await steps(answer(list)), /no longer lists this certificate/);
+  assert.match(await steps(answer(new Error('The server is not reachable.'))), /The steps could not be loaded\. The server is not reachable\./);
+});
+
+test('a dialog opened in the meantime is not replaced by host steps', async () => {
+  const V = hostsConsole('viewer', { answers: { hostServiceSteps: () => { V.dialog.open = false; return { serviceSteps: [plan()] }; } } });
+  assert.match(await steps(V), /Loading the steps/);
 });

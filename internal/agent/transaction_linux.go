@@ -18,6 +18,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/linuxservices"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
@@ -33,7 +34,9 @@ var (
 	errLinuxUnit       = errors.New("unit_not_allowed")
 	errLinuxConfigTest = errors.New("linux_config_test_failed")
 	errLinuxUnknown    = errors.New("linux_activation_unknown")
+	errLinuxActivation = errors.New("linux_activation_failed")
 	errLinuxDrift      = errors.New("linux_file_set_changed")
+	errLinuxContainer  = errors.New("linux_container_not_ready")
 )
 
 type linuxUnit struct {
@@ -43,6 +46,28 @@ type linuxUnit struct {
 	Test          []string `json:"test,omitempty"`
 	UID           int      `json:"uid,omitempty"`
 	GID           int      `json:"gid,omitempty"`
+	// Service is a catalogue row with a command of its own for loading new
+	// files. The command is looked up there and never stored.
+	Service string `json:"service,omitempty"`
+	// Container is the one container that a delivery restarts.
+	Container *linuxContainer `json:"container,omitempty"`
+}
+
+// own reports whether loading new files needs a command of this grant. An
+// agent that does not know the command must not act on the unit instead.
+func (u linuxUnit) own() bool { return u.Service != "" || u.Container != nil }
+
+// activateArgs returns the fixed command of the catalogue for a unit that a
+// systemctl action does not fit, or nil.
+func (u linuxUnit) activateArgs(name string) []string {
+	if u.Service == "" || u.Profile != linuxbinding.Generic || u.Action != "reload" {
+		return nil
+	}
+	row := linuxservices.Lookup(u.Service)
+	if row == nil || row.Delivery == nil || !row.Matches(name) || row.Refusal(name) != "" {
+		return nil
+	}
+	return row.Delivery.Activate
 }
 
 func (u linuxUnit) testArgs() []string {
@@ -60,6 +85,10 @@ func (u linuxUnit) testArgs() []string {
 
 func linuxConfigTestInstance(name string) string { return linuxDigest([]byte(name)) }
 
+// linuxActivationInstance names the other command of a unit that the same
+// root service runs. A unit name cannot contain the separator.
+func linuxActivationInstance(name string) string { return linuxDigest([]byte("activate\x00" + name)) }
+
 func linuxConfigTestCommand(name string) ([]string, error) {
 	if !linuxbinding.Unit(name) || strings.HasPrefix(name, linuxConfigTestPrefix) {
 		return nil, errLinuxUnit
@@ -73,14 +102,35 @@ func (c linuxConfig) configTestArgs(instance string) ([]string, error) {
 		return nil, errLinuxUnit
 	}
 	for name, unit := range c.Units {
-		if unit.Profile != linuxbinding.OpenClaw && linuxConfigTestInstance(name) == instance && linuxbinding.Unit(name) && !strings.HasPrefix(name, linuxConfigTestPrefix) {
+		if unit.Profile != linuxbinding.OpenClaw && unit.Container == nil && linuxConfigTestInstance(name) == instance && linuxbinding.Unit(name) && !strings.HasPrefix(name, linuxConfigTestPrefix) {
 			return unit.testArgs(), nil
 		}
 	}
 	return nil, errLinuxUnit
 }
 
+// activationArgs finds the unit whose activation has this instance name.
+func (c linuxConfig) activationArgs(instance string) []string {
+	for name, unit := range c.Units {
+		if linuxActivationInstance(name) == instance {
+			return unit.activateArgs(name)
+		}
+	}
+	return nil
+}
+
 func linuxRunConfigTest(ctx context.Context, config linuxConfig, instance string, out io.Writer) error {
+	if args := config.activationArgs(instance); len(args) > 0 {
+		if err := linuxCommand(ctx, args); err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				_, _ = fmt.Fprintf(out, "Activation failed (exit %d).\n", exit.ExitCode())
+			}
+			return errLinuxActivation
+		}
+		_, _ = fmt.Fprintln(out, "Activation finished.")
+		return nil
+	}
 	args, err := config.configTestArgs(instance)
 	if err != nil {
 		return err
@@ -276,6 +326,34 @@ func linuxRemove(path string) error {
 }
 
 func (s linuxFiles) pending() string { return filepath.Join(s.state, "files-pending.json") }
+
+// refusal is where a failed activation waits until the server has its report.
+// It holds the fingerprint of the refused certificate and no file contents.
+func (s linuxFiles) refusal(binding string) string {
+	return filepath.Join(s.state, "refused-"+linuxDigest([]byte(binding))+".json")
+}
+
+type linuxRefusal struct {
+	To string `json:"to"`
+}
+
+// refused reports an activation that failed and whose report the server did
+// not confirm. Repeating it would restart the service again for nothing.
+func (s linuxFiles) refused(binding, to string) (bool, error) {
+	data, err := linuxReadPrivate(s.refusal(binding), 1<<10)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	var known linuxRefusal
+	if err != nil || json.Unmarshal(data, &known) != nil {
+		return false, errLinuxUnknown
+	}
+	return known.To == to, nil
+}
+
+// reported ends the wait of refused. The next attempt is a new decision.
+func (s linuxFiles) reported(binding string) error { return linuxRemove(s.refusal(binding)) }
+
 func (s linuxFiles) receipt(binding string) string {
 	return s.receiptPath(linuxDigest([]byte(binding)))
 }
@@ -421,6 +499,13 @@ func (s linuxFiles) change(c linuxChange, permitApplied bool) error {
 }
 
 func (s linuxFiles) restore(tx linuxTransaction) error {
+	if err := s.restoreFiles(tx); err != nil {
+		return err
+	}
+	return linuxRemove(s.pending())
+}
+
+func (s linuxFiles) restoreFiles(tx linuxTransaction) error {
 	changes := tx.reverse().Changes
 	for _, c := range changes {
 		if c.After.Digest != "" && s.scope.allowOwner(c.Path, c.After.UID, c.After.GID, s.units[tx.Unit]) != nil {
@@ -437,7 +522,7 @@ func (s linuxFiles) restore(tx linuxTransaction) error {
 			return errLinuxUnknown
 		}
 	}
-	return linuxRemove(s.pending())
+	return nil
 }
 
 func (s linuxFiles) commit(tx linuxTransaction) error {
@@ -468,6 +553,9 @@ func (s linuxFiles) commit(tx linuxTransaction) error {
 				return err
 			}
 		}
+	}
+	if err := s.reported(tx.Binding); err != nil {
+		return err
 	}
 	return linuxRemove(s.pending())
 }
@@ -564,6 +652,9 @@ func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string,
 	if name != "" && !(gateway && unit.Action == "watch") {
 		if !gateway {
 			if err := s.testConfig(ctx, name); err != nil {
+				if unit.Container != nil {
+					err = errLinuxContainer // the journal of the root service has the cause
+				}
 				return s.abort(tx, err)
 			}
 		}
@@ -574,8 +665,8 @@ func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string,
 		if err := linuxWriteJSON(s.pending(), tx); err != nil {
 			return errLinuxUnknown
 		}
-		if s.run(ctx, []string{linuxSystemctl, "--no-ask-password", unit.Action, "--", name}) != nil {
-			return errLinuxUnknown
+		if err := s.run(ctx, linuxActivate(unit, name)); err != nil {
+			return s.undoActivation(ctx, tx, name, unit, err)
 		}
 	}
 	tx.Phase = "applied"
@@ -586,6 +677,36 @@ func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string,
 		return errLinuxUnknown
 	}
 	return nil
+}
+
+func linuxActivate(unit linuxUnit, name string) []string {
+	if unit.own() {
+		// The command needs more of the host than the agent may reach, so it
+		// runs in the same root service as the configuration test. The start
+		// job ends with its exit status.
+		return []string{linuxSystemctl, "--no-ask-password", "start", "--", linuxConfigTestPrefix + linuxActivationInstance(name) + ".service"}
+	}
+	return []string{linuxSystemctl, "--no-ask-password", unit.Action, "--", name}
+}
+
+// undoActivation puts the previous files back and activates them again when
+// systemd reported the failure itself. Only that second activation settles
+// what the service runs with. Without it, or after an interruption, the
+// pending file stays and the agent holds further writes. The refusal is stored
+// before the hold ends, because the lease can end before the report arrives and
+// the server would then offer the same change again.
+func (s linuxFiles) undoActivation(ctx context.Context, tx linuxTransaction, name string, unit linuxUnit, cause error) error {
+	var exit *exec.ExitError
+	if ctx.Err() != nil || !errors.As(cause, &exit) || exit.ExitCode() <= 0 || s.restoreFiles(tx) != nil {
+		return errLinuxUnknown
+	}
+	// The lease can end while the service comes back up.
+	ctx, cancel := clock.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+	defer cancel()
+	if s.run(ctx, linuxActivate(unit, name)) != nil || linuxWriteJSON(s.refusal(tx.Binding), linuxRefusal{tx.To}) != nil || linuxRemove(s.pending()) != nil {
+		return errLinuxUnknown
+	}
+	return errLinuxActivation
 }
 
 func (s linuxFiles) abort(tx linuxTransaction, cause error) error {

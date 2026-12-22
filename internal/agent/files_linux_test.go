@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -44,6 +45,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/linuxservices"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -4570,5 +4572,1233 @@ func TestLinuxDiagnosticBoundsAndUntrustedNames(t *testing.T) {
 	raw, err = json.Marshal(inv)
 	if err != nil || len(raw) > workerchan.MaxReport-256 || inv.Certificates[0].Details == nil || inv.Certificates[32].Details != nil {
 		t.Fatal("optional names crowded out discovery or paths")
+	}
+}
+
+// A command that ran and failed is the only proof that systemd refused the
+// activation. The test uses a real exit status for it.
+func TestLinuxFailedActivationRestoresAndReactivates(t *testing.T) {
+	t.Parallel()
+	refused := linuxCommand(t.Context(), []string{"/bin/false"})
+	for name, tt := range map[string]struct {
+		first, second error
+		cancel        bool
+		want          error
+		file          string
+		calls         int
+		held          bool
+	}{
+		"previous files run again":     {first: refused, want: errLinuxActivation, file: "old", calls: 2},
+		"previous files also fail":     {first: refused, second: refused, want: errLinuxUnknown, file: "old", calls: 2, held: true},
+		"systemctl was not started":    {first: os.ErrNotExist, want: errLinuxUnknown, file: "new", calls: 1, held: true},
+		"interrupted while activating": {first: refused, cancel: true, want: errLinuxUnknown, file: "new", calls: 1, held: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newLinuxFileTest(t)
+			p := filepath.Join(s.state, "certs", "leaf.pem")
+			if err := os.WriteFile(p, []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var seen []string
+			s.run = func(_ context.Context, args []string) error {
+				if args[2] != "restart" {
+					return nil
+				}
+				if !slices.Equal(args, []string{linuxSystemctl, "--no-ask-password", "restart", "--", "app.service"}) {
+					t.Errorf("unexpected command %q", args)
+				}
+				live, _ := os.ReadFile(p)
+				seen = append(seen, string(live))
+				if len(seen) == 1 {
+					if tt.cancel {
+						cancel()
+					}
+					return tt.first
+				}
+				return tt.second
+			}
+			tx := linuxTransaction{Binding: "test", Changes: []linuxChange{{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}}}
+			unit := linuxUnit{Profile: linuxbinding.Generic, Action: "restart", Test: []string{"/usr/bin/true"}}
+			if err := s.apply(ctx, tx, "app.service", unit); !errors.Is(err, tt.want) {
+				t.Fatalf("got %v, want %v", err, tt.want)
+			}
+			live, err := os.ReadFile(p)
+			if err != nil || string(live) != tt.file || len(seen) != tt.calls || seen[0] != "new" || tt.calls == 2 && seen[1] != "old" {
+				t.Fatalf("file %q, activated with %q", live, seen)
+			}
+			if _, err := os.Stat(s.receipt(tx.Binding)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("a failed activation left a receipt")
+			}
+			if held := errors.Is(s.reconcile(), errLinuxUnknown); held != tt.held {
+				t.Fatalf("held = %t", held)
+			}
+			if refused, err := s.refused(tx.Binding, tx.To); err != nil || refused != (tt.want == errLinuxActivation) {
+				t.Fatalf("recorded failure = %t, %v", refused, err)
+			}
+		})
+	}
+	if !workerchan.KnownReason(linuxFailure(errLinuxActivation, "")) {
+		t.Fatal("the server has no name for the reason")
+	}
+}
+
+// The server offers a delivery again when the report of a failed one never
+// arrived. Each repetition would restart the service twice.
+func TestLinuxUnreportedActivationFailureIsNotRepeated(t *testing.T) {
+	t.Parallel()
+	refusedStart := linuxCommand(t.Context(), []string{"/bin/false"})
+	d := testLinuxDelivery(t)
+	prevKey, prev := testLinuxLeaf(t, d.clock, false, nil, nil)
+	key, next := testLinuxLeaf(t, d.clock, false, nil, nil)
+	imported, d := testLinuxImport(t, d, key, pki.Bundle{Leaf: next})
+	if err := d.importPFX(t.Context(), imported); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := pki.MarshalPKCS8(prevKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secret.Zero()
+	for name, data := range map[string][]byte{"leaf.pem": pki.EncodeCertificatesPEM(prev), "leaf.key": secret.Reveal()} {
+		if err := os.WriteFile(filepath.Join(d.files.state, "certs", name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uid, gid := strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())
+	b := workerchan.Binding{Kind: linuxbinding.Generic, Params: map[string]string{"unit": "app.service", "certificate_path": "/certs/leaf.pem", "key_path": "/certs/leaf.key",
+		"certificate_uid": uid, "key_uid": uid, "certificate_gid": gid, "key_gid": gid}}
+	d.units = map[string]linuxUnit{"app.service": {Profile: linuxbinding.Generic, Action: "restart", Test: []string{"/usr/bin/true"}}}
+	restarts, broken := 0, true
+	d.files.run = func(_ context.Context, args []string) error {
+		if args[2] != "restart" {
+			return nil
+		}
+		if restarts++; broken && restarts%2 == 1 {
+			return refusedStart
+		}
+		return nil
+	}
+	from := pki.Fingerprint(prev)
+	var lease linuxLease
+	lease.Operation.Operation = workerchan.Operation{Kind: workerchan.Bind, Binding: &b, Fingerprint: pki.Fingerprint(next), Previous: &from}
+	deliver := func(want int) {
+		t.Helper()
+		r := d.execute(t.Context(), modeDeliver, lease)
+		if r.Status != "failed" || !bytes.Contains(r.Result, []byte(errLinuxActivation.Error())) || restarts != want {
+			t.Fatalf("%s %s after %d restarts, want %d", r.Status, r.Result, restarts, want)
+		}
+	}
+	raw, _ := json.Marshal(b)
+	status := http.StatusConflict
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	defer server.Close()
+	report := func() {
+		t.Helper()
+		wire := linuxTransport{ctx: t.Context(), clock: d.clock, config: linuxConfig{Server: server.URL}, client: server.Client(), lease: lease, delivery: d, report: &workerchan.Report{}}
+		if reply, err := wire.exchange(Request{Action: "report", BudgetMS: 10000}, 10*time.Second); err != nil || reply.Status != status {
+			t.Fatalf("report: %+v, %v", reply, err)
+		}
+	}
+
+	deliver(2)
+	deliver(2) // the report was lost
+	report()   // the server refuses it, because the lease ended
+	deliver(2)
+	if data, err := os.ReadFile(d.files.refusal(string(raw))); err != nil || string(bytes.TrimSpace(data)) != `{"to":"`+pki.Fingerprint(next)+`"}` {
+		t.Fatalf("recorded %q, %v", data, err)
+	}
+	if refused, err := d.files.refused("another binding", pki.Fingerprint(next)); refused || err != nil {
+		t.Fatalf("another binding is held: %v", err)
+	}
+	if refused, err := d.files.refused(string(raw), from); refused || err != nil {
+		t.Fatalf("another certificate is held: %v", err)
+	}
+	status = http.StatusNoContent
+	report() // the server knows the outcome, so its next attempt is a decision
+	deliver(4)
+	report()
+	broken = false
+	if r := d.execute(t.Context(), modeDeliver, lease); r.Status != "ok" || restarts != 5 {
+		t.Fatalf("after the correction: %s %s, %d restarts", r.Status, r.Result, restarts)
+	}
+	if err := os.WriteFile(d.files.refusal(string(raw)), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.bind(t.Context(), lease.Operation.Operation, nil); !errors.Is(err, errLinuxUnknown) {
+		t.Fatalf("an unreadable record was passed over: %v", err)
+	}
+}
+
+// GitLab is one systemd unit for all of its services. The agent runs the
+// command of the catalogue instead and never an action on that unit.
+func TestLinuxServiceWithItsOwnActivation(t *testing.T) {
+	t.Parallel()
+	const name = "gitlab-runsvdir.service"
+	row := linuxservices.Lookup("gitlab")
+	all := func([]string) bool { return true }
+	unit, err := linuxServiceGrant(row, name, "", "", all)
+	if err != nil || unit.Service != "gitlab" || !slices.Equal(unit.Test, []string{"/opt/gitlab/embedded/sbin/nginx", "-p", "/var/opt/gitlab/nginx", "-t"}) {
+		t.Fatalf("%+v, %v", unit, err)
+	}
+	for _, bad := range [][2]string{{"", "restart"}, {linuxbinding.PFXUnit, ""}} {
+		if got, err := linuxServiceGrant(row, name, bad[0], bad[1], all); err == nil {
+			t.Errorf("%v: accepted as %+v", bad, got)
+		}
+	}
+	for _, missing := range []string{"/opt/gitlab/bin/gitlab-ctl", "/opt/gitlab/embedded/sbin/nginx"} {
+		if _, err := linuxServiceGrant(row, name, "", "", func(c []string) bool { return c[0] != missing }); err == nil || !strings.Contains(err.Error(), missing) {
+			t.Errorf("without %s: %v", missing, err)
+		}
+	}
+
+	// The stored grant holds the name of the row. No stored text becomes a command.
+	config := linuxConfig{Server: "https://vernimp.example.test", Hostname: "host.example.test", Units: map[string]linuxUnit{name: unit}}
+	if err := config.validate(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(unit)
+	if err != nil || bytes.Contains(raw, []byte("gitlab-ctl")) {
+		t.Fatalf("%s, %v", raw, err)
+	}
+	if got := config.activationArgs(linuxActivationInstance(name)); !slices.Equal(got, []string{"/opt/gitlab/bin/gitlab-ctl", "hup", "nginx"}) {
+		t.Fatalf("activation: %q", got)
+	}
+	if got, err := config.configTestArgs(linuxConfigTestInstance(name)); err != nil || !slices.Equal(got, unit.Test) || config.activationArgs(linuxConfigTestInstance(name)) != nil {
+		t.Fatalf("test: %q, %v", got, err)
+	}
+	if _, err := config.configTestArgs(linuxActivationInstance(name)); err == nil {
+		t.Fatal("the activation was taken for a test")
+	}
+	for label, change := range map[string]func(*linuxUnit, *string){
+		"unknown service":   func(u *linuxUnit, _ *string) { u.Service = "other" },
+		"no own command":    func(u *linuxUnit, _ *string) { u.Service = "nginx" },
+		"action":            func(u *linuxUnit, _ *string) { u.Action = "restart" },
+		"profile":           func(u *linuxUnit, _ *string) { u.Profile = linuxbinding.PFXUnit },
+		"unit of the grant": func(_ *linuxUnit, n *string) { *n = "nginx.service" },
+	} {
+		local, unitName := unit, name
+		change(&local, &unitName)
+		config.Units = map[string]linuxUnit{unitName: local}
+		if err := config.validate(); !errors.Is(err, errLinuxUnit) || config.activationArgs(linuxActivationInstance(unitName)) != nil {
+			t.Errorf("%s: %v", label, err)
+		}
+	}
+	// A unit without a command of its own has no second instance.
+	config.Units = map[string]linuxUnit{"web.service": {Profile: linuxbinding.Generic, Action: "reload", Test: []string{"/bin/true"}}}
+	if err := linuxRunConfigTest(t.Context(), config, linuxActivationInstance("web.service"), io.Discard); !errors.Is(err, errLinuxUnit) {
+		t.Errorf("activation without a command: %v", err)
+	}
+
+	// Test, activate, restore, activate once more.
+	refused := linuxCommand(t.Context(), []string{"/bin/false"})
+	start := func(instance string) string {
+		return linuxSystemctl + " --no-ask-password start -- " + linuxConfigTestPrefix + instance + ".service"
+	}
+	test, activate := start(linuxConfigTestInstance(name)), start(linuxActivationInstance(name))
+	for label, tt := range map[string]struct {
+		fail map[int]error
+		want error
+		file string
+		runs []string
+	}{
+		"loaded":                       {nil, nil, "new", []string{test + " new", activate + " new"}},
+		"test fails":                   {map[int]error{1: refused}, errLinuxConfigTest, "old", []string{test + " new"}},
+		"activation fails":             {map[int]error{2: refused}, errLinuxActivation, "old", []string{test + " new", activate + " new", activate + " old"}},
+		"the way back fails as well":   {map[int]error{2: refused, 3: refused}, errLinuxUnknown, "old", []string{test + " new", activate + " new", activate + " old"}},
+		"systemctl could not start it": {map[int]error{2: os.ErrNotExist}, errLinuxUnknown, "new", []string{test + " new", activate + " new"}},
+	} {
+		t.Run(label, func(t *testing.T) {
+			t.Parallel()
+			s := newLinuxFileTest(t)
+			file := filepath.Join(s.state, "certs", "leaf.pem")
+			if err := os.WriteFile(file, []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var runs []string
+			s.run = func(_ context.Context, args []string) error {
+				live, _ := os.ReadFile(file)
+				runs = append(runs, strings.Join(args, " ")+" "+string(live))
+				return tt.fail[len(runs)]
+			}
+			tx := linuxTransaction{Binding: "test", Changes: []linuxChange{{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}}}
+			if err := s.apply(t.Context(), tx, name, unit); !errors.Is(err, tt.want) {
+				t.Fatalf("got %v, want %v", err, tt.want)
+			}
+			if live, err := os.ReadFile(file); err != nil || string(live) != tt.file || !slices.Equal(runs, tt.runs) {
+				t.Fatalf("file %q after %q, %v", live, runs, err)
+			}
+		})
+	}
+}
+
+// Any other grant for the unit of GitLab would act on the whole package.
+func TestLinuxReportNeedsTheGrantOfTheService(t *testing.T) {
+	t.Parallel()
+	const name = "gitlab-runsvdir.service"
+	row := linuxservices.Lookup("gitlab")
+	own, err := linuxServiceGrant(row, name, "", "", func([]string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := testLinuxDelivery(t)
+	owner := linuxservices.FileInfo{Path: "/certs/a.crt", UID: os.Getuid(), GID: os.Getgid()}
+	use := linuxservices.Use{Cert: "/certs/a.crt", Key: "/certs/a.key", Layout: linuxservices.LayoutPEM, State: linuxservices.StateRead, CertFile: owner, KeyFile: &owner}
+	for label, tt := range map[string]struct {
+		units map[string]linuxUnit
+		want  bool
+	}{
+		"none":    {nil, false},
+		"general": {map[string]linuxUnit{name: {Profile: linuxbinding.Generic, Action: "restart", Test: []string{"/bin/true"}}}, false},
+		"own":     {map[string]linuxUnit{name: own}, true},
+	} {
+		d.units = tt.units
+		kind, blockers := d.serviceBlockers(linuxservices.Found{Service: row, Unit: name, Running: true}, use)
+		if kind != linuxbinding.Generic || slices.Contains(blockers, "unit_not_allowed") == tt.want {
+			t.Errorf("%s: %s, %q", label, kind, blockers)
+		}
+	}
+}
+
+func TestLinuxUnrecordedActivationFailureKeepsHold(t *testing.T) {
+	t.Parallel()
+	refusedStart := linuxCommand(t.Context(), []string{"/bin/false"})
+	s := newLinuxFileTest(t)
+	restarts := 0
+	s.run = func(_ context.Context, args []string) error {
+		if args[2] != "restart" {
+			return nil
+		}
+		if restarts++; restarts == 1 {
+			return refusedStart
+		}
+		return nil
+	}
+	if err := os.WriteFile(filepath.Join(s.state, "certs", "leaf.pem"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tx := linuxTransaction{Binding: "test", Changes: []linuxChange{{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}}}
+	if err := os.Mkdir(s.refusal(tx.Binding), 0700); err != nil {
+		t.Fatal(err)
+	}
+	unit := linuxUnit{Profile: linuxbinding.Generic, Action: "restart", Test: []string{"/usr/bin/true"}}
+	if err := s.apply(t.Context(), tx, "app.service", unit); !errors.Is(err, errLinuxUnknown) || !errors.Is(s.reconcile(), errLinuxUnknown) || restarts != 2 {
+		t.Fatalf("got %v after %d restarts", err, restarts)
+	}
+}
+
+// While an activation is not settled, the previous certificate in the files
+// says nothing about the service.
+func TestLinuxReadDuringActivationIsUnknown(t *testing.T) {
+	t.Parallel()
+	d := testLinuxDelivery(t)
+	_, leaf := testLinuxLeaf(t, d.clock, false, nil, nil)
+	for _, name := range []string{"leaf.pem", "other.pem"} {
+		if err := os.WriteFile(filepath.Join(d.files.state, "certs", name), pki.EncodeCertificatesPEM(leaf), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) error {
+		_, err := d.read(workerchan.Binding{Kind: linuxbinding.PEM, Params: map[string]string{"certificate_path": "/certs/" + name}}, nil)
+		return err
+	}
+	for phase, want := range map[string]error{"writing": errLinuxUnknown, "activating": errLinuxUnknown, "applied": nil} {
+		tx := linuxTransaction{Phase: phase, Binding: "test", Unit: "app.service", Changes: []linuxChange{{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}}}
+		if err := linuxWriteJSON(d.files.pending(), tx); err != nil {
+			t.Fatal(err)
+		}
+		if err := read("leaf.pem"); !errors.Is(err, want) {
+			t.Errorf("%s: got %v, want %v", phase, err, want)
+		}
+		if err := read("other.pem"); err != nil {
+			t.Errorf("%s: a file outside the change: %v", phase, err)
+		}
+	}
+}
+
+func TestLinuxServiceReaderDoesNotBlockOrFollow(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for name, data := range map[string]string{"/etc/web/tls.conf": "x", "/etc/other/tls.conf": "other", "/etc/nginx/nginx.conf": "include /etc/pipes/*; include /etc/pipe; include /etc/loop/x;"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"/etc/pipe", "/etc/pipes"} {
+		if err := unix.Mkfifo(filepath.Join(root, name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, target := range map[string]string{"/etc/swapped": "other", "/etc/web/link.conf": "tls.conf", "/etc/loop": "loop"} {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := linuxOpenService(root)
+	for _, tt := range []struct {
+		name string
+		dir  bool
+		ok   bool
+	}{
+		{name: "/", dir: true, ok: true}, {name: "/etc/web", dir: true, ok: true}, {name: "/etc/web/tls.conf", ok: true},
+		{name: "/etc/swapped/tls.conf"}, {name: "/etc/swapped", dir: true}, {name: "/etc/web/link.conf"},
+		{name: "/etc/web/tls.conf", dir: true}, {name: "/etc/pipe", dir: true}, {name: "/etc/web/../other/tls.conf"}, {name: "etc/web/tls.conf"},
+	} {
+		f, err := open(tt.name, tt.dir)
+		if (err == nil) != tt.ok {
+			t.Errorf("%s: %v", tt.name, err)
+		}
+		if err == nil {
+			_ = f.Close()
+		}
+	}
+	if _, err := open("/etc/absent/tls.conf", false); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a missing file is reported as %v", err)
+	}
+	if _, err := linuxOpenService("/proc/"+strconv.Itoa(os.Getpid()))("/status", false); !errors.Is(err, unix.EACCES) {
+		t.Errorf("a file of the kernel below another root: %v", err)
+	}
+
+	found, complete := linuxservices.Discover(t.Context(), &linuxservices.Reader{Root: root, Open: open}, nil)
+	if !complete || len(found) != 1 || !slices.Contains(found[0].Reasons, linuxservices.ReasonUnreadable) {
+		t.Fatalf("complete %t, %+v", complete, found)
+	}
+}
+
+func linuxServiceHost(t *testing.T) (linuxDelivery, *x509.Certificate) {
+	t.Helper()
+	d := testLinuxDelivery(t)
+	key, leaf := testLinuxLeaf(t, d.clock, false, nil, nil)
+	secret, err := pki.MarshalPKCS8(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := d.files.scope.root
+	for name, data := range map[string][]byte{
+		"/certs/app.pem": pki.EncodeCertificatesPEM(leaf),
+		"/certs/app.key": secret.Reveal(),
+		"/etc/postgresql/17/main/postgresql.conf": []byte("ssl = on\nssl_cert_file = '/certs/app.pem'\nssl_key_file = '/certs/app.key'\n"),
+		"/etc/nginx/nginx.conf":                   []byte("http { server { ssl_certificate /srv/tls/site.pem; ssl_certificate_key /srv/tls/site.key; } }"),
+		"/srv/tls/site.pem":                       pki.EncodeCertificatesPEM(leaf),
+		"/srv/tls/site.key":                       secret.Reveal(),
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.files.show = func(_ context.Context, args []string) ([]byte, error) {
+		switch args[2] {
+		case "list-units":
+			return []byte("nginx.service loaded active running web\npostgresql.service loaded active exited empty\npostgresql@17-main.service loaded active running db\n" +
+				"redis.service not-found inactive dead redis\nother.service loaded active running other\n"), nil
+		case "show":
+			if !slices.Equal(args[5:], []string{"nginx.service", "postgresql.service", "postgresql@17-main.service"}) {
+				t.Errorf("asked for units %q", args)
+			}
+			return []byte("MainPID=0\nId=nginx.service\nActiveState=active\n\nMainPID=0\nId=postgresql.service\nActiveState=active\n\nMainPID=77\nId=postgresql@17-main.service\nActiveState=active\n"), nil
+		}
+		return nil, errors.New("unexpected command")
+	}
+	return d, leaf
+}
+
+func linuxServiceInventory(t *testing.T, d linuxDelivery, offered bool, op workerchan.Operation) (workerchan.InventoryResult, []byte) {
+	t.Helper()
+	lease := linuxLease{linuxServices: offered, certificateDetails: true, extendedDiscovery: true}
+	lease.Operation.Operation = op
+	report := d.execute(t.Context(), modeInspect, lease)
+	var inv workerchan.InventoryResult
+	if report.Status != "ok" || json.Unmarshal(report.Result, &inv) != nil {
+		t.Fatalf("inventory: %s %s", report.Status, report.Result)
+	}
+	return inv, report.Result
+}
+
+func TestLinuxInspectionFindsServices(t *testing.T) {
+	t.Parallel()
+	d, leaf := linuxServiceHost(t)
+	inspect := workerchan.Operation{Kind: workerchan.Inventory}
+	service := func(id string) workerchan.LinuxService {
+		t.Helper()
+		inv, raw := linuxServiceInventory(t, d, true, inspect)
+		if inv.LinuxServices == nil || !inv.LinuxServices.Valid() || bytes.Contains(raw, []byte("PRIVATE")) {
+			t.Fatalf("services: %s", raw)
+		}
+		for _, s := range inv.LinuxServices.Services {
+			if s.ID == id {
+				return s
+			}
+		}
+		t.Fatalf("%s is missing: %s", id, raw)
+		return workerchan.LinuxService{}
+	}
+	fp := pki.Fingerprint(leaf)
+	pg := service("postgresql")
+	if pg.Unit != "postgresql@17-main.service" || pg.State != "running" || pg.Check != "postgresql_starttls" || pg.ConfigTest || len(pg.Uses) != 1 ||
+		pg.Uses[0].Fingerprint != fp || pg.Uses[0].Kind != linuxbinding.Generic || pg.Uses[0].KeyFile == nil || pg.Uses[0].KeyFile.Mode != "0600" ||
+		!slices.Equal(pg.Uses[0].Blockers, []string{"unit_not_allowed"}) {
+		t.Fatalf("PostgreSQL: %+v", pg)
+	}
+	web := service("nginx")
+	if web.Check != "tls" || !web.ConfigTest || web.Uses[0].Kind != linuxbinding.Nginx || !slices.Equal(web.Uses[0].Blockers, []string{"path_not_allowed", "unit_not_allowed"}) {
+		t.Fatalf("nginx: %+v", web)
+	}
+	d.units = map[string]linuxUnit{"postgresql@17-main.service": {Profile: linuxbinding.Generic, Action: "reload", Test: []string{"/usr/bin/true"}}}
+	if pg = service("postgresql"); len(pg.Uses[0].Blockers) != 0 {
+		t.Fatalf("granted service still blocked: %+v", pg.Uses[0])
+	}
+
+	// The leaf outside the allowed paths is part of the certificate list too.
+	inv, _ := linuxServiceInventory(t, d, true, inspect)
+	if len(inv.Certificates) != 1 || !slices.Equal(inv.Certificates[0].Paths, []string{"/certs/app.pem", "/srv/tls/site.pem"}) {
+		t.Fatalf("certificates: %+v", inv.Certificates)
+	}
+	for name, op := range map[string]workerchan.Operation{"not offered": inspect, "read-back": {Kind: workerchan.Inventory, Fingerprint: fp}} {
+		if inv, _ := linuxServiceInventory(t, d, name == "read-back", op); inv.LinuxServices != nil {
+			t.Errorf("%s: services were reported", name)
+		}
+	}
+	d.servicesOff = true
+	if inv, _ := linuxServiceInventory(t, d, true, inspect); inv.LinuxServices == nil || inv.LinuxServices.Status != "off" || !inv.LinuxServices.Valid() || len(inv.LinuxServices.Services) != 0 {
+		t.Fatalf("turned off: %+v", inv.LinuxServices)
+	}
+	d.servicesOff = false
+	d.files.show = func(context.Context, []string) ([]byte, error) { return nil, errors.New("no systemd") }
+	if pg = service("postgresql"); pg.State != "unknown" || pg.Unit != "" || !slices.Contains(pg.Uses[0].Blockers, "unit_missing") {
+		t.Fatalf("without systemd: %+v", pg)
+	}
+}
+
+func TestLinuxServiceReportStaysInsideTheReport(t *testing.T) {
+	t.Parallel()
+	d, _ := linuxServiceHost(t)
+	var config strings.Builder
+	long := strings.Repeat("d", 200)
+	for i := range 64 {
+		config.WriteString("server { ssl_certificate /srv/" + long + "/" + strconv.Itoa(i) + ".pem; ssl_certificate_key /srv/" + long + "/" + strconv.Itoa(i) + ".key; }\n")
+	}
+	if err := os.WriteFile(filepath.Join(d.files.scope.root, "/etc/nginx/nginx.conf"), []byte(config.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	inv, raw := linuxServiceInventory(t, d, true, workerchan.Operation{Kind: workerchan.Inventory})
+	if inv.LinuxServices == nil || !inv.LinuxServices.Valid() || len(raw) > workerchan.MaxReport {
+		t.Fatalf("%d bytes: %+v", len(raw), inv.LinuxServices)
+	}
+	if encoded, _ := json.Marshal(inv.LinuxServices); len(encoded) > workerchan.MaxLinuxServicesBytes {
+		t.Fatalf("services take %d bytes", len(encoded))
+	}
+}
+
+func TestLinuxServiceBlockers(t *testing.T) {
+	t.Parallel()
+	d, _ := linuxServiceHost(t)
+	root := d.files.scope.root
+	if err := os.Symlink("app.pem", filepath.Join(root, "certs/link.pem")); err != nil {
+		t.Fatal(err)
+	}
+	d.units = map[string]linuxUnit{"a.service": {Profile: linuxbinding.Generic, Action: "restart", Test: []string{"/usr/bin/true"}}}
+	for name, tt := range map[string]struct {
+		service, unit, cert, key, layout, container, want string
+		keyFirst                                          bool
+	}{
+		"ready":            {service: "postgresql", cert: "/certs/app.pem", key: "/certs/app.key", layout: "separate"},
+		"link":             {service: "postgresql", cert: "/certs/link.pem", key: "/certs/app.key", layout: "separate", want: "symbolic_link"},
+		"no key":           {service: "postgresql", cert: "/certs/app.pem", layout: "separate", want: "key_unknown"},
+		"shared":           {service: "postgresql", cert: "/etc/ssl/certs/a.pem", key: "/certs/app.key", layout: "separate", want: "shared_directory"},
+		"home":             {service: "postgresql", cert: "/home/a/a.pem", key: "/certs/app.key", layout: "separate", want: "shared_directory"},
+		"ACME client":      {service: "postgresql", cert: "/etc/letsencrypt/live/a/fullchain.pem", key: "/certs/app.key", layout: "separate", want: "acme_client"},
+		"characters":       {service: "postgresql", cert: "/certs/a b.pem", key: "/certs/app.key", layout: "separate", want: "path_characters"},
+		"extension":        {service: "postgresql", cert: "/certs/app.cfg", key: "/certs/app.key", layout: "separate", want: "file_extension"},
+		"Java keystore":    {service: "tomcat", cert: "/certs/a.jks", layout: "jks", want: "java_keystore"},
+		"key order":        {service: "postfix", cert: "/certs/app.pem", layout: "combined", keyFirst: true, want: "key_order"},
+		"order is free":    {service: "mongodb", cert: "/certs/app.pem", layout: "combined", keyFirst: true},
+		"container":        {service: "containers", cert: "/certs/app.pem", layout: "separate", container: "web", want: "container"},
+		"own CA":           {service: "icinga2", cert: "/certs/app.pem", layout: "separate", want: "own_ca"},
+		"separate adapter": {service: "proxmox", cert: "/certs/app.pem", layout: "separate", want: "separate_adapter"},
+		"no live check":    {service: "mysql", cert: "/certs/app.pem", key: "/certs/app.key", layout: "separate", want: "no_live_check"},
+		"between nodes":    {service: "elasticsearch", cert: "/certs/app.pem", key: "/certs/app.key", layout: "separate", want: "no_live_check"},
+		"key elsewhere":    {service: "mongodb", cert: "/certs/app.pem", layout: "combined", want: "key_unknown"},
+		"other instance":   {service: "haproxy", unit: "haproxy@web.service", cert: "/certs/app.pem", layout: "combined", want: "unit_not_supported"},
+		"own test":         {service: "haproxy", cert: "/certs/app.pem", layout: "combined"},
+		"no verified test": {service: "cockpit", cert: "/certs/app.pem", key: "/certs/app.key", layout: "separate", want: "unit_not_supported"},
+	} {
+		use := linuxservices.Use{Cert: tt.cert, Key: tt.key, Layout: tt.layout, Container: tt.container, KeyFirst: tt.keyFirst, CertFile: linuxservices.FileInfo{Linked: name == "link"},
+			NoCheck: name == "between nodes", KeyUnknown: name == "key elsewhere"}
+		if tt.unit == "" {
+			tt.unit = "a.service"
+		}
+		_, got := d.serviceBlockers(linuxservices.Found{Service: linuxservices.Lookup(tt.service), Unit: tt.unit}, use)
+		if tt.want == "" && len(got) != 0 || tt.want != "" && !slices.Equal(got, []string{tt.want}) {
+			t.Errorf("%s: %v, want %q", name, got, tt.want)
+		}
+	}
+}
+
+// The console shows the test command of the catalogue to the host
+// administrator. It has to be the one the agent runs.
+func TestLinuxServiceTestCommandsMatchTheAgent(t *testing.T) {
+	t.Parallel()
+	for _, row := range linuxservices.Catalogue() {
+		if row.Refusal("") != "" || row.Delivery.Container {
+			continue
+		}
+		unit := strings.ReplaceAll(row.DeliveryUnits()[0], "*", "1")
+		unit = strings.ReplaceAll(unit, "[0-9]", "1")
+		var tests [][]string
+		grant := func(installed func([]string) bool) linuxUnit {
+			u, err := linuxServiceGrant(&row, unit, "", "", installed)
+			if err != nil {
+				t.Fatalf("%s: %v", row.ID, err)
+			}
+			return u
+		}
+		if row.Delivery.Kind != linuxbinding.Generic {
+			tests = [][]string{grant(nil).testArgs()}
+		}
+		for _, line := range row.Delivery.Tests {
+			tests = append(tests, grant(func(test []string) bool { return slices.Equal(test, line) || slices.Equal(test, row.Delivery.Activate) }).testArgs())
+		}
+		if want := row.Delivery.Activate; len(want) > 0 {
+			local := grant(func([]string) bool { return true })
+			if got := local.activateArgs(unit); !slices.Equal(got, want) || local.Service != row.ID || slices.Contains(linuxActivate(local, unit), unit) {
+				t.Errorf("%s: the steps show %v, the agent runs %v", row.ID, want, got)
+			}
+		}
+		if got := row.TestCommands(); !slices.EqualFunc(got, tests, slices.Equal[[]string]) {
+			t.Errorf("%s: the steps show %v, the agent runs %v", row.ID, got, tests)
+		}
+	}
+}
+
+func TestLinuxServiceGrantUsesFixedCommands(t *testing.T) {
+	t.Parallel()
+	none := func([]string) bool { return false }
+	grant := func(id, unit, profile string, installed func([]string) bool) (linuxUnit, error) {
+		return linuxServiceGrant(linuxservices.Lookup(id), unit, profile, "", installed)
+	}
+	for _, row := range linuxservices.Catalogue() {
+		unit := strings.ReplaceAll(append(row.DeliveryUnits(), "a.service")[0], "*", "a")
+		own := row.Delivery != nil && len(row.Delivery.Activate) > 0
+		got, err := linuxServiceGrant(&row, unit, "", "", none)
+		if own {
+			if err == nil {
+				t.Errorf("%s: granted without its command", row.ID)
+			}
+			got, err = linuxServiceGrant(&row, unit, "", "", func([]string) bool { return true })
+		}
+		if (err == nil) != (row.Delivery != nil && row.Delivery.Port != 0 && !row.Delivery.Container) {
+			t.Errorf("%s: %v", row.ID, err)
+		}
+		if err != nil {
+			continue
+		}
+		config := linuxConfig{Server: "https://vernimp.example.test:8443", Hostname: "host.example.test", Paths: []string{"/certs"}, Units: map[string]linuxUnit{unit: got}}
+		if err := config.validate(); err != nil {
+			t.Errorf("%s: the grant does not load: %v", row.ID, err)
+		}
+		if got.Profile == linuxbinding.Generic && !own && !slices.Equal(got.Test, []string{linuxSystemctl, "is-active", "--quiet", "--", unit}) {
+			t.Errorf("%s: test %q", row.ID, got.Test)
+		}
+	}
+	if got, err := grant("exim", "exim.service", "", func(test []string) bool { return test[0] == "/usr/sbin/exim" }); err != nil || !slices.Equal(got.Test, []string{"/usr/sbin/exim", "-bV"}) {
+		t.Errorf("installed validator: %+v, %v", got, err)
+	}
+	if got, err := grant("envoy", "envoy.service", "", func(test []string) bool { return test[4] == "/etc/envoy/envoy.json" }); err != nil || got.Test[4] != "/etc/envoy/envoy.json" {
+		t.Errorf("test of the other configuration file: %+v, %v", got, err)
+	}
+	config := filepath.Join(t.TempDir(), "app.conf")
+	if linuxInstalled([]string{"/bin/true", "-c", config}) {
+		t.Error("a test of a missing configuration file was chosen")
+	}
+	if err := os.WriteFile(config, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !linuxInstalled([]string{"/bin/true", "-c", config}) || linuxInstalled([]string{config}) {
+		t.Error("an installed test was not recognized")
+	}
+	for id, unit := range map[string]string{"mysql": "mariadb.service", "freeradius": "", "openvpn": "openvpn-server@a.service", "strongswan": "strongswan.service"} {
+		if _, err := grant(id, unit, "", none); err == nil || !strings.Contains(err.Error(), "cannot check this certificate over the network") {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+	if got, err := grant("tomcat", "tomcat10.service", linuxbinding.PFXUnit, none); err != nil || got.Profile != linuxbinding.PFXUnit {
+		t.Errorf("PKCS#12: %+v, %v", got, err)
+	}
+	for _, bad := range [][3]string{{"unknown", "a.service", ""}, {"redis", "nginx.service", ""}, {"redis", "", ""}, {"redis", "redis.service; id", ""}, {"redis", "redis.service", "nginx"}, {"389ds", "dirsrv@a.service", ""},
+		{"haproxy", "haproxy@web.service", ""}, {"caddy", "caddy-api.service", ""}, {"postfix", "postfix@-.service", ""}, {"prometheus", "node_exporter.service", ""}, {"cockpit", "cockpit.service", ""}} {
+		if got, err := grant(bad[0], bad[1], bad[2], none); err == nil {
+			t.Errorf("%v: accepted as %+v", bad, got)
+		}
+	}
+	d, _ := linuxServiceHost(t)
+	mysql := filepath.Join(d.files.scope.root, "/etc/mysql/my.cnf")
+	if err := os.MkdirAll(filepath.Dir(mysql), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mysql, []byte("[mysqld]\nssl_cert=/srv/db/a.pem\nssl_key=/srv/db/a.key\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if name, err := linuxServiceUnit(t.Context(), linuxservices.Lookup("postgresql"), d.files.show); err != nil || name != "postgresql@17-main.service" {
+		t.Errorf("chosen unit: %q, %v", name, err)
+	}
+	if _, err := linuxServiceUnit(t.Context(), linuxservices.Lookup("redis"), d.files.show); err == nil {
+		t.Error("a missing unit was chosen")
+	}
+	var out strings.Builder
+	if err := linuxServicesCommand(t.Context(), d, nil, &out); err != nil || !strings.Contains(out.String(), "sudo vernimp-agent allow --service postgresql --unit postgresql@17-main.service") ||
+		!strings.Contains(out.String(), "sudo vernimp-agent allow --path /srv/tls") ||
+		!strings.Contains(out.String(), "/srv/db/a.pem") || strings.Contains(out.String(), "allow --path /srv/db") || strings.Contains(out.String(), "--service mysql") {
+		t.Errorf("listing: %v\n%s", err, out.String())
+	}
+}
+
+func TestLinuxPathCommandsNameEveryOwner(t *testing.T) {
+	t.Parallel()
+	owner := func(uid, gid int) *workerchan.LinuxFileOwner {
+		return &workerchan.LinuxFileOwner{UID: uid, GID: gid, Mode: "0640"}
+	}
+	for _, tt := range []struct {
+		cert, key *workerchan.LinuxFileOwner
+		want      string
+	}{
+		{owner(0, 0), owner(0, 0), "vernimp-agent allow --path /srv/tls"},
+		{owner(0, 115), owner(112, 118), "vernimp-agent allow --path /srv/tls --uids 0,112 --gids 0,115,118"},
+		{owner(1001, 0), owner(112, 0), "vernimp-agent allow --path /srv/tls --uids 0,112,1001 --gids 0"},
+	} {
+		got := linuxPathCommands(workerchan.LinuxServiceUse{Certificate: "/srv/tls/a.pem", CertFile: tt.cert, Key: "/srv/tls/a.key", KeyFile: tt.key})
+		if !slices.Equal(got, []string{tt.want}) {
+			t.Errorf("%q, want %q", got, tt.want)
+		}
+	}
+}
+
+// An agent that does not know a grant's command would reload or restart the
+// unit itself. This is how the releases before the command read the file.
+func TestLinuxOwnGrantsAreUnknownToAnEarlierAgent(t *testing.T) {
+	t.Parallel()
+	const gitlab, web = "gitlab-runsvdir.service", "vernimp-container@web.service"
+	config := linuxConfig{Server: "https://vernimp.example.test", Hostname: "host.example.test", Paths: []string{"/certs"}, Units: map[string]linuxUnit{
+		"nginx.service": {Profile: linuxbinding.Nginx, Action: "reload"},
+		gitlab:          {Profile: linuxbinding.Generic, Action: "reload", Test: []string{"/opt/gitlab/embedded/sbin/nginx", "-t"}, Service: "gitlab"},
+		web:             {Profile: linuxbinding.Generic, Action: "restart", Container: &linuxContainer{ID: strings.Repeat("a", 64)}},
+	}}
+	if err := config.validate(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var earlier struct {
+		Server string `json:"server"`
+		Units  map[string]struct {
+			Profile string   `json:"profile"`
+			Action  string   `json:"action"`
+			Test    []string `json:"test"`
+		} `json:"units"`
+	}
+	if err := json.Unmarshal(raw, &earlier); err != nil || earlier.Server != config.Server || len(earlier.Units) != 1 || earlier.Units["nginx.service"].Action != "reload" {
+		t.Fatalf("an earlier agent reads %+v, %v", earlier, err)
+	}
+	var again linuxConfig
+	if err := json.Unmarshal(raw, &again); err != nil || !reflect.DeepEqual(again, config) {
+		t.Fatalf("read back %+v, %v", again, err)
+	}
+	if got := again.advertise("amd64").Units; !slices.Equal(got, []string{gitlab, "nginx.service", web}) {
+		t.Fatalf("advertised %q", got)
+	}
+
+	// This agent treats the grant of a later one in the same way.
+	id := strings.Repeat("a", 64)
+	for label, entry := range map[string]string{
+		"later command":       `{"profile":"generic_unit","action":"reload","later":{"name":"x"}}`,
+		"later restriction":   `{"profile":"generic_unit","action":"restart","container":{"id":"` + id + `","only_at_night":true}}`,
+		"later service":       `{"profile":"generic_unit","action":"reload","service":"later"}`,
+		"no command":          `{"profile":"generic_unit","action":"reload","test":["/bin/true"]}`,
+		"container by signal": `{"profile":"generic_unit","action":"reload","container":{"id":"` + id + `"}}`,
+		"another shape":       `["x"]`,
+	} {
+		var got linuxConfig
+		text := `{"server":"https://vernimp.example.test","hostname":"host.example.test","paths":[],"units":{"nginx.service":{"profile":"nginx","action":"reload"}},"own_units":{"vernimp-container@web.service":` + entry + `}}`
+		if err := json.Unmarshal([]byte(text), &got); err != nil || got.validate() != nil || len(got.Units) != 1 || got.Units["nginx.service"].Profile != linuxbinding.Nginx {
+			t.Errorf("%s: %+v, %v", label, got.Units, err)
+		}
+	}
+}
+
+// linuxTestEngine stands in for Docker. It restarts what it is told to, as the
+// daemon does: a container that does not run is started.
+type linuxTestEngine struct {
+	t                                   *testing.T
+	clock                               *clock.Fake
+	id, name, labels, mounts            string
+	config                              string // more settings of the container
+	running, paused, restarting         bool
+	finished                            time.Time
+	survive                             func() bool
+	seen                                []string
+	restarts                            int
+	refuse                              bool
+	replaceBefore, replaceAfter, silent bool
+}
+
+func (e *linuxTestEngine) show(_ context.Context, args []string) ([]byte, error) {
+	if len(args) != 7 || !slices.Equal(args[:5], []string{"/usr/bin/docker", "--host", "unix:///run/docker.sock", "container", "inspect"}) || args[5] != "--" {
+		e.t.Errorf("unexpected command %q", args)
+	}
+	if e.silent || args[6] != e.name && !strings.HasPrefix(e.id, args[6]) {
+		return nil, errors.New("exit status 1")
+	}
+	return fmt.Appendf(nil, `[{"Id":%q,"Name":"/%s","State":{"Status":"x","Running":%t,"Paused":%t,"Restarting":%t,"Dead":false,"FinishedAt":%q},`+
+		`"Config":{"Image":"example.test/web:1","Env":["PASSWORD=invented"],"Labels":{%s}%s},"Mounts":[%s]}]`,
+		e.id, e.name, e.running, e.paused, e.restarting, e.finished.Format(time.RFC3339Nano), e.labels, e.config, e.mounts), nil
+}
+
+func (e *linuxTestEngine) run(_ context.Context, args []string) error {
+	if len(args) != 7 || !slices.Equal(args[:5], []string{"/usr/bin/docker", "--host", "unix:///run/docker.sock", "container", "restart"}) || args[5] != "--" || args[6] != e.id {
+		e.t.Errorf("unexpected command %q", args)
+	}
+	if e.refuse {
+		return errors.New("exit status 1")
+	}
+	e.restarts++
+	e.clock.Advance(time.Second)
+	e.finished, e.restarting = e.clock.Now(), false
+	e.running = e.survive == nil || e.survive()
+	return nil
+}
+
+const linuxTestBind = `{"Type":"bind","Source":"/certs","Destination":"/etc/tls"}`
+
+func linuxTestContainer(t *testing.T) (*linuxTestEngine, linuxContainers, linuxFiles) {
+	t.Helper()
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	e := &linuxTestEngine{t: t, clock: c, id: strings.Repeat("ab", 32), name: "web", mounts: linuxTestBind, running: true}
+	s := newLinuxFileTest(t)
+	return e, linuxContainers{clock: linuxLockTestClock{c}, state: s.state, root: s.state, show: e.show, run: e.run}, s
+}
+
+// The rule for the container behind a name, at the check and at the restart.
+func TestLinuxContainerIsTheOneThatWasAllowed(t *testing.T) {
+	t.Parallel()
+	const unit = "vernimp-container@web.service"
+	compose := func(project, service string) string {
+		return `"com.docker.compose.project":"` + project + `","com.docker.compose.service":"` + service + `"`
+	}
+	other := strings.Repeat("cd", 32)
+	for label, tt := range map[string]struct {
+		before, after func(*linuxTestEngine)
+		cause         string // empty if the container is restarted
+	}{
+		"unchanged":                 {},
+		"recreated by Compose":      {func(e *linuxTestEngine) { e.labels = compose("shop", "web") }, func(e *linuxTestEngine) { e.id = other }, ""},
+		"recreated without Compose": {nil, func(e *linuxTestEngine) { e.id = other }, "not the container"},
+		"another project":           {func(e *linuxTestEngine) { e.labels = compose("shop", "web") }, func(e *linuxTestEngine) { e.labels = compose("blog", "web") }, "not the container"},
+		"another service":           {func(e *linuxTestEngine) { e.labels = compose("shop", "web") }, func(e *linuxTestEngine) { e.labels = compose("shop", "db") }, "not the container"},
+		"no longer Compose":         {func(e *linuxTestEngine) { e.labels = compose("shop", "web") }, func(e *linuxTestEngine) { e.labels = "" }, "not the container"},
+		"Compose takes the name":    {nil, func(e *linuxTestEngine) { e.id, e.labels = other, compose("shop", "web") }, "not the container"},
+		"single run":                {func(e *linuxTestEngine) { e.labels = compose("shop", "web") }, func(e *linuxTestEngine) { e.labels += `,"com.docker.compose.oneoff":"True"` }, "single run"},
+		"renamed":                   {nil, func(e *linuxTestEngine) { e.name = "web-old" }, "does not know"},
+		"removed":                   {nil, func(e *linuxTestEngine) { e.silent = true }, "does not know"},
+		"stopped":                   {nil, func(e *linuxTestEngine) { e.running = false }, "does not run"},
+		"paused":                    {nil, func(e *linuxTestEngine) { e.paused = true }, "does not run"},
+		"restarts again and again":  {nil, func(e *linuxTestEngine) { e.restarting = true }, ""},
+		"now part of Swarm":         {nil, func(e *linuxTestEngine) { e.labels = `"com.docker.swarm.task.id":"x"` }, "Swarm"},
+		"slow to stop":              {nil, func(e *linuxTestEngine) { e.config = `,"StopTimeout":120` }, "15 seconds"},
+		"named volume":              {nil, func(e *linuxTestEngine) { e.mounts = strings.Replace(linuxTestBind, "bind", "volume", 1) }, "bind mount"},
+		"no mount":                  {nil, func(e *linuxTestEngine) { e.mounts = "" }, "bind mount"},
+		"file mounted alone":        {nil, func(e *linuxTestEngine) { e.mounts = strings.Replace(linuxTestBind, "/certs", "/certs/leaf.pem", 1) }, ""},
+		"other file mounted alone":  {nil, func(e *linuxTestEngine) { e.mounts = strings.Replace(linuxTestBind, "/certs", "/certs/other.pem", 1) }, "bind mount"},
+		"covered by a volume": {nil, func(e *linuxTestEngine) {
+			e.mounts = linuxTestBind + `,{"Type":"volume","Source":"/v","Destination":"/etc/tls/leaf.pem"}`
+		}, "bind mount"},
+	} {
+		t.Run(label, func(t *testing.T) {
+			t.Parallel()
+			e, containers, s := linuxTestContainer(t)
+			if tt.before != nil {
+				tt.before(e)
+			}
+			grant, err := containers.allow(t.Context(), unit, false)
+			if err != nil || !grant.containerGrant(unit) {
+				t.Fatalf("%+v, %v", grant, err)
+			}
+			if tt.after != nil {
+				tt.after(e)
+			}
+			tx := linuxTransaction{Binding: "test", From: "a", To: "b", Unit: unit, Changes: []linuxChange{{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}}}
+			for _, activate := range []bool{false, true} {
+				tx.Phase = map[bool]string{false: "writing", true: "activating"}[activate]
+				if err := linuxWriteJSON(s.pending(), tx); err != nil {
+					t.Fatal(err)
+				}
+				var out strings.Builder
+				err := containers.step(t.Context(), unit, *grant.Container, activate, &out)
+				if tt.cause == "" && err != nil || tt.cause != "" && (err == nil || !strings.Contains(out.String(), tt.cause)) || strings.Contains(out.String(), "invented") {
+					t.Fatalf("restart %t: %v, %q", activate, err, out.String())
+				}
+			}
+			if want := map[bool]int{true: 1}[tt.cause == ""]; e.restarts != want {
+				t.Fatalf("%d restarts, want %d", e.restarts, want)
+			}
+		})
+	}
+}
+
+// Docker takes the start of an ID in place of a name.
+func TestLinuxContainerNameIsNotAnID(t *testing.T) {
+	t.Parallel()
+	_, containers, _ := linuxTestContainer(t)
+	if got, err := containers.allow(t.Context(), "vernimp-container@abab.service", false); err == nil || !strings.Contains(err.Error(), "does not know") {
+		t.Fatalf("%+v, %v", got, err)
+	}
+}
+
+// The whole delivery: files, check, restart, and the way back.
+func TestLinuxDeliveryRestartsOneContainer(t *testing.T) {
+	t.Parallel()
+	const unit = "vernimp-container@web.service"
+	exit := linuxCommand(t.Context(), []string{"/bin/false"})
+	setup := func(t *testing.T) (*linuxTestEngine, linuxFiles, linuxUnit, func(from, to string) error, func() string) {
+		e, containers, s := linuxTestContainer(t)
+		grant, err := containers.allow(t.Context(), unit, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := linuxConfig{Units: map[string]linuxUnit{unit: grant, "db.service": {Profile: linuxbinding.Generic, Action: "restart", Test: []string{"/bin/true"}}}}
+		file := filepath.Join(s.state, "certs", "leaf.pem")
+		if err := os.WriteFile(file, []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		live := func() string { data, _ := os.ReadFile(file); return string(data) }
+		// The start job of the root service ends with the result of the step.
+		s.run = func(ctx context.Context, args []string) error {
+			instance, ok := strings.CutPrefix(args[len(args)-1], linuxConfigTestPrefix)
+			if !ok || !slices.Equal(args[:4], []string{linuxSystemctl, "--no-ask-password", "start", "--"}) {
+				t.Errorf("the agent ran %q", args)
+				return exit
+			}
+			name, activate := config.containerStep(strings.TrimSuffix(instance, ".service"))
+			if name != unit {
+				t.Errorf("instance of %q", name)
+				return exit
+			}
+			var out strings.Builder
+			err := containers.step(ctx, name, *config.Units[name].Container, activate, &out)
+			e.seen = append(e.seen, fmt.Sprintf("%t %s %s", activate, live(), strings.TrimSpace(out.String())))
+			if err != nil {
+				return exit
+			}
+			return nil
+		}
+		deliver := func(from, to string) error {
+			tx := linuxTransaction{Binding: "test", From: from, To: to, Changes: []linuxChange{{Path: "/certs/leaf.pem", Before: linuxTestSnapshot(from), After: linuxTestSnapshot(to)}}}
+			return s.apply(t.Context(), tx, unit, grant)
+		}
+		return e, s, grant, deliver, live
+	}
+
+	t.Run("delivered and taken back", func(t *testing.T) {
+		t.Parallel()
+		e, _, _, deliver, live := setup(t)
+		if err := deliver("old", "new"); err != nil || live() != "new" || e.restarts != 1 {
+			t.Fatalf("%v, %q, %d restarts: %q", err, live(), e.restarts, e.seen)
+		}
+		if err := deliver("new", "old"); err != nil || live() != "old" || e.restarts != 2 {
+			t.Fatalf("%v, %q, %d restarts: %q", err, live(), e.restarts, e.seen)
+		}
+	})
+	t.Run("stopped container stays stopped", func(t *testing.T) {
+		t.Parallel()
+		e, s, _, deliver, live := setup(t)
+		e.running, e.finished = false, e.clock.Now()
+		if err := deliver("old", "new"); !errors.Is(err, errLinuxContainer) || live() != "old" || e.restarts != 0 || s.reconcile() != nil {
+			t.Fatalf("%v, %q, %d restarts: %q", err, live(), e.restarts, e.seen)
+		}
+		if !workerchan.KnownReason(linuxFailure(errLinuxContainer, "")) {
+			t.Fatal("the server has no name for the reason")
+		}
+	})
+	t.Run("container ends with the new file", func(t *testing.T) {
+		t.Parallel()
+		e, s, _, deliver, live := setup(t)
+		e.survive = func() bool { return live() == "old" }
+		if err := deliver("old", "new"); !errors.Is(err, errLinuxActivation) || live() != "old" || !e.running || e.restarts != 2 || s.reconcile() != nil {
+			t.Fatalf("%v, %q, %d restarts: %q", err, live(), e.restarts, e.seen)
+		}
+	})
+	t.Run("the way back fails too", func(t *testing.T) {
+		t.Parallel()
+		e, s, _, deliver, live := setup(t)
+		e.refuse = true
+		if err := deliver("old", "new"); !errors.Is(err, errLinuxUnknown) || live() != "old" || !errors.Is(s.reconcile(), errLinuxUnknown) {
+			t.Fatalf("%v, %q: %q", err, live(), e.seen)
+		}
+	})
+	// The restart looked good, the container ended a little later and the live
+	// check failed. Only the rollback may start it.
+	for label, tt := range map[string]struct {
+		after    time.Duration
+		from, to string
+		want     error
+	}{
+		"rollback of a container that ended":         {20 * time.Second, "new", "old", nil},
+		"rollback after somebody stopped it":         {5 * time.Minute, "new", "old", errLinuxContainer},
+		"another delivery to a container that ended": {20 * time.Second, "new", "next", errLinuxContainer},
+	} {
+		t.Run(label, func(t *testing.T) {
+			t.Parallel()
+			e, _, _, deliver, live := setup(t)
+			if err := deliver("old", "new"); err != nil {
+				t.Fatal(err)
+			}
+			e.clock.Advance(tt.after)
+			e.running, e.finished = false, e.clock.Now()
+			e.clock.Advance(time.Hour)
+			if err := deliver(tt.from, tt.to); !errors.Is(err, tt.want) || e.running != (tt.want == nil) || tt.want == nil && live() != tt.to || tt.want != nil && live() != tt.from {
+				t.Fatalf("%v, %q, running %t: %q", err, live(), e.running, e.seen)
+			}
+		})
+	}
+	t.Run("nothing waits for the step", func(t *testing.T) {
+		t.Parallel()
+		e, containers, s := linuxTestContainer(t)
+		grant, err := containers.allow(t.Context(), unit, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx := linuxTransaction{Binding: "test", Phase: "activating", Unit: "db.service", Changes: []linuxChange{{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}}}
+		for range 2 {
+			if err := containers.step(t.Context(), unit, *grant.Container, true, io.Discard); !errors.Is(err, errLinuxActivation) || e.restarts != 0 {
+				t.Fatalf("%v, %d restarts", err, e.restarts)
+			}
+			if err := linuxWriteJSON(s.pending(), tx); err != nil { // of another unit
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+func TestLinuxQuadletIsRestartedThroughItsUnit(t *testing.T) {
+	t.Parallel()
+	const unit = "web.service"
+	show := []string{linuxSystemctl, "--no-ask-password", "show", "--property=LoadState,ActiveState,SubState,SourcePath", "--", unit}
+	for label, tt := range map[string]struct {
+		definition, source, state string
+		after                     string // state after a restart
+		denied                    bool   // no grant at all
+		want                      error
+	}{
+		"running":              {state: "active\nSubState=running", after: "active\nSubState=running"},
+		"in a restart loop":    {state: "activating\nSubState=auto-restart", after: "active\nSubState=running"},
+		"stopped":              {state: "inactive\nSubState=dead", want: errLinuxContainer},
+		"failed on its own":    {state: "failed\nSubState=failed", want: errLinuxContainer},
+		"fails with new files": {state: "active\nSubState=running", after: "failed\nSubState=failed", want: errLinuxActivation},
+		"not a Quadlet":        {source: "/etc/systemd/system/web.service", state: "active\nSubState=running", denied: true},
+		"rootless definition":  {source: "/etc/containers/systemd/users/web.container", state: "active\nSubState=running", denied: true},
+		"another unit name":    {definition: "[Container]\nServiceName=other\nVolume=/certs:/tls\n", state: "active\nSubState=running", denied: true},
+		"files not mounted":    {definition: "[Container]\nVolume=/srv:/tls\n", state: "active\nSubState=running", want: errLinuxContainer},
+	} {
+		t.Run(label, func(t *testing.T) {
+			t.Parallel()
+			_, containers, s := linuxTestContainer(t)
+			if tt.source == "" {
+				tt.source = "/etc/containers/systemd/web.container"
+			}
+			if tt.definition == "" {
+				tt.definition = "[Unit]\nDescription=Web\n[Container]\nImage=example.test/web\nVolume=/certs:/tls:ro\n"
+			}
+			file := filepath.Join(s.state, tt.source)
+			if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(tt.definition), 0600); err != nil {
+				t.Fatal(err)
+			}
+			state, restarts := tt.state, 0
+			containers.show = func(_ context.Context, args []string) ([]byte, error) {
+				if !slices.Equal(args, show) {
+					t.Errorf("unexpected command %q", args)
+				}
+				return []byte("LoadState=loaded\nSourcePath=" + tt.source + "\nActiveState=" + state + "\n"), nil
+			}
+			containers.run = func(_ context.Context, args []string) error {
+				if !slices.Equal(args, []string{linuxSystemctl, "--no-ask-password", "restart", "--", unit}) {
+					t.Errorf("unexpected command %q", args)
+				}
+				restarts++
+				state = tt.after
+				return nil
+			}
+			grant, err := containers.allow(t.Context(), unit, true)
+			if tt.denied {
+				if err == nil {
+					t.Fatalf("allowed as %+v", grant.Container)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx := linuxTransaction{Binding: "test", From: "a", To: "b", Phase: "writing", Unit: unit, Changes: []linuxChange{{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}}}
+			step := func(activate bool) error {
+				if err := linuxWriteJSON(s.pending(), tx); err != nil {
+					t.Fatal(err)
+				}
+				return containers.step(t.Context(), unit, *grant.Container, activate, io.Discard)
+			}
+			err = step(false)
+			if err == nil {
+				tx.Phase = "activating"
+				err = step(true)
+			}
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("got %v, want %v", err, tt.want)
+			}
+			if tt.want == errLinuxActivation {
+				// The unit failed because of the delivery, so the way back runs.
+				tt.after = "active\nSubState=running"
+				if err := step(true); err != nil || restarts != 2 {
+					t.Fatalf("the way back: %v after %d restarts", err, restarts)
+				}
+			}
+		})
+	}
+}
+
+func TestLinuxContainerGrantsAreExact(t *testing.T) {
+	t.Parallel()
+	id := strings.Repeat("a", 64)
+	base := func() linuxUnit {
+		return linuxUnit{Profile: linuxbinding.Generic, Action: "restart", Container: &linuxContainer{ID: id}}
+	}
+	for label, change := range map[string]func(*linuxUnit, *string){
+		"reload":              func(u *linuxUnit, _ *string) { u.Action = "reload" },
+		"profile":             func(u *linuxUnit, _ *string) { u.Profile = linuxbinding.PFXUnit },
+		"own test":            func(u *linuxUnit, _ *string) { u.Test = []string{"/bin/true"} },
+		"service of the list": func(u *linuxUnit, _ *string) { u.Service = "gitlab" },
+		"short ID":            func(u *linuxUnit, _ *string) { u.Container.ID = "aaaa" },
+		"no ID":               func(u *linuxUnit, _ *string) { u.Container.ID = "" },
+		"half a project":      func(u *linuxUnit, _ *string) { u.Container.Project = "shop" },
+		"engine as unit":      func(_ *linuxUnit, n *string) { *n = "docker.service" },
+		"no container":        func(u *linuxUnit, _ *string) { u.Container, u.Test = nil, []string{"/bin/true"} },
+		"Quadlet with ID": func(u *linuxUnit, n *string) {
+			u.Container.Quadlet, *n = "/etc/containers/systemd/web.container", "web.service"
+		},
+		"Quadlet elsewhere": func(u *linuxUnit, n *string) {
+			u.Container, *n = &linuxContainer{Quadlet: "/srv/web.container"}, "web.service"
+		},
+		"Quadlet template": func(u *linuxUnit, n *string) {
+			u.Container, *n = &linuxContainer{Quadlet: "/etc/containers/systemd/web@.container"}, "web@1.service"
+		},
+	} {
+		unit, name := base(), "vernimp-container@web.service"
+		config := linuxConfig{Server: "https://vernimp.example.test", Hostname: "host.example.test", Units: map[string]linuxUnit{name: unit}}
+		if err := config.validate(); err != nil {
+			t.Fatal(err)
+		}
+		change(&unit, &name)
+		config.Units = map[string]linuxUnit{name: unit}
+		if err := config.validate(); !errors.Is(err, errLinuxUnit) {
+			t.Errorf("%s: %v", label, err)
+		}
+	}
+	// The instance of a container is no configuration test of a unit.
+	config := linuxConfig{Units: map[string]linuxUnit{"vernimp-container@web.service": base()}}
+	if _, err := config.configTestArgs(linuxConfigTestInstance("vernimp-container@web.service")); !errors.Is(err, errLinuxUnit) {
+		t.Fatal("a container was given a test command")
+	}
+	if name, _ := config.containerStep(linuxConfigTestInstance("vernimp-container@db.service")); name != "" {
+		t.Fatalf("found %q", name)
+	}
+	for _, args := range [][]string{{"--container", "-web"}, {"--container", "a/b"}, {"--container", "web;id"}, {"--container", strings.Repeat("a", 84)}, {"--container", "web", "--action", "reload"},
+		{"--container", "web", "--quadlet", "web.service"}, {"--container", "web", "--unit", "web.service"}, {"--container", "web", "/bin/sh"}, {"--quadlet", "web@1.service"}, {"--quadlet", "../web.service"}, {"--container", "web", "--uids", "5"}} {
+		if err := linuxAllow(t.Context(), clock.Real(), args, io.Discard); err == nil || errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+}
+
+// Harbor copies the files itself, so only the files can be prepared.
+func TestLinuxHarborReportsWhatItsFilesNeed(t *testing.T) {
+	t.Parallel()
+	d, _ := linuxServiceHost(t)
+	for cert, want := range map[string][]string{
+		"/certs/app.pem":    {"container"},
+		"/srv/tls/site.pem": {"container", "path_not_allowed"},
+		"/etc/ssl/site.pem": {"container", "shared_directory"},
+		"/certs/app.cfg":    {"container", "file_extension"},
+	} {
+		use := linuxservices.Use{Cert: cert, Key: "/certs/app.key", Layout: linuxservices.LayoutPEM, State: linuxservices.StateRead}
+		if kind, got := d.serviceBlockers(linuxservices.Found{Service: linuxservices.Lookup("harbor")}, use); kind != "" || !slices.Equal(got, want) {
+			t.Errorf("%s: %q, %q, want %q", cert, kind, got, want)
+		}
+	}
+}
+
+func TestLinuxContainerBlockers(t *testing.T) {
+	t.Parallel()
+	d, _ := linuxServiceHost(t)
+	row := linuxservices.Lookup("containers")
+	id := strings.Repeat("a", 64)
+	const unit = "vernimp-container@web.service"
+	for label, tt := range map[string]struct {
+		grant  *linuxContainer
+		origin linuxservices.Container
+		want   []string
+	}{
+		"not allowed":        {nil, linuxservices.Container{Unit: unit, ID: id}, []string{"unit_not_allowed"}},
+		"allowed":            {&linuxContainer{ID: id}, linuxservices.Container{Unit: unit, ID: id}, nil},
+		"another container":  {&linuxContainer{ID: strings.Repeat("b", 64)}, linuxservices.Container{Unit: unit, ID: id}, []string{"container_changed"}},
+		"recreated":          {&linuxContainer{ID: strings.Repeat("b", 64), Project: "shop", Service: "web"}, linuxservices.Container{Unit: unit, ID: id, Project: "shop", Service: "web"}, nil},
+		"stopped":            {&linuxContainer{ID: id}, linuxservices.Container{Unit: unit, ID: id, Blocker: "container_stopped"}, []string{"container_stopped"}},
+		"allowed as Quadlet": {&linuxContainer{Quadlet: "/etc/containers/systemd/web.container"}, linuxservices.Container{Unit: "web.service", Quadlet: "/etc/containers/systemd/web.container"}, nil},
+	} {
+		d.units = map[string]linuxUnit{}
+		if tt.grant != nil {
+			d.units[tt.origin.Unit] = linuxUnit{Profile: linuxbinding.Generic, Action: "restart", Container: tt.grant}
+		}
+		use := linuxservices.Use{Cert: "/certs/app.pem", Key: "/certs/app.key", Layout: linuxservices.LayoutPEM, Container: "web", Origin: &tt.origin}
+		// The unit of the row is Docker itself, which a delivery never touches.
+		if _, got := d.serviceBlockers(linuxservices.Found{Service: row, Unit: "docker.service", Running: true}, use); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %q, want %q", label, got, tt.want)
+		}
+	}
+	for _, name := range []string{"docker.service", "podman.service"} {
+		if got, err := linuxServiceGrant(row, name, "", "", func([]string) bool { return true }); err == nil {
+			t.Errorf("%s was allowed as %+v", name, got)
+		}
+	}
+	// The list on the host names the command for the one container.
+	config := filepath.Join(d.files.scope.root, "/var/lib/docker/containers/a/config.v2.json")
+	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
+		t.Fatal(err)
+	}
+	text := `{"ID":"` + id + `","Name":"/web","State":{"Running":true},"Config":{"Labels":{}},"MountPoints":{"/tls":{"Type":"bind","Source":"/certs"}}}`
+	if err := os.WriteFile(config, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d.units = nil
+	var out strings.Builder
+	if err := linuxServicesCommand(t.Context(), d, nil, &out); err != nil || !strings.Contains(out.String(), "sudo vernimp-agent allow --container web\n") {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	d.units = map[string]linuxUnit{unit: {Profile: linuxbinding.Generic, Action: "restart", Container: &linuxContainer{ID: id}}}
+	out.Reset()
+	if err := linuxServicesCommand(t.Context(), d, nil, &out); err != nil || !strings.Contains(out.String(), "A delivery restarts this container") || strings.Contains(out.String(), "allow --container") {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	report, _ := d.serviceReport(t.Context())
+	i := slices.IndexFunc(report.Services, func(s workerchan.LinuxService) bool { return s.ID == "containers" })
+	if i < 0 || !report.Valid() || report.Services[i].Uses[0].Unit != unit || report.Services[i].Uses[0].Container != "web" {
+		t.Fatalf("report: %+v", report.Services)
 	}
 }

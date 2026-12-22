@@ -90,29 +90,38 @@ func (s linuxScope) openLocal(path string) (*linuxFile, error) {
 	if !linuxClean(path) {
 		return nil, errLinuxPath
 	}
-	fd, err := unix.Open(s.root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	f, err := linuxOpenParent(s.root, path, s.safeDir)
 	if err != nil {
 		return nil, errLinuxPath
 	}
+	if _, err := f.stat(); !s.safeDir(f.parent) || err != nil {
+		f.close()
+		return nil, errLinuxPath
+	}
+	return f, nil
+}
+
+// linuxOpenParent opens the directory of an absolute, clean path one component
+// at a time and follows no link in any of them.
+func linuxOpenParent(root, path string, allowed func(fd int) bool) (*linuxFile, error) {
+	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	for _, part := range parts[:len(parts)-1] {
-		if !s.safeDir(fd) {
+		if !allowed(fd) {
 			_ = unix.Close(fd)
 			return nil, errLinuxPath
 		}
 		next, err := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		_ = unix.Close(fd)
 		if err != nil {
-			return nil, errLinuxPath
+			return nil, err
 		}
 		fd = next
 	}
-	f := &linuxFile{parent: fd, name: parts[len(parts)-1]}
-	if _, err := f.stat(); !s.safeDir(fd) || err != nil {
-		f.close()
-		return nil, errLinuxPath
-	}
-	return f, nil
+	return &linuxFile{parent: fd, name: parts[len(parts)-1]}, nil
 }
 
 func (s linuxScope) safeDir(fd int) bool {

@@ -165,6 +165,255 @@
       ]), 'Discovered service settings') : html`<p>${noUses}</p>`}`;
   }
 
+  // ---- Linux services -------------------------------------------------------------------------
+  // The agent reads which certificate files the services on a host use. The
+  // report grants nothing: paths and units are allowed on the host only.
+  const linuxReasons = {
+    variable: 'a value uses a variable', include_missing: 'an included file is missing', file_unreadable: 'a configuration file cannot be read',
+    syntax: 'a file has an unexpected syntax', limit: 'a size, count or time limit was reached', relative_path: 'a relative path has no known directory',
+    included_command: 'part of the configuration comes from a command', other_format: 'TLS can also be set in a file of another format',
+    config_not_found: 'the service runs, but its configuration was not found', key_unmatched: 'the private key of a certificate is not clear',
+    home_directory: 'the agent has no access to home directories', external_source: 'a certificate comes from another source',
+    path_characters: 'a path contains characters that cannot be shown',
+  };
+  const linuxBlockers = {
+    path_not_allowed: 'The directory is not allowed on this host.', unit_not_allowed: 'The service is not allowed on this host.',
+    owner_not_allowed: 'The file owner is outside the allowed scope. Allow its UID and GID for the directory.',
+    shared_directory: 'The directory is reserved. Move the files to a directory for this service.',
+    symbolic_link: 'The path contains a symbolic link. Set the path of the file itself in the service configuration.',
+    directory_access: 'The directory or file must belong to root, without write access for others.',
+    path_characters: 'The path contains characters that a delivery refuses.',
+    file_extension: 'The file name needs the extension .pem, .crt, .cer, .cert or .key, or .p12 or .pfx for PKCS#12.',
+    java_keystore: 'The agent does not write JKS keystores. Convert it to PKCS#12.', nss_database: 'The certificate is in an NSS database, which the agent does not change.',
+    key_unknown: 'The configuration does not name a private key file.', key_order: 'This service needs the key before the certificate in the same file. Use separate files.',
+    acme_client: 'An ACME client on this host manages these files. The service needs other paths first.',
+    unit_missing: 'No single systemd unit was found for this service.', separate_adapter: 'Add this system under Consumers as its own connection type.',
+    own_ca: 'The service renews this certificate from its own CA.', container: 'Containers use this file. The agent does not restart containers here.',
+    container_name: 'The name of this container does not fit a grant.', container_managed: 'Swarm or Kubernetes manages this container and replaces it. Deliver the certificate there.',
+    container_stopped: 'This container does not run, and a delivery does not start it.', container_changed: 'Another container has this name now. Check it, then allow it again on the host.',
+    container_copy: 'Harbor writes this file itself. Use the certificate that harbor.yml names.',
+    container_stop_timeout: 'This container has a stop timeout above 15 seconds. The agent cannot wait that long.',
+    unit_not_supported: 'The agent has no verified test and activation for this unit.',
+    no_live_check: 'VERNIMP cannot check this certificate over the network, so it cannot confirm a delivery that restarts the service. To install only the files, use a binding for Linux PEM certificate and key files, then restart the service yourself.',
+    no_unit_reload: 'This service needs a command other than systemd to load a certificate.', unresolved: 'The path of the certificate is not known.',
+  };
+  // Zabbix has a live check, but not every setup presents the certificate.
+  const linuxByHand = ' To install only the files, use a binding for Linux PEM certificate and key files, then restart the service yourself.';
+  const zabbixAgentNote = 'With its current settings, the agent does not present this certificate on its port. A live check needs an address in Server and cert in TLSAccept.' + linuxByHand;
+  const linuxCheckNotes = {
+    'zabbix-server': 'VERNIMP cannot check this server. It is part of a high-availability cluster, where only the active node answers, or it has no trappers.' + linuxByHand,
+    'zabbix-proxy': 'This proxy has no trappers, so VERNIMP cannot check its certificate.' + linuxByHand,
+    'zabbix-agent': zabbixAgentNote, 'zabbix-agent2': zabbixAgentNote,
+  };
+  const linuxFileStates = {
+    missing: 'The file does not exist', unreadable: 'The file cannot be read', password_required: 'The file needs a password', unsupported: 'The format is not supported',
+    no_certificate: 'The file contains no certificate', issuer_first: 'The first certificate in the file is an issuer', unresolved: 'The path is not known',
+  };
+  const linuxStates = { running: 'Running', stopped: 'Stopped', absent: 'No unit loaded', unknown: 'State unknown' };
+  const linuxProtocols = { smtp_starttls: 'SMTP STARTTLS', postgresql_starttls: 'PostgreSQL', ftp_starttls: 'FTP with TLS', zabbix_tls: 'Zabbix TLS' };
+  const linuxServicesOf = (h) => {
+    const report = h?.linux && h.observations?.inventory?.result?.linux_services;
+    return report && Array.isArray(report.services) ? report : null;
+  };
+  const linuxUses = (h, fp) => (linuxServicesOf(h)?.services || []).flatMap((s) => (s.uses || [])
+    .filter((u) => sameFingerprint(u.fingerprint, fp)).map((u) => ({ s, u })));
+  // Shown only for a path that needs no quoting in a shell.
+  const plainPath = (s) => /^\/[a-zA-Z0-9._/-]{1,252}$/.test(s || '');
+  // These go away when the service reads its files from a directory of its own.
+  const linuxMoves = ['symbolic_link', 'acme_client', 'shared_directory', 'directory_access', 'path_characters', 'file_extension', 'java_keystore'];
+  const needsHostSteps = (u) => !!u.certificate && !!u.blockers?.some((b) => linuxMoves.includes(b));
+  // Harbor always needs a person, also when its files stay where they are.
+  const hasHostSteps = (s, u) => needsHostSteps(u) || s.id === 'harbor' && !!u.certificate;
+  const linuxBlocker = (s, b) => (b === 'no_live_check' && linuxCheckNotes[s.id]) || (b === 'container' && s.id === 'harbor'
+    && 'Harbor copies this certificate with its own script and must be restarted as a whole. VERNIMP can deliver the files. Then run the script on the host.') || linuxBlockers[b] || b;
+  function linuxCommands(s, u) {
+    const commands = [];
+    // The steps for the host already contain the commands, in their order.
+    if (s.check === 'unsupported' || u.blockers?.includes('no_live_check') || needsHostSteps(u)) return commands;
+    if (u.blockers?.includes('path_not_allowed') || u.blockers?.includes('owner_not_allowed')) {
+      const dirs = new Map();
+      for (const [name, file] of [[u.certificate, u.certificate_file], [u.key, u.key_file], [u.chain, null]]) {
+        if (!plainPath(name)) continue;
+        const dir = name.slice(0, name.lastIndexOf('/')) || '/';
+        const owner = dirs.get(dir) || { uids: [0], gids: [0] };
+        dirs.set(dir, { uids: [...owner.uids, Number(file?.uid) || 0], gids: [...owner.gids, Number(file?.gid) || 0] });
+      }
+      // Every distinct owner, because the agent refuses any other one.
+      const ids = (list) => [...new Set(list)].sort((a, b) => a - b).join(',');
+      for (const [dir, { uids, gids }] of dirs)
+        commands.push(`sudo vernimp-agent allow --path ${dir}${ids(uids) !== '0' || ids(gids) !== '0' ? ` --uids ${ids(uids)} --gids ${ids(gids)}` : ''}`);
+    }
+    if (u.container) {
+      const docker = /^vernimp-container@([a-zA-Z0-9][a-zA-Z0-9_.-]{0,82})\.service$/.exec(u.unit || '');
+      const allow = docker ? `--container ${docker[1]}` : /^[a-zA-Z0-9][a-zA-Z0-9:_.-]*\.service$/.test(u.unit || '') && `--quadlet ${u.unit}`;
+      if (allow && u.blockers?.some((b) => b === 'unit_not_allowed' || b === 'container_changed')) commands.push('sudo vernimp-agent allow ' + allow);
+    } else if (u.blockers?.includes('unit_not_allowed') && /^[a-z0-9_-]+$/.test(s.id) && /^[a-zA-Z0-9:_.@-]+\.service$/.test(s.unit || ''))
+      commands.push(`sudo vernimp-agent allow --service ${s.id} --unit ${s.unit}${u.kind === 'pkcs12_unit' ? ' --profile pkcs12_unit' : ''}`);
+    return commands;
+  }
+  /** The steps for the host administrator. The server fills them in from the latest inspection. */
+  function hostStepsView(plan) {
+    const commands = [];
+    const command = (text) => {
+      commands.push(text);
+      return html`<div class="host-command"><pre class="update-command">${text}</pre>${button('Copy', { data: { copy: commands.length - 1 } })}</div>`;
+    };
+    const line = (l) => [
+      html`<span class="break">${l.file || 'Unit'}</span>${l.line > 0 ? html`<small>Line ${l.line}</small>` : l.file?.startsWith('/') && html`<small>The search above shows the line</small>`}`,
+      html`<code class="break">${l.current}</code>`,
+      html`<code class="break">${l.new}</code>${l.written && html`<small>Whole setting: <code class="break">${l.written}</code></small>`}`,
+    ];
+    const step = (s) => html`<li><h3>${s.title}</h3><p>${s.text}</p>
+      ${(s.commands || []).map((c) => html`${c.text && html`<p>${c.text}</p>`}${command(c.command)}`)}
+      ${s.lines?.length > 0 && table(['File', 'Replace', 'With'], s.lines.map(line), 'Paths to replace')}
+      ${s.undo && html`<details><summary>Undo this step</summary><p>${s.undo.text}</p>${(s.undo.commands || []).map(command)}</details>`}</li>`;
+    const markup = html`<h2 id="modal-title">${plan.convert ? 'Convert the keystore of' : plan.directory || plan.unavailable ? 'Move the certificate files of' : 'Deliver the certificate files of'} ${plan.label}</h2>
+      ${plan.unavailable ? html`<p class="notice">${plan.unavailable}</p><p>The file is <code class="break">${plan.certificate}</code>.</p>`
+        : html`<p>A root administrator does these steps on the host, in this order. VERNIMP does not run them. The service keeps its certificate until VERNIMP delivers a new one.</p>
+      <dl class="definition">${plan.containers ? html`<div><dt>Restarted by a delivery</dt><dd class="break">${plan.containers}</dd></div>` : plan.unit && html`<div><dt>Service</dt><dd class="break">${plan.unit}</dd></div>`}
+        <div><dt>Current file</dt><dd class="break">${plan.certificate}</dd></div>
+        ${plan.directory && html`<div><dt>New directory</dt><dd class="break">${plan.directory}</dd></div>`}
+        ${plan.not_after && html`<div><dt>Certificate expires</dt><dd>${dateTime(plan.not_after)}</dd></div>`}</dl>
+      <ol class="host-steps">${plan.steps.map(step)}</ol>`}
+      <div class="dialog-footer"><button type="button" id="host-steps-close">Close</button></div>`;
+    return { markup, commands };
+  }
+
+  V.actions.register('linux-host-steps', async (el) => {
+    if (!may('read') || api.isSample()) return;
+    const { id, service, certificate, key = '', chain = '' } = el.dataset;
+    const root = openModal(html`<h2 id="modal-title">Steps for the host</h2><p role="status">Loading the steps…</p>`, { wide: true });
+    const dialog = root.closest('dialog');
+    const heading = $('#modal-title', root);
+    let view;
+    try {
+      const host = await api.call('hostServiceSteps', { params: { id } });
+      const plan = (host.serviceSteps || []).find((p) => p.service === service && p.certificate === certificate && (p.key || '') === key && (p.chain || '') === chain);
+      view = plan ? hostStepsView(plan) : { commands: [], markup: html`<h2 id="modal-title">Steps for the host</h2>
+        <p class="notice">The latest inspection no longer lists this certificate. Close this and reload the host.</p>
+        <div class="dialog-footer"><button type="button" id="host-steps-close">Close</button></div>` };
+    } catch (error) {
+      view = { commands: [], markup: html`<h2 id="modal-title">Steps for the host</h2><p class="notice">The steps could not be loaded. ${error.message}</p>
+        <div class="dialog-footer"><button type="button" id="host-steps-close">Close</button></div>` };
+    }
+    // Another dialog can have opened while the request ran.
+    if (!dialog?.open || $('#modal-title', root) !== heading) return;
+    put(root, view.markup);
+    $('#host-steps-close', root).onclick = closeModal;
+    root.querySelectorAll('[data-copy]').forEach((copy) => {
+      copy.onclick = async () => {
+        try { await navigator.clipboard.writeText(view.commands[Number(copy.dataset.copy)]); toast('Command copied.'); }
+        catch { toast('Could not copy. Select the command and copy it.'); }
+      };
+    });
+  });
+
+  // Several containers can read one file. A delivery restarts only its own.
+  function containerActivation(s, u) {
+    const others = [...new Set((s.uses || []).filter((x) => x.container && x.unit !== u.unit && x.certificate === u.certificate).map((x) => x.container))];
+    return `A delivery restarts the container ${u.container}. It is unavailable for a short time.` +
+      (others.length ? ` ${others.join(', ')} ${others.length > 1 ? 'read' : 'reads'} the same file and must be restarted by hand.` : '') +
+      ' The agent cannot test this configuration first.';
+  }
+  const linuxActivation = (s, u) => u.container ? containerActivation(s, u) : !s.action ? '' : (s.id === 'gitlab' ? 'A delivery reloads the nginx of GitLab. The other parts of GitLab keep running. If GitLab renews this certificate through its own Let\u2019s Encrypt integration, turn that off first.'
+    : s.action === 'reload' ? `A delivery reloads ${s.unit || s.label}.`
+    : `A delivery restarts ${s.unit || s.label}, which interrupts its connections.`) +
+    (s.config_test ? '' : ' The agent cannot test this configuration first.');
+  const linuxCheckGap = linuxBlockers.no_live_check;
+
+  // Docker itself is the unit of the row. A binding names the container.
+  const linuxUnit = (s, u) => (u.container ? u.unit : s.unit) || '';
+
+  /**
+   * The binding a consumer would use for one place in a service configuration.
+   * params names the place. fill holds the other file settings of the form.
+   */
+  function linuxSuggestion(s, u) {
+    const params = { unit: linuxUnit(s, u) };
+    const fill = {};
+    const settings = (role, file, standard) => {
+      if (!file) return;
+      if (file.uid) fill[role + '_uid'] = String(file.uid);
+      if (file.gid) fill[role + '_gid'] = String(file.gid);
+      // A mode the agent refuses is left out, so that the default applies.
+      if (file.mode !== standard && (standard === '0644' ? /^06[04][04]$/ : /^06[04]0$/).test(file.mode)) fill[role + '_mode'] = file.mode;
+    };
+    const role = u.kind === 'pkcs12_unit' ? 'pkcs12' : u.layout === 'combined' ? 'combined'
+      : u.chain && u.chain !== u.certificate ? 'certificate' : 'fullchain';
+    const separate = role === 'certificate' || role === 'fullchain';
+    params[role + '_path'] = u.certificate;
+    settings(role, u.certificate_file, separate ? '0644' : '0600');
+    if (role === 'certificate') fill.chain_path = u.chain;
+    if (separate) {
+      fill.key_path = u.key;
+      settings('key', u.key_file, '0600');
+    }
+    const protocol = Object.hasOwn(linuxProtocols, s.check) && linuxProtocols[s.check];
+    const smtp = s.check === 'smtp_starttls';
+    let reason = '';
+    if (s.check !== 'tls' && (!protocol || u.kind !== 'generic_unit')) reason = linuxCheckGap;
+    else if (smtp && (s.unit !== 'postfix.service' || role !== 'fullchain' || Object.keys(fill).some((k) => /_[ug]id$/.test(k))))
+      reason = 'The live check for SMTP STARTTLS needs postfix.service with a separate full chain and key that belong to root.';
+    else if (protocol) {
+      // The SMTP check accepts only the default modes.
+      if (smtp) for (const k of Object.keys(fill)) if (k !== 'key_path') delete fill[k];
+      fill['option.probe_protocol'] = s.check;
+    }
+    return { params, fill, reason, port: smtp ? 25 : u.port || s.port, sni: u.names?.find((n) => hostNameOK(n)) || '',
+      note: linuxActivation(s, u) + (protocol ? ` The live check uses ${protocol}.` : '') };
+  }
+
+  /** The names of a reported leaf in one line. The certificate table below shows the rest. */
+  function leafNames(h, fp) {
+    const d = reportedDetails(h.observations.inventory.result.certificates?.find((c) => sameFingerprint(c.fingerprint, fp)) || {});
+    const names = d?.dns?.length ? d.dns : [d?.cn || d?.name].filter(Boolean);
+    if (!names.length) return 'SHA-256 ' + partial(fp);
+    return names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
+  }
+
+  function linuxServicesReport(h) {
+    const report = linuxServicesOf(h);
+    const heading = html`<h3>Services with certificates</h3>`;
+    if (!report) return html`${heading}<p>This inspection has no service list. Update the agent, then choose Inspect host.</p>`;
+    if (report.status === 'off') return html`${heading}<p>Service inspection is off on this host. To turn it on, run <code class="break">sudo vernimp-agent allow --service-inspection on</code> on the host and inspect it again.</p>`;
+    if (report.status === 'unavailable') return html`${heading}<p class="notice">The agent could not report its services. Run <code class="break">sudo vernimp-agent services</code> on the host to see them.</p>`;
+    const partly = (s) => s.reasons?.length > 0 && html`<small>Partly read · ${s.reasons.map((r) => linuxReasons[r] || r).join('; ')}</small>`;
+    const service = (s) => html`<strong>${s.label}</strong><small><span class="break">${s.unit || 'No single unit'}</span> · ${linuxStates[s.state] || s.state}</small>`;
+    const delivery = (s, u) => {
+      if (u.blockers?.length) return u.blockers.map((b) => html`<div>${linuxBlocker(s, b)}</div>`);
+      if (!u.kind) return 'Not available';
+      return linuxSuggestion(s, u).reason || html`${chip('success', 'Allowed on this host')}<small>${linuxActivation(s, u)}</small>`;
+    };
+    const rows = report.services.flatMap((s) => (s.uses || []).map((u) => {
+      const commands = linuxCommands(s, u);
+      return [
+        html`${service(s)}${u.container && html`<small class="break">Container ${u.container}</small>`}${partly(s)}`,
+        html`${u.fingerprint ? html`<span class="break">${leafNames(h, u.fingerprint)}</span>` : linuxFileStates[u.state] || 'No certificate read'}
+          ${u.certificate && html`<small><code class="break">${u.certificate}</code></small>`}
+          ${u.config && html`<small class="break">Set in ${u.config}${u.line > 0 && `, line ${u.line}`}</small>`}`,
+        html`${delivery(s, u)}
+          ${commands.length > 0 && html`<details><summary>Commands for the host</summary>${commands.map((c) => html`<div><code class="break">${c}</code></div>`)}</details>`}
+          ${hasHostSteps(s, u) && h.id && may('read') && !api.isSample() && html`<div class="actions">${button(html`Steps for the host…<span class="visually-hidden"> for ${s.label}, ${u.certificate}</span>`,
+            { action: 'linux-host-steps', data: { id: h.id, service: s.id, certificate: u.certificate, key: u.key || '', chain: u.chain || '' } })}</div>`}`,
+        // A report at its size limit can name a file without listing its certificate.
+        u.fingerprint && h.id && may('read') && !api.isSample() && h.observations.inventory.job_id &&
+          h.observations.inventory.result.certificates?.some((c) => sameFingerprint(c.fingerprint, u.fingerprint))
+          ? html`<a href="${reviewHref(h, u.fingerprint)}">${may('manage') ? 'Manage with VERNIMP' : 'See dependencies'}<span class="visually-hidden"> for ${s.label}, ${u.certificate}</span></a>` : '',
+      ];
+    }));
+    const without = report.services.filter((s) => !s.uses?.length);
+    const pending = report.services.some((s) => s.uses?.some((u) => linuxCommands(s, u).length));
+    return html`${heading}
+      <p>Read from the service configurations on this host. Private keys are not part of the report.</p>
+      ${report.status === 'partial' && html`<p class="notice">Some configurations were not read completely. The list can miss certificates.</p>`}
+      ${report.status === 'truncated' && html`<p class="notice">A limit was reached, so the list is incomplete. Run <code class="break">sudo vernimp-agent services</code> on the host to check there.</p>`}
+      ${rows.length ? html`<div id="linux-services">${table(['Service', 'Certificate', 'Delivery', ''], rows, 'Services with certificates on this host')}</div>`
+        : html`<p>No service configuration with a certificate was found.</p>`}
+      ${pending && html`<p>A root administrator runs the commands on the host. They allow later deliveries and change no service. Then choose Inspect host again.</p>`}
+      ${without.length > 0 && html`<details><summary>Services without a certificate · ${without.length}</summary>
+        ${table(['Service', 'Result'], without.map((s) => [service(s), partly(s) || 'No certificate is configured.']), 'Services without a certificate')}</details>`}`;
+  }
+
   // ---- words ----------------------------------------------------------------------------------
   const STATE = {
     pending: ['warning', 'Waiting for your review'],
@@ -398,7 +647,7 @@
           </ol>` : html`<ol class="spaced-list">
             <li>On a systemd host, extract into a root-owned folder and save the root PEM there. Make the binary executable. Replace both example names, then install from that folder.<p><code class="break">sudo ./${binary} install --server ${example} --hostname server.example.test --root ./vernimp-internal-ca.pem</code></p></li>
             <li>${linuxEnrollment}</li>
-            <li>Confirm the pending host as described below. Check <code>sudo vernimp-agent status</code>. Approve directories and service units locally before allowing delivery.</li>
+            <li>Confirm the pending host as described below. Check <code>sudo vernimp-agent status</code>. Run <code>sudo vernimp-agent services</code> to list the services that use a certificate. Approve directories and service units locally before allowing delivery.</li>
           </ol>`}
         </details>`;
       })}`;
@@ -744,6 +993,8 @@
       const units = h.linux ? (h.observations?.bindings || []).filter(({ binding, result, job_id }) =>
         inventory.job_id && job_id === inventory.job_id && binding?.params?.unit && sameFingerprint(result?.fingerprint, c.fingerprint) &&
         c.paths?.includes(certificatePath(binding.params))) : [];
+      const configured = linuxUses(h, c.fingerprint).filter(({ s }, i, all) => all.findIndex((x) => x.s === s) === i &&
+        !units.some((b) => b.binding.params.unit === linuxUnit(s, s.uses.find((u) => sameFingerprint(u.fingerprint, c.fingerprint)))));
       const names = d === null
         ? html`<span class="muted">Name not reported</span>`
         : d.empty
@@ -761,8 +1012,8 @@
         html`<span class="visually-hidden">Reported by the host: </span>${names}${record}
           <span class="installed-fingerprint">${h.linux ? 'SHA-256 ' : html`<span class="visually-hidden">Fingerprint </span>`}${ui.fingerprint(c.fingerprint)}</span>${c.paths?.map((path) => html`<small><code class="break">${path}</code></small>`)}`,
         html`${units.map((b) => html`<span class="break">${b.binding.params.unit}</span><small>Binding read ${when(b.observed_at)}</small>`)}
-          ${uses.map((u) => html`${placeWords(u)}<br>`)}
-          ${!uses.length && !units.length && (h.linux ? html`<span class="muted">No service reference reported</span>`
+          ${uses.map((u) => html`${placeWords(u)}<br>`)}${configured.map(({ s }) => html`<div class="break">${s.label}${s.unit && ` · ${s.unit}`}</div>`)}
+          ${!uses.length && !units.length && !configured.length && (h.linux ? html`<span class="muted">No service reference reported</span>`
             : discovery ? html`<span class="muted">Not seen in a service binding</span>` : html`<span class="muted">Not reported</span>`)}${paired}
           ${h.id && inventory.job_id && /^[a-f0-9]{64}$/i.test(c.fingerprint) && may('read') && !api.isSample() && html`<div><a href="${reviewHref(h, c.fingerprint)}">${may('manage') ? 'Manage with VERNIMP' : 'See dependencies'}<span class="visually-hidden"> for ${partial(c.fingerprint)}</span></a></div>`}`,
         c.not_after ? html`${when(c.not_after)}${expiry && expiry.tone !== 'success' && html` ${chip(expiry.tone, expiry.label === 'Renewal due' ? 'Expiring soon' : expiry.label)}`}`
@@ -775,7 +1026,7 @@
         <span class="muted" id="installed-filter-count" role="status"></span></div>`;
     return html`<p>Read ${when(inventory.observed_at)}.${certs.length > 0 && ` ${certs.length === 1 ? 'One certificate' : `${certs.length} certificates`}, soonest expiry first.`}</p>
       ${certs.length > 0 && html`<p class="muted" id="installed-note">${h.linux
-        ? 'The agent can also find files installed outside VERNIMP. A unit appears here when its binding reported the same path and SHA-256.'
+        ? 'The agent can also find files installed outside VERNIMP. A unit appears here when its binding or its service configuration names this certificate.'
         : 'Name, issuer and DNS names are as the host reported them. The fingerprint identifies each certificate; “VERNIMP certificate” is the version VERNIMP issued with that fingerprint.'}</p>`}
       ${noneNamed && html`<p class="notice" id="installed-unnamed">Names were not part of this inspection. Inspect the host again: an agent that supports it then reports each certificate’s name, issuer and DNS names. Older agents report fingerprints only.</p>`}
       ${certs.length ? html`${filter}<div id="installed-certificates">${table(['Certificate', h.linux ? 'Service references' : 'Used by', fit('Expires')], rows, 'Certificates the host reported')}</div>
@@ -884,7 +1135,7 @@
     const linux = host.linux;
     const rows = new Map();
     const local = services.flatMap(c => c.bindings.map(b => ({ c, b })));
-    function add(kind, label, suggestion, reason, shared) {
+    function add(kind, label, suggestion, reason, shared, more = {}) {
       const manifest = adapter.binding_kinds?.find(k => k.kind === kind && k.agent_platform === (linux ? 'linux' : 'windows'));
       if (!manifest) reason = 'This host has no supported binding for this service.';
       else if (!linux && host.windows_role_report === 'blocked') reason = 'Blocked on this computer by local policy.';
@@ -897,10 +1148,25 @@
         if (!previous.port) previous.port = suggestion?.port;
         return;
       }
-      rows.set(key, { key, kind, label, params, port: suggestion?.port, shared, reason, paired });
+      rows.set(key, { key, kind, label, params, port: suggestion?.port, shared, reason, paired, ...more });
+    }
+    const configured = linuxUses(host, leaf.fingerprint);
+    for (const { s, u } of configured) {
+      const label = [u.container ? `Container ${u.container}` : s.unit, u.certificate].filter(Boolean).join(' · ') || linuxStates[s.state] || 'No unit';
+      const blocked = (u.blockers || []).map((b) => linuxBlocker(s, b)).join(' ') + (hasHostSteps(s, u) ? ' The page of the host has the steps.' : '');
+      if (!u.kind || !linuxUnit(s, u) || !u.certificate) {
+        // Without a binding kind the service is only explained.
+        const key = JSON.stringify(['service', s.id, label]);
+        rows.set(key, { key, kind: '', service: s.label, label, params: {}, reason: blocked || linuxBlockers.unresolved });
+        continue;
+      }
+      const { params, fill, reason, port, sni, note } = linuxSuggestion(s, u);
+      add(u.kind, label, { params, port }, blocked || reason, false, { service: s.label, fill, sni, note });
     }
     for (const use of discovery?.uses || []) {
       if (!sameFingerprint(use.fingerprint, leaf.fingerprint)) continue;
+      // The service list names the same connector with its unit.
+      if (use.provider === 'tomcat' && configured.some(({ s }) => s.id === 'tomcat')) continue;
       const kind = use.provider;
       const suggested = !linux && roleKeys.includes(kind) && windowsSuggestion(use, host);
       const reason = !['read', 'partial', 'truncated'].includes(discovery.coverage?.[kind])
@@ -1106,7 +1372,7 @@
         ${!host.linux && html`<p>${reportedRoles ? html`Windows roles reported for delivery · ${roleNames(reportedRoles)}.`
           : 'Check allowed Windows service roles on the host before delivery.'} Saving a binding does not change host permissions.</p>`}
         ${rows.some(r => r.paired || r.reason) && html`<ul class="plain">${rows.filter(r => r.paired || r.reason).map(r =>
-          html`<li class="break"><strong>${providerLabels[r.kind] || V.model.placeLabel(r)}</strong> · ${r.label}
+          html`<li class="break"><strong>${r.service || providerLabels[r.kind] || V.model.placeLabel(r)}</strong> · ${r.label}
             <small>${r.paired ? html`Already managed · ${r.paired.c.name} · ${r.paired.b.certificateName || r.paired.b.certificateId}${r.paired.c.paused && ' · Paused'}` : r.reason}</small></li>`)}</ul>`}
         ${!available.length ? html`<p>No open services with an identified destination. Review the references and affected bindings below.</p>`
           : !certificates ? html`<p role="alert">Couldn’t load certificate choices. Reload before continuing.</p>`
@@ -1115,8 +1381,9 @@
             <p>Choose one or more services. Review each binding separately. Saving a binding permits this consumer to receive the private key.</p>
             ${available.map((r, i) => html`<label class="check">
               <input type="checkbox" name="adopt-service" value="${i}" />
-              <span class="break"><strong>${V.model.placeLabel(r)}</strong> · ${r.label}
-                ${r.shared && html`<small>Shared registration. Check the other listeners before delivery.</small>`}</span></label>`)}
+              <span class="break"><strong>${r.service || V.model.placeLabel(r)}</strong> · ${r.label}
+                ${r.shared && html`<small>Shared registration. Check the other listeners before delivery.</small>`}
+                ${r.note && html`<small>${r.note}</small>`}</span></label>`)}
           </fieldset>
           ${consumers.length ? html`<div class="field"><label for="adoption-consumer">Consumer on this host</label>
             <select id="adoption-consumer">${consumers.length > 1 && html`<option value="">Choose a consumer…</option>`}
@@ -1241,8 +1508,9 @@
           if (!active()) return;
           const unavailable = editor.unavailable?.(input, params);
           put(step, html`<h3 id="adoption-heading" tabindex="-1">${editor.title} · ${fresh.host.hostname}</h3>
-            ${name === 'binding-new' ? html`<p class="break">${V.model.placeLabel(row)} · ${row.label}${row.shared && ' · Shared registration'}</p>
+            ${name === 'binding-new' ? html`<p class="break">${row.service || V.model.placeLabel(row)} · ${row.label}${row.shared && ' · Shared registration'}</p>
               ${renewalPlan(fresh, selected)}
+              ${row.note && html`<p>${row.note}</p>`}
               <p>Check the service, endpoint and certificate names. This step pairs the certificate with ${input.consumer.name}. Delivery is separate.</p>`
               : name !== 'consumer-new' && html`<p class="break">Selected services · ${rows.filter(r => state.selected.has(r.key)).map(r => r.label).join(', ')}</p>
                 <p class="break">${choice ? html`<strong>${choice.profile.name}</strong> · ${choice.type} · ${choice.profile.environment}. ${choice.renewal}`
@@ -1289,7 +1557,7 @@
           input.certificates = [cert];
           input.adapters = [{ ...manifest, binding_kinds: [kind] }];
           options.adoption = { beforeSave: check, endpoints: row.port ? [{ host: fresh.host.hostname, port: Number(row.port),
-            sni: row.params.hostname || '' }] : undefined };
+            sni: row.params.hostname || row.sni || '' }] : undefined, params: row.fill };
         }
         showEditor(input);
       } catch (error) { failed(error); }
@@ -1346,6 +1614,9 @@
           html`<span class="break">${u.place}</span>${u.shared && html`<small>Shared registration</small>`}`,
           supported ? V.model.placeLabel({ kind }) : 'Review separately'];
       });
+      for (const { s, u } of linuxUses(h, leaf.fingerprint)) references.push([s.label,
+        html`<span class="break">${u.container ? `Container ${u.container}` : s.unit || 'No single unit'}</span><small><code class="break">${u.certificate}</code></small>${u.config && html`<small class="break">Set in ${u.config}</small>`}`,
+        u.blockers?.length ? 'Not ready for delivery' : 'Service configuration']);
       for (const { binding, result, observed_at } of reads) {
         const { kind, params } = binding;
         if (h.linux && adapter?.binding_kinds?.some((k) => k.kind === kind && k.agent_platform === 'linux') &&
@@ -1464,7 +1735,8 @@
           : html`<p class="muted" id="host-observed-note">The last inspection is not a live check. Inspect host reads certificates and service settings without changing them.</p>`}
         ${obs.inventory ? html`
           ${!h.linux && usageReport(obs.inventory.result.discovery, h, services)}
-          <h3>${h.linux ? 'Certificates in allowed PEM files' : 'Installed certificates'}</h3>
+          ${h.linux && linuxServicesReport(h)}
+          <h3>${!h.linux ? 'Installed certificates' : linuxServicesOf(h) ? 'Certificates in files' : 'Certificates in allowed PEM files'}</h3>
           ${installedCertificates(h, obs.inventory, certs, knownVersions)}
           ${h.linux && obs.inventory.result.discovery && usageReport(obs.inventory.result.discovery, h)}`
           : empty('Nothing reported yet', h.state === 'active' ? 'Choose Inspect host to see certificates and bindings.' : 'A host has to be active before it can be inspected.')}
@@ -1514,7 +1786,7 @@
         ${h.linux && panel('Local certificate delivery scope', html`<dl class="definition">
           <div><dt>Allowed directories</dt><dd>${h.linux.paths.length ? h.linux.paths.map((path) => html`<div><code class="break">${path}</code> · ${h.linux.direct_paths?.includes(path) ? 'Direct files only' : 'Includes subdirectories'}</div>`) : 'None reported'}</dd></div>
           <div><dt>Allowed systemd units</dt><dd>${h.linux.units.length ? h.linux.units.map((unit) => html`<div><code>${unit}</code>${h.linux.pkcs12_units?.includes(unit) && ' · PKCS#12 activation allowed'}${h.linux.openclaw_units?.includes(unit) && ' · OpenClaw Gateway TLS allowed'}</div>`) : 'None reported'}</dd></div>
-        </dl><p>On the host, a root administrator grants each directory with <code class="break">vernimp-agent allow --path DIRECTORY</code> and each service separately with <code class="break">vernimp-agent allow --unit UNIT --profile PROFILE</code>. Review the reported scope here after the next check-in.</p>`, {
+        </dl><p>On the host, a root administrator grants each directory with <code class="break">vernimp-agent allow --path DIRECTORY</code> and each service separately with <code class="break">vernimp-agent allow --service SERVICE --unit UNIT</code>. For a service the agent does not know, use <code class="break">vernimp-agent allow --unit UNIT --profile PROFILE</code>. Review the reported scope here after the next check-in.</p>`, {
           actions: h.state === 'active' ? adminButton('Store PKCS#12 password…', 'linux-pfx-password', h.id) : '',
         })}
         ${updatePanel(h, restoring)}

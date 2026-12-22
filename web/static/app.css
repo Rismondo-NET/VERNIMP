@@ -1915,6 +1915,37 @@ body:has(#stale-banner) #update-banner {
   overflow-wrap: anywhere;
   user-select: all;
 }
+.host-command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.host-command .update-command {
+  flex: 1 1 18rem;
+  min-width: 0;
+  margin: 0;
+}
+.host-steps {
+  margin: var(--space-6) 0;
+  padding-left: 1.25rem;
+}
+.host-steps > li + li {
+  margin-top: var(--space-8);
+}
+.host-steps h3 {
+  margin: 0 0 var(--space-1);
+}
+.host-steps p {
+  margin: 0;
+}
+.host-steps p + p,
+.host-steps .host-command ~ p,
+.host-steps .table-wrap,
+.host-steps details {
+  margin-top: var(--space-3);
+}
 .update-summary {
   display: flex;
   flex-wrap: wrap;

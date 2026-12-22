@@ -75,6 +75,9 @@ type Double struct {
 	// response offered the certificate-details feature. False is an older
 	// agent that ignores the feature.
 	CertificateDetails bool
+	// LinuxServices is what a Linux agent found in service configurations. It
+	// is reported only when the lease's response offered the feature.
+	LinuxServices *workerchan.LinuxServices
 	// Features is the Vernimp-Worker-Features value of the last poll answer.
 	Features string
 	// LDAPS models a domain controller for preflight_binding and
@@ -477,6 +480,9 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 			}
 		}
 		sort.Slice(result.Certificates, func(i, j int) bool { return result.Certificates[i].Fingerprint < result.Certificates[j].Fingerprint })
+		if offers(l.Features, workerchan.LinuxServicesFeature) {
+			result.LinuxServices = d.LinuxServices
+		}
 		return result, nil
 	case workerchan.ReadBinding:
 		fp := d.bound[key(*o.Binding)]

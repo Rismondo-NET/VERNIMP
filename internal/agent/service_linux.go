@@ -27,6 +27,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
+	"github.com/Rismondo-NET/VERNIMP/internal/linuxservices"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -55,11 +56,73 @@ type linuxConfig struct {
 	Hostname         string                   `json:"hostname"`
 	Paths            []string                 `json:"paths"`
 	PathRules        map[string]linuxPathRule `json:"path_rules,omitempty"`
-	Units            map[string]linuxUnit     `json:"units"`
+	Units            map[string]linuxUnit     `json:"units"` // see MarshalJSON
 	UpdateDigests    []string                 `json:"update_sha256,omitempty"`
 	UpdateVersions   map[string]string        `json:"update_versions,omitempty"`
 	InstalledDigest  string                   `json:"installed_sha256,omitempty"`
 	InstalledVersion string                   `json:"installed_version,omitempty"`
+	ServicesOff      bool                     `json:"service_inspection_off,omitempty"`
+}
+
+// linuxStoredConfig is the configuration file. Grants with a command of their
+// own have a key that an earlier agent ignores. It would otherwise read such
+// a grant without the command and reload or restart the unit itself, which for
+// GitLab is the whole package.
+type linuxStoredConfig struct {
+	linuxPlainConfig
+	OwnUnits map[string]json.RawMessage `json:"own_units,omitempty"`
+}
+
+type linuxPlainConfig linuxConfig
+
+func (c linuxConfig) MarshalJSON() ([]byte, error) {
+	stored := linuxStoredConfig{linuxPlainConfig: linuxPlainConfig(c)}
+	stored.Units = make(map[string]linuxUnit)
+	for name, unit := range c.Units {
+		if !unit.own() {
+			stored.Units[name] = unit
+			continue
+		}
+		raw, err := json.Marshal(unit)
+		if err != nil {
+			return nil, err
+		}
+		if stored.OwnUnits == nil {
+			stored.OwnUnits = make(map[string]json.RawMessage)
+		}
+		stored.OwnUnits[name] = raw
+	}
+	return json.Marshal(stored)
+}
+
+// UnmarshalJSON leaves out a grant whose command this agent does not know, for
+// example after a rollback. The unit is then not allowed, and the other
+// grants keep working.
+func (c *linuxConfig) UnmarshalJSON(raw []byte) error {
+	var stored linuxStoredConfig
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return err
+	}
+	for name, entry := range stored.OwnUnits {
+		var unit linuxUnit
+		decoder := json.NewDecoder(bytes.NewReader(entry))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&unit) != nil || !unit.own() || unit.ownFault(name) {
+			delete(stored.Units, name)
+			continue
+		}
+		if stored.Units == nil {
+			stored.Units = make(map[string]linuxUnit)
+		}
+		stored.Units[name] = unit
+	}
+	*c = linuxConfig(stored.linuxPlainConfig)
+	return nil
+}
+
+// ownFault reports a grant whose own command does not fit the unit.
+func (u linuxUnit) ownFault(name string) bool {
+	return u.Service != "" && len(u.activateArgs(name)) == 0 || u.Container != nil && !u.containerGrant(name)
 }
 
 func (c linuxConfig) advertise(arch string) linuxAdvertisement {
@@ -87,22 +150,27 @@ func (c linuxConfig) advertise(arch string) linuxAdvertisement {
 		OpenClawUnits: openClawUnits}
 }
 
+// linuxReserved keeps the service, config and identity, and directories that
+// other software shares, outside certificate scope.
+func linuxReserved(path string) bool {
+	return slices.ContainsFunc([]string{
+		linuxState, linuxConfigDir, "/etc/systemd", filepath.Dir(linuxLauncher), "/usr/local/bin", "/proc", "/sys", "/dev", "/run", "/home", "/root",
+		"/etc/ssl", "/etc/pki", "/etc/ca-certificates", "/etc/openssl", "/etc/libressl", "/usr/local/etc/ssl", "/usr/local/etc/pki",
+		"/usr/local/share/ca-certificates", "/usr/share/ca-certificates", "/usr/share/pki", "/usr/lib/ssl", "/var/lib/ca-certificates", "/var/lib/pki", "/var/lib/ca-trust",
+		"/etc/ca-trust", "/usr/share/ca-trust", "/usr/share/ssl", "/run/current-system", "/nix/store",
+		"/etc/docker/certs.d", "/etc/containerd/certs.d", "/etc/containers/certs.d",
+	}, func(reserved string) bool {
+		return path == reserved || linuxWithin(path, reserved) || linuxWithin(reserved, path)
+	})
+}
+
 func (c linuxConfig) validate() error {
 	if consoleOrigin(c.Server) != c.Server || c.Server == "" || strings.HasSuffix(c.Server, "/") || !internalca.ValidDNSName(c.Hostname) || !c.advertise(runtime.GOARCH).Valid() {
 		return errors.New("invalid agent host, server or allowlist")
 	}
 	for _, path := range c.Paths {
-		// Keep the service, config and identity outside certificate scope.
-		for _, reserved := range []string{
-			linuxState, linuxConfigDir, "/etc/systemd", filepath.Dir(linuxLauncher), "/usr/local/bin", "/proc", "/sys", "/dev", "/run", "/home", "/root",
-			"/etc/ssl", "/etc/pki", "/etc/ca-certificates", "/etc/openssl", "/etc/libressl", "/usr/local/etc/ssl", "/usr/local/etc/pki",
-			"/usr/local/share/ca-certificates", "/usr/share/ca-certificates", "/usr/share/pki", "/usr/lib/ssl", "/var/lib/ca-certificates", "/var/lib/pki", "/var/lib/ca-trust",
-			"/etc/ca-trust", "/usr/share/ca-trust", "/usr/share/ssl", "/run/current-system", "/nix/store",
-			"/etc/docker/certs.d", "/etc/containerd/certs.d", "/etc/containers/certs.d",
-		} {
-			if path == reserved || linuxWithin(path, reserved) || linuxWithin(reserved, path) {
-				return errLinuxPath
-			}
+		if linuxReserved(path) {
+			return errLinuxPath
 		}
 	}
 	for path, rule := range c.PathRules {
@@ -115,6 +183,12 @@ func (c linuxConfig) validate() error {
 			!linuxValidID(unit.UID) || !linuxValidID(unit.GID) ||
 			(unit.Action != "reload" && unit.Action != "restart" && !(unit.Profile == linuxbinding.OpenClaw && unit.Action == "watch")) {
 			return errLinuxUnit
+		}
+		if unit.ownFault(name) || unit.Container == nil && strings.HasPrefix(name, linuxservices.ContainerUnitPrefix) {
+			return errLinuxUnit
+		}
+		if unit.Container != nil {
+			continue
 		}
 		switch unit.Profile {
 		case linuxbinding.Nginx, linuxbinding.Apache:
@@ -294,7 +368,7 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 	if err != nil {
 		return err
 	}
-	t.delivery = linuxDelivery{clock: c, vault: v, fetch: t.fetch, units: config.Units, cacheChanged: make(chan struct{}, 1),
+	t.delivery = linuxDelivery{clock: c, vault: v, fetch: t.fetch, units: config.Units, servicesOff: config.ServicesOff, cacheChanged: make(chan struct{}, 1),
 		files: linuxFiles{scope: config.scope(), state: linuxState, run: linuxCommand, show: linuxUnitShow, units: config.Units}}
 	if err := t.delivery.files.scope.cleanTemporaryFiles(); err != nil {
 		return err
@@ -361,7 +435,7 @@ func linuxPublishClaim(path string, status *Status, reply Reply, log func(string
 	return linuxWriteJSON(path, status)
 }
 
-var errLinuxUsage = errors.New("usage: vernimp-agent install|uninstall|allow|enroll|status|diagnostics|request")
+var errLinuxUsage = errors.New("usage: vernimp-agent install|uninstall|allow|services|enroll|status|diagnostics|request")
 
 // LinuxMain is the root-only entry point used by the Linux command and service.
 func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string, input *os.File, out io.Writer) error {
@@ -385,7 +459,7 @@ func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string
 	if err != nil {
 		return err
 	}
-	if len(args) != 1 && args[0] != "allow" && args[0] != "enroll" && args[0] != "request" && !(len(args) == 2 && args[0] == "config-test") {
+	if len(args) != 1 && args[0] != "allow" && args[0] != "services" && args[0] != "enroll" && args[0] != "request" && !(len(args) == 2 && args[0] == "config-test") {
 		return errors.New("unexpected argument")
 	}
 	if err := linuxVerifyRunningImage(config); err != nil {
@@ -395,6 +469,10 @@ func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string
 	case "config-test":
 		if len(args) != 2 {
 			return errLinuxUnit
+		}
+		if name, activate := config.containerStep(args[1]); name != "" {
+			containers := linuxContainers{clock: c, state: linuxState, show: linuxUnitShow, run: linuxCommand}
+			return containers.step(ctx, name, *config.Units[name].Container, activate, out)
 		}
 		return linuxRunConfigTest(ctx, config, args[1], out)
 	case "service":
@@ -413,6 +491,9 @@ func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string
 		return e.run(ctx, c, config, input, out, args[1:]...)
 	case "allow":
 		return linuxAllow(ctx, c, args[1:], out)
+	case "services":
+		d := linuxDelivery{clock: c, units: config.Units, files: linuxFiles{scope: config.scope(), state: linuxState, show: linuxUnitShow, units: config.Units}}
+		return linuxServicesCommand(ctx, d, args[1:], out)
 	case "recover-files":
 		return linuxRecoverFiles(ctx, c, out)
 	case "diagnostics":

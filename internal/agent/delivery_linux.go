@@ -35,6 +35,7 @@ var errLinuxChain = errors.New("linux_chain_not_allowed")
 type linuxLease struct {
 	extendedDiscovery  bool
 	certificateDetails bool
+	linuxServices      bool
 	ID                 string `json:"id"`
 	Lease              string `json:"lease"`
 	Seconds            int    `json:"lease_seconds"`
@@ -50,6 +51,7 @@ type linuxDelivery struct {
 	clock        clock.Clock
 	files        linuxFiles
 	units        map[string]linuxUnit
+	servicesOff  bool
 	vault        *vault.Vault
 	fetch        func(context.Context, linuxLease) ([]byte, error)
 	cacheChanged chan struct{}
@@ -110,7 +112,7 @@ func linuxFailure(err error, fallback string) string {
 	if err == nil {
 		return ""
 	}
-	for _, known := range []error{errLinuxPath, errLinuxUnit, errLinuxConfigTest, errLinuxUnknown, errLinuxDrift, errLinuxPassword, errLinuxOwnership, errLinuxChain} {
+	for _, known := range []error{errLinuxPath, errLinuxUnit, errLinuxConfigTest, errLinuxUnknown, errLinuxActivation, errLinuxDrift, errLinuxPassword, errLinuxOwnership, errLinuxChain, errLinuxContainer} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -405,7 +407,9 @@ func (d linuxDelivery) read(b workerchan.Binding, passwords map[string]string) (
 	}
 	tx, err := linuxReadTransaction(d.files.pending())
 	defer tx.zero()
-	if err == nil && tx.Phase == "writing" {
+	// Until an activation is settled, the files can be new, restored or mixed,
+	// and what the service runs with is not known.
+	if err == nil && (tx.Phase == "writing" || tx.Phase == "activating") {
 		for _, output := range s.Files {
 			for _, pending := range tx.Changes {
 				if output.Path == pending.Path {
@@ -441,6 +445,11 @@ func (d linuxDelivery) bind(ctx context.Context, o workerchan.Operation, passwor
 	}
 	if err := d.files.reconcile(); err != nil {
 		return err
+	}
+	if refused, err := d.files.refused(binding, o.Fingerprint); err != nil {
+		return err
+	} else if refused {
+		return errLinuxActivation
 	}
 	leaf, err := d.read(b, passwords)
 	if err != nil {
@@ -579,16 +588,17 @@ func (d linuxDelivery) inventory(ctx context.Context, lease linuxLease) (workerc
 	var details []workerchan.CertificateDetails
 	r := workerchan.InventoryResult{Certificates: []workerchan.Installed{}, Bindings: []workerchan.Selection{}}
 	seen := map[string]int{}
+	limit := linuxInventoryLeaves
 	add := func(cert *x509.Certificate, path string) {
 		if cert == nil || cert.IsCA {
 			return
 		}
 		fp := pki.Fingerprint(cert)
 		if idx, ok := seen[fp]; ok {
-			if path != "" && len(r.Certificates[idx].Paths) < 4 {
+			if path != "" && len(r.Certificates[idx].Paths) < 4 && !slices.Contains(r.Certificates[idx].Paths, path) {
 				r.Certificates[idx].Paths = append(r.Certificates[idx].Paths, path)
 			}
-		} else if len(r.Certificates) < 64 {
+		} else if len(r.Certificates) < limit {
 			seen[fp] = len(r.Certificates)
 			item := workerchan.Installed{Fingerprint: fp, NotAfter: cert.NotAfter}
 			if path != "" {
@@ -662,6 +672,10 @@ func (d linuxDelivery) inventory(ctx context.Context, lease linuxLease) (workerc
 	}
 	if inspection && lease.extendedDiscovery {
 		r.Discovery = tomcatSnapshot(d.files.state, d.clock.Now())
+	}
+	if inspection && lease.linuxServices {
+		limit = linuxInspectionLeaves
+		d.addServices(ctx, &r, add)
 	}
 	if len(details) > 0 {
 		linuxAddDetails(r, details)

@@ -152,3 +152,47 @@ func TestPostfixRequiresExplicitProtocolAndScope(t *testing.T) {
 		t.Fatal("accepted files outside reported scope")
 	}
 }
+
+// A database or FTP server can listen on any port and own its key, so the
+// explicit protocol is the only condition besides the reported scope.
+func TestServiceProtocolsNeedTheReportedScope(t *testing.T) {
+	t.Parallel()
+	a := New()
+	for protocol, unit := range map[string]string{linuxbinding.PostgreSQLStartTLS: "site.service", linuxbinding.FTPStartTLS: "site.service", linuxbinding.ZabbixTLS: "zabbix-agent2.service"} {
+		b := adapters.Binding{Kind: linuxbinding.Generic, Params: map[string]string{"unit": unit, "fullchain_path": "/tls/site.pem",
+			"key_path": "/tls/site.key", "key_uid": "42", "key_mode": "0600", linuxbinding.ProbeOption: protocol}}
+		if p, err := a.ProbeProtocol(b, 5433); err != nil || p != protocol || a.CheckBinding(b) != nil {
+			t.Fatalf("%s: %q, %v", protocol, p, err)
+		}
+		if wire := wireSelections([]adapters.Binding{b})[0]; wire.Validate() != nil || len(wire.Params) != 5 {
+			t.Fatalf("the agent must not see the option: %+v", wire)
+		}
+		other := adapters.Binding{Kind: linuxbinding.Nginx, Params: b.Params}
+		if a.CheckBinding(other) == nil {
+			t.Fatal("accepted the protocol on another profile")
+		}
+		if protocol == linuxbinding.ZabbixTLS {
+			// This check accepts a handshake that the service ends.
+			other = adapters.Binding{Kind: b.Kind, Params: maps.Clone(b.Params)}
+			other.Params["unit"] = "site.service"
+			if _, err := a.ProbeProtocol(other, 10050); err == nil || a.CheckBinding(other) == nil {
+				t.Fatal("accepted the Zabbix check for another unit")
+			}
+		}
+		for name, tc := range map[string]struct {
+			scope linuxbinding.HostScope
+			ok    bool
+		}{
+			"allowed":     {linuxbinding.HostScope{Paths: []string{"/tls"}, Units: []string{unit}}, true},
+			"other files": {linuxbinding.HostScope{Paths: []string{"/other"}, Units: []string{unit}}, false},
+			"other unit":  {linuxbinding.HostScope{Paths: []string{"/tls"}, Units: []string{"else.service"}}, false},
+			"other grant": {linuxbinding.HostScope{Paths: []string{"/tls"}, Units: []string{unit}, PKCS12Units: []string{unit}}, false},
+		} {
+			tc.scope.Arch = "amd64"
+			target := adapters.Target{ConnectionID: "connection", External: serviceTransport{host: workerchan.Host{Linux: &tc.scope}}}
+			if err := a.CheckTargetBinding(t.Context(), target, b); (err == nil) != tc.ok {
+				t.Errorf("%s, %s: %v", protocol, name, err)
+			}
+		}
+	}
+}

@@ -267,7 +267,7 @@ The command reads local state and the files named by delivery receipts. It makes
 
 This is a snapshot. Expired downloads can disappear from the cache while the file remains installed. The command checks up to 64 cached entries and 64 receipts, marks partial output and omits unsafe display names. It does not search for unrelated certificates.
 
-To see other certificates in allowed PEM files, use **Hosts → Inspect host**. The report can include files installed by someone else. The server sees neither the local download list nor pending changes through that inspection. Only **Check live** on the binding shows what a client receives.
+To see other certificates in allowed PEM files and in service configurations, use **Hosts → Inspect host**. The report can include files installed by someone else. The server sees neither the local download list nor pending changes through that inspection. Only **Check live** on the binding shows what a client receives.
 
 ### Local delivery scope
 
@@ -281,7 +281,9 @@ sudo vernimp-agent allow --unit nginx.service --profile nginx
 
 - A directory grant covers files directly inside it. Add `--recursive` only if the service reads certificate files from subdirectories.
 - A unit reloads by default. Add `--action restart` for a service that must restart.
+- For one of the [services the agent knows](LINUX-SERVICES.md), `sudo vernimp-agent allow --service ID` sets the profile, the action and the test. `sudo vernimp-agent services` lists the services on the host, their certificate files and the commands that are still needed. If the service uses a symbolic link, a reserved directory or a JKS keystore, see [Prepare a service on the host](LINUX-SERVICES.md#prepare-a-service-on-the-host).
 - Supported profiles: `nginx`, `apache`, `haproxy` (with `--haproxy-config PATH`), `generic_unit` (with your own test command after `--`), `pkcs12_unit` and `openclaw_gateway`.
+- For one container, use `sudo vernimp-agent allow --container NAME` for Docker or `--quadlet UNIT` for a Podman Quadlet. A delivery then restarts only that container. [Containers](LINUX-SERVICES.md#containers) has the rules.
 - To withdraw a grant: `sudo vernimp-agent allow --remove --path /etc/web-tls` or `sudo vernimp-agent allow --remove --unit nginx.service`.
 
 The console shows the new scope after the next poll. System trust directories, such as `/etc/ssl` and `/etc/pki`, and their parents are reserved.
@@ -289,7 +291,7 @@ The console shows the new scope after the next poll. System trust directories, s
 ## Inspect and confirm before delivery
 
 1. After the first authenticated contact, open the host in **Hosts**. Check the platform, version, last contact and, on Linux, the reported local scope.
-2. Choose **Inspect host**. The agent reports the certificates and bindings it can see. It only reads.
+2. Choose **Inspect host**. The agent reports the certificates and bindings it can see. It only reads. On Linux, **Services with certificates** lists the services whose configuration names a certificate and what a delivery still needs. See [Linux services and their certificates](LINUX-SERVICES.md).
 3. Pair the certificate with a consumer for this host and add a binding (examples below).
 4. Choose **Preview** on the binding. Preview shows what a delivery would change, based on the latest inspection.
 5. Check the host and every binding paired on it. Then choose **Allow delivery…** on the host. A production host needs its own approval.
@@ -567,7 +569,7 @@ The Postfix template has only synthetic coverage. Confirm the unit, configuratio
 2. Verify the unit's **local** configuration test against the same trusted configuration the service loads. For example, a host administrator might have pinned `/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile` or `/usr/bin/doveconf -n -c /etc/dovecot/dovecot.conf`. Check the installed paths and version locally. The test runs as root under the agent's test unit with a limited environment. Only use trusted binaries, modules and configuration files. Keep test output private. A configuration parse alone cannot prove that the service account can read the key or that the listener serves it.
 3. After the next poll, open **Consumers → Add a binding → Other systemd service (PEM files) → Service template**. A matching unit and at least one directory must appear in the active host's report. The report cannot confirm a generic unit's exact profile, test or activation action. Check these on the host. A restart can interrupt clients.
 4. Enter the actual **Full chain path** and **Private key path**. For Caddy, enter the dedicated account's numeric **Service account UID**. The key uses that UID for Caddy or root for Dovecot and Postfix, group 0 and mode `0600`. The chain uses root and mode `0644`. Check that directory traversal and local ownership rules permit this layout.
-5. Under **Endpoints to check**, enter the service's own address and TLS server name. Keep the port shown above. A proxy that terminates TLS needs its own binding. Only the Postfix template selects `option.probe_protocol=smtp_starttls`. Manual and older bindings continue to use direct TLS, even on TCP 25. Discovery results never verify delivery.
+5. Under **Endpoints to check**, enter the service's own address and TLS server name. Keep the port shown above. A proxy that terminates TLS needs its own binding. Only the Postfix template and the service list of the host select another protocol, for example for PostgreSQL, FTP or Zabbix, in `option.probe_protocol`. Manual and older bindings continue to use direct TLS, even on TCP 25. Discovery results never verify delivery.
 6. [Inspect and preview before allowing delivery](#inspect-and-confirm-before-delivery). After delivery, compare the live fingerprint, name and trust results. See [recovery for these templates](../RUNBOOK.md#check-a-caddy-dovecot-or-postfix-binding) if the live result differs.
 
 ### Traefik and Envoy on Linux
@@ -631,8 +633,9 @@ sudo vernimp-agent allow --update-sha256 HEX --update-version 1.2.3
 
 - **A failed agent update** rolls back by itself, as described above. A digest that was rolled back is not offered again without a specific manual approval.
 - **A failed configuration test on Linux** restores the previous files before any reload.
+- **A failed reload or restart on Linux** restores the previous files and activates the unit once more. The delivery then ends with `linux_activation_failed`, and the previous certificate is in use again. Check the unit with `systemctl status` before you retry. The agent does not repeat the failed activation until the server has confirmed its report.
 - **An approved rollback** puts back the previous certificate set. It changes nothing if the files or binding were changed outside VERNIMP since the last delivery. On Linux the agent then reports `linux_file_set_changed`. On Windows it refuses the rollback.
-- **An interrupted service reload or restart on Linux** holds further writes as `linux_activation_unknown`. Check the files and the service. For Java, follow [Java recovery](#recover-a-java-keystore). To restore a pending activation, `sudo vernimp-agent recover-files` stops the agent and restores only files that still match the recorded change. Files absent before delivery are removed. Check that the restored configuration is usable before reloading or restarting the service yourself. Confirm the served certificate before starting the agent again.
+- **An interrupted service reload or restart on Linux**, or one that also fails with the previous files, holds further writes as `linux_activation_unknown`. Check the files and the service. For Java, follow [Java recovery](#recover-a-java-keystore). To restore a pending activation, `sudo vernimp-agent recover-files` stops the agent and restores only files that still match the recorded change. Files absent before delivery are removed. Check that the restored configuration is usable before reloading or restarting the service yourself. Confirm the served certificate before starting the agent again.
 - **A delivery you want to stop** ends with **Switch to inspect only…** on the host. Nothing else on the host changes.
 
 Retry and redeploy never issue a new certificate.

@@ -20,6 +20,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/linuxsteps"
 	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
 	"github.com/Rismondo-NET/VERNIMP/internal/requesttrack"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -193,15 +194,28 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 			}
 		}
 	}
+	var steps *[]linuxsteps.Plan
+	if c.r.URL.Query().Get("include") == "service_steps" && h.BindingPlatform() == "linux" {
+		// Text for the host administrator, filled in from the stored report.
+		var inventory workerchan.InventoryResult
+		if v.Inventory != nil {
+			if err := json.Unmarshal(v.Inventory.Result, &inventory); err != nil {
+				return failed(err)
+			}
+		}
+		plans := linuxsteps.Build(inventory)
+		steps = &plans
+	}
 	return ok(struct {
 		consoleWorkerHost
+		ServiceSteps               *[]linuxsteps.Plan              `json:"serviceSteps,omitempty"`
 		CertificateMatches         *map[string][]string            `json:"certificateMatches,omitempty"`
 		Destination                *store.WindowsDestinationPolicy `json:"destinationPolicy,omitempty"`
 		Observations               workerchan.InspectionView       `json:"observations"`
 		Update                     workerchan.AgentUpdateStatus    `json:"agent_updates"`
 		AdoptionDisabled           bool                            `json:"adoptionDisabled,omitempty"`
 		UnassignedAdoptionDisabled bool                            `json:"unassignedAdoptionDisabled,omitempty"`
-	}{consoleWorker(h), matches, destination, v, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
+	}{consoleWorker(h), steps, matches, destination, v, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
 }
 
 func (s *Server) workerInventory(c *call) (int, any, error) {
