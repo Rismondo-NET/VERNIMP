@@ -56,6 +56,7 @@ func (*Adapter) Manifest() adapters.Manifest {
 		{linuxbinding.HAProxy, "Linux HAProxy certificate files and reload"},
 		{linuxbinding.Generic, "Linux systemd service with a local configuration test and reload or restart"},
 		{linuxbinding.OpenClaw, "OpenClaw Gateway TLS (Linux)"},
+		{linuxbinding.Unchecked, "Linux VPN or RADIUS service whose certificate cannot be checked over the network"},
 	} {
 		fields := linuxbinding.Fields(profile.kind)
 		var optional []string
@@ -67,7 +68,7 @@ func (*Adapter) Manifest() adapters.Manifest {
 			}
 		}
 		kinds = append(kinds, adapters.BindingKind{Kind: profile.kind, Description: profile.description, Params: fields, OptionalParams: optional,
-			EndpointOptional: linuxbinding.FileOnly(profile.kind)})
+			EndpointOptional: linuxbinding.FileOnly(profile.kind), ReadBackOnly: profile.kind == linuxbinding.Unchecked})
 	}
 	for i := range kinds {
 		kinds[i].AgentPlatform = bindingPlatform(kinds[i].Kind)
@@ -213,6 +214,9 @@ func checkServiceScope(h workerchan.Host, b adapters.Binding) error {
 	}
 	if b.Kind == linuxbinding.OpenClaw && !h.Linux.AllowsOpenClawUnit(b.Params) {
 		return remote.Errorf(remote.Terminal, "the host has not reported this OpenClaw Gateway service with both file paths in its local scope. Check the Linux agent version and local scope, then wait for its next poll")
+	}
+	if b.Kind == linuxbinding.Unchecked && !h.Linux.AllowsUncheckedUnit(b.Params) {
+		return remote.Errorf(remote.Terminal, "the host has not reported this service for a delivery without a live check, with every file path in its local scope. Allow it on the host, then wait for its next poll")
 	}
 	return nil
 }

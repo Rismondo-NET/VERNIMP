@@ -29,6 +29,9 @@ const (
 	// OpenClaw delivers a PEM certificate chain and key to the OpenClaw
 	// Gateway's TLS listener. The host chooses file watching or restart.
 	OpenClaw = "openclaw_gateway"
+	// Unchecked activates a service whose certificate no probe can observe,
+	// such as a VPN or RADIUS server. A delivery to it is never verified.
+	Unchecked = "unchecked_unit"
 )
 
 var (
@@ -60,6 +63,9 @@ type HostScope struct {
 	// OpenClawUnits lists units the host administrator authorized with the
 	// openclaw_gateway profile. Agents without the profile never send it.
 	OpenClawUnits []string `json:"openclaw_units,omitempty"`
+	// UncheckedUnits lists units with the unchecked_unit profile. An agent
+	// without such a grant never sends it.
+	UncheckedUnits []string `json:"unchecked_units,omitempty"`
 }
 
 func (s HostScope) Valid() bool {
@@ -86,8 +92,13 @@ func (s HostScope) Valid() bool {
 			return false
 		}
 	}
+	for _, u := range s.UncheckedUnits {
+		if slices.Contains(s.PKCS12Units, u) || slices.Contains(s.OpenClawUnits, u) {
+			return false
+		}
+	}
 	return textBytes <= 750 && sortedSubset(s.DirectPaths, s.Paths) && sortedSubset(s.PKCS12Units, s.Units) &&
-		sortedSubset(s.OpenClawUnits, s.Units)
+		sortedSubset(s.OpenClawUnits, s.Units) && sortedSubset(s.UncheckedUnits, s.Units)
 }
 
 func sortedSubset(entries, allowed []string) bool {
@@ -134,6 +145,12 @@ func (s *HostScope) AllowsOpenClawUnit(params map[string]string) bool {
 	return s.covers(params["fullchain_path"]) && s.covers(params["key_path"])
 }
 
+// AllowsUncheckedUnit requires the unit to have this profile on the host. The
+// administrator accepted there that nothing confirms the new certificate.
+func (s *HostScope) AllowsUncheckedUnit(params map[string]string) bool {
+	return s != nil && slices.Contains(s.UncheckedUnits, params["unit"]) && s.coversPEM(params)
+}
+
 // Allows applies the profile-specific host grant. Profiles without one
 // return true and rely on the agent's own unit and path checks.
 func (s *HostScope) Allows(kind string, params map[string]string) bool {
@@ -142,7 +159,7 @@ func (s *HostScope) Allows(kind string, params map[string]string) bool {
 		if params[ProbeOption] == SMTPStartTLS {
 			unit := params["unit"]
 			return s != nil && slices.Contains(s.Units, unit) && !slices.Contains(s.PKCS12Units, unit) &&
-				!slices.Contains(s.OpenClawUnits, unit) && s.covers(params["fullchain_path"]) && s.covers(params["key_path"])
+				!slices.Contains(s.OpenClawUnits, unit) && !slices.Contains(s.UncheckedUnits, unit) && s.covers(params["fullchain_path"]) && s.covers(params["key_path"])
 		}
 		if p := params[ProbeOption]; p == PostgreSQLStartTLS || p == FTPStartTLS || p == ZabbixTLS {
 			return s.AllowsServiceFiles(params)
@@ -152,6 +169,8 @@ func (s *HostScope) Allows(kind string, params map[string]string) bool {
 		return s.AllowsPKCS12Unit(params)
 	case OpenClaw:
 		return s.AllowsOpenClawUnit(params)
+	case Unchecked:
+		return s.AllowsUncheckedUnit(params)
 	default:
 		return true
 	}
@@ -161,9 +180,13 @@ func (s *HostScope) Allows(kind string, params map[string]string) bool {
 // the binding in the scope the agent reported on its most recent poll.
 func (s *HostScope) AllowsServiceFiles(params map[string]string) bool {
 	unit := params["unit"]
-	if s == nil || !slices.Contains(s.Units, unit) || slices.Contains(s.PKCS12Units, unit) || slices.Contains(s.OpenClawUnits, unit) {
+	if s == nil || !slices.Contains(s.Units, unit) || slices.Contains(s.PKCS12Units, unit) || slices.Contains(s.OpenClawUnits, unit) || slices.Contains(s.UncheckedUnits, unit) {
 		return false
 	}
+	return s.coversPEM(params)
+}
+
+func (s *HostScope) coversPEM(params map[string]string) bool {
 	for _, role := range pemRoles {
 		if name := params[role+"_path"]; name != "" && !s.covers(name) {
 			return false
@@ -179,7 +202,7 @@ func (s *HostScope) covers(name string) bool {
 
 func Kind(kind string) bool {
 	switch kind {
-	case PEM, PFX, PFXUnit, Nginx, Apache, HAProxy, Generic, OpenClaw:
+	case PEM, PFX, PFXUnit, Nginx, Apache, HAProxy, Generic, OpenClaw, Unchecked:
 		return true
 	default:
 		return false

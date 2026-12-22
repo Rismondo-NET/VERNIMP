@@ -148,6 +148,8 @@ func (d linuxDelivery) serviceBlockers(f linuxservices.Found, u linuxservices.Us
 			return "", []string{u.Origin.Blocker}
 		}
 		name = u.Origin.Unit
+	} else if u.Unit != "" {
+		name = u.Unit
 	}
 	grant, granted := d.units[name]
 	refusal := f.Service.Refusal(name)
@@ -173,6 +175,8 @@ func (d linuxDelivery) serviceBlockers(f linuxservices.Found, u linuxservices.Us
 		return "", []string{linuxservices.BlockNSS}
 	case u.Cert == "":
 		return "", []string{"unresolved"}
+	case u.Layout == linuxservices.LayoutPKCS12 && f.Service.Delivery.Unchecked():
+		return "", []string{linuxservices.BlockCheck} // the profile covers PEM files
 	}
 	if filesOnly {
 		kind = linuxbinding.PEM
@@ -180,7 +184,7 @@ func (d linuxDelivery) serviceBlockers(f linuxservices.Found, u linuxservices.Us
 	} else {
 		kind = f.Service.Delivery.Kind
 	}
-	if granted && grant.Profile == linuxbinding.Generic {
+	if granted && grant.Profile == linuxbinding.Generic && kind != linuxbinding.Unchecked {
 		kind = linuxbinding.Generic // the administrator chose the general profile
 	}
 	if u.Layout == linuxservices.LayoutPKCS12 {
@@ -297,11 +301,13 @@ func (d linuxDelivery) serviceReport(ctx context.Context) (*workerchan.LinuxServ
 		}
 		if delivery := f.Service.Delivery; delivery != nil {
 			s.Action, s.Port, s.Check = delivery.Action, delivery.Port, "tls"
-			s.ConfigTest = len(delivery.Tests) > 0 || delivery.Kind != linuxbinding.Generic
+			s.ConfigTest = len(delivery.Tests) > 0 || delivery.Kind != linuxbinding.Generic && !delivery.Unchecked()
 			if delivery.Probe != "" {
 				s.Check = delivery.Probe
 			}
-			if s.Port == 0 {
+			if delivery.Unchecked() {
+				s.Check = "none"
+			} else if s.Port == 0 {
 				s.Check = "unsupported" // no TCP port that starts TLS in a known way
 			}
 		}
@@ -318,8 +324,18 @@ func (d linuxDelivery) serviceReport(ctx context.Context) (*workerchan.LinuxServ
 			}
 			if u.Origin != nil {
 				x.Unit = u.Origin.Unit
+			} else if linuxbinding.Unit(u.Unit) {
+				x.Unit = u.Unit
 			}
 			x.Kind, x.Blockers = d.serviceBlockers(f, u)
+			if u.Origin == nil && u.Unit != "" && x.Unit == "" {
+				// No unit can have the name of this file. The unit of the
+				// service belongs to another file, so nothing may refer to it.
+				if x.Kind != "" {
+					x.Kind, x.Blockers = "", nil
+				}
+				x.Blockers = append(x.Blockers, "unit_missing")
+			}
 			for _, name := range []*string{&x.Config, &x.Certificate, &x.Key, &x.Chain} {
 				if *name != "" && !workerchan.ShownPath(*name) {
 					*name = ""
@@ -398,6 +414,19 @@ func (d linuxDelivery) addServices(ctx context.Context, r *workerchan.InventoryR
 	}
 }
 
+// linuxUncheckedAction refuses an action that a service without a live check
+// ignores, or that does more to its users than the console says.
+func linuxUncheckedAction(row *linuxservices.Service, action string) error {
+	d := row.Delivery
+	switch {
+	case action == d.Action:
+		return nil
+	case d.Confirm != "":
+		return fmt.Errorf("every delivery to %s needs a %s, which %s. To accept that, add --action %s", row.Label, d.Action, d.Confirm, d.Action)
+	}
+	return fmt.Errorf("a delivery to %s only does a %s. A %s would interrupt its users. Omit --action", row.Label, d.Action, action)
+}
+
 // linuxServiceGrant turns a catalogue row into the same local unit entry that
 // "allow --unit" writes. No argument of the command comes from the caller.
 func linuxServiceGrant(row *linuxservices.Service, unit, profile, action string, installed func([]string) bool) (linuxUnit, error) {
@@ -412,6 +441,14 @@ func linuxServiceGrant(row *linuxservices.Service, unit, profile, action string,
 	}
 	if !linuxbinding.Unit(unit) || !row.Matches(unit) || row.Refusal(unit) != "" {
 		return linuxUnit{}, fmt.Errorf("specify the unit of %s with --unit: %s", row.Label, strings.Join(row.DeliveryUnits(), ", "))
+	}
+	if row.Delivery.Confirm != "" || row.Delivery.Unchecked() && action != "" {
+		if err := linuxUncheckedAction(row, action); err != nil {
+			return linuxUnit{}, err
+		}
+	}
+	if row.Delivery.Unchecked() && profile != "" {
+		return linuxUnit{}, fmt.Errorf("--service sets the profile for %s, which covers PEM files only", row.Label)
 	}
 	out := linuxUnit{Profile: row.Delivery.Kind, Action: row.Delivery.Action}
 	switch profile {
@@ -438,14 +475,15 @@ func linuxServiceGrant(row *linuxservices.Service, unit, profile, action string,
 	switch out.Profile {
 	case linuxbinding.HAProxy:
 		out.HAProxyConfig = row.Delivery.Config
-	case linuxbinding.Generic, linuxbinding.PFXUnit:
+	case linuxbinding.Generic, linuxbinding.PFXUnit, linuxbinding.Unchecked:
 		// Without a validator the test can only require that the service runs.
 		out.Test = []string{linuxSystemctl, "is-active", "--quiet", "--", unit}
-		for _, test := range row.Delivery.Tests {
-			if installed(test) {
-				out.Test = test
-				break
-			}
+		if i := slices.IndexFunc(row.Delivery.Tests, installed); i >= 0 {
+			out.Test = row.Delivery.Tests[i]
+		} else if row.Delivery.Unchecked() && len(row.Delivery.Tests) > 0 {
+			// Nothing checks this service later, and the console says that the
+			// configuration is tested first.
+			return linuxUnit{}, fmt.Errorf("the program that tests the configuration of %s was not found, so the agent cannot deliver to it", row.Label)
 		}
 	}
 	return out, nil
@@ -532,7 +570,13 @@ func linuxPrintServices(out io.Writer, report *workerchan.LinuxServices) error {
 					b.WriteString("    A delivery restarts this container. It is unavailable for a short time.\n")
 				}
 			}
+			if s.Check == "none" && u.Kind == linuxbinding.Unchecked {
+				b.WriteString("    VERNIMP cannot see over the network which certificate this service uses, so a delivery is never verified.\n")
+			}
 			for _, other := range s.Uses {
+				if u.Container == "" && u.Unit != "" && len(u.Blockers) == 0 && other.Unit != "" && other.Unit != u.Unit && other.Certificate == u.Certificate {
+					fmt.Fprintf(&b, "    %s reads the same file and is not restarted.\n", other.Unit)
+				}
 				if u.Container != "" && len(u.Blockers) == 0 && other.Container != u.Container && other.Certificate == u.Certificate {
 					fmt.Fprintf(&b, "    Container %s reads the same file and is not restarted.\n", other.Container)
 				}
@@ -548,8 +592,14 @@ func linuxPrintServices(out io.Writer, report *workerchan.LinuxServices) error {
 					}
 				case "unit_not_allowed", linuxservices.BlockContainerGrant:
 					command := "vernimp-agent allow --service " + s.ID + " --unit " + s.Unit
-					if u.Unit != "" {
+					if u.Container != "" {
 						command = linuxContainerCommand(u.Unit)
+					} else if u.Unit != "" {
+						command = "vernimp-agent allow --service " + s.ID + " --unit " + u.Unit
+					}
+					if row := linuxservices.Lookup(s.ID); row != nil && row.Delivery != nil && row.Delivery.Confirm != "" {
+						command += " --action " + row.Delivery.Action
+						fmt.Fprintf(&b, "    Every delivery needs a %s, which %s.\n", row.Delivery.Action, row.Delivery.Confirm)
 					} else if u.Kind == linuxbinding.PFXUnit {
 						command += " --profile pkcs12_unit"
 					}
@@ -665,7 +715,7 @@ func linuxBlockerText(blocker string) string {
 	case linuxservices.BlockOwnCA:
 		return "the service renews this certificate from its own CA"
 	case linuxservices.BlockNSS:
-		return "the certificate is in an NSS database"
+		return "the certificate is in an NSS database, which the agent neither reads nor changes. Monitor the LDAPS port in VERNIMP to get expiry warnings"
 	case linuxservices.BlockContainer:
 		return "a script of the service copies the file into its containers. The console has the steps for the host"
 	case linuxservices.BlockContainerName:

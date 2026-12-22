@@ -66,12 +66,13 @@ type Line struct {
 }
 
 const (
-	liveDir    = "/etc/letsencrypt/live/"
-	renewalDir = "/etc/letsencrypt/renewal/"
-	postfixID  = "postfix"
-	openldapID = "openldap"
-	gitlabID   = "gitlab"
-	gitlabFile = "/etc/gitlab/gitlab.rb"
+	liveDir      = "/etc/letsencrypt/live/"
+	renewalDir   = "/etc/letsencrypt/renewal/"
+	postfixID    = "postfix"
+	openldapID   = "openldap"
+	gitlabID     = "gitlab"
+	gitlabFile   = "/etc/gitlab/gitlab.rb"
+	strongswanID = "strongswan"
 )
 
 // moves are the blockers that go away when the files are in a directory of
@@ -115,7 +116,7 @@ func Build(inventory workerchan.InventoryResult) []Plan {
 		jobs := jobsOf(s)
 		uids, gids := owners(s, jobs)
 		for _, j := range jobs {
-			p := Plan{Service: s.ID, Label: s.Label, Unit: s.Unit, Certificate: j.use.Certificate, Key: j.use.Key, Chain: j.use.Chain,
+			p := Plan{Service: s.ID, Label: s.Label, Unit: j.found.Unit, Certificate: j.use.Certificate, Key: j.use.Key, Chain: j.use.Chain,
 				Convert: j.use.Layout == linuxservices.LayoutJKS, Steps: []Step{}}
 			for _, c := range inventory.Certificates {
 				if j.use.Fingerprint != "" && c.Fingerprint == j.use.Fingerprint && !c.NotAfter.IsZero() {
@@ -160,10 +161,16 @@ func jobsOf(s workerchan.LinuxService) []*job {
 			u.Layout = linuxservices.LayoutPEM
 		}
 		i := slices.IndexFunc(jobs, func(j *job) bool {
-			return j.use.Certificate == u.Certificate && j.use.Key == u.Key && j.use.Chain == u.Chain
+			return j.use.Certificate == u.Certificate && j.use.Key == u.Key && j.use.Chain == u.Chain && (u.Container != "" || j.use.Unit == u.Unit)
 		})
 		if i < 0 {
-			jobs = append(jobs, &job{service: linuxservices.Lookup(s.ID), found: s, use: u})
+			found := s
+			if u.Container == "" && u.Unit != "" {
+				found.Unit = u.Unit // each configuration file has its own
+			} else if u.Container == "" && slices.Contains(u.Blockers, "unit_missing") {
+				found.Unit = "" // the unit of the service belongs to another file
+			}
+			jobs = append(jobs, &job{service: linuxservices.Lookup(s.ID), found: found, use: u})
 			i = len(jobs) - 1
 		}
 		if !slices.ContainsFunc(jobs[i].places, func(p workerchan.LinuxServiceUse) bool { return p.Config == u.Config && p.Line == u.Line }) {
@@ -179,7 +186,7 @@ func jobsOf(s workerchan.LinuxService) []*job {
 	// The names do not depend on the order of the report.
 	named := slices.Clone(jobs)
 	slices.SortFunc(named, func(a, b *job) int {
-		return strings.Compare(a.use.Certificate+"\n"+a.use.Key+"\n"+a.use.Chain, b.use.Certificate+"\n"+b.use.Key+"\n"+b.use.Chain)
+		return strings.Compare(a.use.Certificate+"\n"+a.use.Key+"\n"+a.use.Chain+"\n"+a.use.Unit, b.use.Certificate+"\n"+b.use.Key+"\n"+b.use.Chain+"\n"+b.use.Unit)
 	})
 	for _, j := range named {
 		if j.refused = j.refusal(); j.refused == "" {
@@ -202,6 +209,8 @@ func (j *job) refusal() string {
 	switch {
 	case s == nil || s.Refusal("") != "" || s.Delivery.Container != (u.Container != ""):
 		return "The agent does not deliver to this service."
+	case s.ID == strongswanID:
+		return "strongSwan reads private keys only from its own directories, so these steps cannot move the files. If the path contains a symbolic link, replace it with a copy of the file, then inspect the host again."
 	case s.Delivery.Container && len(j.containers()) != len(j.places):
 		return "The name of a container does not fit a grant, so the agent cannot restart it."
 	case s.Delivery.Container && j.keystore():
@@ -680,11 +689,16 @@ func (j *job) grants(dir string, uids, gids []int) []Command {
 	}
 	keystore := j.use.Layout == linuxservices.LayoutJKS
 	if keystore || slices.Contains(j.use.Blockers, "unit_not_allowed") {
+		text := ""
 		unit := []string{"vernimp-agent", "allow", "--service", j.found.ID, "--unit", j.found.Unit}
 		if keystore || j.use.Kind == linuxbinding.PFXUnit {
 			unit = append(unit, "--profile", linuxbinding.PFXUnit)
 		}
-		out = append(out, Command{Command: sudo(unit...)})
+		if effect := j.service.Delivery.Confirm; effect != "" {
+			unit = append(unit, "--action", j.service.Delivery.Action)
+			text = "Every delivery then needs a " + j.service.Delivery.Action + ", which " + effect + ". Run this command only if that is acceptable."
+		}
+		out = append(out, Command{Text: text, Command: sudo(unit...)})
 	}
 	return out
 }
@@ -698,11 +712,21 @@ func lineage(name string) string {
 	return ""
 }
 
+// retireStep says when the previous files are no longer the way back. Without
+// a live check only a person can tell.
+func (j *job) retireStep() Step {
+	if j.service.Delivery.Unchecked() {
+		return Step{Title: "After the first delivery, check the service and stop the previous renewal",
+			Text: "VERNIMP cannot see which certificate this service uses. Connect a client after the first delivery and check the certificate there. Until then, the previous files and their renewal are the way back. If a script or another client renews the previous files, stop it for this certificate."}
+	}
+	return Step{Title: "After the first verified delivery, stop the previous renewal",
+		Text: "Wait until the live check in VERNIMP has verified the first delivery. Until then, the previous files and their renewal are the way back. If a script or another client renews the previous files, stop it for this certificate."}
+}
+
 // retire ends the previous renewal. It comes last, because the previous client
 // is the way back until a delivery is verified.
 func (j *job) retire(report *workerchan.LinuxServices) Step {
-	step := Step{Title: "After the first verified delivery, stop the previous renewal",
-		Text: "Wait until the live check in VERNIMP has verified the first delivery. Until then, the previous files and their renewal are the way back. If a script or another client renews the previous files, stop it for this certificate."}
+	step := j.retireStep()
 	name := lineage(j.use.Certificate)
 	if name == "" {
 		name = lineage(j.use.Key)

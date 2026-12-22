@@ -4,7 +4,7 @@ The Linux agent reads the configuration of the services below and reports which 
 
 ## See the services of a host
 
-Open **Hosts**, choose the host and choose **Inspect host**. **Services with certificates** shows each service, its systemd unit, the certificate file, the configuration file and line, and what a delivery would do. If something is missing, the row says what it is. **Commands for the host** lists the exact `vernimp-agent allow` commands for a root administrator. A service that VERNIMP cannot check over the network has no commands.
+Open **Hosts**, choose the host and choose **Inspect host**. **Services with certificates** shows each service, its systemd unit, the certificate file, the configuration file and line, and what a delivery would do. If something is missing, the row says what it is. **Commands for the host** lists the exact `vernimp-agent allow` commands for a root administrator. A service that VERNIMP does not activate has no commands. For a service that it activates without a live check, see [Services without a live check](#services-without-a-live-check).
 
 On the host, the same list is available offline:
 
@@ -28,7 +28,7 @@ sudo vernimp-agent allow --path /etc/web-tls
 sudo vernimp-agent allow --service nginx --unit nginx.service
 ```
 
-`--service` sets the profile, the action and the configuration test from the table. The test is used only if its program and the configuration file it names exist on the host. `--unit` can be left out if one loaded unit matches. If the table names one unit after **only**, `--service` accepts no other unit of that service. A service with **Reported only** in the table cannot be allowed with `--service`. Add `--action restart` or `--action reload` to change the action. For a PKCS#12 file, add `--profile pkcs12_unit`. For a service that is not in the table, use `--unit` with `--profile generic_unit` and your own test command, as in [Local delivery scope](README.md#local-delivery-scope).
+`--service` sets the profile, the action and the configuration test from the table. The test is used only if its program and the configuration file it names exist on the host. `--unit` can be left out if one loaded unit matches. If the table names one unit after **only**, `--service` accepts no other unit of that service. A service with **Reported only** in the table cannot be allowed with `--service`. Add `--action restart` or `--action reload` to change the action. Where the table says **Must be named when it is allowed**, the command needs `--action restart`. For a PKCS#12 file, add `--profile pkcs12_unit`. For a service that is not in the table, use `--unit` with `--profile generic_unit` and your own test command, as in [Local delivery scope](README.md#local-delivery-scope).
 
 ## What the agent reads
 
@@ -49,12 +49,13 @@ The agent writes the new files, runs the test in the table and then reloads or r
 
 - **Test fails:** the previous files are restored. The service is not touched.
 - **Reload or restart fails:** the previous files are restored and the unit is activated once more. The delivery ends with `linux_activation_failed`. If the second activation fails too, the host holds further writes as `linux_activation_unknown`.
+- **Restart without a live check:** success of the restart alone does not count. The unit must also keep running, see [Services without a live check](#services-without-a-live-check).
 - **The report of that failure is lost:** the agent keeps the failure in its state directory and answers a repeated delivery of the same certificate to the same binding with `linux_activation_failed`. It does not write or activate again until the server has confirmed a report. A retry after that is a new attempt.
 - **Read during an activation:** the agent answers `linux_activation_unknown`, because the files do not show what the service runs with.
 - **Unit is running** in the test column means that the service has no command that tests its configuration without starting it. The agent then checks only that the unit runs. A wrong file shows up at the reload or restart.
 - **A restart interrupts connections.** Restarting `docker.service` also stops containers unless live restore is enabled.
 
-Only the live check from the VERNIMP server verifies a delivery. Where the table shows **None**, VERNIMP cannot check the service. A failed check can trigger a rollback, which restarts the service again. The console, `vernimp-agent services` and `allow --service` therefore offer no delivery that activates it. [MySQL and MariaDB](#mysql-and-mariadb) are in this group. The same applies to the certificates that Elasticsearch and OpenSearch use between their nodes. To install only the files for such a service, use **Linux PEM certificate and key files** and restart the service yourself.
+Only the live check from the VERNIMP server verifies a delivery. Where the table shows **None**, VERNIMP cannot check the service. For the services with **never verified** in the table, a delivery is still possible, see [Services without a live check](#services-without-a-live-check). For the others, the console, `vernimp-agent services` and `allow --service` offer no delivery that activates the service. [MySQL and MariaDB](#mysql-and-mariadb) are in this group. The same applies to the certificates that Elasticsearch and OpenSearch use between their nodes. To install only the files for such a service, use **Linux PEM certificate and key files** and restart the service yourself.
 
 These files are reported, but a delivery needs a change on the host first. [Prepare a service on the host](#prepare-a-service-on-the-host) has the steps.
 
@@ -286,7 +287,7 @@ If a check refuses the container, the previous files are restored, nothing is re
 
 #### After an agent rollback
 
-An earlier agent does not know the grants for containers and for GitLab. They have their own entry in `/etc/vernimp-agent/config.json`, which earlier agents ignore. The unit is then not allowed, and a delivery ends with `unit_not_allowed`. All other grants keep working. If an earlier agent changes the file, for example with `allow` or an agent update, these grants are lost. Allow them again after the next update.
+An earlier agent does not know the grants for containers, for GitLab and for [services without a live check](#services-without-a-live-check). They have their own entry in `/etc/vernimp-agent/config.json`, which earlier agents ignore. The unit is then not allowed, and a delivery ends with `unit_not_allowed`. All other grants keep working. If an earlier agent changes the file, for example with `allow` or an agent update, these grants are lost. Allow them again after the next update.
 
 ### Harbor
 
@@ -299,6 +300,93 @@ There is no automatic way, for these reasons:
 - `prepare` starts a privileged container that mounts the whole host. A fixed command of the agent should not do that.
 - Harbor can take longer to start than the 30 seconds that the root service of the agent has.
 - Only the container `nginx` presents the certificate, and restarting it alone would be quick. It reads copies below the data directory of Harbor, which the next `prepare` replaces with the files from `harbor.yml`. VERNIMP therefore offers no delivery to these copies.
+
+### Services without a live check
+
+Some services show their certificate only inside their own protocol, to a caller with an account or a key. VERNIMP has neither, so it cannot see which certificate they use. A delivery to such a service works as for every other service, with these differences:
+
+- **It is never verified.** The binding has no endpoint. The delivery ends with **Delivered, never verified**: the files are on the host, the agent read them back, and the reload or restart succeeded. After a restart, the unit also kept running. That does not prove that the service uses the new certificate. Connect a client after the delivery and check the certificate there.
+- **After a restart, the agent checks that the service stays up.** It waits 8 seconds and then asks systemd whether the unit still runs in the same start. A start that systemd made on its own in the meantime counts as an end. This needs systemd 235 or later. With an older one, a delivery after which the unit runs ends as `linux_activation_unknown`. If the unit was down before and systemd has already restarted it, the agent first runs `systemctl reset-failed` for it. This clears its restart counter, its failed state and its start limit. A unit of type `oneshot` has no process to follow, so the exit status of its command counts. OpenVPN, for example, reports that it is ready before it loads the certificate, and ends only then. If the unit did not stay up, the agent restores the previous files, restarts the unit once more and checks it in the same way.
+  - The unit runs again with the previous files: the delivery ends with `linux_activation_failed`.
+  - The unit does not stay up with the previous files either, or systemd does not give a clear answer: the host holds further writes as `linux_activation_unknown`.
+  - The unit was already down before the delivery and stays down: the delivery ends with `linux_activation_failed`, without a hold. The files are the previous ones again.
+- **After that, there is no automatic way back.** VERNIMP does not notice a service that ends later, or clients that refuse the certificate. A rollback by hand restores the previous files and restarts the service again.
+- **A reload has no such check.** It keeps the process, so a running service says nothing about the new certificate. This applies to strongSwan.
+- **It needs a grant of its own.** `allow --service` sets the profile `unchecked_unit`. A grant with another profile does not count, and an earlier agent ignores this one, see [After an agent rollback](#after-an-agent-rollback).
+- **A restart that interrupts users must be named.** Without `--action restart`, the command stops and says what the restart does. Another action than the one in the table is refused, also with `allow --unit`.
+- **The server must know these services.** Update the server before you allow the unit. An older server does not list it, see [Update the server before the agents](../RUNBOOK.md#update-the-server-before-the-agents).
+
+Only PEM files are covered. A PKCS#12 file of these services is reported without a delivery.
+
+To choose the time of each restart yourself, do not allow the unit. Allow only the directory, use a binding for **Linux PEM certificate and key files** and restart the service after the delivery. Until then, it keeps the previous certificate, and VERNIMP does not see that.
+
+### OpenVPN
+
+VERNIMP delivers to OpenVPN servers. A configuration counts as a server if it contains `server`, `server-bridge`, `tls-server` or `mode server`. The certificates of clients on the same host are not listed.
+
+Each configuration file is an instance with a systemd unit of its own: `/etc/openvpn/server/site.conf` belongs to `openvpn-server@site.service`, and `/etc/openvpn/site.conf` to `openvpn@site.service`. If the file name contains a space or another character that a unit name cannot have, the agent reports the certificate without a unit and offers no delivery. Rename the file first. Allow each instance separately:
+
+```sh
+sudo vernimp-agent allow --path /etc/openvpn/tls
+sudo vernimp-agent allow --service openvpn --unit openvpn-server@site.service --action restart
+```
+
+- **Every delivery ends the connections of all users of this instance**, also at each renewal. Clients connect again on their own if they are configured that way. Users with a one-time password have to sign in again. OpenVPN has no way to load a new certificate that keeps all connections. `SIGHUP` closes them too, and after `SIGUSR1` the process can lack the right to read the key.
+- **There is no test.** OpenVPN has no command that tests a configuration without starting it. If the instance does not start with the new files, or ends within the 8 seconds after the restart, the agent restores the previous files and restarts it once more. A key that does not fit or a file that cannot be read shows up this way.
+- **Two instances with the same files**, for example one for UDP and one for TCP: a delivery restarts only the instance of the binding. The console names the other one. Restart it yourself.
+- **Clients check the issuer.** The `ca` file of each client must contain the issuer of the new certificate, and `verify-x509-name` must still match. Do not change to another CA before the clients know it.
+- **The delivered key has no password.** If the configuration contains `askpass`, it is no longer needed.
+- Certificates inside the configuration (`<cert>`, `<pkcs12>`), further files (`config`) and a changed working directory (`cd`) are reported as not read. A certificate from a token (`pkcs11-id`) is not listed.
+
+### strongSwan
+
+VERNIMP delivers to strongSwan 5.8 or later with `swanctl.conf`. The older `ipsec.conf` and its unit `strongswan-starter.service` are not supported. In versions before 5.8, `strongswan.service` is that older service. Do not allow it there.
+
+```sh
+sudo vernimp-agent allow --path /etc/swanctl/x509
+sudo vernimp-agent allow --path /etc/swanctl/private
+sudo vernimp-agent allow --service strongswan --unit strongswan.service
+```
+
+- **A delivery reloads the service.** A restart would end all tunnels, so `--action restart` is refused. Existing tunnels keep running with the previous certificate until they authenticate again. New tunnels use the new one.
+- **A successful reload does not prove that the certificate is in use.** strongSwan reports a connection that it cannot load, but it skips a certificate or key that it cannot load and still reports success. Run `sudo swanctl --list-certs` after the delivery. The new certificate must be listed with **has private key**.
+- **The key is named only if there is no doubt.** strongSwan loads every key in its directories and picks the right one by its content. The agent does not open keys. It names the key if there is exactly one key file, one certificate in the configuration, no password for a key and no token. Otherwise, enter the path of the key in the binding yourself. The agent refuses a key file that does not belong to the current certificate.
+- **The delivered key has no password.** If `secrets` contains a password for the file, remove that section.
+- **Put intermediate certificates into `x509ca`, one per file.** From the file that `certs` names, strongSwan loads only the first certificate. VERNIMP does not write to `x509ca`. If the CA changes its intermediate certificate, add the new one yourself.
+- **Peers check the issuer and the identity.** Each peer must trust the issuer, and the `id` of the connection must be in the new certificate.
+- **Keys stay in the directories of strongSwan.** It does not load a key from another place, so **Steps for the host…** are not offered. Replace a symbolic link in `x509` or `private` with a copy of the file.
+- Certificates on a token and those of `ipsec.conf` are reported as not read. Shared secrets, passwords and PINs in `swanctl.conf` stay on the host.
+
+### FreeRADIUS
+
+FreeRADIUS shows its certificate only inside EAP, to a device that signs in through an access point or switch. The agent finds the files in every `tls-config` and `tls` section, also those for RADIUS over TLS.
+
+```sh
+sudo vernimp-agent allow --path /etc/freeradius-tls
+sudo vernimp-agent allow --service freeradius --unit freeradius.service --action restart
+```
+
+- **Use a directory outside `/etc/freeradius`.** On Debian and Ubuntu, that directory belongs to the user `freerad`. The agent accepts a directory only if it and every directory above it belong to root, so a delivery below `/etc/freeradius` ends with `path_not_allowed`. **Steps for the host…** creates `/etc/freeradius-tls` and changes the configuration.
+- **The configuration is tested first.** Without `freeradius` or `radiusd` on the host, the command `allow` refuses. The test runs `freeradius -C` as the user of the service, `freerad` or `radiusd`. It loads all modules with the new files and ends. If it fails, the previous files are restored and the service keeps running. The units from the FreeRADIUS project run the same check before each start. Some distributions run it as root there, which does not notice a key that the service cannot read. The test of the agent does.
+- **The test uses the standard configuration directory.** Options in `FREERADIUS_OPTIONS`, for example another directory, are not passed to it.
+- **The user of the service must be able to read the key.** The agent sets the owner, group and mode in the binding. **Manage with VERNIMP** fills in those of the current file. Without them, the key belongs to root with mode `0600`. The service then cannot read it, and the test fails.
+- **A restart stops sign-ins to the network for a moment.** Devices that are already connected stay connected until they have to sign in again. A reload is not enough, because the EAP module keeps the previous certificate.
+- **Devices check this certificate.** If they trust only a certain CA or server name, the new certificate must match, or they lose access. Before a change of the CA, distribute the new CA to the devices. Sign in with a test device after each delivery.
+- **The delivered key has no password.** `private_key_password` is no longer needed. It and the shared secrets of the clients stay on the host.
+- PacketFence has a FreeRADIUS of its own. Use its connection type under **Consumers**.
+
+### 389 Directory Server
+
+The agent finds every instance with `nsslapd-security: on` in its `dse.ldif` and reports its unit, for example `dirsrv@example.service`, its LDAPS port and its certificate database. It does not read the database, so the row has no names and no expiry date.
+
+To get expiry warnings, an administrator chooses **Monitor expiry…** beside the instance. The dialog has the name, the port and LDAPS filled in. VERNIMP then reads the certificate from the running server. This also shows whether the server uses a new certificate after an import. For StartTLS on port 389, choose that protocol in the dialog and change the port. The address must be in the allowed ranges under **Discovery → Sources**.
+
+VERNIMP does not deliver to 389 Directory Server, for these reasons:
+
+- The certificate and key are entries in an NSS database that also holds other certificates and keys. Replacing files is not enough. A delivery needs `pk12util` and `certutil`, which are not on every host, and the password of the database.
+- A failed import must be undone inside the same database without losing changes that others made in the meantime. The agent has no tested way to do that.
+
+Import a new certificate with the tools of 389 Directory Server, then restart the instance. `sudo dsctl example tls import-server-key-cert CERTIFICATE KEY` imports both for the instance `example`. Add `--nickname` if its certificate is not called `Server-Cert`. The file must contain one certificate only. Import intermediate certificates with `dsctl example tls import-ca`. Passwords in `dse.ldif` stay on the host.
 
 ### Zabbix
 
@@ -324,11 +412,8 @@ VERNIMP reports the certificates of these services, but offers no delivery that 
 
 | Service | ID | Why | What you can do today | Planned |
 | --- | --- | --- | --- | --- |
-| 389 Directory Server | `389ds` | The certificate is in an NSS database | Import the certificate with the tools of 389 Directory Server | Planned for later, if a safe way back can be built |
-| FreeRADIUS | `freeradius` | No live check. The certificate is sent inside EAP over RADIUS | Deliver the files, then restart the service yourself | Planned: a check with VERNIMP as a RADIUS client |
+| 389 Directory Server | `389ds` | The certificate is in an NSS database, see [above](#389-directory-server) | Choose **Monitor expiry…** beside it, and import the certificate with the tools of 389 Directory Server | Planned for later, if a safe way back can be built |
 | PacketFence | `packetfence` | Has its own connection type | Add it under **Consumers** as PacketFence | Not planned for the agent |
-| OpenVPN | `openvpn` | No live check. TLS runs inside the control channel of OpenVPN | Deliver the files, then restart the instance yourself. This ends its connections | Planned: a check of the control channel |
-| strongSwan | `strongswan` | No live check. IKEv2 sends the certificate encrypted | Deliver the files, then load them yourself with `sudo swanctl --load-all` | Planned only for setups in which the server sends its certificate first |
 | MySQL or MariaDB | `mysql` | No live check. The server blocks an address after connections without a sign-in, see [above](#mysql-and-mariadb) | Deliver the files, then load them with a statement or restart the service yourself | Not planned without an account for the check |
 | Icinga 2 | `icinga2` | The service has its own CA and renews these certificates itself | Nothing is needed. Icinga Web is covered through nginx or Apache | Not planned |
 | Harbor | `harbor` | Its `prepare` script copies the certificate, and all of Harbor restarts, see [above](#harbor) | Deliver the files that `harbor.yml` names, then follow **Steps for the host…** after each delivery | Not planned |
@@ -366,12 +451,12 @@ The locations are those of the upstream projects and of the packages for Debian,
 | [ProFTPD](https://github.com/proftpd/proftpd/blob/master/doc/contrib/mod_tls.html) | `proftpd` | `proftpd.service` | `/etc/proftpd/proftpd.conf`, `/etc/proftpd.conf` | Restart | `/usr/sbin/proftpd -t` | FTP with TLS, 21 |
 | [vsftpd](https://security.appspot.com/vsftpd/vsftpd_conf.html) | `vsftpd` | `vsftpd.service`, `vsftpd@*.service` | `/etc/vsftpd.conf`, `/etc/vsftpd/vsftpd.conf` | Restart | Unit is running | FTP with TLS, 21 |
 | [OpenLDAP](https://www.openldap.org/software/man.cgi?query=slapd-config&format=html) | `openldap` | `slapd.service`, `slapd-ltb.service` | `/etc/ldap/slapd.d/cn=config.ldif`, `/etc/openldap/slapd.d/cn=config.ldif`, `/etc/ldap/slapd.conf`, `/etc/openldap/slapd.conf` | Restart | `/usr/sbin/slaptest -u` | TLS, 636 |
-| [389 Directory Server](https://www.port389.org/docs/389ds/howto/howto-ssl.html) | `389ds` | `dirsrv@*.service` | `/etc/dirsrv/slapd-*/cert9.db` | Reported only. The files are an NSS database |  |  |
+| [389 Directory Server](https://www.port389.org/docs/389ds/howto/howto-ssl.html) | `389ds` | `dirsrv@*.service` | `/etc/dirsrv/slapd-*/dse.ldif` | Reported only. The files are an NSS database |  |  |
 | [Samba AD DC](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html) | `samba` | `samba-ad-dc.service`, `samba.service` | `/etc/samba/smb.conf` | Restart | `/usr/bin/testparm -s` | TLS, 636 |
-| [FreeRADIUS](https://github.com/FreeRADIUS/freeradius-server/blob/v3.2.x/raddb/mods-available/eap) | `freeradius` | `freeradius.service`, `radiusd.service` | `/etc/freeradius/3.0/radiusd.conf`, `/etc/freeradius/radiusd.conf`, `/etc/raddb/radiusd.conf` | Reported only. No live check |  | None |
+| [FreeRADIUS](https://github.com/FreeRADIUS/freeradius-server/blob/v3.2.x/raddb/mods-available/eap) | `freeradius` | `freeradius.service`, `radiusd.service` | `/etc/freeradius/3.0/radiusd.conf`, `/etc/freeradius/radiusd.conf`, `/etc/raddb/radiusd.conf` | Restart, never verified. Must be named when it is allowed | `/usr/sbin/runuser -u freerad -- /usr/sbin/freeradius -C -lstdout`, `/usr/sbin/runuser -u radiusd -- /usr/sbin/radiusd -C -lstdout` | None |
 | [PacketFence](https://www.packetfence.org/doc/PacketFence_Installation_Guide.html) | `packetfence` | `packetfence-config.service`, `packetfence-httpd.admin_dispatcher.service` | `/usr/local/pf/conf/ssl/server.pem`, `/usr/local/pf/raddb/certs/server.crt` | Reported only. Use its own connection type |  |  |
-| [OpenVPN](https://openvpn.net/community-resources/reference-manual-for-openvpn-2-6/) | `openvpn` | `openvpn-server@*.service`, `openvpn@*.service` | `/etc/openvpn/server/*.conf`, `/etc/openvpn/*.conf` | Reported only. No live check |  | None |
-| [strongSwan](https://docs.strongswan.org/docs/latest/swanctl/swanctlConf.html) | `strongswan` | `strongswan.service`, `strongswan-starter.service`, `strongswan-swanctl.service` | `/etc/swanctl/swanctl.conf`, `/etc/strongswan/swanctl/swanctl.conf` | Reported only. No live check |  | None |
+| [OpenVPN](https://openvpn.net/community-resources/reference-manual-for-openvpn-2-6/) | `openvpn` | `openvpn-server@*.service`, `openvpn@*.service` | `/etc/openvpn/server/*.conf`, `/etc/openvpn/*.conf` | Restart, never verified. Must be named when it is allowed | Unit is running | None |
+| [strongSwan](https://docs.strongswan.org/docs/latest/swanctl/swanctlConf.html) | `strongswan` | `strongswan.service`, `strongswan-starter.service`, `strongswan-swanctl.service` | `/etc/swanctl/swanctl.conf`, `/etc/strongswan/swanctl/swanctl.conf` | Reload, only `strongswan.service`, `strongswan-swanctl.service`, never verified | Unit is running | None |
 | [coturn](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf) | `coturn` | `coturn.service`, `turnserver.service` | `/etc/turnserver.conf`, `/etc/coturn/turnserver.conf`, command line of the unit | Restart | Unit is running | TLS, 5349 |
 | [Asterisk or FreePBX](https://github.com/asterisk/asterisk/blob/master/configs/samples/pjsip.conf.sample) | `asterisk` | `asterisk.service`, `freepbx.service` | `/etc/asterisk/pjsip.conf`, `/etc/asterisk/http.conf`, `/etc/asterisk/sip.conf` | Restart | Unit is running | TLS, 5061 |
 | [CUPS](https://www.cups.org/doc/encryption.html) | `cups` | `cups.service` | `/etc/cups/ssl/*.crt` | Restart | `/usr/sbin/cupsd -t` | TLS, 631 |

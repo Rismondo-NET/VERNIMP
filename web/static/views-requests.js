@@ -254,9 +254,10 @@
   // A tray link selects a machine. Access is still determined by the session.
   // What was asked for is kept through every step: it is shown, never silently replaced.
   const platformOf = (details) => details.linux ? 'linux' : details.agent_version || details.windows_payload_version || details.agent_platform === 'windows' ? 'windows' : 'unknown';
-  // Linux units for PKCS#12 and OpenClaw exist only where a root administrator allowed them on the host.
+  // Linux units for PKCS#12, OpenClaw and services without a live check exist only where a root administrator allowed them on the host.
   const linuxAllowed = (kind, details) => kind.kind === 'pkcs12_unit' ? !!details.linux?.pkcs12_units?.some((u) => details.linux.units?.includes(u))
-    : kind.kind === 'openclaw_gateway' ? !!details.linux?.openclaw_units?.some((u) => details.linux.units?.includes(u)) : true;
+    : kind.kind === 'openclaw_gateway' ? !!details.linux?.openclaw_units?.some((u) => details.linux.units?.includes(u))
+    : kind.kind === 'unchecked_unit' ? !!details.linux?.unchecked_units?.some((u) => details.linux.units?.includes(u)) : true;
 
   /**
    * The requested destination against what this host offers: available (and confirmed or not), not found

@@ -76,6 +76,7 @@ type Use struct {
 	Port      int
 	Container string     // name to show
 	Origin    *Container // set if a container reads the files
+	Unit      string     // the unit of this configuration file, if each file has its own
 }
 
 // Found is what the inspection learned about one service.
@@ -156,7 +157,13 @@ func inspect(ctx context.Context, files *Reader, service *Service, units []Unit)
 		if service.Relative == "" || s.base == "" {
 			s.base = path.Dir(name)
 		}
-		s.load(name, 0, 0)
+		g := 0
+		if service.Each {
+			if g = s.newGroup(0, "", nil); g < 0 {
+				break
+			}
+		}
+		s.load(name, g, 0)
 	}
 	s.follow()
 	if service.Extract != nil {
@@ -740,6 +747,15 @@ func (s *scan) apply(rule Rule) {
 		if skip := skipOf(g); len(skip) > 0 && !isOff(skip[0].values[0]) {
 			continue
 		}
+		if rule.Serves != nil && !rule.Serves(func(name string) (string, bool) {
+			i := slices.IndexFunc(byGroup[g], func(x setting) bool { return x.matches(name) })
+			if i < 0 || len(byGroup[g][i].values) == 0 {
+				return "", i >= 0
+			}
+			return byGroup[g][i].values[0], true
+		}) {
+			continue
+		}
 		names, port := s.context(namesOf(g), portsOf(g), g, rule)
 		for i, c := range certs {
 			any = true
@@ -837,8 +853,11 @@ func validName(name string) bool {
 }
 
 func (s *scan) append(u Use) {
+	if s.service.UnitOf != nil && u.Config != "" {
+		u.Unit = s.service.UnitOf(u.Config)
+	}
 	for i, old := range s.uses {
-		if old.Cert == u.Cert && old.Key == u.Key && old.Chain == u.Chain && old.State == u.State && old.Container == u.Container && (old.Origin == nil || *old.Origin == *u.Origin) {
+		if old.Cert == u.Cert && old.Key == u.Key && old.Chain == u.Chain && old.State == u.State && old.Unit == u.Unit && old.Container == u.Container && (old.Origin == nil || *old.Origin == *u.Origin) {
 			// The same files in several server blocks are one place.
 			for _, name := range u.Names {
 				if len(old.Names) < 4 && !slices.Contains(old.Names, name) {

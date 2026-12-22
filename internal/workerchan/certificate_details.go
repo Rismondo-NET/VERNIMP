@@ -11,7 +11,12 @@ import (
 )
 
 // WorkerFeatures is the feature list every worker response advertises.
-const WorkerFeatures = "shared-binding, failure-reason, failure-detail, binding-discovery, extended-discovery"
+const WorkerFeatures = "shared-binding, failure-reason, failure-detail, binding-discovery, extended-discovery, " + UncheckedUnitsFeature
+
+// UncheckedUnitsFeature says that the server knows Linux units without a live
+// check. An agent offers them only to such a server, because an older one
+// refuses the whole poll.
+const UncheckedUnitsFeature = "unchecked-units"
 
 // CertificateDetailsFeature asks for display names in one inventory report.
 // The server adds it to Vernimp-Worker-Features only on the poll response that

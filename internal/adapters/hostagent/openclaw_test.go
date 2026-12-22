@@ -58,3 +58,33 @@ func TestOpenClawGatewayNeedsLiveEndpointAndExactLocalScope(t *testing.T) {
 		t.Fatal("a host without a Linux scope was accepted")
 	}
 }
+
+// VERNIMP cannot see the certificate of a VPN or RADIUS server, so the binding
+// takes no endpoint and can never be verified.
+func TestUncheckedServiceTakesNoEndpointAndNeedsItsOwnGrant(t *testing.T) {
+	t.Parallel()
+	a := New()
+	b := adapters.Binding{Kind: linuxbinding.Unchecked, Params: map[string]string{"unit": "openvpn-server@site.service", "fullchain_path": "/tls/vpn.pem", "key_path": "/tls/vpn.key"}}
+	k, ok := a.Manifest().BindingKind(b.Kind)
+	if !ok || !k.ReadBackOnly || k.EndpointFromTarget || k.CertificateStore || k.AgentPlatform != "linux" || a.CheckBinding(b) != nil {
+		t.Fatalf("manifest: %+v", k)
+	}
+	for _, other := range a.Manifest().BindingKinds {
+		if other.AgentPlatform == "linux" && other.ReadBackOnly != (other.Kind == linuxbinding.Unchecked) {
+			t.Errorf("%s: read back only is %t", other.Kind, other.ReadBackOnly)
+		}
+	}
+	scope := &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/tls"}, Units: []string{"openvpn-server@site.service"}}
+	target := adapters.Target{ConnectionID: "connection", External: serviceTransport{host: workerchan.Host{Linux: scope}}}
+	if a.CheckTargetBinding(t.Context(), target, b) == nil {
+		t.Fatal("a grant for another profile was enough")
+	}
+	scope.UncheckedUnits = scope.Units
+	if err := a.CheckTargetBinding(t.Context(), target, b); err != nil {
+		t.Fatal(err)
+	}
+	scope.Paths = []string{"/other"}
+	if a.CheckTargetBinding(t.Context(), target, b) == nil {
+		t.Fatal("files outside the reported directories were accepted")
+	}
+}

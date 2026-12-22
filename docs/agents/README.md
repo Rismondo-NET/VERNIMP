@@ -282,7 +282,7 @@ sudo vernimp-agent allow --unit nginx.service --profile nginx
 - A directory grant covers files directly inside it. Add `--recursive` only if the service reads certificate files from subdirectories.
 - A unit reloads by default. Add `--action restart` for a service that must restart.
 - For one of the [services the agent knows](LINUX-SERVICES.md), `sudo vernimp-agent allow --service ID` sets the profile, the action and the test. `sudo vernimp-agent services` lists the services on the host, their certificate files and the commands that are still needed. If the service uses a symbolic link, a reserved directory or a JKS keystore, see [Prepare a service on the host](LINUX-SERVICES.md#prepare-a-service-on-the-host).
-- Supported profiles: `nginx`, `apache`, `haproxy` (with `--haproxy-config PATH`), `generic_unit` (with your own test command after `--`), `pkcs12_unit` and `openclaw_gateway`.
+- Supported profiles: `nginx`, `apache`, `haproxy` (with `--haproxy-config PATH`), `generic_unit` (with your own test command after `--`), `pkcs12_unit`, `openclaw_gateway` and `unchecked_unit`. The last one is for a service whose certificate VERNIMP cannot check over the network, see [Services without a live check](LINUX-SERVICES.md#services-without-a-live-check).
 - For one container, use `sudo vernimp-agent allow --container NAME` for Docker or `--quadlet UNIT` for a Podman Quadlet. A delivery then restarts only that container. [Containers](LINUX-SERVICES.md#containers) has the rules.
 - To withdraw a grant: `sudo vernimp-agent allow --remove --path /etc/web-tls` or `sudo vernimp-agent allow --remove --unit nginx.service`.
 
@@ -693,6 +693,8 @@ The Linux service runs with `ProtectSystem=strict`, `NoNewPrivileges` and a syst
 
 **Hosts → Agent updates** shows the running version, the version the server carries and the host's update policy: **Automatic**, **Manual** or **Off**. A manual update needs a single-use approval that names the host, the version and the SHA-256.
 
+Update the server before the agents. An older server can refuse what a newer agent sends, see [Update the server before the agents](../RUNBOOK.md#update-the-server-before-the-agents).
+
 The agent downloads the new executable over its own connection and checks the digest. A watchdog then restarts the agent and waits up to ten minutes for an authenticated contact from the new version. If none arrives, the watchdog restores the previous executable automatically. Identity, journal and mode stay as they were.
 
 On Linux, a root user must also allow each update locally with the version and SHA-256 taken from a release record you trust:
@@ -707,7 +709,7 @@ sudo vernimp-agent allow --update-sha256 HEX --update-version 1.2.3
 
 - **A failed agent update** rolls back by itself, as described above. A digest that was rolled back is not offered again without a specific manual approval.
 - **A failed configuration test on Linux** restores the previous files before any reload.
-- **A failed reload or restart on Linux** restores the previous files and activates the unit once more. The delivery then ends with `linux_activation_failed`, and the previous certificate is in use again. Check the unit with `systemctl status` before you retry. The agent does not repeat the failed activation until the server has confirmed its report.
+- **A failed reload or restart on Linux** restores the previous files and activates the unit once more. For a service without a live check, a unit that does not keep running after the restart counts as failed too. The delivery then ends with `linux_activation_failed`, and the previous certificate is in use again. Check the unit with `systemctl status` before you retry. The agent does not repeat the failed activation until the server has confirmed its report.
 - **An approved rollback** puts back the previous certificate set. It changes nothing if the files or binding were changed outside VERNIMP since the last delivery. On Linux the agent then reports `linux_file_set_changed`. On Windows it refuses the rollback.
 - **An interrupted service reload or restart on Linux**, or one that also fails with the previous files, holds further writes as `linux_activation_unknown`. Check the files and the service. For Java, follow [Java recovery](#recover-a-java-keystore). To restore a pending activation, `sudo vernimp-agent recover-files` stops the agent and restores only files that still match the recorded change. Files absent before delivery are removed. Check that the restored configuration is usable before reloading or restarting the service yourself. Confirm the served certificate before starting the agent again.
 - **A delivery you want to stop** ends with **Switch to inspect only…** on the host. Nothing else on the host changes.

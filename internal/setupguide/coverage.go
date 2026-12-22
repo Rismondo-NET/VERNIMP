@@ -376,6 +376,7 @@ worker-binding:apache
 worker-binding:haproxy
 worker-binding:generic_unit
 worker-binding:openclaw_gateway
+worker-binding:unchecked_unit
 `},
 	{step: "targets", mode: "embedded", evidence: "editor('connection', 'Add a target connection')", items: `
 adapter:aws-acm

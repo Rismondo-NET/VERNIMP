@@ -2,6 +2,7 @@ package linuxsteps
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path"
 	"regexp"
@@ -253,6 +254,8 @@ func TestStepsNeedCompleteFacts(t *testing.T) {
 		"no unit":          {"nginx", "", "No single systemd unit", func(*workerchan.LinuxServiceUse) {}},
 		"foreign unit":     {"nginx", "sshd.service", "no verified test", func(*workerchan.LinuxServiceUse) {}},
 		"other instance":   {"haproxy", "haproxy@web.service", "no verified test", func(*workerchan.LinuxServiceUse) {}},
+		"no RADIUS unit":   {"freeradius", "", "No single systemd unit", func(*workerchan.LinuxServiceUse) {}},
+		"keys stay":        {"strongswan", "strongswan.service", "reads private keys only from its own directories", func(*workerchan.LinuxServiceUse) {}},
 		"reported only":    {"389ds", "dirsrv@a.service", "does not deliver", func(*workerchan.LinuxServiceUse) {}},
 		"no live check":    {"mysql", "mysql.service", "does not deliver", func(*workerchan.LinuxServiceUse) {}},
 		"container":        {"nginx", "nginx.service", "does not deliver", func(u *workerchan.LinuxServiceUse) { u.Container = "web" }},
@@ -442,5 +445,46 @@ func TestHarborStepsForAPerson(t *testing.T) {
 		if p := harbor(func(u *workerchan.LinuxServiceUse) { u.Config = name }); p.Unavailable == "" || len(p.Steps) != 0 {
 			t.Errorf("steps for %s: %+v", name, p)
 		}
+	}
+}
+
+// Two instances can read the same files. Each has its own unit, and its
+// restart is something the administrator has to accept.
+func TestOpenVPNStepsNameTheInstanceAndTheRestart(t *testing.T) {
+	t.Parallel()
+	instance := func(name string) workerchan.LinuxServiceUse {
+		u := use("/etc/ssl/private/vpn.pem", "/etc/ssl/private/vpn.key", "shared_directory", "unit_not_allowed")
+		u.Config, u.Unit, u.Kind = "/etc/openvpn/server/"+name+".conf", "openvpn-server@"+name+".service", "unchecked_unit"
+		return u
+	}
+	got := plans(t, service("openvpn", "", instance("tcp"), instance("udp")))
+	if len(got) != 2 || got[0].Unit != "openvpn-server@tcp.service" || got[1].Unit != "openvpn-server@udp.service" || got[0].Directory == "" {
+		t.Fatalf("plans: %+v", got)
+	}
+	for i, name := range []string{"tcp", "udp"} {
+		p := got[i]
+		has(t, p, "sudo systemctl restart -- openvpn-server@"+name+".service", "sudo vernimp-agent allow --service openvpn --unit openvpn-server@"+name+".service --action restart")
+		text := ""
+		for _, s := range p.Steps {
+			text += s.Title + " " + s.Text + "\n"
+			for _, c := range s.Commands {
+				text += c.Text + "\n"
+			}
+		}
+		if !strings.Contains(text, "ends the connections of all users") || !strings.Contains(text, "VERNIMP cannot see which certificate this service uses") || strings.Contains(text, "has verified the first delivery") {
+			t.Errorf("text:\n%s", text)
+		}
+	}
+	// A file name that cannot be the name of an instance has no unit. The unit
+	// of the service then belongs to another file.
+	odd := instance("tcp")
+	odd.Config, odd.Unit, odd.Kind, odd.Blockers = "/etc/openvpn/server/my site.conf", "", "", []string{"shared_directory", "unit_missing"}
+	if text := fmt.Sprintf("%+v", plans(t, service("openvpn", "openvpn-server@other.service", odd))); strings.Contains(text, "openvpn-server@") {
+		t.Errorf("steps name the unit of another file:\n%s", text)
+	}
+	keystore := instance("tcp")
+	keystore.Layout, keystore.Key, keystore.KeyFile, keystore.Certificate, keystore.Blockers = "pkcs12", "", nil, "/etc/openvpn/server/vpn.p12", []string{"no_live_check"}
+	if got := plans(t, service("openvpn", "", keystore)); len(got) != 0 {
+		t.Errorf("steps for a file that is only reported: %+v", got)
 	}
 }

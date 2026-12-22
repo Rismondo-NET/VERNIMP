@@ -30,6 +30,16 @@ const linuxJournalctl = "/usr/bin/journalctl"
 const linuxConfigTestPrefix = "vernimp-config-test@"
 const linuxReceiptQuarantineSuffix = ".quarantined"
 
+const (
+	// linuxUnitSettle is how long a restarted unit without a live check has to
+	// keep running. OpenVPN tells systemd that it is ready before it
+	// loads the certificate, and FreeRADIUS and OpenVPN start again 5 seconds
+	// after a failure. The wait covers the failure and that second start.
+	linuxUnitSettle = 8 * time.Second
+	// linuxUnitRead bounds one question to systemd about a unit.
+	linuxUnitRead = 5 * time.Second
+)
+
 var (
 	errLinuxUnit       = errors.New("unit_not_allowed")
 	errLinuxConfigTest = errors.New("linux_config_test_failed")
@@ -37,6 +47,8 @@ var (
 	errLinuxActivation = errors.New("linux_activation_failed")
 	errLinuxDrift      = errors.New("linux_file_set_changed")
 	errLinuxContainer  = errors.New("linux_container_not_ready")
+	// errLinuxEnded is a restart that succeeded for a unit that did not last.
+	errLinuxEnded = errors.New("the unit did not keep running")
 )
 
 type linuxUnit struct {
@@ -56,6 +68,10 @@ type linuxUnit struct {
 // own reports whether loading new files needs a command of this grant. An
 // agent that does not know the command must not act on the unit instead.
 func (u linuxUnit) own() bool { return u.Service != "" || u.Container != nil }
+
+// apart reports a grant that an agent without its meaning must not see: it
+// would refuse the whole configuration, or act on the unit in another way.
+func (u linuxUnit) apart() bool { return u.own() || u.Profile == linuxbinding.Unchecked }
 
 // activateArgs returns the fixed command of the catalogue for a unit that a
 // systemctl action does not fit, or nil.
@@ -267,6 +283,7 @@ func (t linuxTransaction) zero() {
 }
 
 type linuxFiles struct {
+	clock clock.Clock
 	scope linuxScope
 	state string
 	run   func(context.Context, []string) error
@@ -665,8 +682,15 @@ func (s linuxFiles) apply(ctx context.Context, tx linuxTransaction, name string,
 		if err := linuxWriteJSON(s.pending(), tx); err != nil {
 			return errLinuxUnknown
 		}
-		if err := s.run(ctx, linuxActivate(unit, name)); err != nil {
-			return s.undoActivation(ctx, tx, name, unit, err)
+		before := s.before(ctx, name, unit)
+		err := s.run(ctx, linuxActivate(unit, name))
+		if err == nil {
+			// The restart happened. Its result counts, also if the delivery
+			// lease expires in the meantime.
+			err = s.settle(context.WithoutCancel(ctx), name, unit, before)
+		}
+		if err != nil {
+			return s.undoActivation(ctx, tx, name, unit, before.runs() || before.kind == "", err)
 		}
 	}
 	tx.Phase = "applied"
@@ -689,21 +713,172 @@ func linuxActivate(unit linuxUnit, name string) []string {
 	return []string{linuxSystemctl, "--no-ask-password", unit.Action, "--", name}
 }
 
+// watched reports a unit whose restart has to be followed. No live check sees
+// its certificate later, and a successful restart only says that the unit was
+// ready once. A reload keeps the process, so there is nothing to follow.
+func (u linuxUnit) watched() bool {
+	return u.Profile == linuxbinding.Unchecked && u.Action == "restart"
+}
+
+type linuxUnitState struct {
+	kind, active, sub string
+	// restarts counts the starts that systemd made on its own, and every start
+	// has an invocation of its own. systemd before version 235 has no count.
+	restarts, invocation string
+}
+
+func (s linuxFiles) unitState(ctx context.Context, name string) (linuxUnitState, error) {
+	var out linuxUnitState
+	if s.show == nil {
+		return out, errLinuxUnknown
+	}
+	ctx, cancel := clock.WithTimeout(ctx, linuxUnitRead)
+	defer cancel()
+	raw, err := s.show(ctx, []string{linuxSystemctl, "--no-ask-password", "show", "--property=Type,ActiveState,SubState,NRestarts,InvocationID", "--", name})
+	if err != nil {
+		return out, errLinuxUnknown
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		switch field, value, _ := strings.Cut(line, "="); field {
+		case "Type":
+			out.kind = value
+		case "ActiveState":
+			out.active = value
+		case "SubState":
+			out.sub = value
+		case "NRestarts":
+			out.restarts = value
+		case "InvocationID":
+			out.invocation = value
+		}
+	}
+	if out.kind == "" || out.active == "" || out.sub == "" {
+		return out, errLinuxUnknown
+	}
+	return out, nil
+}
+
+// runs reports whether the unit has a running process. A unit that remains
+// active after its processes ended has the state "exited". The command of a
+// oneshot ends by design, and its exit status is the result of the restart.
+func (u linuxUnitState) runs() bool {
+	if u.kind == "oneshot" {
+		return u.active == "active" || u.active == "inactive"
+	}
+	return u.active == "active" && u.sub == "running" || u.active == "reloading" || u.active == "refreshing"
+}
+
+// ended reports a clear answer of systemd that the start has ended. After a
+// restart that succeeded, a unit that is starting is in its next start. A state
+// that is neither this nor running proves nothing.
+func (u linuxUnitState) ended() bool {
+	switch u.active {
+	case "failed", "activating", "deactivating":
+		return true
+	case "inactive":
+		return u.kind != "oneshot"
+	}
+	return u.kind != "oneshot" && u.active == "active" && u.sub == "exited"
+}
+
+// identified reports whether two answers can show that the unit started again
+// between them.
+func (u linuxUnitState) identified() bool {
+	return u.kind == "oneshot" || u.restarts != "" && u.invocation != ""
+}
+
+// before reads a watched unit before its restart. The state stays empty if the
+// unit is not watched or systemd does not answer. A restart sets the count of a
+// running unit to 0. For one that was down, some versions of systemd keep it,
+// and a start that systemd makes on its own could then go unnoticed. That count
+// is therefore reset first.
+func (s linuxFiles) before(ctx context.Context, name string, unit linuxUnit) linuxUnitState {
+	if !unit.watched() {
+		return linuxUnitState{}
+	}
+	state, err := s.unitState(ctx, name)
+	if err != nil {
+		return linuxUnitState{}
+	}
+	if !state.runs() && state.restarts != "" && state.restarts != "0" {
+		// If this fails, settle cannot tell the starts apart and says so.
+		_ = s.run(ctx, []string{linuxSystemctl, "--no-ask-password", "reset-failed", "--", name})
+	}
+	return state
+}
+
+// settle waits after the restart of a watched unit and proves that it still
+// runs in the same start. errLinuxEnded says that it does not. Without a clear
+// answer the result is errLinuxUnknown, never one of the two.
+func (s linuxFiles) settle(ctx context.Context, name string, unit linuxUnit, before linuxUnitState) error {
+	if !unit.watched() {
+		return nil
+	}
+	started, err := s.unitState(ctx, name)
+	if err != nil {
+		return err
+	}
+	if started.ended() {
+		return errLinuxEnded
+	}
+	if !started.runs() || !started.identified() {
+		return errLinuxUnknown
+	}
+	if started.kind != "oneshot" && started.restarts != "0" {
+		if before.kind == "" || !before.runs() && started.restarts == before.restarts {
+			return errLinuxUnknown // the count can be from before the restart
+		}
+		return errLinuxEnded
+	}
+	if s.clock == nil || s.clock.Sleep(ctx, linuxUnitSettle) != nil {
+		return errLinuxUnknown
+	}
+	now, err := s.unitState(ctx, name)
+	if err != nil {
+		return err
+	}
+	switch {
+	case now.ended():
+		return errLinuxEnded
+	case started.kind == "oneshot" && now.runs():
+		return nil
+	case !now.runs() || !now.identified():
+		return errLinuxUnknown
+	case now.restarts != started.restarts || now.invocation != started.invocation:
+		return errLinuxEnded
+	}
+	return nil
+}
+
 // undoActivation puts the previous files back and activates them again when
-// systemd reported the failure itself. Only that second activation settles
-// what the service runs with. Without it, or after an interruption, the
-// pending file stays and the agent holds further writes. The refusal is stored
+// systemd reported the failure itself, or the unit did not last. Only that
+// second activation settles what the service runs with. Without it, or after an
+// interruption, the pending file stays and the agent holds further writes. The refusal is stored
 // before the hold ends, because the lease can end before the report arrives and
 // the server would then offer the same change again.
-func (s linuxFiles) undoActivation(ctx context.Context, tx linuxTransaction, name string, unit linuxUnit, cause error) error {
-	var exit *exec.ExitError
-	if ctx.Err() != nil || !errors.As(cause, &exit) || exit.ExitCode() <= 0 || s.restoreFiles(tx) != nil {
+//
+// A unit that did not run before the change can fail with the previous files
+// as well. Files and unit are then as they were, so no hold is needed.
+func (s linuxFiles) undoActivation(ctx context.Context, tx linuxTransaction, name string, unit linuxUnit, ran bool, cause error) error {
+	refused := func(err error) bool {
+		var exit *exec.ExitError
+		return errors.Is(err, errLinuxEnded) || errors.As(err, &exit) && exit.ExitCode() > 0
+	}
+	if !errors.Is(cause, errLinuxEnded) && ctx.Err() != nil || !refused(cause) || s.restoreFiles(tx) != nil {
 		return errLinuxUnknown
 	}
 	// The lease can end while the service comes back up.
 	ctx, cancel := clock.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 	defer cancel()
-	if s.run(ctx, linuxActivate(unit, name)) != nil || linuxWriteJSON(s.refusal(tx.Binding), linuxRefusal{tx.To}) != nil || linuxRemove(s.pending()) != nil {
+	before := s.before(ctx, name, unit)
+	err := s.run(ctx, linuxActivate(unit, name))
+	if err == nil {
+		err = s.settle(ctx, name, unit, before)
+	}
+	if err != nil && (ran || ctx.Err() != nil || !refused(err)) {
+		return errLinuxUnknown
+	}
+	if linuxWriteJSON(s.refusal(tx.Binding), linuxRefusal{tx.To}) != nil || linuxRemove(s.pending()) != nil {
 		return errLinuxUnknown
 	}
 	return errLinuxActivation

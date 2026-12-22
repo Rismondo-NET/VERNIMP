@@ -19,6 +19,8 @@
   function noCheckYet(d) {
     const stores = storeCount(d);
     if (stores && stores === d.bindings.length) return empty('No live check', 'A certificate store has no live check. The agent reads the store back on the host instead.');
+    if (d.bindings?.length && d.bindings.every(p => model.isUnchecked(p)))
+      return empty('No live check', 'VERNIMP cannot see over the network which certificate this service uses. Connect a client to check it.');
     if (d.bindings?.length && d.bindings.every(p => p.readBackOnly))
       return empty('Read-back only', 'A TLS check cannot confirm this selection. Review the target’s configuration above.');
     return empty('No check yet', stores

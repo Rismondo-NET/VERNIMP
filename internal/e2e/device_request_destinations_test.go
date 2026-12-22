@@ -100,6 +100,11 @@ func TestDeviceRequestDestinationsAreTheOfferedOnesOnBothRoutes(t *testing.T) {
 	profiles.Linux = &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/etc/web-tls"},
 		Units: []string{"tomcat.service"}, PKCS12Units: []string{"tomcat.service"}}
 	requireOffered(t, w, profiles, "auto", "files", "tomcat")
+	// The console offers no request for a unit without a live check.
+	vpn := activeDevice(t, w, s, "vpn.lab.test")
+	vpn.Linux = &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/etc/web-tls"},
+		Units: []string{"openvpn-server@site.service"}, UncheckedUnits: []string{"openvpn-server@site.service"}}
+	requireOffered(t, w, vpn, "auto", "files")
 	empty := activeDevice(t, w, s, "noscope.lab.test")
 	empty.Linux = &linuxbinding.HostScope{Arch: "amd64", Paths: []string{}, Units: []string{}}
 	requireOffered(t, w, empty, "auto")

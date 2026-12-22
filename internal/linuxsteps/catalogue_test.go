@@ -59,7 +59,7 @@ func TestEveryValidReportGetsCompleteSteps(t *testing.T) {
 				}
 			}
 		}
-		if refused := s.Refusal("") != "" && s.ID != harborID || s.ID == "cups" || s.ID == "unifi" || s.ID == "minio"; planned[s.ID] == refused {
+		if refused := s.Refusal("") != "" && s.ID != harborID || s.ID == "cups" || s.ID == "unifi" || s.ID == "minio" || s.ID == strongswanID; planned[s.ID] == refused {
 			t.Errorf("%s: steps were written: %t", s.ID, planned[s.ID])
 		}
 	}

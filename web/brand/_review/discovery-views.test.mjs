@@ -3,12 +3,12 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-function discoveryViews(role, call, configure, hash = '') {
+function discoveryViews(role, call, configure, hash = '', document) {
   const V = {
     views: {}, api: { keyed() {}, isSample: () => false, call }, actions: { register() {} }, app: { session: { user: { role } } },
     pieces: { CHAIN: {} }, causes: { block: (c) => c.code },
   };
-  const ctx = vm.createContext({ window: { Vernimp: V }, URLSearchParams, location: { hash } });
+  const ctx = vm.createContext({ window: { Vernimp: V }, URLSearchParams, location: { hash }, document });
   for (const script of ['ui', 'tables', 'model', 'views-discovery', 'views-monitor']) {
     if (script === 'views-discovery') configure?.(V);
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
@@ -27,6 +27,21 @@ const time = '2021-01-02T01:00:00Z';
 const source = { kind: 'ct_log', id: 'ct1', name: 'Local <CT>', settings: { provider: 'cert_spotter' } };
 const watch = { id: 'w1', domain: 'example.test', sourceId: source.id, intervalSeconds: 3600 };
 const scan = { id: 'job', name: 'Scan', targets: [service.host], ports: [service] };
+
+test('another page can fill in the address to monitor', () => {
+  const actions = {}, forms = [];
+  discoveryViews('admin', undefined, (V) => {
+    V.actions.register = (name, run) => { actions[name] = run; };
+    V.forms = { mount: (host, spec) => forms.push(Object.fromEntries(spec.fields.map((x) => [x.name, x.value]))) };
+    const node = { append() {}, focus() {} };
+    V.ui.openModal = () => node;
+    V.ui.$ = () => node;
+  }, '', { createElement: () => ({}) });
+  actions['monitor-add']({ dataset: { address: 'ldap.example.test:1636', protocol: 'ldaps', name: 'Directory' } });
+  assert.deepEqual([forms[0].address, forms[0].protocol, forms[0].name], ['ldap.example.test:1636', 'ldaps', 'Directory']);
+  actions['monitor-add']({ dataset: { id: '' } });
+  assert.deepEqual([forms[1].address, forms[1].protocol, forms[1].name], ['', 'tls', undefined]);
+});
 
 for (const role of ['viewer', 'operator', 'admin']) {
   test(`${role} sees role-specific discovery, scan and monitor options`, () => {

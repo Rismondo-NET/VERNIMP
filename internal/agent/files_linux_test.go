@@ -4834,6 +4834,401 @@ func TestLinuxServiceWithItsOwnActivation(t *testing.T) {
 	}
 }
 
+// A VPN server shows its certificate to nobody without an account, and its
+// restart ends every connection. The administrator accepts both by name.
+func TestLinuxServiceWithoutLiveCheckNeedsAnExplicitChoice(t *testing.T) {
+	t.Parallel()
+	const name = "openvpn-server@tcp.service"
+	row := linuxservices.Lookup("openvpn")
+	for _, bad := range [][2]string{{"", ""}, {"", "reload"}, {linuxbinding.Generic, "restart"}, {linuxbinding.PFXUnit, "restart"}} {
+		if got, err := linuxServiceGrant(row, name, bad[0], bad[1], nil); err == nil {
+			t.Errorf("%v: accepted as %+v", bad, got)
+		}
+	}
+	if _, err := linuxServiceGrant(row, name, "", "", nil); err == nil || !strings.Contains(err.Error(), "ends the connections of all users") || !strings.Contains(err.Error(), "--action restart") {
+		t.Fatalf("the refusal does not say why: %v", err)
+	}
+	unit, err := linuxServiceGrant(row, name, "", "restart", func([]string) bool { return true })
+	if err != nil || unit.Profile != linuxbinding.Unchecked || unit.Action != "restart" || !slices.Equal(unit.Test, []string{linuxSystemctl, "is-active", "--quiet", "--", name}) {
+		t.Fatalf("%+v, %v", unit, err)
+	}
+
+	d, _ := linuxServiceHost(t)
+	root := d.files.scope.root
+	settings := "server 192.0.2.0 255.255.255.0\ncert /certs/app.pem\nkey /certs/app.key\n"
+	for file, text := range map[string]string{"tcp": settings, "udp": settings, "old": "server 192.0.2.0 255.255.255.0\npkcs12 /certs/old.p12\n"} {
+		file = filepath.Join(root, "/etc/openvpn/server", file+".conf")
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	directoryServer := filepath.Join(root, "/etc/dirsrv/slapd-site")
+	if err := os.MkdirAll(directoryServer, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for file, text := range map[string]string{"cert9.db": "database", "dse.ldif": "dn: cn=config\nnsslapd-rootpw: {PBKDF2}invented\nnsslapd-localhost: ldap.example.test\nnsslapd-security: on\n"} {
+		if err := os.WriteFile(filepath.Join(directoryServer, file), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "/certs/old.p12"), []byte("\x30\x82\x01\x00store"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	show := d.files.show
+	d.files.show = func(ctx context.Context, args []string) ([]byte, error) {
+		if args[2] == "list-units" {
+			return []byte(name + " loaded active running vpn\nopenvpn-server@udp.service loaded active running vpn\n"), nil
+		}
+		if args[2] == "show" && slices.Equal(args[5:], []string{name, "openvpn-server@udp.service"}) {
+			return []byte("MainPID=0\nId=" + name + "\nActiveState=active\n\nMainPID=0\nId=openvpn-server@udp.service\nActiveState=active\n"), nil
+		}
+		return show(ctx, args)
+	}
+	d.units = map[string]linuxUnit{name: unit}
+	inv, raw := linuxServiceInventory(t, d, true, workerchan.Operation{Kind: workerchan.Inventory})
+	if inv.LinuxServices == nil || !inv.LinuxServices.Valid() {
+		t.Fatalf("services: %s", raw)
+	}
+	i := slices.IndexFunc(inv.LinuxServices.Services, func(s workerchan.LinuxService) bool { return s.ID == "openvpn" })
+	if i < 0 {
+		t.Fatalf("OpenVPN is missing: %s", raw)
+	}
+	vpn := inv.LinuxServices.Services[i]
+	if vpn.Check != "none" || vpn.ConfigTest || vpn.Port != 0 || vpn.Action != "restart" || len(vpn.Uses) != 3 {
+		t.Fatalf("OpenVPN: %+v", vpn)
+	}
+	for _, u := range vpn.Uses {
+		want := map[string][]string{name: {}, "openvpn-server@udp.service": {"unit_not_allowed"}, "openvpn-server@old.service": {linuxservices.BlockCheck}}[u.Unit]
+		if want == nil || !slices.Equal(u.Blockers, want) && len(u.Blockers)+len(want) != 0 || (u.Kind == linuxbinding.Unchecked) != (u.Unit != "openvpn-server@old.service") {
+			t.Errorf("%s: %q, %q", u.Unit, u.Kind, u.Blockers)
+		}
+	}
+	var text strings.Builder
+	directory := slices.IndexFunc(inv.LinuxServices.Services, func(s workerchan.LinuxService) bool { return s.ID == "389ds" })
+	if directory < 0 || strings.Contains(string(raw), "invented") {
+		t.Fatalf("389 Directory Server: %s", raw)
+	}
+	if ds := inv.LinuxServices.Services[directory]; ds.Check != "" || len(ds.Uses) != 1 || ds.Uses[0].Unit != "dirsrv@site.service" || ds.Uses[0].Port != 636 ||
+		!slices.Equal(ds.Uses[0].Names, []string{"ldap.example.test"}) || !slices.Equal(ds.Uses[0].Blockers, []string{linuxservices.BlockNSS}) || ds.Uses[0].Fingerprint != "" {
+		t.Errorf("389 Directory Server: %+v", ds)
+	}
+	if err := linuxPrintServices(&text, inv.LinuxServices); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"never verified", "Monitor the LDAPS port in VERNIMP", "openvpn-server@udp.service reads the same file and is not restarted", "ends the connections of all users",
+		"sudo vernimp-agent allow --service openvpn --unit openvpn-server@udp.service --action restart"} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("the list misses %q:\n%s", want, text.String())
+		}
+	}
+	// The grant for the restart does not count for another profile.
+	d.units = map[string]linuxUnit{name: {Profile: linuxbinding.Generic, Action: "restart", Test: []string{"/bin/true"}}}
+	if inv, _ = linuxServiceInventory(t, d, true, workerchan.Operation{Kind: workerchan.Inventory}); !slices.ContainsFunc(inv.LinuxServices.Services[i].Uses, func(u workerchan.LinuxServiceUse) bool {
+		return u.Unit == name && slices.Contains(u.Blockers, "unit_not_allowed")
+	}) {
+		t.Error("a general grant was enough")
+	}
+
+	refused := linuxCommand(t.Context(), []string{"/bin/false"})
+	test, restart := linuxSystemctl+" --no-ask-password start -- "+linuxConfigTestPrefix+linuxConfigTestInstance(name)+".service", linuxSystemctl+" --no-ask-password restart -- "+name
+	for label, tt := range map[string]struct {
+		fail map[int]error
+		want error
+		file string
+		runs []string
+	}{
+		"restarted":             {nil, nil, "new", []string{test + " new", restart + " new"}},
+		"does not run before":   {map[int]error{1: refused}, errLinuxConfigTest, "old", []string{test + " new"}},
+		"does not start again":  {map[int]error{2: refused}, errLinuxActivation, "old", []string{test + " new", restart + " new", restart + " old"}},
+		"the old files as well": {map[int]error{2: refused, 3: refused}, errLinuxUnknown, "old", []string{test + " new", restart + " new", restart + " old"}},
+	} {
+		s := newLinuxFileTest(t)
+		file := filepath.Join(s.state, "certs", "leaf.pem")
+		if err := os.WriteFile(file, []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var runs []string
+		s.run = func(_ context.Context, args []string) error {
+			live, _ := os.ReadFile(file)
+			runs = append(runs, strings.Join(args, " ")+" "+string(live))
+			return tt.fail[len(runs)]
+		}
+		s.clock = linuxLockTestClock{clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))}
+		s.show = func(context.Context, []string) ([]byte, error) {
+			return []byte(linuxTestUnit("notify", "active", "running", 20, 0, "a")), nil
+		}
+		tx := linuxTransaction{Binding: "test", Changes: []linuxChange{{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}}}
+		if err := s.apply(t.Context(), tx, name, unit); !errors.Is(err, tt.want) {
+			t.Errorf("%s: got %v, want %v", label, err, tt.want)
+		}
+		if live, err := os.ReadFile(file); err != nil || string(live) != tt.file || !slices.Equal(runs, tt.runs) {
+			t.Errorf("%s: file %q after %q, %v", label, live, runs, err)
+		}
+	}
+}
+
+// linuxTestUnit is what "systemctl show" prints for one unit.
+func linuxTestUnit(kind, active, sub string, process, restarts int, invocation string) string {
+	return fmt.Sprintf("Type=%s\nMainPID=%d\nNRestarts=%d\nInvocationID=%s\nActiveState=%s\nSubState=%s\n", kind, process, restarts, invocation, active, sub)
+}
+
+// OpenVPN tells systemd that it is ready and only then loads the certificate.
+// The restart succeeds, and the server ends or starts again every 5 seconds.
+func TestLinuxRestartWithoutLiveCheckIsFollowed(t *testing.T) {
+	t.Parallel()
+	const name = "openvpn-server@site.service"
+	unchecked := linuxUnit{Profile: linuxbinding.Unchecked, Action: "restart", Test: []string{"/usr/bin/true"}}
+	reload, generic := unchecked, unchecked
+	reload.Action, generic.Profile = "reload", linuxbinding.Generic
+	up := func(process int, invocation string) string {
+		return linuxTestUnit("notify", "active", "running", process, 0, invocation)
+	}
+	before, started, back := up(10, "a"), up(20, "b"), up(30, "c")
+	waiting := linuxTestUnit("notify", "activating", "auto-restart", 0, 0, "b")
+	failed := linuxTestUnit("notify", "failed", "failed", 0, 0, "b")
+	again, loop := linuxTestUnit("notify", "active", "running", 21, 1, "d"), linuxTestUnit("notify", "activating", "auto-restart", 0, 1, "c")
+	anonymous := "Type=forking\nMainPID=0\nActiveState=active\nSubState=running\n"
+	old := func(process int) string {
+		return fmt.Sprintf("Type=notify\nMainPID=%d\nActiveState=active\nSubState=running\n", process)
+	}
+	forking := linuxTestUnit("forking", "active", "running", 0, 0, "b")
+	refusal := linuxCommand(t.Context(), []string{"/bin/false"})
+	for label, tt := range map[string]struct {
+		unit     linuxUnit
+		answers  []string // of systemd, in order. An empty one is an error.
+		fail     map[int]error
+		leaseEnd bool // during the first restart
+		want     error
+		file     string
+		restarts int
+		waits    int
+		resets   int // of the count, before a restart
+		hold     bool
+	}{
+		"keeps running":                       {unit: unchecked, answers: []string{before, started, started}, file: "new", restarts: 1, waits: 1},
+		"ends and waits for its next start":   {unit: unchecked, answers: []string{before, started, waiting, waiting, back, back}, want: errLinuxActivation, file: "old", restarts: 2, waits: 2},
+		"is ready again in its next start":    {unit: unchecked, answers: []string{before, started, linuxTestUnit("notify", "active", "running", 21, 1, "d"), waiting, back, back}, want: errLinuxActivation, file: "old", restarts: 2, waits: 2},
+		"next start with the same process ID": {unit: unchecked, answers: []string{before, started, linuxTestUnit("notify", "active", "running", 20, 1, "b"), waiting, back, back}, want: errLinuxActivation, file: "old", restarts: 2, waits: 2},
+		"another main process, same start":    {unit: unchecked, answers: []string{before, started, up(21, "b")}, file: "new", restarts: 1, waits: 1},
+		"started again before the first look": {unit: unchecked, answers: []string{before, again, waiting, back, back}, want: errLinuxActivation, file: "old", restarts: 2, waits: 1},
+		"count, unknown before":               {unit: unchecked, answers: []string{"", again}, want: errLinuxUnknown, file: "new", restarts: 1, hold: true},
+		"refreshes its mounts":                {unit: unchecked, answers: []string{before, started, linuxTestUnit("notify", "refreshing", "mounting", 20, 0, "b")}, file: "new", restarts: 1, waits: 1},
+		"a state that proves nothing":         {unit: unchecked, answers: []string{before, started, linuxTestUnit("notify", "maintenance", "cleaning", 0, 0, "b")}, want: errLinuxUnknown, file: "new", restarts: 1, waits: 1, hold: true},
+		"such a state at once":                {unit: unchecked, answers: []string{before, linuxTestUnit("notify", "maintenance", "cleaning", 0, 0, "b")}, want: errLinuxUnknown, file: "new", restarts: 1, hold: true},
+		"failed without identity":             {unit: unchecked, answers: []string{before, started, "Type=notify\nActiveState=failed\nSubState=failed\n", failed, back, back}, want: errLinuxActivation, file: "old", restarts: 2, waits: 2},
+		"previous files, started again":       {unit: unchecked, answers: []string{before, waiting, started, again}, want: errLinuxUnknown, file: "old", restarts: 2, hold: true},
+		"count reset before the restart":      {unit: unchecked, answers: []string{loop, started, started}, file: "new", restarts: 1, waits: 1, resets: 1},
+		"started again after the reset":       {unit: unchecked, answers: []string{linuxTestUnit("notify", "failed", "failed", 0, 2, "c"), again, waiting, back, back}, want: errLinuxActivation, file: "old", restarts: 2, waits: 1, resets: 1},
+		"count not reset":                     {unit: unchecked, answers: []string{loop, again}, want: errLinuxUnknown, file: "new", restarts: 1, resets: 1, hold: true},
+		"count higher than before":            {unit: unchecked, answers: []string{loop, linuxTestUnit("notify", "active", "running", 21, 2, "d"), loop, back, back}, want: errLinuxActivation, file: "old", restarts: 2, waits: 1, resets: 2},
+		"nothing identifies the start":        {unit: unchecked, answers: []string{before, anonymous}, want: errLinuxUnknown, file: "new", restarts: 1, hold: true},
+		"systemd without a count":             {unit: unchecked, answers: []string{before, old(20)}, want: errLinuxUnknown, file: "new", restarts: 1, hold: true},
+		"second answer without identity":      {unit: unchecked, answers: []string{before, started, anonymous}, want: errLinuxUnknown, file: "new", restarts: 1, waits: 1, hold: true},
+		"is down at once":                     {unit: unchecked, answers: []string{before, waiting, waiting, back, back}, want: errLinuxActivation, file: "old", restarts: 2, waits: 1},
+		"ends with the previous files too":    {unit: unchecked, answers: []string{before, started, waiting, waiting, back, failed}, want: errLinuxUnknown, file: "old", restarts: 2, waits: 2, hold: true},
+		"state unknown after the restart":     {unit: unchecked, answers: []string{before, ""}, want: errLinuxUnknown, file: "new", restarts: 1, hold: true},
+		"state unknown after the wait":        {unit: unchecked, answers: []string{before, started, ""}, want: errLinuxUnknown, file: "new", restarts: 1, waits: 1, hold: true},
+		"state unknown after the way back":    {unit: unchecked, answers: []string{before, started, waiting, waiting, back, ""}, want: errLinuxUnknown, file: "old", restarts: 2, waits: 2, hold: true},
+		"incomplete answer":                   {unit: unchecked, answers: []string{before, "ActiveState=active\n"}, want: errLinuxUnknown, file: "new", restarts: 1, hold: true},
+		"was down and runs now":               {unit: unchecked, answers: []string{failed, started, started}, file: "new", restarts: 1, waits: 1},
+		"was down and stays down":             {unit: unchecked, answers: []string{failed, started, waiting, waiting, started, waiting}, want: errLinuxActivation, file: "old", restarts: 2, waits: 2},
+		"was down and no restart succeeds":    {unit: unchecked, answers: []string{failed, failed}, fail: map[int]error{1: refusal, 2: refusal}, want: errLinuxActivation, file: "old", restarts: 2},
+		"was down and its state is unknown":   {unit: unchecked, answers: []string{failed, started, waiting, waiting, ""}, want: errLinuxUnknown, file: "old", restarts: 2, waits: 1, hold: true},
+		"unknown before counts as running":    {unit: unchecked, answers: []string{"", started, waiting, waiting, waiting}, want: errLinuxUnknown, file: "old", restarts: 2, waits: 1, hold: true},
+		"several processes, none is the main": {unit: unchecked, answers: []string{forking, forking, forking}, file: "new", restarts: 1, waits: 1},
+		"main process known later":            {unit: unchecked, answers: []string{forking, forking, linuxTestUnit("forking", "active", "running", 40, 0, "b")}, file: "new", restarts: 1, waits: 1},
+		"all processes ended, still active":   {unit: unchecked, answers: []string{forking, forking, linuxTestUnit("forking", "active", "exited", 0, 0, "b"), failed, forking, forking}, want: errLinuxActivation, file: "old", restarts: 2, waits: 2},
+		"oneshot that remains active":         {unit: unchecked, answers: []string{before, linuxTestUnit("oneshot", "active", "exited", 0, 0, "b"), linuxTestUnit("oneshot", "active", "exited", 0, 0, "b")}, file: "new", restarts: 1, waits: 1},
+		"oneshot that is done":                {unit: unchecked, answers: []string{before, linuxTestUnit("oneshot", "inactive", "dead", 0, 0, "b"), linuxTestUnit("oneshot", "inactive", "dead", 0, 0, "b")}, file: "new", restarts: 1, waits: 1},
+		"lease ends, keeps running":           {unit: unchecked, answers: []string{before, started, started}, leaseEnd: true, file: "new", restarts: 1, waits: 1},
+		"lease ends, does not keep running":   {unit: unchecked, answers: []string{before, started, waiting, waiting, back, back}, leaseEnd: true, want: errLinuxActivation, file: "old", restarts: 2, waits: 2},
+		"a reload is not followed":            {unit: reload, file: "new", restarts: 1},
+		"a live check follows a restart":      {unit: generic, file: "new", restarts: 1},
+	} {
+		t.Run(label, func(t *testing.T) {
+			s := newLinuxFileTest(t)
+			file := filepath.Join(s.state, "certs", "leaf.pem")
+			if err := os.WriteFile(file, []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c := linuxLockTestClock{clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))}
+			start, asked, restarts, resets := c.Now(), 0, 0, 0
+			s.clock = c
+			s.run = func(_ context.Context, args []string) error {
+				if args[len(args)-1] != name {
+					return nil // the test before the restart
+				}
+				if slices.Contains(args, "reset-failed") {
+					resets++
+					return nil
+				}
+				restarts++
+				if tt.leaseEnd {
+					cancel()
+				}
+				return tt.fail[restarts]
+			}
+			s.show = func(_ context.Context, args []string) ([]byte, error) {
+				if args[len(args)-1] != name || asked == len(tt.answers) {
+					t.Fatalf("question %d to systemd: %q", asked+1, args)
+				}
+				asked++
+				if tt.answers[asked-1] == "" {
+					return nil, errors.New("no answer")
+				}
+				return []byte(tt.answers[asked-1]), nil
+			}
+			tx := linuxTransaction{Binding: "test", Changes: []linuxChange{{Path: "/certs/leaf.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}}}
+			if err := s.apply(ctx, tx, name, tt.unit); !errors.Is(err, tt.want) {
+				t.Errorf("got %v, want %v", err, tt.want)
+			}
+			live, err := os.ReadFile(file)
+			if err != nil || string(live) != tt.file || restarts != tt.restarts || resets != tt.resets || asked != len(tt.answers) || c.Now().Sub(start) != time.Duration(tt.waits)*linuxUnitSettle {
+				t.Errorf("file %q, %d restarts, %d questions, waited %s, %v", live, restarts, asked, c.Now().Sub(start), err)
+			}
+			if held := errors.Is(s.reconcile(), errLinuxUnknown); held != tt.hold {
+				t.Errorf("hold %t, want %t", held, tt.hold)
+			}
+			if known, err := s.refused("test", tx.To); err != nil || known != errors.Is(tt.want, errLinuxActivation) {
+				t.Errorf("stored refusal %t, %v", known, err)
+			}
+		})
+	}
+}
+
+// The unit of the service belongs to another file. A binding with it would
+// restart the wrong VPN server, and nothing would notice.
+func TestLinuxReportNamesNoUnitForAFileThatCannotHaveOne(t *testing.T) {
+	t.Parallel()
+	const running = "openvpn-server@ok.service"
+	d, _ := linuxServiceHost(t)
+	dir := filepath.Join(d.files.scope.root, "/etc/openvpn/server")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"ok.conf", "my site.conf"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("--server 192.0.2.0 255.255.255.0\n--cert /certs/app.pem\nkey /certs/app.key\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.files.show = func(_ context.Context, args []string) ([]byte, error) {
+		if args[2] == "list-units" {
+			return []byte(running + " loaded active running vpn\n"), nil
+		}
+		return []byte("MainPID=0\nId=" + running + "\nActiveState=active\n"), nil
+	}
+	inv, raw := linuxServiceInventory(t, d, true, workerchan.Operation{Kind: workerchan.Inventory})
+	if !inv.LinuxServices.Valid() {
+		t.Fatalf("services: %s", raw)
+	}
+	i := slices.IndexFunc(inv.LinuxServices.Services, func(s workerchan.LinuxService) bool { return s.ID == "openvpn" })
+	if i < 0 || len(inv.LinuxServices.Services[i].Uses) != 2 {
+		t.Fatalf("services: %s", raw)
+	}
+	for _, u := range inv.LinuxServices.Services[i].Uses {
+		want, blocker := running, "unit_not_allowed"
+		if strings.Contains(u.Config, "my site") {
+			want, blocker = "", "unit_missing"
+		}
+		if u.Unit != want || !slices.Equal(u.Blockers, []string{blocker}) || (u.Kind == "") != (want == "") {
+			t.Errorf("%s: unit %q, kind %q, %q", u.Config, u.Unit, u.Kind, u.Blockers)
+		}
+	}
+	var text strings.Builder
+	if err := linuxPrintServices(&text, inv.LinuxServices); err != nil || strings.Count(text.String(), "vernimp-agent allow --service openvpn") != 1 || !strings.Contains(text.String(), "No delivery: no single systemd unit was found") {
+		t.Errorf("%v\n%s", err, text.String())
+	}
+}
+
+// A server without this package decodes the poll strictly and refuses the
+// field, which would take the host offline.
+func TestLinuxAgentWorksWithAServerThatDoesNotKnowUncheckedUnits(t *testing.T) {
+	t.Parallel()
+	const vpn = "openvpn-server@site.service"
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	knows, broken, proxy := false, false, false
+	var polled []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Linux struct {
+				Units     []string `json:"units"`
+				Unchecked []string `json:"unchecked_units"`
+			} `json:"linux"`
+		}
+		if r.URL.Path != "/worker/v1/poll" || json.NewDecoder(r.Body).Decode(&body) != nil {
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		polled = body.Linux.Units
+		switch {
+		case proxy:
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		case knows:
+			w.Header().Set("Vernimp-Worker-Features", workerchan.WorkerFeatures)
+		default:
+			w.Header().Set("Vernimp-Worker-Features", "shared-binding, extended-discovery")
+		}
+		if broken || len(body.Linux.Unchecked) > 0 && !knows {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if slices.Contains(body.Linux.Units, vpn) != (len(body.Linux.Unchecked) > 0) {
+			t.Error("the unit was offered without its profile")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	wire := &linuxTransport{ctx: t.Context(), clock: c, client: server.Client(), config: linuxConfig{Server: server.URL, Units: map[string]linuxUnit{
+		"nginx.service": {Profile: linuxbinding.Nginx, Action: "reload"},
+		vpn:             {Profile: linuxbinding.Unchecked, Action: "restart", Test: []string{"/usr/bin/true"}},
+	}}}
+	wire.delivery.files.state = t.TempDir()
+	withheld := 0
+	wire.withheld = func() { withheld++ }
+	loop := NewLoop(c, wire.exchange, "1.2.3", Reply{Expiry: c.Now().Add(90 * 24 * time.Hour)})
+	poll := func(condition string, units ...string) {
+		t.Helper()
+		delay, err := loop.cycle(t.Context())
+		if err != nil || loop.Status().Condition != condition || !slices.Equal(polled, units) {
+			t.Fatalf("%s after a poll with %q, %v. Want %s, %q", loop.Status().Condition, polled, err, condition, units)
+		}
+		c.Advance(delay)
+	}
+	// The refusal of a proxy says nothing about the server.
+	proxy = true
+	poll("disconnected", "nginx.service", vpn)
+	proxy = false
+	poll("disconnected", "nginx.service", vpn)
+	poll("connected", "nginx.service")
+	poll("connected", "nginx.service")
+	if withheld != 1 {
+		t.Errorf("logged %d times", withheld)
+	}
+	// The server is updated. The agent offers the unit again by itself.
+	knows = true
+	poll("connected", "nginx.service")
+	poll("connected", "nginx.service", vpn)
+	// A server that knows the unit can refuse a poll for another reason. The
+	// unit stays in the poll, or the server would end its waiting deliveries.
+	broken = true
+	poll("disconnected", "nginx.service", vpn)
+	poll("disconnected", "nginx.service", vpn)
+	broken = false
+	poll("connected", "nginx.service", vpn)
+	// The server went back to the earlier version.
+	knows = false
+	poll("disconnected", "nginx.service", vpn)
+	poll("connected", "nginx.service")
+	if withheld != 2 {
+		t.Errorf("logged %d times", withheld)
+	}
+}
+
 // Any other grant for the unit of GitLab would act on the whole package.
 func TestLinuxReportNeedsTheGrantOfTheService(t *testing.T) {
 	t.Parallel()
@@ -5154,13 +5549,13 @@ func TestLinuxServiceTestCommandsMatchTheAgent(t *testing.T) {
 		unit = strings.ReplaceAll(unit, "[0-9]", "1")
 		var tests [][]string
 		grant := func(installed func([]string) bool) linuxUnit {
-			u, err := linuxServiceGrant(&row, unit, "", "", installed)
+			u, err := linuxServiceGrant(&row, unit, "", confirmedAction(row), installed)
 			if err != nil {
 				t.Fatalf("%s: %v", row.ID, err)
 			}
 			return u
 		}
-		if row.Delivery.Kind != linuxbinding.Generic {
+		if row.Delivery.Kind != linuxbinding.Generic && !row.Delivery.Unchecked() {
 			tests = [][]string{grant(nil).testArgs()}
 		}
 		for _, line := range row.Delivery.Tests {
@@ -5178,6 +5573,15 @@ func TestLinuxServiceTestCommandsMatchTheAgent(t *testing.T) {
 	}
 }
 
+// confirmedAction is what the administrator has to name for a service whose
+// restart ends every connection.
+func confirmedAction(row linuxservices.Service) string {
+	if row.Delivery != nil && row.Delivery.Confirm != "" {
+		return row.Delivery.Action
+	}
+	return ""
+}
+
 func TestLinuxServiceGrantUsesFixedCommands(t *testing.T) {
 	t.Parallel()
 	none := func([]string) bool { return false }
@@ -5187,14 +5591,14 @@ func TestLinuxServiceGrantUsesFixedCommands(t *testing.T) {
 	for _, row := range linuxservices.Catalogue() {
 		unit := strings.ReplaceAll(append(row.DeliveryUnits(), "a.service")[0], "*", "a")
 		own := row.Delivery != nil && len(row.Delivery.Activate) > 0
-		got, err := linuxServiceGrant(&row, unit, "", "", none)
-		if own {
+		got, err := linuxServiceGrant(&row, unit, "", confirmedAction(row), none)
+		if own || row.ID == "freeradius" {
 			if err == nil {
 				t.Errorf("%s: granted without its command", row.ID)
 			}
-			got, err = linuxServiceGrant(&row, unit, "", "", func([]string) bool { return true })
+			got, err = linuxServiceGrant(&row, unit, "", confirmedAction(row), func([]string) bool { return true })
 		}
-		if (err == nil) != (row.Delivery != nil && row.Delivery.Port != 0 && !row.Delivery.Container) {
+		if (err == nil) != (row.Delivery != nil && (row.Delivery.Port != 0 || row.Delivery.Unchecked()) && !row.Delivery.Container) {
 			t.Errorf("%s: %v", row.ID, err)
 		}
 		if err != nil {
@@ -5224,10 +5628,38 @@ func TestLinuxServiceGrantUsesFixedCommands(t *testing.T) {
 	if !linuxInstalled([]string{"/bin/true", "-c", config}) || linuxInstalled([]string{config}) {
 		t.Error("an installed test was not recognized")
 	}
-	for id, unit := range map[string]string{"mysql": "mariadb.service", "freeradius": "", "openvpn": "openvpn-server@a.service", "strongswan": "strongswan.service"} {
+	for id, unit := range map[string]string{"mysql": "mariadb.service"} {
 		if _, err := grant(id, unit, "", none); err == nil || !strings.Contains(err.Error(), "cannot check this certificate over the network") {
 			t.Errorf("%s: %v", id, err)
 		}
+	}
+	if got, err := grant("strongswan", "strongswan.service", "", none); err != nil || got.Profile != linuxbinding.Unchecked || got.Action != "reload" || !slices.Contains(got.Test, "is-active") {
+		t.Errorf("strongSwan: %+v, %v", got, err)
+	}
+	if got, err := linuxServiceGrant(linuxservices.Lookup("strongswan"), "strongswan.service", "", "restart", none); err == nil || !strings.Contains(err.Error(), "only does a reload") {
+		t.Errorf("a restart that ends all tunnels was accepted: %+v, %v", got, err)
+	}
+	// The same holds for a grant with a test of the administrator.
+	for name, fits := range map[string]string{"strongswan.service": "reload", "freeradius.service": "restart", "openvpn-server@a.service": "restart", "other-vpn.service": ""} {
+		for _, action := range []string{"reload", "restart"} {
+			config := linuxConfig{Server: "https://vernimp.example.test", Hostname: "host.example.test",
+				Units: map[string]linuxUnit{name: {Profile: linuxbinding.Unchecked, Action: action, Test: []string{"/usr/bin/true"}}}}
+			err := config.validate()
+			if want := fits == "" || fits == action; (err == nil) != want || err != nil && !strings.Contains(err.Error(), linuxservices.Lookup("freeradius").Label) && name == "freeradius.service" {
+				t.Errorf("%s of %s: %v", action, name, err)
+			}
+		}
+	}
+	if got, err := grant("strongswan", "strongswan-starter.service", "", none); err == nil {
+		t.Errorf("the ipsec tool was accepted: %+v", got)
+	}
+	radius := linuxservices.Lookup("freeradius")
+	if _, err := linuxServiceGrant(radius, "radiusd.service", "", "", none); err == nil || !strings.Contains(err.Error(), "stops sign-ins to the network for a moment") {
+		t.Errorf("FreeRADIUS without the action: %v", err)
+	}
+	if got, err := linuxServiceGrant(radius, "radiusd.service", "", "restart", func(test []string) bool { return slices.Contains(test, "/usr/sbin/radiusd") }); err != nil ||
+		got.Profile != linuxbinding.Unchecked || !slices.Equal(got.Test, []string{"/usr/sbin/runuser", "-u", "radiusd", "--", "/usr/sbin/radiusd", "-C", "-lstdout"}) {
+		t.Errorf("FreeRADIUS: %+v, %v", got, err)
 	}
 	if got, err := grant("tomcat", "tomcat10.service", linuxbinding.PFXUnit, none); err != nil || got.Profile != linuxbinding.PFXUnit {
 		t.Errorf("PKCS#12: %+v, %v", got, err)
@@ -5284,10 +5716,11 @@ func TestLinuxPathCommandsNameEveryOwner(t *testing.T) {
 // unit itself. This is how the releases before the command read the file.
 func TestLinuxOwnGrantsAreUnknownToAnEarlierAgent(t *testing.T) {
 	t.Parallel()
-	const gitlab, web = "gitlab-runsvdir.service", "vernimp-container@web.service"
+	const gitlab, vpn, web = "gitlab-runsvdir.service", "openvpn-server@site.service", "vernimp-container@web.service"
 	config := linuxConfig{Server: "https://vernimp.example.test", Hostname: "host.example.test", Paths: []string{"/certs"}, Units: map[string]linuxUnit{
 		"nginx.service": {Profile: linuxbinding.Nginx, Action: "reload"},
 		gitlab:          {Profile: linuxbinding.Generic, Action: "reload", Test: []string{"/opt/gitlab/embedded/sbin/nginx", "-t"}, Service: "gitlab"},
+		vpn:             {Profile: linuxbinding.Unchecked, Action: "restart", Test: []string{linuxSystemctl, "is-active", "--quiet", "--", vpn}},
 		web:             {Profile: linuxbinding.Generic, Action: "restart", Container: &linuxContainer{ID: strings.Repeat("a", 64)}},
 	}}
 	if err := config.validate(); err != nil {
@@ -5312,8 +5745,8 @@ func TestLinuxOwnGrantsAreUnknownToAnEarlierAgent(t *testing.T) {
 	if err := json.Unmarshal(raw, &again); err != nil || !reflect.DeepEqual(again, config) {
 		t.Fatalf("read back %+v, %v", again, err)
 	}
-	if got := again.advertise("amd64").Units; !slices.Equal(got, []string{gitlab, "nginx.service", web}) {
-		t.Fatalf("advertised %q", got)
+	if got := again.advertise("amd64"); !slices.Equal(got.Units, []string{gitlab, "nginx.service", vpn, web}) || !slices.Equal(got.UncheckedUnits, []string{vpn}) {
+		t.Fatalf("advertised %+v", got)
 	}
 
 	// This agent treats the grant of a later one in the same way.

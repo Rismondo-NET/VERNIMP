@@ -1052,12 +1052,19 @@ Compare SHA-256 if two names look alike. A missing name on an old check stays un
 - **Symbolic link, ACME client, reserved directory or JKS keystore.** Choose **Steps for the host…** in the row. A root administrator runs the steps on the host, then you choose **Inspect host** again. [Prepare a service on the host](agents/LINUX-SERVICES.md#prepare-a-service-on-the-host) has complete examples.
 - **The steps for the host are missing.** The dialog names the value the agent could not read. Correct it on the host and inspect again. If it says that the latest inspection no longer lists the certificate, reload the page.
 - **The service does not start after the steps.** Open **Undo this step** in the steps from last to first. Check `sudo journalctl -k` for a refusal by AppArmor or SELinux. The previous files are unchanged.
-- **`linux_activation_failed`.** The unit refused the new files. The agent restored the previous files and activated the unit again. Check `systemctl status UNIT` and the journal of the service, correct the cause and retry the existing version. No reissue is needed. If the server never received the first report, the first retry can end with the same reason without touching the service. Retry once more.
+- **`linux_activation_failed`.** The unit refused the new files. For a service without a live check, it can also mean that the unit restarted but did not keep running. The agent restored the previous files and activated the unit again. If the unit was already down before the delivery, it can still be down. Check `systemctl status UNIT` and the journal of the service, correct the cause and retry the existing version. No reissue is needed. If the server never received the first report, the first retry can end with the same reason without touching the service. Retry once more.
 - **`linux_container_not_ready`.** The container was not restarted, and the previous files are back. Run `sudo journalctl -u 'vernimp-config-test@*' -n 20` on the host. It names the cause. If the container was created again without Compose, check it and run `sudo vernimp-agent allow --container NAME` again. If it is stopped, start it yourself first. If a file is not mounted from the host, change the definition of the container. See [Containers](agents/LINUX-SERVICES.md#containers).
 - **A container is down after a failed delivery.** Run `sudo docker logs NAME`, or `sudo journalctl -u UNIT` for a Quadlet. If the agent reports `linux_activation_unknown`, the previous files are restored, but the container did not come back with them. Correct the cause, start the container and follow the recovery for an uncertain activation.
+- **Delivered, never verified.** This is the last state for VPN and RADIUS servers such as OpenVPN and FreeRADIUS. VERNIMP cannot see its certificate. Connect a client and check the certificate there. If clients refuse it, roll the delivery back, which restarts the service again. See [Services without a live check](agents/LINUX-SERVICES.md#services-without-a-live-check).
+- **OpenVPN does not start with the new files, or ends shortly after.** The agent checks for 8 seconds that the instance keeps running. If it does not, the agent restores the previous files and restarts the instance once more. Read `sudo journalctl -u openvpn-server@site.service -n 50` on the host. If the instance ends later, the new files stay. Correct the cause or roll the delivery back.
+- **OpenVPN shows No single unit.** The name of the configuration file cannot be part of a unit name, for example because of a space. Rename the file, start the instance under the new name and inspect again.
+- **The test of FreeRADIUS fails.** The previous files are back, and the service was not restarted. Run the same command on the host: `sudo runuser -u freerad -- freeradius -Cx -lstdout`, or with `radiusd` for both names on Red Hat systems. The last lines name the cause. Often the user of the service cannot read the key. The output can contain secrets, so do not share it unchecked. See [FreeRADIUS](agents/LINUX-SERVICES.md#freeradius).
+- **Devices lose access to the network after a delivery to FreeRADIUS.** They do not trust the issuer or the name of the new certificate. Roll the delivery back, distribute the issuer to the devices, then deliver again.
+- **389 Directory Server has no expiry date.** The agent does not read its NSS database. An administrator chooses **Monitor expiry…** beside it on the page of the host. VERNIMP then checks the LDAPS port and warns before the expiry. If the check fails, allow the address under **Discovery → Sources**. See [389 Directory Server](agents/LINUX-SERVICES.md#389-directory-server).
+- **strongSwan still uses the previous certificate.** Existing tunnels keep it until they authenticate again. For new tunnels, run `sudo swanctl --load-creds --noprompt` on the host and look for a line about a file that was not loaded. `sudo swanctl --list-certs` shows the loaded certificates and whether each has a private key. See [strongSwan](agents/LINUX-SERVICES.md#strongswan).
 - **Harbor keeps the previous certificate.** VERNIMP only writes the files. Open **Steps for the host…** beside the certificate of Harbor and run the step for each delivery on the host. See [Harbor](agents/LINUX-SERVICES.md#harbor).
 - **A container keeps the previous certificate.** Its application may copy the certificate into a volume or read another path. Check the path inside the container and the port of the live check.
-- **Not allowed after an agent rollback.** An earlier agent ignores grants for containers and GitLab. Update the agent, run `sudo vernimp-agent status`, and allow missing entries again.
+- **Not allowed after an agent rollback.** An earlier agent ignores grants for containers, GitLab and services without a live check. Update the agent, run `sudo vernimp-agent status`, and allow missing entries again.
 - **Cannot be checked over the network.** VERNIMP has no live check for this certificate, so the agent offers no command to allow a delivery that activates the service. Use **Linux PEM certificate and key files** and restart the service yourself.
 - **No verified test and activation for this unit.** The agent knows the service but not the right commands for this unit. Use `allow --unit` with `--profile generic_unit` and your own test command.
 - **PostgreSQL or FTP check failed.** The server sends only the TLS request of the protocol and signs in nowhere. Check the address, the port and that the service accepts TLS from the VERNIMP server.
@@ -1191,6 +1198,18 @@ Open **Settings → Monitoring → Prometheus metrics**. Compare the displayed s
 | HTTP 200 without `vernimp_build_info` | Check the destination and filtering. A healthy proxy or a different exporter can respond successfully. |
 
 For Prometheus, confirm `up{job="vernimp"} == 1` and `vernimp_build_info{job="vernimp"} == 1` for the same instance. For Checkmk, confirm a fresh snapshot produces one **VERNIMP** service with counts. Check active conditions again after collection recovers. A missing series during an outage cannot confirm recovery.
+
+## Update the server before the agents
+
+A newer server works with older agents. An older server can refuse what a newer agent sends.
+
+Units without a live check, such as OpenVPN, strongSwan and FreeRADIUS, are an example. A server that does not know them refuses the whole poll of the agent. The agent then leaves these units out, so the host stays online and all other deliveries continue. While the server is older:
+
+- The console does not list the units, and a delivery to them is not possible.
+- The first poll after a start of the agent fails, and the next one works. The journal of `vernimp-agent` contains `unchecked_units_not_known_to_server` once.
+- **Inspect host** can fail if one of these services is installed, because the older server refuses its report.
+
+To correct this, update the server. The units appear with the next polls of the agent, without a change on the host. If the server must stay on the older version, remove each grant with `sudo vernimp-agent allow --remove --unit UNIT`.
 
 ## Change the update source
 

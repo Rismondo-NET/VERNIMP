@@ -15,6 +15,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/workerdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
@@ -54,6 +55,35 @@ func TestLinuxWorkerBindingFailureAndRecovery(t *testing.T) {
 	w.run(w.ended)
 	if d := w.dep(); d.State != "succeeded" || d.Stage != "verified" || w.worker.Writes[workerchan.Bind] != 1 {
 		t.Fatalf("Linux retry: %s %s, writes=%d", d.State, d.Stage, w.worker.Writes[workerchan.Bind])
+	}
+}
+
+// Nothing can observe the certificate of a VPN server, so a delivery ends when
+// the host has read the files back.
+func TestLinuxServiceWithoutLiveCheckIsNeverVerified(t *testing.T) {
+	binding := adapters.Binding{Kind: linuxbinding.Unchecked, Params: map[string]string{"unit": "openvpn-server@site.service", "fullchain_path": "/etc/web-tls/vpn.pem", "key_path": "/etc/web-tls/vpn.key"}}
+	w := workerSetupBinding(t, false, binding)
+	path := "/api/v1/consumers/" + w.consumer
+	other := map[string]string{"unit": "openvpn-server@site.service", "fullchain_path": "/etc/web-tls/other.pem", "key_path": "/etc/web-tls/other.key"}
+	refused := w.admin().must(400, "POST", path+"/bindings", map[string]any{"certificateId": w.certID, "kind": binding.Kind, "params": other,
+		"endpoints": []map[string]any{{"host": w.worker.Source, "port": 1194}}})
+	w.expectCause(refused["cause"], cause.BindingReadBackOnly, "warning")
+	w.worker.Faults = workerdouble.Faults{Refuse: workerchan.Bind, RefuseReason: "linux_activation_failed"}
+	w.issue()
+	w.run(w.ended)
+	if d := w.dep(); d.State != "needs_attention" || d.FailureEvidence["hostReason"] != "linux_activation_failed" {
+		t.Fatalf("failed restart: %s %v", d.State, d.FailureEvidence)
+	}
+	w.worker.Faults = workerdouble.Faults{}
+	w.retry()
+	w.run(w.ended)
+	if d := w.dep(); d.State != "succeeded" || d.Stage != "bound" || w.worker.Writes[workerchan.Bind] != 1 {
+		t.Fatalf("delivery: %s %s, writes=%d", d.State, d.Stage, w.worker.Writes[workerchan.Bind])
+	}
+	var state string
+	backupOK(t, w.app.DB.SQL().QueryRow(`SELECT state FROM deployment_bindings WHERE deployment_id=?`, w.dep().ID).Scan(&state))
+	if state != "bound" {
+		t.Fatalf("the binding is %q", state)
 	}
 }
 
