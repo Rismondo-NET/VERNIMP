@@ -15,7 +15,7 @@ import (
 func hostCommandEnvironment(program string, args []string) ([]string, error) {
 	switch program {
 	case "/usr/bin/systemd-run":
-		if !slices.Equal(args, tenantProbeArgs()) && !approvedTenantUpgrade(args) {
+		if !slices.Equal(args, tenantProbeArgs()) && !approvedTenantUpgrade(args) && !approvedTenantConsole(args) {
 			return nil, errors.New("unapproved transient service command")
 		}
 	case "/usr/bin/systemctl", "/usr/bin/timedatectl", "/usr/bin/systemd-detect-virt", "/usr/bin/getent", "/usr/sbin/useradd":

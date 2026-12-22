@@ -22,3 +22,26 @@ KillMode=mixed
 TimeoutStartSec=150s
 TimeoutStopSec=330s
 `
+
+// TenantLocal is the supervised service override for a tenant installation
+// whose storage the installer provisioned on the local filesystem, recorded
+// by the root-owned marker /etc/vernimp/tenant-local. It requires no mount
+// of its own; an installation without that marker keeps Tenant unchanged.
+const TenantLocal = `# Linux installation with local tenant storage. See docs/RUNBOOK.md.
+# Keep the service name so the systemd credential path stays the same.
+[Unit]
+RequiresMountsFor=/srv/vernimp
+AssertPathIsDirectory=/srv/vernimp/authority
+AssertPathExists=/etc/vernimp/tenant-local
+
+[Service]
+ExecStart=
+ExecStartPre=/opt/vernimp/current/vernimpd tenant-check-start -config /etc/vernimp/vernimpd.json -authority /srv/vernimp/authority
+ExecStart=/opt/vernimp/current/vernimpd tenant-supervisor -config /etc/vernimp/vernimpd.json -authority /srv/vernimp/authority
+ReadWritePaths=
+ReadWritePaths=/srv/vernimp/authority /srv/vernimp/history /srv/vernimp/first /srv/vernimp/records
+Restart=no
+KillMode=mixed
+TimeoutStartSec=150s
+TimeoutStopSec=330s
+`

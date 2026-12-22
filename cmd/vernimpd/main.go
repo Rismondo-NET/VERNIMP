@@ -38,6 +38,8 @@ func main() {
 	defer stop()
 	var err error
 	switch {
+	case len(os.Args) == 3 && os.Args[1] == "tenant-console":
+		err = runConsoleOrder(ctx, os.Args[2])
 	case len(os.Args) > 1 && os.Args[1] == "tenant-prepare":
 		err = runTenantSetup(ctx, os.Args[2:])
 	case len(os.Args) > 1 && os.Args[1] == "tenant-recover-stop":

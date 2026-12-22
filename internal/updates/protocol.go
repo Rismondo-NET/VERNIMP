@@ -62,7 +62,16 @@ type wireRequest struct {
 	TokenFile bool `json:"tokenFile"`
 }
 
+const TenantConversion = "tenant-conversion"
+
+var conversionID = regexp.MustCompile(`^update_[0-9a-f]{32}$`)
+
+func ValidConversionID(id string) bool { return conversionID.MatchString(id) }
+
 func (r Request) valid() bool {
+	if r.Action == TenantConversion {
+		return ValidConversionID(r.ID) && ValidVersion(r.Version) && r.ReleaseID == 0 && !r.HasToken && r.Token.IsZero()
+	}
 	return idRE.MatchString(r.ID) && ValidVersion(r.Version) && r.ReleaseID > 0 &&
 		(r.Action == "prepare" || r.Action == "install" || r.Action == "cancel") &&
 		ValidToken(r.Token) && (r.Action == "prepare" || r.Token.IsZero() && !r.HasToken)
@@ -170,6 +179,21 @@ type Status struct {
 	Candidate *Candidate `json:"candidate,omitempty"`
 	Cause     string     `json:"causeCode,omitempty"`
 	ChangedAt time.Time  `json:"changedAt,omitzero"`
+}
+
+// CanConvert admits only idle maintenance. After installation the updater
+// keeps the installed candidate as evidence of the completed request.
+func (s Status) CanConvert(version string) bool {
+	if s.Installed != version || s.Cause != "" {
+		return false
+	}
+	switch s.State {
+	case Ready, Current, Available:
+		return s.Candidate == nil
+	case Complete:
+		return s.Candidate != nil && s.Candidate.Version == version && idRE.MatchString(s.RequestID)
+	}
+	return false
 }
 
 // Causes the root updater writes besides the ones in internal/cause.

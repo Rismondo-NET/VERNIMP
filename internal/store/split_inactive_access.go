@@ -84,7 +84,9 @@ func splitLocalLoginDetail(detail string) bool {
 
 // Five initialization and three admission events. The verified local history
 // contributes H0-5 events. Parameter ?5 shifts only the suffix. The caller
-// authenticates the chain and anchor.
+// authenticates the chain and anchor. bootstrap.used is at seq 5 unless
+// automatic update checks came first; splitLoginHistory then replays every
+// event from seq 5 and admits only those checks before it.
 const splitInitialization = ` FROM main.audit_log, main.users u
 	WHERE outcome='ok' AND (
 		(actor='system' AND (
@@ -92,7 +94,8 @@ const splitInitialization = ` FROM main.audit_log, main.users u
 			(seq=2 AND action='internal_ca.created' AND object_type='internal_ca' AND object_id=?1) OR
 			(seq=3 AND action='console_certificate.issued' AND object_type='console_certificate') OR
 			(seq=4 AND action='bootstrap.installed' AND object_type='bootstrap'))) OR
-		(actor=u.id AND seq=5 AND action='bootstrap.used' AND object_type='user' AND object_id=u.id)`
+		(actor=u.id AND action='bootstrap.used' AND object_type='user' AND object_id=u.id
+			AND seq=(SELECT min(b.seq) FROM main.audit_log b WHERE b.action='bootstrap.used'))`
 
 const splitThroughAuthorization = splitInitialization + ` OR (actor=u.id AND (
 			(seq=6+?5 AND action='approval.created' AND object_type='approval' AND object_id=?3) OR

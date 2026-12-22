@@ -196,7 +196,7 @@ func (c *command) sameUnits(b *Bundle) bool {
 // is for vernimpd to judge, but only if it is still private to the service.
 func (c *command) prepareUpgradeCopy(ctx context.Context, h tenantUpgradeHost, dir string) error {
 	service, ok, err := h.account(ctx)
-	if err != nil || !ok || backupVolume(h, dir) != nil {
+	if err != nil || !ok || c.backupVolume(h, dir) != nil {
 		return errTenantLayout
 	}
 	st, err := h.inspect(dir)
@@ -213,14 +213,26 @@ func (c *command) prepareUpgradeCopy(ctx context.Context, h tenantUpgradeHost, d
 }
 
 // backupVolume requires a root-controlled backup root on a volume of its own,
-// apart from the tenant volume and the platform data.
-func backupVolume(h tenantUpgradeHost, dir string) error {
+// apart from the tenant volume and the platform data. A local layout keeps it
+// as a plain directory of the local filesystem instead, never a mount.
+func (c *command) backupVolume(h tenantUpgradeHost, dir string) error {
 	if h.trustedParent(dir) != nil {
 		return errTenantLayout
 	}
 	root, err := h.inspect(tenantBackupRoot)
 	if err != nil || !root.mode.IsDir() || root.owner.uid != 0 || root.mode.Perm()&0o022 != 0 {
 		return errTenantLayout
+	}
+	local, err := c.tenantLocal()
+	if err != nil {
+		return errTenantLayout
+	}
+	if local {
+		parent, err := h.inspect(path.Dir(tenantBackupRoot))
+		if err != nil || parent.dev != root.dev || h.checkMounts(tenantBackupRoot) != nil {
+			return errTenantLayout
+		}
+		return nil
 	}
 	for _, p := range []string{tenantRoot, defaultData} {
 		st, err := h.inspect(p)
@@ -258,7 +270,8 @@ func (c *command) betweenReleases(ctx context.Context, h tenantUpgradeHost, j *t
 		!(s.Version == j.From && s.Manifest == j.FromManifest || s.Version == j.Target && s.Manifest == j.Manifest) {
 		return nil, errTenantLayout
 	}
-	if !tenantDropIntact(h) || !tenantStopped(ctx, h, true) || c.noUpdatePhase() != nil {
+	local, err := c.tenantLocal()
+	if err != nil || !tenantDropIntact(h, local) || !tenantStopped(ctx, h, true) || c.noUpdatePhase() != nil {
 		return nil, errTenantLayout
 	}
 	link, err := h.inspect(current)
@@ -353,7 +366,7 @@ func (c *command) tenantUpgrade(ctx context.Context, h tenantUpgradeHost, arch s
 			return errors.New("the target must be a stable release newer than the installed one")
 		}
 		if !c.tenantLayout(ctx, h, arch, true) || !c.sameUnits(b) ||
-			backupVolume(h, tenantUpgradeCopy(s.Version, b.Version, media.identity.Archive)) != nil {
+			c.backupVolume(h, tenantUpgradeCopy(s.Version, b.Version, media.identity.Archive)) != nil {
 			return errTenantLayout
 		}
 		// The copy directory is named by the archive alone. A non-empty one

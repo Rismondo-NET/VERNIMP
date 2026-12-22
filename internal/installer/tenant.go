@@ -18,6 +18,11 @@ const (
 	tenantRoot    = "/srv/vernimp"
 	tenantDropDir = unitDir + "vernimpd.service.d"
 	tenantDrop    = tenantDropDir + "/tenant.conf"
+
+	// tenantLocalMarker records that the installer provisioned the tenant
+	// storage on the local filesystem. Only the installer writes it.
+	tenantLocalMarker  = configDir + "/tenant-local"
+	tenantLocalContent = "local-v1\n"
 )
 
 var (
@@ -69,12 +74,29 @@ func (c *command) requireCombinedService() error {
 // With dropIn the supervisor drop-in must already be installed exactly as this
 // installer would write it; without, it must be absent.
 func (c *command) tenantLayout(ctx context.Context, h tenantHost, arch string, dropIn bool) bool {
+	if !c.tenantInstallation(ctx, h, arch, dropIn) || h.trustedParent(tenantRoot+"/authority") != nil {
+		return false
+	}
+	local, err := c.tenantLocal()
+	if err != nil || !tenantVolume(h, local) {
+		return false
+	}
+	if dropIn {
+		return tenantDropIntact(h, local) && tenantStopped(ctx, h, true)
+	}
+	return noTenantDrop(h) && tenantStopped(ctx, h, false)
+}
+
+// tenantInstallation checks the standard installation a tenant service is
+// built on: an installed stable release matching its record, the default
+// database and credential paths and no update or name change in progress.
+func (c *command) tenantInstallation(ctx context.Context, h tenantHost, arch string, dropIn bool) bool {
 	journal := c.noInterruptedUpdate
 	if dropIn {
 		journal = c.noUpdatePhase
 	}
 	if ctx.Err() != nil || journal() != nil || h.trustedParent(tenantDropDir) != nil ||
-		h.trustedParent(tenantRoot+"/authority") != nil {
+		h.trustedParent(tenantRoot) != nil {
 		return false
 	}
 	s, err := c.state()
@@ -100,24 +122,36 @@ func (c *command) tenantLayout(ctx context.Context, h tenantHost, arch string, d
 	if c.statusDrift(ctx, s, arch, link, linkErr) != nil {
 		return false
 	}
-	volume, err := h.inspect(tenantRoot)
-	if err != nil || !volume.mode.IsDir() || volume.owner.uid != 0 || volume.mode.Perm()&0022 != 0 {
-		return false
-	}
-	for _, p := range []string{path.Dir(tenantRoot), defaultData} {
-		st, e := h.inspect(p)
-		if e != nil || !st.mode.IsDir() || st.dev == volume.dev {
-			return false
-		}
-	}
 	for _, p := range []string{updates.Directory + "/stopped", updates.Directory + "/" + updates.HoldFile, path.Join(updates.Directory, updates.Inbox, updates.RequestFile)} {
 		if _, e := h.inspect(p); !errors.Is(e, fs.ErrNotExist) {
 			return false
 		}
 	}
-	if dropIn {
-		return tenantDropIntact(h) && tenantStopped(ctx, h, true)
+	return true
+}
+
+// tenantVolume judges the storage root. Without the local marker it must be
+// an independent mount, apart from its parent and the platform data. With
+// the marker it must be a plain directory of the local filesystem with no
+// mount at or below it, so the two layouts never mix.
+func tenantVolume(h tenantHost, local bool) bool {
+	volume, err := h.inspect(tenantRoot)
+	if err != nil || !volume.mode.IsDir() || volume.owner.uid != 0 || volume.mode.Perm()&0022 != 0 {
+		return false
 	}
+	parent, err := h.inspect(path.Dir(tenantRoot))
+	if err != nil || !parent.mode.IsDir() {
+		return false
+	}
+	if local {
+		return parent.dev == volume.dev && h.checkMounts(tenantRoot) == nil
+	}
+	data, err := h.inspect(defaultData)
+	return err == nil && data.mode.IsDir() && parent.dev != volume.dev && data.dev != volume.dev
+}
+
+// noTenantDrop accepts an absent or empty drop-in directory only.
+func noTenantDrop(h tenantHost) bool {
 	if _, e := h.inspect(tenantDropDir); !errors.Is(e, fs.ErrNotExist) {
 		if e != nil || h.trustedParent(tenantDrop) != nil {
 			return false
@@ -127,11 +161,20 @@ func (c *command) tenantLayout(ctx context.Context, h tenantHost, arch string, d
 			return false
 		}
 	}
-	return tenantStopped(ctx, h, false)
+	return true
 }
 
-// tenantDropIntact accepts only the one drop-in, byte for byte as published.
-func tenantDropIntact(h tenantHost) bool {
+// tenantDropText is the one drop-in this installer writes for a layout.
+func tenantDropText(local bool) string {
+	if local {
+		return serviceunits.TenantLocal
+	}
+	return tenantUnit
+}
+
+// tenantDropIntact accepts only the one drop-in of the layout, byte for byte
+// as published. A local drop-in on a mounted layout, or the reverse, fails.
+func tenantDropIntact(h tenantHost, local bool) bool {
 	if h.trustedParent(tenantDrop) != nil {
 		return false
 	}
@@ -139,13 +182,35 @@ func tenantDropIntact(h tenantHost) bool {
 	if err != nil || len(entries) != 1 || entries[0] != path.Base(tenantDrop) {
 		return false
 	}
-	got, err := h.readTrusted(tenantDrop, int64(len(tenantUnit))+1, func(st fileState) error {
+	want := tenantDropText(local)
+	got, err := h.readTrusted(tenantDrop, int64(max(len(tenantUnit), len(serviceunits.TenantLocal)))+1, func(st fileState) error {
 		if !st.mode.IsRegular() || st.links != 1 || st.owner != rootOwner || chmodBits(st.mode) != 0644 {
 			return errTenantLayout
 		}
 		return nil
 	})
-	return err == nil && string(got) == tenantUnit
+	return err == nil && string(got) == want
+}
+
+// tenantLocal reports whether the root-owned marker records a local layout.
+// A marker that is present but not exactly as written is an error.
+func (c *command) tenantLocal() (bool, error) {
+	if c.host.trustedParent(tenantLocalMarker) != nil {
+		return false, errTenantLayout
+	}
+	raw, err := c.host.readTrusted(tenantLocalMarker, int64(len(tenantLocalContent))+1, func(st fileState) error {
+		if !st.mode.IsRegular() || st.links != 1 || st.owner != rootOwner || chmodBits(st.mode) != 0644 {
+			return errTenantLayout
+		}
+		return nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || string(raw) != tenantLocalContent {
+		return false, errTenantLayout
+	}
+	return true, nil
 }
 
 func tenantStopped(ctx context.Context, h tenantHost, installed bool) bool {
@@ -184,7 +249,13 @@ func (c *command) tenantService(ctx context.Context, i systemInfo) (err error) {
 			c.say("Tenant supervisor installed. The service remains disabled and stopped. Verify the effective unit and independent storage before starting it.\n")
 		}
 	}()
-	if !c.tenantLayout(ctx, h, i.arch, false) {
+	return c.tenantServiceLocked(ctx, h, i.arch)
+}
+
+// tenantServiceLocked installs the drop-in of the recorded layout. The caller
+// holds the installer lock.
+func (c *command) tenantServiceLocked(ctx context.Context, h tenantHost, arch string) error {
+	if !c.tenantLayout(ctx, h, arch, false) {
 		return errTenantLayout
 	}
 	if h.tenantCheck(ctx) != nil {
@@ -192,10 +263,14 @@ func (c *command) tenantService(ctx context.Context, i systemInfo) (err error) {
 	}
 	// A check can take time. Revalidate under the same installer lock before
 	// publishing. The service runs its own preflight on every actual start.
-	if !c.tenantLayout(ctx, h, i.arch, false) {
+	if !c.tenantLayout(ctx, h, arch, false) {
 		return errTenantLayout
 	}
-	data := []byte(tenantUnit)
+	local, err := c.tenantLocal()
+	if err != nil {
+		return errTenantLayout
+	}
+	data := []byte(tenantDropText(local))
 	if h.publishTenant(data) != nil || ctx.Err() != nil || h.trustedParent(tenantDrop) != nil {
 		return errTenantWrite
 	}

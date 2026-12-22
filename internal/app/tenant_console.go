@@ -1,0 +1,252 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
+	"github.com/Rismondo-NET/VERNIMP/internal/updates"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+)
+
+const conversionPurpose = "tenant console approval v1"
+
+// Bind the interactive confirmation to the inventory seen at submission.
+// The privileged service receives only a sealed packet over a private socket.
+// The stopped daemon reopens the session, checks the plan and authenticates
+// the password again in the regular single-use admission path.
+type consoleOrder struct {
+	Installation, Admin, Version, Name, Source, Projection string
+	Head                                                   audit.Head
+	Issued                                                 int64
+	TokenBytes                                             int
+}
+
+func (a *App) consoleConversion(cfg Config, version string) func(context.Context, store.User, string, string, string, vault.Secret) string {
+	var busy atomic.Bool
+	return func(ctx context.Context, user store.User, token, source, name string, password vault.Secret) string {
+		if cfg.Database != "/var/lib/vernimp/vernimp.db" || cfg.KEKFile != TenantServiceKey || cfg.KEKSourceFile != "/etc/vernimp/kek" ||
+			cfg.KEKVersion > 1 || !updates.ValidVersion(version) {
+			return "managed_service_required"
+		}
+		if !busy.CompareAndSwap(false, true) {
+			return "busy"
+		}
+		release := true
+		defer func() {
+			if release {
+				busy.Store(false)
+			}
+		}()
+		if reason := conversionHostReady(version); reason != "" {
+			return reason
+		}
+		order := consoleOrder{Admin: user.ID, Version: version, Name: name, Source: source}
+		if reason := a.checkConsoleOrder(ctx, cfg, token, &order); reason != "ready" || name == "" {
+			return reason
+		}
+		if !splitrecovery.ValidPlanTarget(name, version) || !validConversionSource(source) {
+			return "history_unsupported"
+		}
+		var nonce [16]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return "busy"
+		}
+		id := "update_" + hex.EncodeToString(nonce[:])
+		order.Issued = a.Platform.Keys.Clock.Now().UnixMilli()
+		packet, err := order.seal(a.Platform.Vault, id, token, password)
+		if err != nil {
+			return "busy"
+		}
+		defer clear(packet)
+		result := sendConsoleOrder(ctx, a.Platform.Keys.Clock, updates.Request{ID: id, Action: updates.TenantConversion, Version: version}, packet)
+		release = result != "accepted" && result != "unknown"
+		return result
+	}
+}
+
+func validConversionSource(source string) bool {
+	addr, err := netip.ParseAddr(source)
+	return err == nil && addr.Zone() == "" && addr.String() == source
+}
+
+func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o *consoleOrder) string {
+	if !splitDestinationVacant(filepath.Dir(cfg.Database)) {
+		return "recovery_required"
+	}
+	r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, version: o.Version, clock: a.Platform.Keys.Clock, anchors: cfg.IssuingCAAnchors}
+	reason := "busy"
+	err := r.readSource(ctx, func(s splitPreviewSource, tx *sql.Tx) error {
+		id, _, e := store.GetInstance(ctx, tx)
+		if e != nil || store.CheckNoSplitAttempt(ctx, tx, false) != nil {
+			reason = "recovery_required"
+			return nil
+		}
+		var users, sessions int
+		if tx.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM main.users),(SELECT count(*) FROM main.sessions)").Scan(&users, &sessions) != nil {
+			return tenancy.ErrUnavailable
+		}
+		if users != 1 || store.CheckSplitAdministrator(ctx, tx, id, o.Admin) != nil {
+			reason = "single_admin_required"
+			return nil
+		}
+		if sessions != 1 {
+			reason = "other_sessions"
+			return nil
+		}
+		user, e := store.GetUser(ctx, tx, o.Admin)
+		if e != nil || a.Platform.Auth.CheckAccountSession(ctx, tx, user, token) != nil {
+			reason = "sign_in_again"
+			return nil
+		}
+		h, e := splitSnapshotHead(ctx, tx)
+		if e != nil || audit.CheckSnapshot(ctx, tx, h.Seq, h.Hash) != nil {
+			reason = "recovery_required"
+			return nil
+		}
+		s.installation, s.usedLocal = id, h.Seq != 6
+		blockers, e := combinedBlockers(ctx, tx, s.path, s.keys)
+		if e != nil {
+			return e
+		}
+		for _, b := range blockers {
+			switch {
+			case b == "update_transfer_unsupported":
+				reason = "update_check_required"
+			case strings.Contains(b, "directory") || strings.Contains(b, "secret") || strings.Contains(b, "tls") || strings.Contains(b, "user_transfer"):
+				reason = "credentials_unsupported"
+			case strings.Contains(b, "certificate"):
+				reason = "certificates_unverified"
+			case strings.Contains(b, "unsupported") || strings.Contains(b, "unverified"):
+				reason = "history_unsupported"
+			default:
+				reason = "maintenance_pending"
+			}
+			return nil
+		}
+		if !s.certificatesOK(ctx, tx) {
+			reason = "certificates_unverified"
+			return nil
+		}
+		var action string
+		if tx.QueryRowContext(ctx, "SELECT action FROM main.audit_log WHERE actor<>'system:update' ORDER BY seq DESC LIMIT 1").Scan(&action) != nil {
+			return tenancy.ErrUnavailable
+		}
+		var plain bool
+		if tx.QueryRowContext(ctx, "SELECT order_install_confirm=0 AND renewal_confirm=0 AND host_adoption_confirm=0 FROM main.sessions").Scan(&plain) != nil {
+			return tenancy.ErrUnavailable
+		}
+		if action != "session.sign_in" || !plain {
+			reason = "sign_in_again"
+			return nil
+		}
+		projection, e := splitrecovery.PlanProjectionSHA256(ctx, tx, id, o.Admin)
+		if e != nil || store.CheckSplitLocalDefaults(ctx, tx) != nil || s.localHistory(ctx, tx, o.Admin) != nil {
+			reason = "history_unsupported"
+			return nil
+		}
+		o.Installation, o.Head, o.Projection = id, h, projection
+		reason = "ready"
+		return nil
+	})
+	if err != nil {
+		return "storage_unavailable"
+	}
+	return reason
+}
+
+func (o consoleOrder) seal(v *vault.Vault, id, token string, pw vault.Secret) ([]byte, error) {
+	if len(token) == 0 || len(token) > 1024 || pw.Len() == 0 || pw.Len() > 1024 {
+		return nil, tenancy.ErrUnavailable
+	}
+	o.TokenBytes = len(token)
+	header, err := json.Marshal(o)
+	if err != nil {
+		return nil, tenancy.ErrUnavailable
+	}
+	raw := make([]byte, 4, 4+len(header)+len(token)+pw.Len())
+	binary.BigEndian.PutUint32(raw, uint32(len(header)))
+	raw = append(raw, header...)
+	raw = append(raw, token...)
+	raw = append(raw, pw.Reveal()...)
+	defer clear(raw)
+	secret := vault.NewSecret(raw)
+	defer secret.Zero()
+	box, err := v.Seal(id, conversionPurpose, secret)
+	if err != nil {
+		return nil, tenancy.ErrUnavailable
+	}
+	return json.Marshal(box)
+}
+
+// WithConsoleOrder returns false only while admission is known not to have
+// started. Once the continuation runs any failure requires offline inspection.
+func WithConsoleOrder(ctx context.Context, cfg Config, clk clock.Clock, version, id, cold string, packet []byte,
+	run func(string, LocalConversion, string, func(splitrecovery.Plan) (vault.Secret, error)) error) (bool, error) {
+	bad := tenancy.ErrUnavailable
+	var box vault.Sealed
+	if ctx.Err() != nil || run == nil || !updates.ValidConversionID(id) || len(packet) > 16384 || json.Unmarshal(packet, &box) != nil {
+		return false, bad
+	}
+	v, err := vault.Load(cfg.KEKFile, 1)
+	if err != nil {
+		return false, bad
+	}
+	defer v.Zero()
+	plain, err := v.Open(id, conversionPurpose, box)
+	if err != nil {
+		return false, bad
+	}
+	defer plain.Zero()
+	raw := plain.Reveal()
+	if len(raw) < 5 {
+		return false, bad
+	}
+	n := int(binary.BigEndian.Uint32(raw[:4]))
+	var o consoleOrder
+	if n < 1 || n > len(raw)-4 || json.Unmarshal(raw[4:4+n], &o) != nil || o.TokenBytes < 1 || o.TokenBytes > 1024 ||
+		4+n+o.TokenBytes >= len(raw) || len(raw)-4-n-o.TokenBytes > 1024 || o.Version != version ||
+		!validConversionSource(o.Source) || !splitrecovery.ValidPlanTarget(o.Name, version) {
+		return false, bad
+	}
+	deadline := time.UnixMilli(o.Issued).Add(2 * time.Minute)
+	now := clk.Now()
+	if now.UnixMilli() < o.Issued || !now.Before(deadline) {
+		return false, bad
+	}
+	token := string(raw[4+n : 4+n+o.TokenBytes])
+	c := LocalConversion{Admin: o.Admin, Name: o.Name, Source: o.Source, Cold: cold, UsedLocal: o.Head.Seq != 6, Deadline: deadline}
+	r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, installation: o.Installation, version: version, admin: o.Admin, name: o.Name, clock: clk, usedLocal: c.UsedLocal, anchors: cfg.IssuingCAAnchors}
+	matches := func(p splitrecovery.Plan) bool {
+		return p.InstallationID == o.Installation && p.AdminID == o.Admin && p.ServerVersion == version && p.TenantName == o.Name &&
+			p.H0 == o.Head && p.ProjectionSHA256 == o.Projection && p.DeadlineMS == deadline.UnixMilli() && clk.Now().Before(deadline)
+	}
+	if r.review(ctx, token, deadline, func(p splitrecovery.Plan) error {
+		if !matches(p) {
+			return bad
+		}
+		return nil
+	}) != nil ||
+		CopyStoppedTenantSource(ctx, cfg, cold) != nil || !clk.Now().Before(deadline) {
+		return false, bad
+	}
+	return true, run(o.Installation, c, token, func(p splitrecovery.Plan) (vault.Secret, error) {
+		if !matches(p) {
+			return vault.Secret{}, bad
+		}
+		return vault.NewSecret(raw[4+n+o.TokenBytes:]), nil
+	})
+}

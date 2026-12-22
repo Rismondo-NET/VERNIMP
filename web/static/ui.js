@@ -242,6 +242,9 @@
   const tenantDirectoryReadOnly = () => V.app?.session?.tenantDirectoryReadOnly === true;
   const canManageTenants = () => !tenantDirectoryReadOnly() && !!V.app?.session?.activeTenantId && V.app.session.platformAdmin === true &&
     !V.app.expired && !V.app.tenantClosed && !V.api.isSample();
+  // A combined installation has no tenant in the session. Only its one local administrator can convert it.
+  const canConvertTenants = () => !tenantDirectoryReadOnly() && !V.app?.session?.activeTenantId && !!V.app?.session?.user &&
+    V.app.session.user.role === 'admin' && V.app.session.user.source === 'local' && !V.app.expired && !V.app.tenantClosed && !V.api.isSample();
   /** Whether the signed-in role may take an action level: read, deploy (operator) or manage (admin). */
   const may = (level) => (!tenantDirectoryReadOnly() || level === 'read') && RANK[role()] >= RANK[NEEDS[level]];
   const ROLE_NAMES = { admin: 'Administrator', operator: 'Operator', viewer: 'Viewer', scoped: 'Team access only', requester: 'Requester' };
@@ -500,6 +503,6 @@
     $, html, put, escape, Markup, nextId, clock, day, span, durationWords, date, dateTime, utcText, when, ago, agoText, chip, environment, rememberFocus,
     ENVIRONMENTS, CERTIFICATE_STATES, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
     expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, empty, facts, panel, table, fit, slug,
-    may, tenantDirectoryReadOnly, canManageTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
+    may, tenantDirectoryReadOnly, canManageTenants, canConvertTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
   };
 })();

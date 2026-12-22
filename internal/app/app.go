@@ -544,6 +544,9 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		eng.Register(acme.Kind, svc.IssuanceHandler())
 		return nil
 	}
+	if opt.ManagedUpdates {
+		a.API.TenantConversion = a.consoleConversion(cfg, opt.Version)
+	}
 	svc.ConsoleBackup = lifecycle.NewConsoleBackup(cfg.Database, cfg.KEKFile, cfg.KEKVersion, opt.Version, a.chainAlert.Load)
 	reload := make(chan struct{}, 1)
 	a.consoleAddressReload = reload

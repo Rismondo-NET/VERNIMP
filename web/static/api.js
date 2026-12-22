@@ -21,6 +21,8 @@
     renameTenant: ['POST', '/api/v1/tenants/rename'],
     setTenantState: ['POST', '/api/v1/tenants/state'],
     setTenantRetention: ['POST', '/api/v1/tenants/retention'],
+    tenantConversion: ['GET', '/api/v1/tenant-conversion'],
+    startTenantConversion: ['POST', '/api/v1/tenant-conversion'],
     signOut: ['DELETE', '/api/v1/session'],
     setupGuide: ['GET', '/api/v1/setup-guide'],
     saveSetupGuide: ['PUT', '/api/v1/setup-guide'],
@@ -473,6 +475,10 @@ ${JSON.stringify(body)}`);
         throw new ApiError('This page is not available.', { status: 403 });
     } else if (['tenants', 'renameTenant', 'createTenant', 'setTenantState', 'setTenantRetention'].includes(name) && !V.ui.canManageTenants())
       throw new ApiError('This page is not available.', { status: 403 });
+    if (['tenantConversion', 'startTenantConversion'].includes(name) && !V.ui.canConvertTenants())
+      throw new ApiError('This page is not available.', { status: 403 });
+    if (name === 'startTenantConversion' && (body?.acknowledged !== true || typeof body.name !== 'string' || typeof body.password !== 'string'))
+      throw new ApiError('Check the name, the password and the confirmation.', { status: 400 });
     if (name === 'setTenantState' && (!body?.id || body.id === V.app.session.activeTenantId ||
         !(body.previousState === 'active' && body.state === 'suspended' ||
           body.previousState === 'suspended' && body.state === 'active')))
@@ -513,7 +519,7 @@ ${JSON.stringify(body)}`);
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
 
-    const timeout = AbortSignal.timeout(name === 'createBackup' ? 60000 : TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(name === 'createBackup' || name === 'startTenantConversion' ? 60000 : TIMEOUT_MS);
     let response;
     let text = '';
     try {
@@ -559,6 +565,8 @@ ${JSON.stringify(body)}`);
       throw new ApiError('Tenant status change not confirmed.', { status: response.status });
     if (response.ok && name === 'createTenant' && response.status !== 201)
       throw new ApiError('Tenant creation not confirmed.', { status: response.status });
+    if (response.ok && name === 'startTenantConversion' && response.status !== 202)
+      throw new ApiError('The conversion was not confirmed.', { status: response.status });
     if (response.ok && response.status !== 200 && (name === 'stopDeployment' || name === 'retireDeployment'))
       throw new ApiError('The server did not confirm the delivery and job.', { status: response.status });
     if (text) {
@@ -577,6 +585,8 @@ ${JSON.stringify(body)}`);
         (typeof data?.error === 'string' && data.error) || `The server answered ${response.status}.`,
         { status: response.status, retryAfter: retryAfterSeconds(response.headers.get('Retry-After')), cause: data?.cause && typeof data.cause === 'object' ? data.cause : null },
       );
+      if (response.status === 409 && name === 'startTenantConversion' && typeof data?.reason === 'string')
+        error.conversionReason = data.reason;
       if (response.status === 409 && (name === 'saveSetupGuide' || name === 'finishSetupGuide'))
         error.setupGuideCurrent = data?.current;
       if (response.status === 401 && !ANONYMOUS.has(name)) listeners.unauthorized.forEach((f) => f(error));
