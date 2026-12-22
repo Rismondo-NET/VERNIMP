@@ -18,6 +18,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/renewalwindow"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/templates"
 )
 
 const ConditionApprovalDue = "approval_due"
@@ -356,13 +357,55 @@ func (s *Service) correctRenewalClock(ctx context.Context, c store.Certificate, 
 
 // Some ACME products cap each certificate at the subscription end. Repeating
 // the same order then gives ever shorter lifetimes. Derive the hold from the
-// two adjacent versions, so it survives restarts but cannot follow a change
-// of CA, account or a deliberate new issuance. A clock running ahead can
-// order twice in the same CA second. Identical dates in that case stay under
-// the existing clock protection until there is evidence of shortening.
+// adjacent versions, so it survives restarts but cannot follow a change of
+// CA, account or a deliberate new issuance. A clock running ahead can order
+// twice in the same CA second. Identical dates in that case stay under the
+// existing clock protection until there is evidence of shortening.
+//
+// A new certificate with a clearly earlier end is not that evidence yet: the
+// CA may have shortened its lifetimes, or the template may ask for less. The
+// next renewal then extends it. If that one gains nothing either, hold.
 func (s *Service) nonExtendingRenewal(ctx context.Context, c store.Certificate, v store.Version, disagree bool) (time.Time, error) {
-	var previous int64
-	err := s.DB.SQL().QueryRowContext(ctx, `SELECT prev.not_after_ms FROM versions v
+	g, err := s.renewalGain(ctx, c, v.ID)
+	if err != nil || g.previous == "" || g.after.After(g.before) {
+		return time.Time{}, err
+	}
+	if g.after.Equal(g.before) && disagree && !g.begins.After(g.began) {
+		return time.Time{}, nil
+	}
+	if !g.shorter() {
+		return g.before, nil
+	}
+	if g.templateChanged {
+		return time.Time{}, nil
+	}
+	earlier, err := s.renewalGain(ctx, c, g.previous)
+	if err != nil || earlier.previous == "" || earlier.after.After(earlier.before) || earlier.templateChanged {
+		return time.Time{}, err
+	}
+	return g.before, nil
+}
+
+// renewalGain compares an unattended ACME renewal with the version before it
+// from the same account. previous is empty when there is no such pair.
+type renewalGain struct {
+	previous                     string
+	began, before, begins, after time.Time
+	templateChanged              bool
+}
+
+// shorter says the certificate is new and its lifetime is different. A CA with
+// a fixed end date can move it by minutes, which is still the same date.
+func (g renewalGain) shorter() bool {
+	tolerance := min(time.Hour, g.after.Sub(g.begins)/20)
+	return g.begins.After(g.began) && g.before.Sub(g.after) > tolerance
+}
+
+func (s *Service) renewalGain(ctx context.Context, c store.Certificate, version string) (g renewalGain, err error) {
+	var began, before, begins, after int64
+	err = s.DB.SQL().QueryRowContext(ctx, `SELECT prev.id,prev.not_before_ms,prev.not_after_ms,v.not_before_ms,v.not_after_ms,
+			COALESCE(json_extract(j.params,'$.'||?),'')<>COALESCE(json_extract(pj.params,'$.'||?),'')
+		FROM versions v
 		JOIN acme_orders o ON o.id=v.order_id AND o.certificate_id=v.certificate_id AND o.state='valid'
 		JOIN jobs j ON j.id=o.job_id AND json_extract(j.params,'$.action')=?
 		JOIN ca_profiles ca ON ca.id=o.ca_profile_id AND ca.source=?
@@ -371,13 +414,15 @@ func (s *Service) nonExtendingRenewal(ctx context.Context, c store.Certificate, 
 			WHERE certificate_id=v.certificate_id AND created_ms<v.created_ms ORDER BY created_ms DESC,rowid DESC LIMIT 1)
 		JOIN acme_orders prior ON prior.id=prev.order_id AND prior.certificate_id=prev.certificate_id AND prior.state='valid'
 			AND prior.ca_profile_id=o.ca_profile_id AND prior.directory_url=o.directory_url AND prior.account_url=o.account_url
-		WHERE v.id=? AND v.certificate_id=? AND o.ca_profile_id=? AND v.early_replacement=0
-			AND (v.not_after_ms<prev.not_after_ms OR (v.not_after_ms=prev.not_after_ms AND (NOT ? OR v.not_before_ms>prev.not_before_ms)))`,
-		approval.ActionRenew, store.CASourceACME, v.ID, c.ID, c.CAProfileID, disagree).Scan(&previous)
+		LEFT JOIN jobs pj ON pj.id=prior.job_id
+		WHERE v.id=? AND v.certificate_id=? AND o.ca_profile_id=? AND v.early_replacement=0`,
+		templates.JobVersionParam, templates.JobVersionParam, approval.ActionRenew, store.CASourceACME, version, c.ID, c.CAProfileID).
+		Scan(&g.previous, &began, &before, &begins, &after, &g.templateChanged)
 	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, nil
+		return g, nil
 	}
-	return store.T(previous), err
+	g.began, g.before, g.begins, g.after = store.T(began), store.T(before), store.T(begins), store.T(after)
+	return g, err
 }
 
 // datedPlan is the plan on the CA's dates, before the clock is considered.
@@ -489,7 +534,7 @@ func (s *Service) checkRenewalExtension(ctx context.Context, open scheduledAlert
 	if plan.previousExpiry.IsZero() {
 		return s.closeScheduledAlert(ctx, open, c.ID, conditionRenewalNotExtended)
 	}
-	message := "The last unattended ACME renewal did not extend the expiry date. Automatic orders are on hold. Check the CA subscription. An administrator can reissue after repairing this account. A new account requires a new CA profile and certificate."
+	message := "Unattended ACME renewal does not extend the expiry date. Automatic orders are on hold. Check the CA subscription. An administrator can reissue after repairing this account. A new account requires a new CA profile and certificate."
 	evidence := map[string]any{
 		"previous_expires_at": plan.previousExpiry.UTC().Format(time.RFC3339),
 		"expires_at":          v.NotAfter.UTC().Format(time.RFC3339),

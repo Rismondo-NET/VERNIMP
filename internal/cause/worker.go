@@ -11,6 +11,7 @@ const WorkerRefusedByHost = "worker_refused_by_host"
 const (
 	HostSuspended        = "host_suspended_after_restore"
 	HostIdentityExpired  = "host_identity_expired"
+	HostIdentityExpiring = "host_identity_expiring"
 	HostRevoked          = "host_revoked"
 	HostInspectOnly      = "host_inspect_only"
 	WorkerBindingShared  = "worker_binding_shared"
@@ -36,6 +37,9 @@ func init() {
 		IISPayloadRequired:  "The selected IIS binding mode requires Windows worker payload 1.1.23 or later. Update the payload and wait for the host to poll before retrying.",
 	})
 	registerSentences(map[string]func(Cause, bool) string{
+		HostIdentityExpiring: func(c Cause, _ bool) string {
+			return "The agent has not renewed its identity, which expires on " + text(c.Evidence, "notAfter") + ". After that it cannot connect and the host has to enroll and be confirmed again."
+		},
 		WorkerImportRefused: func(c Cause, _ bool) string {
 			return "The worker reported that import did not complete; check local read-only mode, artifact availability and the Windows certificate store before retrying." + hostReported(c.Evidence)
 		},

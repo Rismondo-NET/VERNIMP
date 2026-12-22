@@ -55,7 +55,7 @@ func TestM14HTTPChannels(t *testing.T) {
 				req.Header.Get("X-Vernimp-Message-Id") == "" {
 				t.Fatal("wire path, content type, authentication or message ID did not match")
 			}
-			plain := "notification_channel: " + kind + "\nThis is a test notification. No action is required.\n\nConsole: /#settings/notifications\n"
+			plain := "Notification channel: " + kind + "\nThis is a test notification. No action is required.\n\nConsole: /#settings/notifications\n"
 			switch kind {
 			case "teams":
 				assertM14JSON(t, req.Body, `{"type":"message","attachments":[{"contentType":"application/vnd.microsoft.card.adaptive","contentUrl":null,"content":{"$schema":"http://adaptivecards.io/schemas/adaptive-card.json","type":"AdaptiveCard","version":"1.2","body":[{"type":"TextBlock","text":"VERNIMP TEST: teams","weight":"Bolder","wrap":true},{"type":"TextBlock","text":"Info · teams","wrap":true},{"type":"TextBlock","text":"This is a test notification. No action is required.","wrap":true},{"type":"TextBlock","text":"Console: /#settings/notifications","wrap":true}]}}]}`)
@@ -66,7 +66,7 @@ func TestM14HTTPChannels(t *testing.T) {
 					t.Fatal("ntfy text or metadata did not match")
 				}
 			case "gotify":
-				const want = "message=notification_channel%3A+gotify%0AThis+is+a+test+notification.+No+action+is+required.%0A%0AConsole%3A+%2F%23settings%2Fnotifications%0A&priority=3&title=VERNIMP+TEST%3A+gotify"
+				const want = "message=Notification+channel%3A+gotify%0AThis+is+a+test+notification.+No+action+is+required.%0A%0AConsole%3A+%2F%23settings%2Fnotifications%0A&priority=3&title=VERNIMP+TEST%3A+gotify"
 				if string(req.Body) != want {
 					t.Fatal("Gotify form did not match")
 				}

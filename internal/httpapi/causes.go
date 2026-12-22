@@ -320,6 +320,12 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 	case cause.HostInspectOnly:
 		why := cause.Cause{Code: kind, Evidence: map[string]any{"consumerId": a.ObjectID}}
 		return newCause(why, false, "warning"), "warning", "Worker delivery disabled"
+	case cause.HostIdentityExpiring, cause.HostIdentityExpired:
+		title, severity := "Agent identity expires soon", "warning"
+		if kind == cause.HostIdentityExpired {
+			title, severity = "Agent identity expired", "error"
+		}
+		return &causeView{Code: kind, Summary: a.Message, Severity: severity, Evidence: map[string]any{"hostId": a.ObjectID}}, severity, title
 	case "host_silent", "worker_lease_unknown":
 		title := "Worker lease outcome unknown"
 		if kind == "host_silent" {

@@ -392,7 +392,7 @@ func (a *App) bindCellAgents(ctx context.Context, b *App, opt Options) error {
 	_, b.API.WorkerPort, _ = net.SplitHostPort(a.Config.WorkerListen)
 	b.API.WorkerNames = a.workerNames
 	b.API.WorkerUnassignedAdoptionDisabled = true
-	ch := &workerchan.Channel{DB: b.DB, Clock: opt.Clock, Audit: b.Audit, Keys: b.Keys, CA: a.Platform.InternalCA, Approvals: b.Approvals, AgentReleases: agentrelease.Running(), DisableAdoption: true, DisableUnassignedAdoption: true}
+	ch := &workerchan.Channel{DB: b.DB, Clock: opt.Clock, Started: opt.Clock.Now(), Audit: b.Audit, Keys: b.Keys, CA: a.Platform.InternalCA, Approvals: b.Approvals, AgentReleases: agentrelease.Running(), DisableAdoption: true, DisableUnassignedAdoption: true}
 	ch.CheckAddress = func(environment, address string) error {
 		addr, err := netip.ParseAddr(address)
 		if err != nil || (!b.Default && !remoteAgent(addr)) {

@@ -219,14 +219,14 @@ func (s *Service) openDigestAlerts(ctx context.Context, q store.Querier, r Rule,
 	for _, e := range list {
 		var m Message
 		if e.payload != "" {
-			err = json.Unmarshal([]byte(e.payload), &m)
+			m, err = s.storedAlert(ctx, q, e.payload, e.condition)
 		} else {
 			m, err = s.alert(ctx, q, e.kind, e.id, e.condition, nil)
 		}
 		if err != nil {
 			return nil, err
 		}
-		ok, err := r.covers(ctx, q, m)
+		m, ok, err := r.limit(ctx, q, m)
 		if err != nil {
 			return nil, err
 		}
@@ -271,7 +271,7 @@ func (s *Service) collectedDigestEvents(ctx context.Context, q store.Querier, ru
 	}
 	items := []DigestItem{}
 	for _, m := range messages {
-		ok, err := rule.covers(ctx, q, m)
+		m, ok, err := rule.limit(ctx, q, m)
 		if err != nil {
 			return nil, err
 		}

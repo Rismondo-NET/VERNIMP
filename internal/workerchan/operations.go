@@ -123,12 +123,17 @@ func (c *Channel) expire(ctx context.Context, tx *sql.Tx) error {
 	return c.invalidate(ctx, tx, `(state='leased' AND expires_ms<=?) OR job_id IN (SELECT id FROM jobs WHERE state NOT IN ('queued','running'))`, store.Ms(c.Clock.Now()))
 }
 
-func silence(h Host, now time.Time) bool {
+// silent reports whether a host has not polled for SilentAfter. The time
+// before this server started does not count: no host could report then.
+func (c *Channel) silent(h Host) bool {
 	last := h.LastSeen
 	if last.IsZero() {
 		last = h.Created
 	}
-	return !now.Before(last.Add(SilentAfter))
+	if c.Started.After(last) {
+		last = c.Started
+	}
+	return !c.Clock.Now().Before(last.Add(SilentAfter))
 }
 
 // Sweep opens one alert per silent host and destroys credentials when leases
@@ -148,15 +153,18 @@ func (c *Channel) Sweep(ctx context.Context) error {
 		if err := c.expireAgentUpdates(ctx, tx); err != nil {
 			return err
 		}
+		if err := c.identityAlerts(ctx, tx, hosts); err != nil {
+			return err
+		}
 		for _, old := range hosts {
-			if old.State != "active" || !silence(old, c.Clock.Now()) {
+			if old.State != "active" || !c.silent(old) {
 				continue
 			}
 			h, err := get(ctx, tx, old.ID)
 			if err != nil {
 				return err
 			}
-			if h.State != "active" || !silence(h.Host, c.Clock.Now()) {
+			if h.State != "active" || !c.silent(h.Host) {
 				continue
 			}
 			last := "never"
@@ -183,6 +191,62 @@ func (c *Channel) Sweep(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+// identityAlerts reports an agent identity that was not renewed while it still
+// works, and once more after it is lost. At most one of the two is open.
+func (c *Channel) identityAlerts(ctx context.Context, tx *sql.Tx, hosts []Host) error {
+	rows, err := tx.QueryContext(ctx, `SELECT object_id,condition FROM alerts WHERE object_type='worker_host' AND state='open' AND condition IN (?,?)`,
+		cause.HostIdentityExpiring, cause.HostIdentityExpired)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	open := map[[2]string]bool{}
+	for rows.Next() {
+		var key [2]string
+		if err := rows.Scan(&key[0], &key[1]); err != nil {
+			return err
+		}
+		open[key] = true
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	due := func(h Host) string {
+		switch left := h.NotAfter.Sub(c.Clock.Now()); {
+		case h.State != "active" && h.State != "suspended":
+			return ""
+		case left <= 0:
+			return cause.HostIdentityExpired
+		case left < IdentityNotice:
+			return cause.HostIdentityExpiring
+		}
+		return ""
+	}
+	for _, old := range hosts {
+		h, want := old, due(old)
+		if want != "" && !open[[2]string{old.ID, want}] {
+			current, err := get(ctx, tx, old.ID) // it may have renewed since the list was read
+			if err != nil {
+				return err
+			}
+			if h, want = current.Host, due(current.Host); want != "" {
+				why := cause.Cause{Code: want, Evidence: map[string]any{"notAfter": h.NotAfter.UTC().Format(time.RFC3339)}}
+				if err := c.Audit.RaiseAlertWithEvidence(ctx, tx, "worker_host", h.ID, want, cause.Sentence(why, false), why.Evidence); err != nil {
+					return err
+				}
+			}
+		}
+		for _, condition := range []string{cause.HostIdentityExpiring, cause.HostIdentityExpired} {
+			if condition != want && open[[2]string{h.ID, condition}] {
+				if err := c.Audit.CloseAlert(ctx, tx, "worker_host", h.ID, condition); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // Call returns a retained result or offers the next ordered call after the
@@ -366,7 +430,7 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 		reason = "waiting for an earlier worker lease to end before read-back"
 	}
 	after := 2 * time.Second
-	if silence(h.Host, c.Clock.Now()) {
+	if c.silent(h.Host) {
 		reason = "the host is not answering; waiting for it to poll"
 		after = 10 * time.Second
 	}

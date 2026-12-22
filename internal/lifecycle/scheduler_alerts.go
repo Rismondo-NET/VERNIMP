@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -43,8 +44,25 @@ func (s *Service) closeScheduledAlert(ctx context.Context, open scheduledAlerts,
 	return s.Audit.CloseAlert(ctx, s.DB.SQL(), "certificate", id, condition)
 }
 
-func (s *Service) checkExpiry(ctx context.Context, open scheduledAlerts, v store.Version, left time.Duration, manual bool) error {
-	if left >= expiringWithin {
+// nearExpiry reports whether a certificate with this much time left is due for
+// the warning. Clients renew what was enrolled over ACME or by request.
+func nearExpiry(ctx context.Context, q store.Querier, policy store.Policy, id string, manual bool, left, life time.Duration) (bool, error) {
+	if left >= policy.ExpiryNotice(life, false) {
+		return false, nil
+	}
+	if manual || left < policy.ExpiryNotice(life, true) {
+		return true, nil
+	}
+	source, err := acmeserver.CertificateSource(ctx, q, id)
+	return source.Source != "", err
+}
+
+func (s *Service) checkExpiry(ctx context.Context, open scheduledAlerts, policy store.Policy, v store.Version, left time.Duration, manual bool) error {
+	near, err := nearExpiry(ctx, s.DB.SQL(), policy, v.CertificateID, manual, left, v.NotAfter.Sub(v.NotBefore))
+	if err != nil {
+		return err
+	}
+	if !near {
 		return s.closeScheduledAlert(ctx, open, v.CertificateID, ConditionExpiring)
 	}
 	message := "the newest version expires " + v.NotAfter.UTC().Format(time.RFC3339)

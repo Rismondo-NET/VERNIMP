@@ -31,8 +31,6 @@ import (
 // newer version.
 const ConditionExpiring = "expiring"
 
-const expiringWithin = 14 * 24 * time.Hour
-
 func (s *Service) certificate(ctx context.Context, id string) (store.Certificate, error) {
 	c, err := store.GetCertificate(ctx, s.DB.SQL(), id)
 	if err != nil {
@@ -956,6 +954,9 @@ func (s *Service) doSetPolicy(ctx context.Context, actor string, p store.Policy)
 	if p.ApprovalNoticeDays < 0 || p.ApprovalNoticeDays > 30 {
 		return invalid("approvalNoticeDays must be between 1 and 30")
 	}
+	if p.ExpiryAlertDays < 0 || p.ExpiryAlertDays > 365 {
+		return invalid("expiryAlertDays must be between 1 and 365")
+	}
 	if p.DNSFixedDelay < MinDNSFixedDelay || p.DNSFixedDelay > time.Hour {
 		return invalid("the fixed DNS delay must be between %d seconds and 1 hour", int(MinDNSFixedDelay/time.Second))
 	}
@@ -963,9 +964,13 @@ func (s *Service) doSetPolicy(ctx context.Context, actor string, p store.Policy)
 		if err := store.SetPolicy(ctx, tx, p); err != nil {
 			return err
 		}
+		current, err := store.GetPolicy(ctx, tx)
+		if err != nil {
+			return err
+		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "policy.changed", ObjectType: "policy", ObjectID: "policy",
 			Detail: map[string]any{"auto_rollback": p.AutoRollback, "renewal_attempts": p.RenewalAttempts, "renewal_spacing_hours": int(p.RenewalSpacing / time.Hour),
-				"dns_fixed_delay_seconds": int(p.DNSFixedDelay / time.Second), "backup_max_age_days": p.BackupMaxAgeDays, "approval_notice_days": p.ApprovalNoticeDays}})
+				"dns_fixed_delay_seconds": int(p.DNSFixedDelay / time.Second), "backup_max_age_days": p.BackupMaxAgeDays, "approval_notice_days": p.ApprovalNoticeDays, "expiry_alert_days": current.ExpiryAlertDays}})
 	})
 }
 
@@ -1343,7 +1348,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 		}
 		if manual {
 			if s.Monitor != nil {
-				errs = append(errs, s.checkExpiry(ctx, open, v, v.NotAfter.Sub(s.Clock.Now()), true))
+				errs = append(errs, s.checkExpiry(ctx, open, policy, v, v.NotAfter.Sub(s.Clock.Now()), true))
 			}
 			if !c.Paused && now.Before(v.NotAfter) {
 				if err := s.deliverAll(ctx, pass, c, v); err != nil {
@@ -1370,7 +1375,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 		if check.Measured && check.Distrust != acme.ClockImplausible {
 			left = min(left, v.NotAfter.Sub(now.Add(-check.Estimate.Offset())))
 		}
-		errs = append(errs, s.checkExpiry(ctx, open, v, left, false))
+		errs = append(errs, s.checkExpiry(ctx, open, policy, v, left, false))
 		if c.Paused {
 			noteClock(clocks, c, check)
 			errs = append(errs, s.clearRenewalApprovalAlerts(ctx, c.ID))
@@ -1494,12 +1499,32 @@ func spaced(spacing time.Duration, certificateID string, attempt int) time.Durat
 	return spacing + time.Duration(fraction*renewalJitter*float64(spacing))
 }
 
-// renew orders the renewal of the newest version when it is due. Each version
-// gets a bounded number of unattended attempts, spaced by the policy: an
-// attempt that ended without a certificate (failed for good, or parked after
-// its own retries) is followed by the next one once the spacing has passed, and
-// when the attempts are used up the last job waits for a person as
-// needs_attention, with one alert that is updated in place.
+// After the policy's attempts a renewal is tried once a day, or at the policy's
+// spacing if that is longer. Close to the end of the certificate a quarter of
+// the time left is the most it waits, down to an hour.
+const (
+	lateRenewalSpacing = 24 * time.Hour
+	minRenewalSpacing  = time.Hour
+)
+
+func renewalSpacing(policy store.Policy, attempts int, left time.Duration) time.Duration {
+	wait := policy.RenewalSpacing
+	if attempts >= policy.RenewalAttempts {
+		wait = max(wait, lateRenewalSpacing)
+	}
+	if left <= 0 {
+		return wait // nothing is left to save by hurrying
+	}
+	return max(min(wait, left/4), minRenewalSpacing)
+}
+
+// renew orders the renewal of the newest version when it is due. An attempt
+// that ended without a certificate (failed for good, or parked after its own
+// retries) is followed by the next one once the policy's spacing has passed.
+// When the policy's attempts are used up the last job waits for a person as
+// needs_attention, with one alert that is updated in place, and further
+// attempts follow at longer waits until the certificate expires. A certificate
+// that expires earlier still gets the policy's attempts, and no more.
 //
 // With stop set the dates do not allow an order: a first attempt is stored
 // parked and spends no approval, and nothing already there is withdrawn, so that
@@ -1567,8 +1592,23 @@ func (s *Service) runRenewal(ctx context.Context, pass *approvalPass, certificat
 	}
 	prev := jobs[last]
 	h, hasSubmissionPolicy := s.issuers().forJob(prev).(issuerSubmission)
-	if hasSubmissionPolicy && h.StopsAutomaticRetry(prev) {
-		return nil
+	outcomeOpen := false
+	if hasSubmissionPolicy {
+		ended := prev
+		if attempts >= policy.RenewalAttempts {
+			// Only the stored request tells a confirmed failure that was parked
+			// below from one whose outcome at the CA is open. The cause can be
+			// the same, and an open request is a person's to resolve.
+			if outcomeOpen, err = h.SubmissionOutcomeOpen(ctx, s.DB.SQL(), prev.ID); err != nil {
+				return err
+			}
+			if !outcomeOpen && prev.State == engine.JobNeedsAttention && h.RenewalFailureCondition(failedJob(prev)) != "" {
+				ended = failedJob(prev)
+			}
+		}
+		if h.StopsAutomaticRetry(ended) {
+			return nil
+		}
 	}
 	if prev.State == engine.JobSucceeded {
 		return nil
@@ -1592,28 +1632,42 @@ func (s *Service) runRenewal(ctx context.Context, pass *approvalPass, certificat
 	if prev.State == engine.JobNeedsAttention && prev.CauseCode == causes.ApprovalMissing {
 		return s.resumeApprovalRenewal(ctx, pass, cert, prev)
 	}
+	version, err := store.GetVersion(ctx, s.DB.SQL(), afterVersion)
+	if err != nil {
+		return err
+	}
+	next := prev.Updated.Add(spaced(renewalSpacing(policy, attempts, version.NotAfter.Sub(prev.Updated)), certificateID, attempts))
 	if attempts >= policy.RenewalAttempts {
-		// Nothing more is tried by itself. The job is parked, and the one alert
-		// of this certificate says so.
-		reason := "automatic renewal stopped after " + strconv.Itoa(attempts) + " attempts"
+		// The job is parked, and the one alert of this certificate asks for a
+		// person. The renewal is still tried until the certificate expires.
+		lastError := prev.LastError
+		reason := fmt.Sprintf("Automatic renewal has not succeeded. Attempts so far: %d. VERNIMP keeps trying while the certificate is valid", attempts)
+		if !now.Before(version.NotAfter) {
+			reason = fmt.Sprintf("Automatic renewal has not succeeded and the certificate has expired. Attempts: %d. Nothing more is tried automatically", attempts)
+		}
+		if outcomeOpen {
+			reason = fmt.Sprintf("Automatic renewal has stopped. Attempts: %d. The CA may still hold the last request. Check it at the CA before you retry the job", attempts)
+		}
+		condition, message, evidence := acme.ConditionIssuance, reason+". Last error: "+lastError, map[string]any(nil)
 		if hasSubmissionPolicy {
-			if condition := h.RenewalFailureCondition(prev); condition != "" {
-				message := fmt.Sprintf("Automatic renewal reached its attempt limit (%d). %s", attempts, strings.TrimPrefix(prev.LastError, remote.Terminal.String()+": "))
-				if err := s.Audit.RaiseAlertWithEvidence(ctx, s.DB.SQL(), "certificate", certificateID, condition, message, prev.CauseEvidence); err != nil {
-					return err
-				}
-				return s.Engine.Park(ctx, prev.ID, "system", reason)
+			if known := h.RenewalFailureCondition(failedJob(prev)); known != "" {
+				condition, evidence = known, prev.CauseEvidence
+				message = reason + ". " + strings.TrimPrefix(lastError, remote.Terminal.String()+": ")
 			}
 		}
 		// Park stores its reason in last_error. Preserve the actual failure
 		// there so the next scheduler pass still has it for the alert.
-		if err := s.Engine.Park(ctx, prev.ID, "system", prev.LastError); err != nil {
+		if err := s.Engine.Park(ctx, prev.ID, "system", lastError); err != nil {
 			return err
 		}
-		return s.Audit.RaiseAlertEpisode(ctx, s.DB.SQL(), "certificate", certificateID, acme.ConditionIssuance,
-			reason+". Last error: "+prev.LastError, nil)
+		if err := s.Audit.RaiseAlertEpisode(ctx, s.DB.SQL(), "certificate", certificateID, condition, message, evidence); err != nil {
+			return err
+		}
+		if outcomeOpen || !now.Before(version.NotAfter) {
+			return nil
+		}
 	}
-	if now.Before(prev.Updated.Add(spaced(policy.RenewalSpacing, certificateID, attempts))) {
+	if now.Before(next) {
 		return nil
 	}
 	// A terminal download failure can leave a failed job even though the
@@ -1638,6 +1692,12 @@ func (s *Service) runRenewal(ctx context.Context, pass *approvalPass, certificat
 		return nil
 	}
 	return s.submitRenewal(ctx, pass, cert, renewalKey(certificateID, afterVersion, submitted), early, stop, prev)
+}
+
+// failedJob is the job as it was before the attempt limit parked it.
+func failedJob(j engine.Job) engine.Job {
+	j.State = engine.JobFailed
+	return j
 }
 
 func (s *Service) submitRenewal(ctx context.Context, pass *approvalPass, c store.Certificate, key string, early bool, stop *engine.Parked, prev engine.Job) error {

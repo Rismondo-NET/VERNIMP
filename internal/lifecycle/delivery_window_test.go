@@ -17,7 +17,7 @@ import (
 func init() { registerActionRoles(map[string]authz.Action{"SetDeliveryWindow": authz.Manage}) }
 
 func TestDeliveryWindowUTC(t *testing.T) {
-	w := DeliveryWindow{"Friday", "23:30", "01:00"}
+	w := DeliveryWindow{"Friday", "23:30", "01:00", ""}
 	start := time.Date(2026, 12, 18, 23, 30, 0, 0, time.UTC)
 	end := start.Add(90 * time.Minute)
 	for _, tc := range []struct {
@@ -46,17 +46,69 @@ func TestDeliveryWindowUTC(t *testing.T) {
 	}
 }
 
+// A local maintenance time stays where it is when the clocks change.
+func TestDeliveryWindowFollowsItsTimeZone(t *testing.T) {
+	utc := func(s string) time.Time {
+		t.Helper()
+		at, err := time.Parse("2006-01-02 15:04", s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	for _, tc := range []struct {
+		name              string
+		w                 DeliveryWindow
+		at, opens, closes string
+	}{
+		{"winter", DeliveryWindow{"daily", "22:00", "04:00", "Europe/Vienna"}, "2027-01-10 12:00", "2027-01-10 21:00", "2027-01-11 03:00"},
+		{"summer", DeliveryWindow{"daily", "22:00", "04:00", "Europe/Vienna"}, "2027-07-10 12:00", "2027-07-10 20:00", "2027-07-11 02:00"},
+		{"over the start of summer time", DeliveryWindow{"daily", "22:00", "04:00", "Europe/Vienna"}, "2027-03-27 12:00", "2027-03-27 21:00", "2027-03-28 02:00"},
+		{"skipped by the change", DeliveryWindow{"Sunday", "02:00", "03:00", "Europe/Vienna"}, "2027-03-27 12:00", "2027-03-28 01:00", "2027-03-28 02:00"},
+		{"over the end of summer time", DeliveryWindow{"daily", "22:00", "04:00", "Europe/Vienna"}, "2027-10-30 12:00", "2027-10-30 20:00", "2027-10-31 03:00"},
+		{"opens once in the repeated hour", DeliveryWindow{"Sunday", "02:15", "02:45", "Europe/Vienna"}, "2027-10-30 12:00", "2027-10-31 00:15", "2027-10-31 00:45"},
+		{"day of the zone, not of UTC", DeliveryWindow{"Monday", "00:30", "02:00", "Europe/Vienna"}, "2027-01-09 12:00", "2027-01-10 23:30", "2027-01-11 01:00"},
+		{"zone behind UTC", DeliveryWindow{"Friday", "20:00", "23:00", "America/New_York"}, "2027-01-08 12:00", "2027-01-09 01:00", "2027-01-09 04:00"},
+	} {
+		got := tc.w.status(utc(tc.at))
+		if got.State != "outside_window" || !got.OpensAt.Equal(utc(tc.opens)) || !got.ClosesAt.Equal(utc(tc.closes)) {
+			t.Errorf("%s: %+v opens %v closes %v", tc.name, got, got.OpensAt, got.ClosesAt)
+			continue
+		}
+		if v := tc.w.status(utc(tc.opens)); v.State != "open" || !v.ClosesAt.Equal(utc(tc.closes)) {
+			t.Errorf("%s: not open at its start: %+v", tc.name, v)
+		}
+		if v := tc.w.status(utc(tc.closes)); v.State != "outside_window" {
+			t.Errorf("%s: still open at its end: %+v", tc.name, v)
+		}
+	}
+	for _, zone := range []string{"Local", "Europe/Nowhere", "../etc", "CEST+2"} {
+		if v := (DeliveryWindow{"daily", "22:00", "04:00", zone}).status(utc("2027-01-10 12:00")); v.State != "invalid" {
+			t.Errorf("accepted zone %q", zone)
+		}
+	}
+	f := newInitFixture(t)
+	admin := f.s.As(Actor{ID: "admin", Role: authz.Admin})
+	f.must(admin.SetDeliveryWindow(t.Context(), "cons", "off", DeliveryWindow{"daily", "10:00", "11:00", "UTC"}))
+	f.must(admin.SetDeliveryWindow(t.Context(), "cons", "daily 10:00-11:00", DeliveryWindow{"daily", "10:00", "11:00", "Europe/Vienna"}))
+	c, err := store.GetConsumer(t.Context(), f.db.SQL(), "cons")
+	f.must(err)
+	if v := ConsumerDeliveryWindow(c, f.clk.Now()); v.Revision != "daily 10:00-11:00 Europe/Vienna" || v.TimeZone != "Europe/Vienna" {
+		t.Fatalf("stored window: %+v", v)
+	}
+}
+
 func TestDeliveryWindowPolicy(t *testing.T) {
 	f := newInitFixture(t)
 	ctx := t.Context()
 	admin := f.s.As(Actor{ID: "admin", Role: authz.Admin})
-	w := DeliveryWindow{"daily", "10:00", "11:00"}
+	w := DeliveryWindow{"daily", "10:00", "11:00", ""}
 	for _, who := range []Actor{{ID: "admin", Role: authz.Scoped, Teams: []store.TeamGrant{{TeamID: "team", Access: authz.TeamManage}}}, {ID: "demoted", Role: authz.Admin}} {
 		if err := f.s.As(who).SetDeliveryWindow(ctx, "cons", "off", w); !errors.Is(err, authz.ErrRole) {
 			t.Fatalf("role: %v", err)
 		}
 	}
-	for _, bad := range []DeliveryWindow{{}, {"daily", "8:00", "09:00"}, {"weekly", "01:00", "02:00"}, {"daily", "09:00", "09:00"}, {"off", "01:00", "02:00"}, {"daily", "00:00", "24:00"}} {
+	for _, bad := range []DeliveryWindow{{}, {"daily", "8:00", "09:00", ""}, {"weekly", "01:00", "02:00", ""}, {"daily", "09:00", "09:00", ""}, {"off", "01:00", "02:00", ""}, {"daily", "00:00", "24:00", ""}} {
 		if err := admin.SetDeliveryWindow(ctx, "cons", "off", bad); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%v: %v", bad, err)
 		}
@@ -88,7 +140,7 @@ func TestDeliveryWindowGuardrails(t *testing.T) {
 	f := newInitFixture(t)
 	ctx := t.Context()
 	admin := f.s.As(Actor{ID: "admin", Role: authz.Admin})
-	w := DeliveryWindow{"daily", "10:00", "11:00"}
+	w := DeliveryWindow{"daily", "10:00", "11:00", ""}
 	if err := admin.SetDeliveryWindow(approval.WithMCPToken(ctx, "synthetic", string(authz.Admin)), "cons", "off", w); !errors.Is(err, authz.ErrRole) {
 		t.Fatalf("MCP: %v", err)
 	}
@@ -112,7 +164,7 @@ func TestDeliveryWindowSchedulerRestart(t *testing.T) {
 	v, err := store.GetVersion(ctx, f.db.SQL(), "ver_new")
 	f.must(err)
 	admin := Actor{ID: "admin", Role: authz.Admin}
-	w := DeliveryWindow{"daily", "10:00", "11:00"}
+	w := DeliveryWindow{"daily", "10:00", "11:00", ""}
 	f.must(f.s.As(admin).SetDeliveryWindow(ctx, "cons", "off", w))
 	schedule := func(s *Service, want int) {
 		t.Helper()
@@ -150,7 +202,7 @@ func TestDeliveryWindowSchedulerRestart(t *testing.T) {
 	}
 	_, err = db.SQL().ExecContext(ctx, `UPDATE jobs SET state='running' WHERE id=?`, j.ID)
 	f.must(err)
-	f.must(s.As(admin).SetDeliveryWindow(ctx, "cons", "daily 10:00-11:00", DeliveryWindow{"Friday", "16:00", "17:00"}))
+	f.must(s.As(admin).SetDeliveryWindow(ctx, "cons", "daily 10:00-11:00", DeliveryWindow{"Friday", "16:00", "17:00", ""}))
 	schedule(s, 1)
 	running, err := s.Engine.JobByKey(ctx, "deploy:ver_new:cons")
 	f.must(err)
@@ -170,7 +222,7 @@ func TestDeliveryWindowConsumerIsolationAndApproval(t *testing.T) {
 	f.must(err)
 	f.must(store.CreateConsumer(ctx, f.db.SQL(), store.Consumer{ID: "other", Name: "Other", Adapter: "inittest", ConnectionProfileID: "conn", Environment: store.EnvLab, Created: f.clk.Now()}))
 	f.must(store.CreateBinding(ctx, f.db.SQL(), store.Binding{ID: "other-bind", ConsumerID: "other", ConnectionProfileID: "conn", CertificateID: "cert", Kind: "other", Created: f.clk.Now()}))
-	f.must(s.As(Actor{ID: "admin", Role: authz.Admin}).SetDeliveryWindow(ctx, "cons", "off", DeliveryWindow{"daily", "10:00", "11:00"}))
+	f.must(s.As(Actor{ID: "admin", Role: authz.Admin}).SetDeliveryWindow(ctx, "cons", "off", DeliveryWindow{"daily", "10:00", "11:00", ""}))
 	pass, err := s.beginApprovalPass(ctx)
 	f.must(err)
 	f.must(s.deliverAll(ctx, pass, c, v))

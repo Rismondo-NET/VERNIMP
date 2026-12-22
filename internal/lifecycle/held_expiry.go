@@ -114,7 +114,11 @@ func (s *Service) HeldExpiryWarnings(ctx context.Context) (HeldExpiry, error) {
 		return out, err
 	}
 	if len(bindings) != 0 {
-		dates, err := s.bindingDates(ctx, tx, s.Clock.Now(), true)
+		policy, err := store.GetPolicy(ctx, tx)
+		if err != nil {
+			return out, err
+		}
+		dates, err := s.bindingDates(ctx, tx, policy, s.Clock.Now(), true)
 		if err != nil {
 			return out, err
 		}
@@ -145,6 +149,10 @@ func (s *Service) HeldExpiryWarnings(ctx context.Context) (HeldExpiry, error) {
 func (w *HeldExpiryWarning) observed(d bindingDates) {
 	switch w.Kind {
 	case heldLiveExpiring:
+		if !d.expiring.IsZero() {
+			w.Endpoint, w.ExpiresAt, w.LastCheckedAt = d.expiringEndpoint, known(d.expiring), known(d.expiringAt)
+			return
+		}
 		w.Endpoint, w.ExpiresAt, w.LastCheckedAt = d.endpoint, known(d.served), known(d.servedAt)
 	case heldLiveStale:
 		w.Endpoint, w.ExpiresAt, w.LastCheckedAt = d.staleEndpoint, known(d.staleEnds), known(d.staleChecked)

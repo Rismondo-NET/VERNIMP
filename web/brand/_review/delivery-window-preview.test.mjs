@@ -43,12 +43,12 @@ test('maintenance window preview uses only GET and ignores a late reply to an ea
   assert.match(e.summary, /role="status" aria-atomic="true"/);
   assert.match(e.summary, /type="button".*Refresh preview/);
   const old = e.flush();
-  assert.equal(e.calls[0].url, '/api/v1/consumers/one%2Fconsumer/delivery-window?days=off&startUtc=&endUtc=');
-  Object.assign(e.values, { days: 'Friday', startUtc: '23:30', endUtc: '01:00' });
+  assert.equal(e.calls[0].url, '/api/v1/consumers/one%2Fconsumer/delivery-window?days=off&startUtc=&endUtc=&timeZone=');
+  Object.assign(e.values, { days: 'Friday', startUtc: '23:30', endUtc: '01:00', timeZone: 'Europe/Vienna' });
   e.handlers.input();
   e.handlers.change();
   const active = e.flush();
-  assert.equal(e.calls[1].url, '/api/v1/consumers/one%2Fconsumer/delivery-window?days=Friday&startUtc=23%3A30&endUtc=01%3A00');
+  assert.equal(e.calls[1].url, '/api/v1/consumers/one%2Fconsumer/delivery-window?days=Friday&startUtc=23%3A30&endUtc=01%3A00&timeZone=Europe%2FVienna');
   e.calls[1].reply({ ...later, paused: true, certificateCount: 5, review: [
     { name: '<site>', reason: 'expired', notAfter: checkedAt },
     { name: 'Edge', reason: 'expires_by_start', notAfter: later.earliestAt },
@@ -72,18 +72,21 @@ test('maintenance window preview uses only GET and ignores a late reply to an ea
 test('maintenance window preview clears stale dates on incomplete input, failure and dialog close', async () => {
   const e = editor();
   const first = e.flush();
-  Object.assign(e.values, { days: 'daily', startUtc: '18:00', endUtc: '18:00' });
+  Object.assign(e.values, { days: 'daily', startUtc: '18:00', endUtc: '18:00', timeZone: 'UTC' });
   e.handlers.input();
   e.calls[0].reply(later);
   await first;
-  assert.match(e.preview.innerHTML, /two different UTC times/);
+  assert.match(e.preview.innerHTML, /two different times/);
+  Object.assign(e.values, { endUtc: '20:00', timeZone: '' });
+  e.handlers.change();
+  assert.match(e.preview.innerHTML, /a time zone to see the preview/);
   e.values.endUtc = '';
   e.handlers.change();
   assert.equal(e.flush(), undefined);
   e.values.days = 'off';
   e.handlers.change();
   const failed = e.flush();
-  assert.match(e.calls[1].url, /days=off&startUtc=&endUtc=$/);
+  assert.match(e.calls[1].url, /days=off&startUtc=&endUtc=&timeZone=$/);
   e.calls[1].reply({ error: 'internal detail' }, 503);
   await failed;
   assert.match(e.preview.innerHTML, /Preview unavailable/);
@@ -106,6 +109,17 @@ test('maintenance window preview clears stale dates on incomplete input, failure
   e.calls[4].reply(later);
   await pending;
   assert.doesNotMatch(e.preview.innerHTML, /2026/);
+});
+
+test('maintenance window preview says why the server refuses a window', async () => {
+  const e = editor();
+  Object.assign(e.values, { days: 'daily', startUtc: '18:00', endUtc: '20:00', timeZone: 'Vienna' });
+  e.handlers.input();
+  const refused = e.flush();
+  e.calls.at(-1).reply({ error: 'choose a time zone such as UTC or <Europe/Vienna>' }, 400);
+  await refused;
+  assert.match(e.preview.innerHTML, /choose a time zone such as UTC or &lt;Europe\/Vienna&gt;/);
+  assert.doesNotMatch(e.preview.innerHTML, /Preview unavailable/);
 });
 
 test('maintenance window preview keeps every name available in a long list', async () => {

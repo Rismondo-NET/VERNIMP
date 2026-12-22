@@ -32,7 +32,7 @@ func TestCertificateFindings(t *testing.T) {
 		serial++
 		cert := &x509.Certificate{
 			SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: name},
-			NotBefore: now.Add(-48 * time.Hour), NotAfter: now.Add(30 * 24 * time.Hour),
+			NotBefore: now.Add(-60 * 24 * time.Hour), NotAfter: now.Add(30 * 24 * time.Hour),
 			BasicConstraintsValid: true, IsCA: isCA,
 		}
 		if isCA {
@@ -63,6 +63,12 @@ func TestCertificateFindings(t *testing.T) {
 	roots.AddCert(root)
 	leafTemplate := template("discovery.example.test", false)
 	leaf := sign(leafTemplate, intermediate, leafKey, intermediateKey)
+	shortTemplate := template("discovery.example.test", false)
+	shortTemplate.NotBefore, shortTemplate.NotAfter = now.Add(-time.Hour), now.Add(6*24*time.Hour)
+	short := sign(shortTemplate, intermediate, leafKey, intermediateKey)
+	endingTemplate := template("discovery.example.test", false)
+	endingTemplate.NotBefore, endingTemplate.NotAfter = now.Add(-5*24*time.Hour), now.Add(24*time.Hour)
+	ending := sign(endingTemplate, intermediate, leafKey, intermediateKey)
 	expiredTemplate := template("discovery.example.test", false)
 	expiredTemplate.NotAfter = now.Add(-time.Hour)
 	expired := sign(expiredTemplate, intermediate, leafKey, intermediateKey)
@@ -93,6 +99,8 @@ func TestCertificateFindings(t *testing.T) {
 	}{
 		{"healthy", []*x509.Certificate{leaf, intermediate}, roots, "discovery.example.test", 14, nil},
 		{"expiring", []*x509.Certificate{leaf, intermediate}, roots, "discovery.example.test", 30, []string{cause.DiscoveryExpiring}},
+		{"healthy and short-lived", []*x509.Certificate{short, intermediate}, roots, "", 14, nil},
+		{"short-lived near its end", []*x509.Certificate{ending, intermediate}, roots, "", 14, []string{cause.DiscoveryExpiring}},
 		{"expired", []*x509.Certificate{expired, intermediate}, roots, "", 14, []string{cause.DiscoveryExpired}},
 		{"weak RSA", []*x509.Certificate{weakLeaf, intermediate}, roots, "", 14, []string{cause.DiscoveryWeakKey}},
 		{"unsupported curve", []*x509.Certificate{weakCurve, intermediate}, roots, "", 14, []string{cause.DiscoveryWeakKey}},

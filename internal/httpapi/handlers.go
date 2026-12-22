@@ -2029,6 +2029,7 @@ type policyView struct {
 	DNSFixedDelaySeconds int  `json:"dnsFixedDelaySeconds"`
 	BackupMaxAgeDays     *int `json:"backupMaxAgeDays"`
 	ApprovalNoticeDays   *int `json:"approvalNoticeDays"`
+	ExpiryAlertDays      *int `json:"expiryAlertDays"`
 }
 
 func (s *Server) getPolicy(c *call) (int, any, error) {
@@ -2036,7 +2037,7 @@ func (s *Server) getPolicy(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	return ok(policyView{&p.AutoRollback, p.RenewalAttempts, int(p.RenewalSpacing / time.Minute), int(p.DNSFixedDelay / time.Second), &p.BackupMaxAgeDays, &p.ApprovalNoticeDays})
+	return ok(policyView{&p.AutoRollback, p.RenewalAttempts, int(p.RenewalSpacing / time.Minute), int(p.DNSFixedDelay / time.Second), &p.BackupMaxAgeDays, &p.ApprovalNoticeDays, &p.ExpiryAlertDays})
 }
 
 func (s *Server) setPolicy(c *call) (int, any, error) {
@@ -2076,8 +2077,14 @@ func (s *Server) setPolicy(c *call) (int, any, error) {
 	if days < 1 || days > 30 {
 		return failed(fmt.Errorf("%w: approvalNoticeDays must be between 1 and 30", lifecycle.ErrInvalid))
 	}
+	expiry := 0 // keeps the current setting
+	if in.ExpiryAlertDays != nil {
+		if expiry = *in.ExpiryAlertDays; expiry < 1 || expiry > 365 {
+			return failed(fmt.Errorf("%w: expiryAlertDays must be between 1 and 365", lifecycle.ErrInvalid))
+		}
+	}
 	err := s.as(c).SetPolicy(c.r.Context(), store.Policy{AutoRollback: *in.AutoRollback, RenewalAttempts: in.RenewalAttempts,
-		RenewalSpacing: time.Duration(in.RenewalSpacingMinutes) * time.Minute, DNSFixedDelay: delay, BackupMaxAgeDays: *in.BackupMaxAgeDays, ApprovalNoticeDays: days})
+		RenewalSpacing: time.Duration(in.RenewalSpacingMinutes) * time.Minute, DNSFixedDelay: delay, BackupMaxAgeDays: *in.BackupMaxAgeDays, ApprovalNoticeDays: days, ExpiryAlertDays: expiry})
 	if err != nil {
 		return failed(err)
 	}

@@ -31,6 +31,8 @@ const (
 	CodeValidity  = 10 * time.Minute
 	ClaimValidity = 24 * time.Hour
 	RenewWindow   = 20 * 24 * time.Hour
+	// IdentityNotice is when an identity that was not renewed is reported.
+	IdentityNotice = 10 * 24 * time.Hour
 )
 
 var (
@@ -50,14 +52,17 @@ type Channel struct {
 	// addresses outside every configured environment. Adoption from a known
 	// environment is unaffected.
 	DisableUnassignedAdoption bool
-	DB                        *store.DB
-	Clock                     clock.Clock
-	Audit                     *audit.Writer
-	Keys                      *keystore.Keystore
-	CA                        *internalca.Authority
-	Approvals                 *approval.Service
-	AgentReleases             agentrelease.Catalog
-	CheckAddress              func(environment, address string) error
+	// Started is when this server began to listen for agents. Nothing before
+	// it counts as silence of an agent.
+	Started       time.Time
+	DB            *store.DB
+	Clock         clock.Clock
+	Audit         *audit.Writer
+	Keys          *keystore.Keystore
+	CA            *internalca.Authority
+	Approvals     *approval.Service
+	AgentReleases agentrelease.Catalog
+	CheckAddress  func(environment, address string) error
 	// CheckSource is the one rule for an enrolled host's source address
 	// (lifecycle.Service.WorkerSourceAllowed): the environment's device
 	// policy, where a reviewed address of an unassigned adoption stands in
@@ -632,7 +637,7 @@ func (c *Channel) Disable(ctx context.Context, actor, id string, reject bool) er
 			return err
 		}
 		var closed []string
-		for _, condition := range []string{SilentCondition, LeaseCondition, cause.HostSuspended} {
+		for _, condition := range []string{SilentCondition, LeaseCondition, cause.HostSuspended, cause.HostIdentityExpiring, cause.HostIdentityExpired} {
 			didClose, err := store.CloseAlert(ctx, tx, "worker_host", id, condition, c.Clock.Now())
 			if err != nil {
 				return err
@@ -825,6 +830,11 @@ func (c *Channel) Renew(ctx context.Context, p Peer) (Certificate, error) {
 		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET certificate=?,previous_serial=serial,serial=?,expires_ms=?,last_renewed_ms=?,receipt_digest=NULL WHERE id=?`,
 			leaf.Raw, leaf.SerialNumber.Text(16), store.Ms(leaf.NotAfter), store.Ms(now), h.ID); err != nil {
 			return err
+		}
+		for _, condition := range []string{cause.HostIdentityExpiring, cause.HostIdentityExpired} {
+			if err := c.Audit.CloseAlert(ctx, tx, "worker_host", h.ID, condition); err != nil {
+				return err
+			}
 		}
 		h.certificate, h.NotAfter = leaf.Raw, leaf.NotAfter
 		out = h.answer()

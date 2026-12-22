@@ -294,7 +294,7 @@
     removeConsumer: ['DELETE', '/api/v1/consumers/{id}'],
     archiveConsumer: ['POST', '/api/v1/consumers/{id}/archive'],
     renameConsumer: ['PUT', '/api/v1/consumers/{id}/name'],
-    previewDeliveryWindow: ['GET', '/api/v1/consumers/{id}/delivery-window?days={days}&startUtc={startUtc}&endUtc={endUtc}'],
+    previewDeliveryWindow: ['GET', '/api/v1/consumers/{id}/delivery-window?days={days}&startUtc={startUtc}&endUtc={endUtc}&timeZone={timeZone}'],
     setDeliveryWindow: ['PUT', '/api/v1/consumers/{id}/delivery-window'],
     moveConsumer: ['POST', '/api/v1/consumers/{id}/move'],
     deviceRequestOptions: ['POST', '/api/v1/device-requests/options'],

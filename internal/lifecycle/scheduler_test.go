@@ -89,7 +89,7 @@ func TestSchedulerExpiryOnlyChangesWhenNeeded(t *testing.T) {
 			f.exec(`UPDATE ca_profiles SET source=?`, source)
 			f.exec(`UPDATE certificates SET paused=1`)
 			f.exec(`UPDATE connection_profiles SET credential_certificate_pem='unreadable'`)
-			f.exec(`UPDATE versions SET not_after_ms=?`, store.Ms(f.clk.Now().Add(expiringWithin)))
+			f.exec(`UPDATE versions SET not_before_ms=?,not_after_ms=?`, store.Ms(f.clk.Now().Add(-76*24*time.Hour)), store.Ms(f.clk.Now().Add(expiringWithin)))
 			pass := func() {
 				t.Helper()
 				f.must(s.Schedule(ctx))

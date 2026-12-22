@@ -111,7 +111,7 @@ func TestADCSExhaustedFailureKeepsOneAlertAndAllowsProfileEdit(t *testing.T) {
 		t.Fatalf("expected exhausted job to be parked: %+v %v", j, err)
 	}
 	w.admin().must(204, "PUT", "/api/v1/ca-profiles/"+profile+"/adcs", settings)
-	assertADCSFailureAlert(w, certificate, cause.ADCSCAError, "reached its attempt limit (1)", "74")
+	assertADCSFailureAlert(w, certificate, cause.ADCSCAError, "Attempts so far: 1.", "74")
 }
 
 func TestADCSScheduledRenewalResumesAfterTrustAnchorEdit(t *testing.T) {
@@ -209,5 +209,73 @@ func assertADCSFailureAlert(w *world, certificate, code string, details ...strin
 		if !strings.Contains(message, detail) {
 			w.t.Errorf("alert %q lacks %q", message, detail)
 		}
+	}
+}
+
+// A request whose outcome at the CA is open belongs to a person. The attempt
+// limit does not turn it into a confirmed failure that is tried again.
+func TestADCSUnresolvedRequestIsNeverQueuedAgainAtTheAttemptLimit(t *testing.T) {
+	for _, tt := range []struct {
+		name, code, state string
+		report            workerchan.EnrollmentResult
+	}{
+		{"CA error without a request ID", cause.ADCSCAError, "parked", workerchan.EnrollmentResult{State: "parked", Disposition: cause.ADCSCAError}},
+		{"revoked without a request ID", cause.ADCSRevoked, "parked", workerchan.EnrollmentResult{State: "parked", Disposition: cause.ADCSRevoked}},
+		{"issued without a request ID", cause.ADCSIssuedOutOfBand, "parked", workerchan.EnrollmentResult{State: "parked", Disposition: cause.ADCSIssuedOutOfBand}},
+		{"refused read-back", "adcs_pair_not_allowed", "pending", workerchan.EnrollmentResult{State: "refused", RequestID: 74, Disposition: "adcs_pair_not_allowed"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w, _, intermediate, peer, settings, _ := newADCSWorld(t)
+			c := w.admin()
+			profile := id(w, c.must(201, "POST", adcsPath, settings))
+			path := createADCSCertificate(w, profile, "unresolved.svc.lab.test")
+			certificate := strings.TrimPrefix(path, "/api/v1/certificates/")
+			w.setRenewalPolicy(1, 120)
+			c.must(202, "POST", path+"/issue", nil)
+			adcsIssueTestLeaf(w, peer, adcsLease(w, peer, workerchan.SubmitCSR), intermediate, 73, nil)
+			advanceToADCSRenewal(w, c, path)
+			l := adcsLease(w, peer, workerchan.SubmitCSR)
+			job := l.Operation.Enrollment.Intent
+			if tt.report.State == "refused" {
+				adcsReport(w, peer, l, workerchan.EnrollmentResult{State: "pending", RequestID: 74})
+				w.clk.Advance(5 * time.Second)
+				adcsTick(w)
+				w.clk.Advance(2 * time.Minute)
+				l = adcsLease(w, peer, workerchan.RetrieveRequest)
+			}
+			adcsReport(w, peer, l, tt.report)
+			w.clk.Advance(5 * time.Second)
+			adcsTick(w)
+			before, err := w.app.Engine.Job(w.ctx, job)
+			if err != nil || before.State != engine.JobNeedsAttention || before.CauseCode != tt.code {
+				t.Fatalf("request is not parked: %+v, %v", before, err)
+			}
+			var deadline int64
+			if err := w.app.DB.SQL().QueryRow("SELECT deadline_ms FROM adcs_requests WHERE job_id=?", job).Scan(&deadline); err != nil {
+				t.Fatal(err)
+			}
+			for range 6 {
+				w.clk.Advance(31 * time.Hour)
+				scheduleAndTickADCS(w)
+				if l, err := w.app.Service.Workers.PollBinary(w.ctx, peer, adcsAgentRelease, "", workerchan.AgentPoll{Enrollment: true, EnrollmentRecovery: true}); err != nil || l.ID != "" {
+					t.Fatalf("the unresolved request was offered to the agent again: %+v, %v", l, err)
+				}
+			}
+			after, err := w.app.Engine.Job(w.ctx, job)
+			if err != nil || after.State != engine.JobNeedsAttention || after.Attempt != before.Attempt || after.CauseCode != tt.code {
+				t.Fatalf("the job changed from %+v to %+v, %v", before, after, err)
+			}
+			var requests int
+			var state string
+			var now int64
+			if err := w.app.DB.SQL().QueryRow(`SELECT (SELECT count(*) FROM adcs_requests r JOIN jobs j ON j.id=r.job_id WHERE j.subject_id=?),state,deadline_ms
+				FROM adcs_requests WHERE job_id=?`, certificate, job).Scan(&requests, &state, &now); err != nil || requests != 2 || state != tt.state || now != deadline {
+				t.Fatalf("requests=%d state=%s deadline moved=%v, %v", requests, state, now != deadline, err)
+			}
+			var message string
+			if err := w.app.DB.SQL().QueryRow(`SELECT message FROM alerts WHERE object_id=? AND state='open' AND condition='issuance_failed'`, certificate).Scan(&message); err != nil || strings.Contains(message, "keeps trying") {
+				t.Fatalf("alert %q, %v", message, err)
+			}
+		})
 	}
 }

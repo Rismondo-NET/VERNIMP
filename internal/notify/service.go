@@ -333,10 +333,16 @@ func (s *Service) DeleteChannel(ctx context.Context, actor, id string) error {
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET state='cancelled',next_ms=NULL,updated_ms=? WHERE channel_id=? AND state IN ('pending','retrying')`, store.Ms(s.clk.Now()), id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET next_ms=NULL,updated_ms=? WHERE channel_id=? AND state='unknown'`, store.Ms(s.clk.Now()), id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET next_ms=NULL,updated_ms=? WHERE channel_id=? AND state='unknown'`, store.Ms(s.clk.Now()), id); err != nil {
+		// The messages of a group that was sent, or is being sent, take its
+		// outcome. They were not cancelled.
+		if err := s.settleGroups(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET state='cancelled',next_ms=NULL,updated_ms=? WHERE channel_id=? AND state IN ('pending','retrying')
+ AND id NOT IN (SELECT j.value FROM notification_outbox g,json_each(g.route_rule,'$.members') j WHERE g.channel_id=? AND g.state='sending' AND instr(g.event_id,?)=1)`, store.Ms(s.clk.Now()), id, id, groupPrefix); err != nil {
 			return err
 		}
 		if err := s.aud.CloseAlert(ctx, tx, "notification_channel", id, ConditionFailed); err != nil {

@@ -10,16 +10,30 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 var errOutsideWindow = errors.New("automatic delivery is waiting for its maintenance window")
 
-// DeliveryWindow names the UTC days on which the interval starts.
+// DeliveryWindow names the days on which the interval starts. Days and times
+// are those of TimeZone, UTC when it is empty. The names of the two times
+// predate the time zone and stay as they are stored.
 type DeliveryWindow struct {
 	Days     string `json:"days"`
 	StartUTC string `json:"startUtc"`
 	EndUTC   string `json:"endUtc"`
+	TimeZone string `json:"timeZone,omitempty"`
+}
+
+func (w DeliveryWindow) location() (*time.Location, error) {
+	switch w.TimeZone {
+	case "":
+		return time.UTC, nil
+	case "Local": // the zone of the server, which the console cannot show
+		return nil, errors.New("not a named time zone")
+	}
+	return time.LoadLocation(w.TimeZone)
 }
 
 // DeliveryWindowStatus describes only the scheduling constraint. It does not
@@ -51,7 +65,8 @@ func (w DeliveryWindow) status(at time.Time) *DeliveryWindowStatus {
 	bad := &DeliveryWindowStatus{State: "invalid", Revision: "invalid", CheckedAt: at}
 	start, e1 := time.Parse("15:04", w.StartUTC)
 	end, e2 := time.Parse("15:04", w.EndUTC)
-	if e1 != nil || e2 != nil || len(w.StartUTC) != 5 || len(w.EndUTC) != 5 || start.Equal(end) {
+	loc, e3 := w.location()
+	if e1 != nil || e2 != nil || e3 != nil || len(w.StartUTC) != 5 || len(w.EndUTC) != 5 || start.Equal(end) {
 		return bad
 	}
 	length := end.Sub(start)
@@ -59,11 +74,19 @@ func (w DeliveryWindow) status(at time.Time) *DeliveryWindowStatus {
 		length += 24 * time.Hour
 	}
 	// Include yesterday's overnight interval and next week's same weekday.
-	first := time.Date(at.Year(), at.Month(), at.Day(), start.Hour(), start.Minute(), 0, 0, time.UTC)
+	revision := w.Days + " " + w.StartUTC + "-" + w.EndUTC
+	if w.TimeZone != "" {
+		revision += " " + w.TimeZone
+	}
+	year, month, day := at.In(loc).Date()
+	first := time.Date(year, month, day, start.Hour(), start.Minute(), 0, 0, time.UTC)
 	for i := -1; i <= 7; i++ {
-		opens := first.AddDate(0, 0, i)
-		closes := opens.Add(length)
-		if !w.matches(opens.Weekday()) || !at.Before(closes) {
+		civil := first.AddDate(0, 0, i)
+		opens, closes := notify.WallInstant(civil, loc).UTC(), notify.WallInstant(civil.Add(length), loc).UTC()
+		if !closes.After(opens) {
+			closes = opens.Add(length) // the clock change skips the whole window
+		}
+		if !w.matches(civil.Weekday()) || !at.Before(closes) {
 			continue
 		}
 		state := "outside_window"
@@ -71,11 +94,15 @@ func (w DeliveryWindow) status(at time.Time) *DeliveryWindowStatus {
 			state = "open"
 		}
 		return &DeliveryWindowStatus{
-			DeliveryWindow: w, Revision: w.Days + " " + w.StartUTC + "-" + w.EndUTC,
+			DeliveryWindow: w, Revision: revision,
 			State: state, CheckedAt: at, OpensAt: &opens, ClosesAt: &closes,
 		}
 	}
 	return bad
+}
+
+func errWindow() error {
+	return invalid("choose a schedule, two different times in HH:MM format and a time zone such as UTC or Europe/Vienna")
 }
 
 // AdmissionInterval previews the proposed time constraint alone. An open or
@@ -91,7 +118,7 @@ func (w DeliveryWindow) AdmissionInterval(at time.Time) (earliest time.Time, clo
 	case "outside_window":
 		return *v.OpensAt, v.ClosesAt, nil
 	default:
-		return time.Time{}, nil, invalid("choose a schedule and two different UTC times in HH:MM format")
+		return time.Time{}, nil, errWindow()
 	}
 }
 
@@ -121,6 +148,9 @@ func (a Acting) SetDeliveryWindow(ctx context.Context, id, current string, w Del
 	}
 	if approval.IsMCP(ctx) {
 		return authz.ErrRole
+	}
+	if w.TimeZone == "UTC" {
+		w.TimeZone = "" // one stored form, as before time zones
 	}
 	s := a.s
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
@@ -153,7 +183,7 @@ func (a Acting) SetDeliveryWindow(ctx context.Context, id, current string, w Del
 		if w != (DeliveryWindow{Days: "off"}) {
 			v := w.status(at)
 			if v.State == "invalid" {
-				return invalid("choose a schedule and two different UTC times in HH:MM format")
+				return errWindow()
 			}
 			next = v.Revision
 		}

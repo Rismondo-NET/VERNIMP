@@ -472,3 +472,54 @@ func TestLocalExpiryLiveWarningScope(t *testing.T) {
 		t.Fatal("warning and resolution must name only the binding's certificate")
 	}
 }
+
+// expiringWithin is the installed warning time.
+const expiringWithin = 14 * 24 * time.Hour
+
+func TestServedExpiryFollowsTheLifetimeOfTheServedLeaf(t *testing.T) {
+	f := newInitFixture(t)
+	ctx := t.Context()
+	ep := f.init.endpoints[0]
+	start, end := f.clk.Now().Add(-time.Hour), f.clk.Now().Add(6*24*time.Hour)
+	f.exec(`UPDATE versions SET not_before_ms=?,not_after_ms=?`, store.Ms(start), store.Ms(end))
+	expiryDeployment(f, "delivered", "ver_served", deploy.StateSucceeded)
+	expiryPlan(f, "delivered", []store.Endpoint{ep})
+	expirySeen(f, "delivered", "seen", ep, end)
+	probe := deploy.BindingProbe{
+		Deployment:   store.Deployment{ConsumerID: "cons", CertificateID: "cert"},
+		Place:        store.DeploymentBinding{BindingID: "bind"},
+		Observations: []store.Observation{{Host: ep.Host, Port: ep.Port, SNI: ep.SNI, ServedLeafFP: initServed, ServedNotAfter: end}},
+	}
+	check := func(want bool) {
+		t.Helper()
+		f.clk.Advance(time.Minute)
+		f.must(f.s.localExpiry(ctx, true))
+		expiryAlert(f, ConditionExpiring, want)
+		expiryAlert(f, liveExpiring+"bind", want)
+		f.must(f.s.checkServedExpiry(ctx, probe))
+		expiryAlert(f, liveExpiring+"bind", want)
+	}
+	check(false) // healthy: most of its six days are left
+	// A leaf that is not one of this certificate's versions has no known
+	// lifetime, so the configured days apply.
+	serve := func(fingerprint string) {
+		f.exec(`UPDATE observations SET served_leaf_fp=?`, fingerprint)
+		probe.Observations[0].ServedLeafFP = fingerprint
+	}
+	serve("foreign")
+	f.clk.Advance(time.Minute)
+	f.must(f.s.localExpiry(ctx, true))
+	expiryAlert(f, liveExpiring+"bind", true)
+	f.must(f.s.checkServedExpiry(ctx, probe))
+	expiryAlert(f, liveExpiring+"bind", true)
+	serve(initServed)
+	f.clk.Set(end.Add(-25 * time.Hour))
+	check(false)
+	// Nobody but a person renews a manually signed one: it warns with a third left.
+	f.exec("UPDATE ca_profiles SET source=?", store.CASourceManual)
+	check(true)
+	f.exec("UPDATE ca_profiles SET source=?", store.CASourceACME)
+	check(false)
+	f.clk.Set(end.Add(-23 * time.Hour))
+	check(true)
+}

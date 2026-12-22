@@ -138,6 +138,19 @@ func servedExpiryMessage(endpoint string, end time.Time) string {
 // Each fresh probe supplies the expiry of the leaf presented on the wire,
 // even when that leaf is untrusted or not in the inventory.
 func (s *Service) checkServedExpiry(ctx context.Context, result deploy.BindingProbe) error {
+	policy, err := s.Policy(ctx)
+	if err != nil {
+		return err
+	}
+	lives, err := store.VersionLifetimes(ctx, s.DB.SQL(), result.Deployment.CertificateID)
+	if err != nil {
+		return err
+	}
+	var manual bool
+	if err := s.DB.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM certificates c JOIN ca_profiles ca ON ca.id=c.ca_profile_id
+		WHERE c.id=? AND ca.source=?)`, result.Deployment.CertificateID, store.CASourceManual).Scan(&manual); err != nil {
+		return err
+	}
 	complete := len(result.Observations) > 0
 	var soonest time.Time
 	var endpoint string
@@ -146,13 +159,16 @@ func (s *Service) checkServedExpiry(ctx context.Context, result deploy.BindingPr
 			complete = false
 			continue
 		}
+		if !o.ServedNotAfter.Before(s.Clock.Now().Add(policy.ExpiryNotice(lives[o.ServedLeafFP], !manual))) {
+			continue
+		}
 		if soonest.IsZero() || o.ServedNotAfter.Before(soonest) {
 			soonest = o.ServedNotAfter
 			endpoint = expiryEndpoint(o.Host, o.Port, o.SNI)
 		}
 	}
 	consumer, condition := result.Deployment.ConsumerID, liveExpiring+result.Place.BindingID
-	if !soonest.IsZero() && soonest.Before(s.Clock.Now().Add(expiringWithin)) {
+	if !soonest.IsZero() {
 		message := servedExpiryMessage(endpoint, soonest)
 		return s.DB.Tx(ctx, func(tx *sql.Tx) error {
 			// A check may finish as the operator unpairs the service.

@@ -127,6 +127,9 @@ func (s *Service) claim(ctx context.Context, tx *sql.Tx, id string) (attempt, pr
 			result=CASE WHEN state='unknown' THEN result ELSE
 			'{"state":"cancelled","steps":[],"cause":{"code":"notification_route_changed","severity":"info","summary":"The alert or routing scope changed before delivery."}}' END
 			WHERE id=? AND state IN ('pending','retrying','unknown')`, store.Ms(s.clk.Now()), id)
+		if err == nil {
+			err = s.releaseGroup(ctx, tx, id)
+		}
 		return attempt{}, profile{}, err
 	}
 	a, err := attemptRow(tx.QueryRowContext(ctx, `UPDATE notification_outbox
@@ -223,7 +226,12 @@ func (s *Service) finishTx(ctx context.Context, tx *sql.Tx, a attempt, r Result)
 		return r, err
 	}
 	if r.State == Sent && a.m.Event == Failure {
-		if _, err := tx.ExecContext(ctx, `UPDATE notification_reminders SET due_ms=? WHERE message_id=?`, store.Ms(now.Add(time.Hour)), a.id); err != nil {
+		if err := scheduleReminder(ctx, tx, a.id, now); err != nil {
+			return r, err
+		}
+	}
+	if a.m.Group != nil {
+		if err := s.settleGroups(ctx, tx); err != nil {
 			return r, err
 		}
 	}
@@ -421,6 +429,10 @@ func (s *Service) Tick(ctx context.Context) error {
 	var batch []work
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		now := s.clk.Now()
+		// A channel change or an address hold can end a group between ticks.
+		if err := s.settleGroups(ctx, tx); err != nil {
+			return err
+		}
 		if err := s.releaseDeferred(ctx, tx, now); err != nil {
 			return err
 		}
@@ -446,6 +458,10 @@ func (s *Service) Tick(ctx context.Context) error {
 		for _, rowID := range rowIDs {
 			var id string
 			if err := tx.QueryRowContext(ctx, `SELECT id FROM notification_outbox WHERE rowid=?`, rowID).Scan(&id); err != nil {
+				return err
+			}
+			id, err := s.group(ctx, tx, id)
+			if err != nil {
 				return err
 			}
 			a, p, err := s.claim(ctx, tx, id)

@@ -206,6 +206,7 @@ func (s *Service) abandonIssue(ctx context.Context, q store.Querier, job engine.
 
 type issuerSubmission interface {
 	SubmissionUnresolved(context.Context, store.Querier, string) (bool, error)
+	SubmissionOutcomeOpen(context.Context, store.Querier, string) (bool, error)
 	StopsAutomaticRetry(engine.Job) bool
 	BlocksAutomaticReplacement(context.Context, string) (bool, error)
 	RenewalFailureCondition(engine.Job) string

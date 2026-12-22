@@ -16,7 +16,7 @@
   // "Summary" is how the rule is delivered, not something to list next to the events it collects.
   const ruleLine = (r, teams) => {
     const scope = [r.team_id && (teams.find((team) => team.id === r.team_id)?.name || 'Selected team'),
-      ui.ENVIRONMENTS[r.environment], r.certificate_ids?.length && 'Selected certificates',
+      ui.ENVIRONMENTS[r.environment], r.certificate_ids?.length && 'Selected certificates', r.installation_wide && 'VERNIMP and shared systems',
       r.reminder_hours && `Open errors every ${r.reminder_hours} ${r.reminder_hours === 1 ? 'hour' : 'hours'}`].filter(Boolean);
     const suffix = scope.length ? ` · ${scope.join(' · ')}` : '';
     if (r.events.includes('expiry_digest')) return `${r.expiry_days || 30}-day expiry digest ${schedule(r.schedule)}${suffix}`;
@@ -24,6 +24,8 @@
     const what = listed.length ? `${listed.join(', ')} in the summary` : 'The summary';
     return `${r.delivery === 'immediately' ? `${listed.join(', ')} at once` : `${what} ${schedule(r.schedule)}`}${suffix}`;
   };
+  // A backup or sign-in failure has no team, environment or certificate. Only these rules send it.
+  const sendsInstallation = (r) => r.channel_ids.length && r.events.includes('failure') && (r.installation_wide || !(r.team_id || r.environment || r.certificate_ids?.length));
   // What a test message went through, in the order the sender does it.
   const STEP_WORDS = { resolved: 'Found the address', connected: 'Connected', tls: 'Transport security', authenticated: 'Sign-in or signature', accepted: 'Receiver accepted the message', written: 'Wrote the syslog frame' };
   const STEP_STATES = { ok: 'worked', failed: 'failed', signed: 'signed with the shared secret', supplied: 'credentials supplied', unknown: 'outcome unknown', not_required: 'not needed', not_encrypted: 'plain TCP' };
@@ -41,6 +43,7 @@
       const names = new Map(channels.map((c) => [c.id, c.name]));
       return html`${!embedded && V.settingsTitle('notifications', 'Tell VERNIMP who to reach when work stops or needs approval.')}
         <p class="notice">For full links in messages, ${may('manage') && !api.isSample() ? html`<a href="#settings/address">set the server address</a>` : 'ask an administrator to set the server address'}. Without it, messages contain relative links.</p>
+        ${rules.length > 0 && !rules.some(sendsInstallation) && html`<p class="notice">No rule sends failures of VERNIMP itself, such as a failed backup, update or audit check. Edit a rule, select “Failures” and turn on “Also send alerts about VERNIMP and shared systems”, or add a rule for failures without filters.</p>`}
         ${panel('Channels', channels.length ? html`<ul class="worklist">${[...channels].sort((a, b) => Number(b.id === id) - Number(a.id === id)).map((c) => {
           const latest = messages.find((m) => m.channel_id === c.id && (embedded ? m.event === 'test' : (m.state === 'sent' || failed(m))));
           const routes = rules.filter((r) => r.channel_ids.includes(c.id));
@@ -156,6 +159,7 @@
     const certificateOptions = certificates.map((c) => ({ value: c.id, label: c.name }));
     for (const id of current?.certificate_ids || []) if (!certificates.some((c) => c.id === id))
       certificateOptions.push({ value: id, label: `Unavailable certificate (${id})` });
+    const filtered = (v) => v.delivery !== 'expiry_digest' && Boolean(v.team_id || v.environment || v.certificate_ids?.length);
     const reminders = (v) => v.delivery === 'immediately' && v.events?.includes('failure');
     editForm(current ? `Edit ${current.name}` : 'Add a notification rule', {
       id: 'notification-rule-form', submit: 'Save rule', redrawOn: ['delivery'],
@@ -169,11 +173,13 @@
           hint: 'Leave blank for no reminders. Choose 1 to 168 hours between messages while an error stays open.', showWhen: reminders },
         { name: 'channel_ids', label: 'Send to', type: 'choices', required: true, value: current?.channel_ids ?? channels.map((c) => c.id), options: channels.map((c) => ({ value: c.id, label: c.name })) },
         { name: 'team_id', label: 'Owner team', type: 'select', placeholder: 'All teams', value: current?.team_id, options: teamOptions,
-          hint: 'Other rules can still send to these channels. Check each rule before sharing a channel with a team.' },
+          hint: 'Agents and connections match when every consumer on them belongs to this team. Certificates and consumers without a team are not sent. Other rules can still send to these channels. Check each rule before sharing a channel with a team.' },
         { name: 'environment', label: 'Environment', type: 'select', placeholder: 'All environments', value: current?.environment,
-          options: Object.entries(ui.ENVIRONMENTS).map(([value, label]) => ({ value, label })), hint: 'Events must match every filter. A team or environment filter excludes system-wide events.' },
+          options: Object.entries(ui.ENVIRONMENTS).map(([value, label]) => ({ value, label })), hint: 'Matches certificates, consumers, connections, agents, CAs, DNS providers and ACME profiles by their environment. Events must match every filter.' },
         { name: 'certificate_ids', label: 'Only these certificates', type: 'choices', value: current?.certificate_ids || [], options: certificateOptions,
-          hint: 'Leave all unchecked to use just the filters above. Selecting certificates excludes requests without a certificate.' },
+          hint: 'Leave all unchecked to use just the filters above. Selecting certificates excludes requests without a certificate, and alerts about agents and CAs.' },
+        { name: 'installation_wide', label: 'Also send alerts about VERNIMP and shared systems', type: 'checkbox', value: current?.installation_wide ?? false, showWhen: filtered,
+          hint: 'Without this, the rule never sends alerts about backups, restores, the audit log, updates, sign-in, the server address, notification channels, discovery scans, CT watches and monitored endpoints without a certificate. With an owner team, this also applies to CAs, DNS providers, ACME profiles, and agents or connections that no single team uses. A shared connection is named without its certificates. A rule with selected certificates needs an owner team or environment before it sends alerts about agents, connections, CAs, DNS providers or ACME profiles.' },
         { name: 'frequency', label: 'Frequency', type: 'select', required: true, value: !expiry && s?.frequency || 'weekly', options: frequencies, showWhen: (v) => v.delivery === 'summary' },
         { name: 'expiry_frequency', label: 'Frequency', type: 'select', required: true, value: expiry ? s.frequency : 'daily', options: [{ value: 'daily', label: 'Daily' }, frequencies[0]], showWhen: (v) => v.delivery === 'expiry_digest' },
         { name: 'expiry_days', label: 'Look ahead (days)', type: 'number', required: true, min: 1, max: 365, value: current?.expiry_days ?? 30,
@@ -190,6 +196,7 @@
         const body = { name, delivery: digest ? 'summary' : delivery, events: digest ? ['expiry_digest'] : events, channel_ids, certificate_ids };
         if (v.team_id) body.team_id = v.team_id;
         if (v.environment) body.environment = v.environment;
+        if (filtered(v) && v.installation_wide) body.installation_wide = true;
         if (reminders(v) && v.reminder_hours) body.reminder_hours = v.reminder_hours;
         if (scheduled(v)) {
           const f = frequency(v);
