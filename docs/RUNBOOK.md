@@ -91,7 +91,7 @@ An ordinary update keeps the existing single installation, including when upgrad
 4. Choose **Convert to tenants…**, enter the first tenant name and acknowledge the backup and snapshot warning. For Microsoft Entra, confirm with the same account at Microsoft. The confirmation is valid once for that session and name. Confirm promptly so the five-minute proof covers the two-minute handoff. After a refusal, confirm again before resubmitting. Local administrators confirm with their current password. Do not retry after an uncertain response.
 5. The running service hands the approved inventory to the installer. Acceptance means processing has begun. Expect downtime. The whole change has to end within the two minutes of the approval. The check measures how fast this server reads its database and reports **The conversion would take too long on this server** before anything stops. The same measurement is repeated on the stopped service, right before the point of no return. If it fails there, the service starts again as a single installation with nothing changed. Check again when the server is less busy. After a successful switch the supervisor starts automatically. Sign back in and check the first tenant under **Settings → Platform → Tenants**. The ordinary update and backup triggers stay disabled. Use the supervised offline procedures below.
 
-Existing accounts keep their identities and history. Active local administrators become platform administrators. Other local roles apply to the first tenant. Disabled and retired accounts stay inactive. A disabled local administrator gets no platform membership even if re-enabled later. Conversion carries over the Microsoft Entra configuration (SAML or OpenID Connect), including app role and group mappings. A configuration that is switched off stays switched off. Entra administrators receive platform access only after a fresh sign-in confirms their administrator role. A changed role, incomplete required claims or a missing account blocks sign-in. Cached group memberships and sessions do not transfer. Activate or discard a prepared sign-in certificate before converting. Accounts from an earlier Entra directory move without any access. Tenants have no LDAP sign-in. Switch it off and choose **Remove LDAP connection…** in the sign-in settings first. The LDAP accounts then move without any access, and these people need a local or Microsoft Entra account.
+Existing accounts keep their identities and history. Active local administrators become platform administrators. Other local roles apply to the first tenant. Disabled and retired accounts stay inactive. A disabled local administrator gets no platform membership even if re-enabled later. Conversion carries over the Microsoft Entra configuration (SAML or OpenID Connect), including app role and group mappings. A configuration that is switched off stays switched off. Entra administrators receive platform access only after a fresh sign-in confirms their administrator role. A changed role, incomplete required claims or a missing account blocks sign-in. Cached group memberships and sessions do not transfer. Activate or discard a prepared sign-in certificate before converting. Accounts from an earlier Entra directory move without any access. The conversion does not carry over LDAP sign-in yet. Note the servers, group mappings and CA certificates, switch LDAP sign-in off and choose **Remove LDAP connection…** first. The LDAP accounts then move without any access. After the conversion, set the same directory up again as the [directory of the installation](#ldap-sign-in-with-tenants) and choose the first tenant for its groups. People get their former accounts back at their next sign-in, because VERNIMP recognizes them by the object ID of the directory. If you set it up as the directory of a tenant instead, they get new accounts.
 
 Keep a local administrator available. If a migrated role stops matching, check the original role and group assignments in Entra and restore them only if still authorized. Other tenants use their own verified assignments. A denial with reason `tenant_check` means the service could not verify a tenant. Check tenant health, pending work and audit history before a fresh sign-in. The tenant console cannot yet rotate a migrated SAML signing certificate or OIDC client credential. Check expiry before converting and stay in single mode if you need that operation.
 
@@ -161,7 +161,7 @@ If only one tenant fails its checks, that tenant stays closed and the others wor
 
 1. Do not delete, rename or replace files yet. Copy the tenant's database, its `-wal` file, its audit head file and, if present, its record of deleted keys (`.erasures`) to a protected place.
 2. Correct the reason named in the alert. Put a missing or misplaced file back where it was. Check the storage if the integrity check failed. If the reason names the saved networks, do not replace any files: assign the networks of the tenant again, as described under **When the list shows Damaged** in [Networks of added tenants](#networks-of-added-tenants). If the reason names the record of permanently deleted keys, put back the current `.erasures` file of this tenant. Never use an older one, create an empty one or remove it: the tenant stays closed so that deleted keys cannot come back unnoticed.
-3. Restart the service with `systemctl restart vernimpd.service`. The tenant opens and the alert closes when all checks pass.
+3. Restart the service with `systemctl restart vernimpd.service`. The tenant opens and the alert closes when all checks pass. No restart is needed if the reason says that the tenant opens by itself, see [what ends access](#ldap-sign-in-with-tenants).
 
 While a tenant is closed, the service cannot write a clean stop record. Its next start checks everything again. Changing the console address and tenant upgrades are refused until the tenant is open. This version has no command to replace a closed tenant with an older backup.
 
@@ -1725,7 +1725,7 @@ For API clients, check `GET /api/v1/session` for `recentConfirmation`, `confirma
 
 ### Confirming approvals in tenant mode
 
-Each approval needs its own confirmation. There is no ten-minute window and the options at sign-in are not offered. Local administrators type their password. Administrators who sign in with Microsoft sign in again for the exact request. Signing in through a tenant's own SAML connection does not allow approvals.
+Each approval needs its own confirmation. There is no ten-minute window and the options at sign-in are not offered. Local administrators type their password. Administrators who sign in with Microsoft sign in again for the exact request. People who sign in with LDAP type their directory password, and VERNIMP checks it and their current role in the same directory. Signing in through a tenant's own SAML connection does not allow approvals.
 
 The confirmation is checked and marked as used in the installation's database. The approval is then written in the tenant's database. If the server stops between the two, no approval exists and the confirmation cannot be used again. The console reports an error. Check **Approvals** in that tenant. If the approval is not listed, confirm again.
 
@@ -1748,6 +1748,7 @@ An added tenant needs [assigned networks](#networks-of-added-tenants) for hosts 
 - User names are unique in the installation. If a name is taken by an account of another tenant, the console says that it is in use. Choose a different name.
 - An account that a platform administrator disabled can be enabled again only by a platform administrator. **Settings → Users** says so instead of offering **Enable**. This also applies to an account that was disabled before the conversion. An account that a tenant administrator disabled can be enabled by any administrator who manages it.
 - Accounts from a tenant's own SAML connection are managed in that directory.
+- The role of an LDAP account comes from its groups. An administrator who manages the account can disable it here.
 - **Delete permanently** follows the same rules. A retired account has no role any more, so the tenants that still hold a copy of it decide: if another tenant has one, or a tenant is suspended or closed and cannot be asked, only a platform administrator can delete the account. A deleted tenant does not count. The deletion then applies to every tenant. A tenant that is not open deletes its copy before it serves again.
 
 Every account change has an `intended` and a final entry in the tenant's history. They share a `correlationId` with the entry in the platform history. If the server stops after the platform change, or another tenant of the account is suspended, sessions have already ended. The remaining withdrawals are applied when that tenant next opens and recorded as `user.access_withdrawn`.
@@ -1762,12 +1763,57 @@ If a change stops with **the change was not completed, but access may already ha
 
 **Cleanup.** Each tenant sets its own periods under **Settings → Cleanup**. The standing approval for production, the daily pass, the history entries and the record of deleted keys belong to that tenant. The periods of another tenant do not change.
 
-**Settings of the whole installation.** The console address, backups, console updates, the sign-in provider and the metrics token do not appear in a tenant. **Settings** says where each is managed:
+**Settings of the whole installation.** The console address, backups, console updates, sign-in with Microsoft and the metrics token do not appear in a tenant. **Settings** says where each is managed:
 
 - Console updates: [Upgrade the installed tenant service](#upgrade-the-installed-tenant-service).
 - Backups: export the confirmed stop with `vernimpd tenant-export-stop`. The [age of the last copy](#alerts-about-the-whole-installation) raises an alert.
 - Console address: `public_url` in the server configuration.
-- Sign-in provider and metrics token: neither can be changed in tenant mode yet. Check the expiry of the sign-in credential before converting.
+- Sign-in with Microsoft and metrics token: neither can be changed in tenant mode yet. Check the expiry of the sign-in credential before converting.
+- LDAP sign-in: see [LDAP sign-in with tenants](#ldap-sign-in-with-tenants).
+
+### LDAP sign-in with tenants
+
+There are two kinds of directory. An installation can use both, one or none.
+
+| | Directory of the installation | Directory of one tenant |
+| --- | --- | --- |
+| For | one organization with several tenants | a customer with its own directory |
+| Set up by | a platform administrator | an administrator of that tenant |
+| Its groups give | a role in one named tenant, or platform administrator | a role in that tenant only |
+| Servers must be in | the addresses of the installation, outside the networks of other tenants | public addresses or the production networks assigned to that tenant for agents and connections |
+| At sign-in | the directory code stays empty | the directory code of the tenant |
+
+A tenant's directory cannot give a role anywhere else, whatever its groups are called. Its administrators can only give roles through it that they can give already. The same user name, distinguished name or object ID in two directories belongs to two accounts.
+
+**Set up a directory.** Enter the tenant, open **Settings → Sign-in** and use **Directory of this tenant** or **Directory of the installation**. The second one appears for platform administrators only.
+
+1. Under **LDAP servers, trust and group mappings** enter the servers, the CA certificates and the groups. For the directory of the installation, also choose where each group gives its role. **Whole installation** makes its people platform administrators. Team access through LDAP groups is not available with tenants.
+2. Save, then use **Test with a directory account**. A test counts for 30 minutes.
+3. Choose **Switch on LDAP sign-in…**. The directory of the installation also needs an enabled local platform administrator as the way in when the directory is down.
+4. For a tenant's directory choose **Copy sign-in link** and give the link to the people of the tenant. It opens the sign-in page with the directory code filled in and names the tenant above the password field. The browser remembers the last code that worked. A link does not replace a directory that the browser remembers already.
+
+A directory can map 32 groups. What a tenant enters for its own directory takes no room from the directory of the installation.
+
+If a change is refused because the settings changed, somebody else saved, tested, switched or removed the directory after you opened the page. Reload the page and check the settings before you repeat the change.
+
+**Sign-in.** A password goes to the directory of the code and to no other. The page says whose directory that is before you type the password. Do not continue if you do not belong to the tenant it names: its administrators chose the server that gets your password. Without a code the page looks the same whether or not a tenant has a directory. A wrong code, a directory that is off or cannot be reached, a wrong password and a missing group all give the same refusal. Failed attempts are counted for each directory and user name, so a directory that is slow or down does not hold up the others. The history of the installation records the reason of a refusal and, for a tenant's directory, the tenant.
+
+**If a private server address is refused** with `ldap_address_refused`, assign its network to the tenant for production, with the use **Agents and connections**, under **Settings → Platform → Tenants**. If the tenant changed its list under **Settings → Device addresses**, the address must be in the list for production too. Certificate checks are the same as in a single installation.
+
+**If a test fails** with `ldap_lookup_failed` although the account and the base DN are right, the server may have sent more than 1 MiB on one connection. VERNIMP reads a few short attributes and stops there. At most four people at a time are checked in the directory of one tenant. The others wait.
+
+**What ends access:**
+
+- Saving changed settings, switching the directory off and removing it end the sessions of all its accounts in every tenant, their open confirmations, their unused single-use approvals and their MCP tokens. After a change of the settings, test and switch the directory on again.
+- A person who left a group, or whose group has a lower role now, loses the difference at the next sign-in or confirmation. A session lasts at most for the **LDAP session lifetime**. To end access at once, disable the account.
+- A tenant that is suspended or closed accepts no sign-in from its directory, and VERNIMP does not connect to that directory. It withdraws what ended in the meantime before it opens again.
+- After **Remove LDAP connection…** a tenant's directory gets a new code when it is set up again, and its people get new accounts. The directory of the installation keeps its accounts.
+
+Lost access counts for the whole installation at once, also while a tenant is restored, suspended or closed. The history of the installation records it as `user.access_withdrawn` with the tenants concerned. Each of these tenants then ends the tokens and unused approvals: at once if it is open, otherwise before it serves its next request. Its own history gets an entry with the same `correlationId`. If a tenant cannot do this, it stays closed: the alert **Tenant is closed** opens and **Settings → Tenants** shows the reason, for example a full disk. Its renewals and other background work wait as well. Correct the cause. VERNIMP tries again every few seconds, and then the tenant opens and the alert closes by itself, without a restart.
+
+A change of a tenant's own directory has an `intended` and a final entry in the history of the tenant. If the server stops in between, the final entry follows at the next start. An `intended` entry without a final one means that the change was not made. MCP tokens need a local account in a tenant.
+
+The bind password is encrypted with the key of the installation, also for a tenant's directory, and is never shown again. It is part of the backup of the installation, not of the tenant. A change of a tenant's directory appears in the history of the installation and in that of the tenant, with the same `correlationId`.
 
 ### Networks of added tenants
 

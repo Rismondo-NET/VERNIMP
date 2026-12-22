@@ -49,6 +49,9 @@ func (s *Server) spendConfirmation(c *call, password secretField, reauthID, purp
 		p, err := s.Auth.SpendPassword(ctx, c.token, c.user, a, source(c.r))
 		return p, sessionRefusal(err)
 	}
+	if authn.UserSource(c.user) == authn.SourceLDAP {
+		return s.spendLDAPPassword(c, a, password, reauthID)
+	}
 	if !password.value.IsZero() {
 		return nil, fmt.Errorf("%w: you sign in with Microsoft: confirm with Microsoft, not with a password", errBadRequest)
 	}
@@ -61,6 +64,30 @@ func (s *Server) spendConfirmation(c *call, password secretField, reauthID, purp
 	}
 	p, err := f.SpendTenantConfirmation(ctx, reauthID, c.token, c.user, a, source(c.r))
 	return p, sessionRefusal(err)
+}
+
+// spendLDAPPassword asks the person's own directory for the password again.
+func (s *Server) spendLDAPPassword(c *call, a authn.TenantAction, password secretField, reauthID string) (*authn.TenantProof, error) {
+	if reauthID != "" || password.value.IsZero() {
+		return nil, directoryPasswordMissing()
+	}
+	f, err := c.edge.federation()
+	if err != nil {
+		return nil, errForbidden
+	}
+	refund, err := c.edge.allowLDAPAttempt(c)
+	if err != nil {
+		return nil, err
+	}
+	p, err := f.SpendLDAP(c.r.Context(), c.token, c.user, a, source(c.r), password.value)
+	if errors.Is(err, authn.ErrCredentials) {
+		return nil, errReauth
+	}
+	if err != nil {
+		return nil, sessionRefusal(err)
+	}
+	refund()
+	return p, nil
 }
 
 // tenantConfirmation is actionConfirmation in a tenant. Every action takes its
@@ -151,10 +178,15 @@ func (s *Server) reauthTenantAdministration(c *call) (int, any, error) {
 }
 
 // tenantAdministration says whether an action of POST /api/v1/auth/reauth acts
-// on an object of the tenant or on an account with a role in it.
+// on an object of the tenant, on an account with a role in it or on the LDAP
+// sign-in.
 func tenantAdministration(action string) bool {
 	_, account := tenantAccountChange(administration{Action: action})
-	return account || action == approveCertificateRequest || action == changeAccess
+	switch action {
+	case approveCertificateRequest, changeAccess, configureLDAP, activateLDAP, deactivateLDAP, removeLDAP:
+		return true
+	}
+	return account
 }
 
 // boundCell is the server of the session's own tenant, or nil.

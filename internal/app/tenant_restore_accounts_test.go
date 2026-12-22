@@ -261,15 +261,11 @@ func TestTenantRestoreCatchesUp(t *testing.T) {
 		"retired":   {},
 		"demoted":   {SignIn: true},
 		"reset":     {SignIn: true, Approval: true},
+		"returned":  {SignIn: true}, // disabled for a while: its unused approval ended then
 	} {
 		if got := reach(people["restore-"+name], "restore-"+name); got != want {
 			t.Errorf("%s after the restore: %+v, want %+v", name, got, want)
 		}
-	}
-	// Not compared: the approval. The account may approve again, and nothing
-	// says to the tenant that it could not for a while.
-	if got := reach(people["restore-returned"], "restore-returned"); got.Session || got.Token || !got.SignIn {
-		t.Errorf("disabled and enabled again: %+v", got)
 	}
 	// Access that was given meanwhile works at once.
 	for _, name := range []string{"restore-enabled", "restore-added"} {
@@ -287,7 +283,7 @@ func TestTenantRestoreCatchesUp(t *testing.T) {
 	splitCheck(t, q.QueryRowContext(ctx, `SELECT max(seq) FROM audit_log WHERE action='tenant.restored'`).Scan(&restored))
 	splitCheck(t, q.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE action='user.access_withdrawn' AND seq>?`, restored).Scan(&withdrawn))
 	splitCheck(t, q.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE action='session.tenant_switched' AND actor=? AND json_extract(detail,'$.direction')='exit' AND seq>?`, left.User.ID, restored).Scan(&exits))
-	if restored != head.Seq+1 || withdrawn != 3 || exits != 1 || c.Audit.CheckAnchor(ctx, head.Seq, head.Hash) != nil {
+	if restored != head.Seq+1 || withdrawn != 4 || exits != 1 || c.Audit.CheckAnchor(ctx, head.Seq, head.Hash) != nil {
 		t.Errorf("restored at %d after %d, %d withdrawals and %d exits recorded", restored, head.Seq, withdrawn, exits)
 	}
 	if t.Failed() {

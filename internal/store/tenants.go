@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -144,6 +145,16 @@ func TombstoneTenant(ctx context.Context, tx *sql.Tx, id string, now time.Time) 
 	if err := platformChange(tx.ExecContext(ctx, `UPDATE tenants SET state='deleted',name=NULL,state_ms=?
 		WHERE id=? AND is_default=0 AND state='deleting' AND state_ms<=?
 		AND NOT EXISTS(SELECT 1 FROM sessions WHERE active_tenant_id=tenants.id)`, Ms(now), id, Ms(now.Add(-30*24*time.Hour)))); err != nil {
+		return err
+	}
+	directory, err := GetTenantLDAPSignIn(ctx, tx, id)
+	if err == nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM platform_verified_groups WHERE user_id IN (SELECT id FROM users WHERE idp_tenant=?)`, directory.Realm()); err != nil {
+			return err
+		}
+		err = DeleteLDAPSignIn(ctx, tx, id)
+	}
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
 	for _, statement := range []string{

@@ -239,6 +239,11 @@ func setupViews(t *testing.T) map[string]string {
 		if strings.Contains(views[step], "'settings-"+step+"'].render(") && strings.Contains(views[step], "embedded: true") {
 			_, renderer, _ := strings.Cut(read("views-"+step+".js"), "    render(")
 			renderer, _, _ = strings.Cut(renderer, afterRender)
+			if strings.Contains(renderer, "ldapSection(") { // shared by both kinds of directory
+				_, section, _ := strings.Cut(read("views-signin.js"), "  function ldapSection(")
+				section, _, _ = strings.Cut(section, "\n  }\n")
+				renderer += section
+			}
 			views[step] += renderer
 		}
 	}

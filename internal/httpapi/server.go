@@ -569,7 +569,7 @@ func (s *Server) consoleHandler() http.Handler {
 	// unless this listener is the split platform edge.
 	if !s.splitEdge() {
 		routes = slices.DeleteFunc(routes, func(rt route) bool {
-			return installationRoute(rt) || rt.path == tenantsPath || rt.path == tenantSAMLPath || rt.path == createTenantPath || rt.path == renameTenantPath || rt.path == retentionTenantPath || rt.path == stateTenantPath || rt.path == networksTenantPath || rt.path == reviewNetworksTenantPath || rt.path == restoreTenantPath
+			return installationRoute(rt) || tenantLDAPRoute(rt) || rt.path == tenantsPath || rt.path == tenantSAMLPath || rt.path == createTenantPath || rt.path == renameTenantPath || rt.path == retentionTenantPath || rt.path == stateTenantPath || rt.path == networksTenantPath || rt.path == reviewNetworksTenantPath || rt.path == restoreTenantPath
 		})
 	}
 	api, console := s.muxes(routes)

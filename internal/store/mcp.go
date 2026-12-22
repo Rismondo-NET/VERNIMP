@@ -230,7 +230,7 @@ func RevokeUserMCPTokens(ctx context.Context, q Querier, userID string, now time
 
 func RevokeDirectoryMCPTokens(ctx context.Context, q Querier, now time.Time) error {
 	_, err := q.ExecContext(ctx, `UPDATE mcp_tokens SET revoked_ms=?,revoked_reason='account' WHERE revoked_ms IS NULL
-		AND user_id IN (SELECT id FROM users WHERE idp_subject<>'' AND idp_tenant<>?)`, Ms(now), LDAPIdentityTenant)
+		AND user_id IN (SELECT id FROM users WHERE `+notLDAP+`)`, Ms(now))
 	return err
 }
 

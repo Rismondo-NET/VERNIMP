@@ -150,7 +150,7 @@ func (f *Federation) saveTenantSAML(ctx context.Context, tx *sql.Tx, cfg store.S
 	if _, err := tx.ExecContext(ctx, "DELETE FROM main.platform_verified_groups WHERE source=?", SourceDirectory); err != nil {
 		return store.ErrConflict
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE main.users SET directory_verified_ms=NULL WHERE idp_subject<>'' AND idp_tenant<>?", store.LDAPIdentityTenant); err != nil {
+	if err := store.ClearMicrosoftVerification(ctx, tx); err != nil {
 		return store.ErrConflict
 	}
 	if store.PutSignInSettings(ctx, tx, cfg) != nil {

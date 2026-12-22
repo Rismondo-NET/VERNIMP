@@ -16,7 +16,7 @@ func splitClearAccess(ctx context.Context, tx, source, platform *sql.Tx) bool {
  OR (SELECT count(*) FROM main.tenant_members WHERE target='platform')=1) AND t.schema_version=(SELECT max(version) FROM main.schema_migrations)
 		AND (SELECT count(*) FROM main.tenant_keys)=1 AND k.tenant_id=t.id AND k.version=1
 		AND k.state='active' AND k.recovery_ms IS NULL
-		AND NOT EXISTS(SELECT 1 FROM main.tenant_routes) AND NOT EXISTS(SELECT 1 FROM main.tenant_networks)
+		AND NOT EXISTS(SELECT 1 FROM main.tenant_routes) AND NOT EXISTS(SELECT 1 FROM main.tenant_networks) AND NOT EXISTS(SELECT 1 FROM main.tenant_ldap_sign_in)
 		AND NOT EXISTS(SELECT 1 FROM main.device_claims) AND NOT EXISTS(SELECT 1 FROM main.backup_sets)
 		AND NOT EXISTS(SELECT 1 FROM main.backup_set_members)`
 	var tenant, admin string
@@ -65,7 +65,7 @@ func splitClearSchema(ctx context.Context, tx *sql.Tx) bool {
 		}
 	}
 	var exact bool
-	return count == 19 && tx.QueryRowContext(ctx, splitClearEdges).Scan(&exact) == nil && exact
+	return count == 20 && tx.QueryRowContext(ctx, splitClearEdges).Scan(&exact) == nil && exact
 }
 
 const splitClearEdges = `WITH moved(name) AS (VALUES ('internal_ca'),('console_certificate'),

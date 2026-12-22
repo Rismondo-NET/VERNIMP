@@ -92,7 +92,8 @@ const (
 	directoryRevocation = "revokes directory users' MCP tokens (store.RevokeDirectoryMCPTokens, RevokeRestrictedMCPTokens; authn/federation.go:155,159,325,347,523)"
 	// ldapRevocation: changing or ending LDAP sign-in revokes the MCP tokens
 	// of LDAP users.
-	ldapRevocation = "ends LDAP access and revokes LDAP users' MCP tokens (endLDAPAccess, store.RevokeLDAPMCPTokens; authn/ldap_signin.go:158,221,237)"
+	tenantLDAPChange = "writes the change to the journal of the session's own tenant and withdraws the copies of the directory's accounts (Federation.changeLDAP, authn/tenant_ldap.go)"
+	ldapRevocation   = "ends LDAP access and revokes LDAP users' MCP tokens (endLDAPAccess, store.RevokeLDAPMCPTokens; authn/ldap_signin.go:158,221,237)"
 )
 
 // crossings lists the routes for which a crossing was shown from the handler,
@@ -158,6 +159,10 @@ var crossings = map[string]crossing{
 	http.MethodPost + " " + ldapSignInRoot + "/activate":              {scopeTenant, ldapConfirmation},
 	http.MethodPost + " " + ldapSignInRoot + "/deactivate":            {scopeTenant, ldapRevocation},
 	http.MethodPost + " " + ldapSignInRoot + "/remove":                {scopeTenant, ldapRevocation},
+	http.MethodPut + " " + tenantLDAPRoot + "/config":                 {scopeTenant, tenantLDAPChange},
+	http.MethodPost + " " + tenantLDAPRoot + "/activate":              {scopeTenant, tenantLDAPChange},
+	http.MethodPost + " " + tenantLDAPRoot + "/deactivate":            {scopeTenant, tenantLDAPChange},
+	http.MethodPost + " " + tenantLDAPRoot + "/remove":                {scopeTenant, tenantLDAPChange},
 	// The installation's own state, read from customer data.
 	"GET /api/v1/health":                   {scopeTenant, "reads CA profiles for the clock offset, the managed console certificates and the install blocker (handlers.go:81,91,355; lifecycle/updates.go:137-146)"},
 	"GET /api/v1/console/names":            {scopeTenant, consoleNames},

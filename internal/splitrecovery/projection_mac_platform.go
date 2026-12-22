@@ -53,7 +53,7 @@ func preparingTables() []projectionTable {
 // new tables, and no reading the contents of unexpected rows. SQLite's own
 // sqlite_sequence is not an application inventory.
 const preparingEmpty = `
-	sessions sign_in_settings sign_in_flows ldap_sign_in bootstrap tenant_role_mappings platform_verified_groups
+	sessions sign_in_settings sign_in_flows ldap_sign_in tenant_ldap_sign_in bootstrap tenant_role_mappings platform_verified_groups
 	tenant_routes tenant_networks device_claims backup_sets backup_set_members
 	jobs steps journal idempotent_answers approvals alerts alert_clearances notification_alert_state
 	notification_alert_throttle notification_channels notification_collected notification_deferred_alerts

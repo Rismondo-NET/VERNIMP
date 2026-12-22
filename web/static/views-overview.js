@@ -88,7 +88,8 @@
       acme_profile_account: `#settings/acme/${encodeURIComponent(a.objectId.split('/')[0])}`,
       scep_profile: `#settings/scep/${encodeURIComponent(a.objectId)}`,
       discovery_ct_watch: '#discovery/ct-watches',
-      sign_in: '#settings/signin',
+      // The page of a tenant has only its LDAP directories, and these alerts are about Microsoft sign-in.
+      sign_in: V.ui.inTenant() ? '#alerts' : '#settings/signin',
       system: a.objectId === 'est' ? '#settings/scep' : ['restored', 'backup_stale'].includes(a.condition) ? '#settings/backup' : /^update_/.test(a.condition) ? '#settings/updates' : '#alerts',
     })[a.objectType] || '#alerts';
     return V.ui.hrefOpen(href) ? href : '#alerts';

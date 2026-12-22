@@ -6,6 +6,9 @@ type GroupRole struct {
 	Group       string `json:"group"`
 	DisplayName string `json:"displayName"`
 	Role        string `json:"role"`
+	// Target is the tenant the role is for, or PlatformTarget. Only the LDAP
+	// directory of an installation with tenants uses it.
+	Target string `json:"target,omitempty"`
 }
 
 // EntraRoles controls the accepted sources of an Entra user's console role.

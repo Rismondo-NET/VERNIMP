@@ -210,7 +210,7 @@ func tenantPolicy(ctx context.Context, q store.Querier, u store.User, sess store
 		return ErrSession
 	}
 	if UserSource(u) == SourceLDAP {
-		active, minutes, err := store.GetLDAPSessionPolicy(ctx, q)
+		active, minutes, err := store.GetLDAPSessionPolicy(ctx, q, u.IDPTenant)
 		if err != nil {
 			return err
 		}

@@ -135,7 +135,7 @@ func (s *Service) ConfirmationSessionValid(ctx context.Context, q store.Querier,
 		return false, err
 	}
 	if UserSource(user) == SourceLDAP {
-		active, minutes, err := store.GetLDAPSessionPolicy(ctx, q)
+		active, minutes, err := store.GetLDAPSessionPolicy(ctx, q, user.IDPTenant)
 		age := now.Sub(store.T(created))
 		return active && age >= 0 && age < directorySession(minutes), err
 	}

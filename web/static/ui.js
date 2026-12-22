@@ -251,7 +251,7 @@
     V.app.session.user.role === 'admin' && ['local', 'entra'].includes(V.app.session.user.source) && !V.app.expired && !V.app.tenantClosed && !V.api.isSample();
   // In tenant mode these pages would act on the whole installation. The server refuses them to every tenant session
   // (internal/httpapi/console_tenant_test.go compares the two), so nothing may lead there.
-  const SERVER_SETTINGS = ['address', 'backup', 'signin'];
+  const SERVER_SETTINGS = ['address', 'backup'];
   const inTenant = () => !!V.app?.session?.activeTenantId;
   const settingOpen = (key) => !inTenant() || !SERVER_SETTINGS.includes(key);
   const hrefOpen = (href) => settingOpen(/^#settings\/([a-z]+)/.exec(href || '')?.[1]);

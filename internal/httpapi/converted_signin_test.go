@@ -30,7 +30,17 @@ func TestConvertedSignInGateFailsClosed(t *testing.T) {
 	}
 	c := &call{r: httptest.NewRequest(http.MethodGet, "/api/v1/session", nil), token: "synthetic", tenant: authn.TenantSession{ActiveTenantID: "tenant_x"},
 		user: store.User{ID: "usr_x", Username: "entra:t:s", IDPTenant: "t", IDPSubject: "s"}}
-	if s.allowConverted(c) {
+	if s.allowDirectory(c) {
 		t.Fatal("directory account admitted without a converted edge")
+	}
+	// An LDAP account needs no converted edge, but a session in a tenant.
+	c.user.IDPTenant = "ldap:abcd-efgh-jkmn"
+	if !s.allowDirectory(c) {
+		t.Fatal("LDAP account refused in its tenant")
+	}
+	for name, change := range map[string]func(){"token": func() { c.token = "" }, "tenant": func() { c.token, c.tenant.ActiveTenantID = "synthetic", "" }} {
+		if change(); s.allowDirectory(c) {
+			t.Fatalf("LDAP account admitted without a %s", name)
+		}
 	}
 }

@@ -9,7 +9,7 @@
     { id: 'welcome', label: 'Welcome', heading: 'Welcome to VERNIMP' },
     { id: 'administrator', label: 'Administrator', heading: 'Review administrator access', href: '#settings/users' },
     { id: 'platform', label: 'Platform', heading: 'Check the platform', href: '#settings/backup', reads: ['health', 'backupStatus', 'monitoringStatus'] },
-    { id: 'signin', label: 'Sign-in', heading: 'Choose how people sign in', href: '#settings/signin', reads: ['signInConfig', 'ldapConfig'] },
+    { id: 'signin', label: 'Sign-in', heading: 'Choose how people sign in', href: '#settings/signin', reads: ['signInConfig', 'ldapConfig', 'tenantLDAPConfig'] },
     { id: 'sources', label: 'Certificate sources', heading: 'Choose certificate sources', href: '#settings/ca', reads: ['caProfiles', 'caCatalogue', 'dnsProfiles', 'certificates', 'jobs', 'hosts'] },
     { id: 'dns', label: 'DNS validation', heading: 'Set up DNS validation', href: '#settings/dns', reads: ['dnsProfiles', 'dnsProviders'] },
     { id: 'targets', label: 'Targets', heading: 'Choose where certificates go', href: '#consumers', reads: ['adapters', 'consumers', 'connectionProfiles', 'hosts', 'discoveryScanJobs', 'discoverySources', 'certificates'] },
@@ -39,7 +39,7 @@
     const active = steps.find((step) => state.step === step.id);
     const reads = (active.id === 'review'
       ? ['health', 'backupStatus', 'signInConfig', 'caProfiles', 'dnsProfiles', 'consumers', 'certificates', 'notificationChannels', 'mcpSettings']
-      : [...(active.reads || [])]).filter((name) => !ui.inTenant() || !['backupStatus', 'signInConfig', 'ldapConfig'].includes(name));
+      : [...(active.reads || [])]).filter((name) => ui.inTenant() ? !['backupStatus', 'signInConfig', 'ldapConfig'].includes(name) : name !== 'tenantLDAPConfig');
     if (reads.includes('mcpSettings') && api.ENDPOINTS.productionAgentUpdates) reads.push('productionAgentUpdates');
     const values = Object.fromEntries(await Promise.all(reads.map(async (name) => [name, await read(name)])));
     if (active.id === 'sources') {
@@ -286,12 +286,13 @@
       <div class="actions setup-recheck"><button type="button" data-setup-action="recheck">Check again</button></div>`;
   }
 
-  function signIn({ signInConfig: config, ldapConfig }) {
-    return html`${ui.inTenant() ? section('Sign-in for the whole installation',
-      'The server administrator manages the console address and the sign-in provider. In this tenant, you decide who gets which role.', '') : html`${section('1. Console address', html`<code class="break" id="setup-console-origin">${signInOrigin(config) || 'Unavailable'}</code>`,
+  function signIn({ signInConfig: config, ldapConfig, tenantLDAPConfig }) {
+    return html`${ui.inTenant() && section('Sign-in for the whole installation',
+      'The server administrator manages the console address and sign-in with Microsoft. In this tenant, you decide who gets which role.', '')}
+      ${ui.inTenant() ? tenantLDAPConfig ? V.views['settings-signin'].render({ tenantLDAPConfig }, { embedded: true }) : html`<p>Could not load the LDAP settings. You can continue with local sign-in.</p>` : html`${section('1. Console address', html`<code class="break" id="setup-console-origin">${signInOrigin(config) || 'Unavailable'}</code>`,
       html`<p>This is the address used for sign-in. In Console address, set up HTTPS for the console, API and MCP, choose the agent link or change the server address.</p>${links(['Console address', '#settings/address'])}`)}
       ${config ? V.views['settings-signin'].render({ ...config, ldapConfig }, { embedded: true }) : html`<p>Could not load the sign-in settings. You can continue with local sign-in.</p>`}`}
-      ${section('Teams', html`<p>Assign local users and directory groups permission to read or manage a team's certificates and consumers.</p>`,
+      ${section('Teams', html`<p>Assign ${ui.inTenant() ? 'local users' : 'local users and directory groups'} permission to read or manage a team's certificates and consumers.${ui.inTenant() && ' LDAP groups cannot give team access in a tenant.'}</p>`,
         links(['Open Teams', '#settings/teams']))}
       ${section('Requesters', html`<p>Choose the Requester role for local users or directory groups that need My requests and New request.</p>`,
         links(['Open Users', '#settings/users'], ['Open Requests', '#requests']))}`;
@@ -615,14 +616,15 @@
       },
     });
     function bindSignIn() {
-      if (data.state.step === 'signin' && data.values.signInConfig) V.views['settings-signin'].bind(layout, { ...data.values.signInConfig, ldapConfig: data.values.ldapConfig }, {}, { onSaved });
+      const { signInConfig, ldapConfig, tenantLDAPConfig } = data.values;
+      if (data.state.step === 'signin' && (signInConfig || tenantLDAPConfig)) V.views['settings-signin'].bind(layout, { ...signInConfig, ldapConfig, tenantLDAPConfig }, {}, { onSaved });
     }
     bindSignIn();
     syncPrimary();
     V.actions.scope(layout, {
       get data() {
         return {
-          ...notificationData(data.values), signInConfig: data.values.signInConfig, ldapConfig: data.values.ldapConfig,
+          ...notificationData(data.values), signInConfig: data.values.signInConfig, ldapConfig: data.values.ldapConfig, tenantLDAPConfig: data.values.tenantLDAPConfig,
           connectionProfiles: data.values.connectionProfiles?.connectionProfiles || [],
           scans: data.values.discoveryScanJobs?.items || [], allowlist: data.values.discoverySources?.scanAllowlist, policy: data.values.discoveryPolicy,
           testCertificates: testCertificates(data),

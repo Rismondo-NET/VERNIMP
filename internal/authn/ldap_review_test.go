@@ -28,7 +28,7 @@ func TestLDAPSignInUsesCanonicalAccountSlowdown(t *testing.T) {
 	// Count the qualified spelling. The short spelling must wait even
 	// when it comes from a different source address.
 	for range freeAttempts {
-		s.count(false, ldapAttemptKeys("alice@example.test", source)...)
+		s.count(false, (&Federation{Service: &Service{}}).ldapAttemptKeys(store.LDAPIdentityTenant, "alice@example.test", source)...)
 	}
 	ctx, cancel := clock.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()

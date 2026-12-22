@@ -56,6 +56,7 @@ GET /api/v1/auth/entra/credential/prepared platform none
 GET /api/v1/auth/entra/start platform none
 GET /api/v1/auth/flows/{id} platform none
 GET /api/v1/auth/ldap/config platform none
+GET /api/v1/auth/ldap/tenant/config platform none
 GET /api/v1/auth/options platform none
 GET /api/v1/backup-status tenant session +platform
 GET /api/v1/ca-catalogue tenant session
@@ -218,6 +219,10 @@ POST /api/v1/auth/entra/deactivate platform none +tenant
 POST /api/v1/auth/ldap/activate platform none +tenant
 POST /api/v1/auth/ldap/deactivate platform none +tenant
 POST /api/v1/auth/ldap/remove platform none +tenant
+POST /api/v1/auth/ldap/tenant/activate platform none +tenant
+POST /api/v1/auth/ldap/tenant/deactivate platform none +tenant
+POST /api/v1/auth/ldap/tenant/remove platform none +tenant
+POST /api/v1/auth/ldap/tenant/test platform none
 POST /api/v1/auth/ldap/test platform none
 POST /api/v1/auth/reauth platform none +tenant
 POST /api/v1/backups platform none +tenant
@@ -391,6 +396,7 @@ POST /worker/v1/renew tenant agent-certificate +platform
 POST /worker/v1/report tenant agent-certificate +platform
 PUT /api/v1/auth/entra/config platform none +tenant
 PUT /api/v1/auth/ldap/config platform none +tenant
+PUT /api/v1/auth/ldap/tenant/config platform none +tenant
 PUT /api/v1/ca-profiles/{id} tenant session
 PUT /api/v1/ca-profiles/{id}/adcs tenant session
 PUT /api/v1/ca-profiles/{id}/eab tenant session

@@ -104,6 +104,13 @@ type Federation struct {
 	Keys     *keystore.Keystore
 	Provider *entraid.Client
 	LDAP     ldap.Client
+	// LDAPClient replaces LDAP in tenant mode. It returns the client that may
+	// reach only what the directory of this tenant may reach; an empty tenant is
+	// the installation's directory.
+	LDAPClient func(ctx context.Context, tenant string) (ldap.Client, error)
+	// Tenant admits an open tenant until release. It returns false for one that
+	// is not open and catches up in ReconcileTenantUsers before it serves.
+	Tenant func(ctx context.Context, id string) (cell TenantDatabase, release func(), open bool, err error)
 	// RedirectURI is where the provider sends the browser back to, empty when
 	// the server does not know an address of its own.
 	RedirectURI string
@@ -293,6 +300,9 @@ func normalizeEntraRoles(in *store.EntraRoles) (*store.EntraRoles, error) {
 	for i, group := range out.Groups {
 		group.Group = strings.ToLower(strings.TrimSpace(group.Group))
 		group.DisplayName = strings.TrimSpace(group.DisplayName)
+		if group.Target != "" {
+			return nil, settingInvalid("Microsoft group mapping %d cannot name a tenant", i+1)
+		}
 		if !entraid.ValidID(group.Group) || seen[group.Group] {
 			return nil, settingInvalid("Microsoft group mapping %d needs a unique group object ID", i+1)
 		}

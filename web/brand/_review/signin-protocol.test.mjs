@@ -11,7 +11,7 @@ const html = (strings, ...values) => strings.reduce((out, s, i) => out + s + (i 
 function signInView() {
   const V = {
     api: { isSample: () => false },
-    ui: { html, put() {}, chip: (_, t) => t, panel: (h, b) => h + b, may: () => true, roleReason: () => '', button: (t) => t, toast() {}, when: (t) => t, date: (t) => t,
+    ui: { html, put() {}, chip: (_, t) => t, panel: (h, b) => h + b, may: () => true, inTenant: () => false, roleReason: () => '', button: (t) => t, toast() {}, when: (t) => t, date: (t) => t,
       $: (selector) => (selector === '#gate' ? { dataset: { taglineFirst: 'Certificates', taglineSecond: 'kept current' } } : null), clock: { now: () => 0 } },
     actions: { register() {} },
     confirm: { passwordFields: () => [{ name: 'ownPassword', type: 'secret' }], note: () => '' },
@@ -126,6 +126,26 @@ test('tenant mode offers no sign-in choice, because each approval needs its own 
   assert.match(page, /<p class="hint" id="signin-admin-options">Administrators confirm each approval separately\.<\/p>/);
 });
 
+test('with tenants the sign-in form asks for a directory code and keeps LDAP out of the way of everybody else', () => {
+  const V = signInView();
+  const page = (options, more) => V.signInPage({ options: { ldap: true, directoryCode: true, sessionChoices: false, ...options }, username: '', message: '', ...more });
+  const plain = page({});
+  assert.match(plain, /value="local" selected/);
+  assert.match(plain, /id="signin-directory-field" hidden>/);
+  assert.doesNotMatch(plain, /id="sign-in-form"[^>]* hidden/);
+  const linked = page({}, { source: 'ldap', code: 'k3vm-7q2x-h9wd' });
+  assert.match(linked, /value="ldap" selected/);
+  assert.match(linked, /id="signin-directory-field"><label/);
+  assert.match(linked, /name="directory"[^>]*value="k3vm-7q2x-h9wd"/);
+  // Microsoft stays the first choice; a person with a code finds the form open.
+  const microsoft = { directory: true, startUrl: '/api/v1/auth/start', localSignIn: 'break_glass_only' };
+  assert.match(page(microsoft), /id="sign-in-form"[^>]* hidden/);
+  assert.match(page(microsoft), /Sign in with a name and password<\/button>/);
+  assert.doesNotMatch(page(microsoft, { source: 'ldap' }), /id="sign-in-form"[^>]* hidden/);
+  // An ordinary installation has one directory and no code.
+  assert.doesNotMatch(V.signInPage({ options: { ldap: true }, username: '', message: '' }), /signin-directory/);
+});
+
 test('LDAP sign-in and setup explain fresh checks and reserve session choices for local accounts', () => {
   const V = signInView();
   const page = source => V.signInPage({ options: { ldap: true }, source, username: '', message: '' });
@@ -159,4 +179,101 @@ test('recent confirmation excludes LDAP and fresh actions, and expires at the te
   assert.equal(V.confirm.recent(session, 'renew'), session.recentConfirmation);
   V.ui.clock.now = () => 600000;
   assert.equal(V.confirm.recent(session, 'renew'), null);
+});
+
+test('the sign-in form says whose directory gets the password before it asks for one', () => {
+  const V = signInView();
+  const page = (code, options) => {
+    const text = V.signInPage({ options: { ldap: true, directoryCode: true, ...options }, username: '', message: '', source: 'ldap', code });
+    const owner = text.match(/<div id="signin-directory-owner" role="status">([^]*?)<\/div>/);
+    assert.ok(owner && owner.index < text.indexOf('id="signin-username"') && owner.index < text.indexOf('id="signin-password"'), 'before the user name and the password');
+    return owner[1];
+  };
+  assert.match(page('k3vm-7q2x-h9wd', { directoryTenant: 'North' }), /goes to the directory of the tenant <strong[^>]*>North<\/strong>, not to the one of this installation/);
+  assert.match(page('k3vm-7q2x-h9wd'), /Do not enter your password/);
+  assert.match(page(''), /goes to the directory of this installation/);
+});
+
+test('a sign-in link does not replace the directory that this browser keeps', () => {
+  const code = readFileSync(new URL('../../static/app.js', import.meta.url), 'utf8').match(/const DIRECTORY_KEY[^]*?(?=\n {2}let countdown)/)[0];
+  const browser = (kept) => {
+    const store = new Map(kept === undefined ? [] : [['vernimp-directory', kept]]);
+    const localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+    const open = (search) => vm.runInNewContext(`${code}; ({ lastDirectory, keepDirectory })`, { location: { search }, localStorage, URLSearchParams });
+    return { open, kept: () => store.get('vernimp-directory') };
+  };
+  for (const own of ['mine', '']) {
+    const b = browser(own);
+    const linked = b.open('?directory=other');
+    assert.equal(linked.lastDirectory().code, 'other', 'the link counts for the page it opened');
+    linked.keepDirectory({ source: 'ldap', directory: 'other' });
+    assert.equal(b.kept(), own);
+    assert.equal(b.open('').lastDirectory().code, own, 'the next sign-in starts with the own directory');
+    // A code that the person typed is their choice, also on a page that a link opened.
+    linked.keepDirectory({ source: 'ldap', directory: 'typed' });
+    assert.equal(b.kept(), 'typed');
+  }
+  const first = browser();
+  first.open('?directory=other').keepDirectory({ source: 'ldap', directory: 'other' });
+  assert.equal(first.kept(), 'other', 'a browser without a directory keeps the first one that worked');
+});
+
+test('no password is sent before the form names the directory of the code', async () => {
+  const code = readFileSync(new URL('../../static/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n').match(/function wirePasswordSignIn\(wait\) \{[^]*?\n {2}\}\n/)[0];
+  const nodes = {};
+  const node = (selector) => (nodes[selector] ??= { hidden: false, disabled: false, textContent: '', remove() {}, focus() {} });
+  const form = Object.assign(node('#sign-in-form'), { addEventListener() {}, username: { value: 'alice' }, password: { value: '', focus() {} }, source: { value: 'ldap' }, directory: { value: 'known' } });
+  const submit = node('#sign-in-submit');
+  const owner = () => node('#signin-directory-owner').text;
+  const sent = [];
+  const lookups = [];
+  const api = { call: (name, { params, body }) => (name === 'authOptions'
+    ? new Promise((resolve, reject) => lookups.push({ code: params.directory, resolve, reject }))
+    : (sent.push(body), Promise.reject(Object.assign(new Error('wrong'), { status: 401 })))) };
+  vm.runInNewContext(`let countdown; ${code}; wirePasswordSignIn(0);`, { $: node, api, html, put: (to, text) => { to.text = text; }, V: signInView(),
+    keepDirectory() {}, enter() {}, setInterval() {}, clearInterval() {}, setTimeout() {} });
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+  const press = async () => {
+    form.password.value = 'example';
+    await Promise.race([form.onsubmit({ preventDefault() {} }), settled()]);
+  };
+  const type = (value) => { form.directory.value = value; form.directory.onchange(); };
+
+  await press();
+  assert.deepEqual(sent.map((body) => body.directory), ['known'], 'the page named this directory when it opened');
+
+  type('first');
+  type('second');
+  assert.equal(submit.disabled, true);
+  await press();
+  lookups[0].resolve({ directoryTenant: 'First' });
+  await settled();
+  assert.equal(submit.disabled, true, 'an answer about an older code opens nothing');
+  await press();
+  assert.equal(sent.length, 1);
+  lookups[1].resolve({ directoryTenant: 'Second' });
+  await settled();
+  assert.match(owner(), /Second/);
+  assert.equal(submit.disabled, false);
+  await press();
+  assert.equal(sent.at(-1).directory, 'second');
+
+  type('third');
+  lookups[2].reject(new Error('offline'));
+  await settled();
+  assert.match(owner(), /Do not enter your password yet/);
+  await press();
+  assert.equal(sent.length, 2, 'after a failed check, Sign in checks the code again');
+  assert.equal(lookups[3].code, 'third');
+  assert.equal(form.password.value, '');
+  lookups[3].resolve({ directoryTenant: 'Third' });
+  await settled();
+  await press();
+  assert.equal(sent.at(-1).directory, 'third');
+
+  // A code that changed without an event, for example filled in by the browser.
+  form.directory.value = 'filled';
+  await press();
+  assert.equal(sent.length, 3);
+  assert.equal(lookups[4].code, 'filled');
 });

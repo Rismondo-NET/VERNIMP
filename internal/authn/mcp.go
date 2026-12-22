@@ -34,7 +34,7 @@ func accountSignInPolicy(ctx context.Context, q store.Querier, u store.User) (bo
 		}
 	}
 	if UserSource(u) == SourceLDAP {
-		return store.GetLDAPSessionPolicy(ctx, q)
+		return store.GetLDAPSessionPolicy(ctx, q, u.IDPTenant)
 	}
 	settings, err := signInSettings(ctx, q)
 	if err != nil {
@@ -49,8 +49,9 @@ func accountSignInPolicy(ctx context.Context, q store.Querier, u store.User) (bo
 
 // RestrictMCPRead intersects a cell credential with current platform authority.
 // The cell already intersected saved and current team grants. Never import
-// grants from the platform or promote a scoped token to global access. Split
-// directory sign-in isn't wired, so directory credentials remain closed too.
+// grants from the platform or promote a scoped token to global access. Nothing
+// verifies the groups of a directory account between its sign-ins, so a token
+// of one is refused in a tenant.
 func (s *Service) RestrictMCPRead(ctx context.Context, tenant string, cell store.Querier, p *store.MCPIdentity) error {
 	if !s.PlatformOnly() || tenant == "" || p.User.External() {
 		return ErrSession

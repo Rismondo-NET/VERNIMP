@@ -44,14 +44,8 @@ const flowPage = "/?flow="
 
 func (s *Server) signInRoutes() []route {
 	get, post, put, del := http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete
-	return []route{
+	return append([]route{
 		{get, "/api/v1/auth/options", true, "", s.signInOptions, scopePlatform, viaNone},
-		{get, ldapSignInRoot + "/config", false, authz.Manage, s.ldapConfig, scopePlatform, viaNone},
-		{put, ldapSignInRoot + "/config", false, authz.Manage, s.putLDAPConfig, scopePlatform, viaNone},
-		{post, ldapSignInRoot + "/test", false, authz.Manage, s.testLDAPSignIn, scopePlatform, viaNone},
-		{post, ldapSignInRoot + "/activate", false, authz.Manage, s.setLDAPActive(true), scopePlatform, viaNone},
-		{post, ldapSignInRoot + "/deactivate", false, authz.Manage, s.setLDAPActive(false), scopePlatform, viaNone},
-		{post, ldapSignInRoot + "/remove", false, authz.Manage, s.removeLDAPConfig, scopePlatform, viaNone},
 		{get, authn.SignInStartPath, true, "", s.startSignIn, scopePlatform, viaNone},
 		{post, authn.SignInCallbackPath, true, "", s.signInCallback, scopePlatform, viaNone},
 		{get, "/api/v1/auth/flows/{id}", false, "", s.signInFlow, scopePlatform, viaNone},
@@ -70,7 +64,7 @@ func (s *Server) signInRoutes() []route {
 		{post, "/api/v1/users/{id}/enable", false, authz.Manage, s.setUserDisabled(false), scopePlatform, viaNone},
 		{post, "/api/v1/approvals/reauth", false, authz.Manage, s.reauthApproval, scopeTenant, viaSession},
 		{post, "/api/v1/updates/install/reauth", false, authz.Manage, s.reauthInstall, scopePlatform, viaNone},
-	}
+	}, s.ldapRoutes()...)
 }
 
 // federation refuses the configuration routes of a server built without the
@@ -158,10 +152,15 @@ func viewProblem(code string) *problemView {
 // signInOptions is what the sign-in page needs before anyone has signed in.
 func (s *Server) signInOptions(c *call) (int, any, error) {
 	out := struct {
-		Protocol        string       `json:"protocol,omitempty"`
-		LoginLabel      string       `json:"loginLabel,omitempty"`
-		Directory       bool         `json:"directory"`
-		LDAP            bool         `json:"ldap"`
+		Protocol   string `json:"protocol,omitempty"`
+		LoginLabel string `json:"loginLabel,omitempty"`
+		Directory  bool   `json:"directory"`
+		LDAP       bool   `json:"ldap"`
+		// DirectoryCode: the LDAP form asks for the code of the directory.
+		DirectoryCode bool `json:"directoryCode"`
+		// DirectoryTenant answers the code in the request: the tenant whose
+		// administrators chose the server that gets the password.
+		DirectoryTenant string       `json:"directoryTenant,omitempty"`
 		StartURL        string       `json:"startUrl"`
 		LocalSignIn     string       `json:"localSignIn"`
 		CanonicalOrigin string       `json:"canonicalOrigin"`
@@ -171,7 +170,18 @@ func (s *Server) signInOptions(c *call) (int, any, error) {
 		// tenant mode every action needs its own proof (spendConfirmation).
 		SessionChoices bool `json:"sessionChoices"`
 	}{LocalSignIn: store.LocalSignInAll, Problem: viewProblem(c.r.URL.Query().Get("problem")), SessionChoices: !s.splitEdge()}
-	// Without a converted directory only the password form works in tenant mode.
+	// The same for every installation with tenants, so that the page never says
+	// which directories exist.
+	out.LDAP = s.SignIn != nil && s.splitEdge()
+	out.DirectoryCode = out.LDAP
+	if code := c.r.URL.Query().Get("directory"); code != "" && out.LDAP {
+		name, err := s.SignIn.LDAPDirectoryTenant(c.r.Context(), code)
+		if err != nil {
+			return failed(err)
+		}
+		out.DirectoryTenant = name
+	}
+	// Without a converted Microsoft directory nothing else works there.
 	if s.SignIn == nil || s.splitEdge() && !s.convertedReady(c.r.Context()) {
 		return ok(out)
 	}
@@ -179,9 +189,11 @@ func (s *Server) signInOptions(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	out.LDAP, _, err = store.GetLDAPSessionPolicy(c.r.Context(), s.platformDB())
-	if err != nil {
-		return failed(err)
+	if !s.splitEdge() {
+		out.LDAP, _, err = store.GetLDAPSessionPolicy(c.r.Context(), s.platformDB(), store.LDAPIdentityTenant)
+		if err != nil {
+			return failed(err)
+		}
 	}
 	if settings.Active {
 		out.Directory, out.StartURL, out.LocalSignIn = true, authn.SignInStartPath, settings.LocalSignIn
@@ -573,20 +585,22 @@ type administration struct {
 	Name         string `json:"name,omitempty"`
 	Acknowledged bool   `json:"acknowledged,omitempty"`
 	authn.EntraOptions
-	Action                string                  `json:"action"`
-	RequestID             string                  `json:"requestId,omitempty"`
-	UserID                string                  `json:"userId"`
-	Username              string                  `json:"username"`
-	Role                  string                  `json:"role"`
-	Policy                *lifecycle.AccessChange `json:"policy,omitempty"`
-	TenantID              string                  `json:"tenantId"`
-	ClientID              string                  `json:"clientId"`
-	LocalSignIn           string                  `json:"localSignIn"`
-	SessionMinutes        int                     `json:"directorySessionMinutes"`
-	RoleSources           *store.EntraRoles       `json:"roleSources,omitempty"`
-	LDAPDirectory         *ldap.Config            `json:"ldapDirectory,omitempty"`
-	LDAPVersion           int64                   `json:"ldapVersion,omitempty"`
-	ReplaceBindCredential bool                    `json:"replaceBindCredential,omitempty"`
+	Action         string                  `json:"action"`
+	RequestID      string                  `json:"requestId,omitempty"`
+	UserID         string                  `json:"userId"`
+	Username       string                  `json:"username"`
+	Role           string                  `json:"role"`
+	Policy         *lifecycle.AccessChange `json:"policy,omitempty"`
+	TenantID       string                  `json:"tenantId"`
+	ClientID       string                  `json:"clientId"`
+	LocalSignIn    string                  `json:"localSignIn"`
+	SessionMinutes int                     `json:"directorySessionMinutes"`
+	RoleSources    *store.EntraRoles       `json:"roleSources,omitempty"`
+	LDAPDirectory  *ldap.Config            `json:"ldapDirectory,omitempty"`
+	LDAPVersion    int64                   `json:"ldapVersion,omitempty"`
+	// TenantDirectory: the LDAP action is for the session's own tenant.
+	TenantDirectory       bool `json:"tenantDirectory,omitempty"`
+	ReplaceBindCredential bool `json:"replaceBindCredential,omitempty"`
 }
 
 // canonical keeps what the action is about, in one form.
@@ -617,8 +631,9 @@ func (a administration) canonical() (administration, bool) {
 		out.LocalSignIn, out.SessionMinutes, out.RoleSources = a.LocalSignIn, a.SessionMinutes, a.RoleSources
 	case configureLDAP:
 		out.LDAPDirectory, out.SessionMinutes, out.ReplaceBindCredential = a.LDAPDirectory, a.SessionMinutes, a.ReplaceBindCredential
+		out.LDAPVersion, out.TenantDirectory = a.LDAPVersion, a.TenantDirectory
 	case activateLDAP, deactivateLDAP, removeLDAP:
-		out.LDAPVersion = a.LDAPVersion
+		out.LDAPVersion, out.TenantDirectory = a.LDAPVersion, a.TenantDirectory
 	case prepareCredential, activateCredential, deactivateSignIn:
 	default:
 		return out, false
@@ -663,7 +678,7 @@ func (s *Server) refused(c *call, change administration) error {
 	case disableAccount, enableAccount:
 		return s.Auth.CheckSetDisabled(ctx, change.UserID, change.Action == disableAccount)
 	}
-	f, err := s.federation()
+	f, err := s.console(c).federation()
 	if err != nil {
 		return err
 	}
@@ -674,11 +689,15 @@ func (s *Server) refused(c *call, change administration) error {
 		if change.LDAPDirectory == nil {
 			return fmt.Errorf("%w: LDAP directory settings are required", errBadRequest)
 		}
-		return f.CheckConfigureLDAP(ctx, *change.LDAPDirectory, change.SessionMinutes, change.ReplaceBindCredential)
+		version := &change.LDAPVersion
+		if *version == 0 && !s.Auth.PlatformOnly() {
+			version = nil // an older client did not name one
+		}
+		return f.CheckConfigureLDAP(ctx, ldapAdmin(c, change.TenantDirectory), version, *change.LDAPDirectory, change.SessionMinutes, change.ReplaceBindCredential)
 	case activateLDAP, deactivateLDAP:
-		return f.CheckLDAPActive(ctx, change.LDAPVersion, change.Action == activateLDAP)
+		return f.CheckLDAPActive(ctx, ldapAdmin(c, change.TenantDirectory), change.LDAPVersion, change.Action == activateLDAP)
 	case removeLDAP:
-		return f.CheckRemoveLDAP(ctx, change.LDAPVersion)
+		return f.CheckRemoveLDAP(ctx, ldapAdmin(c, change.TenantDirectory), change.LDAPVersion)
 	case prepareCredential:
 		return f.CheckPrepare(ctx)
 	case activateCredential:

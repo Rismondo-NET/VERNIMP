@@ -3146,6 +3146,12 @@ paths:
                   type: string
                   writeOnly: true
                 source: {type: string, enum: [local, ldap], default: local}
+                directory:
+                  type: string
+                  description: >-
+                    Tenant mode, with source ldap: the code of the LDAP directory. Empty or omitted means the directory of the installation.
+                    Only the named directory is asked. An unknown code, a directory that is switched off, a tenant that is not active and a
+                    wrong password have the same answer.
                 orderInstallConfirm:
                   type: boolean
                   default: false
@@ -11853,6 +11859,12 @@ paths:
       required: false
       schema:
         type: string
+    - name: directory
+      in: query
+      required: false
+      description: Tenant mode, a directory code. The answer then names its tenant in directoryTenant.
+      schema:
+        type: string
     get:
       summary: 'What the sign-in page offers, and the sentence of a problem code'
       operationId: get_auth_options
@@ -11960,6 +11972,7 @@ paths:
   /api/v1/auth/ldap/config:
     get:
       summary: Read LDAP sign-in settings
+      description: In tenant mode this is the directory of the installation. Its settings then need a platform administrator, and each group names its tenant.
       operationId: get_auth_ldap_config
       x-role: admin
       responses:
@@ -12021,7 +12034,7 @@ paths:
                 required: [error]
                 properties:
                   error: {type: string}
-                  code: {type: string, enum: [ldap_invalid_credentials, ldap_account_restriction, ldap_server_unreachable, ldap_tls_failure, ldap_timeout, ldap_service_bind_failed, ldap_lookup_failed, ldap_group_identity, ldap_no_mapped_group]}
+                  code: {type: string, enum: [ldap_invalid_credentials, ldap_account_restriction, ldap_server_unreachable, ldap_tls_failure, ldap_timeout, ldap_service_bind_failed, ldap_lookup_failed, ldap_group_identity, ldap_no_mapped_group, ldap_address_refused]}
         default:
           $ref: '#/components/responses/Error'
   /api/v1/auth/ldap/activate:
@@ -12055,8 +12068,119 @@ paths:
   /api/v1/auth/ldap/remove:
     post:
       summary: Remove the switched-off LDAP connection and its bind credential
-      description: Refused with 409 while LDAP sign-in is on. Accounts stay for the history, but nobody can sign in to them.
+      description: Refused with 409 while LDAP sign-in is on. Accounts stay for the history, but nobody can sign in to them until the directory is set up again.
       operationId: post_auth_ldap_remove
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        $ref: '#/components/requestBodies/LDAPActivation'
+      responses:
+        '200':
+          $ref: '#/components/responses/LDAPSignInConfig'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/auth/ldap/tenant/config:
+    get:
+      summary: Read the settings of the tenant's own LDAP directory
+      description: "Tenant mode only, 404 in an ordinary installation. For administrators of the session's tenant. Its groups give roles in that tenant and nowhere else."
+      operationId: get_auth_ldap_tenant_config
+      x-role: admin
+      responses:
+        '200':
+          $ref: '#/components/responses/LDAPSignInConfig'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      summary: Save the settings of the tenant's own LDAP directory
+      description: Settings changes end LDAP sessions and require a new test and activation. Search bind requires the credential to be supplied again when servers, TLS transport, trusted CAs or the base DN change. Groups have no target. The first save creates the code of the directory. The server connects only to addresses in the networks that a platform administrator assigned to the tenant for connections.
+      operationId: put_auth_ldap_tenant_config
+      x-role: admin
+      x-setup-setting: true
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LDAPSignInInput'
+      responses:
+        '200':
+          $ref: '#/components/responses/LDAPSignInConfig'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/auth/ldap/tenant/test:
+    post:
+      summary: Test the tenant's own LDAP directory with a real directory account
+      description: Needs no confirmation. Creates no LDAP user or session. A successful test of this configuration counts for 30 minutes.
+      operationId: post_auth_ldap_tenant_test
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username, password]
+              properties:
+                username: {type: string}
+                password: {type: string, writeOnly: true}
+      responses:
+        '200':
+          description: The resolved DN, mapped groups and effective role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LDAPSignInTestResult'
+        '400':
+          description: Invalid input or a named LDAP refusal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string}
+                  code: {type: string, enum: [ldap_invalid_credentials, ldap_account_restriction, ldap_server_unreachable, ldap_tls_failure, ldap_timeout, ldap_service_bind_failed, ldap_lookup_failed, ldap_group_identity, ldap_no_mapped_group, ldap_address_refused]}
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/auth/ldap/tenant/activate:
+    post:
+      summary: Activate the recently tested LDAP directory of the tenant
+      operationId: post_auth_ldap_tenant_activate
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        $ref: '#/components/requestBodies/LDAPActivation'
+      responses:
+        '200':
+          $ref: '#/components/responses/LDAPSignInConfig'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/auth/ldap/tenant/deactivate:
+    post:
+      summary: Switch off the LDAP directory of the tenant and end the sessions of its accounts
+      operationId: post_auth_ldap_tenant_deactivate
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        $ref: '#/components/requestBodies/LDAPActivation'
+      responses:
+        '200':
+          $ref: '#/components/responses/LDAPSignInConfig'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/auth/ldap/tenant/remove:
+    post:
+      summary: Remove the switched-off LDAP directory of the tenant and its bind credential
+      description: Refused with 409 while LDAP sign-in is on. Accounts stay for the history, but nobody can sign in to them, not even after a new directory is set up. A new directory has a new code and other accounts.
+      operationId: post_auth_ldap_tenant_remove
       x-role: admin
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -14333,8 +14457,16 @@ components:
       required: [group, displayName, role]
       properties:
         group: {type: string, description: Entra group object ID or LDAP group DN.}
+        target:
+          type: string
+          description: >-
+            Tenant mode, only for the LDAP directory of the installation, and required there: the ID of the tenant in which the group has the role,
+            or platform for a platform administrator. platform goes with the role admin only. Refused everywhere else.
         displayName: {type: string, minLength: 1, maxLength: 100}
-        role: {type: string, enum: [viewer, operator, admin, scoped, requester]}
+        role:
+          type: string
+          enum: [viewer, operator, admin, scoped, requester]
+          description: 'scoped is access through teams. In tenant mode it is refused with 400 for the groups of every LDAP directory.'
     EntraRoleSources:
       type: object
       additionalProperties: false
@@ -14366,8 +14498,9 @@ components:
     LDAPSignInConfig:
       type: object
       additionalProperties: false
-      required: [directory, directorySessionMinutes, version, active, bindCredentialSet, testedAt, canActivate]
+      required: [code, directory, directorySessionMinutes, version, active, bindCredentialSet, testedAt, canActivate]
       properties:
+        code: {type: string, description: 'The code that people of a tenant''s directory enter at sign-in. Empty for the directory of the installation, and before the first save.'}
         directory: {$ref: '#/components/schemas/LDAPDirectory'}
         directorySessionMinutes: {type: integer, minimum: 5, maximum: 720}
         version: {type: integer, format: int64, minimum: 0}
@@ -14380,6 +14513,13 @@ components:
       additionalProperties: false
       required: [directory, directorySessionMinutes]
       properties:
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >-
+            The version of the settings that this change was made for, 0 if there were none. Refused with 409 if they changed since.
+            Without tenants it can be left out, and then nothing is compared. With tenants, leaving it out means 0.
         directory: {$ref: '#/components/schemas/LDAPDirectory'}
         directorySessionMinutes: {type: integer, minimum: 5, maximum: 720}
         serviceBindDn: {type: string, writeOnly: true, description: 'Send the service DN and password together when setting or replacing the credential or changing servers, TLS transport, trusted CAs or the base DN in search-bind mode.'}
@@ -14391,7 +14531,7 @@ components:
       additionalProperties: false
       required: [version]
       properties:
-        version: {type: integer, format: int64, minimum: 0}
+        version: {type: integer, format: int64, minimum: 0, description: 'The version of the settings that the change was made for. Refused with 409 if they changed since. Every change gives a new version, also after the connection was removed and set up again. Do not calculate it, read it.'}
         ownPassword: {type: string, writeOnly: true}
         reauthId: {type: string}
     DirectoryRoleResult:
@@ -14416,10 +14556,12 @@ components:
     SignInOptions:
       type: object
       additionalProperties: false
-      required: [directory, ldap, startUrl, localSignIn, canonicalOrigin, unreachable, problem, sessionChoices]
+      required: [directory, ldap, directoryCode, startUrl, localSignIn, canonicalOrigin, unreachable, problem, sessionChoices]
       properties:
         directory: {type: boolean, description: Signing in with Microsoft is active.}
-        ldap: {type: boolean, description: LDAP password sign-in is active.}
+        ldap: {type: boolean, description: 'LDAP password sign-in is active. Always true in tenant mode, whether or not a directory exists.'}
+        directoryCode: {type: boolean, description: The LDAP sign-in form asks for a directory code. True in tenant mode.}
+        directoryTenant: {type: string, description: 'The tenant whose directory gets the password at a sign-in with the requested code. Missing without a code, and for every code that nobody can sign in with, without a reason.'}
         startUrl: {type: string}
         localSignIn: {type: string, enum: [all, break_glass_only]}
         canonicalOrigin: {type: string, description: The registered address; the directory sign-in works only there.}
@@ -14644,7 +14786,8 @@ components:
         directorySessionMinutes: {type: integer, description: 'sign_in.configure or ldap.configure'}
         roleSources: {$ref: '#/components/schemas/EntraRoleSources'}
         ldapDirectory: {$ref: '#/components/schemas/LDAPDirectory'}
-        ldapVersion: {type: integer, format: int64, description: 'ldap.activate, ldap.deactivate or ldap.remove'}
+        ldapVersion: {type: integer, format: int64, description: 'ldap.configure, ldap.activate, ldap.deactivate or ldap.remove: the same number as version in the change itself'}
+        tenantDirectory: {type: boolean, description: 'Tenant mode, with the ldap actions: the change is for the LDAP directory of the session''s tenant, not for the one of the installation.'}
         replaceBindCredential: {type: boolean, description: Whether ldap.configure supplies a new search-bind credential.}
     SignInDeparture:
       type: object

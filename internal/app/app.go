@@ -279,6 +279,7 @@ type App struct {
 	// chainAlert stops anchor writes and chain walks. On a split child the
 	// stop lasts for its lifetime, independent of persistence and release.
 	chainAlert atomic.Bool
+	following  followAlert
 	updateGate *updateGate
 	diskFree   func(directory string) (int64, error) // nil asks the operating system
 }
@@ -485,7 +486,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	eng := engine.NewWithBudget(db, clk, aud, log, budget)
 	cell.Engine = eng // cleanup owns the budget share even on a later failure
 	eng.CanRun = func(ctx context.Context) (bool, error) {
-		if opt.Split && !cell.Available() {
+		if opt.Split && (!cell.Available() || !a.settled(ctx)) {
 			return false, nil
 		}
 		paused, err := backup.Quarantined(ctx, db.SQL())

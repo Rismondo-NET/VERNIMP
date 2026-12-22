@@ -120,25 +120,37 @@ api:POST /api/v1/auth/entra/credential/activate
 	{step: "signin", mode: "embedded", evidence: "'signin-deactivate'", items: `
 api:POST /api/v1/auth/entra/deactivate
 `},
-	{step: "signin", mode: "embedded", evidence: "id=\"ldap-form-host\"", items: `
+	{step: "signin", mode: "embedded", evidence: "id=\"${kind.id}-form-host\"", items: `
 api:GET /api/v1/auth/ldap/config
 api:PUT /api/v1/auth/ldap/config
+api:GET /api/v1/auth/ldap/tenant/config
+api:PUT /api/v1/auth/ldap/tenant/config
 setting:PUT /api/v1/auth/ldap/config#directory
+setting:PUT /api/v1/auth/ldap/tenant/config#directory
 setting:PUT /api/v1/auth/ldap/config#directorySessionMinutes
+setting:PUT /api/v1/auth/ldap/tenant/config#directorySessionMinutes
 setting:PUT /api/v1/auth/ldap/config#serviceBindDn
+setting:PUT /api/v1/auth/ldap/tenant/config#serviceBindDn
 setting:PUT /api/v1/auth/ldap/config#serviceBindPassword
+setting:PUT /api/v1/auth/ldap/tenant/config#serviceBindPassword
+setting:PUT /api/v1/auth/ldap/config#version
+setting:PUT /api/v1/auth/ldap/tenant/config#version
 `},
-	{step: "signin", mode: "embedded", evidence: "id=\"ldap-test-host\"", items: `
+	{step: "signin", mode: "embedded", evidence: "id=\"${kind.id}-test-host\"", items: `
 api:POST /api/v1/auth/ldap/test
+api:POST /api/v1/auth/ldap/tenant/test
 `},
 	{step: "signin", mode: "embedded", evidence: "'ldap-activate'", items: `
 api:POST /api/v1/auth/ldap/activate
+api:POST /api/v1/auth/ldap/tenant/activate
 `},
 	{step: "signin", mode: "embedded", evidence: "'ldap-deactivate'", items: `
 api:POST /api/v1/auth/ldap/deactivate
+api:POST /api/v1/auth/ldap/tenant/deactivate
 `},
 	{step: "signin", mode: "embedded", evidence: "'ldap-remove'", items: `
 api:POST /api/v1/auth/ldap/remove
+api:POST /api/v1/auth/ldap/tenant/remove
 `},
 	{step: "signin", mode: "linked", evidence: "['Open Teams', '#settings/teams']", items: `
 api:GET /api/v1/teams
