@@ -3,6 +3,7 @@
 . "$PSScriptRoot/Bootstrap-Worker.ps1" -DefineOnly
 . "$PSScriptRoot/RolesDirectory.ps1"
 . "$PSScriptRoot/RolesRemote.ps1"
+. "$PSScriptRoot/Services.ps1"
 . "$PSScriptRoot/Dns.ps1"
 
 function Assert-WorkerRuntime {
@@ -1098,16 +1099,21 @@ function Open-WorkerIis {
     Add-Type -Path $assembly
     return [Microsoft.Web.Administration.ServerManager]::new()
 }
-# The per-binding TLS settings of IIS 10 (Microsoft Learn, <binding> sslFlags). The worker does
-# not preserve or verify them across a certificate change yet.
+# The per-binding TLS settings of IIS 10 (Microsoft Learn, <binding> sslFlags). A certificate change
+# updates the existing HTTP.sys entry with its own flags, and both the entry's settings and the
+# binding's sslFlags are compared afterwards. Creating an entry would lose them.
 $script:WorkerIisTlsFlags = @(@(4,'disable_http2'), @(8,'disable_ocsp_stapling'), @(16,'disable_quic'), @(32,'disable_tls13_over_tcp'), @(64,'disable_legacy_tls'))
 function Get-WorkerIisSslRefusal([int] $Flags, [string] $HostName) {
-    # '' means supported: no SNI (0), or SNI (1) with a host name. 2 is the central certificate
-    # store; it and any unknown bit are refused without a detail.
+    # '' means supported. 1 is SNI, which needs a host name. 2 is the central certificate store;
+    # it and any unknown bit are refused.
     if (($Flags -band (-bnot 125)) -ne 0) { return 'binding_ssl_flags' }
+    if (($Flags -band 1) -ne 0 -and $HostName -ceq '') { return 'binding_ssl_flags' }
+    return ''
+}
+function Get-WorkerIisCreationRefusal([int] $Flags) {
+    # A new HTTP.sys entry starts without the TLS settings that the binding asks for.
     $set = @(foreach ($pair in $script:WorkerIisTlsFlags) { if (($Flags -band $pair[0]) -ne 0) { $pair[1] } })
     if ($set.Count -gt 0) { return 'binding_iis_tls_flags_unsupported:' + ($set -join '+') }
-    if ($Flags -eq 1 -and $HostName -ceq '') { return 'binding_ssl_flags' }
     return ''
 }
 function Find-WorkerIisBinding($Manager, $Params) {
@@ -1124,8 +1130,8 @@ function Find-WorkerIisBinding($Manager, $Params) {
     $refusal = Get-WorkerIisSslRefusal ([int]$b.SslFlags) $Params.hostname
     if ($refusal -cne '') { throw $refusal }
     $sslMode = $Params['option.iis_ssl_mode']
-    if (($sslMode -ceq 'IP:port' -and [int]$b.SslFlags -ne 0) -or
-        ($sslMode -ceq 'SNI' -and [int]$b.SslFlags -ne 1)) { throw 'binding_iis_ssl_mode_mismatch' }
+    $sni = ([int]$b.SslFlags -band 1) -ne 0
+    if (($sslMode -ceq 'IP:port' -and $sni) -or ($sslMode -ceq 'SNI' -and !$sni)) { throw 'binding_iis_ssl_mode_mismatch' }
     return $b
 }
 function Get-WorkerRdpHash($Row) {
@@ -1148,6 +1154,7 @@ function Get-WorkerBindingHash($Binding, [ref] $Shared, $Certificates = @(), $In
         'winrm_https' { return ,(Get-WorkerWinRMHash $Binding.params.address) }
         'sstp' { return ,(Get-WorkerSstpHash $Binding.params $Certificates) }
         'rds_role' { return ,(Get-WorkerRdsHash $Binding.params.role) }
+        'http_sys_app' { return ,(Get-WorkerHttpSysAppHash $Binding.params) }
         'iis' {
             $manager = Open-WorkerIis
             try {
@@ -1158,7 +1165,7 @@ function Get-WorkerBindingHash($Binding, [ref] $Shared, $Certificates = @(), $In
                         foreach ($neighbor in $site.Bindings) {
                             if (Test-WorkerOtherIisBinding $site $neighbor $Binding.params $b) {
                                 try {
-                                    if ([int]$b.SslFlags -eq 0) { if (Test-WorkerSharedIisEndpoint $Binding.params $neighbor) { $Shared.Value = $true } }
+                                    if (([int]$b.SslFlags -band 1) -eq 0) { if (Test-WorkerSharedIisEndpoint $Binding.params $neighbor) { $Shared.Value = $true } }
                                     elseif (Test-WorkerSharedSniEntry $Binding.params $neighbor) { $Shared.Value = $true }
                                 } catch { } # absent means unknown; the write path still fails closed
                             }
@@ -1235,7 +1242,7 @@ function Test-WorkerOtherIisBinding($Site, $Binding, $Params, $Target) {
 function Test-WorkerSharedIisEndpoint($Params, $Binding, [switch] $IncludeWildcardOverlap) {
     # The SNI bit, not the presence of a host header, identifies an IP:port
     # endpoint. The write guard also treats wildcard overlap conservatively.
-    if (([int]$Binding.SslFlags -band 1) -ne 0 -or (!$IncludeWildcardOverlap -and [int]$Binding.SslFlags -ne 0)) { return $false }
+    if (([int]$Binding.SslFlags -band 1) -ne 0 -or (!$IncludeWildcardOverlap -and ([int]$Binding.SslFlags -band 2) -ne 0)) { return $false }
     if ($Binding.BindingInformation -cnotmatch '\A(\[[^\]]+\]|[^:]+):([0-9]+):[^:]*\z') { throw 'binding_iis_endpoint_invalid' }
     $ip = $Matches[1].Trim('[', ']')
     $port = [int]$Matches[2]
@@ -1257,7 +1264,7 @@ function Get-WorkerIisSnapshot($Manager, $Params) {
     foreach ($site in $Manager.Sites) {
         foreach ($b in $site.Bindings) {
             if (!(Test-WorkerOtherIisBinding $site $b $Params $target)) { continue }
-            if ([int]$target.SslFlags -eq 0 -and (Test-WorkerSharedIisEndpoint $Params $b -IncludeWildcardOverlap)) { throw 'binding_shared_iis_endpoint' }
+            if (([int]$target.SslFlags -band 1) -eq 0 -and (Test-WorkerSharedIisEndpoint $Params $b -IncludeWildcardOverlap)) { throw 'binding_shared_iis_endpoint' }
             if (([int]$target.SslFlags -band 1) -ne 0 -and (Test-WorkerSharedSniEntry $Params $b)) { throw 'binding_shared_iis_endpoint' }
             $key = $site.Name + [char]0 + $b.BindingInformation
             if ($snapshot.ContainsKey($key)) { throw 'binding_place_missing_or_ambiguous' }
@@ -1306,6 +1313,12 @@ function Read-WorkerHttpSysEntry([string] $Ip, [int] $Port) {
     # HttpQueryServiceConfiguration through the C# helper: no netsh, no string building.
     try { $entry = [Vernimp.Windows.HttpSys]::Query($Ip, $Port) } catch { throw 'binding_http_sys_unreadable' }
     return @{ Found = [bool]$entry.Found; Hash = [byte[]]$entry.Hash; AppId = [string]$entry.AppId; Store = [string]$entry.Store; Policy = $entry.Policy; Native = $entry }
+}
+function Read-WorkerHttpSysExtended([string] $Mode, [string] $Name, [int] $Port) {
+    # A digest of the settings that HTTP.sys keeps outside the standard parameters. '' on a Windows
+    # version without them. A certificate change does not pass them on, so they are compared.
+    # ':unread=' and type numbers follow the digest when Windows does not return some of them.
+    try { return [Vernimp.Windows.HttpSys]::ReadExtended($Mode, $Name, $Port) } catch { throw 'binding_http_sys_extended_unreadable' }
 }
 # The application ID IIS registers on its HTTP.sys SSL entries. HTTP.sys, not IIS, keeps the
 # certificate hash, so an IIS write is safe only on an entry IIS itself owns. Documented, not
@@ -1408,11 +1421,20 @@ function Read-WorkerHttpSysAgain($Watched) {
     if ($Watched.Sni) { return Read-WorkerHttpSysSniEntry $Watched.Name $Watched.Port }
     return Read-WorkerHttpSysEntry $Watched.Name $Watched.Port
 }
+function Test-WorkerHttpSysUnread($Entries) {
+    # Whether an entry has settings that Windows does not return. Equal answers then do not show that
+    # a change kept them.
+    foreach ($entry in $Entries) { if ([string]$entry.Extended -clike '*:unread=*') { return $true } }
+    return $false
+}
+function Read-WorkerHttpSysWatchedExtended($Watched) {
+    return Read-WorkerHttpSysExtended $(if ($Watched.Sni) { 'sni' } else { 'ip' }) $Watched.Name $Watched.Port
+}
 function Test-WorkerHttpSysSameEntry($Before, $After) {
     # Include the standard SSL options in the comparison.
     return ([bool]$Before['Found'] -eq [bool]$After['Found'] -and (ConvertTo-WorkerHex $Before['Hash']) -ceq (ConvertTo-WorkerHex $After['Hash']) -and
         [string]$Before['AppId'] -ceq [string]$After['AppId'] -and [string]$Before['Store'] -ieq [string]$After['Store'] -and
-        [string]$Before['Policy'] -ceq [string]$After['Policy'])
+        [string]$Before['Policy'] -ceq [string]$After['Policy'] -and [string]$Before['Extended'] -ceq [string]$After['Extended'])
 }
 function Set-WorkerIisHttpSysEntry($Target, [byte[]] $Hash) {
     if ($Hash.Length -eq 0) { [Vernimp.Windows.HttpSys]::RemoveCreatedIisWildcard($Target.Port, $Target.Before.Native) }
@@ -1423,7 +1445,11 @@ function Assert-WorkerHttpSysUnchanged($Watch, [byte[]] $Hash, $Evidence) {
     $changed = @(); $unread = @(); $others = @()
     foreach ($watched in $Watch.Others) {
         $now = $null
-        try { $now = Read-WorkerHttpSysAgain $watched } catch { }
+        try {
+            $read = Read-WorkerHttpSysAgain $watched
+            if ($read.Found -and $watched.Before.Found -and $watched.Before.ContainsKey('Extended')) { $read.Extended = Read-WorkerHttpSysWatchedExtended $watched }
+            $now = $read
+        } catch { }
         if ($null -eq $now) { $unread += $watched.Entry; $state = 'unreadable' }
         elseif (!(Test-WorkerHttpSysSameEntry $watched.Before $now)) { $changed += $watched.Entry; $state = Get-WorkerHttpSysState $now }
         else { continue }
@@ -1432,6 +1458,7 @@ function Assert-WorkerHttpSysUnchanged($Watch, [byte[]] $Hash, $Evidence) {
     if ($others.Count -gt 0) { $Evidence.http_sys_others = $others }
     $wantedHash = ConvertTo-WorkerHex $Hash
     $applied = $true
+    $extended = $true
     foreach ($target in $Watch.Targets) {
         $after = try { Read-WorkerHttpSysAgain $target } catch { $null }
         $target.After = $after
@@ -1442,11 +1469,15 @@ function Assert-WorkerHttpSysUnchanged($Watch, [byte[]] $Hash, $Evidence) {
             (ConvertTo-WorkerHex $after.Hash) -cne $wantedHash -or
             ($target.Before.Found -and $after['Policy'] -cne $target.Before['Policy'])) {
             $applied = $false
+        } elseif ($target.Before.Found) {
+            $kept = try { Read-WorkerHttpSysWatchedExtended $target } catch { $null }
+            if ($null -eq $kept -or !$target.Before.ContainsKey('Extended') -or $kept -cne $target.Before.Extended) { $extended = $false }
         }
     }
     if ($null -ne $Watch.Targets[0].After) { $Evidence.http_sys.after = Get-WorkerHttpSysState $Watch.Targets[0].After }
     if ($changed.Count -gt 0) { 'binding_http_sys_other_changed:' + ($changed -join '+') }
     elseif ($unread.Count -gt 0) { 'binding_http_sys_other_unverified:' + ($unread -join '+') }
+    if (!$extended) { 'binding_http_sys_extended_changed' }
     if (!$applied -and !$Evidence.ContainsKey('commit_failed')) { 'binding_iis_not_applied' }
 }
 function Get-WorkerGatewayPorts($Row = $null) {
@@ -1486,7 +1517,7 @@ function Assert-WorkerIisSelection($Binding, $Certificates, [string] $Fingerprin
         if ($null -ne $b.CertificateHash -and $b.CertificateHash.Length -gt 0 -and $b.CertificateStoreName -ine 'My') { throw 'binding_other_store' }
         $null = Get-WorkerIisSnapshot $manager $Binding.params
         Assert-WorkerPriorHash $Certificates $b.CertificateHash $Fingerprint
-        $sni = [int]$b.SslFlags -ne 0
+        $sni = ([int]$b.SslFlags -band 1) -ne 0
     } finally { $manager.Dispose() }
     $watch = Assert-WorkerHttpSysOwner $Binding.params $sni
     foreach ($target in $watch.Targets) {
@@ -1497,7 +1528,7 @@ function Assert-WorkerIisSelection($Binding, $Certificates, [string] $Fingerprin
         Assert-WorkerPriorHash $Certificates $target.Before.Hash $Fingerprint
     }
 }
-function Set-WorkerBindingHash($Binding, $Certificate, [scriptblock] $MayWrite, $Certificates, [string] $Previous, [bool] $GrantKeyRead = $false, [scriptblock] $Written = $null, [scriptblock] $Hold = $null, [string] $CreatedIisPolicy = '', [scriptblock] $Prepare = $null, $Intent = $null, [bool] $RoleRollback = $false, [scriptblock] $RecordRestore = $null) {
+function Set-WorkerBindingHash($Binding, $Certificate, [scriptblock] $MayWrite, $Certificates, [string] $Previous, [bool] $GrantKeyRead = $false, [scriptblock] $Written = $null, [scriptblock] $Hold = $null, [string] $CreatedIisPolicy = '', [scriptblock] $Prepare = $null, $Intent = $null, [bool] $RoleRollback = $false, [scriptblock] $RecordRestore = $null, [scriptblock] $TimeLeft = { 60 }) {
     # $Written runs as soon as the platform write call has returned and before any
     # read-back, so the effect is journalled even if the read-back then fails.
     # $Hold, for iis: 'arm' before the write, so that nothing between the write and the end of its
@@ -1511,6 +1542,7 @@ function Set-WorkerBindingHash($Binding, $Certificate, [scriptblock] $MayWrite, 
         'winrm_https' { Set-WorkerWinRMCertificate $Binding.params.address $Certificate $Certificates $Previous $Prepare; return }
         'sstp' { Set-WorkerSstpCertificate $Binding.params $Certificate $Certificates $Previous $Prepare $MayWrite; return }
         'rds_role' { Set-WorkerRdsCertificate $Binding.params.role $Certificate $Certificates $Previous $Prepare; return }
+        'http_sys_app' { Set-WorkerHttpSysAppCertificate $Binding.params $Certificate $Certificates $Previous $Prepare $RecordRestore $TimeLeft; return }
         'rdgw' {
             $row = Get-WorkerTerminalSetting -Gateway
             if (!$row.IsConfigured) { throw 'binding_rdgw_not_configured' }
@@ -1554,7 +1586,7 @@ function Set-WorkerBindingHash($Binding, $Certificate, [scriptblock] $MayWrite, 
                 $before = Get-WorkerIisSnapshot $manager $Binding.params
                 $flags = [int]$b.SslFlags
             } finally { $manager.Dispose() }
-            $watch = Assert-WorkerHttpSysOwner $Binding.params ($flags -ne 0)
+            $watch = Assert-WorkerHttpSysOwner $Binding.params (($flags -band 1) -ne 0)
             $primary = $watch.Targets[0]
             foreach ($target in $watch.Targets) {
                 if ($target.Before.Found -and $target.Before['Store'] -and $target.Before.Store -ine 'My') { throw 'binding_other_store' }
@@ -1564,7 +1596,21 @@ function Set-WorkerBindingHash($Binding, $Certificate, [scriptblock] $MayWrite, 
             if ($hash.Length -eq 0 -and ($watch.Targets.Count -ne 1 -or $primary.Sni -or $primary.Name -cne '0.0.0.0' -or
                 !$primary.Before.Found -or $CreatedIisPolicy -cne $primary.Before['Policy'])) { throw 'binding_clear_requires_operator' }
             $creating = !$primary.Before.Found
+            if ($creating) {
+                $refusal = Get-WorkerIisCreationRefusal $flags
+                if ($refusal -cne '') { throw $refusal }
+            }
+            if ($hash.Length -ne 0) {
+                foreach ($watched in @($watch.Targets) + @($watch.Others)) {
+                    if (!$watched.Before.Found) { continue }
+                    $watched.Before.Extended = Read-WorkerHttpSysWatchedExtended $watched
+                    if ($null -ne $watched.Before['Native']) { $watched.Before.Native.Extended = $watched.Before.Extended }
+                }
+            }
             $evidence = @{ http_sys = @{ before = Get-WorkerHttpSysState $primary.Before; after = 'unreadable' } }
+            if (Test-WorkerHttpSysUnread @(foreach ($watched in @($watch.Targets) + @($watch.Others)) {
+                if ($watched.Before.Found -and $watched.Before.ContainsKey('Extended')) { [pscustomobject]@{ Extended = $watched.Before.Extended } }
+            })) { $evidence.http_sys_unread = $true }
             $problems = @()
             $wroteTarget = $false
             & $MayWrite
@@ -1621,7 +1667,7 @@ function Set-WorkerBindingHash($Binding, $Certificate, [scriptblock] $MayWrite, 
             if ($null -ne $Written) { & $Written $evidence }
             if ($problems.Count -gt 0) {
                 # What changed comes before what could not be read.
-                $rank = @('binding_iis_commit_failed','binding_http_sys_other_changed','binding_iis_other_changed','binding_http_sys_other_unverified','binding_iis_other_unverified','binding_iis_not_applied')
+                $rank = @('binding_iis_commit_failed','binding_http_sys_other_changed','binding_iis_other_changed','binding_http_sys_extended_changed','binding_http_sys_other_unverified','binding_iis_other_unverified','binding_iis_not_applied')
                 $problems = @($problems | Sort-Object { [Array]::IndexOf($rank, ($_ -split ':')[0]) })
                 if ($null -ne $Hold) { & $Hold 'failed' (($problems[0] -split ':')[0]) }
                 throw ($problems -join ';')

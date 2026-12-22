@@ -578,7 +578,7 @@ Finish within five minutes of opening the inspection. The tray needs an offer fr
 
 ## Change Windows service roles
 
-Choose **Hosts → the computer → Windows service roles**. On a delivering Windows service agent with worker 1.1.35 or later, choose **Edit service roles**, select the services and choose **Review changes…**. The first save replaces the local service list for this host. Leave only LDAPS selected to grant just that service. Review all seven roles before saving. A selection with no roles blocks changes to services. Store-only delivery stays separate.
+Choose **Hosts → the computer → Windows service roles**. On a delivering Windows service agent with worker 1.1.35 or later, choose **Edit service roles**, select the services and choose **Review changes…**. The first save replaces the local service list for this host. Leave only LDAPS selected to grant just that service. Review every listed role before saving. A selection with no roles blocks changes to services. Store-only delivery stays separate.
 
 The host must be active. Wait for writes to finish. A global administrator saves the selection under the same production approval as enabling delivery for the named host. Changing roles does not grant pairing or delivery approvals. Previously approved work may run at the next contact. Switching to inspect only stops deliveries and keeps the selected roles.
 
@@ -586,7 +586,7 @@ When removing roles, check the list of affected bindings in **Review changes**. 
 
 Switch to **Inspect only** before downgrading an agent. If an agent already reported a local block, a poll from an older agent cannot clear it. A block never reported to the server is unknown to older agents. Before reverting the server, switch managed agents to inspection mode. A server without role management sends no role list, so local permissions apply again. Check them before enabling delivery.
 
-For SSTP with an IIS wildcard or RD Web Access, select IIS too. For RD Redirector, also select RDP listener. The server and the agent check both roles. Scheduled tasks cannot receive role changes from the console.
+For SSTP with an IIS wildcard or RD Web Access, select IIS too. For RD Redirector, also select RDP listener. The server and the agent check both roles. **HTTP.sys application** appears for agents with worker 1.1.40 or later and covers registrations of applications other than the Windows roles in this list. See [Another application on HTTP.sys](agents/README.md#another-application-on-httpsys). If a delivery to one reports `binding_http_sys_app_unsettled` or `binding_http_sys_extended_changed`, compare and repair the registrations of the port on the host. Then read the binding again, or have the host administrator run `Clear-WorkerHold.ps1 -HttpSysApp`. Until then the agent writes nothing on that port, a queued agent update waits and an agent release before 1.1.40 is refused. Scheduled tasks cannot receive role changes from the console.
 
 If delivery is blocked locally or the Windows agent no longer reports roles, the saved selection remains visible and will apply again when the agent accepts it. Choose **Revoke saved roles** to withdraw all previously saved service grants before reconnecting. This leaves local restrictions intact.
 

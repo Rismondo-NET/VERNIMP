@@ -108,7 +108,7 @@
   };
   /** Whether the host said that it holds the place: further IIS writes there are refused until released on the host. */
   const holds = (cause) => cause?.evidence?.held === true || cause?.evidence?.hostReason === 'binding_iis_write_held';
-  const WORKER_KINDS = { iis: 'IIS', rdgw: 'Remote Desktop Gateway', rdp_listener: 'Remote Desktop listener' };
+  const WORKER_KINDS = { iis: 'IIS', rdgw: 'Remote Desktop Gateway', rdp_listener: 'Remote Desktop listener', http_sys_app: 'HTTP.sys application' };
   /** The server's name for a place on a worker host (kind?name=value&…), as words; any other name as it is. */
   const placeWords = (key) => {
     const [kind, query] = String(key).split('?');
@@ -116,9 +116,9 @@
     const q = new URLSearchParams(query || '');
     const parts = [];
     if (q.get('site')) parts.push(`site ${q.get('site')}`);
-    if (q.get('port')) parts.push(`${q.get('ip') || '*'}:${q.get('port')}`);
+    if (q.get('port')) parts.push(`${q.get('ip') || q.get('address') || '*'}:${q.get('port')}`);
     if (q.get('hostname')) parts.push(`host name ${q.get('hostname')}`);
-    for (const [name, value] of q) if (value && !['site', 'port', 'ip', 'hostname'].includes(name)) parts.push(`${name.replace(/_/g, ' ')} ${value}`);
+    for (const [name, value] of q) if (value && !['site', 'port', 'ip', 'address', 'hostname'].includes(name)) parts.push(`${name.replace(/_/g, ' ')} ${value}`);
     return parts.length ? `${WORKER_KINDS[kind]}, ${parts.join(', ')}` : WORKER_KINDS[kind];
   };
   // What a clock sentence already says, with `restore`: not worth a line of its own.

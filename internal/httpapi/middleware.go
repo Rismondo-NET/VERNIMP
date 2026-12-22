@@ -289,7 +289,7 @@ func (s *Server) fail(c *call, err error) {
 		return
 	}
 	if why := cause.Of(err); why.Code == cause.HostInspectOnly || why.Code == cause.WorkerBindingShared ||
-		why.Code == cause.IISPayloadRequired || why.Code == cause.DiscoveryImportRestricted ||
+		why.Code == cause.IISPayloadRequired || why.Code == cause.HTTPSysAppPayloadRequired || why.Code == cause.DiscoveryImportRestricted ||
 		why.Code == cause.RollbackOutcomeUnknown || why.Code == cause.PriorAtomicUploadUnresolved {
 		writeJSON(c.w, http.StatusConflict, struct {
 			Error string     `json:"error"`

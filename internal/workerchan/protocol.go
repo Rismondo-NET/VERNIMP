@@ -33,6 +33,7 @@ const (
 
 var hexFingerprint = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var siteName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$`)
+var applicationID = regexp.MustCompile(`^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$`)
 var versionName = regexp.MustCompile(`^[A-Za-z0-9.+-]{1,32}$`)
 
 const (
@@ -40,6 +41,9 @@ const (
 	WinRMHTTPSBinding = "winrm_https"
 	SSTPBinding       = "sstp"
 	RDSRoleBinding    = "rds_role"
+	// HTTPSysAppBinding is another application's own HTTP.sys certificate
+	// entry: address (an IP, or a DNS name for an SNI entry), port and app_id.
+	HTTPSysAppBinding = "http_sys_app"
 	IISSSLModeOption  = "option.iis_ssl_mode"
 	IISSSLModeAuto    = "Auto"
 	IISSSLModeIP      = "IP:port"
@@ -98,6 +102,12 @@ func (b Binding) Validate() error {
 				return nil
 			}
 		}
+	case HTTPSysAppBinding:
+		address := b.Params["address"]
+		if len(b.Params) == 3 && canonicalPort(b.Params["port"]) && applicationID.MatchString(b.Params["app_id"]) &&
+			(canonicalBindingIP(address) || (strings.Trim(address, "0123456789.") != "" && internalca.ValidDNSName(address))) {
+			return nil
+		}
 	case "iis":
 		h, present := b.Params["hostname"]
 		if !present || (h != "" && !internalca.ValidDNSName(h)) || !siteName.MatchString(b.Params["site"]) {
@@ -112,9 +122,7 @@ func (b Binding) Validate() error {
 		if ip != "*" && !canonicalBindingIP(ip) {
 			return ErrInvalid
 		}
-		p := b.Params["port"]
-		n, err := strconv.Atoi(p)
-		if err == nil && n > 0 && n <= 65535 && strconv.Itoa(n) == p {
+		if canonicalPort(b.Params["port"]) {
 			return nil
 		}
 	}
@@ -125,6 +133,11 @@ func (b Binding) Validate() error {
 		}
 	}
 	return ErrInvalid
+}
+
+func canonicalPort(p string) bool {
+	n, err := strconv.Atoi(p)
+	return err == nil && n > 0 && n <= 65535 && strconv.Itoa(n) == p
 }
 
 func canonicalBindingIP(ip string) bool {
@@ -268,6 +281,8 @@ type InventoryResult struct {
 type Discovery struct {
 	Coverage map[string]string `json:"coverage"`
 	Uses     []CertificateUse  `json:"uses"`
+	// Services is the Windows service catalogue. Nil: not reported.
+	Services []ServiceCertificates `json:"services,omitzero"`
 }
 
 type CertificateUse struct {
@@ -415,7 +430,7 @@ func resultForLease(o Operation, r Report, details bool) (string, error) {
 		}
 		*v = v.normalized()
 	case *InventoryResult:
-		if v.Certificates == nil || v.Bindings == nil || len(v.Certificates) > 256 || len(v.Bindings) != len(o.Bindings) || !v.Discovery.valid(o) ||
+		if v.Certificates == nil || v.Bindings == nil || len(v.Certificates) > 256 || len(v.Bindings) != len(o.Bindings) || !v.Discovery.valid(o) || !v.Discovery.validServices(details) ||
 			!validCertificateDetails(v.Certificates, details) || !v.LinuxServices.valid(details) {
 			return "", ErrInvalid
 		}

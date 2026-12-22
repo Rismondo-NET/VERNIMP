@@ -222,6 +222,9 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 		if !h.acceptsBindings(o) {
 			return remote.Errorf(remote.Terminal, "the host platform does not support this worker binding")
 		}
+		if err := h.checkKnownKinds(o); err != nil {
+			return err
+		}
 		if initializationKind(o.Kind) && !h.Host.SupportsBindingInitialization() {
 			return remote.Errorf(remote.Terminal, "%s", ErrInitializationUnsupported.Error())
 		}
@@ -632,7 +635,9 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 			if !validWindowsRoles(h.WindowsRoles) {
 				return ErrConflict
 			}
-			out.WindowsRoles = h.WindowsRoles
+			polling := h.Host
+			polling.AgentVersion, polling.AgentUpdateSupported, polling.WindowsPayloadVersion = version, agentPoll.Supported, agentPoll.WindowsPayloadVersion
+			out.WindowsRoles = polling.rolesForPayload()
 		}
 		if h.Linux != nil && (agentPoll.Linux == nil || h.Linux.Arch != agentPoll.Linux.Arch) {
 			return ErrConflict
@@ -729,7 +734,7 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		currentHost.AgentVersion = version
 		currentHost.AgentUpdateSupported = agentPoll.Supported
 		currentHost.WindowsPayloadVersion = agentPoll.WindowsPayloadVersion
-		if o.Kind == Bind && currentHost.CheckBindingPayload(*o.Binding) != nil {
+		if currentHost.checkKnownKinds(o) != nil || (o.Kind == Bind && currentHost.CheckBindingPayload(*o.Binding) != nil) {
 			return c.invalidate(ctx, tx, `id=?`, r.id)
 		}
 		if initializationKind(o.Kind) && !currentHost.SupportsBindingInitialization() {

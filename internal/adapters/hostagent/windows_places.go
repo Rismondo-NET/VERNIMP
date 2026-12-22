@@ -2,6 +2,7 @@ package hostagent
 
 import (
 	"net"
+	"net/netip"
 	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
@@ -9,6 +10,8 @@ import (
 )
 
 func httpSysIP(ip, port string) string { return "HTTP.sys " + net.JoinHostPort(ip, port) }
+
+func httpSysName(name, port string) string { return "HTTP.sys SNI " + net.JoinHostPort(name, port) }
 
 func httpSysWildcard(port string) []string {
 	return []string{httpSysIP("0.0.0.0", port), httpSysIP("::", port)}
@@ -28,7 +31,7 @@ var windowsPlaces = map[string]func(map[string]string) []string{
 		places := []string{iisPlace(p["site"], ip, port, hostname)}
 		mode := p[workerchan.IISSSLModeOption]
 		if hostname != "" && mode != workerchan.IISSSLModeIP {
-			places = append(places, "HTTP.sys SNI "+net.JoinHostPort(hostname, port))
+			places = append(places, httpSysName(hostname, port))
 		}
 		if mode == workerchan.IISSSLModeSNI {
 			return places
@@ -71,6 +74,12 @@ var windowsPlaces = map[string]func(map[string]string) []string{
 			places = append(places, "RDP-Tcp listener")
 		}
 		return places
+	},
+	workerchan.HTTPSysAppBinding: func(p map[string]string) []string {
+		if _, err := netip.ParseAddr(p["address"]); err != nil {
+			return []string{httpSysName(p["address"], p["port"])}
+		}
+		return []string{httpSysIP(p["address"], p["port"])}
 	},
 }
 

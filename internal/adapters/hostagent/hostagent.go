@@ -44,6 +44,7 @@ func (*Adapter) Manifest() adapters.Manifest {
 			Values: []string{workerchan.SSTPOwnerOnly, workerchan.SSTPOwnerShared},
 		}}},
 		{Kind: workerchan.RDSRoleBinding, Description: "Remote Desktop deployment role: RDWebAccess, RDRedirector, or RDPublishing (Windows Server 2019, build 17763, or later)", Params: []string{"role"}, EndpointOptional: true},
+		{Kind: workerchan.HTTPSysAppBinding, Description: "Existing HTTP.sys certificate registration of another application (Windows Server 2019, build 17763, or later)", Params: []string{"address", "port", "app_id"}},
 		storeKind(),
 	}
 	for _, profile := range []struct{ kind, description string }{

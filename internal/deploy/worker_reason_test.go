@@ -24,6 +24,9 @@ func TestWorkerWriteFailureUsesCurrentHostReason(t *testing.T) {
 		{"restore", cause.WorkerBindRefused, "binding_clear_requires_operator", "binding_clear_requires_operator", "restore the previous", true, true},
 		{"old report", cause.WorkerBindRefused, "binding_ssl_flags", cause.WorkerBindRefused, "binding did not complete", false, false},
 		{"legacy refusal", cause.WorkerBindRefused, "binding_http_sys_rdgw", cause.WorkerRefusedByHost, "rdgw binding", false, true},
+		{"changed extended settings", cause.WorkerBindRefused, "binding_http_sys_extended_changed", "binding_http_sys_extended_changed", "Clear-WorkerHold.ps1", false, true},
+		{"unreadable extended settings", cause.WorkerBindRefused, "binding_http_sys_extended_unreadable", cause.WorkerRefusedByHost, "HTTP/2 limits", false, true},
+		{"unsettled HTTP.sys application", cause.WorkerBindRefused, "binding_http_sys_app_unsettled", "binding_http_sys_app_unsettled", "-HttpSysApp", false, true},
 		{"platform exception", cause.WorkerBindRefused, "binding_failed", cause.WorkerBindRefused, "System.UnauthorizedAccessException", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

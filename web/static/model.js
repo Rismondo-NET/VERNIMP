@@ -32,6 +32,7 @@
     winrm_https: 'WinRM over HTTPS',
     sstp: 'SSTP VPN (Routing and Remote Access)',
     rds_role: 'Remote Desktop Services role',
+    http_sys_app: 'HTTP.sys application (existing registration)',
     pem_files: 'PEM certificate and key files',
     pkcs12_file: 'PKCS#12 file',
     pkcs12_unit: 'Service that reads a PKCS#12 file',
@@ -59,7 +60,8 @@
     if (!inventory) return { state: 'none', at: null, coverage: {}, uses: [] };
     const discovery = inventory.result?.discovery;
     if (!discovery || typeof discovery.coverage !== 'object' || !discovery.coverage) return { state: 'legacy', at: inventory.observed_at || null, coverage: {}, uses: [] };
-    return { state: 'reported', at: inventory.observed_at || null, coverage: discovery.coverage, uses: Array.isArray(discovery.uses) ? discovery.uses : [] };
+    return { state: 'reported', at: inventory.observed_at || null, coverage: discovery.coverage, uses: Array.isArray(discovery.uses) ? discovery.uses : [],
+      ...(Array.isArray(discovery.services) && { services: discovery.services }) };
   }
 
   /**
@@ -69,6 +71,12 @@
    * The store and kinds without an inspection source are never hidden.
    */
   function placePresence(kind, inspection) {
+    // Applications on HTTP.sys come from the service catalogue, which names only what it found.
+    if (kind === 'http_sys_app') {
+      const app = inspection?.services?.find((s) => s.service === kind);
+      if (app) return app.uses?.length ? 'found' : 'unknown';
+      return inspection?.services && inspection.coverage.http_sys === 'read' ? 'absent' : 'unknown';
+    }
     const source = WINDOWS_SOURCES[kind];
     if (!source || inspection?.state !== 'reported') return 'unknown';
     const status = inspection.coverage[source];

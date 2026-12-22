@@ -120,6 +120,7 @@ Describe 'Managed bind refusals with real certificates' {
 }
 Describe 'Rollback exception and effect journal' {
     BeforeEach {
+        Mock Read-WorkerHttpSysExtended { 'ext' }
         $ctx = New-FakeContext
         $journal = Open-WorkerJournal $ctx.Directory
         $binding = @{ kind = 'rdgw'; params = @{} }
@@ -551,6 +552,7 @@ Describe 'A refused, stale or failed lease disposes its secrets' {
 }
 Describe 'An IIS write that fails its check holds that address and port until a host administrator releases it' {
     BeforeEach {
+        Mock Read-WorkerHttpSysExtended { 'ext' }
         $ctx = New-FakeContext
         $ctx.FailureReason = $true
         $journal = Open-WorkerJournal $ctx.Directory

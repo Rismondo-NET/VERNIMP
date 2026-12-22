@@ -9221,7 +9221,7 @@ paths:
               additionalProperties: false
               required: [roles, previous, report]
               properties:
-                roles: {type: string, description: 'Sorted unique roles joined by + (iis, ldaps, rdgw, rdp_listener, rds_role, sstp, winrm_https) or - for none.'}
+                roles: {type: string, description: 'Sorted unique roles joined by + (http_sys_app from Windows payload 1.1.40, iis, ldaps, rdgw, rdp_listener, rds_role, sstp, winrm_https) or - for none.'}
                 previous: {type: string, description: 'Previous windows_roles or an empty string for local control.'}
                 report: {type: string, description: 'Exact windows_role_report reviewed by the administrator.'}
       responses:
@@ -13265,6 +13265,29 @@ components:
                           place: {type: string}
                           fingerprint: {type: string}
                           shared: {type: boolean}
+                    services:
+                      type: array
+                      maxItems: 40
+                      description: Further Windows services with certificates, from agent 1.1.40. Display only. Absent when the agent did not report them, empty when the host has none of them.
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required: [service, state, uses]
+                        properties:
+                          service: {type: string, enum: [iis_ftp, iis_ccs, wmsvc, wsus, mecm, rd_web, adcs_web, storefront, reporting_services, wap, direct_access, http_sys_app, nps, sql_server, hyperv_replica, smb_quic, ikev2, admin_center, entra_connector, entra_connect, prtg, horizon, veeam, citrix_broker, web_hosting_store, service_stores]}
+                          state: {type: string, enum: [read, partial, truncated, present, unavailable], description: present means installed without a supported way to read its certificate.}
+                          uses:
+                            type: array
+                            maxItems: 24
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required: [place]
+                              properties:
+                                place: {type: string, maxLength: 320}
+                                fingerprint: {$ref: '#/components/schemas/WorkerFingerprint'}
+                                not_after: {type: string, format: date-time}
+                                note: {type: string, enum: [automatic, missing, no_tls, central_store], description: Why the place has no certificate.}
         bindings:
           type: array
           items:
@@ -13297,7 +13320,7 @@ components:
       additionalProperties: false
       required: [kind, params]
       properties:
-        kind: {type: string, enum: [rdgw, iis, rdp_listener, ldaps, winrm_https, sstp, rds_role, pem_files, pkcs12_file, pkcs12_unit, nginx, apache, haproxy, generic_unit, openclaw_gateway]}
+        kind: {type: string, enum: [rdgw, iis, rdp_listener, ldaps, winrm_https, sstp, rds_role, http_sys_app, pem_files, pkcs12_file, pkcs12_unit, nginx, apache, haproxy, generic_unit, openclaw_gateway]}
         params:
           type: object
           description: >-
@@ -13309,7 +13332,9 @@ components:
             Windows pairings on the same host return 409 if
             they write to a shared configuration location, including the
             non-SNI HTTP.sys wildcard registrations on TCP 443. RDS uses role
-            (RDWebAccess, RDRedirector, or RDPublishing).
+            (RDWebAccess, RDRedirector, or RDPublishing). An HTTP.sys application
+            (http_sys_app, Windows worker payload 1.1.40 or later) uses address,
+            port and app_id of its existing registration.
             See docs/WORKER-PROTOCOL.md for the other selectors.
           additionalProperties: {type: string, maxLength: 253}
     WorkerLease:

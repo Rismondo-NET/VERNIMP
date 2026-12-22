@@ -2084,6 +2084,12 @@
 
   // The certificate list's own way to define a new certificate. Never a certificate id.
   const NEW_CERTIFICATE = '+new';
+  // One HTTP.sys registration, named the way netsh http show sslcert lists it.
+  const httpSysFields = {
+    address: { label: 'IP address or host name', hint: 'The address of the registration. 0.0.0.0 and :: are separate registrations. Enter IPv6 without brackets.' },
+    port: { label: 'Port' },
+    app_id: { label: 'Application ID', hint: 'Shown by netsh http show sslcert on the host. IIS and other Windows roles have their own binding types.' },
+  };
   const storeKind = model.STORE_KIND;
   const presenceWords = {
     found: ' · found on this host',
@@ -2372,7 +2378,7 @@
                 value: units.includes(selected) ? selected : '', options: units.map((unit) => ({ value: unit, label: unit })),
                 hint: gateway ? 'Only gateways approved for TLS delivery on this host are listed.' : 'Only services explicitly allowed for PKCS#12 on this host are listed.' };
             }
-            const copy = linux ? linuxBindingField(p) : { label: p.replace(/_/g, ' ') };
+            const copy = linux ? linuxBindingField(p) : (kind.kind === 'http_sys_app' && httpSysFields[p]) || { label: p.replace(/_/g, ' ') };
             if (gateway && p === 'fullchain_path') copy.hint = 'Use the absolute path configured as gateway.tls.certPath.';
             if (gateway && p === 'key_path') copy.hint = 'Use gateway.tls.keyPath. The gateway service account must be able to read this file.';
             if (gateway && p === 'key_uid') copy.hint = 'Leave the key UID, GID and mode blank to use the approved service account and mode 0600.';
@@ -2424,6 +2430,8 @@
             for (const [k, val] of Object.entries(v)) if (k.startsWith('param.') && (val || !optional.includes(k.slice(6)))) params[k.slice(6)] = val;
             for (const opt of manualOptions(kind)) if (v[choiceField(opt)]) params[opt.name] = v[choiceField(opt)];
             if (adoption?.params?.[probeOption]) params[probeOption] = adoption.params[probeOption];
+            // netsh shows the ID in braces and IPv6 in brackets.
+            if (kind.kind === 'http_sys_app') for (const k of Object.keys(params)) params[k] = params[k].trim().toLowerCase().replace(/^[{[](.*)[}\]]$/, '$1');
           }
           const endpoints = kind.read_back_only ? [] : setup ? setup.endpoints : v.endpoints || [];
           const body = { certificateId: v.certificateId, kind: v.kind, firstDelivery: v.firstDelivery, params, endpoints: endpoints.map((e) => ({ host: e.host, port: Number(e.port), ...(e.sni ? { sni: e.sni } : {}) })) };

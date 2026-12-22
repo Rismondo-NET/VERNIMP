@@ -5,8 +5,10 @@
 # more: only when the NTDS Personal store is empty (or holds only entries of others) and port 636
 # shows what it showed before that setup. It changes nothing but the agent's own journal, and it
 # withdraws the local consent to a first setup.
+# With -HttpSysApp it closes instead the record of an unfinished certificate change of an HTTP.sys
+# application. It changes nothing in HTTP.sys and nothing but the agent's own journal.
 [CmdletBinding()]
-param([switch] $LdapsSetup)
+param([switch] $LdapsSetup, [switch] $HttpSysApp)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 . "$PSScriptRoot/Windows.ps1"
@@ -14,6 +16,7 @@ Set-StrictMode -Version 3
 . "$PSScriptRoot/Wire.ps1"
 . "$PSScriptRoot/State.ps1"
 try { Assert-WorkerRuntime; Assert-WorkerAdmin } catch { Write-Host $_.Exception.Message; exit 1 }
+if ($LdapsSetup -and $HttpSysApp) { Write-Host 'Use either -LdapsSetup or -HttpSysApp.'; exit 1 }
 try {
     $directory = Get-WorkerDirectory
     $serviceInstalled = $null -ne (Get-WorkerLocalService 'VERNIMPAgent')
@@ -26,6 +29,12 @@ try {
             Read-Host 'Type CLEAR to close the record of this first LDAPS setup'
         }
         if ($closed) { Write-Host (Get-WorkerEventText 'ldaps_init_closed') }
+    } elseif ($HttpSysApp) {
+        $closed = @(Clear-WorkerHttpSysAppIntents $context {
+            Write-Host 'Before closing: check every registration of each port above with netsh http show sslcert, also its HTTP/2 and other extended settings.'
+            Read-Host 'Type CLEAR to close these records and allow changes there again'
+        })
+        if ($closed.Count -gt 0) { Write-Host ('Closed: ' + ($closed -join ', ')) }
     } else {
         $released = @(Clear-WorkerIisHolds $context {
             Write-Host 'Before releasing: check netsh http show sslcert and the IIS bindings of each address and port above.'
@@ -36,7 +45,7 @@ try {
 } catch {
     $text = Get-WorkerEventText $_.Exception.Message
     if ($text -ne '') { Write-Host $text }
-    elseif ($LdapsSetup) { Write-Host 'Nothing was closed: the protected worker state is missing, unreadable or unsafe.' }
+    elseif ($LdapsSetup -or $HttpSysApp) { Write-Host 'Nothing was closed: the protected worker state is missing, unreadable or unsafe.' }
     else { Write-Host 'No hold was released: the protected worker state is missing, unreadable or unsafe.' }
     exit 1
 }

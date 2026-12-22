@@ -66,7 +66,7 @@ function Get-WorkerRecoveryFiles {
     # State.ps1. Keep retired payload names here for interrupted downgrades.
     @('Bootstrap-Worker.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Clock.ps1','Wire.ps1',
         'State.ps1','Agent.ps1','TlsValidation.cs','Secrets.cs','HttpSys.cs','WindowsTargets.cs',
-        'Start-Worker.ps1','Status-Worker.ps1','Clear-WorkerHold.ps1','Uninstall-Worker.ps1','Dns.ps1','Adcs.ps1')
+        'Start-Worker.ps1','Status-Worker.ps1','Clear-WorkerHold.ps1','Uninstall-Worker.ps1','Dns.ps1','Adcs.ps1','Services.ps1')
 }
 
 function Restore-WorkerCode([string] $Directory) {

@@ -109,3 +109,42 @@ func TestWindowsIISModeSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPSysAppPlaces(t *testing.T) {
+	t.Parallel()
+	a := New()
+	app := func(address, port string) adapters.Binding {
+		return adapters.Binding{Kind: workerchan.HTTPSysAppBinding, Params: map[string]string{
+			"address": address, "port": port, "app_id": "7f3c1a52-0b6e-4d18-9c47-2a5d8e6b9f10",
+		}}
+	}
+	iis := func(ip, port, hostname, mode string) adapters.Binding {
+		return adapters.Binding{Kind: "iis", Params: map[string]string{
+			"site": "Example Site", "ip": ip, "port": port, "hostname": hostname, workerchan.IISSSLModeOption: mode,
+		}}
+	}
+	other := app("0.0.0.0", "8443")
+	other.Params["app_id"] = "11111111-2222-4333-8444-555555555555"
+	if err := a.CheckBinding(app("app.example.test", "8443")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name          string
+		first, second adapters.Binding
+		want          string
+	}{
+		{"IIS wildcard", app("0.0.0.0", "8443"), iis("*", "8443", "", workerchan.IISSSLModeIP), "HTTP.sys 0.0.0.0:8443"},
+		{"another port", app("0.0.0.0", "8443"), iis("*", "443", "", workerchan.IISSSLModeIP), ""},
+		{"IIS host name", app("app.example.test", "443"), iis("*", "443", "app.example.test", workerchan.IISSSLModeSNI), "HTTP.sys SNI app.example.test:443"},
+		{"another application", app("0.0.0.0", "8443"), other, "HTTP.sys 0.0.0.0:8443"},
+		{"RD Gateway", app("::", "443"), adapters.Binding{Kind: "rdgw", Params: map[string]string{}}, "HTTP.sys [::]:443"},
+		{"two host names", app("a.example.test", "443"), app("b.example.test", "443"), ""},
+	} {
+		if got := a.BindingOverlap(tc.first, tc.second); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+		if got := a.BindingOverlap(tc.second, tc.first); got != tc.want {
+			t.Errorf("%s reversed: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

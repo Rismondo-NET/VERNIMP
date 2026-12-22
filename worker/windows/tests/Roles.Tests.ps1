@@ -50,6 +50,7 @@ BeforeAll {
     $theirs = [byte[]]@(21..40)
     $wanted = New-DesiredCertificate ([byte[]]@(41..60))
     Mock Set-WorkerIisHttpSysEntry { throw 'native IIS writes require a test double' }
+    Mock Read-WorkerHttpSysExtended { 'ext' }
 }
 Describe 'A non-SNI IIS write needs an HTTP.sys entry that IIS owns' {
     BeforeEach {
@@ -441,7 +442,7 @@ Describe 'The HTTP.sys reader asks for a hostname:port entry as the Windows API 
         }
         $original | Should -Not -BeExactly $current.Policy
         $make = [Vernimp.Windows.HttpSys].GetMethod('CertificateParameters', [Reflection.BindingFlags]'NonPublic,Static')
-        $packed = $make.Invoke($null, [object[]]@($current, 20, [IntPtr]1, [IntPtr]2, [IntPtr]3, [IntPtr]4))
+        $packed = $make.Invoke($null, [object[]]@([Guid]::Empty, $current, 20, [IntPtr]1, [IntPtr]2, [IntPtr]3, [IntPtr]4))
         $packed.HashLength | Should -Be 20
         $packed.Hash | Should -Be ([IntPtr]1)
         $packed.StoreName | Should -Be ([IntPtr]2)
@@ -640,26 +641,32 @@ Describe 'An installed gateway is configured only when it says so' {
         $state.Configured | Should -Be $expected
     }
 }
-Describe 'IIS TLS flags are not supported yet, and the cause says which' {
+Describe 'IIS TLS flags are accepted, and a creation that would lose them says which' {
     BeforeAll {
         $params = @{ site='A'; ip='*'; port='443'; hostname='a.example.test' }
         function New-OneBinding([int] $Flags) { return New-FakeIis @(@{Name='A';Bindings=@((New-FakeIisBinding '*:443:a.example.test' $Flags ([byte[]]@(1..20))))}) }
     }
-    It 'names the flag for <flags>' -TestCases @(
+    It 'finds the binding with flags <flags> and names them when an entry would be created' -TestCases @(
         @{ flags = 4; named = 'disable_http2' }, @{ flags = 8; named = 'disable_ocsp_stapling' }, @{ flags = 16; named = 'disable_quic' }
         @{ flags = 32; named = 'disable_tls13_over_tcp' }, @{ flags = 64; named = 'disable_legacy_tls' }
         @{ flags = 65; named = 'disable_legacy_tls' }, @{ flags = 100; named = 'disable_http2+disable_tls13_over_tcp+disable_legacy_tls' }
     ) {
-        { Find-WorkerIisBinding (New-OneBinding $flags) $params } | Should -Throw -ExpectedMessage ('binding_iis_tls_flags_unsupported:' + $named)
+        (Find-WorkerIisBinding (New-OneBinding $flags) $params).SslFlags | Should -Be $flags
+        Get-WorkerIisCreationRefusal $flags | Should -BeExactly ('binding_iis_tls_flags_unsupported:' + $named)
     }
-    It 'still accepts no flags and SNI, and refuses the central store and unknown bits without a detail' {
+    It 'refuses the central store, unknown bits and SNI without a host name' {
         Get-WorkerIisSslRefusal 0 '' | Should -BeExactly ''
         Get-WorkerIisSslRefusal 0 'a.example.test' | Should -BeExactly ''
         Get-WorkerIisSslRefusal 1 'a.example.test' | Should -BeExactly ''
+        Get-WorkerIisSslRefusal 125 'a.example.test' | Should -BeExactly ''
+        Get-WorkerIisSslRefusal 124 '' | Should -BeExactly ''
+        Get-WorkerIisCreationRefusal 0 | Should -BeExactly ''
+        Get-WorkerIisCreationRefusal 1 | Should -BeExactly ''
         foreach ($flags in @(2, 3, 66, 128, 129)) { Get-WorkerIisSslRefusal $flags 'a.example.test' | Should -BeExactly 'binding_ssl_flags' -Because $flags }
-        Get-WorkerIisSslRefusal 1 '' | Should -BeExactly 'binding_ssl_flags'
+        foreach ($flags in @(1, 5, 65)) { Get-WorkerIisSslRefusal $flags '' | Should -BeExactly 'binding_ssl_flags' -Because $flags }
     }
     It 'logs the code with the flag, and Status can say it in words' {
+        Mock Find-WorkerIisBinding { throw (Get-WorkerIisCreationRefusal 68) }
         Mock Open-WorkerIis { New-OneBinding 68 }
         Mock Get-WorkerCertificates { ,@() }
         Mock Invoke-WorkerRequest { @{Status=204; RetryAfter=0} }
@@ -672,7 +679,7 @@ Describe 'IIS TLS flags are not supported yet, and the cause says which' {
         $word = ([IO.File]::ReadAllText((Join-Path $directory 'worker.log')).Trim() -split ' ')[-1]
         $word | Should -BeExactly 'binding_iis_tls_flags_unsupported:disable_http2+disable_legacy_tls'
         $text = Get-WorkerEventText $word
-        $text | Should -Match 'not supported yet'
+        $text | Should -Match 'Assign the first certificate by hand'
         $text | Should -Match 'Set on this binding: Disable HTTP/2, Disable Legacy TLS\.'
     }
 }

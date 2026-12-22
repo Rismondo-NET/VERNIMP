@@ -26,7 +26,7 @@ const CertificateDetailsFeature = "certificate-details"
 func (l Lease) Features() string {
 	features := WorkerFeatures
 	if l.CertificateDetails {
-		features += ", certificate-labels, " + CertificateDetailsFeature
+		features += ", certificate-labels, " + ServiceCatalogueFeature + ", " + CertificateDetailsFeature
 	}
 	if l.LinuxServices {
 		features += ", " + LinuxServicesFeature

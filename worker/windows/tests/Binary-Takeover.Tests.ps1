@@ -55,7 +55,7 @@ Describe 'The binary takes over an idle script worker' {
         $state = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N'))
         $code = Join-Path $state 'agent-code'
         $null = [IO.Directory]::CreateDirectory($code)
-        foreach ($name in @('Binary-Worker.ps1','Bootstrap-Worker.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1',
+        foreach ($name in @('Binary-Worker.ps1','Bootstrap-Worker.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Services.ps1',
             'Clock.ps1','Adcs.ps1','Dns.ps1','Wire.ps1','State.ps1','Agent.ps1','HttpSys.cs','WindowsTargets.cs','Secrets.cs','TlsValidation.cs')) {
             [IO.File]::Copy((Join-Path $base $name), (Join-Path $code $name))
         }

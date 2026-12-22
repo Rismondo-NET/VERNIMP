@@ -461,6 +461,7 @@ try {
                                 $context.ExtendedDiscovery = $answer['ExtendedDiscovery'] -eq $true
                                 $context.CertificateDetails = $answer['CertificateDetails'] -eq $true
                                 $context.CertificateLabels = $answer['CertificateLabels'] -eq $true
+                                $context.ServiceCatalogue = $answer['ServiceCatalogue'] -eq $true
                                 $context.BindingInitialization = $answer['BindingInitialization'] -eq $true
                                 $context.LdapsServedNames = $answer['LdapsServedNames'] -eq $true
                                 $context.LdapsSelectServed = $answer['LdapsSelectServed'] -eq $true

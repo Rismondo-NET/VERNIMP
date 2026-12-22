@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 )
 
 func TestWindowsRolePolicy(t *testing.T) {
@@ -110,6 +112,92 @@ func TestWindowsLocalVetoSurvivesDowngrade(t *testing.T) {
 		h, err := GetHost(ctx, c.DB.SQL(), peer.id)
 		if err != nil || h.allowsWindowsRole("iis") != (report == "local:iis+rdgw+rdp_listener") {
 			t.Fatalf("report %q did not preserve the local restriction: %v", report, err)
+		}
+	}
+}
+
+func TestHTTPSysAppRoleNeedsPayloadAndConsent(t *testing.T) {
+	c, _, p := newTestChannel(t)
+	ctx := t.Context()
+	admit := func(*sql.Tx, Host) error { return nil }
+	poll := func(payload, report string) Lease {
+		t.Helper()
+		l, err := c.PollBinary(ctx, p, "0.1.32", "", AgentPoll{Supported: true, WindowsPayloadVersion: payload, WindowsRoleReport: report})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	host := func() Host {
+		t.Helper()
+		h, err := GetHost(ctx, c.DB.SQL(), p.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	const local = "local:iis+rdgw+rdp_listener"
+	binding := httpSysAppBinding()
+	poll("1.1.39", local)
+	if _, err := c.SetMode(ctx, "admin", p.id, ModeDeliver, admit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SetWindowsRoles(ctx, "admin", p.id, "http_sys_app+iis", "", local, admit); !errors.Is(err, ErrConflict) {
+		t.Fatalf("an older agent was granted a role it does not know: %v", err)
+	}
+	if err := host().CheckBindingPayload(binding); cause.Of(err).Code != cause.HTTPSysAppPayloadRequired {
+		t.Fatalf("older agent: %v", err)
+	}
+	poll("1.1.40", local)
+	if err := host().CheckBindingPayload(binding); cause.Of(err).Code != "worker_role_consent_required" {
+		t.Fatalf("local rules without the role: %v", err)
+	}
+	poll("1.1.40", "local:http_sys_app+iis+rdgw+rdp_listener")
+	if err := host().CheckBindingPayload(binding); err != nil {
+		t.Fatalf("local consent: %v", err)
+	}
+	poll("1.1.40", local)
+	if _, err := c.SetWindowsRoles(ctx, "admin", p.id, "http_sys_app+iis", "", local, admit); err != nil {
+		t.Fatal(err)
+	}
+	if got := poll("1.1.40", "managed:http_sys_app+iis").WindowsRoles; got != "http_sys_app+iis" {
+		t.Fatalf("roles for a current agent: %q", got)
+	}
+	if err := host().CheckBindingPayload(binding); err != nil {
+		t.Fatal(err)
+	}
+	// After a downgrade the agent gets only what it understands.
+	if got := poll("1.1.39", "managed:iis").WindowsRoles; got != "iis" {
+		t.Fatalf("roles for a downgraded agent: %q", got)
+	}
+	if err := host().CheckBindingPayload(binding); cause.Of(err).Code != cause.HTTPSysAppPayloadRequired {
+		t.Fatalf("downgraded agent: %v", err)
+	}
+	poll("1.1.40", "managed:http_sys_app+iis")
+	if _, err := c.SetWindowsRoles(ctx, "admin", p.id, "http_sys_app", "http_sys_app+iis", "managed:http_sys_app+iis", admit); err != nil {
+		t.Fatal(err)
+	}
+	if got := poll("1.1.39", "managed:-").WindowsRoles; got != "-" {
+		t.Fatalf("a single unknown role must become none, got %q", got)
+	}
+}
+
+func TestExtraWindowsRolesHeader(t *testing.T) {
+	for _, tc := range []struct{ report, extra, want string }{
+		{"managed:iis", "http_sys_app", "managed:http_sys_app+iis"},
+		{"managed:-", "http_sys_app", "managed:http_sys_app"},
+		{"local:iis+rdgw+rdp_listener", "http_sys_app", "local:http_sys_app+iis+rdgw+rdp_listener"},
+		{"blocked", "http_sys_app", ""},
+		{"", "http_sys_app", ""},
+		{"managed:iis", "", ""},
+		{"managed:iis", "ldaps", ""},
+		{"managed:iis", "http_sys_app+ldaps", ""},
+		{"managed:http_sys_app+iis", "http_sys_app", ""},
+		{"managed:other", "http_sys_app", ""},
+	} {
+		got, err := AddExtraWindowsRoles(tc.report, tc.extra)
+		if got != tc.want || (err == nil) != (tc.want != "") {
+			t.Errorf("%q and %q: %q, %v", tc.report, tc.extra, got, err)
 		}
 	}
 }

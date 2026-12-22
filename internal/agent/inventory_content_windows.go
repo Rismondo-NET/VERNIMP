@@ -35,6 +35,46 @@ func inventoryService(k string) string {
 		return "SSTP"
 	case "rds_role":
 		return "Remote Desktop Services"
+	case "iis_ftp":
+		return "IIS FTP"
+	case "wmsvc":
+		return "IIS Management Service"
+	case "wsus":
+		return "WSUS"
+	case "mecm":
+		return "Configuration Manager"
+	case "rd_web":
+		return "RD Web Access"
+	case "adcs_web":
+		return "AD CS web services"
+	case "storefront":
+		return "Citrix StoreFront"
+	case "reporting_services":
+		return "SQL Server Reporting Services"
+	case "wap":
+		return "Web Application Proxy"
+	case "direct_access":
+		return "DirectAccess"
+	case "http_sys_app":
+		return "HTTP.sys application"
+	case "nps":
+		return "Network Policy Server"
+	case "sql_server":
+		return "SQL Server"
+	case "hyperv_replica":
+		return "Hyper-V Replica"
+	case "smb_quic":
+		return "SMB over QUIC"
+	case "entra_connector":
+		return "Entra private network connector"
+	case "prtg":
+		return "PRTG"
+	case "horizon":
+		return "Horizon Connection Server"
+	case "web_hosting_store":
+		return "Web Hosting store"
+	case "service_stores":
+		return "Service certificate store"
 	}
 	return strings.ReplaceAll(inventoryLine(k), "_", " ")
 }
@@ -181,6 +221,13 @@ func (r localInventory) usedBy(i int) string {
 			services = append(services, name)
 		}
 	}
+	for _, s := range r.Discovery.Services {
+		for _, u := range s.Uses {
+			if name := inventoryService(s.Service); u.Fingerprint == fp && !slices.Contains(services, name) {
+				services = append(services, name)
+			}
+		}
+	}
 	switch len(services) {
 	case 0:
 		return ""
@@ -290,6 +337,13 @@ func (p *inventoryControls) showRow(i int) {
 						use += " (shared)"
 					}
 					uses = append(uses, use)
+				}
+			}
+			for _, s := range r.Discovery.Services {
+				for _, u := range s.Uses {
+					if u.Fingerprint == c.Fingerprint {
+						uses = append(uses, inventoryService(s.Service)+"  ·  "+inventoryLine(u.Place))
+					}
 				}
 			}
 		}

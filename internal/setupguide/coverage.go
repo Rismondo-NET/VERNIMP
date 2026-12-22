@@ -302,6 +302,7 @@ worker-binding:ldaps
 worker-binding:winrm_https
 worker-binding:sstp
 worker-binding:rds_role
+worker-binding:http_sys_app
 worker-binding:pem_files
 worker-binding:pkcs12_file
 worker-binding:pkcs12_unit

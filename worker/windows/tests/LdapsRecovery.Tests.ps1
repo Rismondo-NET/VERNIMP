@@ -379,6 +379,7 @@ Describe 'Recovery of the first LDAPS setup with a controller double' {
             $callers | Should -Be @('Clear-WorkerHold.ps1')
             $text = [IO.File]::ReadAllText((Join-Path $script:base 'Clear-WorkerHold.ps1'))
             $text | Should -Match 'if \(\$LdapsSetup\) \{\s+\$closed = Close-WorkerLdapsInitByAdministrator'
+            $text | Should -Match 'elseif \(\$HttpSysApp\) \{\s+\$closed = @\(Clear-WorkerHttpSysAppIntents'
         }
     }
 
@@ -564,6 +565,36 @@ Describe 'Agent updates and installer runs keep an open first setup protected' {
         @($script:task) | Should -Not -Contain 'stop'
         (Get-WorkerEventText 'worker_ldaps_initialize_open') | Should -Match 'also not with -AllowDowngrade'
     }
+    It 'keeps an open HTTP.sys application change from a release that does not read it: <offered>' -ForEach @(
+        @{ offered = '1.1.39'; expected = 'worker_service_binding_open' }
+        @{ offered = '1.1.40'; expected = 'installed' }
+        @{ offered = '1.1.99'; expected = 'installed' }
+    ) {
+        $b = @{ kind = 'http_sys_app'; params = @{ address = '0.0.0.0'; port = '8443'; app_id = '7f3c1a52-0b6e-4d18-9c47-2a5d8e6b9f10' } }
+        $j = Open-WorkerJournal $installed
+        Add-WorkerJournal $j @{ phase = 'intent'; id = 'op_app' }
+        [void]$j.Seen.Add('op_app')
+        Add-WorkerRoleEvent $j @{ phase = 'bind_intent'; id = 'op_app'; binding = $b; previous = ('b' * 64); written = ('a' * 64); scope = ('c' * 64) }
+        $release = New-Release $offered
+        # A difference in the code, so that the same release number also runs the check.
+        [IO.File]::AppendAllText((Join-Path $release 'Clock.ps1'), "`n# other build`n")
+        $digest = Get-WorkerCodeDigest $installed
+        $result = try { Update-WorkerInstallation $release $installed $clock 'keep' $true { $script:task.Add('stop') } { $script:task.Add('start') } 6>$null; 'installed' } catch { $_.Exception.Message }
+        $result | Should -BeExactly $expected
+        if ($expected -cne 'installed') {
+            Get-WorkerCodeDigest $installed | Should -BeExactly $digest
+            @($script:task) | Should -Not -Contain 'stop'
+            (Get-WorkerEventText $expected) | Should -Match 'also not with -AllowDowngrade'
+        }
+        $j = Open-WorkerJournal $installed
+        $j.RoleBindIntents.Count | Should -Be 1
+        Test-WorkerAgentUpdateBlocked $j | Should -BeTrue
+        if ($expected -cne 'installed') {
+            Add-WorkerRoleEvent $j @{ phase = 'bind_unapplied'; id = 'op_app'; binding = $b }
+            Update-WorkerInstallation $release $installed $clock 'keep' $true { } { } 6>$null
+            Get-WorkerCodeRelease $installed | Should -BeExactly $offered
+        }
+    }
     It 'still installs an older release with -AllowDowngrade when no setup is open (the existing rule)' {
         $release = New-Release '1.1.30'
         Update-WorkerInstallation $release $installed $clock 'keep' $true { $script:task.Add('stop') } { $script:task.Add('start') } 6>$null
@@ -603,6 +634,9 @@ Describe 'Agent updates and installer runs keep an open first setup protected' {
         $text = [IO.File]::ReadAllText((Join-Path $base 'Uninstall-Worker.ps1'))
         $text | Should -Match 'if \(\$null -ne \$recorded\.LdapsInit\) \{ throw'
         $text | Should -Match 'The unfinished first LDAPS setup was not settled'
+        $text | Should -Match 'if \(\$open\.Count -gt 0\) \{ throw \(''An unfinished certificate change of an HTTP\.sys application is recorded'
+        $text | Should -Match '-clike ''An unfinished certificate change of an HTTP\.sys application is recorded\*'''
+        $text | Should -Match 'An unfinished certificate change of an HTTP\.sys application was not settled'
     }
 }
 

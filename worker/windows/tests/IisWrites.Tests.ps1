@@ -25,8 +25,8 @@ BeforeAll {
     }
     function Invoke-TestIisNativeRecheck($Expected, $Current) {
         # Exercise only the native wrapper's comparison. It has no kernel calls.
-        $check = [Vernimp.Windows.HttpSys].GetMethod('AssertIisRegistration', [Reflection.BindingFlags]'NonPublic,Static')
-        $check.Invoke($null, @($Expected, $Current))
+        $check = [Vernimp.Windows.HttpSys].GetMethod('AssertRegistration', [Reflection.BindingFlags]'NonPublic,Static')
+        $check.Invoke($null, @([Guid]$script:WorkerIisAppId, $Expected, $Current))
     }
 }
 
@@ -54,10 +54,15 @@ Describe 'An IIS HTTPS certificate write' {
         Mock Get-WorkerGatewayState { @{ Present = $true; Configured = $true; Ports = @() } }
         Mock Get-WorkerGatewayPorts { @{ Http = 443; Rpc = 443 } }
         Mock Read-WorkerHttpSysEntry {
-            if ($Ip -ceq '0.0.0.0' -and [int]$script:target.SslFlags -eq 0) { return $script:entry }
+            if ($Ip -ceq '0.0.0.0' -and ([int]$script:target.SslFlags -band 1) -eq 0) { return $script:entry }
             return $script:emptyIisEntry
         }
         Mock Read-WorkerHttpSysSniEntry { $script:entry }
+        $script:settings = 'ext'
+        Mock Read-WorkerHttpSysExtended {
+            if ($script:settings -ceq 'unreadable') { throw 'binding_http_sys_extended_unreadable' }
+            return $script:settings
+        }
         Mock Set-WorkerIisHttpSysEntry {}
         Mock Get-WorkerCertificates { ,@($script:oldIisLeaf, $script:newIisLeaf) }
         Mock Get-WorkerLoggingPolicy { @{ ModuleLogging = $false; Transcription = $false } }
@@ -253,6 +258,93 @@ Describe 'An IIS HTTPS certificate write' {
         (Invoke-IisBind 'restore_prior' $prior $next).status | Should -BeExactly 'ok'
         $script:entry.Hash | Should -Be $script:oldIisLeaf.Hash
         Should -Invoke Set-WorkerIisHttpSysEntry -Exactly -Times 2 -ParameterFilter { $Target.Sni -eq $sni -and $Target.Name -ceq $targetName -and $Target.Before.Found }
+    }
+
+    It 'keeps the TLS settings of a <name> binding with sslFlags <flags>' -TestCases @(
+        @{ name = 'wildcard'; flags = 124; hostName = '' }
+        @{ name = 'wildcard'; flags = 64; hostName = '' }
+        @{ name = 'SNI'; flags = 125; hostName = 'site.example.test' }
+        @{ name = 'SNI'; flags = 5; hostName = 'site.example.test' }
+    ) {
+        $script:target.SslFlags = $flags
+        $binding.params.hostname = $hostName
+        $script:target.BindingInformation += $hostName
+        $script:entry = New-IisEntry $script:oldIisLeaf.Hash
+        Mock Set-WorkerIisHttpSysEntry { $script:entry = New-IisEntry $Hash $Target.Before.Policy }
+        (Invoke-IisBind 'renew' $next $prior).status | Should -BeExactly 'ok'
+        $script:entry.Hash | Should -Be $wanted.Hash
+        # A repeated bind proves the state again without a write.
+        (Invoke-IisBind 'again' $next $next).status | Should -BeExactly 'ok'
+        Should -Invoke Set-WorkerIisHttpSysEntry -Exactly -Times 1 -ParameterFilter { $Target.Sni -eq [bool]($flags -band 1) }
+        (Invoke-IisBind 'restore_prior' $prior $next).status | Should -BeExactly 'ok'
+        $script:entry.Hash | Should -Be $script:oldIisLeaf.Hash
+        $script:target.SslFlags | Should -Be $flags
+    }
+
+    It 'reports a TLS setting that <what> lost during the write' -TestCases @(
+        @{ what = 'HTTP.sys'; policy = '3'; flags = 64 }
+        @{ what = 'the IIS binding'; policy = '1'; flags = 0 }
+    ) {
+        $script:target.SslFlags = 64
+        $script:entry = New-IisEntry $script:oldIisLeaf.Hash
+        $script:lost = @{ policy = $policy * 64; flags = $flags }
+        Mock Set-WorkerIisHttpSysEntry { $script:entry = New-IisEntry $Hash $script:lost.policy; $script:target.SslFlags = $script:lost.flags }
+        $report = Invoke-IisBind 'renew' $next $prior
+        $report.status | Should -BeExactly 'failed'
+        $report.result.reason | Should -BeExactly 'binding_iis_not_applied'
+        $report.result.held | Should -BeTrue
+    }
+
+    It 'fails and holds the endpoint when the extended settings of the <name> entry are <after> after the write' -TestCases @(
+        @{ name = 'wildcard'; flags = 0; hostName = ''; after = 'default' }
+        @{ name = 'wildcard'; flags = 0; hostName = ''; after = 'unreadable' }
+        @{ name = 'SNI'; flags = 1; hostName = 'site.example.test'; after = 'default' }
+        @{ name = 'SNI'; flags = 1; hostName = 'site.example.test'; after = 'unreadable' }
+    ) {
+        $script:target.SslFlags = $flags
+        $binding.params.hostname = $hostName
+        $script:target.BindingInformation += $hostName
+        $script:entry = New-IisEntry $script:oldIisLeaf.Hash
+        $script:lost = $after
+        Mock Set-WorkerIisHttpSysEntry { $script:entry = New-IisEntry $Hash $Target.Before.Policy; $script:settings = $script:lost }
+        $report = Invoke-IisBind 'renew' $next $prior
+        $report.status | Should -BeExactly 'failed'
+        $report.result.reason | Should -BeExactly 'binding_http_sys_extended_changed'
+        $report.result.held | Should -BeTrue
+        # The hold file keeps a reason that earlier releases can read.
+        @(Read-WorkerIisHolds $dir)[0].reason | Should -BeExactly 'check_not_completed'
+        $script:settings = 'ext'
+        foreach ($retry in 'retry', 'retry_2') { (Invoke-IisBind $retry $next $prior).result.reason | Should -BeExactly 'binding_iis_write_held' }
+        (Invoke-IisBind 'same' $next $next).result.reason | Should -BeExactly 'binding_iis_write_held'
+        Should -Invoke Set-WorkerIisHttpSysEntry -Exactly -Times 1
+    }
+
+    It 'delivers with a note on the host when Windows does not return some extended settings' {
+        $script:entry = New-IisEntry $script:oldIisLeaf.Hash
+        $script:settings = ('a' * 64) + ':unread=5'
+        Mock Set-WorkerIisHttpSysEntry { $script:entry = New-IisEntry $Hash $Target.Before.Policy }
+        (Invoke-IisBind 'renew' $next $prior).status | Should -BeExactly 'ok'
+        [IO.File]::ReadAllText((Join-Path $dir 'worker.log')) | Should -Match 'http_sys_settings_unread:\*:9443'
+        (Get-Content -Raw -LiteralPath $journal.Path) | Should -Not -Match 'http_sys_unread|unread='
+    }
+
+    It 'refuses before the write when the extended settings cannot be read, and sets no hold' {
+        $script:entry = New-IisEntry $script:oldIisLeaf.Hash
+        $script:settings = 'unreadable'
+        $report = Invoke-IisBind 'renew' $next $prior
+        $report.result.reason | Should -BeExactly 'binding_http_sys_extended_unreadable'
+        $report.result.ContainsKey('held') | Should -BeFalse
+        @(Read-WorkerIisHolds $dir).Count | Should -Be 0
+        Should -Invoke Set-WorkerIisHttpSysEntry -Exactly -Times 0
+    }
+
+    It 'does not create an HTTP.sys entry for a binding with TLS settings' {
+        $script:target.SslFlags = 68
+        $ctx.FailureDetail = $true
+        $report = Invoke-IisBind 'first' $next ''
+        $report.result.reason | Should -BeExactly 'binding_iis_tls_flags_unsupported'
+        $report.result.detail | Should -BeExactly 'disable_http2+disable_legacy_tls'
+        Should -Invoke Set-WorkerIisHttpSysEntry -Exactly -Times 0
     }
 
     It 'refuses a clear without proof that the agent created the matching registration' {
