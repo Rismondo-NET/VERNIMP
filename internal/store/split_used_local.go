@@ -35,7 +35,7 @@ func checkSplitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, first
 		tx.QueryRowContext(ctx, `SELECT count(*) FROM main.audit_log`).Scan(&head) != nil {
 		return ErrConflict
 	}
-	// The session belongs to the last event not written by the updater.
+	// The session belongs to the last activity before any later catalog checks.
 	// Without later automatic checks that is the head, as before.
 	p, ok := splitLoginHistory(ctx, tx, actor, head, first)
 	if !ok || !inactiveCheck(ctx, tx, splitUsedSession, actor, p.anchor, head) ||
@@ -78,7 +78,7 @@ const splitUsedSession = `SELECT EXISTS(SELECT 1 FROM main.sessions s
 
 type splitLocalProfile struct {
 	h0, teams int
-	// The last event not written by the automatic updater.
+	// The last event other than a catalog check or automatic updater result.
 	anchor int
 	// Rows contributed by manual certificates: one CA profile per used
 	// environment, one certificate and manual profile each, and one request,
@@ -94,7 +94,8 @@ type splitLocalProfile struct {
 func splitOriginalProfile(ctx context.Context, tx *sql.Tx, role string) (splitLocalProfile, bool) {
 	// Automatic checks before bootstrap.used shift the history: only the
 	// longer, fully replayed profile can carry them.
-	original := role == "platform" || splitBootstrapAt5(ctx, tx)
+	original := role == "platform" || splitBootstrapAt5(ctx, tx) && inactiveCheck(ctx, tx,
+		`SELECT EXISTS(SELECT 1 FROM main.audit_log WHERE seq=6 AND action IN ('approval.created','session.sign_in'))`)
 	if original {
 		logins, ok := splitBootstrapLogins(ctx, tx, role)
 		if !ok || logins == 0 {
@@ -127,7 +128,8 @@ func splitOriginalProfile(ctx context.Context, tx *sql.Tx, role string) (splitLo
 // The engine records issuance and delivery as "system"; replay checks
 // which actions each actor and outcome may carry.
 const splitUsedEventChecks = ` WHERE e.seq BETWEEN ?3 AND ?2
-	AND (e.actor=?1 COLLATE BINARY OR e.actor='system' COLLATE BINARY OR e.actor='system:update' COLLATE BINARY)
+	AND (e.actor=?1 COLLATE BINARY OR e.actor='system' COLLATE BINARY OR e.actor='system:update' COLLATE BINARY
+		OR (e.actor='cli' AND e.action='backup.created' AND e.object_type='instance'))
 	AND e.outcome IN ('ok','failed') AND typeof(e.actor)='text' AND typeof(e.outcome)='text'
 	AND typeof(e.ts_ms)='integer' AND typeof(b.ts_ms)='integer' AND e.ts_ms>=b.ts_ms AND b.ts_ms>0
 	AND typeof(b.hash)='text' AND b.hash<>'' AND e.prev_hash=b.hash COLLATE BINARY
@@ -136,7 +138,7 @@ const splitUsedEventChecks = ` WHERE e.seq BETWEEN ?3 AND ?2
 	AND typeof(e.detail)='text' AND length(CAST(e.detail AS BLOB))<=32768`
 
 const splitUsedEvents = `SELECT e.seq,e.action,e.object_id,e.detail,
-	coalesce(t.name,''),coalesce(t.allowed_name_patterns,''),e.ts_ms,b.ts_ms,e.hash,e.actor,e.object_type,e.outcome
+	coalesce(t.name,''),coalesce(t.allowed_name_patterns,''),e.ts_ms,b.ts_ms,b.hash,e.hash,e.actor,e.object_type,e.outcome
 	FROM main.audit_log e JOIN main.audit_log b ON b.seq=e.seq-1
 	LEFT JOIN main.teams t ON e.action='team.create' AND e.object_id=t.id COLLATE BINARY
 	LEFT JOIN main.team_member_sources m ON m.team_id=t.id AND m.source='local'
@@ -160,7 +162,7 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 		return splitLocalProfile{}, false
 	}
 	// bootstrap.used at seq 5 was checked by splitInitialization. Otherwise
-	// replay from seq 5: only automatic checks may precede bootstrap.used.
+	// replay from seq 5: only automatic checks or offline backups may precede bootstrap.used.
 	booted := splitBootstrapAt5(ctx, tx)
 	start := 5
 	if booted {
@@ -182,23 +184,37 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 	for rows.Next() {
 		var seq int
 		var ts, prev int64
-		var action, id, detail, name, patterns, hash, by, kind, outcome string
-		if rows.Scan(&seq, &action, &id, &detail, &name, &patterns, &ts, &prev, &hash, &by, &kind, &outcome) != nil ||
+		var action, id, detail, name, patterns, predecessor, hash, by, kind, outcome string
+		if rows.Scan(&seq, &action, &id, &detail, &name, &patterns, &ts, &prev, &predecessor, &hash, &by, &kind, &outcome) != nil ||
 			seq != last+1 || hashes[hash] {
 			return splitLocalProfile{}, false
 		}
 		hashes[hash] = true
 		acme.at(seq, hash)
-		if by != splitUpdaterActor {
+		if by != splitUpdaterActor && action != "update.check_intent" && action != "update.check_result" {
 			anchor = seq
 		}
-		if !booted && action != "bootstrap.used" && by != splitUpdaterActor {
+		if !booted && action != "bootstrap.used" && by != splitUpdaterActor && by != "cli" {
 			return splitLocalProfile{}, false
+		}
+		if by == "cli" {
+			// Scheduled and pre-update backups have no interactive request.
+			// Bind their receipt to the immediately preceding audit head.
+			if action != "backup.created" || kind != "instance" || outcome != "ok" ||
+				acme.backupSeq != 0 || acme.spent != "" || acme.excluding != "" {
+				return splitLocalProfile{}, false
+			}
+			acme.backupSeq, acme.backupHash, acme.inst = seq-1, predecessor, id
+			if !acme.backup(action, id, detail) {
+				return splitLocalProfile{}, false
+			}
+			last = seq
+			continue
 		}
 		if by == splitUpdaterActor || strings.HasPrefix(action, "update.") {
 			// No updater event may separate the ACME steps one transaction writes.
 			if acme.spent != "" || acme.excluding != "" || acme.backupSeq != 0 ||
-				!updater.event(by, action, kind, id, outcome, detail, ts, session) {
+				!updater.event(by, action, kind, id, outcome, detail, session) {
 				return splitLocalProfile{}, false
 			}
 			last = seq
@@ -220,6 +236,11 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 				return splitLocalProfile{}, false
 			}
 			signedIn, session = false, 0
+		case "setup_guide.changed":
+			if acme.spent != "" || acme.excluding != "" || acme.backupSeq != 0 ||
+				!signedIn || by != actor || outcome != "ok" || kind != "setup_guide" || id != "installation" || detail != splitGuideShown {
+				return splitLocalProfile{}, false
+			}
 		case "team.create":
 			if !signedIn || seq == head || seen[id] || !splitUsedTeam(actor, id, name, patterns, detail) {
 				return splitLocalProfile{}, false

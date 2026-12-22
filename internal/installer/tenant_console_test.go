@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"slices"
+	"strings"
 	"testing"
 
 	serviceunits "github.com/Rismondo-NET/VERNIMP/internal/installer/units"
@@ -18,6 +19,7 @@ type consoleFixture struct {
 	*tenantFixture
 	orders   int
 	declined bool
+	fillCold bool
 	unknown  bool
 	got      []byte
 	launched []string
@@ -49,6 +51,24 @@ func (h *consoleFixture) consoleOrder(_ context.Context, id string, _ owner, rea
 	return ready([]byte("sealed-order-fixture"))
 }
 
+// retainDeclined moves a directory and everything below it, refusing to
+// replace an existing destination, like renameat2 with RENAME_NOREPLACE.
+func (h *consoleFixture) retainDeclined(from, to string) error {
+	if _, ok := h.files[to]; ok {
+		return fs.ErrExist
+	}
+	if _, ok := h.files[from]; !ok {
+		return fs.ErrNotExist
+	}
+	for p, e := range h.files {
+		if p == from || strings.HasPrefix(p, from+"/") {
+			delete(h.files, p)
+			h.files[to+strings.TrimPrefix(p, from)] = e
+		}
+	}
+	return nil
+}
+
 func (h *consoleFixture) tenantConvert(_ context.Context, id string, order []byte) (string, error) {
 	if !approvedTenantConsole(tenantPrepareArgs(id)) {
 		h.t.Fatal("unapproved conversion command")
@@ -58,6 +78,10 @@ func (h *consoleFixture) tenantConvert(_ context.Context, id string, order []byt
 	case h.unknown:
 		return "", errTenantUnknown
 	case h.declined:
+		if h.fillCold {
+			cold := tenantBackupRoot + "/" + id
+			h.files[cold+"/database"] = fakeEntry{fileState: fileState{mode: 0o600, owner: h.files[cold].owner, dev: 1, links: 1}, data: []byte("partial-copy-fixture")}
+		}
 		return tenantDeclined, nil
 	}
 	return tenantConverted, nil
@@ -151,6 +175,64 @@ func TestTenantConsoleDeclinedRestores(t *testing.T) {
 	h.states[UpdaterPath] = unitState{active: "active", enabled: "enabled"}
 	if err := h.convert(t); err != nil || string(h.files[tenantDrop].data) != serviceunits.TenantLocal {
 		t.Fatalf("second attempt: %v", err)
+	}
+}
+
+// A cold copy vernimpd began before declining is kept under its declined
+// name, never removed, and no longer blocks the next attempt; a non-empty
+// copy under the bare identifier still does.
+func TestTenantConsoleDeclinedKeepsPartialCopy(t *testing.T) {
+	t.Parallel()
+	h := newConsoleFixture(t)
+	h.declined = true
+	h.fillCold = true
+	err := h.convert(t)
+	if err == nil || !strings.Contains(err.Error(), declinedPrefix+consoleTestID) {
+		t.Fatalf("declined conversion: %v", err)
+	}
+	cold := tenantBackupRoot + "/" + consoleTestID
+	kept := tenantBackupRoot + "/" + declinedPrefix + consoleTestID
+	if _, ok := h.files[cold]; ok {
+		t.Fatal("partial cold copy left under the attempt's identifier")
+	}
+	if string(h.files[kept+"/database"].data) != "partial-copy-fixture" {
+		t.Fatal("partial cold copy not kept unchanged")
+	}
+	for _, name := range []string{"vernimpd.service", "vernimpd-backup.timer", UpdaterPath} {
+		if h.invocations[name] != 1 {
+			t.Fatalf("%s not started again", name)
+		}
+	}
+	// The kept copy does not block the next attempt.
+	h.declined, h.fillCold = false, false
+	h.states["vernimpd.service"] = unitState{active: "active", enabled: "enabled"}
+	h.states["vernimpd-backup.timer"] = unitState{active: "active", enabled: "enabled"}
+	h.states[UpdaterPath] = unitState{active: "active", enabled: "enabled"}
+	if err := h.convert(t); err != nil || string(h.files[tenantDrop].data) != serviceunits.TenantLocal {
+		t.Fatalf("attempt after a kept copy: %v", err)
+	}
+	if string(h.files[kept+"/database"].data) != "partial-copy-fixture" {
+		t.Fatal("kept copy changed by the next attempt")
+	}
+}
+
+func TestTenantConsoleUnknownCopyBlocksLayout(t *testing.T) {
+	t.Parallel()
+	h := newConsoleFixture(t)
+	h.declined = true
+	if err := h.convert(t); err == nil {
+		t.Fatal("declined conversion reported success")
+	}
+	cold := tenantBackupRoot + "/" + consoleTestID
+	service, _, _ := h.account(t.Context())
+	h.files[cold] = fakeEntry{fileState: fileState{mode: 0o700 | fs.ModeDir, owner: service, dev: 1}}
+	h.files[cold+"/database"] = fakeEntry{fileState: fileState{mode: 0o600, owner: service, dev: 1, links: 1}, data: []byte("unknown-copy-fixture")}
+	c := command{host: h, out: &bytes.Buffer{}, clk: fakeClock()}
+	if c.localLayout(h, service, false) == nil {
+		t.Fatal("a non-empty cold copy under the bare identifier was accepted")
+	}
+	if string(h.files[cold+"/database"].data) != "unknown-copy-fixture" {
+		t.Fatal("unknown-outcome copy changed")
 	}
 }
 

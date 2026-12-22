@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"path/filepath"
 	"strings"
@@ -37,6 +38,7 @@ type consoleOrder struct {
 
 func (a *App) consoleConversion(cfg Config, version string) func(context.Context, store.User, string, string, string, vault.Secret) string {
 	var busy atomic.Bool
+	var until time.Time // protected by busy
 	return func(ctx context.Context, user store.User, token, source, name string, password vault.Secret) string {
 		if cfg.Database != "/var/lib/vernimp/vernimp.db" || cfg.KEKFile != TenantServiceKey || cfg.KEKSourceFile != "/etc/vernimp/kek" ||
 			cfg.KEKVersion > 1 || !updates.ValidVersion(version) {
@@ -45,12 +47,10 @@ func (a *App) consoleConversion(cfg Config, version string) func(context.Context
 		if !busy.CompareAndSwap(false, true) {
 			return "busy"
 		}
-		release := true
-		defer func() {
-			if release {
-				busy.Store(false)
-			}
-		}()
+		defer busy.Store(false)
+		if a.Platform.Keys.Clock.Now().Before(until) {
+			return "busy"
+		}
 		if reason := conversionHostReady(version); reason != "" {
 			return reason
 		}
@@ -73,7 +73,11 @@ func (a *App) consoleConversion(cfg Config, version string) func(context.Context
 		}
 		defer clear(packet)
 		result := sendConsoleOrder(ctx, a.Platform.Keys.Clock, updates.Request{ID: id, Action: updates.TenantConversion, Version: version}, packet)
-		release = result != "accepted" && result != "unknown"
+		if result == "accepted" || result == "unknown" {
+			// A refused stop can leave this same process alive. Never allow
+			// another submission while the first approval can still be spent.
+			until = time.UnixMilli(order.Issued).Add(2 * time.Minute)
+		}
 		return result
 	}
 }
@@ -142,7 +146,7 @@ func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o
 			return nil
 		}
 		var action string
-		if tx.QueryRowContext(ctx, "SELECT action FROM main.audit_log WHERE actor<>'system:update' ORDER BY seq DESC LIMIT 1").Scan(&action) != nil {
+		if tx.QueryRowContext(ctx, "SELECT action FROM main.audit_log WHERE actor<>'system:update' AND action NOT IN ('update.check_intent','update.check_result') ORDER BY seq DESC LIMIT 1").Scan(&action) != nil {
 			return tenancy.ErrUnavailable
 		}
 		var plain bool
@@ -193,7 +197,8 @@ func (o consoleOrder) seal(v *vault.Vault, id, token string, pw vault.Secret) ([
 }
 
 // WithConsoleOrder returns false only while admission is known not to have
-// started. Once the continuation runs any failure requires offline inspection.
+// started: before the continuation, or when it reports ErrNotAdmitted. Any
+// other failure once the continuation runs requires offline inspection.
 func WithConsoleOrder(ctx context.Context, cfg Config, clk clock.Clock, version, id, cold string, packet []byte,
 	run func(string, LocalConversion, string, func(splitrecovery.Plan) (vault.Secret, error)) error) (bool, error) {
 	bad := tenancy.ErrUnavailable
@@ -234,19 +239,27 @@ func WithConsoleOrder(ctx context.Context, cfg Config, clk clock.Clock, version,
 		return p.InstallationID == o.Installation && p.AdminID == o.Admin && p.ServerVersion == version && p.TenantName == o.Name &&
 			p.H0 == o.Head && p.ProjectionSHA256 == o.Projection && p.DeadlineMS == deadline.UnixMilli() && clk.Now().Before(deadline)
 	}
+	// Refuse an expired order before the cold copy is written. A copy
+	// left behind by a later refusal is the installer's to inspect.
 	if r.review(ctx, token, deadline, func(p splitrecovery.Plan) error {
 		if !matches(p) {
 			return bad
 		}
 		return nil
-	}) != nil ||
+	}) != nil || ctx.Err() != nil || !clk.Now().Before(deadline) ||
 		CopyStoppedTenantSource(ctx, cfg, cold) != nil || !clk.Now().Before(deadline) {
 		return false, bad
 	}
-	return true, run(o.Installation, c, token, func(p splitrecovery.Plan) (vault.Secret, error) {
+	err = run(o.Installation, c, token, func(p splitrecovery.Plan) (vault.Secret, error) {
 		if !matches(p) {
 			return vault.Secret{}, bad
 		}
 		return vault.NewSecret(raw[4+n+o.TokenBytes:]), nil
 	})
+	// Only a refusal known to precede admission restores single operation.
+	// Anything else, including success, has crossed or may have crossed it.
+	if err != nil && errors.Is(err, ErrNotAdmitted) && !errors.Is(err, errAdmissionUnknown) {
+		return false, bad
+	}
+	return true, err
 }

@@ -22,7 +22,8 @@ func CheckSplitLocalDefaults(ctx context.Context, tx *sql.Tx) error {
 }
 
 func inactiveSeeds(ctx context.Context, tx *sql.Tx, role string) bool {
-	if !inactiveCheck(ctx, tx, inactiveCommonSeeds) || !inactiveCheck(ctx, tx, inactiveSchedulerSeeds) {
+	if !inactiveCheck(ctx, tx, inactiveCommonSeeds) || !inactiveCheck(ctx, tx, inactiveSchedulerSeeds) ||
+		!splitGuideSeed(ctx, tx, role) {
 		return false
 	}
 	if role != "tenant" && (!inactiveCheck(ctx, tx, inactivePlatformSeeds) || !inactiveUpdates(ctx, tx, role)) {
@@ -39,6 +40,33 @@ func inactiveSeeds(ctx context.Context, tx *sql.Tx, role string) bool {
 		FROM main.device_address_policy WHERE singleton=1`, inactiveDeviceDigest)
 }
 
+// The first browser login automatically opens the guide. Only that exact
+// observation can accompany the original database into the tenant. The new
+// platform still starts with the untouched row.
+func splitGuideSeed(ctx context.Context, tx *sql.Tx, role string) bool {
+	const pristine = `SELECT EXISTS(SELECT 1 FROM main.setup_guide WHERE id=1 AND fresh=1 AND shown=0 AND step='welcome'
+		AND steps_json='{}' AND version=0 AND finished=0 AND updated_by IS NULL AND updated_ms IS NULL)
+		AND NOT EXISTS(SELECT 1 FROM main.audit_log WHERE action='setup_guide.changed')`
+	if inactiveCheck(ctx, tx, pristine) {
+		return true
+	}
+	if role == "platform" {
+		return false
+	}
+	const shown = `SELECT EXISTS(SELECT 1 FROM main.setup_guide g
+		JOIN main.audit_log e ON e.action='setup_guide.changed' AND e.actor=g.updated_by
+		JOIN main.audit_log b ON b.seq=e.seq-1
+		WHERE g.id=1 AND g.fresh=1 AND g.shown=1 AND g.step='welcome' AND g.steps_json=?1
+		AND g.version=1 AND g.finished=0 AND typeof(g.updated_ms)='integer'
+		AND g.updated_ms BETWEEN b.ts_ms AND e.ts_ms AND e.detail=?2
+		AND e.object_type='setup_guide' AND e.object_id='installation' AND e.outcome='ok')
+		AND (SELECT count(*) FROM main.audit_log WHERE action='setup_guide.changed')=1`
+	const steps = `{"administrator":"untouched","dns":"untouched","notifications":"untouched","platform":"untouched","policies":"untouched","review":"untouched","signin":"untouched","sources":"untouched","targets":"untouched","welcome":"untouched"}`
+	return inactiveCheck(ctx, tx, shown, steps, splitGuideShown)
+}
+
+const splitGuideShown = `{"action":"show","current_step":"welcome","state":"untouched","step":"welcome","version":1}`
+
 // inactiveInventory already requires exactly one row per singleton. Never
 // coalesce nullable history into the unused value or parse arbitrary settings.
 const inactiveCommonSeeds = `SELECT EXISTS(SELECT 1 FROM main.heartbeat_settings
@@ -47,8 +75,6 @@ const inactiveCommonSeeds = `SELECT EXISTS(SELECT 1 FROM main.heartbeat_settings
 	AND result='' AND cause='' AND http_status=0 AND private_addresses='[]' AND private_addresses_pending=0)
 	AND EXISTS(SELECT 1 FROM main.metrics_access WHERE id=1 AND token_hash IS NULL
 		AND include_certificate_names=0 AND changed_ms IS NULL)
-	AND EXISTS(SELECT 1 FROM main.setup_guide WHERE id=1 AND fresh=1 AND shown=0 AND step='welcome'
-		AND steps_json='{}' AND version=0 AND finished=0 AND updated_by IS NULL AND updated_ms IS NULL)
 	AND EXISTS(SELECT 1 FROM main.access_policy WHERE singleton=1 AND revision=1 AND requests_disabled=0
 		AND grants_disabled=0 AND adoption_disabled=0 AND unassigned_disabled=0 AND windows_destinations_disabled=0)
 	AND EXISTS(SELECT 1 FROM main.mcp_settings WHERE singleton=1 AND mcp_enabled=0

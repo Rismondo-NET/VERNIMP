@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"path"
 	"strconv"
 	"time"
 
@@ -40,6 +41,15 @@ func serviceMainPID(ctx context.Context) (int, error) {
 		return 0, errTenantPeer
 	}
 	return pid, nil
+}
+
+// retainDeclined renames within tenantBackupRoot, which only root writes,
+// and never replaces an existing entry.
+func (h linuxHost) retainDeclined(from, to string) error {
+	if path.Dir(from) != tenantBackupRoot || path.Dir(to) != tenantBackupRoot {
+		return errTenantLayout
+	}
+	return h.renameNoReplace(from, to)
 }
 
 func (h linuxHost) consoleOrder(ctx context.Context, id string, service owner, ready func([]byte) error) error {

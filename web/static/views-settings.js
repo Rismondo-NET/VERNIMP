@@ -427,7 +427,7 @@
     single_admin_required: ['This conversion requires a single account, an enabled local administrator.', 'Keep using this installation in single mode if other accounts are present.'],
     other_sessions: ['Other sessions are signed in.', 'Sign out the other sessions, then check again.'],
     sign_in_again: ['Your sign-in is too old for this change.', 'Sign out and sign back in without optional confirmations, then check again.'],
-    update_check_required: ['Update history isn’t ready for conversion.', 'Finish any pending update and wait for a successful automatic check. If this persists, keep this server in single mode.'],
+    update_check_required: ['Update history isn’t ready for conversion.', 'Finish any pending update, then use Check for updates in Platform updates. If this persists, keep this server in single mode.'],
     maintenance_pending: ['Jobs or updates are still pending.', 'Let them finish, then check again.'],
     credentials_unsupported: ['Directory sign-in or other unsupported credentials are in use.', 'Keep the combined installation.'],
     history_unsupported: ['Some history can’t be carried over.', 'Stay combined.'],
@@ -439,7 +439,6 @@
   const conversionHeading = (actions = '') => settingsTitle('tenants', 'Convert this combined installation to tenants.', actions);
   const checkAgain = html`<button type="button" data-action="reload-view">Check again</button>`;
   let pendingConversion;
-  let conversionAccepted = false;
   const conversionView = {
     async load() {
       const session = V.app.session;
@@ -447,17 +446,14 @@
       if (pendingConversion) await pendingConversion.catch(() => {});
       if (session !== V.app.session || token !== V.current.token || !V.ui.canConvertTenants())
         throw new Error('Reload the console to check your access.');
-      // After an accepted request the service is going offline. Never ask again.
-      if (conversionAccepted) return { accepted: true };
       const result = await load('tenantConversion');
       if (typeof result?.ready !== 'boolean' || typeof result.reason !== 'string' ||
           result.ready !== (result.reason === 'ready') || (!result.ready && !Object.hasOwn(CONVERSION_STEPS, result.reason)))
         throw new Error('The conversion check returned an incomplete answer. Check again.');
-      return { accepted: false, ready: result.ready, reason: result.reason };
+      return { ready: result.ready, reason: result.reason };
     },
-    render({ accepted, ready, reason }) {
+    render({ ready, reason }) {
       if (!V.ui.canConvertTenants()) return '';
-      if (accepted) return html`<div class="tenant-registry">${conversionHeading()}${conversionResult('accepted')}</div>`;
       const body = ready
         ? html`<p role="status">This installation can be converted.</p>
           <ul>
@@ -513,7 +509,6 @@
             const answer = await pendingConversion;
             if (answer?.state === 'accepted') {
               outcome = 'accepted';
-              conversionAccepted = true;
             }
           } catch (error) {
             if (error.status === 409) outcome = Object.hasOwn(CONVERSION_STEPS, error.conversionReason) ? error.conversionReason : 'conflict';

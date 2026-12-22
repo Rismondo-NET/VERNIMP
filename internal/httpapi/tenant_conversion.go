@@ -33,6 +33,9 @@ func (s *Server) convertTenant(c *call) (int, any, error) {
 			return failed(errBadRequest)
 		}
 		if s.TenantConversion != nil {
+			if reason := s.TenantConversion(ctx, c.user, c.token, source(c.r), "", vault.Secret{}); reason != "ready" {
+				return 409, map[string]string{"error": "Conversion unavailable.", "reason": reason}, nil
+			}
 			if err := s.reauthenticate(c, secretField{value: vault.NewSecret(in.Password.value.Reveal())}); err != nil {
 				return failed(err)
 			}

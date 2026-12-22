@@ -85,6 +85,27 @@ type tenantConsoleHost interface {
 	// tenantConvert runs the conversion as the service account with order on
 	// standard input and returns its standard output on exit status zero.
 	tenantConvert(ctx context.Context, id string, order []byte) (string, error)
+	// retainDeclined renames a declined attempt's cold-copy directory to its
+	// sibling name without replacing anything already there.
+	retainDeclined(from, to string) error
+}
+
+// declinedPrefix names the kept cold copy of an attempt vernimpd declined
+// before it acted. Only such a name may hold data in tenantBackupRoot ahead
+// of a new attempt; a cold copy under the bare identifier is the trace of an
+// attempt with an unknown outcome and still blocks every retry.
+const declinedPrefix = "declined-"
+
+func declinedCopy(name string) bool {
+	id, ok := strings.CutPrefix(name, declinedPrefix)
+	return ok && consoleID(id)
+}
+
+// retainedServiceDir accepts the kept cold copy of a declined attempt: a
+// private directory of the service account, whatever it holds.
+func retainedServiceDir(h tenantHost, dir string, service owner) bool {
+	st, err := h.inspect(dir)
+	return err == nil && st.mode.IsDir() && st.mode&fs.ModeSymlink == 0 && st.owner == service && chmodBits(st.mode) == 0o700
 }
 
 // tenantConsoleLaunchArgs is the only command that starts a console conversion.
@@ -256,8 +277,10 @@ func (c *command) localLayout(h tenantHost, service owner, create bool) error {
 		return err
 	}
 	if err := rootDir(h, tenantBackupRoot, shared, service, create, func(name string) bool {
-		// Only the empty cold-copy directory of an earlier, safely ended attempt.
-		return consoleID(name) && emptyServiceDir(h, tenantBackupRoot+"/"+name, service)
+		// Only the empty cold-copy directory of an earlier, safely ended
+		// attempt, or the kept cold copy of a declined one.
+		return consoleID(name) && emptyServiceDir(h, tenantBackupRoot+"/"+name, service) ||
+			declinedCopy(name) && retainedServiceDir(h, tenantBackupRoot+"/"+name, service)
 	}); err != nil {
 		return err
 	}
@@ -466,10 +489,17 @@ func (c *command) tenantConsole(ctx context.Context, i systemInfo, id string) (e
 	case err == nil && result == tenantConverted:
 	case err == nil && result == tenantDeclined:
 		// vernimpd refused before it acted. The empty layout stays for the
-		// next attempt; only the empty cold-copy directory goes.
-		_ = h.removeEmptyDir(cold)
+		// next attempt. An empty cold-copy directory goes; one vernimpd had
+		// begun to fill is kept, never removed, under its declined name.
+		kept, keepErr := c.keepDeclinedCopy(h, service, cold, id)
 		if c.restoreCombined(ctx, h, original) != nil {
 			return errors.New("the service declined the tenant conversion, but restoring the combined service failed; inspect the units")
+		}
+		switch {
+		case keepErr != nil:
+			return fmt.Errorf("the service declined the tenant conversion; the combined service was restored, but its partial cold copy at %s could not be set aside and blocks the next attempt; inspect it", cold)
+		case kept != "":
+			return fmt.Errorf("the service declined the tenant conversion; the combined service was restored. Its partial cold copy was kept at %s; remove it once it is no longer needed", kept)
 		}
 		return errors.New("the service declined the tenant conversion; the combined service was restored")
 	default:
@@ -483,6 +513,28 @@ func (c *command) tenantConsole(ctx context.Context, i systemInfo, id string) (e
 	}
 	c.say("Tenant conversion complete. The supervisor is enabled and starting.\n")
 	return nil
+}
+
+// keepDeclinedCopy removes the cold-copy directory of a declined attempt if
+// it is empty. Otherwise it renames it, unchanged, to its declined name, so
+// the next attempt can tell it from the trace of an unknown outcome. It never
+// deletes data and returns the kept path, or "" when nothing was left.
+func (c *command) keepDeclinedCopy(h tenantConsoleHost, service owner, cold, id string) (string, error) {
+	if h.removeEmptyDir(cold) == nil {
+		return "", nil
+	}
+	if _, err := h.inspect(cold); errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	// The copy must still be the private directory this attempt created.
+	if !retainedServiceDir(h, cold, service) {
+		return "", errTenantLayout
+	}
+	kept := tenantBackupRoot + "/" + declinedPrefix + id
+	if h.retainDeclined(cold, kept) != nil || !retainedServiceDir(h, kept, service) {
+		return "", errTenantWrite
+	}
+	return kept, nil
 }
 
 // prepareConsoleCopy checks the provisioned layout again with the service

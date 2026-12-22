@@ -2,8 +2,8 @@ package store
 
 import "testing"
 
-// Synthetic automatic checks around regular sign-ins. Only the successful
-// system:update pair is part of the profile.
+// Synthetic automatic checks around regular sign-ins. Each successful
+// check must have a matching intent from the same actor.
 func TestSplitUsedLocalUpdaterChecks(t *testing.T) {
 	f := splitBootstrapOnly(t, open(t))
 	in, out, last := usedSplitEvents()
@@ -27,7 +27,8 @@ func TestSplitUsedLocalUpdaterChecks(t *testing.T) {
 		{"failed", []splitLoginEvent{in, out, last, intent, check("update.check_result", splitUpdaterActor, "failed", `{"cause":""}`)}, ErrConflict},
 		{"cause", []splitLoginEvent{in, out, last, intent, check("update.check_result", splitUpdaterActor, "ok", `{"cause":"update_check_failed"}`)}, ErrConflict},
 		{"manual", []splitLoginEvent{in, out, last, check("update.check_intent", splitAdminNamed, "ok", "{}"),
-			check("update.check_result", splitAdminNamed, "ok", `{"cause":""}`)}, ErrConflict},
+			check("update.check_result", splitAdminNamed, "ok", `{"cause":""}`)}, nil},
+		{"wrong checker", []splitLoginEvent{in, out, last, intent, check("update.check_result", splitAdminNamed, "ok", `{"cause":""}`)}, ErrConflict},
 		{"policy", []splitLoginEvent{in, out, last, check("update.policy", splitUpdaterActor, "ok", "{}")}, ErrConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

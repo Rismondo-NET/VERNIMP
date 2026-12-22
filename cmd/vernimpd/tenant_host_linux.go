@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -70,7 +72,7 @@ func (a serviceAuthority) convertTenantLocal(ctx context.Context, config string,
 	opt := options(nil)
 	remaining := conversion.Deadline.Sub(opt.Clock.Now())
 	if remaining <= 0 {
-		return errTenantChild
+		return fmt.Errorf("%w: %w", errTenantChild, app.ErrNotAdmitted)
 	}
 	scope, cancel := clock.WithTimeout(ctx, remaining)
 	defer cancel()
@@ -105,8 +107,15 @@ func (a serviceAuthority) convertTenantLocal(ctx context.Context, config string,
 		}
 		return password, nil
 	}
-	if launch.ProvisionAndConvert(scope, cfg, opt, conversion, token, checkedConfirm, start, retain) != nil ||
-		!staged() || launch.CheckFirst(scope, cfg, opt.Clock) != nil || scope.Err() != nil || !staged() ||
+	if err := launch.ProvisionAndConvert(scope, cfg, opt, conversion, token, checkedConfirm, start, retain); err != nil {
+		// Only a proven pre-admission refusal may leave the
+		// combined installation to be restored. Everything else is unknown.
+		if errors.Is(err, app.ErrNotAdmitted) {
+			return fmt.Errorf("%w: %w", errTenantChild, app.ErrNotAdmitted)
+		}
+		return errTenantChild
+	}
+	if !staged() || launch.CheckFirst(scope, cfg, opt.Clock) != nil || scope.Err() != nil || !staged() ||
 		a.root.Rename(supervisorNext, supervisorReady) != nil || !a.sync() || !a.current(supervisorReady) || !a.matches(supervisorReady, launch) {
 		return errTenantChild
 	}
