@@ -45,6 +45,10 @@ func (*Adapter) Manifest() adapters.Manifest {
 		}}},
 		{Kind: workerchan.RDSRoleBinding, Description: "Remote Desktop deployment role: RDWebAccess, RDRedirector, or RDPublishing (Windows Server 2019, build 17763, or later)", Params: []string{"role"}, EndpointOptional: true},
 		{Kind: workerchan.HTTPSysAppBinding, Description: "Existing HTTP.sys certificate registration of another application (Windows Server 2019, build 17763, or later)", Params: []string{"address", "port", "app_id"}},
+		{Kind: workerchan.SQLServerBinding, Description: "SQL Server instance (Windows Server 2019, build 17763, or later)", Params: []string{"instance"}, OwnConsumer: true},
+		{Kind: workerchan.ManagementServiceBinding, Description: "IIS Management Service for Web Deploy and remote administration (Windows Server 2019, build 17763, or later)", Params: []string{}},
+		{Kind: workerchan.FederationProxyBinding, Description: "Web Application Proxy: TLS certificate for AD FS sign-in (Windows Server 2019, build 17763, or later)", Params: []string{}},
+		{Kind: workerchan.ReportingServicesBinding, Description: "SQL Server Reporting Services or Power BI Report Server (Windows Server 2019, build 17763, or later)", Params: []string{"instance"}},
 		storeKind(),
 	}
 	for _, profile := range []struct{ kind, description string }{
@@ -99,6 +103,9 @@ func (*Adapter) Manifest() adapters.Manifest {
 func (*Adapter) PreviousStillServedCause(b adapters.Binding) string {
 	if b.Kind == "rdgw" {
 		return cause.GatewayRestartNeeded
+	}
+	if workerchan.NeedsServiceRestart(b.Kind) {
+		return cause.ServiceRestartNeeded
 	}
 	return ""
 }
@@ -155,6 +162,9 @@ func serviceProtocol(b adapters.Binding) (string, error) {
 }
 
 func (*Adapter) ProbeProtocol(b adapters.Binding, port int) (string, error) {
+	if b.Kind == workerchan.SQLServerBinding {
+		return "tds", nil // SQL Server starts TLS inside its own protocol
+	}
 	protocol, err := serviceProtocol(b)
 	if err != nil || protocol == "" {
 		return "", err
@@ -332,11 +342,12 @@ func (a *Adapter) Plan(ctx context.Context, t adapters.Target, r adapters.Reques
 				}
 				p, err := planPlaces(r, b, inv, managed)
 				p.ObjectExists = managed
-				return p, err
+				return a.withServiceEffects(ctx, t, p, b, err)
 			}
 		}
 	}
-	return planSelections(r, b, inv)
+	p, err := planSelections(r, b, inv)
+	return a.withServiceEffects(ctx, t, p, b, err)
 }
 
 func planSelections(r adapters.Request, bindings []adapters.Binding, inv adapters.Inventory) (adapters.Plan, error) {

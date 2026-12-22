@@ -33,11 +33,16 @@ try {
     try {
         $journal = Open-WorkerJournal $directory
         foreach ($line in @(Get-WorkerLdapsInitStatus $journal)) { Write-Host $line }
-        foreach ($intent in @(Get-WorkerServiceIntents $journal)) {
+        foreach ($intent in @(Get-WorkerServiceIntents $journal -Kind service)) {
+            Write-Host 'Service, unfinished certificate change:'
+            foreach ($line in @(Get-WorkerServiceHoldLines $intent)) { Write-Host ('  ' + $line) }
+            Write-Host 'The next start of the agent or the next delivery checks again. To release it after your own check, run Clear-WorkerHold.ps1 -ServiceChange.'
+        }
+        foreach ($intent in @(Get-WorkerServiceIntents $journal -Kind app)) {
             Write-Host ('HTTP.sys application, unfinished certificate change: ' + (Format-WorkerServiceIntent $intent))
             Write-Host 'The next read or delivery settles it if the port is otherwise unchanged. If not, check netsh http show sslcert and run Clear-WorkerHold.ps1 -HttpSysApp.'
         }
-    } catch { Write-Host 'The journal cannot be read, so whether a first LDAPS setup or an HTTP.sys application change is unfinished is unknown. Do not delete it.' }
+    } catch { Write-Host 'The journal cannot be read, so whether a first LDAPS setup or a change of an HTTP.sys application or a service is unfinished is unknown. Do not delete it.' }
     Write-Host ('Public key SHA-256: ' + $state.public_key)
     $path = Join-Path $directory 'worker.log'
     if ([IO.File]::Exists($path)) {

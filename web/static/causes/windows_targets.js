@@ -29,6 +29,34 @@
     binding_http_sys_app_not_applied: "HTTP.sys does not show the requested change",
     binding_http_sys_app_unsettled: "An earlier change on this port is unfinished",
     binding_http_sys_extended_changed: "Extended HTTP.sys settings changed with the certificate",
+    binding_service_payload_required: "This Windows service needs Windows worker payload 1.1.41 or later",
+    binding_service_set_failed: "The service configuration did not take the new certificate",
+    binding_service_restored: "The service did not run with the new certificate, and the previous one was restored",
+    binding_service_down: "The service does not run",
+    binding_service_dependents: "A service that depends on the restarted one did not start again",
+    binding_service_stop_uncertain: "A service is stopped, and it is unknown whether the agent stopped it",
+    binding_service_stop_refused: "A service did not stop, and the previous certificate is in place",
+    binding_service_changed: "Somebody else changed the certificate settings of the service",
+    binding_service_unreadable: "The configuration of the service cannot be read completely",
+    binding_service_not_restored: "The previous certificate could not be put back",
+    binding_service_blocked: "The previous certificate has to come back, and the agent may not write on this host",
+    binding_service_restart_left: "The service may still run with another certificate",
+    binding_service_unfinished: "A certificate change of the service was interrupted",
+    binding_service_too_many: "The service has more bindings than the agent can read",
+    binding_sql_topology_unknown: "It is unknown whether this SQL Server instance belongs to a cluster",
+    binding_service_key: "The service account cannot read the private key",
+    binding_service_identity: "The service has no identity of its own",
+    binding_service_key_type: "The service cannot use the key of this certificate",
+    binding_sql_instance_missing: "SQL Server has no instance with this name",
+    binding_sql_clustered: "This SQL Server instance belongs to a failover cluster",
+    binding_service_unbound: "The service has no certificate binding yet",
+    binding_service_copies_differ: "The service uses more than one certificate",
+    binding_service_shared_port: "The port may not belong to this service alone",
+    binding_service_settings_changed: "Settings of the service registration changed",
+    binding_report_server_missing: "The host has no report server with this name",
+    binding_management_service_missing: "The IIS Management Service is not installed",
+    binding_federation_unavailable: "Web Application Proxy does not answer",
+    binding_certificate_names: "The certificate lacks a name of the service",
     binding_sstp_unavailable: "The RRAS SSTP configuration is unavailable",
     binding_sstp_selection_uncertain: "RRAS and HTTP.sys report different SSTP selections",
     binding_sstp_shared_port: "The port 443 registrations do not match the selected SSTP owner",
@@ -46,6 +74,13 @@
   // consent), the next step says what has to change first and no Retry is offered. The delivery can
   // be started again once that is done.
   const fixed = (text) => ({ retry: false, step: () => ({ text }) });
+  // The agent holds the change until the service shows a state the agent knows again.
+  // It names the services that ran before the change and did not run when it checked.
+  const held = (text) => ({ retry: false, step: (c) => {
+    const left = String(c?.evidence?.hostDetail || '').split('+').filter(Boolean).join(', ');
+    const start = left ? ` These services ran before the change and did not run when the agent checked: ${left}. Start them in this order before you release the change.` : '';
+    return { text: `${text}${start} Then start the agent service again or deliver again: the agent checks once more. Status-Worker.ps1 on the host shows both states, and Clear-WorkerHold.ps1 -ServiceChange releases the change without that check.` };
+  } });
   // Pairs, not an object literal: the label table above is the one list of codes (internal/cause checks it).
   const steps = Object.fromEntries([
     ['worker_role_consent_required', fixed('Nothing was changed. Open Hosts, choose the computer and review Windows service roles. Wait for the agent to confirm before retrying.')],
@@ -86,6 +121,31 @@
     ['binding_http_sys_app_reserved', fixed('Nothing was changed. Use the binding type of the role that owns this registration.')],
     ['binding_http_sys_app_unsettled', fixed('Nothing further was written. Compare netsh http show sslcert on the host and repair the port, or run Clear-WorkerHold.ps1 -HttpSysApp there after checking. Then read the binding again.')],
     ['binding_http_sys_extended_changed', fixed('The new certificate is in place. Compare the settings of the registrations on this port with netsh http show sslcert and restore them. Then release the hold on the host with Clear-WorkerHold.ps1, with -HttpSysApp for an HTTP.sys application.')],
+    ['binding_service_payload_required', fixed('Nothing was changed. Update the agent on this host, wait for it to check in, then deliver again.')],
+    ['binding_service_restored', fixed('The service runs with the previous certificate. Read the event log of the service on the host to find out why it refused the new one. A new delivery restarts the service again.')],
+    ['binding_service_down', held('Start the service on the host now. Its event log says why it does not run. If it does not start with the selected certificate, select the previous one.')],
+    ['binding_service_dependents', held('Start the stopped service on the host. The restarted service itself runs.')],
+    ['binding_service_stop_uncertain', held('Check the stopped service on the host and start it. If it does not start, set the previous certificate and start it again.')],
+    ['binding_service_stop_refused', fixed('The service runs with the previous certificate. Check on the host which service does not stop or is paused, then deliver again. Or remove the restart role and restart the service yourself.')],
+    ['binding_service_changed', held('The agent wrote nothing more. Check the certificate of the service on the host and set the one you want.')],
+    ['binding_service_unreadable', held('The agent wrote nothing more. Check on the host that the service and its management interface answer.')],
+    ['binding_service_not_restored', held('Set the certificate of the service on the host now, with its own configuration tool.')],
+    ['binding_service_blocked', held('Check the mode of this host, its service roles and a local block. The agent continues when it may write again. If the host is to stay as it is, set the certificate of the service on the host yourself.')],
+    ['binding_service_restart_left', held('Restart the service on the host at a suitable time and do not change its network settings after that. Nothing proves that it uses the selected certificate: it was not restarted, or somebody changed its network settings after its last start.')],
+    ['binding_service_too_many', fixed('Nothing was changed. Change the certificate on the host with the configuration tool of the service.')],
+    ['binding_sql_topology_unknown', fixed('Nothing was changed. Open Hosts, remove the role Restart SQL Server and deliver again. Then restart the instance yourself.')],
+    ['binding_service_identity', fixed('Nothing was changed. Run sc.exe sidtype with the name of the service and unrestricted on the host, restart the service, then deliver again.')],
+    ['binding_service_key_type', fixed('Nothing was changed. Choose a certificate with an RSA key for this service. If this one has an RSA key already, renew it and deliver the new version.')],
+    ['binding_sql_instance_missing', fixed('Nothing was changed. Compare the instance name with SQL Server Configuration Manager. Upper and lower case count.')],
+    ['binding_sql_clustered', fixed('Nothing was changed. Set the certificate of a clustered instance with SQL Server Configuration Manager on the cluster.')],
+    ['binding_service_unbound', fixed('Nothing was changed. Create the first certificate binding with the configuration tool of the service, then read the binding again.')],
+    ['binding_service_copies_differ', fixed('Nothing was changed. Select one certificate for all bindings of the service with its own configuration tool, then read the binding again.')],
+    ['binding_service_shared_port', fixed('Nothing was changed. Compare netsh http show sslcert and netsh http show urlacl on the host. Give the service a port of its own, or change its certificate with its own configuration tool.')],
+    ['binding_service_settings_changed', held('Compare netsh http show sslcert on the host with the intended settings and restore them.')],
+    ['binding_report_server_missing', fixed('Nothing was changed. Compare the name with Report Server Configuration Manager.')],
+    ['binding_management_service_missing', fixed('Nothing was changed. Install the service on the host, or remove this binding.')],
+    ['binding_federation_unavailable', fixed('Nothing was changed. Check on the host that the role is installed and its services run, then deliver again.')],
+    ['binding_certificate_names', fixed('Nothing was changed. Renew the certificate with every name that the service uses, then deliver the new version.')],
     ['binding_iis_payload_required', fixed('Nothing was changed. Update the agent on this host, then deliver again.')],
   ]);
 

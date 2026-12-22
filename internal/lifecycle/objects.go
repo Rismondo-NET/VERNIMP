@@ -1316,7 +1316,7 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 			return b, causes.With(conflictf("%v", err), why.Code, why.Evidence)
 		}
 	}
-	if err := checkPlaceCertificateNames(adapter, place, cert); err != nil {
+	if err := checkPlaceCertificate(adapter, place, cert); err != nil {
 		return b, err
 	}
 	if kind.EndpointFromTarget && len(in.Endpoints) != 0 {
@@ -1381,6 +1381,15 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 				if key := checker.BindingOverlap(place, other); key != "" {
 					return conflictf("%s is already paired on this host (binding %s)", key, binding.ID)
 				}
+			}
+		}
+		beside, err := store.ListConsumerBindings(ctx, q, consumer.ID)
+		if err != nil {
+			return err
+		}
+		for _, binding := range beside {
+			if other, _ := adapter.Manifest().BindingKind(binding.Kind); kind.OwnConsumer || other.OwnConsumer {
+				return refusal(conflictf, causes.BindingNeedsOwnConsumer, nil)
 			}
 		}
 		return nil

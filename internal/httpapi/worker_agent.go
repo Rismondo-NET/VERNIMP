@@ -75,6 +75,16 @@ func workerAgentPoll(r *http.Request) (workerchan.AgentPoll, error) {
 		}
 		p.WindowsRoleReport = report
 	}
+	if v := r.Header.Values(workerchan.ServiceWindowsRolesHeader); len(v) != 0 {
+		if len(v) != 1 {
+			return p, workerchan.ErrInvalid
+		}
+		report, err := workerchan.AddServiceWindowsRoles(p.WindowsRoleReport, v[0])
+		if err != nil {
+			return p, err
+		}
+		p.WindowsRoleReport = report
+	}
 	dns := r.Header.Values("Vernimp-Worker-DNS")
 	if len(dns) != 0 {
 		if len(dns) != 1 || dns[0] != "1" {

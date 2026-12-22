@@ -1,5 +1,7 @@
 package cause
 
+import "strings"
+
 // Codes carried by Windows worker operation reports.
 const (
 	AgentArtifactUnavailable                  = "artifact_unavailable"
@@ -113,6 +115,33 @@ var agentFailureSentences = map[string]string{
 	"binding_http_sys_app_not_applied":        "HTTP.sys does not show exactly the requested change on this port. Compare all registrations of the port with netsh http show sslcert before retrying.",
 	"binding_http_sys_app_unsettled":          "An earlier change on this port is unfinished, and the port does not show the registrations recorded before it. Compare netsh http show sslcert on the host and repair the port, or run Clear-WorkerHold.ps1 -HttpSysApp there after checking. Then read the binding again.",
 	"binding_http_sys_extended_changed":       "HTTP.sys has the new certificate, but extended settings of a registration on this port, such as HTTP/2 limits, are different or could not be read back. Compare netsh http show sslcert with the intended settings and restore them. Then release the hold on the host with Clear-WorkerHold.ps1, with -HttpSysApp for an HTTP.sys application.",
+	"binding_service_set_failed":              "The change did not complete. The configuration of the service shows the same state as before. Check the service on the host before retrying.",
+	"binding_service_restored":                "The service did not keep running with the new certificate. The agent put the previous selection back, and the service runs. Check the event log of the service before retrying.",
+	"binding_service_down":                    "The service does not run. Check the event log on the host and start the service now. If it does not start with the selected certificate, select the previous one.",
+	"binding_service_dependents":              "The service runs, but a service that depends on it did not start again. Start that service on the host now.",
+	"binding_service_stop_uncertain":          "A certificate change was interrupted while the agent stopped a service. The service is stopped, and the agent does not know who stopped it, so it does not start it. Check it on the host and start it.",
+	"binding_service_stop_refused":            "The service, or one that depends on it, did not stop or was not in a state to be restarted. The previous selection is in place, and nothing that ran before is left stopped. Check these services on the host, then deliver again.",
+	"binding_service_changed":                 "The configuration of the service is not the one that the agent read or wrote. Somebody else changed it, so the agent does not change it. Check the certificate of the service on the host.",
+	"binding_service_unreadable":              "The agent cannot read the complete configuration of the service, so it does not know which certificate is in use and does not change it. Check on the host that the service and its management interface answer.",
+	"binding_service_not_restored":            "The change did not complete, and the agent could not put the previous state back. Set the certificate of the service with its own configuration tool now.",
+	"binding_service_blocked":                 "A certificate change was interrupted. The previous certificate has to be selected again, and the agent is not allowed to write on this host now. It continues when the host is in deliver mode, has the role for this service and has no local block.",
+	"binding_service_restart_left":            "The agent cannot prove that the service runs with the selected certificate. Somebody may have changed its network settings after its last start. Restart the service on the host, then the agent.",
+	"binding_service_unfinished":              "A certificate change of this service was interrupted. The agent settles it at its next start, or with the next delivery.",
+	"binding_service_too_many":                "The service has more bindings than the agent reads completely, so it changes nothing. Change the certificate with the configuration tool of the service.",
+	"binding_sql_topology_unknown":            "The agent cannot tell whether this SQL Server instance belongs to a failover cluster or an availability group, so it must not restart it. Nothing was changed. Remove the role Restart SQL Server from this host, deliver again, and restart the instance yourself.",
+	"binding_service_key":                     "The account of the service could not be given read access to the private key. Check the logon account of the service.",
+	"binding_service_identity":                "This Windows service has no identity of its own, so read access to the private key would go to an account that other services can use too. Give the service its own identity on the host with sc.exe sidtype <service> unrestricted, restart it and deliver again.",
+	ServiceKeyType:                            "This service needs an RSA key that is stored in the older Windows key provider, and this certificate has another key. Choose a certificate with an RSA key. If this one has an RSA key already, renew it and deliver the new version: the agent then stores the key in the form that the service needs.",
+	"binding_sql_instance_missing":            "SQL Server has no instance with this name on the host. Compare the instance name with SQL Server Configuration Manager.",
+	"binding_sql_clustered":                   "This SQL Server instance belongs to a failover cluster. Set its certificate with SQL Server Configuration Manager.",
+	"binding_service_unbound":                 "The service has no certificate binding yet. Create the first one on the host with the configuration tool of the service, then read the binding again.",
+	"binding_service_copies_differ":           "The service and HTTP.sys do not name the same certificate everywhere. Select one certificate for all bindings of the service with its own configuration tool, then read the binding again.",
+	"binding_service_shared_port":             "The agent cannot show that this address and port belong to this service alone. IIS, another Windows role or another program has a registration or a URL reservation there. Compare netsh http show sslcert and netsh http show urlacl on the host.",
+	"binding_service_settings_changed":        "The certificate is in place, but settings of the HTTP.sys registration of the service, such as client certificates or TLS limits, are different from before the change or could not be read back. Compare netsh http show sslcert on the host with the intended settings and restore them.",
+	"binding_report_server_missing":           "The host has no report server with this name, or it has more than one version of it. Compare the name with Report Server Configuration Manager.",
+	"binding_management_service_missing":      "The IIS Management Service is not installed on this host.",
+	"binding_federation_unavailable":          "Web Application Proxy is not installed on this host, or its commands do not answer. Check that its services run.",
+	"binding_certificate_names":               "The certificate lacks a host name that the service uses now. Renew it with every name of the service, then deliver the new version.",
 	AgentArtifactUnavailable:                  "The Windows agent could not download the certificate. Check the worker connection and artifact response, then retry the delivery to get a new artifact lease.",
 	AgentBindingCertificateMissingOrAmbiguous: "The selected certificate is missing or ambiguous. Check the selected thumbprint against LocalMachine\\My. Restore the matching certificate or correct the selection on the host.",
 	AgentBindingClearRequiresOperator:         "Clearing the Windows certificate selection requires an administrator. Check the binding and restore its previous unbound state on the host if that is still the intended selection. Then inspect the host again.",
@@ -186,6 +215,10 @@ func init() {
 			s := sentence
 			if restore, _ := c.Evidence["restore"].(bool); restore {
 				s = "The worker could not restore the previous certificate. " + s
+			}
+			// The agent sends names with these reasons only.
+			if names := text(c.Evidence, "hostDetail"); names != "" && strings.HasPrefix(code, "binding_service_") {
+				s += " These services ran before the change and did not run when the agent checked: " + strings.ReplaceAll(names, "+", ", ") + ". Start them in this order before you release the change on the host."
 			}
 			if held, _ := c.Evidence["held"].(bool); held {
 				s += heldWords

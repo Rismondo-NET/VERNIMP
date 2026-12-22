@@ -13,6 +13,12 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 )
 
+const (
+	tdsRequest   = "\x12\x01\x00\x1a\x00\x00\x00\x00" + "\x00\x00\x0b\x00\x06\x01\x00\x11\x00\x01\xff" + "\x00\x00\x00\x00\x00\x00\x01"
+	tdsReplyHead = "\x04\x01\x00\x1a\x00\x00\x01\x00" + "\x00\x00\x0b\x00\x06\x01\x00\x11\x00\x01\xff" + "\x10\x00\x03\xe8\x00\x00"
+	tdsEncryptOn = tdsReplyHead + "\x01"
+)
+
 const sslRequest = "\x00\x00\x00\x08\x04\xd2\x16\x2f"
 
 func TestProtocolPrefaces(t *testing.T) {
@@ -27,6 +33,15 @@ func TestProtocolPrefaces(t *testing.T) {
 		{"postgresql without TLS", "postgresql_starttls", []string{"N"}, sslRequest, false},
 		{"postgresql error message", "postgresql_starttls", []string{"E private detail"}, sslRequest, false},
 		{"postgresql closes", "postgresql_starttls", nil, sslRequest, false},
+		{"sql server accepts", "tds", []string{tdsEncryptOn}, tdsRequest, true},
+		{"sql server requires", "tds", []string{tdsReplyHead + "\x03"}, tdsRequest, true},
+		{"sql server without TLS", "tds", []string{tdsReplyHead + "\x02"}, tdsRequest, false},
+		{"sql server login only", "tds", []string{tdsReplyHead + "\x00"}, tdsRequest, false},
+		{"sql server cut short", "tds", []string{tdsEncryptOn[:20]}, tdsRequest, false},
+		{"sql server offset outside", "tds", []string{"\x04\x01\x00\x0e\x00\x00\x01\x00\x01\x00\x40\x00\x01\xff"}, tdsRequest, false},
+		{"sql server empty packet", "tds", []string{"\x04\x01\x00\x08\x00\x00\x01\x00"}, tdsRequest, false},
+		{"sql server another protocol", "tds", []string{"HTTP/1.1 400 private detail\r\n\r\n"}, tdsRequest, false},
+		{"sql server closes", "tds", nil, tdsRequest, false},
 		{"ftp accepts", "ftp_starttls", []string{"220 ready\r\n", "234 go\r\n"}, "AUTH TLS\r\n", true},
 		{"ftp long greeting", "ftp_starttls", []string{"220-hello\r\n welcome\r\n220 ready\r\n", "234\r\n"}, "AUTH TLS\r\n", true},
 		{"ftp refuses", "ftp_starttls", []string{"220 ready\r\n", "530 private detail\r\n"}, "AUTH TLS\r\n", false},
@@ -64,6 +79,7 @@ func TestProbeObservesTheCertificateAfterThePreface(t *testing.T) {
 	for protocol, steps := range map[string][][2]string{
 		"postgresql_starttls": {{"", sslRequest}, {"S", ""}},
 		"ftp_starttls":        {{"220 ready\r\n", "AUTH TLS\r\n"}, {"234 go\r\n", ""}},
+		"tds":                 {{"", tdsRequest}, {tdsEncryptOn, ""}},
 	} {
 		t.Run(protocol, func(t *testing.T) {
 			l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -86,6 +102,9 @@ func TestProbeObservesTheCertificateAfterThePreface(t *testing.T) {
 						if _, err := io.ReadFull(conn, make([]byte, len(step[1]))); err != nil {
 							return err
 						}
+					}
+					if protocol == "tds" {
+						conn = wrapTDS(conn) // the same framing in both directions
 					}
 					return tls.Server(conn, &tls.Config{Certificates: source.TLS.Certificates}).HandshakeContext(t.Context())
 				}()

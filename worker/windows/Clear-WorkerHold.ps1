@@ -7,8 +7,10 @@
 # withdraws the local consent to a first setup.
 # With -HttpSysApp it closes instead the record of an unfinished certificate change of an HTTP.sys
 # application. It changes nothing in HTTP.sys and nothing but the agent's own journal.
+# With -ServiceChange it does the same for a held certificate change of SQL Server, a report server,
+# the IIS Management Service or Web Application Proxy. It changes nothing in the service.
 [CmdletBinding()]
-param([switch] $LdapsSetup, [switch] $HttpSysApp)
+param([switch] $LdapsSetup, [switch] $HttpSysApp, [switch] $ServiceChange)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 . "$PSScriptRoot/Windows.ps1"
@@ -16,7 +18,7 @@ Set-StrictMode -Version 3
 . "$PSScriptRoot/Wire.ps1"
 . "$PSScriptRoot/State.ps1"
 try { Assert-WorkerRuntime; Assert-WorkerAdmin } catch { Write-Host $_.Exception.Message; exit 1 }
-if ($LdapsSetup -and $HttpSysApp) { Write-Host 'Use either -LdapsSetup or -HttpSysApp.'; exit 1 }
+if (@(@($LdapsSetup, $HttpSysApp, $ServiceChange) | Where-Object { $_ }).Count -gt 1) { Write-Host 'Use only one of -LdapsSetup, -HttpSysApp and -ServiceChange.'; exit 1 }
 try {
     $directory = Get-WorkerDirectory
     $serviceInstalled = $null -ne (Get-WorkerLocalService 'VERNIMPAgent')
@@ -35,6 +37,12 @@ try {
             Read-Host 'Type CLEAR to close these records and allow changes there again'
         })
         if ($closed.Count -gt 0) { Write-Host ('Closed: ' + ($closed -join ', ')) }
+    } elseif ($ServiceChange) {
+        $closed = @(Clear-WorkerHttpSysAppIntents $context -Service {
+            Write-Host 'Before closing: check with the configuration tool of each service above that it has the certificate you want everywhere, and that the service runs.'
+            Read-Host 'Type CLEAR to close these records and allow changes there again'
+        })
+        if ($closed.Count -gt 0) { Write-Host ('Closed: ' + ($closed -join ', ')) }
     } else {
         $released = @(Clear-WorkerIisHolds $context {
             Write-Host 'Before releasing: check netsh http show sslcert and the IIS bindings of each address and port above.'
@@ -45,7 +53,7 @@ try {
 } catch {
     $text = Get-WorkerEventText $_.Exception.Message
     if ($text -ne '') { Write-Host $text }
-    elseif ($LdapsSetup -or $HttpSysApp) { Write-Host 'Nothing was closed: the protected worker state is missing, unreadable or unsafe.' }
+    elseif ($LdapsSetup -or $HttpSysApp -or $ServiceChange) { Write-Host 'Nothing was closed: the protected worker state is missing, unreadable or unsafe.' }
     else { Write-Host 'No hold was released: the protected worker state is missing, unreadable or unsafe.' }
     exit 1
 }

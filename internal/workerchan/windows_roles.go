@@ -12,13 +12,13 @@ import (
 
 // One canonical representation for the poll header, the comparison on save
 // and the audit log. Empty retains local policy. "-" explicitly grants none.
-var windowsRoleNames = []string{HTTPSysAppBinding, "iis", "ldaps", "rdgw", "rdp_listener", "rds_role", "sstp", "winrm_https"}
+var windowsRoleNames = append([]string{HTTPSysAppBinding, "iis", "ldaps", "rdgw", "rdp_listener", "rds_role", "sstp", "winrm_https"}, serviceRoles()...)
 
 func validWindowsRoles(value string) bool {
 	if value == "-" {
 		return true
 	}
-	if value == "" || len(value) > 96 {
+	if value == "" || len(value) > 256 {
 		return false
 	}
 	prev := ""
@@ -50,14 +50,12 @@ func AddExtraWindowsRoles(report, extra string) (string, error) {
 // rolesForPayload leaves out the roles that the polling agent does not know.
 // It would refuse the whole answer for one of them.
 func (h Host) rolesForPayload() string {
-	if h.supportsHTTPSysApp() {
-		return h.WindowsRoles
-	}
-	rest, found := strings.CutPrefix(h.WindowsRoles, HTTPSysAppBinding)
-	if found && rest == "" {
+	roles := strings.Split(h.WindowsRoles, "+")
+	known := slices.DeleteFunc(roles, func(role string) bool { return !h.knowsRole(role) })
+	if len(known) == 0 {
 		return "-"
 	}
-	return strings.TrimPrefix(rest, "+")
+	return strings.Join(known, "+")
 }
 
 func validRoleReport(p AgentPoll) bool {
@@ -86,9 +84,13 @@ func (h Host) allowsWindowsRole(kind string) bool {
 		return false
 	}
 	if h.WindowsRoles == "" {
-		// The host's own rules apply. Say no early where it reported them.
+		// The host's own rules apply. Say no early where it reported them. They
+		// never allow a service with a selection of its own: only the console does.
+		if consoleRole(kind) {
+			return false
+		}
 		_, local, reported := strings.Cut(h.WindowsRoleReport, ":")
-		return kind != HTTPSysAppBinding || !reported || slices.Contains(strings.Split(local, "+"), kind)
+		return rolePayload(kind) == "" || !reported || slices.Contains(strings.Split(local, "+"), kind)
 	}
 	return h.roleCapable() && validWindowsRoles(h.WindowsRoles) && slices.Contains(strings.Split(h.WindowsRoles, "+"), kind)
 }
@@ -107,6 +109,17 @@ func (h Host) allowsWindowsBinding(kind string, params map[string]string) bool {
 		return h.allowsWindowsRole("rdp_listener")
 	}
 	return true
+}
+
+// AddedWindowsRoles is what the new list of roles allows beyond the saved one.
+// Roles that only the host's own rules allowed count as added: the first save
+// puts the console in charge of them.
+func (h Host) AddedWindowsRoles(roles string) ([]string, error) {
+	if h.Linux != nil || !validWindowsRoles(roles) {
+		return nil, ErrInvalid
+	}
+	saved := append(strings.Split(h.WindowsRoles, "+"), "-")
+	return slices.DeleteFunc(strings.Split(roles, "+"), func(role string) bool { return slices.Contains(saved, role) }), nil
 }
 
 // SetWindowsRoles changes only the service selectors. It neither enables
@@ -128,7 +141,7 @@ func (c *Channel) SetWindowsRoles(ctx context.Context, actor, id, roles, previou
 		// or a downgrade prevents the agent from accepting a new selection.
 		revoke := roles == "-" && h.WindowsRoles != "" && h.Linux == nil
 		if !h.active(c.Clock.Now()) || h.ConnectionID == "" || h.Mode != ModeDeliver || (!h.roleCapable() && !revoke) ||
-			(slices.Contains(strings.Split(roles, "+"), HTTPSysAppBinding) && !h.supportsHTTPSysApp()) ||
+			slices.ContainsFunc(strings.Split(roles, "+"), func(role string) bool { return !h.knowsRole(role) }) ||
 			h.WindowsRoles != previous || h.WindowsRoleReport != report || roles == previous {
 			return ErrConflict
 		}

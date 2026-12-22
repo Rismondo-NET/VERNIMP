@@ -45,10 +45,11 @@ function Invoke-WorkerFastParallelSuite {
 
     # Binary takeover starts a fresh Windows PowerShell for each scenario.
     # On a four-core runner it can take longer than all other files combined.
+    # The third shard keeps the matrices of ServiceTargets apart from the rest.
     $weights = Get-WorkerTestShardWeights
     if ($cpuCount -ge 4) {
         $weights['Binary-Takeover.Tests.ps1'] = ($weights.Values | Measure-Object -Sum).Sum
-        foreach ($plan in $shellPlans) { $plan.PureShards = [Math]::Max(2, $plan.PureShards) }
+        foreach ($plan in $shellPlans) { $plan.PureShards = [Math]::Max(3, $plan.PureShards) }
     }
 
     # Keep per-shard TEMP paths short so legacy Windows PowerShell 5.1 / csc.exe
@@ -125,7 +126,8 @@ function Invoke-WorkerFastParallelSuite {
             }
         }
 
-        $deadlineMs = 600000
+        # A hang guard only. GitHub runs all shards of both shells on four cores.
+        $deadlineMs = 1080000
         foreach ($job in $jobs) {
             $remaining = [Math]::Max(1, $deadlineMs - [int]$suiteWatch.ElapsedMilliseconds)
             if (!$job.Process.WaitForExit($remaining)) {

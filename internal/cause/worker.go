@@ -25,9 +25,23 @@ const (
 // HTTPSysAppPayloadRequired: the host's agent does not know this binding kind yet.
 const HTTPSysAppPayloadRequired = "binding_http_sys_app_payload_required"
 
+const (
+	// ServiceTargetPayloadRequired is the same for the services with a
+	// certificate selection of their own.
+	ServiceTargetPayloadRequired = "binding_service_payload_required"
+	// ServiceKeyType: the service cannot use the key of the certificate. The
+	// server says it at a pairing, the agent for an installed key.
+	ServiceKeyType = "binding_service_key_type"
+	// ServiceRestartNeeded: the service has the new selection and reads it
+	// only when it starts.
+	ServiceRestartNeeded = "service_restart_needed"
+)
+
 func init() {
 	registerFixedSentences(map[string]string{
 		HTTPSysAppPayloadRequired: "Certificates of other HTTP.sys applications require Windows worker payload 1.1.40 or later. Update the agent and wait for the host to poll before retrying.",
+
+		ServiceTargetPayloadRequired: "This Windows service requires Windows worker payload 1.1.41 or later. Update the agent and wait for the host to poll before retrying.",
 
 		HostSuspended:       "The restore suspended this worker; an administrator must compare its key fingerprint and reinstate it.",
 		HostIdentityExpired: "Deliveries are waiting because the worker identity expired; enroll and confirm the host again.",
@@ -61,6 +75,9 @@ func init() {
 		WorkerRefusedByHost: func(c Cause, _ bool) string {
 			ev := c.Evidence
 			return refusalSentence(ev)
+		},
+		ServiceRestartNeeded: func(Cause, bool) string {
+			return "The new certificate is selected, and the service still serves the previous one. It reads the selection only when it starts. Restart the service at a suitable time, then retry the check. To let the agent restart it on the next delivery, allow the restart under Windows service roles of the host."
 		},
 		GatewayRestartNeeded: func(c Cause, _ bool) string {
 			ev := c.Evidence

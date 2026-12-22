@@ -15,7 +15,7 @@
 
   const providerLabels = { personal_store: 'Machine personal store', iis: 'IIS', http_sys: 'HTTP.sys', rdgw: 'RD Gateway',
     rdp_listener: 'RDP listener', winrm_https: 'WinRM HTTPS', sstp: 'SSTP', ldaps: 'LDAPS', rds_role: 'RDS deployment roles',
-    http_sys_app: 'HTTP.sys application', tomcat: 'Tomcat snapshot', exchange: 'Exchange', adfs: 'AD FS' };
+    http_sys_app: 'HTTP.sys application', reporting_services: 'Report server', sql_server: 'SQL Server', sql_server_restart: 'Restart SQL Server', wmsvc: 'IIS Management Service', wap: 'Web Application Proxy', tomcat: 'Tomcat snapshot', exchange: 'Exchange', adfs: 'AD FS' };
   // The Windows service catalogue: a name, and how its certificate is renewed. The keys are the ones
   // the agent reports (worker/windows/Services.ps1). iis: the site's own IIS binding carries it.
   const throughIIS = 'Renews with the IIS binding of the same site.';
@@ -23,18 +23,18 @@
   const catalogue = {
     iis_ftp: ['IIS FTP', storeThen('select it under FTP SSL Settings in IIS Manager.')],
     iis_ccs: ['IIS central certificate store', 'Detected only. IIS reads these certificates as files from a share. Replace the file there.'],
-    wmsvc: ['IIS Management Service', storeThen('select it under Management Service in IIS Manager and restart that service.')],
+    wmsvc: ['IIS Management Service', 'Renews with a binding for the management service.'],
     wsus: ['WSUS', throughIIS],
     mecm: ['Configuration Manager site system', throughIIS],
     rd_web: ['RD Web Access', throughIIS],
     adcs_web: ['AD CS web services', throughIIS],
     storefront: ['Citrix StoreFront', throughIIS],
-    reporting_services: ['SQL Server Reporting Services', storeThen('select it in Report Server Configuration Manager.')],
-    wap: ['Web Application Proxy', storeThen('assign it with the Web Application Proxy cmdlets on every proxy server.')],
+    reporting_services: ['SQL Server Reporting Services', 'Renews with a binding for this report server.'],
+    wap: ['Web Application Proxy', 'The sign-in certificate renews with a binding for Web Application Proxy on every proxy server. Published applications keep their own selection: assign the new certificate with Set-WebApplicationProxyApplication.'],
     direct_access: ['DirectAccess (IP-HTTPS)', storeThen('select it in the Remote Access Management console.')],
     http_sys_app: ['HTTP.sys application', 'Renews with a binding for this registration. If the application sets its certificate again when it starts, change it there too.'],
     nps: ['Network Policy Server', storeThen('select it in the EAP settings of each network policy and restart the service.')],
-    sql_server: ['SQL Server', storeThen('select it in SQL Server Configuration Manager, let the service account read its key and restart the instance.')],
+    sql_server: ['SQL Server', 'Renews with a binding for this instance. The instance serves the new certificate after a restart.'],
     hyperv_replica: ['Hyper-V Replica', storeThen('select it in the replication settings of the host and of each replicated machine.')],
     smb_quic: ['SMB over QUIC', storeThen('map it to the server name with Set-SmbServerCertificateMapping.')],
     ikev2: ['Routing and Remote Access (IKEv2)', 'Detected only. The agent does not read which certificate IKEv2 uses. Check it on the host.'],
@@ -61,7 +61,7 @@
     const rows = discovery.services.flatMap((s) => {
       const service = html`${catalogueLabel(s.service)}${states[s.state] && html`<small>${states[s.state]}</small>`}`;
       const renewal = catalogue[s.service]?.[1] || 'Detected only.';
-      const setup = (u) => s.service === 'http_sys_app' && u.fingerprint && serviceActions(h, { ...u, provider: s.service }, services);
+      const setup = (u) => V.model.CATALOGUE_KINDS.includes(s.service) && u.fingerprint && serviceActions(h, { ...u, provider: s.service }, services);
       if (!s.uses?.length) return [{ at: Infinity, cells: [service, html`<span class="muted">No location reported</span>`, html`<span class="muted">Unknown</span>`, html`<span class="muted">Not reported</span>`, renewal] }];
       return s.uses.map((u) => {
         const expiry = u.not_after ? ui.expiryState(u.not_after) : null;
@@ -75,10 +75,17 @@
         ${table(['Service', 'Location', 'Certificate', fit('Expires'), 'Renewal'], rows.map((r) => r.cells), 'Other services with certificates')}`
         : html`<p>The agent found none of the other services it knows.</p>`}`;
   }
-  const roleKeys = ['http_sys_app', 'iis', 'ldaps', 'rdgw', 'rdp_listener', 'rds_role', 'sstp', 'winrm_https'];
-  // The agent has to know a role before it can be allowed. Older scripts do not know this one.
-  const knowsRole = (h, k) => k !== 'http_sys_app' || (/^\d+\.\d+\.\d+$/.test(h.windows_payload_version || '') &&
-    h.windows_payload_version.localeCompare('1.1.40', 'en', { numeric: true }) >= 0);
+  const roleKeys = ['http_sys_app', 'iis', 'ldaps', 'rdgw', 'rdp_listener', 'rds_role', 'reporting_services', 'sql_server', 'sql_server_restart', 'sstp', 'wap', 'winrm_https', 'wmsvc'];
+  // A restart is allowed separately from the change of the certificate. What it does to users is said where it is chosen.
+  const restartNotes = { sql_server_restart: 'Lets the agent restart the instance after it changed the certificate. Every connection to its databases ends.' };
+  // The agent has to know a role before it can be allowed. Older agents do not know these.
+  const roleVersions = { wap: '1.1.41', http_sys_app: '1.1.40', reporting_services: '1.1.41', sql_server: '1.1.41', sql_server_restart: '1.1.41', wmsvc: '1.1.41' };
+  // The settings on the computer never allow these. The agent refuses them without a choice made here.
+  const consoleOnly = roleKeys.filter((k) => roleVersions[k] === '1.1.41' && !restartNotes[k]);
+  const newServices = (h) => consoleOnly.filter((k) => !knowsRole(h, k)).map((k) => providerLabels[k]).join(', ');
+  const knowsRole = (h, k) => !roleVersions[k] || (/^\d+\.\d+\.\d+$/.test(h.windows_payload_version || '') &&
+    h.windows_payload_version.localeCompare(roleVersions[k], 'en', { numeric: true }) >= 0);
+  V.windowsRoleName = (k) => providerLabels[k];
   const roleNames = (value) => roleKeys.filter((k) => value?.split('+').includes(k)).map((k) => providerLabels[k]).join(', ') || 'None';
   const destinationLabels = (p) => ({
     inherit: `Use ${p.groupId ? 'group default · ' + p.groupName : 'system default'} (${(p.groupChoice || p.default) === 'host' ? 'suggestions allowed' : 'console administrator chooses'})`,
@@ -167,8 +174,9 @@
         : may('manage') && current && !api.isSample() && html`<details class="destination" id="host-service-roles">
           <summary>Edit service roles</summary>
           <fieldset><legend>Allow certificate changes on ${h.hostname}</legend>
-          ${roleKeys.filter((k) => knowsRole(h, k)).map((k) => html`<label class="check"><input type="checkbox" name="service-role" value="${k}" ${selected.includes(k) && html`checked`} /><span>${providerLabels[k]}</span></label>`)}
-          <p>Shared SSTP bindings and RD Web Access also need IIS. RD Redirector also needs RDP listener.${!knowsRole(h, 'http_sys_app') && ' HTTP.sys applications need Windows agent 1.1.40 or later.'}</p>
+          ${roleKeys.filter((k) => knowsRole(h, k)).map((k) => html`<label class="${restartNotes[k] ? 'check dependent' : 'check'}"><input type="checkbox" name="service-role" value="${k}" ${selected.includes(k) && html`checked`} /><span>${providerLabels[k]}${restartNotes[k] && html`<small>${restartNotes[k]}</small>`}</span></label>`)}
+          <p>Shared SSTP bindings and RD Web Access also need IIS. RD Redirector also needs RDP listener.${!knowsRole(h, 'http_sys_app') && ' HTTP.sys applications need Windows agent 1.1.40 or later.'}${newServices(h) && ` These need Windows agent 1.1.41 or later: ${newServices(h)}.`}</p>
+          ${knowsRole(h, 'sql_server') && html`<p>Only this selection can allow ${consoleOnly.map((k) => providerLabels[k]).join(', ')}. The local settings of the computer never do.</p>`}
           <p>Uncheck a service to stop future changes. Installed certificates stay in place. Store-only delivery is separate.</p>
           ${button('Review changes…', { action: 'review-host-roles', data: { id: h.id } })}
           </fieldset></details>`}`, { id: 'windows-service-roles' });
@@ -179,7 +187,7 @@
     const revoke = el.dataset.revoke === 'all' && h?.windows_roles && h.windows_roles !== '-';
     if (!may('manage') || h?.mode !== 'deliver' || (!revoke && !h.windows_role_report?.includes(':')) || h.linux) return;
     const selected = revoke ? [] : [...el.closest('fieldset').querySelectorAll('input[name="service-role"]:checked')].map((e) => e.value);
-    const roles = roleKeys.filter((k) => selected.includes(k)).join('+') || '-';
+    const roles = roleKeys.filter((k) => selected.includes(k) && (!restartNotes[k] || selected.includes(k.replace(/_restart$/, '')))).join('+') || '-';
     const previous = h.windows_roles || '';
     if (roles === previous) return toast('The selected roles are already saved.');
     const report = h.windows_role_report || '';
@@ -187,7 +195,7 @@
     V.approvals.perform({
       heading: `Change service roles on ${h.hostname}`, confirm: 'Save roles', hasKey: false, noDefault: true,
       subjects: [{ ...named, name: h.hostname, environment: h.environment }], confirmObject: named,
-      question: { action: 'enable_worker_delivery', workerHostId: h.id },
+      question: { action: 'enable_worker_delivery', workerHostId: h.id, windowsRoles: roles },
       body: html`<p>Current selection · ${roleNames(previous || report.split(':')[1])}</p>
         <p>Allow changes to <strong>${roleNames(roles)}</strong></p>
         ${!previous && report.startsWith('local:') && html`<p class="notice">Older agents did not distinguish a local refusal from permission that was never set. Confirm that this computer should accept the selected roles. A local block set with worker 1.1.35 or later still takes priority.</p>`}
@@ -531,11 +539,11 @@
     // A reference is a proposal only. The binding editor validates the service,
     // the certificate and the target. It never trusts a free-form display name.
     const query = new URLSearchParams({ kind: use.provider, place: use.provider });
-    if (!services.length) return linkButton('Add a consumer', `#consumers/new?connection=${encodeURIComponent(h.connection_profile_id)}&${query}`);
-    const options = services.map((c) => linkButton(services.length === 1 ? 'Set up delivery…' : c.name,
-      `#consumers/${encodeURIComponent(c.id)}/bind?${query}`));
+    const free = services.filter((c) => !V.model.consumerConflict(c, { kind: use.provider }));
+    const options = free.length ? free.map((c) => linkButton(free.length === 1 ? 'Set up delivery…' : c.name, `#consumers/${encodeURIComponent(c.id)}/bind?${query}`))
+      : [linkButton('Add a consumer', `#consumers/new?connection=${encodeURIComponent(h.connection_profile_id)}&${query}`)];
     if (review.length) return html`<div>${review}</div><details><summary>Set up another binding…</summary>${options}</details>`;
-    return services.length === 1 ? options[0] : html`<details><summary>Set up delivery…</summary>${options}</details>`;
+    return options.length === 1 ? options[0] : html`<details><summary>Set up delivery…</summary>${options}</details>`;
   }
 
   const MODE = {
@@ -1237,7 +1245,18 @@
         if (!m || !portOK(m[4]) || !(m[3] ? hostNameOK(address) : ipOK(address))) return;
         return { params: { address, port: m[4], app_id: m[5] }, port: m[4] };
       }
+      case 'sql_server': {
+        const m = /^Instance ([A-Za-z_#][A-Za-z0-9_#$]{0,15})$/.exec(place);
+        // Named instances have no fixed port.
+        return m ? { params: { instance: m[1] }, port: m[1] === 'MSSQLSERVER' ? '1433' : undefined } : undefined;
+      }
+      case 'reporting_services': {
+        // One binding covers every application of the report server.
+        const m = /^([A-Za-z0-9_]{1,64}) [A-Za-z0-9]{1,64} \S.*:(\d{1,5})$/.exec(place);
+        return m ? { params: { instance: m[1] }, port: m[2] } : undefined;
+      }
       case 'sstp': return { params: {}, port: '443' };
+      case 'wmsvc': return { params: {}, port: /^Port (\d{1,5})$/.exec(place)?.[1] };
       case 'rdp_listener': return { params: {} };
     }
   }
@@ -1245,7 +1264,7 @@
   // Delivery options, secret references and key paths don't identify a
   // listener. Never put them into a proposed binding or navigation state.
   function serviceKey({ kind, params = {} }) {
-    const fields = { iis: ['site', 'ip', 'port', 'hostname'], winrm_https: ['address'], rds_role: ['role'], http_sys_app: ['address', 'port', 'app_id'] };
+    const fields = { iis: ['site', 'ip', 'port', 'hostname'], winrm_https: ['address'], rds_role: ['role'], http_sys_app: ['address', 'port', 'app_id'], sql_server: ['instance'], reporting_services: ['instance'] };
     const parts = roleKeys.includes(kind)
       ? (fields[kind] || []).map(k => text(params?.[k]).toLowerCase())
       : [params?.unit || '', certificatePath(params)];
@@ -1286,7 +1305,7 @@
       const { params, fill, reason, port, sni, note } = linuxSuggestion(s, u);
       add(u.kind, label, { params, port }, blocked || reason, false, { service: s.label, fill, sni, note });
     }
-    const apps = catalogueUses(discovery, leaf.fingerprint).filter((u) => u.provider === 'http_sys_app');
+    const apps = catalogueUses(discovery, leaf.fingerprint).filter((u) => V.model.CATALOGUE_KINDS.includes(u.provider));
     for (const use of [...(discovery?.uses || []), ...(linux ? [] : apps)]) {
       if (!apps.includes(use) && !sameFingerprint(use.fingerprint, leaf.fingerprint)) continue;
       // The service list names the same connector with its unit.
@@ -1310,7 +1329,7 @@
         (kind !== 'openclaw_gateway' || linux.openclaw_units?.includes(params.unit)) &&
         (kind !== 'unchecked_unit' || linux.unchecked_units?.includes(params.unit)));
       const keys = linux ? ['unit', 'certificate_path', 'fullchain_path', 'combined_path', 'pkcs12_path']
-        : ['site', 'ip', 'port', 'hostname', 'role', 'address', 'app_id', 'dc_fqdn'];
+        : ['site', 'ip', 'port', 'hostname', 'role', 'address', 'app_id', 'dc_fqdn', 'instance'];
       const safe = Object.fromEntries(keys.filter(k => typeof params?.[k] === 'string').map(k => [k, params[k]]));
       const fields = adapter.binding_kinds?.find(k => k.kind === kind)?.params || [];
       const reason = !allowed ? 'The unit is outside the host’s allowed services.'
@@ -1512,7 +1531,8 @@
           </fieldset>
           ${consumers.length ? html`<div class="field"><label for="adoption-consumer">Consumer on this host</label>
             <select id="adoption-consumer">${consumers.length > 1 && html`<option value="">Choose a consumer…</option>`}
-              ${consumers.map(c => html`<option value="${c.id}">${c.name} · ${c.environment}</option>`)}</select></div>`
+              ${consumers.map(c => html`<option value="${c.id}">${c.name} · ${c.environment}</option>`)}
+              <option value="${ANOTHER_CONSUMER}">Add another consumer…</option></select></div>`
             : html`<p>Add a consumer for this host before setting up bindings.</p>`}
           <div class="field"><label for="adoption-source">Certificate for the selected services</label>
             <select id="adoption-source" aria-describedby="adoption-names"><option value="">Choose a certificate or issuer…</option>
@@ -1537,6 +1557,7 @@
       .filter(n => !/^\d+(?:\.\d+){3}$/.test(n) && hostNameOK(n.replace(/^\*\./, ''))))];
   }
 
+  const ANOTHER_CONSUMER = '+new';
   function bindAdoption(main, data, route) {
     const next = $('#adoption-next', main);
     if (!next || !may('manage') || api.isSample()) return;
@@ -1561,10 +1582,13 @@
         : source.value === 'manual-certificate-new' ? 'VERNIMP prepares a fresh CSR before expiry. You arrange signing and upload the chain each time.'
         : source.value === 'certificate-new' ? 'Review name coverage, proof and renewal before defining a replacement. Issuance is separate.' : '');
       const row = rows.find(r => state.selected.has(r.key));
-      count.textContent = state.selected.size + ' selected · ' + rows.length + ' open' + (row ? ' · Next: ' + row.label : '');
-      next.textContent = !consumer ? 'Add consumer…' : source.value === 'certificate-new' ? 'Compare issuers…'
+      const another = state.consumer === ANOTHER_CONSUMER;
+      const conflict = row && V.model.consumerConflict(localConsumers(data).find(c => c.id === state.consumer), row);
+      count.textContent = state.selected.size + ' selected · ' + rows.length + ' open' + (row ? ' · Next: ' + row.label : '') +
+        (conflict === 'reserved' ? '. This consumer is only for SQL Server. Choose or add another one.' : conflict ? '. SQL Server needs a consumer of its own. Choose or add another one.' : '');
+      next.textContent = !consumer || another ? 'Add consumer…' : source.value === 'certificate-new' ? 'Compare issuers…'
         : source.value === 'manual-certificate-new' ? 'Review manual CSR…' : 'Review next service…';
-      next.disabled = !row || !!consumer && (!consumer.value || !source.value);
+      next.disabled = !row || !!consumer && !another && (!consumer.value || !source.value || !!conflict);
     };
     list.onchange = update;
     update();
@@ -1578,13 +1602,14 @@
     next.onclick = async () => {
       if (!active() || next.disabled || list.hidden) return;
       const row = rows.find(r => state.selected.has(r.key));
-      const id = state.consumer;
+      const another = state.consumer === ANOTHER_CONSUMER;
+      const id = another ? '' : state.consumer;
       const certificate = state.source.startsWith('cert:') ? state.source.slice(5) : '';
       const selected = data.certificates.find(c => c.id === certificate);
       const identity = c => JSON.stringify([c.currentVersion, c.caProfileId, c.environment, c.names, c.keyPolicy]);
       const expected = selected && identity(selected);
       const unchanged = c => c.id === certificate && availableCertificate(c) && identity(c) === expected;
-      const name = !consumer ? 'consumer-new' : certificate ? 'binding-new' : state.source;
+      const name = !id ? 'consumer-new' : certificate ? 'binding-new' : state.source;
       if (!['consumer-new', 'certificate-new', 'manual-certificate-new', 'binding-new'].includes(name)) return;
       const editor = V.views[name];
       list.hidden = true;
@@ -1597,7 +1622,7 @@
         const open = new Set(openServices(fresh).map(r => r.key));
         if (!active() || !fresh.certificates || fresh.profile.id !== data.profile.id || fresh.host.hostname !== data.host.hostname ||
             !open.has(row.key) || (name !== 'binding-new' && [...state.selected].some(key => !open.has(key))) ||
-            (id ? !localConsumers(fresh).some(c => c.id === id) : fresh.services.length) ||
+            (id ? !localConsumers(fresh).some(c => c.id === id && !V.model.consumerConflict(c, row)) : !another && fresh.services.length) ||
             (certificate && !fresh.certificates.some(unchanged)))
           throw new api.ApiError('The inspection, service or selection changed. Reload the host and review the open services again.');
         return fresh;
@@ -1696,8 +1721,10 @@
     if (!supports({ agentPlatform: platform })) return 'Inspection only';
     if (!host.linux && roleKeys.includes(kind) && host.windows_role_report === 'blocked') return 'Blocked on this computer';
     const query = new URLSearchParams({ kind, place: kind });
-    if (!services.length) return html`<a href="#consumers/new?${new URLSearchParams({ connection: profile.id, kind, place: kind })}">Add a consumer…</a>`;
-    return html`${services.map((c) => {
+    const apart = (c) => V.model.consumerConflict(c, { kind });
+    const add = html`<a href="#consumers/new?${new URLSearchParams({ connection: profile.id, kind, place: kind })}">Add a consumer…</a>`;
+    if (services.every(apart)) return add;
+    return html`${services.filter((c) => !apart(c)).map((c) => {
       if (c.paused || c.systemManaged || !supports(c)) return html`<div><a href="#consumers/${encodeURIComponent(c.id)}">${c.name}</a> · ${c.paused ? 'Paused' : 'Unavailable'}</div>`;
       const target = new URLSearchParams({ consumer: c.id, kind, place: kind });
       return html`<details><summary>Set up for ${c.name}…</summary>
@@ -1720,7 +1747,7 @@
       const details = reportedDetails(leaf);
       const discovery = inventory.result.discovery;
       const coverage = discovery?.coverage || {};
-      const expected = h.linux ? ['tomcat'] : ['personal_store', 'http_sys', ...roleKeys.filter((k) => k !== 'http_sys_app'), 'exchange', 'adfs'];
+      const expected = h.linux ? ['tomcat'] : ['personal_store', 'http_sys', ...roleKeys.filter((k) => !roleVersions[k]), 'exchange', 'adfs'];
       const gaps = [...new Set([...expected, ...Object.keys(coverage)])].filter((k) => !['read', 'absent'].includes(coverage[k]));
       const unidentified = discovery?.uses?.filter((u) => !u.fingerprint).length || 0;
       const matches = (fp) => sameFingerprint(fp, leaf.fingerprint);

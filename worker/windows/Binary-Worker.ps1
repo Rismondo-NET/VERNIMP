@@ -311,7 +311,7 @@ try {
                         }
                     }
                 }
-                { $_ -cin @('claim', 'renew', 'poll', 'execute', 'report', 'finish', 'agent_download', 'agent_proof', 'request_certificate') } {
+                { $_ -cin @('claim', 'renew', 'poll', 'settle', 'execute', 'report', 'finish', 'agent_download', 'agent_proof', 'request_certificate') } {
                     if ($null -eq $context) { throw 'control_state' }
                     Assert-WorkerShape $request @('action','budget_ms') @('version','mode','destination','request_tags','proposal','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
                     $maxBudget = if ($request.action -ceq 'agent_download') { 300000 } else { 120000 }
@@ -409,6 +409,8 @@ try {
                             if ($answer.Status -in @(200,204)) {
                                 # Replace on every authenticated poll, including an idle response.
                                 $context.ConsoleRoles = [string]$answer['ConsoleRoles']
+                                $context.ReadOnly = $answer.Mode -cne 'deliver'
+                                $reply.settle = @(Get-WorkerBlockedChanges $journal $context).Count -gt 0
                                 $reply.mode = $answer.Mode
                                 $reply.console_url = $answer.ConsoleUrl
                                 $context.RequestDestinations = ''
@@ -465,6 +467,7 @@ try {
                                 $context.BindingInitialization = $answer['BindingInitialization'] -eq $true
                                 $context.LdapsServedNames = $answer['LdapsServedNames'] -eq $true
                                 $context.LdapsSelectServed = $answer['LdapsSelectServed'] -eq $true
+                                $context.LegacyKey = $answer['LegacyKey'] -eq $true
                                 $context.FailureReason = $answer.FailureReason
                                 $context.FailureDetail = $answer.FailureDetail
                                 $leaseEnd = $sent + $lease.lease_seconds - 2
@@ -485,6 +488,14 @@ try {
                             $remaining = [int][Math]::Floor(1000 * ($leaseEnd - (& $clock.Elapsed)))
                             if ($remaining -le 0 -or (Test-WorkerAgentUpdateBlocked $journal)) { $reply.status = 409; break }
                             $reply.status = Save-BinaryWorkerProof $context $lease ([Math]::Min($budget, $remaining)) $directory
+                        }
+                        'settle' {
+                            # An open change that waited for the mode and the roles of the last poll.
+                            if ($null -ne $lease -or $null -ne $operationLock) { throw 'control_state' }
+                            Assert-WorkerShape $request @('action','budget_ms')
+                            try { $operationLock = Open-WorkerOperationLock $directory } catch { $reply.failure = 'local_maintenance'; break }
+                            try { Resume-WorkerServiceChanges $journal $context } finally { $operationLock.Dispose(); $operationLock = $null }
+                            $reply.held = Get-BinaryWorkerHolds $directory
                         }
                         'execute' {
                             if ($null -eq $lease -or $null -ne $operationLock -or $lease.operation.kind -ceq 'agent_update') { throw 'control_state' }

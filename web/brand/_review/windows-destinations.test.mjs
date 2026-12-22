@@ -151,6 +151,36 @@ test('without a usable inspection every supported service stays available and th
   assert.ok(!missing.calls.some(([name]) => name === 'host'));
 });
 
+test('SQL Server is offered only in a consumer of its own', async () => {
+  const sql = { kind: 'sql_server', description: 'SQL Server instance (Windows Server 2019, build 17763, or later)', agent_platform: 'windows', params: ['instance'], own_consumer: true };
+  const replies = (bindings) => answers({ kinds: [...windowsKinds, sql], detail: activeHost, consumer: { bindings } });
+  const { V } = consoleFor('admin');
+  const empty = await bindingPage(V, replies([]));
+  assert.ok(empty.fields().kind.options.some((o) => o.value === 'sql_server'));
+  assert.match(empty.fields({ certificateId: 'cert', kind: 'sql_server' }).kind.hint.text, /This consumer then takes no other binding/);
+  assert.doesNotMatch(empty.page, /consumer of its own/);
+
+  const shared = await bindingPage(V, replies([{ id: 'b', kind: 'iis' }]));
+  assert.ok(!shared.fields().kind.options.some((o) => o.value === 'sql_server'));
+  assert.ok(shared.fields().kind.options.some((o) => o.value === 'rdgw'), 'the other services are still offered');
+  const add = /href="#consumers\/new\?connection=p&amp;kind=sql_server&amp;place=sql_server[^"]*">Add another consumer</;
+  assert.match(shared.page, /SQL Server is not listed, because it needs a consumer of its own/);
+  assert.match(shared.page, add);
+
+  const view = V.views['binding-new'];
+  const wanted = view.render(shared.data, { kind: 'sql_server', place: 'sql_server', certificate: 'cert' }).text;
+  assert.match(wanted, /SQL Server needs a consumer of its own/);
+  assert.match(wanted, add);
+  assert.match(wanted, /certificate=cert/);
+  assert.doesNotMatch(wanted, /form-host/);
+
+  V.api.call = async (name) => replies([{ id: 'b', kind: 'sql_server' }])[name];
+  const reserved = view.render(await view.load({ id: 'web' }), {}).text;
+  assert.match(reserved, /Web server is only for SQL Server/);
+  assert.match(reserved, /href="#consumers\/new\?connection=p">Add another consumer</);
+  assert.doesNotMatch(reserved, /form-host/);
+});
+
 test('LDAPS starts with the enrolled name even if a link suggests another host', async () => {
   const { V } = consoleFor('admin');
   const detail = inspected({ coverage: { ldaps: 'read' }, uses: [] });

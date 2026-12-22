@@ -4,6 +4,7 @@
 . "$PSScriptRoot/RolesDirectory.ps1"
 . "$PSScriptRoot/RolesRemote.ps1"
 . "$PSScriptRoot/Services.ps1"
+. "$PSScriptRoot/ServiceTargets.ps1"
 . "$PSScriptRoot/Dns.ps1"
 
 function Assert-WorkerRuntime {
@@ -564,17 +565,18 @@ function Get-WorkerLocalService([string] $Name) {
     }
 }
 
-function Get-WorkerAdfsCommand([ValidateSet('Get-AdfsSslCertificate','Get-AdfsCertificate')] [string] $Name) {
+function Get-WorkerAdfsCommand([ValidateSet('Get-AdfsSslCertificate','Get-AdfsCertificate')] [string] $Name) { return (Get-WorkerSystemCommand 'ADFS' $Name) }
+function Get-WorkerSystemCommand([ValidateSet('ADFS','WebApplicationProxy')] [string] $ModuleName, [string] $Name) {
     # Resolve exclusively from the built-in system module. Do not select a
     # command by name on PSModulePath or load a supplied script or snap-in.
-    $base = [IO.Path]::Combine([Environment]::SystemDirectory,'WindowsPowerShell\v1.0\Modules\ADFS')
-    $manifest = [IO.Path]::Combine($base,'ADFS.psd1')
+    $base = [IO.Path]::Combine([Environment]::SystemDirectory,"WindowsPowerShell\v1.0\Modules\$ModuleName")
+    $manifest = [IO.Path]::Combine($base,"$ModuleName.psd1")
     foreach ($path in @($base,$manifest)) {
-        if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw 'unavailable' }
+        if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw 'operation_failed' }
     }
     $module = Import-Module -Name $manifest -Scope Local -PassThru -ErrorAction Stop
-    $cmd = $module.ExportedCmdlets[$Name]
-    if ($module.ModuleBase -ine $base -or $cmd -isnot [Management.Automation.CmdletInfo]) { throw 'unavailable' }
+    $cmd = $module.ExportedCommands[$Name]
+    if ($module.ModuleBase -ine $base -or ($cmd -isnot [Management.Automation.CmdletInfo] -and $cmd -isnot [Management.Automation.FunctionInfo])) { throw 'operation_failed' }
     return $cmd
 }
 function Get-WorkerAdfsSslBindings {
@@ -951,7 +953,13 @@ function Test-WorkerDeliveryKey($Certificate, [string] $Name, [bool] $Machine) {
     if (!$Certificate.HasPrivateKey) { return $false }
     $link = [Vernimp.Windows.DeliveryKey]::ReadLink($Certificate)
     $flags = if ($Machine) { 32 } else { 0 }
-    return ($null -ne $link -and $link.Container -ceq $Name -and $link.Provider -ceq 'Microsoft Software Key Storage Provider' -and $link.Type -eq 0 -and $link.Flags -eq $flags)
+    if ($null -eq $link -or $link.Container -cne $Name -or $link.Flags -ne $flags) { return $false }
+    return (($link.Provider -ceq 'Microsoft Software Key Storage Provider' -and $link.Type -eq 0) -or (Test-WorkerLegacyKeyLink $link))
+}
+function Test-WorkerLegacyKeyLink($Link) {
+    # The classic exchange key that SQL Server needs (DeliveryKey.PersistLegacy).
+    return ($null -ne $Link -and $Link.Provider -ceq [Vernimp.Windows.DeliveryKey]::LegacyProvider -and
+        $Link.Type -eq [Vernimp.Windows.DeliveryKey]::LegacyType -and $Link.KeySpec -eq [Vernimp.Windows.DeliveryKey]::LegacySpec)
 }
 function Find-WorkerInStore($Store, [string] $Fingerprint) {
     $certs = $Store.Certificates
@@ -979,6 +987,8 @@ function Undo-WorkerPfx($Intent, [bool] $Machine = $true, [string] $Personal = '
             try { if ([Vernimp.Windows.DeliveryKey]::HasMarker($cert, $Intent.key)) { $ca.Remove($cert) } }
             finally { $cert.Dispose() }
         }
+        # The journal does not say which provider the import used. The name is unique to it.
+        [void][Vernimp.Windows.DeliveryKey]::DeleteLegacy($Intent.key, $Machine)
         $options = if ($Machine) { [Security.Cryptography.CngKeyOpenOptions]::MachineKey } else { [Security.Cryptography.CngKeyOpenOptions]::None }
         if ([Security.Cryptography.CngKey]::Exists($Intent.key, [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider, $options)) {
             $key = Open-WorkerKey $Intent.key $Machine
@@ -990,13 +1000,15 @@ function Undo-WorkerPfx($Intent, [bool] $Machine = $true, [string] $Personal = '
         if ($null -ne $my) { $my.Dispose() }
     }
 }
-function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, [string] $Fingerprint, [scriptblock] $MayWrite, $Journal, [string] $Id, [bool] $Machine = $true, [string] $Personal = 'My', [string] $Intermediate = 'CA') {
+function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, [string] $Fingerprint, [scriptblock] $MayWrite, $Journal, [string] $Id, [bool] $Machine = $true, [string] $Personal = 'My', [string] $Intermediate = 'CA', [bool] $LegacyKey = $false) {
     if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($Bytes) -ne 'Pfx') { throw 'pfx_type' }
     $temporary = $null; $mine = $null; $my = $null; $ca = $null; $check = $null
     try {
         $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet -bor [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
         $temporary = Open-WorkerPfx $Bytes $Password $flags
         $leaf = Find-WorkerPfxLeaf $temporary $Fingerprint
+        # Only an RSA key can go into the older provider. The service that needs one refuses another key itself.
+        if ($leaf.PublicKey.Oid.Value -cne '1.2.840.113549.1.1.1') { $LegacyKey = $false }
         $issuers = @($temporary | Where-Object { !$_.HasPrivateKey -and $_.Subject -cne $_.Issuer })
         if ($issuers.Count -gt 32) { throw 'pfx_chain_limit' }
         $my = Open-WorkerStore $Personal $true $Machine
@@ -1024,6 +1036,9 @@ function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, 
                 $dacl = [byte[]]::new($sd.BinaryLength); $sd.GetBinaryForm($dacl, 0)
                 $scope = 32
             }
+            $provider = if ($LegacyKey) { [Vernimp.Windows.DeliveryKey]::LegacyProvider } else { 'Microsoft Software Key Storage Provider' }
+            $type = if ($LegacyKey) { [Vernimp.Windows.DeliveryKey]::LegacyType } else { 0 }
+            $spec = if ($LegacyKey) { [Vernimp.Windows.DeliveryKey]::LegacySpec } else { 0 }
             # Put the provider link in the store before creating the key. An
             # interruption before key creation leaves only a recoverable link;
             # once the key exists it already has a certificate pointing to it.
@@ -1044,13 +1059,14 @@ function Install-WorkerPfx([byte[]] $Bytes, [Vernimp.Windows.Secret] $Password, 
             if ($intent.had_leaf -ne ($null -ne $mine)) { throw 'pfx_concurrent_leaf' }
             if ($null -eq $mine) {
                 $mine = [Security.Cryptography.X509Certificates.X509Certificate2]::new($leaf.RawData)
-                [Vernimp.Windows.DeliveryKey]::WriteLink($mine, $intent.key, 'Microsoft Software Key Storage Provider', 0, $scope, 0)
+                [Vernimp.Windows.DeliveryKey]::WriteLink($mine, $intent.key, $provider, $type, $scope, $spec)
                 if (![Vernimp.Windows.DeliveryKey]::AddNew($my, $mine, $null)) { throw 'pfx_concurrent_leaf' }
-            } else { [Vernimp.Windows.DeliveryKey]::WriteLink($mine, $intent.key, 'Microsoft Software Key Storage Provider', 0, $scope, 0) }
+            } else { [Vernimp.Windows.DeliveryKey]::WriteLink($mine, $intent.key, $provider, $type, $scope, $spec) }
             $mine.Dispose(); $mine = $null
             $my.Dispose(); $my = $null
             & $MayWrite
-            [Vernimp.Windows.DeliveryKey]::Persist($leaf, $intent.key, $Machine, $dacl)
+            if ($LegacyKey) { [Vernimp.Windows.DeliveryKey]::PersistLegacy($leaf, $intent.key, $Machine, $dacl) }
+            else { [Vernimp.Windows.DeliveryKey]::Persist($leaf, $intent.key, $Machine, $dacl) }
             & $MayWrite
             $my = Open-WorkerStore $Personal $false $Machine
             $check = Find-WorkerInStore $my $Fingerprint
@@ -1155,6 +1171,7 @@ function Get-WorkerBindingHash($Binding, [ref] $Shared, $Certificates = @(), $In
         'sstp' { return ,(Get-WorkerSstpHash $Binding.params $Certificates) }
         'rds_role' { return ,(Get-WorkerRdsHash $Binding.params.role) }
         'http_sys_app' { return ,(Get-WorkerHttpSysAppHash $Binding.params) }
+        { Test-WorkerServiceTarget $_ } { return ,(Get-WorkerServiceHash $Binding) }
         'iis' {
             $manager = Open-WorkerIis
             try {
@@ -1178,7 +1195,7 @@ function Get-WorkerBindingHash($Binding, [ref] $Shared, $Certificates = @(), $In
     }
     throw 'binding_unknown'
 }
-function Grant-WorkerRdpKeyFileRead([string] $Path, [scriptblock] $MayWrite) {
+function Grant-WorkerRdpKeyFileRead([string] $Path, [scriptblock] $MayWrite, [string] $Sid = 'S-1-5-20') {
     try { $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
     catch {
         if (Test-WorkerNotThere $_) { throw 'binding_rdp_key_file' }
@@ -1190,16 +1207,16 @@ function Grant-WorkerRdpKeyFileRead([string] $Path, [scriptblock] $MayWrite) {
         if (Test-WorkerNotThere $_) { throw 'binding_rdp_key_acl_read_not_found' }
         throw
     }
-    $networkService = [Security.Principal.SecurityIdentifier]::new('S-1-5-20')
+    $reader = [Security.Principal.SecurityIdentifier]::new($Sid)
     $read = [int][Security.AccessControl.FileSystemRights]::Read
     $alreadyReadable = $false
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
-        if ($rule.IdentityReference -ne $networkService) { continue }
+        if ($rule.IdentityReference -ne $reader) { continue }
         if ($rule.AccessControlType -eq 'Deny' -and ($rule.FileSystemRights -band $read)) { throw 'binding_rdp_key_access_denied' }
         if ($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band $read) -eq $read) { $alreadyReadable = $true }
     }
     if ($alreadyReadable) { return }
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($networkService, 'Read', 'Allow'))
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($reader, 'Read', 'Allow'))
     & $MayWrite
     try { Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop }
     catch {
@@ -1218,6 +1235,10 @@ function Grant-WorkerRdpKeyRead($Certificate, [scriptblock] $MayWrite) {
     # customized account rather than granting access to an assumed identity.
     $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='TermService'" -OperationTimeoutSec 8
     if ($null -eq $service -or $service.StartName -notin @('NT AUTHORITY\NetworkService','NT AUTHORITY\Network Service')) { throw 'binding_rdp_custom_account' }
+    Grant-WorkerKeyRead $Certificate 'S-1-5-20' $MayWrite
+}
+function Grant-WorkerKeyRead($Certificate, [string] $Sid, [scriptblock] $MayWrite) { Grant-WorkerRdpKeyFileRead (Get-WorkerKeyFile $Certificate) $MayWrite $Sid }
+function Get-WorkerKeyFile($Certificate) {
     $key = $null
     try {
         $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
@@ -1232,8 +1253,7 @@ function Grant-WorkerRdpKeyRead($Certificate, [scriptblock] $MayWrite) {
             $directory = 'Microsoft\Crypto\RSA\MachineKeys'
             $name = $info.UniqueKeyContainerName
         } else { throw 'binding_rdp_key_provider' }
-        $path = Get-WorkerRdpKeyPath $directory $name
-        Grant-WorkerRdpKeyFileRead $path $MayWrite
+        return Get-WorkerRdpKeyPath $directory $name
     } finally { if ($null -ne $key) { $key.Dispose() } }
 }
 function Test-WorkerOtherIisBinding($Site, $Binding, $Params, $Target) {

@@ -397,6 +397,12 @@
       field?.focus();
       return;
     }
+    if (kind && V.model.consumerConflict(consumer, { kind })) {
+      error.hidden = false;
+      error.textContent = 'SQL Server needs a consumer of its own. Add another one for this host under Consumers, then come back and choose it here.';
+      error.focus();
+      return;
+    }
     admin.saving = true;
     trigger.disabled = true;
     try {

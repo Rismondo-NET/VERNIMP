@@ -12,6 +12,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -20,6 +21,13 @@ func init() {
 }
 
 type revisionAdapter struct{ consumerTestAdapter }
+
+func (revisionAdapter) CheckPlaceKey(_ adapters.Binding, key pki.KeyPolicy) error {
+	if key != pki.RSA3072 {
+		return errors.New("unusable key")
+	}
+	return nil
+}
 
 func (revisionAdapter) CheckPlaceNames(_ adapters.Binding, _ string, names []string) error {
 	if !slices.Contains(names, "old.example.test") {
@@ -57,7 +65,7 @@ func TestCertificateRevisionPreservesOriginalAndRejectsStaleReview(t *testing.T)
 		t.Helper()
 		plan, id, err := admin.ReviseCertificate(ctx, original.ID, draft, "")
 		r.must(err)
-		if id != "" || len(plan.Review) != 64 || plan.IssuerEnvironment != "production" || plan.PreviousIssuerEnvironment != "staging" || len(plan.Bindings) != 1 || !plan.Bindings[0].Production || !plan.Bindings[0].NameProblem {
+		if id != "" || len(plan.Review) != 64 || plan.IssuerEnvironment != "production" || plan.PreviousIssuerEnvironment != "staging" || len(plan.Bindings) != 1 || !plan.Bindings[0].Production || !plan.Bindings[0].NameProblem || !plan.Bindings[0].KeyProblem {
 			t.Fatalf("preview: %+v", plan)
 		}
 		return plan

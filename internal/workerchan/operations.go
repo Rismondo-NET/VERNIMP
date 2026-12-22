@@ -461,6 +461,8 @@ type Lease struct {
 	CertificateDetails bool
 	// LinuxServices is offered only to a Linux host, for the same inspection.
 	LinuxServices bool
+	// LegacyKey is offered only with an import (see LegacyKeyFeature).
+	LegacyKey bool
 	// LDAPSServedNames is offered only for a standalone preflight.
 	LDAPSServedNames bool
 	// BindingInitialization: this lease is a preflight_binding or an
@@ -839,6 +841,9 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		out.BindingPasswords = c.linuxBindingPasswords(ctx, tx, h, o)
 		var td, sid any
 		if o.Kind == ImportPFX {
+			if out.LegacyKey, err = needsLegacyKey(ctx, tx, r.delivery); err != nil {
+				return err
+			}
 			out.ArtifactToken, err = secret()
 			if err != nil {
 				return err

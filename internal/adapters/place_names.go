@@ -1,6 +1,10 @@
 package adapters
 
-import "crypto/x509"
+import (
+	"crypto/x509"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+)
 
 // PlaceNameCheck refuses a pairing whose place cannot be served under the
 // names involved, before anything is sent to the target. It reads and writes
@@ -12,6 +16,13 @@ import "crypto/x509"
 // empty target or nil names prove nothing either way.
 type PlaceNameCheck interface {
 	CheckPlaceNames(b Binding, target string, names []string) error
+}
+
+// PlaceKeyCheck is implemented by an adapter with places that cannot use every
+// key type. The policy is fixed for all versions of a certificate, so a pairing
+// that is allowed here stays deliverable at every renewal.
+type PlaceKeyCheck interface {
+	CheckPlaceKey(b Binding, key pki.KeyPolicy) error
 }
 
 // LeafNames are the DNS names a TLS client matches the leaf against: its DNS

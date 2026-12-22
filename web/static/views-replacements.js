@@ -216,6 +216,7 @@
           <strong>${b.consumer}</strong> · ${b.kind} · ${b.environment} · ${b.id}
           ${plan.standing?.bindingIds.includes(b.id) && html`<br>Listed in the original standing approval.`}
           ${b.nameProblem && html`<br>The adapter rejected these names. Review the binding before switching.`}
+          ${b.keyProblem && html`<br>This service cannot use the new key type. The binding stays with ${c.name}.`}
           ${b.uncovered?.length && html`<br>Names missing from the revision · ${b.uncovered.join(', ')}`}
           ${!b.nameProblem && !b.uncovered?.length && html`<br>No stored name conflict found. Check the service before switching.`}
           ${(b.production || b.receivesKey) && html`<br>A new pairing needs approval${b.receivesKey && ' for private key delivery'}.`}

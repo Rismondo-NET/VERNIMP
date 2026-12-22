@@ -2150,6 +2150,13 @@
     port: { label: 'Port' },
     app_id: { label: 'Application ID', hint: 'Shown by netsh http show sslcert on the host. IIS and other Windows roles have their own binding types.' },
   };
+  // What the fields and the live check of a Windows service need to say.
+  const serviceFields = { http_sys_app: httpSysFields,
+    sql_server: { instance: { label: 'Instance name', hint: 'As SQL Server Configuration Manager shows it, in the same case. The default instance is MSSQLSERVER.' } },
+    reporting_services: { instance: { label: 'Report server instance', hint: 'As Report Server Configuration Manager shows it, for example SSRS or PBIRS. One binding covers the web service and the web portal.' } } };
+  const endpointNotes = {
+    wap: ' Enter this proxy by its own address, with the name of the federation service as SNI.',
+    sql_server: ' Enter the TCP port of the instance, usually 1433. VERNIMP starts encryption the way a SQL Server client does and does not sign in. An instance that forces strict encryption cannot be checked this way.' };
   const storeKind = model.STORE_KIND;
   const presenceWords = {
     found: ' · found on this host',
@@ -2169,12 +2176,14 @@
     }, true);
   }
 
-  /** The places this consumer can offer, in the order shown, and the ones its host's inspection found missing. */
+  /** The places this consumer can offer, in the order shown, the ones its host's inspection found missing, and
+   *  the ones that need another consumer. */
   function bindingChoices({ consumer, adapters = [], serviceUnits = [], gatewayUnits = [], uncheckedUnits = [], inspection = null }) {
     const adapter = adapters.find((a) => a.type === consumer.adapterType);
     const kinds = model.bindingKinds(consumer, adapter).filter((k) => serviceAllowed(k.kind, serviceUnits, gatewayUnits, uncheckedUnits));
     const { places, hidden } = model.bindingPlaces(kinds, inspection);
-    return { adapter, places, hidden };
+    const elsewhere = places.filter((k) => model.consumerConflict(consumer, k));
+    return { adapter, places: places.filter((k) => !elsewhere.includes(k)), hidden, elsewhere };
   }
 
   /** Where the host's own report comes from, said plainly, with the way to inspect it. */
@@ -2267,6 +2276,13 @@
           ${linkButton('Review the sighting', '#discovery/sightings/' + encodeURIComponent(sighting))}`)}`;
       if (certificate && !certificates.some((c) => c.id === certificate))
         return html`${title('New binding')}${panel('Certificate unavailable', html`<p>Choose an available certificate before creating a binding.</p>${linkButton('Open certificates', '#certificates')}`)}`;
+      const { places, hidden, elsewhere } = bindingChoices(data);
+      const wanted = elsewhere.find((k) => k.kind === kind);
+      const another = (k) => linkButton('Add another consumer', '#consumers/new?' + new URLSearchParams({
+        ...(consumer.connectionProfileId ? { connection: consumer.connectionProfileId } : {}), ...(k ? { kind: k.kind, place: k.kind } : {}), ...(certificate ? { certificate } : {}) }));
+      if (elsewhere.length && (wanted || !places.length)) return html`${title('New binding')}${panel(
+        model.consumerConflict(consumer) ? `${consumer.name} is only for SQL Server` : 'SQL Server needs a consumer of its own',
+        html`<p>SQL Server can hold a change until somebody restarts it. In a consumer of its own it stops no delivery to the other services.</p>${another(wanted)}`)}`;
       if (!certificates.length) {
         const query = new URLSearchParams({ consumer: consumer.id });
         if (request) query.set('request', request);
@@ -2279,7 +2295,6 @@
             ${linkButton('Create manual CSR', '#certificates/manual/new?' + query)}</div>
           <p class="hint">With a manual CSR, you obtain the signature and return the certificate at each renewal.</p>`)}`;
       }
-      const { places, hidden } = bindingChoices(data);
       const automatic = places.length === 1 && places[0].endpoint_from_target;
       const store = places.find(model.isStore);
       const storeQuery = store && new URLSearchParams({ ...(certificate ? { certificate } : {}), ...(request ? { request } : {}), kind: store.kind, place: store.kind });
@@ -2292,6 +2307,7 @@
             ? 'Choose it under Where on the system, or another destination if the requester agrees.'
             : 'It is not offered for this host. Confirm with the requester before choosing another destination.'}</p>`}
         ${inspectionNote(data, hidden, places)}
+        ${elsewhere.length > 0 && html`<p class="hint">SQL Server is not listed, because it needs a consumer of its own. ${another(elsewhere[0])}</p>`}
         ${store && kind !== store.kind && !draft && html`<p class="next-step"><strong>Only need the certificate on this computer?</strong>
           The Windows Certificate Store installs it with its private key and changes no service.
           <a href="#consumers/${encodeURIComponent(consumer.id)}/bind?${storeQuery}">Use Windows Certificate Store</a></p>`}
@@ -2422,7 +2438,7 @@
             : gateway ? 'Use the two PEM files configured in OpenClaw. The gateway normally picks up changes automatically. A restart configured on the host briefly disconnects clients.'
             : kind?.endpoint_from_target && kind.affects_control_channel && !kind.read_back_only
               ? 'This changes the management certificate. VERNIMP checks the HTTPS endpoint from the connection after delivery.'
-            : kind ? html`${description}${presenceHint(kind)}${kind.agent_platform && V.evidence?.service.has(kind.kind) ? " " + V.evidence.service.get(kind.kind) : ""}${kind.affects_control_channel ? html` <strong>This changes the certificate of the connection VERNIMP uses to manage the system.</strong>` : ''}${kind.read_back_only ? ' VERNIMP reads back the selection after delivery. A TLS check cannot confirm it.' : ''}${kind.kind === 'pkcs12_unit' ? ' The agent checks the new file and activates the approved service. A restart can interrupt connections.' : linux && kind.kind !== 'pkcs12_file' ? ' Enter at least one certificate, full chain, or combined PEM path.' : ''}` : agentHint };
+            : kind ? html`${description}${model.ownConsumer(kind) ? ' This consumer then takes no other binding.' : ''}${presenceHint(kind)}${kind.agent_platform && V.evidence?.service.has(kind.kind) ? " " + V.evidence.service.get(kind.kind) : ""}${kind.affects_control_channel ? html` <strong>This changes the certificate of the connection VERNIMP uses to manage the system.</strong>` : ''}${kind.read_back_only ? ' VERNIMP reads back the selection after delivery. A TLS check cannot confirm it.' : ''}${kind.kind === 'pkcs12_unit' ? ' The agent checks the new file and activates the approved service. A restart can interrupt connections.' : linux && kind.kind !== 'pkcs12_file' ? ' Enter at least one certificate, full chain, or combined PEM path.' : ''}` : agentHint };
         // Nothing about a service is asked before the service is chosen.
         if (creating || !kind) return [certificateField, kindField];
         const kindOptions = manualOptions(kind);
@@ -2452,7 +2468,7 @@
                 value: units.includes(selected) ? selected : '', options: units.map((unit) => ({ value: unit, label: unit })),
                 hint: gateway ? 'Only gateways approved for TLS delivery on this host are listed.' : unchecked ? 'Only services that this host allows without a live check are listed.' : 'Only services explicitly allowed for PKCS#12 on this host are listed.' };
             }
-            const copy = linux ? linuxBindingField(p) : (kind.kind === 'http_sys_app' && httpSysFields[p]) || { label: p.replace(/_/g, ' ') };
+            const copy = linux ? linuxBindingField(p) : serviceFields[kind.kind]?.[p] || { label: p.replace(/_/g, ' ') };
             if (gateway && p === 'fullchain_path') copy.hint = 'Use the absolute path configured as gateway.tls.certPath.';
             if (gateway && p === 'key_path') copy.hint = 'Use gateway.tls.keyPath. The gateway service account must be able to read this file.';
             if (gateway && p === 'key_uid') copy.hint = 'Leave the key UID, GID and mode blank to use the approved service account and mode 0600.';
@@ -2467,7 +2483,7 @@
           ...(model.isStore(kind) || kind.endpoint_from_target || kind.read_back_only ? [] : [{ name: 'endpoints', label: 'Endpoints to check', type: 'endpoints', required: !kind.endpoint_optional,
             value: values.endpoints ?? adoption?.endpoints ?? (kind === prefill && draft?.protocol === 'tls' ? [{ host: draft.host, port: draft.port }] : undefined),
             hint: gateway ? 'Use the TLS address and port of the gateway itself (usually 18789). VERNIMP must reach it directly to verify the certificate.'
-              : `After a delivery VERNIMP connects to each endpoint and sees which certificate it serves. That live check is the only thing that marks a binding as verified. ${kind.endpoint_optional ? 'Enter the address clients use, for example of a load balancer, an ingress or a gateway. This place may be left without an endpoint; it then ends at “bound, not probed (no endpoint)”.' : 'At least one is required here.'}` }]),
+              : `After a delivery VERNIMP connects to each endpoint and sees which certificate it serves. That live check is the only thing that marks a binding as verified. ${kind.endpoint_optional ? 'Enter the address clients use, for example of a load balancer, an ingress or a gateway. This place may be left without an endpoint; it then ends at “bound, not probed (no endpoint)”.' : 'At least one is required here.'}${endpointNotes[kind.kind] || ''}` }]),
         ];
       };
       const form = {

@@ -388,6 +388,10 @@ worker-binding:winrm_https
 worker-binding:sstp
 worker-binding:rds_role
 worker-binding:http_sys_app
+worker-binding:sql_server
+worker-binding:reporting_services
+worker-binding:wmsvc
+worker-binding:wap
 worker-binding:pem_files
 worker-binding:pkcs12_file
 worker-binding:pkcs12_unit

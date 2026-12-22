@@ -21,6 +21,16 @@ BeforeAll {
 }
 
 Describe 'Windows target native readers' {
+    It 'reads when a registry key was last written, and never takes a missing key for an old one' {
+        # Read only. Windows itself writes this key at each installation, so its time is known roughly.
+        $path = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+        $stamp = Get-WorkerRegistryStamp $path
+        $stamp | Should -BeOfType [string]
+        $stamp | Should -MatchExactly '\A[1-9][0-9]{17}\z'
+        [DateTime]::FromFileTimeUtc([long]$stamp).Year | Should -BeGreaterThan 2014
+        { Get-WorkerRegistryStamp 'SOFTWARE\Vernimp-Test-Missing-Key' } | Should -Throw 'operation_failed'
+    }
+
     It 'requires an exact DC DNS SAN if a DNS SAN is present and accepts any matching SAN' {
         $leaf = New-WorkerNameTestCertificate 'cn.lab.example' @('*.wild.lab.example', 'DC.lab.example', 'second.lab.example')
         try {
@@ -103,6 +113,40 @@ namespace Vernimp.Test {
             $entry.Mode | Should -BeExactly $mode
             $entry.Name | Should -BeExactly $name
             $entry.Port | Should -Be $port
+        } finally { $marshal::FreeHGlobal($data) }
+    }
+
+    It 'decodes the URL reservation <url> without querying the reservations of this computer' -ForEach @(
+        @{ url = 'https://+:8172/'; port = 8172 }
+        @{ url = 'https://*:443/ReportServer/'; port = 443 }
+        @{ url = 'http://reports.example.test:80/Reports/'; port = 80 }
+        @{ url = 'https://[2001:db8::7]:8443/a:9/'; port = 8443 }
+        @{ url = 'https://+/'; port = 0 }
+        @{ url = 'https://+:70000/'; port = 0 }
+        @{ url = 'not a url'; port = 0 }
+    ) {
+        $marshal = [Runtime.InteropServices.Marshal]
+        $native = [Vernimp.Windows.HttpSys]
+        $record = $native.GetNestedType('UrlSet', [Reflection.BindingFlags]::NonPublic)
+        $inline = $marshal::SizeOf([type]$record)
+        $sddl = 'D:(A;;GX;;;S-1-5-80-1-2-3-4-5)'
+        $first = [Text.Encoding]::Unicode.GetBytes($url + [char]0); $second = [Text.Encoding]::Unicode.GetBytes($sddl + [char]0)
+        $size = $inline + $first.Length + $second.Length
+        $data = $marshal::AllocHGlobal($size)
+        try {
+            $marshal::Copy([byte[]]::new($size), 0, $data, $size)
+            $marshal::Copy($first, 0, [IntPtr]::Add($data, $inline), $first.Length)
+            $marshal::Copy($second, 0, [IntPtr]::Add($data, $inline + $first.Length), $second.Length)
+            $marshal::WriteIntPtr($data, $marshal::OffsetOf($record, 'Prefix').ToInt32(), [IntPtr]::Add($data, $inline))
+            $marshal::WriteIntPtr($data, $marshal::OffsetOf($record, 'Sddl').ToInt32(), [IntPtr]::Add($data, $inline + $first.Length))
+            $read = $native.GetMethod('DecodeUrl', $privateStatic)
+            if ($port -eq 0) { { $read.Invoke($null, @($data, [int]$size)) } | Should -Throw; return }
+            $found = $read.Invoke($null, @($data, [int]$size))
+            $found.Url | Should -BeExactly $url
+            $found.Port | Should -Be $port
+            $found.Sddl | Should -BeExactly $sddl
+            # A string that does not end inside the buffer is refused, not read past it.
+            { $read.Invoke($null, @($data, [int]($size - 2))) } | Should -Throw
         } finally { $marshal::FreeHGlobal($data) }
     }
 }

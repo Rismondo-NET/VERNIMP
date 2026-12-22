@@ -25,7 +25,10 @@ type ApprovalQuestion struct {
 	// AdoptionEnvironment is the environment an administrator chose for an
 	// unassigned adoption request. It is the one environment a caller states,
 	// and only for a host whose network belongs to no environment.
-	AdoptionEnvironment       string
+	AdoptionEnvironment string
+	// WindowsRoles is the new list of Windows service roles of the host, for a
+	// role change. Without it the question is about allowing delivery.
+	WindowsRoles              string
 	AgentVersion, AgentSHA256 string
 	MCPPreview                bool
 	CAProfileID               string
@@ -211,7 +214,7 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		if err != nil {
 			return sc, err
 		}
-		return enableWorkerScope(ctx, db, h)
+		return enableWorkerScope(ctx, db, h, q.WindowsRoles)
 	case approval.ActionIssue, approval.ActionForceRenew, approval.ActionRenew:
 		c, err := certificate(q.CertificateID)
 		if err != nil {

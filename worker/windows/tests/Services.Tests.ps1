@@ -138,7 +138,7 @@ Describe 'Windows service catalogue' {
         $found.uses.Count | Should -Be 1
         $found.uses[0].fingerprint | Should -BeExactly (Get-WorkerSha256 $script:web.RawData)
         $found.state | Should -BeExactly 'partial'
-        ConvertTo-Json $script:catalogue -Depth 6 | Should -Not -Match 'do-not-read|ABAB|CDCD'
+        ConvertTo-Json $script:catalogue -Depth 6 | Should -Not -Match ('do-not-read|' + $root + '|' + ('CD' * 20))
     }
     It 'reads Hyper-V Replica, SMB over QUIC, Reporting Services and the connector identity' {
         $script:installed.vmms = $true; $script:installed.WAPCSvc = $true

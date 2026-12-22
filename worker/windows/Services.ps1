@@ -41,6 +41,15 @@ function Get-WorkerRegistryValue([string] $Path, [string] $Name) {
         try { return ,$key.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } finally { $key.Dispose() }
     } finally { $base.Dispose() }
 }
+function Get-WorkerRegistryStamp([string] $Path) {
+    # The time of the last write to this key or one of its values, as digits. Subkeys do not count.
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $key = $base.OpenSubKey($Path, $false)
+        if ($null -eq $key) { throw 'operation_failed' }
+        try { return [string][Vernimp.Windows.RegistryKeyTime]::Read($key.Handle) } finally { $key.Dispose() }
+    } finally { $base.Dispose() }
+}
 function Get-WorkerRegistryNames([string] $Path, [switch] $Values) {
     # Subkey names, or value names with -Values. $null: the key does not exist.
     $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
@@ -73,25 +82,36 @@ function Get-WorkerServiceCim([ValidateSet('hyperv_replica','smb_quic')] [string
         throw
     }
 }
-function Get-WorkerReportServerBindings($Budget) {
-    # Reporting Services publishes one namespace per instance and version. The method only lists.
+function Get-WorkerReportServerConfigs($Budget) {
+    # Reporting Services publishes one namespace per instance and version. A list that was cut off would
+    # hide a report server on the same port, so it is an error.
+    $all = { param([int] $Limit) $names = @($input); if ($names.Count -gt $Limit) { throw 'binding_service_too_many' }; $names }
     $root = 'root/Microsoft/SqlServer/ReportServer'
     $names = { param($Namespace, $Pattern)
         foreach ($row in @(Get-CimInstance -Namespace $Namespace -ClassName __NAMESPACE -OperationTimeoutSec (Get-WorkerReadTimeout $Budget) -ErrorAction Stop)) {
             if ([string]$row.Name -cmatch $Pattern) { [string]$row.Name }
         }
     }
-    foreach ($instance in @(& $names $root '\ARS_[A-Za-z0-9_]{1,64}\z') | Select-Object -First 8) {
-        foreach ($version in @(& $names "$root/$instance" '\A[vV][0-9]{1,3}\z') | Select-Object -First 4) {
+    foreach ($instance in @(& $names $root '\ARS_[A-Za-z0-9_]{1,64}\z' | & $all 8)) {
+        foreach ($version in @(& $names "$root/$instance" '\A[vV][0-9]{1,3}\z' | & $all 4)) {
             $namespace = "$root/$instance/$version/Admin"
             foreach ($config in @(Get-CimInstance -Namespace $namespace -ClassName MSReportServer_ConfigurationSetting -OperationTimeoutSec (Get-WorkerReadTimeout $Budget) -ErrorAction Stop)) {
-                $list = Invoke-CimMethod -InputObject $config -MethodName ListSSLCertificateBindings -Arguments @{ Lcid = [int]1033 } -OperationTimeoutSec (Get-WorkerReadTimeout $Budget) -ErrorAction Stop
-                if ([int]$list.HRESULT -ne 0) { throw 'operation_failed' }
-                for ($i = 0; $i -lt [int]$list.Length; $i++) {
-                    @{ Instance = $instance.Substring(3); Application = [string]$list.Application[$i]; Hash = [string]$list.CertificateHash[$i]
-                        Address = [string]$list.IPAddress[$i]; Port = [int]$list.Port[$i] }
-                }
+                @{ Instance = $instance.Substring(3); Config = $config }
             }
+        }
+    }
+}
+function Invoke-WorkerReportServerMethod($Server, [string] $Method, [hashtable] $Arguments, $Budget) {
+    $answer = Invoke-CimMethod -InputObject $Server.Config -MethodName $Method -Arguments ($Arguments + @{ Lcid = [int]1033 }) -OperationTimeoutSec (Get-WorkerReadTimeout $Budget) -ErrorAction Stop
+    if ([int]$answer.HRESULT -ne 0) { throw 'operation_failed' }
+    return $answer
+}
+function Get-WorkerReportServerBindings($Budget, $Servers = (Get-WorkerReportServerConfigs $Budget)) {
+    foreach ($server in $Servers) {
+        $list = Invoke-WorkerReportServerMethod $server 'ListSSLCertificateBindings' @{} $Budget
+        for ($i = 0; $i -lt [int]$list.Length; $i++) {
+            @{ Instance = $server.Instance; Application = [string]$list.Application[$i]; Hash = [string]$list.CertificateHash[$i]
+                Address = [string]$list.IPAddress[$i]; Port = [int]$list.Port[$i] }
         }
     }
 }

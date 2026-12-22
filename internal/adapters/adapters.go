@@ -123,6 +123,10 @@ type BindingKind struct {
 	Listed string `json:"listed,omitempty"`
 	// Snippets give VERNIMP the access it needs at one place of this kind.
 	Snippets []Snippet `json:"snippets,omitempty"`
+	// OwnConsumer: a delivery reads and writes the bindings of one consumer
+	// together, so one that cannot be read stops the others. This place can be
+	// held on the target for longer. Its consumer has no other binding.
+	OwnConsumer bool `json:"own_consumer,omitempty"`
 }
 
 // Snippet is text the operator applies on the target. In a binding kind,

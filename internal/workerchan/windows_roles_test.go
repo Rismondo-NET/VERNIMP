@@ -3,6 +3,8 @@ package workerchan
 import (
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
@@ -179,6 +181,66 @@ func TestHTTPSysAppRoleNeedsPayloadAndConsent(t *testing.T) {
 	}
 	if got := poll("1.1.39", "managed:-").WindowsRoles; got != "-" {
 		t.Fatalf("a single unknown role must become none, got %q", got)
+	}
+}
+
+func TestServiceWindowsRolesHeader(t *testing.T) {
+	for _, tc := range []struct{ report, services, want string }{
+		{"managed:iis", "sql_server+sql_server_restart", "managed:iis+sql_server+sql_server_restart"},
+		{"managed:-", "sql_server", "managed:sql_server"},
+		{"local:http_sys_app+iis+rdgw", "sql_server", "local:http_sys_app+iis+rdgw+sql_server"},
+		{"blocked", "sql_server", ""},
+		{"", "sql_server", ""},
+		{"managed:iis", "", ""},
+		{"managed:iis", "-", ""},
+		{"managed:iis", "ldaps", ""},
+		{"managed:iis", "sql_server_restart+sql_server", ""},
+		{"managed:sql_server", "sql_server", ""},
+	} {
+		got, err := AddServiceWindowsRoles(tc.report, tc.services)
+		if got != tc.want || (err == nil) != (tc.want != "") {
+			t.Errorf("%q and %q: %q, %v", tc.report, tc.services, got, err)
+		}
+	}
+}
+
+// Every service is refused on an agent that does not know it. The service and its
+// restart are allowed only by the console, never by the host's own rules.
+func TestServiceRolesNeedPayloadAndTheRestartItsOwnGrant(t *testing.T) {
+	for kind, target := range serviceTargets() {
+		b := Binding{Kind: kind}
+		both := []string{HTTPSysAppBinding, kind}
+		slices.Sort(both)
+		granted := strings.Join(both, "+")
+		old := Host{WindowsPayloadVersion: "1.1.40", AgentUpdateSupported: true, WindowsRoles: granted}
+		if err := old.checkKnownKind(b); cause.Of(err).Code != cause.ServiceTargetPayloadRequired {
+			t.Errorf("%s on an older agent: %v", kind, err)
+		}
+		if got := old.rolesForPayload(); got != "http_sys_app" {
+			t.Errorf("%s: an older agent was sent %q", kind, got)
+		}
+		current := old
+		current.WindowsPayloadVersion = serviceTargetPayload
+		current.WindowsRoleReport = "managed:" + granted
+		if err := current.checkKnownKind(b); err != nil || current.rolesForPayload() != granted {
+			t.Errorf("%s on a current agent: %v, %q", kind, err, current.rolesForPayload())
+		}
+		if !current.allowsWindowsRole(kind) || current.RestartsService(kind) {
+			t.Errorf("%s: the certificate grant and the restart grant are not separate", kind)
+		}
+		current.WindowsRoles += "+" + kind + restartRole
+		if current.RestartsService(kind) != target.restarts {
+			t.Errorf("%s: restart grant", kind)
+		}
+		for _, report := range []string{"", "local:iis", "local:iis+" + kind, "local:" + kind + "+" + kind + restartRole} {
+			local := Host{WindowsPayloadVersion: serviceTargetPayload, AgentUpdateSupported: true, WindowsRoleReport: report}
+			if local.allowsWindowsRole(kind) || local.RestartsService(kind) {
+				t.Errorf("%s: allowed by the host's own rules %q", kind, report)
+			}
+			if err := local.CheckBindingPayload(b); cause.Of(err).Code != "worker_role_consent_required" {
+				t.Errorf("%s with the host's own rules %q: %v", kind, report, err)
+			}
+		}
 	}
 }
 

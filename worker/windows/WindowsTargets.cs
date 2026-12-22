@@ -12,6 +12,20 @@ using System.Threading;
 using System.Threading.Tasks;
 
 namespace Vernimp.Windows {
+    public static class RegistryKeyTime {
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int RegQueryInfoKeyW(SafeRegistryHandle key, IntPtr name, IntPtr nameLength, IntPtr reserved, IntPtr keys, IntPtr longestKey,
+            IntPtr longestClass, IntPtr values, IntPtr longestName, IntPtr longestValue, IntPtr security, out long written);
+
+        // When the key or one of its values was last written, in units of 100 ns.
+        public static long Read(SafeRegistryHandle key) {
+            long written;
+            int error = RegQueryInfoKeyW(key, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out written);
+            if (error != 0) throw new Win32Exception(error);
+            return written;
+        }
+    }
+
     // Read only the collector's fixed file in the protected worker directory.
     // Pin metadata and contents to the same non-following, read-only handle.
     public static class RoleObservation {

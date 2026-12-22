@@ -1,0 +1,853 @@
+# Services that keep their own certificate selection, and that can need a restart to use a new one.
+#
+# All of them share one sequence. The record of a change (service-changes.jsonl) holds the exact state
+# of the service before and after it, as facts of the form "place=value":
+#
+#   service_intent    the change is recorded: both states, settings of its HTTP.sys registrations that
+#                     must stay, new read rights, services to restart, and the stamp (service_selected)
+#   service_writing   the agent is about to write the new selection
+#   service_selected  the new state is in place, and the service runs in this process. "stamp" is the last
+#                     write to the place of the selection: another process has read this selection only
+#                     while the stamp stays the same. After another write the row is recorded again
+#   service_stopping  the agent is about to stop one service
+#   service_stopped   that service was seen stopped after it
+#   service_started   that service runs again
+#   service_back      the state from before the change is in place again. This process can have the new
+#                     one. "stamp" as above
+#   service_held      the agent stopped here. The reason says what an administrator has to do, and
+#                     "down" names each recorded service that ran before and did not run then
+#   service_closed    applied, unapplied, or cleared by an administrator
+#
+# service_writing to service_started exist only for a change with a restart.
+# Complete-WorkerServiceChange takes every step after the write, during the operation and after an
+# interruption alike. It acts only on the state before, the state after, and what the agent's own
+# steps leave in between. It touches nothing else. Get-WorkerServiceVerdict alone decides whether the
+# change is over or held, from what it sees at that moment. A plain read never closes one.
+
+$script:WorkerServiceName = '[A-Za-z0-9_.$#-]{1,256}'
+$script:WorkerServiceNames = $script:WorkerServiceName + '(?:\+' + $script:WorkerServiceName + '){0,31}'
+function Get-WorkerServiceRun([string] $Name) {
+    # Process and account of one service. $null: not installed.
+    if ($Name -cnotmatch ('\A' + $script:WorkerServiceName + '\z')) { throw 'operation_failed' }
+    $row = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $Name + "'") -OperationTimeoutSec 8 -ErrorAction Stop
+    if ($null -eq $row) { return $null }
+    return @{ State = [string]$row.State; Process = [int]$row.ProcessId; Account = [string]$row.StartName }
+}
+function Get-WorkerServiceDependents([string] $Name) {
+    # Get-Service, not the .NET type: Windows PowerShell does not know that type before the first Get-Service.
+    $service = Get-Service -Name $Name -ErrorAction Stop
+    try { foreach ($next in $service.DependentServices) { try { if ($next.Status -ne 'Stopped') { $next.ServiceName } } finally { $next.Dispose() } } }
+    finally { $service.Dispose() }
+}
+function Request-WorkerServiceStop([string] $Name) {
+    # ServiceController.Stop would also stop every service that depends on this one. This call refuses
+    # while one of them runs (3).
+    if ($Name -cnotmatch ('\A' + $script:WorkerServiceName + '\z')) { throw 'operation_failed' }
+    $answer = @(Invoke-CimMethod -Query ("SELECT * FROM Win32_Service WHERE Name='" + $Name + "'") -MethodName StopService -OperationTimeoutSec 35 -ErrorAction Stop)
+    if ($answer.Count -ne 1 -or $answer[0].ReturnValue -ne 0) { throw 'operation_failed' }
+}
+function Request-WorkerServiceStart([string] $Name) {
+    $service = Get-Service -Name $Name -ErrorAction Stop
+    try { $service.Start() } finally { $service.Dispose() }
+}
+function Wait-WorkerServiceState([string] $Name, [string] $State, [int] $Seconds, $Clock) {
+    for ($i = 0; $i -le $Seconds; $i++) {
+        $run = try { Get-WorkerServiceRun $Name } catch { $null }
+        if ($null -ne $run -and $run.State -ceq $State) { return $true }
+        if ($i -lt $Seconds) { & $Clock.Wait 1 }
+    }
+    return $false
+}
+function Test-WorkerServiceStable([string] $Name, $Clock) {
+    # True only when the service runs and is still the same process five seconds later. A service
+    # that rejects its certificate reports a successful start and ends right after it.
+    try {
+        if (!(Wait-WorkerServiceState $Name 'Running' 30 $Clock)) { return $false }
+        $first = Get-WorkerServiceRun $Name
+        & $Clock.Wait 5
+        $second = Get-WorkerServiceRun $Name
+        return ($first.Process -gt 0 -and $second.State -ceq 'Running' -and $second.Process -eq $first.Process)
+    } catch { return $false }
+}
+function Add-WorkerRestartStep([string] $Name, $Plan, $Seen) {
+    if (!$Seen.Add($Name)) { return }
+    if ($Seen.Count -gt 32) { throw 'binding_service_stop_refused' }
+    foreach ($next in @(Get-WorkerServiceDependents $Name)) { Add-WorkerRestartStep $next $Plan $Seen }
+    $run = Get-WorkerServiceRun $Name
+    # A paused service, or one that is starting or stopping, would not come back as it was.
+    if ($null -eq $run -or $run.State -cne 'Running' -or $run.Process -le 0) { throw 'binding_service_stop_refused' }
+    $Plan.Add(@{ name = $Name; process = $run.Process })
+}
+function Get-WorkerRestartPlan([string] $Name) {
+    # Every running service that depends on this one, at any depth, and the service itself last: the
+    # order to stop them. A stopped service has process 0. It reads the new selection when it starts.
+    if ((Get-WorkerServiceRun $Name).State -ceq 'Stopped') { return @{ name = $Name; process = 0 } }
+    $plan = [Collections.Generic.List[object]]::new()
+    Add-WorkerRestartStep $Name $plan ([Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase))
+    return $plan
+}
+function Get-WorkerServiceNeeds([string] $Name) {
+    # The services that Windows would start with this one, because it depends on them.
+    $service = Get-Service -Name $Name -ErrorAction Stop
+    try { foreach ($next in $service.ServicesDependedOn) { try { if ($next.Status -ne 'Running') { $next.ServiceName } } finally { $next.Dispose() } } }
+    finally { $service.Dispose() }
+}
+function Get-WorkerServicesLeft($Intent) {
+    # The recorded services that the agent stopped, or may have stopped, and has not seen running since.
+    foreach ($service in @($Intent.services)) { if ($service['state'] -cin @('stopping','stopped')) { $service } }
+}
+function Test-WorkerServiceIdle($Intent, $Run) {
+    # The service was stopped before the change, nobody was seen to start it, and it is stopped now.
+    # After the return to the previous selection it does not matter whether it ran in between.
+    $main = @($Intent.services)[-1]
+    return ($Run.State -ceq 'Stopped' -and $main.process -eq 0 -and !$main['state'] -and ($Intent['back'] -eq $true -or $Intent['selected'] -eq 0))
+}
+function Test-WorkerServiceProof($Intent, $Seen) {
+    # What was recorded about processes still belongs to this selection: nobody has written to its place
+    # since. The same certificate can be back there after another one that the service has read.
+    return ($Intent.Contains($(if ($Seen.Is -ceq 'old') { 'stale' } else { 'selected' })) -and $Intent['stamp'] -ceq [string]$Seen.State['Stamp'])
+}
+function Add-WorkerServiceStep($Journal, $Intent, [string] $Phase, [string] $Name) {
+    Add-WorkerServiceEvent $Journal @{ phase = $Phase; id = $Intent.id; binding = $Intent.binding; name = $Name }
+}
+function Start-WorkerStoppedServices($Journal, $Intent, $Clock, $Asked) {
+    # Starts what the agent stopped itself, in reverse order, whatever is selected now. A stop that was
+    # not confirmed can be somebody else's: that service is not started, and neither is one that would
+    # start it. $Asked has the services that this run asked to stop, so it can still confirm those.
+    $left = @(Get-WorkerServicesLeft $Intent)
+    for ($i = $left.Count - 1; $i -ge 0; $i--) {
+        $service = $left[$i]
+        try {
+            if ((Get-WorkerServiceRun $service.name).State -ceq 'Stop Pending') { [void](Wait-WorkerServiceState $service.name 'Stopped' 30 $Clock) }
+            if ((Get-WorkerServiceRun $service.name).State -ceq 'Stopped') {
+                if ($service.state -ceq 'stopping') {
+                    if (!$Asked.Contains($service.name)) { continue }
+                    Add-WorkerServiceStep $Journal $Intent 'service_stopped' $service.name
+                }
+                if (@(Get-WorkerServiceNeeds $service.name | Where-Object { $_ -in @($Intent.services.name) }).Count) { continue }
+                Request-WorkerServiceStart $service.name
+            }
+            if (Test-WorkerServiceStable $service.name $Clock) { Add-WorkerServiceStep $Journal $Intent 'service_started' $service.name }
+        } catch { if ($_.TargetObject -ceq 'journal_fault') { throw } }
+    }
+}
+function Restart-WorkerServices($Journal, $Intent, $Clock, [bool] $MayStop, $Asked, $Context) {
+    # Brings the recorded services to the selection that is in place now. The answer says only whether
+    # to go back to the previous one, and why. Get-WorkerServiceVerdict decides about the change.
+    #   ''        nothing speaks against this selection
+    #   left      the service still runs in the process that was recorded with it
+    #   stopped   it is stopped, and not by the agent
+    #   refused   a service did not stop
+    #   down      the service does not keep running
+    $services = @($Intent.services)
+    if ($services.Count -eq 0) { return '' }
+    $main = $services[-1]
+    $back = $Intent['back'] -eq $true
+    $before = if ($back) { $Intent.stale } else { $Intent.selected }
+    $result = ''
+    try {
+        $run = Get-WorkerServiceRun $main.name
+        if ($before -gt 0 -and $run.Process -eq $before) {
+            # A service that started since then is not in the record, and would stay down.
+            if ($MayStop) { foreach ($step in @(Get-WorkerRestartPlan $main.name)) { if ($step.name -cnotin @($services.name)) { throw 'binding_service_stop_refused' } } }
+            # The local block can arrive at any time. After the first stop the services have to come back.
+            if (!$MayStop -or !(Test-WorkerServiceStop $Context $Intent.binding)) { $result = 'left' }
+            else {
+                foreach ($service in $services) {
+                    if ((Get-WorkerServiceRun $service.name).State -ceq 'Stopped') { continue }
+                    Add-WorkerServiceStep $Journal $Intent 'service_stopping' $service.name
+                    Request-WorkerServiceStop $service.name
+                    [void]$Asked.Add($service.name)
+                    if (!(Wait-WorkerServiceState $service.name 'Stopped' 30 $Clock)) { throw 'binding_service_stop_refused' }
+                    Add-WorkerServiceStep $Journal $Intent 'service_stopped' $service.name
+                }
+            }
+        } elseif (!$back -and $run.State -ceq 'Stopped' -and $main['state'] -cnotin @('stopping','stopped')) { if (!(Test-WorkerServiceIdle $Intent $run)) { $result = 'stopped' } }
+        elseif (!$back -and $run.State -cne 'Stopped' -and !(Test-WorkerServiceStable $main.name $Clock)) { $result = 'down' }
+    } catch {
+        if ($_.TargetObject -ceq 'journal_fault') { throw }
+        $result = 'refused'
+    }
+    # On the way forward the previous selection comes back first. On the way back nothing else follows.
+    if ($result -and !$back) { return $result }
+    Start-WorkerStoppedServices $Journal $Intent $Clock $Asked
+    if (!$result -and $main['state'] -ceq 'stopped') { $result = 'down' }
+    return $result
+}
+
+# Facts. The places in this pattern hold a certificate hash. All others have to stay as they are.
+$script:WorkerCertificatePlace = '\A(?:certificate|registry|(?:bound|http|tls)\|.+)\z'
+function Split-WorkerServiceFact([string] $Fact) {
+    $at = $Fact.LastIndexOf('=')
+    return @($Fact.Substring(0, $at), $Fact.Substring($at + 1))
+}
+function Get-WorkerFactTable([string[]] $Facts) {
+    $table = @{}
+    foreach ($fact in $Facts) {
+        $place, $value = Split-WorkerServiceFact $fact
+        if ($table.ContainsKey($place)) { throw 'binding_service_copies_differ' }
+        $table[$place] = $value
+    }
+    return $table
+}
+function ConvertTo-WorkerServiceFacts([string[]] $Facts) {
+    $length = 0
+    foreach ($fact in $Facts) {
+        # The record is a line of JSON. Names outside this set are not written to it.
+        if ($fact -cnotmatch '\A[A-Za-z0-9 _.:/+*{}()|$#=,;@%~!?\[\]-]{1,1024}\z') { throw 'binding_service_unreadable' }
+        $length += $fact.Length
+    }
+    if (@($Facts).Count -gt 256 -or $length -gt 40000) { throw 'binding_service_too_many' }
+    $null = Get-WorkerFactTable $Facts
+    [Array]::Sort($Facts, [StringComparer]::OrdinalIgnoreCase)
+    return ,$Facts
+}
+function Get-WorkerServiceGoal([string[]] $Facts, [string] $Thumbprint) {
+    foreach ($fact in $Facts) {
+        $place = (Split-WorkerServiceFact $fact)[0]
+        if ($place -cmatch $script:WorkerCertificatePlace) { $place + '=' + $Thumbprint } else { $fact }
+    }
+}
+function Compare-WorkerServiceState($Intent, [string[]] $Facts) {
+    # old, new, parts (only the agent's own steps between the two leave this behind) or changed.
+    $back = $Intent['back'] -eq $true
+    if (($Facts -join "`n") -ieq ($Intent.from -join "`n")) { return 'old' }
+    if ($back) { return 'changed' }
+    if (($Facts -join "`n") -ieq ($Intent.to -join "`n")) { return 'new' }
+    $now = Get-WorkerFactTable $Facts
+    $missing = $false; $sides = @{}
+    for ($i = 0; $i -lt @($Intent.from).Count; $i++) {
+        $place, $before = Split-WorkerServiceFact $Intent.from[$i]
+        $after = (Split-WorkerServiceFact $Intent.to[$i])[1]
+        $row = $place -clike 'bound|*'
+        if (!$now.ContainsKey($place)) {
+            # Only a report server removes its bindings, from the end, and creates them from the start.
+            # Its registration in HTTP.sys goes and comes with them.
+            if ($Intent.binding.kind -cne 'reporting_services' -or $place -cnotmatch '\A(?:bound|http)\|') { return 'changed' }
+            if ($row) { $missing = $true }
+            continue
+        }
+        $value = $now[$place]
+        $now.Remove($place)
+        if ($value -ine $before -and $value -ine $after) { return 'changed' }
+        if ($row) {
+            if ($missing) { return 'changed' }
+            $sides[$value -ieq $after] = $true
+        }
+    }
+    if ($now.Count -gt 0 -or $sides.Count -gt 1) { return 'changed' }
+    return 'parts'
+}
+
+function Set-WorkerRegistryValue([string] $Path, [string] $Name, $Value, [Microsoft.Win32.RegistryValueKind] $Kind) {
+    # HKEY_LOCAL_MACHINE only, 64-bit view. The key must exist. $null removes the value.
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $key = $base.OpenSubKey($Path, $true)
+        if ($null -eq $key) { throw 'operation_failed' }
+        try { if ($null -eq $Value) { $key.DeleteValue($Name, $false) } else { $key.SetValue($Name, $Value, $Kind) }; $key.Flush() } finally { $key.Dispose() }
+    } finally { $base.Dispose() }
+}
+
+$script:WorkerSqlKey = 'SOFTWARE\Microsoft\Microsoft SQL Server'
+function Read-WorkerSqlState($Params) {
+    if ($Params.instance -cnotin @(Get-WorkerRegistryNames "$script:WorkerSqlKey\Instance Names\SQL" -Values)) { throw 'binding_sql_instance_missing' }
+    $id = [string](Get-WorkerRegistryValue "$script:WorkerSqlKey\Instance Names\SQL" $Params.instance)
+    if ($id -cnotmatch '\A[A-Za-z0-9_.$#]{1,128}\z') { throw 'binding_sql_instance_missing' }
+    $path = "$script:WorkerSqlKey\$id\MSSQLServer\SuperSocketNetLib"
+    # The stamp first: a write after it can only make it too old.
+    $stamp = Get-WorkerRegistryStamp $path
+    $value = Get-WorkerRegistryValue $path 'Certificate'
+    return @{
+        Id = $id; Path = $path; Stamp = $stamp; Hash = ConvertFrom-WorkerThumbprint ([string]$value).Trim()
+        Service = $(if ($Params.instance -ceq 'MSSQLSERVER') { 'MSSQLSERVER' } else { 'MSSQL$' + $Params.instance })
+        Facts = @(('instance=' + $id), ('certificate=' + $(if ($null -eq $value) { 'none' } else { [string]$value })))
+    }
+}
+function Get-WorkerSqlClustered([string] $Id, [string] $Service) {
+    if ($Id -cnotmatch '\AMSSQL([0-9]{2})\.') { throw 'operation_failed' }
+    $rows = @(Get-CimInstance -Namespace ('root/Microsoft/SqlServer/ComputerManagement' + $Matches[1]) -ClassName SqlService -Filter ("ServiceName='" + $Service + "'") -OperationTimeoutSec 8 -ErrorAction Stop)
+    if ($rows.Count -ne 1 -or $rows[0].Clustered -isnot [bool]) { throw 'operation_failed' }
+    return $rows[0].Clustered
+}
+function Get-WorkerSqlTopology($State) {
+    # single, cluster, availability (Always On availability groups are enabled) or unknown. A setting
+    # that is missing or cannot be read says nothing.
+    if ($null -ne (Get-WorkerRegistryValue "$script:WorkerSqlKey\$($State.Id)\Cluster" 'ClusterName')) { return 'cluster' }
+    $clustered = try { Get-WorkerSqlClustered $State.Id $State.Service } catch { $null }
+    if ($clustered -eq $true) { return 'cluster' }
+    $groups = Get-WorkerRegistryValue "$script:WorkerSqlKey\$($State.Id)\MSSQLServer\HADR" 'HADR_Enabled'
+    if ($groups -is [int] -and $groups -eq 1) { return 'availability' }
+    if ($clustered -eq $false -and $groups -is [int] -and $groups -eq 0) { return 'single' }
+    return 'unknown'
+}
+function Test-WorkerClassicKey($Certificate) { return (Test-WorkerLegacyKeyLink ([Vernimp.Windows.DeliveryKey]::ReadLink($Certificate))) }
+
+# Services on HTTP.sys that also keep the selection themselves. Every copy has to name one certificate.
+# Microsoft does not publish the two application IDs. A registration with any other ID is refused.
+$script:WorkerReportServerAppId = '1d40ebc7-1983-4ac5-82aa-1e17a7ae9a0e'
+$script:WorkerManagementServiceAppId = 'd7d72267-fcf9-4424-9eec-7e1d8dcec9a9'
+$script:WorkerManagementServiceSid = 'S-1-5-80-257763619-1023834443-750927789-3464696139-1457670516'
+$script:WorkerManagementServiceKey = 'SOFTWARE\Microsoft\WebManagement\Server'
+function Get-WorkerHttpSysUrls([int] $Port) {
+    try { return [Vernimp.Windows.HttpSys]::ListUrls($Port) } catch { throw 'binding_http_sys_unreadable' }
+}
+function Get-WorkerHttpSysPlace($Entry) { return ('http|' + $Entry.Mode + '|' + $Entry.Name + '|' + $Entry.Port + '|' + $Entry.AppId) }
+function Test-WorkerEndpoint($Entry, $Endpoint) {
+    return ($Entry.Mode -ceq 'ip' -and [int]$Entry.Port -eq $Endpoint.Port -and [Net.IPAddress]::Parse($Entry.Name).Equals([Net.IPAddress]::Parse($Endpoint.Address)))
+}
+function Add-WorkerHttpSysState($State, [string[]] $Copies, [int[]] $Ports, [switch] $Local) {
+    # Every registration and URL reservation of the ports, and the one certificate of the endpoints.
+    $State.Ports = @($Ports | Sort-Object -Unique)
+    $State.Entries = @(foreach ($port in $State.Ports) { Get-WorkerHttpSysPortEntries $port })
+    $State.Urls = @(if (!$Local) { foreach ($port in $State.Ports) { Get-WorkerHttpSysUrls $port } })
+    $State.Facts += @($State.Entries | ForEach-Object { (Get-WorkerHttpSysPlace $_) + '=' + (ConvertTo-WorkerHex $_.Hash) }) +
+        @($State.Urls | ForEach-Object { 'url|' + $_.Url + '=' + (Get-WorkerSha256 ($script:WorkerUtf8.GetBytes($_.Sddl))) })
+    if (@($State.Endpoints).Count -eq 0) { $State.Problem = 'binding_service_unbound'; return }
+    foreach ($endpoint in $State.Endpoints) {
+        $found = @($State.Entries | Where-Object { Test-WorkerEndpoint $_ $endpoint })
+        if ($found.Count -ne 1) { $State.Problem = 'binding_service_copies_differ'; return }
+        if ($found[0].Store -notin @('','My')) { throw 'binding_other_store' }
+        $Copies += ConvertTo-WorkerHex $found[0].Hash
+    }
+    $hashes = @($Copies | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique)
+    if ($hashes.Count -ne 1 -or $hashes[0] -cnotmatch '\A[0-9a-f]{40}\z') { $State.Problem = 'binding_service_copies_differ'; return }
+    $State.Hash = ConvertFrom-WorkerThumbprint $hashes[0]
+}
+function Read-WorkerReportServerState($Params, [string[]] $Recorded, [switch] $Local) {
+    $budget = New-WorkerReadBudget { 60 }
+    $servers = @(Get-WorkerReportServerConfigs $budget | Where-Object { $_.Instance -ceq $Params.instance })
+    if ($servers.Count -ne 1) { throw 'binding_report_server_missing' }
+    $rows = @(Get-WorkerReportServerBindings $budget $servers)
+    # In the middle of a change its rows can be gone. The recorded ports still show the registrations.
+    $ports = @($rows | ForEach-Object { $_.Port }) + @($Recorded | Where-Object { $_ -clike 'bound|*' } | ForEach-Object { [int](Split-WorkerServiceFact $_)[0].Split('|')[3] })
+    $state = @{
+        Server = $servers[0]; AppId = $script:WorkerReportServerAppId
+        Facts = @($rows | ForEach-Object { 'bound|' + $_.Application + '|' + $_.Address + '|' + $_.Port + '=' + $_.Hash.ToLowerInvariant() })
+        Endpoints = @($rows | ForEach-Object { $_.Address + '|' + $_.Port } | Select-Object -Unique | ForEach-Object { $address, $port = $_.Split('|'); @{ Address = $address; Port = [int]$port } })
+    }
+    Add-WorkerHttpSysState $state @($rows | ForEach-Object { $_.Hash }) $ports -Local:$Local
+    return $state
+}
+function Read-WorkerManagementServiceState([switch] $Local) {
+    # The registry value is what IIS Manager shows. HTTP.sys has the certificate that clients see.
+    if ($null -eq (Get-WorkerLocalService 'WMSvc')) { throw 'binding_management_service_missing' }
+    $port = Get-WorkerManagementServicePort
+    $address = [string](Get-WorkerRegistryValue $script:WorkerManagementServiceKey 'IPAddress')
+    if (!$address) { $address = '*' }
+    $value = Get-WorkerRegistryValue $script:WorkerManagementServiceKey 'SslCertificateHash'
+    $selected = if ($value -is [byte[]] -and $value.Length -eq 20) { ConvertTo-WorkerHex $value } else { 'none' }
+    $state = @{ AppId = $script:WorkerManagementServiceAppId; Facts = @(('registry=' + $selected), ('listen|' + $address + '|' + $port + '=own')) }
+    $state.Endpoints = @(if ($address -cne '*') { @{ Address = $address; Port = $port } }
+        else { foreach ($entry in @(Get-WorkerHttpSysPortEntries $port)) { if ($entry.Mode -ceq 'ip' -and $entry.Name -cin @('0.0.0.0','::')) { @{ Address = $entry.Name; Port = $port } } } })
+    Add-WorkerHttpSysState $state @($selected) @($port) -Local:$Local
+    return $state
+}
+function Get-WorkerReservationSids([string] $Sddl) {
+    # Whom a URL reservation names. An unreadable or missing list names nobody that is expected.
+    try {
+        $list = [Security.AccessControl.RawSecurityDescriptor]::new($Sddl).DiscretionaryAcl
+        if ($null -eq $list -or $list.Count -eq 0) { return '' }
+        foreach ($ace in $list) { $ace.SecurityIdentifier.Value }
+    } catch { return '' }
+}
+function Test-WorkerWindowsReservation([string] $Url) {
+    # Reservations that Windows has on port 443 without a service behind them. SSTP itself is checked
+    # with the other roles.
+    if ($Url -ieq 'https://+:443/sra_{ba195980-cd49-458b-9e23-c84ee0adcd75}/') { return $true }
+    if ($Url -ine 'https://+:443/C574AC30-5794-4AEE-B1BB-6651C5315029/') { return $false }
+    $cache = Get-WorkerLocalService 'PeerDistSvc'
+    return ($null -eq $cache -or $cache.Status -eq 'Stopped')
+}
+function Assert-WorkerHttpSysOwnership($State, $Binding, [scriptblock] $TimeLeft) {
+    # The ports belong to this service alone: no other role uses them, every registration has its
+    # application ID and one of its addresses, and every URL is reserved for its account.
+    try {
+        $budget = New-WorkerReadBudget $TimeLeft
+        $reserved = @(if ($State.Kind -cne 'wmsvc' -and $null -ne (Get-WorkerLocalService 'WMSvc')) { Get-WorkerManagementServicePort }
+            foreach ($row in @(if (Test-WorkerReportServer) { Get-WorkerReportServerBindings $budget })) {
+                if ($State.Kind -cne 'reporting_services' -or $row.Instance -cne $Binding.params.instance) { [int]$row.Port }
+            })
+        $owners = if ($State.Kind -ceq 'wmsvc') { @($script:WorkerManagementServiceSid) }
+            else { @((Invoke-WorkerReportServerMethod $State.Server 'ListReservedUrls' @{} $budget).AccountSID) }
+        # An account that other software shares does not show whose URL it is.
+        $owners = @($owners | Where-Object { $_ -cmatch '\AS-1-5-(?:21|80)-' })
+        foreach ($entry in $State.Entries) {
+            if ($entry.AppId -cne $State.AppId -or !@($State.Endpoints | Where-Object { Test-WorkerEndpoint $entry $_ }).Count) { throw 'binding_service_shared_port' }
+        }
+        foreach ($endpoint in $State.Endpoints) {
+            if ($endpoint.Port -in $reserved -or (Get-WorkerGatewayPortRefusal $endpoint.Port) -cne '' -or (Test-WorkerWinRMPort $endpoint.Address $endpoint.Port) -or
+                (Test-WorkerHttpsEndpointShared $endpoint.Address $endpoint.Port -IncludeStoppedSstp)) { throw 'binding_service_shared_port' }
+        }
+        $own = @{}
+        foreach ($url in $State.Urls) {
+            if (Test-WorkerWindowsReservation $url.Url) { continue }
+            if (@(Get-WorkerReservationSids $url.Sddl | Where-Object { $_ -cnotin $owners }).Count) { throw 'binding_service_shared_port' }
+            $own[[int]$url.Port] = $true
+        }
+        foreach ($port in $State.Ports) { if (!$own.ContainsKey([int]$port)) { throw 'binding_service_shared_port' } }
+    } catch {
+        if ($_.TargetObject -cin @('binding_service_shared_port','binding_service_too_many')) { throw }
+        throw 'binding_http_sys_unreadable'
+    }
+}
+function Set-WorkerServiceHttpSysEntry($Entry, [byte[]] $Hash) {
+    # HTTP.sys replaces the certificate at once and keeps the settings. The setter compares the owner,
+    # the certificate and the settings with this entry again.
+    [Vernimp.Windows.HttpSys]::SetAppCertificate($Entry.AppId, $Entry.Name, $false, $Entry.Port, $Entry, $Hash)
+}
+function Write-WorkerHttpSysEntries($Entries, $Goal) {
+    foreach ($entry in $Entries) {
+        $wanted = $Goal[(Get-WorkerHttpSysPlace $entry)]
+        if ($null -eq $wanted) { throw 'binding_service_changed' }
+        if ((ConvertTo-WorkerHex $entry.Hash) -ieq $wanted) { continue }
+        $entry.Extended = Read-WorkerHttpSysExtended $entry.Mode $entry.Name $entry.Port
+        Set-WorkerServiceHttpSysEntry $entry (ConvertFrom-WorkerThumbprint $wanted)
+    }
+}
+function Write-WorkerReportServerRows($State, [string[]] $Goal) {
+    # The report server can only remove and create a binding, and creates the registration in HTTP.sys
+    # only if there is none. Rows go from the end and come from the start, so that an interruption
+    # leaves a state that Compare-WorkerServiceState recognizes.
+    $budget = New-WorkerReadBudget { 60 }
+    $arguments = { param($Fact) $place, $hash = Split-WorkerServiceFact $Fact; $null, $application, $address, $port = $place.Split('|')
+        @{ Application = $application; CertificateHash = $hash; IPAddress = $address; Port = [int]$port } }
+    $now = @($State.Facts | Where-Object { $_ -clike 'bound|*' })
+    for ($i = $now.Count - 1; $i -ge 0; $i--) {
+        if ($now[$i] -inotin $Goal) { [void](Invoke-WorkerReportServerMethod $State.Server 'RemoveSSLCertificateBindings' (& $arguments $now[$i]) $budget) }
+    }
+    foreach ($fact in $Goal) {
+        if ($fact -clike 'bound|*' -and $fact -inotin $now) { [void](Invoke-WorkerReportServerMethod $State.Server 'CreateSSLCertificateBinding' (& $arguments $fact) $budget) }
+    }
+}
+
+# Web Application Proxy. Only the certificate for AD FS sign-in: published applications have their own.
+$script:WorkerProxyRows = 72
+function Get-WorkerProxyBindings {
+    & (Get-WorkerSystemCommand 'WebApplicationProxy' 'Get-WebApplicationProxySslCertificate') -ErrorAction Stop | Select-Object -First ($script:WorkerProxyRows + 1)
+}
+function Read-WorkerProxyState {
+    try {
+        if ($null -eq (Get-WorkerLocalService 'appproxysvc')) { throw 'operation_failed' }
+        $rows = @(Get-WorkerProxyBindings | ForEach-Object { [string]$_.HostName + '|' + [int]$_.PortNumber + '=' + [string]$_.CertificateHash })
+    } catch { throw 'binding_federation_unavailable' }
+    if ($rows.Count -gt $script:WorkerProxyRows) { throw 'binding_service_too_many' }
+    $state = @{}
+    $hashes = @($rows | ForEach-Object { (Split-WorkerServiceFact $_)[1].ToLowerInvariant() } | Select-Object -Unique)
+    if ($rows.Count -eq 0) { $state.Problem = 'binding_service_unbound' }
+    elseif ($hashes.Count -ne 1 -or !$hashes[0]) { $state.Problem = 'binding_service_copies_differ' }
+    else { $state.Hash = ConvertFrom-WorkerThumbprint $hashes[0] }
+    $state.Facts = @($rows | ForEach-Object { ('tls|' + $_).ToLowerInvariant() })
+    $state.Places = @($rows | ForEach-Object { (Split-WorkerServiceFact $_)[0].ToLowerInvariant() } | Select-Object -Unique)
+    return $state
+}
+function Test-WorkerNameCovered([string[]] $Names, [string] $HostName) {
+    $dot = $HostName.IndexOf('.')
+    foreach ($name in $Names) {
+        if ($name -ieq $HostName -or ($dot -gt 0 -and $name.StartsWith('*.') -and $name.Substring(1) -ieq $HostName.Substring($dot))) { return $true }
+    }
+    return $false
+}
+function Assert-WorkerProxyNames($State, $Certificate, $Certificates) {
+    $names = @(Get-WorkerSanDnsNames $Certificate)
+    $before = @(try { Get-WorkerSanDnsNames (Find-WorkerThumbprint $Certificates $State.Hash) } catch { })
+    foreach ($place in $State.Places) {
+        $name = $place.Split('|')[0]
+        if ($name -ceq 'localhost' -or (Test-WorkerNameCovered $names $name)) { continue }
+        # Device registration has a binding even where the certificate never had its name.
+        if (!$name.StartsWith('enterpriseregistration.') -or (Test-WorkerNameCovered $before $name)) { throw 'binding_certificate_names' }
+    }
+}
+function Set-WorkerProxyCertificate([string] $Hash) {
+    $options = @{ Thumbprint = $Hash.ToUpperInvariant(); Confirm = $false; ErrorAction = 'Stop'; WarningAction = 'SilentlyContinue' }
+    $null = & (Get-WorkerSystemCommand 'WebApplicationProxy' 'Set-WebApplicationProxySslCertificate') @options
+}
+
+function Read-WorkerServiceState($Binding, [string[]] $Recorded = @(), [switch] $Local) {
+    # The complete state as facts, the certificate, and in Problem what keeps it from being one.
+    # -Local: enough for a plain read, without the URL reservations.
+    $state = switch -CaseSensitive ($Binding.kind) {
+        'reporting_services' { Read-WorkerReportServerState $Binding.params $Recorded -Local:$Local }
+        'wmsvc' { Read-WorkerManagementServiceState -Local:$Local }
+        'sql_server' { Read-WorkerSqlState $Binding.params }
+        'wap' { Read-WorkerProxyState }
+        default { throw 'binding_unknown' }
+    }
+    $state.Kind = $Binding.kind
+    $state.Facts = ConvertTo-WorkerServiceFacts ([string[]]$state.Facts)
+    return $state
+}
+function Get-WorkerServiceHash($Binding) {
+    $state = Read-WorkerServiceState $Binding -Local
+    if ($state['Problem']) { throw $state.Problem }
+    return ,([byte[]]$state.Hash)
+}
+function Read-WorkerExpectedState($Binding, [string[]] $Expected, [string[]] $Recorded) {
+    # The last look before a write. Windows has no compare-and-set for any of these places.
+    $state = Read-WorkerServiceState $Binding $Recorded
+    if (($state.Facts -join "`n") -ine ($Expected -join "`n")) { throw 'binding_service_changed' }
+    return $state
+}
+function Write-WorkerServiceState($State, [string[]] $Goal) {
+    # Brings every certificate place to the goal. $State was read directly before.
+    $table = Get-WorkerFactTable $Goal
+    switch -CaseSensitive ($State.Kind) {
+        'sql_server' { Set-WorkerRegistryValue $State.Path 'Certificate' $(if ($table.certificate -ceq 'none') { $null } else { $table.certificate }) 'String' }
+        'wmsvc' {
+            Write-WorkerHttpSysEntries $State.Entries $table
+            # An if expression would hand the bytes over one by one, as Object[].
+            [byte[]] $value = ConvertFrom-WorkerThumbprint $table.registry
+            Set-WorkerRegistryValue $script:WorkerManagementServiceKey 'SslCertificateHash' $value 'Binary'
+        }
+        'reporting_services' {
+            Write-WorkerReportServerRows $State $Goal
+            Write-WorkerHttpSysEntries @(foreach ($port in $State.Ports) { Get-WorkerHttpSysPortEntries $port }) $table
+        }
+        'wap' { Set-WorkerProxyCertificate @($Goal | Where-Object { $_ -clike 'tls|*' } | ForEach-Object { (Split-WorkerServiceFact $_)[1] })[0] }
+        default { throw 'binding_unknown' }
+    }
+}
+function Read-WorkerServiceSettings($State) {
+    # What a certificate change has to leave alone in HTTP.sys, as one digest. '' for a service that
+    # does not use it.
+    $rows = @(foreach ($entry in @($State['Entries'])) {
+        if ($null -eq $entry) { continue }
+        $entry.Extended = Read-WorkerHttpSysExtended $entry.Mode $entry.Name $entry.Port
+        $entry.Name + '|' + $entry.Port + '|' + $entry.Policy + '|' + $entry.Extended
+    })
+    if ($rows.Count -eq 0) { return '' }
+    return Get-WorkerSha256 ($script:WorkerUtf8.GetBytes((($rows | Sort-Object -CaseSensitive) -join "`n")))
+}
+
+function Get-WorkerServiceIdentity([string] $Name) {
+    # The identity that reads the key: the service's own (NT SERVICE\<name>), which no other service has.
+    # '' for LocalSystem, which can read every machine key. Without an identity of its own the right would
+    # go to an account that other services can use too, so that is refused.
+    $run = Get-WorkerServiceRun $Name
+    if ($null -eq $run) { throw 'binding_service_key' }
+    if ($run.Account -ieq 'LocalSystem' -or $run.Account -ieq 'NT AUTHORITY\SYSTEM') { return '' }
+    # Unrestricted (1) or restricted (3): Windows puts the identity into the token of the process.
+    $type = Get-WorkerRegistryValue ('SYSTEM\CurrentControlSet\Services\' + $Name) 'ServiceSidType'
+    if ($type -isnot [int] -or $type -notin @(1, 3)) { throw 'binding_service_identity' }
+    return Get-WorkerServiceSid $Name
+}
+function Get-WorkerServiceSid([string] $Name) {
+    # The documented form: S-1-5-80 and the SHA-1 of the name in capitals, as five numbers.
+    $sha = [Security.Cryptography.SHA1]::Create()
+    try { $hash = $sha.ComputeHash([Text.Encoding]::Unicode.GetBytes($Name.ToUpperInvariant())) } finally { $sha.Dispose() }
+    return 'S-1-5-80-' + (@(for ($i = 0; $i -lt 20; $i += 4) { [BitConverter]::ToUInt32($hash, $i) }) -join '-')
+}
+function Get-WorkerKeyFileRules([string] $Path, [string] $Sid) {
+    # The rights that were given to this identity itself, not inherited ones.
+    (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -ceq $Sid }
+}
+function Get-WorkerServiceReader($State) {
+    # The identity that needs a right on the key, or '' if the service reads it without one.
+    if (!$State['Service']) { return '' }
+    return Get-WorkerServiceIdentity $State.Service
+}
+function Grant-WorkerServiceKeyRead([string] $Sid, $Certificate, [scriptblock] $MayWrite) {
+    if ($Sid -ceq '') { return }
+    try { Grant-WorkerKeyRead $Certificate $Sid $MayWrite }
+    catch {
+        if ($_.TargetObject -is [string] -and $_.TargetObject -cnotlike 'binding_rdp_*') { throw }
+        throw 'binding_service_key'
+    }
+}
+function Remove-WorkerKeyFileRead([string] $Path, [string] $Sid) {
+    # Takes back exactly the rule that Grant-WorkerRdpKeyFileRead adds. $false: the rule is another one now, so it is not ours.
+    $rules = @(Get-WorkerKeyFileRules $Path $Sid)
+    if ($rules.Count -eq 0) { return $true }
+    $read = [Security.AccessControl.FileSystemRights]'Read, Synchronize'
+    if ($rules.Count -ne 1 -or $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne $read) { return $false }
+    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    if (!$acl.RemoveAccessRule($rules[0])) { throw 'operation_failed' }
+    Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+    return $true
+}
+function Remove-WorkerUnusedRights($Journal, $Clock) {
+    # Takes back every right that the agent gave and the service no longer uses: another certificate is
+    # selected, and no process is left that can have this one. A return to it gives the right again. After
+    # a change with a proven process ('over' in the journal) that is known at once, else when the process
+    # that was seen has ended. The local diagnostics run without a journal.
+    if ($null -eq $Journal['ServiceRights'] -or $Journal.ServiceRights.Count -eq 0) { return }
+    $log = { Write-WorkerLog @{ Directory = $Journal.Directory; Clock = $Clock } 'service_key_right_left' }
+    $certs = @()
+    try {
+        $certs = @(Get-WorkerCertificates)
+        foreach ($right in @($Journal.ServiceRights.Values)) {
+            $key = Get-WorkerBindingKey $right.binding
+            if ($Journal.RoleBindIntents.ContainsKey($key)) { continue }
+            $certificate = Find-WorkerCertificate $certs $right.leaf
+            $process = 0
+            try {
+                $state = Read-WorkerServiceState $right.binding -Local
+                if ($state['Problem']) { continue }
+                if ($null -ne $certificate -and (ConvertTo-WorkerHex $state.Hash) -ieq (ConvertTo-WorkerHex $certificate.GetCertHash())) {
+                    if ($right['process'] -or $right['over']) { Add-WorkerServiceEvent $Journal @{ phase = 'service_right_waits'; id = $right.id; binding = $right.binding; process = 0 } }
+                    continue
+                }
+                $run = Get-WorkerServiceRun $state.Service
+                if ($null -ne $run) { $process = $run.Process }
+            } catch {
+                # Only a service that is gone uses nothing. After any other error it is not known.
+                if ($_.TargetObject -cne 'binding_sql_instance_missing') { continue }
+            }
+            if ($process -ne 0 -and !$right['over']) {
+                if (!$right['process']) { Add-WorkerServiceEvent $Journal @{ phase = 'service_right_waits'; id = $right.id; binding = $right.binding; process = $process } }
+                if ($right.process -eq $process) { continue }
+            }
+            # Without the certificate its key file cannot be found, and a rule that somebody changed is not ours.
+            if ($null -eq $certificate) { & $log }
+            else {
+                try { if (!(Remove-WorkerKeyFileRead (Get-WorkerKeyFile $certificate) $right.reader)) { & $log } }
+                catch { & $log; continue }
+            }
+            Add-WorkerServiceEvent $Journal @{ phase = 'service_right_ended'; id = $right.id; binding = $right.binding }
+        }
+    } catch { if ($_.TargetObject -ceq 'journal_fault') { throw } }
+    finally { foreach ($cert in $certs) { $cert.Dispose() } }
+}
+
+function Get-WorkerServiceHoldReason($Intent) {
+    # Names the services that ran before the change and did not run when the agent held it.
+    return $Intent.held + $(if (@($Intent.down).Count) { ':' + (@($Intent.down) -join '+') })
+}
+function Set-WorkerServiceHold($Journal, $Intent, $Clock, [string] $Reason, [string[]] $Down) {
+    # Another selection could have been in place: what was recorded about processes is no longer proof.
+    $void = $Reason -cin @('binding_service_changed','binding_service_unreadable') -and ($Intent.Contains('selected') -or $Intent.Contains('stale'))
+    if ($Intent['held'] -ceq $Reason -and ($Intent['down'] -join '+') -ceq ($Down -join '+') -and !$void) { return }
+    Add-WorkerServiceEvent $Journal @{ phase = 'service_held'; id = $Intent.id; binding = $Intent.binding; reason = $Reason; down = @($Down) }
+    Write-WorkerLog @{ Directory = $Journal.Directory; Clock = $Clock } 'service_change_held' $Reason
+}
+function Test-WorkerServiceWrite($Context, $Binding) {
+    # The agent is allowed to change this selection now. Without a context it is not known, because the
+    # console has not said it since the agent started.
+    if ($null -eq $Context -or $Context.ReadOnly) { return $false }
+    try { Assert-WorkerBindingRoles $Context.Directory $Binding $Context['ConsoleRoles']; return $true } catch { return $false }
+}
+function Test-WorkerServiceStop($Context, $Binding) {
+    # The agent is allowed to stop this service now.
+    return ((Test-WorkerServiceWrite $Context $Binding) -and (Test-WorkerRestartGrant $Context.Directory $Binding.kind $Context['ConsoleRoles']))
+}
+function Get-WorkerServiceVerdict($Intent, $Seen, $Clock, [scriptblock] $Look, [bool] $Blocked) {
+    # The one decision about a recorded change, from what the services and the selection show now and
+    # what was recorded about processes. Reason '' allows the close that belongs to the selection:
+    #   applied     the new selection is in place, and the service runs in a process that came after the
+    #               agent saw that selection, or it was stopped before the change and still is
+    #   unapplied   the previous selection is in place, and the service runs in a process that cannot
+    #               have another one, or it was stopped before the change
+    # and nobody has written to the place of the selection since that was recorded,
+    # and in both cases every other recorded service runs. Anything else is a hold. Down has each
+    # recorded service that ran before and does not run now, in the order to start them. Blocked says
+    # that the previous selection had to come back and the agent is not allowed to write it.
+    $services = @($Intent.services)
+    $verdict = @{ Is = $Seen.Is; Down = @(); Reason = ''; Idle = $false }
+    $state = $Seen['State']; $unknown = $false; $mainDown = $false; $left = $false
+    if ($services.Count) {
+        $main = $services[-1]; $process = 0
+        try {
+            $run = Get-WorkerServiceRun $main.name
+            $verdict.Idle = Test-WorkerServiceIdle $Intent $run
+            if ($run.State -cin @('Running','Start Pending') -and (Test-WorkerServiceStable $main.name $Clock)) { $process = [int](Get-WorkerServiceRun $main.name).Process }
+        } catch { $unknown = $true }
+        $mainDown = !$verdict.Idle -and $process -le 0
+        $verdict.Down = @(if ($mainDown) { $main.name }
+            for ($i = $services.Count - 2; $i -ge 0; $i--) {
+                try { if ((Get-WorkerServiceRun $services[$i].name).State -cne 'Running') { $services[$i].name } } catch { $unknown = $true; $services[$i].name }
+            })
+        $again = $Seen
+        if ($verdict.Is -cin @('old','new')) {
+            # That took time. The selection has to be the same after it.
+            $again = & $Look
+            if ($again.Is -cne $verdict.Is) { $verdict.Is = if ($again.Is -ceq 'unreadable') { 'unreadable' } else { 'changed' } }
+            $state = $again['State']
+        }
+        $before = if ($verdict.Is -ceq 'old') { $Intent['stale'] } else { $Intent['selected'] }
+        $left = !$verdict.Idle -and $verdict.Is -cin @('old','new') -and (!(Test-WorkerServiceProof $Intent $again) -or ($before -gt 0 -and $process -eq $before))
+    }
+    $stopping = @($services | Where-Object { $_['state'] -ceq 'stopping' -and $_.name -cin $verdict.Down }).Count -gt 0
+    $verdict.Reason = $(
+        if ($verdict.Is -ceq 'unreadable' -or ($unknown -and $verdict.Is -cne 'changed')) { 'binding_service_unreadable' }
+        elseif ($verdict.Is -ceq 'changed') { 'binding_service_changed' }
+        elseif ($verdict.Is -ceq 'parts') { 'binding_service_not_restored' }
+        elseif ($mainDown -and $main['state'] -ceq 'stopping') { 'binding_service_stop_uncertain' }
+        elseif ($mainDown) { 'binding_service_down' }
+        elseif ($verdict.Down.Count) { if ($stopping) { 'binding_service_stop_uncertain' } else { 'binding_service_dependents' } }
+        elseif ($left) { 'binding_service_restart_left' }
+        else {
+            $kept = try { (Read-WorkerServiceSettings $state) -ceq $Intent.settings } catch { $false }
+            if (!$kept) { 'binding_service_settings_changed' }
+        })
+    $verdict.Reason = [string]$verdict.Reason
+    if ($Blocked -and $verdict.Reason -and $verdict.Is -cin @('new','parts')) { $verdict.Reason = 'binding_service_blocked' }
+    return $verdict
+}
+function Complete-WorkerServiceChange($Journal, $Intent, $Clock, [bool] $MayStop, $Context) {
+    # Takes a recorded change as far as it can. '' when it is applied, else why not. Whether it is over
+    # is decided in one place at the end. Without $MayStop no running service is stopped. A selection is
+    # written only if $Context allows it at that moment. Starting what the agent stopped needs no permission.
+    $services = @($Intent.services)
+    $asked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $look = { try { $now = Read-WorkerServiceState $Intent.binding $Intent.from; @{ Is = Compare-WorkerServiceState $Intent $now.Facts; State = $now } } catch { @{ Is = 'unreadable' } } }
+    $seen = & $look
+    $reason = 'binding_service_set_failed'
+    $back = $seen.Is -cin @('old','parts'); $started = $false; $blocked = $false
+    if ($seen.Is -ceq 'new' -and $services.Count) {
+        if (!(Test-WorkerServiceProof $Intent $seen)) {
+            # Only a process that comes after this one is sure to have read the new selection.
+            try { $process = [int](Get-WorkerServiceRun $services[-1].name).Process } catch { $process = -1 }
+            if ($process -ge 0) { Add-WorkerServiceEvent $Journal @{ phase = 'service_selected'; id = $Intent.id; binding = $Intent.binding; process = $process; stamp = [string]$seen.State['Stamp'] } }
+        }
+        if (Test-WorkerServiceProof $Intent $seen) {
+            $result = Restart-WorkerServices $Journal $Intent $Clock $MayStop $asked $Context
+            $started = !$result
+            # The process from before the change has the previous selection, so that one can come back
+            # without a restart. Of any other process it is not known which one it read.
+            $back = $result -cin @('down','refused','stopped') -or ($result -ceq 'left' -and $Intent.selected -eq $services[-1].process)
+            if ($result -ceq 'down') { $reason = 'binding_service_restored' } elseif ($result -ceq 'refused') { $reason = 'binding_service_stop_refused' }
+        }
+    }
+    if ($back) {
+        # Back to the state before the change. The service comes first here, not the lease.
+        if ($seen.Is -cne 'old') {
+            $blocked = !(Test-WorkerServiceWrite $Context $Intent.binding)
+            if (!$blocked) {
+                try { Write-WorkerServiceState (Read-WorkerExpectedState $Intent.binding $seen.State.Facts $Intent.from) $Intent.from } catch { }
+                $seen = & $look
+            }
+        }
+        if ($seen.Is -ceq 'old') {
+            if (!(Test-WorkerServiceProof $Intent $seen)) {
+                # A process that started while another selection was in place can hold it.
+                $stale = 0
+                if ($services.Count -and ($Intent['touched'] -or $Intent.stamp -cne [string]$seen.State['Stamp'])) {
+                    try { $stale = [int](Get-WorkerServiceRun $services[-1].name).Process } catch { $stale = -1 }
+                    if ($stale -eq $services[-1].process) { $stale = 0 }
+                }
+                if ($stale -ge 0) { Add-WorkerServiceEvent $Journal @{ phase = 'service_back'; id = $Intent.id; binding = $Intent.binding; stale = $stale; stamp = [string]$seen.State['Stamp'] } }
+            }
+            if (Test-WorkerServiceProof $Intent $seen) { [void](Restart-WorkerServices $Journal $Intent $Clock $MayStop $asked $Context); $started = $true }
+        }
+    }
+    # Whatever is selected, what the agent stopped itself does not stay down.
+    if (!$started) { Start-WorkerStoppedServices $Journal $Intent $Clock $asked }
+    $verdict = Get-WorkerServiceVerdict $Intent $seen $Clock $look $blocked
+    if ($verdict.Reason) {
+        Set-WorkerServiceHold $Journal $Intent $Clock $verdict.Reason $verdict.Down
+        return Get-WorkerServiceHoldReason $Intent
+    }
+    $applied = $verdict.Is -ceq 'new'
+    Add-WorkerServiceEvent $Journal @{ phase = 'service_closed'; id = $Intent.id; binding = $Intent.binding; outcome = $(if ($applied) { 'applied' } else { 'unapplied' }) }
+    Remove-WorkerUnusedRights $Journal $Clock
+    if ($applied) {
+        if ($verdict.Idle) { Write-WorkerLog @{ Directory = $Journal.Directory; Clock = $Clock } 'service_next_start' $services[-1].name }
+        return ''
+    }
+    return $(if ($verdict.Idle) { 'binding_service_set_failed' } else { $reason })
+}
+function Repair-WorkerServiceChanges($Journal, $Clock) {
+    # The start of the agent, before it has spoken to the console. It can start what the agent had
+    # stopped. It never stops a service, and never writes a selection: Resume-WorkerServiceChanges does.
+    foreach ($intent in @(Get-WorkerServiceIntents $Journal -Kind service)) { [void](Complete-WorkerServiceChange $Journal $intent $Clock $false $null) }
+    Remove-WorkerUnusedRights $Journal $Clock
+}
+function Get-WorkerBlockedChanges($Journal, $Context) {
+    # Changes that were held only because the agent was not allowed to write, and now it is.
+    return @(Get-WorkerServiceIntents $Journal -Kind service | Where-Object { $_['held'] -ceq 'binding_service_blocked' -and (Test-WorkerServiceWrite $Context $_.binding) })
+}
+function Resume-WorkerServiceChanges($Journal, $Context) {
+    # After the console has said the mode and the roles. No running service is stopped here either.
+    Sync-WorkerServiceIntents $Journal
+    foreach ($intent in @(Get-WorkerBlockedChanges $Journal $Context)) { [void](Complete-WorkerServiceChange $Journal $intent $Context.Clock $false $Context) }
+}
+function Assert-WorkerServiceSettled($Journal, $Binding, [switch] $Complete, [bool] $MayStop = $false, $Context = $null) {
+    # An open change of this service blocks it with its reason. Only a delivery (-Complete) tries again.
+    Sync-WorkerServiceIntents $Journal
+    $key = Get-WorkerBindingKey $Binding
+    if (!$Journal.RoleBindIntents.ContainsKey($key)) { return }
+    $intent = $Journal.RoleBindIntents[$key]
+    if ($Complete) { [void](Complete-WorkerServiceChange $Journal $intent $Context.Clock $MayStop $Context) }
+    if ($Journal.RoleBindIntents.ContainsKey($key)) { throw $(if ($intent['held']) { Get-WorkerServiceHoldReason $intent } else { 'binding_service_unfinished' }) }
+}
+function Get-WorkerMissingReader($State, $Certificate) {
+    # The identity that has no right on this key yet, else ''. Only a right that the agent gives can be
+    # taken back later, so it is recorded before it is given.
+    $reader = Get-WorkerServiceReader $State
+    try { if ($reader -cne '' -and @(Get-WorkerKeyFileRules (Get-WorkerKeyFile $Certificate) $reader).Count) { return '' } } catch { throw 'binding_service_key' }
+    return $reader
+}
+function Confirm-WorkerServiceSelection($Journal, [string] $Id, $Binding, $Certificate, [string] $Fingerprint, [bool] $Rollback, [scriptblock] $MayWrite) {
+    # The certificate is selected already. All places show it, and the service can read its key. Somebody
+    # else can have selected it, so it has to meet the same requirements as a new selection.
+    $state = Read-WorkerServiceState $Binding
+    if ($state['Problem']) { throw $state.Problem }
+    if ($Rollback) { return }
+    if ($state.Kind -ceq 'sql_server') {
+        if ((Get-WorkerSqlTopology $state) -ceq 'cluster') { throw 'binding_sql_clustered' }
+        Assert-WorkerSqlCertificate $Certificate
+    }
+    $reader = Get-WorkerMissingReader $state $Certificate
+    & $MayWrite
+    if ($reader -cne '') { Add-WorkerServiceEvent $Journal @{ phase = 'service_right'; id = $Id; binding = $Binding; leaf = $Fingerprint; reader = $reader } }
+    Grant-WorkerServiceKeyRead $(if ($reader -cne '') { $reader } else { Get-WorkerServiceReader $state }) $Certificate $MayWrite
+}
+function Assert-WorkerSqlCertificate($Certificate) {
+    # SQL Server does not start with a certificate that meets only some of its requirements.
+    if (!(Test-WorkerClassicKey $Certificate)) { throw 'binding_service_key_type' }
+    # A certificate without a list of uses is enough for other services, not for this one.
+    if ($null -eq $Certificate.Extensions['2.5.29.37']) { throw 'binding_certificate_usage' }
+}
+function Assert-WorkerServiceChange($State, $Change, [scriptblock] $TimeLeft) {
+    # Everything that can refuse the change is read here, before the first write. The certificate that
+    # the service used before is not judged again.
+    if ((& $TimeLeft) -lt 75) { throw 'lease_expired' }
+    switch -CaseSensitive ($State.Kind) {
+        'sql_server' {
+            $State.Topology = Get-WorkerSqlTopology $State
+            # A failover cluster keeps its own copy of the setting and moves the instance by itself.
+            if ($State.Topology -ceq 'cluster') { throw 'binding_sql_clustered' }
+            if ($State.Topology -ceq 'unknown' -and $Change.MayRestart) { throw 'binding_sql_topology_unknown' }
+            if (!$Change.Rollback) { Assert-WorkerSqlCertificate $Change.Certificate }
+        }
+        { $_ -cin @('reporting_services','wmsvc') } { Assert-WorkerHttpSysOwnership $State $Change.Binding $TimeLeft }
+        'wap' { if (!$Change.Rollback) { Assert-WorkerProxyNames $State $Change.Certificate $Change.Certificates } }
+    }
+}
+function Invoke-WorkerServiceChange($Journal, $Change, [scriptblock] $MayWrite, [scriptblock] $TimeLeft, $Context) {
+    $clock = $Context.Clock; $binding = $Change.Binding; $certificate = $Change.Certificate
+    $state = Read-WorkerServiceState $binding
+    if ($state['Problem']) { throw $state.Problem }
+    Assert-WorkerPriorHash $Change.Certificates $state.Hash $Change.Previous
+    Assert-WorkerServiceChange $state $Change $TimeLeft
+    $settings = Read-WorkerServiceSettings $state
+    # A restart would fail an availability group over. The operator restarts its nodes in turn.
+    $services = @(if ($Change.MayRestart -and $state['Service'] -and $state.Topology -ceq 'single') { Get-WorkerRestartPlan $state.Service })
+    $reader = if ($Change.Rollback) { '' } else { Get-WorkerServiceReader $state }
+    $grant = if ($Change.Rollback) { '' } else { Get-WorkerMissingReader $state $certificate }
+    $goal = [string[]]@(Get-WorkerServiceGoal $state.Facts (ConvertTo-WorkerHex $certificate.GetCertHash()))
+    & $MayWrite
+    Add-WorkerServiceEvent $Journal @{ phase = 'service_intent'; id = $Change.Id; binding = $binding; previous = $Change.Previous; written = $Change.Written
+        from = $state.Facts; to = $goal; settings = $settings; grant = $grant; services = $services; stamp = [string]$state['Stamp'] }
+    $intent = $Journal.RoleBindIntents[(Get-WorkerBindingKey $binding)]
+    $failure = ''
+    try {
+        if (!$Change.Rollback) { Grant-WorkerServiceKeyRead $reader $certificate $MayWrite }
+        & $MayWrite
+        if ($services.Count) { Add-WorkerServiceEvent $Journal @{ phase = 'service_writing'; id = $intent.id; binding = $binding } }
+        $state = Read-WorkerExpectedState $binding $state.Facts $state.Facts
+        # The local block can arrive at any time.
+        if (!(Test-WorkerServiceWrite $Context $binding)) { throw 'worker_role_consent_required' }
+    } catch {
+        # Nothing was written to the service, so whatever it shows now is not this change.
+        $failure = if ($_.TargetObject -is [string]) { $_.TargetObject } else { 'binding_service_key' }
+        if ($failure -ceq 'journal_fault') { throw }
+        Add-WorkerServiceEvent $Journal @{ phase = 'service_closed'; id = $intent.id; binding = $binding; outcome = 'unapplied' }
+        Remove-WorkerUnusedRights $Journal $clock
+    }
+    if ($failure) { throw $failure }
+    # Only what the service shows afterwards counts, not how the call ended.
+    try { Write-WorkerServiceState $state $goal } catch { }
+    $reason = Complete-WorkerServiceChange $Journal $intent $clock $true $Context
+    if ($reason) { throw $reason }
+}

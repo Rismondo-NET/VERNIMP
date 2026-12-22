@@ -90,7 +90,7 @@ function fixture(role = 'admin') {
       assert.ok(f.step.innerHTML.includes('id="adoption-issuer-' + i + '"'), f.step.innerHTML);
       node('#adoption-issuer-' + i).onclick();
     };
-    if (page.includes('id="adoption-consumer"')) node('#adoption-consumer').value = 'local';
+    if (page.includes('id="adoption-consumer"')) (f.consumerField = node('#adoption-consumer')).value = 'local';
     const main = { querySelector: sel => sel === '#adoption-consumer' ? elements[sel] : node(sel) };
     view.bind(main, data, route);
   };
@@ -778,6 +778,39 @@ test('Harbor gets steps for a person and no delivery that restarts it', () => {
   assert.match(page, /Steps for the host…/);
   assert.match(page, /sudo vernimp-agent allow --path \/srv\/tls</);
   assert.doesNotMatch(page, /allow --service harbor|allow --container/);
+});
+
+test('SQL Server is set up in another consumer when this one has bindings', async () => {
+  const f = fixture();
+  f.adapter.binding_kinds.push({ kind: 'sql_server', params: ['instance'], agent_platform: 'windows', own_consumer: true });
+  f.discovery.uses = [];
+  f.discovery.services = [{ service: 'sql_server', state: 'read', uses: [{ place: 'Instance PROD01', fingerprint }] }];
+  f.consumer.bindings.push({ id: 'b', kind: 'rdgw', certificateId: 'other', params: {} });
+  await f.render();
+  assert.match(f.page, /Add another consumer…/);
+  f.boxes[0].checked = true;
+  f.source.value = 'cert:c';
+  f.list.onchange();
+  assert.equal(f.next.disabled, true);
+  assert.match(f.count.textContent, /SQL Server needs a consumer of its own/);
+  f.V.views['consumer-new'].bind = (step, input, params, options) => { f.added = { params, options }; };
+  f.consumerField.value = '+new';
+  f.list.onchange();
+  assert.equal(f.next.disabled, false);
+  assert.equal(f.next.textContent, 'Add consumer…');
+  await f.next.onclick();
+  assert.equal(f.added?.params.kind, 'sql_server', f.step.innerHTML);
+  await f.added.options.beforeSave();
+
+  // The other way round: a consumer with SQL Server takes nothing else.
+  const g = fixture();
+  g.consumer.bindings.push({ id: 'b', kind: 'sql_server', certificateId: 'other', params: { instance: 'PROD01' } });
+  await g.render();
+  g.boxes[0].checked = true;
+  g.source.value = 'cert:c';
+  g.list.onchange();
+  assert.equal(g.next.disabled, true);
+  assert.match(g.count.textContent, /only for SQL Server/);
 });
 
 test('an HTTP.sys application from the service catalogue becomes one exact binding', async () => {

@@ -40,6 +40,7 @@ Var Unattended
   File "../RolesDirectory.ps1"
   File "../RolesRemote.ps1"
   File "../Services.ps1"
+  File "../ServiceTargets.ps1"
   File "../Clock.ps1"
   File "../Wire.ps1"
   File "../State.ps1"

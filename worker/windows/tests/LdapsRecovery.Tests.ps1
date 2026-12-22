@@ -635,7 +635,9 @@ Describe 'Agent updates and installer runs keep an open first setup protected' {
         $text | Should -Match 'if \(\$null -ne \$recorded\.LdapsInit\) \{ throw'
         $text | Should -Match 'The unfinished first LDAPS setup was not settled'
         $text | Should -Match 'if \(\$open\.Count -gt 0\) \{ throw \(''An unfinished certificate change of an HTTP\.sys application is recorded'
-        $text | Should -Match '-clike ''An unfinished certificate change of an HTTP\.sys application is recorded\*'''
+        $text | Should -Match 'if \(\$held\.Count -gt 0\) \{ throw \(''An unfinished certificate change of a service is recorded'
+        $text | Should -Match '-clike ''An unfinished certificate change of a\* is recorded\*'''
+        $text | Should -Match 'An unfinished certificate change of a service was not settled'
         $text | Should -Match 'An unfinished certificate change of an HTTP\.sys application was not settled'
     }
 }
