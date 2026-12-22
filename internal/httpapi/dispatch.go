@@ -86,6 +86,11 @@ func splitRoute(rt route) bool {
 			return false
 		}
 	}
+	// Creating and deleting a SCEP profile only touches the index entry of the
+	// tenant's own profile.
+	if key := rt.method + " " + rt.path; key == "POST "+scepProfilesPath || key == "DELETE "+scepProfilesPath+"/{id}" {
+		return rt.scope == scopeTenant && rt.via == viaSession && !rt.public
+	}
 	_, mixed := crossings[rt.method+" "+rt.path]
 	return rt.scope == scopeTenant && rt.via == viaSession && !rt.public && !mixed
 }

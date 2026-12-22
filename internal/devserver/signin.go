@@ -9,14 +9,19 @@ import (
 )
 
 // useDirectory wires the bound local origin for stand-in sign-in and for ACME
-// enrollment management. Network validation has no configured resolvers here.
-func (s *Server) useDirectory(a *app.App, address string) {
+// and SCEP enrollment. Network validation has no configured resolvers here.
+func (s *Server) useDirectory(a *app.App, address string) error {
 	origin := "https://" + address
 	a.API.Enrollment = a.Service.EnableEnrollment(origin, nil, 0)
+	if err := a.Service.EnableSCEP(origin, 0, nil, nil); err != nil {
+		return err
+	}
+	a.API.SCEP = a.Service.SCEP
 	redirect := origin + authn.SignInCallbackPath
 	a.API.SignIn.Provider.Test = s.directory.Network()
 	a.API.SignIn.RedirectURI = redirect
 	s.directory.RegisterRedirect(redirect)
+	return nil
 }
 
 // registerSignInCertificate does what an administrator does on the app

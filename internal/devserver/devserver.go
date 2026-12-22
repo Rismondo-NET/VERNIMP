@@ -383,7 +383,10 @@ func Start(ctx context.Context, opt Options) (srv *Server, err error) {
 		_ = web.Close()
 		return nil, err
 	}
-	s.useDirectory(s.app, web.Addr().String())
+	if err := s.useDirectory(s.app, web.Addr().String()); err != nil {
+		_, _ = web.Close(), ctl.Close()
+		return nil, err
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	s.cancel = cancel
 	go func() {

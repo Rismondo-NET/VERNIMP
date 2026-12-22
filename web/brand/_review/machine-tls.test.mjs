@@ -54,7 +54,7 @@ test('machine TLS uses the CA default and only reads enrollment profiles for thi
   assert.match(panel, /Directory configured/);
   assert.match(panel, /node\.example\.test/);
   assert.match(panel, /EAB/);
-  assert.match(panel, /SCEP, EST and Intune.*unsupported/);
+  assert.match(panel, /#settings\/scep">SCEP profile<\/a>\. EST is unsupported/);
   assert.doesNotMatch(panel, /Other issuer|<Lab clients>|#certificates\/sign-csr/);
 });
 
@@ -188,7 +188,7 @@ test('the selected machine CA is fixed, preparation only saves a draft and expli
   assert.match(page, /Server and client authentication/);
   assert.match(page, /Lab issuer/);
   assert.doesNotMatch(page, /Other profile/);
-  assert.match(page, /SCEP, EST and Intune enrollment are unsupported/);
+  assert.match(page, /#settings\/scep">SCEP profile<\/a>\. EST is unsupported/);
   const field = (name) => V.form.fields.find((item) => item.name === name);
   assert.equal(field('caId'), undefined);
   assert.equal(field('validityDays').value, 7);

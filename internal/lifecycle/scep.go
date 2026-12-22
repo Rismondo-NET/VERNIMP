@@ -1,0 +1,245 @@
+package lifecycle
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/acme"
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+)
+
+// EnableSCEP starts the registration authority. publish and withdraw keep the
+// platform route to a tenant cell and are nil on a combined installation.
+func (s *Service) EnableSCEP(origin string, grantWarningDays int, publish, withdraw func(context.Context, string) error) error {
+	opts := scep.Options{Origin: origin, HTTPOrigin: s.IssuingCA.PublicationOrigin, WorkHeld: s.UpdatePending, Log: s.Log,
+		GrantWarningDays: func() int { return grantWarningDays }, Publish: publish, Withdraw: withdraw, Orders: scepOrders{s}, Intune: s.Intune}
+	if opts.Intune == nil {
+		opts.Intune = &intune.Client{Guard: s.Guard, Clock: s.Clock}
+	}
+	if policy := s.issuanceSettings; policy != nil {
+		opts.GrantWarningDays = func() int { return policy.current.Load().GrantWarningDays }
+	}
+	server, err := scep.New(s.IssuingCA, opts)
+	if err != nil {
+		return err
+	}
+	s.SCEP = server
+	return nil
+}
+
+// scepOrders runs the orders of SCEP requests as issue jobs of the ACME issuer.
+// Nothing else may order for such a certificate, because only the device can ask
+// for one with its key.
+type scepOrders struct{ s *Service }
+
+func (o scepOrders) Place(ctx context.Context, tx *sql.Tx, order scep.Order) (string, error) {
+	after := ""
+	if v, err := store.LatestVersion(ctx, tx, order.Certificate.ID); err == nil {
+		after = v.ID
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	job, created, err := o.s.Engine.SubmitTx(ctx, tx, engine.JobSpec{
+		Kind: acme.Kind, IdempotencyKey: "scep:" + order.Request, SubjectType: "certificate", SubjectID: order.Certificate.ID,
+		LockKey: "certificate:" + order.Certificate.ID, Actor: "scep:" + order.Profile,
+		Params: map[string]string{acme.ParamCertificate: order.Certificate.ID, "action": approval.ActionIssue, issueSourceParam: store.CASourceACME,
+			approval.SCEPProfileParam: order.Profile, "after_version": after},
+		// The registration authority has checked the grant in this transaction.
+		// The approval gate checks it again before every step of the order.
+		Admit: func(context.Context, *sql.Tx, string) (string, error) { return order.Grant, nil },
+	})
+	if err == nil && !created {
+		err = errors.New("the order of this SCEP request already exists")
+	}
+	return job.ID, err
+}
+
+func (o scepOrders) Busy(ctx context.Context, q store.Querier, certificate string) (bool, error) {
+	jobs, err := o.s.Engine.JobsOfIn(ctx, q, acme.Kind, certificate)
+	if err != nil {
+		return false, err
+	}
+	for _, j := range jobs {
+		switch j.State {
+		case engine.JobQueued, engine.JobRunning, engine.JobNeedsAttention:
+			return true, nil
+		}
+		if open, err := o.s.uncollectedOrder(ctx, q, j); err != nil || open {
+			return open, err
+		}
+	}
+	return false, nil
+}
+
+// Result cancels a failed job, so that nobody can take up an order again for
+// which the device has already been refused. An order the CA may have issued
+// stays open until its certificate has been collected.
+func (o scepOrders) Result(ctx context.Context, tx *sql.Tx, id string) (string, bool, error) {
+	job, err := engine.JobIn(ctx, tx, id)
+	if err != nil {
+		return "", false, err
+	}
+	switch job.State {
+	case engine.JobSucceeded:
+		v, err := store.PortalVersionByJob(ctx, tx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return "", true, nil
+		}
+		return v.ID, true, err
+	case engine.JobFailed, engine.JobCancelled:
+		if open, err := o.s.uncollectedOrder(ctx, tx, job); err != nil || open {
+			return "", false, err
+		}
+		return "", true, o.s.Engine.CancelIn(ctx, tx, id, "system", "the SCEP request was refused; the device has to ask again")
+	}
+	return "", false, nil
+}
+
+func (a Acting) scepAccess(ctx context.Context, action authz.Action, work bool) error {
+	if err := a.allow(action); err != nil {
+		return err
+	}
+	if a.s.SCEP == nil {
+		return store.ErrNotFound
+	}
+	if work {
+		return a.s.checkRestore(ctx)
+	}
+	return nil
+}
+
+func scepError(err error) error {
+	switch {
+	case errors.Is(err, scep.ErrInput):
+		return invalid("%v", err)
+	case errors.Is(err, scep.ErrConflict):
+		return conflictf("%v", err)
+	default:
+		return err
+	}
+}
+
+func (a Acting) SCEPProfiles(ctx context.Context) ([]scep.Profile, error) {
+	if err := a.scepAccess(ctx, authz.Read, false); err != nil {
+		return nil, err
+	}
+	return a.s.SCEP.Profiles(ctx)
+}
+
+func (a Acting) SCEPProfile(ctx context.Context, id string) (scep.Profile, error) {
+	if err := a.scepAccess(ctx, authz.Read, false); err != nil {
+		return scep.Profile{}, err
+	}
+	return a.s.SCEP.Profile(ctx, id)
+}
+
+func (a Acting) CreateSCEPProfile(ctx context.Context, in scep.ProfileInput) (scep.Profile, vault.Secret, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, true); err != nil {
+		return scep.Profile{}, vault.Secret{}, err
+	}
+	p, secret, err := a.s.SCEP.CreateProfile(ctx, a.who.ID, in)
+	return p, secret, scepError(err)
+}
+
+// UpdateSCEPProfile stays possible while work is held, so that a profile can
+// always be switched off.
+func (a Acting) UpdateSCEPProfile(ctx context.Context, id string, in scep.ProfileInput) (scep.Profile, vault.Secret, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, false); err != nil {
+		return scep.Profile{}, vault.Secret{}, err
+	}
+	p, secret, err := a.s.SCEP.UpdateProfile(ctx, a.who.ID, id, in)
+	return p, secret, scepError(err)
+}
+
+func (a Acting) DeleteSCEPProfile(ctx context.Context, id string) error {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, false); err != nil {
+		return err
+	}
+	return scepError(a.s.SCEP.DeleteProfile(ctx, a.who.ID, id))
+}
+
+func (a Acting) GrantSCEPProfile(ctx context.Context, id string, days int) (scep.Profile, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, true); err != nil {
+		return scep.Profile{}, err
+	}
+	p, err := a.s.SCEP.Grant(ctx, a.who.ID, id, days)
+	return p, scepError(err)
+}
+
+func (a Acting) RevokeSCEPGrant(ctx context.Context, id string) error {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, false); err != nil {
+		return err
+	}
+	return scepError(a.s.SCEP.RevokeGrant(ctx, a.who.ID, id))
+}
+
+func (a Acting) RotateSCEPChallenge(ctx context.Context, id string) (vault.Secret, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, true); err != nil {
+		return vault.Secret{}, err
+	}
+	secret, err := a.s.SCEP.RotateChallenge(ctx, a.who.ID, id)
+	return secret, scepError(err)
+}
+
+func (a Acting) ReplaceSCEPIntuneCertificate(ctx context.Context, id string) (scep.Profile, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, true); err != nil {
+		return scep.Profile{}, err
+	}
+	p, err := a.s.SCEP.ReplaceIntuneCertificate(ctx, a.who.ID, id)
+	return p, scepError(err)
+}
+
+func (a Acting) CheckSCEPIntune(ctx context.Context, id string) (scep.IntuneCheck, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, true); err != nil {
+		return scep.IntuneCheck{}, err
+	}
+	result, err := a.s.SCEP.CheckIntune(ctx, a.who.ID, id)
+	return result, scepError(err)
+}
+
+func (a Acting) SCEPChallenges(ctx context.Context, id string) ([]scep.Challenge, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, false); err != nil {
+		return nil, err
+	}
+	return a.s.SCEP.Challenges(ctx, id)
+}
+
+func (a Acting) CreateSCEPChallenge(ctx context.Context, id string, names []string, life time.Duration) (scep.Challenge, vault.Secret, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, true); err != nil {
+		return scep.Challenge{}, vault.Secret{}, err
+	}
+	c, secret, err := a.s.SCEP.CreateChallenge(ctx, a.who.ID, id, names, life)
+	return c, secret, scepError(err)
+}
+
+func (a Acting) RevokeSCEPChallenge(ctx context.Context, id, challenge string) error {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, false); err != nil {
+		return err
+	}
+	return scepError(a.s.SCEP.RevokeChallenge(ctx, a.who.ID, id, challenge))
+}
+
+func (a Acting) SCEPRequests(ctx context.Context, id string) ([]scep.Request, error) {
+	if err := a.scepAccess(ctx, authz.Read, false); err != nil {
+		return nil, err
+	}
+	return a.s.SCEP.Requests(ctx, id)
+}
+
+func (a Acting) DecideSCEPRequest(ctx context.Context, id, request string, approve bool) error {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, approve); err != nil {
+		return err
+	}
+	if approve {
+		return scepError(a.s.SCEP.Approve(ctx, a.who.ID, id, request))
+	}
+	return scepError(a.s.SCEP.Deny(ctx, a.who.ID, id, request))
+}

@@ -247,6 +247,11 @@ func (a *Authority) signLeaf(ctx context.Context, tx *sql.Tx, job engine.Job, c 
 			return remote.New(remote.Terminal, "certificate template exceeds CA policy", err)
 		}
 	}
+	if csr != nil && csr.Enrolled != nil {
+		if err := csr.Enrolled.apply(template, p, chain); err != nil {
+			return err
+		}
+	}
 	der, err := x509.CreateCertificate(rand.Reader, template, issuer, public, caKey)
 	if err != nil {
 		return err
@@ -254,6 +259,11 @@ func (a *Authority) signLeaf(ctx context.Context, tx *sql.Tx, job engine.Job, c 
 	leaf, err := x509.ParseCertificate(der)
 	if err != nil {
 		return err
+	}
+	if csr != nil && csr.Enrolled != nil {
+		if err := checkChainConstraints(leaf, chain, now); err != nil {
+			return err
+		}
 	}
 	secretID := ""
 	if key != nil {
@@ -303,6 +313,9 @@ func leafIdentity(c store.Certificate, csr *CSRLeaf) (x509.CertificateRequest, e
 	fields := x509.CertificateRequest{DNSNames: c.Names}
 	if csr != nil {
 		fields.DNSNames, fields.IPAddresses = csr.DNSNames, csr.IPAddresses
+	}
+	if csr != nil && csr.Enrolled != nil {
+		return fields, nil // apply sets the reviewed subject
 	}
 	if len(fields.DNSNames)+len(fields.IPAddresses) == 0 {
 		return x509.CertificateRequest{}, errors.New("the certificate has no DNS names")

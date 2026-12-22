@@ -69,6 +69,8 @@ const (
 	ActionACMERenewGrant          = "acme_grant_renew"
 	ActionACMEEnroll              = "acme_enroll"
 	ActionCertificateDelete       = "certificate_delete"
+	ActionSCEPGrant               = "scep_grant_create"
+	ActionSCEPEnroll              = "scep_enroll"
 )
 
 // StandingActions are the only actions a standing approval can allow. Everything
@@ -126,6 +128,7 @@ type Scope struct {
 	CAProfile         string
 	ACMEProfile       string
 	ACMEAccount       string
+	SCEPProfile       string
 	Consumer          string
 	Connection        string
 	WorkerHost        string
@@ -339,6 +342,8 @@ func (s Scope) Named() []Ref {
 	case ActionACMERenewGrant:
 		add("acme_profile", s.ACMEProfile)
 		add("acme_account", s.ACMEAccount)
+	case ActionSCEPGrant, ActionSCEPEnroll:
+		add("scep_profile", s.SCEPProfile)
 	}
 	add(portalRequestType, s.portalRequestID)
 	slices.SortFunc(out, func(a, b Ref) int { return strings.Compare(a.String(), b.String()) })
@@ -524,6 +529,9 @@ func ProductionObjects(ctx context.Context, q store.Querier, sc Scope) ([]string
 		}
 	}
 	if err := check("acmes_profiles", "ACME profile", sc.ACMEProfile); err != nil {
+		return nil, err
+	}
+	if err := check("scep_profiles", "SCEP profile", sc.SCEPProfile); err != nil {
 		return nil, err
 	}
 	if sc.CAProduction && sc.CAProfile != "" {
@@ -1051,6 +1059,14 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 	if len(prod) == 0 && !sc.ForcePair && !sc.RequireSingleUse && sc.Action != ActionAgentUpdate {
 		return "", nil
 	}
+	if job.Params[SCEPProfileParam] != "" {
+		// No other approval stands in for the grant.
+		id, err := s.checkSCEPOrder(ctx, q, job, sc)
+		if errors.Is(err, ErrUnavailable) {
+			return "", missing("the SCEP profile is off, has no enrollment grant or no longer allows this certificate")
+		}
+		return id, err
+	}
 	if job.ApprovalID != "" {
 		a, err := s.Get(ctx, q, job.ApprovalID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -1143,6 +1159,7 @@ var objectTables = map[string]string{
 	"certificate": "certificates", "consumer": "active_consumers", "connection_profile": "connection_profiles",
 	"dns_profile": "dns_profiles", "ca_profile": "ca_profiles", "binding": "bindings", "job": "jobs", "deployment": "deployments",
 	"worker_host": "worker_hosts", "version": "versions", "acme_profile": "acmes_profiles", "acme_account": "acmes_accounts",
+	"scep_profile":      "scep_profiles",
 	TemplateVersionType: "certificate_template_versions",
 }
 
@@ -1150,7 +1167,7 @@ var allActions = []string{ActionIssue, ActionForceRenew, ActionReissueDeliver, A
 	ActionImportExisting, ActionExportKey,
 	ActionRetireImport, ActionImportOnly, ActionPair, ActionPinChange, ActionCredentialReplace, ActionDNSTest, ActionConfirmWorker, ActionEnableWorkerDelivery,
 	ActionAgentUpdate, ActionCAActivate, ActionCARevoke, ActionACMERevoke, ActionADCSResubmit, ActionConfirmUploadNotApplied,
-	ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionTemplateAssign, ActionCATemplateLogon, ActionCertificateDelete}
+	ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionTemplateAssign, ActionCATemplateLogon, ActionCertificateDelete, ActionSCEPGrant}
 
 func ADCSResubmitScope(job, certificate, ca, host string) Scope {
 	return Scope{Action: ActionADCSResubmit, Job: job, Certificate: certificate, CAProfile: ca, WorkerHost: host, RequireSingleUse: true}
@@ -1231,6 +1248,9 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 	}
 	if IsMCP(ctx) && (in.Action == ActionACMEEAB || in.Action == ActionACMEActivate) {
 		return a, invalid("approve enrollment credentials and profile activation from a console session")
+	}
+	if IsMCP(ctx) && in.Action == ActionSCEPGrant {
+		return a, invalid("approve a SCEP enrollment grant from a console session")
 	}
 	if len(a.Reason) > 500 {
 		return a, invalid("the reason is at most 500 characters")
@@ -1378,6 +1398,9 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 				(len(a.Objects) != 1 || a.Objects[0].Type != "acme_profile") {
 				return invalid("this ACME approval must name one enrollment profile")
 			}
+			if in.Action == ActionSCEPGrant && (len(a.Objects) != 1 || a.Objects[0].Type != "scep_profile") {
+				return invalid("this approval must name one SCEP profile")
+			}
 			if in.Action == ActionACMERenewGrant {
 				var profile, account string
 				for _, obj := range a.Objects {
@@ -1512,11 +1535,12 @@ func (s *Service) revoke(ctx context.Context, tx *sql.Tx, actor, id string, enro
 	if err != nil {
 		return err
 	}
-	if enrollment && a.Kind == Standing && a.Action == ActionACMEEnroll && a.State == StateRevoked {
+	granted := a.Kind == Standing && (a.Action == ActionACMEEnroll || a.Action == ActionSCEPEnroll)
+	if enrollment && granted && a.State == StateRevoked {
 		return nil
 	}
-	if enrollment && (a.Kind != Standing || a.Action != ActionACMEEnroll) {
-		return invalid("this approval is not an ACME enrollment grant")
+	if enrollment && !granted {
+		return invalid("this approval is not an enrollment grant")
 	}
 	if a.State != StateActive {
 		return fmt.Errorf("%w: it is already %s", ErrInvalid, a.Status(s.Clock.Now()))

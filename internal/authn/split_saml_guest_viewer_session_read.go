@@ -125,6 +125,9 @@ func (l *guestViewerLogin) checkEnteredCell(ctx context.Context, ct *sql.Tx, b s
 		AND NOT EXISTS(SELECT 1 FROM main.device_requests WHERE cast(decided_by AS TEXT)=?1)
 		AND NOT EXISTS(SELECT 1 FROM main.csr_enrollments WHERE cast(requested_by AS TEXT)=?1)
 		AND NOT EXISTS(SELECT 1 FROM main.acmes_profiles WHERE cast(created_by AS TEXT)=?1)
+		AND NOT EXISTS(SELECT 1 FROM main.scep_profiles WHERE cast(created_by AS TEXT)=?1)
+		AND NOT EXISTS(SELECT 1 FROM main.scep_challenges WHERE cast(created_by AS TEXT)=?1)
+		AND NOT EXISTS(SELECT 1 FROM main.scep_requests WHERE cast(decided_by AS TEXT)=?1)
 		AND NOT EXISTS(SELECT 1 FROM main.pragma_foreign_key_check(NULL,'main') WHERE parent='users' COLLATE NOCASE)
 		AND NOT EXISTS(SELECT 1 FROM main.approvals WHERE cast(created_by AS TEXT)=?1 OR cast(revoked_by AS TEXT)=?1
 			OR cast(used_by AS TEXT)=?1 OR typeof(objects)<>'text' OR NOT json_valid(objects) OR instr(objects,char(0))<>0)

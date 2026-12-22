@@ -1,0 +1,171 @@
+// Review tool: walks the SCEP pages against the real development server in headless Edge.
+//
+//   VERNIMP_CHECK_SHOTS=<folder> node scep-walk.mjs
+//
+// The enrollment history is filled by an interception rule, because the walk has no SCEP client. The
+// protocol itself is covered by the Go tests. Only the processes started here are stopped.
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+import { startDevServer } from './devserver.mjs';
+import { launch } from './browser.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, '..', '..', '..');
+const shots = process.env.VERNIMP_CHECK_SHOTS || join(here, 'screens');
+const go = [join(root, '.tools', 'go', 'bin', 'go.exe')].find(existsSync) || 'go';
+const outDir = mkdtempSync(join(process.env.VERNIMP_CHECK_PROFILES || tmpdir(), 'vernimp-scep-walk-'));
+const ADMIN = { username: 'admin', password: 'correct-horse-battery-1' };
+let failures = 0;
+const check = (name, ok, detail = '') => { if (!ok) failures++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ': ' + String(detail).slice(0, 300)}`); };
+
+let dev;
+let browser;
+try {
+  dev = await startDevServer({ root, outDir, go });
+  browser = await launch({ spki: dev.info.tlsSpkiSha256, shots, profileRoot: outDir });
+  const api = dev.client();
+  const must = async (method, path, body) => {
+    const r = await api.call(method, path, body);
+    if (r.status >= 300) throw new Error(`${path} answered ${r.status}: ${JSON.stringify(r.body)}`);
+    return r.body;
+  };
+  await must('POST', '/api/v1/bootstrap', { token: dev.info.bootstrapToken, ...ADMIN });
+  await must('POST', '/api/v1/session', ADMIN);
+  await must('POST', '/api/v1/issuing-cas', { name: 'Device issuing CA', environment: 'lab' });
+  const { ca, dns, dnsProviderId, zone } = dev.info;
+  await must('POST', '/api/v1/ca-profiles', { name: 'Example public CA', directoryUrl: ca.directoryUrl, environment: 'lab', tlsRootsPem: ca.tlsRootsPem, issuerRootsPem: ca.issuerRootsPem, allowLoopback: true });
+  await must('POST', '/api/v1/dns-profiles', { name: 'Example DNS', provider: dnsProviderId, environment: 'lab', zones: [zone], allowLoopback: true, credential: { management_url: dns.managementUrl, dns_address: dns.dnsAddress } });
+
+  const page = await browser.newPage({ scheme: 'light' });
+  await page.goto(dev.info.url + '/');
+  await page.wait("document.querySelector('#sign-in-form') && !document.querySelector('#sign-in-form').closest('[hidden]')", 'the sign-in form');
+  await page.fill('#sign-in-form [name=username]', ADMIN.username);
+  await page.fill('#sign-in-form [name=password]', ADMIN.password);
+  await page.click('#sign-in-form button[type=submit]');
+  await page.wait("!document.querySelector('#shell').hidden", 'the console');
+  const both = async (name) => {
+    for (const [scheme, width] of [['light', 1280], ['dark', 1280], ['light', 390]]) {
+      await page.size(width, 900);
+      await page.scheme(scheme);
+      await page.shot(`${name}-${scheme}-${width}`);
+      check(`${name} ${width}: nothing overflows sideways`, await page.eval('document.documentElement.scrollWidth <= window.innerWidth'), await page.eval('document.documentElement.scrollWidth'));
+    }
+    await page.size(1280, 900);
+    await page.scheme('light');
+  };
+
+  await page.eval("location.hash = 'settings/scep'");
+  await page.wait("/No SCEP profiles/.test(document.querySelector('#main').textContent)", 'the empty list');
+  await both('scep-empty');
+  await page.clickText('New SCEP profile', '#main');
+  await page.wait("document.querySelector('#scep-profile')", 'the profile form');
+  await both('scep-new');
+  await page.click('#scep-profile-submit');
+  check('form: an empty form names the missing fields', /attention/.test(await page.text('#scep-profile-error')));
+  await page.fill('#scep-profile-name', 'Office printers');
+  await page.eval("(()=>{const s=document.querySelector('#scep-profile-caId'); s.value=[...s.options].find(o=>/Device issuing CA/.test(o.text)).value; s.dispatchEvent(new Event('change',{bubbles:true}))})()");
+  await page.fill('#scep-profile-dns', '*.printers.example.test');
+  await page.click('#scep-profile-submit');
+  await page.wait("/#settings\\/scep\\/.+/.test(location.hash) && !location.hash.endsWith('new') && /SCEP URL/.test(document.querySelector('#main').textContent)", 'the profile page', 8000);
+  const id = (await page.eval('location.hash')).split('/').at(-1);
+  await both('scep-profile');
+  await page.click('[data-action=new-scep-challenge]');
+  await page.fill('#scep-challenge-names', 'printer01.printers.example.test');
+  await page.shot('scep-challenge-form', { viewport: true });
+  await page.click('#scep-challenge-submit');
+  await page.wait("document.querySelector('#scep-challenge-value')?.textContent", 'the challenge');
+  const secret = await page.text('#scep-challenge-value');
+  await page.shot('scep-challenge-shown', { viewport: true });
+  await page.click('#close-scep-challenge');
+  await page.wait("/printer01/.test(document.querySelector('#main').textContent)", 'the list of challenges');
+  check('challenge: it is gone from the page after Done', !(await page.eval('document.documentElement.outerHTML')).includes(secret) && secret.length > 10);
+
+  await page.click('[data-action=edit-scep-profile]');
+  await page.wait("document.querySelector('#scep-profile-edit')", 'the edit form');
+  await page.check('#scep-profile-edit-authorization-static');
+  await page.fill('#scep-profile-edit-subject', 'O=Example');
+  await page.shot('scep-edit', { viewport: true });
+  await page.click('#scep-profile-edit-submit');
+  await page.wait("document.querySelector('#scep-challenge-value')?.textContent", 'the shared challenge');
+  await page.click('#close-scep-challenge');
+  await page.wait("/Replace challenge/.test(document.querySelector('#main').textContent)", 'the shared challenge panel');
+  const saved = await must('GET', '/api/v1/scep-profiles/' + id);
+  check('edit: the server holds the new policy', saved.authorization === 'static' && saved.names.subject.O[0] === 'Example' && saved.validityDays > 0, JSON.stringify(saved));
+
+  const row = { id: 'q', transactionId: 't', renewal: false, names: ['printer01.printers.example.test'], identity: { subject: [{ type: 'CN', value: 'printer01.printers.example.test' }] },
+    keyType: 'rsa-2048', keySha256: '9f2c'.repeat(16), revoked: false, createdAt: '2026-12-22T08:00:00Z', updatedAt: '2026-12-22T08:00:00Z' };
+  await page.rules([{ match: (url) => url.endsWith('/requests'), fulfill: { body: { requests: [
+    { ...row, state: 'pending' },
+    { ...row, id: 'q2', state: 'issued', certificateId: 'crt', versionId: 'ver', notAfter: '2027-03-22T08:00:00Z', renewal: true },
+    { ...row, id: 'q3', state: 'refused', cause: 'name', message: 'A requested name is not allowed by this profile.' },
+    { ...row, id: 'q4', state: 'denied', message: 'An administrator denied the request.', decidedBy: 'admin' },
+  ] } } }]);
+  await page.eval("location.hash = 'settings/scep'");
+  await page.wait("/Office printers/.test(document.querySelector('#main').textContent)", 'the list');
+  await both('scep-list');
+  await page.eval(`location.hash = 'settings/scep/${id}'`);
+  await page.wait("document.querySelector('[data-action=approve-scep-request]')", 'the history');
+  await page.eval("document.querySelectorAll('details').forEach(d => d.open = true)");
+  await both('scep-history');
+  await page.click('[data-action=approve-scep-request]');
+  await page.shot('scep-approve', { viewport: true });
+  await page.click('#scep-decision-cancel');
+  await page.rules([]);
+
+  const choose = (name) => page.eval(`(()=>{const s=document.querySelector('#scep-profile-caId'); s.value=[...s.options].find(o=>o.text.includes('${name}')).value; s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  const created = "/#settings\\/scep\\/.+/.test(location.hash) && !location.hash.endsWith('new') && /SCEP URL/.test(document.querySelector('#main').textContent)";
+  await page.eval("location.hash = 'settings/scep/new'");
+  await page.wait("document.querySelector('#scep-profile-caId')", 'the profile form');
+  await choose('Example public CA');
+  await page.wait("/does not issue/.test(document.querySelector('#scep-profile').textContent)", 'the limits of a public CA');
+  await both('scep-new-public');
+  await page.fill('#scep-profile-name', 'Edge devices');
+  await page.fill('#scep-profile-dns', '*.' + zone);
+  await page.click('#scep-profile-submit');
+  await page.wait(created, 'the profile of the public CA', 8000);
+  await both('scep-profile-public');
+
+  await page.eval("location.hash = 'settings/scep/new'");
+  await page.wait("document.querySelector('#scep-profile-caId')", 'the profile form');
+  await choose('Device issuing CA');
+  check('Intune: the IDs are hidden before Intune is chosen', !(await page.visible('#scep-profile-tenantId')));
+  await page.check('#scep-profile-authorization-intune');
+  await page.wait("document.querySelector('#scep-profile-tenantId').offsetParent", 'the fields for Intune');
+  await page.fill('#scep-profile-name', 'Managed clients');
+  await page.fill('#scep-profile-dns', '*.clients.example.test');
+  await page.click('#scep-profile-submit');
+  check('Intune: both IDs are required', /attention/.test(await page.text('#scep-profile-error')));
+  await both('scep-new-intune');
+  await page.fill('#scep-profile-tenantId', '00000000-0000-4000-8000-000000000001');
+  await page.fill('#scep-profile-clientId', '00000000-0000-4000-8000-000000000002');
+  await page.click('#scep-profile-submit');
+  await page.wait(created, 'the Intune profile', 8000);
+  const managed = (await page.eval('location.hash')).split('/').at(-1);
+  await page.eval("document.querySelectorAll('details').forEach(d => d.open = true)");
+  await both('scep-profile-intune');
+  const first = await must('GET', '/api/v1/scep-profiles/' + managed);
+  await page.click('[data-action=replace-scep-intune-certificate]');
+  await page.shot('scep-intune-replace', { viewport: true });
+  await page.click('#scep-decision-confirm');
+  await page.wait("/uses the previous one until/.test(document.querySelector('#main').textContent)", 'the replacement', 8000);
+  const second = await must('GET', '/api/v1/scep-profiles/' + managed);
+  check('Intune: a new certificate exists and the old one stays in use', second.intuneCertificate.replacing && second.intuneCertificate.sha256 !== first.intuneCertificate.sha256);
+  // The development server must not reach Microsoft, so the answer is intercepted.
+  await page.rules([{ match: (url) => url.endsWith('/intune-check'), fulfill: { body: { ok: false, message: 'Entra ID does not know the certificate. Upload the current certificate to the app registration.' } } }]);
+  await page.click('[data-action=check-scep-intune]');
+  await page.wait("document.querySelector('#close-scep-check')", 'the result of the check');
+  await page.shot('scep-intune-check', { viewport: true });
+  await page.click('#close-scep-check');
+  check('no browser errors', page.problems.length === 0, page.problems.join(' | '));
+} catch (error) {
+  failures++;
+  console.log('FAIL ' + error.stack);
+} finally {
+  await browser?.close();
+  await dev?.stop();
+  try { rmSync(outDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); }
+  catch (error) { console.log(`     left behind: ${outDir} (${error.code})`); }
+}
+process.exitCode = failures ? 1 : 0;

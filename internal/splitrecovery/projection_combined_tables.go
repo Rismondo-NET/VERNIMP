@@ -1,6 +1,6 @@
 package splitrecovery
 
-// Frozen Combined v1 projection from migrations through 0103. Review changes
+// Frozen Combined v1 projection from migrations through 0104. Review changes
 // against the migration-backed schema test; never build SQL identifiers from
 // the candidate database. Column order is cid, then sort rows by the full PK
 // (non-NULL even for legacy TEXT keys). sqlite_sequence uses unique names.
@@ -120,6 +120,10 @@ func combinedTables() []projectionTable {
 		{"production_agent_release_halts", "version:t sha256:t host_id:t update_id:t halted_ms:i backfilled:i", `s."version" COLLATE BINARY,s."sha256" COLLATE BINARY`, -1},
 		{"renewal_info", "version_id:t next_read_ms:i read_ms:i? window_start_ms:i? window_end_ms:i? pick_ms:i? problem:t", `s."version_id" COLLATE BINARY`, -1},
 		{"request_links", "request_id:t certificate_id:t consumer_id:t connection_id:t binding_id:t issue_job_id:t version_id:t deployment_id:t", `s."request_id" COLLATE BINARY`, -1},
+		{"scep_challenges", "id:t profile_id:t digest:b names:t created_by:t created_ms:i expires_ms:i used_ms:i? revoked_ms:i?", `s."id" COLLATE BINARY`, -1},
+		{"scep_credentials", "id:t profile_id:t kind:t secret_id:t cert_der:b? not_after_ms:i? created_ms:i retired_ms:i?", `s."id" COLLATE BINARY`, -1},
+		{"scep_profiles", "id:t name:t ca_id:t environment:t policy:t enabled:i grant_id:t? created_by:t created_ms:i updated_ms:i", `s."id" COLLATE BINARY`, -1},
+		{"scep_requests", "id:t profile_id:t transaction_id:t message_type:t request_hash:t key_hash:t replaces:t identity:t key_type:t material:b? state:t fail_info:t cause:t challenge_id:t? certificate_id:t? version_id:t? job_id:t decided_by:t report_state:t created_ms:i updated_ms:i", `s."id" COLLATE BINARY`, -1},
 		{"schema_migrations", "version:i name:t applied_ms:i", `s."version"`, -1},
 		{"secrets", "id:t object_id:t purpose:t key_version:i wrapped_dek:b ciphertext:b created_ms:i", `s."id" COLLATE BINARY`, -1},
 		{"service_apply_journal", "seq:i intent_id:t job_id:t binding_id:t selection:t prior_evidence:t state:t intended_ms:i decided_ms:i", `s."seq"`, -1},

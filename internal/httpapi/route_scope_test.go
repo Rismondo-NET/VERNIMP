@@ -43,6 +43,7 @@ var sourcePlace = map[routeSource]func(e classified) bool{
 	viaEnrollmentReceipt: func(e classified) bool { return e.path == workerPrefix+"claim" },
 	viaMCPToken:          func(e classified) bool { return e.path == "/mcp" },
 	viaACMEProfile:       func(e classified) bool { return strings.HasPrefix(e.path, "/acme/{profile}/") },
+	viaSCEPProfile:       func(e classified) bool { return e.path == "/scep/{profile}" },
 	viaIssuingCA:         func(e classified) bool { return strings.HasPrefix(e.path, "/pki/ca_{id}-") },
 }
 
@@ -85,10 +86,10 @@ func classProblem(e classified) string {
 }
 
 // tenantListener is true for the paths whose listener or protocol selects a
-// tenant from the request itself: the agent channel, ACME, the plain /pki/
+// tenant from the request itself: the agent channel, ACME, SCEP, the plain /pki/
 // files and MCP (its tools are checked at POST /mcp).
 func tenantListener(path string) bool {
-	return strings.HasPrefix(path, workerPrefix) || strings.HasPrefix(path, "/acme/") ||
+	return strings.HasPrefix(path, workerPrefix) || strings.HasPrefix(path, "/acme/") || strings.HasPrefix(path, "/scep/") ||
 		strings.HasPrefix(path, "/pki/") || path == "/mcp"
 }
 

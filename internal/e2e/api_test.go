@@ -70,6 +70,22 @@ var minimumRole = map[string]string{
 	"POST /api/v1/acme-profiles/{id}/accounts/{account}/deactivate":  "admin",
 	"POST /api/v1/acme-profiles/{id}/accounts/{account}/renew-grant": "admin",
 	"GET /api/v1/acme-profiles/{id}/orders":                          "viewer",
+	"GET /api/v1/scep-profiles":                                      "viewer",
+	"POST /api/v1/scep-profiles":                                     "admin",
+	"GET /api/v1/scep-profiles/{id}":                                 "viewer",
+	"PUT /api/v1/scep-profiles/{id}":                                 "admin",
+	"DELETE /api/v1/scep-profiles/{id}":                              "admin",
+	"POST /api/v1/scep-profiles/{id}/grant":                          "admin",
+	"DELETE /api/v1/scep-profiles/{id}/grant":                        "admin",
+	"POST /api/v1/scep-profiles/{id}/challenge":                      "admin",
+	"POST /api/v1/scep-profiles/{id}/intune-certificate":             "admin",
+	"POST /api/v1/scep-profiles/{id}/intune-check":                   "admin",
+	"GET /api/v1/scep-profiles/{id}/challenges":                      "admin",
+	"POST /api/v1/scep-profiles/{id}/challenges":                     "admin",
+	"DELETE /api/v1/scep-profiles/{id}/challenges/{challenge}":       "admin",
+	"GET /api/v1/scep-profiles/{id}/requests":                        "viewer",
+	"POST /api/v1/scep-profiles/{id}/requests/{request}/approve":     "admin",
+	"POST /api/v1/scep-profiles/{id}/requests/{request}/deny":        "admin",
 	"POST /api/v1/csr-requests":                                      "admin",
 	"GET /api/v1/csr-requests/{id}":                                  "viewer",
 	"POST /api/v1/csr-requests/{id}/sign":                            "admin",
@@ -394,12 +410,15 @@ var anyone = []string{
 	"POST /acme/{profile}/new-order", "POST /acme/{profile}/order/{id}", "POST /acme/{profile}/authz/{id}",
 	"POST /acme/{profile}/challenge/{id}", "POST /acme/{profile}/finalize/{id}", "POST /acme/{profile}/certificate/{id}",
 	"POST /acme/{profile}/revoke-cert", "POST /acme/{profile}/key-change",
+	// So does SCEP.
+	"GET /scep/{profile}", "POST /scep/{profile}",
 }
 
 func TestAuthorizationMatrix(t *testing.T) {
 	w := newWorld(t)
 	enableWorkers(w)
 	w.app.API.Enrollment = w.app.Service.EnableEnrollment(w.srv.URL, nil, 0)
+	enableSCEP(w)
 	// Sign-out requires a managed service before it validates the request.
 	// Expose that capability without asking the installer to convert anything.
 	w.app.API.TenantConversion = func(context.Context, store.User, string, string, string, vault.Secret) string {
@@ -431,7 +450,7 @@ func TestAuthorizationMatrix(t *testing.T) {
 		path = strings.ReplaceAll(strings.ReplaceAll(path, "{requestId}", "none"), "{versionId}", "none")
 		path = strings.ReplaceAll(path, "{platform}", "windows-amd64")
 		path = strings.ReplaceAll(path, "{file}", "1.crl")
-		path = strings.NewReplacer("{key}", "none", "{account}", "none", "{format}", "pem", "{templateId}", "none", "{jobId}", "none").Replace(path)
+		path = strings.NewReplacer("{key}", "none", "{account}", "none", "{challenge}", "none", "{request}", "none", "{format}", "pem", "{templateId}", "none", "{jobId}", "none").Replace(path)
 		var body any
 		if method != "GET" && !strings.HasSuffix(path, "/issue") && !strings.HasSuffix(path, "/force-renew") &&
 			!strings.HasSuffix(path, "/reset") && !strings.HasSuffix(path, "/retry") {

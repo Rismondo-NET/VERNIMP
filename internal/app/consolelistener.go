@@ -5,19 +5,26 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 )
 
 // maxPlainHead bounds the request head read from a client that did not start a
 // TLS handshake.
 const maxPlainHead = 8 << 10
+
+// plainWait bounds each step with a client that did not start TLS: its request
+// head, its body and our answer.
+const plainWait = 10 * time.Second
 
 // tlsHandshakeRecord is the first byte of a TLS connection: the record type
 // "handshake".
@@ -43,6 +50,9 @@ type httpRedirector struct {
 	// denied records a refused plain-HTTP request.
 	denied func(remote, method, path string)
 	pki    func(*http.Request) *http.Response
+	// enroll answers a SCEP request of a profile that allows plain HTTP. Only
+	// these requests are read beyond maxPlainHead.
+	enroll func(*http.Request) *http.Response
 }
 
 // Accept implements net.Listener.
@@ -93,10 +103,21 @@ func (c *sniffConn) answer(head []byte) {
 		}
 		defer g.leave()
 	}
-	for !bytes.Contains(head, []byte("\r\n\r\n")) && len(head) < maxPlainHead {
-		buf := make([]byte, maxPlainHead-len(head))
-		n, err := c.Conn.Read(buf)
+	// The first byte came from Read, under the deadline of the HTTP server.
+	c.extend()
+	buf, end := make([]byte, 4<<10), []byte("\r\n\r\n")
+	for complete := bytes.Contains(head, end); !complete; {
+		limit := maxPlainHead
+		if bytes.HasPrefix(head, []byte("GET /scep/")) {
+			limit = maxPlainEnrollment
+		}
+		if len(head) >= limit {
+			break
+		}
+		n, err := c.Conn.Read(buf[:min(len(buf), limit-len(head))])
+		seen := max(0, len(head)-len(end)+1)
 		head = append(head, buf[:n]...)
+		complete = bytes.Contains(head[seen:], end)
 		if err != nil {
 			break
 		}
@@ -130,6 +151,9 @@ func (c *sniffConn) answer(head []byte) {
 			return
 		}
 	}
+	if c.l.enroll != nil && strings.HasPrefix(req.URL.Path, "/scep/") && c.enroll(head) {
+		return
+	}
 	// The path and the query come from the request; the scheme, the host and the
 	// port never do, so the answer cannot lead anywhere else.
 	target := url.URL{Scheme: "https", Host: host, Path: req.URL.Path, RawPath: req.URL.RawPath, RawQuery: req.URL.RawQuery}
@@ -146,6 +170,56 @@ func (c *sniffConn) answer(head []byte) {
 	b.WriteString("Location: " + target.String() + "\r\n")
 	b.WriteString("Content-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n")
 	_, _ = c.Conn.Write(b.Bytes())
+}
+
+func (c *sniffConn) extend() {
+	_ = c.Conn.SetDeadline(clock.Real().Now().Add(plainWait))
+}
+
+// enroll reads the request again, this time with its body, and says whether
+// it was answered.
+func (c *sniffConn) enroll(head []byte) bool {
+	body := io.LimitReader(io.MultiReader(bytes.NewReader(head), c.Conn), maxPlainEnrollment+maxPlainHead)
+	req, err := http.ReadRequest(bufio.NewReader(body))
+	if err != nil {
+		return false
+	}
+	req.RemoteAddr = c.RemoteAddr().String()
+	c.extend()
+	if strings.EqualFold(req.Header.Get("Expect"), "100-continue") {
+		req.Body = &continued{ReadCloser: req.Body, conn: c.Conn}
+	}
+	scoped, finish := withTenantRequest(req)
+	defer finish()
+	response := c.l.enroll(scoped)
+	// Asking Intune may have taken longer than one step.
+	c.extend()
+	if response == nil {
+		return false
+	}
+	_ = response.Write(c.Conn)
+	// Closing with unread data would reset the connection and lose the answer.
+	if waiting, ok := req.Body.(*continued); !ok || waiting.sent {
+		_, _ = io.Copy(io.Discard, req.Body)
+	}
+	return true
+}
+
+// continued tells a waiting client to send its body once it is wanted.
+type continued struct {
+	io.ReadCloser
+	conn net.Conn
+	sent bool
+}
+
+func (b *continued) Read(p []byte) (int, error) {
+	if !b.sent {
+		b.sent = true
+		if _, err := io.WriteString(b.conn, "HTTP/1.1 100 Continue\r\n\r\n"); err != nil {
+			return 0, err
+		}
+	}
+	return b.ReadCloser.Read(p)
 }
 
 // refuse answers a name the console does not serve with the branded page, over
@@ -165,7 +239,7 @@ func (c *sniffConn) refuse(headOnly bool) {
 
 // redirectListener wraps the console's listener.
 func (a *App) redirectListener(l net.Listener, requests *runtimeRequests) net.Listener {
-	return &httpRedirector{Listener: l, requests: requests, match: a.API.MatchHost, refusal: httpapi.RefusalPage(a.API.PublicURL), pki: a.plainPKI,
+	return &httpRedirector{Listener: l, requests: requests, match: a.API.MatchHost, refusal: httpapi.RefusalPage(a.API.PublicURL), pki: a.plainPKI, enroll: a.plainEnrollment,
 		denied: func(remote, method, path string) {
 			if len(path) > 200 {
 				path = path[:200]

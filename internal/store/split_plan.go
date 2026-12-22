@@ -124,6 +124,7 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 			"worker_agent_update_policy", "windows_destination_groups", "device_requests", "device_request_proposals",
 			"acmes_profiles", "acmes_accounts", "acmes_eab", "acmes_orders", "acmes_authorizations",
 			"acmes_challenges", "acmes_enrollment_grants", "acmes_validation_failures", "discovery_claims",
+			"scep_profiles", "scep_credentials", "scep_challenges", "scep_requests",
 			"discovery_sources", "discovery_sightings", "discovery_scan_attempts", "discovery_scan_jobs",
 			"discovery_imports", "discovery_network_policy", "discovery_policy",
 			"discovery_ct_calls", "discovery_ct_cursors", "discovery_ct_entries", "discovery_ct_fallback_cursors",

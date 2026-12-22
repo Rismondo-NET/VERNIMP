@@ -63,7 +63,7 @@ func (s *Service) allowEnrollmentPairing(ctx context.Context, certificate string
 	if err != nil {
 		return err
 	}
-	if src.Source == acmeserver.SourceACME || src.Source == acmeserver.SourceCSR {
+	if src.Source != "" {
 		return invalid("this certificate's private key is held by its requester; it cannot be paired or deployed by VERNIMP")
 	}
 	return nil

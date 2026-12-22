@@ -993,6 +993,333 @@ paths:
                 $ref: '#/components/schemas/ACMEResource'
         default:
           $ref: '#/components/responses/ACMEProblem'
+  /scep/{profile}:
+    parameters:
+    - name: profile
+      in: path
+      required: true
+      description: The profile ID. Clients may append /pkiclient.exe.
+      schema: {type: string}
+    get:
+      summary: SCEP operations by GET (RFC 8894)
+      operationId: scepGet
+      description: >-
+        GetCACaps, GetCACert and PKIOperation with a base64 message. Without a session and rate limited.
+        An unknown, disabled or foreign profile returns the same 404. A profile that allows it answers
+        over plain HTTP on the same address too.
+      security: []
+      parameters:
+      - name: operation
+        in: query
+        required: true
+        schema: {type: string, enum: [GetCACaps, GetCACert, PKIOperation]}
+      - name: message
+        in: query
+        schema: {type: string}
+      responses:
+        '200':
+          description: Capabilities, certificates or a signed CertRep message.
+          content:
+            text/plain: {schema: {type: string}}
+            application/x-x509-ca-cert: {schema: {type: string, format: binary}}
+            application/x-x509-ca-ra-cert: {schema: {type: string, format: binary}}
+            application/x-pki-message: {schema: {type: string, format: binary}}
+        default:
+          description: Plain text. 404 for no service, 429 and 503 with Retry-After.
+          content:
+            text/plain: {schema: {type: string}}
+    post:
+      summary: SCEP PKIOperation by POST (RFC 8894)
+      operationId: scepPost
+      description: >-
+        PKCSReq, RenewalReq, CertPoll and GetCert, signed and encrypted for the registration authority.
+        A repeated request returns the certificate of the first one. Messages are limited to 64 KiB.
+      security: []
+      parameters:
+      - name: operation
+        in: query
+        required: true
+        schema: {type: string, enum: [PKIOperation]}
+      requestBody:
+        required: true
+        content:
+          application/x-pki-message: {schema: {type: string, format: binary}}
+      responses:
+        '200':
+          description: A signed CertRep with status SUCCESS, PENDING or FAILURE.
+          content:
+            application/x-pki-message: {schema: {type: string, format: binary}}
+        default:
+          description: Plain text. 404 for no service, 413 for a large message, 429 and 503 with Retry-After.
+          content:
+            text/plain: {schema: {type: string}}
+  /api/v1/scep-profiles:
+    get:
+      summary: List SCEP profiles
+      operationId: listSCEPProfiles
+      responses:
+        '200':
+          description: Profiles with their address, CA fingerprint, status and grant.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [profiles]
+                properties:
+                  profiles: {type: array, items: {$ref: '#/components/schemas/SCEPProfile'}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Create a SCEP profile
+      operationId: createSCEPProfile
+      description: >-
+        A console session is required. A static challenge is returned once and never again.
+        A production profile stays closed until it has an enrollment grant.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/SCEPProfileInput'}}
+      responses:
+        '201':
+          description: The profile, with its static challenge if it uses one. Not cacheable.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SCEPProfileResult'}}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    get:
+      summary: Read a SCEP profile
+      operationId: getSCEPProfile
+      responses:
+        '200':
+          description: The profile.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SCEPProfile'}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      summary: Change a SCEP profile
+      operationId: updateSCEPProfile
+      description: >-
+        Replaces all settings. The CA cannot change. Any change except the name and enabled ends the
+        enrollment grant of a production profile. Switching to a static challenge returns a new one once.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/SCEPProfileInput'}}
+      responses:
+        '200':
+          description: The changed profile. Not cacheable.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SCEPProfileResult'}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      summary: Delete a SCEP profile that never issued a certificate
+      operationId: deleteSCEPProfile
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204': {description: Deleted with its keys and challenges.}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/grant:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    post:
+      summary: Open a production SCEP profile for at most 90 days
+      operationId: grantSCEPProfile
+      description: >-
+        Spends one single-use approval for scep_grant_create that names this profile and creates the standing
+        scep_enroll grant. Every certificate is recorded against the grant. A renewed grant replaces the previous one.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                grantDays: {type: integer, minimum: 0, maximum: 90, description: 0 selects 90 days.}
+      responses:
+        '200':
+          description: The open profile.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SCEPProfile'}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      summary: Revoke the enrollment grant of a production SCEP profile
+      operationId: revokeSCEPGrant
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204': {description: The profile refuses requests from now on.}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/challenge:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    post:
+      summary: Replace the static challenge
+      operationId: rotateSCEPChallenge
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: The new challenge, shown once. The old one stops at once. Not cacheable.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [challenge]
+                properties:
+                  challenge: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/intune-certificate:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    post:
+      summary: Create a new certificate for the Entra app registration
+      operationId: replaceSCEPIntuneCertificate
+      description: >-
+        The private key stays in the vault. The previous certificate stays in use until Entra ID accepts the new one.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: The profile with the certificate to upload.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/SCEPProfile'}}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/intune-check:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    post:
+      summary: Check the connection of a SCEP profile to Intune
+      operationId: checkSCEPIntune
+      description: >-
+        Signs in to Entra ID and looks up the validation service through Microsoft Graph. It changes nothing there and
+        sends no request of a device.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: The result. A failed check is no error of this API.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, message]
+                properties:
+                  ok: {type: boolean}
+                  message: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/challenges:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    get:
+      summary: List one-time challenges without their values
+      operationId: listSCEPChallenges
+      responses:
+        '200':
+          description: The newest 500 challenges.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [challenges]
+                properties:
+                  challenges: {type: array, items: {$ref: '#/components/schemas/SCEPChallenge'}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Create a one-time challenge for given names
+      operationId: createSCEPChallenge
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [names]
+              properties:
+                names:
+                  type: array
+                  minItems: 1
+                  items: {type: string}
+                  description: Every name the request may contain, the common name included.
+                validMinutes: {type: integer, minimum: 0, maximum: 43200, description: 0 selects 24 hours.}
+      responses:
+        '201':
+          description: The challenge, shown once. It authorizes one certificate. Not cacheable.
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/SCEPChallenge'
+                - type: object
+                  required: [challenge]
+                  properties:
+                    challenge: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/challenges/{challenge}:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    - name: challenge
+      in: path
+      required: true
+      schema: {type: string}
+    delete:
+      summary: Revoke an unused one-time challenge
+      operationId: revokeSCEPChallenge
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204': {description: The challenge no longer authorizes a request.}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/requests:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    get:
+      summary: List SCEP requests with their outcome and cause
+      operationId: listSCEPRequests
+      responses:
+        '200':
+          description: Waiting requests first, then the newest, up to 500.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requests]
+                properties:
+                  requests: {type: array, items: {$ref: '#/components/schemas/SCEPRequest'}}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/requests/{request}/approve:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    - $ref: '#/components/parameters/SCEPRequestID'
+    post:
+      summary: Issue a certificate for a waiting SCEP request
+      operationId: approveSCEPRequest
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204': {description: The device receives the certificate the next time it asks. With an ACME CA the order starts now.}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/scep-profiles/{id}/requests/{request}/deny:
+    parameters:
+    - $ref: '#/components/parameters/SCEPProfileID'
+    - $ref: '#/components/parameters/SCEPRequestID'
+    post:
+      summary: Deny a waiting SCEP request
+      operationId: denySCEPRequest
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204': {description: The device is refused the next time it asks.}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/acme-profiles:
     get:
       summary: List ACME enrollment profiles
@@ -11366,6 +11693,16 @@ components:
       in: cookie
       name: __Host-vernimp_session
   parameters:
+    SCEPProfileID:
+      name: id
+      in: path
+      required: true
+      schema: {type: string}
+    SCEPRequestID:
+      name: request
+      in: path
+      required: true
+      schema: {type: string}
     TeamObjectId:
       name: id
       in: path
@@ -11730,6 +12067,121 @@ components:
             namespace: {$ref: '#/components/schemas/CertManagerLabel'}
             name: {$ref: '#/components/schemas/CertManagerLabel'}
         spec: {type: object, additionalProperties: true}
+    SCEPNames:
+      type: object
+      description: What a request may ask for. A kind with an empty list is refused.
+      properties:
+        commonNames: {type: array, items: {type: string}, description: Common names that are not also an alternative name. An asterisk stands for any text.}
+        dns: {type: array, items: {type: string}, description: 'Exact names, or *.example.test for every name one level below.'}
+        ipRanges: {type: array, items: {type: string}}
+        emailDomains: {type: array, items: {type: string}}
+        upnSuffixes: {type: array, items: {type: string}}
+        uriPrefixes: {type: array, items: {type: string}, description: 'The start of allowed URIs, up to a whole host name or path segment. Without user, query, fragment or dot segments. Only a scheme such as IntuneDeviceId:// allows every URI of it.'}
+        subject:
+          type: object
+          description: Allowed values of O, OU, C, ST, L and SERIALNUMBER.
+          additionalProperties: {type: array, items: {type: string}}
+    SCEPSettings:
+      type: object
+      required: [authorization, names]
+      properties:
+        authorization: {type: string, enum: [static, one_time, manual, intune]}
+        names: {$ref: '#/components/schemas/SCEPNames'}
+        dnsProfileIds: {type: array, maxItems: 10, items: {type: string}, description: DNS profiles that prove the names to an ACME CA. Required for an ACME CA and refused for a VERNIMP CA. Every allowed name must lie in one of their zones.}
+        keyTypes: {type: array, items: {type: string, enum: [rsa-2048, rsa-3072, rsa-4096]}, description: SCEP can only encrypt a reply to an RSA key.}
+        keyUsages: {type: array, items: {type: string, enum: [digital_signature, key_encipherment]}, description: Empty selects what the CA issues. Stays empty for an ACME CA.}
+        extendedKeyUsages: {type: array, items: {type: string, enum: [server_auth, client_auth]}, description: Empty selects what the CA issues. An ACME CA accepts only server_auth.}
+        validityDays: {type: integer, minimum: 0, maximum: 1825, description: 0 selects the validity of the CA. Always 0 for an ACME CA.}
+        allowRenewal: {type: boolean, description: Let a device renew with its existing certificate instead of a challenge.}
+        renewalDays: {type: integer, minimum: 0, maximum: 1825, description: 'Days before expiry from which a renewal is accepted. 0 selects a fifth of the validity, or 30 days for an ACME CA, where 90 is the maximum.'}
+        maxPerHour: {type: integer, minimum: 0, maximum: 10000, description: 0 selects 60.}
+        allowHttp: {type: boolean, description: Also answer over plain HTTP.}
+        intune:
+          type: object
+          description: The Entra app registration that validates challenges. Required for the authorization intune.
+          required: [tenantId, clientId]
+          properties:
+            tenantId: {type: string, format: uuid}
+            clientId: {type: string, format: uuid}
+    SCEPProfileInput:
+      allOf:
+      - $ref: '#/components/schemas/SCEPSettings'
+      - type: object
+        required: [name, caId]
+        properties:
+          name: {type: string, maxLength: 120}
+          caId: {type: string}
+          enabled: {type: boolean, description: On when omitted from a new profile. Unchanged when omitted from a change.}
+    SCEPProfile:
+      allOf:
+      - $ref: '#/components/schemas/SCEPSettings'
+      - type: object
+        required: [id, name, caId, environment, enabled, issuer, challengeSet, pending, status]
+        properties:
+          id: {type: string}
+          name: {type: string}
+          caId: {type: string}
+          environment: {type: string, enum: [lab, staging, production]}
+          enabled: {type: boolean}
+          issuer: {type: string, enum: [vernimp, acme]}
+          url: {type: string}
+          httpUrl: {type: string, description: Present when the profile answers over plain HTTP.}
+          caFingerprint: {type: string, description: SHA-256 fingerprint a device operator compares. For an ACME CA it is the registration certificate of VERNIMP.}
+          caFingerprintOf: {type: string, enum: [issuing_ca, registration_authority]}
+          raExpiresAt: {type: string, format: date-time}
+          challengeSet: {type: boolean}
+          pending: {type: integer, description: Requests that wait for a decision.}
+          intuneCertificate:
+            type: object
+            description: The certificate to upload to the app registration. Present when a single Intune profile is read.
+            required: [pem, sha256, expiresAt, replacing]
+            properties:
+              pem: {type: string}
+              sha256: {type: string}
+              expiresAt: {type: string, format: date-time}
+              replacing: {type: boolean, description: The previous certificate stays in use until Entra ID accepts this one.}
+          status: {type: string, enum: [active, disabled, grant_needed, challenge_needed, credential_needed, unavailable]}
+          grantId: {type: string}
+          grantState: {type: string}
+          grantExpiresAt: {type: string, format: date-time}
+    SCEPProfileResult:
+      allOf:
+      - $ref: '#/components/schemas/SCEPProfile'
+      - type: object
+        properties:
+          challenge: {type: string, description: The new static challenge. Returned once.}
+    SCEPChallenge:
+      type: object
+      required: [id, names, state, createdAt, expiresAt]
+      properties:
+        id: {type: string}
+        names: {type: array, items: {type: string}}
+        state: {type: string, enum: [open, used, revoked, expired]}
+        createdAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+        usedAt: {type: string, format: date-time}
+    SCEPRequest:
+      type: object
+      required: [id, transactionId, renewal, names, identity, keyType, keySha256, state, revoked, createdAt, updatedAt]
+      properties:
+        id: {type: string}
+        transactionId: {type: string}
+        renewal: {type: boolean}
+        names: {type: array, items: {type: string}}
+        identity: {type: object, description: The requested subject and alternative names.}
+        keyType: {type: string}
+        keySha256: {type: string, description: SHA-256 of the public key.}
+        state: {type: string, enum: [pending, issuing, issued, denied, refused], description: pending waits for a decision. issuing waits for the order at an ACME CA.}
+        cause: {type: string}
+        message: {type: string, description: The cause in words.}
+        certificateId: {type: string}
+        versionId: {type: string}
+        notAfter: {type: string, format: date-time}
+        revoked: {type: boolean}
+        decidedBy: {type: string}
+        report: {type: string, enum: [pending, sent, failed], description: Whether the outcome was reported to Intune. The device receives the certificate only after the report.}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
     EnrollmentProfileInput:
       type: object
       required: [name, caId, identifiers, validityDays, keyTypes, challenges, accountOrdersPerHour, profileOrdersPerHour, accountFailuresPerHour, profileFailuresPerHour]
@@ -13424,9 +13876,10 @@ components:
       additionalProperties: false
       required: [id, name, names, environment, ca_profile, key_type, not_after, renewal_start, renewal_source, state, bindings_verified, bindings_total, bindings_unprobed, bindings_failed, bindings_in_progress, bindings_not_verified]
       properties:
-        source: {type: string, enum: [acme_server, csr]}
+        source: {type: string, enum: [acme_server, csr, scep]}
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
+        scepProfileId: {type: string}
         id: {type: string}
         name: {type: string}
         names: {type: array, items: {type: string}}
@@ -16254,9 +16707,10 @@ components:
           items: {$ref: '#/components/schemas/CertificateSAN'}
         ownerTeamId:
           type: string
-        source: {type: string, enum: [acme_server, csr]}
+        source: {type: string, enum: [acme_server, csr, scep]}
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
+        scepProfileId: {type: string}
         acmePreauthorizedOnly:
           type: boolean
           description: True when the certificate was created as ACME preauthorized-only. Omitted otherwise.
@@ -16481,9 +16935,10 @@ components:
         reissueJobId:
           type: string
           description: With include=destinations, the visible latestIssueJob ID only when that job produced the current version with delivery explicitly deferred. Check job success separately.
-        source: {type: string, enum: [acme_server, csr]}
+        source: {type: string, enum: [acme_server, csr, scep]}
         acmeProfileId: {type: string}
         acmeAccountId: {type: string}
+        scepProfileId: {type: string}
         id:
           type: string
         name:
@@ -17172,6 +17627,9 @@ components:
         acmeAccountId:
           type: string
           description: The account named with its profile for acme_grant_renew.
+        scepProfileId:
+          type: string
+          description: The profile for scep_grant_create.
         caFingerprint:
           type: string
           description: Prepared certificate fingerprint to review for a production root activation.

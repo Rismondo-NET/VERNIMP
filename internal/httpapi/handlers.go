@@ -1176,7 +1176,7 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 		}
 	} else if v.Source != "" {
 		for _, action := range []string{"issue", "forceRenew"} {
-			out.Actions[action] = allowed(false, "Renew this certificate through its ACME client or by submitting a new CSR.")
+			out.Actions[action] = allowed(false, "Renew this certificate through its ACME or SCEP client or by submitting a new CSR.")
 		}
 	}
 	return ok(out)
@@ -2466,6 +2466,7 @@ func (s *Server) objectNamesIn(c *call, db store.Querier, ids []string) (map[str
 		SELECT id,COALESCE(NULLIF(display_name,''),username),'' FROM users WHERE id IN wanted UNION ALL
 		SELECT id,name,'' FROM notification_channels WHERE id IN wanted UNION ALL
 		SELECT id,name,'' FROM acmes_profiles WHERE id IN wanted UNION ALL
+		SELECT id,name,'' FROM scep_profiles WHERE id IN wanted UNION ALL
 		SELECT id,hostname,'' FROM worker_hosts WHERE id IN wanted UNION ALL
 		SELECT v.id,t.name || ', version ' || v.version,'' FROM certificate_template_versions v
 			JOIN certificate_templates t ON t.id=v.template_id WHERE v.id IN wanted UNION ALL
@@ -2490,6 +2491,8 @@ func (s *Server) objectNamesIn(c *call, db store.Querier, ids []string) (map[str
 
 var alertTitles = map[string]string{
 	"acme_grant_expiring":          "ACME enrollment grant needs renewal",
+	"scep_grant_expiring":          "SCEP enrollment grant needs renewal",
+	"scep_intune_certificate":      "Intune app certificate needs replacement",
 	"deploy_failed":                "Delivery failed",
 	"not_serving":                  "Endpoint does not serve the certificate",
 	"chain_problem":                "Chain problem",

@@ -44,6 +44,8 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -79,6 +81,8 @@ type Service struct {
 	Issuer        *acme.Issuer
 	IssuingCA     *issuingca.Authority
 	Enrollment    *acmeserver.Server
+	SCEP          *scep.Server
+	Intune        *intune.Client // nil: the public cloud, reached through Guard
 	Deployer      *deploy.Deployer
 	Adapters      *adapters.Registry
 	DNS           *dnsprovider.Registry

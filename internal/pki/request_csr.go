@@ -239,6 +239,16 @@ func CSRPublicKey(der []byte) (crypto.PublicKey, KeyPolicy, error) {
 	return csr.PublicKey, policy, nil
 }
 
+// RequestedKey returns the public key of a CSR whose content another policy has
+// already accepted, such as that of a SCEP profile.
+func RequestedKey(der []byte) (crypto.PublicKey, error) {
+	req, err := x509.ParseCertificateRequest(der)
+	if err != nil || req.CheckSignature() != nil {
+		return nil, errors.New("the stored CSR is damaged")
+	}
+	return req.PublicKey, nil
+}
+
 func csrKeyType(publicKey crypto.PublicKey) string {
 	switch key := publicKey.(type) {
 	case *rsa.PublicKey:

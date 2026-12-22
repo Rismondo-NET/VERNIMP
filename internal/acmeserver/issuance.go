@@ -25,18 +25,23 @@ import (
 const (
 	SourceACME = "acme_server"
 	SourceCSR  = "csr"
+	SourceSCEP = "scep"
 )
 
 type InventorySource struct {
 	Source        string `json:"source,omitempty"`
 	ACMEProfileID string `json:"acmeProfileId,omitempty"`
 	ACMEAccountID string `json:"acmeAccountId,omitempty"`
+	SCEPProfileID string `json:"scepProfileId,omitempty"`
 }
 
+// CertificateSource names the enrollment a client holds the key of. The list
+// reads it for every certificate, so both kinds share one statement.
 func CertificateSource(ctx context.Context, q store.Querier, id string) (InventorySource, error) {
 	var src InventorySource
-	err := q.QueryRowContext(ctx, `SELECT source,COALESCE(profile_id,''),COALESCE(account_id,'') FROM csr_enrollments WHERE certificate_id=?`, id).
-		Scan(&src.Source, &src.ACMEProfileID, &src.ACMEAccountID)
+	err := q.QueryRowContext(ctx, `SELECT source,COALESCE(profile_id,''),COALESCE(account_id,''),'' FROM csr_enrollments WHERE certificate_id=?1
+		UNION ALL SELECT ?2,'','',profile_id FROM scep_requests WHERE certificate_id=?1 LIMIT 1`, id, SourceSCEP).
+		Scan(&src.Source, &src.ACMEProfileID, &src.ACMEAccountID, &src.SCEPProfileID)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}

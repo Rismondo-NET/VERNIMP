@@ -1,0 +1,165 @@
+package scep
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+const (
+	raValidity = 365 * 24 * time.Hour
+	raRenewal  = 30 * 24 * time.Hour
+)
+
+// The registration authority key only reads requests and signs replies. It
+// never signs a certificate for a device.
+func newRAKey() (*rsa.PrivateKey, error) {
+	key, err := pki.GenerateCAKey(pki.RSA3072)
+	if err != nil {
+		return nil, err
+	}
+	private, ok := key.(*rsa.PrivateKey)
+	if !ok {
+		return nil, errors.New("scep: the registration authority needs an RSA key")
+	}
+	return private, nil
+}
+
+// installRA makes key the current registration authority. The previous one keeps
+// decrypting until its certificate expires, for devices that cached it.
+func (s *Server) installRA(ctx context.Context, tx *sql.Tx, actor, profile string, ca store.CAProfile, key *rsa.PrivateKey) error {
+	serial, err := pki.RandomSerial()
+	if err != nil {
+		return err
+	}
+	now := s.now().UTC().Truncate(time.Second)
+	template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "VERNIMP SCEP RA " + profile},
+		NotBefore: now.Add(-5 * time.Minute), NotAfter: now.Add(raValidity), BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment}
+	var cert *x509.Certificate
+	if ca.Source == store.CASourceVernimp {
+		cert, err = s.ca.IssueRegistrationAuthority(ctx, tx, ca.ID, template, key.Public())
+	} else {
+		// A public CA issues no registration authority. Devices then trust this
+		// certificate by its fingerprint.
+		var der []byte
+		if der, err = x509.CreateCertificate(rand.Reader, template, template, key.Public(), key); err == nil {
+			cert, err = x509.ParseCertificate(der)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE scep_credentials SET retired_ms=? WHERE profile_id=? AND kind='ra' AND retired_ms IS NULL", store.Ms(now), profile); err != nil {
+		return err
+	}
+	secret, err := pki.MarshalPKCS8(key)
+	if err != nil {
+		return err
+	}
+	defer secret.Zero()
+	id := store.NewID("scc")
+	ref, err := s.ca.Keys.Put(ctx, tx, id, purposeRA, secret)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO scep_credentials(id,profile_id,kind,secret_id,cert_der,not_after_ms,created_ms) VALUES(?,?,'ra',?,?,?,?)",
+		id, profile, ref, cert.Raw, store.Ms(cert.NotAfter), store.Ms(now)); err != nil {
+		return err
+	}
+	return s.event(ctx, tx, actor, "scep.ra_issued", profile, map[string]any{"ca_profile": ca.ID, "fingerprint": pki.Fingerprint(cert), "not_after": cert.NotAfter.UTC().Format(time.RFC3339)})
+}
+
+// raDue says whether the profile needs a new registration authority: it has
+// none, it expires soon, or the CA has moved to another issuing certificate.
+func (s *Server) raDue(ctx context.Context, q store.Querier, p Profile) (bool, error) {
+	var der []byte
+	err := q.QueryRowContext(ctx, "SELECT cert_der FROM scep_credentials WHERE profile_id=? AND kind='ra' AND retired_ms IS NULL", p.ID).Scan(&der)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return false, err
+	}
+	now, end := s.now(), time.Time{}
+	if p.Issuer == issuerVernimp {
+		chain, err := s.ca.Chain(ctx, q, p.CAID)
+		if err != nil {
+			return false, err
+		}
+		if cert.CheckSignatureFrom(chain[0]) != nil {
+			return true, nil
+		}
+		for _, c := range chain {
+			if end.IsZero() || c.NotAfter.Before(end) {
+				end = c.NotAfter
+			}
+		}
+	}
+	// A certificate that already ends with its CA cannot be extended.
+	return cert.NotAfter.Sub(now) < raRenewal && (end.IsZero() || cert.NotAfter.Before(end)), nil
+}
+
+// credentials returns the current registration authority first, followed by
+// retired ones whose certificate has not expired.
+func (s *Server) credentials(ctx context.Context, q store.Querier, profile string) ([]raCredential, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id,secret_id,cert_der,retired_ms IS NOT NULL FROM scep_credentials
+		WHERE profile_id=? AND kind='ra' AND not_after_ms>? ORDER BY retired_ms IS NOT NULL,created_ms DESC LIMIT 5`, profile, store.Ms(s.now()))
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		id, secret string
+		der        []byte
+		retired    bool
+	}
+	var held []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.secret, &r.der, &r.retired); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		held = append(held, r)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	if len(held) == 0 || held[0].retired {
+		return nil, errMissing
+	}
+	var out []raCredential
+	for _, r := range held {
+		cert, err := x509.ParseCertificate(r.der)
+		if err != nil {
+			return nil, err
+		}
+		secret, err := s.ca.Keys.Get(ctx, q, r.secret, r.id, purposeRA)
+		if err != nil {
+			return nil, err
+		}
+		signer, err := pki.ParsePKCS8(secret)
+		secret.Zero()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := signer.(*rsa.PrivateKey)
+		if !ok || pki.KeyMatchesCertificate(key, cert) != nil {
+			return nil, errors.New("scep: the registration authority key does not match its certificate")
+		}
+		out = append(out, raCredential{r.id, cert, key})
+	}
+	return out, nil
+}

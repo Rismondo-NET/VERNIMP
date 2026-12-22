@@ -60,6 +60,7 @@ var certificateKeyColumns = map[secretColumn]bool{
 // Each says what it holds and where that is written.
 var otherSecretColumns = map[secretColumn]string{
 	{"acmes_eab", "secret_id"}:                         "EAB key of the ACME server (acme-server-eab, internal/acmeserver)",
+	{"scep_credentials", "secret_id"}:                  "registration authority key, static challenge or Intune key of a SCEP profile (scep-ra-key, scep-challenge, scep-intune-key, internal/scep)",
 	{"ca_profiles", "account_key_secret_id"}:           "ACME account key (acme-account-key, internal/acme)",
 	{"ca_profiles", "eab_hmac_secret_id"}:              "EAB HMAC key of a CA profile (acme-eab-hmac-key, internal/lifecycle/objects.go)",
 	{"connection_profiles", "auth_secret_id"}:          "device credential or assertion key of a connection (device-token or the adapter's credential kind, internal/lifecycle)",

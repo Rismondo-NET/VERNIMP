@@ -91,7 +91,8 @@ const cellDirectoryNoReferences = `SELECT NOT EXISTS(SELECT 1 FROM main.sqlite_s
 	AND (SELECT count(*) FROM main.sqlite_schema WHERE type='table' AND sql GLOB 'CREATE TABLE *'
 		AND name IN ('mcp_tokens','certificate_requests','alert_clearances','sessions','tenant_members',
 			'platform_verified_groups','team_member_sources','sign_in_flows','sign_in_settings','idempotent_answers',
-			'notification_outbox','setup_guide','device_requests','csr_enrollments','acmes_profiles','approvals'))=16
+			'notification_outbox','setup_guide','device_requests','csr_enrollments','acmes_profiles',
+			'scep_profiles','scep_challenges','scep_requests','approvals'))=19
 	AND NOT EXISTS(SELECT 1 FROM main.pragma_foreign_key_check(NULL,'main') WHERE parent='users' COLLATE NOCASE)
 	AND NOT EXISTS(SELECT 1 FROM main.verified_team_groups WHERE user_id=?1)
 	AND NOT EXISTS(SELECT 1 FROM main.mcp_tokens WHERE user_id=?1 OR created_by=?1)
@@ -104,6 +105,9 @@ const cellDirectoryNoReferences = `SELECT NOT EXISTS(SELECT 1 FROM main.sqlite_s
 	AND NOT EXISTS(SELECT 1 FROM main.device_requests WHERE cast(decided_by AS TEXT)=?1)
 	AND NOT EXISTS(SELECT 1 FROM main.csr_enrollments WHERE cast(requested_by AS TEXT)=?1)
 	AND NOT EXISTS(SELECT 1 FROM main.acmes_profiles WHERE cast(created_by AS TEXT)=?1)
+	AND NOT EXISTS(SELECT 1 FROM main.scep_profiles WHERE cast(created_by AS TEXT)=?1)
+	AND NOT EXISTS(SELECT 1 FROM main.scep_challenges WHERE cast(created_by AS TEXT)=?1)
+	AND NOT EXISTS(SELECT 1 FROM main.scep_requests WHERE cast(decided_by AS TEXT)=?1)
 	AND NOT EXISTS(SELECT 1 FROM main.approvals WHERE cast(created_by AS TEXT)=?1 OR cast(revoked_by AS TEXT)=?1
 		OR cast(used_by AS TEXT)=?1 OR typeof(objects)<>'text' OR NOT json_valid(objects) OR instr(objects,char(0))<>0)
 	AND NOT EXISTS(SELECT 1 FROM main.approvals p JOIN main.json_each(p.objects) j

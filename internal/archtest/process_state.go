@@ -56,10 +56,10 @@ func staticProcessValue(expr ast.Expr, imports map[string]string) bool {
 func reviewedState(path, name string) bool {
 	names := map[string]string{
 		// Coordination/cache exceptions, not general mutable registries.
-		"internal/backup/schema.go":            "references", // embedded migration reference only; no snapshot or result
-		"internal/scep/lab.go":                 "configure",  // library defaults once, dedicated lab only
-		"internal/adapters/builtin/builtin.go": "byType",     // init-time factories
-		"internal/cause/cause.go":              "sentences",  // init-time formatters
+		"internal/backup/schema.go":            "references",                                                                                          // embedded migration reference only; no snapshot or result
+		"internal/scep/cms.go":                 "configure oidMessageType oidPKIStatus oidFailInfo oidSenderNonce oidRecipientNonce oidTransactionID", // CMS library defaults once, identical for the server and the lab
+		"internal/adapters/builtin/builtin.go": "byType",                                                                                              // init-time factories
+		"internal/cause/cause.go":              "sentences",                                                                                           // init-time formatters
 		// Build identity, embedded files, fixed parsers and command defaults.
 		"cmd/vernimp-agent/main_linux.go":   "version",
 		"cmd/vernimp-agent/main_windows.go": "version",
@@ -104,6 +104,11 @@ func reviewedState(path, name string) bool {
 		"internal/notify/syslog.go":                     "sdEscape cefHeader cefValue",
 		"internal/pki/import.go":                        "ErrPFXPassword",
 		"internal/pki/request_csr.go":                   "requestSAN requestExtensions requestCommonName requestBasicConstraints enrollmentIgnoredExtensions",
+		"internal/issuingca/enrolled.go":                "subjectAltName emptySubject registrationAuthority",
+		"internal/scep/csr.go":                          "oidSAN oidBasicConstraints oidUPN subjectTypes",
+		"internal/scep/intune.go":                       "reportable",
+		"internal/scep/intune/intune.go":                "Codes",
+		"internal/scep/policy.go":                       "keyTypes subjectFields publicOnly",
 		"internal/templates/policy.go":                  "fields keyUsages extended extraExtended",
 		"internal/vault/secret.go":                      "secretType slogValueType",
 		// Policy tables, sentinel errors, defaults copied by value and formatters.

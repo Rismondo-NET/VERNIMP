@@ -1227,7 +1227,7 @@ func (s *Issuer) checkIssuedKey(ctx context.Context, o orderRow, certID string, 
 		if err != nil {
 			return err
 		}
-		key, _, err := pki.CSRPublicKey(der)
+		key, err := pki.RequestedKey(der)
 		if err != nil {
 			return err
 		}

@@ -53,6 +53,8 @@
     acme_eab_create: 'Create a production EAB credential',
     acme_grant_renew: 'Renew an ACME enrollment grant',
     acme_enroll: 'Enroll and renew through ACME',
+    scep_grant_create: 'Approve enrollment through a SCEP profile',
+    scep_enroll: 'Enroll and renew through SCEP',
     export_key: 'Download the private key for this certificate version',
   };
   /** The unattended actions a standing approval can allow, in the words of the person who gives it. */
@@ -73,6 +75,7 @@
     certificate_template_version: 'Template version',
     ca_certificate: 'CA certificate',
     acme_profile: 'ACME profile',
+    scep_profile: 'SCEP profile',
     acme_account: 'ACME account',
     certificate_request: 'Certificate request',
   };
@@ -90,7 +93,7 @@
     return params === '{}' ? kind : `${kind} ${params}`;
   };
   /** How the server writes the production objects of a need ("certificate crt_x") mapped to a type. */
-  const PRODUCTION_LABELS = [['CA profile', 'ca_profile'], ['ACME profile', 'acme_profile'], ['connection profile', 'connection_profile'], ['DNS profile', 'dns_profile'], ['certificate', 'certificate'], ['consumer', 'consumer']];
+  const PRODUCTION_LABELS = [['CA profile', 'ca_profile'], ['ACME profile', 'acme_profile'], ['SCEP profile', 'scep_profile'], ['connection profile', 'connection_profile'], ['DNS profile', 'dns_profile'], ['certificate', 'certificate'], ['consumer', 'consumer']];
   const parseProduction = (text) => {
     for (const [label, type] of PRODUCTION_LABELS) if (String(text).startsWith(label + ' ')) return { type, id: String(text).slice(label.length + 1) };
     return null;
@@ -138,8 +141,10 @@
       add('dns_profile', dns.dnsProfiles);
       add('connection_profile', con.connectionProfiles);
       // Best effort as well: a list that cannot be read must not take the names already found with it.
-      const [acme] = await Promise.all([(api.isSample() ? Promise.resolve({ profiles: [] }) : api.call('acmeProfiles')).catch(() => ({ profiles: [] })), loadPeople().catch(() => {})]);
+      const enrollment = (name) => (api.isSample() ? Promise.resolve({ profiles: [] }) : api.call(name)).catch(() => ({ profiles: [] }));
+      const [acme, scep] = await Promise.all([enrollment('acmeProfiles'), enrollment('scepProfiles'), loadPeople().catch(() => {})]);
       add('acme_profile', acme.profiles || []);
+      add('scep_profile', scep?.profiles || []);
     }
     return map;
   }
@@ -1441,6 +1446,11 @@
       return html`<strong>ACME enrollment grant</strong>
         ${profile && html`<small><a href="#settings/acme/${encodeURIComponent(profile.id)}">${displayName(map, profile.type, profile.id)}</a></small>`}`;
     }
+    if (a.action === 'scep_enroll') {
+      const profile = a.objects.find((o) => o.type === 'scep_profile');
+      return html`<strong>SCEP enrollment grant</strong>
+        ${profile && html`<small><a href="#settings/scep/${encodeURIComponent(profile.id)}">${displayName(map, profile.type, profile.id)}</a></small>`}`;
+    }
     if (a.kind === 'standing' && a.action === 'agent_update')
       return html`<strong>Automatic agent updates</strong><small>${a.objects.map((o) => displayName(map, o.type, o.id)).join(', ')}</small>`;
     if (a.kind === 'standing')
@@ -1463,7 +1473,7 @@
       return a.state === 'active' ? 'Not used yet' : '';
     }
     if (a.action === 'agent_update') return html`<a href="#hosts">See host updates</a>`;
-    if (a.action === 'acme_enroll') return 'Enrollment and renewal';
+    if (['acme_enroll', 'scep_enroll'].includes(a.action)) return 'Enrollment and renewal';
     const under = jobs.byApproval[a.id] || [];
     if (!under.length) return 'No jobs in this list';
     return html`${under.length} job${under.length === 1 ? '' : 's'}
@@ -1473,7 +1483,7 @@
   function approvalActions(a, map) {
     if (a.usedAt || !['active', 'scope_changed'].includes(a.state)) return '';
     const renewal = a.kind === 'standing' && !a.action;
-    const label = a.action === 'acme_enroll' ? 'the ACME enrollment grant'
+    const label = a.action === 'acme_enroll' ? 'the ACME enrollment grant' : a.action === 'scep_enroll' ? 'the SCEP enrollment grant'
       : renewal ? `the standing approval of ${displayName(map, 'certificate', a.certificateId)}`
       : lcFirst(ACTION_WORDS[a.action] || a.action);
     return html`<div class="actions">

@@ -39,7 +39,7 @@ export async function consoleTLSWalk(page, url, capture) {
     'ca-profiles/issuer/templates': { templates: [{ id: 'default', name: 'CA defaults', keyPolicies: ['ecdsa-p256', 'rsa-3072'], sanTypes: ['dns'], allowWildcard: true }] },
     'ca-catalogue': { entries: [{ id: 'test-ca', name: 'Example issuer', directoryUrl: 'https://acme.example/directory', eab: 'none', environment: 'production' }] },
     'dns-providers': { providers: [{ id: 'example', displayName: 'Example DNS', fields: [{ name: 'account', description: 'Account name', required: true }] }] },
-    'dns-profiles': { dnsProfiles: [] }, approvals: { approvals: [] }, users: { users: [] }, 'acme-profiles': { profiles: [] },
+    'dns-profiles': { dnsProfiles: [] }, approvals: { approvals: [] }, users: { users: [] }, 'acme-profiles': { profiles: [] }, 'scep-profiles': { profiles: [] },
     // The consumer page reads delivery history to say up front whether removal is possible.
     deployments: { deployments: [] }, hosts: { hosts: [] },
   };

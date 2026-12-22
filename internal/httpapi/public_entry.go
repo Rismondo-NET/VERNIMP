@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep"
 )
 
 func (s *Server) serveEnrollment(w http.ResponseWriter, r *http.Request) {
@@ -24,4 +25,33 @@ func (s *Server) serveEnrollment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cell.Enrollment.ServeHTTP(w, r)
+}
+
+// SCEPFor returns the SCEP server that owns the profile in the address, or nil.
+// Whether the profile exists and is in service is decided there.
+func (s *Server) SCEPFor(r *http.Request) *scep.Server {
+	if s.SessionCell == nil {
+		if s.CellID != "" {
+			return nil
+		}
+		return s.SCEP
+	}
+	profile, ok := scep.SplitPath(r.URL)
+	if !ok {
+		return nil
+	}
+	cell := s.entryCell(r.Context(), "scep_profile", sha256.Sum256([]byte(profile)))
+	if cell == nil {
+		return nil
+	}
+	return cell.SCEP
+}
+
+func (s *Server) serveSCEP(w http.ResponseWriter, r *http.Request) {
+	server := s.SCEPFor(r)
+	if server == nil {
+		scep.Missing(w)
+		return
+	}
+	server.ServeHTTP(w, r)
 }

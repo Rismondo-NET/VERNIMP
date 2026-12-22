@@ -18,7 +18,7 @@ func TestTenantRoutesAndClaims(t *testing.T) {
 	if err := CreateDeviceClaim(ctx, q, DeviceClaim{TenantID: "a", Created: T(2)}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("zero MAC: %v", err)
 	}
-	kinds := []string{"agent_host", "enrollment_code", "bulk_code", "enrollment_receipt", "device_code", "mcp_token", "metrics_token", "acme_profile", "issuing_ca"}
+	kinds := []string{"agent_host", "enrollment_code", "bulk_code", "enrollment_receipt", "device_code", "mcp_token", "metrics_token", "acme_profile", "issuing_ca", "scep_profile"}
 	for _, kind := range kinds {
 		digest := sha256.Sum256([]byte(kind))
 		r := TenantRoute{kind, "a", digest, T(2)}

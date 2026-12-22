@@ -100,13 +100,14 @@ func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renew
 	}
 	rows, err := q.QueryContext(ctx, `SELECT c.id,c.name,c.names,c.environment,ca.name,c.key_policy,
 		c.ca_profile_id,ca.source,c.renew_before_days,c.paused,
-		COALESCE(e.source,''),COALESCE(e.profile_id,''),COALESCE(e.account_id,''),
+		COALESCE(e.source,CASE WHEN sc.profile_id IS NOT NULL THEN 'scep' END,''),COALESCE(e.profile_id,''),COALESCE(e.account_id,''),COALESCE(sc.profile_id,''),
 		v.id,v.order_id,v.not_before_ms,v.not_after_ms,v.created_ms,v.received_ms,v.clock_disagreement_ms,v.clock_setback_ms,
 		COALESCE(v.fingerprint IN (`+revokedLeaves+`), 0),
 		EXISTS(SELECT 1 FROM alerts a WHERE a.object_type='certificate' AND a.object_id=c.id AND a.state='open')
 	FROM certificates c JOIN ca_profiles ca ON ca.id=c.ca_profile_id
 	LEFT JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=c.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)
 	LEFT JOIN csr_enrollments e ON e.certificate_id=c.id
+	LEFT JOIN (SELECT certificate_id,min(profile_id) AS profile_id FROM scep_requests WHERE certificate_id IS NOT NULL GROUP BY certificate_id) sc ON sc.certificate_id=c.id
 	WHERE c.archived=0 AND (NOT ? OR c.owner_team_id IN (SELECT value FROM json_each(?)))
 	ORDER BY c.name,c.id`, limited, string(ids))
 	if err != nil {
@@ -123,7 +124,7 @@ func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renew
 		var attention bool
 		d := &e.data
 		if err := rows.Scan(&d.ID, &d.Name, &names, &d.Environment, &d.CAProfile, &d.KeyType, &e.cert.CAProfileID, &source,
-			&e.cert.RenewBeforeDays, &e.cert.Paused, &d.Source, &d.ACMEProfileID, &d.ACMEAccountID, &versionID, &orderID, &notBefore, &notAfter, &created, &received,
+			&e.cert.RenewBeforeDays, &e.cert.Paused, &d.Source, &d.ACMEProfileID, &d.ACMEAccountID, &d.SCEPProfileID, &versionID, &orderID, &notBefore, &notAfter, &created, &received,
 			&disagree, &setback, &e.revoked, &attention); err != nil {
 			return nil, err
 		}

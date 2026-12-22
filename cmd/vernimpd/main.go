@@ -301,6 +301,10 @@ func serve(ctx context.Context, cfg app.Config, opt app.Options, ready func(net.
 	// Split cells already own their enrollment servers. The platform only routes requests.
 	if !opt.Split {
 		a.API.Enrollment = a.Service.EnableEnrollment(a.API.PublicURL, cfg.ACMEValidationResolvers, cfg.ACMEGrantWarningDays)
+		if err := a.Service.EnableSCEP(a.API.PublicURL, cfg.ACMEGrantWarningDays, nil, nil); err != nil {
+			return false, err
+		}
+		a.API.SCEP = a.Service.SCEP
 	}
 	l, err := listen("tcp", cfg.Listen)
 	if err != nil {

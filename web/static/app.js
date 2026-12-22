@@ -14,7 +14,7 @@
 
   // ---- routes ---------------------------------------------------------------------------------
   const TOP = ['overview', 'certificates', 'consumers', 'hosts', 'deployments', 'jobs', 'alerts', 'approvals', 'history', 'requests'];
-  const SETTINGS = ['ca', 'acme', 'dns', 'policy', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'address', 'devices', 'updates', 'mcp'];
+  const SETTINGS = ['ca', 'acme', 'scep', 'dns', 'policy', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'address', 'devices', 'updates', 'mcp'];
 
   const requestId = /^(?:drq|req)_[0-9a-f]{24}$/;
   const requestedDestination = /^[a-z_]{1,32}$/;
@@ -94,8 +94,9 @@
       if (b === 'ca' && c === 'vernimp' && d && parts.length === 5 && ['upload', 'renew', 'change-plan'].includes(parts[4]))
         return { name: 'issuing-ca-' + parts[4], params: { id: d, ...resumeCertificate(selected) } };
       if (b === 'acme' && c && c !== 'new' && !d) return { name: 'settings-acme-profile', params: { id: c } };
+      if (b === 'scep' && c && c !== 'new' && !d) return { name: 'settings-scep-profile', params: { id: c } };
       if (b === 'notifications' && c && !d) return { name: 'settings-notifications', params: { id: c } };
-      if (c === 'new' && !d && ['ca', 'acme', 'dns', 'users'].includes(b)) {
+      if (c === 'new' && !d && ['ca', 'acme', 'scep', 'dns', 'users'].includes(b)) {
         const route = editor(`settings-${b}`, `settings-${b}-new`);
         if (b === 'ca' || b === 'dns') route.resume = resumeCertificate(selected).resume;
         return route;

@@ -239,6 +239,26 @@ api:POST /api/v1/acme-profiles/{id}/accounts/{account}/deactivate
 api:POST /api/v1/acme-profiles/{id}/accounts/{account}/renew-grant
 api:GET /api/v1/acme-profiles/{id}/orders
 `},
+	{step: "sources", mode: "linked", evidence: "['SCEP profiles', '#settings/scep']", items: `
+api:GET /api/v1/scep-profiles
+api:POST /api/v1/scep-profiles
+`},
+	{step: "excluded", reason: "Challenges, approvals, the Intune app certificate and the production grant belong to one SCEP profile and its devices. Manage them on the page of the profile after setup.", items: `
+api:GET /api/v1/scep-profiles/{id}
+api:PUT /api/v1/scep-profiles/{id}
+api:DELETE /api/v1/scep-profiles/{id}
+api:POST /api/v1/scep-profiles/{id}/grant
+api:DELETE /api/v1/scep-profiles/{id}/grant
+api:POST /api/v1/scep-profiles/{id}/challenge
+api:POST /api/v1/scep-profiles/{id}/intune-certificate
+api:POST /api/v1/scep-profiles/{id}/intune-check
+api:GET /api/v1/scep-profiles/{id}/challenges
+api:POST /api/v1/scep-profiles/{id}/challenges
+api:DELETE /api/v1/scep-profiles/{id}/challenges/{challenge}
+api:GET /api/v1/scep-profiles/{id}/requests
+api:POST /api/v1/scep-profiles/{id}/requests/{request}/approve
+api:POST /api/v1/scep-profiles/{id}/requests/{request}/deny
+`},
 	{step: "excluded", reason: "Manual CSR signing and downloads are operations on individual certificates. Use Sign a CSR in Certificates after configuring the issuing CA.", items: `
 api:POST /api/v1/csr-requests
 api:POST /api/v1/csr-requests/{id}/sign

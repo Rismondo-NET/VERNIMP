@@ -77,7 +77,7 @@ func (a Acting) SetRenewalTiming(ctx context.Context, id string, current, days i
 			return err
 		}
 		if source.Source != "" {
-			return conflictf("renewal is managed by the ACME client or CSR requester")
+			return conflictf("renewal is managed by the ACME or SCEP client or the CSR requester")
 		}
 		if err := requireUnarchived(ctx, tx, id); err != nil {
 			return err

@@ -26,7 +26,7 @@ export async function operator027Walk(page, url, capture) {
     rule('GET', 'approvals', { approvals: [] }), rule('GET', 'hosts/enrollment-codes', { items: [] }),
     rule('GET', 'certificates', { certificates: [] }), rule('GET', 'hosts', { hosts: [], worker_names: [], worker_port: '9443', agent_packages: [] }),
     rule('GET', 'connection-profiles', { connectionProfiles: [] }), rule('GET', 'ca-profiles', { caProfiles: [] }),
-    rule('GET', 'dns-profiles', { dnsProfiles: [] }), rule('GET', 'jobs', { jobs: [] }), rule('GET', 'consumers', { consumers: [] }), rule('GET', 'users', { users: [] }), rule('GET', 'acme-profiles', { profiles: [] }),
+    rule('GET', 'dns-profiles', { dnsProfiles: [] }), rule('GET', 'jobs', { jobs: [] }), rule('GET', 'consumers', { consumers: [] }), rule('GET', 'users', { users: [] }), rule('GET', 'acme-profiles', { profiles: [] }), rule('GET', 'scep-profiles', { profiles: [] }),
   ];
   // Anything not answered above is recorded and refused, so a forgotten call shows up as a finding.
   const catchAll = { match: (target, verb) => {

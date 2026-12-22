@@ -631,7 +631,7 @@ func (a Acting) SetPaused(ctx context.Context, objectType, id string, paused boo
 				return err
 			}
 			if source.Source != "" {
-				return conflictf("renewal is managed by the ACME client or CSR requester")
+				return conflictf("renewal is managed by the ACME or SCEP client or the CSR requester")
 			}
 		}
 	}

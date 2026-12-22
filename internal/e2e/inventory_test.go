@@ -115,6 +115,15 @@ func TestEveryEndpointAnswers(t *testing.T) {
 		w.exercised[key] = switched.exercised[key]
 	}
 
+	// Devices sign with the wall clock, so SCEP needs worlds of its own.
+	for _, scep := range []*world{exerciseSCEP(t), exerciseSCEPGrant(t), exerciseSCEPIntune(t)} {
+		for key := range scep.exercised {
+			if strings.Contains(key, "/scep-profiles") || strings.Contains(key, " /scep/") {
+				w.exercised[key] = true
+			}
+		}
+	}
+
 	// Preparation belongs only to this fixture, never to a combined world.
 	const tenantSwitch = "POST /api/v1/session/switch"
 	w.exercised[tenantSwitch] = exerciseTenantSession(t).exercised[tenantSwitch]
